@@ -10,8 +10,7 @@
 3. КНОПКА БЕЗ ЗАКАЗА считает `NATIVE` на ВСЕХ стадиях: прогон, запись живой ширины и запись бэкенда у каждого домена называют `NATIVE` для покрытия и резки, скелета и вложения,
    строка `[CFTUV][Production] BACKEND native: coverage/clip ..., skeleton ..., embedding ...` печатается. С колесом, пока порт не устарел, считает нативное ядро; без колеса —
    домен считает Python, и строка называет `NATIVE_UNAVAILABLE` (колесо прячется `sys.modules['cftuv_native'] = None`).
-4. ОТВЕТ ТОТ ЖЕ. Меш (дайджест того, что лежит в Blender) одинаков для умолчания с колесом, умолчания без колеса и явного `PYTHON`; явный `PYTHON` молчит на ВСЕХ стадиях
-   (записи нет, строки журнала нет, прогон, запись живой ширины и порядки стадий — `PYTHON`).
+4. NATIVE требует операцию топологии. Спрятанное колесо даёт именованный отказ каждого домена; явный PYTHON строит эталон.
 5. МИГРАЦИЯ. Прежняя настройка стадии скелета (`skeleton_backend`) удалена; в сохранённых сценах её ключ ещё лежит индексом. Файл .blend во временной папке хранит каждое из девяти
    сочетаний (`kernel_backend`: не задан / PYTHON / NATIVE) x (прежний `skeleton_backend`: нет / PYTHON / NATIVE); после загрузки файла главный переключатель — `PYTHON`, если
    явный `PYTHON` лежал в ЛЮБОЙ из двух настроек, иначе `NATIVE` (не задан — умолчание), прежний ключ снят. Выбор владельца в списке снимает прежний ключ сразу, а кнопка в сцене
@@ -150,7 +149,7 @@ def _mesh_digest() -> str:
     return mesh_content_digest(bpy.data.objects[DECAL].data)
 
 
-def _press():
+def _press(*, topology_available=True):
     """Нажатие на пустой сессии: `(прогон, напечатанное, дайджест меша)`. Прогон снимается подменой `run_production` (оператор берёт её при вызове)."""
 
     from cftuv import envelope_production_export as export
@@ -167,14 +166,33 @@ def _press():
 
     export.run_production = spy
     printed = io.StringIO()
+    previous = bpy.data.objects.get(DECAL)
+    previous_mesh = previous.data if previous is not None else None
+    previous_digest = _mesh_digest() if previous is not None else None
     try:
         with contextlib.redirect_stdout(printed):
-            result = bpy.ops.hotspotuv.build_envelope_decal_mesh()
+            try:
+                result = bpy.ops.hotspotuv.build_envelope_decal_mesh()
+            except RuntimeError:
+                if topology_available or not runs:
+                    raise
+                result = {"CANCELLED"}
     finally:
         export.run_production = original
-    assert result == {"FINISHED"}, (result, _decal_settings().status)
     assert len(runs) == 1
-    return runs[0], printed.getvalue(), _mesh_digest()
+    if topology_available:
+        assert result == {"FINISHED"}, (result, _decal_settings().status)
+        return runs[0], printed.getvalue(), _mesh_digest()
+    assert result == {"CANCELLED"} and "NATIVE_" in _decal_settings().status
+    assert bpy.data.objects.get(DECAL) == previous
+    if previous is not None:
+        assert previous.data == previous_mesh and _mesh_digest() == previous_digest
+    domain_results = _computed(runs[0])
+    assert domain_results and all(
+        item.outcome in {"NATIVE_UNAVAILABLE", "NATIVE_PORT_STALE"} and item.batch is None
+        and "build_domain_topology_v1" in item.detail for item in domain_results
+    ), [(item.outcome, item.detail) for item in domain_results]
+    return runs[0], printed.getvalue(), None
 
 
 def _computed(run):
@@ -198,45 +216,26 @@ def _run_the_default_press_is_native_on_every_stage_names_the_executor_and_gives
     # --- умолчание, колесо как есть в этом процессе
     kernel_backend.refresh_native()
     status = kernel_backend.native_status()
-    run, printed, digest = _press()
-    _every_stage(run, "NATIVE")
-    records = [item.backend_record for item in _computed(run)]
-    assert records and all(record is not None for record in records)
-    assert all((record.requested, record.skeleton_requested, record.embedding_requested) == ("NATIVE",) * 3 for record in records)
-    assert BACKEND_LINE in printed and ", skeleton " in printed and ", embedding " in printed, printed
-    if status.available and status.skeleton_available:
-        assert any(record.ran in ("native", "mixed") for record in records), [record.as_record() for record in records]
-        assert not any("NATIVE_UNAVAILABLE" in record.outcomes for record in records)
-        assert all(record.skeleton_ran == "native" for record in records), [record.as_record() for record in records]
-        print("DEFAULT_WITH_WHEEL:", [record.ran for record in records], status.version, status.build_id[:10])
-    else:
-        # колеса нет либо порт устарел: считал Python, и каждый такой домен назван
-        assert all(record.ran == "python" and record.outcomes for record in records)
-        print("DEFAULT_WHEEL_NOT_AVAILABLE_HERE:", status.coverage, status.clip, sorted({o for r in records for o in r.outcomes}))
-    default_digest = digest
+    run, printed, default_digest = _press(topology_available=status.domain_topology_available)
+    if status.domain_topology_available:
+        _every_stage(run, "NATIVE")
+        records = [item.backend_record for item in _computed(run)]
+        assert records and all(record.domain_topology_native_calls == 1 for record in records)
+        assert BACKEND_LINE in printed and ", domain topology " in printed, printed
+        print("DEFAULT_WITH_WHEEL:", status.version, status.build_id[:10])
 
-    # --- умолчание, колесо спрятано: настоящий откат на Python на КАЖДОЙ стадии, названный `NATIVE_UNAVAILABLE`
+    # Hide the wheel and require the named refusal even if a previous press succeeded.
     hidden = sys.modules.get("cftuv_native", False)
     sys.modules["cftuv_native"] = None
     kernel_backend.refresh_native()
     try:
-        run, printed, digest = _press()
+        _press(topology_available=False)
     finally:
         if hidden is False:
             sys.modules.pop("cftuv_native", None)
         else:
             sys.modules["cftuv_native"] = hidden
         kernel_backend.refresh_native()
-    _every_stage(run, "NATIVE")
-    records = [item.backend_record for item in _computed(run)]
-    assert records and all(record.requested == "NATIVE" and record.ran == "python" for record in records)
-    assert any("NATIVE_UNAVAILABLE" in record.outcomes for record in records)
-    assert all(set(record.outcomes) <= {"NATIVE_UNAVAILABLE", "NATIVE_NOT_REACHED"} for record in records)
-    assert all(record.skeleton_requested == "NATIVE" and record.skeleton_outcomes == ("NATIVE_UNAVAILABLE",) for record in records)
-    assert BACKEND_LINE + " 0, skeleton 0, embedding 0 | python: coverage/clip" in printed, printed
-    assert ", skeleton " in printed and "(NATIVE_UNAVAILABLE: patch" in printed and printed.count("[CFTUV][Production] BACKEND ") == 1, printed
-    assert digest == default_digest, "ответ без колеса равен ответу с колесом"
-
     # --- явный PYTHON: ОДИН переключатель, молчит на всех стадиях, и ответ тот же
     settings.kernel_backend = "PYTHON"
     assert settings.is_property_set("kernel_backend") and settings["kernel_backend"] == 0
@@ -244,12 +243,14 @@ def _run_the_default_press_is_native_on_every_stage_names_the_executor_and_gives
     _every_stage(run, "PYTHON")
     assert all(item.backend_record is None for item in run.results)
     assert "BACKEND" not in printed, printed
-    assert digest == default_digest, "ответ явного PYTHON равен ответу умолчания"
+    if status.domain_topology_available:
+        assert digest == default_digest, "ответ явного PYTHON равен ответу умолчания"
     settings["kernel_backend"] = 1  # возврат на NATIVE тем же путём, каким его хранит файл
     assert settings.kernel_backend == "NATIVE"
-    run, printed, digest = _press()
-    _every_stage(run, "NATIVE")
-    assert digest == default_digest
+    run, printed, digest = _press(topology_available=status.domain_topology_available)
+    if status.domain_topology_available:
+        _every_stage(run, "NATIVE")
+        assert digest == default_digest
 
 
 def _run_the_old_skeleton_key_in_the_active_scene_folds_into_the_switch_at_the_button():

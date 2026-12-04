@@ -910,6 +910,26 @@ def test_a_skipped_domain_is_named_in_the_receipt_and_absent_from_the_mesh(
     assert domains == {0, 1, 2}
 
 
+@pytest.mark.parametrize("outcome", ("NATIVE_UNAVAILABLE", "NATIVE_PORT_STALE"))
+def test_an_incompatible_worker_preserves_the_existing_mesh_even_when_other_domains_succeeded(fake_bpy, row_results, outcome):
+    from cftuv_envelope.backend import BackendRecordV1
+
+    source = _source(fake_bpy)
+    written = write_decal_object(source, row_results)
+    decal = fake_bpy.data.objects.get(written.object_name)
+    original = decal.data
+    record = BackendRecordV1(
+        "NATIVE", 0, 0, domain_topology_requested="NATIVE",
+        domain_topology_refusals=((outcome, "build_domain_topology_v1", 1, "incompatible worker wheel"),),
+    )
+    refused = ProductionDomainResultV1(7, "d7", outcome, None, backend_record=record)
+    for candidate in ((refused,), (*row_results[:1], refused)):
+        arrays = build_mesh_arrays(candidate, 0)
+        with pytest.raises(ProductionWriteError, match=outcome):
+            write_decal_object(source, candidate, arrays=arrays)
+        assert decal.data is original
+
+
 def test_an_empty_result_creates_nothing_and_blanks_a_stale_object(fake_bpy, row_results):
     source = _source(fake_bpy)
     refused = ProductionDomainResultV1(1, "d1", "COVERAGE_IS_NOT_EXACT", None, "x")

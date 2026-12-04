@@ -1053,6 +1053,14 @@ def find_decal_object(source_obj):
     return found
 
 
+def _require_compatible_topology(results) -> None:
+    for item in results:
+        record = getattr(item, "backend_record", None)
+        for outcome, operation, _count, detail in getattr(record, "domain_topology_refusals", ()):
+            if outcome in {"NATIVE_UNAVAILABLE", "NATIVE_PORT_STALE", "NATIVE_UNSUPPORTED_PYTHON"}:
+                raise ProductionWriteError(outcome, f"{operation}: patch {item.patch_id}: {detail}")
+
+
 def write_decal_object(
     source_obj,
     results,
@@ -1082,6 +1090,10 @@ def write_decal_object(
     из них образец превью ширины, не строя их дважды. Без них писатель строит их сам; ответ тот же.
     """
 
+    # A worker with a missing topology binary cannot supply a replacement for
+    # its patch. Preserve the committed mesh even if other workers succeeded.
+    results = tuple(results) if results is not None else ()
+    _require_compatible_topology(results)
     arrays = build_mesh_arrays(results, offset) if arrays is None else arrays
     _require_reports(arrays)
     name = decal_object_name(source_obj.name)
