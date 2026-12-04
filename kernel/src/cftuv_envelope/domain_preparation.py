@@ -104,6 +104,14 @@ def resolved_strip_names(owner, alpha, resolutions):
     return owner.strip_instances(requested, resolved)
 
 
+def prepare_retry_faces(owner, report):
+    from .backend import _native
+
+    module, _ = _native()
+    walls = report.wall_spans if report.creeping_wall_count else ()
+    return module.prepare_retry_faces(owner, report.polygon, report.owner_by_edge, walls)
+
+
 def has_domain_preparation(module):
     return (
         getattr(module, "DOMAIN_PREPARATION_SCHEMA", None) == 1

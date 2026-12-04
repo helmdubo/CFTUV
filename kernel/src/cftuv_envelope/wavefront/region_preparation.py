@@ -6,7 +6,7 @@ from dataclasses import replace
 from fractions import Fraction
 from functools import cached_property
 
-from .. import backend
+from ..domain_preparation import prepare_retry_faces
 from .bridge import BridgeOutcome, BridgeReportV1, VertexFanLawV1, bridge_arrival_laws
 from .polygon import FanSupportV1, LoopV1, PolygonV1, VertexFanV1
 
@@ -110,7 +110,7 @@ def reference_region_bridge(region, reading, lattice, binding_residual, clock, c
 
 def retry_face_operand(owner, report, clock):
     started = time.perf_counter()
-    handle = backend.retry_face_operand(owner, report)
+    handle = prepare_retry_faces(owner, report)
     if handle.exact:
         clock.add("FACES_REFERENCE_INPUT", started)
         return handle
