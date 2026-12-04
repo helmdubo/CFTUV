@@ -483,10 +483,12 @@ impl Host {
         let refused = |text: String, arguments_ns: u64| -> PyResult<Answer<'py>> {
             Ok((None, STATUS_UNSUPPORTED, Some(PyTuple::new(py, [PyString::new(py, &text)])?), [0; 5], given, 0, [arguments_ns, 0, 0, 0], None))
         };
-        let native = match polygon_of(py, classes, polygon) {
+        let native = if let Ok(handle) = polygon.cast::<crate::region_bridge::OwnedRegionBridge>() {
+            handle.borrow().polygon()?.clone()
+        } else { match polygon_of(py, classes, polygon) {
             Ok(found) => found,
             Err(text) => return refused(text, nanos(started)),
-        };
+        } };
         let sync_value = match sync {
             Some(bytes) => Some(Reader::new(bytes, true).get_value().map_err(|error| PyValueError::new_err(format!("the memory sync is not in the wire format: {error}")))?),
             None => None,

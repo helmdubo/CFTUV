@@ -105,7 +105,9 @@ dependencies = [
 name = "cftuv-domain-topology"
 version = "0.1.0"
 dependencies = [
+ "cftuv-core",
  "cftuv-density",
+ "cftuv-skeleton",
  "num-bigint",
  "num-integer",
  "num-rational",
@@ -164,6 +166,7 @@ dependencies = [
  "lz4_flex",
  "mimalloc",
  "pyo3",
+ "serde_json",
  "sha2",
  "twox-hash",
 ]

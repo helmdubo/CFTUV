@@ -57,13 +57,38 @@ impl SourcePreparation {
             if input.domain != domain || input.owner_patch != patch {
                 return Err(invalid("topology belongs to a different source plan"));
             }
-            match chart {
-                Some(chart) if input.points.is_none() => input.build_with_chart(chart),
-                Some(_) => Err(invalid(
-                    "geometry receipt and explicit topology points overlap",
-                )),
-                None => input.build(),
-            }
+            let explicit;
+            let chart = match chart {
+                Some(chart) if input.points.is_none() => chart,
+                Some(_) => {
+                    return Err(invalid(
+                        "geometry receipt and explicit topology points overlap",
+                    ))
+                }
+                None => {
+                    explicit = Chart::read(
+                        input
+                            .points
+                            .as_ref()
+                            .ok_or_else(|| invalid("explicit topology chart required"))?,
+                    )?;
+                    &explicit
+                }
+            };
+            let geometry = input.build_with_chart(chart)?;
+            let loops = geometry
+                .outer
+                .iter()
+                .chain(&geometry.holes)
+                .map(|boundary| {
+                    boundary
+                        .segments
+                        .iter()
+                        .map(|seg| chart.point(&seg.start).cloned())
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((geometry, loops))
         })();
         DomainPreparation {
             graph: Arc::clone(self),
@@ -124,13 +149,39 @@ impl BoundGeometry {
 
 pub struct DomainPreparation {
     graph: Arc<SourcePreparation>,
-    geometry: Result<Geometry>,
+    geometry: Result<(Geometry, crate::bridge::Contours)>,
 }
 
 impl DomainPreparation {
+    pub fn topology_status(&self) -> (&str, &str, usize, String) {
+        match &self.geometry {
+            Ok((geometry, _)) => {
+                let (_, domain, _) = self.graph.0.as_ref().expect("valid source plan").owner();
+                (
+                    "EXACT",
+                    "",
+                    geometry.outer.len(),
+                    stable_id("sparse-patch-domain-region", &[domain]),
+                )
+            }
+            Err(failure) => (failure.outcome, &failure.detail, 0, String::new()),
+        }
+    }
+
+    pub fn prepare_region_bridge(
+        &self,
+        facts: &[u8],
+    ) -> std::result::Result<crate::RegionBridge, String> {
+        let (geometry, loops) = self.geometry.as_ref().map_err(|err| err.detail.clone())?;
+        if geometry.outer.len() != 1 {
+            return Err("expected one outer boundary".into());
+        }
+        crate::bridge::prepare(loops, facts)
+    }
+
     pub fn topology_response(&self) -> std::result::Result<Vec<u8>, String> {
         match &self.geometry {
-            Ok(geometry) => serde_json::to_vec(&Success {
+            Ok((geometry, _)) => serde_json::to_vec(&Success {
                 outcome: "EXACT",
                 geometry,
             }),
@@ -144,7 +195,7 @@ impl DomainPreparation {
             .0
             .as_ref()
             .ok()
-            .zip(self.geometry.as_ref().ok())
+            .zip(self.geometry.as_ref().ok().map(|(geometry, _)| geometry))
             .ok_or("DOMAIN_PREPARATION_REFUSED")
     }
 

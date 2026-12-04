@@ -14,6 +14,7 @@ mod clip_seams;
 mod coverage;
 mod density;
 mod domain_preparation;
+mod region_bridge;
 mod effective_alpha;
 mod embedding;
 mod frame;
@@ -960,6 +961,8 @@ pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
+    module.add("REGION_BRIDGE_SCHEMA", 1)?;
+    module.add_class::<region_bridge::OwnedRegionBridge>()?;
     module.add("EVALUATION_GEOMETRY_SCHEMA", 1)?;
     module.add("SUPPORT_DIRECTIONS_SCHEMA", 1)?;
     module.add("ANGULAR_FAN_SCHEMA", 1)?;

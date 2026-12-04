@@ -3,6 +3,8 @@
 
 mod binding;
 mod chart;
+mod bridge;
+pub use bridge::RegionBridge;
 mod owned;
 pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;

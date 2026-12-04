@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-fn check_process(pid: u32) -> PyResult<()> {
+pub(crate) fn check_process(pid: u32) -> PyResult<()> {
     if pid != std::process::id() {
         return Err(PyRuntimeError::new_err(
             "DOMAIN_PREPARATION_PROCESS_MISMATCH",
@@ -205,6 +205,22 @@ pub struct OwnedDomain {
 
 #[pymethods]
 impl OwnedDomain {
+    pub fn topology_status(&self) -> PyResult<(&str, &str, usize, String)> {
+        check_process(self.pid)?;
+        Ok(self.domain.topology_status())
+    }
+    pub fn prepare_region_bridge(
+        &self,
+        py: Python<'_>,
+        facts: &[u8],
+    ) -> PyResult<crate::region_bridge::OwnedRegionBridge> {
+        check_process(self.pid)?;
+        Ok(crate::region_bridge::OwnedRegionBridge {
+            data: py.detach(|| self.domain.prepare_region_bridge(facts)),
+            pid: self.pid,
+        })
+    }
+
     pub fn topology_response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         check_process(self.pid)?;
         let bytes = py
