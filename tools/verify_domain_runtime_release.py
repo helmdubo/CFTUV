@@ -96,8 +96,9 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("blender", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--opposed", action="store_true")
+    parser.add_argument("--single-source-only", action="store_true",
+                        help="Replay the historical first slice without the opposed-source gate")
     args = parser.parse_args()
-    report = verify(args.archive.resolve(), args.blender.resolve(), args.opposed)
+    report = verify(args.archive.resolve(), args.blender.resolve(), not args.single_source_only)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Verified {len(report['checks'])} cases against {report['binary_sha256']}")

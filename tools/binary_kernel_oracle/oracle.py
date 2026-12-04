@@ -286,9 +286,11 @@ def main():
     if args.generate_synthetic:
         for name, payload in fixture_cases():
             save(HERE / "fixtures" / (name + ".json"), payload)
-            result = run_reference(payload)
-            save(HERE / "fixtures" / (name + ".expected.json"), result)
-            print(name, result["status"], result.get("outcome", ""))
+            for law, suffix in [(DecalTopologyLawV1.TRIANGLES_V1, ".expected.json"),
+                                (DecalTopologyLawV1.SILHOUETTE_TOPOLOGY_V1, ".silhouette.expected.json")]:
+                result = run_reference(payload, topology=law)
+                save(HERE / "fixtures" / (name + suffix), result)
+                print(name, law.value, result["status"], result.get("outcome", ""))
         return
     if not args.input:
         parser.error("supply a snapshot/request file")
