@@ -68,7 +68,6 @@ while True:
 LAST_LINE = 'importlib.import_module(spec["package"] + ".envelope_domain_pool").worker_main()'
 
 
-@pytest.fixture(autouse=True)
 def test_cold_reply_transport_preserves_raw_pickle_and_checks_boundaries():
     import zlib
     from cftuv.envelope_cold_reply import cold_reply_payload, _unpack_cold_reply
