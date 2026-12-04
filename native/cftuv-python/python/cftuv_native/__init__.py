@@ -491,12 +491,12 @@ def mesh_weld(domains, offset, law):
     return _mesh_answer(_core.mesh_weld(domains, offset, law))
 
 
-def mesh_assemble(views, patch_ids, offset, law, reports, digest=True):
+def mesh_assemble(views, patch_ids, offset, law, reports, digest=True, blender_buffers=False):
     """The buffers of `build_mesh_arrays` straight from the VIEW_BYTES_V1 of the materialized domains (MESH_ASSEMBLY_BUFFERS_V1): the parse, the weld, the glue
     (`mesh_glue.glue_domains`), the fold seams and, when `reports`, the reports in one pass; `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     pin.require("mesh_assembly")
-    return _mesh_answer(_core.mesh_assemble(views, patch_ids, offset, law, reports, digest))
+    return _mesh_answer(_core.mesh_assemble(views, patch_ids, offset, law, reports, digest, blender_buffers))
 
 
 def mesh_splice_weld(views, rebases, alpha, offset, law):
@@ -873,6 +873,11 @@ def warm_angular(*, binding_inputs, dependencies):
     return angular_op.warm(_core,binding_inputs=binding_inputs,dependencies=dependencies)
 
 
+from .materialized_buffers import materialized_buffer_operand, materialized_buffer_scope
+
+MESH_MATERIALIZATION_SCHEMA = getattr(_core, "MESH_MATERIALIZATION_SCHEMA", 0)
+
+
 def domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id):
     """VIEW_BYTES_NATIVE_V1: `envelope_view_bytes.encode_view(build_domain_view(result), structure_token(view))` of a materialized domain, read from its batch in one pass
     (`domain_view.rs`; the host's Python is the oracle, its digest is pinned by the host: `tests/test_native_domain_view.py`). A view the oracle would refuse to the writer or
@@ -880,7 +885,7 @@ def domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id):
 
     import hashlib
 
-    found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b)
+    found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, materialized_buffer_operand(batch))
     if isinstance(found, str):
         raise NativePortUnsupported(f"domain_view_bytes: {found}")
     return found

@@ -1459,8 +1459,8 @@ pub(crate) fn bytes_of<'py, T: Copy, const N: usize>(py: Python<'py>, values: im
 /// tuple of `weld_core` without its positions and index, the reports `(digest, (junctions, clip vertices), (worst, off), conflicts)`.
 /// `digest=False` (MESH_DIGEST_OFF_CONFIRM_V1, the commit of the live width): the reports without `arrays_digest` (an empty text in its place; the other reports the same).
 #[pyfunction]
-#[pyo3(signature = (views, patch_ids, offset, law, reports, digest=true))]
-pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids: &Bound<'py, PyAny>, offset: &Bound<'py, PyAny>, law: &Bound<'py, PyAny>, reports: bool, digest: bool) -> PyResult<Bound<'py, PyAny>> {
+#[pyo3(signature = (views, patch_ids, offset, law, reports, digest=true, blender_buffers=false))]
+pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids: &Bound<'py, PyAny>, offset: &Bound<'py, PyAny>, law: &Bound<'py, PyAny>, reports: bool, digest: bool, blender_buffers: bool) -> PyResult<Bound<'py, PyAny>> {
     let read = || -> Result<(Vec<Bound<'py, pyo3::types::PyBytes>>, Vec<i64>, f64, Law), Decline> {
         let numbers = floats(law, 7, "the weld law")?;
         let law = Law { limit: numbers[0], pivot: numbers[1], residual: numbers[2], sine: numbers[3], node: numbers[4], split: numbers[5] != 0.0, mean: numbers[6] != 0.0 };
@@ -1533,11 +1533,11 @@ pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids:
         (Some(digest), Some((seam, plane, conflicts))) => (digest, seam, plane, conflicts).into_pyobject(py)?.into_any(),
         _ => py.None().into_bound(py),
     };
-    let parts: Vec<Bound<'py, PyAny>> = vec![
-        bytes_of(py, weld.positions.iter().flat_map(|point| point.iter().copied()).collect::<Vec<f64>>().into_iter(), f64::to_le_bytes)?.into_any(),
+    let mut parts: Vec<Bound<'py, PyAny>> = vec![
+        bytes_of(py, weld.positions.as_flattened().iter().copied(), f64::to_le_bytes)?.into_any(),
         bytes_of(py, face_starts.iter().copied(), u32::to_le_bytes)?.into_any(),
         bytes_of(py, answer.faces.iter().flat_map(|face| face.iter().map(|item| *item as u32)).collect::<Vec<u32>>().into_iter(), u32::to_le_bytes)?.into_any(),
-        bytes_of(py, answer.uvs.iter().flat_map(|uv| uv.iter().copied()).collect::<Vec<f64>>().into_iter(), f64::to_le_bytes)?.into_any(),
+        bytes_of(py, answer.uvs.as_flattened().iter().copied(), f64::to_le_bytes)?.into_any(),
         bytes_of(py, answer.face_domain.iter().copied(), i64::to_le_bytes)?.into_any(),
         bytes_of(py, answer.face_owner.iter().copied(), i64::to_le_bytes)?.into_any(),
         bytes_of(py, answer.seams.iter().flat_map(|(a, b)| [*a as u32, *b as u32]).collect::<Vec<u32>>().into_iter(), u32::to_le_bytes)?.into_any(),
@@ -1552,5 +1552,12 @@ pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids:
         PyTuple::new(py, answer.wall_splits.iter().map(|placed| PyTuple::new(py, placed.iter().copied())).collect::<PyResult<Vec<_>>>()?)?.into_any(),
         answer.unplaced.into_pyobject(py)?.into_any(),
     ];
+    if blender_buffers {
+        let xyz = bytes_of(py, weld.positions.as_flattened().iter().copied(), |x| (x as f32).to_le_bytes())?;
+        let uv = bytes_of(py, answer.uvs.as_flattened().iter().copied(), |x| (x as f32).to_le_bytes())?;
+        let domains = bytes_of(py, answer.face_domain.iter().copied(), |x| (x as i32).to_le_bytes())?;
+        let owners = bytes_of(py, answer.face_owner.iter().copied(), |x| (x as i32).to_le_bytes())?;
+        parts.push((xyz, uv, domains, owners).into_pyobject(py)?.into_any());
+    }
     Ok(PyTuple::new(py, parts)?.into_any())
 }

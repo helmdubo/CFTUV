@@ -197,6 +197,14 @@ def test_the_tuples_are_built_on_first_read_and_the_buffers_are_the_same_numbers
     buffers = found.buffers
     assert buffers.positions_array.tolist() == [list(point) for point in expected.positions]
     assert buffers.uvs_array.tolist() == [list(uv) for uv in expected.uvs]
+    for actual, source, dtype in zip(
+        buffers.write_arrays,
+        (buffers.positions_array, buffers.uvs_array, buffers.face_domain_array, buffers.face_owner_array),
+        ("<f4", "<f4", "<i4", "<i4"),
+        strict=True,
+    ):
+        assert actual.dtype == dtype and not actual.flags.writeable
+        assert actual.tobytes() == source.astype(dtype).tobytes()
     assert buffers.face_vertices.tolist() == [item for loop in expected.faces for item in loop]
     assert buffers.face_domain_array.tolist() == list(expected.face_domain) and buffers.face_owner_array.tolist() == list(expected.face_owner)
     assert [buffers.domain_index(number).tolist() for number in range(len(found.domain_keys))] == [list(item) for item in expected.domain_vertex_index]

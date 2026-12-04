@@ -251,9 +251,9 @@ class MeshBuffersV1:
     `index` uint32 — номера вершин меша для локальных вершин всех доменов подряд, `vertex_starts` — начало домена в `index`.
     """
 
-    __slots__ = ("positions_array", "face_starts", "face_vertices", "uvs_array", "face_domain_array", "face_owner_array", "seams_array", "index_array", "vertex_starts")
+    __slots__ = ("positions_array", "face_starts", "face_vertices", "uvs_array", "face_domain_array", "face_owner_array", "seams_array", "index_array", "vertex_starts", "write_arrays")
 
-    def __init__(self, positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts):
+    def __init__(self, positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, write_buffers):
         self.positions_array = np.frombuffer(positions, dtype="<f8").reshape(-1, 3)
         self.face_starts = np.frombuffer(face_starts, dtype="<u4")
         self.face_vertices = np.frombuffer(face_vertices, dtype="<u4")
@@ -266,6 +266,8 @@ class MeshBuffersV1:
         for count in vertex_counts:
             starts.append(starts[-1] + int(count))
         self.vertex_starts = tuple(starts)
+        xyz, uv, domains, owners = write_buffers
+        self.write_arrays = (np.frombuffer(xyz, "<f4"), np.frombuffer(uv, "<f4"), np.frombuffer(domains, "<i4"), np.frombuffer(owners, "<i4"))
 
     @property
     def vertex_count(self) -> int:
@@ -477,12 +479,12 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         laws.add(getattr(result, "decal_topology_law", ""))
     answer = native_answer(
         MESH_ASSEMBLE_OPERATION, [result.__dict__["view_bytes"] for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports),
-        *(() if digest else (False,)),
+        bool(digest), True,
     )
     if answer is None:
         return None
-    (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced) = answer
-    buffers = MeshBuffersV1(positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts)
+    (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced, write_buffers) = answer
+    buffers = MeshBuffersV1(positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, write_buffers)
     weld = weld_of_answer((None, None, *numbers))
     digest, seam, offset_counters, conflicts = report_counters(found) if reports else ("", (), (), 0)
     arrays = object.__new__(MeshArraysV1)
@@ -769,18 +771,19 @@ def _fill_mesh_buffers(mesh, buffers: MeshBuffersV1) -> int:
     mesh.vertices.add(vertex_count)
     mesh.loops.add(int(buffers.face_vertices.shape[0]))
     mesh.polygons.add(face_count)
-    _write_positions(mesh, buffers.positions_array.astype(np.float32).reshape(-1))
-    mesh.polygons.foreach_set("loop_start", buffers.face_starts[:-1].astype(np.int32))
-    _write_corners(mesh, buffers.face_vertices.astype(np.int32))
+    xyz, uv, domains, owners = buffers.write_arrays
+    _write_positions(mesh, xyz)
+    mesh.polygons.foreach_set("loop_start", buffers.face_starts[:-1].view(np.int32))
+    _write_corners(mesh, buffers.face_vertices.view(np.int32))
     _shade_flat(mesh)
     if face_count:
         mesh.update(calc_edges=True, calc_edges_loose=False)
     mesh.update()
     layer = mesh.uv_layers.new(name=DECAL_UV_LAYER)
-    _write_uvs(mesh, layer, buffers.uvs_array.astype(np.float32).reshape(-1))
-    for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, buffers.face_domain_array), (DECAL_OWNER_ATTRIBUTE, buffers.face_owner_array)):
+    _write_uvs(mesh, layer, uv)
+    for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, domains), (DECAL_OWNER_ATTRIBUTE, owners)):
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
-        attribute.data.foreach_set("value", values.astype(np.int32))
+        attribute.data.foreach_set("value", values)
     return _mark_seams(mesh, buffers.seams_array, vertex_count)
 
 
