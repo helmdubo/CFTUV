@@ -1,0 +1,337 @@
+{
+  "boundaries": [
+    {
+      "kind": "SOURCE",
+      "points": [
+        [
+          8.0,
+          4.0,
+          0.0
+        ],
+        [
+          0.0,
+          4.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "SOURCE",
+      "points": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          8.0,
+          2.0,
+          0.0
+        ],
+        [
+          8.0,
+          4.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          0.0,
+          4.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          0.0,
+          2.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          8.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          2.0,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "domain_id": "host-v0:patch-domain:2b00d9c7218827a48f16b1f9",
+  "faces": [
+    {
+      "chain_use_ids": [
+        "host-v0:chain-use:0304e719eefff2f615d249a3"
+      ],
+      "corners": [
+        {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "0",
+          "uv": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            2.6666666666666665,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            2.0,
+            0.0
+          ],
+          "r": "2",
+          "s": "8",
+          "uv": [
+            2.6666666666666665,
+            0.6666666666666666
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            2.0,
+            0.0
+          ],
+          "r": "2",
+          "s": "0",
+          "uv": [
+            -3.4951465590051226e-17,
+            0.6666666666666666
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:d36a7276e466b9d62268bbac",
+        "host-v0:physical-lineage:dc5e5af4b20d013137d58e56"
+      ],
+      "material_id": "ENVELOPE_DEBUG_NO_MATERIAL_V1",
+      "owner_id": "claim:1",
+      "physical_edge_ids": [
+        "host-edge:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:1"
+      ],
+      "region_id": "region:1",
+      "source_face_ids": [
+        "host-face:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:0"
+      ]
+    },
+    {
+      "chain_use_ids": [
+        "host-v0:chain-use:4c07005eb1132ba99e17c595"
+      ],
+      "corners": [
+        {
+          "position": [
+            8.0,
+            4.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "0",
+          "uv": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            4.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            2.6666666666666665,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            2.0,
+            0.0
+          ],
+          "r": "2",
+          "s": "8",
+          "uv": [
+            2.6666666666666665,
+            0.6666666666666666
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            2.0,
+            0.0
+          ],
+          "r": "2",
+          "s": "0",
+          "uv": [
+            -3.4951465590051226e-17,
+            0.6666666666666666
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:8913725736bd4668b05de4c1",
+        "host-v0:physical-lineage:399fce4311f7f40c90d5fef3"
+      ],
+      "material_id": "ENVELOPE_DEBUG_NO_MATERIAL_V1",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "host-edge:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:3"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "host-face:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:0"
+      ]
+    }
+  ],
+  "mesh": {
+    "faces": [
+      [
+        2,
+        3,
+        0,
+        1
+      ],
+      [
+        4,
+        5,
+        1,
+        0
+      ]
+    ],
+    "positions": [
+      [
+        8.0,
+        2.0,
+        0.0
+      ],
+      [
+        0.0,
+        2.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        8.0,
+        0.0,
+        0.0
+      ],
+      [
+        8.0,
+        4.0,
+        0.0
+      ],
+      [
+        0.0,
+        4.0,
+        0.0
+      ]
+    ],
+    "seam_edges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "uvs": [
+      [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.6666666666666665,
+          0.0
+        ],
+        [
+          2.6666666666666665,
+          0.6666666666666666
+        ],
+        [
+          -3.4951465590051226e-17,
+          0.6666666666666666
+        ]
+      ],
+      [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.6666666666666665,
+          0.0
+        ],
+        [
+          2.6666666666666665,
+          0.6666666666666666
+        ],
+        [
+          -3.4951465590051226e-17,
+          0.6666666666666666
+        ]
+      ]
+    ]
+  },
+  "request_id": "host-v0:decal-request:393a5a8e5823d262d9aa958a",
+  "source_revision": "host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample",
+  "status": "EXACT",
+  "topology_law": "SILHOUETTE_TOPOLOGY_V1"
+}

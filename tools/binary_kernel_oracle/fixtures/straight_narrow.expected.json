@@ -1,0 +1,256 @@
+{
+  "boundaries": [
+    {
+      "kind": "RIM",
+      "points": [
+        [
+          8.0,
+          0.5,
+          0.0
+        ],
+        [
+          0.0,
+          0.5,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "SOURCE",
+      "points": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          0.0,
+          0.5,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          8.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.5,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "domain_id": "domain",
+  "faces": [
+    {
+      "chain_use_ids": [
+        "use:source:use"
+      ],
+      "corners": [
+        {
+          "position": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "r": "0.5",
+          "s": "0",
+          "uv": [
+            -6.911998966295186e-18,
+            1.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "0",
+          "uv": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            16.0,
+            0.0
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:939963ecc2d8d8a80edf1882",
+        "lineage:source"
+      ],
+      "material_id": "material",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "e0"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "face-0"
+      ]
+    },
+    {
+      "chain_use_ids": [
+        "use:source:use"
+      ],
+      "corners": [
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            16.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.5,
+            0.0
+          ],
+          "r": "0.5",
+          "s": "8",
+          "uv": [
+            15.999999999999998,
+            1.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "r": "0.5",
+          "s": "0",
+          "uv": [
+            -6.911998966295186e-18,
+            1.0
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:939963ecc2d8d8a80edf1882",
+        "lineage:source"
+      ],
+      "material_id": "material",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "e0"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "face-0"
+      ]
+    }
+  ],
+  "mesh": {
+    "faces": [
+      [
+        1,
+        2,
+        3
+      ],
+      [
+        3,
+        0,
+        1
+      ]
+    ],
+    "positions": [
+      [
+        8.0,
+        0.5,
+        0.0
+      ],
+      [
+        0.0,
+        0.5,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        8.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "seam_edges": [],
+    "uvs": [
+      [
+        [
+          -6.911998966295186e-18,
+          1.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          16.0,
+          0.0
+        ]
+      ],
+      [
+        [
+          16.0,
+          0.0
+        ],
+        [
+          15.999999999999998,
+          1.0
+        ],
+        [
+          -6.911998966295186e-18,
+          1.0
+        ]
+      ]
+    ]
+  },
+  "request_id": "reference-request",
+  "source_revision": "straight-fixture",
+  "status": "EXACT",
+  "topology_law": "TRIANGLES_V1"
+}

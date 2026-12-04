@@ -1,0 +1,256 @@
+{
+  "boundaries": [
+    {
+      "kind": "RIM",
+      "points": [
+        [
+          8.0,
+          0.375,
+          0.0
+        ],
+        [
+          0.0,
+          0.375,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "SOURCE",
+      "points": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          0.0,
+          0.375,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          8.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.375,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "domain_id": "host-v0:patch-domain:2b00d9c7218827a48f16b1f9",
+  "faces": [
+    {
+      "chain_use_ids": [
+        "host-v0:chain-use:0304e719eefff2f615d249a3"
+      ],
+      "corners": [
+        {
+          "position": [
+            0.0,
+            0.375,
+            0.0
+          ],
+          "r": "0.375",
+          "s": "0",
+          "uv": [
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "0",
+          "uv": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            21.333333333333332,
+            0.0
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:48430061860bc61498aae085",
+        "host-v0:physical-lineage:dc5e5af4b20d013137d58e56"
+      ],
+      "material_id": "ENVELOPE_DEBUG_NO_MATERIAL_V1",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "host-edge:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:1"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "host-face:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:0"
+      ]
+    },
+    {
+      "chain_use_ids": [
+        "host-v0:chain-use:0304e719eefff2f615d249a3"
+      ],
+      "corners": [
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            21.333333333333332,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.375,
+            0.0
+          ],
+          "r": "0.375",
+          "s": "8",
+          "uv": [
+            21.333333333333332,
+            1.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            0.375,
+            0.0
+          ],
+          "r": "0.375",
+          "s": "0",
+          "uv": [
+            0.0,
+            1.0
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:48430061860bc61498aae085",
+        "host-v0:physical-lineage:dc5e5af4b20d013137d58e56"
+      ],
+      "material_id": "ENVELOPE_DEBUG_NO_MATERIAL_V1",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "host-edge:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:1"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "host-face:host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample:0"
+      ]
+    }
+  ],
+  "mesh": {
+    "faces": [
+      [
+        1,
+        2,
+        3
+      ],
+      [
+        3,
+        0,
+        1
+      ]
+    ],
+    "positions": [
+      [
+        8.0,
+        0.375,
+        0.0
+      ],
+      [
+        0.0,
+        0.375,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        8.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "seam_edges": [],
+    "uvs": [
+      [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          21.333333333333332,
+          0.0
+        ]
+      ],
+      [
+        [
+          21.333333333333332,
+          0.0
+        ],
+        [
+          21.333333333333332,
+          1.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ]
+    ]
+  },
+  "request_id": "host-v0:decal-request:b33dd19105de1d7f6b7cd822",
+  "source_revision": "host-source:305491291d9c27164dcb3647b023295e9022dc196b6773327678a27f44cc5cf1:CFTUV binary kernel sample",
+  "status": "EXACT",
+  "topology_law": "TRIANGLES_V1"
+}

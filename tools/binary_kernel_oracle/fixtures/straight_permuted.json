@@ -1,0 +1,1362 @@
+{
+  "request": {
+    "$type": "DecalRequestV1",
+    "angular_profile_family_id": "LINEAR_REFLEX_EQUAL_V1",
+    "angular_profile_selection_policy_id": "MIN_K_FOR_MAX_SUBTURN_V1",
+    "boundary_policy_id": "BOUNDARY_LIMITED_PROPAGATION",
+    "cap_policy_id": "PHYSICAL_TERMINAL_LINEAR_CLOSURE_V1",
+    "decal_request_id": {
+      "$id_type": "DecalRequestId",
+      "value": "reference-request"
+    },
+    "interaction_policy_id": "INTRAPATCH_POLICY_B_V1",
+    "material_policy_id": {
+      "$id_type": "PolicyId",
+      "value": "material"
+    },
+    "max_subturn_exact_value": {
+      "$type": "ExactAngleV1",
+      "symbol": "PI_OVER_3"
+    },
+    "max_subturn_parameter_id": "LINEAR_REFLEX_MAX_SUBTURN_V1",
+    "max_subturn_value_id": "LINEAR_REFLEX_MAX_SUBTURN_60_DEGREES_V1",
+    "metric_space": "SOURCE_LOCAL_INTRINSIC",
+    "ownership_policy_id": "TOTAL_DISJOINT_RESOLVED_COVERAGE_V1",
+    "requested_alpha": {
+      "$type": "LocalLengthV1",
+      "metric_space": "SOURCE_LOCAL_INTRINSIC",
+      "value": "1"
+    },
+    "schema_version": "cftuv.envelope.decal_request.v1",
+    "selected_chain_use_ids": [
+      {
+        "$id_type": "ChainUseId",
+        "value": "use:source:use"
+      }
+    ],
+    "uv_policy_id": {
+      "$id_type": "PolicyId",
+      "value": "UV_DIRECT_STRIP_V1"
+    }
+  },
+  "snapshot": {
+    "$type": "AnalysisSnapshotV1",
+    "analysis_capabilities": [
+      "AUTHORITATIVE_SURFACE_METRIC_V1",
+      "BOUNDARY_CONSTRAINT_TARGET_V1",
+      "ORIENTED_OWNER_SECTOR_V1",
+      "PATCH_DOMAIN_V1",
+      "PATCH_SURFACE_IR_V1",
+      "PHYSICAL_CHAIN_DIRECTED_USES_V1",
+      "PHYSICAL_EDGE_TABLE_V1",
+      "REFLEX_ANGLE_CERTIFICATE_V1",
+      "RELATION_LINEAGE_V1",
+      "TERMINAL_RELATION_V1",
+      "TYPED_JUNCTION_ROUTE_TOPOLOGY_V1"
+    ],
+    "angular_owner_sectors": [],
+    "boundary_constraints": [
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "launch:use:source:use"
+        },
+        "constraint_kind": "SOURCE_LAUNCH_BOUNDARY",
+        "originating_chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "use:source:use"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "ChainUseConstraintTargetV1",
+          "chain_use_id": {
+            "$id_type": "ChainUseId",
+            "value": "use:source:use"
+          }
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "fixture-boundary-launch:domain:e3"
+        },
+        "constraint_kind": "SOURCE_LAUNCH_BOUNDARY",
+        "originating_chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e3"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "ChainUseConstraintTargetV1",
+          "chain_use_id": {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e3"
+          }
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "fixture-boundary-launch:domain:e2"
+        },
+        "constraint_kind": "SOURCE_LAUNCH_BOUNDARY",
+        "originating_chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e2"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "ChainUseConstraintTargetV1",
+          "chain_use_id": {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e2"
+          }
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "fixture-boundary-launch:domain:e1"
+        },
+        "constraint_kind": "SOURCE_LAUNCH_BOUNDARY",
+        "originating_chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e1"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "ChainUseConstraintTargetV1",
+          "chain_use_id": {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e1"
+          }
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "domain-boundary:e3"
+        },
+        "constraint_kind": "PHYSICAL_DOMAIN_BARRIER",
+        "originating_chain_use_id": null,
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "PhysicalEdgeSequenceConstraintTargetV1",
+          "is_closed": false,
+          "ordered_physical_edge_ids": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e3"
+            }
+          ]
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "domain-boundary:e2"
+        },
+        "constraint_kind": "PHYSICAL_DOMAIN_BARRIER",
+        "originating_chain_use_id": null,
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "PhysicalEdgeSequenceConstraintTargetV1",
+          "is_closed": false,
+          "ordered_physical_edge_ids": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e2"
+            }
+          ]
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "domain-boundary:e1"
+        },
+        "constraint_kind": "PHYSICAL_DOMAIN_BARRIER",
+        "originating_chain_use_id": null,
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "PhysicalEdgeSequenceConstraintTargetV1",
+          "is_closed": false,
+          "ordered_physical_edge_ids": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e1"
+            }
+          ]
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": true,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "domain-boundary:e0"
+        },
+        "constraint_kind": "PHYSICAL_DOMAIN_BARRIER",
+        "originating_chain_use_id": null,
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "PhysicalEdgeSequenceConstraintTargetV1",
+          "is_closed": false,
+          "ordered_physical_edge_ids": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e0"
+            }
+          ]
+        }
+      },
+      {
+        "$type": "BoundaryConstraintV1",
+        "blocks_originating_seed": false,
+        "blocks_other_fronts": false,
+        "boundary_constraint_id": {
+          "$id_type": "BoundaryConstraintId",
+          "value": "fixture-topological-boundary:domain:0"
+        },
+        "constraint_kind": "TOPOLOGICAL_BOUNDARY_USE",
+        "originating_chain_use_id": null,
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "target": {
+          "$type": "BoundaryLoopConstraintTargetV1",
+          "boundary_loop_id": {
+            "$id_type": "BoundaryLoopId",
+            "value": "fixture-boundary-loop:domain:0"
+          }
+        }
+      }
+    ],
+    "boundary_loops": [
+      {
+        "$type": "BoundaryLoopV1",
+        "boundary_loop_id": {
+          "$id_type": "BoundaryLoopId",
+          "value": "fixture-boundary-loop:domain:0"
+        },
+        "kind": "OUTER",
+        "ordered_chain_use_ids": [
+          {
+            "$id_type": "ChainUseId",
+            "value": "use:source:use"
+          },
+          {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e1"
+          },
+          {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e2"
+          },
+          {
+            "$id_type": "ChainUseId",
+            "value": "fixture-boundary-use:domain:e3"
+          }
+        ],
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        }
+      }
+    ],
+    "chain_uses": [
+      {
+        "$type": "ChainUseV1",
+        "boundary_loop_id": {
+          "$id_type": "BoundaryLoopId",
+          "value": "fixture-boundary-loop:domain:0"
+        },
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e1"
+        },
+        "launch_locus": {
+          "$type": "LaunchLocusV1",
+          "boundary_constraint_id": {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e1"
+          },
+          "direction": "OWNER_INTERIOR",
+          "source_support_non_blocking": true
+        },
+        "orientation": "A_START_TO_END",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e1"
+        },
+        "roles": [
+          "DOMAIN_BOUNDARY",
+          "TOPOLOGICAL_BOUNDARY_USE"
+        ]
+      },
+      {
+        "$type": "ChainUseV1",
+        "boundary_loop_id": {
+          "$id_type": "BoundaryLoopId",
+          "value": "fixture-boundary-loop:domain:0"
+        },
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e2"
+        },
+        "launch_locus": {
+          "$type": "LaunchLocusV1",
+          "boundary_constraint_id": {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e2"
+          },
+          "direction": "OWNER_INTERIOR",
+          "source_support_non_blocking": true
+        },
+        "orientation": "A_START_TO_END",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e2"
+        },
+        "roles": [
+          "DOMAIN_BOUNDARY",
+          "TOPOLOGICAL_BOUNDARY_USE"
+        ]
+      },
+      {
+        "$type": "ChainUseV1",
+        "boundary_loop_id": {
+          "$id_type": "BoundaryLoopId",
+          "value": "fixture-boundary-loop:domain:0"
+        },
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "fixture-boundary-use:domain:e3"
+        },
+        "launch_locus": {
+          "$type": "LaunchLocusV1",
+          "boundary_constraint_id": {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e3"
+          },
+          "direction": "OWNER_INTERIOR",
+          "source_support_non_blocking": true
+        },
+        "orientation": "A_START_TO_END",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e3"
+        },
+        "roles": [
+          "DOMAIN_BOUNDARY",
+          "TOPOLOGICAL_BOUNDARY_USE"
+        ]
+      },
+      {
+        "$type": "ChainUseV1",
+        "boundary_loop_id": {
+          "$id_type": "BoundaryLoopId",
+          "value": "fixture-boundary-loop:domain:0"
+        },
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "use:source:use"
+        },
+        "launch_locus": {
+          "$type": "LaunchLocusV1",
+          "boundary_constraint_id": {
+            "$id_type": "BoundaryConstraintId",
+            "value": "launch:use:source:use"
+          },
+          "direction": "OWNER_INTERIOR",
+          "source_support_non_blocking": true
+        },
+        "orientation": "A_START_TO_END",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "chain:source"
+        },
+        "roles": [
+          "DECAL_SOURCE",
+          "DOMAIN_BOUNDARY",
+          "TOPOLOGICAL_BOUNDARY_USE"
+        ]
+      }
+    ],
+    "corner_relations": [],
+    "junction_relations": [],
+    "patch_domains": [
+      {
+        "$type": "PatchDomainV1",
+        "boundary_constraint_ids": [
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "domain-boundary:e0"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "domain-boundary:e1"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "domain-boundary:e2"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "domain-boundary:e3"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e1"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e2"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-boundary-launch:domain:e3"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "fixture-topological-boundary:domain:0"
+          },
+          {
+            "$id_type": "BoundaryConstraintId",
+            "value": "launch:use:source:use"
+          }
+        ],
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "sectors": [
+          {
+            "$type": "PatchSectorV1",
+            "analysis_proven": true,
+            "chain_use_id": {
+              "$id_type": "ChainUseId",
+              "value": "use:source:use"
+            },
+            "multiplicity_reason": {
+              "$id_type": "LawId",
+              "value": "owner-sector"
+            },
+            "owner_sector_id": {
+              "$id_type": "OwnerSectorId",
+              "value": "sector:use:source:use"
+            }
+          }
+        ],
+        "surface_regime": "PLANAR"
+      }
+    ],
+    "patches": [
+      {
+        "$type": "PatchDescriptorV1",
+        "context_tags": [],
+        "patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "shape_class": "MIX",
+        "surface_regime": "PLANAR"
+      }
+    ],
+    "physical_chains": [
+      {
+        "$type": "PhysicalChainV1",
+        "data_record_lineage": [],
+        "is_closed": false,
+        "kind": "PHYSICAL_DECAL_SOURCE",
+        "ordered_physical_edge_ids": [
+          {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e1"
+          }
+        ],
+        "ordered_source_vertex_ids": [
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v1"
+          },
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v2"
+          }
+        ],
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e1"
+        },
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "fixture-boundary-lineage:domain:e1"
+          }
+        ]
+      },
+      {
+        "$type": "PhysicalChainV1",
+        "data_record_lineage": [],
+        "is_closed": false,
+        "kind": "PHYSICAL_DECAL_SOURCE",
+        "ordered_physical_edge_ids": [
+          {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e2"
+          }
+        ],
+        "ordered_source_vertex_ids": [
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v2"
+          },
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v3"
+          }
+        ],
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e2"
+        },
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "fixture-boundary-lineage:domain:e2"
+          }
+        ]
+      },
+      {
+        "$type": "PhysicalChainV1",
+        "data_record_lineage": [],
+        "is_closed": false,
+        "kind": "PHYSICAL_DECAL_SOURCE",
+        "ordered_physical_edge_ids": [
+          {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e3"
+          }
+        ],
+        "ordered_source_vertex_ids": [
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v3"
+          },
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v0"
+          }
+        ],
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "fixture-boundary-chain:domain:e3"
+        },
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "fixture-boundary-lineage:domain:e3"
+          }
+        ]
+      },
+      {
+        "$type": "PhysicalChainV1",
+        "data_record_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "data-record:source"
+          }
+        ],
+        "is_closed": false,
+        "kind": "PHYSICAL_DECAL_SOURCE",
+        "ordered_physical_edge_ids": [
+          {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e0"
+          }
+        ],
+        "ordered_source_vertex_ids": [
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v0"
+          },
+          {
+            "$id_type": "SourceVertexId",
+            "value": "v1"
+          }
+        ],
+        "physical_chain_id": {
+          "$id_type": "PhysicalChainId",
+          "value": "chain:source"
+        },
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "lineage:source"
+          }
+        ]
+      }
+    ],
+    "reflex_angle_certificates": [],
+    "schema_version": "cftuv.envelope.analysis_snapshot.v1",
+    "source_revision": {
+      "$id_type": "SourceRevision",
+      "value": "straight-fixture"
+    },
+    "source_vertices": [
+      {
+        "$type": "SourceVertexV1",
+        "position": {
+          "$type": "LocalPoint3V1",
+          "x": 8.0,
+          "y": 4.0,
+          "z": 0.0
+        },
+        "vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v2"
+        }
+      },
+      {
+        "$type": "SourceVertexV1",
+        "position": {
+          "$type": "LocalPoint3V1",
+          "x": 8.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v1"
+        }
+      },
+      {
+        "$type": "SourceVertexV1",
+        "position": {
+          "$type": "LocalPoint3V1",
+          "x": 0.0,
+          "y": 4.0,
+          "z": 0.0
+        },
+        "vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v3"
+        }
+      },
+      {
+        "$type": "SourceVertexV1",
+        "position": {
+          "$type": "LocalPoint3V1",
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v0"
+        }
+      }
+    ],
+    "surface_ir": {
+      "$type": "PatchSurfaceIRV1",
+      "payload_mode": "FULL_HOST_SURFACE",
+      "schema_version": "cftuv.envelope.patch_surface_ir.v1",
+      "source_edges": [
+        {
+          "$type": "SourceEdgeV1",
+          "edge_id": {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e0"
+          },
+          "vertex_a_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v0"
+          },
+          "vertex_b_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v1"
+          }
+        },
+        {
+          "$type": "SourceEdgeV1",
+          "edge_id": {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e1"
+          },
+          "vertex_a_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v1"
+          },
+          "vertex_b_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v2"
+          }
+        },
+        {
+          "$type": "SourceEdgeV1",
+          "edge_id": {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e2"
+          },
+          "vertex_a_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v3"
+          },
+          "vertex_b_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v2"
+          }
+        },
+        {
+          "$type": "SourceEdgeV1",
+          "edge_id": {
+            "$id_type": "PhysicalEdgeId",
+            "value": "e3"
+          },
+          "vertex_a_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v0"
+          },
+          "vertex_b_id": {
+            "$id_type": "SourceVertexId",
+            "value": "v3"
+          }
+        }
+      ],
+      "source_faces": [
+        {
+          "$type": "SourceFaceV1",
+          "edge_cycle": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e0"
+            },
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e1"
+            },
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e2"
+            },
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e3"
+            }
+          ],
+          "face_id": {
+            "$id_type": "SourceFaceId",
+            "value": "face-0"
+          },
+          "patch_id": {
+            "$id_type": "PatchId",
+            "value": "patch"
+          },
+          "polygon_normal": {
+            "$type": "LocalVector3V1",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 1.0
+          },
+          "triangle_ids": [
+            {
+              "$id_type": "SurfaceTriangleId",
+              "value": "face-0-tri-0"
+            },
+            {
+              "$id_type": "SurfaceTriangleId",
+              "value": "face-0-tri-1"
+            }
+          ],
+          "vertex_cycle": [
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v0"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v1"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v2"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v3"
+            }
+          ]
+        }
+      ],
+      "source_revision": {
+        "$id_type": "SourceRevision",
+        "value": "straight-fixture"
+      },
+      "source_vertex_ids": [
+        {
+          "$id_type": "SourceVertexId",
+          "value": "v0"
+        },
+        {
+          "$id_type": "SourceVertexId",
+          "value": "v1"
+        },
+        {
+          "$id_type": "SourceVertexId",
+          "value": "v2"
+        },
+        {
+          "$id_type": "SourceVertexId",
+          "value": "v3"
+        }
+      ],
+      "surface_triangles": [
+        {
+          "$type": "SurfaceTriangleV1",
+          "physical_edge_ids": [
+            null,
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e2"
+            },
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e3"
+            }
+          ],
+          "source_face_id": {
+            "$id_type": "SourceFaceId",
+            "value": "face-0"
+          },
+          "triangle_id": {
+            "$id_type": "SurfaceTriangleId",
+            "value": "face-0-tri-1"
+          },
+          "triangle_normal": {
+            "$type": "LocalVector3V1",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 1.0
+          },
+          "vertex_ids": [
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v0"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v2"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v3"
+            }
+          ]
+        },
+        {
+          "$type": "SurfaceTriangleV1",
+          "physical_edge_ids": [
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e0"
+            },
+            {
+              "$id_type": "PhysicalEdgeId",
+              "value": "e1"
+            },
+            null
+          ],
+          "source_face_id": {
+            "$id_type": "SourceFaceId",
+            "value": "face-0"
+          },
+          "triangle_id": {
+            "$id_type": "SurfaceTriangleId",
+            "value": "face-0-tri-0"
+          },
+          "triangle_normal": {
+            "$type": "LocalVector3V1",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 1.0
+          },
+          "vertex_ids": [
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v0"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v1"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v2"
+            }
+          ]
+        }
+      ]
+    },
+    "surface_metric_descriptors": [
+      {
+        "$type": "RationalAffinePlanarMetricV2",
+        "chart_orientation": "COORDINATE_CCW_MATCHES_OWNER_PATCH",
+        "exact_basis_a": {
+          "$type": "ExactVector3V1",
+          "x": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 8
+          },
+          "y": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          },
+          "z": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          }
+        },
+        "exact_basis_b": {
+          "$type": "ExactVector3V1",
+          "x": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 8
+          },
+          "y": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 4
+          },
+          "z": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          }
+        },
+        "exact_gram_matrix": {
+          "$type": "ExactMatrix2V1",
+          "m00": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 64
+          },
+          "m01": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 64
+          },
+          "m10": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 64
+          },
+          "m11": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 80
+          }
+        },
+        "exact_inverse_gram_matrix": {
+          "$type": "ExactMatrix2V1",
+          "m00": {
+            "$type": "ExactRationalV1",
+            "denominator": 64,
+            "numerator": 5
+          },
+          "m01": {
+            "$type": "ExactRationalV1",
+            "denominator": 16,
+            "numerator": -1
+          },
+          "m10": {
+            "$type": "ExactRationalV1",
+            "denominator": 16,
+            "numerator": -1
+          },
+          "m11": {
+            "$type": "ExactRationalV1",
+            "denominator": 16,
+            "numerator": 1
+          }
+        },
+        "exact_origin": {
+          "$type": "ExactPoint3V1",
+          "x": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          },
+          "y": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          },
+          "z": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 0
+          }
+        },
+        "exact_source_vertex_coordinates": [
+          {
+            "$type": "ExactSourceVertexCoordinateV2",
+            "domain_coordinate": {
+              "$type": "ExactPoint2V1",
+              "x": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": -1
+              },
+              "y": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 1
+              }
+            },
+            "source_vertex_id": {
+              "$id_type": "SourceVertexId",
+              "value": "v3"
+            }
+          },
+          {
+            "$type": "ExactSourceVertexCoordinateV2",
+            "domain_coordinate": {
+              "$type": "ExactPoint2V1",
+              "x": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 0
+              },
+              "y": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 0
+              }
+            },
+            "source_vertex_id": {
+              "$id_type": "SourceVertexId",
+              "value": "v0"
+            }
+          },
+          {
+            "$type": "ExactSourceVertexCoordinateV2",
+            "domain_coordinate": {
+              "$type": "ExactPoint2V1",
+              "x": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 0
+              },
+              "y": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 1
+              }
+            },
+            "source_vertex_id": {
+              "$id_type": "SourceVertexId",
+              "value": "v2"
+            }
+          },
+          {
+            "$type": "ExactSourceVertexCoordinateV2",
+            "domain_coordinate": {
+              "$type": "ExactPoint2V1",
+              "x": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 1
+              },
+              "y": {
+                "$type": "ExactRationalV1",
+                "denominator": 1,
+                "numerator": 0
+              }
+            },
+            "source_vertex_id": {
+              "$id_type": "SourceVertexId",
+              "value": "v1"
+            }
+          }
+        ],
+        "frame_selection_law": "CANONICAL_SOURCE_VERTEX_BASIS_V1",
+        "grid_certificate": {
+          "$type": "IntegerGridCertificateV1",
+          "author_angular_error": {
+            "$type": "ExactRationalV1",
+            "denominator": 1000000,
+            "numerator": 7
+          },
+          "decal_detail": {
+            "$type": "ExactRationalV1",
+            "denominator": 100,
+            "numerator": 1
+          },
+          "intended_right_corners": 0,
+          "magnitude_bound": 25,
+          "patch_extent": {
+            "$type": "ExactRationalV1",
+            "denominator": 1,
+            "numerator": 8
+          },
+          "restored_right_corners": 0,
+          "scale_trials": [
+            {
+              "$type": "GridScaleTrialV1",
+              "outcome": "RELATIONS_RESTORED",
+              "restored_right_corners": 0,
+              "scale": 8192,
+              "step": {
+                "$type": "ExactRationalV1",
+                "denominator": 8192,
+                "numerator": 1
+              }
+            }
+          ],
+          "search_order": "FINEST_ADMISSIBLE_FIRST_V1",
+          "snapping_law": "SOURCE_ONLY_GRID_SNAP_V1",
+          "source_scale": 8192,
+          "window_lower_bound": {
+            "$type": "ExactRationalV1",
+            "denominator": 62500,
+            "numerator": 7
+          },
+          "window_outcome": "WINDOW_AVAILABLE",
+          "window_step": {
+            "$type": "ExactRationalV1",
+            "denominator": 8192,
+            "numerator": 1
+          },
+          "window_upper_bound": {
+            "$type": "ExactRationalV1",
+            "denominator": 100,
+            "numerator": 1
+          }
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "planarity_certificate": {
+          "$type": "ExactSourcePlaneCertificateV1",
+          "admission_law": "EXACT_SOURCE_PLANE_V1",
+          "certificate_id": {
+            "$id_type": "PlanarityCertificateId",
+            "value": "exact-source-plane:c5312f300b1128d47afd5dbd"
+          },
+          "exact": true,
+          "exact_plane_normal": {
+            "$type": "ExactVector3V1",
+            "x": {
+              "$type": "ExactRationalV1",
+              "denominator": 1,
+              "numerator": 0
+            },
+            "y": {
+              "$type": "ExactRationalV1",
+              "denominator": 1,
+              "numerator": 0
+            },
+            "z": {
+              "$type": "ExactRationalV1",
+              "denominator": 1,
+              "numerator": 1
+            }
+          },
+          "patch_domain_id": {
+            "$id_type": "PatchDomainId",
+            "value": "domain"
+          },
+          "reconstruction_law": "O_PLUS_U_A_PLUS_V_B_V1",
+          "source_vertex_ids": [
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v0"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v1"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v2"
+            },
+            {
+              "$id_type": "SourceVertexId",
+              "value": "v3"
+            }
+          ]
+        },
+        "reference_metric_id": {
+          "$id_type": "ReferenceMetricId",
+          "value": "reference-metric:2934204f3e1dbc34802ab7f6"
+        },
+        "source_lineage": [],
+        "source_revision": {
+          "$id_type": "SourceRevision",
+          "value": "straight-fixture"
+        }
+      }
+    ],
+    "terminal_relations": [
+      {
+        "$type": "TerminalRelationV1",
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "use:source:use"
+        },
+        "endpoint_role": "START",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "owner_sector_id": {
+          "$id_type": "OwnerSectorId",
+          "value": "sector:use:source:use"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "relation_kind": "PHYSICAL_CHAIN_ENDPOINT",
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "lineage:source"
+          }
+        ],
+        "source_vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v0"
+        },
+        "terminal_relation_id": {
+          "$id_type": "TerminalRelationId",
+          "value": "terminal:use:source:use:START"
+        }
+      },
+      {
+        "$type": "TerminalRelationV1",
+        "chain_use_id": {
+          "$id_type": "ChainUseId",
+          "value": "use:source:use"
+        },
+        "endpoint_role": "END",
+        "owner_patch_id": {
+          "$id_type": "PatchId",
+          "value": "patch"
+        },
+        "owner_sector_id": {
+          "$id_type": "OwnerSectorId",
+          "value": "sector:use:source:use"
+        },
+        "patch_domain_id": {
+          "$id_type": "PatchDomainId",
+          "value": "domain"
+        },
+        "relation_kind": "PHYSICAL_CHAIN_ENDPOINT",
+        "source_lineage": [
+          {
+            "$id_type": "LineageId",
+            "value": "lineage:source"
+          }
+        ],
+        "source_vertex_id": {
+          "$id_type": "SourceVertexId",
+          "value": "v1"
+        },
+        "terminal_relation_id": {
+          "$id_type": "TerminalRelationId",
+          "value": "terminal:use:source:use:END"
+        }
+      }
+    ]
+  }
+}
