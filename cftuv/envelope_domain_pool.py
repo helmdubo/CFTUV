@@ -635,7 +635,7 @@ def _packed_cold_reply(task: DomainTaskV1, result: DomainTaskResultV1) -> Domain
 
 def _reply_frame(task_id: int, result: DomainTaskResultV1) -> bytes:
     try:
-        if result.prepared_blob is None:
+        if not isinstance(result, DomainTaskResultV1) or result.prepared_blob is None:
             return encode_frame(result)
         payload = cold_reply_payload(slots_dumps(result))
         return FRAME_HEADER.pack(len(payload)) + payload
