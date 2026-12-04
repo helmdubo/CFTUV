@@ -88,6 +88,7 @@ from .envelope_gc_pause import freeze_loaded_worker, gc_paused
 from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, resolve_density_backend, settle_stage_orders
 from .envelope_pool_affinity import AFFINITY_NOT_EVALUATED, apply_worker_affinity
 from .envelope_slots_pickle import dumps as slots_dumps
+from .envelope_cold_reply import cold_reply_payload
 from .envelope_pool_placement import plan_first_round, plan_resident_round, other_worker_holds
 from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, blob_key
 
@@ -634,7 +635,10 @@ def _packed_cold_reply(task: DomainTaskV1, result: DomainTaskResultV1) -> Domain
 
 def _reply_frame(task_id: int, result: DomainTaskResultV1) -> bytes:
     try:
-        return encode_frame(result)
+        if result.prepared_blob is None:
+            return encode_frame(result)
+        payload = cold_reply_payload(slots_dumps(result))
+        return FRAME_HEADER.pack(len(payload)) + payload
     except Exception:  # noqa: BLE001 - непиклящийся ответ тоже названный отказ
         return encode_frame(
             DomainTaskResultV1(task_id, error=traceback.format_exc())

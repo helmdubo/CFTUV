@@ -69,6 +69,26 @@ LAST_LINE = 'importlib.import_module(spec["package"] + ".envelope_domain_pool").
 
 
 @pytest.fixture(autouse=True)
+def test_cold_reply_transport_preserves_raw_pickle_and_checks_boundaries():
+    import zlib
+    from cftuv.envelope_cold_reply import cold_reply_payload, _unpack_cold_reply
+
+    ordinary = pickle.dumps({"width": 0.25})
+    assert cold_reply_payload(ordinary) is ordinary
+    receipt = {"canonical": b"snapshot" * 8192}
+    payload = pickle.dumps(receipt, protocol=5)
+    packed = cold_reply_payload(payload)
+    assert len(packed) < len(payload) // 8
+    assert pickle.loads(packed) == receipt
+    encoded = zlib.compress(payload)
+    for wrong_size, wrong_stream in ((len(payload) - 1, encoded), (len(payload) + 1, encoded),
+                                     (len(payload), encoded[:-1]), (len(payload), encoded + b"trailing")):
+        with pytest.raises(ValueError, match="COLD_REPLY_DECODE_INVALID"):
+            _unpack_cold_reply(wrong_size, wrong_stream)
+    with pytest.raises(ValueError, match="COLD_REPLY_DECODE_SIZE"):
+        _unpack_cold_reply(2**31, encoded)
+
+
 def _no_pool_outlives_the_test():
     yield
     shutdown_domain_pool()
