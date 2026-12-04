@@ -487,6 +487,7 @@ class BackendSummaryV1:
     stages: tuple
     cached: int = 0
     embedding_memo_hits: int = 0
+    native_source_plans: int = 0
 
     def stage(self, name: str) -> StageTallyV1:
         return next(item for item in self.stages if item.stage == name)
@@ -532,7 +533,7 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
         )
     counts = {name: {"native": 0, "python": 0, "not_reached": 0} for name, _label in STAGES}
     patches = {name: {} for name, _label in STAGES}
-    cached = memo_hits = 0
+    cached = memo_hits = source_plans = 0
     for item in results:
         record = getattr(item, "backend_record", None)
         fresh = item.placement != PLACEMENT_CACHED
@@ -540,6 +541,8 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
         if record is None:
             continue
         memo_hits += record.embedding_cache_hits
+        if fresh:
+            source_plans += record.domain_plan_native_calls
         views = {
             "coverage_clip": (record.ran, record.outcomes) if fresh else ("", ()),
             "skeleton": (record.skeleton_ran, record.skeleton_outcomes) if fresh else ("", ()),
@@ -571,7 +574,7 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
         StageTallyV1(name, getattr(orders, name), counts[name]["native"], counts[name]["python"], _outcome_list(patches[name]), counts[name]["not_reached"])
         for name, _label in STAGES
     )
-    return BackendSummaryV1(tallies, cached, memo_hits if orders.snap_embedding == KERNEL_BACKEND_NATIVE else 0)
+    return BackendSummaryV1(tallies, cached, memo_hits if orders.snap_embedding == KERNEL_BACKEND_NATIVE else 0, source_plans)
 
 
 def _patch_list(patches) -> str:
@@ -625,6 +628,8 @@ def backend_text(summary: BackendSummaryV1) -> str:
     segments = _tally_segments(summary, reasons=True)
     if summary.embedding_memo_hits:
         segments.append(f"embedding memo {summary.embedding_memo_hits}")
+    if summary.native_source_plans:
+        segments.append(f"native source plans {summary.native_source_plans}")
     if summary.cached:
         segments.append(f"cached {summary.cached}")
     return " | ".join(segments)

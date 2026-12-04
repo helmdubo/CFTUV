@@ -188,7 +188,7 @@ def _press(*, topology_available=True):
     domain_results = _computed(runs[0])
     assert domain_results and all(
         item.outcome in {"NATIVE_UNAVAILABLE", "NATIVE_PORT_STALE"} and item.batch is None
-        and "build_domain_topology_v1" in item.detail for item in domain_results
+        and "compile_domain_sources_v1" in item.detail for item in domain_results
     ), [(item.outcome, item.detail) for item in domain_results]
     return runs[0], printed.getvalue(), None
 
@@ -219,6 +219,7 @@ def _run_the_default_press_is_native_on_every_stage_names_the_executor_and_gives
         _every_stage(run, "NATIVE")
         records = [item.backend_record for item in _computed(run)]
         assert records and all(record.domain_topology_native_calls == 1 for record in records)
+        assert all(record.domain_plan_native_calls == 1 for record in records)
         assert BACKEND_LINE in printed and ", domain topology " in printed, printed
         print("DEFAULT_WITH_WHEEL:", status.version, status.build_id[:10])
 

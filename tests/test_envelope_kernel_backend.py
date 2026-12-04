@@ -160,11 +160,12 @@ def test_the_default_press_is_the_native_press_and_names_who_computed_while_an_e
     assert len(default.results) == ROW
     for item in default.results:
         assert item.outcome == "NATIVE_UNAVAILABLE" and item.batch is None
-        assert "build_domain_topology_v1" in item.detail
+        assert "compile_domain_sources_v1" in item.detail
         record = item.backend_record
         assert record.domain_topology_native_calls == 0
+        assert record.domain_plan_native_calls == 0
         assert [entry[:3] for entry in record.domain_topology_refusals] == [
-            ("NATIVE_UNAVAILABLE", "build_domain_topology_v1", 1)
+            ("NATIVE_UNAVAILABLE", "compile_domain_sources_v1", 1)
         ]
     # явный `PYTHON`: записи нет, строки журнала нет, в строке панели бэкенда нет
     assert all(item.backend_record is None for item in python.results)
@@ -173,13 +174,17 @@ def test_the_default_press_is_the_native_press_and_names_who_computed_while_an_e
     assert "native:" not in production.production_timing_text(python) and "python:" not in production.production_timing_text(python)
 
 
-def test_an_older_wheel_refuses_unavailable_topology_before_materialization(row):
-    _fake_native()
+def test_topology_only_wheel_refuses_missing_source_compilation_before_materialization(row):
+    _fake_native(
+        native_status=lambda: {"domain_topology": "available"},
+        build_domain_topology_v1=lambda _request: pytest.fail("topology ran before plan compilation"),
+    )
+    assert not kernel_backend.native_status().domain_topology_available
     run = _run(row)
     assert len(run.results) == ROW
     for item in run.results:
         assert item.outcome == "NATIVE_UNAVAILABLE" and item.batch is None
-        assert "installed native wheel lacks build_domain_topology_v1" in item.detail
+        assert "installed native wheel lacks compile_domain_sources_v1" in item.detail
 
 
 def test_the_installed_topology_builds_the_same_domains_as_the_reference(row, monkeypatch):
@@ -193,6 +198,19 @@ def test_the_installed_topology_builds_the_same_domains_as_the_reference(row, mo
     assert _projection(native) == _projection(reference)
     assert len(native.results) == ROW
     assert all(item.backend_record.domain_topology_native_calls == 1 for item in native.results)
+    assert all(item.backend_record.domain_plan_native_calls == 1 for item in native.results)
+    assert f"native source plans {ROW}" in " ".join(host_backend.backend_console_lines(native.results, "NATIVE"))
+
+
+def test_structural_only_compiler_is_rejected_before_angular_profile_selection(row):
+    _fake_native(
+        native_status=lambda: {"domain_topology": "available"},
+        compile_domain_sources_v1=lambda _request: pytest.fail("incompatible compiler was invoked"),
+    )
+    assert not kernel_backend.native_status().domain_topology_available
+    result = _run(row)
+    assert len(result.results) == ROW
+    assert all(item.outcome == "NATIVE_PORT_STALE" and item.batch is None for item in result.results)
 
 
 @pytest.mark.parametrize("name", ["PYTHON", "NATIVE"])
@@ -847,6 +865,8 @@ def test_the_status_line_lists_the_stages_available_natively_for_either_position
     assert line("PYTHON", status(embedding="unavailable", skeleton="unavailable", effective_alpha="unavailable", materialize_w1="unavailable", snapshot_check="unavailable", frame="unavailable", density="unavailable", chain_station="unavailable", domain_topology="unavailable")) == ("Python for all stages; native ready: coverage/clip", "INFO")
     # настоящее состояние ядра в процессе: подставное колесо со всеми семью операциями
     _fake_native(
+        DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA,
+        compile_domain_sources_v1=lambda _request: pytest.fail("checking availability must not build a plan"),
         native_status=lambda: {
             "coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "density": "available", "chain_station": "available", "domain_topology": "available",
         }

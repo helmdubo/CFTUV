@@ -1,20 +1,12 @@
 """Выбор бэкенда вычисления ядра: Python-эталон (умолчание) либо нативное ядро `cftuv_native`.
 
-ЕДИНСТВЕННЫЙ ИМПОРТЁР `cftuv_native`: правило в `tests/test_architecture.py`. Остальной код (ядро, хост, инструменты) видит
-нативное ядро только через этот модуль.
+Единственный импортёр `cftuv_native` по правилу `tests/test_architecture.py`.
+Штатный NATIVE требует бинарные операции компиляции источников и построения топологии PatchDomain.
+Счётчики плана и геометрии, а также отдельно выбранного скелета хранятся в `BackendRecordV1`.
 
-Главный переключатель заказывает покрытие, резку и топологию PatchDomain. При NATIVE построение топологии обязательно требует соответствующей операции в бинарнике.
+Ключ кэша хоста включает backend_identity с отпечатком бинарника и Python-обвязки. Новая сборка получает собственный кэш.
 
-Скелет отдельно выбирает `skeleton_backend`; его счёты и диагностика лежат в `BackendRecordV1.skeleton_*`.
-
-БЭКЕНД — НЕ ПОЛИТИКА ЗАПРОСА. Ответ побитово один, каким бы бэкендом ни считали (иначе нативное ядро неверно, и это находит
-сверка, а не выбор). Но бэкенд входит в идентичность исполнения: ключи кэшей хоста несут `backend_identity`
-(`NATIVE:<native_build_id()>`: содержательный отпечаток нативного кода и шима, а не номер версии колеса), чтобы результат
-одного бэкенда не подменял результат другого, пересобранное колесо не читало память прежнего и сверка двух бэкендов
-не читала память друг друга.
-
-ТИХОГО ОТКАТА НЕТ. Нативное ядро заказано, а считать им нельзя, — домен считает эталон, и это ЗАПИСАНО в журнал домена
-(`BackendLedgerV1` -> `BackendRecordV1`) именем причины (`BackendOutcomeV1`):
+BackendRecordV1 хранит причины отката и отказа по каждой операции.
 
 * `NATIVE_UNAVAILABLE` — `cftuv_native` не импортируется (колесо не установлено, чужой интерпретатор воркера, сломанное
   расширение) либо не даёт того, что хост требует от него (`_REQUIRED`: `NATIVE_REFUSALS`, `native_build_id`, ...); текст причины лежит в записи;
@@ -72,6 +64,8 @@ from operator import attrgetter
 COVERAGE = "coverage"
 CLIP = "clip"
 DOMAIN_TOPOLOGY = "build_domain_topology_v1"
+DOMAIN_PLAN = "compile_domain_sources_v1"
+DOMAIN_PLAN_SCHEMA = 2
 #: Третья целая операция: `wavefront.skeleton.build_skeleton` (стадия SKELETON подготовки; своя настройка, см. `use_backend`).
 SKELETON = "skeleton"
 EMBEDDING = "snap_embedding"
@@ -304,6 +298,8 @@ def native_status() -> NativeStatusV1:
         return NativeStatusV1(UNAVAILABLE, UNAVAILABLE, "", detail)
     try:
         raw = dict(module.native_status())
+        if not callable(getattr(module, DOMAIN_PLAN, None)) or getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
+            raw["domain_topology"] = UNAVAILABLE
         version = str(module.native_version()) if hasattr(module, "native_version") else ""
         build_id = str(module.native_build_id())
     except Exception as exc:  # noqa: BLE001 - статус, который не удалось снять, назван, а не брошен
@@ -411,6 +407,7 @@ class BackendRecordV1:
     domain_topology_requested: str = field(default=KernelBackendV1.PYTHON.value, kw_only=True)
     domain_topology_native_calls: int = field(default=0, kw_only=True)
     domain_topology_refusals: tuple = field(default=(), kw_only=True)
+    domain_plan_native_calls: int = field(default=0, kw_only=True)
 
     @property
     def ran(self) -> str:
@@ -602,6 +599,7 @@ class BackendRecordV1:
             chain_station_fallbacks=_merged_fallbacks(self.chain_station_fallbacks, other.chain_station_fallbacks),
             domain_topology_requested=self.domain_topology_requested,
             domain_topology_native_calls=self.domain_topology_native_calls + other.domain_topology_native_calls,
+            domain_plan_native_calls=self.domain_plan_native_calls + other.domain_plan_native_calls,
             domain_topology_refusals=_merged_fallbacks(self.domain_topology_refusals, other.domain_topology_refusals),
         )
 
@@ -609,6 +607,7 @@ class BackendRecordV1:
         return {
             "domain_topology_requested": self.domain_topology_requested,
             "domain_topology_native_calls": self.domain_topology_native_calls,
+            "domain_plan_native_calls": self.domain_plan_native_calls,
             "domain_topology_refusals": [list(item) for item in self.domain_topology_refusals],
             "requested": self.requested,
             "ran": self.ran,
@@ -688,6 +687,7 @@ def _backend_record_setstate(self, state) -> None:
     # Persisted preparation records from before the topology port have no topology calls.
     object.__setattr__(self, "domain_topology_requested", KernelBackendV1.PYTHON.value)
     object.__setattr__(self, "domain_topology_native_calls", 0)
+    object.__setattr__(self, "domain_plan_native_calls", 0)
     object.__setattr__(self, "domain_topology_refusals", ())
     for name, value in zip(_BACKEND_RECORD_FIELDS, state):
         object.__setattr__(self, name, value)
@@ -856,7 +856,8 @@ class BackendLedgerV1:
             chain_station_fallbacks=fallbacks((CHAIN_STATION,)),
             domain_topology_requested=self.domain_topology_requested,
             domain_topology_native_calls=self.native.get(DOMAIN_TOPOLOGY, 0),
-            domain_topology_refusals=fallbacks((DOMAIN_TOPOLOGY,)),
+            domain_plan_native_calls=self.native.get(DOMAIN_PLAN, 0),
+            domain_topology_refusals=fallbacks((DOMAIN_PLAN, DOMAIN_TOPOLOGY)),
         )
 
 
@@ -1698,15 +1699,17 @@ def domain_topology_is_native() -> bool:
     return ledger is not None and ledger.domain_topology_requested == KernelBackendV1.NATIVE.value
 
 
-def domain_topology_compute(request: bytes) -> bytes:
-    """Run the binary's topology operation or refuse the domain with the recorded reason."""
+def _required_domain_operation(operation: str, request: bytes) -> bytes:
+    """Run a mandatory operation and retain its name on the preparation receipt."""
 
     ledger = _SCOPE.get()
     module, detail = _native()
-    function = getattr(module, DOMAIN_TOPOLOGY, None)
+    function = getattr(module, operation, None)
     if function is None:
         outcome = BackendOutcomeV1.NATIVE_UNAVAILABLE
-        detail = detail or f"installed native wheel lacks {DOMAIN_TOPOLOGY}"
+        detail = detail or f"installed native wheel lacks {operation}"
+    elif operation == DOMAIN_PLAN and getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
+        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, f"expected domain source plan schema {DOMAIN_PLAN_SCHEMA}"
     else:
         try:
             response = function(request)
@@ -1715,10 +1718,18 @@ def domain_topology_compute(request: bytes) -> bytes:
         except (ValueError, RuntimeError) as exc:
             outcome, detail = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
         else:
-            ledger.note_native(DOMAIN_TOPOLOGY)
+            ledger.note_native(operation)
             return response
-    ledger.note_refusal(DOMAIN_TOPOLOGY, outcome, detail)
-    raise NativeDomainRefused(outcome, f"{DOMAIN_TOPOLOGY}: {detail}")
+    ledger.note_refusal(operation, outcome, detail)
+    raise NativeDomainRefused(outcome, f"{operation}: {detail}")
+
+
+def domain_topology_compute(request: bytes) -> bytes:
+    return _required_domain_operation(DOMAIN_TOPOLOGY, request)
+
+
+def domain_plan_compute(request: bytes) -> bytes:
+    return _required_domain_operation(DOMAIN_PLAN, request)
 
 
 def mesh_assembly_compute(operation: str, *arguments) -> tuple:
