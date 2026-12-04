@@ -6,6 +6,7 @@ from dataclasses import replace
 from fractions import Fraction
 from functools import cached_property
 
+from .. import backend
 from .bridge import BridgeOutcome, BridgeReportV1, VertexFanLawV1, bridge_arrival_laws
 from .polygon import FanSupportV1, LoopV1, PolygonV1, VertexFanV1
 
@@ -105,3 +106,27 @@ def reference_region_bridge(region, reading, lattice, binding_residual, clock, c
     report = replace(bound_report, snap_residual=_max_snap_residual(binding_residual, bound_report.snap_residual))
     clock.add("BRIDGE", started)
     return report, None
+
+
+def retry_face_operand(owner, report, clock):
+    started = time.perf_counter()
+    handle = backend.retry_face_operand(owner, report)
+    if handle.exact:
+        clock.add("FACES_REFERENCE_INPUT", started)
+        return handle
+    refusal = json.loads(handle.response())
+    clock.add(f"FACES_REFERENCE_INPUT_DECLINED: {refusal['detail']}", started)
+    return None
+
+
+def finish_region(prepared, skeleton, partition, crowded_chains=None, face_spec_ids=None):
+    """Bind source specs to the exact partition whose face order Rust certified."""
+    return replace(
+        prepared,
+        skeleton=skeleton,
+        partition=partition,
+        skeleton_outcome=skeleton.outcome,
+        face_outcome=None if partition is None else partition.outcome,
+        crowded_chains=crowded_chains,
+        _face_owners=None if face_spec_ids is None else (partition, face_spec_ids),
+    )

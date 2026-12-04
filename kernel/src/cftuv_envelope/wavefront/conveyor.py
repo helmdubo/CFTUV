@@ -145,7 +145,7 @@ from .faces import (
     FacePartitionV1,
     build_faces_traced,
 )
-from .region_preparation import native_region_bridge, reference_region_bridge
+from .region_preparation import finish_region, native_region_bridge, reference_region_bridge, retry_face_operand
 from .skeleton import SkeletonOutcome, SkeletonV1
 from .sqrt_sum import SqrtSumV1
 
@@ -321,6 +321,12 @@ class PreparedRegionV1:
     # входит в отпечатки равенства ответа целиком, и новое поле сдвинуло бы их у
     # всех доменов ради одного. `None` — сборка граней не доходила.
     crowded_chains: CrowdedChainsV1 | None = None
+    _face_owners: tuple[FacePartitionV1, tuple[str, ...]] | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def face_spec_ids(self) -> tuple[str, ...] | None:
+        binding = getattr(self, "_face_owners", None)
+        return binding[1] if binding is not None and binding[0] is self.partition else None
 
     @property
     def is_exact(self) -> bool:
@@ -1141,6 +1147,7 @@ def _prepare_region(
 
     owner = getattr(region, "native_region_owner", None)
     native = None
+    face_operand = None
     if owner is not None and not (creeping_walls or hole_channels):
         native = native_region_bridge(owner, reading, lattice, binding_residual, clock)
     if native is None:
@@ -1153,16 +1160,23 @@ def _prepare_region(
             return None, issue
         polygon = report.polygon
         region_id = region.region_id
+        if owner is not None and polygon is not None:
+            face_operand = retry_face_operand(owner, report, clock)
     else:
-        polygon = native.handle
+        face_operand = native.handle
+        polygon = face_operand
         region_id = region.native_region_id
 
+    if face_operand is not None:
+        face_operand.request_faces()
     skeleton = None
     if polygon is not None:
         started = time.perf_counter()
         skeleton = backend.skeleton_compute(
-            polygon, work_budget=work_budget, dense_hydration=dense_hydration,
-            reference_polygon=(lambda: native.report.polygon) if native is not None else None,
+            face_operand if face_operand is not None else polygon,
+            work_budget=work_budget, dense_hydration=dense_hydration,
+            reference_polygon=(lambda: native.report.polygon if native is not None else report.polygon)
+            if face_operand is not None else None,
         )
         clock.add("SKELETON", started)
     if native is not None:
@@ -1186,38 +1200,20 @@ def _prepare_region(
     if skeleton is None:
         return prepared, None
     if skeleton.outcome is not SkeletonOutcome.EXACT:
-        return _with_skeleton(prepared, skeleton, None), None
+        return finish_region(prepared, skeleton, None), None
 
     started = time.perf_counter()
-    partition, crowded = build_faces_traced(
-        report.polygon, skeleton, work_budget
-    )
+    if face_operand is not None:
+        result = face_operand.face_result(work_budget)
+        if result is not None:
+            partition, crowded, spec_ids = result
+            clock.add("FACES_NATIVE", started)
+            return finish_region(prepared, skeleton, partition, crowded, spec_ids), None
+        clock.add(f"FACES_REFERENCE_REQUIRED: {face_operand.face_status}", started)
+        started = time.perf_counter()
+    partition, crowded = build_faces_traced(report.polygon, skeleton, work_budget)
     clock.add("FACES", started)
-    partition = drop_wall_faces(partition, report)  # WALL_CREEP_V1: доля ползущих стен ничья
-    return _with_skeleton(prepared, skeleton, partition, crowded), None
-
-
-def _with_skeleton(
-    prepared: PreparedRegionV1,
-    skeleton: SkeletonV1,
-    partition: FacePartitionV1 | None,
-    crowded_chains: CrowdedChainsV1 | None = None,
-) -> PreparedRegionV1:
-    return PreparedRegionV1(
-        region_id=prepared.region_id,
-        bridge=prepared.bridge,
-        skeleton=skeleton,
-        partition=partition,
-        bridge_outcome=prepared.bridge_outcome,
-        skeleton_outcome=skeleton.outcome,
-        face_outcome=None if partition is None else partition.outcome,
-        owner_by_edge=prepared.owner_by_edge,
-        wall_spans=prepared.wall_spans,
-        wall_edge_count=prepared.wall_edge_count,
-        ambiguous_owner_spans=prepared.ambiguous_owner_spans,
-        degraded_miter_corners=prepared.degraded_miter_corners,
-        crowded_chains=crowded_chains,
-    )
+    return finish_region(prepared, skeleton, drop_wall_faces(partition, report), crowded), None
 
 
 def _preparation_outcome(
@@ -1348,8 +1344,8 @@ def _preparation_counters(
         (
             "CONVEYOR_SKELETON_NODES",
             sum(
-                0 if item.skeleton is None else len(item.skeleton.nodes)
-                for item in regions
+                (skeleton.node_count if hasattr(skeleton, "node_count") else len(skeleton.nodes))
+                for item in regions if (skeleton := item.skeleton) is not None
             ),
         ),
         (
@@ -1700,22 +1696,25 @@ def _region_coverage(
     work_budget: ExactWorkBudgetV1 | None = None,
     store: dict | None = None,
 ) -> ConveyorRegionCoverageV1:
-    owner_names = dict(region.owner_by_edge)
     # Цена покрытия региона - функция региона и alpha, а не процесса: память канонизации внутри холодная (как после сброса на границе
     # домена у хоста), память вызывающего возвращается нетронутой.
     with isolated_factorization_memory():
         covered = backend.covered_at(region.partition, lattice_alpha, work_budget, store)
+    spec_ids = getattr(region, "face_spec_ids", None)
+    if spec_ids is None:
+        owner_names = dict(region.owner_by_edge)
+        spec_ids = tuple(owner_names.get(face.owner, "") for face in covered.faces)
+    elif not covered.faces:
+        spec_ids = ()
     faces = tuple(
         ConveyorFaceCoverageV1(
             region_id=region.region_id,
             owner=face.owner,
-            envelope_spec_id=owner_names.get(face.owner, ""),
-            envelope_instance_id=instance_ids.get(
-                owner_names.get(face.owner, "")
-            ),
+            envelope_spec_id=spec_id,
+            envelope_instance_id=instance_ids.get(spec_id),
             doubled_area=face.doubled_area,
         )
-        for face in covered.faces
+        for face, spec_id in zip(covered.faces, spec_ids, strict=True)
     )
     return ConveyorRegionCoverageV1(
         region_id=region.region_id,

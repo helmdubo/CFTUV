@@ -3,6 +3,7 @@
 use cftuv_core::{
     num::{from_sign_le_bytes, UBig},
     rat::Rat,
+    sqrt_sum::SqrtSum,
 };
 use cftuv_skeleton::polygon::{FanSupport, Loop, Point, Polygon, VertexFan, COORDINATE_LIMIT};
 use num_bigint::{BigInt, Sign};
@@ -42,8 +43,12 @@ struct Fan {
 pub struct RegionBridge {
     pub polygon: Polygon,
     owners: BTreeMap<Vec<i64>, String>,
-    ambiguous: BTreeSet<Vec<i64>>,
     walls: BTreeSet<Vec<i64>>,
+    diagnostics: Option<BridgeDiagnostics>,
+}
+
+struct BridgeDiagnostics {
+    ambiguous: BTreeSet<Vec<i64>>,
     matched: usize,
     weighted: usize,
     span_resolved: usize,
@@ -85,10 +90,44 @@ fn speed_text(v: &Rat) -> String {
 }
 
 impl RegionBridge {
+    /// The source spec already resolved by the domain bridge, including fan fronts.
+    pub fn owner_spec(&self, edge: &[i64]) -> Option<&str> {
+        self.owners.get(edge).map(String::as_str)
+    }
+
+    /// A corrected polygon from the wall or hole resolver already has a complete bridge report.
+    pub fn for_retry(
+        polygon: Polygon,
+        owners: BTreeMap<Vec<i64>, String>,
+        walls: BTreeSet<Vec<i64>>,
+    ) -> Self {
+        Self {
+            polygon,
+            owners,
+            walls,
+            diagnostics: None,
+        }
+    }
+
+    pub fn drop_creeping_faces(&self, result: &mut cftuv_skeleton::faces::Faces) {
+        if self.diagnostics.is_none() && !self.walls.is_empty() {
+            result
+                .faces
+                .retain(|face| !self.walls.contains(&face.owner));
+            result.doubled_area = result
+                .faces
+                .iter()
+                .fold(SqrtSum::zero(), |total, face| total.add(&face.doubled_area));
+        }
+    }
+
     pub fn fan_count(&self) -> usize {
         self.polygon.fans.iter().map(|f| f.supports.len()).sum()
     }
     pub fn response(&self) -> Vec<u8> {
+        let Some(diag) = &self.diagnostics else {
+            return br#"{"outcome":"REFERENCE_BRIDGE_INPUT","detail":"diagnostics belong to the supplied bridge report"}"#.to_vec();
+        };
         let loops: Vec<_> = self.polygon.loops.iter().map(|l| &l.points).collect();
         let speeds: Vec<Vec<_>> = self
             .polygon
@@ -111,9 +150,9 @@ impl RegionBridge {
             })
             .collect();
         serde_json::to_vec(&json!({"outcome":"EXACT","loops":loops,"speeds":speeds,"fans":fans,
-            "owners":self.owners.iter().collect::<Vec<_>>(),"ambiguous":self.ambiguous,"walls":self.walls,
-            "edge_count":self.polygon.vertex_count(),"matched_edge_count":self.matched,"weighted_edge_count":self.weighted,
-            "span_resolved_edge_count":self.span_resolved,"fan_edge_count":self.fan_count(),"residual":self.residual.to_string()}))
+            "owners":self.owners.iter().collect::<Vec<_>>(),"ambiguous":diag.ambiguous,"walls":self.walls,
+            "edge_count":self.polygon.vertex_count(),"matched_edge_count":diag.matched,"weighted_edge_count":diag.weighted,
+            "span_resolved_edge_count":diag.span_resolved,"fan_edge_count":self.fan_count(),"residual":diag.residual.to_string()}))
             .expect("bridge projects only JSON primitives")
     }
 }
@@ -273,8 +312,11 @@ pub(crate) fn prepare(contours: &Contours, facts: &[u8]) -> Result<RegionBridge>
             fans: vec![],
         },
         owners: BTreeMap::new(),
-        ambiguous: BTreeSet::new(),
         walls: BTreeSet::new(),
+        diagnostics: None,
+    };
+    let mut diagnostics = BridgeDiagnostics {
+        ambiguous: BTreeSet::new(),
         matched: assigned.len(),
         weighted: 0,
         span_resolved,
@@ -291,8 +333,8 @@ pub(crate) fn prepare(contours: &Contours, facts: &[u8]) -> Result<RegionBridge>
             let y = snap(&p[1], &scale)?;
             for (node, v) in [(x, &p[0]), (y, &p[1])] {
                 let delta = (Q::new(node.into(), scale.clone()) - v).abs();
-                if delta > bridge.residual {
-                    bridge.residual = delta;
+                if delta > diagnostics.residual {
+                    diagnostics.residual = delta;
                 }
             }
             points.push((x, y));
@@ -313,11 +355,11 @@ pub(crate) fn prepare(contours: &Contours, facts: &[u8]) -> Result<RegionBridge>
                 }
                 let (dx, dy) = (i128::from(e.0 - s.0), i128::from(e.1 - s.1));
                 speeds.push(exact_speed(&(&law.ratio * BigInt::from(dx * dx + dy * dy))));
-                bridge.weighted += usize::from(!law.ratio.is_one());
+                diagnostics.weighted += usize::from(!law.ratio.is_one());
                 if let Some(owner) = law.owner {
                     bridge.owners.insert(key, owner.to_string());
                 } else {
-                    bridge.ambiguous.insert(key);
+                    diagnostics.ambiguous.insert(key);
                 }
             } else {
                 speeds.push(Rat::zero());
@@ -330,5 +372,6 @@ pub(crate) fn prepare(contours: &Contours, facts: &[u8]) -> Result<RegionBridge>
         bridge.polygon.loops.push(Loop { points, speeds });
     }
     add_fans(facts.fans, &scale, corners, &mut bridge)?;
+    bridge.diagnostics = Some(diagnostics);
     Ok(bridge)
 }

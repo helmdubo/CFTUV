@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(monkeypatch):
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_native_preparation import NativeProductionPreparationV1, restore_preparation
     from cftuv.envelope_production_task import prepare_for_production, prepare_for_production_recorded, produce_domain
@@ -74,10 +74,10 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
         restore_preparation(0, (), (), b"", b"")
 
 
-def test_native_skeleton_consumes_the_region_before_any_python_projection(monkeypatch):
+def test_native_faces_consume_the_skeleton_before_any_python_projection(monkeypatch):
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the retained region bridge")
     from cftuv.envelope_production_task import prepare_for_production_recorded
     from cftuv_envelope.reference.domain_topology_native import NativePatchDomain
@@ -100,6 +100,7 @@ def test_native_skeleton_consumes_the_region_before_any_python_projection(monkey
     def run_skeleton(operand, **options):
         assert type(operand).__name__ == "OwnedRegionBridge"
         result = original_skeleton(operand, **options)
+        assert operand.face_status == "EXACT"
         events.append("skeleton")
         return result
 
@@ -108,6 +109,7 @@ def test_native_skeleton_consumes_the_region_before_any_python_projection(monkey
 
     monkeypatch.setattr(NativePatchDomain, "project_geometry", projected_domain)
     monkeypatch.setattr(conveyor, "reference_region_bridge", projected_domain)
+    monkeypatch.setattr(conveyor, "build_faces_traced", projected_domain)
     monkeypatch.setattr(NativeRegionBridge, "report", property(project_report))
     monkeypatch.setattr(native, "build_skeleton", run_skeleton)
     candidate, receipt = prepare_for_production_recorded(snapshot, request)
@@ -117,12 +119,24 @@ def test_native_skeleton_consumes_the_region_before_any_python_projection(monkey
     assert candidate.regions[0].bridge == reference.regions[0].bridge
     assert candidate.regions[0].partition == reference.regions[0].partition
     assert candidate.work_budget.counters() == reference.work_budget.counters()
+    region, = candidate.regions
+    oracle, = reference.regions
+    expected = tuple(dict(oracle.owner_by_edge).get(face.owner, "") for face in oracle.partition.faces)
+    assert region.face_spec_ids == expected and any(expected)
+    assert replace(region, partition=replace(region.partition)).face_spec_ids is None
+    from fractions import Fraction
+
+    instances = {spec: "instance-" + spec for spec in expected if spec}
+    width = Fraction(1, 4)
+    assert conveyor._region_coverage(replace(region, owner_by_edge=()), width, instances) == (
+        conveyor._region_coverage(oracle, width, instances)
+    )
 
 
 def test_face_normal_preserves_both_radicals_of_the_unit_tangent():
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_production_task import prepare_for_production
 
@@ -150,7 +164,7 @@ def test_density_corner_fan_uses_resident_endpoints_on_both_charts(monkeypatch):
 
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the native angular fan")
     from cftuv.envelope_production_task import prepare_for_production
     from cftuv_envelope.domain_preparation import building
@@ -193,7 +207,7 @@ def test_density_corner_fan_uses_resident_endpoints_on_both_charts(monkeypatch):
 def test_resident_density_report_matches_raw_memo_and_named_fallback(monkeypatch):
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the native density corner")
     from cftuv.envelope_production_task import prepare_for_production_recorded
     from cftuv_envelope.reference import density_raw_v1
@@ -252,7 +266,7 @@ def test_native_vector_projection_cache_keeps_law_and_tangent_norm_separate(monk
 def test_late_refusal_survives_actual_worker_pickle(monkeypatch):
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+    if getattr(native, "FACE_PARTITION_SCHEMA", None) != 1:
         pytest.skip("requires the native region bridge")
     from cftuv.envelope_production_task import prepare_for_production
     from cftuv.envelope_slots_pickle import dumps

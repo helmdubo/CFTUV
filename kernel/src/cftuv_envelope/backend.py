@@ -1713,6 +1713,12 @@ def _required_domain_operation(operation, request, geometry=None):
     return compute(operation, request, _SCOPE.get(), *_native(), geometry=geometry)
 
 
+def retry_face_operand(owner, report):
+    module, _ = _native()
+    walls = report.wall_spans if report.creeping_wall_count else ()
+    return module.prepare_retry_faces(owner, report.polygon, report.owner_by_edge, walls)
+
+
 def bind_domain_partitions(owner, regions, snapshot, request):
     from .domain_preparation import bind_partitions
 
