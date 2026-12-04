@@ -47,7 +47,7 @@ pub fn station_decimal(value: &Q) -> Check<String> {
     }
     Err("WIDTH_OUTSIDE_SLICE_RANGE")
 }
-fn rat(v: &Value) -> Check<Q> {
+pub(super) fn rat(v: &Value) -> Check<Q> {
     let (n, d) = (
         v["numerator"].as_i64().ok_or(WIRE)?,
         v["denominator"].as_i64().ok_or(WIRE)?,
@@ -57,7 +57,7 @@ fn rat(v: &Value) -> Check<Q> {
     require(q.denom() == &BigInt::from(d), INVALID)?;
     Ok(q)
 }
-fn exact3(v: &Value) -> Check<[Q; 3]> {
+pub(super) fn exact3(v: &Value) -> Check<[Q; 3]> {
     Ok([rat(&v["x"])?, rat(&v["y"])?, rat(&v["z"])?])
 }
 pub type Point = [i64; 3];

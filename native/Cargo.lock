@@ -90,6 +90,7 @@ name = "cftuv-domain-runtime"
 version = "0.1.0"
 dependencies = [
  "cftuv-core",
+ "cftuv-silhouette",
  "cftuv-snapshot",
  "cftuv-unfold",
  "num-bigint",

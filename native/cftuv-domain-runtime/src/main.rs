@@ -1,5 +1,8 @@
 mod admission;
 mod affine;
+mod field;
+mod field_admit;
+mod field_output;
 mod metric;
 mod opposed;
 mod session;
@@ -55,8 +58,12 @@ fn policies(r: &Value) -> Check<()> {
 fn input_refusal() -> Value {
     json!({"status":"REFUSED","stage":"compile","outcome":wire::INVALID})
 }
+enum DomainSources {
+    AxisPair(Box<admission::RectangleSources>),
+    Perimeter(Box<field::FieldDomain>),
+}
 struct PreparedDomain {
-    sources: admission::RectangleSources,
+    sources: DomainSources,
     revision: String,
 }
 impl PreparedDomain {
@@ -64,6 +71,10 @@ impl PreparedDomain {
         wire::validate(s, "AnalysisSnapshotV1")?;
         wire::validate(r, "DecalRequestV1")?;
         policies(r)?;
+        require(
+            !wire::ids(r, "selected_chain_use_ids").is_empty(),
+            wire::INVALID,
+        )?;
         let vertex_ids = wire::set(
             wire::rows(s, "source_vertices")
                 .iter()
@@ -76,7 +87,11 @@ impl PreparedDomain {
             wire::INVALID,
         )?;
         let domain = Self {
-            sources: admission::admit(s, r)?,
+            sources: if wire::rows(r, "selected_chain_use_ids").len() == 4 {
+                DomainSources::Perimeter(Box::new(field_admit::admit(s, r)?))
+            } else {
+                DomainSources::AxisPair(Box::new(admission::admit(s, r)?))
+            },
             revision: wire::id(&s["source_revision"]).to_owned(),
         };
         let width = domain.parse_width(r["requested_alpha"]["value"].as_str().ok_or(WIRE)?)?;
@@ -87,21 +102,33 @@ impl PreparedDomain {
         }
         Ok((domain, width))
     }
+    fn identity(&self) -> (&str, &str) {
+        match &self.sources {
+            DomainSources::AxisPair(pair) => (&pair.bottom.request, &pair.bottom.domain),
+            DomainSources::Perimeter(field) => (&field.request, &field.domain),
+        }
+    }
     fn parse_width(&self, text: &str) -> Check<BigRational> {
         let width = metric::decimal(text)?;
-        let corners = &self.sources.bottom.points;
-        require(
-            metric::strictly_inside(&width, corners[3][1] - corners[0][1]),
-            "WIDTH_REQUIRES_BOUNDARY_EVENT",
-        )?;
+        match &self.sources {
+            DomainSources::Perimeter(field) => field.check_width(&width)?,
+            DomainSources::AxisPair(pair) => {
+                let corners = &pair.bottom.points;
+                require(
+                    metric::strictly_inside(&width, corners[3][1] - corners[0][1]),
+                    "WIDTH_REQUIRES_BOUNDARY_EVENT",
+                )?;
+            }
+        }
         Ok(width)
     }
     fn materialize(&self, width: BigRational, topology: &str) -> Check<Value> {
-        match &self.sources.top {
-            None => emit(&self.sources.bottom, width, topology, &self.revision),
-            Some(top) => {
-                opposed::emit([&self.sources.bottom, top], width, topology, &self.revision)
-            }
+        match &self.sources {
+            DomainSources::Perimeter(field) => field.materialize(&width, topology),
+            DomainSources::AxisPair(pair) => match &pair.top {
+                None => emit(&pair.bottom, width, topology, &self.revision),
+                Some(top) => opposed::emit([&pair.bottom, top], width, topology, &self.revision),
+            },
         }
     }
 }

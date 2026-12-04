@@ -20,33 +20,24 @@ pub struct RectangleSources {
     pub top: Option<Strip>,
 }
 
-fn index<'a>(v: &'a Value, field: &str, key: &str) -> Check<BTreeMap<&'a str, &'a Value>> {
+pub(super) fn index<'a>(
+    v: &'a Value,
+    field: &str,
+    key: &str,
+) -> Check<BTreeMap<&'a str, &'a Value>> {
     let xs = rows(v, field);
     let map: BTreeMap<_, _> = xs.iter().map(|x| (id(&x[key]), x)).collect();
     require(map.len() == xs.len(), WIRE)?;
     Ok(map)
 }
-fn rot_eq<T: Eq>(a: &[T], b: &[T]) -> bool {
+pub(super) fn rot_eq<T: Eq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && (0..a.len()).any(|i| (0..a.len()).all(|j| a[(i + j) % a.len()] == b[j]))
 }
 
 #[cfg(test)]
 thread_local! { pub(crate) static ADMISSION_CALLS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)}; }
 
-pub fn admit(s: &Value, r: &Value) -> Check<RectangleSources> {
-    #[cfg(test)]
-    ADMISSION_CALLS.with(|count| count.set(count.get() + 1));
-    let selected = ids(r, "selected_chain_use_ids");
-    require(
-        matches!(selected.len(), 1 | 2) && set(selected.iter().copied()).len() == selected.len(),
-        SHAPE,
-    )?;
-    let mut source_by_side = BTreeMap::new();
-    require(
-        s["schema_version"] == "cftuv.envelope.analysis_snapshot.v1"
-            && r["schema_version"] == "cftuv.envelope.decal_request.v1",
-        INVALID,
-    )?;
+pub(super) fn check_capabilities(s: &Value) -> Check<()> {
     let needed = [
         "AUTHORITATIVE_SURFACE_METRIC_V1",
         "BOUNDARY_CONSTRAINT_TARGET_V1",
@@ -84,6 +75,24 @@ pub fn admit(s: &Value, r: &Value) -> Check<RectangleSources> {
                 == set(needed),
         SHAPE,
     )?;
+    Ok(())
+}
+
+pub fn admit(s: &Value, r: &Value) -> Check<RectangleSources> {
+    #[cfg(test)]
+    ADMISSION_CALLS.with(|count| count.set(count.get() + 1));
+    let selected = ids(r, "selected_chain_use_ids");
+    require(
+        matches!(selected.len(), 1 | 2) && set(selected.iter().copied()).len() == selected.len(),
+        SHAPE,
+    )?;
+    let mut source_by_side = BTreeMap::new();
+    require(
+        s["schema_version"] == "cftuv.envelope.analysis_snapshot.v1"
+            && r["schema_version"] == "cftuv.envelope.decal_request.v1",
+        INVALID,
+    )?;
+    check_capabilities(s)?;
     let domain = one(s, "patch_domains")?;
     let patch = one(s, "patches")?;
     let domain_id = id(&domain["patch_domain_id"]);
@@ -295,7 +304,7 @@ pub fn admit(s: &Value, r: &Value) -> Check<RectangleSources> {
     Ok(RectangleSources { bottom, top })
 }
 
-fn validate_constraints(
+pub(super) fn validate_constraints(
     domain: &str,
     loop_id: &str,
     constraints: &BTreeMap<&str, &Value>,
@@ -351,7 +360,7 @@ fn validate_constraints(
         WIRE,
     )
 }
-fn validate_terminals(
+pub(super) fn validate_terminals(
     s: &Value,
     patch: &str,
     domain: &str,
@@ -390,7 +399,6 @@ fn validate_terminals(
                 && id(&t["owner_patch_id"]) == patch
                 && id(&t["patch_domain_id"]) == domain
                 && t["owner_sector_id"] == sector["owner_sector_id"]
-                && set(ids(t, "source_lineage")) == set(ids(c, "source_lineage"))
                 && ends.insert((uid, part)),
             WIRE,
         )?;

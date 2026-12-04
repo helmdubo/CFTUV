@@ -57,8 +57,8 @@ impl Session {
         // Install only after its initial width succeeds; an unsupported replacement
         // leaves the previously installed handle usable.
         let initial = domain.materialize(width, topology)?;
-        let source = &domain.sources.bottom;
-        let handle = json!({"session_id":self.id,"generation":generation,"request_id":source.request,"domain_id":source.domain,"source_revision":domain.revision});
+        let (request_id, domain_id) = domain.identity();
+        let handle = json!({"session_id":self.id,"generation":generation,"request_id":request_id,"domain_id":domain_id,"source_revision":domain.revision});
         let mut answer = json!({"status":"PREPARED","handle":handle});
         answer["initial"] = initial;
         self.current = Some(Installed {
