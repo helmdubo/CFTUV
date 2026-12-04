@@ -2051,7 +2051,8 @@ def test_the_bundled_worker_keeps_the_whole_parent_path_and_no_handshake():
     """Встроенный путь не изменился: тот же `sys.path` родителя, ни одного `hello`."""
 
     specification = pool_module._worker_specification()
-    assert set(specification) == {"sys_path", "package", "package_dir"}
+    assert set(specification) == {"sys_path", "package", "package_dir", "cold_reply_lz4_v1"}
+    assert specification["cold_reply_lz4_v1"] is (pool_module.native_codec() is not None)
     assert specification["sys_path"] == [
         os.path.abspath(item)
         for item in sys.path
