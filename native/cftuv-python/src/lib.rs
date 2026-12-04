@@ -5,6 +5,7 @@
 //! decode, an unknown opcode) is a `ValueError` with the core's own message.
 
 mod angular;
+mod cold_reply;
 mod batch_checks;
 mod certificate;
 mod chain_station;
@@ -969,6 +970,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
+    module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(cold_reply::unpack_cold_reply_v1, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;

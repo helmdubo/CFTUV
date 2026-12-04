@@ -88,7 +88,7 @@ from .envelope_gc_pause import freeze_loaded_worker, gc_paused
 from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, resolve_density_backend, settle_stage_orders
 from .envelope_pool_affinity import AFFINITY_NOT_EVALUATED, apply_worker_affinity
 from .envelope_slots_pickle import dumps as slots_dumps
-from .envelope_cold_reply import cold_reply_payload
+from .envelope_cold_reply import cold_reply_payload, native_codec
 from .envelope_pool_placement import plan_first_round, plan_resident_round, other_worker_holds
 from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, blob_key
 
@@ -633,11 +633,14 @@ def _packed_cold_reply(task: DomainTaskV1, result: DomainTaskResultV1) -> Domain
     return replace(result, prepared=None, prepared_blob=blob, prepared_key=key, stored=stored, prepared_facts=facts)
 
 
-def _reply_frame(task_id: int, result: DomainTaskResultV1) -> bytes:
+_worker_cold_codec = None
+
+
+def _reply_frame(task_id: int, result) -> bytes:
     try:
         if not isinstance(result, DomainTaskResultV1) or result.prepared_blob is None:
             return encode_frame(result)
-        payload = cold_reply_payload(slots_dumps(result))
+        payload = cold_reply_payload(slots_dumps(result), _worker_cold_codec)
         return FRAME_HEADER.pack(len(payload)) + payload
     except Exception:  # noqa: BLE001 - непиклящийся ответ тоже названный отказ
         return encode_frame(
@@ -868,9 +871,8 @@ def worker_main() -> None:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     source = sys.stdin.buffer
-    if json.loads(os.environ.get(SPEC_ENVIRONMENT_VARIABLE) or "{}").get(
-        "handshake"
-    ):
+    specification = json.loads(os.environ.get(SPEC_ENVIRONMENT_VARIABLE) or "{}")
+    if specification.get("handshake"):
         # До тяжёлой загрузки ядра: расхождение окружений родитель называет
         # сразу, а не после секунд импорта (и не как «воркер упал»).
         identity = {**describe_environment(), "sys_path": list(sys.path)}
@@ -886,6 +888,8 @@ def worker_main() -> None:
     warmed = warm_worker_identities()
     freeze_loaded_worker()  # GC_WORKER_FROZEN_AT_READY_V1: загруженное живёт с процессом, сборки поколения 2 его больше не обходят
     write_frame(channel, ("ready", os.getpid(), warmed))
+    global _worker_cold_codec
+    _worker_cold_codec = native_codec() if specification.get("cold_reply_lz4_v1") else None
     while True:
         task = decode_task(read_frame(source))
         if task is None:
@@ -1091,6 +1095,7 @@ def _worker_specification() -> dict:
         ],
         "package": package,
         "package_dir": os.path.dirname(os.path.abspath(__file__)),
+        "cold_reply_lz4_v1": native_codec() is not None,
     }
 
 

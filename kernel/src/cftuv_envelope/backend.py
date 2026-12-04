@@ -190,6 +190,14 @@ def _native() -> tuple:
         return _LOADED[0]
 
 
+def native_cold_reply_codec():
+    """Optional wire codec. Both ends negotiate it independently of geometry policy."""
+    module, _ = _native()
+    pack = getattr(module, "pack_cold_reply_v1", None)
+    unpack = getattr(module, "unpack_cold_reply_v1", None)
+    return (pack, unpack) if callable(pack) and callable(unpack) else None
+
+
 def refresh_native() -> None:
     """Забывает вердикт загрузки: следующий вызов импортирует заново (колесо установили, а процесс живёт)."""
 

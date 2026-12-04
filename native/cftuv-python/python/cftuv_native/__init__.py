@@ -163,6 +163,8 @@ NativePortUnsupported = pin.NativePortUnsupported
 
 EVALUATION_GEOMETRY_SCHEMA = getattr(_core, "EVALUATION_GEOMETRY_SCHEMA", 0)
 DENSITY_CORNER_SCHEMA = getattr(_core, "DENSITY_CORNER_SCHEMA", 0)
+pack_cold_reply_v1 = getattr(_core, "pack_cold_reply_v1", None)
+unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)

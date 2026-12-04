@@ -75,24 +75,34 @@ def test_byte_check_reply_keeps_the_control_message_type():
     assert reply == ByteCheckReplyV1("wire-check", checked=0, remaining=0)
 
 
-def test_cold_reply_transport_preserves_raw_pickle_and_checks_boundaries():
-    import zlib
-    from cftuv.envelope_cold_reply import cold_reply_payload, _unpack_cold_reply
+def test_cold_reply_transport_preserves_old_reader_payloads():
+    from cftuv.envelope_cold_reply import cold_reply_payload
 
+    for size in (16, 65536):
+        payload = pickle.dumps({"canonical": b"s" * size}, protocol=5)
+        assert cold_reply_payload(payload) is payload
+
+
+def test_native_cold_reply_transport_checks_size_checksum_and_damage():
+    from cftuv.envelope_cold_reply import cold_reply_payload, _unpack_cold_reply, native_codec
+
+    codec = native_codec()
+    if codec is None:
+        pytest.skip("requires LZ4 cold reply support in the native package")
     ordinary = pickle.dumps({"width": 0.25})
-    assert cold_reply_payload(ordinary) is ordinary
+    assert cold_reply_payload(ordinary, codec) is ordinary
     receipt = {"canonical": b"snapshot" * 8192}
     payload = pickle.dumps(receipt, protocol=5)
-    packed = cold_reply_payload(payload)
+    packed = cold_reply_payload(payload, codec)
     assert len(packed) < len(payload) // 8
     assert pickle.loads(packed) == receipt
-    encoded = zlib.compress(payload)
-    for wrong_size, wrong_stream in ((len(payload) - 1, encoded), (len(payload) + 1, encoded),
-                                     (len(payload), encoded[:-1]), (len(payload), encoded + b"trailing")):
+    checksum, encoded = codec[0](payload)
+    for size, block, check in ((len(payload)-1, encoded, checksum), (len(payload)+1, encoded, checksum),
+                               (len(payload), encoded[:-1], checksum), (len(payload), encoded, checksum ^ 1)):
         with pytest.raises(ValueError, match="COLD_REPLY_DECODE_INVALID"):
-            _unpack_cold_reply(wrong_size, wrong_stream)
+            _unpack_cold_reply(size, block, check)
     with pytest.raises(ValueError, match="COLD_REPLY_DECODE_SIZE"):
-        _unpack_cold_reply(2**31, encoded)
+        _unpack_cold_reply(2**31, encoded, checksum)
 
 
 @pytest.fixture(autouse=True)
