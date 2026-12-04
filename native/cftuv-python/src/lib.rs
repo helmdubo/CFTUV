@@ -960,6 +960,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
     module.add("EVALUATION_GEOMETRY_SCHEMA", 1)?;
+    module.add("SUPPORT_DIRECTIONS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedSources>()?;
     module.add_class::<domain_preparation::OwnedDomain>()?;
     module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;

@@ -13,7 +13,7 @@ struct SourceFacts {
     selected: Ids,
     domains: Index<Domain>,
     uses: Index<Use>,
-    chains: Index<Chain>,
+    chains: std::sync::Arc<Index<Chain>>,
     corners: Vec<Corner>,
     angular_sectors: Index<AngularSector>,
     junctions: Vec<Junction>,
@@ -73,6 +73,8 @@ pub(super) struct Plan {
     request: String,
     #[serde(skip)]
     pub(super) straight_chains: Index<Vec<String>>,
+    #[serde(skip)]
+    pub(super) support_paths: crate::supports::Paths,
     outcome: &'static str,
     domain: String,
     owner: String,
@@ -225,6 +227,36 @@ impl SourceFacts {
         Ok(rows)
     }
 
+    fn support_paths(&self, domain: &str) -> crate::supports::Paths {
+        use crate::supports::{PathUse, Paths};
+        let mut paths = Paths {
+            chains: self.chains.clone(),
+            uses: Index::new(),
+        };
+        for (id, u) in self.uses.iter().filter(|(_, u)| u.domain == domain) {
+            if self.chains.contains_key(&u.chain) {
+                paths.uses.insert(
+                    id.clone(),
+                    PathUse {
+                        chain: u.chain.clone(),
+                        orientation: u.orientation.clone(),
+                        corners: Ids::new(),
+                    },
+                );
+            }
+        }
+        for corner in &self.corners {
+            if let Some(sector) = self.angular_sectors.get(&corner.sector) {
+                for id in &sector.uses {
+                    if let Some(u) = paths.uses.get_mut(id) {
+                        u.corners.insert(corner.vertex.clone());
+                    }
+                }
+            }
+        }
+        paths
+    }
+
     // An internal corner on either patch disqualifies the physical chain globally.
     fn straight_chains(&self, domain: &str) -> Index<Vec<String>> {
         let domain_chains: Ids = self
@@ -269,6 +301,7 @@ impl SourceFacts {
         let mut plan = Plan {
             request: self.request.clone(),
             straight_chains: self.straight_chains(id),
+            support_paths: self.support_paths(id),
             outcome: "EXACT",
             domain: id.to_owned(),
             owner: domain.owner.clone(),

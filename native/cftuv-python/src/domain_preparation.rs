@@ -1,6 +1,8 @@
 //! Blender-facing handles retain Rust data only. The process check also rejects inherited handles after fork.
 use cftuv_core::coverage::Partition;
-use cftuv_domain_topology::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
+use cftuv_domain_topology::{
+    BoundGeometry, DomainPreparation, PreparedSupports, SourcePreparation, StripInstances,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -48,7 +50,7 @@ impl OwnedSources {
             .detach(|| self.graph.bind_geometry(facts))
             .map_err(PyValueError::new_err)?;
         Ok(OwnedGeometry {
-            binding,
+            binding: Arc::new(binding),
             pid: self.pid,
         })
     }
@@ -65,12 +67,23 @@ impl OwnedSources {
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedGeometry {
-    binding: BoundGeometry,
+    binding: Arc<BoundGeometry>,
     pid: u32,
 }
 
 #[pymethods]
 impl OwnedGeometry {
+    pub fn prepare_supports(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedSupports> {
+        check_process(self.pid)?;
+        let prepared = py
+            .detach(|| self.binding.prepare_supports(facts))
+            .map_err(PyValueError::new_err)?;
+        Ok(OwnedSupports {
+            prepared,
+            pid: self.pid,
+        })
+    }
+
     pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         check_process(self.pid)?;
         let bytes = py
@@ -87,6 +100,38 @@ impl OwnedGeometry {
             domain: Arc::new(domain),
             pid: self.pid,
         })
+    }
+}
+
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedSupports {
+    prepared: PreparedSupports,
+    pid: u32,
+}
+
+#[pymethods]
+impl OwnedSupports {
+    pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
+        check_process(self.pid)?;
+        let domain = py
+            .detach(|| self.prepared.bind_topology(facts))
+            .map_err(PyValueError::new_err)?;
+        Ok(OwnedDomain {
+            domain: Arc::new(domain),
+            pid: self.pid,
+        })
+    }
+    pub fn segments<'py>(
+        &self,
+        py: Python<'py>,
+        use_id: &str,
+        source: bool,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.prepared.segments(use_id, source))
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
     }
 }
 

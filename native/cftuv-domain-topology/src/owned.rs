@@ -34,17 +34,25 @@ impl SourcePreparation {
     }
 
     pub fn bind_topology(self: &Arc<Self>, facts: &[u8]) -> DomainPreparation {
-        self.topology(facts, None)
+        self.topology(Self::explicit(facts), None)
     }
 
-    fn topology(self: &Arc<Self>, facts: &[u8], chart: Option<&Chart>) -> DomainPreparation {
+    fn explicit(facts: &[u8]) -> Result<Input> {
+        serde_json::from_slice::<Input>(facts)
+            .map_err(|e| invalid(format!("invalid sparse domain input: {e}")))
+    }
+
+    fn topology(
+        self: &Arc<Self>,
+        input: Result<Input>,
+        chart: Option<&Chart>,
+    ) -> DomainPreparation {
         let geometry = (|| {
             let plan = self
                 .0
                 .as_ref()
                 .map_err(|_| invalid("domain sources were refused"))?;
-            let input = serde_json::from_slice::<Input>(facts)
-                .map_err(|e| invalid(format!("invalid sparse domain input: {e}")))?;
+            let input = input?;
             let (_, domain, patch) = plan.owner();
             if input.domain != domain || input.owner_patch != patch {
                 return Err(invalid("topology belongs to a different source plan"));
@@ -70,6 +78,23 @@ pub struct BoundGeometry {
 }
 
 impl BoundGeometry {
+    pub fn prepare_supports(
+        self: &Arc<Self>,
+        facts: &[u8],
+    ) -> std::result::Result<crate::PreparedSupports, String> {
+        crate::PreparedSupports::new(Arc::clone(self), facts)
+    }
+
+    pub(super) fn support_inputs(
+        &self,
+    ) -> std::result::Result<(&plan::Plan, &binding::Binding), &'static str> {
+        self.sources
+            .0
+            .as_ref()
+            .ok()
+            .zip(self.binding.as_ref().ok())
+            .ok_or("EVALUATION_GEOMETRY_REFUSED")
+    }
     pub fn response(&self) -> std::result::Result<Vec<u8>, String> {
         match &self.binding {
             Ok(binding) => serde_json::to_vec(&binding.response),
@@ -82,11 +107,18 @@ impl BoundGeometry {
         &self,
         facts: &[u8],
     ) -> std::result::Result<DomainPreparation, &'static str> {
+        self.topology_with_chart(SourcePreparation::explicit(facts))
+    }
+
+    pub(super) fn topology_with_chart(
+        &self,
+        input: Result<Input>,
+    ) -> std::result::Result<DomainPreparation, &'static str> {
         let binding = self
             .binding
             .as_ref()
             .map_err(|_| "EVALUATION_GEOMETRY_REFUSED")?;
-        Ok(self.sources.topology(facts, Some(&binding.chart)))
+        Ok(self.sources.topology(input, Some(&binding.chart)))
     }
 }
 

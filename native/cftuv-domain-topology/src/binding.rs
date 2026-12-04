@@ -36,6 +36,8 @@ impl Refusal {
 
 pub(super) struct Binding {
     pub(super) chart: Chart,
+    pub(super) source: Chart,
+    pub(super) gram: [Rat; 4],
     pub(super) response: Value,
 }
 
@@ -358,6 +360,7 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
         ));
     }
     let mut chart = Index::new();
+    let mut raw_chart = Index::new();
     let mut vertices = Index::new();
     let mut authorities = Index::new();
     let mut residual = Rat::zero();
@@ -389,12 +392,15 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
                 "assigned_refined_node":node(assigned),"assigned_domain_coordinate":wire,"exact_offset_from_source":pair(&offset)}));
         }
         vertices.insert(id.clone(), wire);
+        raw_chart.insert(id.clone(), p);
         chart.insert(id, assigned_point);
     }
     let response = json!({"outcome":"EXACT","power":v2.then_some(power),"vertices":vertices,"authorities":authorities,
         "chains":bindings,"deficits":deficits,"residual":r(&residual)});
     Ok(Binding {
         chart: Chart(chart),
+        source: Chart(raw_chart),
+        gram,
         response,
     })
 }

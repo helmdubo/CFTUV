@@ -6,6 +6,8 @@ mod chart;
 mod owned;
 pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
+mod supports;
+pub use supports::PreparedSupports;
 mod profile;
 mod topology;
 
@@ -33,12 +35,12 @@ struct Input {
     domain: String,
     owner_patch: String,
     points: Option<Index<[String; 2]>>,
-    edges: Index<[String; 2]>,
-    chains: Index<Chain>,
+    edges: std::sync::Arc<Index<[String; 2]>>,
+    chains: std::sync::Arc<Index<Chain>>,
     uses: Index<ChainUse>,
     loops: Index<BoundaryLoop>,
     constraints: Vec<Constraint>,
-    faces: Vec<[String; 2]>,
+    faces: std::sync::Arc<Vec<[String; 2]>>,
     triangles: Vec<[String; 2]>,
     band: Option<Band>,
 }
