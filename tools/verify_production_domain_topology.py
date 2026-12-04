@@ -154,7 +154,10 @@ def neighboring_grid():
 def neighboring_cases():
     """Give the physical-seam fixture a ring patch surrounding its neighbor."""
     import cftuv_envelope as kernel
-    from reference_factories import _with_authoritative_sparse_boundaries, physical_seam_snapshot
+    from reference_factories import (
+        _with_authoritative_sparse_boundaries,
+        physical_seam_snapshot,
+    )
 
     seam, request, (ring_id, center_id) = physical_seam_snapshot(cross_junction=True)
     grid = neighboring_grid()
