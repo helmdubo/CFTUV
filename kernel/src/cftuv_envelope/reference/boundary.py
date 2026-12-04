@@ -7,6 +7,7 @@ from fractions import Fraction
 
 import sympy as sp
 
+from ..domain_preparation import contact_boundaries
 from .. import backend as kernel_backend
 from .._cpython311 import sorted_as_cpython311
 from ..contracts.envelopes import StripEnvelopeSpec
@@ -503,9 +504,8 @@ def resolve_component_alphas(
             best_split = best_bypass = None
             endpoint_events = []
             frame = SourceContactFrame(context, source)
-            for boundary in _blocking_of(domain_geometry, contact_memo):
-                if source.physical_edge_id.value in boundary.segment.provenance.physical_edge_ids:
-                    continue
+            boundaries = _blocking_of(domain_geometry, contact_memo)
+            for boundary in contact_boundaries(domain_geometry, boundaries, source.physical_edge_id.value):
                 for (alpha, station, point), bounds in _contacts_bounded(
                     context, source, boundary, contact_memo, frame
                 ):

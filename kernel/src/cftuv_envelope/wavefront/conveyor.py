@@ -1654,17 +1654,10 @@ def _geometry_refusal_outcome(
 def _instance_ids_by_spec(
     prepared: ConveyorPreparationV1, alpha_value: LocalLengthV1
 ) -> tuple[dict[str, str] | None, str]:
-    """Имя экземпляра юбки на ЭТОЙ alpha, по одному на Strip-спеку.
+    """Имена экземпляров по эффективной ширине после ограничения фронта.
 
-    Alpha сюда входит дважды и оба раза по существу: резолвер границы может
-    УКОРОТИТЬ её до эффективной, а имя экземпляра стоит именно на эффективной.
-    Вывести имя из запрошенной было бы дешевле на 5.3 мс (медиана пяти
-    прогонов на фикстуре) и неверно ровно там, где резолвер сработал, — то
-    есть молча.
-
-    Шаг ширины (`materialize.step`) подставляет сюда источник: внутри интервала, где ни один знак контакта против запрошенной alpha не
-    сменился, имена берутся из сертификата (`source.instance_ids`), а на записывающем проходе источник получает исход резолвера
-    (`source.record_names`). Имя неукороченной спеки от alpha ЗАВИСИТ (хеш записи alpha), поэтому его считает тот же `strip_envelope_instance_id`.
+    В сертифицированном интервале источник покрытия переиспользует доказанные
+    ограничения. На промахе резолвер вычисляет их и передаёт записи сертификату.
     """
 
     source = current_coverage_source()
@@ -1676,6 +1669,14 @@ def _instance_ids_by_spec(
     resolutions, _ = resolve_component_alphas(
         prepared.context, alpha_value, prepared.domain, prepared.contact_memo, trace
     )
+    from ..domain_preparation import resolved_strip_names
+
+    owner = getattr(prepared, "native_owner", None)
+    if owner is not None:
+        names, kinds = resolved_strip_names(owner, Fraction(str(alpha_value.value)), resolutions)
+        if recording:
+            source.record_names(prepared, alpha_value, kinds, trace)
+        return names, ""
     names: dict[str, str] = {}
     kinds: dict[str, str | None] = {}
     requested = sp.Rational(str(alpha_value.value)) if recording else None

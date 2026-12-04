@@ -293,12 +293,14 @@ class NativeStatusV1:
 def native_status() -> NativeStatusV1:
     """Статус нативного ядра; без `cftuv_native` — именованный `unavailable` с причиной, а не исключение."""
 
+    from .domain_preparation import has_domain_preparation
+
     module, detail = _native()
     if module is None:
         return NativeStatusV1(UNAVAILABLE, UNAVAILABLE, "", detail)
     try:
         raw = dict(module.native_status())
-        if not callable(getattr(module, DOMAIN_PLAN, None)) or getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
+        if not callable(getattr(module, DOMAIN_PLAN, None)) or getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA or not has_domain_preparation(module):
             raw["domain_topology"] = UNAVAILABLE
         version = str(module.native_version()) if hasattr(module, "native_version") else ""
         build_id = str(module.native_build_id())
@@ -1699,29 +1701,28 @@ def domain_topology_is_native() -> bool:
     return ledger is not None and ledger.domain_topology_requested == KernelBackendV1.NATIVE.value
 
 
-def _required_domain_operation(operation: str, request: bytes) -> bytes:
-    """Run a mandatory operation and retain its name on the preparation receipt."""
+def _required_domain_operation(operation, request):
+    from .domain_preparation import compute
 
-    ledger = _SCOPE.get()
-    module, detail = _native()
-    function = getattr(module, operation, None)
-    if function is None:
-        outcome = BackendOutcomeV1.NATIVE_UNAVAILABLE
-        detail = detail or f"installed native wheel lacks {operation}"
-    elif operation == DOMAIN_PLAN and getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
-        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, f"expected domain source plan schema {DOMAIN_PLAN_SCHEMA}"
-    else:
-        try:
-            response = function(request)
-        except module.NATIVE_REFUSALS as exc:
-            outcome, detail = _port_outcome(module, exc), str(exc)
-        except (ValueError, RuntimeError) as exc:
-            outcome, detail = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
-        else:
-            ledger.note_native(operation)
-            return response
-    ledger.note_refusal(operation, outcome, detail)
-    raise NativeDomainRefused(outcome, f"{operation}: {detail}")
+    return compute(operation, request, _SCOPE.get(), *_native())
+
+
+def bind_domain_partitions(owner, regions, snapshot, request):
+    module, _ = _native()
+    try:
+        return module.bind_domain_partitions(owner, regions, snapshot, request)
+    except module.NATIVE_REFUSALS as exc:
+        outcome, message = _port_outcome(module, exc), str(exc)
+    except (ValueError, RuntimeError) as exc:
+        outcome, message = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
+    detail = "bind_domain_partitions: " + message
+    _SCOPE.get().note_refusal(DOMAIN_TOPOLOGY, outcome, detail)
+    raise NativeDomainRefused(outcome, detail)
+
+
+def domain_coverage_scope(binding):
+    module, _ = _native()
+    return module.domain_coverage_scope(binding)
 
 
 def domain_topology_compute(request: bytes) -> bytes:

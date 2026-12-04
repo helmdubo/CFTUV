@@ -174,6 +174,18 @@ def test_the_default_press_is_the_native_press_and_names_who_computed_while_an_e
     assert "native:" not in production.production_timing_text(python) and "python:" not in production.production_timing_text(python)
 
 
+def test_source_compiler_without_state_owner_preserves_the_named_refusal(row):
+    _fake_native(
+        DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA,
+        native_status=lambda: {"domain_topology": "available"},
+        compile_domain_sources_v1=lambda _: pytest.fail("stateless compiler used for a production preparation"),
+    )
+    assert not kernel_backend.native_status().domain_topology_available
+    for item in _run(row).results:
+        assert item.outcome == "NATIVE_PORT_STALE" and item.batch is None
+        assert "prepare_domain_sources_v1" in item.detail
+
+
 def test_topology_only_wheel_refuses_missing_source_compilation_before_materialization(row):
     _fake_native(
         native_status=lambda: {"domain_topology": "available"},
@@ -867,6 +879,10 @@ def test_the_status_line_lists_the_stages_available_natively_for_either_position
     _fake_native(
         DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA,
         compile_domain_sources_v1=lambda _request: pytest.fail("checking availability must not build a plan"),
+        DOMAIN_PREPARATION_SCHEMA=1,
+        prepare_domain_sources_v1=lambda _request: pytest.fail("checking availability must not prepare a domain"),
+        bind_domain_partitions=lambda *args: pytest.fail("unexpected partition preparation"),
+        domain_coverage_scope=lambda *args: pytest.fail("unexpected evaluation"),
         native_status=lambda: {
             "coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "density": "available", "chain_station": "available", "domain_topology": "available",
         }

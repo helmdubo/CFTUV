@@ -167,6 +167,10 @@ class _Instantiator:
         if certificate.names is None or not certificate.names_hold(Fraction(str(alpha_value.value))):
             return None
         requested = _requested(str(alpha_value.value))
+        owner = getattr(prepared, "native_owner", None)
+        if owner is not None:
+            names = owner.certified_strip_instances(requested.expression, certificate.names)
+            return None if names is None else (names, "")
         names = {}
         for spec in prepared.compilation.envelope_specs:
             if not isinstance(spec, StripEnvelopeSpec):

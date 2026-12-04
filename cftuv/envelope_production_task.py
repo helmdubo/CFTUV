@@ -123,7 +123,7 @@ def produce_domain(
             materialization_request,
         )
         from cftuv_envelope.materialize.lift import plane_normal_binary64
-        from cftuv_envelope.materialize.step import step_domain
+        from cftuv_envelope.domain_preparation import production_step
 
         reset_factorization_memory()
         reset_unbudgeted_work()
@@ -133,7 +133,7 @@ def produce_domain(
             refused = admit_domain(prepared, None, None)
             return _refusal(patch_id, domain_id, refused.outcome.value, refused.detail, time.perf_counter() - started)
         # Покрытие из шаблона внутри заверенного интервала ширины, иначе полный путь с записью шаблона; ответ в обоих случаях один.
-        stepped = step_domain(
+        stepped = production_step(
             prepared,
             alpha_text,
             request=materialization_request(prepared, uv_policy_id=uv_policy_id),
@@ -196,9 +196,7 @@ def prepare_for_production_recorded(
 ):
     """`(подготовка, запись бэкенда | None)`: подготовка очереди с холодной памятью разложений под блоком бэкенда; `checker` - `WorkerSnapshotCheck` задачи воркера (ту же проверку снапшота отдаёт он, `clean_issues_for`).
 
-    Память разложений и счётчик внебюджетной работы обнуляются ПЕРЕД подготовкой
-    (`run_queue_domain` делает ровно это): статьи бюджета не зависят от того, какие
-    домены процесс уже видел, а в пуле — от того, как задачи легли на воркеры.
+    Холодный бюджет каждого домена независим от предыдущих задач воркера.
 
     Скелет считается ЗДЕСЬ (`prepare_conveyor` -> `_prepare_region` -> `backend.skeleton_compute`), а не в `produce_domain`, поэтому блок бэкенда стоит
     вокруг подготовки (`prepared_under_backend`) и в родителе, и в воркере пула; запись подготовки (скелет отдельно) идёт к записи материализации
@@ -211,10 +209,18 @@ def prepare_for_production_recorded(
         reset_unbudgeted_work,
     )
     from cftuv_envelope.wavefront import prepare_conveyor
+    from .envelope_native_preparation import production_builder
 
     reset_factorization_memory()
     reset_unbudgeted_work()
-    return prepared_under_backend(lambda: prepare_conveyor(snapshot, request, snapshot_issues=checker and checker.clean_issues_for(snapshot, request.developable_stretch_budget)), backend, skeleton_backend, embedding_backend, density_backend=density_backend, borrowed_ledger=borrowed_ledger)
+    def prepare():
+        def build():
+            issues = checker and checker.clean_issues_for(snapshot, request.developable_stretch_budget)
+            return prepare_conveyor(snapshot, request, snapshot_issues=issues)
+
+        return production_builder(build, snapshot, request, (backend, skeleton_backend, embedding_backend, density_backend))
+
+    return prepared_under_backend(prepare, backend, skeleton_backend, embedding_backend, density_backend=density_backend, borrowed_ledger=borrowed_ledger)
 
 
 def prepare_for_production(
@@ -363,12 +369,7 @@ def solve_production_task(task):
 
 
 def _domain_of_preparation(domain_id: str, relabel) -> str:
-    """Домен, на подготовке которого считают: подготовка из хранилища несёт идентичности СВОЕЙ ревизии.
-
-    Результат получает id домена той ревизии, при которой подготовка посчитана, и переносится целиком
-    (`relabel_result`); id домена текущей ревизии, подставленный в него до переноса, был бы единственной
-    строкой результата, которой нет в записи подготовки.
-    """
+    """Перенос результата сохраняет домен исходной ревизии до перенумерации."""
 
     if relabel is None or relabel.base is None:
         return domain_id
