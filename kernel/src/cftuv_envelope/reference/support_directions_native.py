@@ -1,0 +1,159 @@
+"""Project exact support segments from the domain's native source and evaluation charts."""
+
+import json
+from decimal import Decimal
+from fractions import Fraction
+
+import sympy as sp
+
+from ..backend import BackendOutcomeV1, NativeDomainRefused
+from ..contracts.analysis import CertifiedPlanarSupportDirectionV1
+from ..contracts.metric import CertifiedAffineSupportDirectionV2
+from ..ids import PhysicalEdgeId, SourceVertexId
+from .common import ReferenceGeometryError, SourceSupportSegment
+from .contracts import ReferenceOutcome
+from .density_vectors import _density_runtime_vector
+from .planar_types import ExactPlanarVector
+from .provenance import make_reference_provenance, merge_provenance
+
+
+def _ratio(value):
+    if not hasattr(value, "numerator"):
+        value = Fraction(value)
+    return (str(Decimal(value.numerator)), str(Decimal(value.denominator)))
+
+
+def _declarations(snapshot):
+    result = {}
+    for sector in snapshot.angular_owner_sectors:
+        for side in (sector.incoming_support_ref, sector.outgoing_support_ref):
+            payload = side.direction_payload
+            if not isinstance(payload, (CertifiedPlanarSupportDirectionV1, CertifiedAffineSupportDirectionV2)):
+                continue
+            metric = payload.reference_metric_id.value if isinstance(payload, CertifiedAffineSupportDirectionV2) else None
+            v = payload.direction_in_domain
+            result.setdefault(side.chain_use_id.value, []).append({"metric": metric, "vector": [_ratio(v.x), _ratio(v.y)]})
+    return result
+
+
+def _chart_ends(context):
+    result = []
+    if context._ring_cut() is not None:
+        for edge in context.snapshot.surface_ir.source_edges:
+            for start, end in ((edge.vertex_a_id, edge.vertex_b_id), (edge.vertex_b_id, edge.vertex_a_id)):
+                a, b = context.chart_ends_of(start, end)
+                if (a, b) != (start, end):
+                    result.append([start.value, end.value, a.value, b.value])
+    return result
+
+
+def _facts(context):
+    surface = context.snapshot.surface_ir
+    return {
+        "domain": context.compilation.plan_key.patch_domain_id.value,
+        "owner_patch": context.compilation.owner_patch_id.value,
+        "orientation_sign": context.metric.owner_orientation_sign,
+        "metric_id": context.frame.reference_metric_id.value,
+        "edges": {e.edge_id.value: [e.vertex_a_id.value, e.vertex_b_id.value] for e in surface.source_edges},
+        "faces": [{"id": f.face_id.value, "patch": f.patch_id.value, "edges": [e.value for e in f.edge_cycle],
+                   "vertices": [v.value for v in context.chart_cycle_of(f)]} for f in surface.source_faces],
+        "chart_ends": _chart_ends(context),
+        "declarations": _declarations(context.snapshot),
+        "density": context._density_bounded(),
+    }
+
+
+def _rational(pair):
+    return sp.Rational(int(Decimal(pair[0])), int(Decimal(pair[1])))
+
+
+def _unit(wire, density, tangent_squared=None):
+    x, y, q = map(_rational, wire)
+    if tangent_squared is not None:
+        # ExactScalar text includes the two radicals of a face normal derived from a unit tangent.
+        previous = _rational(tangent_squared)
+        length = sp.sqrt(previous)
+        x, y, q = x / length, y / length, q / previous
+    denominator = sp.sqrt(q)
+    vector = _density_runtime_vector if density else ExactPlanarVector.from_values
+    return vector(x / denominator, y / denominator)
+
+
+def _call(owner, operation, *args):
+    method = getattr(owner, operation, None)
+    if method is None:
+        raise NativeDomainRefused(BackendOutcomeV1.NATIVE_PORT_STALE, f"missing support operation {operation}")
+    try:
+        return method(*args)
+    except (RuntimeError, ValueError) as exc:
+        raise NativeDomainRefused(BackendOutcomeV1.NATIVE_INTERNAL_ERROR, f"{operation}: {exc}") from exc
+
+
+def _project(context, row, use_id, component, base, density):
+    edge = row["edge"]
+    support = row["support"]
+    a, b = SourceVertexId(row["chart_start"]), SourceVertexId(row["chart_end"])
+    return SourceSupportSegment(
+        chain_use_id=use_id, physical_edge_id=PhysicalEdgeId(edge),
+        source_vertex_start_id=SourceVertexId(row["start"]), source_vertex_end_id=SourceVertexId(row["end"]),
+        chart_start_id=a, chart_end_id=b, start=context.points_by_id[a], end=context.points_by_id[b],
+        tangent=_unit(row["tangent"], density),
+        owner_normal=_unit(row["normal"], density, row["tangent"][2] if row["face_normal"] else None),
+        support_id=support, front_component_id=component,
+        provenance=merge_provenance(base, make_reference_provenance(
+            support_ids=frozenset({support}), physical_edge_ids=frozenset({edge}), source_face_ids=frozenset(row["faces"]),
+        )),
+    )
+
+
+class SupportView:
+    def __init__(self, geometry, compilation, metric, points):
+        self.geometry = geometry
+        self.compilation = compilation
+        self.metric = metric
+        self.points = points
+
+    def matches(self, context, use_id, chain_use, chain):
+        current = context.compilation
+        binding = current.evaluation_geometry_binding
+        original = self.compilation.evaluation_geometry_binding
+        chart_matches = binding is original or (
+            original is not None and binding is not None and binding is self.geometry.validated
+        )
+        return (
+            chart_matches and self.geometry.matches(current, context.frame)
+            and context.snapshot is self.geometry.snapshot and self.metric is context.metric
+            and current.owner_patch_id == self.geometry.owner_patch_id
+            and chain_use.patch_domain_id == current.plan_key.patch_domain_id
+            and chain_use.owner_patch_id == current.owner_patch_id
+            and chain_use.chain_use_id == use_id and chain.physical_chain_id == chain_use.physical_chain_id
+            and self.points == context.points_by_id
+            and chain_use in context.snapshot.chain_uses and chain in context.snapshot.physical_chains
+        )
+
+    def segments(self, context, use_id, component, base):
+        density = context._density_bounded()
+        source = context.compilation.evaluation_geometry_binding is None
+        key = density, source, use_id, component, base
+        cached = self.geometry.support_segments.get(key)
+        if cached is not None:
+            return cached
+        owner = self.geometry.support_bindings.get(density)
+        if owner is None:
+            facts = json.dumps(_facts(context), separators=(",", ":")).encode()
+            owner = _call(self.geometry.receipt, "prepare_supports", facts)
+            self.geometry.support_bindings[density] = owner
+        reply = json.loads(_call(owner, "segments", use_id.value, source))
+        if reply["outcome"] == "REFUSED":
+            if reply["code"] == "ValueError":
+                raise ValueError(reply["detail"])
+            if reply["code"] == "KeyError":
+                raise KeyError(SourceVertexId(reply["detail"]))
+            if reply["code"] == "IndexError":
+                raise IndexError(reply["detail"])
+            raise ReferenceGeometryError(ReferenceOutcome(reply["code"]), reply["detail"])
+        if reply["outcome"] != "EXACT":
+            raise ValueError("DOMAIN_SUPPORT_DIRECTIONS_RESPONSE_INVALID")
+        projected = tuple(_project(context, row, use_id, component, base, density) for row in reply["segments"])
+        self.geometry.support_segments[key] = projected
+        return projected

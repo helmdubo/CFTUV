@@ -105,6 +105,7 @@ def has_domain_preparation(module):
     return (
         getattr(module, "DOMAIN_PREPARATION_SCHEMA", None) == 1
         and getattr(module, "EVALUATION_GEOMETRY_SCHEMA", None) == 1
+        and getattr(module, "SUPPORT_DIRECTIONS_SCHEMA", None) == 1
         and all(callable(getattr(module, name, None))
                 for name in ("prepare_domain_sources_v1", "bind_domain_partitions", "domain_coverage_scope"))
     )
@@ -124,7 +125,7 @@ def compute(operation, request, ledger, module, detail, geometry=None):
     elif operation == DOMAIN_PLAN and getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
         outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, f"expected domain source plan schema {DOMAIN_PLAN_SCHEMA}"
     elif builder is not None and not has_domain_preparation(module):
-        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, "prepare_domain_sources_v1 and evaluation geometry schema 1 are required"
+        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, "prepare_domain_sources_v1, evaluation geometry schema 1 and support directions schema 1 are required"
     else:
         try:
             if builder is None:

@@ -59,17 +59,12 @@ def _band(certificate):
     }
 
 
-def _snapshot_facts(context, *, resident_points=False):
+def _snapshot_facts(context, *, resident_points=False, resident_supports=False):
     snapshot = context.snapshot
     surface = snapshot.surface_ir
     facts = {
         "domain": context.compilation.plan_key.patch_domain_id.value,
         "owner_patch": context.compilation.owner_patch_id.value,
-        "edges": {e.edge_id.value: [e.vertex_a_id.value, e.vertex_b_id.value] for e in surface.source_edges},
-        "chains": {c.physical_chain_id.value: {
-            "vertices": _ids(c.ordered_source_vertex_ids), "edges": _ids(c.ordered_physical_edge_ids),
-            "closed": c.is_closed, "lineage": _ids(c.source_lineage),
-        } for c in snapshot.physical_chains},
         "uses": {u.chain_use_id.value: {
             "domain": u.patch_domain_id.value, "chain": u.physical_chain_id.value,
             "loop_id": _optional_id(u.boundary_loop_id), "reverse": u.orientation is ChainUseOrientation.B_START_TO_END,
@@ -78,10 +73,16 @@ def _snapshot_facts(context, *, resident_points=False):
             "domain": loop.patch_domain_id.value, "kind": loop.kind.value, "uses": _ids(loop.ordered_chain_use_ids),
         } for loop in snapshot.boundary_loops},
         "constraints": [_constraint(item) for item in snapshot.boundary_constraints],
-        "faces": [[f.face_id.value, f.patch_id.value] for f in surface.source_faces],
         "triangles": [[t.triangle_id.value, t.source_face_id.value] for t in surface.surface_triangles],
         "band": _band(context.frame.planarity_certificate),
     }
+    if not resident_supports:
+        facts["edges"] = {e.edge_id.value: [e.vertex_a_id.value, e.vertex_b_id.value] for e in surface.source_edges}
+        facts["chains"] = {c.physical_chain_id.value: {
+            "vertices": _ids(c.ordered_source_vertex_ids), "edges": _ids(c.ordered_physical_edge_ids),
+            "closed": c.is_closed, "lineage": _ids(c.source_lineage),
+        } for c in snapshot.physical_chains}
+        facts["faces"] = [[f.face_id.value, f.patch_id.value] for f in surface.source_faces]
     if not resident_points:
         facts["points"] = {key.value: point_key(point) for key, point in context.points_by_id.items()}
     return facts
@@ -91,11 +92,15 @@ def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1
     geometry = geometry_for(context.compilation, context.frame)
     resident = (
         geometry is not None
+        and context.compilation.evaluation_geometry_binding is not None
         and context.compilation.evaluation_geometry_binding is geometry.validated
         and context.points_by_id == geometry.points
+        and context.snapshot is geometry.snapshot
     )
-    request = json.dumps(_snapshot_facts(context, resident_points=resident), separators=(",", ":")).encode("utf-8")
-    response = json.loads(domain_topology_compute(request, geometry.receipt if resident else None))
+    supports = geometry.support_bindings.get(context._density_bounded()) if resident else None
+    facts = _snapshot_facts(context, resident_points=resident, resident_supports=supports is not None)
+    owner = supports if supports is not None else geometry.receipt if resident else None
+    response = json.loads(domain_topology_compute(json.dumps(facts, separators=(",", ":")).encode("utf-8"), owner))
     if response["outcome"] != "EXACT":
         raise ReferenceGeometryError(ReferenceOutcome(response["outcome"]), response["detail"])
 

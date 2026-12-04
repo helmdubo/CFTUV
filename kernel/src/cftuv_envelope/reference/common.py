@@ -261,6 +261,7 @@ class GeometryContext:
     # Запись несёт сам `compilation` и читается только при тождестве объекта, поэтому копия контекста с
     # подменённой записью (`replace(context, compilation=...)`) чужого индекса не получает.
     strip_index_cache: dict = field(default_factory=dict)
+    native_support_view: object | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def build(
@@ -303,9 +304,10 @@ class GeometryContext:
             coordinate_records = frame.source_vertex_coordinates
         else:
             coordinate_records = frame.exact_source_vertex_coordinates
-        geometry = geometry_for(compilation, frame) if binding is not None else None
-        if geometry is not None and geometry.points is not None:
-            points = geometry.points.copy()
+        geometry = geometry_for(compilation, frame)
+        saved_points = None if geometry is None else (geometry.source_points if binding is None else geometry.points)
+        if saved_points is not None:
+            points = saved_points.copy()
         else:
             points = {}
             for item in coordinate_records:
@@ -317,7 +319,11 @@ class GeometryContext:
                     y = sp.Rational(coordinate.y.numerator, coordinate.y.denominator)
                 points[item.source_vertex_id] = ExactPlanarPoint.from_values(x, y)
             if geometry is not None:
-                geometry.points = points.copy()
+                saved_points = points.copy()
+                if binding is None:
+                    geometry.source_points = saved_points
+                else:
+                    geometry.points = saved_points
         metric = ExactPlanarMetric.from_descriptor(
             frame,
             density_exact_memo=density_exact_memo,
@@ -327,11 +333,14 @@ class GeometryContext:
         # метрика — её единственный источник, всё остальное её только читает.
         reset_snap_counts()
         set_active_grid(metric.chart_grid)
+        from .support_directions_native import SupportView
+
         context = cls(
             compilation=compilation,
             snapshot=snapshot,
             frame=frame,
             metric=metric,
+            native_support_view=SupportView(geometry, compilation, metric, saved_points) if geometry is not None else None,
             points_by_id=points,
             uses_by_id={item.chain_use_id: item for item in snapshot.chain_uses},
             chains_by_id={item.physical_chain_id: item for item in snapshot.physical_chains},
@@ -693,11 +702,7 @@ class GeometryContext:
     ) -> tuple[SourceSupportSegment, ...]:
         chain_use = self.uses_by_id[chain_use_id]
         chain = self.chains_by_id[chain_use.physical_chain_id]
-        vertices = self.directed_chain_vertices(chain_use)
-        pairs = tuple(zip(vertices, vertices[1:]))
-        if chain.is_closed:
-            pairs += ((vertices[-1], vertices[0]),)
-        if not pairs:
+        if not chain.is_closed and len(chain.ordered_source_vertex_ids) < 2:
             raise ReferenceGeometryError(
                 ReferenceOutcome.PLANAR_CHAIN_SUPPORT_NOT_LINEAR,
                 f"ChainUse {chain_use_id} has no bounded support segments",
@@ -715,6 +720,9 @@ class GeometryContext:
                 f"v1 geometry requires one owner-interior component for {chain_use_id}",
             )
         base_provenance = self.provenance_by_spec_id[spec_id]
+        view = self.native_support_view
+        if view is not None and view.matches(self, chain_use_id, chain_use, chain):
+            return view.segments(self, chain_use_id, component_ids[0], base_provenance)
         cache_key = (
             self.support_geometry_key,
             chain_use_id,
@@ -722,9 +730,19 @@ class GeometryContext:
             base_provenance,
             tuple(component_ids),
         )
-        cached = self.support_segment_cache.get(cache_key)
+        cache = self.support_segment_cache if view is None else {}
+        cached = cache.get(cache_key)
         if cached is not None:
             return cached
+        sealed = self._source_support_segments(chain_use_id, chain_use, chain, component_ids[0], base_provenance)
+        cache[cache_key] = sealed
+        return sealed
+
+    def _source_support_segments(self, chain_use_id, chain_use, chain, component_id, base_provenance):
+        vertices = self.directed_chain_vertices(chain_use)
+        pairs = tuple(zip(vertices, vertices[1:]))
+        if chain.is_closed:
+            pairs += ((vertices[-1], vertices[0]),)
         # Chart-lattice binding двигает концы физического ребра и тем самым
         # объявляет НОВУЮ evaluation-прямую. Analysis direction остаётся
         # сертификатом исходной геометрии и после такого сдвига уже не обязана
@@ -793,7 +811,7 @@ class GeometryContext:
                     tangent=tangent,
                     owner_normal=normal,
                     support_id=support_id,
-                    front_component_id=component_ids[0],
+                    front_component_id=component_id,
                     provenance=provenance,
                 )
             )
@@ -802,9 +820,7 @@ class GeometryContext:
             chain_is_closed=chain.is_closed,
             chain_use_id=chain_use_id,
         )
-        sealed = tuple(result)
-        self.support_segment_cache[cache_key] = sealed
-        return sealed
+        return tuple(result)
 
 
 def source_vertex_certificate(source_vertex_id: SourceVertexId) -> ConstructionCertificate:

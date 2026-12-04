@@ -2,6 +2,7 @@
 
 import json
 import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,14 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(monkeypatch):
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "EVALUATION_GEOMETRY_SCHEMA", None) != 1:
-        pytest.skip("requires the native chart owner")
+    if getattr(native, "SUPPORT_DIRECTIONS_SCHEMA", None) != 1:
+        pytest.skip("requires the native support owner")
     from cftuv.envelope_native_preparation import NativeProductionPreparationV1, restore_preparation
     from cftuv.envelope_production_task import prepare_for_production, prepare_for_production_recorded, produce_domain
     from cftuv.envelope_slots_pickle import dumps
     from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1, GeometryBatchCodecV1
     from cftuv_envelope.materialize import step
     from cftuv_envelope.reference import domain_topology_native, evaluation_geometry
+    from cftuv_envelope.reference.common import GeometryContext
     from cftuv_envelope.wavefront import conveyor
 
     fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
@@ -45,15 +47,17 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
 
     topology = domain_topology_native.domain_topology_compute
     def resident_topology(request, geometry):
-        assert geometry is not None
-        assert "points" not in json.loads(request)
+        assert hasattr(geometry, "segments")
+        assert {"points", "edges", "faces", "chains"}.isdisjoint(json.loads(request))
         return topology(request, geometry)
 
     monkeypatch.setattr(evaluation_geometry, "_bound_coordinate", python_chart)
     monkeypatch.setattr(evaluation_geometry, "_declared_straight_chains", python_chart)
+    monkeypatch.setattr(GeometryContext, "_source_support_segments", forbidden)
     monkeypatch.setattr(domain_topology_native, "domain_topology_compute", resident_topology)
     local, record = prepare_for_production_recorded(snapshot, request)
     assert isinstance(local, NativeProductionPreparationV1)
+    assert local.context.native_support_view.geometry.support_bindings
     assert record.domain_geometry_native_calls == 1
     assert local.compilation.evaluation_geometry_binding == old.compilation.evaluation_geometry_binding
     assert local.partition_binding.recovery_inputs() == (
@@ -68,3 +72,30 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
     assert [result(restored, width, "NATIVE") for width in widths] == expected
     with pytest.raises(ValueError, match="DOMAIN_PREPARATION_RECIPE_INCOMPATIBLE"):
         restore_preparation(0, (), (), b"", b"")
+
+
+def test_face_normal_preserves_both_radicals_of_the_unit_tangent():
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "SUPPORT_DIRECTIONS_SCHEMA", None) != 1:
+        pytest.skip("requires the native support owner")
+    from cftuv.envelope_production_task import prepare_for_production
+
+    fixture = ROOT / "kernel/fixtures/sem_clb_02_lost_domains_v1/cases/building_003_single_edge_patch_000_named_outcome_v1"
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+    request = kernel.DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    reference = prepare_for_production(snapshot, request, backend="PYTHON")
+    candidate = prepare_for_production(snapshot, request, backend="NATIVE")
+    assert candidate.context.native_support_view.geometry.support_bindings
+    strips = [spec for spec in reference.compilation.envelope_specs if isinstance(spec, kernel.StripEnvelopeSpec)]
+    assert len(strips) == 1
+    strip = strips[0]
+    use_id = next(seed.chain_use_id for seed in reference.compilation.seeds if seed.seed_id == strip.source_seed_id)
+    args = use_id, strip.envelope_spec_id.value
+    assert reference.context.support_segments_for_use(*args) == candidate.context.support_segments_for_use(*args)
+    for ctx in (reference.context, candidate.context):
+        point = next(iter(ctx.points_by_id.values()))
+        altered = replace(ctx, points_by_id=dict.fromkeys(ctx.points_by_id, point), support_segment_cache={})
+        with pytest.raises(ValueError, match="(zero vector has no metric length|non-positive Gram norm)"):
+            altered.support_segments_for_use(*args)
+    assert reference.context.support_segments_for_use(*args) == candidate.context.support_segments_for_use(*args)

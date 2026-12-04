@@ -160,6 +160,7 @@ class GeometryProjection:
     def __init__(self, receipt, compilation, frame, lattice, binding, residual):
         self.receipt = receipt
         self.snapshot = compilation.analysis_snapshot
+        self.owner_patch_id = compilation.owner_patch_id
         self.frame = frame
         self.lattice = lattice
         self.binding = binding
@@ -168,6 +169,9 @@ class GeometryProjection:
         self.validated_specs = None
         self.validated_certified = False
         self.points = None
+        self.source_points = None
+        self.support_bindings = {}
+        self.support_segments = {}
 
     def matches(self, compilation, frame):
         return (
