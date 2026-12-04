@@ -106,7 +106,7 @@ def test_native_skeleton_consumes_the_region_before_any_python_projection(monkey
     def projected_domain(*args, **kwargs):
         pytest.fail("Python topology entered the direct preparation path")
 
-    monkeypatch.setattr(NativePatchDomain, "_project", projected_domain)
+    monkeypatch.setattr(NativePatchDomain, "project_geometry", projected_domain)
     monkeypatch.setattr(conveyor, "reference_region_bridge", projected_domain)
     monkeypatch.setattr(NativeRegionBridge, "report", property(project_report))
     monkeypatch.setattr(native, "build_skeleton", run_skeleton)
