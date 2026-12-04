@@ -1,6 +1,6 @@
 //! Blender-facing handles retain Rust data only. The process check also rejects inherited handles after fork.
 use cftuv_core::coverage::Partition;
-use cftuv_domain_topology::{DomainPreparation, SourcePreparation, StripInstances};
+use cftuv_domain_topology::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -42,9 +42,47 @@ impl OwnedSources {
         Ok(PyBytes::new(py, &bytes))
     }
 
+    pub fn bind_geometry(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedGeometry> {
+        check_process(self.pid)?;
+        let binding = py
+            .detach(|| self.graph.bind_geometry(facts))
+            .map_err(PyValueError::new_err)?;
+        Ok(OwnedGeometry {
+            binding,
+            pid: self.pid,
+        })
+    }
+
     pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
         check_process(self.pid)?;
         let domain = py.detach(|| self.graph.bind_topology(facts));
+        Ok(OwnedDomain {
+            domain: Arc::new(domain),
+            pid: self.pid,
+        })
+    }
+}
+
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedGeometry {
+    binding: BoundGeometry,
+    pid: u32,
+}
+
+#[pymethods]
+impl OwnedGeometry {
+    pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.binding.response())
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+    pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
+        check_process(self.pid)?;
+        let domain = py
+            .detach(|| self.binding.bind_topology(facts))
+            .map_err(PyValueError::new_err)?;
         Ok(OwnedDomain {
             domain: Arc::new(domain),
             pid: self.pid,

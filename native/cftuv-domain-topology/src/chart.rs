@@ -30,7 +30,7 @@ fn coordinate(text: &str) -> Option<BigRational> {
     }
 }
 
-pub(crate) struct Chart(Index<Point>);
+pub(crate) struct Chart(pub(crate) Index<Point>);
 
 impl Chart {
     pub(crate) fn read(points: &Index<[String; 2]>) -> Result<Self> {

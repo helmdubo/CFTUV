@@ -1,9 +1,10 @@
 //! Sparse domain construction from snapshot topology and certified chart coordinates.
 //! Face cycles are not inputs: only the boundary authority and explicit barriers cut the domain.
 
+mod binding;
 mod chart;
 mod owned;
-pub use owned::{DomainPreparation, SourcePreparation, StripInstances};
+pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
 mod profile;
 mod topology;
@@ -31,7 +32,7 @@ fn stable_id(kind: &str, parts: &[&str]) -> String {
 struct Input {
     domain: String,
     owner_patch: String,
-    points: Index<[String; 2]>,
+    points: Option<Index<[String; 2]>>,
     edges: Index<[String; 2]>,
     chains: Index<Chain>,
     uses: Index<ChainUse>,

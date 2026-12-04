@@ -70,6 +70,7 @@ __all__ = (
     "compile_domain_sources_v1",
     "DOMAIN_SOURCE_PLAN_SCHEMA",
     "DOMAIN_PREPARATION_SCHEMA",
+    "EVALUATION_GEOMETRY_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
     "domain_coverage_scope",
@@ -157,6 +158,7 @@ NativePortStale = pin.NativePortStale
 NativePortUnsupported = pin.NativePortUnsupported
 
 
+EVALUATION_GEOMETRY_SCHEMA = getattr(_core, "EVALUATION_GEOMETRY_SCHEMA", 0)
 DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)
 
 

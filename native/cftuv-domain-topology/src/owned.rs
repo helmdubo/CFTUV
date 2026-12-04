@@ -1,6 +1,8 @@
 //! Per-request source graph and per-domain topology owned by the computing process.
 //! Cold projections adapt the remaining clients. Width evaluations operate on the typed graph.
-use super::{invalid, plan, stable_id, Geometry, Index, Input, Result, Success};
+use super::{
+    binding, chart::Chart, invalid, plan, stable_id, Geometry, Index, Input, Result, Success,
+};
 use std::sync::Arc;
 
 pub type StripInstances = (Index<String>, Index<Option<String>>);
@@ -20,7 +22,22 @@ impl SourcePreparation {
         .map_err(|error| error.to_string())
     }
 
+    pub fn bind_geometry(
+        self: &Arc<Self>,
+        facts: &[u8],
+    ) -> std::result::Result<BoundGeometry, &'static str> {
+        let plan = self.0.as_ref().map_err(|_| "DOMAIN_PREPARATION_REFUSED")?;
+        Ok(BoundGeometry {
+            sources: Arc::clone(self),
+            binding: binding::bind(&plan.straight_chains, facts),
+        })
+    }
+
     pub fn bind_topology(self: &Arc<Self>, facts: &[u8]) -> DomainPreparation {
+        self.topology(facts, None)
+    }
+
+    fn topology(self: &Arc<Self>, facts: &[u8], chart: Option<&Chart>) -> DomainPreparation {
         let geometry = (|| {
             let plan = self
                 .0
@@ -32,12 +49,44 @@ impl SourcePreparation {
             if input.domain != domain || input.owner_patch != patch {
                 return Err(invalid("topology belongs to a different source plan"));
             }
-            input.build()
+            match chart {
+                Some(chart) if input.points.is_none() => input.build_with_chart(chart),
+                Some(_) => Err(invalid(
+                    "geometry receipt and explicit topology points overlap",
+                )),
+                None => input.build(),
+            }
         })();
         DomainPreparation {
             graph: Arc::clone(self),
             geometry,
         }
+    }
+}
+
+pub struct BoundGeometry {
+    sources: Arc<SourcePreparation>,
+    binding: std::result::Result<binding::Binding, binding::Refusal>,
+}
+
+impl BoundGeometry {
+    pub fn response(&self) -> std::result::Result<Vec<u8>, String> {
+        match &self.binding {
+            Ok(binding) => serde_json::to_vec(&binding.response),
+            Err(refusal) => serde_json::to_vec(&refusal.response()),
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn bind_topology(
+        &self,
+        facts: &[u8],
+    ) -> std::result::Result<DomainPreparation, &'static str> {
+        let binding = self
+            .binding
+            .as_ref()
+            .map_err(|_| "EVALUATION_GEOMETRY_REFUSED")?;
+        Ok(self.sources.topology(facts, Some(&binding.chart)))
     }
 }
 

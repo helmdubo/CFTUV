@@ -247,9 +247,7 @@ impl Input {
                 .edges
                 .get(edge)
                 .ok_or_else(|| invalid(format!("unknown physical barrier edge {edge}")))?;
-            if self.band.is_some()
-                && !(self.points.contains_key(start) && self.points.contains_key(end))
-            {
+            if self.band.is_some() && !(chart.0.contains_key(start) && chart.0.contains_key(end)) {
                 continue;
             }
             chart.point(start)?;
@@ -280,13 +278,21 @@ impl Input {
     }
 
     pub(crate) fn build(&self) -> Result<Geometry> {
+        let chart = Chart::read(
+            self.points
+                .as_ref()
+                .ok_or_else(|| invalid("explicit topology chart required"))?,
+        )?;
+        self.build_with_chart(&chart)
+    }
+
+    pub(crate) fn build_with_chart(&self, chart: &Chart) -> Result<Geometry> {
         let constraints = self.constraints_by_edge()?;
-        let chart = Chart::read(&self.points)?;
         let mut geometry = Geometry::default();
         if let Some(band) = &self.band {
             geometry
                 .outer
-                .push(self.band_loop(band, &constraints, &chart)?);
+                .push(self.band_loop(band, &constraints, chart)?);
             geometry.contributors.extend(
                 self.triangles
                     .iter()
@@ -321,7 +327,7 @@ impl Input {
             .flat_map(|l| &l.segments)
             .map(|s| s.edge.clone())
             .collect();
-        geometry.barriers = self.barriers(&constraints, &boundary_edges, &chart)?;
+        geometry.barriers = self.barriers(&constraints, &boundary_edges, chart)?;
         Ok(geometry)
     }
 }

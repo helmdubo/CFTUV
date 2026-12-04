@@ -71,6 +71,8 @@ struct Terminal {
 pub(super) struct Plan {
     #[serde(skip)]
     request: String,
+    #[serde(skip)]
+    pub(super) straight_chains: Index<Vec<String>>,
     outcome: &'static str,
     domain: String,
     owner: String,
@@ -223,10 +225,50 @@ impl SourceFacts {
         Ok(rows)
     }
 
+    // An internal corner on either patch disqualifies the physical chain globally.
+    fn straight_chains(&self, domain: &str) -> Index<Vec<String>> {
+        let domain_chains: Ids = self
+            .uses
+            .values()
+            .filter(|u| u.domain == domain)
+            .map(|u| u.chain.clone())
+            .collect();
+        let mut corners = Index::<Ids>::new();
+        for corner in &self.corners {
+            if let Some(sector) = self.angular_sectors.get(&corner.sector) {
+                for use_id in &sector.uses {
+                    if let Some(u) = self.uses.get(use_id) {
+                        corners
+                            .entry(u.chain.clone())
+                            .or_default()
+                            .insert(corner.vertex.clone());
+                    }
+                }
+            }
+        }
+        domain_chains
+            .into_iter()
+            .filter_map(|id| {
+                let chain = self.chains.get(&id)?;
+                let n = chain.vertices.len();
+                if chain.closed
+                    || n < 3
+                    || corners
+                        .get(&id)
+                        .is_some_and(|v| chain.vertices[1..n - 1].iter().any(|x| v.contains(x)))
+                {
+                    return None;
+                }
+                Some((id, chain.vertices.clone()))
+            })
+            .collect()
+    }
+
     fn compile(&self) -> Result<Plan> {
         let (id, domain) = self.select()?;
         let mut plan = Plan {
             request: self.request.clone(),
+            straight_chains: self.straight_chains(id),
             outcome: "EXACT",
             domain: id.to_owned(),
             owner: domain.owner.clone(),
@@ -408,7 +450,9 @@ impl Plan {
     }
 
     pub(super) fn strip_components(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.fronts.iter().map(|front| (front.strip.as_str(), front.component.as_str()))
+        self.fronts
+            .iter()
+            .map(|front| (front.strip.as_str(), front.component.as_str()))
     }
 }
 

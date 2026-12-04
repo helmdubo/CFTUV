@@ -212,3 +212,47 @@ fn source_owner_survives_cold_projection_and_drives_widths_and_barriers() {
         None
     );
 }
+
+#[test]
+fn topology_consumes_the_immutable_chart_receipt_even_after_another_bind() {
+    use cftuv_domain_topology::SourcePreparation;
+    use std::sync::Arc;
+    let source = json!({
+        "request":"R","domain":"d","selected":["u"],
+        "domains":{"d":{"owner":"p","sectors":[["u","sector"]]}},
+        "uses":{"u":{"domain":"d","chain":"outer","orientation":"A_START_TO_END","launch":"launch"}},
+        "chains":{"outer":{"vertices":["a","b","c","x","e"],"edges":[],"closed":true,"lineage":[]}},
+        "corners":[],"angular_sectors":{},"junctions":[],"terminals":[]
+    });
+    let owner = Arc::new(SourcePreparation::new(
+        &serde_json::to_vec(&source).unwrap(),
+    ));
+    let mut topology = domain();
+    let expected = build(&topology);
+    let coords = topology.as_object_mut().unwrap().remove("points").unwrap();
+    let mut metric = json!({"scale":"1","band":false,"gram":[["1","1"],["0","1"],["0","1"],["1","1"]],"points":{}});
+    for (id, p) in coords.as_object().unwrap() {
+        metric["points"][id] = json!([[p[0], "1"], [p[1], "1"]]);
+    }
+    let receipt = owner
+        .bind_geometry(&serde_json::to_vec(&metric).unwrap())
+        .unwrap();
+    metric["points"]["b"] = metric["points"]["e"].clone();
+    let other = owner
+        .bind_geometry(&serde_json::to_vec(&metric).unwrap())
+        .unwrap();
+    drop(owner);
+    let consume = |receipt: &cftuv_domain_topology::BoundGeometry, topology: &Value| -> Value {
+        let bound = receipt
+            .bind_topology(&serde_json::to_vec(&topology).unwrap())
+            .unwrap();
+        serde_json::from_slice(&bound.topology_response().unwrap()).unwrap()
+    };
+    assert_ne!(consume(&other, &topology), expected);
+    assert_eq!(consume(&receipt, &topology), expected);
+    topology["points"] = coords;
+    assert_eq!(
+        consume(&receipt, &topology)["detail"],
+        "geometry receipt and explicit topology points overlap"
+    );
+}
