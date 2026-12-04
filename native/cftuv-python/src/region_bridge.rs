@@ -7,12 +7,14 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedRegionBridge {
+    pub(crate) faces: std::sync::Mutex<crate::region_faces::FaceStage>,
+    pub(crate) domain_faces: crate::region_faces::DomainFaces,
     pub(crate) data: Result<RegionBridge, String>,
     pub(crate) pid: u32,
 }
 
 impl OwnedRegionBridge {
-    fn ready(&self) -> PyResult<&RegionBridge> {
+    pub(crate) fn ready(&self) -> PyResult<&RegionBridge> {
         check_process(self.pid)?;
         self.data
             .as_ref()
@@ -25,6 +27,34 @@ impl OwnedRegionBridge {
 
 #[pymethods]
 impl OwnedRegionBridge {
+    pub fn request_faces(&self) -> PyResult<()> {
+        check_process(self.pid)?;
+        *self.faces.lock().unwrap() = crate::region_faces::FaceStage::Requested;
+        Ok(())
+    }
+
+    pub fn decline_face_caps(&self) -> PyResult<()> {
+        check_process(self.pid)?;
+        *self.faces.lock().unwrap() = crate::region_faces::FaceStage::Declined("FACE_PARTITION_REFERENCE_REQUIRED: crowded search caps replaced".into());
+        Ok(())
+    }
+
+    #[getter]
+    pub fn face_status(&self) -> PyResult<String> {
+        check_process(self.pid)?;
+        Ok(self.faces.lock().unwrap().status().into())
+    }
+
+    pub fn saved_skeleton(&self) -> PyResult<crate::saved_skeleton::SavedRegionSkeleton> {
+        check_process(self.pid)?;
+        Ok(crate::saved_skeleton::SavedRegionSkeleton { skeleton: self.faces.lock().unwrap().saved()?, pid: self.pid })
+    }
+
+    pub fn face_result(&self, py: Python<'_>, work_budget: &Bound<'_, PyAny>) -> PyResult<Option<Py<PyAny>>> {
+        check_process(self.pid)?;
+        self.faces.lock().unwrap().result(py, work_budget)
+    }
+
     #[getter]
     pub fn exact(&self) -> PyResult<bool> {
         check_process(self.pid)?;

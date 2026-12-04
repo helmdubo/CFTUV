@@ -15,6 +15,8 @@ mod coverage;
 mod density;
 mod domain_preparation;
 mod region_bridge;
+mod region_faces;
+mod saved_skeleton;
 mod effective_alpha;
 mod embedding;
 mod frame;
@@ -356,6 +358,7 @@ impl Session {
     /// articles)` or `None`, `tables` the real memory tables the memory log of the call is replayed on, in place. Any error resets the session, as `run` does, and so does a status that is a refusal
     /// of the port (`skeleton::is_native_only`): then nothing of the call is applied to `tables`.
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(polygon, dense_hydration, exhaustive, replay_check, level_limit, march_steps, sync, budget, tables, faces=None))]
     fn build_skeleton<'py>(
         &mut self,
         py: Python<'py>,
@@ -368,14 +371,32 @@ impl Session {
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         tables: memlog::Tables<'py>,
+        faces: Option<&Bound<'py, PyTuple>>,
     ) -> PyResult<skeleton::Answer<'py>> {
+        let values = faces.map(|v| -> PyResult<_> { Ok((v.get_item(0)?.cast_into::<PyTuple>()?, v.get_item(1)?)) }).transpose()?;
+        let faces = values.as_ref().map(|(classes, budget)| (classes, budget));
         let forced = self.forced.take();
-        let outcome = self.skeleton.build_skeleton(py, &mut self.inner, polygon, dense_hydration, exhaustive, replay_check, level_limit, march_steps, sync, budget, &tables, forced);
+        let outcome = self.skeleton.build_skeleton(py, &mut self.inner, polygon, dense_hydration, exhaustive, replay_check, level_limit, march_steps, sync, budget, &tables, forced, faces);
         // an error, or an answer that is a refusal of the port: nothing of the call reached the host, and the mirror holds what the call did to it
         if outcome.as_ref().map_or(true, |answer| skeleton::is_native_only(answer.1)) {
             self.reset_memory();
         }
         outcome
+    }
+
+    fn project_region_skeleton<'py>(&self, py: Python<'py>, saved: &saved_skeleton::SavedRegionSkeleton) -> PyResult<Bound<'py, PyAny>> {
+        domain_preparation::check_process(saved.pid)?;
+        self.skeleton.project(py, &saved.skeleton.restore())
+    }
+
+    fn prepare_retry_faces(
+        &self, py: Python<'_>, owner: &domain_preparation::OwnedDomain, polygon: &Bound<'_, PyAny>,
+        owner_by_edge: Vec<(Vec<i64>, String)>, wall_spans: Vec<Vec<i64>>,
+    ) -> PyResult<region_bridge::OwnedRegionBridge> {
+        let polygon = self.skeleton.read_polygon(py, polygon)?;
+        owner.retry_region(polygon.map(|polygon| cftuv_domain_topology::RegionBridge::for_retry(
+            polygon, owner_by_edge.into_iter().collect(), wall_spans.into_iter().collect(),
+        )))
     }
 
     /// Hands the kernel classes to the W1 entry points: `SqrtSumV1`, `Fraction`, `ExactMeshV1`, `collections.Counter`. Forgets every converted table.
@@ -962,6 +983,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
     module.add("REGION_BRIDGE_SCHEMA", 1)?;
+    module.add("FACE_PARTITION_SCHEMA", 1)?;
     module.add_class::<region_bridge::OwnedRegionBridge>()?;
     module.add("EVALUATION_GEOMETRY_SCHEMA", 1)?;
     module.add("SUPPORT_DIRECTIONS_SCHEMA", 1)?;

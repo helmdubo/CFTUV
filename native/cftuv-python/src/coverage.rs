@@ -283,7 +283,8 @@ impl Host {
     pub fn bind_partitions(&mut self, py: Python<'_>, owner: &crate::domain_preparation::OwnedDomain, operands: Vec<Py<PyAny>>, snapshot: &[u8], request: &[u8]) -> PyResult<crate::domain_preparation::CoverageBindings> {
         let mut native = Vec::with_capacity(operands.len());
         for operand in &operands {
-            let (index, _) = self.prepare(py, operand.bind(py), None)?;
+            let resident = owner.faces.find(operand.bind(py));
+            let (index, _) = self.prepare(py, operand.bind(py), resident.as_ref())?;
             native.push(self.prepared[index].core.clone());
         }
         crate::domain_preparation::CoverageBindings::new(owner, native, operands, snapshot, request)

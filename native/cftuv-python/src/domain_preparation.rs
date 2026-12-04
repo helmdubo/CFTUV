@@ -60,6 +60,7 @@ impl OwnedSources {
         let domain = py.detach(|| self.graph.bind_topology(facts));
         Ok(OwnedDomain {
             domain: Arc::new(domain),
+            faces: Default::default(),
             pid: self.pid,
         })
     }
@@ -98,6 +99,7 @@ impl OwnedGeometry {
             .map_err(PyValueError::new_err)?;
         Ok(OwnedDomain {
             domain: Arc::new(domain),
+            faces: Default::default(),
             pid: self.pid,
         })
     }
@@ -180,6 +182,7 @@ impl OwnedSupports {
             .map_err(PyValueError::new_err)?;
         Ok(OwnedDomain {
             domain: Arc::new(domain),
+            faces: Default::default(),
             pid: self.pid,
         })
     }
@@ -199,8 +202,18 @@ impl OwnedSupports {
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedDomain {
+    pub(crate) faces: crate::region_faces::DomainFaces,
     domain: Arc<DomainPreparation>,
     pid: u32,
+}
+
+impl OwnedDomain {
+    pub(crate) fn retry_region(&self, data: Result<cftuv_domain_topology::RegionBridge, String>) -> PyResult<crate::region_bridge::OwnedRegionBridge> {
+        check_process(self.pid)?;
+        Ok(crate::region_bridge::OwnedRegionBridge {
+            data, faces: Default::default(), domain_faces: self.faces.clone(), pid: self.pid,
+        })
+    }
 }
 
 #[pymethods]
@@ -217,6 +230,8 @@ impl OwnedDomain {
         check_process(self.pid)?;
         Ok(crate::region_bridge::OwnedRegionBridge {
             data: py.detach(|| self.domain.prepare_region_bridge(facts)),
+            faces: Default::default(),
+            domain_faces: self.faces.clone(),
             pid: self.pid,
         })
     }

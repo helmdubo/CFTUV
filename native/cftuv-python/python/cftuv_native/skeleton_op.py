@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import dataclasses
 from fractions import Fraction
+from functools import lru_cache
+from operator import getitem
 from time import perf_counter_ns
 
 from . import codec, cost, pin
@@ -136,6 +138,43 @@ def _raise(status, detail, counts, articles, budget) -> None:
     cost.OpResult(status, None, detail, counts, articles, (), None).raise_for(budget)
 
 
+class _ResidentSkeleton:
+    def __init__(self, mirror, handle, outcome):
+        self._mirror = mirror
+        self._handle = handle.saved_skeleton()
+        self.outcome = outcome
+        self.node_count = self._handle.node_count
+        self._projection = None
+
+    def _project(self):
+        if self._projection is None:
+            with cost.NATIVE_LOCK:
+                self._projection = self._mirror._session.project_region_skeleton(self._handle)
+        return self._projection
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self._project(), name)
+
+    def __eq__(self, other):
+        return self._project() == (other._project() if isinstance(other, _ResidentSkeleton) else other)
+
+    def __hash__(self):
+        return hash(self._project())
+
+    def __reduce_ex__(self, protocol):
+        return getitem, ((self._project(),), 0)
+
+
+@lru_cache(maxsize=1)
+def _face_classes():
+    from cftuv_envelope.wavefront.event_time import SupportLineV1
+    from cftuv_envelope.wavefront.faces import FaceV1, FacePartitionV1, FaceOutcome, CrowdedChainsV1
+
+    return SupportLineV1, FaceV1, FacePartitionV1, FaceOutcome.EXACT, CrowdedChainsV1
+
+
 def build_skeleton(mirror, polygon, *, split_search=None, work_budget=None, dense_hydration=False):
     """`wavefront.skeleton.build_skeleton(polygon, split_search=..., work_budget=..., dense_hydration=...)`, whole, with its exact side effects (see the module note).
 
@@ -172,10 +211,20 @@ def build_skeleton(mirror, polygon, *, split_search=None, work_budget=None, dens
         raise pin.NativePortUnsupported(str(error)) from None
     state = None if value is None else (value[0], tuple(value[1:]))
     real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)
+    building_faces = getattr(polygon, "face_status", None) == "FACES_REQUESTED"
+    face_arguments = {}
+    if building_faces:
+        from cftuv_envelope.wavefront import faces
+        caps = (faces.CROWDED_PATH_CAP, faces.CROWDED_STEP_CAP, faces.CROWDED_COMBINATION_CAP)
+        if caps == (16, 20_000, 256):
+            face_arguments["faces"] = (_face_classes(), work_budget)
+        else:
+            polygon.decline_face_caps()
     called = perf_counter_ns()
     try:
         result, status, detail, counts, articles, bits, native, superlevel = mirror._session.build_skeleton(
-            polygon, bool(dense_hydration), split_search is skeleton.SplitSearch.EXHAUSTIVE, replay, level_limit, None, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real
+            polygon, bool(dense_hydration), split_search is skeleton.SplitSearch.EXHAUSTIVE, replay, level_limit, None, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+            **face_arguments,
         )
     except BaseException:
         mirror.invalidate()
@@ -195,4 +244,9 @@ def build_skeleton(mirror, polygon, *, split_search=None, work_budget=None, dens
     mirror.last_skeleton_timings = (called - started, returned - called, finished - returned, finished - started, *native)
     if status:
         _raise(status, detail, counts, articles, work_budget)
+    if building_faces:
+        if result is polygon:
+            return _ResidentSkeleton(mirror, polygon, _superlevel.SkeletonOutcome.EXACT)
+        if polygon.face_status != "FACES_REQUESTED":
+            mirror.invalidate()
     return result

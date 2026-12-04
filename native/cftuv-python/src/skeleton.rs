@@ -434,6 +434,14 @@ impl Host {
         Ok(())
     }
 
+    pub(crate) fn read_polygon(&self, py: Python<'_>, polygon: &Bound<'_, PyAny>) -> PyResult<Result<Polygon, String>> {
+        Ok(polygon_of(py, self.classes()?, polygon))
+    }
+
+    pub(crate) fn project<'py>(&self, py: Python<'py>, skeleton: &Skeleton) -> PyResult<Bound<'py, PyAny>> {
+        Maker { py, classes: self.classes()?, times: Default::default(), points: Default::default() }.build(skeleton)
+    }
+
     fn classes(&self) -> PyResult<&Classes> {
         self.classes.as_ref().ok_or_else(|| PyRuntimeError::new_err("cftuv_native: the skeleton classes were not bound (`bind_skeleton`)"))
     }
@@ -471,6 +479,7 @@ impl Host {
         budget: Option<(Option<u64>, [u64; 6])>,
         tables: &Tables<'py>,
         forced: Option<Forced>,
+        faces: Option<(&Bound<'py, PyTuple>, &Bound<'py, PyAny>)>,
     ) -> PyResult<Answer<'py>> {
         let started = Instant::now();
         let classes = self.classes()?;
@@ -539,10 +548,38 @@ impl Host {
 
         // Build everything the host receives: new objects only, no host object is written yet.
         let building = Instant::now();
-        let (result, status, detail) = match (&ran, failure) {
+        let mut totals = counts.as_array();
+        let mut final_articles = articles;
+        let mut log = log;
+        let (result, status, detail) = match (ran, failure) {
             (Ok(skeleton), _) => {
-                let mut maker = Maker { py, classes, times: Default::default(), points: Default::default() };
-                (Some(maker.build(skeleton)?), 0, None)
+                if let (Some((face_classes, work_budget)), Ok(handle)) = (faces, polygon.cast::<crate::region_bridge::OwnedRegionBridge>()) {
+                    if skeleton.outcome == SkeletonOutcome::Exact {
+                        let handle = handle.borrow();
+                        let bridge = handle.ready()?;
+                        let mut face_counts = SignCounts::default();
+                        let mut ctx = ExactCtx { memory: &mut session.memory, budget: run.budget_mut(), counts: &mut face_counts, products: &mut session.products };
+                        let faces = cftuv_skeleton::faces::build_faces(&mut ctx, &bridge.polygon, &skeleton);
+                        match faces {
+                            Ok(mut faces) => {
+                                bridge.drop_creeping_faces(&mut faces);
+                                let stage = crate::region_faces::publish(py, &classes.pool, bridge, faces, face_classes, work_budget,
+                                    &handle.domain_faces, crate::saved_skeleton::SavedSkeleton::new(skeleton))?;
+                                *handle.faces.lock().unwrap() = stage;
+                                log.extend(session.memory.take_log());
+                                for (total, delta) in totals.iter_mut().zip(face_counts.as_array()) { *total += delta; }
+                                final_articles = run.budget_mut().articles();
+                                (Some(polygon.clone()), 0, None)
+                            }
+                            Err(error) => {
+                                let reason = match error { SkelError::Unsupported(reason) => reason, other => format!("FACE_PARTITION_REFERENCE_REQUIRED: {other:?}") };
+                                *handle.faces.lock().unwrap() = crate::region_faces::FaceStage::Declined(reason);
+                                // Only the completed skeleton's log is committed below. The shim drops this speculative mirror.
+                                (Some(self.project(py, &skeleton)?), 0, None)
+                            }
+                        }
+                    } else { (Some(self.project(py, &skeleton)?), 0, None) }
+                } else { (Some(self.project(py, &skeleton)?), 0, None) }
             }
             (Err(_), Some((status, detail))) => (None, status, detail),
             (Err(_), None) => return Err(refuse("a refused skeleton without an outcome code")),
@@ -555,6 +592,6 @@ impl Host {
         let log_ns = nanos(applying);
         // the string the oracle writes into the named budget at every level: only a budgeted call has one, and only a call that reached a level
         let written = (budgeted && !superlevel.is_empty()).then_some(superlevel);
-        Ok((result, status, detail, counts.as_array(), articles, changed, [arguments_ns, compute_ns, result_ns, log_ns], written))
+        Ok((result, status, detail, totals, final_articles, changed, [arguments_ns, compute_ns, result_ns, log_ns], written))
     }
 }

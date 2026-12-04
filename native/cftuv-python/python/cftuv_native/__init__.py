@@ -71,6 +71,8 @@ __all__ = (
     "DOMAIN_SOURCE_PLAN_SCHEMA",
     "DOMAIN_PREPARATION_SCHEMA",
     "REGION_BRIDGE_SCHEMA",
+    "FACE_PARTITION_SCHEMA",
+    "prepare_retry_faces",
     "EVALUATION_GEOMETRY_SCHEMA",
     "SUPPORT_DIRECTIONS_SCHEMA",
     "ANGULAR_FAN_SCHEMA",
@@ -169,6 +171,7 @@ unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
+FACE_PARTITION_SCHEMA = getattr(_core, "FACE_PARTITION_SCHEMA", 0)
 DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)
 
 
@@ -184,6 +187,17 @@ domain_coverage_scope = cost.domain_coverage_scope
 
 def bind_domain_partitions(owner, regions, snapshot_bytes, request_bytes):
     return default_mirror().bind_domain_partitions(owner, regions, snapshot_bytes, request_bytes)
+
+
+def prepare_retry_faces(owner, polygon, owner_by_edge, wall_spans):
+    """Bind a resolved reference bridge to the same domain for native skeleton and faces."""
+    from . import skeleton_op
+
+    with cost.NATIVE_LOCK:
+        mirror = default_mirror()
+        if not mirror._skeleton_bound:
+            skeleton_op.bind(mirror)
+        return mirror._session.prepare_retry_faces(owner, polygon, owner_by_edge, wall_spans)
 
 
 def build_domain_topology_v1(request: bytes) -> bytes:
