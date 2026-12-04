@@ -7,7 +7,7 @@ mod owned;
 pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
 mod supports;
-pub use supports::PreparedSupports;
+pub use supports::{DensityCorner, PreparedSupports};
 mod profile;
 mod topology;
 

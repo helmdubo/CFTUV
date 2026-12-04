@@ -105,6 +105,7 @@ dependencies = [
 name = "cftuv-domain-topology"
 version = "0.1.0"
 dependencies = [
+ "cftuv-density",
  "num-bigint",
  "num-integer",
  "num-rational",

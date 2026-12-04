@@ -162,23 +162,63 @@ impl<'py> Decoder<'py> {
             source_reflex_declaration: rows(&value.getattr("source_reflex_declaration")?)?,
         })
     }
-    fn spec(&self, value: &Bound<'py, PyAny>) -> PyResult<RawDensitySpecInputV1> {
-        self.class(value, "RawDensitySpecInput")?;
+    fn spec(
+        &self,
+        value: &Bound<'py, PyAny>,
+        resident: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<RawDensitySpecInputV1> {
+        let (source_geometry, evaluation_geometry, canonical) =
+            if resident.is_some_and(|ty| value.get_type().is(ty)) {
+                let corner = value.getattr("geometry")?;
+                let corner =
+                    corner.extract::<PyRef<'_, crate::domain_preparation::OwnedDensityCorner>>()?;
+                let mut canonical = self.canonical(&value.getattr("canonical")?)?;
+                let (source, evaluation) = corner
+                    .get()?
+                    .geometries(&mut canonical.noise_policy_declaration)
+                    .map_err(pyobj::refuse)?;
+                (source, evaluation, canonical)
+            } else {
+                self.class(value, "RawDensitySpecInput")?;
+                (
+                    self.geometry(&value.getattr("source_geometry")?)?,
+                    self.geometry(&value.getattr("evaluation_geometry")?)?,
+                    self.canonical(&value.getattr("canonical")?)?,
+                )
+            };
         Ok(RawDensitySpecInputV1 {
-            source_geometry: self.geometry(&value.getattr("source_geometry")?)?,
-            evaluation_geometry: self.geometry(&value.getattr("evaluation_geometry")?)?,
+            source_geometry,
+            evaluation_geometry,
             turn_orientation_sign: integer(&value.getattr("turn_orientation_sign")?)?
                 .try_into()
                 .map_err(|_| pyobj::refuse("density_compute: turn orientation must fit i8"))?,
             selection: self.selection(&value.getattr("selection")?)?,
-            canonical: self.canonical(&value.getattr("canonical")?)?,
+            canonical,
             spec_id: optional_text(&value.getattr("spec_id")?)?,
             source_relation_id: optional_text(&value.getattr("source_relation_id")?)?,
             owner_sector_id: optional_text(&value.getattr("owner_sector_id")?)?,
         })
     }
     pub fn batch(&self, value: &Bound<'py, PyAny>) -> PyResult<RawDensityBatchInputV1> {
-        self.class(value, "RawDensityBatchInputV1")?;
+        let resident = if value
+            .get_type()
+            .is(&self.facts.getattr("RawDensityBatchInputV1")?)
+        {
+            None
+        } else {
+            let module = value
+                .py()
+                .import("cftuv_envelope.reference.density_resident_v1")?;
+            if !value
+                .get_type()
+                .is(&module.getattr("ResidentDensityBatchV1")?)
+            {
+                return Err(pyobj::refuse(
+                    "density_compute: exact RawDensityBatchInputV1 required",
+                ));
+            }
+            Some(module.getattr("ResidentDensitySpecInputV1")?)
+        };
         let canon = value.getattr("canon_ids")?;
         self.class(&canon, "DensityOracleCanonV1")?;
         let limits = value.getattr("limits")?;
@@ -222,7 +262,7 @@ impl<'py> Decoder<'py> {
             window_law: window,
             specs: tuple(&value.getattr("specs")?)?
                 .iter()
-                .map(|v| self.spec(&v))
+                .map(|v| self.spec(&v, resident.as_ref()))
                 .collect::<PyResult<Vec<_>>>()?,
         })
     }

@@ -237,3 +237,78 @@ fn density_fan_is_derived_from_each_resident_chart_in_its_oriented_gram_basis() 
     assert_eq!(cw["left"][0], json!(["2", "1"]));
     assert_eq!(cw["cosine_squared"], first["cosine_squared"]);
 }
+
+#[test]
+fn density_batch_owns_both_charts_and_cannot_receive_a_second_coordinate_authority() {
+    use cftuv_density::density_raw_types_v1::{
+        declaration_value, PrimitiveFactV1 as F, RawDirectionDeclarationV1 as D,
+    };
+    use cftuv_density::{IBig, Rational, UBig};
+    let q = |a: i64, b: u32| Rational::new(IBig::from(a), UBig::from(b)).unwrap();
+    let mut f = facts();
+    f["declarations"] = json!({"u":[{"metric":"m","vector":[["-1","4"],["2","1"]]}]});
+    f["faces"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"foreign","patch":"other","edges":["ab"],"vertices":["missing"]}));
+    let owner = geometry(corner(), frame("1"))
+        .prepare_supports(&wire(&f))
+        .unwrap();
+    let receipt = owner.density_corner("u", "v", "b").unwrap();
+    drop(owner);
+    let flags = vec![
+        ("source_coordinates_available".into(), F::Bool(true)),
+        ("binding_present".into(), F::Bool(true)),
+    ];
+    let mut rows = flags.clone();
+    let (s, e) = receipt.geometries(&mut rows).unwrap();
+    assert_eq!(s.metric.gram, [q(2, 1), q(0, 1), q(1, 1)]);
+    assert_eq!(e.metric.inverse_gram, [q(1, 2), q(0, 1), q(1, 1)]);
+    assert_eq!(s.incoming.end.y, q(1, 4));
+    assert_eq!(e.incoming.end.y, q(0, 1));
+    assert_eq!(e.incoming.owner_face_ids, ["F"]);
+    assert_eq!(e.outgoing.owner_face_edge_ordinals, [1]);
+    assert_eq!(s.outgoing.owner_face_cycles[0][1].y, q(1, 4));
+    assert_eq!(
+        s.incoming.source_direction_declarations,
+        [D::CertifiedAffine {
+            x: q(-1, 4),
+            y: q(2, 1),
+            reference_metric_id: Some("m".into())
+        }]
+    );
+    assert_eq!(
+        s.incoming.source_direction_declarations,
+        e.incoming.source_direction_declarations
+    );
+    assert_eq!(rows.len(), 6);
+    assert_ne!(
+        declaration_value(&rows, "source_coordinates"),
+        declaration_value(&rows, "evaluation_coordinates")
+    );
+    assert_eq!(
+        declaration_value(&rows, "incoming_directed_vertex_ids"),
+        Some(&F::Tuple(vec![F::Text("a".into()), F::Text("b".into())]))
+    );
+    let mut omitted = vec![
+        ("source_coordinates_available".into(), F::Bool(false)),
+        ("binding_present".into(), F::Bool(true)),
+    ];
+    receipt.geometries(&mut omitted).unwrap();
+    assert_eq!(
+        declaration_value(&omitted, "source_coordinates"),
+        Some(&F::Tuple(vec![]))
+    );
+    for name in ["outgoing_directed_vertex_ids", "evaluation_coordinates"] {
+        let mut repeated = flags.clone();
+        repeated.push((name.into(), F::Tuple(vec![])));
+        assert!(receipt.geometries(&mut repeated).is_err());
+    }
+    let owner = geometry(source(), frame("1"))
+        .prepare_supports(&wire(&f))
+        .unwrap();
+    assert_eq!(
+        owner.density_corner("u", "u", "a").err(),
+        Some("angular anchor is not a unique raw chain endpoint")
+    );
+}

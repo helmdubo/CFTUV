@@ -109,8 +109,39 @@ pub struct OwnedSupports {
     pid: u32,
 }
 
+/// Both exact raw geometries and their noise coordinates remain in Rust until the batch call.
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedDensityCorner {
+    data: cftuv_domain_topology::DensityCorner,
+    pid: u32,
+}
+
+impl OwnedDensityCorner {
+    pub(crate) fn get(&self) -> PyResult<&cftuv_domain_topology::DensityCorner> {
+        check_process(self.pid)?;
+        Ok(&self.data)
+    }
+}
+
 #[pymethods]
 impl OwnedSupports {
+    pub fn density_corner(
+        &self,
+        py: Python<'_>,
+        first_use: &str,
+        last_use: &str,
+        anchor: &str,
+    ) -> PyResult<OwnedDensityCorner> {
+        check_process(self.pid)?;
+        let data = py
+            .detach(|| self.prepared.density_corner(first_use, last_use, anchor))
+            .map_err(PyValueError::new_err)?;
+        Ok(OwnedDensityCorner {
+            data,
+            pid: self.pid,
+        })
+    }
+
     #[pyo3(signature=(first_use,last_use,anchor,source,count,orientation,canonical=None,rays=None))]
     pub fn angular_fan<'py>(
         &self,

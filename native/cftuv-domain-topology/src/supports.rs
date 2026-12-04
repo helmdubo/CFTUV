@@ -1,4 +1,6 @@
 //! Source and evaluation support directions for the graph owned by a single domain.
+mod density;
+pub use density::DensityCorner;
 mod fan;
 use crate::{
     binding::Binding,
