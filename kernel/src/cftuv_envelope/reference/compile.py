@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..domain_preparation import with_native_preparation
+
 from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
@@ -1381,6 +1383,7 @@ def _declare_angular_sources(snapshot, request, domain, uses_by_id, chains_by_id
     return None
 
 
+@with_native_preparation
 def compile_reference_envelopes(
     snapshot: AnalysisSnapshotV1,
     request: DecalRequestV1,

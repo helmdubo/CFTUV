@@ -39,6 +39,7 @@ from ..contracts.plan import (
     EvaluationGeometrySourceVertexV1,
 )
 from ..ids import PhysicalChainId, SourceVertexId
+from ..domain_preparation import BUILDING, geometry_for
 from ..robust.grid import GridSpecV1, snap_value
 from ..validation import (
     validate_chain_straight_evaluation_geometry_binding,
@@ -94,6 +95,9 @@ def chart_lattice_for_frame(
 ) -> GridSpecV1 | None:
     """Вывести базовую chart lattice только из сертификата метрики."""
 
+    builder = BUILDING.get()
+    if builder is not None and builder.geometry is not None and builder.geometry.frame is frame:
+        return builder.geometry.lattice
     certificate = getattr(frame, "grid_certificate", None)
     if certificate is None or certificate.window_step is None:
         return None
@@ -738,6 +742,12 @@ def evaluation_geometry_binding_residual(
         raise EvaluationGeometryBindingInvalid(
             "evaluation geometry binding identity does not match its metric"
         )
+    builder = BUILDING.get()
+    geometry = None if builder is None else builder.geometry
+    if geometry is not None and frame is geometry.frame and binding is geometry.validated:
+        if len(frame.exact_source_vertex_coordinates) != len(binding.source_vertex_coordinates):
+            raise EvaluationGeometryBindingInvalid("evaluation geometry binding source vertex identity mismatch")
+        return geometry.residual
     source = {
         item.source_vertex_id: _fraction_pair(item.domain_coordinate)
         for item in frame.exact_source_vertex_coordinates
@@ -781,6 +791,15 @@ def build_evaluation_geometry_binding(
         raise EvaluationGeometryBindingInvalid(
             "chart lattice requires RationalAffinePlanarMetricV2"
         )
+    builder = BUILDING.get()
+    if builder is not None:
+        from .evaluation_geometry_native import build
+
+        builder.geometry = build(compilation, frame, lattice)
+        binding = builder.geometry.binding
+        if type(binding) is EvaluationGeometryBindingV1:
+            verify_evaluation_geometry_binding(binding, compilation, frame, require_certified_bound_supports=False)
+        return binding
     declared_chains = _declared_straight_chains(compilation, frame)
     if declared_chains:
         return _v2_binding(
@@ -852,6 +871,11 @@ def verify_evaluation_geometry_binding(
         raise EvaluationGeometryBindingInvalid(
             "declared chart lattice requires evaluation geometry binding"
         )
+    geometry = geometry_for(compilation, frame)
+    if geometry is not None:
+        if not geometry.verify(binding, compilation, require_certified_bound_supports):
+            raise EvaluationGeometryBindingInvalid("evaluation geometry binding does not match its plan and metric")
+        return
     declared_chains = _declared_straight_chains(compilation, frame)
     support_ids = _expected_support_ids(compilation)
     if declared_chains:
@@ -891,7 +915,16 @@ def verify_evaluation_geometry_binding(
             ),
             bound_hidden_support_ids=support_ids,
         )
-    support_authority_matches = (
+    if issues or binding != expected or not _support_authority_matches(
+        binding, compilation, support_ids, require_certified_bound_supports
+    ):
+        raise EvaluationGeometryBindingInvalid(
+            "evaluation geometry binding does not match its plan and metric"
+        )
+
+
+def _support_authority_matches(binding, compilation, support_ids, require_certified_bound_supports):
+    return (
         binding.bound_hidden_support_ids == support_ids
         and (
             not require_certified_bound_supports
@@ -908,7 +941,3 @@ def verify_evaluation_geometry_binding(
             )
         )
     )
-    if issues or binding != expected or not support_authority_matches:
-        raise EvaluationGeometryBindingInvalid(
-            "evaluation geometry binding does not match its plan and metric"
-        )

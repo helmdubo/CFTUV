@@ -65,6 +65,7 @@ COVERAGE = "coverage"
 CLIP = "clip"
 DOMAIN_TOPOLOGY = "build_domain_topology_v1"
 DOMAIN_PLAN = "compile_domain_sources_v1"
+DOMAIN_GEOMETRY = "bind_geometry"
 DOMAIN_PLAN_SCHEMA = 2
 #: Третья целая операция: `wavefront.skeleton.build_skeleton` (стадия SKELETON подготовки; своя настройка, см. `use_backend`).
 SKELETON = "skeleton"
@@ -410,6 +411,7 @@ class BackendRecordV1:
     domain_topology_native_calls: int = field(default=0, kw_only=True)
     domain_topology_refusals: tuple = field(default=(), kw_only=True)
     domain_plan_native_calls: int = field(default=0, kw_only=True)
+    domain_geometry_native_calls: int = field(default=0, kw_only=True)
 
     @property
     def ran(self) -> str:
@@ -602,6 +604,7 @@ class BackendRecordV1:
             domain_topology_requested=self.domain_topology_requested,
             domain_topology_native_calls=self.domain_topology_native_calls + other.domain_topology_native_calls,
             domain_plan_native_calls=self.domain_plan_native_calls + other.domain_plan_native_calls,
+            domain_geometry_native_calls=self.domain_geometry_native_calls + other.domain_geometry_native_calls,
             domain_topology_refusals=_merged_fallbacks(self.domain_topology_refusals, other.domain_topology_refusals),
         )
 
@@ -610,6 +613,7 @@ class BackendRecordV1:
             "domain_topology_requested": self.domain_topology_requested,
             "domain_topology_native_calls": self.domain_topology_native_calls,
             "domain_plan_native_calls": self.domain_plan_native_calls,
+            "domain_geometry_native_calls": self.domain_geometry_native_calls,
             "domain_topology_refusals": [list(item) for item in self.domain_topology_refusals],
             "requested": self.requested,
             "ran": self.ran,
@@ -690,6 +694,7 @@ def _backend_record_setstate(self, state) -> None:
     object.__setattr__(self, "domain_topology_requested", KernelBackendV1.PYTHON.value)
     object.__setattr__(self, "domain_topology_native_calls", 0)
     object.__setattr__(self, "domain_plan_native_calls", 0)
+    object.__setattr__(self, "domain_geometry_native_calls", 0)
     object.__setattr__(self, "domain_topology_refusals", ())
     for name, value in zip(_BACKEND_RECORD_FIELDS, state):
         object.__setattr__(self, name, value)
@@ -859,7 +864,8 @@ class BackendLedgerV1:
             domain_topology_requested=self.domain_topology_requested,
             domain_topology_native_calls=self.native.get(DOMAIN_TOPOLOGY, 0),
             domain_plan_native_calls=self.native.get(DOMAIN_PLAN, 0),
-            domain_topology_refusals=fallbacks((DOMAIN_PLAN, DOMAIN_TOPOLOGY)),
+            domain_geometry_native_calls=self.native.get(DOMAIN_GEOMETRY, 0),
+            domain_topology_refusals=fallbacks((DOMAIN_PLAN, DOMAIN_GEOMETRY, DOMAIN_TOPOLOGY)),
         )
 
 
@@ -1701,23 +1707,16 @@ def domain_topology_is_native() -> bool:
     return ledger is not None and ledger.domain_topology_requested == KernelBackendV1.NATIVE.value
 
 
-def _required_domain_operation(operation, request):
+def _required_domain_operation(operation, request, geometry=None):
     from .domain_preparation import compute
 
-    return compute(operation, request, _SCOPE.get(), *_native())
+    return compute(operation, request, _SCOPE.get(), *_native(), geometry=geometry)
 
 
 def bind_domain_partitions(owner, regions, snapshot, request):
-    module, _ = _native()
-    try:
-        return module.bind_domain_partitions(owner, regions, snapshot, request)
-    except module.NATIVE_REFUSALS as exc:
-        outcome, message = _port_outcome(module, exc), str(exc)
-    except (ValueError, RuntimeError) as exc:
-        outcome, message = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
-    detail = "bind_domain_partitions: " + message
-    _SCOPE.get().note_refusal(DOMAIN_TOPOLOGY, outcome, detail)
-    raise NativeDomainRefused(outcome, detail)
+    from .domain_preparation import bind_partitions
+
+    return bind_partitions(_SCOPE.get(), _native()[0], owner, regions, snapshot, request)
 
 
 def domain_coverage_scope(binding):
@@ -1725,8 +1724,12 @@ def domain_coverage_scope(binding):
     return module.domain_coverage_scope(binding)
 
 
-def domain_topology_compute(request: bytes) -> bytes:
-    return _required_domain_operation(DOMAIN_TOPOLOGY, request)
+def domain_topology_compute(request: bytes, geometry=None) -> bytes:
+    return _required_domain_operation(DOMAIN_TOPOLOGY, request, geometry)
+
+
+def domain_geometry_compute(request: bytes):
+    return _required_domain_operation(DOMAIN_GEOMETRY, request)
 
 
 def domain_plan_compute(request: bytes) -> bytes:

@@ -2,21 +2,25 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 
 
 class DomainBuilder:
     def __init__(self):
         self.sources = None
         self.owner = None
+        self.geometry = None
 
     def compile_sources(self, prepare, facts):
+        self.geometry = None
         self.sources = prepare(facts)
         return self.sources.response()
 
-    def topology(self, facts):
+    def topology(self, facts, geometry=None):
         if self.sources is None:
             raise ValueError("DOMAIN_PREPARATION_SOURCES_MISSING")
-        self.owner = self.sources.bind_topology(facts)
+        operand = self.sources if geometry is None else geometry
+        self.owner = operand.bind_topology(facts)
         return self.owner.topology_response()
 
 
@@ -32,6 +36,29 @@ def building():
         yield builder
     finally:
         BUILDING.reset(token)
+
+
+def with_native_preparation(operation):
+    """Low-level NATIVE compilation shares the same owner as production Build."""
+
+    @wraps(operation)
+    def run(*args, **kwargs):
+        from .backend import domain_topology_is_native
+
+        if BUILDING.get() is not None or not domain_topology_is_native():
+            return operation(*args, **kwargs)
+        with building():
+            return operation(*args, **kwargs)
+
+    return run
+
+
+def geometry_for(compilation, frame):
+    builder = BUILDING.get()
+    geometry = None if builder is None else builder.geometry
+    if geometry is not None and geometry.matches(compilation, frame):
+        return geometry
+    return None
 
 
 @contextmanager
@@ -75,34 +102,40 @@ def resolved_strip_names(owner, alpha, resolutions):
 
 
 def has_domain_preparation(module):
-    return getattr(module, "DOMAIN_PREPARATION_SCHEMA", None) == 1 and all(
-        callable(getattr(module, name, None))
-        for name in ("prepare_domain_sources_v1", "bind_domain_partitions", "domain_coverage_scope")
+    return (
+        getattr(module, "DOMAIN_PREPARATION_SCHEMA", None) == 1
+        and getattr(module, "EVALUATION_GEOMETRY_SCHEMA", None) == 1
+        and all(callable(getattr(module, name, None))
+                for name in ("prepare_domain_sources_v1", "bind_domain_partitions", "domain_coverage_scope"))
     )
 
 
-def compute(operation, request, ledger, module, detail):
+def compute(operation, request, ledger, module, detail, geometry=None):
     """Run a mandatory operation and retain its name on the preparation receipt."""
 
-    from .backend import BackendOutcomeV1, DOMAIN_PLAN, DOMAIN_PLAN_SCHEMA, NativeDomainRefused, _port_outcome
+    from .backend import BackendOutcomeV1, DOMAIN_GEOMETRY, DOMAIN_PLAN, DOMAIN_PLAN_SCHEMA, NativeDomainRefused, _port_outcome
 
     builder = BUILDING.get()
-    function = getattr(module, operation, None)
+    target = builder.sources if builder is not None and operation == DOMAIN_GEOMETRY else module
+    function = getattr(target, operation, None)
     if function is None:
         outcome = BackendOutcomeV1.NATIVE_UNAVAILABLE
         detail = detail or f"installed native wheel lacks {operation}"
     elif operation == DOMAIN_PLAN and getattr(module, "DOMAIN_SOURCE_PLAN_SCHEMA", None) != DOMAIN_PLAN_SCHEMA:
         outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, f"expected domain source plan schema {DOMAIN_PLAN_SCHEMA}"
     elif builder is not None and not has_domain_preparation(module):
-        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, "prepare_domain_sources_v1 schema 1 is required"
+        outcome, detail = BackendOutcomeV1.NATIVE_PORT_STALE, "prepare_domain_sources_v1 and evaluation geometry schema 1 are required"
     else:
         try:
             if builder is None:
                 response = function(request)
             elif operation == DOMAIN_PLAN:
                 response = builder.compile_sources(module.prepare_domain_sources_v1, request)
+            elif operation == DOMAIN_GEOMETRY:
+                receipt = function(request)
+                response = receipt, receipt.response()
             else:
-                response = builder.topology(request)
+                response = builder.topology(request, geometry)
         except module.NATIVE_REFUSALS as exc:
             outcome, detail = _port_outcome(module, exc), str(exc)
         except (ValueError, RuntimeError) as exc:
@@ -119,3 +152,17 @@ def production_step(prepared, alpha_text, **options):
 
     with evaluating(prepared):
         return step_domain(prepared, alpha_text, **options)
+
+
+def bind_partitions(ledger, module, owner, regions, snapshot, request):
+    from .backend import BackendOutcomeV1, DOMAIN_TOPOLOGY, NativeDomainRefused, _port_outcome
+
+    try:
+        return module.bind_domain_partitions(owner, regions, snapshot, request)
+    except module.NATIVE_REFUSALS as exc:
+        outcome, message = _port_outcome(module, exc), str(exc)
+    except (ValueError, RuntimeError) as exc:
+        outcome, message = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
+    detail = "bind_domain_partitions: " + message
+    ledger.note_refusal(DOMAIN_TOPOLOGY, outcome, detail)
+    raise NativeDomainRefused(outcome, detail)

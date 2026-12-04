@@ -1,5 +1,6 @@
 """Production replay carries host facts; each worker evaluates its own native state."""
 
+import json
 import pickle
 from pathlib import Path
 
@@ -11,13 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(monkeypatch):
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "DOMAIN_PREPARATION_SCHEMA", None) != 1:
-        pytest.skip("requires the domain preparation extension")
+    if getattr(native, "EVALUATION_GEOMETRY_SCHEMA", None) != 1:
+        pytest.skip("requires the native chart owner")
     from cftuv.envelope_native_preparation import NativeProductionPreparationV1, restore_preparation
-    from cftuv.envelope_production_task import prepare_for_production, produce_domain
+    from cftuv.envelope_production_task import prepare_for_production, prepare_for_production_recorded, produce_domain
     from cftuv.envelope_slots_pickle import dumps
     from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1, GeometryBatchCodecV1
     from cftuv_envelope.materialize import step
+    from cftuv_envelope.reference import domain_topology_native, evaluation_geometry
     from cftuv_envelope.wavefront import conveyor
 
     fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
@@ -37,8 +39,23 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
 
     monkeypatch.setattr(conveyor, "strip_envelope_instance_id", forbidden)
     monkeypatch.setattr(step, "strip_envelope_instance_id", forbidden)
-    local = prepare_for_production(snapshot, request)
+
+    def python_chart(*args, **kwargs):
+        pytest.fail("Native preparation rebuilt the chart in Python")
+
+    topology = domain_topology_native.domain_topology_compute
+    def resident_topology(request, geometry):
+        assert geometry is not None
+        assert "points" not in json.loads(request)
+        return topology(request, geometry)
+
+    monkeypatch.setattr(evaluation_geometry, "_bound_coordinate", python_chart)
+    monkeypatch.setattr(evaluation_geometry, "_declared_straight_chains", python_chart)
+    monkeypatch.setattr(domain_topology_native, "domain_topology_compute", resident_topology)
+    local, record = prepare_for_production_recorded(snapshot, request)
     assert isinstance(local, NativeProductionPreparationV1)
+    assert record.domain_geometry_native_calls == 1
+    assert local.compilation.evaluation_geometry_binding == old.compilation.evaluation_geometry_binding
     assert local.partition_binding.recovery_inputs() == (
         AnalysisSnapshotCodecV1.dumps(snapshot), DecalRequestCodecV1.dumps(request),
     )

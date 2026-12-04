@@ -186,6 +186,22 @@ def test_source_compiler_without_state_owner_preserves_the_named_refusal(row):
         assert "prepare_domain_sources_v1" in item.detail
 
 
+def test_previous_domain_owner_without_geometry_schema_refuses_before_build(row):
+    _fake_native(
+        DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA, DOMAIN_PREPARATION_SCHEMA=1,
+        compile_domain_sources_v1=lambda _: pytest.fail("obsolete source compiler ran"),
+        prepare_domain_sources_v1=lambda _: pytest.fail("obsolete owner was constructed"),
+        bind_domain_partitions=lambda *args: pytest.fail("obsolete partition binder ran"),
+        domain_coverage_scope=lambda *args: pytest.fail("obsolete owner evaluated a width"),
+        native_status=lambda: {"domain_topology": "available"},
+    )
+    assert not kernel_backend.native_status().domain_topology_available
+    for item in _run(row).results:
+        assert item.outcome == "NATIVE_PORT_STALE" and item.batch is None
+        assert "evaluation geometry schema 1" in item.detail
+        assert item.backend_record.domain_geometry_native_calls == 0
+
+
 def test_topology_only_wheel_refuses_missing_source_compilation_before_materialization(row):
     _fake_native(
         native_status=lambda: {"domain_topology": "available"},
@@ -880,6 +896,7 @@ def test_the_status_line_lists_the_stages_available_natively_for_either_position
         DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA,
         compile_domain_sources_v1=lambda _request: pytest.fail("checking availability must not build a plan"),
         DOMAIN_PREPARATION_SCHEMA=1,
+        EVALUATION_GEOMETRY_SCHEMA=1,
         prepare_domain_sources_v1=lambda _request: pytest.fail("checking availability must not prepare a domain"),
         bind_domain_partitions=lambda *args: pytest.fail("unexpected partition preparation"),
         domain_coverage_scope=lambda *args: pytest.fail("unexpected evaluation"),

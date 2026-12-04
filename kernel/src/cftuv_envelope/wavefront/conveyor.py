@@ -129,6 +129,7 @@ from ..reference.strip import strip_envelope_instance_id
 from ..reference.validation import validate_reference_geometry_payload
 from ..robust.grid import GridSpecV1
 from .. import backend
+from ..domain_preparation import resolved_strip_names, with_native_preparation
 from .bridge import (
     BridgeOutcome,
     BridgeReportV1,
@@ -1389,6 +1390,7 @@ def _crowded_counters(regions: tuple[PreparedRegionV1, ...]) -> Counters:
     ).counters()
 
 
+@with_native_preparation
 def prepare_conveyor(
     snapshot: AnalysisSnapshotV1,
     request: DecalRequestV1,
@@ -1669,8 +1671,6 @@ def _instance_ids_by_spec(
     resolutions, _ = resolve_component_alphas(
         prepared.context, alpha_value, prepared.domain, prepared.contact_memo, trace
     )
-    from ..domain_preparation import resolved_strip_names
-
     owner = getattr(prepared, "native_owner", None)
     if owner is not None:
         names, kinds = resolved_strip_names(owner, Fraction(str(alpha_value.value)), resolutions)

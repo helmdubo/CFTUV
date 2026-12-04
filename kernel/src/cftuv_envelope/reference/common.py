@@ -279,6 +279,7 @@ class GeometryContext:
             EvaluationGeometryBindingInvalid,
             verify_evaluation_geometry_binding,
         )
+        from ..domain_preparation import geometry_for
 
         binding = compilation.evaluation_geometry_binding
         if binding is not None or require_evaluation_binding:
@@ -302,19 +303,21 @@ class GeometryContext:
             coordinate_records = frame.source_vertex_coordinates
         else:
             coordinate_records = frame.exact_source_vertex_coordinates
-        points = {}
-        for item in coordinate_records:
-            coordinate = item.domain_coordinate
-            if isinstance(frame, PlanarPatchFrameV1):
-                x, y = coordinate.x, coordinate.y
-            else:
-                x = sp.Rational(
-                    coordinate.x.numerator, coordinate.x.denominator
-                )
-                y = sp.Rational(
-                    coordinate.y.numerator, coordinate.y.denominator
-                )
-            points[item.source_vertex_id] = ExactPlanarPoint.from_values(x, y)
+        geometry = geometry_for(compilation, frame) if binding is not None else None
+        if geometry is not None and geometry.points is not None:
+            points = geometry.points.copy()
+        else:
+            points = {}
+            for item in coordinate_records:
+                coordinate = item.domain_coordinate
+                if isinstance(frame, PlanarPatchFrameV1):
+                    x, y = coordinate.x, coordinate.y
+                else:
+                    x = sp.Rational(coordinate.x.numerator, coordinate.x.denominator)
+                    y = sp.Rational(coordinate.y.numerator, coordinate.y.denominator)
+                points[item.source_vertex_id] = ExactPlanarPoint.from_values(x, y)
+            if geometry is not None:
+                geometry.points = points.copy()
         metric = ExactPlanarMetric.from_descriptor(
             frame,
             density_exact_memo=density_exact_memo,
