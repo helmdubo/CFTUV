@@ -186,3 +186,19 @@ def test_resident_density_report_matches_raw_memo_and_named_fallback(monkeypatch
     restored, receipt = prepare_for_production_recorded(snapshot, request)
     assert receipt.density_python_calls and receipt.density_fallbacks
     assert restored.outcome == exact.outcome and restored.compilation == exact.compilation
+
+def test_native_vector_projection_cache_keeps_law_and_tangent_norm_separate(monkeypatch):
+    pytest.importorskip("cftuv_envelope")
+    from cftuv_envelope.reference import support_directions_native as projection
+    from cftuv_envelope.reference.symbolic_backend import SymbolicBackendV1
+
+    projection._cached_unit.cache_clear()
+    row = [["1", "1"], ["1", "1"], ["2", "1"]]
+    first = projection._unit(row, False)
+    assert projection._unit([pair[:] for pair in row], False) is first
+    for density, tangent in ((True, None), (True, ["2", "1"]), (False, ["2", "1"])):
+        assert projection._unit(row, density, tangent) is not first
+    assert projection._cached_unit.cache_info().currsize == 4
+    from cftuv_envelope.reference import symbolic_backend
+    monkeypatch.setattr(symbolic_backend, "backend_mode", lambda: SymbolicBackendV1.SHADOW)
+    assert projection._unit(row, False) is not first

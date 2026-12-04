@@ -3,6 +3,7 @@
 import json
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 
 import sympy as sp
 
@@ -68,6 +69,14 @@ def _rational(pair):
 
 
 def _unit(wire, density, tangent_squared=None):
+    from .symbolic_backend import SymbolicBackendV1, backend_mode
+
+    if not density and backend_mode() is SymbolicBackendV1.SHADOW:
+        return _project_unit(wire, density, tangent_squared)
+    return _cached_unit(tuple(map(tuple, wire)), density, None if tangent_squared is None else tuple(tangent_squared))
+
+
+def _project_unit(wire, density, tangent_squared):
     x, y, q = map(_rational, wire)
     if tangent_squared is not None:
         # ExactScalar text includes the two radicals of a face normal derived from a unit tangent.
@@ -77,6 +86,11 @@ def _unit(wire, density, tangent_squared=None):
     denominator = sp.sqrt(q)
     vector = _density_runtime_vector if density else ExactPlanarVector.from_values
     return vector(x / denominator, y / denominator)
+
+
+# The wire triples are complete exact operands. A worker reads the same vectors on both
+# charts, in adjacent domains, and on restored preparations. Keep only a bounded working set.
+_cached_unit = lru_cache(maxsize=256)(_project_unit)
 
 
 def _call(owner, operation, *args):
