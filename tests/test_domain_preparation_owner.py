@@ -284,3 +284,36 @@ def test_late_refusal_survives_actual_worker_pickle(monkeypatch):
     assert isinstance(restored.domain, SparsePatchDomainGeometryV1)
     assert restored.domain == prepared.domain
     assert restored.context.native_support_view is None
+
+@pytest.mark.parametrize("defer,lean", [(False, False), (True, False), (True, True)])
+def test_mesh_and_uv_are_projected_from_the_native_operand(defer, lean, monkeypatch):
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "MESH_MATERIALIZATION_SCHEMA", None) != 1:
+        pytest.skip("requires retained native mesh buffers")
+    from cftuv.envelope_production_task import prepare_for_production, produce_domain
+    from cftuv.envelope_production_view import build_domain_view, structure_token
+    from cftuv.envelope_view_bytes import encode_view
+
+    fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
+    snap = kernel.AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+    req = kernel.DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    prep = prepare_for_production(snap, req, backend="PYTHON")
+    domain = prep.compilation.plan_key.patch_domain_id.value
+    expected = build_domain_view(produce_domain(0, domain, prep, "0.25", backend="PYTHON"))
+    expected_bytes = encode_view(expected, structure_token(expected))
+    projected = []
+    original = native.domain_view_bytes
+
+    def from_operand(batch, *args, **kwargs):
+        assert native.materialized_buffer_operand(batch) is not None
+        projected.append(1)
+        return original(batch, *args, **kwargs)
+
+    monkeypatch.setattr(native, "domain_view_bytes", from_operand)
+    prep = prepare_for_production(snap, req, backend="NATIVE")
+    result = produce_domain(0, domain, prep, "0.25", backend="NATIVE", defer=defer, lean=lean)
+    assert result.is_materialized, result.detail
+    assert result.__dict__["view_bytes"] == expected_bytes
+    assert projected == [1]
+    assert "view_bytes" not in result.with_changes(patch_id=1).__dict__

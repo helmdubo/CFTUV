@@ -19,6 +19,7 @@ from __future__ import annotations
 import struct
 import sys
 from array import array
+from functools import wraps
 
 VIEW_BYTES_VERSION = 1
 _MAGIC = b"CFVB"
@@ -129,6 +130,34 @@ def _pack(patch_id: int, flags: int, counts: tuple, revision: int, outcome: int,
     return b"".join((head, *(part.tobytes() for part in body), offsets.tobytes(), blob))
 
 
+def capture_materialized_buffers(produce):
+    """Keep the Rust mesh and UV alive through worker packing or local Blender assembly."""
+
+    @wraps(produce)
+    def captured(*args, **kwargs):
+        from cftuv_envelope.backend import active_materialize_backend, KernelBackendV1
+        from cftuv_envelope.domain_preparation import materialized_buffer_module
+        from .envelope_mesh_assembly import MESH_ASSEMBLY_NATIVE, mesh_assembly_backend
+
+        if active_materialize_backend() is not KernelBackendV1.NATIVE or mesh_assembly_backend() != MESH_ASSEMBLY_NATIVE:
+            return produce(*args, **kwargs)
+        module = materialized_buffer_module()
+        if module is None:
+            return produce(*args, **kwargs)
+        with module.materialized_buffer_scope():
+            result = produce(*args, **kwargs)
+            state = result.__dict__
+            # A worker has already produced its view; local placement will need the same bytes.
+            batch = state.get("batch")
+            if batch is not None and "view_bytes" not in state and module.materialized_buffer_operand(batch) is not None:
+                data = native_view_bytes(result)
+                if data is not None:
+                    state["view_bytes"] = data
+            return result
+
+    return captured
+
+
 def put_view(state: dict, result) -> None:
     """Вид результата домена в состояние его копии (`deferred_result`, `lean_result`): байтами (`view_bytes`; `view` разберёт первое чтение), а вид, который байты
     не повторили бы точно, - объектом (`view`), как прежде: читатели получают тот же вид.
@@ -139,6 +168,8 @@ def put_view(state: dict, result) -> None:
 
     from .envelope_production_view import build_domain_view, structure_token
 
+    if "view_bytes" in state:
+        return
     data = native_view_bytes(result)
     if data is not None:
         state["view_bytes"] = data

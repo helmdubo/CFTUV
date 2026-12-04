@@ -104,6 +104,13 @@ def resolved_strip_names(owner, alpha, resolutions):
     return owner.strip_instances(requested, resolved)
 
 
+def materialized_buffer_module():
+    from .backend import _native
+
+    module, _ = _native()
+    return module if getattr(module, "MESH_MATERIALIZATION_SCHEMA", None) == 1 else None
+
+
 def prepare_retry_faces(owner, report):
     from .backend import _native
 
