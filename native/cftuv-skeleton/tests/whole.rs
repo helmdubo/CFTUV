@@ -170,3 +170,36 @@ fn the_oracles_self_check_pays_the_second_plan_of_the_closure_and_changes_no_ans
     exhaustive_on.build_with(square_with_two_holes(), BuilderOptions { exhaustive: true, replay_check: true, ..BuilderOptions::default() });
     assert_eq!(exhaustive_on.counts.as_array(), [638, 189, 449, 0, 0]);
 }
+
+#[test]
+fn direct_faces_preserve_owners_node_multiplicities_and_exact_predicate_costs() {
+    use cftuv_skeleton::faces::build_faces;
+    let rectangle = each(&[(0, 0), (8, 0), (8, 4), (0, 4)]);
+    let mut two_sources = rectangle.clone();
+    two_sources.speeds[1] = cftuv_core::rat::Rat::zero();
+    two_sources.speeds[3] = cftuv_core::rat::Rat::zero();
+    let with_holes = vec![
+        each(&[(0, 0), (20, 0), (20, 20), (0, 20)]),
+        each(&[(4, 4), (4, 8), (8, 8), (8, 4)]),
+        each(&[(12, 12), (12, 16), (16, 16), (16, 12)]),
+    ];
+    for (loops, lengths, doubled_area) in [
+        (vec![rectangle], vec![2, 1, 2, 1], 64),
+        (vec![two_sources], vec![2, 2], 64),
+        (with_holes, vec![3, 3, 3, 3, 2, 3, 3, 2, 3, 2, 2, 3], 736),
+    ] {
+        let polygon = Polygon::new(loops, vec![]).unwrap();
+        let mut world = World::new();
+        let skeleton = world.build(polygon.clone());
+        world.counts = SignCounts::default();
+        let mut ctx = ExactCtx { memory: &mut world.memory, budget: &mut world.budget, counts: &mut world.counts, products: &mut world.products };
+        let built = build_faces(&mut ctx, &polygon, &skeleton).unwrap();
+        let owners: Vec<_> = polygon.edges().into_iter().filter(|(_, _, q)| !q.is_zero()).map(|(a,b,_)| vec![a.0,a.1,b.0,b.1]).collect();
+        assert_eq!(built.faces.iter().map(|f| f.owner.clone()).collect::<Vec<_>>(), owners);
+        assert_eq!(built.faces.iter().map(|f| f.points.len() - 2).collect::<Vec<_>>(), lengths);
+        assert_eq!(built.polygon_doubled_area, doubled_area.into());
+        assert_eq!(built.crowded, [0; 4]);
+        let count = built.faces.len() as u64;
+        assert_eq!(world.counts.as_array(), [count, 0, count, 0, 0]);
+    }
+}
