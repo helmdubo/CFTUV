@@ -1,0 +1,196 @@
+{
+  "boundaries": [
+    {
+      "kind": "RIM",
+      "points": [
+        [
+          8.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "SOURCE",
+      "points": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "kind": "WALL",
+      "points": [
+        [
+          8.0,
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          1.0,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "domain_id": "domain",
+  "faces": [
+    {
+      "chain_use_ids": [
+        "use:source:use"
+      ],
+      "corners": [
+        {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "0",
+          "uv": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            0.0,
+            0.0
+          ],
+          "r": "0",
+          "s": "8",
+          "uv": [
+            8.0,
+            0.0
+          ]
+        },
+        {
+          "position": [
+            8.0,
+            1.0,
+            0.0
+          ],
+          "r": "1",
+          "s": "8",
+          "uv": [
+            8.000000000000002,
+            1.0
+          ]
+        },
+        {
+          "position": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "r": "1",
+          "s": "0",
+          "uv": [
+            9.567262806902393e-17,
+            1.0
+          ]
+        }
+      ],
+      "lineage_ids": [
+        "claim:envelope-instance:ab50c262407fb2c3ceb151c9",
+        "lineage:source"
+      ],
+      "material_id": "material",
+      "owner_id": "claim:0",
+      "physical_edge_ids": [
+        "e0"
+      ],
+      "region_id": "region:0",
+      "source_face_ids": [
+        "face-0"
+      ]
+    }
+  ],
+  "mesh": {
+    "faces": [
+      [
+        2,
+        3,
+        0,
+        1
+      ]
+    ],
+    "positions": [
+      [
+        8.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        8.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "seam_edges": [],
+    "uvs": [
+      [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          8.0,
+          0.0
+        ],
+        [
+          8.000000000000002,
+          1.0
+        ],
+        [
+          9.567262806902393e-17,
+          1.0
+        ]
+      ]
+    ]
+  },
+  "request_id": "reference-request",
+  "source_revision": "straight-fixture",
+  "status": "EXACT",
+  "topology_law": "SILHOUETTE_TOPOLOGY_V1"
+}
