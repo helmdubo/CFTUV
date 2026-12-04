@@ -1724,7 +1724,7 @@ def domain_coverage_scope(binding):
     return module.domain_coverage_scope(binding)
 
 
-def domain_topology_compute(request: bytes, geometry=None) -> bytes:
+def domain_topology_compute(request: bytes, geometry=None):
     return _required_domain_operation(DOMAIN_TOPOLOGY, request, geometry)
 
 

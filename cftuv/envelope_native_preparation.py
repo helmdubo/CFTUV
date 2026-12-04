@@ -54,7 +54,7 @@ def production_builder(build, snapshot, request, options):
 
     if not backend.domain_topology_is_native():
         return build()
-    with building() as builder:
+    with building(direct_regions=True) as builder:
         prepared = build()
     if prepared.outcome.value != "EXACT":
         return prepared

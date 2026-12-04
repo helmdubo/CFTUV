@@ -88,7 +88,39 @@ def _snapshot_facts(context, *, resident_points=False, resident_supports=False):
     return facts
 
 
-def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1:
+class NativePatchDomain:
+    """Keep topology on its Rust owner until a consumer asks for the Python geometry."""
+
+    def __init__(self, owner, domain_id, region_id, points):
+        self.native_region_owner = owner
+        self.native_region_id = region_id
+        self.patch_domain_id = domain_id
+        self._points = points.copy()
+        self._geometry = None
+
+    def _project(self):
+        if self._geometry is None:
+            response = json.loads(self.native_region_owner.topology_response())
+            self._geometry = _project_geometry(self.patch_domain_id, self._points, response["geometry"])
+        return self._geometry
+
+    def __getattr__(self, name):
+        if name.startswith("__") or not hasattr(SparsePatchDomainGeometryV1, name):
+            raise AttributeError(name)
+        return getattr(self._project(), name)
+
+    def __eq__(self, other):
+        if self is other:
+            return True
+        if isinstance(other, NativePatchDomain):
+            other = other._project()
+        return self._project() == other
+
+    def __hash__(self):
+        return hash(self._project())
+
+
+def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1 | NativePatchDomain:
     geometry = geometry_for(context.compilation, context.frame)
     resident = (
         geometry is not None
@@ -100,12 +132,24 @@ def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1
     supports = geometry.support_bindings.get(context._density_bounded()) if resident else None
     facts = _snapshot_facts(context, resident_points=resident, resident_supports=supports is not None)
     owner = supports if supports is not None else geometry.receipt if resident else None
-    response = json.loads(domain_topology_compute(json.dumps(facts, separators=(",", ":")).encode("utf-8"), owner))
+    payload = domain_topology_compute(json.dumps(facts, separators=(",", ":")).encode("utf-8"), owner)
+    domain_id = context.compilation.plan_key.patch_domain_id
+    if not isinstance(payload, bytes):
+        outcome, detail, outer_count, region_id = payload.topology_status()
+        if outcome != "EXACT":
+            raise ReferenceGeometryError(ReferenceOutcome(outcome), detail)
+        if outer_count != 1:
+            raise ReferenceGeometryError(ReferenceOutcome.REFERENCE_INPUT_CONTRACT_INVALID,
+                                         "SparsePatchDomainGeometryV1 requires exactly one connected outer loop")
+        return NativePatchDomain(payload, domain_id, region_id, context.points_by_id)
+    response = json.loads(payload)
     if response["outcome"] != "EXACT":
         raise ReferenceGeometryError(ReferenceOutcome(response["outcome"]), response["detail"])
 
-    domain_id = context.compilation.plan_key.patch_domain_id
-    points = context.points_by_id
+    return _project_geometry(domain_id, context.points_by_id, response["geometry"])
+
+
+def _project_geometry(domain_id, points, result):
 
     def segment(item):
         start, end = SourceVertexId(item["start"]), SourceVertexId(item["end"])
@@ -125,7 +169,6 @@ def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1
     def loop(item):
         return PlanarLoop(item["id"], tuple(segment(edge) for edge in item["segments"]))
 
-    result = response["geometry"]
     return SparsePatchDomainGeometryV1(
         patch_domain_id=domain_id,
         outer_loops=tuple(loop(item) for item in result["outer"]),

@@ -6,7 +6,8 @@ from functools import wraps
 
 
 class DomainBuilder:
-    def __init__(self):
+    def __init__(self, *, direct_regions=False):
+        self.direct_regions = direct_regions
         self.sources = None
         self.owner = None
         self.geometry = None
@@ -21,6 +22,8 @@ class DomainBuilder:
             raise ValueError("DOMAIN_PREPARATION_SOURCES_MISSING")
         operand = self.sources if geometry is None else geometry
         self.owner = operand.bind_topology(facts)
+        if self.direct_regions:
+            return self.owner
         return self.owner.topology_response()
 
 
@@ -29,8 +32,8 @@ _EVALUATING = ContextVar("native_domain_preparation_evaluating", default=None)
 
 
 @contextmanager
-def building():
-    builder = DomainBuilder()
+def building(*, direct_regions=False):
+    builder = DomainBuilder(direct_regions=direct_regions)
     token = BUILDING.set(builder)
     try:
         yield builder
