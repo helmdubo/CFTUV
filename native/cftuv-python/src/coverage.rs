@@ -263,14 +263,14 @@ impl Host {
 
     /// Index of the prepared partition (converting it first when the session has not seen this object) and whether
     /// this call converted it.
-    fn prepare(&mut self, py: Python<'_>, partition: &Bound<'_, PyAny>) -> PyResult<(usize, bool)> {
+    fn prepare(&mut self, py: Python<'_>, partition: &Bound<'_, PyAny>, resident: Option<&Arc<Partition>>) -> PyResult<(usize, bool)> {
         let id = partition.as_ptr() as usize;
         self.clock += 1;
         if let Some(index) = self.prepared.iter().position(|entry| entry.id == id) {
             self.prepared[index].stamp = self.clock;
             return Ok((index, false));
         }
-        let entry = convert_partition(py, self.classes()?, partition, id, self.clock)?;
+        let entry = convert_partition(py, self.classes()?, partition, id, self.clock, resident)?;
         if self.prepared.len() >= PARTITION_LIMIT {
             if let Some(oldest) = self.prepared.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
                 self.prepared.swap_remove(oldest);
@@ -278,6 +278,15 @@ impl Host {
         }
         self.prepared.push(entry);
         Ok((self.prepared.len() - 1, true))
+    }
+
+    pub fn bind_partitions(&mut self, py: Python<'_>, owner: &crate::domain_preparation::OwnedDomain, operands: Vec<Py<PyAny>>, snapshot: &[u8], request: &[u8]) -> PyResult<crate::domain_preparation::CoverageBindings> {
+        let mut native = Vec::with_capacity(operands.len());
+        for operand in &operands {
+            let (index, _) = self.prepare(py, operand.bind(py), None)?;
+            native.push(self.prepared[index].core.clone());
+        }
+        crate::domain_preparation::CoverageBindings::new(owner, native, operands, snapshot, request)
     }
 
     // ---- store records -----------------------------------------------------------------------------------------
@@ -326,16 +335,19 @@ impl Host {
         tables: &Tables<'py>,
         traces: Option<&Bound<'py, PyList>>,
         forced: Option<Forced>,
+        bindings: Option<&crate::domain_preparation::CoverageBindings>,
     ) -> PyResult<Answer7<'py>> {
         if forced == Some(Forced::Unsupported) {
             return Err(PyValueError::new_err("the forced refusal `unsupported` is a clip's (status 12): a coverage has no such refusal"));
         }
         let started = Instant::now();
-        let (index, converted) = self.prepare(py, partition)?;
+        let resident = bindings.map(|binding| binding.partition(partition)).transpose()?.flatten();
+        let used_binding = bindings.filter(|_| resident.is_some());
+        let (index, converted) = self.prepare(py, partition, resident.as_ref())?;
         let prepare_ns = if converted { nanos(started) } else { 0 };
         let began = Instant::now();
         let alpha_rat = pyobj::rat_from_number(&self.classes()?.pool, alpha)?;
-        let (core, key, lookup) = (self.prepared[index].core.clone(), self.prepared[index].key.clone_ref(py), self.prepared[index].lookup.as_ref().map(|lookup| lookup.clone_ref(py)));
+        let (core, key, lookup) = (resident.unwrap_or_else(|| self.prepared[index].core.clone()), self.prepared[index].key.clone_ref(py), self.prepared[index].lookup.as_ref().map(|lookup| lookup.clone_ref(py)));
         // The store: absent, a miss (nothing under the key) or a hit (the record, converted once).
         let mut hit: Option<Arc<UniverseRecord>> = None;
         let mut miss = false;
@@ -378,6 +390,7 @@ impl Host {
                         (None, true) => UniverseStore::Miss,
                         (None, false) => UniverseStore::Absent,
                     };
+                    if let Some(binding) = used_binding { binding.used(); }
                     coverage::coverage_at(&mut ctx, &core, &alpha_rat, universe, budgeted, traced)
                 };
                 if let Some(knob) = forced {
@@ -556,7 +569,7 @@ pub(crate) fn exact_status<'py>(py: Python<'py>, pool: &Pool, error: &ExactError
 // converting a partition once
 // --------------------------------------------------------------------------
 
-fn convert_partition(py: Python<'_>, classes: &Classes, partition: &Bound<'_, PyAny>, id: usize, stamp: u64) -> PyResult<Prepared> {
+fn convert_partition(py: Python<'_>, classes: &Classes, partition: &Bound<'_, PyAny>, id: usize, stamp: u64, resident: Option<&Arc<Partition>>) -> PyResult<Prepared> {
     let pool = &classes.pool;
     let outcome = partition.getattr(pyo3::intern!(py, "outcome"))?;
     if !outcome.is(classes.face_exact.bind(py)) {
@@ -570,32 +583,25 @@ fn convert_partition(py: Python<'_>, classes: &Classes, partition: &Bound<'_, Py
         let owner = face.getattr(pyo3::intern!(py, "owner"))?;
         let points = face.getattr(pyo3::intern!(py, "points"))?;
         let tuple = points.cast::<PyTuple>()?;
-        let mut contour = Vec::with_capacity(tuple.len());
-        let mut items = Vec::with_capacity(tuple.len());
-        for point in tuple.iter() {
-            let pair = point.cast::<PyTuple>().map_err(|_| refuse("a face point must be a tuple of two SqrtSumV1"))?;
-            if pair.len() != 2 {
-                return Err(refuse("a face point must be a tuple of two SqrtSumV1"));
+        let items = tuple.iter().map(Bound::unbind).collect();
+        if resident.is_none() {
+            let mut contour = Vec::with_capacity(tuple.len());
+            for point in tuple.iter() {
+                let pair = point.cast::<PyTuple>().map_err(|_| refuse("a face point must be a tuple of two SqrtSumV1"))?;
+                if pair.len() != 2 { return Err(refuse("a face point must be a tuple of two SqrtSumV1")); }
+                contour.push((sqrt_sum_from_py(pool, &pair.get_item(0)?)?, sqrt_sum_from_py(pool, &pair.get_item(1)?)?));
             }
-            contour.push((sqrt_sum_from_py(pool, &pair.get_item(0)?)?, sqrt_sum_from_py(pool, &pair.get_item(1)?)?));
-            items.push(point.unbind());
+            let line = face.getattr(pyo3::intern!(py, "line"))?;
+            let line = if line.is_none() { None } else {
+                let part = |name: &Bound<'_, pyo3::types::PyString>| -> PyResult<Rat> { pool_rat(pool, &line.getattr(name)?) };
+                Some(Line { a: part(pyo3::intern!(py, "a"))?, b: part(pyo3::intern!(py, "b"))?,
+                    c: part(pyo3::intern!(py, "c"))?, q: part(pyo3::intern!(py, "q"))? })
+            };
+            native.push(Face::new(contour, line));
         }
-        let line = face.getattr(pyo3::intern!(py, "line"))?;
-        let line = if line.is_none() {
-            None
-        } else {
-            let part = |name: &Bound<'_, pyo3::types::PyString>| -> PyResult<Rat> { pool_rat(pool, &line.getattr(name)?) };
-            Some(Line {
-                a: part(pyo3::intern!(py, "a"))?,
-                b: part(pyo3::intern!(py, "b"))?,
-                c: part(pyo3::intern!(py, "c"))?,
-                q: part(pyo3::intern!(py, "q"))?,
-            })
-        };
-        native.push(Face::new(contour, line));
         objects.push(PyFace { owner: owner.unbind(), points: points.unbind(), point_items: items, area: None });
     }
-    let core = Partition::new(true, native);
+    let core = resident.cloned().unwrap_or_else(|| Arc::new(Partition::new(true, native)));
     let key = if core.faces().iter().all(|face| face.line().is_some()) {
         let mut q_values = Vec::with_capacity(core.faces().len());
         for face in core.faces() {
@@ -612,7 +618,7 @@ fn convert_partition(py: Python<'_>, classes: &Classes, partition: &Bound<'_, Py
         id,
         stamp,
         _partition: partition.clone().unbind(),
-        core: Arc::new(core),
+        core,
         faces: objects,
         polygon_area: partition.getattr(pyo3::intern!(py, "polygon_doubled_area"))?.unbind(),
         key,

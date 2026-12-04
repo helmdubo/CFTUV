@@ -1,0 +1,176 @@
+//! Blender-facing handles retain Rust data only. The process check also rejects inherited handles after fork.
+use cftuv_core::coverage::Partition;
+use cftuv_domain_topology::{DomainPreparation, SourcePreparation, StripInstances};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+fn check_process(pid: u32) -> PyResult<()> {
+    if pid != std::process::id() {
+        return Err(PyRuntimeError::new_err(
+            "DOMAIN_PREPARATION_PROCESS_MISMATCH",
+        ));
+    }
+    Ok(())
+}
+
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedSources {
+    graph: Arc<SourcePreparation>,
+    pid: u32,
+}
+
+#[pyfunction]
+pub fn prepare_domain_sources_v1(py: Python<'_>, facts: &[u8]) -> OwnedSources {
+    let graph = py.detach(|| Arc::new(SourcePreparation::new(facts)));
+    OwnedSources {
+        graph,
+        pid: std::process::id(),
+    }
+}
+
+#[pymethods]
+impl OwnedSources {
+    pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.graph.response())
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
+        check_process(self.pid)?;
+        let domain = py.detach(|| self.graph.bind_topology(facts));
+        Ok(OwnedDomain {
+            domain: Arc::new(domain),
+            pid: self.pid,
+        })
+    }
+}
+
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedDomain {
+    domain: Arc<DomainPreparation>,
+    pid: u32,
+}
+
+#[pymethods]
+impl OwnedDomain {
+    pub fn topology_response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.domain.topology_response())
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    pub fn strip_instances(
+        &self,
+        requested: &str,
+        resolutions: BTreeMap<String, String>,
+    ) -> PyResult<StripInstances> {
+        check_process(self.pid)?;
+        self.domain
+            .strip_instances(requested, &resolutions)
+            .map_err(PyValueError::new_err)
+    }
+
+    pub fn certified_strip_instances(
+        &self,
+        requested: &str,
+        kinds: BTreeMap<String, Option<String>>,
+    ) -> PyResult<Option<BTreeMap<String, String>>> {
+        check_process(self.pid)?;
+        self.domain
+            .certified_strip_instances(requested, &kinds)
+            .map_err(PyValueError::new_err)
+    }
+
+    pub fn contact_boundary_indices(&self, source_physical_edge_id: &str) -> PyResult<Vec<usize>> {
+        check_process(self.pid)?;
+        self.domain
+            .contact_boundary_indices(source_physical_edge_id)
+            .map_err(PyValueError::new_err)
+    }
+}
+
+/// Native numerical state is independent of interpreter lifetimes and callbacks.
+struct ResidentRegions {
+    _domain: Arc<DomainPreparation>,
+    partitions: Vec<Arc<Partition>>,
+    recovery: (Box<[u8]>, Box<[u8]>),
+}
+
+/// Adapter to the remaining Python result builders. Keeping the projections alive here
+/// also prevents pointer reuse when low-level callers hold this adapter directly.
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct CoverageBindings {
+    resident: ResidentRegions,
+    projections: Vec<Py<PyAny>>,
+    pid: u32,
+    calls: AtomicUsize,
+    unmatched: AtomicUsize,
+}
+
+impl CoverageBindings {
+    pub fn new(
+        owner: &OwnedDomain,
+        partitions: Vec<Arc<Partition>>,
+        projections: Vec<Py<PyAny>>,
+        snapshot: &[u8],
+        request: &[u8],
+    ) -> PyResult<Self> {
+        check_process(owner.pid)?;
+        Ok(Self {
+            resident: ResidentRegions {
+                _domain: owner.domain.clone(),
+                partitions,
+                recovery: (snapshot.into(), request.into()),
+            },
+            projections,
+            pid: owner.pid,
+            calls: AtomicUsize::new(0),
+            unmatched: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn partition(&self, operand: &Bound<'_, PyAny>) -> PyResult<Option<Arc<Partition>>> {
+        check_process(self.pid)?;
+        let index = self
+            .projections
+            .iter()
+            .position(|projection| projection.is(operand));
+        if index.is_none() {
+            self.unmatched.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(index.map(|i| self.resident.partitions[i].clone()))
+    }
+
+    pub fn used(&self) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[pymethods]
+impl CoverageBindings {
+    pub fn recovery_inputs<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        check_process(self.pid)?;
+        let (snapshot, request) = &self.resident.recovery;
+        Ok((PyBytes::new(py, snapshot), PyBytes::new(py, request)))
+    }
+
+    pub fn stats(&self) -> (usize, usize, usize) {
+        (
+            self.resident.partitions.len(),
+            self.calls.load(Ordering::Relaxed),
+            self.unmatched.load(Ordering::Relaxed),
+        )
+    }
+}

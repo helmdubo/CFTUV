@@ -69,6 +69,10 @@ __all__ = (
     "build_domain_topology_v1",
     "compile_domain_sources_v1",
     "DOMAIN_SOURCE_PLAN_SCHEMA",
+    "DOMAIN_PREPARATION_SCHEMA",
+    "prepare_domain_sources_v1",
+    "bind_domain_partitions",
+    "domain_coverage_scope",
     "chain_station_plans",
     "clip_geometry",
     "clip_seam_run",
@@ -151,6 +155,23 @@ CostMirror = cost.CostMirror
 DOMAIN_SOURCE_PLAN_SCHEMA = getattr(_core, "DOMAIN_SOURCE_PLAN_SCHEMA", 0)
 NativePortStale = pin.NativePortStale
 NativePortUnsupported = pin.NativePortUnsupported
+
+
+DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)
+
+
+def prepare_domain_sources_v1(request: bytes):
+    function = getattr(_core, "prepare_domain_sources_v1", None)
+    if function is None or DOMAIN_PREPARATION_SCHEMA != 1:
+        raise NativePortStale("native binary lacks the domain preparation owner")
+    return function(request)
+
+
+domain_coverage_scope = cost.domain_coverage_scope
+
+
+def bind_domain_partitions(owner, regions, snapshot_bytes, request_bytes):
+    return default_mirror().bind_domain_partitions(owner, regions, snapshot_bytes, request_bytes)
 
 
 def build_domain_topology_v1(request: bytes) -> bytes:

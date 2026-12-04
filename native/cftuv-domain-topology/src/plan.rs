@@ -68,7 +68,9 @@ struct Terminal {
 }
 
 #[derive(Serialize)]
-struct Plan {
+pub(super) struct Plan {
+    #[serde(skip)]
+    request: String,
     outcome: &'static str,
     domain: String,
     owner: String,
@@ -224,6 +226,7 @@ impl SourceFacts {
     fn compile(&self) -> Result<Plan> {
         let (id, domain) = self.select()?;
         let mut plan = Plan {
+            request: self.request.clone(),
             outcome: "EXACT",
             domain: id.to_owned(),
             owner: domain.owner.clone(),
@@ -399,16 +402,24 @@ fn attach_interface<'a>(
     (components, edges, lineage)
 }
 
-pub fn compile_json(input: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    let facts = serde_json::from_slice::<SourceFacts>(input)
-        .map_err(|e| invalid(format!("invalid domain source facts: {e}")));
-    match facts.and_then(|mut f| {
-        f.corners.sort_by(|a, b| a.id.cmp(&b.id));
-        f.junctions.sort_by(|a, b| a.id.cmp(&b.id));
-        f.compile()
-    }) {
-        Ok(plan) => serde_json::to_vec(&plan),
-        Err(failure) => serde_json::to_vec(&failure),
+impl Plan {
+    pub(super) fn owner(&self) -> (&str, &str, &str) {
+        (&self.request, &self.domain, &self.owner)
     }
-    .map_err(|e| e.to_string())
+
+    pub(super) fn strip_components(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.fronts.iter().map(|front| (front.strip.as_str(), front.component.as_str()))
+    }
+}
+
+pub(super) fn compile(input: &[u8]) -> Result<Plan> {
+    let mut facts = serde_json::from_slice::<SourceFacts>(input)
+        .map_err(|e| invalid(format!("invalid domain source facts: {e}")))?;
+    facts.corners.sort_by(|a, b| a.id.cmp(&b.id));
+    facts.junctions.sort_by(|a, b| a.id.cmp(&b.id));
+    facts.compile()
+}
+
+pub fn compile_json(input: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    crate::SourcePreparation::new(input).response()
 }

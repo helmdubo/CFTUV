@@ -926,6 +926,32 @@ def _small_partition():
     return build_faces(polygon, build_skeleton(polygon))
 
 
+def test_each_fresh_session_uses_the_domain_resident_partition():
+    if getattr(cftuv_native, "DOMAIN_PREPARATION_SCHEMA", 0) != 1:
+        pytest.skip("requires the domain preparation extension")
+    from cftuv.envelope_production_task import prepare_for_production
+    from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1
+
+    fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
+    snapshot = AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+    request = DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    prepared = prepare_for_production(snapshot, request, backend="NATIVE")
+    partition = prepared.regions[0].partition
+    binding = prepared.partition_binding
+    assert binding.stats() == (1, 0, 0)
+    for alpha in (Fraction(0), Fraction(3, 7), Fraction(65, 9)):
+        expected = coverage_module._coverage_at(partition, alpha, None, None)
+        with cftuv_native.domain_coverage_scope(binding):
+            actual = cftuv_native.new_mirror().coverage_at(partition, alpha)
+        assert actual == expected
+    assert binding.stats() == (1, 3, 0)
+    other = _small_partition()
+    with cftuv_native.domain_coverage_scope(binding):
+        result = cftuv_native.new_mirror().coverage_at(other, Fraction(1, 5))
+    assert result == coverage_module._coverage_at(other, Fraction(1, 5), None, None)
+    assert binding.stats() == (1, 3, 1)
+
+
 def test_a_face_without_a_supporting_line_raises_the_oracles_value_error_and_spends_nothing():
     partition = _small_partition()
     faces = (partition.faces[0], dataclasses.replace(partition.faces[1], line=None), *partition.faces[2:])

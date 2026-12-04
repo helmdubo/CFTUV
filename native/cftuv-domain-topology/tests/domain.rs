@@ -155,3 +155,60 @@ fn named_refusals_for_nonreciprocity_ambiguous_provenance_and_degeneracy() {
         "PatchDomain must provide exactly one connected OUTER BoundaryLoopV1"
     );
 }
+
+#[test]
+fn source_owner_survives_cold_projection_and_drives_widths_and_barriers() {
+    use cftuv_domain_topology::SourcePreparation;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let facts = json!({
+        "request":"R", "domain":"d", "selected":["u"],
+        "domains":{"d":{"owner":"p","sectors":[["u","sector"]]}},
+        "uses":{"u":{"domain":"d","chain":"outer","orientation":"A_START_TO_END","launch":"launch"}},
+        "chains":{"outer":{"vertices":["a","b","c","x","e"],"edges":["ab","bc","cx","xe","ea"],"closed":true,"lineage":["original"]}},
+        "corners":[],"angular_sectors":{},"junctions":[],"terminals":[]
+    });
+    let ownership = Arc::new(SourcePreparation::new(&serde_json::to_vec(&facts).unwrap()));
+    let source: Value = serde_json::from_slice(&ownership.response().unwrap()).unwrap();
+    let row = &source["fronts"][0];
+    let component = row["component"].as_str().unwrap().to_owned();
+    let strip = row["strip"].as_str().unwrap();
+    let topology = domain();
+    let prepared = ownership.bind_topology(&serde_json::to_vec(&topology).unwrap());
+    let mut wrong = topology.clone();
+    wrong["owner_patch"] = json!("q");
+    let rejected = ownership.bind_topology(&serde_json::to_vec(&wrong).unwrap());
+    drop(ownership);
+    let readback: Value = serde_json::from_slice(&prepared.topology_response().unwrap()).unwrap();
+    assert_eq!(readback, build(&topology));
+    assert_eq!(
+        rejected.contact_boundary_indices("ab"),
+        Err("DOMAIN_PREPARATION_REFUSED")
+    );
+    assert_eq!(
+        prepared.contact_boundary_indices("ab").unwrap().len() + 1,
+        prepared.contact_boundary_indices("other").unwrap().len()
+    );
+    let (names, open) = prepared.strip_instances("1/2", &BTreeMap::new()).unwrap();
+    assert_eq!(open[strip], None);
+    let (clamped, fixed) = prepared
+        .strip_instances("2/3", &BTreeMap::from([(component, "1/2".to_owned())]))
+        .unwrap();
+    assert_eq!(names, clamped);
+    assert_eq!(fixed[strip].as_deref(), Some(names[strip].as_str()));
+    assert_eq!(
+        prepared.certified_strip_instances("1", &fixed).unwrap(),
+        Some(names.clone())
+    );
+    assert_ne!(
+        prepared.certified_strip_instances("1", &open).unwrap(),
+        Some(names)
+    );
+    assert_eq!(
+        prepared
+            .certified_strip_instances("1", &BTreeMap::new())
+            .unwrap(),
+        None
+    );
+}

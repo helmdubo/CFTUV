@@ -12,6 +12,7 @@ mod clip;
 mod clip_seams;
 mod coverage;
 mod density;
+mod domain_preparation;
 mod effective_alpha;
 mod embedding;
 mod frame;
@@ -209,6 +210,10 @@ impl Session {
         self.coverage.bind(py, sqrt_sum, fraction, coverage, face_coverage, [outcome_exact, outcome_not_exact, outcome_negative], face_exact, store_key, memory_delta, self.slots)
     }
 
+    fn bind_domain_partitions(&mut self, py: Python<'_>, owner: &domain_preparation::OwnedDomain, operands: Vec<Py<PyAny>>, snapshot: &[u8], request: &[u8]) -> PyResult<domain_preparation::CoverageBindings> {
+        self.coverage.bind_partitions(py, owner, operands, snapshot, request)
+    }
+
     /// The `CoverageV1` of a refused call (`negative`: `ALPHA_IS_NEGATIVE`, else `PARTITION_IS_NOT_EXACT`).
     fn refused_coverage<'py>(&self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>, negative: bool) -> PyResult<Bound<'py, PyAny>> {
         self.coverage.refused(py, partition, alpha, negative)
@@ -221,6 +226,7 @@ impl Session {
     /// for `clip_geometry`), `traces` the list the oracle's `traces` argument is (`None`: not asked for): the `(signs, values)` of every face
     /// whose signs were computed are appended to it. Any error resets the session, as `run` does, and so does a status that is a refusal of the port (`refusal.rs`): then nothing of the call is applied to `tables`, `store` or `traces`.
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(partition, alpha, sync, budget, store, work_budget, tables, traces, bindings=None))]
     fn coverage_at<'py>(
         &mut self,
         py: Python<'py>,
@@ -232,9 +238,10 @@ impl Session {
         work_budget: &Bound<'py, PyAny>,
         tables: memlog::Tables<'py>,
         traces: Option<Bound<'py, pyo3::types::PyList>>,
+        bindings: Option<&domain_preparation::CoverageBindings>,
     ) -> PyResult<coverage::Answer7<'py>> {
         let forced = self.forced.take();
-        let outcome = self.coverage.coverage_at(py, &mut self.inner, partition, alpha, sync, budget, store.as_ref(), work_budget, &tables, traces.as_ref(), forced);
+        let outcome = self.coverage.coverage_at(py, &mut self.inner, partition, alpha, sync, budget, store.as_ref(), work_budget, &tables, traces.as_ref(), forced, bindings);
         // an error, or an answer that is a refusal of the port: nothing of the call reached the host, and the mirror holds what the call did to it
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
             self.reset_memory();
@@ -951,6 +958,10 @@ pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
+    module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
+    module.add_class::<domain_preparation::OwnedSources>()?;
+    module.add_class::<domain_preparation::OwnedDomain>()?;
+    module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(version, module)?)?;

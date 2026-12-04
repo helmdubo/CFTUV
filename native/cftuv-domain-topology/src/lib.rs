@@ -2,6 +2,8 @@
 //! Face cycles are not inputs: only the boundary authority and explicit barriers cut the domain.
 
 mod chart;
+mod owned;
+pub use owned::{DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
 mod profile;
 mod topology;
@@ -167,9 +169,9 @@ fn invalid(detail: impl Into<String>) -> Failure {
 }
 
 #[derive(Serialize)]
-struct Success {
+struct Success<'a> {
     outcome: &'static str,
-    geometry: Geometry,
+    geometry: &'a Geometry,
 }
 
 pub fn build_json(input: &[u8]) -> std::result::Result<Vec<u8>, String> {
@@ -178,7 +180,7 @@ pub fn build_json(input: &[u8]) -> std::result::Result<Vec<u8>, String> {
     match request.and_then(|facts| facts.build()) {
         Ok(geometry) => serde_json::to_vec(&Success {
             outcome: "EXACT",
-            geometry,
+            geometry: &geometry,
         }),
         Err(failure) => serde_json::to_vec(&failure),
     }

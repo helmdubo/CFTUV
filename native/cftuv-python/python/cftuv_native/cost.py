@@ -70,6 +70,8 @@ import threading
 import types
 from bisect import insort
 from fractions import Fraction
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import perf_counter_ns
 
 from . import codec, pin
@@ -77,6 +79,17 @@ from . import codec, pin
 #: The one lock of the process for every native call that reads or writes process state (see the module note). Re-entrant: a store
 #: that is read through its own methods may call native again from inside a call.
 NATIVE_LOCK = threading.RLock()
+_ACTIVE_DOMAIN_BINDINGS = ContextVar("cftuv_active_domain_bindings", default=None)
+
+
+@contextmanager
+def domain_coverage_scope(binding):
+    token = _ACTIVE_DOMAIN_BINDINGS.set(binding)
+    try:
+        yield
+    finally:
+        _ACTIVE_DOMAIN_BINDINGS.reset(token)
+
 
 #: `Operation::ALL` of the native side, in the order of `ExactWorkOperationV1`.
 OPERATION_NAMES = ("PRIME_UNIVERSE", "COPRIME_BASIS", "PRIMALITY", "POLLARD_RHO_BRENT", "SQUAREFREE_SPLIT", "PRIME_SUPPORT", "EXACT_POSITION")
@@ -601,6 +614,14 @@ class CostMirror:
         self._face_exact = faces.FaceOutcome.EXACT
         self._coverage_bound = True
 
+    def bind_domain_partitions(self, owner, regions, snapshot_bytes, request_bytes):
+        pin.require("coverage")
+        if not self._coverage_bound:
+            self._bind_coverage()
+        partitions = tuple(region.partition for region in regions if region.partition is not None
+                           and region.partition.outcome is self._face_exact)
+        return self._session.bind_domain_partitions(owner, partitions, snapshot_bytes, request_bytes)
+
     def coverage_at(self, partition, alpha, work_budget=None, store=None, traces=None):
         """`wavefront.coverage._coverage_at(partition, alpha, work_budget, store)`, whole, with its exact side effects.
 
@@ -644,9 +665,13 @@ class CostMirror:
         real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)
         called = perf_counter_ns()
         try:
-            result, status, detail, counts, articles, bits, native = self._session.coverage_at(
-                partition, alpha, None if sync is UNCHANGED_SYNC else codec.encode_value(sync), state, store, work_budget, real, traces
-            )
+            args = (partition, alpha, None if sync is UNCHANGED_SYNC else codec.encode_value(sync),
+                    state, store, work_budget, real, traces)
+            binding = _ACTIVE_DOMAIN_BINDINGS.get()
+            if binding is None:
+                result, status, detail, counts, articles, bits, native = self._session.coverage_at(*args)
+            else:
+                result, status, detail, counts, articles, bits, native = self._session.coverage_at(*args, binding)
         except BaseException:
             self.invalidate()
             raise
