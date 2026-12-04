@@ -111,6 +111,26 @@ fn declarations_and_segment_corner_refusals_follow_chart_and_precedence() {
 }
 
 #[test]
+fn winding_memory_distinguishes_source_and_lattice_even_when_a_face_flips() {
+    let mut metric = frame("0");
+    metric["points"] =
+        json!({"a":[["-1","4"],["-1","4"]],"b":[["1","4"],["2","4"]],"z":[["2","4"],["4","4"]]});
+    let g = geometry(source(), metric);
+    let receipt = g.prepare_supports(&wire(&facts())).unwrap();
+    for raw in [true, false, true, false] {
+        let row = &read(receipt.segments("u", raw).unwrap())["segments"][0];
+        let normal = &row["normal"];
+        if raw {
+            assert_eq!(normal[0], json!(["-3", "4"]));
+            assert_eq!(normal[1], json!(["1", "1"]));
+        } else {
+            assert_eq!(normal[0], json!(["1", "1"]));
+            assert_eq!(normal[1], json!(["0", "1"]));
+        }
+    }
+}
+
+#[test]
 fn topology_reuses_only_its_own_graph_chart_edges_and_faces() {
     let remainder = json!({"domain":"d","owner_patch":"p","uses":{"u":{"domain":"d","chain":"c","loop_id":"o","reverse":false}},
         "loops":{"o":{"domain":"d","kind":"OUTER","uses":["u"]}},"constraints":[],"triangles":[],"band":null});
