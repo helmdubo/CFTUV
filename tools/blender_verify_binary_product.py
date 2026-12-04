@@ -3,6 +3,7 @@
 import argparse
 import importlib.abc
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -23,6 +24,7 @@ class ClientImports(importlib.abc.MetaPathFinder):
 def check(args, report):
     import bpy
 
+    os.environ["CFTUV_SNAPSHOT_BYTE_CHECK"] = "all"
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import blender_tree_ab as field
 
