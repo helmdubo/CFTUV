@@ -129,16 +129,9 @@ def shape_cases():
         yield name, snapshot, request
 
 
-def neighboring_cases():
-    """Give the physical-seam fixture a ring patch surrounding its neighbor."""
-    import cftuv_envelope as kernel
-    from reference_factories import (
-        _with_authoritative_sparse_boundaries,
-        physical_seam_snapshot,
-        straight_snapshot,
-    )
+def neighboring_grid():
+    from reference_factories import straight_snapshot
 
-    seam, request, (ring_id, center_id) = physical_seam_snapshot(cross_junction=True)
     # Ring on the left of the directed lower edge of the hole, center on the right.
     grid, _ = straight_snapshot(
         faces=tuple(
@@ -155,6 +148,16 @@ def neighboring_cases():
             },
         ),
     )
+    return grid
+
+
+def neighboring_cases():
+    """Give the physical-seam fixture a ring patch surrounding its neighbor."""
+    import cftuv_envelope as kernel
+    from reference_factories import _with_authoritative_sparse_boundaries, physical_seam_snapshot
+
+    seam, request, (ring_id, center_id) = physical_seam_snapshot(cross_junction=True)
+    grid = neighboring_grid()
     owners = {d.patch_domain_id: d.owner_patch_id for d in seam.patch_domains}
     faces = frozenset(
         replace(
