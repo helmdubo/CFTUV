@@ -1,16 +1,5 @@
 use crate::chart::Chart;
 use crate::*;
-use sha2::{Digest, Sha256};
-
-fn stable_id(kind: &str, parts: &[&str]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(kind.as_bytes());
-    for part in parts {
-        hash.update([0x1f]);
-        hash.update(part.as_bytes());
-    }
-    format!("{kind}:{:.24}", format!("{:x}", hash.finalize()))
-}
 
 fn ordered_pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
     if a <= b {

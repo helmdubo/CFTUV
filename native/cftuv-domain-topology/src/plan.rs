@@ -1,0 +1,406 @@
+//! Compile all selected front sources and their structural relations for one plan key.
+
+use crate::{invalid, stable_id, Chain, Failure, Ids, Index, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+struct SourceFacts {
+    request: String,
+    domain: Option<String>,
+    selected: Ids,
+    domains: Index<Domain>,
+    uses: Index<Use>,
+    chains: Index<Chain>,
+    corners: Vec<Corner>,
+    angular_sectors: Index<AngularSector>,
+    junctions: Vec<Junction>,
+    terminals: Vec<Terminal>,
+}
+
+#[derive(Deserialize)]
+struct Domain {
+    owner: String,
+    sectors: Vec<[String; 2]>,
+}
+
+#[derive(Deserialize)]
+struct Use {
+    domain: String,
+    chain: String,
+    orientation: String,
+    launch: String,
+}
+
+#[derive(Deserialize)]
+struct AngularSector {
+    domain: String,
+    uses: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Corner {
+    id: String,
+    vertex: String,
+    sector: String,
+}
+
+#[derive(Deserialize)]
+struct Junction {
+    id: String,
+    vertex: String,
+    kind: String,
+    anchor: Option<String>,
+    route_kind: String,
+    route_pairs: Ids,
+    uses: Ids,
+}
+
+#[derive(Deserialize)]
+struct Terminal {
+    id: String,
+    domain: String,
+    use_id: String,
+    vertex: String,
+}
+
+#[derive(Serialize)]
+struct Plan {
+    outcome: &'static str,
+    domain: String,
+    owner: String,
+    // The caller checks geometry certificates before front_error, and angular laws before junction_error.
+    front_error: Option<Failure>,
+    junction_error: Option<Failure>,
+    fronts: Vec<Front>,
+    corners: Vec<CornerPlan>,
+    junctions: Vec<JunctionPlan>,
+    caps: Vec<Cap>,
+}
+
+#[derive(Serialize)]
+struct Front {
+    use_id: String,
+    chain: String,
+    sector: String,
+    seed: String,
+    component: String,
+    strip: String,
+    launch: String,
+    edges: Ids,
+    lineage: Ids,
+    interfaces: Ids,
+}
+
+#[derive(Serialize)]
+struct CornerPlan {
+    id: String,
+    uses: Vec<String>,
+    components: Vec<String>,
+    seed: String,
+    spec: String,
+    selection: String,
+    edges: Ids,
+    lineage: Ids,
+}
+
+#[derive(Serialize)]
+struct JunctionPlan {
+    id: String,
+    uses: Ids,
+    components: Ids,
+    seed: String,
+    spec: String,
+    edges: Ids,
+    lineage: Ids,
+    route_pairs: Ids,
+    projection: Option<String>,
+    projection_role: &'static str,
+    anchor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Cap {
+    use_id: String,
+    vertex: String,
+    role: &'static str,
+    terminal: Option<String>,
+    seed: String,
+    spec: String,
+    strip: String,
+    edges: Ids,
+    lineage: Ids,
+}
+
+fn selection_required(detail: &str) -> Failure {
+    Failure {
+        outcome: "REFERENCE_PATCH_DOMAIN_SELECTION_REQUIRED",
+        detail: detail.to_owned(),
+    }
+}
+
+impl SourceFacts {
+    fn select(&self) -> Result<(&str, &Domain)> {
+        let mut selected_domains = std::collections::BTreeSet::new();
+        for id in &self.selected {
+            let use_ = self
+                .uses
+                .get(id)
+                .ok_or_else(|| invalid("selected ChainUse resolution must be total and exact"))?;
+            selected_domains.insert(use_.domain.as_str());
+        }
+        let id = if let Some(id) = &self.domain {
+            if !selected_domains.contains(id.as_str()) {
+                return Err(selection_required(
+                    "selected PatchDomain has no selected ChainUse",
+                ));
+            }
+            id.as_str()
+        } else {
+            if selected_domains.len() != 1 {
+                return Err(selection_required(
+                    "request spans multiple PatchDomains; select one explicit plan key",
+                ));
+            }
+            selected_domains.into_iter().next().unwrap()
+        };
+        self.domains.get(id).map(|row| (id, row)).ok_or_else(|| {
+            selection_required("selected PatchDomain is absent from AnalysisSnapshotV1")
+        })
+    }
+
+    fn fronts(&self, id: &str, domain: &Domain) -> Result<Index<Front>> {
+        let mut by_use = Index::<Vec<&String>>::new();
+        for [use_id, sector_id] in &domain.sectors {
+            by_use.entry(use_id.clone()).or_default().push(sector_id);
+        }
+        let mut rows = Index::new();
+        for use_id in &self.selected {
+            let use_ = &self.uses[use_id];
+            if use_.domain != id {
+                continue;
+            }
+            let sectors = by_use.get(use_id).map(Vec::as_slice).unwrap_or_default();
+            let sector = match sectors {
+                [one] => *one,
+                [] => return Err(Failure {
+                    outcome: "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED",
+                    detail: format!("ChainUse {use_id} has no analysis-proven owner sector"),
+                }),
+                many => return Err(Failure {
+                    outcome: "REFERENCE_MULTISECTOR_CHAIN_USE_UNSUPPORTED",
+                    detail: format!("planar reference v1 requires exactly one analysis-proven OwnerSector per ChainUse; {use_id} has {}", many.len()),
+                }),
+            };
+            let chain = self
+                .chains
+                .get(&use_.chain)
+                .ok_or_else(|| invalid(format!("unknown PhysicalChain {}", use_.chain)))?;
+            let parts = [self.request.as_str(), id, use_id];
+            let seed = stable_id("front-seed", &parts);
+            rows.insert(
+                use_id.clone(),
+                Front {
+                    use_id: use_id.clone(),
+                    chain: use_.chain.clone(),
+                    sector: sector.clone(),
+                    component: stable_id("front-component", &[&seed, sector]),
+                    seed,
+                    strip: stable_id("strip-spec", &parts),
+                    launch: use_.launch.clone(),
+                    lineage: chain.lineage.clone(),
+                    edges: chain.edges.iter().cloned().collect(),
+                    interfaces: Ids::new(),
+                },
+            );
+        }
+        Ok(rows)
+    }
+
+    fn compile(&self) -> Result<Plan> {
+        let (id, domain) = self.select()?;
+        let mut plan = Plan {
+            outcome: "EXACT",
+            domain: id.to_owned(),
+            owner: domain.owner.clone(),
+            front_error: None,
+            junction_error: None,
+            fronts: Vec::new(),
+            corners: Vec::new(),
+            junctions: Vec::new(),
+            caps: Vec::new(),
+        };
+        let mut fronts = match self.fronts(id, domain) {
+            Ok(fronts) => fronts,
+            Err(error) => {
+                plan.front_error = Some(error);
+                return Ok(plan);
+            }
+        };
+        let mut blocked: Ids = self.corners.iter().map(|c| c.vertex.clone()).collect();
+        for corner in &self.corners {
+            let Some(sector) = self.angular_sectors.get(&corner.sector) else {
+                continue;
+            };
+            if sector.domain != id || !sector.uses.iter().all(|u| fronts.contains_key(u)) {
+                continue;
+            }
+            let parts = [self.request.as_str(), &corner.id];
+            let spec = stable_id("angular-spec", &parts);
+            let (components, edges, lineage) = attach_interface(&mut fronts, &sector.uses, &spec);
+            plan.corners.push(CornerPlan {
+                id: corner.id.clone(),
+                uses: sector.uses.clone(),
+                components,
+                seed: stable_id("corner-seed", &parts),
+                spec,
+                selection: stable_id("profile-selection", &parts),
+                edges,
+                lineage,
+            });
+        }
+        for junction in &self.junctions {
+            let uses: Ids = junction
+                .uses
+                .iter()
+                .filter(|u| fronts.contains_key(*u))
+                .cloned()
+                .collect();
+            if uses.is_empty() {
+                continue;
+            }
+            match self.project_junction(id, junction, uses, &mut fronts) {
+                Ok(projection) => {
+                    blocked.insert(junction.vertex.clone());
+                    plan.junctions.push(projection);
+                }
+                Err(error) => {
+                    plan.junction_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if plan.junction_error.is_none() {
+            plan.caps = self.caps(id, &mut fronts, &blocked);
+        }
+        plan.fronts = fronts.into_values().collect();
+        Ok(plan)
+    }
+
+    fn project_junction(
+        &self,
+        domain: &str,
+        junction: &Junction,
+        uses: Ids,
+        fronts: &mut Index<Front>,
+    ) -> Result<JunctionPlan> {
+        let route_reason = match junction.route_kind.as_str() {
+            "UNAVAILABLE" => Some("lacks declared route topology"),
+            "T" | "X" | "Y" | "DECLARED" if !junction.route_pairs.is_empty() => None,
+            _ => Some("has no route pair"),
+        };
+        if let Some(reason) = route_reason {
+            return Err(Failure {
+                outcome: "JUNCTION_ROUTE_PAIRING_REQUIRED",
+                detail: format!("JunctionRelation {} {reason}", junction.id),
+            });
+        }
+        let parts = [self.request.as_str(), domain, &junction.id];
+        let spec = stable_id("junction-spec", &parts);
+        let (components, edges, lineage) = attach_interface(fronts, &uses, &spec);
+        let cross = junction.kind == "CROSS_PATCH";
+        Ok(JunctionPlan {
+            id: junction.id.clone(),
+            uses,
+            components: components.into_iter().collect(),
+            seed: stable_id("junction-seed", &parts),
+            spec,
+            edges,
+            lineage,
+            route_pairs: junction.route_pairs.clone(),
+            projection: cross.then(|| stable_id("junction-projection", &[&junction.id, domain])),
+            projection_role: if cross {
+                "PER_PATCH_PROJECTION"
+            } else {
+                "GLOBAL_RELATION"
+            },
+            anchor: junction.anchor.clone(),
+        })
+    }
+
+    fn caps(&self, domain: &str, fronts: &mut Index<Front>, blocked: &Ids) -> Vec<Cap> {
+        let terminals: std::collections::BTreeMap<_, _> = self
+            .terminals
+            .iter()
+            .filter(|t| t.domain == domain)
+            .map(|t| ((&t.use_id, &t.vertex), &t.id))
+            .collect();
+        let mut rows = Vec::new();
+        for front in fronts.values_mut() {
+            let chain = &self.chains[&front.chain];
+            if chain.closed {
+                continue;
+            }
+            let (Some(mut start), Some(mut end)) = (chain.vertices.first(), chain.vertices.last())
+            else {
+                continue;
+            };
+            if self.uses[&front.use_id].orientation == "B_START_TO_END" {
+                std::mem::swap(&mut start, &mut end);
+            }
+            for (role, vertex) in [("START", start), ("END", end)] {
+                if blocked.contains(vertex) {
+                    continue;
+                }
+                let parts = [self.request.as_str(), &front.use_id, role];
+                let spec = stable_id("cap-spec", &parts);
+                front.interfaces.insert(spec.clone());
+                rows.push(Cap {
+                    use_id: front.use_id.clone(),
+                    vertex: vertex.clone(),
+                    role,
+                    terminal: terminals.get(&(&front.use_id, vertex)).copied().cloned(),
+                    seed: stable_id("cap-seed", &parts),
+                    spec,
+                    strip: front.strip.clone(),
+                    edges: front.edges.clone(),
+                    lineage: front.lineage.clone(),
+                });
+            }
+        }
+        rows
+    }
+}
+
+fn attach_interface<'a>(
+    fronts: &mut Index<Front>,
+    uses: impl IntoIterator<Item = &'a String>,
+    spec: &str,
+) -> (Vec<String>, Ids, Ids) {
+    let mut components = Vec::new();
+    let mut edges = Ids::new();
+    let mut lineage = Ids::new();
+    for use_ in uses {
+        let front = fronts
+            .get_mut(use_)
+            .expect("interface uses were selected in this domain");
+        front.interfaces.insert(spec.to_owned());
+        components.push(front.component.clone());
+        edges.extend(front.edges.iter().cloned());
+        lineage.extend(front.lineage.iter().cloned());
+    }
+    (components, edges, lineage)
+}
+
+pub fn compile_json(input: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let facts = serde_json::from_slice::<SourceFacts>(input)
+        .map_err(|e| invalid(format!("invalid domain source facts: {e}")));
+    match facts.and_then(|mut f| {
+        f.corners.sort_by(|a, b| a.id.cmp(&b.id));
+        f.junctions.sort_by(|a, b| a.id.cmp(&b.id));
+        f.compile()
+    }) {
+        Ok(plan) => serde_json::to_vec(&plan),
+        Err(failure) => serde_json::to_vec(&failure),
+    }
+    .map_err(|e| e.to_string())
+}

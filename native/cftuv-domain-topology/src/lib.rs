@@ -2,14 +2,27 @@
 //! Face cycles are not inputs: only the boundary authority and explicit barriers cut the domain.
 
 mod chart;
+mod plan;
 mod topology;
 
+pub use plan::compile_json;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Ids = BTreeSet<String>;
 type Index<T> = BTreeMap<String, T>;
 type Result<T> = std::result::Result<T, Failure>;
+
+fn stable_id(kind: &str, parts: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(kind.as_bytes());
+    for part in parts {
+        hash.update([0x1f]);
+        hash.update(part.as_bytes());
+    }
+    format!("{kind}:{:.24}", format!("{:x}", hash.finalize()))
+}
 
 #[derive(Deserialize)]
 struct Input {

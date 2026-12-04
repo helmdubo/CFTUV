@@ -67,6 +67,7 @@ __all__ = (
     "key_slopes",
     "build_skeleton",
     "build_domain_topology_v1",
+    "compile_domain_sources_v1",
     "chain_station_plans",
     "clip_geometry",
     "clip_seam_run",
@@ -154,6 +155,13 @@ def build_domain_topology_v1(request: bytes) -> bytes:
     function = getattr(_core, "build_domain_topology_v1", None)
     if function is None:
         raise NativePortStale("native binary lacks build_domain_topology_v1")
+    return function(request)
+
+
+def compile_domain_sources_v1(request: bytes) -> bytes:
+    function = getattr(_core, "compile_domain_sources_v1", None)
+    if function is None:
+        raise NativePortStale("native binary lacks compile_domain_sources_v1")
     return function(request)
 
 NativeUnsupportedPython = pin.NativeUnsupportedPython
@@ -253,7 +261,9 @@ def native_status() -> dict:
     found = pin.native_status()
     found["angular"] = angular_op.status()
     found["chain_station"] = chain_station_op.status()
-    found["domain_topology"] = "available" if hasattr(_core, "build_domain_topology_v1") else "unavailable"
+    found["domain_topology"] = "available" if all(
+        hasattr(_core, name) for name in ("build_domain_topology_v1", "compile_domain_sources_v1")
+    ) else "unavailable"
     found["materialize_hot"] = materialize_hot_op.status()
     if "density" not in found:
         found["density"] = "pending_validation" if hasattr(_core, "density_compute") else "unavailable"

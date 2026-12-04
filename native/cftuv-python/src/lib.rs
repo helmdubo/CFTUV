@@ -64,6 +64,16 @@ fn build_domain_topology_v1<'py>(py: Python<'py>, request: &[u8]) -> PyResult<Bo
     }
 }
 
+#[pyfunction]
+fn compile_domain_sources_v1<'py>(py: Python<'py>, request: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let outcome = py.detach(|| catch_unwind(AssertUnwindSafe(|| cftuv_domain_topology::compile_json(request))));
+    match outcome {
+        Ok(Ok(response)) => Ok(PyBytes::new(py, &response)),
+        Ok(Err(error)) => Err(PyValueError::new_err(error)),
+        Err(panic) => Err(PyRuntimeError::new_err(format!("compile_domain_sources_v1: native panic: {}", panic_message(&panic)))),
+    }
+}
+
 /// `run_number_ops(request: bytes) -> bytes`: a whole script of number operations (test-only differential
 /// entry, format in `cftuv_core::script`).
 #[pyfunction]
@@ -948,6 +958,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reset_slot_counters, module)?)?;
     module.add_function(wrap_pyfunction!(run_number_ops, module)?)?;
     module.add_function(wrap_pyfunction!(build_domain_topology_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(compile_domain_sources_v1, module)?)?;
     module.add_function(wrap_pyfunction!(number_op_table, module)?)?;
     module.add_function(wrap_pyfunction!(int_round_trip, module)?)?;
     module.add_function(wrap_pyfunction!(source_digest, module)?)?;
