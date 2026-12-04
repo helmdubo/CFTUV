@@ -173,10 +173,21 @@ fn claim_ordinals(names: &BTreeSet<String>) -> Read<HashMap<String, i64, FxBuild
     Ok(found)
 }
 
-struct Vertex {
-    key: String,
-    position: [f64; 3],
-    reference: Option<String>,
+#[derive(Clone)]
+pub(crate) struct Vertex {
+    pub(crate) key: String,
+    pub(crate) position: [f64; 3],
+    pub(crate) reference: Option<String>,
+}
+
+/// Values captured before GeometryBatch contract objects are projected.
+#[pyclass(frozen, module = "cftuv_native._core")]
+#[derive(Default)]
+pub struct MaterializedMesh {
+    pub(crate) vertices: Vec<Vertex>,
+    pub(crate) faces: Vec<Vec<u32>>,
+    pub(crate) uvs: Vec<f64>,
+    pub(crate) owners: Vec<i64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,13 +199,22 @@ fn build<'py>(
     source_normal: &Bound<'py, PyAny>,
     patch_id: &Bound<'py, PyAny>,
     blake2b: &Bound<'py, PyAny>,
+    resident: Option<&MaterializedMesh>,
 ) -> Read<Bound<'py, PyBytes>> {
     let revision = id_text(py, &batch.getattr(pyo3::intern!(py, "source_revision"))?, "the source revision")?;
-    let face_objects = items(&batch.getattr(pyo3::intern!(py, "faces"))?, "the faces")?;
-    let vertex_objects = items(&batch.getattr(pyo3::intern!(py, "vertices"))?, "the vertices")?;
-    if face_objects.is_empty() || vertex_objects.is_empty() {
-        return decline("the batch has no faces or no vertices (ADAPTER_EMPTY_BATCH)");
-    }
+    let (face_objects, vertex_objects) = if let Some(mesh) = resident {
+        if mesh.vertices.is_empty() || mesh.faces.is_empty() {
+            return decline("the batch has no faces or no vertices (ADAPTER_EMPTY_BATCH)");
+        }
+        (Vec::new(), Vec::new())
+    } else {
+        let faces = items(&batch.getattr(pyo3::intern!(py, "faces"))?, "the faces")?;
+        let vertices = items(&batch.getattr(pyo3::intern!(py, "vertices"))?, "the vertices")?;
+        if faces.is_empty() || vertices.is_empty() {
+            return decline("the batch has no faces or no vertices (ADAPTER_EMPTY_BATCH)");
+        }
+        (faces, vertices)
+    };
     if normal.is_none() {
         return decline("the plane normal is absent (ADAPTER_NORMAL_MISSING)");
     }
@@ -271,6 +291,7 @@ fn build<'py>(
         vertices.push(Vertex { key, position, reference });
     }
     vertices.sort_by(|a, b| a.key.cmp(&b.key));
+    let vertices = resident.map_or(vertices.as_slice(), |mesh| mesh.vertices.as_slice());
     let mut index: HashMap<&str, u32, FxBuild> = HashMap::default();
     for (number, vertex) in vertices.iter().enumerate() {
         index.insert(vertex.key.as_str(), u32_of(number, "a vertex number")?);
@@ -278,7 +299,7 @@ fn build<'py>(
     let count = vertices.len();
     let mut positions = Vec::with_capacity(count * 3);
     let mut normals = Vec::with_capacity(count * 3);
-    for vertex in &vertices {
+    for vertex in vertices {
         if !vertex.position.iter().all(|value| value.is_finite()) {
             return decline("a vertex position is not finite (ADAPTER_NON_FINITE_BATCH)");
         }
@@ -323,6 +344,9 @@ fn build<'py>(
     }
     let ordinals = claim_ordinals(&claim_names)?;
     let owners: Vec<i64> = claims.iter().map(|claim| ordinals[claim]).collect();
+    let faces = resident.map_or(faces.as_slice(), |mesh| mesh.faces.as_slice());
+    let owners = resident.map_or(owners.as_slice(), |mesh| mesh.owners.as_slice());
+    let uvs = resident.map_or(uvs.as_slice(), |mesh| mesh.uvs.as_slice());
     // seams: every consecutive pair of an interface chain whose two keys are vertices of the view
     let mut seams: BTreeSet<(u32, u32)> = BTreeSet::new();
     let interface = batch.getattr(pyo3::intern!(py, "interface_chains"))?;
@@ -398,7 +422,7 @@ fn build<'py>(
     let mut strings = Strings::default();
     let revision_number = strings.number_of(&revision)?;
     let mut refs = Vec::with_capacity(count);
-    for vertex in &vertices {
+    for vertex in vertices {
         refs.push(match &vertex.reference {
             None => 0,
             Some(reference) => strings.number_of(reference)?.checked_add(1).ok_or_else(|| Fail::Decline("a reference number".to_string()))?,
@@ -424,7 +448,7 @@ fn build<'py>(
     }
     let mut face_starts = vec![0u32];
     let mut corners: Vec<u32> = Vec::new();
-    for face in &faces {
+    for face in faces {
         corners.extend_from_slice(face);
         face_starts.push(u32_of(corners.len(), "the face corners")?);
     }
@@ -460,10 +484,10 @@ fn build<'py>(
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(token.as_bytes());
-    for value in positions.iter().chain(&normals).chain(&uvs) {
+    for value in positions.iter().chain(&normals).chain(uvs) {
         out.extend_from_slice(&value.to_le_bytes());
     }
-    for value in &owners {
+    for value in owners {
         out.extend_from_slice(&value.to_le_bytes());
     }
     for part in [&face_starts, &corners, &seam_flat, &refs, &wall_starts, &wall_items, &chain_names, &chain_starts, &chain_items, &offsets] {
@@ -476,7 +500,7 @@ fn build<'py>(
 }
 
 /// The bytes of the view of a materialized domain, or the text of a decline (a `str`).
-#[pyfunction]
+#[pyfunction(signature=(batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident=None))]
 pub fn domain_view_bytes<'py>(
     py: Python<'py>,
     batch: &Bound<'py, PyAny>,
@@ -485,8 +509,9 @@ pub fn domain_view_bytes<'py>(
     source_normal: &Bound<'py, PyAny>,
     patch_id: &Bound<'py, PyAny>,
     blake2b: &Bound<'py, PyAny>,
+    resident: Option<&MaterializedMesh>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    match build(py, batch, normal, vertex_normals, source_normal, patch_id, blake2b) {
+    match build(py, batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident) {
         Ok(found) => Ok(found.into_any()),
         Err(Fail::Decline(reason)) => Ok(PyString::new(py, &reason).into_any()),
         Err(Fail::Py(error)) => Ok(PyString::new(py, &format!("a Python error while reading: {error}")).into_any()),

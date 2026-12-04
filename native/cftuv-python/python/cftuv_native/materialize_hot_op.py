@@ -605,13 +605,15 @@ def assemble_batch(mirror, *, frame_faces, cycles, positions, polygons, facts, l
     except Exception as error:  # noqa: BLE001 - the oracle meets the same input and names it itself
         raise pin.NativePortUnsupported(f"assemble_batch: a frame face the port does not read ({type(error).__name__}: {error})") from None
     called = perf_counter_ns()
+    from . import materialized_buffers
+
     done, records = mirror._session.hot_assemble(
-        frames, edge_faces, cycles, vertex_cycles, positions, polygons, _uv_fact_payload(facts, uv_numerators), merged_frames, chains, cut, audit.CUT_RIGHT_COPY_MARK, lattice_alpha, scale, material,
+        frames, edge_faces, cycles, vertex_cycles, positions, polygons, _uv_fact_payload(facts, uv_numerators), merged_frames, chains, cut, audit.CUT_RIGHT_COPY_MARK, lattice_alpha, scale, material, materialized_buffers.capture_enabled(),
     )
     returned = perf_counter_ns()
     if not done:
         raise pin.NativePortUnsupported(f"assemble_batch: {records}")
-    vertices, faces, station_facts, regions, boundary, interface = records
+    vertices, faces, station_facts, regions, boundary, interface, operand = records
     batch = assemble.GeometryBatchV1(
         schema_version=assemble.GEOMETRY_BATCH_SCHEMA_V1,
         source_revision=source_revision,
@@ -627,5 +629,6 @@ def assemble_batch(mirror, *, frame_faces, cycles, positions, polygons, facts, l
         contract_versions=frozenset(assemble.ContractVersionId(x) for x in contract_versions),
         semantic_digest=assemble.SemanticDigestValue(assemble.PENDING_SEMANTIC_DIGEST),
     )
+    materialized_buffers.remember(batch, operand)
     mirror.last_assemble_timings = (called - started, returned - called, perf_counter_ns() - returned)
     return batch

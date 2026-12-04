@@ -151,6 +151,7 @@ pub struct AssembleArgs<'r, 'py> {
     pub mark: &'r str,
     pub lattice_alpha: &'r Bound<'py, PyAny>,
     pub scale: &'r Bound<'py, PyAny>,
+    pub capture_mesh: bool,
     pub material: &'r Bound<'py, PyAny>,
 }
 
@@ -397,6 +398,22 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
         }
     }
     let mut merged_prov: HashMap<Vec<usize>, Bound<'py, PyAny>, FxBuild> = HashMap::default();
+    let mut mesh = args.capture_mesh.then(crate::domain_view::MaterializedMesh::default);
+    let mut indices = HashMap::new();
+    if let Some(mesh) = mesh.as_mut() {
+        let mut rows = Vec::with_capacity(position_rows.len());
+        for (key, point) in &position_rows {
+            let text = key_text(&keys, *key)?;
+            let reference = located(keys.bytes[*key as usize], mark)?;
+            let position = [point.getattr("x")?.extract()?, point.getattr("y")?.extract()?, point.getattr("z")?.extract()?];
+            rows.push((*key, crate::domain_view::Vertex { key: text, position, reference: Some(reference) }));
+        }
+        rows.sort_unstable_by(|a,b| a.1.key.cmp(&b.1.key));
+        for (i,(key,vertex)) in rows.into_iter().enumerate() {
+            indices.insert(key, u32::try_from(i).map_err(|_| Fail::Unsupported("a mesh index exceeds u32".into()))?);
+            mesh.vertices.push(vertex);
+        }
+    }
     let mut vertices = Vec::with_capacity(position_rows.len());
     for (key, position) in &position_rows {
         let Some(members) = holders.get(key) else {
@@ -429,7 +446,7 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
     }
 
     // faces, in the order of the frame faces and their polygons
-    let mut uv_facts: HashMap<(u32, Key), Bound<'py, PyAny>, FxBuild> = HashMap::default();
+    let mut uv_facts: HashMap<(u32, Key), (Bound<'py, PyAny>, [f64; 2]), FxBuild> = HashMap::default();
     let mut faces = Vec::new();
     for (index, (frame, rings)) in frames.iter().zip(&polygons).enumerate() {
         let region_id = builder.id(REGION_ID, format!("region:{}", frame.region))?;
@@ -460,11 +477,13 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
                         };
                         let point = builder.make(UV_POINT, vec![PyFloat::new(py, u).into_any(), PyFloat::new(py, v).into_any()])?;
                         let built = builder.make(UV_FACT, vec![vertex_key.clone(), point])?;
-                        uv_facts.insert(slot, built.clone());
-                        built
+                        let value = (built, [u, v]);
+                        uv_facts.insert(slot, value.clone());
+                        value
                     }
                 };
-                uvs.push(fact);
+                if let Some(mesh) = mesh.as_mut() { mesh.uvs.extend_from_slice(&fact.1); }
+                uvs.push(fact.0);
             }
             let provenance = match merged.get(&(index as u32, ring.clone())) {
                 Some(others) if !others.is_empty() => {
@@ -474,6 +493,12 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
                 }
                 _ => face_prov[index].clone(),
             };
+            if let Some(mesh) = mesh.as_mut() {
+                let row = ring.iter().map(|key| indices.get(key).copied()
+                    .ok_or_else(|| Fail::Unsupported("face vertex absent from lifted positions".into()))).collect::<Read<_>>()?;
+                mesh.faces.push(row);
+                mesh.owners.push(i64::from(frame.claim));
+            }
             let values = vec![face_id, PyTuple::new(py, ordered)?.into_any(), PyTuple::new(py, uvs)?.into_any(), region_id.clone(), claim_id.clone(), provenance, material.clone()];
             faces.push(builder.make(FACE, values)?);
         }
@@ -595,6 +620,7 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
             PyFrozenSet::new(py, &regions)?.into_any(),
             boundary,
             interface,
+            match mesh { Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(), None => py.None().into_bound(py) },
         ],
     )?
     .into_any())

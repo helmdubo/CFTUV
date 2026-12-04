@@ -801,8 +801,9 @@ impl Session {
         lattice_alpha: &Bound<'py, PyAny>,
         scale: &Bound<'py, PyAny>,
         material: &Bound<'py, PyAny>,
+        capture_mesh: bool,
     ) -> PyResult<(bool, Bound<'py, PyAny>)> {
-        let args = assemble_hot::AssembleArgs { frames, edge_faces, cycles, vertex_cycles, positions, polygons, facts, merged, chains, cut_pairs, mark, lattice_alpha, scale, material };
+        let args = assemble_hot::AssembleArgs { frames, edge_faces, cycles, vertex_cycles, positions, polygons, facts, merged, chains, cut_pairs, mark, lattice_alpha, scale, material, capture_mesh };
         Ok(match self.hot.assemble(py, &args)? {
             Ok(records) => (true, records),
             Err(why) => (false, PyString::new(py, &why).into_any()),
@@ -1034,6 +1035,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(splice::mesh_splice_weld, module)?)?;
     module.add_function(wrap_pyfunction!(splice::mesh_splice_rebuilt, module)?)?;
     module.add_function(wrap_pyfunction!(preview_model::preview_model_build, module)?)?;
+    module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
     module.add_function(wrap_pyfunction!(domain_view::domain_view_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(batch_checks::batch_checks, module)?)?;
     module.add_function(wrap_pyfunction!(graph_pack::graph_pack, module)?)?;
