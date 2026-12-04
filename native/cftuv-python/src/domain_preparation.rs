@@ -111,6 +111,37 @@ pub struct OwnedSupports {
 
 #[pymethods]
 impl OwnedSupports {
+    #[pyo3(signature=(first_use,last_use,anchor,source,count,orientation,canonical=None,rays=None))]
+    pub fn angular_fan<'py>(
+        &self,
+        py: Python<'py>,
+        first_use: &str,
+        last_use: &str,
+        anchor: &str,
+        source: bool,
+        count: i32,
+        orientation: i8,
+        canonical: Option<(String, String)>,
+        rays: Option<Vec<(i64, i64)>>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| {
+                self.prepared.angular_fan(
+                    first_use,
+                    last_use,
+                    anchor,
+                    source,
+                    count,
+                    orientation,
+                    canonical.as_ref().map(|(n, d)| (n.as_str(), d.as_str())),
+                    rays.as_deref(),
+                )
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
     pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
         check_process(self.pid)?;
         let domain = py

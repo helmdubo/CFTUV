@@ -158,7 +158,7 @@ struct Geometry {
     contributors: Ids,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 struct Failure {
     outcome: &'static str,
     detail: String,

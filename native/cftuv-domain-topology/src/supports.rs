@@ -1,4 +1,5 @@
 //! Source and evaluation support directions for the graph owned by a single domain.
+mod fan;
 use crate::{
     binding::Binding,
     chart::{ratio, Chart},
@@ -16,7 +17,24 @@ const OWNER: &str = "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED";
 const LINEAR: &str = "PLANAR_CHAIN_SUPPORT_NOT_LINEAR";
 type Vector = [Rat; 2];
 type WireRatio = [String; 2];
-type Unit = [WireRatio; 3];
+struct Unit {
+    vector: Vector,
+    squared: Rat,
+}
+
+impl Serialize for Unit {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        [
+            wire(&self.vector[0]),
+            wire(&self.vector[1]),
+            wire(&self.squared),
+        ]
+        .serialize(serializer)
+    }
+}
 
 pub(super) struct PathUse {
     pub(super) chain: String,
@@ -69,6 +87,7 @@ struct TopologyRemainder {
 pub struct PreparedSupports {
     geometry: Arc<BoundGeometry>,
     facts: Facts,
+    segments_by_use: Index<[OnceLock<Result<Vec<Support>>>; 2]>,
     faces_by_edge: Index<Vec<(usize, usize)>>,
     topology_faces: Arc<Vec<[String; 2]>>,
     face_winding: Vec<[OnceLock<bool>; 2]>,
@@ -76,13 +95,13 @@ pub struct PreparedSupports {
 }
 
 #[derive(Serialize)]
-struct Support<'a> {
-    start: &'a str,
-    end: &'a str,
-    chart_start: &'a str,
-    chart_end: &'a str,
-    edge: &'a str,
-    faces: Vec<&'a str>,
+struct Support {
+    start: String,
+    end: String,
+    chart_start: String,
+    chart_end: String,
+    edge: String,
+    faces: Vec<String>,
     support: String,
     tangent: Unit,
     face_normal: bool,
@@ -128,6 +147,12 @@ impl PreparedSupports {
         {
             return Err("SUPPORT_DIRECTIONS_DOMAIN_MISMATCH".to_owned());
         }
+        let segments_by_use = plan
+            .support_paths
+            .uses
+            .keys()
+            .map(|id| (id.clone(), Default::default()))
+            .collect();
         let mut faces_by_edge = Index::<Vec<(usize, usize)>>::new();
         for (face_id, face) in facts.faces.iter().enumerate() {
             for (ordinal, edge) in face.edges.iter().enumerate() {
@@ -153,6 +178,7 @@ impl PreparedSupports {
         Ok(Self {
             geometry,
             facts,
+            segments_by_use,
             faces_by_edge,
             topology_faces,
             face_winding,
@@ -174,7 +200,10 @@ impl PreparedSupports {
     }
     fn unit(&self, g: &[Rat; 4], v: &Vector) -> Result<Unit> {
         let q = self.norm(g, v)?;
-        Ok([wire(&v[0]), wire(&v[1]), wire(&q)])
+        Ok(Unit {
+            vector: v.clone(),
+            squared: q,
+        })
     }
     fn declaration(&self, g: &[Rat; 4], use_id: &str) -> Result<Option<Vector>> {
         let Some(items) = self.facts.declarations.get(use_id) else {
@@ -260,17 +289,17 @@ impl PreparedSupports {
         Ok(matches!(orientation, "A_START_TO_END" | "B_START_TO_END")
             .then_some(self.facts.orientation_sign > 0))
     }
-    fn segment<'a>(
-        &'a self,
+    fn segment(
+        &self,
         binding: &Binding,
         source: bool,
         use_id: &str,
         path: &PathUse,
-        chain: &'a Chain,
-        start: &'a str,
-        end: &'a str,
+        chain: &Chain,
+        start: &str,
+        end: &str,
         analysis: Option<&Vector>,
-    ) -> Result<(Support<'a>, Vector)> {
+    ) -> Result<(Support, Vector)> {
         let g = &binding.gram;
         let chart = if source {
             &binding.source
@@ -336,15 +365,15 @@ impl PreparedSupports {
             .get(edge)
             .into_iter()
             .flatten()
-            .map(|(f, _)| self.facts.faces[*f].id.as_str())
+            .map(|(f, _)| self.facts.faces[*f].id.clone())
             .collect();
         Ok((
             Support {
-                start,
-                end,
-                chart_start,
-                chart_end,
-                edge,
+                start: start.to_owned(),
+                end: end.to_owned(),
+                chart_start: chart_start.to_owned(),
+                chart_end: chart_end.to_owned(),
+                edge: edge.to_owned(),
                 faces,
                 support: stable_id("source-support", &[use_id, edge]),
                 tangent,
@@ -354,7 +383,7 @@ impl PreparedSupports {
             direction,
         ))
     }
-    fn rows<'a>(&'a self, use_id: &str, source: bool) -> Result<Vec<Support<'a>>> {
+    fn build_rows(&self, use_id: &str, source: bool) -> Result<Vec<Support>> {
         let (plan, binding) = self.geometry.support_inputs().map_err(invalid)?;
         let paths = &plan.support_paths;
         let path = paths
@@ -399,12 +428,22 @@ impl PreparedSupports {
         let n = directions.len();
         for i in 0..if chain.closed && n > 1 { n } else { n - 1 } {
             if !cross(&directions[i], &directions[(i + 1) % n]).is_zero()
-                && !path.corners.contains(rows[i].end)
+                && !path.corners.contains(&rows[i].end)
             {
                 return Err(failure(LINEAR,format!("non-linear ChainUse requires an explicit segment-corner support relation at {}",rows[i].end)));
             }
         }
         Ok(rows)
+    }
+    fn rows(&self, use_id: &str, source: bool) -> Result<&[Support]> {
+        let charts = self
+            .segments_by_use
+            .get(use_id)
+            .ok_or_else(|| invalid(format!("unknown support ChainUse {use_id}")))?;
+        charts[usize::from(source)]
+            .get_or_init(|| self.build_rows(use_id, source))
+            .as_deref()
+            .map_err(Clone::clone)
     }
     pub fn segments(&self, use_id: &str, source: bool) -> std::result::Result<Vec<u8>, String> {
         let value = match self.rows(use_id, source) {

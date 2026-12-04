@@ -153,3 +153,87 @@ fn topology_reuses_only_its_own_graph_chart_edges_and_faces() {
     assert_ne!(topology(&other, &remainder), correct);
     assert_eq!(topology(&s, &remainder), correct);
 }
+
+fn corner() -> Value {
+    let mut plan = source();
+    plan["chains"]["c"] =
+        json!({"vertices":["a","b"],"edges":["ab"],"closed":false,"lineage":["L"]});
+    plan["chains"]["k"] =
+        json!({"vertices":["b","z"],"edges":["bz"],"closed":false,"lineage":["K"]});
+    plan["uses"]["v"] =
+        json!({"chain":"k","domain":"d","orientation":"A_START_TO_END","launch":"L"});
+    plan["domains"]["d"]["sectors"] = json!([["u", "s"], ["v", "s"]]);
+    plan["angular_sectors"]["s"]["uses"] = json!(["u", "v"]);
+    plan["selected"] = json!(["u", "v"]);
+    plan["corners"] = json!([{"id":"corner","sector":"s","vertex":"b","angle":null}]);
+    plan
+}
+
+#[test]
+fn density_fan_is_derived_from_each_resident_chart_in_its_oriented_gram_basis() {
+    let geom = geometry(corner(), frame("1"));
+    let owner = geom.prepare_supports(&wire(&facts())).unwrap();
+    drop(geom);
+    let fan = |raw, count, sign, canonical, table| {
+        read(
+            owner
+                .angular_fan("u", "v", "b", raw, count, sign, canonical, table)
+                .unwrap(),
+        )
+    };
+    let first = fan(false, 2, 1, None, None);
+    assert_eq!(first["outcome"], "EXACT", "{first}");
+    assert_eq!(first["mode"], "principal");
+    assert_eq!(
+        first["incoming"],
+        json!([["0", "1"], ["2", "1"], ["4", "1"]])
+    );
+    assert_eq!(first["left"], json!([["-2", "1"], ["0", "1"], ["8", "1"]]));
+    assert_eq!(first["left_unit_norm_squared"], json!(["2", "1"]));
+    assert_eq!(first["dot_sign"], -1);
+    assert_eq!(first["cosine_squared"], json!(["1", "3"]));
+    assert_eq!(first["turns"], json!([["1", "3"], ["2", "3"]]));
+    let raw = fan(true, 2, 1, None, None);
+    assert_ne!(first["incoming"], raw["incoming"]);
+    assert_ne!(first["cosine_squared"], raw["cosine_squared"]);
+    let canonical = fan(false, 2, 1, Some(("3", "4")), None);
+    assert_eq!(canonical["mode"], "canonical");
+    assert_eq!(canonical["turns"], json!([["1", "4"], ["1", "2"]]));
+    let table = fan(false, 2, 1, None, Some(&[(3, 1), (1, 1)]));
+    assert_eq!(table["mode"], "table");
+    assert_eq!(table["turns"], json!([["3", "1"], ["1", "1"]]));
+    let zero = fan(false, 0, 1, None, None);
+    assert_eq!(zero["turns"], json!([]));
+    assert!(zero["left"].is_null());
+    assert_eq!(
+        fan(false, 0, -1, None, None)["code"],
+        "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED"
+    );
+    assert_eq!(
+        fan(true, 6, -1, None, None)["code"],
+        "ANGULAR_PROFILE_SELECTION_UNCERTAIN"
+    );
+    let miss = read(
+        owner
+            .angular_fan("u", "v", "z", true, 0, 1, None, None)
+            .unwrap(),
+    );
+    assert_eq!(miss["code"], "PLANAR_CHAIN_SUPPORT_NOT_LINEAR");
+    assert_eq!(
+        miss["detail"],
+        "angular anchor is not a unique physical endpoint for u"
+    );
+    let mut reflected = facts();
+    reflected["orientation_sign"] = json!(-1);
+    let other = geometry(corner(), frame("1"))
+        .prepare_supports(&wire(&reflected))
+        .unwrap();
+    let cw = read(
+        other
+            .angular_fan("u", "v", "b", false, 2, -1, None, None)
+            .unwrap(),
+    );
+    assert_eq!(cw["orientation"], -1);
+    assert_eq!(cw["left"][0], json!(["2", "1"]));
+    assert_eq!(cw["cosine_squared"], first["cosine_squared"]);
+}
