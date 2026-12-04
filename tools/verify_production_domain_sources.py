@@ -10,6 +10,8 @@ import sys
 from collections import Counter
 from contextlib import ExitStack
 from dataclasses import fields, replace
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -88,10 +90,91 @@ def cases():
         None,
         "REFERENCE_PLANAR_FRAME_CERTIFICATE_MISMATCH",
     )
+    yield from profile_cases()
+
+
+def profile_cases():
+    from cftuv_envelope import IntervalEndpointKind
+    from cftuv_envelope._canonical_angle import (
+        CANONICAL_RESTORATION_ARTIST_ERROR,
+        PI_RATIONAL_UPPER_BOUND,
+    )
+    from reference_factories import angular_snapshot
+    from test_corner_density_zero_miter import _case, _density_zero
+    from test_corner_join import _density_request
+    from test_density_selection_policy import _narrow_high_angle_snapshot
+
+    snapshot, legacy = _narrow_high_angle_snapshot()
+    for density in range(5):
+        request = (
+            _density_zero(legacy) if density == 0 else _density_request(legacy, density)
+        )
+        yield f"profile_high_d{density}", snapshot, request, None, "EXACT"
+    yield "profile_half_exact", *_case(90, density=2), None, "EXACT"
+    snapshot, request = _case(90.2, density=2, bounds=("0.5", "0.503"))
+    (angle,) = snapshot.reflex_angle_certificates
+    measure = angle.measure_payload
+    yield (
+        "profile_half_closed_overlap",
+        snapshot,
+        request,
+        None,
+        "ANGULAR_PROFILE_SELECTION_UNCERTAIN",
+    )
+    opened = replace(
+        measure,
+        reflex_excess_over_pi=replace(
+            measure.reflex_excess_over_pi, lower_kind=IntervalEndpointKind.OPEN
+        ),
+        phi_over_pi=replace(measure.phi_over_pi, lower_kind=IntervalEndpointKind.OPEN),
+    )
+    yield (
+        "profile_half_open",
+        replace(
+            snapshot,
+            reflex_angle_certificates=frozenset(
+                {replace(angle, measure_payload=opened)}
+            ),
+        ),
+        request,
+        None,
+        "EXACT",
+    )
+    # The tolerance boundary has a nonterminating decimal expansion. Check the
+    # two adjacent finite input values bracketing the exact rational threshold.
+    edge = Fraction(1, 2) + CANONICAL_RESTORATION_ARTIST_ERROR / PI_RATIONAL_UPPER_BOUND
+    scale = 10**18
+    below = edge.numerator * scale // edge.denominator
+    for name, integer in (("inside", below), ("outside", below + 1)):
+        with localcontext() as ctx:
+            ctx.prec = 30
+            point = Decimal(integer).scaleb(-18)
+        yield (
+            f"profile_tolerance_{name}",
+            *_case(90.099, density=2, bounds=("0.50054", str(point))),
+            None,
+            "EXACT",
+        )
+    snapshot, selected = _case(60, density=1, bounds=("0.32", "0.35"))
+    _, legacy = angular_snapshot(1)
+    yield (
+        "profile_min_k_ambiguous",
+        snapshot,
+        replace(legacy, selected_chain_use_ids=selected.selected_chain_use_ids),
+        None,
+        "ANGULAR_PROFILE_SELECTION_UNCERTAIN",
+    )
+    yield (
+        "profile_density_ambiguous",
+        *_case(151, density=4, bounds=("0.82", "0.90")),
+        None,
+        "ANGULAR_PROFILE_SELECTION_UNCERTAIN",
+    )
 
 
 def check(name, snapshot, request, domain, expected, core):
     from cftuv_envelope.reference import compile as compiler
+    from cftuv_envelope.reference import source_plan_reference
 
     from cftuv.envelope_kernel_backend import entered_backend
 
@@ -113,16 +196,24 @@ def check(name, snapshot, request, domain, expected, core):
     with ExitStack() as stack:
         guards = [
             stack.enter_context(
-                patch.object(compiler, helper, side_effect=AssertionError(helper))
+                patch.object(module, helper, side_effect=AssertionError(helper))
             )
-            for helper in ("_python_domain_selection", "_python_source_graph")
+            for module, helper in (
+                (source_plan_reference, "python_domain_selection"),
+                (source_plan_reference, "python_source_graph"),
+                (compiler, "_resolve_angular_profile_selection"),
+            )
         ]
         probe = stack.enter_context(
             patch.object(core, "compile_domain_sources_v1", wraps=raw)
         )
         ledger = stack.enter_context(entered_backend("NATIVE"))
         actual = compiler.compile_reference_envelopes(snapshot, request, domain)
-        assert probe.call_count > 0, (name, "native extension was bypassed")
+        assert probe.call_count == 1, (
+            name,
+            "native extension call count",
+            probe.call_count,
+        )
         assert ledger.record().domain_plan_native_calls == probe.call_count
         for guard in guards:
             guard.assert_not_called()
@@ -139,6 +230,23 @@ def check(name, snapshot, request, domain, expected, core):
             assert getattr(actual.compilation, field.name) == getattr(
                 oracle.compilation, field.name
             ), (name, "compiled field differs", field.name)
+        if name.startswith("profile_"):
+            (selection,) = actual.compilation.profile_selection_certificates
+            expected_hidden = (
+                int(name[-1]) + 1
+                if name.startswith("profile_high_d")
+                else 2
+                if name in ("profile_half_open", "profile_tolerance_outside")
+                else 1
+            )
+            assert selection.resolved_hidden_edge_count == expected_hidden
+            restorations = len(actual.compilation.canonical_angle_restorations)
+            assert restorations == int(name == "profile_tolerance_inside")
+            row.update(
+                selection_law=selection.selection_law.value,
+                hidden_count=expected_hidden,
+                restorations=restorations,
+            )
         specs = Counter(
             type(spec).__name__ for spec in actual.compilation.envelope_specs
         )
@@ -183,6 +291,57 @@ def check_native_authority(core):
     ), "public plan discarded the compiled interface list"
 
 
+def check_profile_authority(core):
+    from cftuv_envelope._canonical_angle import (
+        CANONICAL_RESTORATION_ARTIST_ERROR,
+        PI_RATIONAL_UPPER_BOUND,
+    )
+    from cftuv_envelope.reference import compile_reference_envelopes
+    from reference_factories import angular_snapshot
+
+    from cftuv.envelope_kernel_backend import entered_backend
+
+    original = core.compile_domain_sources_v1
+
+    def mark_uncertain(raw):
+        plan = json.loads(original(raw))
+        (corner,) = plan["corners"]
+        assert corner["profile"] is not None
+        corner["profile"] = None
+        return json.dumps(plan).encode()
+
+    with (
+        entered_backend("NATIVE"),
+        patch.object(
+            core, "compile_domain_sources_v1", side_effect=mark_uncertain
+        ) as probe,
+    ):
+        result = compile_reference_envelopes(*angular_snapshot(1))
+    assert probe.call_count == 1
+    assert (
+        result.compilation is None
+        and result.outcome.value == "ANGULAR_PROFILE_SELECTION_UNCERTAIN"
+    ), result.outcome
+    # Decimal snapshots can only approach this nonterminating rational limit.
+    # The native facts ABI also admits the exact value; test equality there.
+    facts = json.loads(probe.call_args.args[0])
+    (corner,) = facts["corners"]
+    limit = (
+        Fraction(1, 2) + CANONICAL_RESTORATION_ARTIST_ERROR / PI_RATIONAL_UPPER_BOUND
+    )
+    for excess, included in ((limit, True), (limit + Fraction(1, 10**36), False)):
+        point = [str(excess.numerator), str(excess.denominator)]
+        corner["angle"].update(
+            lower=point, upper=point, lower_kind="CLOSED", upper_kind="CLOSED"
+        )
+        response = json.loads(original(json.dumps(facts).encode()))
+        restoration = response["corners"][0]["profile"]["canonical_restoration"]
+        assert (restoration is not None) == included
+        if included:
+            n, d = restoration["deviation_upper_bound_radians"]
+            assert Fraction(int(n), int(d)) == CANONICAL_RESTORATION_ARTIST_ERROR
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -214,14 +373,19 @@ def main():
         except Exception as exc:  # noqa: BLE001 - keep all fixture failures in the report.
             row = {"case": args[0], "error": f"{type(exc).__name__}: {exc}"}
         report["checks"].append(row)
-    try:
-        check_native_authority(core)
-        report["native_interface_consumed"] = True
-    except Exception as exc:  # noqa: BLE001 - include this gate in the same receipt.
-        report["native_interface_consumed"] = f"{type(exc).__name__}: {exc}"
+    for name, verify in (
+        ("native_interface_consumed", check_native_authority),
+        ("native_profile_consumed", check_profile_authority),
+    ):
+        try:
+            verify(core)
+            report[name] = True
+        except Exception as exc:  # noqa: BLE001 - include this gate in the same receipt.
+            report[name] = f"{type(exc).__name__}: {exc}"
     print(json.dumps(report, indent=2))
     return int(
         report["native_interface_consumed"] is not True
+        or report["native_profile_consumed"] is not True
         or any("error" in row for row in report["checks"])
     )
 
