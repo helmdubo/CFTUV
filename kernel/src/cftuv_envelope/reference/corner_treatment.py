@@ -35,13 +35,13 @@ from .contracts import ReferenceOutcome
 
 def resolve_corner_selection(
     request, relation, sector, angle_certificate, selection_id,
-    uses_by_id, chains_by_id, resolve_profile, fold,
+    uses_by_id, chains_by_id, resolve_profile, fold, *, compiled_profile=None,
 ):
     """`(выбор счёта, запись обработки, отказ|None)` одного `CornerRelation`.
 
-    Закон счёта (`resolve_profile`) спрашивается ПЕРВЫМ, как раньше: угол без
-    единственного профиля — прежний отказ, и JOIN его не прикрывает. Решение
-    JOIN (а за ним МИТРА НА ИЗЛОМЕ, `fold` — меры излома снапшота) затем переписывает счёт на `k = 0` под своим законом.
+    Rust передаёт выбранный профиль в `compiled_profile`, эталон вычисляет
+    его через `resolve_profile`. Недоказанный профиль даёт именованный отказ
+    до обработки JOIN и митры на изломе. Они задают `k = 0` под своим законом.
     """
 
     if angle_certificate is None or not isinstance(
@@ -52,7 +52,7 @@ def resolve_corner_selection(
             f"CornerRelation {relation.corner_relation_id} lacks a certified numeric angle",
         )
     measure = angle_certificate.measure_payload
-    resolved = resolve_profile(request, measure)
+    resolved = compiled_profile if resolve_profile is None else resolve_profile(request, measure)
     if resolved is None:
         return None, None, (
             ReferenceOutcome.ANGULAR_PROFILE_SELECTION_UNCERTAIN,

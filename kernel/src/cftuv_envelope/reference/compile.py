@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from decimal import Decimal
+from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
 from math import gcd
@@ -18,11 +17,9 @@ from ..contracts.envelopes import (
     AdaptiveBoundHiddenSupportDirectionLawV2,
     AdaptiveBoundHiddenSupportSpecV2,
     AdaptiveDensityAngularEnvelopeSpecV2,
-    AdmissibilityUpperBound,
     AngularEnvelopeSpec,
     AngularExposurePolicy,
     AngularProfileSelectionCertificateV1,
-    AngularRegressionFixtureId,
     AngularSubdivisionPolicy,
     CanonicalRationalRotationFanAuthorityV1,
     CertifiedBoundHiddenSupportDirectionLawV1,
@@ -33,13 +30,8 @@ from ..contracts.envelopes import (
     HiddenSupportDirectionLaw,
     HiddenSupportScope,
     HiddenSupportSpecV1,
-    HuberDensitySelectionIntervalCertificateV1,
-    IntervalBoundKind,
-    MinimalityLowerBound,
     MixedAlphaPolicy,
     SelectionCertificateAuthority,
-    SelectionIntervalCertificateV1,
-    SelectionLaw,
     StripEnvelopeSpec,
 )
 from ..contracts.events import (
@@ -58,7 +50,6 @@ from ..contracts.request import (
     DecalRequestV1,
 )
 from .._canonical_angle import (
-    CanonicalAngleRestorationV1,
     build_canonical_angle_restoration_certificate,
     build_canonical_subturn_fan_authority,
     selector_reflex_excess_interval,
@@ -90,7 +81,7 @@ from ..ids import (
     SelfContactPairDeclarationId,
     SourceSupportId,
 )
-from ..numeric import ExactRatioV1, IntervalEndpointKind
+from ..numeric import ExactRatioV1
 from ..validation import (
     ValidationCode,
     ValidationIssue,
@@ -136,8 +127,6 @@ from .evaluation_geometry import (
     verify_evaluation_geometry_binding,
 )
 from .provenance import initial_front_support_features, make_reference_provenance
-from .source_plan_reference import python_domain_selection as _python_domain_selection
-from .source_plan_reference import python_source_graph as _python_source_graph
 from .validation import (
     validate_reference_geometry_certificates,
     validate_reference_geometry_payload,
@@ -165,10 +154,6 @@ def _failure(outcome: ReferenceOutcome, message: str) -> ReferenceCompileResultV
     return ReferenceCompileResultV1(outcome, None, (diagnostic,))
 
 
-def _fraction(value: Decimal) -> Fraction:
-    return Fraction(value)
-
-
 def _is_explicit_density(compilation) -> bool:
     return (
         compilation.decal_request.angular_profile_selection_policy_id
@@ -181,150 +166,28 @@ def _exact_ratio(numerator: int, denominator: int) -> ExactRatioV1:
     return ExactRatioV1(value.numerator, value.denominator)
 
 
-def _strictly_above(interval, threshold: Fraction) -> bool:
-    lower = _fraction(interval.lower)
-    return lower > threshold or (
-        lower == threshold and interval.lower_kind is IntervalEndpointKind.OPEN
-    )
-
-
-def _at_most(interval, threshold: Fraction) -> bool:
-    return _fraction(interval.upper) <= threshold
-
-
 def _resolve_hidden_edge_count(measure: CertifiedReflexAngleMeasureV1) -> int | None:
-    """Закон счёта на СЫРОЙ мере. Селектор ходит дверью, а не сюда.
+    from . import source_profile_reference
 
-    Шов оставлен нарочно: он и есть то, что карточка обещала не менять, и
-    заморожен регрессией на сырых числах (`test_angle_measure_certificate`).
-    """
-
-    return _resolve_hidden_edge_count_interval(measure.reflex_excess_over_pi)
+    return source_profile_reference._resolve_hidden_edge_count(measure)
 
 
-def _resolve_hidden_edge_count_interval(interval) -> int | None:
-    """Прежний legacy-закон; принимает любую Fraction-совместимую оболочку."""
+def _resolve_huber_density_bucket(measure: CertifiedReflexAngleMeasureV1, q: int) -> int | None:
+    from . import source_profile_reference
 
-    for hidden_count in range(3):
-        lower = Fraction(hidden_count, 3)
-        upper = Fraction(hidden_count + 1, 3)
-        lower_proven = hidden_count == 0 or _strictly_above(interval, lower)
-        if lower_proven and _at_most(interval, upper):
-            return hidden_count
-    return None
-
-
-def _resolve_huber_density_bucket(
-    measure: CertifiedReflexAngleMeasureV1,
-    q: int,
-) -> int | None:
-    """Доказать единственный `C` для `(C-1)/q < u <= C/q` на СЫРОЙ мере.
-
-    Тот же шов, что и у legacy-закона: матрица границ ячеек заморожена на
-    сырых числах (`test_density_selection_policy`), и восстановление её не
-    касается — оно происходит выше, у двери селектора.
-    """
-
-    return _resolve_huber_density_bucket_interval(
-        measure.reflex_excess_over_pi,
-        q,
-    )
+    return source_profile_reference._resolve_huber_density_bucket(measure, q)
 
 
 def _resolve_huber_density_bucket_interval(interval, q: int) -> int | None:
-    """Точное ядро селектора; принимает любую Fraction-совместимую оболочку."""
+    from . import source_profile_reference
 
-    for bucket_c in range(1, q + 1):
-        lower = Fraction(bucket_c - 1, q)
-        upper = Fraction(bucket_c, q)
-        if _strictly_above(interval, lower) and _at_most(interval, upper):
-            return bucket_c
-    return None
-
-
-@dataclass(frozen=True, slots=True)
-class _ResolvedAngularProfileSelection:
-    hidden_count: int
-    selection_law: SelectionLaw
-    minimality_lower_bound: MinimalityLowerBound
-    admissibility_upper_bound: AdmissibilityUpperBound
-    interval_certificate: (
-        SelectionIntervalCertificateV1
-        | HuberDensitySelectionIntervalCertificateV1
-    )
-    regression_fixture_id: AngularRegressionFixtureId | None
-    canonical_restoration: CanonicalAngleRestorationV1 | None
+    return source_profile_reference._resolve_huber_density_bucket_interval(interval, q)
 
 
 def _resolve_angular_profile_selection(request, measure):
-    """Единственная дверь сырого углового факта в закон счёта.
+    from .source_profile_reference import resolve_angular_profile_selection
 
-    Восстановление канонического отношения стоит ЗДЕСЬ, а не у каждого
-    закона по отдельности: тогда «одна реализация на все плотности d0–d4 и на
-    legacy-закон» — свойство структуры, а не обещание. Ниже этой строки сырого
-    числа больше нет: обе ветви читают `interval`.
-    """
-
-    interval, canonical_restoration = selector_reflex_excess_interval(
-        measure.reflex_excess_over_pi
-    )
-    policy = request.angular_profile_selection_policy_id
-    if policy is AngularProfileSelectionPolicyId.MIN_K_FOR_MAX_SUBTURN_V1:
-        hidden_count = _resolve_hidden_edge_count_interval(interval)
-        if hidden_count is None:
-            return None
-        return _ResolvedAngularProfileSelection(
-            hidden_count,
-            SelectionLaw.MIN_K_FOR_MAX_SUBTURN,
-            MinimalityLowerBound.K_ZERO_OR_STRICT_LOWER,
-            AdmissibilityUpperBound.CLOSED_UPPER,
-            SelectionIntervalCertificateV1(
-                IntervalBoundKind.OPEN,
-                hidden_count,
-                IntervalBoundKind.CLOSED,
-                hidden_count + 1,
-            ),
-            (
-                AngularRegressionFixtureId.K0
-                if hidden_count == 0
-                else AngularRegressionFixtureId.K1
-                if hidden_count == 1
-                else None
-            ),
-            canonical_restoration,
-        )
-    density_contract = huber_density_value_contract(
-        request.max_subturn_value_id
-    )
-    if (
-        policy
-        is not AngularProfileSelectionPolicyId.HUBER_EMANATED_COUNT_DENSITY_A_V1
-        or density_contract is None
-    ):
-        return None
-    bucket_c = _resolve_huber_density_bucket_interval(
-        interval,
-        density_contract[0],
-    )
-    if bucket_c is None:
-        return None
-    hidden_count = max(1, bucket_c - 1)
-    return _ResolvedAngularProfileSelection(
-        hidden_count,
-        SelectionLaw.HUBER_EMANATED_DENSITY_FLOOR_V1,
-        MinimalityLowerBound.HUBER_DENSITY_BUCKET_OPEN_LOWER,
-        AdmissibilityUpperBound.HUBER_DENSITY_BUCKET_CLOSED_UPPER,
-        HuberDensitySelectionIntervalCertificateV1(
-            density_contract[0],
-            bucket_c,
-            IntervalBoundKind.OPEN,
-            bucket_c - 1,
-            IntervalBoundKind.CLOSED,
-            bucket_c,
-        ),
-        None,
-        canonical_restoration,
-    )
+    return resolve_angular_profile_selection(request, measure, selector_reflex_excess_interval)
 
 
 def _canonical_fan_authorities(compilation, context, specs) -> frozenset:
@@ -1419,7 +1282,7 @@ def _compile_density_memo(request, supplied):
     return None
 
 
-def _declare_angular_sources(snapshot, request, domain, uses_by_id, chains_by_id, sources, graph):
+def _declare_angular_sources(snapshot, request, domain, uses_by_id, chains_by_id, sources, graph, *, profiles_compiled=False):
     patch_domain_id = domain.patch_domain_id
     angle_certificates = {
         item.certificate_id: item for item in snapshot.reflex_angle_certificates
@@ -1429,7 +1292,8 @@ def _declare_angular_sources(snapshot, request, domain, uses_by_id, chains_by_id
         relation, sector, selection_id = source.relation, source.sector, source.selection_id
         resolved_selection, treatment, failure = resolve_corner_selection(
             request, relation, sector, angle_certificates.get(relation.reflex_angle_certificate_id),
-            selection_id, uses_by_id, chains_by_id, _resolve_angular_profile_selection, corner_folds,
+            selection_id, uses_by_id, chains_by_id, None if profiles_compiled else _resolve_angular_profile_selection,
+            corner_folds, compiled_profile=source.profile,
         )
         if failure is not None:
             return _failure(*failure)
@@ -1560,7 +1424,9 @@ def compile_reference_envelopes(
         patch_domain_id = PatchDomainId(plan["domain"])
         domain = next(item for item in snapshot.patch_domains if item.patch_domain_id == patch_domain_id)
     else:
-        selection = _python_domain_selection(snapshot, request, patch_domain_id, uses_by_id, _failure)
+        from . import source_plan_reference
+
+        selection = source_plan_reference.python_domain_selection(snapshot, request, patch_domain_id, uses_by_id, _failure)
         if isinstance(selection, ReferenceCompileResultV1):
             return selection
         domain, selected_uses = selection
@@ -1584,7 +1450,9 @@ def compile_reference_envelopes(
     if native:
         graph = native_source_graph(snapshot, request, domain, plan, uses_by_id, chains_by_id, _declare_angular_sources, _failure)
     else:
-        graph = _python_source_graph(snapshot, request, domain, selected_uses, uses_by_id, chains_by_id, _declare_angular_sources, _failure)
+        graph = source_plan_reference.python_source_graph(
+            snapshot, request, domain, selected_uses, uses_by_id, chains_by_id, _declare_angular_sources, _failure
+        )
     if isinstance(graph, ReferenceCompileResultV1):
         return graph
 

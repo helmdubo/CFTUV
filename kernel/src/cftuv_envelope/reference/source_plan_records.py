@@ -2,7 +2,16 @@
 
 from dataclasses import dataclass, field
 
+from .._canonical_angle import CanonicalAngleRestorationV1
 from ..contracts.analysis import CornerRelationV1, OrientedOwnerSectorV1
+from ..contracts.envelopes import (
+    AdmissibilityUpperBound,
+    AngularRegressionFixtureId,
+    HuberDensitySelectionIntervalCertificateV1,
+    MinimalityLowerBound,
+    SelectionIntervalCertificateV1,
+    SelectionLaw,
+)
 from ..ids import (
     ChainUseId,
     CornerSeedId,
@@ -11,6 +20,19 @@ from ..ids import (
     LineageId,
     SelectionCertificateId,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedAngularProfileSelection:
+    hidden_count: int
+    selection_law: SelectionLaw
+    minimality_lower_bound: MinimalityLowerBound
+    admissibility_upper_bound: AdmissibilityUpperBound
+    interval_certificate: (
+        SelectionIntervalCertificateV1 | HuberDensitySelectionIntervalCertificateV1
+    )
+    regression_fixture_id: AngularRegressionFixtureId | None
+    canonical_restoration: CanonicalAngleRestorationV1 | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +46,7 @@ class AngularSource:
     components: tuple[FrontComponentId, ...]
     lineage: frozenset[LineageId]
     edges: frozenset[str]
+    profile: ResolvedAngularProfileSelection | None = None
 
 
 @dataclass(slots=True)

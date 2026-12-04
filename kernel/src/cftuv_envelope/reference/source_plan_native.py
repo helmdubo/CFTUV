@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
+from fractions import Fraction
 
+from .._canonical_angle import CanonicalAngleRestorationV1
 from ..contracts.analysis import (
+    CertifiedReflexAngleMeasureV1,
     DeclaredRoutePairsTopologyV1,
     TJunctionRouteTopologyV1,
     UnavailableJunctionRouteTopologyV1,
@@ -12,13 +16,21 @@ from ..contracts.analysis import (
     YJunctionRouteTopologyV1,
 )
 from ..contracts.envelopes import (
+    AdmissibilityUpperBound,
+    AngularRegressionFixtureId,
+    CanonicalReflexAngleRelationV1,
     CapClosureLawId,
     CapEnvelopeSpec,
     EffectiveAlphaBindingKind,
     ExactTwoPiHandling,
+    HuberDensitySelectionIntervalCertificateV1,
+    IntervalBoundKind,
     JunctionEnvelopeSpec,
     JunctionSupportLawId,
+    MinimalityLowerBound,
     MixedAlphaPolicy,
+    SelectionIntervalCertificateV1,
+    SelectionLaw,
     StationModelId,
     StripEnvelopeSpec,
     StripSupportLawId,
@@ -62,7 +74,11 @@ from ..ids import (
 )
 from .contracts import ReferenceOutcome
 from .provenance import make_reference_provenance
-from .source_plan_records import AngularSource, SourceDeclarations
+from .source_plan_records import (
+    AngularSource,
+    ResolvedAngularProfileSelection,
+    SourceDeclarations,
+)
 
 
 def _values(ids):
@@ -93,10 +109,28 @@ def _junction(relation):
     }
 
 
+def _angle_wire(measure):
+    if not isinstance(measure, CertifiedReflexAngleMeasureV1):
+        return None
+    interval = measure.reflex_excess_over_pi
+    # Decimal preserves arbitrarily long integer spellings even under CPython's int-to-str digit limit.
+    return {
+        "lower": [str(Decimal(n)) for n in interval.lower.as_integer_ratio()],
+        "upper": [str(Decimal(n)) for n in interval.upper.as_integer_ratio()],
+        "lower_kind": interval.lower_kind.value,
+        "upper_kind": interval.upper_kind.value,
+    }
+
+
 def compile_domain_sources(snapshot, request, domain):
     from ..backend import domain_plan_compute
 
+    angles = {
+        c.certificate_id: c.measure_payload for c in snapshot.reflex_angle_certificates
+    }
     facts = {
+        "profile_policy": request.angular_profile_selection_policy_id.value,
+        "max_subturn": request.max_subturn_value_id.value,
         "request": request.decal_request_id.value,
         "domain": None if domain is None else domain.value,
         "selected": _values(request.selected_chain_use_ids),
@@ -132,6 +166,7 @@ def compile_domain_sources(snapshot, request, domain):
                 "id": c.corner_relation_id.value,
                 "vertex": c.source_vertex_id.value,
                 "sector": c.owner_sector_id.value,
+                "angle": _angle_wire(angles.get(c.reflex_angle_certificate_id)),
             }
             for c in snapshot.corner_relations
         ],
@@ -312,6 +347,54 @@ def _restore_cap(graph, row, request, domain, owner):
     graph.provenance[spec] = _provenance(spec, domain, row, [use.value])
 
 
+def _ratio(pair):
+    numerator, denominator = pair
+    return Fraction(int(Decimal(numerator)), int(Decimal(denominator)))
+
+
+def _restore_profile(profile):
+    if profile is None:
+        return None
+    proof = profile["interval_certificate"]
+    lower = IntervalBoundKind(proof["lower_bound_kind"])
+    upper = IntervalBoundKind(proof["upper_bound_kind"])
+    if "q" in proof:
+        certificate = HuberDensitySelectionIntervalCertificateV1(
+            proof["q"],
+            proof["bucket_c"],
+            lower,
+            proof["lower_bound_numerator"],
+            upper,
+            proof["upper_bound_numerator"],
+        )
+    else:
+        certificate = SelectionIntervalCertificateV1(
+            lower, proof["lower_bound_integer"], upper, proof["upper_bound_integer"]
+        )
+    raw_restoration = profile["canonical_restoration"]
+    restoration = None
+    if raw_restoration is not None:
+        restoration = CanonicalAngleRestorationV1(
+            CanonicalReflexAngleRelationV1(raw_restoration["relation"]),
+            _ratio(raw_restoration["canonical_excess_over_pi"]),
+            _ratio(raw_restoration["deviation_upper_bound_radians"]),
+        )
+    fixture = profile["regression_fixture_id"]
+    return ResolvedAngularProfileSelection(
+        hidden_count=profile["hidden_count"],
+        selection_law=SelectionLaw(profile["selection_law"]),
+        minimality_lower_bound=MinimalityLowerBound(profile["minimality_lower_bound"]),
+        admissibility_upper_bound=AdmissibilityUpperBound(
+            profile["admissibility_upper_bound"]
+        ),
+        interval_certificate=certificate,
+        regression_fixture_id=AngularRegressionFixtureId(fixture)
+        if fixture is not None
+        else None,
+        canonical_restoration=restoration,
+    )
+
+
 def _restore_corners(snapshot, rows):
     relations = {r.corner_relation_id: r for r in snapshot.corner_relations}
     sectors = {s.owner_sector_id: s for s in snapshot.angular_owner_sectors}
@@ -327,6 +410,7 @@ def _restore_corners(snapshot, rows):
             components=tuple(map(FrontComponentId, row["components"])),
             lineage=frozenset(map(LineageId, row["lineage"])),
             edges=frozenset(row["edges"]),
+            profile=_restore_profile(row["profile"]),
         )
 
 
@@ -348,6 +432,7 @@ def native_source_graph(
         chains_by_id,
         _restore_corners(snapshot, plan["corners"]),
         graph,
+        profiles_compiled=True,
     )
     if failure is not None:
         return failure
