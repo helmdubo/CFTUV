@@ -215,8 +215,7 @@ def prepare_for_production_recorded(
     reset_unbudgeted_work()
     def prepare():
         def build():
-            issues = checker and checker.clean_issues_for(snapshot, request.developable_stretch_budget)
-            return prepare_conveyor(snapshot, request, snapshot_issues=issues)
+            return prepare_conveyor(snapshot, request, snapshot_issues=checker and checker.clean_issues_for(snapshot, request.developable_stretch_budget))
 
         return production_builder(build, snapshot, request, (backend, skeleton_backend, embedding_backend, density_backend))
 

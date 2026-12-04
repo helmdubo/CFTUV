@@ -208,6 +208,16 @@ SYMPY_AUDIT = {
         "R3 Python oracle: literal iv160 admission is preserved separately from owned arithmetic and A2 enclosures; Rust mirrors this gate",
         ("mp.iv", "mp.iv.prec"),
     ),
+    "reference/angular_fan_native.py": (
+        "B_KEEP",
+        "atan2/cos/sin/pi: повороты веера считает cftuv-domain-topology, но ответ Rust ещё проецируется в выражения SymPy для Python-потребителей Density; уходит вместе с ними",
+        ("sp.atan2", "sp.cos", "sp.pi", "sp.sin", "sp.sqrt"),
+    ),
+    "reference/support_directions_native.py": (
+        "BRIDGE",
+        "чтение точных троек (x, y, q) опор из Rust в единичные векторы ExactPlanarVector / Density; направления считает cftuv-domain-topology",
+        ("sp.Rational", "sp.sqrt"),
+    ),
     "reference/density_raw_v1.py": (
         "BRIDGE",
         "R3 raw adapter reads existing Rational carrier atoms into integer pairs; no symbolic expressions or geometry are constructed",
