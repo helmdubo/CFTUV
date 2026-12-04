@@ -149,7 +149,8 @@ class _ResidentSkeleton:
     def _project(self):
         if self._projection is None:
             with cost.NATIVE_LOCK:
-                self._projection = self._mirror._session.project_region_skeleton(self._handle)
+                if self._projection is None:
+                    self._projection = self._mirror._session.project_region_skeleton(self._handle)
         return self._projection
 
     def __getattr__(self, name):
