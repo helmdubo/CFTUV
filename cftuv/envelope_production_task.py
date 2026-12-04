@@ -39,7 +39,6 @@ from .envelope_production_result import (
 )
 from .envelope_request_policy import ENVELOPE_UV_POLICIES
 from .envelope_snap_retry import snap_scale_notes
-from .envelope_view_bytes import capture_materialized_buffers
 from .envelope_worker_store import prepared_of
 from .surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
 
@@ -77,7 +76,6 @@ def _summary_normal(vertex_normals):
 
 
 @with_kernel_backend
-@capture_materialized_buffers
 def produce_domain(
     patch_id: int,
     domain_id: str,

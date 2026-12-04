@@ -429,6 +429,10 @@ def with_kernel_backend(produce):
     через `run_production(kernel_backend=...)`. Материализация скелет не считает, но запись домена несёт заказ всех стадий, а запись подготовки сливается с ней (`with_preparation_record`).
     """
 
+    from .envelope_view_bytes import capture_materialized_buffers
+
+    produce_with_buffers = capture_materialized_buffers(produce)
+
     @functools.wraps(produce)
     def scoped(*args, backend=DEFAULT_KERNEL_BACKEND, skeleton_backend=None, embedding_backend=None, density_backend=None, **kwargs):
         if "angular_backend" in kwargs:
@@ -436,7 +440,7 @@ def with_kernel_backend(produce):
         if "chain_station_backend" in kwargs:
             raise TypeError("product CHAIN_STATION override must use CFTUV_CHAIN_STATION_BACKEND so execution identity follows it")
         with entered_backend(backend, skeleton_backend, embedding_backend, density_backend=density_backend) as ledger:
-            result = produce(*args, **kwargs)
+            result = produce_with_buffers(*args, **kwargs)
         if ledger is None:
             return result
         if ledger.refusal is not None:
