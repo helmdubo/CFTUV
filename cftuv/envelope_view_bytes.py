@@ -169,7 +169,12 @@ def put_view(state: dict, result) -> None:
     from .envelope_production_view import build_domain_view, structure_token
 
     if "view_bytes" in state:
-        return
+        from .envelope_mesh_assembly import MESH_ASSEMBLY_NATIVE, mesh_assembly_backend
+
+        if mesh_assembly_backend() == MESH_ASSEMBLY_NATIVE:
+            state.pop("view", None)
+            return
+        state.pop("view_bytes")
     data = native_view_bytes(result)
     if data is not None:
         state["view_bytes"] = data
