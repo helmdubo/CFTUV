@@ -96,22 +96,21 @@ fn normal_is_accepted(declared: &Vec3, basis_normal: &Vec3) -> bool {
 }
 
 /// `_check_gram`: the Gram matrix is the dot products of the basis, positive definite, and the inverse is exact.
-fn gram_is_exact(metric: &Affine) -> Check<()> {
+pub fn gram_is_exact(basis_a: &[Rat; 3], basis_b: &[Rat; 3], gram: &[[Rat; 2]; 2], inverse_gram: &[[Rat; 2]; 2]) -> Check<()> {
     let expected = [
-        [dot3(&metric.basis_a, &metric.basis_a), dot3(&metric.basis_a, &metric.basis_b)],
-        [dot3(&metric.basis_b, &metric.basis_a), dot3(&metric.basis_b, &metric.basis_b)],
+        [dot3(basis_a, basis_a), dot3(basis_a, basis_b)],
+        [dot3(basis_b, basis_a), dot3(basis_b, basis_b)],
     ];
-    if metric.gram != expected {
+    if *gram != expected {
         return issue("exact_gram_matrix differs from the dot products of the basis");
     }
-    let gram = &metric.gram;
     let determinant = gram[0][0].mul(&gram[1][1]).sub(&gram[0][1].mul(&gram[1][0]));
     if determinant.signum() <= 0 {
         return issue("Gram matrix is not positive definite");
     }
     let divide = |value: Rat| value.div(&determinant).expect("the determinant is positive");
     let expected_inverse = [[divide(gram[1][1].clone()), divide(gram[0][1].neg())], [divide(gram[1][0].neg()), divide(gram[0][0].clone())]];
-    if metric.inverse_gram != expected_inverse {
+    if *inverse_gram != expected_inverse {
         return issue("inverse Gram matrix is not exact");
     }
     Ok(())
@@ -130,7 +129,7 @@ pub fn validate_affine(metric: &Affine) -> Check<()> {
     if !normal_is_accepted(&certificate.normal, &normal) {
         return issue("plane normal is not the canonical primitive normal of the basis");
     }
-    gram_is_exact(metric)?;
+    gram_is_exact(&metric.basis_a, &metric.basis_b, &metric.gram, &metric.inverse_gram)?;
     let mut seen: HashSet<Id, FxBuild> = HashSet::with_capacity_and_hasher(metric.coordinates.len(), FxBuild::default());
     for (id, _) in &metric.coordinates {
         seen.insert(*id);
@@ -146,10 +145,9 @@ pub fn validate_affine(metric: &Affine) -> Check<()> {
 }
 
 /// `position_under_grid_law` for one coordinate: the exact binary64, or its grid node when the law snaps the source and the certificate names a scale.
-fn node_coordinate(value: f64, metric: &Affine) -> Check<Option<Rat>> {
+fn node_coordinate(value: f64, source_scale: Option<&IBig>) -> Check<Rat> {
     let Some(exact) = rat_of_f64(value) else { return crate::verdict::decline(crate::verdict::Reason::Shape, "a non-finite source coordinate") };
-    let grid = &metric.grid;
-    let Some(scale) = grid.source_scale.as_ref().filter(|_| grid.snaps_source) else { return Ok(Some(exact)) };
+    let Some(scale) = source_scale else { return Ok(exact) };
     if !scale.is_positive_value() {
         return crate::verdict::decline(crate::verdict::Reason::Shape, "a grid scale that is not positive (GridSpecV1 raises)");
     }
@@ -158,7 +156,7 @@ fn node_coordinate(value: f64, metric: &Affine) -> Check<Option<Rat>> {
     let denominator = IBig::from(scaled.denominator().clone());
     let twice = &denominator * IBig::from(2);
     let snapped = floor_div(&(scaled.numerator() * IBig::from(2) + &denominator), &twice);
-    Ok(Some(Rat::new(snapped, scale.clone()).expect("the scale is positive")))
+    Ok(Rat::new(snapped, scale.clone()).expect("the scale is positive"))
 }
 
 trait Positive {
@@ -171,22 +169,26 @@ impl Positive for IBig {
     }
 }
 
+/// Compare one exact affine pullback with a host position. Pass a scale only when the declared grid law snaps the source.
+pub fn reconstructs_position(origin: &[Rat; 3], basis_a: &[Rat; 3], basis_b: &[Rat; 3], coordinate: &[Rat; 2], position: &[f64; 3], source_scale: Option<&IBig>) -> Check<()> {
+    let node = [node_coordinate(position[0], source_scale)?, node_coordinate(position[1], source_scale)?, node_coordinate(position[2], source_scale)?];
+    for (axis, expected) in node.iter().enumerate() {
+        let reconstructed = origin[axis].add(&coordinate[0].mul(&basis_a[axis])).add(&coordinate[1].mul(&basis_b[axis]));
+        if reconstructed != *expected {
+            return issue("exact affine reconstruction disagrees with the source position the declared laws produce");
+        }
+    }
+    Ok(())
+}
+
 /// `validate_metric_against_source` for the exact-plane metric: `origin + u A + v B` of every coordinate is the position the declared laws give the vertex.
 pub fn against_source(snapshot: &Snapshot, metric: &Affine) -> Check<()> {
     let positions: std::collections::HashMap<Id, [f64; 3], FxBuild> = snapshot.vertices.iter().filter_map(|vertex| vertex.position.map(|position| (vertex.id, position))).collect();
     // `source_by_id.get(...)` of a vertex that exists but has no local position is skipped; a vertex that does not exist is skipped too
     for (id, coordinate) in &metric.coordinates {
         let Some(position) = positions.get(id) else { continue };
-        let mut node: Vec<Rat> = Vec::with_capacity(3);
-        for &value in position {
-            node.push(node_coordinate(value, metric)?.expect("a node"));
-        }
-        for (axis, expected) in node.iter().enumerate() {
-            let reconstructed = metric.origin[axis].add(&coordinate[0].mul(&metric.basis_a[axis])).add(&coordinate[1].mul(&metric.basis_b[axis]));
-            if reconstructed != *expected {
-                return issue("exact affine reconstruction disagrees with the source position the declared laws produce");
-            }
-        }
+        let source_scale = metric.grid.source_scale.as_ref().filter(|_| metric.grid.snaps_source);
+        reconstructs_position(&metric.origin, &metric.basis_a, &metric.basis_b, coordinate, position, source_scale)?;
     }
     Ok(())
 }

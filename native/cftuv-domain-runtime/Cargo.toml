@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
+cftuv-core = { path = "../cftuv-core" }
+cftuv-snapshot = { path = "../cftuv-snapshot" }
 cftuv-unfold = { path = "../cftuv-unfold" }
 sha2 = "0.10"
 serde = "1"

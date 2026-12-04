@@ -3,7 +3,6 @@ use num_bigint::BigInt;
 use num_rational::BigRational as Q;
 use num_traits::{One, ToPrimitive, Zero};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 pub fn integer(n: i64) -> Q {
     Q::from_integer(BigInt::from(n))
@@ -95,39 +94,7 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
             && exact3(&m["exact_basis_b"])? == b.map(integer),
         SHAPE,
     )?;
-    let ww = integer(w * w);
-    let hh = integer(h * h);
-    let gm = &m["exact_gram_matrix"];
-    let inv = &m["exact_inverse_gram_matrix"];
-    let inverse_hh = hh.recip();
-    for (key, expected, inverse) in [
-        ("m00", ww.clone(), ww.recip() + &inverse_hh),
-        ("m01", ww.clone(), -&inverse_hh),
-        ("m10", ww.clone(), -&inverse_hh),
-        ("m11", &ww + hh, inverse_hh),
-    ] {
-        require(
-            rat(&gm[key])? == expected && rat(&inv[key])? == inverse,
-            INVALID,
-        )?;
-    }
-    let coords = rows(m, "exact_source_vertex_coordinates");
-    require(coords.len() == 4, WIRE)?;
-    let xyz: BTreeMap<_, _> = vertices.iter().copied().zip(pts.iter()).collect();
-    let mut seen = std::collections::BTreeSet::new();
-    for row in coords {
-        let vertex = id(&row["source_vertex_id"]);
-        let pos = xyz.get(vertex).ok_or(WIRE)?;
-        require(seen.insert(vertex), WIRE)?;
-        let val = &row["domain_coordinate"];
-        let u = rat(&val["x"])?;
-        let v = rat(&val["y"])?;
-        require(
-            integer(p[0]) + (&u + &v) * integer(w) == integer(pos[0])
-                && integer(p[1]) + v * integer(h) == integer(pos[1]),
-            WIRE,
-        )?;
-    }
+    crate::affine::verify(m, rows(s, "source_vertices"), vertices)?;
     // Metric and plane identities are independently recomputable host certificates.
     let ordered_ids: Vec<_> = set(vertices.iter().copied()).into_iter().collect();
     require(ordered_ids == vertices, SHAPE)?;
@@ -142,16 +109,11 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
         INVALID,
     )?;
     require(
-        set(ids(plane, "source_vertex_ids")) == set(vertices.iter().copied()),
-        INVALID,
-    )?;
-    require(
         plane["patch_domain_id"] == *d
             && plane["exact"] == true
             && plane["admission_law"] == "EXACT_SOURCE_PLANE_V1"
             && plane["reconstruction_law"] == "O_PLUS_U_A_PLUS_V_B_V1"
-            && exact3(&plane["exact_plane_normal"])? == [0, 0, 1].map(integer)
-            && ids(plane, "source_vertex_ids").len() == 4,
+            && exact3(&plane["exact_plane_normal"])? == [0, 0, 1].map(integer),
         WIRE,
     )?;
     let grid = &m["grid_certificate"];

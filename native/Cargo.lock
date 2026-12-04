@@ -89,6 +89,8 @@ dependencies = [
 name = "cftuv-domain-runtime"
 version = "0.1.0"
 dependencies = [
+ "cftuv-core",
+ "cftuv-snapshot",
  "cftuv-unfold",
  "num-bigint",
  "num-rational",
