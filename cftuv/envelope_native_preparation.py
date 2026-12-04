@@ -1,6 +1,6 @@
 """Production preparation and its replayable, value-only worker transport."""
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1
 from cftuv_envelope.wavefront.conveyor import ConveyorPreparationV1
@@ -57,7 +57,14 @@ def production_builder(build, snapshot, request, options):
     with building(direct_regions=True) as builder:
         prepared = build()
     if prepared.outcome.value != "EXACT":
-        return prepared
+        from cftuv_envelope.reference.domain_topology_native import NativePatchDomain
+
+        context, domain = prepared.context, prepared.domain
+        if context is not None and context.native_support_view is not None:
+            context = replace(context, native_support_view=None)
+        if isinstance(domain, NativePatchDomain):
+            domain = domain.project_geometry()
+        return replace(prepared, context=context, domain=domain)
     if builder.owner is None:
         raise RuntimeError("DOMAIN_PREPARATION_OWNER_MISSING")
     return NativeProductionPreparationV1(

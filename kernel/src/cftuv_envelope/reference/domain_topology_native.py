@@ -98,7 +98,7 @@ class NativePatchDomain:
         self._points = points.copy()
         self._geometry = None
 
-    def _project(self):
+    def project_geometry(self):
         if self._geometry is None:
             response = json.loads(self.native_region_owner.topology_response())
             self._geometry = _project_geometry(self.patch_domain_id, self._points, response["geometry"])
@@ -107,17 +107,17 @@ class NativePatchDomain:
     def __getattr__(self, name):
         if name.startswith("__") or not hasattr(SparsePatchDomainGeometryV1, name):
             raise AttributeError(name)
-        return getattr(self._project(), name)
+        return getattr(self.project_geometry(), name)
 
     def __eq__(self, other):
         if self is other:
             return True
         if isinstance(other, NativePatchDomain):
-            other = other._project()
-        return self._project() == other
+            other = other.project_geometry()
+        return self.project_geometry() == other
 
     def __hash__(self):
-        return hash(self._project())
+        return hash(self.project_geometry())
 
 
 def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1 | NativePatchDomain:

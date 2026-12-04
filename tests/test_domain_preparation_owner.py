@@ -247,3 +247,26 @@ def test_native_vector_projection_cache_keeps_law_and_tangent_norm_separate(monk
     from cftuv_envelope.reference import symbolic_backend
     monkeypatch.setattr(symbolic_backend, "backend_mode", lambda: SymbolicBackendV1.SHADOW)
     assert projection._unit(row, False) is not first
+
+
+def test_late_refusal_survives_actual_worker_pickle(monkeypatch):
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+        pytest.skip("requires the native region bridge")
+    from cftuv.envelope_production_task import prepare_for_production
+    from cftuv.envelope_slots_pickle import dumps
+    from cftuv_envelope.wavefront import conveyor
+    from cftuv_envelope.reference.domain_geometry import SparsePatchDomainGeometryV1
+
+    fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+    request = kernel.DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    reason = conveyor.ConveyorOutcome.FACES_DID_NOT_ASSEMBLE, "face refusal from worker"
+    monkeypatch.setattr(conveyor, "_preparation_outcome", lambda regions: reason)
+    prepared = prepare_for_production(snapshot, request, backend="NATIVE")
+    restored = pickle.loads(dumps(prepared))
+    assert (restored.outcome, restored.detail) == reason
+    assert isinstance(restored.domain, SparsePatchDomainGeometryV1)
+    assert restored.domain == prepared.domain
+    assert restored.context.native_support_view is None
