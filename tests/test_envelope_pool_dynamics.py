@@ -68,6 +68,13 @@ while True:
 LAST_LINE = 'importlib.import_module(spec["package"] + ".envelope_domain_pool").worker_main()'
 
 
+def test_byte_check_reply_keeps_the_control_message_type():
+    from cftuv.envelope_snapshot_byte_check import ByteCheckStepV1, ByteCheckReplyV1
+
+    reply, *_ = read_frame_sized(io.BytesIO(pool_module.serve_message(ByteCheckStepV1("wire-check"))))
+    assert reply == ByteCheckReplyV1("wire-check", checked=0, remaining=0)
+
+
 def test_cold_reply_transport_preserves_raw_pickle_and_checks_boundaries():
     import zlib
     from cftuv.envelope_cold_reply import cold_reply_payload, _unpack_cold_reply
