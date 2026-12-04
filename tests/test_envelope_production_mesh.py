@@ -1022,6 +1022,15 @@ def test_the_panel_draws_the_button_the_settings_and_the_status_lines(monkeypatc
     assert ("operator", "hotspotuv.build_envelope_decal_mesh", "Build Decal Mesh") in layout.calls
     assert ("prop", "offset") in layout.calls
     assert ("prop", "uv_policy_id") in layout.calls
+    shortcut = SimpleNamespace(active=True, idname="hotspotuv.adjust_decal_width", to_string=lambda: "Alt D")
+    keymap = SimpleNamespace(keymap_items=[shortcut])
+    bpy_module.context.window_manager = SimpleNamespace(
+        keyconfigs=SimpleNamespace(user=SimpleNamespace(keymaps={"3D View": keymap}))
+    )
+    remapped = _Layout()
+    draw_decal_mesh_rows(remapped)
+    assert ("operator", shortcut.idname, "Adjust Decal Width (Alt D)") in remapped.calls
+    shortcut.active = False
     assert (
         "prop_search", mesh_settings, "material_name", fake_bpy.data, "materials",
         {"text": "", "results_are_suggestions": True},
@@ -1031,6 +1040,7 @@ def test_the_panel_draws_the_button_the_settings_and_the_status_lines(monkeypatc
     mesh_settings.status = mesh_settings.timing = ""
     quiet = _Layout()
     draw_decal_mesh_rows(quiet)
+    assert ("operator", shortcut.idname, "Adjust Decal Width") in quiet.calls
     assert not [item for item in quiet.calls if item[0] == "label"]
     monkeypatch.setattr(
         bpy_module, "context", SimpleNamespace(scene=SimpleNamespace()), raising=False

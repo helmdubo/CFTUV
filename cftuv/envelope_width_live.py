@@ -1277,9 +1277,17 @@ def draw_decal_width_rows(layout) -> None:
         row = layout.row()
         row.enabled = not problem
         row.prop(settings, "envelope_debug_alpha", text="Decal width")
-    layout.operator(
-        "hotspotuv.adjust_decal_width", text="Adjust Decal Width", icon="ARROW_LEFTRIGHT"
-    )
+    manager = getattr(context, "window_manager", None)
+    configs = getattr(manager, "keyconfigs", None)
+    keymap = configs.user.keymaps.get("3D View") if configs and configs.user else None
+    operator = "hotspotuv.adjust_decal_width"
+    label = "Adjust Decal Width"
+    if keymap:
+        for item in keymap.keymap_items:
+            if item.active and item.idname == operator:
+                label += f" ({item.to_string()})"
+                break
+    layout.operator(operator, text=label, icon="ARROW_LEFTRIGHT")
     mesh_settings = getattr(getattr(context, "scene", None), "hotspotuv_decal_mesh", None)
     if mesh_settings is not None:
         layout.prop(mesh_settings, "drag_exact_ticks")
@@ -1293,7 +1301,6 @@ def draw_decal_width_rows(layout) -> None:
     if problem:
         layout.label(text=problem, icon="INFO")
         return
-    manager = getattr(context, "window_manager", None)
     controller = None if manager is None else getattr(manager, "_cftuv_envelope_debug_session", None)
     for line in status_lines(controller):
         layout.label(text=line)

@@ -545,6 +545,14 @@ def _fold_once():
     return None
 
 
+def _draw_decal_mesh_menu(self, _context):
+    layout = self.layout
+    layout.separator()
+    layout.operator_context = "INVOKE_REGION_WIN"
+    layout.operator(HOTSPOTUV_OT_BuildEnvelopeDecalMesh.bl_idname, icon="MESH_DATA")
+    layout.operator("hotspotuv.adjust_decal_width", icon="ARROW_LEFTRIGHT")
+
+
 def register_production_operator() -> None:
     """Регистрация настроек, оператора и свойства сцены. Повтор безопасен."""
 
@@ -561,6 +569,8 @@ def register_production_operator() -> None:
         PointerProperty(type=HOTSPOTUV_DecalMeshSettings),
     )
     register_width_tools()
+    bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
+    bpy.types.VIEW3D_MT_edit_mesh.append(_draw_decal_mesh_menu)
     register_hotspot()  # HOTSPOT_MARKUP_V1: режим Hotspot панели декали
     if _fold_after_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_fold_after_load)
@@ -576,6 +586,7 @@ def unregister_production_operator() -> None:
     from .hotspot_panel import unregister_hotspot
 
     cancel_pool_prewarm()
+    bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     unregister_width_tools()
     unregister_hotspot()
     while _fold_after_load in bpy.app.handlers.load_post:
