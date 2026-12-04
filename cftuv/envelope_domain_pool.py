@@ -88,6 +88,7 @@ from .envelope_gc_pause import freeze_loaded_worker, gc_paused
 from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, resolve_density_backend, settle_stage_orders
 from .envelope_pool_affinity import AFFINITY_NOT_EVALUATED, apply_worker_affinity
 from .envelope_slots_pickle import dumps as slots_dumps
+from .envelope_pool_placement import plan_first_round, plan_resident_round, other_worker_holds
 from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, blob_key
 
 #: Меньше двух воркеров — это последовательный путь, пула не заводится.
@@ -520,30 +521,6 @@ def order_by_cost(tasks) -> list[tuple[DomainTaskV1, bytes]]:
     framed = [(task, task_frame(task)) for task in tasks]
     framed.sort(key=lambda item: (-_frame_cost(*item), item[0].task_id))
     return framed
-
-
-def plan_first_round(ordered, workers, last_worker) -> dict[int, int]:
-    """`{индекс воркера: позиция в ordered}`: первая задача каждого воркера.
-
-    `ordered` — пары `(задача, кадр)`, тяжёлые первыми; `workers` — индексы воркеров прогона; `last_worker` — `{ключ привязки:
-    индекс воркера}` прошлых прогонов. Первые `len(workers)` задач стартуют одновременно, поэтому между воркерами их можно
-    раздать как угодно без потери в длине прогона; задача, чей прежний воркер среди `workers` и ещё не взят, идёт к нему,
-    остальные — свободным воркерам по порядку.
-    """
-
-    free = list(workers)
-    plan: dict[int, int] = {}
-    unmatched: list[int] = []
-    for position in range(min(len(free), len(ordered))):
-        affinity = ordered[position][0].affinity
-        owner = last_worker.get(affinity) if affinity else None
-        if owner in free:
-            plan[owner] = position
-            free.remove(owner)
-        else:
-            unmatched.append(position)
-    plan.update(zip(free, unmatched))
-    return plan
 
 
 #: HEAD_STREAMED_FIRST_ROUND_V1. Полный порядок (`order_by_cost`) кодирует кадр КАЖДОЙ задачи: на холодной `cover.008` 0.155 с, и все воркеры стоят без дела, пока он не кончится (первая отправка на 0.155 с прогона).
@@ -1208,7 +1185,8 @@ class _PendingTasks:
     с начала: на шаге ширины `cover.008` обход стоил ~50 проверок «держит ли воркер подготовку» на взятие (0.05 с процессора родителя на нажатие).
     """
 
-    def __init__(self, items=None, big_cost: float = 0.0) -> None:
+    def __init__(self, items=None, big_cost: float = 0.0, *, resident_workers=()) -> None:
+        self._resident_workers = resident_workers
         self._slots: list = []
         self._head = 0
         self._alive = 0
@@ -1314,7 +1292,8 @@ class _PendingTasks:
         """PENDING_TAKE_INDEXED_V1: голова, если она крупная; иначе наименьший ранг среди ключей, общих у указателя и зеркала воркера (голова, если её держит воркер); иначе голова."""
 
         if _frame_cost(*self._slots[self._head]) >= self._big:
-            return self._pop(self._head)
+            if not other_worker_holds(self._resident_workers, worker, self._key_of[self._head]):
+                return self._pop(self._head)
         common = self._first.keys() & _held_keys(worker.held)
         if not common:
             return self._pop(self._head)
@@ -1461,12 +1440,13 @@ class _Run:
             self.pending = _PendingTasks()
         else:
             ordered = order_by_cost(tasks)
-            first = plan_first_round(ordered, self.indices, self.owners)
+            first, resident_workers = plan_resident_round(ordered, participants, self.owners)
             self.started = {worker: ordered[position] for worker, position in first.items()}
             taken = set(first.values())
             self.pending = _PendingTasks(
                 [item for position, item in enumerate(ordered) if position not in taken],
                 sum(_frame_cost(*item) for item in ordered) / (PULL_BIG_DIVISOR * self.count),
+                resident_workers=resident_workers,
             )
 
     def execute(self):
