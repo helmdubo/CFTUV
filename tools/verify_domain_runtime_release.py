@@ -8,12 +8,43 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
-from binary_kernel_oracle.oracle import compare
+from binary_kernel_oracle.oracle import compare, run_reference, DecalTopologyLawV1
 from package_domain_runtime import EXECUTABLE, run
 
 
 TOOLS = Path(__file__).resolve().parent
 FIXTURES = TOOLS / "binary_kernel_oracle" / "fixtures"
+
+
+def check_modified_inputs(archive):
+    checks = []
+    for fixture in ("host_straight", "host_opposed_before"):
+        for width in ("0.058868885040283203125", "1.9999847412109375", "2.0000152587890625"):
+            wire = json.loads((FIXTURES / (fixture + ".json")).read_bytes())
+            wire["request"]["requested_alpha"]["value"] = width
+            output, _ = run(archive, json.dumps(wire).encode())
+            expected = run_reference(wire, topology=DecalTopologyLawV1.SILHOUETTE_TOPOLOGY_V1)
+            compare(expected, json.loads(output))
+            checks.append({"input": fixture, "width": width, "result": expected["status"]})
+    for path, replacement in [
+        (("schema_version",), "invalid"),
+        (("surface_ir", "source_revision", "value"), "unrelated"),
+        (("surface_metric_descriptors", 0, "exact_gram_matrix", "m00", "numerator"), 63),
+        (("surface_metric_descriptors", 0, "exact_inverse_gram_matrix", "m00", "numerator"), 7),
+        (("surface_metric_descriptors", 0, "planarity_certificate", "patch_domain_id", "value"), "wrong"),
+    ]:
+        wire = json.loads((FIXTURES / "host_straight.json").read_bytes())
+        field = wire["snapshot"]
+        for key in path[:-1]:
+            field = field[key]
+        field[path[-1]] = replacement
+        expected = run_reference(wire)
+        if expected["status"] != "REFUSED":
+            raise AssertionError(expected)
+        output, _ = run(archive, json.dumps(wire).encode())
+        compare(expected, json.loads(output))
+        checks.append({"mutated": list(path), "result": expected})
+    return checks
 
 
 def verify(archive, blender, opposed):
@@ -56,7 +87,8 @@ def verify(archive, blender, opposed):
                     checked["blender"] = next(line for line in result.stdout.splitlines() if line.startswith("BINARY_BLENDER_READBACK"))
                 checks.append(checked)
     return {"archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-            "binary_sha256": digest, "checks": checks}
+            "binary_sha256": digest, "checks": checks,
+            "mutations": check_modified_inputs(archive) if opposed else []}
 
 
 if __name__ == "__main__":
