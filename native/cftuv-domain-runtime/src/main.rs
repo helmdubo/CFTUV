@@ -1,0 +1,286 @@
+mod admission;
+mod metric;
+mod wire;
+
+use cftuv_unfold::{unfold, UnfoldInput};
+use num_rational::BigRational;
+use num_traits::ToPrimitive;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+use wire::{require, Check, SHAPE, WIRE};
+
+const TRI: &str = "TRIANGLES_V1";
+const SILHOUETTE: &str = "SILHOUETTE_TOPOLOGY_V1";
+
+fn stable_id(kind: &str, parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(kind.as_bytes());
+    for part in parts {
+        hasher.update([0x1f]);
+        hasher.update(part.as_bytes());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    format!("{kind}:{}", &digest[..24])
+}
+fn policies(r: &Value) -> Check<()> {
+    for (key, value) in [
+        ("angular_profile_family_id", "LINEAR_REFLEX_EQUAL_V1"),
+        (
+            "angular_profile_selection_policy_id",
+            "MIN_K_FOR_MAX_SUBTURN_V1",
+        ),
+        ("boundary_policy_id", "BOUNDARY_LIMITED_PROPAGATION"),
+        ("cap_policy_id", "PHYSICAL_TERMINAL_LINEAR_CLOSURE_V1"),
+        ("interaction_policy_id", "INTRAPATCH_POLICY_B_V1"),
+        ("metric_space", "SOURCE_LOCAL_INTRINSIC"),
+        ("ownership_policy_id", "TOTAL_DISJOINT_RESOLVED_COVERAGE_V1"),
+        ("max_subturn_parameter_id", "LINEAR_REFLEX_MAX_SUBTURN_V1"),
+        (
+            "max_subturn_value_id",
+            "LINEAR_REFLEX_MAX_SUBTURN_60_DEGREES_V1",
+        ),
+    ] {
+        require(r[key] == value, "DOMAIN_REQUEST_POLICY_UNSUPPORTED")?;
+    }
+    require(
+        r["max_subturn_exact_value"]["symbol"] == "PI_OVER_3"
+            && r["requested_alpha"]["metric_space"] == r["metric_space"],
+        WIRE,
+    )
+}
+fn evaluate(data: &Value, topology: &str) -> Check<Value> {
+    require(
+        data.as_object().is_some_and(|map| {
+            map.len() == 2 && map.contains_key("snapshot") && map.contains_key("request")
+        }),
+        WIRE,
+    )?;
+    require(
+        matches!(topology, TRI | SILHOUETTE),
+        "DOMAIN_TOPOLOGY_POLICY_UNSUPPORTED",
+    )?;
+    let s = &data["snapshot"];
+    let r = &data["request"];
+    wire::validate(s, "AnalysisSnapshotV1")?;
+    wire::validate(r, "DecalRequestV1")?;
+    policies(r)?;
+    let vertex_ids = wire::set(
+        wire::rows(s, "source_vertices")
+            .iter()
+            .map(|v| wire::id(&v["vertex_id"])),
+    );
+    if wire::rows(s, "terminal_relations")
+        .iter()
+        .any(|t| !vertex_ids.contains(wire::id(&t["source_vertex_id"])))
+    {
+        return Ok(
+            json!({"status":"REFUSED","stage":"compile","outcome":"REFERENCE_INPUT_CONTRACT_INVALID"}),
+        );
+    }
+    let strip = admission::admit(s, r)?;
+    let width_text = r["requested_alpha"]["value"].as_str().ok_or(WIRE)?;
+    let width = metric::decimal(width_text)?;
+    let height = strip.points[3][1] - strip.points[0][1];
+    require(
+        metric::strictly_inside(&width, height),
+        "WIDTH_REQUIRES_BOUNDARY_EVENT",
+    )?;
+    let uv = wire::id(&r["uv_policy_id"]);
+    if uv == "ENVELOPE_DEBUG_NO_UV_V1" {
+        return Ok(
+            json!({"status":"REFUSED","stage":"materialize","outcome":"UV_POLICY_UNSUPPORTED"}),
+        );
+    }
+    require(
+        uv == "UV_DIRECT_STRIP_V1",
+        "DOMAIN_REQUEST_POLICY_UNSUPPORTED",
+    )?;
+    emit(strip, width, topology, wire::id(&s["source_revision"]))
+}
+
+fn emit(
+    strip: admission::Strip,
+    width: BigRational,
+    topology: &str,
+    revision: &str,
+) -> Check<Value> {
+    let [[x, y, z], [right, _, _], _, [_, top, _]] = strip.points;
+    let length = right - x;
+    let ratio = &width / metric::integer(top - y);
+    let chart_y = ratio.to_f64().ok_or(SHAPE)?;
+    let chart_end = (metric::integer(1) - &ratio).to_f64().ok_or(SHAPE)?;
+    let alpha = metric::binary(&width)?;
+    let lifted = metric::binary(&(metric::integer(y) + &width))?;
+    let positions = [
+        [x as f64, lifted, z as f64],
+        [x as f64, y as f64, z as f64],
+        [right as f64, y as f64, z as f64],
+        [right as f64, lifted, z as f64],
+    ];
+    let s = [0., 0., length as f64, length as f64];
+    let r = [alpha, 0., 0., alpha];
+    let triangles = [[0, 1, 2], [2, 3, 0]];
+    let input = UnfoldInput {
+        positions: positions.iter().flatten().copied().collect(),
+        chart: vec![-chart_y, chart_y, 0., 0., 1., 0., chart_end, chart_y],
+        r: r.to_vec(),
+        s: s.to_vec(),
+        source: vec![false, true, true, false],
+        ring_starts: vec![0, 3, 6],
+        corners: triangles.concat(),
+        corner_station: triangles.iter().flatten().map(|&i| s[i]).collect(),
+        hold_source: true,
+        iterations: 5,
+        guard_rounds: 4,
+    };
+    let solved = unfold(&input).map_err(|_| "DIRECT_STRIP_UV_SOLVE_FAILED")?;
+    let uv: Vec<[f64; 2]> = solved
+        .u
+        .iter()
+        .zip(r)
+        .map(|(u, r)| [u / alpha, r / alpha])
+        .collect();
+    require(
+        uv.iter().flatten().all(|v| v.is_finite()),
+        "DIRECT_STRIP_UV_SOLVE_FAILED",
+    )?;
+    let key = stable_id("strip-spec", &[strip.request, strip.domain, strip.use_id]);
+    let claim = format!(
+        "claim:{}",
+        stable_id(
+            "envelope-instance",
+            &[&key, &metric::alpha_expression(&width)]
+        )
+    );
+    let lineage = wire::set(
+        strip
+            .lineage
+            .into_iter()
+            .chain(std::iter::once(claim.as_str())),
+    );
+    // The opening and rim run in opposite directions around the same strip.
+    let bounds = [
+        ("WALL", 0, 1),
+        ("SOURCE", 1, 2),
+        ("WALL", 2, 3),
+        ("RIM", 3, 0),
+    ];
+    let boundaries: Vec<_> = bounds
+        .map(|(kind, a, b)| json!({"kind":kind,"points":[positions[a],positions[b]]}))
+        .into();
+    let face_rings: Vec<Vec<usize>> = if topology == TRI {
+        triangles.iter().map(|f| f.to_vec()).collect()
+    } else {
+        vec![vec![1, 2, 3, 0]]
+    };
+    let faces:Vec<_>=face_rings.iter().map(|ring|{
+        let corners:Vec<_>=ring.iter().map(|&i|json!({"position":positions[i],"uv":uv[i],"s":s[i].to_string(),"r":r[i].to_string()})).collect();
+        json!({"corners":corners,"region_id":"region:0","owner_id":"claim:0","material_id":strip.material,
+            "source_face_ids":[strip.face],"physical_edge_ids":[strip.edge],"chain_use_ids":[strip.use_id],"lineage_ids":lineage})
+    }).collect();
+    let loop_uvs: Vec<Vec<_>> = face_rings
+        .iter()
+        .map(|f| f.iter().map(|&i| uv[i]).collect())
+        .collect();
+    let mesh = json!({"positions":positions,"faces":face_rings,"uvs":loop_uvs,"seam_edges":[]});
+    Ok(
+        json!({"source_revision":revision,"mesh":mesh,"status":"EXACT","domain_id":strip.domain,"request_id":strip.request,"topology_law":topology,"faces":faces,"boundaries":boundaries}),
+    )
+}
+fn run() -> Check<Value> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let topology = match &args[..] {
+        [] => SILHOUETTE,
+        [flag, val] if flag == "--topology" => val.as_str(),
+        _ => return Err("DOMAIN_INVOCATION_UNSUPPORTED"),
+    };
+    let mut bytes = Vec::new();
+    let limit = 1024 * 1024;
+    io::stdin()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| WIRE)?;
+    require(bytes.len() <= limit as usize, "DOMAIN_INPUT_TOO_LARGE")?;
+    let data = wire::parse(&bytes)?;
+    evaluate(&data, topology)
+}
+fn main() {
+    let output = run().unwrap_or_else(
+        |reason| json!({"status":"UNSUPPORTED","stage":"admission","outcome":reason}),
+    );
+    println!("{output}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../tools/binary_kernel_oracle/fixtures/host_straight.json"
+        ))
+        .unwrap()
+    }
+    #[test]
+    fn domain_solves_both_requested_topologies() {
+        let data = fixture();
+        let one = evaluate(&data, SILHOUETTE).unwrap();
+        let two = evaluate(&data, TRI).unwrap();
+        assert_eq!(one["faces"].as_array().unwrap().len(), 1);
+        assert_eq!(two["faces"].as_array().unwrap().len(), 2);
+        assert_eq!(one["mesh"]["positions"], two["mesh"]["positions"]);
+        assert_eq!(one["boundaries"], two["boundaries"]);
+        assert_eq!(one["faces"][0]["corners"][2]["uv"][0], 8.000000000000002);
+    }
+    #[test]
+    fn opposed_sources_are_a_joint_problem() {
+        let mut data = fixture();
+        let extra = data["snapshot"]["chain_uses"][1]["chain_use_id"].clone();
+        data["request"]["selected_chain_use_ids"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+        assert_eq!(evaluate(&data, TRI), Err(SHAPE));
+    }
+    #[test]
+    fn incomplete_or_contradictory_facts_never_emit_geometry() {
+        for (path, value) in [
+            (
+                "/snapshot/surface_metric_descriptors/0/exact_inverse_gram_matrix/m00/numerator",
+                json!(2),
+            ),
+            (
+                "/snapshot/surface_metric_descriptors/0/reference_metric_id/value",
+                json!("stale"),
+            ),
+            (
+                "/snapshot/surface_ir/source_faces/0/edge_cycle/0/value",
+                json!("unknown edge"),
+            ),
+            ("/snapshot/boundary_loops/0/kind", json!("HOLE")),
+            (
+                "/snapshot/boundary_constraints/0/blocks_other_fronts",
+                json!(true),
+            ),
+            ("/request/requested_alpha/value", json!("4")),
+            ("/request/cap_policy_id", json!("UNKNOWN")),
+        ] {
+            let mut data = fixture();
+            *data.pointer_mut(path).unwrap() = value;
+            assert!(evaluate(&data, TRI).is_err(), "{path}");
+        }
+        let mut data = fixture();
+        data["snapshot"]["terminal_relations"][0]["source_vertex_id"]["value"] = json!("missing");
+        assert_eq!(
+            evaluate(&data, TRI).unwrap(),
+            json!({"status":"REFUSED","stage":"compile","outcome":"REFERENCE_INPUT_CONTRACT_INVALID"})
+        );
+    }
+    #[test]
+    fn incoming_plans_and_duplicate_keys_are_rejected() {
+        let mut data = fixture();
+        data["snapshot"]["coverage"] = json!([]);
+        assert_eq!(evaluate(&data, TRI), Err(WIRE));
+        assert_eq!(wire::parse(br#"{"snapshot":{"x":1,"x":1}}"#), Err(WIRE));
+    }
+}
