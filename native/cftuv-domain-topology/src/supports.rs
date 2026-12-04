@@ -85,6 +85,7 @@ struct Support<'a> {
     faces: Vec<&'a str>,
     support: String,
     tangent: Unit,
+    face_normal: bool,
     normal: Unit,
 }
 
@@ -347,6 +348,7 @@ impl PreparedSupports {
                 faces,
                 support: stable_id("source-support", &[use_id, edge]),
                 tangent,
+                face_normal: declared_normal.is_none(),
                 normal,
             },
             direction,
