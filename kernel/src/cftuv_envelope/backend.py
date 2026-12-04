@@ -1742,10 +1742,11 @@ def mesh_assembly_compute(operation: str, *arguments) -> tuple:
     Сборка меша — не стадия воркера (MESH_ASSEMBLY_NATIVE_V1): заказ — среда хоста, журнал свой у каждого вызова. `None` — откат назван и записан в `откаты` (`{(исход, операция): [число, текст]}`, как `BackendLedgerV1.fallbacks`): расширения или операции нет, пин ушёл, порт отказал вход;
     вызывающий считает эталон `mesh_checks` на тех же массивах. Состояния у операций нет.
     """
-
     ledger = BackendLedgerV1(KernelBackendV1.NATIVE.value)
 
     def call(module):
+        if operation == "mesh_assemble" and len(arguments) == 7 and getattr(module, "MESH_MATERIALIZATION_SCHEMA", 0) != 1:
+            raise _OperationAbsent("Blender write buffers require mesh materialization schema 1")
         function = getattr(module, operation, None)
         if function is None:
             raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates MESH_ASSEMBLY_NATIVE_V1)")
