@@ -134,8 +134,6 @@ from .bridge import (
     BridgeOutcome,
     BridgeReportV1,
     PlainArrivalLawV1,
-    VertexFanLawV1,
-    bridge_arrival_laws,
 )
 from .coverage import CoverageOutcome, current_coverage_source
 from .hole_channel import needs_hole_channels
@@ -147,6 +145,7 @@ from .faces import (
     FacePartitionV1,
     build_faces_traced,
 )
+from .region_preparation import native_region_bridge, reference_region_bridge
 from .skeleton import SkeletonOutcome, SkeletonV1
 from .sqrt_sum import SqrtSumV1
 
@@ -1126,13 +1125,6 @@ def _region_loops(region):
     return tuple(loops), None
 
 
-def _max_snap_residual(*values: Fraction | None) -> Fraction | None:
-    """Максимум измеренных стадий; `None` не подменяет измеренный ноль."""
-
-    present = tuple(value for value in values if value is not None)
-    return None if not present else max(present)
-
-
 def _prepare_region(
     region,
     reading: _ArrivalLawsV1,
@@ -1147,29 +1139,38 @@ def _prepare_region(
     """`creeping_walls` (WALL_CREEP_V1): второй проход домена, чьи неподвижные стены не закрылись (`needs_creeping_walls`);
     `hole_channels` (HOLE_CHANNEL_V1): третий, когда и ползущие стены не закрыли домен с дырами."""
 
-    started = time.perf_counter()
-    loops, issue = _region_loops(region)
-    clock.add("DOMAIN_LOOPS", started)
-    if loops is None:
-        return None, issue
+    owner = getattr(region, "native_region_owner", None)
+    native = None
+    if owner is not None and not (creeping_walls or hole_channels):
+        native = native_region_bridge(owner, reading, lattice, binding_residual, clock)
+    if native is None:
+        if owner is not None:
+            (region,) = region.domain_regions
+        report, issue = reference_region_bridge(
+            region, reading, lattice, binding_residual, clock, creeping_walls, hole_channels, _region_loops,
+        )
+        if report is None:
+            return None, issue
+        polygon = report.polygon
+        region_id = region.region_id
+    else:
+        polygon = native.handle
+        region_id = region.native_region_id
 
-    started = time.perf_counter()
-    bound_report = bridge_arrival_laws(
-        loops,
-        reading.laws,
-        lattice=lattice,
-        weighted_fronts=True,
-        creeping_walls=creeping_walls,
-        hole_channels=hole_channels,
-        vertex_fans=tuple(
-            VertexFanLawV1(fan.name, fan.point, fan.supports)
-            for fan in reading.fans
-        ),
-    )
-    report = replace(bound_report, snap_residual=_max_snap_residual(binding_residual, bound_report.snap_residual))
-    clock.add("BRIDGE", started)
+    skeleton = None
+    if polygon is not None:
+        started = time.perf_counter()
+        skeleton = backend.skeleton_compute(
+            polygon, work_budget=work_budget, dense_hydration=dense_hydration,
+            reference_polygon=(lambda: native.report.polygon) if native is not None else None,
+        )
+        clock.add("SKELETON", started)
+    if native is not None:
+        started = time.perf_counter()
+        report = native.report
+        clock.add("BRIDGE_PROJECTION", started)
     prepared = PreparedRegionV1(
-        region_id=region.region_id,
+        region_id=region_id,
         bridge=report,
         skeleton=None,
         partition=None,
@@ -1182,16 +1183,8 @@ def _prepare_region(
         ambiguous_owner_spans=report.ambiguous_owner_spans,
         degraded_miter_corners=reading.degraded_corners,
     )
-    if report.polygon is None:
+    if skeleton is None:
         return prepared, None
-
-    started = time.perf_counter()
-    skeleton = backend.skeleton_compute(
-        report.polygon,
-        work_budget=work_budget,
-        dense_hydration=dense_hydration,
-    )
-    clock.add("SKELETON", started)
     if skeleton.outcome is not SkeletonOutcome.EXACT:
         return _with_skeleton(prepared, skeleton, None), None
 
@@ -1434,7 +1427,8 @@ def prepare_conveyor(
     budget = _domain_work_budget(work_budget, compilation)
 
     prepared_regions: list[PreparedRegionV1] = []
-    for region in domain.domain_regions:
+    regions_to_prepare = (domain,) if getattr(domain, "native_region_owner", None) is not None else domain.domain_regions
+    for region in regions_to_prepare:
         try:
             arguments = (region, reading, lattice, binding_residual, clock, budget, dense_hydration)
             prepared, issue = _prepare_region(*arguments)
@@ -1569,7 +1563,7 @@ def _prepare_inputs(snapshot, request, patch_domain_id, clock: _Clock, snapshot_
             _geometry_refusal_outcome(exc), _geometry_refusal_detail(exc), clock
         )
     clock.add("DOMAIN_BUILD", started)
-    if not domain.domain_regions:
+    if getattr(domain, "native_region_owner", None) is None and not domain.domain_regions:
         return None, _refused(
             ConveyorOutcome.DOMAIN_HAS_NO_REGIONS,
             str(compilation.plan_key.patch_domain_id),

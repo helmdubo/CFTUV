@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 import types
 from pathlib import Path
@@ -361,10 +362,64 @@ def test_an_oracle_outcome_reaches_the_caller_as_is_and_is_not_counted_as_a_fall
 
 def test_the_prepare_region_hook_calls_the_dispatcher_in_place_of_the_oracle():
     text = (KERNEL / "wavefront" / "conveyor.py").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert text.count("skeleton = backend.skeleton_compute(\n        report.polygon,\n        work_budget=work_budget,\n        dense_hydration=dense_hydration,\n    )\n") == 1
+    prepare = next(node for node in ast.parse(text).body if getattr(node, "name", "") == "_prepare_region")
+    calls = [node for node in ast.walk(prepare) if isinstance(node, ast.Call) and ast.unparse(node.func) == "backend.skeleton_compute"]
+    assert len(calls) == 1
+    assert {"work_budget", "dense_hydration", "reference_polygon"} == {kw.arg for kw in calls[0].keywords}
     assert "build_skeleton" not in text and "from .skeleton import SkeletonOutcome, SkeletonV1\n" in text
     # диспетчер стоит у вызывающего: имя эталона в модуле скелета не подменяется
     assert "setattr(" not in (KERNEL / "backend.py").read_text(encoding="utf-8")
+
+
+def test_exact_reference_retry_retains_the_native_bridge_decline(monkeypatch):
+    from cftuv_envelope.reference import boundary
+    from cftuv_envelope.wavefront import conveyor
+
+    class UnsupportedBridge:
+        exact = False
+
+        def response(self):
+            return b'{"outcome":"REFERENCE_REQUIRED","detail":"lattice coordinate outside skeleton range"}'
+
+    class Domain:
+        def __init__(self, projected):
+            self.native_region_owner = self
+            self.native_region_id = projected.domain_regions[0].region_id
+            self.domain_regions = projected.domain_regions
+
+        def prepare_region_bridge(self, facts):
+            return UnsupportedBridge()
+
+    snapshot, request = _snapshot_and_request()
+    original = conveyor.prepare_conveyor(snapshot, request)
+    assert original.outcome.value == "EXACT"
+    monkeypatch.setattr(conveyor, "build_domain_geometry", lambda context: Domain(boundary.build_domain_geometry(context)))
+    retry = conveyor.prepare_conveyor(snapshot, request)
+    assert retry.outcome == original.outcome
+    assert retry.regions == original.regions
+    assert "BRIDGE_REFERENCE_REQUIRED: lattice coordinate outside skeleton range" in dict(retry.timings)
+
+
+def test_a_native_polygon_is_projected_only_when_the_skeleton_falls_back(monkeypatch):
+    handle = object()
+    polygon = polygon_of(prepared_fold())
+    seen = []
+
+    def rejected(operand, **options):
+        assert operand is handle
+        seen.append("native")
+        raise Unsupported("native refusal before effects")
+
+    def projection():
+        seen.append("projection")
+        return polygon
+
+    install(monkeypatch, skeleton=rejected)
+    with backend.use_backend("NATIVE", "NATIVE") as ledger:
+        result = backend.skeleton_compute(handle, reference_polygon=projection)
+    assert answer(result) == answer(oracle_skeleton(polygon))
+    assert seen == ["native", "projection"]
+    assert ledger.record().skeleton_fallbacks[0][0] == "NATIVE_PORT_UNSUPPORTED"
 
 
 def test_a_preparation_under_a_native_skeleton_computes_its_skeletons_natively_and_gives_the_same_preparation(monkeypatch):

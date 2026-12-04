@@ -1205,7 +1205,7 @@ def clip_compute(plane, budget, **inputs):
     return answer if done else oracle(plane, budget, **inputs)
 
 
-def skeleton_compute(polygon, *, split_search=None, work_budget=None, dense_hydration=False):
+def skeleton_compute(polygon, *, split_search=None, work_budget=None, dense_hydration=False, reference_polygon=None):
     """`wavefront.skeleton.build_skeleton(polygon, split_search=..., work_budget=..., dense_hydration=...)`, посчитанное заказанным бэкендом скелета.
 
     Сигнатура и ответ эталона; `split_search=None` — умолчание эталона (поиск мотоциклом), его эталону не передают. Вне блока и в блоке, где скелет заказан `PYTHON`,
@@ -1222,7 +1222,7 @@ def skeleton_compute(polygon, *, split_search=None, work_budget=None, dense_hydr
     if split_search is not None:
         keywords["split_search"] = split_search
     if ledger is None or not ledger.skeleton_native:
-        return oracle(polygon, **keywords)
+        return oracle(reference_polygon() if reference_polygon is not None else polygon, **keywords)
 
     def call(module):
         if not hasattr(module, "build_skeleton"):
@@ -1230,7 +1230,7 @@ def skeleton_compute(polygon, *, split_search=None, work_budget=None, dense_hydr
         return module.build_skeleton(polygon, split_search=split_search, work_budget=work_budget, dense_hydration=dense_hydration)
 
     done, answer = _attempt(ledger, SKELETON, call, lambda: _effects_snapshot(work_budget))
-    return answer if done else oracle(polygon, **keywords)
+    return answer if done else oracle(reference_polygon() if reference_polygon is not None else polygon, **keywords)
 
 
 def embedding_compute(before, after, faces, intended_corners, unclassifiable_corners, snapping_law):

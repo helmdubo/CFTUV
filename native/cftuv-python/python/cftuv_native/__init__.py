@@ -70,6 +70,7 @@ __all__ = (
     "compile_domain_sources_v1",
     "DOMAIN_SOURCE_PLAN_SCHEMA",
     "DOMAIN_PREPARATION_SCHEMA",
+    "REGION_BRIDGE_SCHEMA",
     "EVALUATION_GEOMETRY_SCHEMA",
     "SUPPORT_DIRECTIONS_SCHEMA",
     "ANGULAR_FAN_SCHEMA",
@@ -167,6 +168,7 @@ pack_cold_reply_v1 = getattr(_core, "pack_cold_reply_v1", None)
 unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
+REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
 DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)
 
 

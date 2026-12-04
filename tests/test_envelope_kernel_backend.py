@@ -186,11 +186,11 @@ def test_source_compiler_without_state_owner_preserves_the_named_refusal(row):
         assert "prepare_domain_sources_v1" in item.detail
 
 
-@pytest.mark.parametrize(("geometry_schema", "support_schema", "fan_schema"), [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)])
-def test_previous_domain_owner_without_density_corner_refuses_before_build(row, geometry_schema, support_schema, fan_schema):
+@pytest.mark.parametrize(("geometry_schema", "support_schema", "fan_schema", "density_schema"), [(0, 0, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0), (1, 1, 1, 0), (1, 1, 1, 1)])
+def test_previous_domain_owner_without_region_bridge_refuses_before_build(row, geometry_schema, support_schema, fan_schema, density_schema):
     _fake_native(
         DOMAIN_SOURCE_PLAN_SCHEMA=kernel_backend.DOMAIN_PLAN_SCHEMA, DOMAIN_PREPARATION_SCHEMA=1,
-        EVALUATION_GEOMETRY_SCHEMA=geometry_schema, SUPPORT_DIRECTIONS_SCHEMA=support_schema, ANGULAR_FAN_SCHEMA=fan_schema,
+        EVALUATION_GEOMETRY_SCHEMA=geometry_schema, SUPPORT_DIRECTIONS_SCHEMA=support_schema, ANGULAR_FAN_SCHEMA=fan_schema, DENSITY_CORNER_SCHEMA=density_schema,
         compile_domain_sources_v1=lambda _: pytest.fail("obsolete source compiler ran"),
         prepare_domain_sources_v1=lambda _: pytest.fail("obsolete owner was constructed"),
         bind_domain_partitions=lambda *args: pytest.fail("obsolete partition binder ran"),
@@ -204,6 +204,7 @@ def test_previous_domain_owner_without_density_corner_refuses_before_build(row, 
         assert "support directions schema 1" in item.detail
         assert "angular fan schema 1" in item.detail
         assert "density corner schema 1" in item.detail
+        assert "region bridge schema 1" in item.detail
         assert item.backend_record.domain_geometry_native_calls == 0
 
 
@@ -904,7 +905,7 @@ def test_the_status_line_lists_the_stages_available_natively_for_either_position
         EVALUATION_GEOMETRY_SCHEMA=1,
         SUPPORT_DIRECTIONS_SCHEMA=1,
         ANGULAR_FAN_SCHEMA=1,
-        DENSITY_CORNER_SCHEMA=1,
+        DENSITY_CORNER_SCHEMA=1, REGION_BRIDGE_SCHEMA=1,
         prepare_domain_sources_v1=lambda _request: pytest.fail("checking availability must not prepare a domain"),
         bind_domain_partitions=lambda *args: pytest.fail("unexpected partition preparation"),
         domain_coverage_scope=lambda *args: pytest.fail("unexpected evaluation"),

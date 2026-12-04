@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(monkeypatch):
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_native_preparation import NativeProductionPreparationV1, restore_preparation
     from cftuv.envelope_production_task import prepare_for_production, prepare_for_production_recorded, produce_domain
@@ -74,10 +74,55 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
         restore_preparation(0, (), (), b"", b"")
 
 
+def test_native_skeleton_consumes_the_region_before_any_python_projection(monkeypatch):
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
+        pytest.skip("requires the retained region bridge")
+    from cftuv.envelope_production_task import prepare_for_production_recorded
+    from cftuv_envelope.reference.domain_topology_native import NativePatchDomain
+    from cftuv_envelope.wavefront.region_preparation import NativeRegionBridge
+    from cftuv_envelope.wavefront import conveyor
+
+    fixture = ROOT / "kernel/fixtures/building_002_weighted_normals_v1"
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+    request = kernel.DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    reference, _ = prepare_for_production_recorded(snapshot, request, backend="PYTHON")
+    events = []
+    original_report = NativeRegionBridge.report.func
+    original_skeleton = native.build_skeleton
+
+    def project_report(bridge):
+        assert events == ["skeleton"]
+        events.append("report")
+        return original_report(bridge)
+
+    def run_skeleton(operand, **options):
+        assert type(operand).__name__ == "OwnedRegionBridge"
+        result = original_skeleton(operand, **options)
+        events.append("skeleton")
+        return result
+
+    def projected_domain(*args, **kwargs):
+        pytest.fail("Python topology entered the direct preparation path")
+
+    monkeypatch.setattr(NativePatchDomain, "_project", projected_domain)
+    monkeypatch.setattr(conveyor, "reference_region_bridge", projected_domain)
+    monkeypatch.setattr(NativeRegionBridge, "report", property(project_report))
+    monkeypatch.setattr(native, "build_skeleton", run_skeleton)
+    candidate, receipt = prepare_for_production_recorded(snapshot, request)
+    assert candidate.outcome == reference.outcome
+    assert events == ["skeleton", "report"]
+    assert receipt.skeleton_native_calls == 1
+    assert candidate.regions[0].bridge == reference.regions[0].bridge
+    assert candidate.regions[0].partition == reference.regions[0].partition
+    assert candidate.work_budget.counters() == reference.work_budget.counters()
+
+
 def test_face_normal_preserves_both_radicals_of_the_unit_tangent():
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_production_task import prepare_for_production
 
@@ -105,7 +150,7 @@ def test_density_corner_fan_uses_resident_endpoints_on_both_charts(monkeypatch):
 
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
         pytest.skip("requires the native angular fan")
     from cftuv.envelope_production_task import prepare_for_production
     from cftuv_envelope.domain_preparation import building
@@ -148,7 +193,7 @@ def test_density_corner_fan_uses_resident_endpoints_on_both_charts(monkeypatch):
 def test_resident_density_report_matches_raw_memo_and_named_fallback(monkeypatch):
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+    if getattr(native, "REGION_BRIDGE_SCHEMA", None) != 1:
         pytest.skip("requires the native density corner")
     from cftuv.envelope_production_task import prepare_for_production_recorded
     from cftuv_envelope.reference import density_raw_v1
