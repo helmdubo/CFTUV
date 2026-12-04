@@ -32,6 +32,12 @@ from cftuv_envelope import backend as kernel_backend
 from cftuv_envelope.wavefront.skeleton import build_skeleton as oracle_skeleton
 
 
+@pytest.fixture(autouse=True)
+def isolate_skeleton_port(monkeypatch, _backend_state):
+    # This wheel implements only the operation under test.
+    monkeypatch.setenv("CFTUV_DOMAIN_TOPOLOGY_BACKEND", "PYTHON")
+
+
 def native_skeleton(module, *, calls=None, raising=None):
     """Подставляет `build_skeleton`: отвечает эталоном и пишет `(блок бэкенда скелета, поток)`; `raising` — исключение вместо ответа."""
 
@@ -91,6 +97,7 @@ def test_the_skeleton_stage_follows_the_master_switch_and_has_no_setting_or_defa
 
 
 def test_the_identity_of_the_stage_and_of_the_execution(monkeypatch):
+    monkeypatch.delenv("CFTUV_DOMAIN_TOPOLOGY_BACKEND")
     assert host_backend.skeleton_identity_of("PYTHON", density_backend="PYTHON") == "PYTHON"
     assert host_backend.skeleton_identity_of("PYTHON") == "PYTHON|density=NATIVE:unavailable"
     assert host_backend.skeleton_identity_of() == "NATIVE:unavailable|density=NATIVE:unavailable"
@@ -133,10 +140,10 @@ def test_a_native_skeleton_press_gives_the_python_answer_computes_the_skeleton_i
     assert all((record.skeleton_native_calls, record.skeleton_python_calls, record.skeleton_outcomes) == (1, 0, ()) for record in records)
     assert all(record.requested == "PYTHON" and (record.native_calls, record.python_calls) == (0, 0) for record in records)
     line = host_backend.backend_console_lines(native.results, "PYTHON", "NATIVE")
-    assert line == [f"[CFTUV][Production] BACKEND native: skeleton {ROW} | ordered python: coverage/clip, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"]
+    assert line == [f"[CFTUV][Production] BACKEND native: skeleton {ROW} | ordered python: coverage/clip, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"]
     assert production.production_timing_text(native).endswith(f" | native: skeleton {ROW}")
     assert native.skeleton_backend == "NATIVE" and native.kernel_backend == "PYTHON"
-    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}"] * ROW
+    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW
     # явный PYTHON на обеих стадиях: ни записи, ни строки
     assert all(item.backend_record is None for item in reference.results)
     assert host_backend.backend_console_lines(reference.results, "PYTHON", "PYTHON") == []
@@ -164,7 +171,7 @@ def test_both_stages_native_are_named_apart_in_one_line(row):
     native_skeleton(module)
     run, _ = press(row, skeleton="NATIVE", backend="NATIVE")
     line = host_backend.backend_console_lines(run.results, "NATIVE", "NATIVE")[0]
-    assert "BACKEND native: coverage/clip " in line and f", skeleton {ROW}" in line and line.endswith("ordered python: embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station")  # `press` изолирует скелет: вложение заказано на PYTHON
+    assert "BACKEND native: coverage/clip " in line and f", skeleton {ROW}" in line and line.endswith("ordered python: embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology")  # `press` изолирует скелет: вложение заказано на PYTHON
 
 
 def test_a_cold_press_in_the_worker_pool_ships_the_stage_computes_the_skeleton_in_the_worker_block_and_brings_the_record_back(row, pool):
@@ -185,7 +192,7 @@ def test_a_cold_press_in_the_worker_pool_ships_the_stage_computes_the_skeleton_i
     assert calls == [("NATIVE", "NATIVE")] * ROW  # блок воркера (`solve_cold_production_task`), а не блок родителя
     assert all(item.backend_record.skeleton_ran == "native" and item.backend_record.skeleton_native_calls == 1 for item in run.results)
     assert _projection(run) == _projection(_python(row))
-    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}"] * ROW  # подготовка воркера вошла в кэш сессии под ключом своей стадии
+    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW  # подготовка воркера вошла в кэш сессии под ключом своей стадии
     # заказ без слова про скелет — умолчание стадии, оно едет в задачу
     tasks.clear()
     _press(row, EnvelopeDebugSessionController(), workers=2)
@@ -242,7 +249,7 @@ def test_a_native_skeleton_press_after_a_python_skeleton_press_rebuilds_every_pr
     native, _ = press(row, skeleton="NATIVE", controller=controller)
     assert (native.counter(production.PRODUCTION_PREPARATION_BUILDS), native.counter(production.PRODUCTION_PREPARATION_REUSED)) == (ROW, 0)
     assert (native.counter(production.PRODUCTION_RESULT_CACHE_HIT), native.counter(production.PRODUCTION_RESULT_CACHE_MISS)) == (0, ROW)
-    assert len(calls) == ROW and keys_of(controller) == sorted(["PYTHON"] * ROW + [f"NATIVE:{BUILD_ID}"] * ROW)
+    assert len(calls) == ROW and keys_of(controller) == sorted(["PYTHON"] * ROW + [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW)
     assert _projection(native) == _projection(python)
 
     again, _ = press(row, skeleton="NATIVE", controller=controller)
@@ -258,13 +265,13 @@ def test_a_rebuilt_wheel_is_another_preparation_key(row):
     native_skeleton(module)
     controller = EnvelopeDebugSessionController()
     press(row, skeleton="NATIVE", controller=controller)
-    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}"] * ROW
+    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW
 
     module.native_build_id = lambda: "cd" * 32  # то же колесо, другая сборка
     kernel_backend.refresh_native()
     rebuilt, _ = press(row, skeleton="NATIVE", controller=controller)
     assert rebuilt.counter(production.PRODUCTION_PREPARATION_BUILDS) == ROW and rebuilt.counter(production.PRODUCTION_PREPARATION_REUSED) == 0
-    assert sorted(set(keys_of(controller))) == sorted({f"NATIVE:{BUILD_ID}", "NATIVE:" + "cd" * 32})
+    assert sorted(set(keys_of(controller))) == sorted({f"NATIVE:{BUILD_ID}|domain_topology=PYTHON", "NATIVE:" + "cd" * 32 + "|domain_topology=PYTHON"})
 
 
 def test_the_debug_session_preparation_is_keyed_by_the_default_stage_and_a_production_press_of_the_other_stage_does_not_read_it(row):
@@ -273,7 +280,7 @@ def test_the_debug_session_preparation_is_keyed_by_the_default_stage_and_a_produ
     controller = EnvelopeDebugSessionController()
 
     _debug_build(row, controller)  # провайдер подготовки отладочной сессии: умолчание стадии (`NATIVE`)
-    assert len(calls) == ROW and keys_of(controller) == [f"NATIVE:{BUILD_ID}|density=NATIVE:{BUILD_ID}"] * ROW
+    assert len(calls) == ROW and keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON|density=NATIVE:{BUILD_ID}"] * ROW
 
     same, _ = press(row, skeleton="NATIVE", backend="NATIVE", controller=controller)  # помощник изолирует Density на PYTHON: нативная подготовка отладки не читается
     assert same.counter(production.PRODUCTION_PREPARATION_BUILDS) == ROW and same.counter(production.PRODUCTION_PREPARATION_REUSED) == 0
@@ -307,7 +314,7 @@ def test_the_content_key_and_the_scan_memo_key_carry_the_stage(row, monkeypatch)
     press(row, skeleton="NATIVE", controller=controller, alpha=0.3)
     python_key, native_key, native_again = seen
     assert python_key != native_key and native_key == native_again
-    assert python_key[-1] == "PYTHON" and native_key[-1] == "NATIVE:unavailable"
+    assert python_key[-1] == "PYTHON" and native_key[-1] == "NATIVE:unavailable|domain_topology=PYTHON"
 
 
 # --------------------------------------------------------------------------
@@ -325,7 +332,7 @@ def test_a_named_refusal_of_the_native_skeleton_gives_the_python_answer_and_name
     assert _projection(native) == _projection(reference)
     assert all(item.backend_record.skeleton_outcomes == ("NATIVE_PORT_STALE",) and item.backend_record.skeleton_ran == "python" for item in native.results)
     assert f"python: skeleton {ROW} (NATIVE_PORT_STALE: patch 0, 1, 2, 3, 4)" in host_backend.backend_console_lines(native.results, "PYTHON", "NATIVE")[0]
-    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}"] * ROW  # ключ называет заказ; откат назван в записи, а не в ключе
+    assert keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW  # ключ называет заказ; откат назван в записи, а не в ключе
 
 
 def _diverged_press(row, workers):
@@ -436,7 +443,7 @@ def test_the_queue_preparation_runs_in_the_block_through_the_session_provider_an
         0, "domain", snapshot, request, "0.25", preparation_provider=provider, backend="PYTHON", skeleton_backend="NATIVE"
     )
     assert calls == [("NATIVE", "PYTHON")] and domain.backend_record.skeleton_ran == "native"
-    assert domain.backend_record.skeleton_requested == "NATIVE" and keys_of(controller) == [f"NATIVE:{BUILD_ID}"]
+    assert domain.backend_record.skeleton_requested == "NATIVE" and keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"]
     # провайдер, у которого подготовка уже в кэше, скелета не считает
     queue_export.run_queue_domain(0, "domain", snapshot, request, "0.25", preparation_provider=provider, backend="PYTHON", skeleton_backend="NATIVE")
     assert len(calls) == 1

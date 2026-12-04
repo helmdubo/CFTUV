@@ -15,6 +15,7 @@ cftuv-alpha = { path = "../cftuv-alpha" }
 cftuv-clip = { path = "../cftuv-clip" }
 cftuv-core = { path = "../cftuv-core" }
 cftuv-density = { path = "../cftuv-density" }
+cftuv-domain-topology = { path = "../cftuv-domain-topology" }
 cftuv-embedding = { path = "../cftuv-embedding" }
 cftuv-frame = { path = "../cftuv-frame" }
 cftuv-mesh = { path = "../cftuv-mesh" }

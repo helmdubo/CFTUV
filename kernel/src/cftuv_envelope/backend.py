@@ -3,43 +3,9 @@
 ЕДИНСТВЕННЫЙ ИМПОРТЁР `cftuv_native`: правило в `tests/test_architecture.py`. Остальной код (ядро, хост, инструменты) видит
 нативное ядро только через этот модуль.
 
-ТРИ ЦЕЛЫЕ ОПЕРАЦИИ. Нативно считаются ровно три операции, каждая побитово равна одной версии Python-эталона и отвечает на
-тот же вызов: покрытие (`wavefront.coverage._coverage_at`), геометрическая резка (`materialize.clip.clip_geometry`, то есть
-`compute` промаха `clip_memo.run_clip`) и скелет (`wavefront.skeleton.build_skeleton`, стадия SKELETON подготовки).
-`coverage_compute`, `clip_compute` и `skeleton_compute` — точки диспетчеризации: они зовутся ВМЕСТО эталона на месте его
-вызова и сами решают, кто считает.
+Главный переключатель заказывает покрытие, резку и топологию PatchDomain. При NATIVE построение топологии обязательно требует соответствующей операции в бинарнике.
 
-B1 — отдельный чистый лист `embedding_compute` (`_embedding._compute_source_snap_embedding_certificate`). Он выбирается
-параметром `embedding_backend=PYTHON`, без зависимости остальных операций от наличия четвёртой в колесе. Отдельные
-`embedding_*` поля журнала отличают actual calls, именованный fallback и настоящий memo hit (`note_embedding_cache_hit`).
-Ключ value-memo и Python `__code__` не зависят от выбора B1; прежняя запись возвращает тот же объект.
-
-ПЯТАЯ СТАДИЯ — чистый лист резолвера эффективной alpha `effective_alpha_compute` (`reference.boundary._native_contacts`: предфильтр «контактов нет» и точный лист контактов ОДНОЙ пары
-опорный отрезок — отрезок границы). Заказывается параметром `effective_alpha_backend` (умолчание `PYTHON`: решение о смене умолчания принимает владелец после полевой сверки) и, как B1,
-не требует от колеса остальных операций. Пару, которую порт не несёт (иррациональный конец отрезка, отказ родной арифметики, контакт с иррациональным параметром), считает эталон на месте, со своими
-счётами `BACKEND_COUNTS` и своим резервным путём через sympy; в журнал домена она ложится как откат `NATIVE_PORT_UNSUPPORTED` стадии.
-
-ШЕСТАЯ СТАДИЯ — W1 материализации, точная сетка слитых граней `materialize_w1_compute` (`materialize.mesh.exact_mesh`: вершины, факты `(s, r)`, грани — и `materialize.mesh.canonical_triangles`, второй
-проход каноническими треугольниками, который платит заново). Заказывается параметром `materialize_backend` (умолчание `PYTHON`: решение о смене умолчания принимает владелец после полевой сверки) и, как B1,
-не требует от колеса остальных операций. Оба входа — ЦЕЛЫЕ операции со всеми побочными эффектами эталона (бюджет, память канонизации, `SIGN_COUNTS`, строки `notes`); порт, который вход не несёт, откатывается
-на эталон по имени (`NATIVE_PORT_UNSUPPORTED`).
-
-СЕДЬМАЯ СТАДИЯ — проверка снапшота анализа `snapshot_check_compute` (стадия EXPORT воркера: `validate_analysis_snapshot` и `validate_reference_geometry_payload`; ЧИСТО ИЛИ ОТКАЗ). Заказывается параметром
-`snapshot_check_backend` и, как B1, не требует от колеса остальных операций. Порт НИКОГДА не отказывает снапшот сам: он либо доказывает, что валидаторы Python ничего бы не нашли, и диспетчер оставляет на счётчиках
-`symbolic_backend.BACKEND_COUNTS` те же приращения, что оставили бы валидаторы, либо отказывает по имени (`NATIVE_PORT_UNSUPPORTED`: другой сертификат метрики, угол, который порт не решает), и вызывающий гонит валидаторы
-Python как раньше — отказ с его текстом выдаёт эталон. Эталон остаётся независимым судьёй фоновой проверки байтов: её проверка ДЕКОДИРОВАННОГО объекта диспетчера не зовёт.
-
-ВОСЬМАЯ СТАДИЯ — допуск плоской рамки домена `frame_compute` (стадия EXPORT воркера: первая ступень `planar_metric.build_rational_affine_planar_metric` на источнике, привязанном к решётке; ПРИНЯТЬ ИЛИ ОТКАЗАТЬ). Заказывается
-параметром `frame_backend` и требует от колеса и операции `frame`, и стадии вложения (`embedding_backend`): сертификат вложения привязки порт считает сам, и заказ вложения на `PYTHON` — отказ по имени
-(`NATIVE_PORT_UNSUPPORTED`), а не тихое нарушение заказа. Порт строит ту самую `RationalAffinePlanarMetricV2`, которую построил бы Python, либо отказывает по имени ДО любого эффекта (околоплоская проекция,
-развёртка, полоса, повторная попытка закона масштаба, отказы с текстом и исключения — это эталон), и вызывающий гонит построитель Python как раньше. Память сертификата вложения (`_embedding._memo`) нативный
-путь не заполняет: её содержимое — производительность повторов, а не ответ.
-
-СТАДИИ ЗАКАЗЫВАЮТСЯ ПОРОЗНЬ. `use_backend(backend, skeleton_backend)`: `backend` заказывает покрытие и резку, `skeleton_backend`
-(умолчание `PYTHON`) — скелет; продукт переводит стадии на Rust по одной, и покрытие с резкой могут считать нативно, пока скелет
-считает эталон. Журнал домена (`BackendRecordV1`) несёт скелет ОТДЕЛЬНО (`skeleton_*`): счёты, откаты и исходы покрытия с резкой
-его не смешивают. Колесо без `build_skeleton` (или без ключа `skeleton` в `native_status()`) — именованный `unavailable`
-скелета, а покрытие и резка остаются доступными; скелет такого колеса считает эталон, откат назван `NATIVE_UNAVAILABLE`.
+Скелет отдельно выбирает `skeleton_backend`; его счёты и диагностика лежат в `BackendRecordV1.skeleton_*`.
 
 БЭКЕНД — НЕ ПОЛИТИКА ЗАПРОСА. Ответ побитово один, каким бы бэкендом ни считали (иначе нативное ядро неверно, и это находит
 сверка, а не выбор). Но бэкенд входит в идентичность исполнения: ключи кэшей хоста несут `backend_identity`
@@ -81,14 +47,6 @@ Python как раньше — отказ с его текстом выдаёт 
 наследует и считает эталоном. Вне блока и в блоке `PYTHON` точки диспетчеризации зовут эталон напрямую, без журнала: этот путь
 побитово совпадает с вызовом эталона (тест `test_backend_dispatch.py`).
 
-ПОДКЛЮЧЕНИЕ ТОЧЕК — прямой правкой вызывающего, без подмены имён в процессе:
-
-* покрытие региона — `wavefront/conveyor.py::_region_coverage` зовёт `covered_at` (то же, что `coverage.coverage_at`: источник покрытия шага
-  ширины, затем `coverage_compute`; тест держит равенство обёртки по тексту и по поведению);
-* запись шаблона шага ширины — `materialize/step.py::_Recorder.coverage` зовёт `coverage_compute(..., traces)`;
-* резка — `materialize/clip.py::cut_domain` зовёт `run_clip(backend.clip_compute, ...)`;
-* скелет — `wavefront/conveyor.py::_prepare_region` зовёт `backend.skeleton_compute(...)` на месте `build_skeleton(...)` (те же аргументы и ответ).
-
 Нативный порт закрепляет по дайджесту файлы эталона, которые зеркалит (`cftuv_native.pin.OPERATION_FILES`: покрытие — `wavefront/coverage.py`,
 `wavefront/event_time.py` и основа точной арифметики; резка — `materialize/clip*.py`, `coalesce`, `frames`, `lift*`, `offset_normal`, `tessellate`,
 `numeric`, `_cpython311` и та же основа): правка любого из них делает операцию `stale` до перевыпуска закреплений, а тест архитектуры требует нового закрепления
@@ -113,6 +71,7 @@ from operator import attrgetter
 
 COVERAGE = "coverage"
 CLIP = "clip"
+DOMAIN_TOPOLOGY = "build_domain_topology_v1"
 #: Третья целая операция: `wavefront.skeleton.build_skeleton` (стадия SKELETON подготовки; своя настройка, см. `use_backend`).
 SKELETON = "skeleton"
 EMBEDDING = "snap_embedding"
@@ -268,6 +227,7 @@ class NativeStatusV1:
     density: str = field(default=UNAVAILABLE, kw_only=True)
     angular: str = field(default=UNAVAILABLE, kw_only=True)
     chain_station: str = field(default=UNAVAILABLE, kw_only=True)
+    domain_topology: str = field(default=UNAVAILABLE, kw_only=True)
     #: CONTRACT_PARITY_V1: the frozen Python reference of a Rust-product stage moved past its pin (`cftuv_native.pin.REFERENCE_DRIFT_KEY`): reported, the stage stays `available`; "" — no drift.
     reference_drift: str = field(default="", kw_only=True)
 
@@ -308,6 +268,10 @@ class NativeStatusV1:
         return self.angular == "available"
 
     @property
+    def domain_topology_available(self) -> bool:
+        return self.domain_topology == "available"
+
+    @property
     def chain_station_available(self) -> bool:
         return self.chain_station == "available"
 
@@ -315,6 +279,7 @@ class NativeStatusV1:
         return {
             "angular": self.angular,
             "chain_station": self.chain_station,
+            "domain_topology": self.domain_topology,
             "density": self.density,
             "snap_embedding": self.embedding,
             "effective_alpha": self.effective_alpha,
@@ -343,15 +308,11 @@ def native_status() -> NativeStatusV1:
         build_id = str(module.native_build_id())
     except Exception as exc:  # noqa: BLE001 - статус, который не удалось снять, назван, а не брошен
         return NativeStatusV1(UNAVAILABLE, UNAVAILABLE, "", f"native_status failed: {type(exc).__name__}: {exc}"[:DETAIL_LIMIT])
-    return NativeStatusV1(str(raw.get(COVERAGE, UNAVAILABLE)), str(raw.get(CLIP, UNAVAILABLE)), version, "", build_id, str(raw.get(SKELETON, UNAVAILABLE)), str(raw.get(EMBEDDING, UNAVAILABLE)), str(raw.get(EFFECTIVE_ALPHA, UNAVAILABLE)), str(raw.get(MATERIALIZE_W1, UNAVAILABLE)), str(raw.get(SNAPSHOT_CHECK, UNAVAILABLE)), str(raw.get(FRAME, UNAVAILABLE)), density=str(raw.get(DENSITY, UNAVAILABLE)), angular=str(raw.get(ANGULAR, UNAVAILABLE)), chain_station=str(raw.get(CHAIN_STATION, UNAVAILABLE)), reference_drift=str(raw.get(REFERENCE_DRIFT, "")))
+    return NativeStatusV1(str(raw.get(COVERAGE, UNAVAILABLE)), str(raw.get(CLIP, UNAVAILABLE)), version, "", build_id, str(raw.get(SKELETON, UNAVAILABLE)), str(raw.get(EMBEDDING, UNAVAILABLE)), str(raw.get(EFFECTIVE_ALPHA, UNAVAILABLE)), str(raw.get(MATERIALIZE_W1, UNAVAILABLE)), str(raw.get(SNAPSHOT_CHECK, UNAVAILABLE)), str(raw.get(FRAME, UNAVAILABLE)), density=str(raw.get(DENSITY, UNAVAILABLE)), angular=str(raw.get(ANGULAR, UNAVAILABLE)), chain_station=str(raw.get(CHAIN_STATION, UNAVAILABLE)), domain_topology=str(raw.get("domain_topology", UNAVAILABLE)), reference_drift=str(raw.get(REFERENCE_DRIFT, "")))
 
 
 def stage_identity(backend) -> str:
-    """Идентичность ОДНОЙ стадии для ключей кэшей: `PYTHON` либо `NATIVE:<native_build_id()>` (`NATIVE:unavailable` без колеса).
-
-    Отпечаток сборки, а не номер колеса: любая правка Rust, шима или закреплений меняет его, и результат прежней сборки не читается как результат новой.
-    Подготовка зависит только от бэкенда скелета, поэтому ключ её кэша несёт ровно эту идентичность (`stage_identity(skeleton_backend)`).
-    """
+    """Идентичность стадии для ключей кэшей: `PYTHON`, `NATIVE:<native_build_id()>` либо `NATIVE:unavailable`."""
 
     if normalize_backend(backend) is KernelBackendV1.PYTHON:
         return KernelBackendV1.PYTHON.value
@@ -372,7 +333,7 @@ def backend_identity(
     effective_alpha_backend=KernelBackendV1.PYTHON,
     materialize_backend=KernelBackendV1.PYTHON,
     snapshot_check_backend=KernelBackendV1.PYTHON,
-    *, frame_backend=KernelBackendV1.PYTHON, density_backend=KernelBackendV1.PYTHON, angular_backend=KernelBackendV1.PYTHON, chain_station_backend=KernelBackendV1.PYTHON,
+    *, frame_backend=KernelBackendV1.PYTHON, density_backend=KernelBackendV1.PYTHON, angular_backend=KernelBackendV1.PYTHON, chain_station_backend=KernelBackendV1.PYTHON, domain_topology_backend=None,
 ) -> str:
     """Идентичность исполнения для ключей кэшей: стадия покрытия и резки (`stage_identity(backend)`) и, если скелет считает нативное ядро, его стадия.
 
@@ -381,6 +342,8 @@ def backend_identity(
     """
 
     base = stage_identity(backend)
+    if domain_topology_backend is not None and normalize_backend(domain_topology_backend) != normalize_backend(backend):
+        base += f"|domain_topology={stage_identity(domain_topology_backend)}"
     for stage, choice in ((SKELETON, skeleton_backend), (EMBEDDING, embedding_backend), (EFFECTIVE_ALPHA, effective_alpha_backend), (MATERIALIZE_W1, materialize_backend), (SNAPSHOT_CHECK, snapshot_check_backend), (FRAME, frame_backend), (DENSITY, density_backend), (ANGULAR, angular_backend), (CHAIN_STATION, chain_station_backend)):
         if normalize_backend(choice) is KernelBackendV1.NATIVE:
             base += f"|{stage}={stage_identity(choice)}"
@@ -445,6 +408,9 @@ class BackendRecordV1:
     chain_station_native_calls: int = field(default=0, kw_only=True)
     chain_station_python_calls: int = field(default=0, kw_only=True)
     chain_station_fallbacks: tuple = field(default=(), kw_only=True)
+    domain_topology_requested: str = field(default=KernelBackendV1.PYTHON.value, kw_only=True)
+    domain_topology_native_calls: int = field(default=0, kw_only=True)
+    domain_topology_refusals: tuple = field(default=(), kw_only=True)
 
     @property
     def ran(self) -> str:
@@ -634,10 +600,16 @@ class BackendRecordV1:
             chain_station_native_calls=self.chain_station_native_calls + other.chain_station_native_calls,
             chain_station_python_calls=self.chain_station_python_calls + other.chain_station_python_calls,
             chain_station_fallbacks=_merged_fallbacks(self.chain_station_fallbacks, other.chain_station_fallbacks),
+            domain_topology_requested=self.domain_topology_requested,
+            domain_topology_native_calls=self.domain_topology_native_calls + other.domain_topology_native_calls,
+            domain_topology_refusals=_merged_fallbacks(self.domain_topology_refusals, other.domain_topology_refusals),
         )
 
     def as_record(self) -> dict:
         return {
+            "domain_topology_requested": self.domain_topology_requested,
+            "domain_topology_native_calls": self.domain_topology_native_calls,
+            "domain_topology_refusals": [list(item) for item in self.domain_topology_refusals],
             "requested": self.requested,
             "ran": self.ran,
             "native_calls": self.native_calls,
@@ -713,6 +685,10 @@ def _backend_record_getstate(self) -> tuple:
 
 
 def _backend_record_setstate(self, state) -> None:
+    # Persisted preparation records from before the topology port have no topology calls.
+    object.__setattr__(self, "domain_topology_requested", KernelBackendV1.PYTHON.value)
+    object.__setattr__(self, "domain_topology_native_calls", 0)
+    object.__setattr__(self, "domain_topology_refusals", ())
     for name, value in zip(_BACKEND_RECORD_FIELDS, state):
         object.__setattr__(self, name, value)
 
@@ -740,7 +716,7 @@ class BackendLedgerV1:
     `requested` заказывает покрытие и резку, `skeleton_requested` — скелет; точка диспетчеризации стадии, чей заказ `PYTHON`, зовёт эталон напрямую и журнала не пишет.
     """
 
-    __slots__ = ("requested", "skeleton_requested", "embedding_requested", "effective_alpha_requested", "materialize_requested", "snapshot_check_requested", "frame_requested", "density_requested", "angular_requested", "chain_station_requested", "embedding_cache_hits", "native", "python", "fallbacks", "refusal")
+    __slots__ = ("requested", "skeleton_requested", "embedding_requested", "effective_alpha_requested", "materialize_requested", "snapshot_check_requested", "frame_requested", "density_requested", "angular_requested", "chain_station_requested", "domain_topology_requested", "embedding_cache_hits", "native", "python", "fallbacks", "refusal")
 
     def __init__(
         self,
@@ -752,6 +728,7 @@ class BackendLedgerV1:
         snapshot_check_requested: str = KernelBackendV1.PYTHON.value,
         frame_requested: str = KernelBackendV1.PYTHON.value,
         *, density_requested: str = KernelBackendV1.PYTHON.value, angular_requested: str = KernelBackendV1.PYTHON.value, chain_station_requested: str = KernelBackendV1.PYTHON.value,
+        domain_topology_requested: str = KernelBackendV1.PYTHON.value,
     ) -> None:
         self.requested = requested
         self.skeleton_requested = skeleton_requested
@@ -763,6 +740,7 @@ class BackendLedgerV1:
         self.density_requested = density_requested
         self.angular_requested = angular_requested
         self.chain_station_requested = chain_station_requested
+        self.domain_topology_requested = domain_topology_requested
         self.embedding_cache_hits = 0
         self.native: dict = {}
         self.python: dict = {}
@@ -876,6 +854,9 @@ class BackendLedgerV1:
             chain_station_native_calls=self.native.get(CHAIN_STATION, 0),
             chain_station_python_calls=self.python.get(CHAIN_STATION, 0),
             chain_station_fallbacks=fallbacks((CHAIN_STATION,)),
+            domain_topology_requested=self.domain_topology_requested,
+            domain_topology_native_calls=self.native.get(DOMAIN_TOPOLOGY, 0),
+            domain_topology_refusals=fallbacks((DOMAIN_TOPOLOGY,)),
         )
 
 
@@ -896,6 +877,7 @@ def use_backend(
     density_backend=KernelBackendV1.PYTHON,
     angular_backend=KernelBackendV1.PYTHON,
     chain_station_backend=KernelBackendV1.PYTHON,
+    domain_topology_backend=KernelBackendV1.PYTHON,
     borrowed_ledger=None,
 ):
     """Внутри блока вычисление идёт заказанными бэкендами: покрытие/резка, скелет, B1 (`embedding_backend`) лист резолвера эффективной alpha (`effective_alpha_backend`) и W1 материализации (`materialize_backend`), проверка снапшота (`snapshot_check_backend`) допуск плоской рамки (`frame_backend`), Density (`density_backend`) и ANGULAR (`angular_backend`, opt-in до приёмки).
@@ -915,8 +897,9 @@ def use_backend(
     density = normalize_backend(density_backend)
     angular = normalize_backend(angular_backend)
     chain_station = normalize_backend(chain_station_backend)
+    topology = normalize_backend(domain_topology_backend)
     if borrowed_ledger is not None:
-        requested = (choice.value, skeleton.value, embedding.value, effective_alpha.value, materialize.value, snapshot_check.value, frame.value, density.value, angular.value, chain_station.value)
+        requested = (choice.value, skeleton.value, embedding.value, effective_alpha.value, materialize.value, snapshot_check.value, frame.value, density.value, angular.value, chain_station.value, topology.value)
         actual = (
             borrowed_ledger.requested,
             borrowed_ledger.skeleton_requested,
@@ -928,6 +911,7 @@ def use_backend(
             borrowed_ledger.density_requested,
             borrowed_ledger.angular_requested,
             borrowed_ledger.chain_station_requested,
+            borrowed_ledger.domain_topology_requested,
         )
         if _SCOPE.get() is not borrowed_ledger or actual != requested:
             raise ValueError("BACKEND_BORROW_SCOPE_MISMATCH: preparation must borrow its active owner ledger")
@@ -935,8 +919,8 @@ def use_backend(
         return
     native = KernelBackendV1.NATIVE
     ledger = (
-        BackendLedgerV1(choice.value, skeleton.value, embedding.value, effective_alpha.value, materialize.value, snapshot_check.value, frame.value, density_requested=density.value, angular_requested=angular.value, chain_station_requested=chain_station.value)
-        if native in (choice, skeleton, embedding, effective_alpha, materialize, snapshot_check, frame, density, angular, chain_station)
+        BackendLedgerV1(choice.value, skeleton.value, embedding.value, effective_alpha.value, materialize.value, snapshot_check.value, frame.value, density_requested=density.value, angular_requested=angular.value, chain_station_requested=chain_station.value, domain_topology_requested=topology.value)
+        if native in (choice, skeleton, embedding, effective_alpha, materialize, snapshot_check, frame, density, angular, chain_station, topology)
         else None
     )
     token = _SCOPE.set(ledger)
@@ -1707,6 +1691,34 @@ def snapshot_check_compute(snapshot, scope):
         if answer.straddled:
             symbolic_backend.count("angle_certificate_sign", "exact_fallback.straddles_zero", answer.straddled)
     return True
+
+
+def domain_topology_is_native() -> bool:
+    ledger = _SCOPE.get()
+    return ledger is not None and ledger.domain_topology_requested == KernelBackendV1.NATIVE.value
+
+
+def domain_topology_compute(request: bytes) -> bytes:
+    """Run the binary's topology operation or refuse the domain with the recorded reason."""
+
+    ledger = _SCOPE.get()
+    module, detail = _native()
+    function = getattr(module, DOMAIN_TOPOLOGY, None)
+    if function is None:
+        outcome = BackendOutcomeV1.NATIVE_UNAVAILABLE
+        detail = detail or f"installed native wheel lacks {DOMAIN_TOPOLOGY}"
+    else:
+        try:
+            response = function(request)
+        except module.NATIVE_REFUSALS as exc:
+            outcome, detail = _port_outcome(module, exc), str(exc)
+        except (ValueError, RuntimeError) as exc:
+            outcome, detail = BackendOutcomeV1.NATIVE_INTERNAL_ERROR, str(exc)
+        else:
+            ledger.note_native(DOMAIN_TOPOLOGY)
+            return response
+    ledger.note_refusal(DOMAIN_TOPOLOGY, outcome, detail)
+    raise NativeDomainRefused(outcome, f"{DOMAIN_TOPOLOGY}: {detail}")
 
 
 def mesh_assembly_compute(operation: str, *arguments) -> tuple:

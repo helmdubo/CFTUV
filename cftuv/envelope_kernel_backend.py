@@ -82,7 +82,7 @@ KERNEL_BACKEND_ITEMS = (
         KERNEL_BACKEND_NATIVE,
         "Native (Rust)",
         "Default. Every stage runs its native (Rust) implementation where there is one (coverage/clip, skeleton, embedding, effective alpha, materialize W1). "
-        "The answer is bitwise the same; a stage the native kernel cannot compute is computed in Python and named in the console",
+        "Domain topology requires a compatible Rust kernel. Other stages report their fallback in the console",
     ),
 )
 #: Стадии, которыми владеет главный переключатель, в порядке аргументов `cftuv_envelope.backend.use_backend`: `(поле StageOrdersV1, подпись в журнале и панели)`.
@@ -98,6 +98,7 @@ STAGES = (
     ("density", "density"),
     ("angular", "angular"),
     ("chain_station", "chain station"),
+    ("domain_topology", "domain topology"),
 )
 #: Какой признак `NativeStatusV1` говорит, что стадия готова нативно.
 _STATUS_FLAGS = {
@@ -111,10 +112,11 @@ _STATUS_FLAGS = {
     "density": "density_available",
     "angular": "angular_available",
     "chain_station": "chain_station_available",
+    "domain_topology": "domain_topology_available",
 }
 #: Переменная среды, которой A/B и тесты заказывают порядок ОДНОЙ стадии мимо главного переключателя (`PYTHON` | `NATIVE`; крюк инструментов, не настройка продукта): читается только без явного порядка
 #: стадии и не поднимает стадию над главным переключателем `PYTHON`. Стадии без записи здесь следуют главному переключателю без исключений.
-STAGE_ENVIRONMENT = {"effective_alpha": "CFTUV_EFFECTIVE_ALPHA_BACKEND", "materialize_w1": "CFTUV_MATERIALIZE_W1_BACKEND", "snapshot_check": "CFTUV_SNAPSHOT_CHECK_BACKEND", "frame": "CFTUV_FRAME_BACKEND", "density": "CFTUV_DENSITY_BACKEND", "angular": "CFTUV_ANGULAR_BACKEND", "chain_station": "CFTUV_CHAIN_STATION_BACKEND"}
+STAGE_ENVIRONMENT = {"effective_alpha": "CFTUV_EFFECTIVE_ALPHA_BACKEND", "materialize_w1": "CFTUV_MATERIALIZE_W1_BACKEND", "snapshot_check": "CFTUV_SNAPSHOT_CHECK_BACKEND", "frame": "CFTUV_FRAME_BACKEND", "density": "CFTUV_DENSITY_BACKEND", "angular": "CFTUV_ANGULAR_BACKEND", "chain_station": "CFTUV_CHAIN_STATION_BACKEND", "domain_topology": "CFTUV_DOMAIN_TOPOLOGY_BACKEND"}
 #: Стадии-кандидаты до утверждения пинов владельцем: при главном `NATIVE` без явного заказа (среда, keyword) они остаются `PYTHON`.
 OPT_IN_STAGES = ("angular",)  # chain_station: NATIVE by default since CHAIN_STATION_PINS_APPROVED_V1
 #: Сколько номеров патчей называет строка журнала на исход.
@@ -145,6 +147,7 @@ class StageOrdersV1:
     density: str
     angular: str = KERNEL_BACKEND_PYTHON
     chain_station: str = KERNEL_BACKEND_PYTHON
+    domain_topology: str = KERNEL_BACKEND_PYTHON
 
     def as_arguments(self) -> tuple:
         """`(backend, skeleton_backend, embedding_backend, effective_alpha_backend, materialize_backend, snapshot_check_backend)` для `cftuv_envelope.backend.use_backend`."""
@@ -154,7 +157,7 @@ class StageOrdersV1:
     def as_keywords(self) -> dict:
         """Frame, Density и ANGULAR передаются только именем: шесть прежних позиционных аргументов ядра сохраняются."""
 
-        return {"frame_backend": self.frame, "density_backend": self.density, "angular_backend": self.angular, "chain_station_backend": self.chain_station}
+        return {"frame_backend": self.frame, "density_backend": self.density, "angular_backend": self.angular, "chain_station_backend": self.chain_station, "domain_topology_backend": self.domain_topology}
 
 
 def environment_order(stage: str, master: str) -> str:
@@ -209,6 +212,7 @@ def stage_orders(
         _stage_order("density", master, density_backend),
         _stage_order("angular", master, angular_backend),
         _stage_order("chain_station", master, chain_station_backend),
+        environment_order("domain_topology", master),
     )
 
 
@@ -303,23 +307,28 @@ def backend_identity_of(
         base = base if orders.frame == KERNEL_BACKEND_PYTHON else f"{base}|frame={orders.frame}"
         base = base if orders.density == KERNEL_BACKEND_PYTHON else f"{base}|density={orders.density}"
         base = base if orders.angular == KERNEL_BACKEND_PYTHON else f"{base}|angular={orders.angular}"
-        return base if orders.chain_station == KERNEL_BACKEND_PYTHON else f"{base}|chain_station={orders.chain_station}"
+        base = base if orders.chain_station == KERNEL_BACKEND_PYTHON else f"{base}|chain_station={orders.chain_station}"
+        return base if orders.domain_topology == orders.coverage_clip else f"{base}|domain_topology={orders.domain_topology}"
     return backend_identity(*orders.as_arguments(), **orders.as_keywords())
 
 
-def skeleton_identity_of(skeleton_backend=None, *, density_backend=None) -> str:
-    """Идентичность стадии скелета: `PYTHON` либо `NATIVE:<native_build_id()>`. Ключ подготовки сессии несёт скелет и явно выбранный Density; от покрытия и резки подготовка не зависит.
+def skeleton_identity_of(skeleton_backend=None, *, density_backend=None, topology_backend=None) -> str:
+    """Идентичность подготовки включает скелет, Density и отдельную стадию топологии при разных заказах.
 
     `None` — порядок скелета по умолчанию (как главный переключатель по умолчанию).
     """
 
     orders = stage_orders(DEFAULT_KERNEL_BACKEND, skeleton_backend, density_backend=density_backend)
     skeleton, density_backend = orders.skeleton, orders.density
+    if topology_backend is None:
+        topology_backend = environment_order("domain_topology", skeleton)
     try:
         from cftuv_envelope.backend import stage_identity
     except ImportError:
-        return skeleton if density_backend == KERNEL_BACKEND_PYTHON else f"{skeleton}|density={density_backend}"
+        stage_identity = normalize_kernel_backend
     identity = stage_identity(skeleton)
+    if topology_backend is not None and normalize_kernel_backend(topology_backend) != skeleton:
+        identity += f"|domain_topology={stage_identity(topology_backend)}"
     return identity if density_backend == KERNEL_BACKEND_PYTHON else f"{identity}|density={stage_identity(density_backend)}"
 
 
@@ -329,7 +338,9 @@ def settle_run_backend_identities(record) -> None:
     if record.backend_id is None:
         object.__setattr__(record, "backend_id", backend_identity_of(record.backend, record.skeleton_backend, record.embedding_backend, density_backend=record.density_backend))
     if record.skeleton_id is None:
-        object.__setattr__(record, "skeleton_id", skeleton_identity_of(record.skeleton_backend, density_backend=record.density_backend))
+        object.__setattr__(record, "skeleton_id", skeleton_identity_of(
+            record.skeleton_backend, density_backend=record.density_backend, topology_backend=environment_order("domain_topology", record.backend),
+        ))
 
 
 @contextmanager
@@ -517,6 +528,7 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
             recorded.density_requested,
             getattr(recorded, "angular_requested", KERNEL_BACKEND_PYTHON),
             getattr(recorded, "chain_station_requested", KERNEL_BACKEND_PYTHON),
+            getattr(recorded, "domain_topology_requested", KERNEL_BACKEND_PYTHON),
         )
     counts = {name: {"native": 0, "python": 0, "not_reached": 0} for name, _label in STAGES}
     patches = {name: {} for name, _label in STAGES}
@@ -538,10 +550,16 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
             "frame": (record.frame_ran, record.frame_outcomes),
             "angular": (getattr(record, "angular_ran", ""), getattr(record, "angular_outcomes", ())),
             "chain_station": (getattr(record, "chain_station_ran", ""), getattr(record, "chain_station_outcomes", ())),
+            "domain_topology": ("native" if record.domain_topology_native_calls else "",
+                                tuple(entry[0] for entry in record.domain_topology_refusals)) if fresh else ("", ()),
             "density": (getattr(record, "density_ran", ""), getattr(record, "density_outcomes", ())) if fresh else ("", ()),
         }
         for name, _label in STAGES:
             ran, outcomes = views[name]
+            if name == "domain_topology" and outcomes:
+                for outcome in outcomes:
+                    patches[name].setdefault(outcome, set()).add(int(item.patch_id))
+                continue
             ran = ran or ("python" if outcomes else "")  # домен, которому стадию отказали по имени, нативно её не считал
             if not ran:
                 continue
@@ -589,6 +607,9 @@ def _tally_segments(summary: BackendSummaryV1, *, reasons: bool) -> list:
     unreached = [item for item in ordered if item.not_reached] if not reasons else []
     if unreached:
         segments.append("not reached: " + ", ".join(f"{labels[item.stage]} {item.not_reached}" for item in unreached))
+    refused = summary.stage("domain_topology").outcomes
+    if refused:
+        segments.append("domain topology refused" + _outcomes_text(refused))
     python_ordered = [labels[item.stage] for item in summary.stages if item.requested == KERNEL_BACKEND_PYTHON]
     if python_ordered:
         segments.append("ordered python: " + ", ".join(python_ordered))
@@ -641,6 +662,8 @@ def native_status_line(kernel_backend, status) -> tuple:
     missing = [label for name, label in shown if not getattr(status, _STATUS_FLAGS[name])]
     if normalize_kernel_backend(kernel_backend) == KERNEL_BACKEND_PYTHON:
         return ("Python for all stages; native ready: " + (", ".join(ready) or "none")), "INFO"
+    if orders.domain_topology == KERNEL_BACKEND_NATIVE and not status.domain_topology_available:
+        return "Native unavailable: domain topology requires an updated Rust kernel", "ERROR"
     if not missing:
         return "Native (Rust): " + ", ".join(ready), "CHECKMARK"
     if ready:

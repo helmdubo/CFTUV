@@ -14,9 +14,10 @@ arrangement boundaries.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from enum import Enum
 
+from ..backend import domain_topology_is_native
 from ..contracts.analysis import (
     BoundaryLoopConstraintTargetV1,
     BoundaryLoopKind,
@@ -67,6 +68,9 @@ class SparsePatchDomainGeometryV1:
     hole_loops: tuple[PlanarLoop, ...]
     explicit_barriers: tuple[BlockingBoundarySegment, ...]
     source_face_contributor_ids: frozenset[SourceFaceId]
+    _outer_concavity: tuple[frozenset[tuple[str, str]], ...] | None = field(
+        default=None, compare=False, repr=False, kw_only=True
+    )
 
     @property
     def domain_regions(self) -> tuple[PlanarRegion, ...]:
@@ -86,8 +90,9 @@ class SparsePatchDomainGeometryV1:
     @property
     def blocking_segments(self) -> tuple[BlockingBoundarySegment, ...]:
         result = []
-        for loop in self.outer_loops:
-            concave = _concave_outer_vertex_keys(loop)
+        outer_concavity = getattr(self, "_outer_concavity", None)
+        for index, loop in enumerate(self.outer_loops):
+            concave = _concave_outer_vertex_keys(loop) if outer_concavity is None else outer_concavity[index]
             result.extend(
                 BlockingBoundarySegment(segment, BoundaryRole.OUTER, concave)
                 for segment in loop.segments
@@ -111,6 +116,16 @@ class SparsePatchDomainGeometryV1:
     @property
     def sparse_segment_count(self) -> int:
         return self.boundary_segment_count + len(self.explicit_barriers)
+
+
+def _restore_domain(geometry, state):
+    # Older worker pickles end at source_face_contributor_ids.
+    object.__setattr__(geometry, "_outer_concavity", None)
+    for item, value in zip(fields(geometry), state):
+        object.__setattr__(geometry, item.name, value)
+
+
+SparsePatchDomainGeometryV1.__setstate__ = _restore_domain
 
 
 def _fail(message: str) -> ReferenceGeometryError:
@@ -494,6 +509,11 @@ def build_sparse_patch_domain_geometry(
     context: GeometryContext,
 ) -> SparsePatchDomainGeometryV1:
     """Build the runtime domain without reading source-face edge cycles."""
+
+    if domain_topology_is_native():
+        from .domain_topology_native import build_native_domain
+
+        return build_native_domain(context)
 
     domain_id = context.compilation.plan_key.patch_domain_id
     loops = tuple(

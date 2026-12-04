@@ -5,8 +5,7 @@
 1. УМОЛЧАНИЕ ПРОДУКТА — `NATIVE` (решение владельца 2026-10-07), и оно названо ОДНИМ местом (`DEFAULT_KERNEL_BACKEND`). Явный `PYTHON` —
    ответ тот же, записи нет, строки журнала нет, память резки не сбрасывается. ЭТАЛОН ОТВЕТА В ЭТОМ ФАЙЛЕ — ВСЕГДА ЯВНЫЙ `PYTHON`
    (`_python`): прогон «по умолчанию» эталоном быть не может, умолчание не Python.
-2. ЗАКАЗ НАЗЫВАЕТ ИСПОЛНИТЕЛЯ. С `NATIVE` каждый посчитанный домен несёт `BackendRecordV1`; без колеса домен считает эталон,
-   ответ равен ответу `PYTHON`, а запись называет причину. Запись и строка журнала едут из воркера пула.
+2. С NATIVE топология требует бинарника. Отсутствие операции — именованный отказ подготовки. Покрытие и резка отдельно сохраняют свои условия отката.
 3. КЛЮЧИ НЕ СМЕШИВАЮТСЯ. Результат одного бэкенда не берётся из кэша другого: ни в кэше ревизии, ни по содержимому.
 4. СТРОКА ЖУРНАЛА: `BACKEND native: coverage/clip 120, skeleton 118, embedding 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9)`.
 5. ЗАДАЧА ПУЛА НЕСЁТ БЭКЕНД, а внешний воркер берёт каталог `cftuv_native` у родителя.
@@ -48,6 +47,7 @@ def _backend_state(monkeypatch):
     monkeypatch.setattr(host_backend, "_LAST_BACKEND", [host_backend.DEFAULT_KERNEL_BACKEND])
     kernel_backend.refresh_native()
     monkeypatch.delenv("CFTUV_ANGULAR_BACKEND", raising=False)
+    monkeypatch.delenv("CFTUV_DOMAIN_TOPOLOGY_BACKEND", raising=False)
     yield
     kernel_backend.refresh_native()
 
@@ -105,6 +105,8 @@ def _run(bundle, *, backend=None, controller=None, workers=0):
     from cftuv.envelope_production_export import run_production
 
     # здесь изолируется coverage/clip: скелет и вложение - порядками API, лист резолвера эффективной alpha и W1 материализации - средой (у `run_production` порядка этих стадий нет); прогон без аргументов проверяет умолчания
+    # These tests isolate coverage/clip and their fallback ledger. The production
+    # master switch with required topology is exercised by _press and _master.
     with _stage_environment("PYTHON"):
         return run_production(
             controller,
@@ -155,24 +157,42 @@ def test_the_default_press_is_the_native_press_and_names_who_computed_while_an_e
     python = _python(row)
 
     assert default.kernel_backend == "NATIVE" and python.kernel_backend == "PYTHON"
-    # ответ побитово тот же, каким бэкендом ни считали
-    assert _projection(default) == _projection(python)
-    assert [item.content_digest for item in default.results] == [item.content_digest for item in python.results]
-    # умолчание называет исполнителя: колеса в процессе нет, поэтому каждый домен назван откатом `NATIVE_UNAVAILABLE` (или не дошёл до операции)
-    records = [item.backend_record for item in default.results]
-    assert all(record is not None and record.requested == "NATIVE" and record.ran == "python" for record in records)
-    assert all(record.outcomes and set(record.outcomes) <= {"NATIVE_UNAVAILABLE", "NATIVE_NOT_REACHED"} for record in records)
-    line = host_backend.backend_console_lines(default.results, default.kernel_backend)[0]
-    assert line.startswith("[CFTUV][Production] BACKEND native: coverage/clip 0, skeleton 0, embedding 0, effective alpha 0, materialize W1 0, snapshot check 0, frame 0, density 0, chain station 0 | python: coverage/clip " + str(ROW))
-    assert f", skeleton {ROW} (NATIVE_UNAVAILABLE:" in line and f", embedding {ROW} (NATIVE_UNAVAILABLE:" in line and f", effective alpha {ROW} (NATIVE_UNAVAILABLE:" in line
-    assert f", materialize W1 {ROW} (NATIVE_UNAVAILABLE:" in line and f", snapshot check {ROW} (NATIVE_UNAVAILABLE:" in line and f", frame {ROW} (NATIVE_UNAVAILABLE:" in line
-    assert "NATIVE_UNAVAILABLE: patch" in line or "NATIVE_NOT_REACHED: patch" in line
-    assert f" | native: coverage/clip 0, skeleton 0, embedding 0, effective alpha 0, materialize W1 0, snapshot check 0, frame 0, density 0, chain station 0 | python: coverage/clip {ROW}, skeleton {ROW}, embedding {ROW}, effective alpha {ROW}, materialize W1 {ROW}, snapshot check {ROW}, frame {ROW}" in production.production_timing_text(default)
+    assert len(default.results) == ROW
+    for item in default.results:
+        assert item.outcome == "NATIVE_UNAVAILABLE" and item.batch is None
+        assert "build_domain_topology_v1" in item.detail
+        record = item.backend_record
+        assert record.domain_topology_native_calls == 0
+        assert [entry[:3] for entry in record.domain_topology_refusals] == [
+            ("NATIVE_UNAVAILABLE", "build_domain_topology_v1", 1)
+        ]
     # явный `PYTHON`: записи нет, строки журнала нет, в строке панели бэкенда нет
     assert all(item.backend_record is None for item in python.results)
     assert host_backend.backend_console_lines(python.results, "PYTHON", "PYTHON") == []
     assert host_backend.backend_timing_suffix(python.results, "PYTHON", "PYTHON") == ""
     assert "native:" not in production.production_timing_text(python) and "python:" not in production.production_timing_text(python)
+
+
+def test_an_older_wheel_refuses_unavailable_topology_before_materialization(row):
+    _fake_native()
+    run = _run(row)
+    assert len(run.results) == ROW
+    for item in run.results:
+        assert item.outcome == "NATIVE_UNAVAILABLE" and item.batch is None
+        assert "installed native wheel lacks build_domain_topology_v1" in item.detail
+
+
+def test_the_installed_topology_builds_the_same_domains_as_the_reference(row, monkeypatch):
+    monkeypatch.delitem(sys.modules, "cftuv_native")
+    kernel_backend.refresh_native()
+    module, _detail = kernel_backend._native()
+    if module is None:
+        pytest.skip("native integration requires the installed wheel")
+    native = _run(row)
+    reference = _python(row)
+    assert _projection(native) == _projection(reference)
+    assert len(native.results) == ROW
+    assert all(item.backend_record.domain_topology_native_calls == 1 for item in native.results)
 
 
 @pytest.mark.parametrize("name", ["PYTHON", "NATIVE"])
@@ -196,7 +216,7 @@ def test_a_press_of_the_backend_the_process_already_runs_never_clears_the_clip_m
 # --------------------------------------------------------------------------
 
 
-def test_a_native_press_without_the_wheel_gives_the_python_answer_and_names_every_computed_domain(row):
+def test_isolated_coverage_clip_without_the_wheel_gives_the_python_answer_and_names_every_computed_domain(row):
     reference = _python(row)
     native = _run(row, backend="NATIVE")
 
@@ -212,7 +232,7 @@ def test_a_native_press_without_the_wheel_gives_the_python_answer_and_names_ever
     lines = host_backend.backend_console_lines(native.results, "NATIVE")
     assert len(lines) == 1 and lines[0].startswith("[CFTUV][Production] BACKEND native: coverage/clip 0 | python: coverage/clip " + str(ROW))
     assert "NATIVE_UNAVAILABLE: patch" in lines[0] or "NATIVE_NOT_REACHED: patch" in lines[0]
-    assert lines[0].endswith(" | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station")  # `_run` изолирует покрытие и резку: остальные стадии заказаны на PYTHON порядками API
+    assert lines[0].endswith(" | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology")  # `_run` изолирует покрытие и резку: остальные стадии заказаны на PYTHON порядками API
     assert f" | native: coverage/clip 0 | python: coverage/clip {ROW}" in production.production_timing_text(native)
 
 
@@ -247,7 +267,7 @@ def test_a_native_press_after_a_python_press_recomputes_and_never_reads_the_pyth
     assert all(item.placement == PLACEMENT_CACHED for item in again.results)
     # Домен из кэша не считался в этом прогоне: в счёт исполнителей он не идёт, а назван отдельно.
     line = host_backend.backend_console_lines(again.results, "NATIVE", "PYTHON", "PYTHON")[0]
-    assert line == f"[CFTUV][Production] BACKEND native: coverage/clip 0 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station | cached {ROW}"
+    assert line == f"[CFTUV][Production] BACKEND native: coverage/clip 0 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology | cached {ROW}"
 
     back = _python(row, controller=controller)
     assert (back.counter(production.PRODUCTION_RESULT_CACHE_HIT), back.counter(production.PRODUCTION_RESULT_CACHE_MISS)) == (ROW, 0)
@@ -323,7 +343,7 @@ def test_the_execution_identity_adds_the_backend_to_the_code_fingerprint_and_lea
     for variable in host_backend.STAGE_ENVIRONMENT.values():
         monkeypatch.setenv(variable, "PYTHON")  # лист эффективной alpha и W1 материализации идут за главным переключателем; здесь они изолированы средой (порядка этих стадий у `execution_identity` нет)
     assert content_key.execution_identity("PYTHON", "PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, "PYTHON")
-    assert content_key.execution_identity("NATIVE", "PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, "NATIVE:unavailable")
+    assert content_key.execution_identity("NATIVE", "PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, "NATIVE:unavailable|domain_topology=PYTHON")
     assert content_key.execution_identity("PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, "PYTHON")  # стадия без слова - как главный переключатель
     assert content_key.execution_identity("PYTHON") == (kernel_fingerprint, host_fingerprint, "PYTHON")
     assert content_key.execution_identity("PYTHON", "PYTHON", "NATIVE") == (kernel_fingerprint, host_fingerprint, "PYTHON|snap_embedding=NATIVE:unavailable")
@@ -339,7 +359,7 @@ def test_the_execution_identity_adds_the_backend_to_the_code_fingerprint_and_lea
         monkeypatch.setenv(variable, "PYTHON")
     # с колесом идентичность исполнения несёт отпечаток сборки (`native_build_id()`), а не номер колеса
     _fake_native()
-    assert content_key.execution_identity("NATIVE", "PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, f"NATIVE:{BUILD_ID}")
+    assert content_key.execution_identity("NATIVE", "PYTHON", "PYTHON") == (kernel_fingerprint, host_fingerprint, f"NATIVE:{BUILD_ID}|domain_topology=PYTHON")
 
 
 def test_the_content_key_and_the_result_slot_carry_the_backend(row):
@@ -401,9 +421,9 @@ def test_the_journal_line_names_native_python_mixed_cached_and_the_patches_of_ev
 
     tally = summary.stage("coverage_clip")
     assert (tally.native, tally.python, summary.cached) == (118, 2, 0)
-    assert host_backend.backend_text(summary) == "native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"
+    assert host_backend.backend_text(summary) == "native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     assert host_backend.backend_console_lines(results, "NATIVE", "PYTHON") == [
-        "[CFTUV][Production] BACKEND native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"
+        "[CFTUV][Production] BACKEND native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     ]
     # строка панели: те же части без причин; стадия на PYTHON по порядку API в ней не называется
     assert host_backend.backend_timing_suffix(results, "NATIVE", "PYTHON") == " | native: coverage/clip 118 | python: coverage/clip 2"
@@ -425,7 +445,7 @@ def test_a_domain_that_called_no_native_operation_is_named_not_reached_in_the_li
 
     result = SimpleNamespace(patch_id=4, placement=PLACEMENT_PARENT, backend_record=BackendRecordV1("NATIVE", 0, 0))
     assert host_backend.backend_text(host_backend.backend_summary([result], "NATIVE", "PYTHON")) == (
-        "native: coverage/clip 0 | python: coverage/clip 1 (NATIVE_NOT_REACHED: patch 4) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"
+        "native: coverage/clip 0 | python: coverage/clip 1 (NATIVE_NOT_REACHED: patch 4) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     )
 
 
@@ -678,7 +698,7 @@ def test_the_stage_orders_come_from_the_master_switch_in_one_place_and_cover_eve
         expected = ["NATIVE"] * 6
         expected[position] = "PYTHON"
         assert host_backend.stage_orders("NATIVE", **{field: "PYTHON"}).as_arguments() == tuple(expected)
-    assert host_backend.stage_orders("NATIVE", frame_backend="PYTHON").as_keywords() == {"frame_backend": "PYTHON", "density_backend": "NATIVE", "angular_backend": "PYTHON", "chain_station_backend": "NATIVE"}
+    assert host_backend.stage_orders("NATIVE", frame_backend="PYTHON").as_keywords() == {"frame_backend": "PYTHON", "density_backend": "NATIVE", "angular_backend": "PYTHON", "chain_station_backend": "NATIVE", "domain_topology_backend": "NATIVE"}
     with pytest.raises(ValueError, match="unknown kernel backend"):
         host_backend.stage_orders("NATIVE", skeleton_backend="RUST")
     # КАЖДАЯ стадия ядра принадлежит главному переключателю: новый аргумент `use_backend` без поля порядка, подписи и признака статуса красит этот тест
@@ -689,12 +709,13 @@ def test_the_stage_orders_come_from_the_master_switch_in_one_place_and_cover_eve
     density = signature.parameters["density_backend"]
     assert density.kind is inspect.Parameter.KEYWORD_ONLY
     assert density.default is kernel_backend.KernelBackendV1.PYTHON
-    assert (kernel_backend.DENSITY, kernel_backend.ANGULAR, kernel_backend.CHAIN_STATION) == tuple(stages[-3:])
-    stage_arguments = [name for name in signature.parameters if name not in ("borrowed_ledger", "density_backend", "frame_backend", "angular_backend", "chain_station_backend")]
+    assert (kernel_backend.DENSITY, kernel_backend.ANGULAR, kernel_backend.CHAIN_STATION) == tuple(stages[-4:-1])
+    assert stages[-1] == "domain_topology"
+    stage_arguments = [name for name in signature.parameters if name not in ("borrowed_ledger", "density_backend", "frame_backend", "angular_backend", "chain_station_backend", "domain_topology_backend")]
     monkeypatch.delenv("CFTUV_DENSITY_BACKEND", raising=False)
     assert host_backend.resolve_density_backend("NATIVE") == "NATIVE"
-    assert len(stage_arguments) == len(stages) - 4, (stage_arguments, stages)
-    assert host_backend.stage_orders().as_keywords() == {"frame_backend": "NATIVE", "density_backend": "NATIVE", "angular_backend": "PYTHON", "chain_station_backend": "NATIVE"}
+    assert len(stage_arguments) == len(stages) - 5, (stage_arguments, stages)
+    assert host_backend.stage_orders().as_keywords() == {"frame_backend": "NATIVE", "density_backend": "NATIVE", "angular_backend": "PYTHON", "chain_station_backend": "NATIVE", "domain_topology_backend": "NATIVE"}
     assert {kernel_backend.SKELETON, kernel_backend.EMBEDDING} <= set(stages)
     assert set(host_backend._STATUS_FLAGS) == set(stages)
     assert all(hasattr(kernel_backend.NativeStatusV1, flag) for flag in host_backend._STATUS_FLAGS.values())
@@ -737,7 +758,11 @@ def test_the_master_switch_alone_orders_every_stage_in_the_parent_the_pool_worke
         for run in (pooled, inline):
             line = host_backend.backend_console_lines(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend)[0]
             assert "native: coverage/clip " in line and ", skeleton " in line and ", embedding " in line and [part for part in line.split(" | ") if part.startswith("ordered python:")] == ["ordered python: angular"]
-    assert _projection(pooled) == _projection(inline) == _projection(_python(row))
+    assert _projection(pooled) == _projection(inline)
+    if master == "PYTHON":
+        assert _projection(inline) == _projection(_python(row))
+    else:
+        assert all(item.outcome == "NATIVE_UNAVAILABLE" for item in (*pooled.results, *inline.results))
 
 
 def test_the_task_the_run_and_the_live_width_record_settle_every_stage_from_the_master_switch():
@@ -795,7 +820,7 @@ def test_the_panel_has_one_dropdown_and_one_status_line_and_the_button_passes_on
     layout = Layout()
     draw_kernel_backend_row(layout, SimpleNamespace(kernel_backend="NATIVE"))
     assert [item[0] for item in layout.calls] == ["prop", "label"] and layout.calls[0][1] == "kernel_backend"
-    assert layout.calls[1][1:] == ("Native unavailable: Python computes every stage", "ERROR")  # колеса в процессе нет (фикстура)
+    assert layout.calls[1][1:] == ("Native unavailable: domain topology requires an updated Rust kernel", "ERROR")  # колеса в процессе нет (фикстура)
     draw_kernel_backend_row(layout := Layout(), SimpleNamespace())  # без свойства (вне Blender) - ничего
     assert layout.calls == []
 
@@ -804,29 +829,29 @@ def test_the_status_line_lists_the_stages_available_natively_for_either_position
     def status(**stages):
         return kernel_backend.NativeStatusV1(
             stages.get("coverage", "available"), stages.get("clip", "available"), "0.1.0", "", BUILD_ID,
-            stages.get("skeleton", "available"), stages.get("embedding", "available"), stages.get("effective_alpha", "available"), stages.get("materialize_w1", "available"), stages.get("snapshot_check", "available"), stages.get("frame", "available"), density=stages.get("density", "available"), chain_station=stages.get("chain_station", "available"),
+            stages.get("skeleton", "available"), stages.get("embedding", "available"), stages.get("effective_alpha", "available"), stages.get("materialize_w1", "available"), stages.get("snapshot_check", "available"), stages.get("frame", "available"), density=stages.get("density", "available"), chain_station=stages.get("chain_station", "available"), domain_topology=stages.get("domain_topology", "available"),
         )
 
     line = host_backend.native_status_line
-    assert line("NATIVE", status()) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station", "CHECKMARK")
-    assert line("NATIVE", status(skeleton="stale(x)")) == ("Native: coverage/clip, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station; Python: skeleton", "ERROR")
-    assert line("NATIVE", status(clip="unavailable")) == ("Native: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station; Python: coverage/clip", "ERROR")
-    assert line("NATIVE", status(effective_alpha="unavailable")) == ("Native: coverage/clip, skeleton, embedding, materialize W1, snapshot check, frame, density, chain station; Python: effective alpha", "ERROR")
-    assert line("NATIVE", status(materialize_w1="unavailable")) == ("Native: coverage/clip, skeleton, embedding, effective alpha, snapshot check, frame, density, chain station; Python: materialize W1", "ERROR")
-    assert line("NATIVE", status(snapshot_check="unavailable")) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, frame, density, chain station; Python: snapshot check", "ERROR")
-    assert line("NATIVE", status(coverage="unavailable", clip="unavailable", skeleton="unavailable", embedding="unavailable", effective_alpha="unavailable", materialize_w1="unavailable", snapshot_check="unavailable", frame="unavailable", density="unavailable", chain_station="unavailable")) == (
-        "Native unavailable: Python computes every stage",
+    assert line("NATIVE", status()) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology", "CHECKMARK")
+    assert line("NATIVE", status(skeleton="stale(x)")) == ("Native: coverage/clip, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology; Python: skeleton", "ERROR")
+    assert line("NATIVE", status(clip="unavailable")) == ("Native: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology; Python: coverage/clip", "ERROR")
+    assert line("NATIVE", status(effective_alpha="unavailable")) == ("Native: coverage/clip, skeleton, embedding, materialize W1, snapshot check, frame, density, chain station, domain topology; Python: effective alpha", "ERROR")
+    assert line("NATIVE", status(materialize_w1="unavailable")) == ("Native: coverage/clip, skeleton, embedding, effective alpha, snapshot check, frame, density, chain station, domain topology; Python: materialize W1", "ERROR")
+    assert line("NATIVE", status(snapshot_check="unavailable")) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, frame, density, chain station, domain topology; Python: snapshot check", "ERROR")
+    assert line("NATIVE", status(coverage="unavailable", clip="unavailable", skeleton="unavailable", embedding="unavailable", effective_alpha="unavailable", materialize_w1="unavailable", snapshot_check="unavailable", frame="unavailable", density="unavailable", chain_station="unavailable", domain_topology="unavailable")) == (
+        "Native unavailable: domain topology requires an updated Rust kernel",
         "ERROR",
     )
-    assert line("PYTHON", status()) == ("Python for all stages; native ready: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station", "INFO")
-    assert line("PYTHON", status(embedding="unavailable", skeleton="unavailable", effective_alpha="unavailable", materialize_w1="unavailable", snapshot_check="unavailable", frame="unavailable", density="unavailable", chain_station="unavailable")) == ("Python for all stages; native ready: coverage/clip", "INFO")
+    assert line("PYTHON", status()) == ("Python for all stages; native ready: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology", "INFO")
+    assert line("PYTHON", status(embedding="unavailable", skeleton="unavailable", effective_alpha="unavailable", materialize_w1="unavailable", snapshot_check="unavailable", frame="unavailable", density="unavailable", chain_station="unavailable", domain_topology="unavailable")) == ("Python for all stages; native ready: coverage/clip", "INFO")
     # настоящее состояние ядра в процессе: подставное колесо со всеми семью операциями
     _fake_native(
         native_status=lambda: {
-            "coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "density": "available", "chain_station": "available",
+            "coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "density": "available", "chain_station": "available", "domain_topology": "available",
         }
     )
-    assert line("NATIVE", kernel_backend.native_status())[0] == "Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station"
+    assert line("NATIVE", kernel_backend.native_status())[0] == "Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology"
 
 
 class _SceneGroup:
@@ -896,7 +921,7 @@ FRAME_ENVIRONMENT = host_backend.STAGE_ENVIRONMENT["frame"]
 
 def test_the_effective_alpha_stage_follows_the_master_switch_and_only_the_environment_isolates_it(monkeypatch):
     monkeypatch.delenv(ALPHA_ENVIRONMENT, raising=False)
-    assert ALPHA_ENVIRONMENT == "CFTUV_EFFECTIVE_ALPHA_BACKEND" and host_backend.STAGE_ENVIRONMENT == {"effective_alpha": ALPHA_ENVIRONMENT, "materialize_w1": W1_ENVIRONMENT, "snapshot_check": SNAPSHOT_ENVIRONMENT, "frame": FRAME_ENVIRONMENT, "density": "CFTUV_DENSITY_BACKEND", "angular": "CFTUV_ANGULAR_BACKEND", "chain_station": "CFTUV_CHAIN_STATION_BACKEND"}
+    assert ALPHA_ENVIRONMENT == "CFTUV_EFFECTIVE_ALPHA_BACKEND" and host_backend.STAGE_ENVIRONMENT == {"effective_alpha": ALPHA_ENVIRONMENT, "materialize_w1": W1_ENVIRONMENT, "snapshot_check": SNAPSHOT_ENVIRONMENT, "frame": FRAME_ENVIRONMENT, "density": "CFTUV_DENSITY_BACKEND", "angular": "CFTUV_ANGULAR_BACKEND", "chain_station": "CFTUV_CHAIN_STATION_BACKEND", "domain_topology": "CFTUV_DOMAIN_TOPOLOGY_BACKEND"}
     assert not hasattr(host_backend, "STAGE_HOLDS") and not hasattr(host_backend, "held_order"), "no stage is held back from the master switch: the mechanism is gone"
     assert [host_backend.stage_orders(master).effective_alpha for master in ("PYTHON", "NATIVE")] == ["PYTHON", "NATIVE"]
     assert host_backend.stage_orders().effective_alpha == host_backend.DEFAULT_KERNEL_BACKEND == "NATIVE"
@@ -943,7 +968,7 @@ def test_the_journal_names_the_effective_alpha_stage_as_ordered_python_when_it_i
         return SimpleNamespace(patch_id=patch, placement=PLACEMENT_PARENT, backend_record=BackendRecordV1("NATIVE", 3, 0, **fields))
 
     isolated = [result(1), result(2)]
-    assert host_backend.backend_text(host_backend.backend_summary(isolated, "NATIVE", "PYTHON")) == "native: coverage/clip 2 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"
+    assert host_backend.backend_text(host_backend.backend_summary(isolated, "NATIVE", "PYTHON")) == "native: coverage/clip 2 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     ordered = [
         result(1, effective_alpha_requested="NATIVE", effective_alpha_native_calls=40),
         result(2, effective_alpha_requested="NATIVE", effective_alpha_native_calls=38, effective_alpha_python_calls=2, effective_alpha_fallbacks=(("NATIVE_PORT_UNSUPPORTED", "effective_alpha", 2, "d"),)),
@@ -951,12 +976,12 @@ def test_the_journal_names_the_effective_alpha_stage_as_ordered_python_when_it_i
     summary = host_backend.backend_summary(ordered, "NATIVE", "PYTHON")
     assert summary.stage("effective_alpha").native == 1 and summary.stage("effective_alpha").python == 1
     assert host_backend.backend_text(summary) == (
-        "native: coverage/clip 2, effective alpha 1 | python: effective alpha 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, materialize W1, snapshot check, frame, density, angular, chain station"
+        "native: coverage/clip 2, effective alpha 1 | python: effective alpha 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     )
     assert host_backend.backend_timing_suffix(ordered, "NATIVE", "PYTHON") == " | native: coverage/clip 2, effective alpha 1 | python: effective alpha 1"
     # the panel line is the owner's switch: the stage is part of what it promises, like the other four
     absent = kernel_backend.NativeStatusV1("available", "available", "0.1.0", "", BUILD_ID, "available", "available", "unavailable")
-    assert host_backend.native_status_line("NATIVE", absent) == ("Native: coverage/clip, skeleton, embedding; Python: effective alpha, materialize W1, snapshot check, frame, density, chain station", "ERROR")
+    assert host_backend.native_status_line("NATIVE", absent) == ("Native unavailable: domain topology requires an updated Rust kernel", "ERROR")
 
 
 # --------------------------------------------------------------------------
@@ -1014,7 +1039,7 @@ def test_the_journal_and_the_panel_count_the_w1_stage_like_the_others():
 
     # isolated (ordered to the reference): named in `ordered python` without a count, like the stages the API orders to Python
     isolated = [result(1, materialize_requested="PYTHON"), result(2, materialize_requested="PYTHON")]
-    assert host_backend.backend_text(host_backend.backend_summary(isolated, "NATIVE", "PYTHON")) == "native: coverage/clip 2 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station"
+    assert host_backend.backend_text(host_backend.backend_summary(isolated, "NATIVE", "PYTHON")) == "native: coverage/clip 2 | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     ordered = [
         result(1, materialize_requested="NATIVE", materialize_native_calls=40),
         result(2, materialize_requested="NATIVE", materialize_native_calls=38, materialize_python_calls=2, materialize_fallbacks=(("NATIVE_PORT_UNSUPPORTED", "materialize_w1", 2, "d"),)),
@@ -1022,15 +1047,15 @@ def test_the_journal_and_the_panel_count_the_w1_stage_like_the_others():
     summary = host_backend.backend_summary(ordered, "NATIVE", "PYTHON")
     assert summary.stage("materialize_w1").native == 1 and summary.stage("materialize_w1").python == 1
     assert host_backend.backend_text(summary) == (
-        "native: coverage/clip 2, materialize W1 1 | python: materialize W1 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, snapshot check, frame, density, angular, chain station"
+        "native: coverage/clip 2, materialize W1 1 | python: materialize W1 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, snapshot check, frame, density, angular, chain station, domain topology"
     )
     assert host_backend.backend_timing_suffix(ordered, "NATIVE", "PYTHON") == " | native: coverage/clip 2, materialize W1 1 | python: materialize W1 1"
     # the panel line is the owner's switch: the stage is part of what it promises, like the others
-    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available")
-    assert host_backend.native_status_line("NATIVE", ready) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station", "CHECKMARK")
-    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "unavailable", "available", "available", density="available", chain_station="available")
-    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, snapshot check, frame, density, chain station; Python: materialize W1", "ERROR")
-    assert host_backend.native_status_line("PYTHON", ready)[0].endswith("native ready: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station")
+    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available", domain_topology="available")
+    assert host_backend.native_status_line("NATIVE", ready) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology", "CHECKMARK")
+    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "unavailable", "available", "available", density="available", chain_station="available", domain_topology="available")
+    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, snapshot check, frame, density, chain station, domain topology; Python: materialize W1", "ERROR")
+    assert host_backend.native_status_line("PYTHON", ready)[0].endswith("native ready: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology")
 
 
 # --------------------------------------------------------------------------
@@ -1090,17 +1115,17 @@ def test_the_journal_and_the_panel_count_the_snapshot_check_stage_like_the_other
     summary = host_backend.backend_summary(ordered, "NATIVE", "PYTHON")
     assert summary.stage("snapshot_check").native == 1 and summary.stage("snapshot_check").python == 1
     assert host_backend.backend_text(summary) == (
-        "native: coverage/clip 2, snapshot check 1 | python: snapshot check 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, materialize W1, frame, density, angular, chain station"
+        "native: coverage/clip 2, snapshot check 1 | python: snapshot check 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, materialize W1, frame, density, angular, chain station, domain topology"
     )
     assert host_backend.backend_timing_suffix(ordered, "NATIVE", "PYTHON") == " | native: coverage/clip 2, snapshot check 1 | python: snapshot check 1"
     record = BackendRecordV1("NATIVE", 3, 0, snapshot_check_requested="NATIVE", snapshot_check_native_calls=2).as_record()
     assert record["snapshot_check_ran"] == "native" and record["snapshot_check_native_calls"] == 2 and record["snapshot_check_outcomes"] == []
     merged = BackendRecordV1("NATIVE", 3, 0, snapshot_check_requested="NATIVE", snapshot_check_native_calls=2).merged(BackendRecordV1("NATIVE", 0, 0, snapshot_check_requested="NATIVE", snapshot_check_python_calls=1))
     assert (merged.snapshot_check_native_calls, merged.snapshot_check_python_calls, merged.snapshot_check_ran) == (2, 1, "mixed")
-    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available")
-    assert host_backend.native_status_line("NATIVE", ready) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station", "CHECKMARK")
-    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "unavailable", "available", density="available", chain_station="available")
-    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, frame, density, chain station; Python: snapshot check", "ERROR")
+    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available", domain_topology="available")
+    assert host_backend.native_status_line("NATIVE", ready) == ("Native (Rust): coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, chain station, domain topology", "CHECKMARK")
+    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "unavailable", "available", density="available", chain_station="available", domain_topology="available")
+    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, frame, density, chain station, domain topology; Python: snapshot check", "ERROR")
 
 
 # --------------------------------------------------------------------------
@@ -1140,12 +1165,12 @@ def test_the_journal_and_the_panel_count_the_frame_stage_like_the_others():
     summary = host_backend.backend_summary(ordered, "NATIVE", "PYTHON")
     assert summary.stage("frame").native == 1 and summary.stage("frame").python == 1
     assert host_backend.backend_text(summary) == (
-        "native: coverage/clip 2, frame 1 | python: frame 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, density, angular, chain station"
+        "native: coverage/clip 2, frame 1 | python: frame 1 (NATIVE_PORT_UNSUPPORTED: patch 2) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, density, angular, chain station, domain topology"
     )
     merged = BackendRecordV1("NATIVE", 3, 0, frame_requested="NATIVE", frame_native_calls=1).merged(BackendRecordV1("NATIVE", 0, 0, frame_requested="NATIVE", frame_python_calls=1))
     assert (merged.frame_native_calls, merged.frame_python_calls, merged.frame_ran) == (1, 1, "mixed")
-    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "unavailable", density="available", chain_station="available")
-    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, density, chain station; Python: frame", "ERROR")
+    missing = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "unavailable", density="available", chain_station="available", domain_topology="available")
+    assert host_backend.native_status_line("NATIVE", missing) == ("Native: coverage/clip, skeleton, embedding, effective alpha, materialize W1, snapshot check, density, chain station, domain topology; Python: frame", "ERROR")
 
 
 # ANGULAR remains a candidate: explicit keyword/environment only until acceptance.
@@ -1202,14 +1227,14 @@ def test_angular_summary_uses_recorded_stage_and_preserves_named_fallback():
 
 
 def test_angular_panel_only_demands_native_availability_when_explicitly_ordered(monkeypatch):
-    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available")
+    ready = kernel_backend.NativeStatusV1("available", "available", "1", "", "id", "available", "available", "available", "available", "available", "available", density="available", chain_station="available", domain_topology="available")
     text, icon = host_backend.native_status_line("NATIVE", ready)
     assert icon == "CHECKMARK" and "angular" not in text
     monkeypatch.setenv("CFTUV_ANGULAR_BACKEND", "NATIVE")
     text, icon = host_backend.native_status_line("NATIVE", ready)
     assert icon == "ERROR" and text.endswith("Python: angular")
     from dataclasses import replace
-    assert host_backend.native_status_line("NATIVE", replace(ready, angular="available"))[0].endswith(", angular, chain station")
+    assert host_backend.native_status_line("NATIVE", replace(ready, angular="available"))[0].endswith(", angular, chain station, domain topology")
     assert host_backend.native_status_line("NATIVE", replace(ready, angular="available"))[1] == "CHECKMARK"
     monkeypatch.setenv("CFTUV_ANGULAR_BACKEND", "RUST")
     with pytest.raises(ValueError, match="unknown kernel backend"):

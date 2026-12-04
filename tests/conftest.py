@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
 import sys
@@ -14,6 +15,11 @@ if str(ROOT) not in sys.path:
 # SNAPSHOT_BYTE_CHECK_SAMPLED_V1: на кнопке продукта круг кодека над снапшотом идёт на выборке, а тесты (как CI и полевые ворота) проверяют каждый домен
 # целиком. Значение, заданное снаружи (`sample` для проверки выборки), уважается.
 os.environ.setdefault("CFTUV_SNAPSHOT_BYTE_CHECK", "all")
+
+# A source checkout can exercise Blender-free host behavior without building the
+# extension. Tests of the product's native contract remove this explicit QA order.
+if importlib.util.find_spec("cftuv_native") is None:
+    os.environ.setdefault("CFTUV_DOMAIN_TOPOLOGY_BACKEND", "PYTHON")
 
 
 if "mathutils" not in sys.modules:
