@@ -3,13 +3,13 @@
 import argparse
 import importlib.abc
 import json
-from pathlib import Path
 import sys
 import traceback
+from pathlib import Path
 
 
 class ClientImports(importlib.abc.MetaPathFinder):
-    forbidden = {"cftuv_envelope", "sympy", "mpmath"}
+    forbidden = frozenset({"cftuv_envelope", "sympy", "mpmath"})
 
     def __init__(self):
         self.attempts = []
@@ -18,7 +18,6 @@ class ClientImports(importlib.abc.MetaPathFinder):
         if fullname.partition(".")[0] in self.forbidden:
             self.attempts.append(fullname)
             raise ModuleNotFoundError(f"Developer-only kernel dependency in Blender client: {fullname}")
-        return None
 
 
 def check(args, report):
@@ -75,11 +74,11 @@ def main():
     parser.add_argument("--mesh-digest", required=True, help="Expected cold_mesh.digest from blender_drag_ticks")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    report = dict(case=args.case, passed=False)
+    report = {"case": args.case, "passed": False}
     try:
         check(args, report)
         report["passed"] = True
-    except Exception:
+    except Exception:  # noqa: BLE001 - retain the import or operator failure in the acceptance report
         report["failure"] = traceback.format_exc()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
