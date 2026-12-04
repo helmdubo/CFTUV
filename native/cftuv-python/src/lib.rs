@@ -950,6 +950,7 @@ pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(version, module)?)?;

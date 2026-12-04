@@ -163,3 +163,143 @@ fn cap_rule_uses_all_declared_corner_vertices_but_only_local_active_junctions() 
     input["chains"]["omega"]["vertices"] = json!([]);
     assert_eq!(compile(&input)["caps"], json!([]));
 }
+
+fn profile(
+    policy: &str,
+    subturn: &str,
+    lower: (&str, &str),
+    upper: (&str, &str),
+    kinds: [&str; 2],
+) -> Value {
+    let mut input = facts();
+    input["profile_policy"] = json!(policy);
+    input["max_subturn"] = json!(subturn);
+    input["corners"][0]["angle"] = json!({
+        "lower":[lower.0,lower.1],"upper":[upper.0,upper.1],
+        "lower_kind":kinds[0],"upper_kind":kinds[1],
+    });
+    compile(&input)["corners"][0]["profile"].clone()
+}
+
+const HUBER: &str = "HUBER_EMANATED_COUNT_DENSITY_A_V1";
+const MIN_K: &str = "MIN_K_FOR_MAX_SUBTURN_V1";
+
+#[test]
+fn every_density_proves_its_exact_cell_and_preserves_closed_upper_boundary() {
+    for q in 2u8..=6 {
+        let value = format!("LINEAR_REFLEX_DENSITY_{}_V1", q - 2);
+        for cell in 1..=q {
+            let n = cell.to_string();
+            let d = q.to_string();
+            let p = profile(HUBER, &value, (&n, &d), (&n, &d), ["CLOSED", "CLOSED"]);
+            assert_eq!(p["hidden_count"], (cell - 1).max(1));
+            assert_eq!(p["selection_law"], "HUBER_EMANATED_DENSITY_FLOOR_V1");
+            assert_eq!(p["regression_fixture_id"], Value::Null);
+            assert_eq!(
+                p["interval_certificate"],
+                json!({
+                    "q":q,"bucket_c":cell,"lower_bound_kind":"OPEN","lower_bound_numerator":cell-1,
+                    "upper_bound_kind":"CLOSED","upper_bound_numerator":cell,
+                })
+            );
+            assert_eq!(p["canonical_restoration"], Value::Null);
+        }
+    }
+    let closed = profile(
+        HUBER,
+        "LINEAR_REFLEX_DENSITY_1_V1",
+        ("1", "3"),
+        ("2", "5"),
+        ["CLOSED", "OPEN"],
+    );
+    let open = profile(
+        HUBER,
+        "LINEAR_REFLEX_DENSITY_1_V1",
+        ("1", "3"),
+        ("2", "5"),
+        ["OPEN", "OPEN"],
+    );
+    assert!(closed.is_null());
+    assert_eq!(open["interval_certificate"]["bucket_c"], 2);
+    assert!(profile(
+        HUBER,
+        "UNKNOWN",
+        ("1", "3"),
+        ("1", "3"),
+        ["CLOSED", "CLOSED"]
+    )
+    .is_null());
+}
+
+#[test]
+fn legacy_zero_lower_exception_and_straddling_cells() {
+    let k0 = profile(MIN_K, "", ("0", "1"), ("1", "3"), ["CLOSED", "CLOSED"]);
+    assert_eq!(k0["hidden_count"], 0);
+    assert_eq!(
+        k0["regression_fixture_id"],
+        "LINEAR_REFLEX_K0_EQUAL_FIXTURE_V1"
+    );
+    assert_eq!(k0["interval_certificate"]["upper_bound_integer"], 1);
+    let k1 = profile(MIN_K, "", ("1", "3"), ("2", "3"), ["OPEN", "CLOSED"]);
+    assert_eq!(k1["hidden_count"], 1);
+    assert_eq!(
+        k1["regression_fixture_id"],
+        "LINEAR_REFLEX_K1_EQUAL_FIXTURE_V1"
+    );
+    assert!(profile(MIN_K, "", ("1", "3"), ("2", "3"), ["CLOSED", "OPEN"]).is_null());
+    let k2 = profile(MIN_K, "", ("2", "3"), ("1", "1"), ["OPEN", "OPEN"]);
+    assert_eq!(k2["hidden_count"], 2);
+    assert_eq!(k2["regression_fixture_id"], Value::Null);
+}
+
+#[test]
+fn canonical_replacement_carries_exact_farthest_radian_deviation_and_uses_inclusive_tolerance() {
+    use num_rational::BigRational;
+    let half = BigRational::new(1.into(), 2.into());
+    let tolerance = BigRational::new(1745.into(), 1_000_000.into());
+    let pi = BigRational::new(
+        3_141_592_653_589_793_239_i64.into(),
+        1_000_000_000_000_000_000_i64.into(),
+    );
+    // Farthest endpoint exactly at tolerance, with a half-as-large opposite excursion.
+    let limit = &tolerance / &pi;
+    let lower = &half - &limit * half.clone();
+    let upper = &half + &limit;
+    let exact = profile(
+        HUBER,
+        "LINEAR_REFLEX_DENSITY_4_V1",
+        (&lower.numer().to_string(), &lower.denom().to_string()),
+        (&upper.numer().to_string(), &upper.denom().to_string()),
+        ["OPEN", "OPEN"],
+    );
+    assert_eq!(exact["hidden_count"], 2);
+    assert_eq!(
+        exact["canonical_restoration"],
+        json!({
+            "canonical_excess_over_pi":["1","2"],
+            "relation":"CANONICAL_REFLEX_EXCESS_PI_OVER_2",
+            "deviation_upper_bound_radians":["349","200000"],
+        })
+    );
+    let outside = upper + BigRational::new(1.into(), 10_i64.pow(18).into());
+    assert!(profile(
+        HUBER,
+        "LINEAR_REFLEX_DENSITY_4_V1",
+        ("1", "2"),
+        (&outside.numer().to_string(), &outside.denom().to_string()),
+        ["CLOSED", "CLOSED"]
+    )
+    .is_null());
+    let small = profile(
+        MIN_K,
+        "",
+        ("500001", "1000000"),
+        ("500002", "1000000"),
+        ["CLOSED", "CLOSED"],
+    );
+    let d = pi * BigRational::new(2.into(), 1_000_000.into());
+    assert_eq!(
+        small["canonical_restoration"]["deviation_upper_bound_radians"],
+        json!([d.numer().to_string(), d.denom().to_string()])
+    );
+}

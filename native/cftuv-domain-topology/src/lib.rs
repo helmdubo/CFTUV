@@ -3,6 +3,7 @@
 
 mod chart;
 mod plan;
+mod profile;
 mod topology;
 
 pub use plan::compile_json;

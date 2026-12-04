@@ -68,6 +68,7 @@ __all__ = (
     "build_skeleton",
     "build_domain_topology_v1",
     "compile_domain_sources_v1",
+    "DOMAIN_SOURCE_PLAN_SCHEMA",
     "chain_station_plans",
     "clip_geometry",
     "clip_seam_run",
@@ -147,6 +148,7 @@ __all__ = (
 )
 
 CostMirror = cost.CostMirror
+DOMAIN_SOURCE_PLAN_SCHEMA = getattr(_core, "DOMAIN_SOURCE_PLAN_SCHEMA", 0)
 NativePortStale = pin.NativePortStale
 NativePortUnsupported = pin.NativePortUnsupported
 
@@ -261,7 +263,7 @@ def native_status() -> dict:
     found = pin.native_status()
     found["angular"] = angular_op.status()
     found["chain_station"] = chain_station_op.status()
-    found["domain_topology"] = "available" if all(
+    found["domain_topology"] = "available" if DOMAIN_SOURCE_PLAN_SCHEMA == 2 and all(
         hasattr(_core, name) for name in ("build_domain_topology_v1", "compile_domain_sources_v1")
     ) else "unavailable"
     found["materialize_hot"] = materialize_hot_op.status()

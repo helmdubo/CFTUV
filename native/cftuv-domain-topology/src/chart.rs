@@ -5,7 +5,7 @@ use num_traits::{Signed, Zero};
 
 type Point = [BigRational; 2];
 
-fn ratio(n: &str, d: &str) -> Option<BigRational> {
+pub(crate) fn ratio(n: &str, d: &str) -> Option<BigRational> {
     let numerator: BigInt = n.trim().parse().ok()?;
     let denominator: BigInt = d.trim().parse().ok()?;
     (!denominator.is_zero()).then(|| BigRational::new(numerator, denominator))

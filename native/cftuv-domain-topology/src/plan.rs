@@ -1,11 +1,14 @@
 //! Compile all selected front sources and their structural relations for one plan key.
 
+use crate::profile::{Angle, Selection};
 use crate::{invalid, stable_id, Chain, Failure, Ids, Index, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 struct SourceFacts {
     request: String,
+    profile_policy: Option<String>,
+    max_subturn: Option<String>,
     domain: Option<String>,
     selected: Ids,
     domains: Index<Domain>,
@@ -42,6 +45,7 @@ struct Corner {
     id: String,
     vertex: String,
     sector: String,
+    angle: Option<Angle>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +98,7 @@ struct Front {
 #[derive(Serialize)]
 struct CornerPlan {
     id: String,
+    profile: Option<Selection>,
     uses: Vec<String>,
     components: Vec<String>,
     seed: String,
@@ -249,6 +254,9 @@ impl SourceFacts {
             let (components, edges, lineage) = attach_interface(&mut fronts, &sector.uses, &spec);
             plan.corners.push(CornerPlan {
                 id: corner.id.clone(),
+                profile: corner.angle.as_ref().and_then(|angle| {
+                    angle.select(self.profile_policy.as_deref()?, self.max_subturn.as_deref())
+                }),
                 uses: sector.uses.clone(),
                 components,
                 seed: stable_id("corner-seed", &parts),
