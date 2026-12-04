@@ -2,6 +2,7 @@ mod admission;
 mod affine;
 mod metric;
 mod opposed;
+mod session;
 mod wire;
 
 use cftuv_unfold::{unfold, UnfoldInput};
@@ -9,7 +10,7 @@ use num_rational::BigRational;
 use num_traits::ToPrimitive;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use wire::{require, Check, SHAPE, WIRE};
 
 const TRI: &str = "TRIANGLES_V1";
@@ -54,66 +55,88 @@ fn policies(r: &Value) -> Check<()> {
 fn input_refusal() -> Value {
     json!({"status":"REFUSED","stage":"compile","outcome":wire::INVALID})
 }
-fn evaluate(data: &Value, topology: &str) -> Check<Value> {
-    match evaluate_checked(data, topology) {
-        Err(wire::INVALID) => Ok(input_refusal()),
-        result => result,
+struct PreparedDomain {
+    sources: admission::RectangleSources,
+    revision: String,
+}
+impl PreparedDomain {
+    fn prepare(s: &Value, r: &Value) -> Check<(Self, BigRational)> {
+        wire::validate(s, "AnalysisSnapshotV1")?;
+        wire::validate(r, "DecalRequestV1")?;
+        policies(r)?;
+        let vertex_ids = wire::set(
+            wire::rows(s, "source_vertices")
+                .iter()
+                .map(|v| wire::id(&v["vertex_id"])),
+        );
+        require(
+            wire::rows(s, "terminal_relations")
+                .iter()
+                .all(|t| vertex_ids.contains(wire::id(&t["source_vertex_id"]))),
+            wire::INVALID,
+        )?;
+        let domain = Self {
+            sources: admission::admit(s, r)?,
+            revision: wire::id(&s["source_revision"]).to_owned(),
+        };
+        let width = domain.parse_width(r["requested_alpha"]["value"].as_str().ok_or(WIRE)?)?;
+        match wire::id(&r["uv_policy_id"]) {
+            "UV_DIRECT_STRIP_V1" => {}
+            "ENVELOPE_DEBUG_NO_UV_V1" => return Err("UV_POLICY_UNSUPPORTED"),
+            _ => return Err("DOMAIN_REQUEST_POLICY_UNSUPPORTED"),
+        }
+        Ok((domain, width))
+    }
+    fn parse_width(&self, text: &str) -> Check<BigRational> {
+        let width = metric::decimal(text)?;
+        let corners = &self.sources.bottom.points;
+        require(
+            metric::strictly_inside(&width, corners[3][1] - corners[0][1]),
+            "WIDTH_REQUIRES_BOUNDARY_EVENT",
+        )?;
+        Ok(width)
+    }
+    fn materialize(&self, width: BigRational, topology: &str) -> Check<Value> {
+        match &self.sources.top {
+            None => emit(&self.sources.bottom, width, topology, &self.revision),
+            Some(top) => {
+                opposed::emit([&self.sources.bottom, top], width, topology, &self.revision)
+            }
+        }
     }
 }
-fn evaluate_checked(data: &Value, topology: &str) -> Check<Value> {
+fn checked_topology(topology: &str) -> Check<()> {
+    require(
+        matches!(topology, TRI | SILHOUETTE),
+        "DOMAIN_TOPOLOGY_POLICY_UNSUPPORTED",
+    )
+}
+fn failure(reason: &str) -> Value {
+    match reason {
+        wire::INVALID => input_refusal(),
+        "UV_POLICY_UNSUPPORTED" => {
+            json!({"status":"REFUSED","stage":"materialize","outcome":reason})
+        }
+        _ => json!({"status":"UNSUPPORTED","stage":"admission","outcome":reason}),
+    }
+}
+fn evaluate(data: &Value, topology: &str) -> Check<Value> {
     require(
         data.as_object().is_some_and(|map| {
             map.len() == 2 && map.contains_key("snapshot") && map.contains_key("request")
         }),
         WIRE,
     )?;
-    require(
-        matches!(topology, TRI | SILHOUETTE),
-        "DOMAIN_TOPOLOGY_POLICY_UNSUPPORTED",
-    )?;
-    let s = &data["snapshot"];
-    let r = &data["request"];
-    wire::validate(s, "AnalysisSnapshotV1")?;
-    wire::validate(r, "DecalRequestV1")?;
-    policies(r)?;
-    let vertex_ids = wire::set(
-        wire::rows(s, "source_vertices")
-            .iter()
-            .map(|v| wire::id(&v["vertex_id"])),
-    );
-    if wire::rows(s, "terminal_relations")
-        .iter()
-        .any(|t| !vertex_ids.contains(wire::id(&t["source_vertex_id"])))
-    {
-        return Ok(input_refusal());
-    }
-    let sources = admission::admit(s, r)?;
-    let width_text = r["requested_alpha"]["value"].as_str().ok_or(WIRE)?;
-    let width = metric::decimal(width_text)?;
-    let height = sources.bottom.points[3][1] - sources.bottom.points[0][1];
-    require(
-        metric::strictly_inside(&width, height),
-        "WIDTH_REQUIRES_BOUNDARY_EVENT",
-    )?;
-    let uv = wire::id(&r["uv_policy_id"]);
-    if uv == "ENVELOPE_DEBUG_NO_UV_V1" {
-        return Ok(
-            json!({"status":"REFUSED","stage":"materialize","outcome":"UV_POLICY_UNSUPPORTED"}),
-        );
-    }
-    require(
-        uv == "UV_DIRECT_STRIP_V1",
-        "DOMAIN_REQUEST_POLICY_UNSUPPORTED",
-    )?;
-    let revision = wire::id(&s["source_revision"]);
-    match sources.top {
-        None => emit(sources.bottom, width, topology, revision),
-        Some(top) => opposed::emit([sources.bottom, top], width, topology, revision),
+    checked_topology(topology)?;
+    match PreparedDomain::prepare(&data["snapshot"], &data["request"]) {
+        Ok((domain, width)) => domain.materialize(width, topology),
+        Err(reason @ (wire::INVALID | "UV_POLICY_UNSUPPORTED")) => Ok(failure(reason)),
+        Err(reason) => Err(reason),
     }
 }
 
 fn emit(
-    strip: admission::Strip,
+    strip: &admission::Strip,
     width: BigRational,
     topology: &str,
     revision: &str,
@@ -159,18 +182,18 @@ fn emit(
         uv.iter().flatten().all(|v| v.is_finite()),
         "DIRECT_STRIP_UV_SOLVE_FAILED",
     )?;
-    let key = stable_id("strip-spec", &[strip.request, strip.domain, strip.use_id]);
     let claim = format!(
         "claim:{}",
         stable_id(
             "envelope-instance",
-            &[&key, &metric::alpha_expression(&width)]
+            &[&strip.spec_id, &metric::alpha_expression(&width)]
         )
     );
     let lineage = wire::set(
         strip
             .lineage
-            .into_iter()
+            .iter()
+            .map(String::as_str)
             .chain(std::iter::once(claim.as_str())),
     );
     // The opening and rim run in opposite directions around the same strip.
@@ -202,28 +225,42 @@ fn emit(
         json!({"source_revision":revision,"mesh":mesh,"status":"EXACT","domain_id":strip.domain,"request_id":strip.request,"topology_law":topology,"faces":faces,"boundaries":boundaries}),
     )
 }
-fn run() -> Check<Value> {
+const INPUT_LIMIT: u64 = 1024 * 1024;
+fn run() -> Check<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let topology = match &args[..] {
-        [] => SILHOUETTE,
-        [flag, val] if flag == "--topology" => val.as_str(),
+    let (persistent, topology) = match &args[..] {
+        [] => (false, SILHOUETTE),
+        [flag] if flag == "--session" => (true, SILHOUETTE),
+        [flag, val] if flag == "--topology" => (false, val.as_str()),
+        [session, flag, val] if session == "--session" && flag == "--topology" => {
+            (true, val.as_str())
+        }
+        [flag, val, session] if session == "--session" && flag == "--topology" => {
+            (true, val.as_str())
+        }
         _ => return Err("DOMAIN_INVOCATION_UNSUPPORTED"),
     };
+    checked_topology(topology)?;
+    if persistent {
+        return session::serve(io::stdin().lock(), io::stdout().lock(), topology)
+            .map_err(|_| "DOMAIN_SESSION_IO_FAILED");
+    }
     let mut bytes = Vec::new();
-    let limit = 1024 * 1024;
     io::stdin()
-        .take(limit + 1)
+        .take(INPUT_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| WIRE)?;
-    require(bytes.len() <= limit as usize, "DOMAIN_INPUT_TOO_LARGE")?;
-    let data = wire::parse(&bytes)?;
-    evaluate(&data, topology)
+    require(
+        bytes.len() <= INPUT_LIMIT as usize,
+        "DOMAIN_INPUT_TOO_LARGE",
+    )?;
+    let output = evaluate(&wire::parse(&bytes)?, topology)?;
+    writeln!(io::stdout().lock(), "{output}").map_err(|_| "DOMAIN_OUTPUT_FAILED")
 }
 fn main() {
-    let output = run().unwrap_or_else(
-        |reason| json!({"status":"UNSUPPORTED","stage":"admission","outcome":reason}),
-    );
-    println!("{output}");
+    if let Err(reason) = run() {
+        let _ = writeln!(io::stdout().lock(), "{}", failure(reason));
+    }
 }
 
 #[cfg(test)]

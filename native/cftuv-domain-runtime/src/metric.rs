@@ -11,6 +11,8 @@ pub fn decimal(s: &str) -> Check<Q> {
     let (whole, tail) = s.split_once('.').unwrap_or((s, ""));
     require(
         !whole.is_empty()
+            && !(s.contains('.') && tail.is_empty())
+            && (whole.len() == 1 || !whole.starts_with('0'))
             && whole.len() + tail.len() <= 24
             && whole
                 .bytes()

@@ -3,20 +3,21 @@ use crate::wire::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub struct Strip<'a> {
-    pub domain: &'a str,
-    pub request: &'a str,
-    pub use_id: &'a str,
-    pub edge: &'a str,
-    pub face: &'a str,
-    pub material: &'a str,
-    pub lineage: Vec<&'a str>,
+pub struct Strip {
+    pub domain: String,
+    pub request: String,
+    pub use_id: String,
+    pub edge: String,
+    pub face: String,
+    pub material: String,
+    pub spec_id: String,
+    pub lineage: Vec<String>,
     pub points: [Point; 4],
 }
 
-pub struct RectangleSources<'a> {
-    pub bottom: Strip<'a>,
-    pub top: Option<Strip<'a>>,
+pub struct RectangleSources {
+    pub bottom: Strip,
+    pub top: Option<Strip>,
 }
 
 fn index<'a>(v: &'a Value, field: &str, key: &str) -> Check<BTreeMap<&'a str, &'a Value>> {
@@ -29,7 +30,12 @@ fn rot_eq<T: Eq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && (0..a.len()).any(|i| (0..a.len()).all(|j| a[(i + j) % a.len()] == b[j]))
 }
 
-pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<RectangleSources<'a>> {
+#[cfg(test)]
+thread_local! { pub(crate) static ADMISSION_CALLS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)}; }
+
+pub fn admit(s: &Value, r: &Value) -> Check<RectangleSources> {
+    #[cfg(test)]
+    ADMISSION_CALLS.with(|count| count.set(count.get() + 1));
     let selected = ids(r, "selected_chain_use_ids");
     require(
         matches!(selected.len(), 1 | 2) && set(selected.iter().copied()).len() == selected.len(),
@@ -259,17 +265,24 @@ pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<RectangleSources<'a>> {
     require(selected.iter().all(|uid| sectors.contains_key(uid)), SHAPE)?;
     // The execution unit remains the entire domain. Presence of the second source
     // changes the ownership problem before any region is materialized.
-    let source = |side: usize| -> Check<Strip<'a>> {
+    let source = |side: usize| -> Check<Strip> {
         let use_id = *source_by_side.get(&side).ok_or(SHAPE)?;
         let chain = chains[id(&uses[use_id]["physical_chain_id"])];
         Ok(Strip {
-            domain: domain_id,
-            request: id(&r["decal_request_id"]),
-            material: id(&r["material_policy_id"]),
-            use_id,
-            edge: ordered_e[side],
-            face: id(&face["face_id"]),
-            lineage: ids(chain, "source_lineage"),
+            domain: domain_id.to_owned(),
+            request: id(&r["decal_request_id"]).to_owned(),
+            material: id(&r["material_policy_id"]).to_owned(),
+            spec_id: crate::stable_id(
+                "strip-spec",
+                &[id(&r["decal_request_id"]), domain_id, use_id],
+            ),
+            use_id: use_id.to_owned(),
+            edge: ordered_e[side].to_owned(),
+            face: id(&face["face_id"]).to_owned(),
+            lineage: ids(chain, "source_lineage")
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             points,
         })
     };

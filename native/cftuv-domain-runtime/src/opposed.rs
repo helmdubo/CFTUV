@@ -123,7 +123,7 @@ fn unfold_partition(
     Ok(uv)
 }
 
-pub fn emit(sources: [Strip<'_>; 2], width: Q, topology: &str, revision: &str) -> Check<Value> {
+pub fn emit(sources: [&Strip; 2], width: Q, topology: &str, revision: &str) -> Check<Value> {
     let [bottom, top] = &sources;
     require(
         bottom.points == top.points
@@ -159,13 +159,9 @@ pub fn emit(sources: [Strip<'_>; 2], width: Q, topology: &str, revision: &str) -
 
     let claims: [_; 2] = std::array::from_fn(|i| {
         let source = &sources[i];
-        let spec = crate::stable_id(
-            "strip-spec",
-            &[source.request, source.domain, source.use_id],
-        );
         let instance = crate::stable_id(
             "envelope-instance",
-            &[&spec, &metric::alpha_expression(&width)],
+            &[&source.spec_id, &metric::alpha_expression(&width)],
         );
         format!("claim:{instance}")
     });
@@ -188,7 +184,7 @@ pub fn emit(sources: [Strip<'_>; 2], width: Q, topology: &str, revision: &str) -
             source
                 .lineage
                 .iter()
-                .copied()
+                .map(String::as_str)
                 .chain(std::iter::once(claims[i].as_str())),
         );
         for ring in rings {
