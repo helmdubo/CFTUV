@@ -89,6 +89,7 @@ def test_cold_reply_transport_preserves_raw_pickle_and_checks_boundaries():
         _unpack_cold_reply(2**31, encoded)
 
 
+@pytest.fixture(autouse=True)
 def _no_pool_outlives_the_test():
     yield
     shutdown_domain_pool()
