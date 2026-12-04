@@ -1909,15 +1909,14 @@ def chain_station_compute(snapshot, patch_domain_id, oracle):
 def density_compute(batch, *, memo_snapshot=None):
     """Чистый raw batch: именованные отказы порта допускают эталон; дефекты уходят как есть."""
 
-    from .reference.density_raw_frontend_v1 import evaluate_raw_density_batch, evaluate_raw_density_batch_with_memo
+    from .reference.density_resident_v1 import evaluate_reference_batch
     from .reference.density_attempt_memo_v1 import DensityAttemptMemoSnapshotV1
 
     if memo_snapshot is not None and type(memo_snapshot) is not DensityAttemptMemoSnapshotV1:
         raise TypeError("Density memo operation requires DensityAttemptMemoSnapshotV1")
 
     def oracle():
-        return (evaluate_raw_density_batch(batch) if memo_snapshot is None
-                else evaluate_raw_density_batch_with_memo(batch, memo_snapshot))
+        return evaluate_reference_batch(batch, memo_snapshot)
 
     ledger = _SCOPE.get()
     if ledger is None or not ledger.density_native:

@@ -38,6 +38,8 @@ class DensityAttachmentV1:
 
 
 def _paired_declarations(compilation, raw_inputs):
+    from .density_resident_v1 import ResidentDensitySpecInputV1
+
     if type(raw_inputs) is not tuple:
         raise TypeError("Density attachment raw inputs must be an immutable tuple")
     specs = {spec.envelope_spec_id.value: spec for spec in compilation.envelope_specs
@@ -49,7 +51,7 @@ def _paired_declarations(compilation, raw_inputs):
                 and huber_density_value_contract(selection.max_subturn_value_id) is not None}
     paired, seen = [], set()
     for raw in raw_inputs:
-        if type(raw) is not RawDensitySpecInput or raw.spec_id in seen:
+        if type(raw) not in (RawDensitySpecInput, ResidentDensitySpecInputV1) or raw.spec_id in seen:
             raise ValueError("Density attachment requires distinct typed raw spec identities")
         seen.add(raw.spec_id)
         spec = specs.get(raw.spec_id)

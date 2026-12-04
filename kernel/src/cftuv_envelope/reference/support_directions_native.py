@@ -106,6 +106,21 @@ def _project(context, row, use_id, component, base, density):
     )
 
 
+def _response(owner, operation, *args):
+    reply = json.loads(_call(owner, operation, *args))
+    if reply["outcome"] == "REFUSED":
+        if reply["code"] == "ValueError":
+            raise ValueError(reply["detail"])
+        if reply["code"] == "KeyError":
+            raise KeyError(SourceVertexId(reply["detail"]))
+        if reply["code"] == "IndexError":
+            raise IndexError(reply["detail"])
+        raise ReferenceGeometryError(ReferenceOutcome(reply["code"]), reply["detail"])
+    if reply["outcome"] != "EXACT":
+        raise ValueError("DOMAIN_SUPPORT_DIRECTIONS_RESPONSE_INVALID")
+    return reply
+
+
 class SupportView:
     def __init__(self, geometry, compilation, metric, points):
         self.geometry = geometry
@@ -138,22 +153,17 @@ class SupportView:
         cached = self.geometry.support_segments.get(key)
         if cached is not None:
             return cached
+        owner = self.owner(context)
+        reply = _response(owner, "segments", use_id.value, source)
+        projected = tuple(_project(context, row, use_id, component, base, density) for row in reply["segments"])
+        self.geometry.support_segments[key] = projected
+        return projected
+
+    def owner(self, context):
+        density = context._density_bounded()
         owner = self.geometry.support_bindings.get(density)
         if owner is None:
             facts = json.dumps(_facts(context), separators=(",", ":")).encode()
             owner = _call(self.geometry.receipt, "prepare_supports", facts)
             self.geometry.support_bindings[density] = owner
-        reply = json.loads(_call(owner, "segments", use_id.value, source))
-        if reply["outcome"] == "REFUSED":
-            if reply["code"] == "ValueError":
-                raise ValueError(reply["detail"])
-            if reply["code"] == "KeyError":
-                raise KeyError(SourceVertexId(reply["detail"]))
-            if reply["code"] == "IndexError":
-                raise IndexError(reply["detail"])
-            raise ReferenceGeometryError(ReferenceOutcome(reply["code"]), reply["detail"])
-        if reply["outcome"] != "EXACT":
-            raise ValueError("DOMAIN_SUPPORT_DIRECTIONS_RESPONSE_INVALID")
-        projected = tuple(_project(context, row, use_id, component, base, density) for row in reply["segments"])
-        self.geometry.support_segments[key] = projected
-        return projected
+        return owner

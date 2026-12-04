@@ -392,9 +392,8 @@ def _canonical_subturn_fan_or_source(
     context,
     spec,
     selection,
-    incoming,
-    outgoing,
-    orientation,
+    relation,
+    sector,
     source_ideal,
 ):
     """Веер сырого угла, пока он держит гарантию; иначе — канонический.
@@ -502,15 +501,28 @@ def _canonical_subturn_fan_or_source(
                 f"canonical subturn fan authority describes another fan: {key}",
             )
     context.canonical_subturn_fan[key] = True
-    return _interpolated_normals(
-        context.metric,
-        incoming,
-        outgoing,
-        hidden_count,
-        orientation,
-        huber_density=True,
-        canonical_excess_over_pi=canonical,
+    return _corner_fan(context, relation, sector, hidden_count, huber_density=True,
+                       canonical_excess_over_pi=canonical)[2]
+
+
+def _corner_fan(context, relation, sector, count, *, huber_density=True,
+                canonical_excess_over_pi=None, rational_rotation=None):
+    first, last = sector.ordered_incident_chain_use_ids[0], sector.ordered_incident_chain_use_ids[-1]
+    anchor = relation.source_vertex_id
+    if huber_density and context.native_support_view is not None and context._density_bounded():
+        from .angular_fan_native import owned_fan
+        fan = owned_fan(context, first, last, anchor, count, sector.turn_orientation,
+                        canonical_excess_over_pi, rational_rotation)
+        if fan is not None:
+            return fan
+    incoming, first_id = _incident_normal(context, first, anchor)
+    outgoing, last_id = _incident_normal(context, last, anchor)
+    ideal = _interpolated_normals(
+        context.metric, incoming, outgoing, count, sector.turn_orientation,
+        huber_density=huber_density, canonical_excess_over_pi=canonical_excess_over_pi,
+        rational_rotation=rational_rotation,
     )
+    return first_id, last_id, ideal
 
 
 def _ideal_angular_support_data(
@@ -577,43 +589,22 @@ def _ideal_angular_support_data(
                 ReferenceOutcome.REFERENCE_CERTIFIED_PREDICATE_UNDECIDABLE,
                 f"direction binding certificate is not proven: {exc}",
             ) from exc
-    incoming, incoming_support_id = _incident_normal(
-        context,
-        sector.ordered_incident_chain_use_ids[0],
-        relation.source_vertex_id,
-    )
-    outgoing, outgoing_support_id = _incident_normal(
-        context,
-        sector.ordered_incident_chain_use_ids[-1],
-        relation.source_vertex_id,
-    )
-    selection = next(
-        item
-        for item in context.compilation.profile_selection_certificates
-        if item.certificate_id == spec.selection_certificate_id
-    )
+    selection = next((item for item in context.compilation.profile_selection_certificates
+                      if item.certificate_id == spec.selection_certificate_id), None)
+    if selection is None:
+        # The reference inspects both physical endpoints before reporting an absent selection.
+        for use in (sector.ordered_incident_chain_use_ids[0], sector.ordered_incident_chain_use_ids[-1]):
+            _incident_normal(context, use, relation.source_vertex_id)
+        raise StopIteration
     huber_density = (
         selection.selection_policy_id
         is AngularProfileSelectionPolicyId.HUBER_EMANATED_COUNT_DENSITY_A_V1
     )
-    ideal = _interpolated_normals(
-        context.metric,
-        incoming,
-        outgoing,
-        spec.resolved_hidden_edge_count,
-        sector.turn_orientation,
-        huber_density=huber_density,
+    incoming_support_id, outgoing_support_id, ideal = _corner_fan(
+        context, relation, sector, spec.resolved_hidden_edge_count, huber_density=huber_density,
     )
     if huber_density:
-        ideal = _canonical_subturn_fan_or_source(
-            context,
-            spec,
-            selection,
-            incoming,
-            outgoing,
-            sector.turn_orientation,
-            ideal,
-        )
+        ideal = _canonical_subturn_fan_or_source(context, spec, selection, relation, sector, ideal)
     support_ids = [incoming_support_id]
     support_ids.extend(
         hidden_by_ordinal[index].hidden_support_id.value

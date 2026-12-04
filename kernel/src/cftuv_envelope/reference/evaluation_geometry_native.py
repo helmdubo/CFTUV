@@ -172,6 +172,7 @@ class GeometryProjection:
         self.source_points = None
         self.support_bindings = {}
         self.support_segments = {}
+        self.angular_fans = {}
 
     def matches(self, compilation, frame):
         return (

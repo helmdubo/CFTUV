@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(monkeypatch):
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "SUPPORT_DIRECTIONS_SCHEMA", None) != 1:
+    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_native_preparation import NativeProductionPreparationV1, restore_preparation
     from cftuv.envelope_production_task import prepare_for_production, prepare_for_production_recorded, produce_domain
@@ -77,7 +77,7 @@ def test_domain_owner_survives_transport_via_inputs_and_preserves_exact_widths(m
 def test_face_normal_preserves_both_radicals_of_the_unit_tangent():
     kernel = pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "SUPPORT_DIRECTIONS_SCHEMA", None) != 1:
+    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
         pytest.skip("requires the native support owner")
     from cftuv.envelope_production_task import prepare_for_production
 
@@ -99,3 +99,90 @@ def test_face_normal_preserves_both_radicals_of_the_unit_tangent():
         with pytest.raises(ValueError, match="(zero vector has no metric length|non-positive Gram norm)"):
             altered.support_segments_for_use(*args)
     assert reference.context.support_segments_for_use(*args) == candidate.context.support_segments_for_use(*args)
+
+def test_density_corner_fan_uses_resident_endpoints_on_both_charts(monkeypatch):
+    from fractions import Fraction
+
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+        pytest.skip("requires the native angular fan")
+    from cftuv.envelope_production_task import prepare_for_production
+    from cftuv_envelope.domain_preparation import building
+    from cftuv_envelope.reference import angular
+    from cftuv_envelope.reference.common import GeometryContext, ReferenceGeometryError
+    from cftuv_envelope.reference.evaluation_binding_noise import _corner_ids
+
+    fixture = ROOT / "kernel/fixtures/binding_noise_canonical_v1/building_patch114"
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads_with_compatibility_receipt(
+        (fixture / "analysis_snapshot.json").read_bytes()).record
+    request = kernel.DecalRequestCodecV1.loads((fixture / "decal_request_density4.json").read_bytes())
+    prepared = prepare_for_production(snapshot, request, backend="NATIVE")
+    bound = prepared.context
+    assert bound.native_support_view.geometry.angular_fans
+    with building() as builder:
+        builder.geometry = bound.native_support_view.geometry
+        source = GeometryContext.build(replace(bound.compilation, evaluation_geometry_binding=None),
+                                       bound.frame, require_evaluation_binding=False)
+    spec = next(item for item in bound.compilation.envelope_specs if isinstance(item, kernel.AngularEnvelopeSpec))
+    relation, sector = _corner_ids(bound, spec)
+    policies = [(count, {}) for count in range(6)]
+    policies.extend([(2, {"canonical_excess_over_pi": Fraction(1, 2)}),
+                     (2, {"rational_rotation": ((4, 1), (3, 2))})])
+    for ctx in (source, bound):
+        reference = replace(ctx, native_support_view=None, support_segment_cache={})
+        expected = [angular._corner_fan(reference, relation, sector, count, **kw) for count, kw in policies]
+        wrong = replace(sector, ordered_incident_chain_use_ids=sector.ordered_incident_chain_use_ids[::-1])
+        with pytest.raises(ReferenceGeometryError) as refusal:
+            angular._corner_fan(reference, relation, wrong, 2)
+        with monkeypatch.context() as patch:
+            def forbidden(*args, **kwargs):
+                pytest.fail("the native corner fan projected the incident strips into Python")
+            patch.setattr(angular, "_incident_normal", forbidden)
+            assert [angular._corner_fan(ctx, relation, sector, count, **kw) for count, kw in policies] == expected
+            with pytest.raises(ReferenceGeometryError) as native_refusal:
+                angular._corner_fan(ctx, relation, wrong, 2)
+            assert native_refusal.value.outcome == refusal.value.outcome
+            assert str(native_refusal.value) == str(refusal.value)
+
+def test_resident_density_report_matches_raw_memo_and_named_fallback(monkeypatch):
+    kernel = pytest.importorskip("cftuv_envelope")
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "DENSITY_CORNER_SCHEMA", None) != 1:
+        pytest.skip("requires the native density corner")
+    from cftuv.envelope_production_task import prepare_for_production_recorded
+    from cftuv_envelope.reference import density_raw_v1
+    from cftuv_envelope.reference.density_resident_v1 import ResidentDensityBatchV1, ResidentDensitySpecInputV1
+
+    fixture = ROOT / "kernel/fixtures/building_patch10_density4_v1"
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads_with_compatibility_receipt(
+        (fixture / "analysis_snapshot.json").read_bytes()).record
+    request = kernel.DecalRequestCodecV1.loads((fixture / "decal_request.json").read_bytes())
+    compute = native.density_compute_with_memo
+    measured = []
+
+    def compare(batch, snapshot):
+        assert type(batch) is ResidentDensityBatchV1
+        assert all(type(item) is ResidentDensitySpecInputV1 for item in batch.specs)
+        assert all("evaluation_coordinates" not in dict(item.canonical.noise_policy_declaration) for item in batch.specs)
+        measured.append((batch, snapshot, compute(batch, snapshot)))
+        return measured[-1][2]
+
+    monkeypatch.setattr(native, "density_compute_with_memo", compare)
+    def forbidden(*args):
+        pytest.fail("Density reconstructed incident geometry or exported noise coordinates through Python")
+    with monkeypatch.context() as patch:
+        patch.setattr(density_raw_v1, "_geometry", forbidden)
+        patch.setattr(density_raw_v1, "_noise_coordinate_rows", forbidden)
+        exact, receipt = prepare_for_production_recorded(snapshot, request)
+    assert measured and receipt.density_native_calls
+    for resident, memo, answer in measured:
+        assert compute(resident.as_raw(), memo) == answer
+
+    def decline(batch, memo):
+        assert type(batch) is ResidentDensityBatchV1
+        raise native.NativePortUnsupported("named Density port refusal")
+    monkeypatch.setattr(native, "density_compute_with_memo", decline)
+    restored, receipt = prepare_for_production_recorded(snapshot, request)
+    assert receipt.density_python_calls and receipt.density_fallbacks
+    assert restored.outcome == exact.outcome and restored.compilation == exact.compilation

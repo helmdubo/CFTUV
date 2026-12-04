@@ -208,19 +208,24 @@ def _source_grid(frame):
             ("source_scale", grid.source_scale))
 
 
-def _noise_declarations(context, sector, anchor):
+def _noise_coordinate_rows(context, sector, anchor, source, binding):
     incoming = context.directed_chain_vertices(context.uses_by_id[sector.ordered_incident_chain_use_ids[0]])
     outgoing = context.directed_chain_vertices(context.uses_by_id[sector.ordered_incident_chain_use_ids[-1]])
     vertex_ids = frozenset((*incoming[-2:], anchor, *outgoing[:2]))
-    source = getattr(context.frame, "exact_source_vertex_coordinates", None)
-    binding = context.compilation.evaluation_geometry_binding
-    rows = (("binding_present", binding is not None), ("source_coordinates_available", source is not None),
-            ("incoming_directed_vertex_ids", tuple(map(_name, incoming))),
+    return (("incoming_directed_vertex_ids", tuple(map(_name, incoming))),
             ("outgoing_directed_vertex_ids", tuple(map(_name, outgoing))),
             ("source_coordinates", () if source is None else _coordinate_rows(source, vertex_ids)),
             ("evaluation_coordinates", () if binding is None else
-             _coordinate_rows(binding.source_vertex_coordinates, vertex_ids)),
-            ("source_grid_declaration", _source_grid(context.frame)),
+             _coordinate_rows(binding.source_vertex_coordinates, vertex_ids)))
+
+
+def _noise_declarations(context, sector, anchor, resident=False):
+    source = getattr(context.frame, "exact_source_vertex_coordinates", None)
+    binding = context.compilation.evaluation_geometry_binding
+    rows = (("binding_present", binding is not None), ("source_coordinates_available", source is not None))
+    if not resident:
+        rows += _noise_coordinate_rows(context, sector, anchor, source, binding)
+    rows += (("source_grid_declaration", _source_grid(context.frame)),
             ("noise_direction_sine_bound", _pair(NOISE_DIRECTION_SINE_BOUND)), ("noise_law_id", _name(NOISE_LAW)))
     if binding is not None:
         rows += (("binding_schema", binding.schema_version), ("binding_law", _name(binding.binding_law)),
@@ -229,7 +234,7 @@ def _noise_declarations(context, sector, anchor):
     return rows
 
 
-def extract_raw_density_spec_input(source_context, evaluation_context, spec, selection) -> RawDensitySpecInput:
+def extract_raw_density_spec_input(source_context, evaluation_context, spec, selection, *, resident=False):
     """Контексты уже приняты вызывающим; здесь нет GeometryContext.build/валидации геометрии."""
     snapshot = evaluation_context.snapshot
     relation = next((item for item in snapshot.corner_relations if item.corner_relation_id == spec.source_relation_id), None)
@@ -248,10 +253,20 @@ def extract_raw_density_spec_input(source_context, evaluation_context, spec, sel
     turn = sector.turn_orientation
     if turn not in (TurnOrientation.CCW_IN_OWNER_PATCH_ORIENTATION, TurnOrientation.CW_IN_OWNER_PATCH_ORIENTATION):
         raise RawDensityExtractionErrorV1("raw turn orientation is not a declared owner-sector orientation")
-    return RawDensitySpecInput(
-        _geometry(source_context, sector, relation.source_vertex_id),
-        _geometry(evaluation_context, sector, relation.source_vertex_id),
-        1 if turn is TurnOrientation.CCW_IN_OWNER_PATCH_ORIENTATION else -1, raw_selection,
-        RawDensityCanonicalFactsV1(source_interval, canonical, restoration,
-            _noise_declarations(evaluation_context, sector, relation.source_vertex_id), reflex),
+    if resident:
+        from .density_resident_v1 import ResidentDensitySpecInputV1, corner_for
+
+        corner = corner_for(source_context, evaluation_context, sector, relation.source_vertex_id)
+    else:
+        corner = None
+    if corner is None:
+        constructor = RawDensitySpecInput
+        geometry = (_geometry(source_context, sector, relation.source_vertex_id),
+                    _geometry(evaluation_context, sector, relation.source_vertex_id))
+    else:
+        constructor = ResidentDensitySpecInputV1
+        geometry = (corner,)
+    noise = _noise_declarations(evaluation_context, sector, relation.source_vertex_id, resident=corner is not None)
+    return constructor(*geometry, 1 if turn is TurnOrientation.CCW_IN_OWNER_PATCH_ORIENTATION else -1,
+        raw_selection, RawDensityCanonicalFactsV1(source_interval, canonical, restoration, noise, reflex),
         _name(spec.envelope_spec_id), _name(spec.source_relation_id), _name(spec.owner_sector_id))

@@ -72,6 +72,8 @@ __all__ = (
     "DOMAIN_PREPARATION_SCHEMA",
     "EVALUATION_GEOMETRY_SCHEMA",
     "SUPPORT_DIRECTIONS_SCHEMA",
+    "ANGULAR_FAN_SCHEMA",
+    "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
     "domain_coverage_scope",
@@ -160,6 +162,8 @@ NativePortUnsupported = pin.NativePortUnsupported
 
 
 EVALUATION_GEOMETRY_SCHEMA = getattr(_core, "EVALUATION_GEOMETRY_SCHEMA", 0)
+DENSITY_CORNER_SCHEMA = getattr(_core, "DENSITY_CORNER_SCHEMA", 0)
+ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 DOMAIN_PREPARATION_SCHEMA = getattr(_core, "DOMAIN_PREPARATION_SCHEMA", 0)
 

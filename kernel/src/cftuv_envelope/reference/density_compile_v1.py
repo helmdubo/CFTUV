@@ -26,7 +26,7 @@ class _PreparedRawPrefix:
 
 def attach_product_density_compilation_v1(compilation, *, density_exact_memo=None, shell_event_collector=None):
     """Одна Density-операция; caps и закон окна читаются из текущего caller-профиля."""
-    from ..backend import density_compute
+    from ..backend import KernelBackendV1, active_density_backend, density_compute
     from . import compile as compiler, adaptive_density_atlas as atlas, adaptive_density_fan as fan
     from .density_construct_v1 import ExpandLimitsV1
     from .density_oracle_v1 import (DensityOracleCanonV1, DensityOracleLimitsV1,
@@ -38,7 +38,7 @@ def attach_product_density_compilation_v1(compilation, *, density_exact_memo=Non
         fan._BOX_REFINEMENT_CAP, fan._RESOURCE_HEIGHT_CAP, ExpandLimitsV1(4096, 16, 65536))
     return attach_density_compilation_batch_v1(compilation, density_compute, canon_ids=canon_ids, limits=limits,
         window_law=compiler.FAN_WINDOW_LAW, density_exact_memo=density_exact_memo,
-        shell_event_collector=shell_event_collector)
+        shell_event_collector=shell_event_collector, resident=active_density_backend() is KernelBackendV1.NATIVE)
 
 
 def _eligible_specs(compilation):
@@ -57,18 +57,21 @@ def _raw_inputs(compilation, source_context, context):
                  for spec, selection in _eligible_specs(compilation))
 
 
-def _raw_prefix(compilation, source_context, context):
+def _raw_prefix(compilation, source_context, context, resident):
     values = []
     try:
         for spec, selection in _eligible_specs(compilation):
-            values.append(extract_raw_density_spec_input(source_context, context, spec, selection))
+            if resident:
+                values.append(extract_raw_density_spec_input(source_context, context, spec, selection, resident=True))
+            else:
+                values.append(extract_raw_density_spec_input(source_context, context, spec, selection))
     except Exception as error:
         # Host extraction не исполняется за ещё не достигнутым численным отказом.
         return _PreparedRawPrefix(tuple(values), error, error.__traceback__)
     return _PreparedRawPrefix(tuple(values))
 
 
-def _prepared_attachment(compilation, density_exact_memo, *, defer_raw_errors=False):
+def _prepared_attachment(compilation, density_exact_memo, *, defer_raw_errors=False, resident=False):
     from . import compile as compiler
 
     if compilation.analysis_snapshot.surface_ir.payload_mode is not SurfacePayloadMode.FULL_HOST_SURFACE:
@@ -85,7 +88,7 @@ def _prepared_attachment(compilation, density_exact_memo, *, defer_raw_errors=Fa
     source = GeometryContext.build(replace(compilation, evaluation_geometry_binding=None), frame,
         require_evaluation_binding=False, require_certified_bound_supports=False,
         require_canonical_fan_authority=False, density_exact_memo=density_exact_memo)
-    raw = (_raw_prefix(compilation, source, context) if defer_raw_errors
+    raw = (_raw_prefix(compilation, source, context, resident and context.native_support_view is not None) if defer_raw_errors
            else _raw_inputs(compilation, source, context))
     return compilation, context, source, raw
 
@@ -115,15 +118,19 @@ def attach_density_compilation_v1(compilation, raw_frontend, *, density_exact_me
 
 
 def attach_density_compilation_batch_v1(compilation, batch_compute, *, canon_ids, limits, window_law,
-                                       density_exact_memo=None, shell_event_collector=None, ordered_work=None):
+                                       density_exact_memo=None, shell_event_collector=None, ordered_work=None, resident=False):
     """Один injected pure batch call; caps/canon/window law заданы вызывающим явно."""
-    value, context, source, prepared = _prepared_attachment(compilation, density_exact_memo, defer_raw_errors=True)
+    value, context, source, prepared = _prepared_attachment(compilation, density_exact_memo, defer_raw_errors=True, resident=resident)
     if context is None:
         return value, None
     raw = prepared.inputs
     if prepared.error is not None and not raw:
         raise prepared.error.with_traceback(prepared.traceback)
-    batch = RawDensityBatchInputV1(raw, canon_ids, limits, window_law)
+    from .density_resident_v1 import ResidentDensityBatchV1, ResidentDensitySpecInputV1
+    if any(type(item) is ResidentDensitySpecInputV1 for item in raw):
+        batch = ResidentDensityBatchV1(raw, canon_ids, limits, window_law, context, source)
+    else:
+        batch = RawDensityBatchInputV1(raw, canon_ids, limits, window_law)
     memo = {} if density_exact_memo is None else density_exact_memo.density_attempt_memo
     snapshot = DensityAttemptMemoSnapshotV1(tuple(memo.values()))
     try:

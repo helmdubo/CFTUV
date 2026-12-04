@@ -206,9 +206,10 @@ def _validate_memo_snapshot(batch, snapshot):
 def density_compute_with_memo(core, batch, snapshot, *, candidate=False):
     from cftuv_envelope.reference.density_oracle_v1 import RawDensityBatchInputV1
     from cftuv_envelope.reference.density_attempt_memo_v1 import DensityMemoBatchResultV1
+    from cftuv_envelope.reference.density_resident_v1 import ResidentDensityBatchV1
     from . import pin
 
-    if type(batch) is not RawDensityBatchInputV1:
+    if type(batch) not in (RawDensityBatchInputV1, ResidentDensityBatchV1):
         raise pin.NativePortUnsupported("density_compute requires an exact RawDensityBatchInputV1")
     if not candidate:
         if OPERATION not in pin.OPERATION_FILES:

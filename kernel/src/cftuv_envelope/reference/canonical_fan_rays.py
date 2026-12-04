@@ -117,28 +117,10 @@ def rotation_ideal(context, spec, count: int, rays):
     key = ("rotation-ideal", spec.envelope_spec_id.value, count, rays)
     cache = context.evaluation_noise_cache
     if key not in cache:
-        from .angular import _incident_normal, _interpolated_normals
+        from .angular import _corner_fan
 
         relation, sector = noise._corner_ids(context, spec)
-        incoming, _ = _incident_normal(
-            context,
-            sector.ordered_incident_chain_use_ids[0],
-            relation.source_vertex_id,
-        )
-        outgoing, _ = _incident_normal(
-            context,
-            sector.ordered_incident_chain_use_ids[-1],
-            relation.source_vertex_id,
-        )
-        cache[key] = _interpolated_normals(
-            context.metric,
-            incoming,
-            outgoing,
-            count,
-            sector.turn_orientation,
-            huber_density=True,
-            rational_rotation=rays,
-        )
+        cache[key] = _corner_fan(context, relation, sector, count, rational_rotation=rays)[2]
     return cache[key]
 
 

@@ -210,7 +210,7 @@ def verify_exact_limit_lift(
     """
 
     from .adaptive_density_fan import _covectors, _subturn_boundary
-    from .angular import _incident_normal, _interpolated_normals
+    from .angular import _corner_fan
     from .direction_binding import density_support_direction_rationality
 
     predecessor = lift.minimality_predecessor_hidden_edge_count
@@ -239,24 +239,7 @@ def verify_exact_limit_lift(
         for item in context.snapshot.angular_owner_sectors
         if item.owner_sector_id == spec.owner_sector_id
     )
-    incoming, _ = _incident_normal(
-        context,
-        sector.ordered_incident_chain_use_ids[0],
-        relation.source_vertex_id,
-    )
-    outgoing, _ = _incident_normal(
-        context,
-        sector.ordered_incident_chain_use_ids[-1],
-        relation.source_vertex_id,
-    )
-    ideal = _interpolated_normals(
-        context.metric,
-        incoming,
-        outgoing,
-        predecessor,
-        sector.turn_orientation,
-        huber_density=True,
-    )
+    ideal = _corner_fan(context, relation, sector, predecessor)[2]
     covectors = _covectors(context.metric, ideal)
     if not _subturn_boundary(
         context.metric, covectors[0], covectors[1], lift.max_subturn_q
