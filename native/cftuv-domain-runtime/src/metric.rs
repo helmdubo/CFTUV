@@ -24,14 +24,36 @@ pub fn decimal(s: &str) -> Check<Q> {
         .map_err(|_| WIRE)?;
     Ok(Q::new(n, BigInt::from(10u8).pow(tail.len() as u32)))
 }
+/// The station contract writes a finite decimal, including digits beyond binary64 display precision.
+pub fn station_decimal(value: &Q) -> Check<String> {
+    require(value >= &Q::zero(), SHAPE)?;
+    let mut text = (value.numer() / value.denom()).to_string();
+    let mut rem = value.numer() % value.denom();
+    if rem.is_zero() {
+        return Ok(text);
+    }
+    text.push('.');
+    // Request parsing admits at most 24 decimal digits. The contact bisector adds
+    // at most one decimal digit to an integer patch height.
+    for _ in 0..24 {
+        rem *= 10;
+        let digit = (&rem / value.denom()).to_u32().ok_or(SHAPE)?;
+        text.push(char::from_digit(digit, 10).ok_or(SHAPE)?);
+        rem %= value.denom();
+        if rem.is_zero() {
+            return Ok(text);
+        }
+    }
+    Err("WIDTH_OUTSIDE_SLICE_RANGE")
+}
 fn rat(v: &Value) -> Check<Q> {
     let (n, d) = (
         v["numerator"].as_i64().ok_or(WIRE)?,
         v["denominator"].as_i64().ok_or(WIRE)?,
     );
-    require(d > 0, WIRE)?;
+    require(d > 0, INVALID)?;
     let q = Q::new(n.into(), d.into());
-    require(q.denom() == &BigInt::from(d), WIRE)?;
+    require(q.denom() == &BigInt::from(d), INVALID)?;
     Ok(q)
 }
 fn exact3(v: &Value) -> Check<[Q; 3]> {
@@ -54,7 +76,11 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
     require(
         m["patch_domain_id"] == *d
             && m["source_revision"] == s["source_revision"]
-            && m["chart_orientation"] == "COORDINATE_CCW_MATCHES_OWNER_PATCH"
+            && m["planarity_certificate"]["patch_domain_id"] == *d,
+        INVALID,
+    )?;
+    require(
+        m["chart_orientation"] == "COORDINATE_CCW_MATCHES_OWNER_PATCH"
             && m["frame_selection_law"] == "CANONICAL_SOURCE_VERTEX_BASIS_V1",
         SHAPE,
     )?;
@@ -82,7 +108,7 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
     ] {
         require(
             rat(&gm[key])? == expected && rat(&inv[key])? == inverse,
-            WIRE,
+            INVALID,
         )?;
     }
     let coords = rows(m, "exact_source_vertex_coordinates");
@@ -113,7 +139,11 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
     require(
         id(&m["reference_metric_id"]) == crate::stable_id("reference-metric", &parts)
             && id(&plane["certificate_id"]) == crate::stable_id("exact-source-plane", &authority),
-        WIRE,
+        INVALID,
+    )?;
+    require(
+        set(ids(plane, "source_vertex_ids")) == set(vertices.iter().copied()),
+        INVALID,
     )?;
     require(
         plane["patch_domain_id"] == *d
@@ -121,8 +151,7 @@ pub fn validate(s: &Value, domain: &Value, vertices: &[&str], pts: &[Point]) -> 
             && plane["admission_law"] == "EXACT_SOURCE_PLANE_V1"
             && plane["reconstruction_law"] == "O_PLUS_U_A_PLUS_V_B_V1"
             && exact3(&plane["exact_plane_normal"])? == [0, 0, 1].map(integer)
-            && ids(plane, "source_vertex_ids").len() == 4
-            && set(ids(plane, "source_vertex_ids")) == set(vertices.iter().copied()),
+            && ids(plane, "source_vertex_ids").len() == 4,
         WIRE,
     )?;
     let grid = &m["grid_certificate"];

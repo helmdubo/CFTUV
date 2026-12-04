@@ -1,5 +1,6 @@
 mod admission;
 mod metric;
+mod opposed;
 mod wire;
 
 use cftuv_unfold::{unfold, UnfoldInput};
@@ -49,7 +50,16 @@ fn policies(r: &Value) -> Check<()> {
         WIRE,
     )
 }
+fn input_refusal() -> Value {
+    json!({"status":"REFUSED","stage":"compile","outcome":wire::INVALID})
+}
 fn evaluate(data: &Value, topology: &str) -> Check<Value> {
+    match evaluate_checked(data, topology) {
+        Err(wire::INVALID) => Ok(input_refusal()),
+        result => result,
+    }
+}
+fn evaluate_checked(data: &Value, topology: &str) -> Check<Value> {
     require(
         data.as_object().is_some_and(|map| {
             map.len() == 2 && map.contains_key("snapshot") && map.contains_key("request")
@@ -74,14 +84,12 @@ fn evaluate(data: &Value, topology: &str) -> Check<Value> {
         .iter()
         .any(|t| !vertex_ids.contains(wire::id(&t["source_vertex_id"])))
     {
-        return Ok(
-            json!({"status":"REFUSED","stage":"compile","outcome":"REFERENCE_INPUT_CONTRACT_INVALID"}),
-        );
+        return Ok(input_refusal());
     }
-    let strip = admission::admit(s, r)?;
+    let sources = admission::admit(s, r)?;
     let width_text = r["requested_alpha"]["value"].as_str().ok_or(WIRE)?;
     let width = metric::decimal(width_text)?;
-    let height = strip.points[3][1] - strip.points[0][1];
+    let height = sources.bottom.points[3][1] - sources.bottom.points[0][1];
     require(
         metric::strictly_inside(&width, height),
         "WIDTH_REQUIRES_BOUNDARY_EVENT",
@@ -96,7 +104,11 @@ fn evaluate(data: &Value, topology: &str) -> Check<Value> {
         uv == "UV_DIRECT_STRIP_V1",
         "DOMAIN_REQUEST_POLICY_UNSUPPORTED",
     )?;
-    emit(strip, width, topology, wire::id(&s["source_revision"]))
+    let revision = wire::id(&s["source_revision"]);
+    match sources.top {
+        None => emit(sources.bottom, width, topology, revision),
+        Some(top) => opposed::emit([sources.bottom, top], width, topology, revision),
+    }
 }
 
 fn emit(
@@ -111,6 +123,7 @@ fn emit(
     let chart_y = ratio.to_f64().ok_or(SHAPE)?;
     let chart_end = (metric::integer(1) - &ratio).to_f64().ok_or(SHAPE)?;
     let alpha = metric::binary(&width)?;
+    let rim_station = metric::station_decimal(&width)?;
     let lifted = metric::binary(&(metric::integer(y) + &width))?;
     let positions = [
         [x as f64, lifted, z as f64],
@@ -175,7 +188,7 @@ fn emit(
         vec![vec![1, 2, 3, 0]]
     };
     let faces:Vec<_>=face_rings.iter().map(|ring|{
-        let corners:Vec<_>=ring.iter().map(|&i|json!({"position":positions[i],"uv":uv[i],"s":s[i].to_string(),"r":r[i].to_string()})).collect();
+        let corners:Vec<_>=ring.iter().map(|&i|json!({"position":positions[i],"uv":uv[i],"s":s[i].to_string(),"r":if r[i]==0.0 {"0"}else{rim_station.as_str()}})).collect();
         json!({"corners":corners,"region_id":"region:0","owner_id":"claim:0","material_id":strip.material,
             "source_face_ids":[strip.face],"physical_edge_ids":[strip.edge],"chain_use_ids":[strip.use_id],"lineage_ids":lineage})
     }).collect();
@@ -234,25 +247,67 @@ mod tests {
     }
     #[test]
     fn opposed_sources_are_a_joint_problem() {
+        let cases = [
+            (
+                include_str!(
+                    "../../../tools/binary_kernel_oracle/fixtures/host_opposed_before.json"
+                ),
+                8,
+                0,
+            ),
+            (
+                include_str!("../../../tools/binary_kernel_oracle/fixtures/host_opposed_at.json"),
+                6,
+                1,
+            ),
+            (
+                include_str!(
+                    "../../../tools/binary_kernel_oracle/fixtures/host_opposed_after.json"
+                ),
+                6,
+                1,
+            ),
+        ];
+        for (raw, vertices, seams) in cases {
+            let mut data: Value = serde_json::from_str(raw).unwrap();
+            let result = evaluate(&data, SILHOUETTE).unwrap();
+            assert_eq!(
+                result["mesh"]["positions"].as_array().unwrap().len(),
+                vertices
+            );
+            assert_eq!(
+                result["mesh"]["seam_edges"].as_array().unwrap().len(),
+                seams
+            );
+            data["request"]["selected_chain_use_ids"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+            assert_eq!(evaluate(&data, SILHOUETTE).unwrap(), result);
+        }
+    }
+    #[test]
+    fn adjacent_edges_decline_joint_evaluation() {
         let mut data = fixture();
-        let extra = data["snapshot"]["chain_uses"][1]["chain_use_id"].clone();
-        data["request"]["selected_chain_use_ids"]
-            .as_array_mut()
-            .unwrap()
-            .push(extra);
+        let ring = data["snapshot"]["boundary_loops"][0]["ordered_chain_use_ids"].clone();
+        data["request"]["selected_chain_use_ids"] = json!([ring[0], ring[1]]);
         assert_eq!(evaluate(&data, TRI), Err(SHAPE));
     }
     #[test]
     fn incomplete_or_contradictory_facts_never_emit_geometry() {
+        for (path,value) in [
+            ("/request/schema_version",json!("v999")),
+            ("/snapshot/surface_ir/source_revision/value",json!("mismatch")),
+            ("/snapshot/surface_metric_descriptors/0/exact_gram_matrix/m00/numerator",json!(63)),
+            ("/snapshot/surface_metric_descriptors/0/exact_inverse_gram_matrix/m00/numerator",json!(7)),
+            ("/snapshot/surface_metric_descriptors/0/reference_metric_id/value",json!("stale")),
+            ("/snapshot/surface_metric_descriptors/0/planarity_certificate/patch_domain_id/value",json!("missing")),
+        ]{
+            let mut data=fixture();
+            *data.pointer_mut(path).unwrap()=value;
+            assert_eq!(evaluate(&data,TRI).unwrap(),input_refusal(),"{path}");
+        }
         for (path, value) in [
-            (
-                "/snapshot/surface_metric_descriptors/0/exact_inverse_gram_matrix/m00/numerator",
-                json!(2),
-            ),
-            (
-                "/snapshot/surface_metric_descriptors/0/reference_metric_id/value",
-                json!("stale"),
-            ),
             (
                 "/snapshot/surface_ir/source_faces/0/edge_cycle/0/value",
                 json!("unknown edge"),
@@ -274,6 +329,38 @@ mod tests {
         assert_eq!(
             evaluate(&data, TRI).unwrap(),
             json!({"status":"REFUSED","stage":"compile","outcome":"REFERENCE_INPUT_CONTRACT_INVALID"})
+        );
+    }
+    #[test]
+    fn declared_references_and_full_surface_capabilities_are_required() {
+        let mut samples = [fixture(), fixture(), fixture(), fixture()];
+        samples[0]["snapshot"]["surface_metric_descriptors"][0]["planarity_certificate"]
+            ["source_vertex_ids"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        samples[1]["snapshot"]["terminal_relations"][1]["terminal_relation_id"] =
+            samples[1]["snapshot"]["terminal_relations"][0]["terminal_relation_id"].clone();
+        samples[2]["snapshot"]["patch_domains"][0]["sectors"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        samples[3]["snapshot"]["analysis_capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|x| x != "AUTHORITATIVE_SURFACE_METRIC_V1");
+        for data in samples {
+            assert_eq!(evaluate(&data, TRI).unwrap(), input_refusal());
+        }
+    }
+    #[test]
+    fn rim_station_keeps_the_exact_decimal() {
+        let text = "0.058868885040283203125";
+        let mut data = fixture();
+        data["request"]["requested_alpha"]["value"] = json!(text);
+        assert_eq!(
+            evaluate(&data, TRI).unwrap()["faces"][0]["corners"][0]["r"],
+            text
         );
     }
     #[test]

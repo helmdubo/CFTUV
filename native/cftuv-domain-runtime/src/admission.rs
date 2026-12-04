@@ -14,6 +14,11 @@ pub struct Strip<'a> {
     pub points: [Point; 4],
 }
 
+pub struct RectangleSources<'a> {
+    pub bottom: Strip<'a>,
+    pub top: Option<Strip<'a>>,
+}
+
 fn index<'a>(v: &'a Value, field: &str, key: &str) -> Check<BTreeMap<&'a str, &'a Value>> {
     let xs = rows(v, field);
     let map: BTreeMap<_, _> = xs.iter().map(|x| (id(&x[key]), x)).collect();
@@ -24,12 +29,17 @@ fn rot_eq<T: Eq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && (0..a.len()).any(|i| (0..a.len()).all(|j| a[(i + j) % a.len()] == b[j]))
 }
 
-pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<Strip<'a>> {
-    let use_id = id(one(r, "selected_chain_use_ids")?);
+pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<RectangleSources<'a>> {
+    let selected = ids(r, "selected_chain_use_ids");
+    require(
+        matches!(selected.len(), 1 | 2) && set(selected.iter().copied()).len() == selected.len(),
+        SHAPE,
+    )?;
+    let mut source_by_side = BTreeMap::new();
     require(
         s["schema_version"] == "cftuv.envelope.analysis_snapshot.v1"
             && r["schema_version"] == "cftuv.envelope.decal_request.v1",
-        WIRE,
+        INVALID,
     )?;
     let needed = [
         "AUTHORITATIVE_SURFACE_METRIC_V1",
@@ -44,6 +54,22 @@ pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<Strip<'a>> {
         "TERMINAL_RELATION_V1",
         "TYPED_JUNCTION_ROUTE_TOPOLOGY_V1",
     ];
+    if s["surface_ir"]["payload_mode"] == "FULL_HOST_SURFACE" {
+        for capability in [
+            "AUTHORITATIVE_SURFACE_METRIC_V1",
+            "PHYSICAL_EDGE_TABLE_V1",
+            "BOUNDARY_CONSTRAINT_TARGET_V1",
+            "TYPED_JUNCTION_ROUTE_TOPOLOGY_V1",
+            "TERMINAL_RELATION_V1",
+        ] {
+            require(
+                rows(s, "analysis_capabilities")
+                    .iter()
+                    .any(|given| given == capability),
+                INVALID,
+            )?;
+        }
+    }
     require(
         rows(s, "analysis_capabilities").len() == needed.len()
             && set(rows(s, "analysis_capabilities")
@@ -57,6 +83,11 @@ pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<Strip<'a>> {
     let domain_id = id(&domain["patch_domain_id"]);
     let patch_id = id(&patch["patch_id"]);
     let surface = &s["surface_ir"];
+    require(
+        surface["source_revision"] == s["source_revision"]
+            && surface["schema_version"] == "cftuv.envelope.patch_surface_ir.v1",
+        INVALID,
+    )?;
     let face = one(surface, "source_faces")?;
     require(
         domain["surface_regime"] == "PLANAR"
@@ -64,8 +95,6 @@ pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<Strip<'a>> {
             && patch["shape_class"] == "MIX"
             && id(&domain["owner_patch_id"]) == patch_id
             && id(&face["patch_id"]) == patch_id
-            && surface["source_revision"] == s["source_revision"]
-            && surface["schema_version"] == "cftuv.envelope.patch_surface_ir.v1"
             && surface["payload_mode"] == "FULL_HOST_SURFACE",
         SHAPE,
     )?;
@@ -214,27 +243,43 @@ pub fn admit<'a>(s: &'a Value, r: &'a Value) -> Check<Strip<'a>> {
             _ => return Err(SHAPE),
         }
         require(pv == [ordered_v[i], ordered_v[(i + 1) % 4]], WIRE)?;
-        if *uid == use_id {
-            require(i == 0 && u["orientation"] == "A_START_TO_END", SHAPE)?;
+        if selected.contains(uid) {
+            require(
+                matches!(i, 0 | 2) && u["orientation"] == "A_START_TO_END",
+                SHAPE,
+            )?;
+            source_by_side.insert(i, *uid);
         }
         cycle_edges.push(edge);
     }
     require(rot_eq(&ordered_e, &cycle_edges), WIRE)?;
     validate_constraints(domain_id, loop_id, &constraints, &edges, &uses)?;
-    let selected = uses.get(use_id).ok_or(WIRE)?;
-    let chain = chains[id(&selected["physical_chain_id"])];
     let sectors = index(domain, "sectors", "chain_use_id")?;
-    validate_terminals(s, patch_id, domain_id, use_id, &sectors, &uses, &chains)?;
-    Ok(Strip {
-        domain: domain_id,
-        request: id(&r["decal_request_id"]),
-        material: id(&r["material_policy_id"]),
-        use_id,
-        edge: ordered_e[0],
-        face: id(&face["face_id"]),
-        lineage: ids(chain, "source_lineage"),
-        points,
-    })
+    validate_terminals(s, patch_id, domain_id, &sectors, &uses, &chains)?;
+    require(selected.iter().all(|uid| sectors.contains_key(uid)), SHAPE)?;
+    // The execution unit remains the entire domain. Presence of the second source
+    // changes the ownership problem before any region is materialized.
+    let source = |side: usize| -> Check<Strip<'a>> {
+        let use_id = *source_by_side.get(&side).ok_or(SHAPE)?;
+        let chain = chains[id(&uses[use_id]["physical_chain_id"])];
+        Ok(Strip {
+            domain: domain_id,
+            request: id(&r["decal_request_id"]),
+            material: id(&r["material_policy_id"]),
+            use_id,
+            edge: ordered_e[side],
+            face: id(&face["face_id"]),
+            lineage: ids(chain, "source_lineage"),
+            points,
+        })
+    };
+    let bottom = source(0)?;
+    let top = if selected.len() == 2 {
+        Some(source(2)?)
+    } else {
+        None
+    };
+    Ok(RectangleSources { bottom, top })
 }
 
 fn validate_constraints(
@@ -297,12 +342,10 @@ fn validate_terminals(
     s: &Value,
     patch: &str,
     domain: &str,
-    selected: &str,
     sectors: &BTreeMap<&str, &Value>,
     uses: &BTreeMap<&str, &Value>,
     chains: &BTreeMap<&str, &Value>,
 ) -> Check<()> {
-    require(sectors.contains_key(selected), SHAPE)?;
     let mut sector_ids = BTreeSet::new();
     for (uid, sector) in sectors {
         require(
@@ -316,11 +359,11 @@ fn validate_terminals(
             SHAPE,
         )?;
     }
-    let terminals = index(s, "terminal_relations", "terminal_relation_id")?;
+    let terminals = index(s, "terminal_relations", "terminal_relation_id").map_err(|_| INVALID)?;
     let mut ends = BTreeSet::new();
     for t in terminals.values() {
         let uid = id(&t["chain_use_id"]);
-        let sector = sectors.get(uid).ok_or(SHAPE)?;
+        let sector = sectors.get(uid).ok_or(INVALID)?;
         let c = chains[id(&uses[uid]["physical_chain_id"])];
         let pv = ids(c, "ordered_source_vertex_ids");
         let part = match t["endpoint_role"].as_str() {

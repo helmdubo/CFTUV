@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub type Check<T> = Result<T, &'static str>;
+pub const INVALID: &str = "REFERENCE_INPUT_CONTRACT_INVALID";
 pub const WIRE: &str = "DOMAIN_INPUT_CONTRACT_UNSUPPORTED";
 pub const SHAPE: &str = "PLANAR_SINGLE_STRAIGHT_DOMAIN_UNSUPPORTED";
 pub fn require(test: bool, reason: &'static str) -> Check<()> {
