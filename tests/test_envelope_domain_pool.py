@@ -1162,7 +1162,8 @@ def test_a_killed_worker_costs_one_task_and_the_pool_respawns_it():
         pool.close()
 
 
-def test_a_ready_worker_imports_no_kernel_module_for_its_first_domain():
+@pytest.mark.parametrize("backend", ["PYTHON", "NATIVE"])
+def test_a_ready_worker_imports_no_kernel_module_for_its_first_domain(backend):
     """До «готов» воркер поднимает всё ядро очереди; первый домен ничего не ждёт.
 
     Пакет `wavefront` ленив, а домен берёт `symbolic_*`, `superlevel_*` и
@@ -1188,13 +1189,17 @@ def test_a_ready_worker_imports_no_kernel_module_for_its_first_domain():
             "print('LATE', late)",
         )
     )
-    environment = dict(os.environ)
-    environment["PYTHONPATH"] = os.pathsep.join(
-        (str(KERNEL_SRC.parents[1]), str(KERNEL_SRC))
-    )
+    from dataclasses import replace
+
+    paths = [str(KERNEL_SRC.parents[1]), str(KERNEL_SRC)]
+    if backend == "NATIVE":
+        native = pytest.importorskip("cftuv_native")
+        paths.insert(0, str(Path(native.__file__).resolve().parents[1]))
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+    environment.pop("CFTUV_DOMAIN_TOPOLOGY_BACKEND", None)
     completed = subprocess.run(
         [sys.executable, "-c", script],
-        input=encode_frame(_field_task()),
+        input=encode_frame(replace(_field_task(), backend=backend)),
         capture_output=True,
         env=environment,
         timeout=300,
