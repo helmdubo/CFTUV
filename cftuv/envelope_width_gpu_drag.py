@@ -307,6 +307,7 @@ def install(decal, arrays: dict, base_width: float, model) -> GpuRigV1:
         items = group.interface.items_tree
         width_id, base_id = items[WIDTH_SOCKET].identifier, items[BASE_SOCKET].identifier
         modifier[base_id] = float(base_width)
+        modifier.show_viewport = True
     except GpuDragError:
         raise
     except Exception as exc:  # noqa: BLE001 - отказ узлов назван, кадр пишет Python
@@ -322,7 +323,16 @@ def current(rig: GpuRigV1 | None, decal, model) -> bool:
     if int(decal.as_pointer()) != rig.object_pointer or int(decal.data.as_pointer()) != rig.mesh_pointer:
         return False
     modifier = decal.modifiers.get(MODIFIER_NAME)
-    return modifier is not None and modifier.type == "NODES" and modifier.node_group is not None and decal.data.attributes.get(SLOPE) is not None
+    return modifier is not None and modifier.show_viewport and modifier.type == "NODES" and modifier.node_group is not None and decal.data.attributes.get(SLOPE) is not None
+
+
+def show_exact_base(decal) -> bool:
+    """Bypass the transient preview modifier while the exact mesh is on screen."""
+    modifier = decal.modifiers.get(MODIFIER_NAME)
+    if modifier is None or not modifier.show_viewport:
+        return False
+    modifier.show_viewport = False
+    return True
 
 
 def set_width(rig: GpuRigV1, decal, width: float) -> None:

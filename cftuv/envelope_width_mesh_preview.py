@@ -868,7 +868,7 @@ def gpu_drag_active(controller) -> bool:
 def _gpu_frame(controller, model, decal, width: float):
     """Кадр модели узлами Blender (GPU_AFFINE_DRAG_V1): исходы кадра (`frame_summary`), а позиции и UV считает depsgraph из атрибутов модели и числа в сокете «Width».
 
-    Узлы ставятся (атрибуты модели в меш, модификатор на объект) один раз на модель: на первом кадре перетаскивания и после каждого точного такта (новая модель). Меш должен держать
+    Узлы ставятся (атрибуты модели в меш, модификатор на объект) один раз на модель: на первом кадре движения этой модели. Меш должен держать
     геометрию базы модели; держит кадр модели (его писал Python до перетаскивания) - база ложится точной записью (`lay_exact_now`). Возвращает кадр, `None` (узлы отказали по имени:
     остаток перетаскивания пишет Python, как без настройки) либо `False` (меш не принял базу: модель снята с именем причины).
     """
@@ -906,19 +906,20 @@ def _gpu_frame(controller, model, decal, width: float):
 
 
 def _gpu_after_exact(controller, decal) -> None:
-    """Точный образец лёг в меш, пока стоят узлы прежней модели: узлы ставятся для новой модели на ширине самого образца (сдвиг ноль - меш, как его записали), иначе прежние наклоны
-    сдвинули бы новую базу второй раз. Модели нет - узлы сняты (`GPU_DRAG_REMOVED_ON_MODEL_DROP`). Кадр к курсору, если он следует, двигает уже новые узлы."""
-
+    """Show the exact mesh immediately. The next pointer frame installs its slopes."""
     if getattr(controller, "width_gpu_rig", None) is None:
         return
-    from .envelope_width_gpu_drag import REMOVED_ON_MODEL_DROP
+    from . import envelope_width_gpu_drag as gpu
 
     if not gpu_drag_active(controller) or not ensure_model(controller):
-        retire_gpu(controller, REMOVED_ON_MODEL_DROP)
+        retire_gpu(controller, gpu.REMOVED_ON_MODEL_DROP)
         return
-    model = controller.width_model
-    if _gpu_frame(controller, model, decal, model.base_alpha):
-        controller.width_mesh_owner.note_own_write()
+    try:
+        if gpu.show_exact_base(decal):
+            controller.width_mesh_owner.note_own_write()
+    except (ReferenceError, RuntimeError, TypeError) as exc:
+        log_of(controller).refuse(f"{gpu.REFUSED}:BYPASS:{type(exc).__name__}")
+        retire_gpu(controller, gpu.REMOVED_ON_FAILURE)
 
 
 def _rig_object(rig):

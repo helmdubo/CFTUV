@@ -164,7 +164,7 @@ def measure_cost(session, args, controller, report) -> None:
 
 
 def prove_ticks(session, controller, decal, report, count: int = 3) -> None:
-    """Exact drag ticks laid while the nodes stand: after each one the evaluated mesh is the tick itself (the nodes were set again at zero shift), and a frame after it is the NEW model's frame."""
+    """Exact drag ticks laid while the nodes stand: after each one the evaluated mesh is the tick itself (the preview modifier is bypassed), and a frame after it is the NEW model's frame."""
 
     import numpy as np
 

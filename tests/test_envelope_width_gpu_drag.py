@@ -188,15 +188,27 @@ def test_a_dropped_model_takes_its_nodes_with_it(monkeypatch):
     assert world.rig.removed == ["decal"] and preview.log_of(world.controller).gpu_removed == {gpu.REMOVED_ON_MODEL_DROP: 1}
 
 
-def test_an_exact_sample_laid_under_the_nodes_reinstalls_them_at_zero_shift_or_removes_them_without_a_model(monkeypatch):
-    """Прежние наклоны поверх новой базы сдвинули бы её второй раз: после точной записи узлы ставятся для новой модели на ширине образца (сдвиг ноль)."""
+def test_repeated_exact_samples_keep_the_modifier_bypassed():
+    modifier = SimpleNamespace(show_viewport=True)
+    decal = SimpleNamespace(modifiers={gpu.MODIFIER_NAME: modifier})
+    assert gpu.show_exact_base(decal)
+    assert not modifier.show_viewport
+    assert not gpu.show_exact_base(decal)
 
+
+def test_exact_samples_bypass_the_gpu_until_the_pointer_moves(monkeypatch):
     world = _gpu_world(monkeypatch)
     controller = world.controller
+    bypass = []
+    monkeypatch.setattr(gpu, "show_exact_base", lambda decal: bypass.append(decal) or True)
     preview.preview_mesh_now(controller, 0.27)
-    controller.width_model = pm.build_model(world.base)  # точный такт: новая модель
-    preview._gpu_after_exact(controller, world.decal)
-    assert len(world.rig.installs) == 2 and world.rig.installs[-1][2] is controller.width_model and world.rig.widths[-1] == world.base.alpha
+    for _ in range(2):
+        controller.width_model = pm.build_model(world.base)
+        preview._gpu_after_exact(controller, world.decal)
+    assert bypass == [world.decal, world.decal]
+    assert len(world.rig.installs) == 1 and world.rig.widths == [0.27]
+    preview.preview_mesh_now(controller, 0.26)
+    assert world.rig.installs[-1][2] is controller.width_model and world.rig.widths == [0.27, 0.26]
     controller.width_model = None
     controller.width_model_refusal = pm.PreviewRefusalV1("TEST")
     preview._gpu_after_exact(controller, world.decal)
