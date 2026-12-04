@@ -10,10 +10,13 @@ _MAX_COLD_REPLY = 32 * 1024 * 1024
 
 def native_codec():
     try:
-        from cftuv_envelope.backend import native_cold_reply_codec
+        from cftuv_envelope.backend import _native
     except ImportError:
         return None
-    return native_cold_reply_codec()
+    module, _detail = _native()
+    pack = getattr(module, "pack_cold_reply_v1", None)
+    unpack = getattr(module, "unpack_cold_reply_v1", None)
+    return (pack, unpack) if callable(pack) and callable(unpack) else None
 
 
 def _unpack_cold_reply(size, compressed, checksum):
