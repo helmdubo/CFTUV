@@ -429,7 +429,13 @@ def _canonical_subturn_fan_or_source(
         None,
     )
     noise_record = noise_record_for(context, spec)
-    if _density_ideal_is_subturn_feasible(context.metric, source_ideal, q):
+    from .binding_reasons_native import principal_subturn_feasible
+
+    # The same predicate on the same principal fan, decided by Rust on the resident chart when it can (it yields with `None`).
+    feasible = principal_subturn_feasible(context, relation, sector, spec.resolved_hidden_edge_count, q)
+    if feasible is None:
+        feasible = _density_ideal_is_subturn_feasible(context.metric, source_ideal, q)
+    if feasible:
         # Сырой веер держит гарантию — власти канонического подшага здесь быть
         # не может. Запись при живом старом законе и есть подделка.
         if authority is not None:
@@ -973,6 +979,10 @@ def verify_evaluation_direction_binding_reasons(
         require_evaluation_binding=False,
         density_exact_memo=context.metric._density_exact_memo,
     )
+    # EVALUATION_BINDING_REASONS_NATIVE_V1: Rust certifies a spec on both resident charts or yields it to the reference below.
+    from .binding_reasons_native import native_binding_reasons
+
+    native = native_binding_reasons(context, source_context)
     for spec in context.compilation.envelope_specs:
         if not isinstance(spec, AngularEnvelopeSpec):
             continue
@@ -984,6 +994,10 @@ def verify_evaluation_direction_binding_reasons(
             _,
             ideal,
         ) = _ideal_angular_support_data(context, spec)
+        if native is not None and native.certified(spec, hidden_by_ordinal):
+            # The count law, the source fan and the reasons are certified; the rays law is the reference's own, in its order.
+            _verify_canonical_fan_rays_law(context, spec)
+            continue
         _verify_evaluation_binding_reasons(
             context,
             source_context,

@@ -312,3 +312,47 @@ fn density_batch_owns_both_charts_and_cannot_receive_a_second_coordinate_authori
         Some("angular anchor is not a unique raw chain endpoint")
     );
 }
+
+#[test]
+fn binding_reasons_certify_or_yield_by_name_on_both_resident_charts() {
+    let owner = geometry(corner(), frame("1"))
+        .prepare_supports(&wire(&facts()))
+        .unwrap();
+    let ask = |packet: Value| read(owner.binding_reasons(&wire(&packet)).unwrap());
+    let spec = |count: i32, reasons: Value| {
+        json!({"first":"u","last":"v","anchor":"b","orientation":1,"count":count,"q":4,
+            "source_authority":false,"source_restoration":false,"bound_canonical":null,"count_law":null,"reasons":reasons})
+    };
+    // H = 2: no canonical authority and the reasons say nothing; every ray is decided on both charts.
+    let plain = ask(spec(2, json!({"kind":"plain","bound":[]})));
+    assert!(matches!(plain["outcome"].as_str(), Some("CERTIFIED") | Some("DEFER")), "{plain}");
+    let probe = ask(spec(2, json!({"kind":"adaptive","reasons":[null, null]})));
+    let rays = &probe["rays"];
+    assert_eq!(rays["source"].as_array().unwrap().len(), 2, "{probe}");
+    assert_eq!(rays["bound"].as_array().unwrap().len(), 2, "{probe}");
+    // A reason that contradicts the verdict of a decided ray is yielded to the reference, never certified.
+    let source_rational = rays["source"][0] == "RATIONAL";
+    let forged = if source_rational { json!(["SOURCE_DIRECTION_IRRATIONAL", null]) } else { json!([null, null]) };
+    let refused = ask(spec(2, json!({"kind":"adaptive","reasons":forged})));
+    assert_eq!(refused["outcome"], "DEFER", "{refused}");
+    // A canonical authority on the source fan is the reference's to refuse.
+    let mut authority = spec(1, json!({"kind":"canonical_rays"}));
+    authority["source_authority"] = json!(true);
+    assert_eq!(ask(authority)["why"], "SOURCE_CANONICAL_AUTHORITY");
+    // A fan the chart cannot build is yielded with the stage that failed.
+    let mut wrong = spec(1, json!({"kind":"canonical_rays"}));
+    wrong["anchor"] = json!("z");
+    assert_eq!(ask(wrong)["why"], "SOURCE_FAN_REFUSED");
+    // The count law outside q = 3, 4, 6 is not read here.
+    let mut law = spec(1, json!({"kind":"canonical_rays"}));
+    law["q"] = json!(5);
+    law["count_law"] = json!({"canonical":["2","5"],"count":1});
+    assert_eq!(ask(law)["why"], "COUNT_LAW_OUTSIDE_THE_SQUARE_ROOT_FIELD");
+    assert!(owner.binding_reasons(b"{}").is_err());
+    // The principal subturn predicate agrees with the verdict reported for the source chart.
+    let feasible = owner.subturn_feasible("u", "v", "b", true, 2, 1, 4);
+    if let Some(value) = probe["rays"]["source_feasible"].as_bool() {
+        assert_eq!(feasible, Some(value));
+    }
+    assert_eq!(owner.subturn_feasible("u", "v", "z", true, 2, 1, 4), None);
+}

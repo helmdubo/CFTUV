@@ -21,20 +21,31 @@ fn sign(x: &Rat) -> i8 {
 }
 
 #[derive(Serialize)]
-struct AngularFan<'a> {
+pub(super) struct AngularFan<'a> {
     outcome: &'static str,
-    mode: &'static str,
+    pub(super) mode: &'static str,
     orientation: i8,
     support_ids: [&'a str; 2],
-    incoming: &'a Unit,
+    pub(super) incoming: &'a Unit,
     outgoing: &'a Unit,
     incoming_tangent_squared: Option<WireRatio>,
     outgoing_tangent_squared: Option<WireRatio>,
-    left: Option<Unit>,
+    pub(super) left: Option<Unit>,
     left_unit_norm_squared: Option<WireRatio>,
-    dot_sign: i8,
+    pub(super) dot_sign: i8,
     cosine_squared: Option<WireRatio>,
     turns: Vec<WireRatio>,
+    /// The exact values behind the wires, read by the binding-reason check (`reasons.rs`).
+    #[serde(skip)]
+    pub(super) exact: FanExact,
+}
+
+/// `cos^2` of the principal turn, the turn fraction of each hidden ray and `|left|^2 / |incoming|^2` (`det G`).
+#[derive(Default)]
+pub(super) struct FanExact {
+    pub(super) cosine_squared: Option<Rat>,
+    pub(super) turns: Vec<Rat>,
+    pub(super) left_ratio: Option<Rat>,
 }
 
 impl PreparedSupports {
@@ -65,7 +76,29 @@ impl PreparedSupports {
         canonical: Option<(&str, &str)>,
         rays: Option<&[(i64, i64)]>,
     ) -> std::result::Result<Vec<u8>, String> {
-        let calculate = || -> Result<AngularFan<'_>> {
+        let fan = self.fan(first_use, last_use, anchor, source, count, orientation, canonical, rays);
+        let bytes = match fan {
+            Ok(fan) => serde_json::to_vec(&fan),
+            Err(e) => {
+                serde_json::to_vec(&json!({"outcome":"REFUSED","code":e.outcome,"detail":e.detail}))
+            }
+        };
+        bytes.map_err(|e| e.to_string())
+    }
+
+    /// The fan of `angular_fan`, exact values kept: one computation for the wire and for the binding-reason check.
+    pub(super) fn fan(
+        &self,
+        first_use: &str,
+        last_use: &str,
+        anchor: &str,
+        source: bool,
+        count: i32,
+        orientation: i8,
+        canonical: Option<(&str, &str)>,
+        rays: Option<&[(i64, i64)]>,
+    ) -> Result<AngularFan<'_>> {
+        {
             let (_, binding) = self.geometry.support_inputs().map_err(invalid)?;
             let a = self.endpoint(first_use, source, anchor)?;
             let b = self.endpoint(last_use, source, anchor)?;
@@ -119,6 +152,7 @@ impl PreparedSupports {
                 dot_sign: 0,
                 cosine_squared: None,
                 turns: Vec::new(),
+                exact: FanExact::default(),
             };
             if count == 0 {
                 return Ok(fan);
@@ -134,6 +168,7 @@ impl PreparedSupports {
             }
             fan.dot_sign = sign(&cosine);
             fan.cosine_squared = Some(wire(&c2));
+            fan.exact.cosine_squared = Some(c2);
             let [cx, cy] = covector(g, x);
             let left = if self.facts.orientation_sign > 0 {
                 [-cy, cx]
@@ -147,7 +182,9 @@ impl PreparedSupports {
                 ));
             }
             let left = self.unit(g, &left)?;
-            fan.left_unit_norm_squared = Some(wire(&(&left.squared / &a.normal.squared)));
+            let left_ratio = &left.squared / &a.normal.squared;
+            fan.left_unit_norm_squared = Some(wire(&left_ratio));
+            fan.exact.left_ratio = Some(left_ratio);
             fan.left = Some(left);
             fan.turns = if let Some(table) = rays {
                 table
@@ -156,18 +193,12 @@ impl PreparedSupports {
                     .collect()
             } else {
                 let turn = canonical.unwrap_or_else(Rat::one);
-                (1..=count)
-                    .map(|ordinal| wire(&(Rat::new(ordinal.into(), (count + 1).into()) * &turn)))
-                    .collect()
+                fan.exact.turns = (1..=count)
+                    .map(|ordinal| Rat::new(ordinal.into(), (count + 1).into()) * &turn)
+                    .collect();
+                fan.exact.turns.iter().map(wire).collect()
             };
             Ok(fan)
-        };
-        let bytes = match calculate() {
-            Ok(fan) => serde_json::to_vec(&fan),
-            Err(e) => {
-                serde_json::to_vec(&json!({"outcome":"REFUSED","code":e.outcome,"detail":e.detail}))
-            }
-        };
-        bytes.map_err(|e| e.to_string())
+        }
     }
 }

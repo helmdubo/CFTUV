@@ -175,6 +175,33 @@ impl OwnedSupports {
         Ok(PyBytes::new(py, &bytes))
     }
 
+    /// One angular spec's binding reasons on both resident charts: `CERTIFIED`, or `DEFER` with the reason the frozen
+    /// reference must decide it (EVALUATION_BINDING_REASONS_NATIVE_V1).
+    pub fn binding_reasons<'py>(&self, py: Python<'py>, facts: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.prepared.binding_reasons(facts))
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// `_density_ideal_is_subturn_feasible` of one chart's principal fan, or `None` when the reference must decide it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn subturn_feasible(
+        &self,
+        py: Python<'_>,
+        first_use: &str,
+        last_use: &str,
+        anchor: &str,
+        source: bool,
+        count: i32,
+        orientation: i8,
+        q: u8,
+    ) -> PyResult<Option<bool>> {
+        check_process(self.pid)?;
+        Ok(py.detach(|| self.prepared.subturn_feasible(first_use, last_use, anchor, source, count, orientation, q)))
+    }
+
     pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
         check_process(self.pid)?;
         let domain = py

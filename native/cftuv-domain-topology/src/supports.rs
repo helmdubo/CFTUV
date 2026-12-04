@@ -2,6 +2,8 @@
 mod density;
 pub use density::DensityCorner;
 mod fan;
+mod reasons;
+pub use reasons::{pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, Ray};
 use crate::{
     binding::Binding,
     chart::{ratio, Chart},
