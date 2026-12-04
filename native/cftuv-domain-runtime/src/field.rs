@@ -119,7 +119,34 @@ impl FieldFrame {
             }))
         }))
     }
-    fn mesh(&self, width: &Q) -> Check<FieldMesh> {
+    fn partition(&self, width: &Q) -> Check<(Q, [usize; 8])> {
+        let [a, b, _, _] = &self.lengths_squared;
+        let shortest = a.min(b);
+        let four_width_squared = width * width * integer(4);
+        if four_width_squared < *shortest {
+            return Ok((width.clone(), from_fn(|i| i)));
+        }
+        // A single common ridge joins the tips of the narrower ends. A square
+        // reaches its common point in one event. Compute the equality classes
+        // from exact side lengths before projecting any vertex to binary64.
+        let short_length = &self.length_midpoints[if a <= b { 0 } else { 1 }];
+        require(
+            short_length * short_length == *shortest,
+            "IRRATIONAL_PERIMETER_CONTACT_DEPTH_UNSUPPORTED",
+        )?;
+        let inner = match a.cmp(b) {
+            std::cmp::Ordering::Less => [4, 4, 5, 5],
+            std::cmp::Ordering::Greater => [4, 5, 5, 4],
+            std::cmp::Ordering::Equal => [4, 4, 4, 4],
+        };
+        Ok((
+            short_length / integer(2),
+            [0, 1, 2, 3, inner[0], inner[1], inner[2], inner[3]],
+        ))
+    }
+    fn mesh(&self, requested: &Q) -> Check<FieldMesh> {
+        let (depth, corner_ids) = self.partition(requested)?;
+        let width = &depth;
         let inset = self.inset(&self.snapped, width)?;
         let inner_chart = self.inset(&self.chart, width)?;
         let mut positions = [[0.; 3]; 8];
@@ -133,17 +160,29 @@ impl FieldFrame {
         }
         chart[4..].copy_from_slice(&inner_chart);
         use cftuv_silhouette::source_lift::{lift_source_vertices, LiftInput, Placed};
-        let canonical_triangles = (0..4)
-            .flat_map(|i| {
-                let j = (i + 1) % 4;
-                [vec![4 + i, i, j], vec![j, 4 + j, 4 + i]]
-            })
-            .collect();
+        let mut compact = Vec::new();
+        for (i, v) in corner_ids.iter().enumerate() {
+            if *v == compact.len() {
+                compact.push(lattice_positions[i]);
+            } else {
+                require(compact.get(*v) == Some(&lattice_positions[i]), SHAPE)?;
+            }
+        }
+        let mut canonical_triangles = Vec::new();
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let (p, q) = (corner_ids[4 + i], corner_ids[4 + j]);
+            canonical_triangles.push(vec![p, i, j]);
+            if p != q {
+                canonical_triangles.push(vec![j, q, p]);
+            }
+        }
+        let count = compact.len();
         let lifted = lift_source_vertices(&LiftInput {
-            positions: lattice_positions.to_vec(),
-            source: (0..8).map(|i| i < 4).collect(),
-            node: (0..8).map(|i| i >= 4).collect(),
-            host: (0..8).map(|i| self.source.get(i).copied()).collect(),
+            positions: compact,
+            source: (0..count).map(|i| i < 4).collect(),
+            node: (0..count).map(|i| i >= 4).collect(),
+            host: (0..count).map(|i| self.source.get(i).copied()).collect(),
             triangles: canonical_triangles,
             step: Some(
                 cftuv_core::rat::Rat::new(1.into(), self.source_scale.into())
@@ -155,16 +194,16 @@ impl FieldFrame {
             lifted.kept == 0 && lifted.followed == 0,
             "HOST_LIFT_REQUIRES_ORIENTATION_SETTLE",
         )?;
-        for (i, placement) in lifted.placed.into_iter().enumerate() {
-            positions[i] = match placement {
+        for (i, vertex) in corner_ids.iter().enumerate() {
+            positions[i] = match lifted.placed[*vertex] {
                 Placed::Lift => lattice_positions[i],
-                Placed::Host => *self.source.get(i).ok_or(INVALID)?,
+                Placed::Host => *self.source.get(*vertex).ok_or(INVALID)?,
                 Placed::Followed(point) => point,
             }
         }
         Ok(FieldMesh {
-            corner_ids: from_fn(|i| i),
-            depth: width.clone(),
+            corner_ids,
+            depth,
             positions,
             lattice_positions,
             chart,
@@ -176,16 +215,7 @@ impl FieldFrame {
 }
 impl FieldDomain {
     pub fn check_width(&self, width: &Q) -> Check<()> {
-        let span_squared = width * width * integer(4);
-        require(
-            width > &Q::zero()
-                && self
-                    .frame
-                    .lengths_squared
-                    .iter()
-                    .all(|side| &span_squared < side),
-            "WIDTH_REQUIRES_BOUNDARY_EVENT",
-        )
+        require(width > &Q::zero(), "WIDTH_REQUIRES_BOUNDARY_EVENT")
     }
     pub fn materialize(&self, width: &Q, topology: &str) -> Check<Value> {
         self.check_width(width)?;
@@ -226,17 +256,41 @@ mod tests {
             );
             assert_eq!(mesh["seam_edges"].as_array().unwrap().len(), 4);
         }
-        let cap = metric::decimal("0.5").unwrap();
-        assert_eq!(
-            field.check_width(&cap),
-            Err("WIDTH_REQUIRES_BOUNDARY_EVENT")
-        );
-        assert!(field
-            .check_width(&metric::decimal("0.499999").unwrap())
-            .is_ok());
+        let half = metric::decimal("0.5").unwrap();
+        let lower = field
+            .frame
+            .mesh(&metric::decimal("0.499999").unwrap())
+            .unwrap();
+        let at = field.frame.mesh(&half).unwrap();
+        let above = field.frame.mesh(&metric::decimal("0.75").unwrap()).unwrap();
+        assert_eq!(lower.corner_ids, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(at.depth, half);
+        assert_eq!(at.corner_ids, above.corner_ids);
+        assert_eq!(at.positions, above.positions);
+        assert_eq!(*at.corner_ids.iter().max().unwrap(), 5);
     }
     fn admit_test(w: &Value) -> FieldDomain {
         crate::field_admit::admit(&w["snapshot"], &w["request"]).unwrap()
+    }
+    #[test]
+    fn the_common_ridge_saturates_geometry_but_not_uv_policy_or_width_identity() {
+        let mut w = wire();
+        let mut meshes = Vec::new();
+        for (width, vertices, faces, seams) in
+            [("0.49", 8, 8, 4), ("0.5", 6, 6, 5), ("0.75", 6, 6, 5)]
+        {
+            w["request"]["requested_alpha"]["value"] = json!(width);
+            let a = evaluate(&w, TRI).unwrap();
+            assert_eq!(a["status"], "EXACT");
+            let m = &a["mesh"];
+            assert_eq!(m["positions"].as_array().unwrap().len(), vertices);
+            assert_eq!(m["faces"].as_array().unwrap().len(), faces);
+            assert_eq!(m["seam_edges"].as_array().unwrap().len(), seams);
+            meshes.push(m.clone());
+        }
+        assert_eq!(meshes[1]["positions"], meshes[2]["positions"]);
+        assert_eq!(meshes[1]["seam_edges"], meshes[2]["seam_edges"]);
+        assert_ne!(meshes[1]["uvs"], meshes[2]["uvs"]);
     }
     #[test]
     fn unordered_facts_do_not_relabel_or_move_a_perimeter_owner() {
