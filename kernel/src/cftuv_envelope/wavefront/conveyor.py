@@ -1148,6 +1148,7 @@ def _prepare_region(
     owner = getattr(region, "native_region_owner", None)
     native = None
     face_operand = None
+    native_faces = owner is not None and backend.active_skeleton_backend() is backend.KernelBackendV1.NATIVE
     if owner is not None and not (creeping_walls or hole_channels):
         native = native_region_bridge(owner, reading, lattice, binding_residual, clock)
     if native is None:
@@ -1160,11 +1161,12 @@ def _prepare_region(
             return None, issue
         polygon = report.polygon
         region_id = region.region_id
-        if owner is not None and polygon is not None:
+        if native_faces and polygon is not None:
             face_operand = retry_face_operand(owner, report, clock)
     else:
-        face_operand = native.handle
-        polygon = face_operand
+        polygon = native.handle
+        if native_faces:
+            face_operand = polygon
         region_id = region.native_region_id
 
     if face_operand is not None:
@@ -1175,8 +1177,7 @@ def _prepare_region(
         skeleton = backend.skeleton_compute(
             face_operand if face_operand is not None else polygon,
             work_budget=work_budget, dense_hydration=dense_hydration,
-            reference_polygon=(lambda: native.report.polygon if native is not None else report.polygon)
-            if face_operand is not None else None,
+            reference_polygon=lambda: native.report.polygon if native is not None else polygon,
         )
         clock.add("SKELETON", started)
     if native is not None:
