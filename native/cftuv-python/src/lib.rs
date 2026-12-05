@@ -1077,6 +1077,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(angular::angular_patch, module)?)?;
     module.add_function(wrap_pyfunction!(density::density_compute, module)?)?;
     module.add_function(wrap_pyfunction!(density::density_compute_with_memo, module)?)?;
+    module.add_function(wrap_pyfunction!(density::density_last_timings, module)?)?;
     module.add_function(wrap_pyfunction!(clip_seams::clip_seam_run, module)?)?;
     module.add_function(wrap_pyfunction!(clip_seams::clip_seam_table, module)?)?;
     module.add_function(wrap_pyfunction!(skeleton_seams::skeleton_seam_run, module)?)?;

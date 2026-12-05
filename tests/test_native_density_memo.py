@@ -68,6 +68,18 @@ def test_cross_backend_receipts_and_all_observable_facts_roundtrip(native, q, se
         assert warm.delta == empty
 
 
+def test_the_last_density_call_names_its_decode_compute_and_encode_time(native):
+    """`_core.density_last_timings()`: (decode, compute, encode) nanoseconds of the last successful call, the split that answered whether the
+    Density wire is worth packing (cover008: 0.041 / 2.241 / 0.053 s of 2.34 s)."""
+
+    timings = getattr(native._core, "density_last_timings", None)
+    if timings is None:
+        pytest.skip("the wheel has no Density timing diagnostic")
+    _call(native, _batch((_raw(),), search=1), memo.DensityAttemptMemoSnapshotV1())
+    decode, compute, encode = timings()
+    assert min(decode, compute, encode) >= 0 and compute > 0
+
+
 def test_metric_alias_failed_narrow_prices_are_replayed_once_per_batch(native, monkeypatch):
     batch = _batch((_raw(),), search=1)
     cold = _call(native, batch, memo.DensityAttemptMemoSnapshotV1())
