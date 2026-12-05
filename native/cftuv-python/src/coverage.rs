@@ -39,7 +39,7 @@ use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 
 use crate::memlog::{apply_log, insort, Tables};
-use crate::pyobj::{self, alloc, int_from_ibig, int_from_ubig, note_attr_build, refuse, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, Raw, SlotMode};
+use crate::pyobj::{self, alloc, fresh_sqrt_sum_to_py, int_from_ibig, int_from_ubig, note_attr_build, refuse, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, Raw, SlotMode};
 use crate::refusal::{is_native_only, Forced};
 
 /// Partitions kept converted per session.
@@ -605,7 +605,14 @@ fn template_face_to_py<'py>(py: Python<'py>, pool: &Pool, face: &TemplateFace) -
                             Some((low, high)) => PyTuple::new(py, [low, high])?,
                             None => PyTuple::empty(py),
                         };
-                        let parts = [sqrt_sum_to_py(py, pool, &cut.base.0)?, sqrt_sum_to_py(py, pool, &cut.base.1)?, sqrt_sum_to_py(py, pool, &cut.slope.0)?, sqrt_sum_to_py(py, pool, &cut.slope.1)?, limits.into_any()];
+                        // a fresh object per part, zeros included, as the oracle's arithmetic builds them: the reach of a cut point is found by `id(slope_x)`
+                        let parts = [
+                            fresh_sqrt_sum_to_py(py, pool, &cut.base.0)?,
+                            fresh_sqrt_sum_to_py(py, pool, &cut.base.1)?,
+                            fresh_sqrt_sum_to_py(py, pool, &cut.slope.0)?,
+                            fresh_sqrt_sum_to_py(py, pool, &cut.slope.1)?,
+                            limits.into_any(),
+                        ];
                         PyTuple::new(py, parts)?.into_any()
                     }
                 });
