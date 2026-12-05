@@ -369,6 +369,37 @@ def serialize_public_methods(cls):
     return cls
 
 
+#: TEMPLATE_RECORD_NATIVE_V1: the functions the recorder of `cftuv-core/src/coverage_template.rs` mirrors, in files the coverage pin does not hold whole
+#: (`coverage_template.py` carries the glue of the native recorder too, `_cpython311.py` is the clip pin's), by the sha256 of their source (CRLF as LF).
+TEMPLATE_RECORD_FUNCTIONS = (
+    ("wavefront.coverage_template", "build_template", "d4cfa3d725e0719518618d627c129c1411e31db4e4c3bf7938c18fc00724c2ec"),
+    ("wavefront.coverage_template", "_face_template", "68eb4c2ea6272f53bc5c377d9268ff7b92bb88fa3720f5c976483b3f4f34b43e"),
+    ("wavefront.coverage_template", "_approximate", "4703a95e3a29a3c379d96547147ab9f1d660ef05186821db3c29e7302514cdab"),
+    ("wavefront.coverage_template", "_arrival_limits", "576ed85775096d3117b36f24028e39d6433831124056eada35e7090f9a97c3d4"),
+    ("wavefront.coverage_template", "_points_of", "4a0465f75a900ef340458215730800e046cb04b558745e95b6b89cb023ab1b99"),
+    ("wavefront.coverage_template", "CutPointV1.at", "2cb3b2d55838c62c42d884c17d0ea4b06aba9b75f77723525e9df6f1759f4643"),
+    ("_cpython311", "left_fold_sum", "a7ddd6394937db5d0402808d2513b85b6008b509ff8afc8870dbf357401e5754"),
+)
+_TEMPLATE_ORACLE: list = []
+
+
+def template_oracle_unchanged() -> bool:
+    """The functions of `TEMPLATE_RECORD_FUNCTIONS` are the ones the recorder was compared with (read once per process)."""
+
+    if not _TEMPLATE_ORACLE:
+        import hashlib
+        import importlib
+        import inspect
+
+        def digest(module, name):
+            found = importlib.import_module("cftuv_envelope." + module)
+            for part in name.split("."):
+                found = getattr(found, part)
+            return hashlib.sha256(inspect.getsource(found).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+        _TEMPLATE_ORACLE.append(all(digest(module, name) == wanted for module, name, wanted in TEMPLATE_RECORD_FUNCTIONS))
+    return _TEMPLATE_ORACLE[0]
+
 @serialize_public_methods
 class CostMirror:
     """Keeps one native session equal to the real process state and runs cost-bearing scripts on it."""
@@ -692,6 +723,18 @@ class CostMirror:
             OpResult(status, None, detail, counts, articles, (), None).raise_for(work_budget)
         return result
 
+    def recorded_template(self, partition, alpha):
+        """The coverage template the last `coverage_at` of this mirror recorded for `partition` at `alpha` in the same call (TEMPLATE_RECORD_NATIVE_V1,
+        `coverage_template.rs`): a tuple per face (`(0,)` behind, `(1,)` ahead, `(2, items)` cut, an item an original point's index or `(base_x, base_y,
+        slope_x, slope_y, limits)`), the name of the reason the recorder left it to `build_template` (a `str`), or `None` (another call, nothing recorded,
+        an older wheel). Read once."""
+
+        recorded = getattr(self._session, "recorded_template", None)
+        if recorded is None:
+            return None
+        found = recorded(partition, alpha)
+        # the record is consumed either way; a template of an oracle that moved since the recorder was compared with it is left to the oracle
+        return "ORACLE_MOVED" if type(found) is tuple and not template_oracle_unchanged() else found
     # ---- the whole clip operation -----------------------------------------------------------------------------------
 
     def _bind_clip(self) -> None:

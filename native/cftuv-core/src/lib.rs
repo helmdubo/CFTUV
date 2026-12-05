@@ -23,6 +23,7 @@
 
 pub mod codec;
 pub mod coverage;
+pub mod coverage_template;
 pub mod exact;
 pub mod float_filter;
 pub mod fx;

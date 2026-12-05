@@ -79,6 +79,8 @@ __all__ = (
     "BINDING_REASONS_SCHEMA",
     "ARRIVAL_LAWS_SCHEMA",
     "RESOLVE_ALPHAS_SCHEMA",
+    "TEMPLATE_RECORD_SCHEMA",
+    "recorded_template",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
@@ -178,6 +180,8 @@ BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
 # ARRIVAL_LAWS_NATIVE_V1: `OwnedSupports.strip_laws` / `fan_laws`; an older wheel answers 0 and the reference reads the laws.
 ARRIVAL_LAWS_SCHEMA = getattr(_core, "ARRIVAL_LAWS_SCHEMA", 0)
 RESOLVE_ALPHAS_SCHEMA = getattr(_core, "RESOLVE_ALPHAS_SCHEMA", 0)
+# TEMPLATE_RECORD_NATIVE_V1: `Session.recorded_template`; an older wheel answers 0 and `build_template` records every template.
+TEMPLATE_RECORD_SCHEMA = getattr(_core, "TEMPLATE_RECORD_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
@@ -418,6 +422,11 @@ def coverage_at(partition, alpha, work_budget=None, store=None, traces=None):
     """
 
     return default_mirror().coverage_at(partition, alpha, work_budget, store, traces)
+
+def recorded_template(partition, alpha):
+    """The coverage template the last native `coverage_at` recorded for `partition` at `alpha` (see `CostMirror.recorded_template`)."""
+
+    return default_mirror().recorded_template(partition, alpha)
 
 
 def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):

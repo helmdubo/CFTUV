@@ -350,12 +350,14 @@ pub struct Run {
     pub record: Option<UniverseRecord>,
     pub outcome: Result<Answer, CoverageError>,
     pub traces: Vec<Trace>,
+    /// The prime universe the clipping divided with (empty when the call refused before it was found): what the template recorder of the same run divides with.
+    pub universe: Vec<UBig>,
 }
 
 /// `_coverage_at(partition, alpha, budget, store)` on the native memory, budget and counters in `ctx`; `budgeted` is `budget is not None`
 /// (the price of a store hit is replayed into a budget and into nothing else, see `exact::prime_universe`); `traced` is `traces is not None`.
 pub fn coverage_at(ctx: &mut ExactCtx<'_>, partition: &Partition, alpha: &Rat, store: UniverseStore<'_>, budgeted: bool, traced: bool) -> Run {
-    let refused = |outcome| Run { record: None, outcome, traces: Vec::new() };
+    let refused = |outcome| Run { record: None, outcome, traces: Vec::new(), universe: Vec::new() };
     if !partition.exact {
         return refused(Ok(Answer::Refused(Refusal::PartitionNotExact)));
     }
@@ -371,7 +373,7 @@ pub fn coverage_at(ctx: &mut ExactCtx<'_>, partition: &Partition, alpha: &Rat, s
     };
     let mut traces = Vec::new();
     let outcome = clip_all(ctx, partition, alpha, &universe, traced.then_some(&mut traces));
-    Run { record, outcome, traces }
+    Run { record, outcome, traces, universe }
 }
 
 fn clip_all(ctx: &mut ExactCtx<'_>, partition: &Partition, alpha: &Rat, universe: &[UBig], mut traces: Option<&mut Vec<Trace>>) -> Result<Answer, CoverageError> {

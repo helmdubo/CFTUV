@@ -31,6 +31,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use cftuv_canon::{CanonError, Operation, Pairs, UniverseRecord};
 use cftuv_core::codec::Reader;
 use cftuv_core::coverage::{self, Answer, Area, Clipped, CoverageError, Face, Line, Partition, Vertex};
+use cftuv_core::coverage_template::{record_template, TemplateFace, TemplateItem};
 use cftuv_core::exact::{ExactCtx, ExactError, UniverseStore};
 use cftuv_core::num::IBig;
 use cftuv_core::rat::Rat;
@@ -126,12 +127,20 @@ struct Built<'py> {
 /// `(result, status, detail, counts, articles, changed tables, timings)`.
 pub type Answer7<'py> = (Option<Bound<'py, PyAny>>, u8, Option<Bound<'py, PyTuple>>, [u64; 5], [u64; 6], u8, [u64; 5]);
 
+/// The coverage template of the last traced exact call (TEMPLATE_RECORD_NATIVE_V1): its partition (by identity), its `alpha` and the faces, or the name of the reason the recorder left it to the oracle.
+struct Recorded {
+    partition: Py<PyAny>,
+    alpha: Rat,
+    faces: Result<Vec<TemplateFace>, &'static str>,
+}
+
 #[derive(Default)]
 pub struct Host {
     classes: Option<Classes>,
     prepared: Vec<Prepared>,
     records: Vec<Remembered>,
     clock: u64,
+    recorded: Option<Recorded>,
 }
 
 fn nanos(since: Instant) -> u64 {
@@ -341,6 +350,7 @@ impl Host {
         if forced == Some(Forced::Unsupported) {
             return Err(PyValueError::new_err("the forced refusal `unsupported` is a clip's (status 12): a coverage has no such refusal"));
         }
+        self.recorded = None;
         let started = Instant::now();
         let resident = bindings.map(|binding| binding.partition(partition)).transpose()?.flatten();
         let used_binding = bindings.filter(|_| resident.is_some());
@@ -371,6 +381,7 @@ impl Host {
         };
         let budgeted = budget.is_some();
         let traced = traces.is_some();
+        let has_store = store.is_some();
         let (cap, articles) = match budget {
             Some((cap, articles)) => (cap, Some(articles)),
             None => (None, None),
@@ -402,11 +413,20 @@ impl Host {
                     }
                 }
                 let articles = run.budget_mut().articles();
-                (run_result, counts, articles, session.memory.take_log())
+                // the recording pass (a traced exact call): the template of the same call, or the name of the reason the oracle records it
+                let template = (traced && forced.is_none() && matches!(run_result.outcome, Ok(Answer::Exact { .. }))).then(|| {
+                    affordable(&run_result, hit.as_deref(), has_store, budgeted.then_some((cap, &articles)))?;
+                    let recorded = catch_unwind(AssertUnwindSafe(|| match &run_result.outcome {
+                        Ok(answer) => record_template(&session.memory, &mut session.products, &core, &alpha_rat, &run_result.universe, answer, &run_result.traces),
+                        Err(_) => Err("COVERAGE_REFUSED"),
+                    }));
+                    recorded.unwrap_or(Err("NATIVE_PANIC"))
+                });
+                (run_result, counts, articles, session.memory.take_log(), template)
             }))
         });
         let compute_ns = nanos(computing);
-        let (run_result, counts, articles, log) = match outcome {
+        let (run_result, counts, articles, log, template) = match outcome {
             Ok(done) => done,
             Err(panic) => return Err(PyRuntimeError::new_err(format!("Session.coverage_at: native panic: {}", panic_text(&panic)))),
         };
@@ -440,6 +460,9 @@ impl Host {
             }
         }
         let result_ns = building_ns + nanos(committing);
+        if let (0, Some(faces)) = (status, template) {
+            self.recorded = Some(Recorded { partition: partition.clone().unbind(), alpha: alpha_rat, faces });
+        }
         Ok((built.result, status, detail, counts.as_array(), articles, changed, [prepare_ns, arguments_ns, compute_ns, result_ns, log_ns]))
     }
 
@@ -547,6 +570,71 @@ impl Host {
     }
 }
 
+/// Whether the universe of the oracle's `build_template` of this call costs nothing the recorder does not know (TEMPLATE_RECORD_NATIVE_V1): its
+/// `prime_universe_remembered` finds the store record of this call and replays it into its fork of the budget within the cap (`spent + sum(price) <= cap`).
+/// Without a store it would build the universe; a record without a price is a miss for a budget (the oracle would rebuild the universe and rewrite the
+/// store); a price over the cap is the same miss. Each is named, and the oracle records that template itself.
+fn affordable(run: &coverage::Run, hit: Option<&UniverseRecord>, has_store: bool, budget: Option<(Option<u64>, &[u64; 6])>) -> Result<(), &'static str> {
+    if !has_store {
+        return Err("NO_STORE");
+    }
+    let Some((cap, articles)) = budget else {
+        return Ok(());
+    };
+    // a miss (or a hit whose replay did not fit) wrote this call's own record: that is what the template finds
+    let Some(price) = run.record.as_ref().or(hit).and_then(|record| record.price) else {
+        return Err("UNPRICED_RECORD");
+    };
+    let fits = cap.is_none_or(|cap| articles.iter().chain(price.iter()).map(|value| u128::from(*value)).sum::<u128>() <= u128::from(cap));
+    if fits { Ok(()) } else { Err("PRICE_OVER_CAP") }
+}
+
+/// One face of a recorded template as the shim reads it: `(0,)` behind, `(1,)` ahead, `(2, items)` cut, an item the index of an original point or
+/// `(base_x, base_y, slope_x, slope_y, limits)` with `limits` `(low, high)` or `()`.
+fn template_face_to_py<'py>(py: Python<'py>, pool: &Pool, face: &TemplateFace) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match face {
+        TemplateFace::Behind => PyTuple::new(py, [0u8])?.into_any(),
+        TemplateFace::Ahead => PyTuple::new(py, [1u8])?.into_any(),
+        TemplateFace::Cut(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(match item {
+                    TemplateItem::Kept(index) => index.into_pyobject(py)?.into_any(),
+                    TemplateItem::Cut(cut) => {
+                        let limits = match cut.limits {
+                            Some((low, high)) => PyTuple::new(py, [low, high])?,
+                            None => PyTuple::empty(py),
+                        };
+                        let parts = [sqrt_sum_to_py(py, pool, &cut.base.0)?, sqrt_sum_to_py(py, pool, &cut.base.1)?, sqrt_sum_to_py(py, pool, &cut.slope.0)?, sqrt_sum_to_py(py, pool, &cut.slope.1)?, limits.into_any()];
+                        PyTuple::new(py, parts)?.into_any()
+                    }
+                });
+            }
+            PyTuple::new(py, [2u8.into_pyobject(py)?.into_any(), PyTuple::new(py, out)?.into_any()])?.into_any()
+        }
+    })
+}
+
+impl Host {
+    /// The template the last call recorded for `partition` at `alpha` (TEMPLATE_RECORD_NATIVE_V1): the faces ([`template_face_to_py`]), the name of the reason
+    /// (a `str`) when the recorder left it to the oracle, `None` when the last call was another one or recorded nothing. The record is read once: a later call
+    /// (which may have run on the oracle) never finds the template of an earlier one.
+    pub fn recorded_template<'py>(&mut self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(recorded) = self.recorded.take() else {
+            return Ok(None);
+        };
+        let pool = &self.classes()?.pool;
+        if !recorded.partition.bind(py).is(partition) || pyobj::rat_from_number(pool, alpha)? != recorded.alpha {
+            return Ok(None);
+        }
+        let faces = match &recorded.faces {
+            Err(reason) => return Ok(Some(pyo3::types::PyString::new(py, reason).into_any())),
+            Ok(faces) => faces,
+        };
+        let out: Vec<Bound<'py, PyAny>> = faces.iter().map(|face| template_face_to_py(py, pool, face)).collect::<PyResult<_>>()?;
+        Ok(Some(PyTuple::new(py, out)?.into_any()))
+    }
+}
 /// The outcome code and detail of an exact-layer refusal (the codes of `cost.OpResult`): 1 exhaustion `(operation index,
 /// radicand)`, 2 negative radicand `(numerator, denominator)`, 3 zero divisor, 4 failed reconstruction `(radicand,)`, 5 invalid
 /// input `(text,)`, 6 diverged, 7 internal `(text,)`. Shared by the whole operations that spend a budget.

@@ -46,7 +46,7 @@ from .. import wavefront as wavefront_package
 from ..wavefront.conveyor import ConveyorOutcome, requested_alpha_fraction
 from .. import backend
 from ..wavefront.coverage import CoverageOutcome, coverage_source
-from ..wavefront.coverage_template import build_template, instantiate
+from ..wavefront.coverage_template import NATIVE_RECORD_COUNTS, TEMPLATE_RECORD_SCHEMA, build_template, instantiate, native_template
 from . import domain as domain_module
 from .domain import MaterializationV1
 from .interval import CERTIFIED
@@ -139,9 +139,13 @@ class _Recorder:
             return result
         # Цена вычисления - цена полного счёта; запись шаблона (деления на точки отсечения) платит копии счёта и в цену не входит.
         price = None if spent is None else tuple(after - was for after, was in zip(work_budget.spent_by_article(), spent))
-        recording = None if work_budget is None else work_budget.forked(work_budget.stage)
         try:
-            template = build_template(partition, alpha, recording, store, result, traces)
+            # TEMPLATE_RECORD_NATIVE_V1: the native coverage recorded the template in the same call; a template it left is recorded here.
+            recorded = _native_recorded(partition, alpha)
+            template = None if recorded is _NO_NATIVE else native_template(partition, result, recorded)
+            if template is None:
+                recording = None if work_budget is None else work_budget.forked(work_budget.stage)
+                template = build_template(partition, alpha, recording, store, result, traces)
         except Exception:  # noqa: BLE001 - запись шаблона не вправе уронить полный счёт: исход назван (`TEMPLATE_ERROR`), домен считается как прежде
             STEP_COUNTERS["INTERVAL_" + TEMPLATE_ERROR] += 1
             template = None
@@ -151,6 +155,26 @@ class _Recorder:
             self.templates[id(partition)] = replace(template, price=price)
             self.partitions.append(partition)
         return result
+
+
+_NO_NATIVE = object()
+
+
+def _native_recorded(partition, alpha):
+    """What the native coverage that just computed `partition` at `alpha` recorded as its template (`cftuv_native.recorded_template`); `_NO_NATIVE`
+    when the coverage is not native or the wheel has no recorder (`build_template` records it, as before)."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.coverage_clip_native:
+        return _NO_NATIVE
+    module, _ = backend._native()
+    if module is None or getattr(module, "TEMPLATE_RECORD_SCHEMA", 0) != TEMPLATE_RECORD_SCHEMA:
+        return _NO_NATIVE
+    try:
+        return module.recorded_template(partition, alpha)
+    except Exception:  # noqa: BLE001 - the recorder is a shortcut: its failure is named and the template is recorded by `build_template`
+        NATIVE_RECORD_COUNTS["NATIVE_ERROR"] += 1
+        return None
 
 
 class _Instantiator:

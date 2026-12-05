@@ -529,6 +529,18 @@ impl CanonMemory {
         Ok(result)
     }
 
+    /// What `squarefree_split_unsigned(n)` answers for free: `0` and `1` and a memory hit; `None` on a miss (the oracle would pay for
+    /// it). Nothing is asked, paid or logged.
+    pub fn squarefree_known(&self, n: &UBig) -> Option<Split> {
+        if *n == UBig::ZERO {
+            return Some((UBig::ZERO, UBig::ZERO));
+        }
+        if *n == UBig::ONE {
+            return Some((UBig::ONE, UBig::ONE));
+        }
+        self.squarefree.get(n).cloned()
+    }
+
     /// `prime_support(radicand)`; `radicand <= 1` has no support.
     pub fn prime_support(&mut self, radicand: &IBig, budget: &mut WorkBudget) -> Result<Support, CanonError> {
         match unsigned_of(radicand) {

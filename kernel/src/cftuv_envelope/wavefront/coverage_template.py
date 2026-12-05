@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -181,6 +182,42 @@ def build_template(partition: FacePartitionV1, alpha: Fraction, work_budget, sto
         cuts += template.cuts
     return CoverageTemplateV1(tuple(faces), partition.polygon_doubled_area, cuts)
 
+
+#: TEMPLATE_RECORD_NATIVE_V1: the schema of `cftuv_native.recorded_template` this module reads.
+TEMPLATE_RECORD_SCHEMA = 1
+#: Templates the native coverage recorded (`NATIVE`) and why it left the others to `build_template` (the name of the reason). A count of the process, not an answer.
+NATIVE_RECORD_COUNTS: Counter = Counter()
+
+
+def native_template(partition: FacePartitionV1, coverage: CoverageV1, recorded) -> CoverageTemplateV1 | None:
+    """`build_template` of this coverage, recorded in Rust by the call that computed it (TEMPLATE_RECORD_NATIVE_V1), else `None`.
+
+    The recording pass divides `-sqrt(q)` by `v(cur) - v(next)` on a fork of the budget whose price is discarded: its answer is the canonical value, and
+    its only effect is a refusal by exhaustion. `native/cftuv-core/src/coverage_template.rs` makes the same division from the conjugation plan of the
+    divisor and answers only where the oracle would pay nothing (every split it would ask is in the memory the coverage left, the store record replays
+    under the cap); everything else is named and left to `build_template`, unchanged. `recorded` is what `cftuv_native.recorded_template` answered.
+    """
+
+    if recorded is None or type(recorded) is str:
+        NATIVE_RECORD_COUNTS[recorded or "NOT_RECORDED"] += 1
+        return None
+    if len(recorded) != len(partition.faces) or len(coverage.faces) != len(partition.faces):
+        NATIVE_RECORD_COUNTS["FACES_DISAGREE"] += 1
+        return None
+    faces = []
+    cuts = 0
+    for face, covered, row in zip(partition.faces, coverage.faces, recorded):
+        if row[0] == 0:
+            faces.append(FaceTemplateV1(face.owner, KIND_BEHIND, (), covered.doubled_area))
+        elif row[0] == 1:
+            faces.append(FaceTemplateV1(face.owner, KIND_AHEAD))
+        else:
+            items = tuple(item if type(item) is int else CutPointV1(*item) for item in row[1])
+            count = sum(type(item) is not int for item in items)
+            faces.append(FaceTemplateV1(face.owner, KIND_CUT, items, None, count))
+            cuts += count
+    NATIVE_RECORD_COUNTS["NATIVE"] += 1
+    return CoverageTemplateV1(tuple(faces), partition.polygon_doubled_area, cuts)
 
 def instantiate(template: CoverageTemplateV1, partition: FacePartitionV1, alpha: Fraction, work_budget) -> CoverageV1 | None:
     """Покрытие при `alpha` из шаблона: то же значение, что `coverage_at`, без отсечения и делений; `None` - шаблон не про это разбиение."""

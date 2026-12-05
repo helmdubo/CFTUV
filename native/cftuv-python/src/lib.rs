@@ -253,6 +253,12 @@ impl Session {
         outcome
     }
 
+    /// The coverage template the last `coverage_at` recorded for `partition` at `alpha` (TEMPLATE_RECORD_NATIVE_V1, `coverage.rs`): the faces, the name of the
+    /// reason the recorder left it to the oracle, or `None`.
+    fn recorded_template<'py>(&mut self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.coverage.recorded_template(py, partition, alpha)
+    }
+
     /// `(partitions, store records)` the coverage side keeps converted.
     fn coverage_cache(&self) -> (usize, usize) {
         self.coverage.cache_sizes()
@@ -994,6 +1000,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
     // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
     module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
+    module.add("TEMPLATE_RECORD_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
     module.add("DENSITY_CORNER_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedDensityCorner>()?;
