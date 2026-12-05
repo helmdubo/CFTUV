@@ -1,7 +1,8 @@
 //! Blender-facing handles retain Rust data only. The process check also rejects inherited handles after fork.
 use cftuv_core::coverage::Partition;
 use cftuv_domain_topology::{
-    BoundGeometry, DomainPreparation, PreparedSupports, SourcePreparation, StripInstances,
+    BoundGeometry, DomainPreparation, PreparedSupports, ResidentFan, SourcePreparation, StripInstances,
+    SupportText,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -175,6 +176,41 @@ impl OwnedSupports {
         Ok(PyBytes::new(py, &bytes))
     }
 
+    /// The exact fan of `angular_fan`, kept in Rust: `(handle, None)` or `(None, (code, detail))` with the wire's refusal
+    /// (RESIDENT_FAN_NATIVE_V1).
+    #[pyo3(signature=(first_use,last_use,anchor,source,count,orientation,canonical=None,rays=None))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fan_handle(
+        &self,
+        py: Python<'_>,
+        first_use: &str,
+        last_use: &str,
+        anchor: &str,
+        source: bool,
+        count: i32,
+        orientation: i8,
+        canonical: Option<(String, String)>,
+        rays: Option<Vec<(i64, i64)>>,
+    ) -> PyResult<(Option<OwnedAngularFan>, Option<(String, String)>)> {
+        check_process(self.pid)?;
+        let fan = py.detach(|| {
+            self.prepared.resident_fan(
+                first_use,
+                last_use,
+                anchor,
+                source,
+                count,
+                orientation,
+                canonical.as_ref().map(|(n, d)| (n.as_str(), d.as_str())),
+                rays.as_deref(),
+            )
+        });
+        Ok(match fan {
+            Ok(fan) => (Some(OwnedAngularFan { fan: Arc::new(fan), pid: self.pid }), None),
+            Err((code, detail)) => (None, Some((code.to_string(), detail))),
+        })
+    }
+
     /// One angular spec's binding reasons on both resident charts: `CERTIFIED`, or `DEFER` with the reason the frozen
     /// reference must decide it (EVALUATION_BINDING_REASONS_NATIVE_V1).
     pub fn binding_reasons<'py>(&self, py: Python<'py>, facts: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
@@ -211,6 +247,22 @@ impl OwnedSupports {
         Ok(PyBytes::new(py, &bytes))
     }
 
+    /// `strip_laws` as typed rows: `(rows, None)` with `(plain, [8 decimal texts])` per segment, or `(None, (code, detail))`
+    /// (RESIDENT_FAN_NATIVE_V1: no JSON on the hot path).
+    #[allow(clippy::type_complexity)]
+    pub fn strip_law_rows(
+        &self,
+        py: Python<'_>,
+        use_id: &str,
+        source: bool,
+    ) -> PyResult<(Option<Vec<(bool, [String; 8])>>, Option<(String, String)>)> {
+        check_process(self.pid)?;
+        Ok(match py.detach(|| self.prepared.strip_law_rows(use_id, source)) {
+            Ok(rows) => (Some(rows), None),
+            Err((code, detail)) => (None, Some((code.to_string(), detail))),
+        })
+    }
+
     /// The integer supports of one fan whose hidden rays are bound covectors, or `DEFER` and why (ARRIVAL_LAWS_NATIVE_V1).
     pub fn fan_laws<'py>(&self, py: Python<'py>, facts: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
         check_process(self.pid)?;
@@ -242,6 +294,71 @@ impl OwnedSupports {
             .detach(|| self.prepared.segments(use_id, source))
             .map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
+    }
+}
+
+/// One resident Density fan; its consumers ask it directly and its rays are projected only on request.
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct OwnedAngularFan {
+    fan: Arc<ResidentFan>,
+    pid: u32,
+}
+
+#[pymethods]
+impl OwnedAngularFan {
+    /// The `angular_fan` wire, for a consumer that projects the rays into SymPy.
+    pub fn reply<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = self.fan.reply().map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    pub fn support_ids(&self) -> PyResult<(String, String)> {
+        check_process(self.pid)?;
+        let (first, last) = self.fan.support_ids();
+        Ok((first.to_string(), last.to_string()))
+    }
+
+    pub fn hidden_count(&self) -> PyResult<usize> {
+        check_process(self.pid)?;
+        Ok(self.fan.hidden_count())
+    }
+
+    /// `(dot sign, cos^2 numerator, denominator)` of the boundary turn, or `None` without hidden rays.
+    pub fn turn_witness(&self) -> PyResult<Option<(i8, String, String)>> {
+        check_process(self.pid)?;
+        Ok(self.fan.turn_witness_text())
+    }
+
+    pub fn rays_rational(&self) -> PyResult<Option<bool>> {
+        check_process(self.pid)?;
+        Ok(self.fan.rays_rational())
+    }
+
+    pub fn sectors_hold(&self, q: u8) -> PyResult<Option<bool>> {
+        check_process(self.pid)?;
+        Ok(self.fan.sectors_hold(q))
+    }
+
+    pub fn rotation_holds(&self, expected: i8, denominator: u8) -> PyResult<Option<bool>> {
+        check_process(self.pid)?;
+        Ok(self.fan.rotation_holds(expected, denominator))
+    }
+
+    /// `(supports, None)` with `(a, b, q numerator, q denominator, rescaled)` per hidden ray, or `(None, why)`: the bound
+    /// ordinals read their integer covectors, the others their quarter-turn rays (RESIDENT_FAN_NATIVE_V1).
+    pub fn arrival_supports(
+        &self,
+        py: Python<'_>,
+        point: Vec<(String, String)>,
+        inverse: Vec<(String, String)>,
+        bound: Vec<(i32, String, String)>,
+    ) -> PyResult<(Option<Vec<SupportText>>, Option<&'static str>)> {
+        check_process(self.pid)?;
+        Ok(match py.detach(|| self.fan.arrival_supports_text(&point, &inverse, &bound)) {
+            Ok(supports) => (Some(supports), None),
+            Err(why) => (None, Some(why)),
+        })
     }
 }
 

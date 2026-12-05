@@ -200,63 +200,78 @@ pub fn principal_subturn_feasible(cosine_squared: &Rat, dot_sign: i8, count: i32
     Some(cosine >= target)
 }
 
-impl PreparedSupports {
-    fn float_vector(v: &[Rat; 2], squared: &Rat) -> Option<[f64; 2]> {
-        let n = squared.to_f64()?.sqrt();
-        Some([v[0].to_f64()? / n, v[1].to_f64()? / n])
-    }
+pub(super) fn float_vector(v: &[Rat; 2], squared: &Rat) -> Option<[f64; 2]> {
+    let n = squared.to_f64()?.sqrt();
+    Some([v[0].to_f64()? / n, v[1].to_f64()? / n])
+}
 
-    /// `|c_x| / (|c_x| + |c_y|)` of the covector `G n` of the ray `cos(phi) I + orientation sin(phi) L`.
-    fn covector_x_share(&self, incoming: &Unit, left: &Unit, gram: &[Rat; 4], phi: f64, orientation: i8) -> Option<f64> {
-        let i = Self::float_vector(&incoming.vector, &incoming.squared)?;
-        let l = Self::float_vector(&left.vector, &left.squared)?;
-        let g: Vec<f64> = gram.iter().map(|v| v.to_f64()).collect::<Option<_>>()?;
-        let (c, s) = (phi.cos(), f64::from(orientation) * phi.sin());
-        let n = [c * i[0] + s * l[0], c * i[1] + s * l[1]];
-        let x = g[0] * n[0] + g[1] * n[1];
-        let y = g[2] * n[0] + g[3] * n[1];
-        let total = x.abs() + y.abs();
-        (total.is_finite() && total > 0.0).then(|| x.abs() / total)
-    }
+/// The float covector `G n` of the ray `n = cos(phi) I + orientation sin(phi) L` of a fan.
+pub(super) fn float_covector(incoming: &Unit, left: &Unit, gram: &[Rat; 4], phi: f64, orientation: i8) -> Option<[f64; 2]> {
+    let i = float_vector(&incoming.vector, &incoming.squared)?;
+    let l = float_vector(&left.vector, &left.squared)?;
+    let g: Vec<f64> = gram.iter().map(|v| v.to_f64()).collect::<Option<_>>()?;
+    let (c, s) = (phi.cos(), f64::from(orientation) * phi.sin());
+    let n = [c * i[0] + s * l[0], c * i[1] + s * l[1]];
+    Some([g[0] * n[0] + g[1] * n[1], g[2] * n[0] + g[3] * n[1]])
+}
 
-    /// The reference's `has_rational_density_support_direction` for every hidden ray of a principal or canonical fan.
-    fn rays(&self, fan: &AngularFan<'_>, orientation: i8) -> Vec<Ray> {
-        let (_, binding) = match self.geometry.support_inputs() {
-            Ok(inputs) => inputs,
-            Err(_) => return vec![Ray::Defer; fan.exact.turns.len()],
-        };
-        let (Some(left), Some(left_ratio)) = (&fan.left, &fan.exact.left_ratio) else {
-            return vec![Ray::Defer; fan.exact.turns.len()];
-        };
-        // theta / pi, or the float theta when SymPy keeps `atan2` unevaluated.
-        let (over_pi, theta) = if fan.mode == "canonical" {
-            (Some(Rat::one()), std::f64::consts::PI)
-        } else {
-            let Some(c2) = &fan.exact.cosine_squared else {
-                return vec![Ray::Defer; fan.exact.turns.len()];
-            };
-            let c = c2.to_f64().unwrap_or(f64::NAN).sqrt() * f64::from(fan.dot_sign);
-            let theta = (1.0 - c * c).max(0.0).sqrt().atan2(c);
-            (principal_turn_over_pi(c2, fan.dot_sign), theta)
-        };
-        fan.exact
-            .turns
-            .iter()
-            .map(|turn| {
-                let exact = over_pi.as_ref().and_then(|r| pi_rational_ray(&(turn * r), left_ratio));
-                match exact {
-                    Some(true) => Ray::Rational,
-                    Some(false) | None => {
-                        // Not rational for the reference: its covector x component is a non-zero sign it reads from an interval.
-                        let phi = turn.to_f64().unwrap_or(f64::NAN) * theta;
-                        match self.covector_x_share(fan.incoming, left, &binding.gram, phi, orientation) {
-                            Some(share) if share > MARGIN => Ray::NotRational,
-                            _ => Ray::Defer,
-                        }
+/// `|c_x| / (|c_x| + |c_y|)` of the covector `G n` of the ray `cos(phi) I + orientation sin(phi) L`.
+fn covector_x_share(incoming: &Unit, left: &Unit, gram: &[Rat; 4], phi: f64, orientation: i8) -> Option<f64> {
+    let [x, y] = float_covector(incoming, left, gram, phi, orientation)?;
+    let total = x.abs() + y.abs();
+    (total.is_finite() && total > 0.0).then(|| x.abs() / total)
+}
+
+/// `theta / pi` of a principal or canonical fan when SymPy reads it as a rational multiple of pi, and the float `theta`.
+pub(super) fn fan_turn(fan: &AngularFan) -> Option<(Option<Rat>, f64)> {
+    if fan.mode == "canonical" {
+        return Some((Some(Rat::one()), std::f64::consts::PI));
+    }
+    if fan.mode != "principal" {
+        return None;
+    }
+    let c2 = fan.exact.cosine_squared.as_ref()?;
+    let c = c2.to_f64().unwrap_or(f64::NAN).sqrt() * f64::from(fan.dot_sign);
+    let theta = (1.0 - c * c).max(0.0).sqrt().atan2(c);
+    Some((principal_turn_over_pi(c2, fan.dot_sign), theta))
+}
+
+/// The reference's `has_rational_density_support_direction` for every hidden ray of a principal or canonical fan.
+pub(super) fn ray_rationality(fan: &AngularFan, gram: &[Rat; 4]) -> Vec<Ray> {
+    let (Some(left), Some(left_ratio)) = (&fan.left, &fan.exact.left_ratio) else {
+        return vec![Ray::Defer; fan.exact.turns.len()];
+    };
+    // theta / pi, or the float theta when SymPy keeps `atan2` unevaluated.
+    let Some((over_pi, theta)) = fan_turn(fan) else {
+        return vec![Ray::Defer; fan.exact.turns.len()];
+    };
+    fan.exact
+        .turns
+        .iter()
+        .map(|turn| {
+            let exact = over_pi.as_ref().and_then(|r| pi_rational_ray(&(turn * r), left_ratio));
+            match exact {
+                Some(true) => Ray::Rational,
+                Some(false) | None => {
+                    // Not rational for the reference: its covector x component is a non-zero sign it reads from an interval.
+                    let phi = turn.to_f64().unwrap_or(f64::NAN) * theta;
+                    match covector_x_share(&fan.incoming, left, gram, phi, fan.orientation) {
+                        Some(share) if share > MARGIN => Ray::NotRational,
+                        _ => Ray::Defer,
                     }
                 }
-            })
-            .collect()
+            }
+        })
+        .collect()
+}
+
+impl PreparedSupports {
+    /// The reference's `has_rational_density_support_direction` for every hidden ray of a principal or canonical fan.
+    fn rays(&self, fan: &AngularFan) -> Vec<Ray> {
+        match self.geometry.support_inputs() {
+            Ok((_, binding)) => ray_rationality(fan, &binding.gram),
+            Err(_) => vec![Ray::Defer; fan.exact.turns.len()],
+        }
     }
 
     /// `_density_ideal_is_subturn_feasible` of the principal fan of one chart: `Some(answer)`, or `None` when this side yields.
@@ -287,7 +302,7 @@ impl PreparedSupports {
         serde_json::to_vec(&value).map_err(|e| e.to_string())
     }
 
-    fn spec_fan(&self, f: &SpecFacts, source: bool, count: i32, canonical: Option<&[String; 2]>) -> Result<AngularFan<'_>> {
+    fn spec_fan(&self, f: &SpecFacts, source: bool, count: i32, canonical: Option<&[String; 2]>) -> Result<AngularFan> {
         self.fan(
             &f.first,
             &f.last,
@@ -314,7 +329,7 @@ impl PreparedSupports {
             let fan = self
                 .spec_fan(f, false, law.count, Some(&law.canonical))
                 .map_err(|_| "COUNT_LAW_FAN_REFUSED")?;
-            let rays = self.rays(&fan, f.orientation);
+            let rays = self.rays(&fan);
             diagnostics["count_law"] = rays.iter().map(|r| r.wire()).collect();
             if rays.iter().any(|r| *r == Ray::Defer) {
                 return Err("COUNT_LAW_RAY_UNDECIDED");
@@ -346,11 +361,11 @@ impl PreparedSupports {
         if !needs_rays {
             return Ok(());
         }
-        let source_rays = self.rays(&source, f.orientation);
+        let source_rays = self.rays(&source);
         let bound = self
             .spec_fan(f, false, f.count, f.bound_canonical.as_ref())
             .map_err(|_| "BOUND_FAN_REFUSED")?;
-        let bound_rays = self.rays(&bound, f.orientation);
+        let bound_rays = self.rays(&bound);
         diagnostics["source"] = source_rays.iter().map(|r| r.wire()).collect();
         diagnostics["bound"] = bound_rays.iter().map(|r| r.wire()).collect();
         let at = |rays: &[Ray], ordinal: i32| -> std::result::Result<bool, &'static str> {

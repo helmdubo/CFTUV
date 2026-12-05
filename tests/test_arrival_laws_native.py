@@ -4,7 +4,9 @@ Every fixture pair of the repository whose chart is resident is prepared twice u
 with the frozen reference exactly as it ran before (native reading off, resident fans and support segments projected into
 SymPy at once). The preparation, the cold batch and every refusal must be the same. The records Rust reads are compared one by
 one with what SymPy reads on the same segments and fans, and a fan Rust cannot prove is deferred by name. The turn witness of
-a resident fan (TURN_WITNESS_NATIVE_V1) is the one SymPy derives from its two boundary rays.
+a resident fan (TURN_WITNESS_NATIVE_V1) is the one SymPy derives from its two boundary rays. A resident fan handle
+(RESIDENT_FAN_NATIVE_V1) answers the rationality of its rays, its canonical sectors and rotations and the arrival supports of
+its quarter-turn rays exactly as SymPy reads them on the projected rays, or not at all.
 """
 
 import json
@@ -215,23 +217,36 @@ def test_the_turn_witness_of_a_resident_fan_is_the_sympy_witness(fixture, reques
     assert "principal" in modes
 
 
-def test_a_fan_rust_cannot_prove_is_deferred_by_name(monkeypatch):
+def _bound_fans(kernel, context):
+    """`(spec, anchor point, normals)` of every angular spec whose hidden rays are all bound integer covectors."""
+
+    from cftuv_envelope.reference import angular
+    from cftuv_envelope.reference.angular_fan_native import ResidentNormals
+    from cftuv_envelope.wavefront.wall_creep import _rational_point
+
+    for spec in sorted(context.compilation.envelope_specs, key=lambda item: item.envelope_spec_id.value):
+        if not isinstance(spec, kernel.AngularEnvelopeSpec) or not spec.resolved_hidden_edge_count:
+            continue
+        relation, anchor, _, normals = angular.angular_support_data(context, spec)
+        if type(normals) is ResidentNormals and len(normals.vectors()) == spec.resolved_hidden_edge_count:
+            yield spec, _rational_point(anchor, context.metric), normals
+
+
+def test_a_fan_rust_cannot_prove_is_deferred_by_name():
     kernel = _native()
-    from cftuv_envelope.wavefront import arrival_native, conveyor
+    from cftuv_envelope.wavefront import arrival_native
 
     context = _bound_context(kernel, "building_patch17_crowded_v1", "decal_request_density3.json")
-    asked = []
-    ask = arrival_native._ask
-
-    def recorded(owner, operation, *args):
-        if operation == "fan_laws":
-            asked.append((owner, json.loads(args[0])))
-        return ask(owner, operation, *args)
-
-    monkeypatch.setattr(arrival_native, "_ask", recorded)
-    conveyor._arrival_laws(context)
-    assert asked
-    owner, facts = asked[0]
+    spec, point, normals = next(_bound_fans(kernel, context))
+    owner = arrival_native._owner(context, "fan_laws")
+    inverse = context.metric.inverse_gram
+    vectors = normals.vectors()
+    facts = {
+        "count": spec.resolved_hidden_edge_count,
+        "point": [arrival_native._wire(point[0]), arrival_native._wire(point[1])],
+        "inverse_gram": [arrival_native._wire(inverse[i][j]) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1))],
+        "bound": [[ordinal, [int(vectors[ordinal][0]), int(vectors[ordinal][1])]] for ordinal in sorted(vectors)],
+    }
 
     def reply(**changes):
         return json.loads(owner.fan_laws(json.dumps(dict(facts, **changes)).encode()))
@@ -244,6 +259,122 @@ def test_a_fan_rust_cannot_prove_is_deferred_by_name(monkeypatch):
     assert reply(bound=[[ordinal, [0, 0]] for ordinal, _ in facts["bound"]]) == {"outcome": "DEFER", "why": "DEGENERATE_BOUND_VECTOR"}
     with pytest.raises(ValueError):
         owner.fan_laws(json.dumps(dict(facts, extra=1)).encode())
+
+
+def _handle_or_skip(fan):
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "RESIDENT_FAN_SCHEMA", None) != 1 or fan.handle is None:
+        pytest.skip("requires the resident fan handle")
+    return fan.handle
+
+
+def test_a_resident_fan_defers_the_supports_it_cannot_read_by_name():
+    kernel = _native()
+    from cftuv_envelope.wavefront import arrival_native
+
+    context = _bound_context(kernel, "building_patch17_crowded_v1", "decal_request_density3.json")
+    spec, point, normals = next(_bound_fans(kernel, context))
+    handle = _handle_or_skip(normals.fan)
+    inverse = [arrival_native._pair(context.metric.inverse_gram[i][j]) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1))]
+    at = [arrival_native._pair(point[0]), arrival_native._pair(point[1])]
+    bound = [(ordinal, str(int(x)), str(int(y))) for ordinal, (x, y) in sorted(normals.vectors().items())]
+
+    def why(**changes):
+        operands = {"point": at, "inverse": inverse, "bound": bound, **changes}
+        return handle.arrival_supports(operands["point"], operands["inverse"], operands["bound"])[1]
+
+    assert why() is None
+    assert why(inverse=[(str(2 * int(n)), d) for n, d in inverse]) == "INVERSE_GRAM_MISMATCH"
+    assert why(bound=bound + bound[:1]) == "RAY_BOUND_TWICE"
+    assert why(bound=[(ordinal, "0", "0") for ordinal, _, _ in bound]) == "DEGENERATE_SUPPORT_VECTOR"
+    assert why(point=at[:1]) == "INVALID_OPERANDS"
+    assert why(bound=[(ordinal, "x", "1") for ordinal, _, _ in bound]) == "INVALID_INTEGER"
+    # an unbound principal ray of this anisotropic chart is outside the quarter-turn set
+    assert why(bound=bound[1:]) == "RAY_OUTSIDE_THE_QUARTER_TURN_SET"
+
+
+#: Fixture pairs and the questions their resident fans must answer (canonical eighth turns, principal right angles).
+CANONICAL = ("rays", "sectors", "rotation", "supports")
+RESIDENT = [
+    *((fixture, request_name, ("rays",)) for fixture, request_name in DIFFERENTIAL if not fixture.startswith("mesh2")),
+    ("mesh2_patch0_cut_fans_v1", "decal_request.json", CANONICAL),
+    ("binding_noise_canonical_v1/building_patch114", "decal_request_density2.json", CANONICAL),
+    ("binding_noise_canonical_v1/building_patch4", "decal_request_density2.json", CANONICAL),
+    ("building_patch17_crowded_v1", "decal_request_density2.json", CANONICAL),
+    ("density4_exact_limit_v1/building_patch20", "decal_request_density2.json", ("rays", "supports")),
+    ("building_patch89_fold_miter_v1", "decal_request_density2.json", ()),
+]
+
+
+@pytest.mark.parametrize("fixture, request_name, questions", RESIDENT)
+def test_resident_fan_answers_are_the_sympy_answers(fixture, request_name, questions):
+    # RESIDENT_FAN_NATIVE_V1: every fan the preparation asked for, every question its consumers ask, against the projection.
+    kernel = _native()
+    from cftuv_envelope.interactions.arrival import _density_support_line
+    from cftuv_envelope.reference.adaptive_density_fan import _covectors, _rotate_q, _subturn
+    from cftuv_envelope.reference.angular import _density_directions_agree
+    from cftuv_envelope.reference.direction_binding import has_rational_density_support_direction
+    from cftuv_envelope.reference.evaluation_binding_noise import canonical_count_is_feasible
+    from cftuv_envelope.reference.subturn_exact_limit import density_count_is_feasible
+    from cftuv_envelope.wavefront import arrival_native, conveyor
+    from cftuv_envelope.wavefront.wall_creep import _rational_point
+
+    context = _bound_context(kernel, fixture, request_name)
+    metric, speed_squared = context.metric, _speed_squared(context)
+    fans = list(context.native_support_view.geometry.angular_fans.values())
+    if not fans or fans[0].handle is None:
+        pytest.skip("requires the resident fan handle")
+    inverse = [arrival_native._pair(metric.inverse_gram[i][j]) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1))]
+    points = [(point, _rational_point(point, metric)) for point in context.points_by_id.values()]
+    points = [item for item in points if item[1] is not None][:2]
+    answered = {"rays": 0, "sectors": 0, "rotation": 0, "supports": 0}
+    for fan in fans:
+        handle = fan.handle
+        hidden = fan[1:-1]
+        rational = handle.rays_rational()
+        if rational is not None:
+            assert rational == all(has_rational_density_support_direction(metric, ray) for ray in hidden)
+            answered["rays"] += 1
+        covectors = _covectors(metric, fan.rays())
+        for q in range(2, 7):
+            held = handle.sectors_hold(q)
+            if held is not None:
+                assert held == all(_subturn(metric, covectors[i], covectors[i + 1], q) for i in range(len(covectors) - 2))
+                if hidden:
+                    # the count law of a canonical fan in the quarter-turn set reads the same answer
+                    assert canonical_count_is_feasible(context, fan, q) == held == (
+                        held and density_count_is_feasible(metric, fan.rays(), q))
+                answered["sectors"] += 1
+        for expected in (-1, 1):
+            for denominator in range(2, 7):
+                if handle.rotation_holds(expected, denominator):
+                    assert all(_density_directions_agree(metric, _rotate_q(metric, covectors[k - 1], expected, denominator),
+                                                         covectors[k]) for k in range(1, len(hidden) + 1))
+                    answered["rotation"] += 1
+        for point, rational_point in points:
+            supports, _ = handle.arrival_supports([arrival_native._pair(v) for v in rational_point], inverse, [])
+            if supports is None:
+                continue
+            for (a, b, n, d, rescaled), ray in zip(supports, hidden, strict=True):
+                normal, constant = _density_support_line(context, ray, point)
+                law, was_rescaled, issue = conveyor._read_arrival_law("ray", normal, constant, speed_squared, metric)
+                assert law is not None, issue
+                assert (int(a), int(b), Fraction(int(n), int(d))) == conveyor._integer_normal(law)
+                assert rescaled == was_rescaled
+                answered["supports"] += 1
+    assert all(answered[question] for question in questions), answered
+
+
+def test_a_resident_fan_pickles_as_its_wire():
+    kernel = _native()
+    from cftuv_envelope.reference.angular_fan_native import ResidentFan
+
+    context = _bound_context(kernel, "binding_noise_canonical_v1/building_patch114", "decal_request_density2.json")
+    fan = next(iter(context.native_support_view.geometry.angular_fans.values()))
+    _handle_or_skip(fan)
+    copy = pickle.loads(pickle.dumps(fan))
+    assert type(copy) is ResidentFan and copy.handle is None
+    assert copy.reply == fan.reply and len(copy) == len(fan) and copy == fan
 
 
 def test_resident_rays_and_segments_stand_for_their_values():

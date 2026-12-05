@@ -20,28 +20,28 @@ fn sign(x: &Rat) -> i8 {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct AngularFan<'a> {
+#[derive(Serialize, Clone)]
+pub(super) struct AngularFan {
     outcome: &'static str,
     pub(super) mode: &'static str,
-    orientation: i8,
-    support_ids: [&'a str; 2],
-    pub(super) incoming: &'a Unit,
-    outgoing: &'a Unit,
+    pub(super) orientation: i8,
+    pub(super) support_ids: [String; 2],
+    pub(super) incoming: Unit,
+    outgoing: Unit,
     incoming_tangent_squared: Option<WireRatio>,
     outgoing_tangent_squared: Option<WireRatio>,
     pub(super) left: Option<Unit>,
     left_unit_norm_squared: Option<WireRatio>,
     pub(super) dot_sign: i8,
     cosine_squared: Option<WireRatio>,
-    turns: Vec<WireRatio>,
-    /// The exact values behind the wires, read by the binding-reason check (`reasons.rs`).
+    pub(super) turns: Vec<WireRatio>,
+    /// The exact values behind the wires, read by the binding-reason check (`reasons.rs`) and the resident fan.
     #[serde(skip)]
     pub(super) exact: FanExact,
 }
 
 /// `cos^2` of the principal turn, the turn fraction of each hidden ray and `|left|^2 / |incoming|^2` (`det G`).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct FanExact {
     pub(super) cosine_squared: Option<Rat>,
     pub(super) turns: Vec<Rat>,
@@ -97,7 +97,7 @@ impl PreparedSupports {
         orientation: i8,
         canonical: Option<(&str, &str)>,
         rays: Option<&[(i64, i64)]>,
-    ) -> Result<AngularFan<'_>> {
+    ) -> Result<AngularFan> {
         {
             let (_, binding) = self.geometry.support_inputs().map_err(invalid)?;
             let a = self.endpoint(first_use, source, anchor)?;
@@ -142,9 +142,9 @@ impl PreparedSupports {
                 outcome: "EXACT",
                 mode,
                 orientation,
-                support_ids: [&a.support, &b.support],
-                incoming: &a.normal,
-                outgoing: &b.normal,
+                support_ids: [a.support.clone(), b.support.clone()],
+                incoming: a.normal.clone(),
+                outgoing: b.normal.clone(),
                 incoming_tangent_squared: a.face_normal.then(|| wire(&a.tangent.squared)),
                 outgoing_tangent_squared: b.face_normal.then(|| wire(&b.tangent.squared)),
                 left: None,
@@ -199,6 +199,36 @@ impl PreparedSupports {
                 fan.exact.turns.iter().map(wire).collect()
             };
             Ok(fan)
+        }
+    }
+}
+
+#[cfg(test)]
+impl AngularFan {
+    /// A fan with the given exact values and their wires, for unit tests of its consumers.
+    pub(super) fn for_tests(
+        mode: &'static str,
+        orientation: i8,
+        incoming: Unit,
+        outgoing: Unit,
+        left: Option<Unit>,
+        exact: FanExact,
+    ) -> Self {
+        AngularFan {
+            outcome: "EXACT",
+            mode,
+            orientation,
+            support_ids: ["first".into(), "last".into()],
+            incoming,
+            outgoing,
+            incoming_tangent_squared: None,
+            outgoing_tangent_squared: None,
+            left,
+            left_unit_norm_squared: None,
+            dot_sign: 0,
+            cosine_squared: exact.cosine_squared.as_ref().map(wire),
+            turns: exact.turns.iter().map(wire).collect(),
+            exact,
         }
     }
 }

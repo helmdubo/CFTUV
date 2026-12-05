@@ -26,7 +26,7 @@ fn wire(v: &Rat) -> WireRatio {
 }
 
 /// `Some(r)` with `r >= 0` and `r^2 = value` when `value` is the square of a rational.
-fn rational_sqrt(value: &Rat) -> Option<Rat> {
+pub(super) fn rational_sqrt(value: &Rat) -> Option<Rat> {
     if value.is_negative() {
         return None;
     }
@@ -38,7 +38,7 @@ fn rational_sqrt(value: &Rat) -> Option<Rat> {
 }
 
 /// The reference's record of the law of covector `w / sqrt(s)` through `point`, unit speed: `(plain, [n_x, n_y, c, s^2])`.
-fn read_law(w: &Vector, s: &Rat, point: &Vector) -> Option<(bool, [Rat; 4])> {
+pub(super) fn read_law(w: &Vector, s: &Rat, point: &Vector) -> Option<(bool, [Rat; 4])> {
     if !s.is_positive() || (w[0].is_zero() && w[1].is_zero()) {
         return None;
     }
@@ -62,7 +62,7 @@ fn read_law(w: &Vector, s: &Rat, point: &Vector) -> Option<(bool, [Rat; 4])> {
 }
 
 /// `conveyor._integer_normal`: the law's normal on integers, `(a, b)` primitive, and `q` scaled by the same factor squared.
-fn integer_normal(law: &[Rat; 4]) -> (BigInt, BigInt, Rat) {
+pub(super) fn integer_normal(law: &[Rat; 4]) -> (BigInt, BigInt, Rat) {
     let (dx, dy) = (law[0].denom(), law[1].denom());
     let scale = dx * dy / dx.gcd(dy);
     let a = (&law[0] * Rat::from_integer(scale.clone())).to_integer();
@@ -120,6 +120,27 @@ impl PreparedSupports {
             Err(f) => json!({"outcome":"REFUSED","code":f.outcome,"detail":f.detail}),
         };
         serde_json::to_vec(&value).map_err(|e| e.to_string())
+    }
+
+    /// `strip_laws` as typed rows `(plain, [n_x, n_y, c, s^2] as numerator/denominator text)`, or the refusal code and detail.
+    #[allow(clippy::type_complexity)]
+    pub fn strip_law_rows(
+        &self,
+        use_id: &str,
+        source: bool,
+    ) -> std::result::Result<Vec<(bool, [String; 8])>, (&'static str, String)> {
+        let laws = self
+            .strip_rows(use_id, source)
+            .map_err(|f| (f.outcome, f.detail))?;
+        Ok(laws
+            .into_iter()
+            .map(
+                |StripLaw {
+                     plain,
+                     law: [[a, b], [c, d], [e, f], [g, h]],
+                 }| (plain, [a, b, c, d, e, f, g, h]),
+            )
+            .collect())
     }
 
     fn fan_supports(

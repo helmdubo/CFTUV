@@ -102,32 +102,79 @@ def resident_strip_laws(context, use_id, name: str, sources, speed_squared):
     owner = _owner(context, "strip_laws")
     if owner is None:
         return None
-    reply = _ask(owner, "strip_laws", use_id.value, context.compilation.evaluation_geometry_binding is None)
-    if reply.get("outcome") != "EXACT" or len(reply["laws"]) != len(sources):
+    source_chart = context.compilation.evaluation_geometry_binding is None
+    if callable(getattr(owner, "strip_law_rows", None)):
+        from ..reference.support_directions_native import _call
+
+        # RESIDENT_FAN_NATIVE_V1: typed rows, no JSON wire.
+        rows, _ = _call(owner, "strip_law_rows", use_id.value, source_chart)
+        if rows is None:
+            return None
+        rows = [(plain, [(law[i], law[i + 1]) for i in (0, 2, 4, 6)]) for plain, law in rows]
+    else:
+        reply = _ask(owner, "strip_laws", use_id.value, source_chart)
+        if reply.get("outcome") != "EXACT":
+            return None
+        rows = [(row["plain"], row["law"]) for row in reply["laws"]]
+    if len(rows) != len(sources):
         return None
     metric = context.metric
     laws = []
     rescaled = 0
-    for source, row in zip(sources, reply["laws"]):
-        nx, ny, constant, squared = map(_fraction, row["law"])
+    for source, (plain, row) in zip(sources, rows):
+        nx, ny, constant, squared = map(_fraction, row)
         law = PlainArrivalLawV1(name=name, normal_x=nx, normal_y=ny, constant=constant, speed_squared=squared)
         start, end = _rational_point(source.start, metric), _rational_point(source.end, metric)
         span = None if start is None or end is None else (start, end)
         laws.append(replace(law, span=span, motion=_ResidentMotion(source, metric)))
-        rescaled += not row["plain"]
+        rescaled += not plain
     return laws, rescaled
 
 
+def _pair(value) -> tuple[str, str]:
+    value = Fraction(str(value))
+    return str(value.numerator), str(value.denominator)
+
+
+def _handle_supports(context, count, point, normals, vectors):
+    """The fan's own handle reads every hidden ray: a bound covector, or the quarter-turn ray of an unbound ordinal."""
+
+    if context.native_support_view is None or not context._density_bounded():
+        return None
+    if any(ordinal in normals.bound and ordinal not in vectors for ordinal in range(1, count + 1)):
+        return None  # a bound normal without its covector is read by the reference
+    inverse = context.metric.inverse_gram
+    supports, _ = normals.fan.handle.arrival_supports(
+        [_pair(point[0]), _pair(point[1])],
+        [_pair(inverse[0][0]), _pair(inverse[0][1]), _pair(inverse[1][0]), _pair(inverse[1][1])],
+        [(ordinal, str(int(vectors[ordinal][0])), str(int(vectors[ordinal][1]))) for ordinal in sorted(vectors)],
+    )
+    if supports is None or len(supports) != count:
+        return None
+    integer = tuple((int(a), int(b), Fraction(int(n), int(d))) for a, b, n, d, _ in supports)
+    return integer, sum(bool(item[4]) for item in supports)
+
+
 def resident_fan_supports(context, spec, point, speed_squared, normals):
-    """`(integer supports, rescaled count)` of one fan whose hidden rays are bound covectors, read in Rust; else `None`."""
+    """`(integer supports, rescaled count)` of one fan whose hidden rays Rust reads, else `None`.
+
+    With the fan's handle (RESIDENT_FAN_NATIVE_V1) a hidden ray is a bound covector or, unbound, a ray of the quarter-turn set
+    (`supports/resident.rs`); without it every hidden ray must be a bound covector (ARRIVAL_LAWS_NATIVE_V1).
+    """
 
     from ..reference.angular_fan_native import ResidentNormals
 
     if speed_squared != 1 or type(normals) is not ResidentNormals:
         return None
     count = spec.resolved_hidden_edge_count
+    if count < 1 or len(normals) != count + 2:
+        return None
     vectors = normals.vectors()
-    if count < 1 or any(ordinal not in vectors for ordinal in range(1, count + 1)):
+    if any(not 1 <= ordinal <= count for ordinal in vectors):
+        return None
+    if normals.fan.handle is not None:
+        return _handle_supports(context, count, point, normals, vectors)
+    if any(ordinal not in vectors for ordinal in range(1, count + 1)):
         return None
     owner = _owner(context, "fan_laws")
     if owner is None:

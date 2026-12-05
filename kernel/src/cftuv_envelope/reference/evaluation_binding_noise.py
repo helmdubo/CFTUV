@@ -443,7 +443,12 @@ def canonical_sectors_hold(context, ideal, q: int) -> bool:
     """
 
     from .adaptive_density_fan import _covectors, _subturn
+    from .angular_fan_native import resident_sectors_hold
 
+    resident = resident_sectors_hold(ideal, q)
+    if resident is not None:
+        # RESIDENT_FAN_NATIVE_V1: the step of a resident canonical fan in the quarter-turn set, compared with pi/q exactly.
+        return resident
     covectors = _covectors(context.metric, ideal)
     return all(
         _subturn(context.metric, covectors[index], covectors[index + 1], q)
@@ -454,8 +459,15 @@ def canonical_sectors_hold(context, ideal, q: int) -> bool:
 def canonical_count_is_feasible(context, ideal, q: int) -> bool:
     """Осуществим ли канонический веер: все его секторы и не иррациональный предел."""
 
+    from .angular_fan_native import resident_sectors_hold
     from .subturn_exact_limit import density_count_is_feasible
 
+    if len(ideal) >= 3:
+        resident = resident_sectors_hold(ideal, q)
+        if resident is not None:
+            # RESIDENT_FAN_NATIVE_V1: in the quarter-turn set every sector is the same exact step and every hidden ray is
+            # rational, so no exact limit has an irrational ray and the count is feasible exactly when the sectors hold.
+            return resident
     return canonical_sectors_hold(context, ideal, q) and density_count_is_feasible(
         context.metric, ideal, q
     )
@@ -473,9 +485,14 @@ def evaluation_count_is_feasible(context, spec, selection, count, ideal, q) -> b
 
 
 def canonical_fan_rays_are_rational(context, spec, count, canonical) -> bool:
+    from .angular_fan_native import resident_rays_rational
     from .direction_binding import has_rational_density_support_direction
 
     ideal = canonical_ideal(context, spec, count, canonical)
+    resident = resident_rays_rational(ideal)
+    if resident is not None:
+        # RESIDENT_FAN_NATIVE_V1: the reference's rationality of each hidden ray, read on the resident fan in the same order.
+        return resident
     return all(
         has_rational_density_support_direction(context.metric, ray)
         for ray in ideal[1:-1]

@@ -4,7 +4,9 @@ mod density;
 pub use density::DensityCorner;
 mod fan;
 mod reasons;
+mod resident;
 pub use reasons::{pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, Ray};
+pub use resident::{FanSupport, ResidentFan, SupportText};
 use crate::{
     binding::Binding,
     chart::{ratio, Chart},
@@ -22,6 +24,7 @@ const OWNER: &str = "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED";
 const LINEAR: &str = "PLANAR_CHAIN_SUPPORT_NOT_LINEAR";
 type Vector = [Rat; 2];
 type WireRatio = [String; 2];
+#[derive(Clone)]
 struct Unit {
     vector: Vector,
     squared: Rat,

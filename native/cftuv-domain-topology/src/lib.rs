@@ -9,7 +9,10 @@ mod owned;
 pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
 mod supports;
-pub use supports::{pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, DensityCorner, PreparedSupports, Ray};
+pub use supports::{
+    pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, DensityCorner, FanSupport, PreparedSupports, Ray,
+    ResidentFan, SupportText,
+};
 mod profile;
 mod topology;
 

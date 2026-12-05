@@ -1,5 +1,6 @@
 """Read a Density fan from the two physical supports held on the native chart."""
 
+import json
 from fractions import Fraction
 
 import sympy as sp
@@ -47,29 +48,48 @@ def _project_fan(metric, row):
     return first_id, last_id, (incoming, *hidden, outgoing)
 
 
+#: The wheel's `RESIDENT_FAN_SCHEMA` this module reads: `OwnedSupports.fan_handle` and the `OwnedAngularFan` questions.
+RESIDENT_FAN_SCHEMA = 1
+
+
 class ResidentFan:
     """The rays `(incoming, hidden..., outgoing)` of one resident fan, projected into SymPy on the first read of a ray.
 
     Rust computes (and refuses) the fan when `owned_fan` asks; SymPy expressions are built only for a consumer that still
     reads them, once, by `_project_fan` with the metric of the context that asked first (ARRIVAL_LAWS_NATIVE_V1). Behaves as
     the tuple it stands for: length, indexing, slicing, iteration, equality.
+
+    With a wheel of `RESIDENT_FAN_SCHEMA` the fan itself stays in Rust (`handle`, an `OwnedAngularFan`): its consumers ask the
+    handle (`resident_rays_rational`, `resident_sectors_hold`, `resident_rotation_holds`, `resident_turn_witness`, the arrival
+    supports) and the wire `reply` is decoded only for a projection (RESIDENT_FAN_NATIVE_V1). A pickle carries the wire.
     """
 
-    __slots__ = ("key", "reply", "metric", "_rays")
+    __slots__ = ("key", "handle", "metric", "_reply", "_rays", "_size")
 
-    def __init__(self, key, reply, metric):
+    def __init__(self, key, reply, metric, handle=None):
         self.key = key
-        self.reply = reply
+        self.handle = handle
         self.metric = metric
+        self._reply = reply
         self._rays = None
+        self._size = (len(reply["turns"]) if handle is None else handle.hidden_count()) + 2
+
+    @property
+    def reply(self) -> dict:
+        if self._reply is None:
+            self._reply = json.loads(self.handle.reply())
+        return self._reply
 
     def rays(self) -> tuple:
         if self._rays is None:
             self._rays = _project_fan(self.metric, self.reply)[2]
         return self._rays
 
+    def __reduce__(self):
+        return ResidentFan, (self.key, self.reply, self.metric)
+
     def __len__(self):
-        return len(self.reply["turns"]) + 2
+        return self._size
 
     def __getitem__(self, index):
         return self.rays()[index]
@@ -92,10 +112,44 @@ def resident_turn_witness(ideal):
     is always `Rational` and equals the exact one (TURN_WITNESS_NATIVE_V1). `None` - not a resident fan with a turn.
     """
 
-    if type(ideal) is not ResidentFan or ideal.reply.get("cosine_squared") is None:
+    if type(ideal) is not ResidentFan:
+        return None
+    if ideal.handle is not None:
+        witness = ideal.handle.turn_witness()
+        return None if witness is None else (int(witness[0]), Fraction(int(witness[1]), int(witness[2])))
+    if ideal.reply.get("cosine_squared") is None:
         return None
     numerator, denominator = ideal.reply["cosine_squared"]
     return int(ideal.reply["dot_sign"]), Fraction(int(numerator), int(denominator))
+
+
+def _handle(ideal):
+    return ideal.handle if type(ideal) is ResidentFan else None
+
+
+def resident_rays_rational(ideal):
+    """`all(has_rational_density_support_direction(ray) for ray in ideal[1:-1])` answered by the Rust fan, in the same
+    order; `None` - not a resident fan, or a ray Rust cannot decide comes first (RESIDENT_FAN_NATIVE_V1)."""
+
+    handle = _handle(ideal)
+    return None if handle is None else handle.rays_rational()
+
+
+def resident_sectors_hold(ideal, q: int):
+    """`canonical_sectors_hold` of a resident canonical fan in the quarter-turn set, else `None` (RESIDENT_FAN_NATIVE_V1)."""
+
+    handle = _handle(ideal)
+    return None if handle is None or not 2 <= q <= 6 else handle.sectors_hold(q)
+
+
+def resident_rotation_holds(ideal, expected: int, denominator: int):
+    """`True` when every hidden ray of a resident canonical fan is the exact `_rotate_q` image of the ray before it (the
+    loop of `_verify_canonical_subturn_fan`); `None` - the reference decides (RESIDENT_FAN_NATIVE_V1)."""
+
+    handle = _handle(ideal)
+    if handle is None or expected not in (-1, 1) or not 2 <= denominator <= 6:
+        return None
+    return handle.rotation_holds(expected, denominator)
 
 
 class ResidentNormals:
@@ -186,6 +240,36 @@ def _matches(context, view, use_id):
     return strip.envelope_spec_id.value in context.provenance_by_spec_id
 
 
+def _fan_handle(owner):
+    """`owner.fan_handle` when the wheel answers `RESIDENT_FAN_SCHEMA`, else `None` (the JSON wire is read)."""
+
+    from ..backend import _native
+
+    try:
+        module, _ = _native()
+    except Exception:  # noqa: BLE001 - no extension: the wire path refuses by its own name
+        return None
+    if getattr(module, "RESIDENT_FAN_SCHEMA", None) != RESIDENT_FAN_SCHEMA:
+        return None
+    return getattr(owner, "fan_handle", None)
+
+
+def _refuse(code, detail):
+    """The refusal `support_directions_native._response` raises for the same code and detail."""
+
+    from ..ids import SourceVertexId
+    from .common import ReferenceGeometryError
+    from .contracts import ReferenceOutcome
+
+    if code == "ValueError":
+        raise ValueError(detail)
+    if code == "KeyError":
+        raise KeyError(SourceVertexId(detail))
+    if code == "IndexError":
+        raise IndexError(detail)
+    raise ReferenceGeometryError(ReferenceOutcome(code), detail)
+
+
 def owned_fan(context, first, last, anchor, count, turn_orientation, canonical, rays):
     view = context.native_support_view
     if not _matches(context, view, first) or not _matches(context, view, last):
@@ -195,11 +279,22 @@ def owned_fan(context, first, last, anchor, count, turn_orientation, canonical, 
     key = (first, last, anchor, source, count, orientation, canonical, rays)
     cache = view.geometry.angular_fans
     if key not in cache:
-        reply = _response(view.owner(context), "angular_fan", first.value, last.value, anchor.value,
-                          source, count, orientation, None if canonical is None else _ratio(canonical), rays)
-        if reply["turns"] and reply["mode"] not in ("principal", "canonical", "table"):
-            raise ValueError("DOMAIN_ANGULAR_FAN_RESPONSE_INVALID")  # where `_project_fan` would refuse it
-        cache[key] = ResidentFan(key, reply, context.metric)
+        owner = view.owner(context)
+        arguments = (first.value, last.value, anchor.value, source, count, orientation,
+                     None if canonical is None else _ratio(canonical), rays)
+        ask = _fan_handle(owner)
+        if ask is None:
+            reply = _response(owner, "angular_fan", *arguments)
+            if reply["turns"] and reply["mode"] not in ("principal", "canonical", "table"):
+                raise ValueError("DOMAIN_ANGULAR_FAN_RESPONSE_INVALID")  # where `_project_fan` would refuse it
+            cache[key] = ResidentFan(key, reply, context.metric)
+        else:
+            from .support_directions_native import _call
+
+            handle, refusal = _call(owner, "fan_handle", *arguments)
+            if handle is None:
+                _refuse(*refusal)
+            cache[key] = ResidentFan(key, None, context.metric, handle)
     fan = cache[key]
-    first_id, last_id = fan.reply["support_ids"]
+    first_id, last_id = fan.reply["support_ids"] if fan.handle is None else fan.handle.support_ids()
     return first_id, last_id, fan

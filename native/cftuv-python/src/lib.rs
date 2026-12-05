@@ -991,6 +991,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("ANGULAR_FAN_SCHEMA", 1)?;
     module.add("BINDING_REASONS_SCHEMA", 1)?;
     module.add("ARRIVAL_LAWS_SCHEMA", 1)?;
+    module.add("RESIDENT_FAN_SCHEMA", 1)?;
+    module.add_class::<domain_preparation::OwnedAngularFan>()?;
     module.add("DENSITY_CORNER_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedDensityCorner>()?;
     module.add_class::<domain_preparation::OwnedSources>()?;

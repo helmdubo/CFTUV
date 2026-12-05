@@ -325,6 +325,11 @@ def _verify_canonical_subturn_fan(context, spec, orientation, ideal, q):
                 f"{support.hidden_support_id}",
             )
     expected = _expected_orientation(orientation)
+    from .angular_fan_native import resident_rotation_holds
+
+    if len(ideal) == hidden_count + 2 and resident_rotation_holds(ideal, expected, denominator):
+        # RESIDENT_FAN_NATIVE_V1: every ray of the resident canonical fan is the exact rotation of the one before it.
+        return
     # `_rotate_q` поворачивает КОВЕКТОРЫ в двойственной метрике (так им
     # пользуется весь адаптивный веер); `ideal` — нормали-векторы. В изотропной
     # карте (Грам `λI`) направления совпадают, в анизотропной или косой — это
