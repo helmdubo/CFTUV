@@ -574,6 +574,21 @@ def _station_radicals(radicands, budget) -> list:
     return [SqrtSumV1.radical(1, value, budget) for value in radicands]
 
 
+def station_radicals_compute(radicands, budget) -> list:
+    """`_station_radicals(radicands, budget)`, посчитанное заказанным бэкендом W1 (STATION_RADICALS_NATIVE_V1): все радикалы таблицы станций одним нативным
+    вызовом, который останавливается на первом отказе, как цикл эталона на первом исключении. Те же значения, та же память канонизации и статьи бюджета, то же
+    исключение после эффектов радикалов до него. Колесо без `STATION_RADICALS_SCHEMA` и бэкенд PYTHON - эталон по правилу, не по отказу."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native or not radicands:
+        return _station_radicals(radicands, budget)
+    module, _detail = backend._native()
+    if module is None or getattr(module, "STATION_RADICALS_SCHEMA", 0) != 1:
+        return _station_radicals(radicands, budget)
+    done, answer = backend._attempt(ledger, backend.MATERIALIZE_W1, lambda module: module.radicals(radicands, budget))
+    return answer if done else _station_radicals(radicands, budget)
+
+
 def _use_steps(ordered, gram, radicands: list) -> list:
     """Чистая часть `_use_runs_from`: по ребру `(ребро, вдоль, рестарт, начало, вектор, квадрат длины, новый пробег)`; радиканды, которые счёт
     спросит (`1/|d|^2` нового пробега, `|d|^2` ребра), дописываются в `radicands` в его порядке - по мере чтения, чтобы исключение посреди рёбер
@@ -894,6 +909,34 @@ def _use_order(context, uses, use_id, loop_edges, skips, unnamed):
     return chain_use, ordered
 
 
+def _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts):
+    """Порядок рёбер и шаги `_use_steps` каждого вхождения каждого потока, затем ВСЕ их радикалы одним вызовом `station_radicals_compute` в том же порядке
+    (STATION_RADICALS_NATIVE_V1): между радикалами эталон считал только чистое, поэтому память канонизации и бюджет видят ту же последовательность; исключение
+    чистой части (если бы оно было) приходит после радикалов, посчитанных до него, как в цикле эталона. `(по потоку [(вхождение, порядок, цепь, рестарт, шаги)],
+    итератор радикалов)`; `skips`, `unnamed` и `cuts` (разрез замкнутого потока) дописываются по ходу."""
+
+    planned: list = []
+    radicands: list = []
+    try:
+        for flow, closed in flows:
+            if closed:
+                cuts.append((f"flow:{flow[0]}", flow[-1], flow[0], uses[flow[0]].physical_chain_id.value))
+            uses_of_flow = []
+            for use_id in flow:
+                chain_use, ordered = _use_order(context, uses, use_id, by_use[use_id], skips, unnamed)
+                if ordered is None:
+                    uses_of_flow.append((chain_use, None, None, False, None))
+                    continue
+                chain = context.chains_by_id[chain_use.physical_chain_id]
+                restart = any(item[2] for item in ordered[1:]) or ordered[0][2]
+                uses_of_flow.append((chain_use, ordered, chain, restart, _use_steps(ordered, gram, radicands)))
+            planned.append(uses_of_flow)
+    except BaseException:
+        station_radicals_compute(radicands, budget)
+        raise
+    return planned, iter(station_radicals_compute(radicands, budget))
+
+
 def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStationTableV1:
     """Таблица станций домена по ГОТОВОЙ подготовке очереди. Точно, под бюджетом.
 
@@ -943,31 +986,7 @@ def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStation
         )
     )
     flows = _flows(by_use, successors)
-    # STATION_RADICALS_NATIVE_V1: сначала порядок рёбер и радиканды ВСЕХ вхождений (чистая часть), потом все радикалы одним вызовом диспетчера в том же
-    # порядке, потом пробеги. Между радикалами эталон считал только чистое, поэтому память канонизации и бюджет видят ту же последовательность; исключение
-    # чистой части (если бы оно было) приходит после радикалов, посчитанных до него, как в цикле эталона.
-    planned: list = []
-    radicands: list = []
-    try:
-        for flow, closed in flows:
-            if closed:
-                cuts.append((f"flow:{flow[0]}", flow[-1], flow[0], uses[flow[0]].physical_chain_id.value))
-            uses_of_flow = []
-            for use_id in flow:
-                chain_use, ordered = _use_order(
-                    context, uses, use_id, by_use[use_id], skips, unnamed
-                )
-                if ordered is None:
-                    uses_of_flow.append((chain_use, None, None, False, None))
-                    continue
-                chain = context.chains_by_id[chain_use.physical_chain_id]
-                restart = any(item[2] for item in ordered[1:]) or ordered[0][2]
-                uses_of_flow.append((chain_use, ordered, chain, restart, _use_steps(ordered, gram, radicands)))
-            planned.append(uses_of_flow)
-    except BaseException:
-        backend.station_radicals_compute(_station_radicals, radicands, budget)
-        raise
-    radicals = iter(backend.station_radicals_compute(_station_radicals, radicands, budget))
+    planned, radicals = _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)
     for (flow, closed), uses_of_flow in zip(flows, planned):
         accumulated = None
         previous_run = None

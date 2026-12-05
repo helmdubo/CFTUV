@@ -151,19 +151,20 @@ def test_the_station_table_is_the_same_with_the_native_radicals(monkeypatch):
 @needs_native
 def test_an_older_wheel_runs_the_reference_loop_by_rule(monkeypatch):
     from cftuv_envelope import backend
-    from cftuv_envelope.materialize.stations import _station_radicals
+    from cftuv_envelope.materialize.stations import _station_radicals, station_radicals_compute
 
     monkeypatch.setattr(cftuv_native, "STATION_RADICALS_SCHEMA", 0)
     monkeypatch.setattr(cftuv_native, "radicals", lambda *arguments: pytest.fail("an older wheel has no `radicals` to call"))
     with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
-        values = backend.station_radicals_compute(_station_radicals, list(RADICANDS[:3]), None)
+        values = station_radicals_compute(list(RADICANDS[:3]), None)
     assert [_sum(value) for value in values] == [_sum(value) for value in _station_radicals(list(RADICANDS[:3]), None)]
     assert not ledger.fallbacks
 
 
 def test_the_station_table_asks_its_radicals_through_one_dispatcher_call():
     text = (ROOT / "kernel/src/cftuv_envelope/materialize/stations.py").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert text.count("backend.station_radicals_compute(_station_radicals, radicands, budget)") == 2
+    plan = text.split("def _planned_flows(", 1)[1].split("\ndef ", 1)[0]
+    assert plan.count("station_radicals_compute(radicands, budget)") == 2
     # the loop of the table asks no radical of its own: every length goes through the plan, the radicals and the build
     body = text.split("def chain_station_table(", 1)[1].split("\ndef ", 1)[0]
-    assert "SqrtSumV1.radical(" not in body and "_use_runs_from(" not in body
+    assert "_planned_flows(" in body and "SqrtSumV1.radical(" not in body and "_use_runs_from(" not in body
