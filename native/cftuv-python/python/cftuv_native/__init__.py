@@ -691,10 +691,11 @@ def certificate_side_slopes(inputs, step, key_slope, fact_slope):
     return materialize_w1_op.certificate_side_slopes(default_mirror(), inputs, step, key_slope, fact_slope)
 
 
-def certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable):
-    """`parametric._certificate_tail(...)`: the side cuts, the slopes and the arrays of the drag certificate in one native call (see `materialize_w1_op.certificate_core`)."""
+def certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source=None):
+    """`parametric._certificate_tail(...)`: the side cuts, the slopes and the arrays of the drag certificate in one native call (see `materialize_w1_op.certificate_core`).
+    `source` (a flat domain, CERTIFICATE_FLAT_NATIVE_V1): the certificate's slope source, whose position hits and misses are kept as the oracle keeps them."""
 
-    return materialize_w1_op.certificate_core(default_mirror(), inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable)
+    return materialize_w1_op.certificate_core(default_mirror(), inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source)
 
 
 def clip_memo_key(inputs, triangles, policy):
