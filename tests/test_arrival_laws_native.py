@@ -3,7 +3,8 @@
 Every fixture pair of the repository whose chart is resident is prepared twice under NATIVE: with the native reading, and
 with the frozen reference exactly as it ran before (native reading off, resident fans and support segments projected into
 SymPy at once). The preparation, the cold batch and every refusal must be the same. The records Rust reads are compared one by
-one with what SymPy reads on the same segments and fans, and a fan Rust cannot prove is deferred by name.
+one with what SymPy reads on the same segments and fans, and a fan Rust cannot prove is deferred by name. The turn witness of
+a resident fan (TURN_WITNESS_NATIVE_V1) is the one SymPy derives from its two boundary rays.
 """
 
 import json
@@ -188,6 +189,30 @@ def test_rust_fan_supports_are_the_sympy_reading(fixture, request_name, monkeypa
         native += sum(answer for _, answer in answered)
     if not native:
         pytest.skip("no fan of this fixture has bound covectors only")
+
+
+@pytest.mark.parametrize("fixture, request_name", [
+    *DIFFERENTIAL,
+    ("binding_noise_canonical_v1/building_patch114", "decal_request_density2.json"),
+    ("binding_noise_canonical_v1/building004_patch0", "decal_request_density2.json"),
+    ("binding_noise_canonical_v1/building_patch4", "decal_request_density2.json"),
+])
+def test_the_turn_witness_of_a_resident_fan_is_the_sympy_witness(fixture, request_name):
+    # TURN_WITNESS_NATIVE_V1: every resident fan the preparation asked for, principal, canonical and table alike.
+    kernel = _native()
+    from cftuv_envelope.reference.angular_fan_native import resident_turn_witness
+    from cftuv_envelope.reference.compile import _exact_turn_witness
+    from cftuv_envelope.reference.evaluation_binding_noise import _turn_witness
+
+    context = _bound_context(kernel, fixture, request_name)
+    modes = set()
+    for fan in context.native_support_view.geometry.angular_fans.values():
+        if resident_turn_witness(fan) is None:
+            assert not fan.reply["turns"]
+            continue
+        assert _turn_witness(context, fan) == _exact_turn_witness(fan.metric, fan.rays())
+        modes.add(fan.reply["mode"])
+    assert "principal" in modes
 
 
 def test_a_fan_rust_cannot_prove_is_deferred_by_name(monkeypatch):

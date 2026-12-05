@@ -65,6 +65,7 @@ from .._density_policy import huber_density_value_contract
 from ..contracts.envelopes import (
     AngularEnvelopeSpec,
     EvaluationGeometrySubturnCountLiftLawV1,
+    ExactTurnSignV1,
 )
 from ..contracts.metric import ExactRationalV1
 from ..contracts.plan import ChainStraightEvaluationGeometryBindingV2
@@ -493,9 +494,16 @@ def noise_record_for(context, spec):
 
 
 def _turn_witness(context, ideal):
+    from .angular_fan_native import resident_turn_witness
     from .compile import _exact_turn_witness
 
-    return _exact_turn_witness(context.metric, ideal)
+    resident = resident_turn_witness(ideal)
+    if resident is None:
+        return _exact_turn_witness(context.metric, ideal)
+    # TURN_WITNESS_NATIVE_V1: the witness of a resident fan is read from its Rust reply, the rays stay unprojected.
+    sign, squared = resident
+    turn = ExactTurnSignV1.POSITIVE if sign > 0 else ExactTurnSignV1.NEGATIVE if sign < 0 else ExactTurnSignV1.ZERO
+    return turn, ExactRatioV1(numerator=squared.numerator, denominator=squared.denominator)
 
 
 def build_noise_record(context, spec, selection, effect, ideal):

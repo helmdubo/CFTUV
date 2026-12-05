@@ -1,5 +1,7 @@
 """Read a Density fan from the two physical supports held on the native chart."""
 
+from fractions import Fraction
+
 import sympy as sp
 
 from ..contracts.analysis import TurnOrientation
@@ -80,6 +82,20 @@ class ResidentFan:
 
     def __hash__(self):
         return hash(self.rays())
+
+
+def resident_turn_witness(ideal):
+    """`(dot sign, cos^2)` of the turn from the incoming to the outgoing support of a resident fan, as Rust computed it.
+
+    `compile._exact_turn_witness` reads the same two numbers in SymPy from the two boundary rays: the sign of `n_in·G·n_out`
+    and `(n_in·G·n_out)^2 / (|n_in|^2 |n_out|^2)`. A boundary ray is `v / sqrt(q)` with a rational `v`, so the SymPy quotient
+    is always `Rational` and equals the exact one (TURN_WITNESS_NATIVE_V1). `None` - not a resident fan with a turn.
+    """
+
+    if type(ideal) is not ResidentFan or ideal.reply.get("cosine_squared") is None:
+        return None
+    numerator, denominator = ideal.reply["cosine_squared"]
+    return int(ideal.reply["dot_sign"]), Fraction(int(numerator), int(denominator))
 
 
 class ResidentNormals:
