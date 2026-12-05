@@ -379,6 +379,16 @@ class ContractCodecV1(Generic[T]):
 
     @classmethod
     def dumps(cls, record: T) -> bytes:
+        return canonical_json_bytes(cls.canonical_record(record))
+
+    @classmethod
+    def canonical_record(cls, record: T) -> T:
+        """The writer-side half of `dumps`: the record whose `canonical_json_bytes` is `dumps(record)`, with the same refusals.
+
+        A caller that encodes the bytes elsewhere (PARTITION_RECOVERY_NATIVE_V1: the native canonical encoder of the preparation's
+        recovery) keeps the type check and the metric-wire refusal of `dumps` at the moment `dumps` would have raised them.
+        """
+
         if type(record) is not cls.root_type:
             raise ContractCodecError(
                 f"{cls.__name__} expects {cls.root_type.__name__}, got {type(record).__name__}"
@@ -387,7 +397,7 @@ class ContractCodecV1(Generic[T]):
         # receipt-bearing read boundary below.
         canonical, receipt = canonicalize_metric_wire_record(record)
         _require_accepted_metric_normal_wire(receipt)
-        return canonical_json_bytes(canonical)
+        return canonical
 
     @classmethod
     def _decode_record(cls, payload: bytes | str) -> T:

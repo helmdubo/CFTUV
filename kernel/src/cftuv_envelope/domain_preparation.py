@@ -304,9 +304,46 @@ def production_step(prepared, alpha_text, **options):
         return step_domain(prepared, alpha_text, **options)
 
 
+#: PARTITION_RECOVERY_NATIVE_V1: how the bytes of each recovery record were encoded (`"native"`, or the reason the wheel's encoder yielded
+#: and `codec.canonical_json_bytes` encoded them).
+RECOVERY_ENCODINGS: dict = {}
+
+
+def recovery_bytes(module, record):
+    """`codec.canonical_json_bytes(record)` of a recovery record (PARTITION_RECOVERY_NATIVE_V1).
+
+    The wheel's canonical encoder (`canonical_json.rs`, the port of `codec.canonical_json_bytes` whose source the W1 pin holds) writes the same
+    bytes or yields by name before anything changed, and then the oracle writes them; a wheel without the encoder takes the oracle. Bytes are
+    bytes: a caller that already holds them passes them through.
+    """
+
+    from .backend import _is_native_defect
+
+    if isinstance(record, (bytes, bytearray)):
+        return bytes(record)
+    encode = getattr(module, "canonical_json_bytes", None)
+    if encode is not None:
+        try:
+            found = encode(record)
+        except Exception as exc:  # noqa: BLE001 - a refusal or a defect of the port (nothing changed): the oracle encodes; anything else goes as is
+            if not isinstance(exc, module.NATIVE_REFUSALS) and not _is_native_defect(exc):
+                raise
+            reason = f"{type(exc).__name__}: {exc}"[:160]
+        else:
+            RECOVERY_ENCODINGS["native"] = RECOVERY_ENCODINGS.get("native", 0) + 1
+            return found
+    else:
+        reason = "WHEEL_HAS_NO_CANONICAL_ENCODER"
+    RECOVERY_ENCODINGS[reason] = RECOVERY_ENCODINGS.get(reason, 0) + 1
+    from .codec import canonical_json_bytes
+
+    return canonical_json_bytes(record)
+
+
 def bind_partitions(ledger, module, owner, regions, snapshot, request):
     from .backend import BackendOutcomeV1, DOMAIN_TOPOLOGY, NativeDomainRefused, _port_outcome
 
+    snapshot, request = recovery_bytes(module, snapshot), recovery_bytes(module, request)
     try:
         return module.bind_domain_partitions(owner, regions, snapshot, request)
     except module.NATIVE_REFUSALS as exc:

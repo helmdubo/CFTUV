@@ -78,7 +78,7 @@ def _prepared_attachment(compilation, density_exact_memo, *, defer_raw_errors=Fa
         return compilation, None, None, ()
     if not compiler._is_explicit_density(compilation):
         raise ValueError("Candidate Density attachment requires an explicit Density request")
-    frame, diagnostics = compiler.validate_reference_geometry_payload(
+    frame, diagnostics = compiler.settled_geometry_payload(
         compilation.analysis_snapshot, compilation.plan_key.patch_domain_id,
         density_bounded=True, density_exact_memo=density_exact_memo)
     if frame is None:
