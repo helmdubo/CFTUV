@@ -92,6 +92,12 @@ __all__ = (
     "fact_slopes",
     "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
+    "DENSITY_BINDINGS_SCHEMA",
+    "density_bindings_oracle_unchanged",
+    "synthetic_principal_fan",
+    "DENSITY_TURN_SCHEMA",
+    "density_turn_certified",
+    "density_turn_oracle_unchanged",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
@@ -210,6 +216,17 @@ FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
 STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
+# DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings`; an older wheel answers 0 and the reference checks every Density binding.
+# The reference functions the check mirrors are the ones it was compared with (`cost.DENSITY_BINDINGS_FUNCTIONS`); otherwise the fan defers `ORACLE_MOVED`.
+DENSITY_BINDINGS_SCHEMA = getattr(_core, "DENSITY_BINDINGS_SCHEMA", 0)
+density_bindings_oracle_unchanged = cost.density_bindings_oracle_unchanged
+# The resident principal fan of a synthetic Density chart, for the differential tests of the fan's consumers.
+synthetic_principal_fan = getattr(_core, "synthetic_principal_fan", None)
+# DENSITY_TURN_CERTIFIED_V1: `density_turn_certified` proves the angle certificate of a Density-bounded domain; an older wheel answers 0 and the
+# reference decides every one. The reference functions it mirrors are the ones it was compared with (`cost.DENSITY_TURN_FUNCTIONS`).
+DENSITY_TURN_SCHEMA = getattr(_core, "DENSITY_TURN_SCHEMA", 0)
+density_turn_certified = getattr(_core, "density_turn_certified", None)
+density_turn_oracle_unchanged = cost.density_turn_oracle_unchanged
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
 FACE_PARTITION_SCHEMA = getattr(_core, "FACE_PARTITION_SCHEMA", 0)

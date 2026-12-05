@@ -106,6 +106,63 @@ pub fn contains_turn(gram: &[[Rat; 2]; 2], owner_sign: i8, incoming: &[Rat; 2], 
     Ok(if straddled { Class::Straddled } else { Class::Certified })
 }
 
+/// The margin, in bits below `|dot| + sqrt(Na Nb)`, by which a sign of the density predicate clears its box.
+const DENSITY_MARGIN_BITS: usize = 100;
+
+/// `reference/validation._density_interval_contains_oriented_support_delta_exact` on rational supports (DENSITY_TURN_CERTIFIED_V1): `Some(matches)` when proven, `None` when the reference
+/// decides.
+///
+/// The reference reads the norms and the cross as rationals (exact here: a non-positive norm or a cross off the expected orientation is `false`), then the sign of the SymPy expression
+/// `dot / sqrt(Na Nb) - cos(pi r)` at each end by `_density_exact_sign`: a 160-bit interval, else the exact quadratic field, else a named refusal. A sign this function declares clears the box of
+/// `dot - c sqrt(Na Nb)` by `2^-100 (|dot| + sqrt(Na Nb))`, i.e. the reference's value by `2^-100 (|dot| / sqrt(Na Nb) + 1)`, far outside the width a 160-bit interval of two terms of magnitude at
+/// most one carries: the interval decides it, with the same sign. `dot = 0` against an end with `cos(pi r) = 0` exactly is `0 - 0 = 0` in SymPy (no interval). Both ends are decided or none:
+/// the reference evaluates both. `sympy_sqrt` names why SymPy's own `sqrt(Na Nb)` is not a pure function of the radicand (its factor cache), which the reference evaluates before the signs.
+#[allow(clippy::too_many_arguments)]
+pub fn density_contains_turn(
+    gram: &[[Rat; 2]; 2],
+    owner_sign: i8,
+    incoming: &[Rat; 2],
+    outgoing: &[Rat; 2],
+    turn: Turn,
+    ends: [&Rat; 2],
+    closed: [bool; 2],
+    sympy_sqrt: impl Fn(&Rat) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    let incoming_squared = quadratic(gram, incoming, incoming);
+    let outgoing_squared = quadratic(gram, outgoing, outgoing);
+    let cross = incoming[0].mul(&outgoing[1]).sub(&incoming[1].mul(&outgoing[0]));
+    let expected_sign: i8 = if turn == Turn::Ccw { 1 } else { -1 };
+    if incoming_squared.signum() <= 0 || outgoing_squared.signum() <= 0 || owner_sign * cross.signum() != expected_sign {
+        return Ok(false);
+    }
+    let dot = quadratic(gram, incoming, outgoing);
+    let radicand = incoming_squared.mul(&outgoing_squared);
+    sympy_sqrt(&radicand)?;
+    let root = sqrt_enclosure(&radicand);
+    let dot_size = if dot.signum() < 0 { dot.neg() } else { dot.clone() };
+    let margin = dot_size.add(&root.1).mul(&Rat::reduced(IBig::ONE, UBig::ONE << DENSITY_MARGIN_BITS));
+    let mut signs = [0i8; 2];
+    for (sign, end) in signs.iter_mut().zip(ends) {
+        if dot.is_zero() && cosine_is_exactly_zero(end) {
+            continue;
+        }
+        let cosine = cos_pi_enclosure(end.numerator(), end.denominator());
+        let products = [cosine.0.mul(&root.0), cosine.0.mul(&root.1), cosine.1.mul(&root.0), cosine.1.mul(&root.1)];
+        let largest = products.iter().max().expect("four products");
+        let smallest = products.iter().min().expect("four products");
+        *sign = if dot.sub(largest).sub(&margin).signum() > 0 {
+            1
+        } else if dot.sub(smallest).add(&margin).signum() < 0 {
+            -1
+        } else {
+            return Err("DENSITY_TURN_WITHIN_MARGIN");
+        };
+    }
+    let lower_ok = signs[0] < 0 || (signs[0] == 0 && closed[0]);
+    let upper_ok = signs[1] > 0 || (signs[1] == 0 && closed[1]);
+    Ok(lower_ok && upper_ok)
+}
+
 #[allow(dead_code)]
 fn unused(_: &IBig) {}
 
@@ -130,6 +187,31 @@ mod tests {
     fn open_at(text: &str) -> Interval {
         let value: Dec = decimal::parse(text).unwrap();
         Interval { lower: value.clone(), upper: value, lower_kind: Endpoint::Open, upper_kind: Endpoint::Open }
+    }
+
+    fn density(incoming: [i64; 2], outgoing: [i64; 2], turn: Turn, ends: [(i64, i64); 2], closed: [bool; 2]) -> Result<bool, &'static str> {
+        let (lower, upper) = (rat(ends[0].0, ends[0].1), rat(ends[1].0, ends[1].1));
+        let vector = |v: [i64; 2]| [rat(v[0], 1), rat(v[1], 1)];
+        density_contains_turn(&identity(), 1, &vector(incoming), &vector(outgoing), turn, [&lower, &upper], closed, |_| Ok(()))
+    }
+
+    #[test]
+    fn the_density_turn_is_proven_or_left_to_the_reference() {
+        // (1, 0) to (3, 4): acos(3/5) = 0.29516723530086... pi, inside [0.29516, 0.29517], not inside [0.30, 0.31]
+        assert_eq!(density([1, 0], [3, 4], Turn::Ccw, [(29516, 100000), (29517, 100000)], [false, false]), Ok(true));
+        assert_eq!(density([1, 0], [3, 4], Turn::Ccw, [(30, 100), (31, 100)], [true, true]), Ok(false));
+        // the other orientation, a zero support and a zero cross are `false` from the rationals alone
+        assert_eq!(density([1, 0], [3, 4], Turn::Cw, [(29516, 100000), (29517, 100000)], [true, true]), Ok(false));
+        assert_eq!(density([0, 0], [3, 4], Turn::Ccw, [(29516, 100000), (29517, 100000)], [true, true]), Ok(false));
+        assert_eq!(density([1, 0], [2, 0], Turn::Ccw, [(0, 1), (1, 1)], [true, true]), Ok(false));
+        // a right angle against the exact half: SymPy's `0 - 0` is zero, inside a closed end and outside an open one
+        assert_eq!(density([1, 0], [0, 1], Turn::Ccw, [(1, 2), (1, 2)], [true, true]), Ok(true));
+        assert_eq!(density([1, 0], [0, 1], Turn::Ccw, [(1, 2), (1, 2)], [false, true]), Ok(false));
+        // an end at the turn itself (pi/4 against 1/4) is within the margin: the reference decides
+        assert_eq!(density([1, 0], [1, 1], Turn::Ccw, [(1, 4), (3, 10)], [true, true]), Err("DENSITY_TURN_WITHIN_MARGIN"));
+        // a radicand whose SymPy square root is SymPy's own: the reference decides
+        let refused = density_contains_turn(&identity(), 1, &[rat(1, 1), rat(0, 1)], &[rat(3, 1), rat(4, 1)], Turn::Ccw, [&rat(1, 4), &rat(1, 2)], [true, true], |_| Err("SQUARE_CLASS_FERMAT_SPLIT"));
+        assert_eq!(refused, Err("SQUARE_CLASS_FERMAT_SPLIT"));
     }
 
     #[test]

@@ -1156,15 +1156,24 @@ def _angular_support_data_uncached(
             is AngularProfileSelectionPolicyId.HUBER_EMANATED_COUNT_DENSITY_A_V1
             and density_contract is not None
         ):
-            verify_huber_density_direction_bindings(
-                context.metric,
-                ideal,
-                sector.turn_orientation,
-                certificates,
+            max_subturn_q = (
                 JOIN_EVALUATION_SUBTURN_Q
                 if selection.selection_law in ZERO_SUPPORT_SELECTION_LAWS
-                else density_contract[0],
+                else density_contract[0]
             )
+            # DENSITY_BINDINGS_NATIVE_V1: a resident fan Rust proves skips the SymPy re-derivation; any other runs it unchanged.
+            from .density_binding_native import density_bindings_certified
+
+            if not density_bindings_certified(
+                context.metric, ideal, sector.turn_orientation, certificates, max_subturn_q
+            ):
+                verify_huber_density_direction_bindings(
+                    context.metric,
+                    ideal,
+                    sector.turn_orientation,
+                    certificates,
+                    max_subturn_q,
+                )
         elif spec.resolved_hidden_edge_count == 1:
             _verify_k1_recipe_direction_bindings(
                 context.metric,

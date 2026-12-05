@@ -1091,6 +1091,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BINDING_REASONS_SCHEMA", 1)?;
     module.add("ARRIVAL_LAWS_SCHEMA", 1)?;
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
+    // DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings` answers the Density binding check of a principal fan or names why the reference decides
+    // schema 2: it yields where a square root of the reference's projection meets SymPy's Fermat step (a wheel of schema 1 does not, and is not asked)
+    module.add("DENSITY_BINDINGS_SCHEMA", 2)?;
+    module.add_function(wrap_pyfunction!(domain_preparation::synthetic_principal_fan, module)?)?;
     // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
     module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
     // TEMPLATE_RECORD_NATIVE_V1, schema 2: `recorded_template(partition, alpha, after)` reads only a record of a call after the serial `after`
@@ -1112,6 +1116,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<domain_preparation::OwnedDomain>()?;
     module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;
     module.add_function(wrap_pyfunction!(domain_preparation::resolve_alphas_unit_covector, module)?)?;
+    // DENSITY_TURN_CERTIFIED_V1: the angle certificate of a Density-bounded domain (`density_turn_certified`) proves its two signs or names why the reference decides
+    module.add("DENSITY_TURN_SCHEMA", 1)?;
+    module.add_function(wrap_pyfunction!(domain_preparation::density_turn_certified, module)?)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;

@@ -127,6 +127,25 @@ def _density_interval_contains_oriented_support_delta(
     orientation: TurnOrientation,
     interval,
 ) -> bool:
+    """Сначала доказательство Rust (DENSITY_TURN_CERTIFIED_V1); точный путь — для всего, что оно уступило."""
+
+    from .density_turn_native import density_turn_certified
+
+    certified = density_turn_certified(metric, incoming, outgoing, orientation, interval)
+    if certified is not None:
+        return certified
+    return _density_interval_contains_oriented_support_delta_exact(
+        metric, incoming, outgoing, orientation, interval
+    )
+
+
+def _density_interval_contains_oriented_support_delta_exact(
+    metric: ExactPlanarMetric,
+    incoming: ExactPlanarVector,
+    outgoing: ExactPlanarVector,
+    orientation: TurnOrientation,
+    interval,
+) -> bool:
     """Тот же angle-certificate predicate без materialized unit vectors."""
 
     from .angular import _density_exact_sign

@@ -1,5 +1,6 @@
 //! Source and evaluation support directions for the graph owned by a single domain.
 mod arrival;
+mod bindings;
 mod density;
 pub use density::DensityCorner;
 mod fan;
@@ -153,6 +154,20 @@ fn dot(g: &[Rat; 4], a: &Vector, b: &Vector) -> Rat {
 fn wire(v: &Rat) -> WireRatio {
     [v.numer().to_string(), v.denom().to_string()]
 }
+/// The Gram square of a support direction, or the refusal of a direction without a length (a Density chart's names it).
+fn norm_of(g: &[Rat; 4], v: &Vector, density: bool) -> Result<Rat> {
+    let q = dot(g, v, v);
+    if q.is_positive() {
+        Ok(q)
+    } else if density {
+        Err(failure(
+            OWNER,
+            "Density A support direction has non-positive Gram norm",
+        ))
+    } else {
+        Err(failure("ValueError", "zero vector has no metric length"))
+    }
+}
 
 impl PreparedSupports {
     pub(super) fn new(
@@ -209,17 +224,7 @@ impl PreparedSupports {
         })
     }
     fn norm(&self, g: &[Rat; 4], v: &Vector) -> Result<Rat> {
-        let q = dot(g, v, v);
-        if q.is_positive() {
-            Ok(q)
-        } else if self.facts.density {
-            Err(failure(
-                OWNER,
-                "Density A support direction has non-positive Gram norm",
-            ))
-        } else {
-            Err(failure("ValueError", "zero vector has no metric length"))
-        }
+        norm_of(g, v, self.facts.density)
     }
     fn unit(&self, g: &[Rat; 4], v: &Vector) -> Result<Unit> {
         let q = self.norm(g, v)?;

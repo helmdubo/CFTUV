@@ -433,6 +433,73 @@ impl Classes {
     }
 }
 
+/// The radicand SymPy writes for `sqrt(Rational(n, d))` (`Rational._eval_power`), or the name of why that is SymPy's own to write
+/// (`SQUARE_CLASS_FERMAT_SPLIT`: its answer then depends on its factor cache and may raise, ORACLE_SYMPY_FACTORINT).
+pub fn sympy_sqrt_class(value: &Q) -> Result<UBig, &'static str> {
+    Classes::default().rational(value)
+}
+
+/// DENSITY_BINDINGS_NATIVE_V1: `Ok` when SymPy writes every square root the reference takes while it projects a resident principal fan and reads
+/// its rays (`angular_fan_native._project_fan` and `support_directions_native._project_unit`, then the B(w) check) without its Fermat step, else
+/// the name of the yield (`SQUARE_CLASS_FERMAT_SPLIT`: from there SymPy's answer depends on its factor cache and may raise, ORACLE_SYMPY_FACTORINT).
+///
+/// The roots SymPy takes of rationals: each unit's `sqrt(q)`, or a face normal's `sqrt(q_t)` and `sqrt(q / q_t)` (`units`: `(q, q_t)`), the lateral
+/// scale `sqrt(left_ratio)` and the dual quarter turn's `sqrt(det G^-1)` (`ratios`), the principal turn's `sqrt(cos^2)` and `sqrt(1 - cos^2)`.
+/// Then the roots of products, which `Mul.flatten` evaluates as it meets them: the radical of a ray is one of `U_in`, `U_out`, a ratio's class `L`,
+/// `U_in L` (the lateral basis `G.J.in / sqrt(L)`) or `5` (the residual of `q = 5`); a dot, a slope or a ratio multiplies two of them, and the
+/// expansion of a squared dot (`exact_quadratic_value(expand(..))` on a tie) multiplies two such products. The twelfth-turn surds `sqrt 2`,
+/// `sqrt 3`, `sqrt 6` are left out of the products: trial division takes 2 and 3 out before its first miss, so `c x` meets the cofactor and the
+/// Fermat step of `x`.
+pub(crate) fn sympy_fan_classes(
+    units: [(&BigRational, Option<&BigRational>); 2],
+    ratios: &[&BigRational],
+    cosine_squared: Option<&BigRational>,
+    q: u8,
+) -> Result<(), &'static str> {
+    use num_traits::{One, Signed};
+    let mut classes = Classes::default();
+    let mut rays = Vec::with_capacity(6);
+    for (squared, tangent) in units {
+        if !squared.is_positive() || tangent.is_some_and(|tangent| !tangent.is_positive()) {
+            return Err("UNIT_SQUARE_NOT_POSITIVE");
+        }
+        rays.push(classes.radicand(&rat(squared), tangent.map(rat).as_ref())?);
+    }
+    let incoming = rays[0].clone();
+    for ratio in ratios {
+        let class = classes.rational(&rat(ratio))?;
+        let lateral = classes.product(incoming.clone(), class.clone())?;
+        rays.extend([class, lateral]);
+    }
+    if let Some(squared) = cosine_squared {
+        classes.rational(&rat(squared))?;
+        classes.rational(&rat(&(BigRational::one() - squared)))?;
+    }
+    if q == 5 {
+        rays.push(UBig::from(5u8));
+    }
+    let distinct = |mut items: Vec<UBig>| {
+        items.retain(|item| !item.is_one());
+        items.sort();
+        items.dedup();
+        items
+    };
+    let rays = distinct(rays);
+    let mut pairs = rays.clone();
+    for (index, first) in rays.iter().enumerate() {
+        for second in &rays[index + 1..] {
+            pairs.push(classes.product(first.clone(), second.clone())?);
+        }
+    }
+    let pairs = distinct(pairs);
+    for (index, first) in pairs.iter().enumerate() {
+        for second in &pairs[index + 1..] {
+            classes.product(first.clone(), second.clone())?;
+        }
+    }
+    Ok(())
+}
+
 /// The covector `G.(v / sqrt(q))` of one unit row as the resolver writes it (`tangent_squared`: a face normal), or the name of the yield.
 pub fn unit_covector(gram: &[Q; 4], vector: &(Q, Q), squared: &Q, tangent_squared: Option<&Q>) -> Result<(Radical, Radical), String> {
     Classes::default().covector(gram, vector, squared, tangent_squared)
@@ -763,6 +830,31 @@ mod tests {
         let mut classes = Classes::default();
         let value = Q::new(IBig::from(93_327_806_016i64), "850593689074072711657".parse().unwrap()).unwrap();
         assert_eq!(classes.rational(&value), Err(FERMAT_SPLIT));
+    }
+
+    #[test]
+    fn a_twelfth_turn_surd_meets_the_fermat_step_of_its_atom() {
+        // `sympy_fan_classes` leaves `sqrt 2`, `sqrt 3`, `sqrt 6` out of its products: trial division takes 2 and 3 out before its first miss
+        let defect: UBig = "850593689074072711657".parse().unwrap();
+        let (p, r) = (UBig::from(1_000_003u32), UBig::from(1_000_033u32));
+        let far = UBig::from(1_000_000_007u32) * UBig::from(998_244_353u32);
+        for atom in [defect.clone(), &p * &r, far, &p * UBig::from(30_011u32), UBig::from(30_011u32) * UBig::from(30_013u32)] {
+            let alone = Classes::default().integer(&atom).is_err();
+            for c in [2u8, 3, 6] {
+                assert_eq!(Classes::default().integer(&(&atom * UBig::from(c))).is_err(), alone, "{atom} * {c}");
+            }
+        }
+        // the fan's own guard: the defect radicand as a unit square, as `det G`, as `cos^2` of nothing (a plain fan is `Ok`)
+        let big = |n: u64, d: &str| BigRational::new(n.into(), d.parse().unwrap());
+        let (defect, plain) = (big(93_327_806_016, "850593689074072711657"), big(4, "1"));
+        assert_eq!(sympy_fan_classes([(&plain, None), (&plain, None)], &[&plain], None, 4), Ok(()));
+        assert_eq!(sympy_fan_classes([(&defect, None), (&plain, None)], &[&plain], None, 4), Err(FERMAT_SPLIT));
+        assert_eq!(sympy_fan_classes([(&plain, None), (&plain, Some(&defect))], &[&plain], None, 4), Err(FERMAT_SPLIT));
+        assert_eq!(sympy_fan_classes([(&plain, None), (&plain, None)], &[&defect], None, 4), Err(FERMAT_SPLIT));
+        // two atoms each plain whose product SymPy splits by Fermat: 30011 and 30013 survive the trial division of each, their product meets Fermat
+        let (first, second) = (big(30_011 * 7, "1"), big(30_013 * 11, "1"));
+        assert_eq!(sympy_fan_classes([(&first, None), (&plain, None)], &[&plain], None, 4), Ok(()));
+        assert_eq!(sympy_fan_classes([(&first, None), (&second, None)], &[&plain], None, 4), Err(FERMAT_SPLIT));
     }
 
     #[test]
