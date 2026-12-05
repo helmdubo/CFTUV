@@ -365,6 +365,61 @@ def test_resident_fan_answers_are_the_sympy_answers(fixture, request_name, quest
     assert all(answered[question] for question in questions), answered
 
 
+def test_a_resident_fan_certifies_only_the_turn_sympy_certifies_on_a_mirrored_skew_chart(monkeypatch):
+    """ROTATION_HOLDS_EXACT_V1 on a chart of owner orientation -1 with a skew Gram: the resident fan certifies a canonical subturn fan only where
+    the reference's `_rotate_q` loop holds, and never the opposite turn, which the reference refuses (`REFERENCE_CANONICAL_SUBTURN_FAN_INVALID`)
+    with the native rotation on and off."""
+
+    kernel = _native()
+    from cftuv_envelope.contracts.analysis import TurnOrientation
+    from cftuv_envelope.reference import angular, angular_fan_native
+    from cftuv_envelope.reference.adaptive_density_fan import _covectors, _rotate_q
+    from cftuv_envelope.reference.common import ReferenceGeometryError
+    from cftuv_envelope.reference.contracts import ReferenceOutcome
+    from cftuv_envelope.reference.density_projective import _expected_orientation
+
+    context = _bound_context(kernel, "binding_noise_canonical_v1/building_patch114", "decal_request_density2.json")
+    metric = context.metric
+    assert metric.owner_orientation_sign == -1 and metric.gram[0][1] != 0 and metric.gram[0][0] != metric.gram[1][1]
+
+    def reference_holds(spec, orientation, ideal, q, *, native):
+        with monkeypatch.context() as patch:
+            if not native:
+                patch.setattr(angular_fan_native, "resident_rotation_holds", lambda *args: None)
+            try:
+                angular._verify_canonical_subturn_fan(context, spec, orientation, ideal, q)
+            except ReferenceGeometryError as exc:
+                assert exc.outcome is ReferenceOutcome.REFERENCE_CANONICAL_SUBTURN_FAN_INVALID, exc
+                return False
+        return True
+
+    certified = refused = 0
+    for spec in sorted(context.compilation.envelope_specs, key=lambda item: item.envelope_spec_id.value):
+        if not isinstance(spec, kernel.AngularEnvelopeSpec) or not context.canonical_subturn_fan.get(spec.envelope_spec_id.value):
+            continue
+        _, sector, _, _, _, ideal = angular._ideal_angular_support_data(context, spec)
+        _handle_or_skip(ideal)
+        selection = next(item for item in context.compilation.profile_selection_certificates if item.certificate_id == spec.selection_certificate_id)
+        q = angular.huber_density_value_contract(selection.max_subturn_value_id)[0]
+        covectors = _covectors(metric, ideal)
+        for orientation in (TurnOrientation.CCW_IN_OWNER_PATCH_ORIENTATION, TurnOrientation.CW_IN_OWNER_PATCH_ORIENTATION):
+            expected = _expected_orientation(orientation)
+            native = {denominator: angular_fan_native.resident_rotation_holds(ideal, expected, denominator) for denominator in range(2, 7)}
+            for denominator, holds in native.items():
+                if holds is not None:
+                    assert holds == all(angular._density_directions_agree(metric, _rotate_q(metric, covectors[k - 1], expected, denominator), covectors[k])
+                                        for k in range(1, spec.resolved_hidden_edge_count + 1))
+            held = reference_holds(spec, orientation, ideal, q, native=False)
+            assert reference_holds(spec, orientation, ideal, q, native=True) == held
+            if orientation is sector.turn_orientation:
+                assert held and True in native.values(), native
+                certified += 1
+            else:
+                assert not held and True not in native.values(), native
+                refused += 1
+    assert certified and refused
+
+
 def test_a_resident_fan_pickles_as_its_wire():
     kernel = _native()
     from cftuv_envelope.reference.angular_fan_native import ResidentFan
