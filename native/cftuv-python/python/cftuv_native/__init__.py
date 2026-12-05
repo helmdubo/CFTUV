@@ -83,6 +83,7 @@ __all__ = (
     "resolve_alphas_unit_covector",
     "TEMPLATE_RECORD_SCHEMA",
     "recorded_template",
+    "CERTIFICATE_FLAT_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
@@ -188,6 +189,8 @@ resolve_alphas_oracle_unchanged = cost.resolve_alphas_oracle_unchanged
 resolve_alphas_unit_covector = getattr(_core, "resolve_alphas_unit_covector", None)
 # TEMPLATE_RECORD_NATIVE_V1: `Session.recorded_template`; an older wheel answers 0 and `build_template` records every template.
 TEMPLATE_RECORD_SCHEMA = getattr(_core, "TEMPLATE_RECORD_SCHEMA", 0)
+# CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat`; an older wheel answers 0 and a flat domain's certificate is the reference `_certificate_tail` by rule.
+CERTIFICATE_FLAT_SCHEMA = getattr(_core, "CERTIFICATE_FLAT_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)

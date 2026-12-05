@@ -773,6 +773,29 @@ impl Session {
         }
         outcome
     }
+    /// The certificate of a flat domain after the slopes of the facts (`certificate.rs`, CERTIFICATE_FLAT_NATIVE_V1): the arrays of the batch with the position slopes of the
+    /// exact plane (`basis_a`, `basis_b`: three `Fraction` each). The answer has the shape of `certificate_core`'s; nothing touches the memory, so there is no sync and a decline
+    /// (status 12) leaves the session as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn certificate_flat<'py>(
+        &mut self,
+        py: Python<'py>,
+        basis_a: &Bound<'py, PyAny>,
+        basis_b: &Bound<'py, PyAny>,
+        vertices: &Bound<'py, PyAny>,
+        faces: &Bound<'py, PyAny>,
+        points_after: &Bound<'py, PyAny>,
+        key_slope: &Bound<'py, PyAny>,
+        reach: &Bound<'py, PyAny>,
+        window: (f64, f64),
+        scale: &Bound<'py, PyAny>,
+        fact_floats: &Bound<'py, PyAny>,
+    ) -> PyResult<certificate::CoreAnswer<'py>> {
+        let forced = self.forced.take();
+        let lifted_names = PyDict::new(py);
+        let array_args = certificate::ArrayArgs { vertices, faces, points_after, key_slope, lifted_names: lifted_names.as_any(), reach, window, developable: false, scale, fact_floats };
+        certificate::flat(py, self.clip.pool()?, basis_a, basis_b, &array_args, forced)
+    }
     /// Binds `fractions.Fraction`, `enum.Enum` and the shim's function of the field names of a dataclass (`memo_key.rs`).
     fn bind_memo_key(&mut self, py: Python<'_>, fraction: &Bound<'_, pyo3::types::PyType>, enumeration: &Bound<'_, pyo3::types::PyType>, fields: &Bound<'_, PyAny>) {
         self.memo_key.bind(py, fraction, enumeration, fields)
@@ -1001,6 +1024,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
     module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
     module.add("TEMPLATE_RECORD_SCHEMA", 1)?;
+    // CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat` answers the drag certificate of a flat domain (`PlaneLiftV1`) after the slopes of the facts
+    module.add("CERTIFICATE_FLAT_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
     module.add("DENSITY_CORNER_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedDensityCorner>()?;

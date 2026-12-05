@@ -915,12 +915,25 @@ impl UniformSlopes {
     }
 }
 
+/// Where the arrays lift a moving vertex: the triangles of a bound surface (`BoundSurfaceLiftV1`), or a flat domain's exact plane (`PlaneLiftV1`: `basis_a`, `basis_b`
+/// by axis, CERTIFICATE_FLAT_NATIVE_V1).
+enum Lift<'a> {
+    Surface(&'a cftuv_clip::plane::Plane),
+    Flat([Rat; 3], [Rat; 3]),
+}
+
+/// `_plane_slope(plane, slope)`: `a * x1 + b * y1` by axis, exact (the scale of the lattice cancels).
+fn plane_slope(basis_a: &[Rat; 3], basis_b: &[Rat; 3], slope: &Point) -> [SqrtSum; 3] {
+    let (x1, y1) = slope;
+    [0, 1, 2].map(|axis| x1.scaled(&basis_a[axis]).add(&y1.scaled(&basis_b[axis])))
+}
+
 /// The arrays of `_certificate` after the slopes: `Ok(Ok(arrays))`, `Ok(Err((status, detail)))` an oracle refusal, `Err(why)` a decline.
 #[allow(clippy::type_complexity)]
 fn arrays<'py>(
     py: Python<'py>,
     pool: &Pool,
-    plane: &cftuv_clip::plane::Plane,
+    lift: &Lift<'_>,
     args: &ArrayArgs<'_, 'py>,
     nodes: &NodeSlopes<'_, 'py>,
     facts: &FactSlopes<'_, 'py>,
@@ -933,8 +946,10 @@ fn arrays<'py>(
         clip_points.insert(item.name.as_str(), slope);
     }
     let mut triangles: HashMap<&str, usize, FxBuild> = HashMap::default();
-    for (index, triangle) in plane.triangles.iter().enumerate() {
-        triangles.insert(triangle.name.as_str(), index);
+    if let Lift::Surface(plane) = lift {
+        for (index, triangle) in plane.triangles.iter().enumerate() {
+            triangles.insert(triangle.name.as_str(), index);
+        }
     }
     let points_after = dict(args.points_after, "points_after")?;
     let key_slope = dict(args.key_slope, "key_slope")?;
@@ -979,6 +994,16 @@ fn arrays<'py>(
             continue;
         };
         moving += 1;
+        let plane = match lift {
+            Lift::Surface(plane) => *plane,
+            Lift::Flat(basis_a, basis_b) => {
+                // `source.position(plane, None, None, slope, scale)`: the floats of `_plane_slope`, as the slope memory keeps them (`_float` each)
+                for value in plane_slope(basis_a, basis_b, slope) {
+                    positions.push(float_of(&value).map_err(Fail::Unsupported)?);
+                }
+                continue;
+            }
+        };
         let name = match lifted.get_item(key)? {
             Some(found) => {
                 let first = found.get_item(0)?;
@@ -1144,7 +1169,7 @@ pub fn core<'py>(
         Err(text) => return Ok(core_declined(text, [read_ns, nanos(computing), 0, 0])),
     };
     let built = match &slopes {
-        Ok((nodes, facts)) => match arrays(py, pool, plane, array_args, nodes, facts) {
+        Ok((nodes, facts)) => match arrays(py, pool, &Lift::Surface(plane), array_args, nodes, facts) {
             Ok(built) => built,
             Err(Fail::Py(error)) => return Err(error),
             Err(Fail::Unsupported(text)) => return Ok(core_declined(text, [read_ns, nanos(computing), 0, 0])),
@@ -1168,4 +1193,44 @@ pub fn core<'py>(
     let changed = apply_log(py, pool, insort, tables, log)?;
     let log_ns = nanos(applying);
     Ok((STATUS_OK, None, Some(columns), rate, sizes, counts.as_array(), changed, [read_ns, compute_ns, build_ns, log_ns], attempts))
+}
+
+/// `_certificate_tail` on a flat domain outside the exact mode (CERTIFICATE_FLAT_NATIVE_V1): the lift is the exact plane (`PlaneLiftV1`, `basis_a` and `basis_b` by axis),
+/// so there is no cut, no side cut and nothing that touches the memory or the counters; the position slope of a moving vertex is `_plane_slope` read as `_float`, the
+/// rest as `arrays` reads it on a surface. The answer has the shape of [`core`]'s (no counts, no tables, no attempts); a decline applies nothing either.
+pub fn flat<'py>(py: Python<'py>, pool: &Pool, basis_a: &Bound<'py, PyAny>, basis_b: &Bound<'py, PyAny>, array_args: &ArrayArgs<'_, 'py>, forced: Option<Forced>) -> PyResult<CoreAnswer<'py>> {
+    let started = Instant::now();
+    let basis = |object: &Bound<'py, PyAny>, what: &str| -> Read<[Rat; 3]> {
+        let Ok(axes) = object.cast_exact::<PyTuple>() else {
+            return unsupported(format!("{what} is not a tuple"));
+        };
+        if axes.len() != 3 {
+            return unsupported(format!("{what} is not three axes"));
+        }
+        Ok([rat_of(pool, &axes.get_item(0)?, what)?, rat_of(pool, &axes.get_item(1)?, what)?, rat_of(pool, &axes.get_item(2)?, what)?])
+    };
+    let lift = match (basis(basis_a, "basis_a"), basis(basis_b, "basis_b")) {
+        (Ok(a), Ok(b)) => Lift::Flat(a, b),
+        (Err(Fail::Py(error)), _) | (_, Err(Fail::Py(error))) => return Err(error),
+        (Err(Fail::Unsupported(text)), _) | (_, Err(Fail::Unsupported(text))) => return Ok(core_declined(text, [nanos(started), 0, 0, 0])),
+    };
+    if forced == Some(Forced::Unsupported) {
+        return Ok(core_declined("forced by the test knob".to_string(), [nanos(started), 0, 0, 0]));
+    }
+    let read_ns = nanos(started);
+    let computing = Instant::now();
+    let built = match arrays(py, pool, &lift, array_args, &Vec::new(), &Vec::new()) {
+        Ok(built) => built,
+        Err(Fail::Py(error)) => return Err(error),
+        Err(Fail::Unsupported(text)) => return Ok(core_declined(text, [read_ns, nanos(computing), 0, 0])),
+    };
+    let compute_ns = nanos(computing);
+    let building = Instant::now();
+    let (columns, rate, sizes) = match built {
+        Ok(built) => built,
+        Err((status, detail)) => return Ok(core_refused(status, detail, [0; 5], 0, [read_ns, compute_ns, 0, 0], 0)),
+    };
+    let [positions, loops, limits, floors] = &columns;
+    let columns = [bytes_of(py, positions), bytes_of(py, loops), bytes_of(py, limits), bytes_of(py, floors)];
+    Ok((STATUS_OK, None, Some(columns), rate, sizes, [0; 5], 0, [read_ns, compute_ns, nanos(building), 0], 0))
 }

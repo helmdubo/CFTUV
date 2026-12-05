@@ -1360,6 +1360,20 @@ def _on_bound_surface(inputs):
     return type(inputs.plane) is BoundSurfaceLiftV1
 
 
+def _certificate_native_lift(inputs) -> bool:
+    """The lifts the native certificate core reads: a bound surface, and (CERTIFICATE_FLAT_NATIVE_V1) a flat domain (`PlaneLiftV1` without a cut) when the wheel has
+    `CERTIFICATE_FLAT_SCHEMA`; an older wheel leaves the flat domain to the oracle by rule, as before, not by a named refusal."""
+
+    if _on_bound_surface(inputs):
+        return True
+    from .materialize.lift import PlaneLiftV1
+
+    if type(inputs.plane) is not PlaneLiftV1 or inputs.cut is not None:
+        return False
+    module, _detail = _native()
+    return module is not None and getattr(module, "CERTIFICATE_FLAT_SCHEMA", 0) == 1
+
+
 def certificate_side_slopes_compute(oracle, inputs, step, key_slope, fact_slope):
     """`oracle(inputs, step, key_slope, fact_slope)` (`materialize.parametric._clip_slopes_at`), посчитанное заказанным бэкендом (CERTIFICATE_SIDE_CUTS_NATIVE_V1):
     боковые резки, проверка структуры и вторые разности сертификата одним нативным вызовом (`certificate.rs`), промежуточное в Python не выходит. Те же наклоны
@@ -1388,7 +1402,7 @@ def certificate_core_compute(oracle, inputs, batch, interval, request, key_slope
 
     arguments = (inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)
     ledger = _SCOPE.get()
-    if ledger is None or not ledger.materialize_native or not ledger.coverage_clip_native or request.exact or not _on_bound_surface(inputs):
+    if ledger is None or not ledger.materialize_native or not ledger.coverage_clip_native or request.exact or not _certificate_native_lift(inputs):
         return oracle(*arguments)
 
     def call(module):

@@ -571,6 +571,11 @@ impl Host {
         self.classes.as_ref().ok_or_else(|| PyRuntimeError::new_err("cftuv_native: the clip classes were not bound (`bind_clip`)"))
     }
 
+    /// The `Fraction`/`SqrtSumV1` pool of the bound clip classes (the flat certificate reads with it, CERTIFICATE_FLAT_NATIVE_V1).
+    pub(crate) fn pool(&self) -> PyResult<&Pool> {
+        Ok(&self.classes()?.pool)
+    }
+
     /// `(Fraction, SqrtSumV1, LocalPoint3V1)` slots read and written raw; `None` before `bind_clip`.
     pub fn raw_layouts(&self) -> Option<(bool, bool, bool)> {
         self.classes.as_ref().map(|classes| {
