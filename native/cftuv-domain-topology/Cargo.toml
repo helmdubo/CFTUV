@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cftuv-alpha = { path = "../cftuv-alpha" }
 cftuv-core = { path = "../cftuv-core" }
 cftuv-skeleton = { path = "../cftuv-skeleton" }
 cftuv-density = { path = "../cftuv-density" }

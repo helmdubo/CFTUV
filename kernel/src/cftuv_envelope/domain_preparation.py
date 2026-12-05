@@ -104,6 +104,123 @@ def resolved_strip_names(owner, alpha, resolutions):
     return owner.strip_instances(requested, resolved)
 
 
+#: Why the native resolver left a domain to the reference (RESOLVE_ALPHAS_NATIVE_V1), per process: the reason text of the Rust `Defer`.
+RESOLVE_ALPHAS_DEFERRALS: dict = {}
+
+
+def window_trace(window) -> list:
+    """The trace `materialize.step._contact_window` reads, from the window the Rust resolver already reduced.
+
+    `None` (an enclosure covers the requested width) is `[None]`; otherwise the two binding enclosures `(low, low)` and `(high, high)`: the window
+    `_contact_window` derives from them is the window of all the contacts.
+    """
+
+    from fractions import Fraction
+
+    if window is None:
+        return [None]
+    low_numerator, low_denominator, high = window
+    trace = []
+    low = Fraction(int(low_numerator), int(low_denominator))
+    if low:
+        trace.append((low, low))
+    if high is not None:
+        value = Fraction(int(high[0]), int(high[1]))
+        trace.append((value, value))
+    return trace
+
+
+def _resolve_alphas(owner, supports, specs, requested, requested_text):
+    """`owner.resolve_alphas` under the EFFECTIVE_ALPHA order of the backend ledger: `(names, kinds, window)` or `None`.
+
+    `None`: no ledger, the PYTHON leaf ordered, a wheel without `RESOLVE_ALPHAS_SCHEMA`, or a named `Defer` (counted under `resolve_alphas.deferred`
+    and kept in `RESOLVE_ALPHAS_DEFERRALS`): `reference.boundary.resolve_component_alphas` resolves, with its own native leaf per pair.
+    """
+
+    from . import backend
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.effective_alpha_native:
+        return None
+    module, _ = backend._native()
+    if module is None or getattr(module, "RESOLVE_ALPHAS_SCHEMA", None) != 1 or not callable(getattr(owner, "resolve_alphas", None)):
+        return None
+
+    def call(module):
+        return owner.resolve_alphas(supports, specs, str(requested.numerator), str(requested.denominator), requested_text)
+
+    done, answer = backend._attempt(ledger, backend.EFFECTIVE_ALPHA, call)
+    if not done:
+        return None
+    names, kinds, window, why = answer
+    if why is not None:
+        from .reference import symbolic_backend
+
+        symbolic_backend.count("resolve_alphas", "deferred")
+        RESOLVE_ALPHAS_DEFERRALS[why] = RESOLVE_ALPHAS_DEFERRALS.get(why, 0) + 1
+        return None
+    return names, kinds, window
+
+
+def resident_strip_names(prepared, alpha_value, recorder=None):
+    """RESOLVE_ALPHAS_NATIVE_V1: the strip instance names of the owner path from the Rust resolver, or `None` (the reference resolves).
+
+    `recorder` (the step certificate's `_Recorder`) gets the certificate kinds and the window as the trace `_contact_window` reads.
+    """
+
+    resolution = resident_resolution(prepared, alpha_value)
+    if resolution is None:
+        return None
+    names, kinds, window = resolution
+    if recorder is not None:
+        recorder.record_names(prepared, alpha_value, kinds, window_trace(window))
+    return names
+
+
+def resident_resolution(prepared, alpha_value):
+    """`(names, kinds, window)` of the Rust resolver, or `None`.
+
+    The gate is the resident one of `support_segments_for_use`: NATIVE_EXACT arithmetic, the evaluation chart, the domain topology and every strip
+    source on the same Rust owner, one component per ChainUse. Anything else, and every case the Rust side defers by name, keeps the reference.
+    """
+
+    owner = getattr(prepared, "native_owner", None)
+    if owner is None:
+        return None
+    from fractions import Fraction
+
+    from .contracts.envelopes import StripEnvelopeSpec
+    from .reference import symbolic_backend
+    from .reference.planar_types import ExactScalar
+
+    if symbolic_backend.backend_mode() is not symbolic_backend.SymbolicBackendV1.NATIVE_EXACT:
+        return None
+    context = prepared.context
+    compilation = context.compilation
+    view = getattr(context, "native_support_view", None)
+    if view is None or compilation.evaluation_geometry_binding is None:
+        return None
+    if getattr(prepared.domain, "native_region_owner", None) is not owner:
+        return None
+    specs = []
+    strips = sorted((item for item in compilation.envelope_specs if isinstance(item, StripEnvelopeSpec)), key=lambda item: item.envelope_spec_id.value)
+    for spec in strips:
+        seed = next((item for item in compilation.seeds if getattr(item, "seed_id", None) == spec.source_seed_id), None)
+        if seed is None:
+            return None
+        use_id = seed.chain_use_id
+        chain_use = context.uses_by_id.get(use_id)
+        chain = None if chain_use is None else context.chains_by_id.get(chain_use.physical_chain_id)
+        if chain is None:
+            return None
+        components = sorted(item.front_component_id.value for item in compilation.front_components if item.chain_use_id == use_id)
+        if len(components) != 1 or not view.matches(context, use_id, chain_use, chain):
+            return None
+        specs.append((spec.envelope_spec_id.value, use_id.value, components[0]))
+    requested = Fraction(str(alpha_value.value))
+    return _resolve_alphas(owner, view.owner(context), specs, requested, ExactScalar.from_value(requested).expression)
+
+
 def materialized_buffer_module():
     from .backend import _native
 

@@ -234,15 +234,15 @@ fn topology_consumes_the_immutable_chart_receipt_even_after_another_bind() {
     for (id, p) in coords.as_object().unwrap() {
         metric["points"][id] = json!([[p[0], "1"], [p[1], "1"]]);
     }
-    let receipt = owner
+    let receipt = std::sync::Arc::new(owner
         .bind_geometry(&serde_json::to_vec(&metric).unwrap())
-        .unwrap();
+        .unwrap());
     metric["points"]["b"] = metric["points"]["e"].clone();
-    let other = owner
+    let other = std::sync::Arc::new(owner
         .bind_geometry(&serde_json::to_vec(&metric).unwrap())
-        .unwrap();
+        .unwrap());
     drop(owner);
-    let consume = |receipt: &cftuv_domain_topology::BoundGeometry, topology: &Value| -> Value {
+    let consume = |receipt: &std::sync::Arc<cftuv_domain_topology::BoundGeometry>, topology: &Value| -> Value {
         let bound = receipt
             .bind_topology(&serde_json::to_vec(&topology).unwrap())
             .unwrap();

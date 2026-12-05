@@ -992,6 +992,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BINDING_REASONS_SCHEMA", 1)?;
     module.add("ARRIVAL_LAWS_SCHEMA", 1)?;
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
+    // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
+    module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
     module.add("DENSITY_CORNER_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedDensityCorner>()?;

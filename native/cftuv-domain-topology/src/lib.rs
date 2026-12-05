@@ -1,6 +1,8 @@
 //! Sparse domain construction from snapshot topology and certified chart coordinates.
 //! Face cycles are not inputs: only the boundary authority and explicit barriers cut the domain.
 
+mod alphas;
+pub use alphas::{AlphaSpec, Resolution};
 mod binding;
 mod chart;
 mod bridge;

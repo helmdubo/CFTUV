@@ -129,7 +129,7 @@ from ..reference.strip import strip_envelope_instance_id
 from ..reference.validation import validate_reference_geometry_payload
 from ..robust.grid import GridSpecV1
 from .. import backend
-from ..domain_preparation import resolved_strip_names, with_native_preparation
+from ..domain_preparation import resident_strip_names, resolved_strip_names, with_native_preparation
 from .bridge import (
     BridgeOutcome,
     BridgeReportV1,
@@ -1662,6 +1662,8 @@ def _instance_ids_by_spec(
     if provided is not None:
         return provided
     recording = source is not None and hasattr(source, "record_names")
+    if (resident := resident_strip_names(prepared, alpha_value, source if recording else None)) is not None:  # else the reference below
+        return resident, ""
     trace: list | None = [] if recording else None
     resolutions, _ = resolve_component_alphas(
         prepared.context, alpha_value, prepared.domain, prepared.contact_memo, trace

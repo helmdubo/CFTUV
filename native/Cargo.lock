@@ -105,6 +105,7 @@ dependencies = [
 name = "cftuv-domain-topology"
 version = "0.1.0"
 dependencies = [
+ "cftuv-alpha",
  "cftuv-core",
  "cftuv-density",
  "cftuv-skeleton",

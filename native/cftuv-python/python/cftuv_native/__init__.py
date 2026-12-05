@@ -78,6 +78,7 @@ __all__ = (
     "ANGULAR_FAN_SCHEMA",
     "BINDING_REASONS_SCHEMA",
     "ARRIVAL_LAWS_SCHEMA",
+    "RESOLVE_ALPHAS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
@@ -176,6 +177,7 @@ ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
 # ARRIVAL_LAWS_NATIVE_V1: `OwnedSupports.strip_laws` / `fan_laws`; an older wheel answers 0 and the reference reads the laws.
 ARRIVAL_LAWS_SCHEMA = getattr(_core, "ARRIVAL_LAWS_SCHEMA", 0)
+RESOLVE_ALPHAS_SCHEMA = getattr(_core, "RESOLVE_ALPHAS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)

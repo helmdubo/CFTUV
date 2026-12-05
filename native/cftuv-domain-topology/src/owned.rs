@@ -45,8 +45,9 @@ impl SourcePreparation {
     fn topology(
         self: &Arc<Self>,
         input: Result<Input>,
-        chart: Option<&Chart>,
+        bound: Option<&Arc<BoundGeometry>>,
     ) -> DomainPreparation {
+        let chart = bound.and_then(|bound| bound.binding.as_ref().ok()).map(|binding| &binding.chart);
         let geometry = (|| {
             let plan = self
                 .0
@@ -93,6 +94,8 @@ impl SourcePreparation {
         DomainPreparation {
             graph: Arc::clone(self),
             geometry,
+            bound: bound.cloned(),
+            alphas: Default::default(),
         }
     }
 }
@@ -129,30 +132,40 @@ impl BoundGeometry {
     }
 
     pub fn bind_topology(
-        &self,
+        self: &Arc<Self>,
         facts: &[u8],
     ) -> std::result::Result<DomainPreparation, &'static str> {
         self.topology_with_chart(SourcePreparation::explicit(facts))
     }
 
     pub(super) fn topology_with_chart(
-        &self,
+        self: &Arc<Self>,
         input: Result<Input>,
     ) -> std::result::Result<DomainPreparation, &'static str> {
-        let binding = self
-            .binding
+        self.binding
             .as_ref()
             .map_err(|_| "EVALUATION_GEOMETRY_REFUSED")?;
-        Ok(self.sources.topology(input, Some(&binding.chart)))
+        Ok(self.sources.topology(input, Some(self)))
     }
 }
 
 pub struct DomainPreparation {
     graph: Arc<SourcePreparation>,
     geometry: Result<(Geometry, crate::bridge::Contours)>,
+    /// the chart the topology was bound with (`None`: explicit points)
+    bound: Option<Arc<BoundGeometry>>,
+    alphas: crate::alphas::Memo,
 }
 
 impl DomainPreparation {
+    pub(crate) fn bound(&self) -> Option<&Arc<BoundGeometry>> {
+        self.bound.as_ref()
+    }
+
+    pub(crate) fn alphas(&self) -> &crate::alphas::Memo {
+        &self.alphas
+    }
+
     pub fn topology_status(&self) -> (&str, &str, usize, String) {
         match &self.geometry {
             Ok((geometry, _)) => {
@@ -190,7 +203,7 @@ impl DomainPreparation {
         .map_err(|error| error.to_string())
     }
 
-    fn ready(&self) -> std::result::Result<(&plan::Plan, &Geometry), &'static str> {
+    pub(crate) fn ready(&self) -> std::result::Result<(&plan::Plan, &Geometry), &'static str> {
         self.graph
             .0
             .as_ref()

@@ -92,7 +92,21 @@ struct TopologyRemainder {
     band: Option<crate::Band>,
 }
 
+/// One support row as the effective-alpha resolver reads it (RESOLVE_ALPHAS_NATIVE_V1): the chart ends, the edge, and the unit vectors as `(vector, squared)`.
+pub(crate) struct UnitRow<'a> {
+    pub(crate) chart_start: &'a str,
+    pub(crate) chart_end: &'a str,
+    pub(crate) edge: &'a str,
+    pub(crate) tangent: (&'a Vector, &'a Rat),
+    pub(crate) normal: (&'a Vector, &'a Rat),
+    pub(crate) face_normal: bool,
+}
+
+static NEXT_SUPPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct PreparedSupports {
+    /// process-unique identity (the resolver's memo key)
+    id: u64,
     geometry: Arc<BoundGeometry>,
     facts: Facts,
     segments_by_use: Index<[OnceLock<Result<Vec<Support>>>; 2]>,
@@ -184,6 +198,7 @@ impl PreparedSupports {
         );
         let face_winding = (0..facts.faces.len()).map(|_| Default::default()).collect();
         Ok(Self {
+            id: NEXT_SUPPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             geometry,
             facts,
             segments_by_use,
@@ -453,6 +468,30 @@ impl PreparedSupports {
             .as_deref()
             .map_err(Clone::clone)
     }
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn geometry(&self) -> &Arc<BoundGeometry> {
+        &self.geometry
+    }
+
+    /// The evaluation-chart rows of a ChainUse, or the refusal `(code, detail)` the JSON `segments` reply would carry.
+    pub(crate) fn unit_rows(&self, use_id: &str) -> std::result::Result<Vec<UnitRow<'_>>, (&'static str, String)> {
+        let rows = self.rows(use_id, false).map_err(|failure| (failure.outcome, failure.detail))?;
+        Ok(rows
+            .iter()
+            .map(|row| UnitRow {
+                chart_start: &row.chart_start,
+                chart_end: &row.chart_end,
+                edge: &row.edge,
+                tangent: (&row.tangent.vector, &row.tangent.squared),
+                normal: (&row.normal.vector, &row.normal.squared),
+                face_normal: row.face_normal,
+            })
+            .collect())
+    }
+
     pub fn segments(&self, use_id: &str, source: bool) -> std::result::Result<Vec<u8>, String> {
         let value = match self.rows(use_id, source) {
             Ok(segments) => json!({"outcome":"EXACT","segments":segments}),

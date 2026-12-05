@@ -428,6 +428,51 @@ impl OwnedDomain {
             .map_err(PyValueError::new_err)
     }
 
+    /// RESOLVE_ALPHAS_NATIVE_V1: `(names, kinds, window, None)` of the strip instances at the requested width (`numerator / denominator`, its
+    /// `ExactScalar` text `requested`), or `(None, None, None, why)`: the reference resolves. `specs` are `(spec, ChainUse, component)` in the
+    /// resolver's order; `window` is `(low numerator, low denominator, (high numerator, high denominator) | None)` or `None` (no window).
+    #[allow(clippy::type_complexity)]
+    pub fn resolve_alphas(
+        &self,
+        py: Python<'_>,
+        supports: PyRef<'_, OwnedSupports>,
+        specs: Vec<(String, String, String)>,
+        numerator: &str,
+        denominator: &str,
+        requested: &str,
+    ) -> PyResult<(
+        Option<BTreeMap<String, String>>,
+        Option<BTreeMap<String, Option<String>>>,
+        Option<(String, String, Option<(String, String)>)>,
+        Option<String>,
+    )> {
+        check_process(self.pid)?;
+        check_process(supports.pid)?;
+        let parse = |text: &str| text.parse::<cftuv_core::num::IBig>().map_err(|_| PyValueError::new_err("cftuv_native: the requested width is not an integer ratio"));
+        let value = cftuv_core::rat::Rat::new(parse(numerator)?, parse(denominator)?)
+            .map_err(|_| PyValueError::new_err("cftuv_native: the requested width has a zero denominator"))?;
+        let specs: Vec<cftuv_domain_topology::AlphaSpec> = specs
+            .into_iter()
+            .map(|(spec, use_id, component)| cftuv_domain_topology::AlphaSpec { spec, use_id, component })
+            .collect();
+        let prepared = &supports.prepared;
+        let domain = &self.domain;
+        let resolution = py.detach(|| domain.resolve_alphas(prepared, &specs, &value, requested));
+        Ok(match resolution {
+            cftuv_domain_topology::Resolution::Names { names, kinds, window } => {
+                let window = window.map(|(low, high)| {
+                    (
+                        low.numerator().to_string(),
+                        low.denominator().to_string(),
+                        high.map(|high| (high.numerator().to_string(), high.denominator().to_string())),
+                    )
+                });
+                (Some(names), Some(kinds), window, None)
+            }
+            cftuv_domain_topology::Resolution::Defer(why) => (None, None, None, Some(why)),
+        })
+    }
+
     pub fn contact_boundary_indices(&self, source_physical_edge_id: &str) -> PyResult<Vec<usize>> {
         check_process(self.pid)?;
         self.domain

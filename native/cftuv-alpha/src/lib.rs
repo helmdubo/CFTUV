@@ -18,8 +18,8 @@ mod text;
 use cftuv_core::num::{IBig, UBig};
 use cftuv_core::rat::Rat;
 
-pub use contact::{Contact, Decline};
-pub use prefilter::{excludes, rational_entry, Entry};
+pub use contact::{contacts, Contact, Decline, LeafFrame};
+pub use prefilter::{excludes, radical_entry, rational_entry, Entry};
 pub use radical::{Radical, Refused, Terms};
 pub use text::{parse_rational_text, rational_text};
 

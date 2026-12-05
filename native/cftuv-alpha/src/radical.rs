@@ -13,6 +13,8 @@ use cftuv_core::num::{self, IBig, UBig};
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::integer_enclosure;
 
+use crate::text::rational_text;
+
 /// `_SIGN_BITS`: the precision ladder of the sign of three or more classes.
 pub const SIGN_BITS: [usize; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
 /// `_INVERSE_CLASS_LIMIT`: more classes than this are not inverted by conjugation.
@@ -252,18 +254,55 @@ impl Radical {
     }
 }
 
-/// `_integer_form(terms)[1]`: `(r, a)` with `c = a / L`, `L` the least common denominator of the coefficients.
-fn integer_items(terms: &[(UBig, Rat)]) -> Vec<(UBig, IBig)> {
+impl Radical {
+    /// `enclosure(bits)`: the strict bounds `[low, high]` of the value over the integers (`_integer_form`, `_integer_enclosure`), as exact fractions.
+    pub fn enclosure(&self, bits: usize) -> (Rat, Rat) {
+        let (common, items) = integer_form(&self.terms);
+        let (low, high) = integer_enclosure(&items, bits);
+        let denominator = common << bits;
+        (Rat::reduced(low, denominator.clone()), Rat::reduced(high, denominator))
+    }
+
+    /// `canonical_text(value)` (EXACT_SCALAR_TEXT_CANON_V2), a function of the value: a rational is `Integer(n)` / `Rational(p, q)`, one term `c * sqrt(m)` is
+    /// `Sqrt(Rational(P, Q))` with `P/Q = c^2 * m` (a leading `-` when negative) or the rational text when `c^2 * m` is a rational square. `None`: two or more classes have no text
+    /// (`ExactScalarTextCanonUnsupported`).
+    pub fn canonical_text(&self) -> Option<String> {
+        match self.terms.as_slice() {
+            [] => Some(rational_text(&Rat::zero())),
+            [(radicand, coefficient)] if radicand.is_one() => Some(rational_text(coefficient)),
+            [(radicand, coefficient)] => {
+                let square = coefficient.mul(coefficient).mul(&Rat::from_int(IBig::from(radicand.clone())));
+                let numerator = num::magnitude(square.numerator());
+                let (top, bottom) = (num::isqrt(&numerator), num::isqrt(square.denominator()));
+                if &top * &top == numerator && &bottom * &bottom == *square.denominator() {
+                    let root = Rat::reduced(IBig::from(top), bottom);
+                    return Some(rational_text(&if coefficient.signum() < 0 { root.neg() } else { root }));
+                }
+                let sign = if coefficient.signum() < 0 { "-" } else { "" };
+                Some(format!("{sign}Sqrt(Rational({}, {}))", square.numerator(), square.denominator()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `_integer_form(terms)`: `(L, [(r, a)])` with `c = a / L`, `L` the least common denominator of the coefficients.
+fn integer_form(terms: &[(UBig, Rat)]) -> (UBig, Vec<(UBig, IBig)>) {
     let mut common = UBig::ONE;
     for (_, value) in terms {
         if !value.denominator().is_one() {
             common = num::lcm(&common, value.denominator());
         }
     }
-    terms
+    let items = terms
         .iter()
         .map(|(radicand, value)| (radicand.clone(), value.numerator() * IBig::from(&common / value.denominator())))
-        .collect()
+        .collect();
+    (common, items)
+}
+
+fn integer_items(terms: &[(UBig, Rat)]) -> Vec<(UBig, IBig)> {
+    integer_form(terms).1
 }
 
 #[cfg(test)]

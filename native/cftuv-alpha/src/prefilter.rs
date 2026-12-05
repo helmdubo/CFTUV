@@ -48,6 +48,27 @@ pub fn rational_entry(value: &Rat) -> Option<Entry> {
     }
 }
 
+/// `float_filter._measure` of any `RadicalSumV1`: `float(c) * math.sqrt(r)` per term, the bound `(len + 6) * 2^-52 * weight + float_info.min`; `None` when binary64 does not take it.
+pub fn radical_entry(value: &crate::Radical) -> Option<Entry> {
+    let mut total = 0.0f64;
+    let mut weight = 0.0f64;
+    for (radicand, coefficient) in value.terms() {
+        let centre = rat_to_f64(coefficient).ok()?;
+        if centre.abs() < FLOOR {
+            return None;
+        }
+        let term = centre * cftuv_core::pyfloat::math_sqrt(radicand).ok()?;
+        total += term;
+        weight += term.abs();
+    }
+    let bound = (value.terms().len() + 6) as f64 * SLACK * weight + FLOOR;
+    if bound.is_finite() && total.is_finite() {
+        Some((total, bound))
+    } else {
+        None
+    }
+}
+
 /// `(station, its bound, alpha, its bound)` of a point in binary64, or `None`: `_station_and_alpha`.
 fn station_and_alpha(floats: &[Entry; 7], point: [&Rat; 2]) -> Option<(f64, f64, f64, f64)> {
     let [(sx, sx_error), (sy, sy_error), (gx, gx_error), (gy, gy_error), (hx, hx_error), (hy, hy_error), _] = *floats;
