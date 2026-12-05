@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT / "kernel" / "src", ROOT / "kernel" / "tests"):
+for path in (ROOT / "kernel" / "src", ROOT / "kernel" / "tests", ROOT / "tests"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
@@ -29,8 +29,11 @@ except ModuleNotFoundError as error:
         raise
     cftuv_native = None
 
+from cftuv_envelope.wavefront.coverage_template import TEMPLATE_RECORD_SCHEMA  # noqa: E402 - after the path setup
+
 needs_native = pytest.mark.skipif(
-    cftuv_native is None or getattr(cftuv_native, "TEMPLATE_RECORD_SCHEMA", 0) != 1, reason="расширение cftuv_native не собрано (или собрано без recorded_template)"
+    cftuv_native is None or getattr(cftuv_native, "TEMPLATE_RECORD_SCHEMA", 0) != TEMPLATE_RECORD_SCHEMA,
+    reason="расширение cftuv_native не собрано (или собрано без recorded_template схемы ядра)",
 )
 
 FIELD = ("building_002_full_selection_v1", "building_002_point_contact_v1", "mesh2_patch0_cut_fans_v1", "sagging_wall_convex_partition_v1", "wall_noise_top_rung_clip_v1")
@@ -74,12 +77,12 @@ def _cases():
     return cases
 
 
-def _step(prepared, text, laws):
+def _step(prepared, text, laws, parametric=False):
     from cftuv_envelope.materialize.admit import materialization_request
     from cftuv_envelope.materialize.step import step_domain
 
     request = materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1")
-    return step_domain(prepared, text, request=request, near_planar_lift_law=laws[0], decal_topology_law=laws[1], digests=False)
+    return step_domain(prepared, text, request=request, near_planar_lift_law=laws[0], decal_topology_law=laws[1], digests=False, parametric=parametric)
 
 
 def _widths(prepared, given):
@@ -105,6 +108,19 @@ def _view(template):
     return (faces, template.polygon_doubled_area, template.cuts, template.price)
 
 
+def _identities(template):
+    """Which slopes of the cut points are the same OBJECT: the reach of a cut point is found by `id(slope_x)` (`parametric._cut_point_limits`, which intersects the
+    reach of points that share one), and the oracle's arithmetic builds a fresh object per slope, zeros included."""
+
+    seen: dict = {}
+    return tuple(
+        (seen.setdefault(id(entry.slope_x), len(seen)), seen.setdefault(id(entry.slope_y), len(seen)))
+        for face in template.faces
+        for entry in face.items
+        if type(entry) is not int
+    )
+
+
 @needs_native
 def test_every_recorded_template_is_the_oracles(monkeypatch):
     from cftuv_envelope import backend
@@ -113,6 +129,7 @@ def test_every_recorded_template_is_the_oracles(monkeypatch):
 
     calls = []
     compared = []
+    zeros = set()
     left = Counter()
     real_compute, real_native = backend.coverage_compute, step_module.native_template
 
@@ -129,7 +146,12 @@ def test_every_recorded_template_is_the_oracles(monkeypatch):
         found, alpha, work_budget, store, traces = calls[-1]
         assert found is partition
         fork = None if work_budget is None else work_budget.forked(work_budget.stage)
-        assert _view(template) == _view(build_template(partition, alpha, fork, store, coverage, traces))
+        oracle = build_template(partition, alpha, fork, store, coverage, traces)
+        assert _view(template) == _view(oracle)
+        assert _identities(template) == _identities(oracle)
+        flags = [entry.slope_x.is_zero for face in template.faces for entry in face.items if type(entry) is not int]
+        zeros.update(flags)
+        zeros.add("several" if sum(flags) >= 2 else None)
         compared.append(template)
         return template
 
@@ -143,6 +165,8 @@ def test_every_recorded_template_is_the_oracles(monkeypatch):
     assert len(compared) >= 8, left
     assert sum(template.cuts for template in compared) >= 1
     assert {face.kind for template in compared for face in template.faces} >= {"BEHIND", "CUT"}
+    # a template with several zero slopes: one shared zero object would intersect their reach (the identity check above sees it)
+    assert {False, True, "several"} <= zeros, "no template recorded several zero slopes: the identity check would prove nothing"
     # every template the recorder left has a name (the fixtures' recording passes are traced, stored and priced within the cap)
     assert all(type(name) is str and name.isupper() for name in left), left
 
@@ -153,24 +177,31 @@ def test_the_width_step_answers_the_same_with_the_recorder_off(monkeypatch):
     from cftuv_envelope.materialize import step as step_module
     from cftuv_envelope.materialize.step import STEP_COUNTERS, answer_differences
 
+    from test_native_surface_lift import _certificate_fields
+
     def run(cases):
         before = Counter(STEP_COUNTERS)
         answers = []
         with backend.use_backend("NATIVE"):
             for build, laws, given in cases:
                 prepared = build()
-                answers.extend(_step(prepared, text, laws) for text in _widths(prepared, given))
+                answers.extend(_step(prepared, text, laws, parametric=True) for text in _widths(prepared, given))
         return answers, Counter(STEP_COUNTERS) - before
 
     cases = _cases()
     on, on_counts = run(cases)
-    monkeypatch.setattr(step_module, "_native_recorded", lambda partition, alpha: step_module._NO_NATIVE)
+    monkeypatch.setattr(step_module, "_native_recorded", lambda partition, alpha, serial=None: step_module._NO_NATIVE)
     off, off_counts = run(cases)
     assert len(on) == len(off)
+    limited = 0
     for mine, theirs in zip(on, off):
         assert mine.path == theirs.path
         assert answer_differences(mine.result, theirs.result) == ()
         assert mine.result.counters == theirs.result.counters
+        # the drag certificate's reach of each vertex (VERTEX_ALPHA_LIMITS_V1) is found by the identity of the template's slope objects
+        assert _certificate_fields(mine.result.parametric) == _certificate_fields(theirs.result.parametric)
+        limited += mine.result.parametric is not None and any(value != float("inf") for value in mine.result.parametric.vertex_limit_widths)
+    assert limited, "no certificate carried a finite reach: the test would prove nothing"
     assert on_counts == off_counts
 
 
@@ -205,6 +236,46 @@ def test_the_record_is_read_once_and_belongs_to_its_partition_and_width():
         assert cftuv_native.recorded_template(partition, alpha) is None, "an untraced call is no recording pass"
         cftuv_native.coverage_at(partition, alpha, None, None, [])
         assert cftuv_native.recorded_template(partition, alpha) == "NO_STORE"
+
+
+@needs_native
+def test_a_record_of_an_earlier_call_is_never_read():
+    """Schema 2: the step takes `coverage_serial()` before its own coverage call; when that call left no record (the port declined, the oracle ran), the
+    record an earlier native call left for the same partition and width is not read."""
+
+    from cftuv_envelope.exact_sqrt_sum import isolated_factorization_memory
+
+    partition, alpha = _partition_and_alpha()
+    with isolated_factorization_memory():
+        before = cftuv_native.coverage_serial()
+        cftuv_native.coverage_at(partition, alpha, None, {}, [])
+        assert cftuv_native.coverage_serial() == before + 1
+        assert type(cftuv_native.recorded_template(partition, alpha, before)) is tuple, "the record of the reader's own call is read"
+        cftuv_native.coverage_at(partition, alpha, None, {}, [])
+        # the next pass takes its serial, and its own coverage call never reaches the native host
+        serial = cftuv_native.coverage_serial()
+        assert cftuv_native.recorded_template(partition, alpha, serial) is None
+        assert cftuv_native.recorded_template(partition, alpha) is None, "the stale record was consumed, not kept"
+
+
+@needs_native
+def test_the_step_reads_no_record_of_a_call_that_declined(monkeypatch):
+    """A recording pass whose coverage the oracle answered (the port declined) records its template by `build_template`, whatever an earlier call left."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import step as step_module
+    from cftuv_envelope.wavefront.coverage_template import NATIVE_RECORD_COUNTS
+
+    partition, alpha = _partition_and_alpha()
+    cftuv_native.coverage_at(partition, alpha, None, {}, [])  # an unread record of an earlier call, same partition and width
+    oracle = backend._python_coverage()
+    monkeypatch.setattr(backend, "coverage_compute", lambda partition, alpha, work_budget=None, store=None, traces=None: oracle(partition, alpha, work_budget, store, traces))
+    before = NATIVE_RECORD_COUNTS["NOT_RECORDED"]
+    with backend.use_backend("NATIVE"):
+        recorder = step_module._Recorder()
+        recorder.coverage(partition, alpha, None, {})
+    assert NATIVE_RECORD_COUNTS["NOT_RECORDED"] == before + 1
+    assert id(partition) in recorder.templates, "build_template recorded it"
 
 
 @needs_native

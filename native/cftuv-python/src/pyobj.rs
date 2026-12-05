@@ -577,7 +577,20 @@ pub fn sqrt_sum_to_py<'py>(py: Python<'py>, pool: &Pool, sum: &SqrtSum) -> PyRes
         let pair = [int_from_ubig(py, pool, &term.radicand)?, coef_to_py(py, pool, &term.coef)?];
         terms.push(PyTuple::new(py, pair)?);
     }
-    let terms = PyTuple::new(py, terms)?.into_any();
+    build_sqrt_sum(py, pool, PyTuple::new(py, terms)?.into_any())
+}
+
+/// As [`sqrt_sum_to_py`], but a zero is a NEW `SqrtSumV1(())`, never the pool's shared one: for a value whose IDENTITY the oracle reads. The slope of a
+/// template's cut point is one (`parametric._cut_point_limits` keys the reach by `id(slope_x)`; the oracle's `(x1 - x0) * share_slope` is a fresh object
+/// per cut point, so a shared zero would intersect the reach of unrelated points).
+pub fn fresh_sqrt_sum_to_py<'py>(py: Python<'py>, pool: &Pool, sum: &SqrtSum) -> PyResult<Bound<'py, PyAny>> {
+    if sum.terms().is_empty() {
+        return build_sqrt_sum(py, pool, PyTuple::empty(py).into_any());
+    }
+    sqrt_sum_to_py(py, pool, sum)
+}
+
+fn build_sqrt_sum<'py>(py: Python<'py>, pool: &Pool, terms: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if let Some(raw) = &pool.sqrt_raw {
         return raw.build(py, &pool.sqrt_sum, [terms]);
     }

@@ -151,6 +151,8 @@ pub fn run_script(session: &mut Session, request: &[u8]) -> Result<Vec<u8>, Scri
             arguments.push(reader.get_value()?);
         }
         let result = match (&mut cost, session::COST_OPS.iter().any(|(known, _)| *known == code)) {
+            // OPTION_STOP_AT_FAILURE: an operation after the first failure is read, not run
+            (Some(run), true) if run.stopped() => Value::None,
             (Some(run), true) => session::execute_cost_op(session, run, &Args { code, values: &arguments })?,
             (None, true) => return Err(ScriptError::CostHeader("a cost operation needs the cost flag")),
             _ => execute(code, &arguments, &mut session.products)?,

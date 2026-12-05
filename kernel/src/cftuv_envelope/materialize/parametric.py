@@ -860,7 +860,8 @@ def _certificate(inputs, batch, interval, request, prepared, coverage, developab
     key_slope = backend.key_slopes_compute(key_slopes_of, prepared, coverage, request.templates, inputs.points_before)
     fact_slope, fact_floats = source.facts(inputs.frame_faces, inputs.cycles, inputs.layout, key_slope, inputs.rungs, budget)
     # CERTIFICATE_CORE_NATIVE_V1: the side cuts, the slopes and the arrays of the batch in one native call (`certificate.rs`); the exact mode, another lift and an input the
-    # port does not carry are the oracle `_certificate_tail` by name (the positions are not memoized on the native road: the label counts the facts)
+    # port does not carry are the oracle `_certificate_tail` by name (on a surface the native road does not memoize the positions: the label counts the facts; a flat
+    # domain keeps `source` as the oracle's loop does, CERTIFICATE_FLAT_NATIVE_V1)
     return backend.certificate_core_compute(_certificate_tail, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)
 
 

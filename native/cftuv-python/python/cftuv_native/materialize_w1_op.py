@@ -495,7 +495,7 @@ def certificate_side_slopes(mirror, inputs, step, key_slope, fact_slope):
 CORE_REFUSALS = {31: "PARAM_LIFT_UNSUPPORTED", 32: "PARAM_LIFT_ON_EDGE", 33: "PARAM_FACT_UNRESOLVED"}
 
 
-def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable):
+def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source=None):
     """`parametric._certificate_tail(...)` on a bound surface outside the exact mode (CERTIFICATE_CORE_NATIVE_V1, `certificate.rs`): the side cuts of the domain's cut, the slopes
     of the clip and the arrays of the batch (positions, loops, limits, floors, the rate of the offset normal) in ONE native call that reads the batch once.
 
@@ -503,13 +503,13 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
     from the slope memory (the label counts the facts). Effects as `certificate_side_slopes`; a decline of the port applies nothing.
     """
 
-    from array import array
-
     from . import materialize_hot_op
     from cftuv_envelope.materialize import parametric
 
     materialize_hot_op._begin(mirror)
     if type(inputs.plane) is not materialize_hot_op._bound_surface():
+        if _flat_plane(inputs):
+            return _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source)
         raise pin.NativePortUnsupported(f"certificate_core: the arrays are read on a BoundSurfaceLiftV1, not a {type(inputs.plane).__name__}")
     started = perf_counter_ns()
     if not mirror._clip_bound:
@@ -531,14 +531,7 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
             0 if law is laws.PLANAR_POLYGONS_V1 else 1 if law is laws.QUAD_STRIPS_V1 else 2, bool(inputs.by_faces), inputs.inert, inputs.table, inputs.lattice_alpha, scale,
             step, parametric._STEP_ATTEMPTS, inputs.cut, inputs.facts_after,
         )
-    limits = parametric._cut_point_limits(request.templates, scale)
-    reach = {}
-    if limits:
-        for key, slope in key_slope.items():
-            if slope is not None:
-                found = limits.get(id(slope[0]))
-                if found is not None:
-                    reach[key] = found
+    reach = _reach(request, key_slope, scale)
     window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))
     called = perf_counter_ns()
     try:
@@ -566,6 +559,161 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
         if name is None:
             raise cost.NativeMirrorError(f"the native certificate answered the status {status}")
         raise parametric.ParametricRefusal(getattr(parametric, name), detail or "")
+    return _core_certificate(inputs, scale, columns, rate, sizes)
+
+
+def _flat_plane(inputs) -> bool:
+    """CERTIFICATE_FLAT_NATIVE_V1: a flat domain (`PlaneLiftV1`, no cut) the wheel answers (`CERTIFICATE_FLAT_SCHEMA`); anything else stays the oracle's by rule."""
+
+    from . import CERTIFICATE_FLAT_SCHEMA
+    from cftuv_envelope.materialize.lift import PlaneLiftV1
+
+    return CERTIFICATE_FLAT_SCHEMA == 1 and type(inputs.plane) is PlaneLiftV1 and inputs.cut is None
+
+
+def _reach(request, key_slope, scale) -> dict:
+    """`{vertex key: (low, high)}` of the cut points of the coverage templates: `_cut_point_limits` by the identity of the slope's objects, resolved by key here."""
+
+    from cftuv_envelope.materialize import parametric
+
+    limits = parametric._cut_point_limits(request.templates, scale)
+    reach = {}
+    if limits:
+        for key, slope in key_slope.items():
+            if slope is not None:
+                found = limits.get(id(slope[0]))
+                if found is not None:
+                    reach[key] = found
+    return reach
+
+
+def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source=None):
+    """`parametric._certificate_tail(...)` on a flat domain outside the exact mode (CERTIFICATE_FLAT_NATIVE_V1, `certificate.rs::flat`): the position slopes of the exact plane
+    (`_plane_slope`, the floats of `_float`) and the loops of the batch in ONE native call; no cut, no counters. The same `ParametricCertificateV1` or the same
+    `ParametricRefusal` by name. The positions are computed natively; the slope source `source` then gets the hits, the misses and the positions memory the oracle's
+    `source.position` calls would have given it (`_flat_positions`), before the answer or the refusal (the oracle's refusals of a flat domain all come after its
+    positions loop); a decline of the port leaves it untouched."""
+
+    from cftuv_envelope.materialize import parametric
+
+    if not mirror._clip_bound:
+        mirror._bind_clip()
+    scale = inputs.scale
+    plane = inputs.plane
+    window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))
+    started = perf_counter_ns()
+    status, detail, columns, rate, sizes, _counts, _bits, native, _attempts = mirror._session.certificate_flat(
+        plane.basis_a, plane.basis_b, batch.vertices, batch.faces, inputs.points_after, key_slope, _reach(request, key_slope, scale), window, scale,
+        fact_floats if inputs.uv_forms is None else (fact_floats, fact_slope, inputs.uv_forms),
+    )
+    returned = perf_counter_ns()
+    mirror.last_certificate_timings = (0, returned - started, 0, *native, 0)
+    if status == CERTIFICATE_STATUS_DECLINED:
+        raise pin.NativePortUnsupported(f"certificate_core: {detail}")
+    name = CORE_REFUSALS.get(status) if status else None
+    if status and name is None:
+        raise cost.NativeMirrorError(f"the native flat certificate answered the status {status}")
+    if source is not None:
+        # an answer carries the floats of the positions; a refusal (rare) does not, and the oracle's functions compute those of the new entries
+        _flat_positions(source, plane, batch, key_slope, scale, None if name is not None else _float_column(columns[0]))
+    if name is not None:
+        raise parametric.ParametricRefusal(getattr(parametric, name), detail or "")
+    return _core_certificate(inputs, scale, columns, rate, sizes)
+
+
+def _float_column(column):
+    from array import array
+
+    return array("d", column)
+
+
+class _PlaneSlope:
+    """The exact slope of a lifted position (`parametric._plane_slope(plane, slope)`, a triple) in the positions memory of a flat domain the native certificate
+    answered (CERTIFICATE_FLAT_NATIVE_V1): computed by the oracle's own function when first read. No reader of the memory reads it today (the exact mode, the only
+    reader of the exact values, has no memory); the entry is there so the memory holds what the oracle's would."""
+
+    __slots__ = ("_plane", "_slope", "_values")
+
+    def __init__(self, plane, slope) -> None:
+        self._plane, self._slope, self._values = plane, slope, None
+
+    def _get(self) -> tuple:
+        if self._values is None:
+            from cftuv_envelope.materialize import parametric
+
+            self._values = parametric._plane_slope(self._plane, self._slope)
+            self._plane = self._slope = None
+        return self._values
+
+    def __iter__(self):
+        return iter(self._get())
+
+    def __len__(self) -> int:
+        return len(self._get())
+
+    def __getitem__(self, index):
+        return self._get()[index]
+
+    def __eq__(self, other) -> bool:
+        return self._get() == (other._get() if isinstance(other, _PlaneSlope) else other)
+
+    def __hash__(self) -> int:
+        return hash(self._get())
+
+    def __repr__(self) -> str:
+        return repr(self._get())
+
+
+def _flat_positions(source, plane, batch, key_slope, scale, floats) -> None:
+    """`source.position(plane, None, None, slope, scale)` of every moving vertex of a flat domain in the order of the oracle's loop (`_certificate_tail`): the same hits
+    and misses (the `memo` label), the same positions memory (`SlopeMemoV1.positions` by content and identity, `size`, the clear at `MEMO_POSITION_LIMIT`). A new entry
+    holds the floats the native certificate computed (`floats`: three per vertex, in the order of `_sorted_vertices`) and its exact slope as a `_PlaneSlope`; without
+    floats (a refusal) the oracle's `_plane_slope` and `_float` compute the entry. Mirrors `_SlopeSource.position` (its digest is in `materialize_hot_op.SHAPE_FUNCTIONS`)."""
+
+    from cftuv_envelope.materialize import parametric
+
+    memo = source.memo
+    if memo is None:
+        return
+    table = None
+    for index, vertex in enumerate(parametric._sorted_vertices(batch)):
+        slope = key_slope.get(vertex.vert_key.value)
+        if slope is None:
+            continue
+        if table is None:
+            table = source.tables.get(None)
+            if table is None:
+                content = ("plane", plane.basis_a, plane.basis_b)
+                with parametric._MEMO_LOCK:
+                    table = memo.positions.get(content)
+                    if table is None:
+                        if memo.size >= parametric.MEMO_POSITION_LIMIT:
+                            memo.positions.clear()
+                            memo.size = 0
+                        table = memo.positions[content] = {}
+                source.tables[None] = table
+        identity = parametric._point_identity(slope)
+        if table.get(identity) is not None:
+            source.hits += 1
+            continue
+        source.misses += 1
+        if floats is None:
+            values = parametric._plane_slope(plane, slope)
+            found = (values, tuple(parametric._float(item) for item in values))
+        else:
+            found = (_PlaneSlope(plane, slope), (floats[3 * index], floats[3 * index + 1], floats[3 * index + 2]))
+        with parametric._MEMO_LOCK:
+            table[identity] = found
+            memo.size += 1
+
+
+def _core_certificate(inputs, scale, columns, rate, sizes):
+    """The oracle's `ParametricCertificateV1` from the native columns (positions, loops, limits, floors), the normal rate and the sizes."""
+
+    from array import array
+
+    from cftuv_envelope.materialize import parametric
+
     positions, loops, upper, lower = (array("d", item) for item in columns)
     vertex_count, loop_count, moving, nodes, facts = sizes
     return parametric.ParametricCertificateV1(

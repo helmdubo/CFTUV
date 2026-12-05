@@ -9,6 +9,7 @@ CLIP_MEMO_MODE_PER_CALL_V1: the side cuts pass by the clip memory by their own a
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -197,7 +198,7 @@ def test_the_cases_answer_and_certify_the_same_with_and_without_the_fused_calls(
     fused = []
     for name in ("certificate_side_slopes", "certificate_core"):
         real = getattr(cftuv_native, name)
-        monkeypatch.setattr(cftuv_native, name, lambda *arguments, real=real, name=name: fused.append(name) or real(*arguments))
+        monkeypatch.setattr(cftuv_native, name, lambda *arguments, real=real, name=name, **keywords: fused.append(name) or real(*arguments, **keywords))
     with_fused = [_step(prepare, laws, alpha) for prepare, laws, alpha in _cases()]
     assert "certificate_core" in fused, "no certificate went through the fused call: the test would prove nothing"
     monkeypatch.delattr(cftuv_native, "certificate_side_slopes")
@@ -285,34 +286,75 @@ def _both(arguments):
     return expected, found
 
 
-@needs_native
-def test_every_certificate_of_the_cases_is_the_oracles(approved):
+def _native_lift(inputs) -> str | None:
+    """The lift the native certificate answers (`"surface"`, CERTIFICATE_FLAT_NATIVE_V1 `"flat"`: a `PlaneLiftV1` without a cut), else `None` (declined)."""
+
+    from cftuv_envelope.materialize.lift import PlaneLiftV1
     from cftuv_envelope.materialize.lift_surface import BoundSurfaceLiftV1
 
-    compared = moving = 0
+    if type(inputs.plane) is BoundSurfaceLiftV1:
+        return "surface"
+    if type(inputs.plane) is PlaneLiftV1 and inputs.cut is None and getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) == 1:
+        return "flat"
+    return None
+
+
+@needs_native
+def test_every_certificate_of_the_cases_is_the_oracles(approved):
+    compared = Counter()
+    moving = Counter()
     for arguments in _captured_tails():
-        if type(arguments[0].plane) is not BoundSurfaceLiftV1 or arguments[3].exact:
+        lift = _native_lift(arguments[0])
+        if lift is None or arguments[3].exact:
             with pytest.raises(cftuv_native.NATIVE_REFUSALS):
                 cftuv_native.certificate_core(*arguments[:7], arguments[8])
             continue
         expected, found = _both(arguments)
         assert found == expected
-        compared += 1
-        moving += expected[0] == "answer" and dict(expected[1][-1]).get("PARAMETRIC_MOVING_VERTICES", 0) > 0
-    assert compared and moving, "no certificate with moving vertices was compared: the test would prove nothing"
+        compared[lift] += 1
+        moving[lift] += expected[0] == "answer" and dict(expected[1][-1]).get("PARAMETRIC_MOVING_VERTICES", 0) > 0
+    assert moving["surface"], "no certificate with moving vertices was compared: the test would prove nothing"
+    if getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) == 1:
+        assert moving["flat"], ("no flat certificate with moving vertices was compared", compared)
+
+
+@needs_native
+@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_FLAT_NATIVE_V1")
+def test_a_flat_certificate_is_the_oracles_on_every_width_and_refusal(approved):
+    """CERTIFICATE_FLAT_NATIVE_V1 on synthetic flat domains (the host fixtures clipped by faces): the oracle's arrays at three widths of each recorded template, the
+    same refusal by name for a loop without its fact, and the reach of every cut point (`id(slope_x)`, VERTEX_ALPHA_LIMITS_V1) carried as the oracle finds it."""
+
+    from cftuv_envelope.materialize import parametric
+
+    flats = [arguments for arguments in _captured_tails() if _native_lift(arguments[0]) == "flat" and not arguments[3].exact]
+    assert flats, "the cases certify no flat domain: the test would prove nothing"
+    reached = refused = 0
+    for arguments in flats:
+        inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable = arguments
+        expected, found = _both(arguments)
+        assert found == expected and expected[0] == "answer", (expected, found)
+        reached += any(0.0 < value < float("inf") for value in expected[1][8])
+        if fact_floats:
+            # as on a surface: without the map's own table (Straight strips) the loops read the physical one, so the refusal is checked without it
+            bare = replace(inputs, uv_numerators=None, uv_forms=None)
+            expected, found = _both((bare, batch, interval, request, key_slope, fact_slope, {}, source, developable))
+            assert found == expected and expected[:2] == ("ParametricRefusal", parametric.PARAM_FACT_UNRESOLVED), expected
+            refused += 1
+    assert reached and refused, (reached, refused)
 
 
 @needs_native
 def test_uniform_certificate_transforms_physical_clip_slopes_and_names_missing_uv_forms(approved, monkeypatch):
     from cftuv_envelope.materialize import parametric
-    from cftuv_envelope.materialize.lift_surface import BoundSurfaceLiftV1
 
     calls = _uniform_tails(monkeypatch)
     assert len(calls) == 4
-    clipped = compared = declined = 0
+    clipped = declined = 0
+    compared = Counter()
     for arguments in calls:
         assert arguments[0].uv_forms and arguments[0].uv_numerators
-        if type(arguments[0].plane) is not BoundSurfaceLiftV1:
+        lift = _native_lift(arguments[0])
+        if lift is None:
             with pytest.raises(cftuv_native.NATIVE_REFUSALS):
                 cftuv_native.certificate_core(*arguments[:7], arguments[8])
             declined += 1
@@ -320,12 +362,13 @@ def test_uniform_certificate_transforms_physical_clip_slopes_and_names_missing_u
         expected, found = _both(arguments)
         assert found == expected and expected[0] == "answer", (expected, found)
         clipped += arguments[0].cut is not None and bool(arguments[0].cut.points)
-        compared += 1
+        compared[lift] += 1
         inputs = replace(arguments[0], uv_forms={})
         expected, found = _both((inputs, *arguments[1:]))
         assert found == expected and expected[:2] == ("ParametricRefusal", parametric.PARAM_FACT_UNRESOLVED)
         assert "UV_UNIFORM_SLOPE_FORM_MISSING" in expected[2]
-    assert compared == 1 and declined == 3 and clipped, "the bound-surface physical clip and the plane declines were not exercised"
+    # CERTIFICATE_FLAT_NATIVE_V1: a plane without a cut is answered; a plane with one stays the oracle's
+    assert compared["surface"] == 1 and compared["flat"] + declined == 3 and clipped, ("the bound-surface physical clip and the planes were not exercised", compared, declined)
 
 
 @needs_native
@@ -373,3 +416,104 @@ def test_a_declined_certificate_applies_nothing_and_the_dispatcher_runs_the_orac
         found = _certificate_outcome(backend.certificate_core_compute, parametric._certificate_tail, *arguments[:7], parametric._SlopeSource(None), developable)
     assert found == expected
     assert "certificate_core" in repr(ledger.fallbacks), ledger.fallbacks
+
+
+def _memo_state(source) -> tuple:
+    """The label, the counts and the positions memory a certificate left in its slope source (an entry's exact slope read as its values)."""
+
+    memo = source.memo
+    positions = {content: {identity: (tuple(values), floats) for identity, (values, floats) in table.items()} for content, table in memo.positions.items()}
+    return source.final_label(), source.hits, source.misses, memo.size, positions
+
+
+def _port_tail(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable):
+    return cftuv_native.certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source=source)
+
+
+@needs_native
+@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_FLAT_NATIVE_V1")
+def test_a_flat_certificate_leaves_the_slope_memory_as_the_oracles_loop_does(approved):
+    """CERTIFICATE_FLAT_NATIVE_V1 (the review of the flat road): the hits, the misses (the `memo` label) and the positions memory a flat certificate leaves in its
+    slope source are the oracle's `source.position` loop's: cold, warm, after a fact miss (PARTIAL: the positions hit), after the positions memory reached
+    `MEMO_POSITION_LIMIT` (PARTIAL the other way: cleared, the positions miss) and on a refusal (the oracle's refusals come after its positions loop)."""
+
+    from cftuv_envelope.materialize import parametric
+
+    flats = [arguments for arguments in _captured_tails() if _native_lift(arguments[0]) == "flat" and not arguments[3].exact]
+    assert flats, "the cases certify no flat domain: the test would prove nothing"
+    labels = Counter()
+    for inputs, batch, interval, request, key_slope, fact_slope, fact_floats, _source, developable in flats:
+        rounds = [(inputs, fact_floats, "cold"), (inputs, fact_floats, "warm"), (inputs, fact_floats, "fact missed"), (inputs, fact_floats, "limit")]
+        if fact_floats:
+            rounds.append((replace(inputs, uv_numerators=None, uv_forms=None), {}, "refused"))
+        memos = (parametric.SlopeMemoV1("test"), parametric.SlopeMemoV1("test"))
+        for tail_inputs, floats, event in rounds:
+            states = []
+            for memo, tail in zip(memos, (parametric._certificate_tail, _port_tail)):
+                if event == "limit":
+                    memo.positions.clear()
+                    memo.size = parametric.MEMO_POSITION_LIMIT
+                elif event == "refused":
+                    memo.positions.clear()
+                    memo.size = 0
+                source = parametric._SlopeSource(memo)
+                # the facts are counted before the tail (`_SlopeSource.facts`): a miss there and positions that hit is PARTIAL, and the other way round
+                source.misses, source.hits = (1, 0) if event == "fact missed" else (0, 1) if event == "limit" else (0, 0)
+                outcome = _certificate_outcome(tail, tail_inputs, batch, interval, request, key_slope, fact_slope, floats, source, developable)
+                states.append((outcome, _memo_state(source)))
+            assert states[1] == states[0], (event, states[0][1][:4], states[1][1][:4])
+            labels[(event, states[0][1][0])] += 1
+    # a cold certificate of these domains is PARTIAL already (two vertices with one slope: the second hits the first's entry)
+    assert labels[("warm", parametric.MEMO_HIT)] and labels[("fact missed", parametric.MEMO_PARTIAL)] and labels[("limit", parametric.MEMO_PARTIAL)], labels
+
+
+@needs_native
+@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_FLAT_NATIVE_V1")
+def test_a_flat_domain_gives_the_same_memo_labels_under_both_backends(approved, monkeypatch):
+    """CERTIFICATE_FLAT_NATIVE_V1 end to end: the certificates of one preparation of a flat domain with the slope memory on (`certificate_of`), at its width, the same
+    width warm, another width (the regions renumbered, the same moving slopes) and the first width after its fact entry was evicted, carry the same `memo` label
+    and the same arrays under the PYTHON and the NATIVE backend; every certificate of the NATIVE run went through the flat road."""
+
+    from decimal import Decimal
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize.admit import materialization_request
+    from cftuv_envelope.materialize.memo import memo_of
+    from cftuv_envelope.materialize.step import step_domain
+    from cftuv_native import materialize_w1_op as op
+    from test_native_surface_lift import _cases, _certificate_fields
+
+    flat_calls = []
+    real = op._flat_positions
+    monkeypatch.setattr(op, "_flat_positions", lambda *arguments: flat_calls.append(arguments[0].memo is not None) or real(*arguments))
+
+    def labels(prepare, laws, alpha, name):
+        prepared = prepare()
+        text = str(prepared.requested_alpha.value) if alpha is None else alpha
+        found = []
+        with backend.use_backend(name, materialize_backend=name):
+            for width, evict in ((text, False), (text, False), (str(Decimal(text) * Decimal("1.001")), False), (text, True)):
+                store = memo_of(prepared)
+                if evict and store is not None and store.parametric is not None:
+                    store.parametric.facts.clear()
+                certificate = step_domain(
+                    prepared, width, request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1"), near_planar_lift_law=laws[0],
+                    decal_topology_law=laws[1], digests=False, parametric=True,
+                ).result.parametric
+                found.append(None if certificate is None else (certificate.memo, _certificate_fields(certificate)))
+        return found
+
+    compared = Counter()
+    for prepare, laws, alpha in _cases():
+        if alpha is not None:
+            continue  # the developable cases lift onto a bound surface: not the flat road
+        expected = labels(prepare, laws, alpha, "PYTHON")
+        del flat_calls[:]
+        found = labels(prepare, laws, alpha, "NATIVE")
+        assert found == expected, ([item and item[0] for item in expected], [item and item[0] for item in found])
+        certified = [item for item in found if item is not None]
+        assert all(flat_calls), "a flat certificate ran without the slope memory"
+        if certified and len(flat_calls) == len(certified):
+            compared.update(item[0] for item in certified)
+    # (a plane with a cut stays the oracle's by rule: its labels are compared above, they are the oracle's on both sides)
+    assert compared and set(compared) - {"MISS"}, ("no case had every certificate on the flat road with a warm label", compared)

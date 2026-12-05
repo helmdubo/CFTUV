@@ -83,6 +83,9 @@ __all__ = (
     "resolve_alphas_unit_covector",
     "TEMPLATE_RECORD_SCHEMA",
     "recorded_template",
+    "coverage_serial",
+    "CERTIFICATE_FLAT_SCHEMA",
+    "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
     "density_bindings_oracle_unchanged",
@@ -140,6 +143,7 @@ __all__ = (
     "prime_support",
     "prime_universe_remembered",
     "radical",
+    "radicals",
     "radical_sum",
     "radical_v2_eval",
     "reset_slot_counters",
@@ -194,6 +198,10 @@ resolve_alphas_oracle_unchanged = cost.resolve_alphas_oracle_unchanged
 resolve_alphas_unit_covector = getattr(_core, "resolve_alphas_unit_covector", None)
 # TEMPLATE_RECORD_NATIVE_V1: `Session.recorded_template`; an older wheel answers 0 and `build_template` records every template.
 TEMPLATE_RECORD_SCHEMA = getattr(_core, "TEMPLATE_RECORD_SCHEMA", 0)
+# CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat`; an older wheel answers 0 and a flat domain's certificate is the reference `_certificate_tail` by rule.
+CERTIFICATE_FLAT_SCHEMA = getattr(_core, "CERTIFICATE_FLAT_SCHEMA", 0)
+# STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
+STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 # DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings`; an older wheel answers 0 and the reference checks every Density binding.
@@ -446,10 +454,17 @@ def coverage_at(partition, alpha, work_budget=None, store=None, traces=None):
 
     return default_mirror().coverage_at(partition, alpha, work_budget, store, traces)
 
-def recorded_template(partition, alpha):
-    """The coverage template the last native `coverage_at` recorded for `partition` at `alpha` (see `CostMirror.recorded_template`)."""
+def recorded_template(partition, alpha, after=None):
+    """The coverage template the last native `coverage_at` recorded for `partition` at `alpha` (see `CostMirror.recorded_template`); `after`: the
+    `coverage_serial()` taken before the reader's own call (schema 2)."""
 
-    return default_mirror().recorded_template(partition, alpha)
+    return default_mirror().recorded_template(partition, alpha, after)
+
+
+def coverage_serial() -> int:
+    """The number of native `coverage_at` calls of the default mirror (TEMPLATE_RECORD_NATIVE_V1, schema 2)."""
+
+    return default_mirror().coverage_serial()
 
 
 def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
@@ -693,10 +708,11 @@ def certificate_side_slopes(inputs, step, key_slope, fact_slope):
     return materialize_w1_op.certificate_side_slopes(default_mirror(), inputs, step, key_slope, fact_slope)
 
 
-def certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable):
-    """`parametric._certificate_tail(...)`: the side cuts, the slopes and the arrays of the drag certificate in one native call (see `materialize_w1_op.certificate_core`)."""
+def certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source=None):
+    """`parametric._certificate_tail(...)`: the side cuts, the slopes and the arrays of the drag certificate in one native call (see `materialize_w1_op.certificate_core`).
+    `source` (a flat domain, CERTIFICATE_FLAT_NATIVE_V1): the certificate's slope source, whose position hits and misses are kept as the oracle keeps them."""
 
-    return materialize_w1_op.certificate_core(default_mirror(), inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable)
+    return materialize_w1_op.certificate_core(default_mirror(), inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source)
 
 
 def clip_memo_key(inputs, triangles, policy):
@@ -836,6 +852,12 @@ def radical(coefficient, radicand, budget=None):
     """`SqrtSumV1.radical(coefficient, radicand, budget)`, native."""
 
     return default_mirror().radical(coefficient, radicand, budget)
+
+
+def radicals(radicands, budget=None) -> list:
+    """`[SqrtSumV1.radical(1, value, budget) for value in radicands]`, native, in one call that stops at its first failure (STATION_RADICALS_NATIVE_V1)."""
+
+    return default_mirror().radicals(radicands, budget)
 
 
 def radical_sum(parts, budget=None):

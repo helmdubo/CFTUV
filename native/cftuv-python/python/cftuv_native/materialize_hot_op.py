@@ -93,6 +93,10 @@ SHAPE_FUNCTIONS = (
     ("materialize/parametric.py", "_normal_rate", "bce13bb8aee78ce793e145a643702c44d666ec599d9ade72b54ecb43b9bfe1f3"),
     ("materialize/parametric.py", "_fact_floats", "254f0e604fdc86afe9ce01579b02808876fb1f727725ca4cf11e9b3b59934229"),
     ("materialize/parametric.py", "_uniform_loop_slopes", "9a6836a9287798827cf02995d9c9b043ecdf396282d61a30b7b6b12975261d6b"),
+    # `certificate.rs::flat` (CERTIFICATE_FLAT_NATIVE_V1): the slope of a position lifted onto the exact plane of a flat domain (`lift.py` is pinned whole)
+    ("materialize/parametric.py", "_plane_slope", "e55a87d3f4c9e6a4ec85f0c77274d264b5c4ea8d47a82270008927605ad0d460"),
+    # `materialize_w1_op._flat_positions`: the hits, misses and positions memory of the slope source the flat certificate keeps as the oracle's loop would
+    ("materialize/parametric.py", "_SlopeSource.position", "81dd757223b5aae56c01ba8d69a0f6f93509a79ce562e66ecbbb83562fc8e73b"),
     ("materialize/uv_uniform.py", "uniform_uv_slopes", "7158db9f64266ea7ab40ede4bbb50327ae378ca20876dd937263a82706938c6d"),
     # `memo_key.rs` (CLIP_MEMO_KEY_NATIVE_V1): the canonical record of the arguments of the clip stage and its sha256
     ("materialize/clip_memo.py", "_encode", "6cd672b25eb43d40bd99adfb7ddfdb4b8663c56140bcb32cbfb9f1592103cd61"),

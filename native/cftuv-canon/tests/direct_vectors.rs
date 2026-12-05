@@ -49,6 +49,11 @@ fn call(function: &str, args: &Json, budget: &mut WorkBudget) -> Json {
     }
 }
 
+/// PRIMALITY_BPSW_V1: the strong pseudoprimes to all twelve fixed bases among the vectors (hex). The oracle's `_is_prime` calls them prime; the native
+/// test is Baillie-PSW and answers composite, for the same articles (the Lucas step is not priced). psi_12 = 318665857834031151167461 (Jiang and Deng),
+/// psi_13 = 3317044064679887385961981 (Sorenson and Webster).
+const ORACLE_PSEUDOPRIMES: &[&str] = &["437ae92817f9fc85b7e5", "2be6951adc5b22410a5fd"];
+
 fn check_file(name: &str) -> usize {
     let vectors = load_vectors(name);
     let mut runs_checked = 0;
@@ -62,6 +67,13 @@ fn check_file(name: &str) -> usize {
             };
             let result = call(function, args, &mut budget);
             let articles = jarr(budget.articles().iter().map(|article| jint(*article)).collect());
+            let oracle_defect = function == "is_prime" && ORACLE_PSEUDOPRIMES.contains(&args.get("n").str());
+            if oracle_defect && *run.get("r") == jarr(vec![jstr("ok"), Json::Bool(true)]) {
+                assert_eq!(result, jarr(vec![jstr("ok"), Json::Bool(false)]), "{name}/{function} {}: Baillie-PSW finds the pseudoprime composite", args.text());
+                assert_eq!(&articles, run.get("a"), "{name}/{function} {} articles: the Lucas step is not priced", args.text());
+                runs_checked += 1;
+                continue;
+            }
             assert_eq!(&result, run.get("r"), "{name}/{function} {} cap {}", args.text(), run.get("cap").text());
             assert_eq!(&articles, run.get("a"), "{name}/{function} {} cap {} articles", args.text(), run.get("cap").text());
             runs_checked += 1;

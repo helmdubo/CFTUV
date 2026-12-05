@@ -97,6 +97,8 @@ COUNT_KEYS = ("total", "closed_rational_zero", "closed_rational_nonzero", "close
 ARTICLES = ("modular_squarings", "gcd_operations", "miller_rabin_rounds", "pollard_attempts", "radical_materializations", "exact_position_hydrations")
 
 OPTION_FULL_STATE = 1
+#: STATION_RADICALS_NATIVE_V1: the script stops at its first failed operation (`cftuv-core/src/session.rs::OPTION_STOP_AT_FAILURE`).
+OPTION_STOP_AT_FAILURE = 2
 #: The bits of the tables a call changed: `CLIP_CHANGED` below (the extension names them for a clip), `TABLE_BITS` for the names `_apply_entries` gives.
 TABLE_BITS = {"registry": 1, "factorization": 2, "squarefree": 4, "support": 8}
 ALL_TABLES = 15
@@ -727,24 +729,29 @@ class CostMirror:
 
     # ---- the call --------------------------------------------------------------------------------------------------
 
-    def execute(self, ops, budget=None, *, full_state: bool = False) -> list:
+    def execute(self, ops, budget=None, *, full_state: bool = False, stop_at_failure: bool = False) -> list:
         """Runs a script of cost operations on the session; every effect is applied to the real objects.
 
         `ops` is a sequence of `(operation name, arguments)` of the `EXACT_*` family. The outcomes are returned
         per operation (`OpResult`), none is raised: a script runs to its end like a sequence of Python calls
         guarded by the caller. The budget articles written back are those after the LAST operation.
+
+        `stop_at_failure` (STATION_RADICALS_NATIVE_V1): the script stops at its first operation that does not answer `ok`, as an unguarded
+        Python loop stops at its first exception; the results are those of the operations that ran (the failed one last), nothing after it
+        has an effect.
         """
 
         exact = _exact()
         sync, slow = self._sync_in(exact)
-        header = [OPTION_FULL_STATE if full_state else 0, sync, self._budget_value(budget)]
+        options = (OPTION_FULL_STATE if full_state else 0) | (OPTION_STOP_AT_FAILURE if stop_at_failure else 0)
+        header = [options, sync, self._budget_value(budget)]
         request = codec.encode_request(ops, cost=header)
         try:
             response = self._session.run(request)
         except BaseException:
             self.invalidate()
             raise
-        results = [self._result(entry) for entry in codec.decode_response(response)]
+        results = [self._result(entry) for entry in codec.decode_response(response) if entry is not None]
         try:
             changed = self._apply_log(exact, results)
         except BaseException:
@@ -892,18 +899,24 @@ class CostMirror:
             OpResult(status, None, detail, counts, articles, (), None).raise_for(work_budget)
         return result
 
-    def recorded_template(self, partition, alpha):
+    def recorded_template(self, partition, alpha, after=None):
         """The coverage template the last `coverage_at` of this mirror recorded for `partition` at `alpha` in the same call (TEMPLATE_RECORD_NATIVE_V1,
         `coverage_template.rs`): a tuple per face (`(0,)` behind, `(1,)` ahead, `(2, items)` cut, an item an original point's index or `(base_x, base_y,
         slope_x, slope_y, limits)`), the name of the reason the recorder left it to `build_template` (a `str`), or `None` (another call, nothing recorded,
-        an older wheel). Read once."""
+        an older wheel). Read once. `after` (schema 2): the `coverage_serial` the reader took before its own call; a record of an earlier call is `None`."""
 
         recorded = getattr(self._session, "recorded_template", None)
         if recorded is None:
             return None
-        found = recorded(partition, alpha)
+        found = recorded(partition, alpha, after)
         # the record is consumed either way; a template of an oracle that moved since the recorder was compared with it is left to the oracle
         return "ORACLE_MOVED" if type(found) is tuple and not template_oracle_unchanged() else found
+
+    def coverage_serial(self) -> int:
+        """The number of `coverage_at` calls the session's coverage host has entered (TEMPLATE_RECORD_NATIVE_V1, schema 2): taken before a recording pass,
+        it lets `recorded_template` refuse a record that pass did not make."""
+
+        return self._session.coverage_serial()
     # ---- the whole clip operation -----------------------------------------------------------------------------------
 
     def _bind_clip(self) -> None:
@@ -1237,6 +1250,19 @@ class CostMirror:
         """`SqrtSumV1.radical(coefficient, radicand, budget)`."""
 
         return self.run_one("EXACT_RADICAL", (coefficient, radicand), budget)
+
+    def radicals(self, radicands, budget=None) -> list:
+        """`[SqrtSumV1.radical(1, value, budget) for value in radicands]` in ONE native call (STATION_RADICALS_NATIVE_V1): the same values in the same
+        order, every effect applied as the loop would apply it; the first failure is the loop's exception, raised after the effects of the
+        operations before it and of itself, nothing after it run."""
+
+        results = self.execute([("EXACT_RADICAL", (1, value)) for value in radicands], budget, stop_at_failure=True)
+        values = []
+        for result in results:
+            if not result.ok:
+                result.raise_for(budget)
+            values.append(result.value)
+        return values
 
     def radical_sum(self, parts, budget=None):
         """`radical_sum(parts, budget)`."""

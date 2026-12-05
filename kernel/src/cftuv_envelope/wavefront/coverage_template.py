@@ -183,8 +183,9 @@ def build_template(partition: FacePartitionV1, alpha: Fraction, work_budget, sto
     return CoverageTemplateV1(tuple(faces), partition.polygon_doubled_area, cuts)
 
 
-#: TEMPLATE_RECORD_NATIVE_V1: the schema of `cftuv_native.recorded_template` this module reads.
-TEMPLATE_RECORD_SCHEMA = 1
+#: TEMPLATE_RECORD_NATIVE_V1: the schema of `cftuv_native.recorded_template` this module reads. Schema 2: the reader takes `coverage_serial()` before its
+#: call and the record of an earlier call is never read (a call the port declined or the oracle answered left no record of its own).
+TEMPLATE_RECORD_SCHEMA = 2
 #: Templates the native coverage recorded (`NATIVE`) and why it left the others to `build_template` (the name of the reason). A count of the process, not an answer.
 NATIVE_RECORD_COUNTS: Counter = Counter()
 

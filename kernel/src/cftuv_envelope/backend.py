@@ -72,8 +72,9 @@ SKELETON = "skeleton"
 EMBEDDING = "snap_embedding"
 #: Пятая целая операция: чистый лист контактов резолвера эффективной alpha (`reference.boundary._native_contacts`).
 EFFECTIVE_ALPHA = "effective_alpha"
-#: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`).
+#: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`). `STATION_RADICALS` (STATION_RADICALS_NATIVE_V1): радикалы таблицы станций под заказом W1 - свой счёт вызовов, откаты в откатах W1.
 MATERIALIZE_W1 = "materialize_w1"
+STATION_RADICALS = "station_radicals"
 #: Седьмая целая операция: проверка снапшота анализа (`validation_snapshot.validate_analysis_snapshot` и `reference.validation.validate_reference_geometry_payload`), чисто или отказ.
 SNAPSHOT_CHECK = "snapshot_check"
 #: `scope` операции `snapshot_check`: только `validate_analysis_snapshot` (замечания под допуском запроса) либо ещё и `validate_reference_geometry_payload` каждого домена (проверка объекта на выгрузке).
@@ -840,7 +841,7 @@ class BackendLedgerV1:
             self.materialize_requested,
             self.native.get(MATERIALIZE_W1, 0),
             self.python.get(MATERIALIZE_W1, 0),
-            fallbacks((MATERIALIZE_W1,)),
+            fallbacks((MATERIALIZE_W1, STATION_RADICALS)),
             self.snapshot_check_requested,
             self.native.get(SNAPSHOT_CHECK, 0),
             self.python.get(SNAPSHOT_CHECK, 0),
@@ -1352,12 +1353,11 @@ def clip_slope_values_compute(oracle, cut, up, down, facts_before, facts_after, 
     return answer if done else oracle(*arguments)
 
 
-def _on_bound_surface(inputs):
-    """The certificate's port reads the triangles of a bound surface; a flat domain (`PlaneLiftV1`) is the oracle's by rule, not a named refusal per domain."""
+def _on_bound_surface(inputs, flat=False):
+    """The certificate's port reads the triangles of a bound surface and, with `flat` (CERTIFICATE_FLAT_NATIVE_V1), a flat domain (`PlaneLiftV1` without a cut) on a wheel with `CERTIFICATE_FLAT_SCHEMA`; any other lift (an older wheel's flat domain too) is the oracle's by rule, not a named refusal per domain."""
 
-    from .materialize.lift_surface import BoundSurfaceLiftV1
-
-    return type(inputs.plane) is BoundSurfaceLiftV1
+    from .materialize import lift, lift_surface
+    return type(inputs.plane) is lift_surface.BoundSurfaceLiftV1 or (flat and type(inputs.plane) is lift.PlaneLiftV1 and inputs.cut is None and getattr(_native()[0], "CERTIFICATE_FLAT_SCHEMA", 0) == 1)
 
 
 def certificate_side_slopes_compute(oracle, inputs, step, key_slope, fact_slope):
@@ -1383,18 +1383,18 @@ def certificate_side_slopes_compute(oracle, inputs, step, key_slope, fact_slope)
 def certificate_core_compute(oracle, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable):
     """`oracle(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)` (`materialize.parametric._certificate_tail`), посчитанное
     заказанным бэкендом (CERTIFICATE_CORE_NATIVE_V1): боковые резки, наклоны узлов и фактов резки и массивы сертификата по батчу одним нативным вызовом. Тот же
-    `ParametricCertificateV1` (числа, пределы, скорость нормали, счётчики) либо тот же `ParametricRefusal` по имени; наклоны позиций на нативной дороге не берутся из
-    памяти наклонов (метка памяти считает факты). Точный режим, подъём не на треугольники источника и вход, который порт не несёт, - эталон по имени."""
+    `ParametricCertificateV1` (числа, пределы, скорость нормали, счётчики) либо тот же `ParametricRefusal` по имени; на поверхности наклоны позиций нативной дороги не из
+    памяти наклонов (метка считает факты), плоский домен ведёт `source` как эталон. Точный режим, иной подъём, вход, который порт не несёт, - эталон по имени."""
 
     arguments = (inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)
     ledger = _SCOPE.get()
-    if ledger is None or not ledger.materialize_native or not ledger.coverage_clip_native or request.exact or not _on_bound_surface(inputs):
+    if ledger is None or not ledger.materialize_native or not ledger.coverage_clip_native or request.exact or not _on_bound_surface(inputs, flat=True):
         return oracle(*arguments)
 
     def call(module):
         if not hasattr(module, "certificate_core"):
             raise _OperationAbsent("this cftuv_native wheel has no `certificate_core` (it predates CERTIFICATE_CORE_NATIVE_V1)")
-        return module.certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable)
+        return module.certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, **({} if _on_bound_surface(inputs) else {"source": source}))
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call)
     return answer if done else oracle(*arguments)
