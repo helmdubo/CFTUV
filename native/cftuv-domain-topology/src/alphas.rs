@@ -9,9 +9,13 @@
 //! * the continuous support intervals (`_continuous_support_intervals`): consecutive rows whose chart ends meet, whose tangents are collinear and point the
 //!   same way and whose normals agree, merged into the first row's frame;
 //! * the frame (`SourceContactFrame.ready`): the length `sqrt_of_rational(d.G.d)` and the covectors `G.t`, `G.n` of the unit vectors `v / sqrt(q)` built
-//!   straight from the rows' rationals (no SymPy): one term per covector component, the square class written as SymPy writes `sqrt(q)` (the squarefree part
-//!   found by trial division below `2^15`, a residual perfect square extracted; a face normal whose `q / q_t` is a rational square reads the tangent's
-//!   class), so the terms, hence the integer enclosures that bound the step window, are the reference's;
+//!   straight from the rows' rationals (no SymPy): one term per covector component, its radicand the one SymPy 1.14 writes for `sqrt(q)` (SQUARE_CLASS_SYMPY_V1:
+//!   `Rational._eval_power` takes the numerator and the denominator apart, `Integer._eval_power` reads a perfect square, `_perfect_power` or
+//!   `factorint(limit=2**15)` - trial division with its 600-miss stop, prime and perfect-power checks of any exponent, a composite it cannot split kept
+//!   whole - and evaluates the root of the odd part again; `Mul.flatten` multiplies the two radicands of a product, as of a face normal
+//!   `x / sqrt(q_t) / sqrt(q / q_t)`, and evaluates again), so the terms, hence the integer enclosures that bound the step window, are the reference's
+//!   in a process whose SymPy factor cache knows no factor of the radicand. Where SymPy's Fermat step would split a number (from there SymPy 1.14
+//!   reads and fills its cache, and raises where a part does not factor, ORACLE_SYMPY_FACTORINT) the class is not written: the domain defers;
 //! * the contacts of every pair (`cftuv_alpha::contacts`, the leaf the reference already calls), the binary64 prefilter that only proves emptiness, the
 //!   128-bit enclosures (`alpha_bounds`), the split / bypass / endpoint decision and `_not_above`.
 //!
@@ -111,41 +115,215 @@ fn primes() -> &'static [u32] {
     })
 }
 
-/// `(s, k)` with `n = s * k^2` as SymPy's `sqrt` writes it: the primes below `2^15` by trial division (stopping once `p^2` exceeds what is left, which is
-/// then prime), and a residual that is itself a perfect square extracted. Measured equal to SymPy's representative on every unit of both corpora.
-fn square_class(mut n: UBig) -> (UBig, UBig) {
-    let mut free = UBig::ONE;
-    let mut root = UBig::ONE;
-    for &prime in primes() {
-        let p = UBig::from(prime);
-        if &p * &p > n {
+/// `limit` of `Integer(m).factors(limit=2**15)` in `Integer._eval_power`.
+const LIMIT: u64 = 1 << 15;
+/// `fail_max` of `factorint`'s first trial division.
+const FAIL_MAX: u32 = 600;
+/// SymPy's Fermat step splits a number it factors: SymPy 1.14 then fills its factor cache, which makes its later answers depend on what the
+/// process factored before (and raises when the limited factorization of a part is not prime, ORACLE_SYMPY_FACTORINT). Not mirrored: the domain defers.
+const FERMAT_SPLIT: &str = "SQUARE_CLASS_FERMAT_SPLIT";
+/// `Integer._eval_power` would recurse deeper than any radicand of a unit row needs.
+const RECURSION: &str = "SQUARE_CLASS_RECURSION";
+
+/// `(factor, exponent)` in the order SymPy's `factorint` dict collects them.
+type Factors = Vec<(UBig, u32)>;
+
+fn prime(n: &UBig) -> bool {
+    // the reference's `isprime` is BPSW; the Miller-Rabin of the canonicalizer is deterministic below 3.3e24, and above it a composite it
+    // calls prime is squarefree in practice (a square factor `p^2` needs `2^(p-1) = 1 mod p^2`, a base-2 Wieferich prime), so the class is the same
+    cftuv_canon::factor::is_prime(n, &mut cftuv_canon::WorkBudget::unlimited()).unwrap_or(false)
+}
+
+/// `(base, exponent)` with `n = base^exponent`, the exponent maximal and at least 2: `_perfect_power` (exactly; SymPy's float shortcut is
+/// taken only where it is exact). A prime below `2^8` that divides `n` limits the exponent to divisors of its multiplicity.
+fn perfect_power(n: &UBig) -> Option<(UBig, u32)> {
+    if *n <= UBig::from(3u8) {
+        return None;
+    }
+    let (mut base, mut exponent) = (n.clone(), 1u32);
+    'root: loop {
+        let mut multiplicity = None;
+        for &p in primes().iter().take_while(|&&p| p < 256) {
+            if (&base % p) == 0 {
+                let mut rest = base.clone() / p;
+                let mut count = 1u32;
+                while (&rest % p) == 0 {
+                    rest = rest / p;
+                    count += 1;
+                }
+                multiplicity = Some(count);
+                break;
+            }
+        }
+        if multiplicity == Some(1) {
             break;
         }
-        let remainder: u32 = (&n % prime) as u32;
-        if remainder != 0 {
-            continue;
+        let bound = num::bit_length(&base) / if multiplicity.is_some() { 1 } else { 8 };
+        for &p in primes().iter().take_while(|&&p| (p as usize) <= bound) {
+            if multiplicity.is_some_and(|count| count % p != 0) {
+                continue;
+            }
+            let root = base.nth_root(p as usize);
+            if root.pow(p as usize) == base {
+                base = root;
+                exponent *= p;
+                continue 'root;
+            }
         }
-        let mut exponent = 0u32;
-        while (&n % prime) as u32 == 0 {
-            n = n / &p;
-            exponent += 1;
+        break;
+    }
+    (exponent > 1).then_some((base, exponent))
+}
+
+/// `_factorint_small(factors, n, limit, fail_max)`: trial division by 2, 3 and `6k +- 1` until `fail_max` misses in a row; `next == 0` when
+/// what is left is 1 or a prime.
+fn factorint_small(mut n: UBig, limit: u64) -> (Factors, UBig, u64) {
+    let mut factors = Factors::new();
+    let done = |n: UBig, d: u64| if UBig::from(d * d) <= n { (n, d) } else { (n, 0) };
+    let limit2 = UBig::from(limit * limit);
+    let threshold = |n: &UBig| if *n < limit2 { u64::try_from(n).unwrap_or(u64::MAX) } else { limit * limit };
+    let mut threshold2 = threshold(&n);
+    if let Some(zeros) = n.trailing_zeros().filter(|&zeros| zeros > 0) {
+        factors.push((UBig::from(2u8), zeros as u32));
+        n >>= zeros;
+        threshold2 = threshold(&n);
+    }
+    if threshold2 < 9 {
+        let (n, d) = done(n, 3);
+        return (factors, n, d);
+    }
+    let divide = |n: &mut UBig, d: u64, factors: &mut Factors| {
+        let mut count = 0u32;
+        while (&*n % d) == 0 {
+            *n = n.clone() / d;
+            count += 1;
         }
-        for _ in 0..exponent / 2 {
-            root = root * &p;
-        }
-        if exponent % 2 == 1 {
-            free = free * &p;
+        factors.push((UBig::from(d), count));
+    };
+    if (&n % 3u64) == 0 {
+        divide(&mut n, 3, &mut factors);
+        threshold2 = threshold(&n);
+    }
+    if threshold2 < 25 {
+        let (n, d) = done(n, 5);
+        return (factors, n, d);
+    }
+    let (mut next, mut fails) = (5u64, 0u32);
+    while fails < FAIL_MAX {
+        for step in [2u64, 4] {
+            if (&n % next) != 0 {
+                fails += 1;
+            } else {
+                divide(&mut n, next, &mut factors);
+                fails = 0;
+                threshold2 = threshold(&n);
+            }
+            next += step;
+            if threshold2 < next * next {
+                let (n, d) = done(n, next);
+                return (factors, n, d);
+            }
         }
     }
-    if !n.is_one() {
-        let residual_root = num::isqrt(&n);
-        if &residual_root * &residual_root == n {
-            root = root * residual_root;
-        } else {
-            free = free * n;
-        }
+    let (n, d) = done(n, next);
+    (factors, n, d)
+}
+
+/// `_check_termination`: `true` when `n` is 1, a prime or a perfect power, its factors collected.
+fn check_termination(factors: &mut Factors, n: &UBig, next: u64) -> Result<bool, &'static str> {
+    if n.is_one() {
+        return Ok(true);
     }
-    (free, root)
+    let square = UBig::from(next) * UBig::from(next);
+    if *n < square || prime(n) {
+        factors.push((n.clone(), 1));
+        return Ok(true);
+    }
+    let Some((base, exponent)) = perfect_power(n) else {
+        return Ok(false);
+    };
+    if base < square || prime(&base) {
+        factors.push((base, exponent));
+    } else {
+        factors.extend(factorint(&base)?.into_iter().map(|(factor, inner)| (factor, exponent * inner)));
+    }
+    Ok(true)
+}
+
+/// `factorint(n, limit=2**15)` without Pollard rho, p-1 or ECM (`Integer.factors` disables them; a limit disables ECM), with a factor cache that
+/// knows no factor of `n`. A factor it cannot split stays whole: SymPy writes its square root as it stands.
+fn factorint(n: &UBig) -> Result<Factors, &'static str> {
+    if *n < UBig::from(10u8) {
+        let pairs: Vec<(u8, u32)> = match u8::try_from(n).unwrap_or(0) {
+            0 => vec![(0, 1)],
+            1 => vec![],
+            4 => vec![(2, 2)],
+            6 => vec![(2, 1), (3, 1)],
+            8 => vec![(2, 3)],
+            9 => vec![(3, 2)],
+            prime => vec![(prime, 1)],
+        };
+        return Ok(pairs.into_iter().map(|(factor, exponent)| (UBig::from(factor), exponent)).collect());
+    }
+    let (mut factors, mut n, next) = factorint_small(n.clone(), LIMIT);
+    if next == 0 {
+        if !n.is_one() {
+            factors.push((n, 1));
+        }
+        return Ok(factors);
+    }
+    if next > LIMIT {
+        if !check_termination(&mut factors, &n, next)? && !n.is_one() {
+            factors.push((n, 1));
+        }
+        return Ok(factors);
+    }
+    if check_termination(&mut factors, &n, next)? {
+        return Ok(factors);
+    }
+    // Fermat: three steps from `isqrt(n) + 1`, `a` odd exactly when `n % 4 == 1`
+    let mut a = num::isqrt(&n) + UBig::ONE;
+    if ((&n % 4u64) == 1) != ((&a % 2u64) == 1) {
+        a += UBig::ONE;
+    }
+    let mut b2 = &a * &a - &n;
+    for _ in 0..3 {
+        let b = num::isqrt(&b2);
+        if &b * &b == b2 {
+            return Err(FERMAT_SPLIT);
+        }
+        b2 += (&a + UBig::ONE) << 2usize;
+        a += UBig::from(2u8);
+    }
+    // trial division by the primes of `[low, high)`, doubling, up to the limit; a found prime ends it if what is left is prime or a power
+    let (mut low, mut high, bound) = (next, 2 * next, LIMIT + 1);
+    loop {
+        let top = high.min(bound);
+        let mut found = false;
+        let start = primes().partition_point(|&p| u64::from(p) < low);
+        for &p in primes()[start..].iter().take_while(|&&p| u64::from(p) < top) {
+            let p = u64::from(p);
+            if (&n % p) == 0 {
+                let mut count = 0u32;
+                while (&n % p) == 0 {
+                    n = n / p;
+                    count += 1;
+                }
+                factors.push((UBig::from(p), count));
+                found = true;
+            }
+        }
+        if found && check_termination(&mut factors, &n, top)? {
+            return Ok(factors);
+        }
+        if high > bound {
+            if !n.is_one() {
+                factors.push((n, 1));
+            }
+            return Ok(factors);
+        }
+        (low, high) = (high, 2 * high);
+    }
 }
 
 fn rational_root(value: &Q) -> Option<Q> {
@@ -157,28 +335,107 @@ fn rational_root(value: &Q) -> Option<Q> {
     (&top * &top == numerator && &bottom * &bottom == *value.denominator()).then(|| Q::reduced(IBig::from(top), bottom))
 }
 
-struct Classes(HashMap<UBig, (UBig, UBig)>);
+/// The square classes SymPy writes, per integer (`Integer(m)**(1/2)` is a pure function of `m` once the factor cache is out of the picture).
+#[derive(Default)]
+struct Classes(HashMap<UBig, Result<UBig, &'static str>>);
 
 impl Classes {
-    /// `G.(v / sqrt(q))` written as `covector_g_native` writes it: one term per component in the square class of `sqrt(base)`, scaled by `1 / root`.
-    fn covector(&mut self, gram: &[Q; 4], vector: &(Q, Q), base: &Q, root: &Q) -> Result<(Radical, Radical), String> {
-        let product = num::magnitude(base.numerator()) * base.denominator();
-        let (free, k) = self.0.entry(product.clone()).or_insert_with(|| square_class(product)).clone();
-        // v / sqrt(n/d) = v * k / n * sqrt(s)  with  n * d = s * k^2
-        let factor = Q::from_int(IBig::from(k))
-            .div(&Q::from_int(base.numerator().clone()))
-            .and_then(|value| value.div(root))
-            .map_err(|_| "a zero unit square".to_owned())?;
-        let component = |first: &Q, second: &Q| {
-            let value = first.mul(&vector.0).add(&second.mul(&vector.1)).mul(&factor);
-            if value.is_zero() {
-                Radical::zero()
-            } else {
-                Radical::from_terms(vec![(free.clone(), value)])
-            }
-        };
-        Ok((component(&gram[0], &gram[1]), component(&gram[2], &gram[3])))
+    /// The radicand `s` of `Integer(m)**(1/2) = k*sqrt(s)` (`Integer._eval_power`): a perfect square is an integer; otherwise the factors of
+    /// `_perfect_power(m)` or of `factorint(m, limit=2**15)` give `k` (even exponents) and the product of the odd ones, whose own square root is
+    /// evaluated again until it no longer changes.
+    fn integer(&mut self, m: &UBig) -> Result<UBig, &'static str> {
+        if let Some(found) = self.0.get(m) {
+            return found.clone();
+        }
+        let found = self.evaluate(m, 0);
+        self.0.insert(m.clone(), found.clone());
+        found
     }
+
+    fn evaluate(&mut self, m: &UBig, depth: u32) -> Result<UBig, &'static str> {
+        if depth > 8 {
+            return Err(RECURSION);
+        }
+        let root = num::isqrt(m);
+        if &root * &root == *m {
+            return Ok(UBig::ONE);
+        }
+        let factors = match perfect_power(m) {
+            Some(power) => vec![power],
+            None => factorint(m)?,
+        };
+        let (mut out, mut odd) = (UBig::ONE, UBig::ONE);
+        for (factor, exponent) in &factors {
+            out *= factor.pow((exponent / 2) as usize);
+            if exponent % 2 == 1 {
+                odd *= factor;
+            }
+        }
+        if odd == *m && out.is_one() {
+            return Ok(odd);
+        }
+        if odd.is_one() {
+            return Ok(odd);
+        }
+        self.evaluate(&odd, depth + 1)
+    }
+
+    /// The radicand of `sqrt(a)*sqrt(b)` for two radicands SymPy wrote: `Mul.flatten` multiplies the bases of equal exponents and evaluates the
+    /// square root of the product again (equal bases make a rational).
+    fn product(&mut self, a: UBig, b: UBig) -> Result<UBig, &'static str> {
+        if a.is_one() {
+            return Ok(b);
+        }
+        if b.is_one() {
+            return Ok(a);
+        }
+        if a == b {
+            return Ok(UBig::ONE);
+        }
+        self.integer(&(a * b))
+    }
+
+    /// The radicand of `sqrt(Rational(n, d))`: `Rational._eval_power` writes `Integer(n)**(1/2) * Integer(d)**(1/2) / d`.
+    fn rational(&mut self, q: &Q) -> Result<UBig, &'static str> {
+        let numerator = num::magnitude(q.numerator());
+        let top = if numerator.is_one() { UBig::ONE } else { self.integer(&numerator)? };
+        let bottom = if q.denominator().is_one() { UBig::ONE } else { self.integer(q.denominator())? };
+        self.product(top, bottom)
+    }
+
+    /// The radicand of `_project_unit`'s `x / sqrt(q)`, or of a face normal's `x / sqrt(q_t) / sqrt(q / q_t)`.
+    fn radicand(&mut self, squared: &Q, tangent_squared: Option<&Q>) -> Result<UBig, &'static str> {
+        let Some(tangent) = tangent_squared else {
+            return self.rational(squared);
+        };
+        let ratio = squared.div(tangent).map_err(|_| "a zero unit square")?;
+        let first = self.rational(tangent)?;
+        let second = self.rational(&ratio)?;
+        self.product(first, second)
+    }
+
+    /// `G.(v / sqrt(q))` as `covector_g_native` writes it on the reference's unit (`_project_unit`): one term per component in the square class
+    /// SymPy gives `sqrt(q)`, or, for a face normal (`tangent_squared`), `x / sqrt(q_t) / sqrt(q / q_t)`, the product of the two classes. The
+    /// coefficient is the value over that radical: `v / sqrt(q) = v / sqrt(q s) * sqrt(s)`, and `q s` is a rational square.
+    fn covector(&mut self, gram: &[Q; 4], vector: &(Q, Q), squared: &Q, tangent_squared: Option<&Q>) -> Result<(Radical, Radical), String> {
+        if squared.signum() <= 0 || tangent_squared.is_some_and(|value| value.signum() <= 0) {
+            return Err("a zero unit square".to_owned());
+        }
+        let radicand = self.radicand(squared, tangent_squared).map_err(str::to_owned)?;
+        let root = rational_root(&squared.mul(&Q::from_int(IBig::from(radicand.clone()))))
+            .filter(|root| !root.is_zero())
+            .ok_or("the square class does not divide the unit square")?;
+        let component = |first: &Q, second: &Q| -> Result<Radical, String> {
+            let value = first.mul(&vector.0).add(&second.mul(&vector.1)).div(&root).map_err(|_| "a zero unit square".to_owned())?;
+            Ok(if value.is_zero() { Radical::zero() } else { Radical::from_terms(vec![(radicand.clone(), value)]) })
+        };
+        Ok((component(&gram[0], &gram[1])?, component(&gram[2], &gram[3])?))
+    }
+}
+
+/// The covector `G.(v / sqrt(q))` of one unit row as the resolver writes it (`tangent_squared`: a face normal), or the name of the yield.
+pub fn unit_covector(gram: &[Q; 4], vector: &(Q, Q), squared: &Q, tangent_squared: Option<&Q>) -> Result<(Radical, Radical), String> {
+    Classes::default().covector(gram, vector, squared, tangent_squared)
 }
 
 fn gram_dot(gram: &[Q; 4], left: &(Q, Q), right: &(Q, Q)) -> Q {
@@ -249,7 +506,7 @@ fn build(domain: &DomainPreparation, supports: &PreparedSupports, specs: &[Alpha
     for segment in &geometry.barriers {
         blocking.push(Blocking { start: at(&segment.start)?, end: at(&segment.end)?, edge: segment.edge.clone(), role: Role::Barrier, concave: 0 });
     }
-    let mut classes = Classes(HashMap::new());
+    let mut classes = Classes::default();
     let mut sources = Vec::new();
     for spec in specs {
         let rows = supports.unit_rows(&spec.use_id).map_err(|(code, detail)| format!("supports refused {code}: {detail}"))?;
@@ -295,16 +552,8 @@ fn build(domain: &DomainPreparation, supports: &PreparedSupports, specs: &[Alpha
                 return Err("zero vector has no metric length".into());
             }
             let length = sqrt_of_rational(&squared);
-            let one = Q::one();
-            let tangent = classes.covector(&gram, &head.tangent, &head.tangent_squared, &one)?;
-            let normal = if head.face_normal {
-                match head.normal_squared.div(&head.tangent_squared).ok().as_ref().and_then(rational_root) {
-                    Some(root) => classes.covector(&gram, &head.normal, &head.tangent_squared, &root)?,
-                    None => classes.covector(&gram, &head.normal, &head.normal_squared, &one)?,
-                }
-            } else {
-                classes.covector(&gram, &head.normal, &head.normal_squared, &one)?
-            };
+            let tangent = classes.covector(&gram, &head.tangent, &head.tangent_squared, None)?;
+            let normal = classes.covector(&gram, &head.normal, &head.normal_squared, head.face_normal.then_some(&head.tangent_squared))?;
             let floats: Option<[Entry; 7]> = (|| {
                 Some([
                     rational_entry(&origin.0)?,
@@ -470,53 +719,75 @@ impl DomainPreparation {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_square_class_is_sympys() {
-        // 7/3 -> n*d = 21: squarefree
-        assert_eq!(square_class(UBig::from(21u8)), (UBig::from(21u8), UBig::ONE));
-        // 2310/676 reduced is 1155/338: n*d = 390390 = 2310 * 13^2
-        assert_eq!(square_class(UBig::from(390390u32)), (UBig::from(2310u32), UBig::from(13u8)));
-        // a perfect square residual of a large prime is extracted
-        let p = UBig::from(1_000_003u32);
-        assert_eq!(square_class(&p * &p * UBig::from(3u8)), (UBig::from(3u8), p.clone()));
-        // a residual prime above 2^15 is kept
-        assert_eq!(square_class(&p * UBig::from(4u8)), (p, UBig::from(2u8)));
-        assert_eq!(square_class(UBig::ONE), (UBig::ONE, UBig::ONE));
+    fn q(n: i64, d: i64) -> Q {
+        Q::new(IBig::from(n), IBig::from(d)).unwrap()
     }
 
     #[test]
-    fn the_sympy_factorint_defect_radicand_has_a_square_class() {
-        // SymPy 1.14 `sqrt(Rational(93327806016, 850593689074072711657))` raises in `factorint` (ORACLE_SYMPY_FACTORINT); the class is still written
-        let n: UBig = "93327806016".parse().unwrap();
-        let d: UBig = "850593689074072711657".parse().unwrap();
-        let product = &n * &d;
-        let (free, root) = square_class(product.clone());
-        assert_eq!(&free * &root * &root, product);
-        for &prime in primes() {
-            let square = UBig::from(prime) * UBig::from(prime);
-            assert!((&free % &square) != UBig::ZERO, "{prime}^2 divides the class");
-        }
+    fn the_square_class_is_sympys() {
+        let mut classes = Classes::default();
+        let mut class = |m: UBig| classes.integer(&m).unwrap();
+        // sqrt(21), 13*sqrt(2310), 2*sqrt(15)
+        assert_eq!(class(UBig::from(21u8)), UBig::from(21u8));
+        assert_eq!(class(UBig::from(390390u32)), UBig::from(2310u32));
+        assert_eq!(class(UBig::from(60u8)), UBig::from(15u8));
+        let p = UBig::from(1_000_003u32);
+        // a perfect square of a large prime, and a large prime kept
+        assert_eq!(class(&p * &p * UBig::from(3u8)), UBig::from(3u8));
+        assert_eq!(class(&p * UBig::from(4u8)), p);
+        // a perfect power of any exponent: sqrt(p^3) = p*sqrt(p), sqrt(6 p^3) = p*sqrt(6 p), sqrt(p^5) = p^2*sqrt(p)
+        assert_eq!(class(p.pow(3)), p);
+        assert_eq!(class(UBig::from(6u8) * p.pow(3)), UBig::from(6u8) * &p);
+        assert_eq!(class(p.pow(5)), p);
+        // a composite `factorint(limit=2**15)` cannot split stays whole, its square factor included: sqrt(1000039000207000297)
+        let whole = &p * &p * UBig::from(1_000_033u32);
+        assert_eq!(class(whole.clone()), whole);
+    }
+
+    #[test]
+    fn numerator_and_denominator_are_taken_apart() {
+        // sqrt(1048583^2 / 1000003) = 1048583 * sqrt(1000003) / 1000003: the numerator is a perfect square of its own
+        let p = 1_048_583i64;
+        let mut classes = Classes::default();
+        assert_eq!(classes.rational(&q(p * p, 1_000_003)), Ok(UBig::from(1_000_003u32)));
+        let identity = [q(1, 1), q(0, 1), q(0, 1), q(1, 1)];
+        let (x, y) = unit_covector(&identity, &(q(p, 1), q(0, 1)), &q(p * p, 1_000_003), None).unwrap();
+        assert_eq!(x.terms(), &[(UBig::from(1_000_003u32), q(1, 1))]);
+        assert!(y.terms().is_empty());
+    }
+
+    #[test]
+    fn the_sympy_factorint_defect_radicand_is_a_fermat_split() {
+        // SymPy 1.14 `sqrt(Rational(93327806016, 850593689074072711657))` raises in `factorint` (ORACLE_SYMPY_FACTORINT): its Fermat step splits
+        // the denominator, and from there SymPy reads its factor cache. The class is not written; the domain defers and the reference decides.
+        let mut classes = Classes::default();
+        let value = Q::new(IBig::from(93_327_806_016i64), "850593689074072711657".parse().unwrap()).unwrap();
+        assert_eq!(classes.rational(&value), Err(FERMAT_SPLIT));
     }
 
     #[test]
     fn the_length_is_sqrt_of_rational() {
-        let q = |n: i64, d: i64| Q::new(IBig::from(n), IBig::from(d)).unwrap();
         assert_eq!(sqrt_of_rational(&q(9, 4)), Radical::rational(q(3, 2)));
         // 7/3: radicand 21, coefficient 1/3
         assert_eq!(sqrt_of_rational(&q(7, 3)).terms(), &[(UBig::from(21u8), q(1, 3))]);
     }
 
     #[test]
-    fn a_face_normal_of_a_square_ratio_reads_the_tangent_class() {
-        let q = |n: i64, d: i64| Q::new(IBig::from(n), IBig::from(d)).unwrap();
+    fn a_face_normal_reads_the_product_of_the_two_classes() {
         let gram = [q(1, 1), q(0, 1), q(0, 1), q(1, 1)];
-        let mut classes = Classes(HashMap::new());
+        let mut classes = Classes::default();
         // tangent (1, 2), |t|^2 = 5: G.t / sqrt(5) = (1/5, 2/5) sqrt(5)
-        let (x, y) = classes.covector(&gram, &(q(1, 1), q(2, 1)), &q(5, 1), &Q::one()).unwrap();
+        let (x, y) = classes.covector(&gram, &(q(1, 1), q(2, 1)), &q(5, 1), None).unwrap();
         assert_eq!(x.terms(), &[(UBig::from(5u8), q(1, 5))]);
         assert_eq!(y.terms(), &[(UBig::from(5u8), q(2, 5))]);
-        // normal (-2, 1)*3 with |n|^2 = 45 = 9 * 5: root 3 over the tangent's class
-        let (x, _) = classes.covector(&gram, &(q(-6, 1), q(3, 1)), &q(5, 1), &q(3, 1)).unwrap();
+        // normal (-2, 1)*3 with |n|^2 = 45: x / sqrt(5) / sqrt(9) reads the tangent's class
+        let (x, _) = classes.covector(&gram, &(q(-6, 1), q(3, 1)), &q(45, 1), Some(&q(5, 1))).unwrap();
         assert_eq!(x.terms(), &[(UBig::from(5u8), q(-2, 5))]);
+        // q_t = 6, q = 60: sqrt(6)*sqrt(10) is evaluated as sqrt(60) = 2 sqrt(15), so x / sqrt(60) = x sqrt(15) / 30
+        let (x, _) = classes.covector(&gram, &(q(3, 1), q(0, 1)), &q(60, 1), Some(&q(6, 1))).unwrap();
+        assert_eq!(x.terms(), &[(UBig::from(15u8), q(1, 10))]);
+        // a unit of the same class twice is rational: x / sqrt(6) / sqrt(6)
+        let (x, _) = classes.covector(&gram, &(q(3, 1), q(0, 1)), &q(36, 1), Some(&q(6, 1))).unwrap();
+        assert_eq!(x.terms(), &[(UBig::ONE, q(1, 2))]);
     }
 }

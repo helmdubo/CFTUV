@@ -35,6 +35,43 @@ pub fn prepare_domain_sources_v1(py: Python<'_>, facts: &[u8]) -> OwnedSources {
     }
 }
 
+/// `(radicand, coefficient numerator, coefficient denominator)` per term of one covector component.
+type WireTerms = Vec<(String, String, String)>;
+
+/// SQUARE_CLASS_SYMPY_V1, for the differential test against `support_directions_native._project_unit`: the covector `G.(v / sqrt(q))` of one
+/// unit row (`tangent_squared`: a face normal) as RESOLVE_ALPHAS writes it, or the name of the yield. Rationals are `(numerator, denominator)`.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn resolve_alphas_unit_covector(
+    gram: [(String, String); 4],
+    vector: [(String, String); 2],
+    squared: (String, String),
+    tangent_squared: Option<(String, String)>,
+) -> PyResult<(Option<(WireTerms, WireTerms)>, Option<String>)> {
+    let rational = |(numerator, denominator): &(String, String)| -> PyResult<cftuv_core::rat::Rat> {
+        let parse = |text: &str| text.parse::<cftuv_core::num::IBig>().map_err(|_| PyValueError::new_err("cftuv_native: not an integer ratio"));
+        cftuv_core::rat::Rat::new(parse(numerator)?, parse(denominator)?).map_err(|_| PyValueError::new_err("cftuv_native: a zero denominator"))
+    };
+    let gram = [rational(&gram[0])?, rational(&gram[1])?, rational(&gram[2])?, rational(&gram[3])?];
+    let vector = (rational(&vector[0])?, rational(&vector[1])?);
+    let squared = rational(&squared)?;
+    let tangent_squared = tangent_squared.as_ref().map(rational).transpose()?;
+    Ok(match cftuv_domain_topology::unit_covector(&gram, &vector, &squared, tangent_squared.as_ref()) {
+        Ok((x, y)) => {
+            let wire = |terms: &[_]| -> WireTerms {
+                terms
+                    .iter()
+                    .map(|(radicand, value): &(cftuv_core::num::UBig, cftuv_core::rat::Rat)| {
+                        (radicand.to_string(), value.numerator().to_string(), value.denominator().to_string())
+                    })
+                    .collect()
+            };
+            (Some((wire(x.terms()), wire(y.terms()))), None)
+        }
+        Err(why) => (None, Some(why)),
+    })
+}
+
 #[pymethods]
 impl OwnedSources {
     pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {

@@ -1007,6 +1007,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<domain_preparation::OwnedSources>()?;
     module.add_class::<domain_preparation::OwnedDomain>()?;
     module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(domain_preparation::resolve_alphas_unit_covector, module)?)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;
