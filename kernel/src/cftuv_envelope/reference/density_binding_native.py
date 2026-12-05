@@ -7,7 +7,7 @@ refusal keeps its name, its detail and its order. The answer of Rust is a filter
 (`native/cftuv-domain-topology/src/supports/bindings.rs`); this module reads only the metric and the supplied certificates.
 
 The native path is used only where the reference itself reads a resident fan (`angular_fan_native.owned_fan` with a handle),
-with a wheel of `DENSITY_BINDINGS_SCHEMA == 1` whose mirrored reference functions are the ones it was compared with
+with a wheel of `DENSITY_BINDINGS_SCHEMA == 2` (one of schema 1 does not yield on a root SymPy splits by Fermat) whose mirrored reference functions are the ones it was compared with
 (`cftuv_native.cost.DENSITY_BINDINGS_FUNCTIONS`). Without them the module answers `False` and the reference decides alone.
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-SCHEMA = 1
+SCHEMA = 2
 #: How many fans Rust certified and why the others were left to the reference (Rust's names, and `SUPPLIED_CERTIFICATE`,
 #: `ORACLE_MOVED`, `FOREIGN_METRIC`); diagnostics and tests read it, nothing decides on it.
 OUTCOMES: Counter = Counter()

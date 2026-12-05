@@ -86,6 +86,7 @@ __all__ = (
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
     "density_bindings_oracle_unchanged",
+    "synthetic_principal_fan",
     "DENSITY_TURN_SCHEMA",
     "density_turn_certified",
     "density_turn_oracle_unchanged",
@@ -199,6 +200,8 @@ RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 # The reference functions the check mirrors are the ones it was compared with (`cost.DENSITY_BINDINGS_FUNCTIONS`); otherwise the fan defers `ORACLE_MOVED`.
 DENSITY_BINDINGS_SCHEMA = getattr(_core, "DENSITY_BINDINGS_SCHEMA", 0)
 density_bindings_oracle_unchanged = cost.density_bindings_oracle_unchanged
+# The resident principal fan of a synthetic Density chart, for the differential tests of the fan's consumers.
+synthetic_principal_fan = getattr(_core, "synthetic_principal_fan", None)
 # DENSITY_TURN_CERTIFIED_V1: `density_turn_certified` proves the angle certificate of a Density-bounded domain; an older wheel answers 0 and the
 # reference decides every one. The reference functions it mirrors are the ones it was compared with (`cost.DENSITY_TURN_FUNCTIONS`).
 DENSITY_TURN_SCHEMA = getattr(_core, "DENSITY_TURN_SCHEMA", 0)

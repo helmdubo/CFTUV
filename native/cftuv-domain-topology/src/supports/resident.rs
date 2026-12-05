@@ -85,6 +85,32 @@ fn r(n: i64, d: i64) -> Rat {
 }
 
 impl ResidentFan {
+    /// The principal fan of `count` hidden rays between two support normals of a Density chart `gram` (owner orientation `owner`), a face
+    /// normal's with the square of its tangent, assembled as `PreparedSupports::resident_fan` assembles a prepared domain's. For the
+    /// differential tests of the fan's consumers on charts no fixture has; `Err` carries the wire's refusal.
+    pub fn synthetic_principal(
+        gram: [Rat; 4],
+        owner: i8,
+        normals: [[Rat; 2]; 2],
+        tangent_squared: [Option<Rat>; 2],
+        count: i32,
+        orientation: i8,
+    ) -> std::result::Result<ResidentFan, (&'static str, String)> {
+        use super::{fan::Endpoint, norm_of, Unit};
+        let [incoming, outgoing] = normals;
+        let unit = |vector: [Rat; 2]| -> std::result::Result<Unit, (&'static str, String)> {
+            let squared = norm_of(&gram, &vector, true).map_err(|f| (f.outcome, f.detail))?;
+            Ok(Unit { vector, squared })
+        };
+        let (incoming, outgoing) = (unit(incoming)?, unit(outgoing)?);
+        let ends = [
+            Endpoint { support: "incoming", normal: &incoming, tangent_squared: tangent_squared[0].as_ref() },
+            Endpoint { support: "outgoing", normal: &outgoing, tangent_squared: tangent_squared[1].as_ref() },
+        ];
+        let fan = AngularFan::assemble(&gram, owner, true, ends, count, orientation, None, None).map_err(|f| (f.outcome, f.detail))?;
+        Ok(ResidentFan { fan, gram, owner })
+    }
+
     /// The `angular_fan` wire of this fan, for a consumer that still projects it into SymPy.
     pub fn reply(&self) -> std::result::Result<Vec<u8>, String> {
         serde_json::to_vec(&self.fan).map_err(|e| e.to_string())
@@ -272,6 +298,31 @@ impl ResidentFan {
 pub type SupportText = (String, String, String, String, bool);
 
 impl ResidentFan {
+    /// `synthetic_principal` on decimal text operands (`gram` row-major, the two normals, a face normal's tangent square).
+    pub fn synthetic_principal_text(
+        gram: &[(String, String)],
+        owner: i8,
+        normals: &[[(String, String); 2]; 2],
+        tangent_squared: &[Option<(String, String)>; 2],
+        count: i32,
+        orientation: i8,
+    ) -> std::result::Result<ResidentFan, (&'static str, String)> {
+        let invalid = || ("INVALID_OPERANDS", "a synthetic fan operand is not a rational".to_owned());
+        let read = |(n, d): &(String, String)| ratio(n, d).ok_or_else(invalid);
+        let gram = <&[_; 4]>::try_from(gram).map_err(|_| invalid())?;
+        let gram = [read(&gram[0])?, read(&gram[1])?, read(&gram[2])?, read(&gram[3])?];
+        let normal = |pair: &[(String, String); 2]| -> std::result::Result<[Rat; 2], (&'static str, String)> { Ok([read(&pair[0])?, read(&pair[1])?]) };
+        let tangent = |value: &Option<(String, String)>| value.as_ref().map(read).transpose();
+        ResidentFan::synthetic_principal(
+            gram,
+            owner,
+            [normal(&normals[0])?, normal(&normals[1])?],
+            [tangent(&tangent_squared[0])?, tangent(&tangent_squared[1])?],
+            count,
+            orientation,
+        )
+    }
+
     /// `turn_witness` with `cos^2` as decimal text.
     pub fn turn_witness_text(&self) -> Option<(i8, String, String)> {
         self.turn_witness()
@@ -348,6 +399,7 @@ mod tests {
                 cosine_squared: Some(r(0, 1)),
                 turns,
                 left_ratio: Some(left_ratio),
+                ..FanExact::default()
             },
         );
         ResidentFan { fan, gram, owner: 1 }

@@ -439,12 +439,29 @@ DENSITY_BINDINGS_FUNCTIONS = (
     ("reference.angular_fan_native", "_project_fan", "5490742368dad3657d8e339e169b77e86c4cf24bf81bea88132f12836ac75f7b"),
     ("reference.support_directions_native", "_unit", "2ef0f2da89cc6edced962446179c78eb7baf93bf0e65f7e467575006c736302e"),
     ("reference.support_directions_native", "_project_unit", "b50d9fc0ee16956b5ee53e3470a4940131af2175864792d71dce0831a21542e3"),
+    # the rest of the call graph the reference check runs on a projected fan (traced on both corpora): the projection's reads, the
+    # expressions every predicate takes, the residual's square, the work budget and the envelope record
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "585866d3073f807f6663f309e9d8b32792ddd8e11338d825d6791d713f5d714b"),
+    ("reference.adaptive_density_band", "squared", "21840f471fb643e5f9f734982c28a07990d29388bf245c16fbf8d1682b277a00"),
+    ("reference.adaptive_density_fan", "_preparation_budget", "374ede007be16a0567930e88b50168435994df8cb52efe386267fed7d66ec6d7"),
+    ("reference.density_vectors", "_density_runtime_vector", "d5445d366bea512fcb54bbca022cbac602fe4517b9178ea3257b83a0b8209efe"),
+    ("reference.density_vectors", "_DensityRuntimeVector", "0f3aa2eea72b9ccdcd35be5da3e2b34b4e50dc249c1bf6105d7ac05370cb317b"),
+    ("reference.angular_fan_native", "ResidentFan.__len__", "63964479df725afa47ffa53e16ed542eb91823e1bc58b6f67f6896463a75902c"),
+    ("reference.angular_fan_native", "ResidentFan.__iter__", "868883128cd9729def9c4cfb392ce7b54ba4dd9e3aac4623ff9861fc6deee52e"),
+    ("reference.angular_fan_native", "ResidentFan.__getitem__", "8d6036be64eb72ce8cdd0d968b9b8ef71a570de53eabb5e8c638fd612c3f48f6"),
+    ("reference.angular_fan_native", "ResidentFan.rays", "98fe0177cc0b9ad8312383ea92f062d2d4197e60dfaa062a38ab8068d185aee3"),
+    ("reference.angular_fan_native", "ResidentFan.reply", "bfae2ee0a9522bc01333863b1524803943e9a7491abf08e34c218ac4ff4dabc0"),
+    ("reference.support_directions_native", "_rational", "95e33ad57235a620fb12119ce53d7c6610fc7613838de11788a9cc3b5ebdd7b5"),
+    ("reference.density_binding_types", "DirectionBindingCertificateUnproven", "fe69330976cd720af5152930cf061ff908011d15e934723f4135c6be8099110b"),
+    ("numeric", "CertifiedDecimalIntervalV1", "afb9023cec917e258d09112f23f17476c95eb540129a799befef098ec7007930"),
 )
 _DENSITY_BINDINGS_ORACLE: list = []
 
 #: DENSITY_TURN_CERTIFIED_V1: the functions `cftuv-snapshot/src/angle.rs` (`density_contains_turn`) mirrors (the angle certificate of a
 #: Density-bounded domain and the 160-bit regime of the signs its margin outruns), by the sha256 of their source; no Rust-product pin holds
-#: `reference/validation.py`, `density_sign.py`, `_density_policy.py` or `planar_types.py` whole.
+#: `reference/validation.py`, `density_sign.py`, `_density_policy.py` or `planar_types.py` whole. The rest of the exact path's call graph
+#: (traced on both corpora) is the parse of the vectors' scalars (`ExactPlanarVector.expressions`, `ExactScalar.as_expr`), whose result the
+#: native check reads too (`density_turn_native` sends `metric.density_expressions`): an input of both, not a mirrored step.
 DENSITY_TURN_FUNCTIONS = (
     ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "e05579b5e2f6da29265afe4a94ea9ce65a0575d9b65cf2137bacb717c925e6cc"),
     ("reference.validation", "_validate_angle_certificates", "eef8afd97108dee32e0d047c9ff7370c2f5e50cf088505a7f7f0a197c36c23e9"),
@@ -506,9 +523,26 @@ def resolve_alphas_oracle_unchanged() -> bool:
     return _RESOLVE_ALPHAS_ORACLE[0]
 
 
+def reference_packages_pinned() -> bool:
+    """SymPy and mpmath are the versions the Density mirrors were compared with (`density_pin.VERSIONS`, the kernel's pin): the square
+    classes are SymPy 1.14.0's `factorint`, and the `2^-100` margins outrun the widths of mpmath 1.3.0's 160-bit `iv`."""
+
+    import importlib
+
+    from .density_pin import VERSIONS
+
+    for package, wanted in VERSIONS:
+        try:
+            if importlib.import_module(package).__version__ != wanted:
+                return False
+        except (ImportError, AttributeError):
+            return False
+    return True
+
+
 def density_bindings_oracle_unchanged() -> bool:
-    """The functions of `DENSITY_BINDINGS_FUNCTIONS` and the two constants `bindings.rs` copies (the preparation cap of a Farey sweep, the
-    digits of an envelope) are the ones the native check was compared with (read once per process)."""
+    """The functions of `DENSITY_BINDINGS_FUNCTIONS`, the two constants `bindings.rs` copies (the preparation cap of a Farey sweep, the
+    digits of an envelope) and the SymPy and mpmath versions are the ones the native check was compared with (read once per process)."""
 
     if not _DENSITY_BINDINGS_ORACLE:
         from cftuv_envelope.reference import adaptive_density_atlas, density_binding_types
@@ -516,17 +550,23 @@ def density_bindings_oracle_unchanged() -> bool:
         constants = adaptive_density_atlas.DENSITY_FAN_PREPARATION_WORK_CAP == 1 << 16 and density_binding_types._DECIMAL_DIGITS == 27
         parsed: dict = {}
         _DENSITY_BINDINGS_ORACLE.append(
-            constants and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS)
+            constants
+            and reference_packages_pinned()
+            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS)
         )
     return _DENSITY_BINDINGS_ORACLE[0]
 
 
 def density_turn_oracle_unchanged() -> bool:
-    """The functions of `DENSITY_TURN_FUNCTIONS` are the ones the native angle certificate was compared with (read once per process)."""
+    """The functions of `DENSITY_TURN_FUNCTIONS` and the SymPy and mpmath versions are the ones the native angle certificate was compared
+    with (read once per process)."""
 
     if not _DENSITY_TURN_ORACLE:
         parsed: dict = {}
-        _DENSITY_TURN_ORACLE.append(all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS))
+        _DENSITY_TURN_ORACLE.append(
+            reference_packages_pinned()
+            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS)
+        )
     return _DENSITY_TURN_ORACLE[0]
 
 @serialize_public_methods

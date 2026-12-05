@@ -659,6 +659,20 @@ impl ResidentFan {
         if !det.is_positive() || !gram[0].is_positive() {
             return Err("GRAM_NOT_POSITIVE");
         }
+        // The reference's first act is to project the fan (`_project_fan`): where one of its square roots meets SymPy's Fermat step, its
+        // answer (or its ValueError) is SymPy's own, and the reference decides as it would without the port.
+        let exact = &self.fan.exact;
+        let mut ratios = vec![&det];
+        ratios.extend(exact.left_ratio.as_ref().filter(|ratio| **ratio != det));
+        crate::alphas::sympy_fan_classes(
+            [
+                (&self.fan.incoming.squared, exact.tangent_squared[0].as_ref()),
+                (&self.fan.outgoing.squared, exact.tangent_squared[1].as_ref()),
+            ],
+            &ratios,
+            exact.cosine_squared.as_ref(),
+            q,
+        )?;
         let hidden = self.fan.turns.len();
         let rational = |v: &[Rat; 2]| [Num::rational(v[0].clone()), Num::rational(v[1].clone())];
         let radicand = if hidden == 0 {
@@ -843,8 +857,13 @@ mod tests {
     /// `G = 4 I`, CCW owner, incoming `(1, 0)`, outgoing `(0, 1)` (a right angle) with one hidden ray at its half, or the
     /// boundary pair `(1, 0)`, `(1, 1)` without hidden rays.
     fn fan(hidden: bool) -> ResidentFan {
+        isotropic_fan(r(4), hidden)
+    }
+
+    /// `fan` on `G = g I`: the left basis is `J G (1, 0) = (0, g)`.
+    fn isotropic_fan(g: Rat, hidden: bool) -> ResidentFan {
         use crate::supports::fan::{AngularFan, FanExact};
-        let gram = [r(4), r(0), r(0), r(4)];
+        let gram = [g.clone(), r(0), r(0), g.clone()];
         let incoming = unit([r(1), r(0)], &gram);
         if !hidden {
             let outgoing = unit([r(1), r(1)], &gram);
@@ -852,14 +871,60 @@ mod tests {
             return ResidentFan { fan, gram, owner: 1 };
         }
         let outgoing = unit([r(0), r(1)], &gram);
-        let left = unit([r(0), r(4)], &gram);
+        let left = unit([r(0), g], &gram);
         let exact = FanExact {
             cosine_squared: Some(r(0)),
             turns: vec![q(1, 2)],
             left_ratio: Some(&left.squared / &incoming.squared),
+            ..FanExact::default()
         };
         let fan = AngularFan::for_tests("principal", 1, incoming, outgoing, Some(left), exact);
         ResidentFan { fan, gram, owner: 1 }
+    }
+
+    #[test]
+    fn a_root_sympy_splits_by_fermat_yields_to_the_reference() {
+        // SymPy 1.14 `sqrt(Rational(93327806016, 850593689074072711657))` raises in a fresh process (ORACLE_SYMPY_FACTORINT); the reference
+        // takes that root first, projecting the fan, so the check yields and the reference falls as it would without the port
+        let g = Rat::new(BigInt::from(93_327_806_016u64), "850593689074072711657".parse().unwrap());
+        for hidden in [true, false] {
+            let fan = isotropic_fan(g.clone(), hidden);
+            let inverse = [g.recip(), r(0), r(0), g.recip()];
+            let supplied = usize::from(hidden);
+            assert_eq!(fan.density_bindings(&fan.gram, &inverse, 1, 1, 4, supplied), Err("SQUARE_CLASS_FERMAT_SPLIT"));
+        }
+        // the same fan on a Gram whose roots SymPy factors plainly is proven, also on a large prime square class
+        for g in [q(93_327_806_016, 4), q(1_000_000_007, 3)] {
+            let fan = isotropic_fan(g.clone(), true);
+            let inverse = [g.recip(), r(0), r(0), g.recip()];
+            assert_eq!(fan.density_bindings(&fan.gram, &inverse, 1, 1, 4, 1), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_face_normal_yields_on_its_tangent_root() {
+        // `_project_unit` of a face normal takes `sqrt(q_t)` and `sqrt(q / q_t)`: a tangent square SymPy splits by Fermat yields though `q` is plain
+        use crate::supports::fan::{AngularFan, FanExact};
+        let gram = [r(4), r(0), r(0), r(4)];
+        let incoming = unit([r(1), r(0)], &gram);
+        let outgoing = unit([r(0), r(1)], &gram);
+        let left = unit([r(0), r(4)], &gram);
+        let tangent = Rat::new(BigInt::from(93_327_806_016u64), "850593689074072711657".parse().unwrap());
+        let build = |tangent_squared: [Option<Rat>; 2]| {
+            let exact = FanExact {
+                cosine_squared: Some(r(0)),
+                turns: vec![q(1, 2)],
+                left_ratio: Some(&left.squared / &incoming.squared),
+                tangent_squared,
+            };
+            let fan = AngularFan::for_tests("principal", 1, incoming.clone(), outgoing.clone(), Some(left.clone()), exact);
+            ResidentFan { fan, gram: gram.clone(), owner: 1 }
+        };
+        let inverse = [q(1, 4), r(0), r(0), q(1, 4)];
+        assert_eq!(build([None, None]).density_bindings(&gram, &inverse, 1, 1, 4, 1), Ok(()));
+        for sides in [[Some(tangent.clone()), None], [None, Some(tangent.clone())]] {
+            assert_eq!(build(sides).density_bindings(&gram, &inverse, 1, 1, 4, 1), Err("SQUARE_CLASS_FERMAT_SPLIT"));
+        }
     }
 
     #[test]

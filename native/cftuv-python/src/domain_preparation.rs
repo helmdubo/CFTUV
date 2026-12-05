@@ -117,6 +117,25 @@ pub fn density_turn_certified(
     }
 }
 
+/// The resident principal fan of two support normals in a synthetic Density chart, assembled as a prepared domain's
+/// (`fan_handle`): `(handle, None)` or `(None, (code, detail))`. For the differential tests of the fan's consumers
+/// (DENSITY_BINDINGS_NATIVE_V1) on charts no fixture has; rationals are `(numerator, denominator)`, `gram` row-major.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn synthetic_principal_fan(
+    gram: Vec<(String, String)>,
+    owner: i8,
+    normals: [[(String, String); 2]; 2],
+    tangent_squared: [Option<(String, String)>; 2],
+    count: i32,
+    orientation: i8,
+) -> (Option<OwnedAngularFan>, Option<(String, String)>) {
+    match ResidentFan::synthetic_principal_text(&gram, owner, &normals, &tangent_squared, count, orientation) {
+        Ok(fan) => (Some(OwnedAngularFan { fan: Arc::new(fan), pid: std::process::id() }), None),
+        Err((code, detail)) => (None, Some((code.to_string(), detail))),
+    }
+}
+
 #[pymethods]
 impl OwnedSources {
     pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
