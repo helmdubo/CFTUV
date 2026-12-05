@@ -1010,6 +1010,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<domain_preparation::OwnedDomain>()?;
     module.add_function(wrap_pyfunction!(domain_preparation::prepare_domain_sources_v1, module)?)?;
     module.add_function(wrap_pyfunction!(domain_preparation::resolve_alphas_unit_covector, module)?)?;
+    // DENSITY_TURN_CERTIFIED_V1: the angle certificate of a Density-bounded domain (`density_turn_certified`) proves its two signs or names why the reference decides
+    module.add("DENSITY_TURN_SCHEMA", 1)?;
+    module.add_function(wrap_pyfunction!(domain_preparation::density_turn_certified, module)?)?;
     // the slot mode is read ONCE, here: an unknown `CFTUV_NATIVE_SLOTS` is a named refusal and the extension does not import
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;

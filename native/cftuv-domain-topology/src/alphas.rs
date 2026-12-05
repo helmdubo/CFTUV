@@ -433,6 +433,12 @@ impl Classes {
     }
 }
 
+/// The radicand SymPy writes for `sqrt(Rational(n, d))` (`Rational._eval_power`), or the name of why that is SymPy's own to write
+/// (`SQUARE_CLASS_FERMAT_SPLIT`: its answer then depends on its factor cache and may raise, ORACLE_SYMPY_FACTORINT).
+pub fn sympy_sqrt_class(value: &Q) -> Result<UBig, &'static str> {
+    Classes::default().rational(value)
+}
+
 /// The covector `G.(v / sqrt(q))` of one unit row as the resolver writes it (`tangent_squared`: a face normal), or the name of the yield.
 pub fn unit_covector(gram: &[Q; 4], vector: &(Q, Q), squared: &Q, tangent_squared: Option<&Q>) -> Result<(Radical, Radical), String> {
     Classes::default().covector(gram, vector, squared, tangent_squared)

@@ -442,6 +442,20 @@ DENSITY_BINDINGS_FUNCTIONS = (
 )
 _DENSITY_BINDINGS_ORACLE: list = []
 
+#: DENSITY_TURN_CERTIFIED_V1: the functions `cftuv-snapshot/src/angle.rs` (`density_contains_turn`) mirrors (the angle certificate of a
+#: Density-bounded domain and the 160-bit regime of the signs its margin outruns), by the sha256 of their source; no Rust-product pin holds
+#: `reference/validation.py`, `density_sign.py`, `_density_policy.py` or `planar_types.py` whole.
+DENSITY_TURN_FUNCTIONS = (
+    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "e05579b5e2f6da29265afe4a94ea9ce65a0575d9b65cf2137bacb717c925e6cc"),
+    ("reference.validation", "_validate_angle_certificates", "eef8afd97108dee32e0d047c9ff7370c2f5e50cf088505a7f7f0a197c36c23e9"),
+    ("reference.validation", "_support_direction", "ae7789a752da4aa9e81bfe1b175721749b47c94817009e05088bac14dedb72fd"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "585866d3073f807f6663f309e9d8b32792ddd8e11338d825d6791d713f5d714b"),
+    ("reference.density_sign", "_density_exact_sign", "1c725443272449023777b810b76c6c123598653ee1f17e4da95f93b98128eea6"),
+    ("reference.planar_types", "exact_quadratic_value", "f4bf16be097ffa4ac152c980ce76c2c21aa7fdc9f15aac790d39380bad7c00b3"),
+    ("_density_policy", "density_interval_enclosure", "3514c9cfeeaf19ee6cfdc865124ec173a2fa7008cd50c23c52893c1538a363c1"),
+)
+_DENSITY_TURN_ORACLE: list = []
+
 
 def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
     """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF.
@@ -505,6 +519,15 @@ def density_bindings_oracle_unchanged() -> bool:
             constants and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS)
         )
     return _DENSITY_BINDINGS_ORACLE[0]
+
+
+def density_turn_oracle_unchanged() -> bool:
+    """The functions of `DENSITY_TURN_FUNCTIONS` are the ones the native angle certificate was compared with (read once per process)."""
+
+    if not _DENSITY_TURN_ORACLE:
+        parsed: dict = {}
+        _DENSITY_TURN_ORACLE.append(all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS))
+    return _DENSITY_TURN_ORACLE[0]
 
 @serialize_public_methods
 class CostMirror:

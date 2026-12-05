@@ -86,6 +86,9 @@ __all__ = (
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
     "density_bindings_oracle_unchanged",
+    "DENSITY_TURN_SCHEMA",
+    "density_turn_certified",
+    "density_turn_oracle_unchanged",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
@@ -196,6 +199,11 @@ RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
 # The reference functions the check mirrors are the ones it was compared with (`cost.DENSITY_BINDINGS_FUNCTIONS`); otherwise the fan defers `ORACLE_MOVED`.
 DENSITY_BINDINGS_SCHEMA = getattr(_core, "DENSITY_BINDINGS_SCHEMA", 0)
 density_bindings_oracle_unchanged = cost.density_bindings_oracle_unchanged
+# DENSITY_TURN_CERTIFIED_V1: `density_turn_certified` proves the angle certificate of a Density-bounded domain; an older wheel answers 0 and the
+# reference decides every one. The reference functions it mirrors are the ones it was compared with (`cost.DENSITY_TURN_FUNCTIONS`).
+DENSITY_TURN_SCHEMA = getattr(_core, "DENSITY_TURN_SCHEMA", 0)
+density_turn_certified = getattr(_core, "density_turn_certified", None)
+density_turn_oracle_unchanged = cost.density_turn_oracle_unchanged
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
 FACE_PARTITION_SCHEMA = getattr(_core, "FACE_PARTITION_SCHEMA", 0)

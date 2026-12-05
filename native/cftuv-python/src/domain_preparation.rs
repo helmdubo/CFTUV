@@ -72,6 +72,51 @@ pub fn resolve_alphas_unit_covector(
     })
 }
 
+/// DENSITY_TURN_CERTIFIED_V1: `reference/validation._density_interval_contains_oriented_support_delta_exact` on rational supports (the angle
+/// certificate of a Density-bounded domain), `(matches, None)` when proven, `(None, why)` when the reference decides. Rationals are
+/// `(numerator, denominator)`; `gram` row-major, `ends` the interval ends over pi, `closed` their kinds, `ccw` the expected turn.
+#[pyfunction]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn density_turn_certified(
+    py: Python<'_>,
+    gram: [(String, String); 4],
+    owner: i8,
+    incoming: [(String, String); 2],
+    outgoing: [(String, String); 2],
+    ccw: bool,
+    ends: [(String, String); 2],
+    closed: [bool; 2],
+) -> (Option<bool>, Option<&'static str>) {
+    let rational = |(numerator, denominator): &(String, String)| -> Option<cftuv_core::rat::Rat> {
+        let parse = |text: &str| text.parse::<cftuv_core::num::IBig>().ok();
+        cftuv_core::rat::Rat::new(parse(numerator)?, parse(denominator)?).ok()
+    };
+    let read = || -> Option<_> {
+        let [g00, g01, g10, g11] = [rational(&gram[0])?, rational(&gram[1])?, rational(&gram[2])?, rational(&gram[3])?];
+        Some((
+            [[g00, g01], [g10, g11]],
+            [rational(&incoming[0])?, rational(&incoming[1])?],
+            [rational(&outgoing[0])?, rational(&outgoing[1])?],
+            [rational(&ends[0])?, rational(&ends[1])?],
+        ))
+    };
+    let Some((gram, incoming, outgoing, ends)) = read() else {
+        return (None, Some("INVALID_OPERANDS"));
+    };
+    if !matches!(owner, -1 | 1) {
+        return (None, Some("UNSUPPORTED_DECLARATION"));
+    }
+    let turn = if ccw { cftuv_snapshot::model::Turn::Ccw } else { cftuv_snapshot::model::Turn::Cw };
+    let sympy_sqrt = |radicand: &cftuv_core::rat::Rat| cftuv_domain_topology::sympy_sqrt_class(radicand).map(|_| ());
+    let verdict = py.detach(|| {
+        cftuv_snapshot::angle::density_contains_turn(&gram, owner, &incoming, &outgoing, turn, [&ends[0], &ends[1]], closed, sympy_sqrt)
+    });
+    match verdict {
+        Ok(matches) => (Some(matches), None),
+        Err(why) => (None, Some(why)),
+    }
+}
+
 #[pymethods]
 impl OwnedSources {
     pub fn response<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
