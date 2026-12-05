@@ -257,6 +257,21 @@ def test_sympy_1_14_sqrt_raises_where_rust_yields_by_name():
     assert _rust_unit(native, Fraction(1), Fraction(1), squared, None) == "SQUARE_CLASS_FERMAT_SPLIT"
 
 
+def test_a_wrapped_reference_function_does_not_move_the_oracle(monkeypatch):
+    """The digests are of the definitions as their files write them: a counter or an eager projection wrapped around a mirrored function before
+    the first resolver call of the process (the corpus parity tool does it) leaves the resolver on; a name the file lost is a moved oracle."""
+
+    _native()
+    cost = pytest.importorskip("cftuv_native").cost
+    from cftuv_envelope.reference import support_directions_native
+
+    project_unit = support_directions_native._project_unit
+    monkeypatch.setattr(support_directions_native, "_project_unit", lambda *args: project_unit(*args))
+    monkeypatch.setattr(cost, "_RESOLVE_ALPHAS_ORACLE", [])
+    assert cost.resolve_alphas_oracle_unchanged()
+    assert cost.oracle_digest("reference.support_directions_native", "_no_such_function") == "MISSING"
+
+
 def test_a_moved_oracle_defers_by_name(monkeypatch):
     """The reference functions the resolver mirrors live in files no pin of this stage holds whole: they are held by the digest of their source
     (`cost.RESOLVE_ALPHAS_FUNCTIONS`, read once per process), and when they moved the domain defers `ORACLE_MOVED` and the reference resolves."""

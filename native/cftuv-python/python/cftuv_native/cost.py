@@ -412,16 +412,30 @@ _RESOLVE_ALPHAS_ORACLE: list = []
 
 
 def oracle_digest(module: str, name: str) -> str:
-    """The sha256 of the source of `cftuv_envelope.<module>.<name>` (the whole module for an empty name), CRLF as LF."""
+    """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF.
 
+    The definition is found in the module's source by `ast` (the last one of the name, its decorators included: the text `inspect.getsource` reads
+    for it), not through the live attribute: a tool or a test that wraps a mirrored function (a counter, an eager projection) does not move the
+    oracle. A name the file does not define is a moved oracle.
+    """
+
+    import ast
     import hashlib
     import importlib
     import inspect
 
-    found = importlib.import_module("cftuv_envelope." + module)
-    for part in filter(None, name.split(".")):
-        found = getattr(found, part)
-    return hashlib.sha256(inspect.getsource(found).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    source = inspect.getsource(importlib.import_module("cftuv_envelope." + module)).replace("\r\n", "\n")
+    if name:
+        lines, body, node = source.splitlines(keepends=True), ast.parse(source).body, None
+        for part in name.split("."):
+            found = [item for item in body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item.name == part]
+            if not found:
+                return "MISSING"
+            node = found[-1]
+            body = node.body
+        first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+        source = "".join(lines[first - 1 : node.end_lineno])
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
 def template_oracle_unchanged() -> bool:
