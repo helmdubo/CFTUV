@@ -91,6 +91,13 @@ pub fn gcd_values(a: &UBig, b: &UBig) -> UBig {
 
 /// `_is_prime`: one round plus `d.bit_length()` squarings are paid before each `pow`, the witness loop is paid
 /// after it, all against the budget with `PRIMALITY` and radicand `n`.
+///
+/// PRIMALITY_BPSW_V1: a number the twelve fixed bases call prime is also put to the strong Lucas test (Selfridge's
+/// parameters), which together with the base-2 round is Baillie-PSW: no composite is known to pass it. The fixed bases
+/// alone are a proof only below `318665857834031151167461` (psi_12, the smallest strong pseudoprime to all twelve; the
+/// oracle's docstring says 3.3e24, which is psi_13). The Lucas step is NOT priced: every number the bases decide correctly
+/// costs what the oracle charges, and a strong pseudoprime to the bases (where the oracle's `_is_prime` answers prime) is
+/// found composite and factored instead.
 pub fn is_prime(n: &UBig, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
     if *n < UBig::from(2u8) {
         return Ok(false);
@@ -103,7 +110,7 @@ pub fn is_prime(n: &UBig, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
     let n_minus_one = n - UBig::ONE;
     let r = n_minus_one.trailing_zeros().unwrap_or(0) as u64;
     let d = &n_minus_one >> (r as usize);
-    match n.as_words().len() {
+    let probable = match n.as_words().len() {
         1 => is_prime_mont::<1>(n, &d, r, budget),
         2 => is_prime_mont::<2>(n, &d, r, budget),
         3 => is_prime_mont::<3>(n, &d, r, budget),
@@ -113,7 +120,93 @@ pub fn is_prime(n: &UBig, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
         7 => is_prime_mont::<7>(n, &d, r, budget),
         8 => is_prime_mont::<8>(n, &d, r, budget),
         _ => is_prime_plain(n, &d, r, budget),
+    }?;
+    Ok(probable && strong_lucas_probable_prime(n))
+}
+
+/// The Jacobi symbol `(a / n)` of `0 <= a < n`, `n` odd and positive.
+fn jacobi(a: &UBig, n: &UBig) -> i8 {
+    let (mut a, mut n) = (a.clone(), n.clone());
+    let mut sign = 1i8;
+    while a != UBig::ZERO {
+        let twos = a.trailing_zeros().unwrap_or(0);
+        a >>= twos;
+        let n_mod_8 = (&n % 8u8) as u8;
+        if twos % 2 == 1 && (n_mod_8 == 3 || n_mod_8 == 5) {
+            sign = -sign;
+        }
+        if (&a % 4u8) as u8 == 3 && n_mod_8 % 4 == 3 {
+            sign = -sign;
+        }
+        std::mem::swap(&mut a, &mut n);
+        a = &a % &n;
     }
+    if n == UBig::ONE { sign } else { 0 }
+}
+
+/// `value mod n` of a signed machine integer.
+fn signed_mod(value: i64, n: &UBig) -> UBig {
+    let magnitude = UBig::from(value.unsigned_abs()) % n;
+    if value < 0 && magnitude != UBig::ZERO { n - magnitude } else { magnitude }
+}
+
+/// `value / 2 mod n` (`n` odd).
+fn half_mod(value: UBig, n: &UBig) -> UBig {
+    if value.bit(0) { (value + n) >> 1usize } else { value >> 1usize }
+}
+
+/// The strong Lucas probable-prime test of an odd `n > 37` with no factor among the twelve bases (PRIMALITY_BPSW_V1),
+/// Selfridge's method A: `D` the first of `5, -7, 9, -11, ...` with `(D / n) = -1`, `P = 1`, `Q = (1 - D) / 4`;
+/// `n + 1 = d * 2^s` with `d` odd, and `n` passes when `U_d = 0` or `V_{d 2^r} = 0` for some `0 <= r < s`.
+fn strong_lucas_probable_prime(n: &UBig) -> bool {
+    // a perfect square has no `D` with `(D / n) = -1`
+    let root = n.sqrt();
+    if &root * &root == *n {
+        return false;
+    }
+    let mut d: i64 = 5;
+    loop {
+        match jacobi(&signed_mod(d, n), n) {
+            -1 => break,
+            // `gcd(|D|, n) > 1`: `n > 37` is no small prime, so it is composite unless it IS `|D|`
+            0 if UBig::from(d.unsigned_abs()) != *n => return false,
+            _ => {}
+        }
+        d = if d > 0 { -(d + 2) } else { -d + 2 };
+    }
+    let q = (1 - d) / 4;
+    let (d_mod, q_mod) = (signed_mod(d, n), signed_mod(q, n));
+    let n_plus_one = n + UBig::ONE;
+    let s = n_plus_one.trailing_zeros().unwrap_or(0);
+    let k = &n_plus_one >> s;
+    // U_1 = 1, V_1 = P = 1, Q^1; the bits of `k` below its top one, doubling and stepping
+    let (mut u, mut v, mut q_k) = (UBig::ONE, UBig::ONE, q_mod.clone());
+    let two_q = |q_k: &UBig| (q_k << 1usize) % n;
+    for position in (0..k.bit_len().saturating_sub(1)).rev() {
+        // U_2m = U_m V_m, V_2m = V_m^2 - 2 Q^m, Q^2m
+        u = &u * &v % n;
+        v = (&v * &v % n + n - two_q(&q_k)) % n;
+        q_k = &q_k * &q_k % n;
+        if k.bit(position) {
+            // U_m+1 = (P U_m + V_m) / 2, V_m+1 = (D U_m + P V_m) / 2, Q^m+1
+            let next_u = half_mod((&u + &v) % n, n);
+            let next_v = half_mod((&d_mod * &u % n + &v) % n, n);
+            u = next_u;
+            v = next_v;
+            q_k = &q_k * &q_mod % n;
+        }
+    }
+    if u == UBig::ZERO || v == UBig::ZERO {
+        return true;
+    }
+    for _ in 1..s {
+        v = (&v * &v % n + n - two_q(&q_k)) % n;
+        if v == UBig::ZERO {
+            return true;
+        }
+        q_k = &q_k * &q_k % n;
+    }
+    false
 }
 
 fn is_prime_mont<const K: usize>(n: &UBig, d: &UBig, r: u64, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
@@ -499,6 +592,68 @@ mod tests {
         for n in 0u64..3000 {
             let expected = n >= 2 && (2..).take_while(|p| p * p <= n).all(|p| n % p != 0);
             assert_eq!(is_prime(&UBig::from(n), &mut budget).unwrap(), expected, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn bpsw_agrees_with_a_sieve_and_charges_what_the_fixed_bases_charge() {
+        const LIMIT: usize = 300_000;
+        let mut composite = vec![false; LIMIT];
+        for p in 2..LIMIT {
+            if !composite[p] {
+                for multiple in (p * p..LIMIT).step_by(p) {
+                    composite[multiple] = true;
+                }
+            }
+        }
+        for n in 2..LIMIT {
+            let value = UBig::from(n as u64);
+            let mut budget = unlimited();
+            assert_eq!(is_prime(&value, &mut budget).unwrap(), !composite[n], "n = {n}");
+            if n > 37 && n % 2 == 1 && !composite[n] {
+                let n_minus_one = &value - UBig::ONE;
+                let r = n_minus_one.trailing_zeros().unwrap_or(0) as u64;
+                let mut plain = unlimited();
+                assert!(is_prime_plain(&value, &(&n_minus_one >> (r as usize)), r, &mut plain).unwrap());
+                assert_eq!(budget.articles(), plain.articles(), "the Lucas step is not priced (n = {n})");
+            }
+        }
+    }
+
+    #[test]
+    fn strong_pseudoprimes_to_the_twelve_bases_are_composite() {
+        // psi_12 = 399165290221 * 798330580441 (Jiang and Deng: the smallest strong pseudoprime to every base 2..37) and
+        // psi_13 = 1287836182261 * 2575672364521 (Sorenson and Webster, bases 2..41): the fixed bases (the oracle's `_is_prime`,
+        // `is_prime_plain`) call both prime, Baillie-PSW calls them composite, for the same articles
+        for (first, second, text) in [
+            (399_165_290_221u128, 798_330_580_441u128, "318665857834031151167461"),
+            (1_287_836_182_261, 2_575_672_364_521, "3317044064679887385961981"),
+        ] {
+            let psi = big(first) * big(second);
+            assert_eq!(psi, text.parse::<UBig>().unwrap());
+            let n_minus_one = &psi - UBig::ONE;
+            let r = n_minus_one.trailing_zeros().unwrap_or(0) as u64;
+            let mut plain = unlimited();
+            assert!(is_prime_plain(&psi, &(&n_minus_one >> (r as usize)), r, &mut plain).unwrap(), "the fixed bases are fooled by {text}");
+            let mut native = unlimited();
+            assert!(!is_prime(&psi, &mut native).unwrap(), "{text}");
+            assert_eq!(native.articles(), plain.articles(), "the Lucas step is not priced");
+            assert!(is_prime(&big(first), &mut unlimited()).unwrap() && is_prime(&big(second), &mut unlimited()).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_strong_lucas_test_passes_primes_and_its_own_pseudoprimes_only() {
+        // strong Lucas pseudoprimes (Selfridge): composite, pass the Lucas step, and the base-2 round rejects them
+        for n in [5459u64, 5777, 10877, 16109, 18971, 22499, 24569, 25199, 40309, 58519] {
+            assert!(strong_lucas_probable_prime(&UBig::from(n)), "{n} is a strong Lucas pseudoprime");
+            assert!(!is_prime(&UBig::from(n), &mut unlimited()).unwrap(), "{n} is composite");
+        }
+        for prime in [big(1_000_000_007), big(2_147_483_647), (UBig::ONE << 127usize) - UBig::ONE, (UBig::ONE << 521usize) - UBig::ONE] {
+            assert!(strong_lucas_probable_prime(&prime));
+        }
+        for composite in [big(1_000_003) * big(999_983), big(1_000_000_007) * big(1_000_000_007), big(3_215_031_751)] {
+            assert!(!strong_lucas_probable_prime(&composite), "{composite}");
         }
     }
 
