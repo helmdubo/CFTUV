@@ -7,7 +7,9 @@ produced batches with the Rust resolver on and off must be the same. A case Rust
 
 The unit rows' square classes (SQUARE_CLASS_SYMPY_V1) are SymPy's: a differential fuzz against `_project_unit` in a process
 whose factor cache is cleared before every reference call. SymPy 1.14's `sqrt` raises on some radicands (a defect of its
-`factorint`, after a Fermat split); there Rust yields by name (`SQUARE_CLASS_FERMAT_SPLIT`) and the reference decides.
+`factorint`, after a Fermat split); there Rust yields by name (`SQUARE_CLASS_FERMAT_SPLIT`) and the reference decides. The
+reference functions the resolver mirrors are held by the digest of their source; when one moves the domain defers
+`ORACLE_MOVED`.
 """
 
 import random
@@ -254,3 +256,24 @@ def test_sympy_1_14_sqrt_raises_where_rust_yields_by_name():
     squared = Fraction(93327806016, 850593689074072711657)
     assert _rust_unit(native, Fraction(1), Fraction(1), squared, None) == "SQUARE_CLASS_FERMAT_SPLIT"
 
+
+def test_a_moved_oracle_defers_by_name(monkeypatch):
+    """The reference functions the resolver mirrors live in files no pin of this stage holds whole: they are held by the digest of their source
+    (`cost.RESOLVE_ALPHAS_FUNCTIONS`, read once per process), and when they moved the domain defers `ORACLE_MOVED` and the reference resolves."""
+
+    kernel = _native()
+    cost = pytest.importorskip("cftuv_native").cost
+    from cftuv_envelope import domain_preparation
+
+    moved = [f"{module}:{name}" for module, name, wanted in cost.RESOLVE_ALPHAS_FUNCTIONS if cost.oracle_digest(module, name) != wanted]
+    assert not moved, f"compare `alphas.rs` with the moved reference and renew `RESOLVE_ALPHAS_FUNCTIONS`: {moved}"
+    assert cost.resolve_alphas_oracle_unchanged()
+    fixture = FIXTURES / "building_patch17_crowded_v1"
+    snapshot, request = _load(kernel, fixture / "analysis_snapshot.json", fixture / "decal_request_density2.json")
+    expected = _produce(snapshot, request, monkeypatch, native=False)
+    monkeypatch.setattr(cost, "_RESOLVE_ALPHAS_ORACLE", [False])
+    monkeypatch.setattr(domain_preparation, "RESOLVE_ALPHAS_DEFERRALS", {})
+    calls = []
+    assert _produce(snapshot, request, monkeypatch, native=True, calls=calls) == expected
+    assert calls and all(answer == "DEFERRED" for answer, _ in calls)
+    assert domain_preparation.RESOLVE_ALPHAS_DEFERRALS.get("ORACLE_MOVED", 0) >= 1

@@ -382,23 +382,62 @@ TEMPLATE_RECORD_FUNCTIONS = (
 )
 _TEMPLATE_ORACLE: list = []
 
+#: RESOLVE_ALPHAS_NATIVE_V1 / SQUARE_CLASS_SYMPY_V1: the functions `cftuv-domain-topology/src/alphas.rs` mirrors, by the sha256 of their source (CRLF as LF; an
+#: empty name is the whole module). No pin of this stage holds their files whole: `reference/boundary.py`, `materialize/step.py` and
+#: `reference/support_directions_native.py` change for other reasons, and `reference/metric.py`, `reference/boundary_native.py` and `reference/native_exact.py`
+#: are pinned for the angular and effective-alpha operations, whose pins the resolver does not read.
+RESOLVE_ALPHAS_FUNCTIONS = (
+    ("reference.boundary", "resolve_component_alphas", "e4263c0c85289456138391c479311140be3605eb11d71348d9647f6043270659"),
+    ("reference.boundary", "_continuous_support_intervals", "d1e44442943f390a9c3681f14c3ecc3907259e3212242b7ba53ff449ae6b6875"),
+    ("reference.boundary", "_not_above", "3a7755f50ea3d6a1da91330c478d424934b1b136badfbcf8aae733e55e5ac5d3"),
+    ("reference.boundary", "_sign_traced", "69795cf4ee0e5b509e1afc53b460064c6ce99bb13c3ac4e2cc285715d27bfe50"),
+    ("reference.boundary", "_contacts_bounded", "ecb9f8525d8579231275e035596f386479ee721a995422ca605563398b7264bf"),
+    ("reference.boundary", "_contacts_of", "eaf559242fc579f5540ff5acadadce3b3353e70802423d8145a4be4af4b4d8df"),
+    ("reference.boundary", "_native_contacts", "87e7db7c95b0c63094ec7f5fbba6a521a34c7f29daa28b1123f981756fe372f5"),
+    ("reference.boundary", "_blocking_of", "6878ad55c34fa3084ab33d93312c7cbb2a5bf07597dbf951e7e980c2d503ce83"),
+    ("reference.boundary", "_source_length", "dae3c0ca1a1fced51f34c6b6d227cf127d17426e813fdab30916a617c36d67fc"),
+    ("reference.boundary", "_length_of", "a878d610ce7c802d168948eede04cc9d3714984ed16f5c4904a5bab9b0618a4b"),
+    ("reference.alpha_bounds", "", "8e32420e6799cac8ae27b07f5be67b0908747e7d4e8afcb9306e951feb0111d1"),
+    ("materialize.step", "_contact_window", "ebe1629790a80d71c2a7fb9c17abb1c22b861c22cdb5f704d57ae83c93a4496a"),
+    ("reference.support_directions_native", "_unit", "2ef0f2da89cc6edced962446179c78eb7baf93bf0e65f7e467575006c736302e"),
+    ("reference.support_directions_native", "_project_unit", "b50d9fc0ee16956b5ee53e3470a4940131af2175864792d71dce0831a21542e3"),
+    ("reference.support_directions_native", "_project", "4dc0a940e4ea4e65fdd4d9f17aa343b86dfcd348c918346682641f8f3017595a"),
+    ("reference.boundary_native", "", "f9d16e0fea57a9c8c1d274c798fa903bb3ebfe2c35943bdcff5f54ed5db2f9b7"),
+    ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "618f01c1e0520b36d362886217bb3765cf949cb70ed60a069853664bffa965e5"),
+    ("reference.metric", "_native_pair", "3b2e1aee740872cd9c8261f67617914e7261bf54540c19956f6c7157766cdc49"),
+    ("reference.metric", "ExactPlanarMetric.covector_g_native", "84d49e71f9175ac6b4c32983d5304baa38be90ee93df76511bafe770d2d9ef91"),
+    ("reference.metric", "ExactPlanarMetric.length_g_native", "2eb565344bf1f71b38ae7699f4dc2e0865353d79e51b48afa3a663e746252fbd"),
+)
+_RESOLVE_ALPHAS_ORACLE: list = []
+
+
+def oracle_digest(module: str, name: str) -> str:
+    """The sha256 of the source of `cftuv_envelope.<module>.<name>` (the whole module for an empty name), CRLF as LF."""
+
+    import hashlib
+    import importlib
+    import inspect
+
+    found = importlib.import_module("cftuv_envelope." + module)
+    for part in filter(None, name.split(".")):
+        found = getattr(found, part)
+    return hashlib.sha256(inspect.getsource(found).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
 
 def template_oracle_unchanged() -> bool:
     """The functions of `TEMPLATE_RECORD_FUNCTIONS` are the ones the recorder was compared with (read once per process)."""
 
     if not _TEMPLATE_ORACLE:
-        import hashlib
-        import importlib
-        import inspect
-
-        def digest(module, name):
-            found = importlib.import_module("cftuv_envelope." + module)
-            for part in name.split("."):
-                found = getattr(found, part)
-            return hashlib.sha256(inspect.getsource(found).replace("\r\n", "\n").encode("utf-8")).hexdigest()
-
-        _TEMPLATE_ORACLE.append(all(digest(module, name) == wanted for module, name, wanted in TEMPLATE_RECORD_FUNCTIONS))
+        _TEMPLATE_ORACLE.append(all(oracle_digest(module, name) == wanted for module, name, wanted in TEMPLATE_RECORD_FUNCTIONS))
     return _TEMPLATE_ORACLE[0]
+
+
+def resolve_alphas_oracle_unchanged() -> bool:
+    """The functions of `RESOLVE_ALPHAS_FUNCTIONS` are the ones the Rust resolver was compared with (read once per process)."""
+
+    if not _RESOLVE_ALPHAS_ORACLE:
+        _RESOLVE_ALPHAS_ORACLE.append(all(oracle_digest(module, name) == wanted for module, name, wanted in RESOLVE_ALPHAS_FUNCTIONS))
+    return _RESOLVE_ALPHAS_ORACLE[0]
 
 @serialize_public_methods
 class CostMirror:

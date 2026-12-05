@@ -79,6 +79,7 @@ __all__ = (
     "BINDING_REASONS_SCHEMA",
     "ARRIVAL_LAWS_SCHEMA",
     "RESOLVE_ALPHAS_SCHEMA",
+    "resolve_alphas_oracle_unchanged",
     "resolve_alphas_unit_covector",
     "TEMPLATE_RECORD_SCHEMA",
     "recorded_template",
@@ -181,6 +182,8 @@ BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
 # ARRIVAL_LAWS_NATIVE_V1: `OwnedSupports.strip_laws` / `fan_laws`; an older wheel answers 0 and the reference reads the laws.
 ARRIVAL_LAWS_SCHEMA = getattr(_core, "ARRIVAL_LAWS_SCHEMA", 0)
 RESOLVE_ALPHAS_SCHEMA = getattr(_core, "RESOLVE_ALPHAS_SCHEMA", 0)
+# the reference functions the resolver mirrors are the ones it was compared with (`cost.RESOLVE_ALPHAS_FUNCTIONS`); otherwise the domain defers `ORACLE_MOVED`
+resolve_alphas_oracle_unchanged = cost.resolve_alphas_oracle_unchanged
 # SQUARE_CLASS_SYMPY_V1: the covector of one unit row as the resolver writes it, for the differential test against `_project_unit`; `None` in an older wheel
 resolve_alphas_unit_covector = getattr(_core, "resolve_alphas_unit_covector", None)
 # TEMPLATE_RECORD_NATIVE_V1: `Session.recorded_template`; an older wheel answers 0 and `build_template` records every template.

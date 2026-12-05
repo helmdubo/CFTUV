@@ -104,8 +104,11 @@ def resolved_strip_names(owner, alpha, resolutions):
     return owner.strip_instances(requested, resolved)
 
 
-#: Why the native resolver left a domain to the reference (RESOLVE_ALPHAS_NATIVE_V1), per process: the reason text of the Rust `Defer`.
+#: Why the native resolver left a domain to the reference (RESOLVE_ALPHAS_NATIVE_V1), per process: the name of the Rust `Defer` (its text before the first
+#: `:`; `ORACLE_MOVED` when the reference functions it mirrors are not the ones it was compared with), at most `RESOLVE_ALPHAS_DEFERRAL_NAMES` names, the rest
+#: counted under `OTHER`.
 RESOLVE_ALPHAS_DEFERRALS: dict = {}
+RESOLVE_ALPHAS_DEFERRAL_NAMES = 32
 
 
 def window_trace(window) -> list:
@@ -134,7 +137,8 @@ def _resolve_alphas(owner, supports, specs, requested, requested_text):
     """`owner.resolve_alphas` under the EFFECTIVE_ALPHA order of the backend ledger: `(names, kinds, window)` or `None`.
 
     `None`: no ledger, the PYTHON leaf ordered, a wheel without `RESOLVE_ALPHAS_SCHEMA`, or a named `Defer` (counted under `resolve_alphas.deferred`
-    and kept in `RESOLVE_ALPHAS_DEFERRALS`): `reference.boundary.resolve_component_alphas` resolves, with its own native leaf per pair.
+    and kept in `RESOLVE_ALPHAS_DEFERRALS`): `reference.boundary.resolve_component_alphas` resolves, with its own native leaf per pair. The reference
+    functions the resolver mirrors are checked by the digest of their source first: when they moved, the domain defers `ORACLE_MOVED`.
     """
 
     from . import backend
@@ -147,6 +151,9 @@ def _resolve_alphas(owner, supports, specs, requested, requested_text):
         return None
 
     def call(module):
+        unchanged = getattr(module, "resolve_alphas_oracle_unchanged", None)
+        if unchanged is None or not unchanged():
+            return None, None, None, "ORACLE_MOVED"
         return owner.resolve_alphas(supports, specs, str(requested.numerator), str(requested.denominator), requested_text)
 
     done, answer = backend._attempt(ledger, backend.EFFECTIVE_ALPHA, call)
@@ -157,7 +164,10 @@ def _resolve_alphas(owner, supports, specs, requested, requested_text):
         from .reference import symbolic_backend
 
         symbolic_backend.count("resolve_alphas", "deferred")
-        RESOLVE_ALPHAS_DEFERRALS[why] = RESOLVE_ALPHAS_DEFERRALS.get(why, 0) + 1
+        name = why.split(":", 1)[0]
+        if name not in RESOLVE_ALPHAS_DEFERRALS and len(RESOLVE_ALPHAS_DEFERRALS) >= RESOLVE_ALPHAS_DEFERRAL_NAMES:
+            name = "OTHER"
+        RESOLVE_ALPHAS_DEFERRALS[name] = RESOLVE_ALPHAS_DEFERRALS.get(name, 0) + 1
         return None
     return names, kinds, window
 
