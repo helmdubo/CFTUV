@@ -85,6 +85,7 @@ __all__ = (
     "recorded_template",
     "coverage_serial",
     "CERTIFICATE_FLAT_SCHEMA",
+    "CERTIFICATE_SURFACE_MEMO_SCHEMA",
     "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_CORNER_SCHEMA",
@@ -194,6 +195,9 @@ resolve_alphas_unit_covector = getattr(_core, "resolve_alphas_unit_covector", No
 TEMPLATE_RECORD_SCHEMA = getattr(_core, "TEMPLATE_RECORD_SCHEMA", 0)
 # CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat`; an older wheel answers 0 and a flat domain's certificate is the reference `_certificate_tail` by rule.
 CERTIFICATE_FLAT_SCHEMA = getattr(_core, "CERTIFICATE_FLAT_SCHEMA", 0)
+# CERTIFICATE_SURFACE_MEMO_V1: `certificate_core` of a bound surface leads its slope source (`source=`) as the oracle's loop; an older wheel answers 0 and the backend
+# calls it without `source` by rule (its `memo` label counts the facts only, as before).
+CERTIFICATE_SURFACE_MEMO_SCHEMA = getattr(_core, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0)
 # STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
 STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
@@ -693,7 +697,8 @@ def certificate_side_slopes(inputs, step, key_slope, fact_slope):
 
 def certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source=None):
     """`parametric._certificate_tail(...)`: the side cuts, the slopes and the arrays of the drag certificate in one native call (see `materialize_w1_op.certificate_core`).
-    `source` (a flat domain, CERTIFICATE_FLAT_NATIVE_V1): the certificate's slope source, whose position hits and misses are kept as the oracle keeps them."""
+    `source`: the certificate's slope source, whose position hits, misses and memory are kept as the oracle's loop keeps them (CERTIFICATE_FLAT_NATIVE_V1,
+    CERTIFICATE_SURFACE_MEMO_V1)."""
 
     return materialize_w1_op.certificate_core(default_mirror(), inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, source)
 

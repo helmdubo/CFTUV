@@ -1136,17 +1136,37 @@ class CostMirror:
         return self.run_one("EXACT_RADICAL", (coefficient, radicand), budget)
 
     def radicals(self, radicands, budget=None) -> list:
-        """`[SqrtSumV1.radical(1, value, budget) for value in radicands]` in ONE native call (STATION_RADICALS_NATIVE_V1): the same values in the same
-        order, every effect applied as the loop would apply it; the first failure is the loop's exception, raised after the effects of the
-        operations before it and of itself, nothing after it run."""
+        """`[SqrtSumV1.radical(1, value, budget) for value in radicands]` with ONE native operation (STATION_RADICALS_NATIVE_V1, the list form
+        STATION_RADICALS_LIST_V1): the same values in the same order, every effect applied as the loop would apply it; the first failure is the
+        loop's exception, raised after the effects of the radicals before it and of itself, nothing after it run (`exact_sqrt_sum.py` is pinned
+        whole: the key and the hit without effect below are its `radical` and `squarefree_split`)."""
 
-        results = self.execute([("EXACT_RADICAL", (1, value)) for value in radicands], budget, stop_at_failure=True)
-        values = []
-        for result in results:
+        # STATION_RADICALS_LIST_V1: `radical(1, v)` has one effect, `squarefree_split` of its key (`p*q` of `v = p/q`; `1/|d|^2` and `|d|^2` share it) on a
+        # memory miss; a hit, a repeat, 0 and 1 have none. So ONE list operation runs the first misses in the loop's order (and stops at the first refusal
+        # with the effects before it), then the loop itself runs on the warm memory: the same values, and a negative radicand raises where it did.
+        exact = _exact()
+        memo = exact._SQUAREFREE_MEMO
+        keys: list = []
+        seen: set = set()
+        for value in radicands:
+            key = value.numerator * value.denominator if isinstance(value, Fraction) and value.denominator != 1 else int(value)
+            if key < 0:
+                break
+            if key > 1 and key not in memo and key not in seen:
+                seen.add(key)
+                keys.append(key)
+        if keys:
+            (result,) = self.execute([("EXACT_SQUAREFREE_SPLITS", (keys,))], budget)
             if not result.ok:
-                result.raise_for(budget)
-            values.append(result.value)
-        return values
+                raise NativeMirrorError(f"the squarefree list answered the status {result.status}")
+            ran, failure = result.value
+            if failure is not None:
+                status, *detail = failure
+                OpResult(status, None, detail, None, None, None, None).raise_for(budget)
+            if ran != len(keys) or any(key not in memo for key in keys):
+                raise NativeMirrorError(f"the squarefree list ran {ran} of {len(keys)} keys")
+        radical = exact.SqrtSumV1.radical
+        return [radical(1, value, budget) for value in radicands]
 
     def radical_sum(self, parts, budget=None):
         """`radical_sum(parts, budget)`."""

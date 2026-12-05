@@ -173,7 +173,8 @@ def test_the_station_table_asks_its_radicals_through_one_dispatcher_call():
 @needs_native
 def test_a_port_refusal_after_the_first_effects_refuses_the_domain_by_name(monkeypatch):
     """The insurance belt of the radicals (`backend._attempt` with `_effects_snapshot(budget)`, operation `STATION_RADICALS`): a refusal of the port after the op-log
-    of the first radical was applied cannot fall back to the reference loop (it would apply those effects twice), so the domain is refused
+    of the list op (STATION_RADICALS_LIST_V1: one `EXACT_SQUAREFREE_SPLITS` for the unique missed keys) was applied cannot fall back to the reference loop (it
+    would apply those effects twice), so the domain is refused
     `NATIVE_PARTIAL_EFFECTS_REFUSED` by name; a refusal before any effect is a named fallback of `station_radicals` and the reference loop answers. Neither is a
     W1 call (`materialize_native_calls` / `materialize_python_calls`); both are in the W1 fallbacks. A `NativeMirrorError` is no refusal of the port: it goes as is."""
 
@@ -184,18 +185,20 @@ def test_a_port_refusal_after_the_first_effects_refuses_the_domain_by_name(monke
     real = cost.CostMirror._apply_entries
     radicands = [RADICANDS[7], *RADICANDS]  # a semiprime first: its op-log certainly writes the memory
 
-    def failing_at(call, error):
+    def failing_at(call, error, after):
         seen = [0]
 
         def apply(exact, entries):
             seen[0] += 1
             if seen[0] == call:
+                if after:
+                    real(exact, entries)
                 raise error
             return real(exact, entries)
 
         return staticmethod(apply)
 
-    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(2, cftuv_native.NativePortUnsupported("test: the second radical's op-log")))
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(1, cftuv_native.NativePortUnsupported("test: after the list op's op-log"), True))
     with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
         refused = _run(station_radicals_compute, radicands, 10**12)
     assert refused[0][0] == "NativeDomainRefused" and refused[0][1].startswith("station_radicals: "), refused[0]
@@ -203,14 +206,14 @@ def test_a_port_refusal_after_the_first_effects_refuses_the_domain_by_name(monke
     assert [item[:2] for item in record.materialize_fallbacks] == [("NATIVE_PARTIAL_EFFECTS_REFUSED", "station_radicals")], record.materialize_fallbacks
     assert ledger.refusal[0] == "NATIVE_PARTIAL_EFFECTS_REFUSED" and record.materialize_native_calls == record.materialize_python_calls == 0
 
-    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(1, cftuv_native.NativePortUnsupported("test: the first radical's op-log")))
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(1, cftuv_native.NativePortUnsupported("test: before the list op's op-log"), False))
     with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
         assert _run(station_radicals_compute, radicands, 10**12) == _run(_station_radicals, radicands, 10**12)
     record = ledger.record()
     assert [item[:3] for item in record.materialize_fallbacks] == [("NATIVE_PORT_UNSUPPORTED", "station_radicals", 1)], record.materialize_fallbacks
     assert ledger.refusal is None and record.materialize_native_calls == record.materialize_python_calls == 0
 
-    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(2, cost.NativeMirrorError("test: a broken op-log")))
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(1, cost.NativeMirrorError("test: a broken op-log"), True))
     with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
         assert _run(station_radicals_compute, radicands, 10**12)[0] == ("NativeMirrorError", "test: a broken op-log")
     assert not ledger.fallbacks and ledger.refusal is None

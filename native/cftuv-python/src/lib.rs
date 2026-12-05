@@ -719,8 +719,9 @@ impl Session {
     }
     /// The certificate after the slopes of the facts in one call (`certificate.rs`, CERTIFICATE_CORE_NATIVE_V1): the side cuts when `side` is given (the arguments of
     /// `certificate_side_slopes` from `points_before` to `facts_after`, as a tuple), then the arrays of the batch. `(status, detail, (position slopes, loop slopes, limits, floors)
-    /// float64 bytes, normal rate, (vertices, loops, moving, clip node slopes, clip fact slopes), sign-counter deltas, changed-tables bits, nanoseconds, attempts)`; status 12 is a
-    /// decline of the port (nothing applied, the session's mirror reset).
+    /// float64 bytes, normal rate, (vertices, loops, moving, clip node slopes, clip fact slopes), sign-counter deltas, changed-tables bits, nanoseconds, attempts, clip nodes)`;
+    /// status 12 is a decline of the port (nothing applied, the session's mirror reset). `clip nodes` (CERTIFICATE_SURFACE_MEMO_V1): with `nodes`, `{vertex key: (slope x,
+    /// slope y)}` of the clip as `SqrtSumV1` once the slopes were reached (the shim keeps the slope source as the oracle's positions loop does), else `None`.
     #[allow(clippy::too_many_arguments)]
     fn certificate_core<'py>(
         &mut self,
@@ -739,6 +740,7 @@ impl Session {
         fact_floats: &Bound<'py, PyAny>,
         sync: Option<&[u8]>,
         tables: memlog::Tables<'py>,
+        nodes: bool,
     ) -> PyResult<certificate::CoreAnswer<'py>> {
         let forced = self.forced.take();
         let items: Option<Vec<Bound<'py, PyAny>>> = match &side {
@@ -773,7 +775,7 @@ impl Session {
             None => None,
         };
         let array_args = certificate::ArrayArgs { vertices, faces, points_after, key_slope, lifted_names, reach, window, developable, scale, fact_floats };
-        let outcome = certificate::core(py, &mut self.inner, &mut self.clip, &mut self.w1, triangles, side_args.as_ref(), &array_args, sync, &tables, forced);
+        let outcome = certificate::core(py, &mut self.inner, &mut self.clip, &mut self.w1, triangles, side_args.as_ref(), &array_args, sync, &tables, forced, nodes);
         if outcome.as_ref().map_or(true, |answer| answer.0 == certificate::STATUS_DECLINED) {
             self.reset_memory();
         }
@@ -1033,6 +1035,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEMPLATE_RECORD_SCHEMA", 2)?;
     // CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat` answers the drag certificate of a flat domain (`PlaneLiftV1`) after the slopes of the facts
     module.add("CERTIFICATE_FLAT_SCHEMA", 1)?;
+    // CERTIFICATE_SURFACE_MEMO_V1: `certificate_core(..., nodes=true)` also returns the clip nodes' slopes, so a bound surface leads its slope source as the oracle's loop
+    module.add("CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
