@@ -97,7 +97,8 @@ pub fn gcd_values(a: &UBig, b: &UBig) -> UBig {
 /// alone are a proof only below `318665857834031151167461` (psi_12, the smallest strong pseudoprime to all twelve; the
 /// oracle's docstring says 3.3e24, which is psi_13). The Lucas step is NOT priced: every number the bases decide correctly
 /// costs what the oracle charges, and a strong pseudoprime to the bases (where the oracle's `_is_prime` answers prime) is
-/// found composite and factored instead.
+/// found composite and factored instead. Below `2^BASES_PROOF_BITS` the bases are a proof and the Lucas step does not run:
+/// there the answer is the oracle's by construction, not by an argument about the Lucas test.
 pub fn is_prime(n: &UBig, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
     if *n < UBig::from(2u8) {
         return Ok(false);
@@ -121,8 +122,11 @@ pub fn is_prime(n: &UBig, budget: &mut WorkBudget) -> Result<bool, Exhausted> {
         8 => is_prime_mont::<8>(n, &d, r, budget),
         _ => is_prime_plain(n, &d, r, budget),
     }?;
-    Ok(probable && strong_lucas_probable_prime(n))
+    Ok(probable && (n.bit_len() <= BASES_PROOF_BITS || strong_lucas_probable_prime(n)))
 }
+
+/// PRIMALITY_BPSW_V1: every `n < 2^78` is decided exactly by the twelve fixed bases (`2^78 < psi_12 = 318665857834031151167461`, which has 79 bits).
+pub const BASES_PROOF_BITS: usize = 78;
 
 /// The Jacobi symbol `(a / n)` of `0 <= a < n`, `n` odd and positive.
 fn jacobi(a: &UBig, n: &UBig) -> i8 {
@@ -631,6 +635,7 @@ mod tests {
         ] {
             let psi = big(first) * big(second);
             assert_eq!(psi, text.parse::<UBig>().unwrap());
+            assert!(psi.bit_len() > BASES_PROOF_BITS, "the bases are a proof only below psi_12: {text} must reach the Lucas step");
             let n_minus_one = &psi - UBig::ONE;
             let r = n_minus_one.trailing_zeros().unwrap_or(0) as u64;
             let mut plain = unlimited();
@@ -639,6 +644,21 @@ mod tests {
             assert!(!is_prime(&psi, &mut native).unwrap(), "{text}");
             assert_eq!(native.articles(), plain.articles(), "the Lucas step is not priced");
             assert!(is_prime(&big(first), &mut unlimited()).unwrap() && is_prime(&big(second), &mut unlimited()).unwrap());
+        }
+    }
+
+    #[test]
+    fn below_the_proof_bound_the_answer_is_the_fixed_bases_answer() {
+        // 2^78 < psi_12 < 2^79: the bound is the largest bit length whose numbers all lie below psi_12 (where the twelve bases decide exactly)
+        let psi_12 = "318665857834031151167461".parse::<UBig>().unwrap();
+        assert!((UBig::ONE << BASES_PROOF_BITS) < psi_12 && psi_12 < (UBig::ONE << (BASES_PROOF_BITS + 1)));
+        // primes and composites just below the bound, and a strong Lucas pseudoprime: `is_prime` is the plain bases' answer
+        let below = (UBig::ONE << BASES_PROOF_BITS) - UBig::ONE;
+        for n in [below.clone(), &below - UBig::from(2u8), big(5459), big(5777), (UBig::ONE << 61usize) - UBig::ONE, big(1_000_003) * big(999_983)] {
+            let n_minus_one = &n - UBig::ONE;
+            let r = n_minus_one.trailing_zeros().unwrap_or(0) as u64;
+            let plain = is_prime_plain(&n, &(&n_minus_one >> (r as usize)), r, &mut unlimited()).unwrap();
+            assert_eq!(is_prime(&n, &mut unlimited()).unwrap(), plain, "{n}");
         }
     }
 
