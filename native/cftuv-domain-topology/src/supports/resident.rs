@@ -17,7 +17,7 @@ use super::{
     arrival::{integer_normal, rational_sqrt, read_law},
     covector,
     fan::AngularFan,
-    reasons::{fan_turn, float_vector, ray_rationality, Ray},
+    reasons::{fan_turn, ray_rationality, Ray},
     PreparedSupports, Vector,
 };
 use crate::{chart::ratio, invalid};
@@ -25,14 +25,10 @@ use num_bigint::BigInt;
 use num_rational::BigRational as Rat;
 use num_traits::{One, ToPrimitive, Zero};
 
-/// Relative tolerance of the float orientation check of a rotation; the alternative it rejects is off by `pi/2` or more.
-const ORIENTATION_TOLERANCE: f64 = 1e-9;
-
-/// One exact fan of a resident chart, with the Gram and owner orientation it was computed in.
+/// One exact fan of a resident chart, with the Gram it was computed in.
 pub struct ResidentFan {
     fan: AngularFan,
     gram: [Rat; 4],
-    owner_sign: i8,
 }
 
 /// The integer support `(a, b, q)` of one hidden ray (`conveyor._integer_normal`) and whether its law was rescaled.
@@ -77,7 +73,6 @@ impl PreparedSupports {
         Ok(ResidentFan {
             fan,
             gram: binding.gram.clone(),
-            owner_sign: self.facts.orientation_sign,
         })
     }
 }
@@ -201,48 +196,14 @@ impl ResidentFan {
         {
             return None;
         }
-        // The exact identity holds when the reference rotates the same way as the fan turns; the float check tells the two
-        // directions apart (they differ by twice the step, at least pi/2).
-        let g: Vec<f64> = self
-            .gram
-            .iter()
-            .map(|v| v.to_f64())
-            .collect::<Option<_>>()?;
-        let det = g[0] * g[3] - g[1] * g[2];
-        if !(det.is_finite() && det > 0.0) {
-            return None;
-        }
-        let angle = std::f64::consts::PI / f64::from(denominator);
-        let ray = |k: usize| -> Option<[f64; 2]> {
-            if k == 0 {
-                return float_vector(&self.fan.incoming.vector, &self.fan.incoming.squared);
-            }
-            let (d, s) = self.quarter_ray(k)?;
-            let n = s.to_f64()?.sqrt();
-            Some([d[0].to_f64()? / n, d[1].to_f64()? / n])
-        };
-        let cov = |n: [f64; 2]| [g[0] * n[0] + g[1] * n[1], g[2] * n[0] + g[3] * n[1]];
-        let scale = f64::from(expected) * f64::from(self.owner_sign) * det.sqrt();
-        for k in 1..=self.fan.exact.turns.len() {
-            let previous = ray(k - 1)?;
-            let c = cov(previous);
-            let rotated = [
-                angle.cos() * c[0] + angle.sin() * scale * -previous[1],
-                angle.cos() * c[1] + angle.sin() * scale * previous[0],
-            ];
-            let next = cov(ray(k)?);
-            let cross = rotated[0] * next[1] - rotated[1] * next[0];
-            let dot = rotated[0] * next[0] + rotated[1] * next[1];
-            let norms = (rotated[0].hypot(rotated[1])) * next[0].hypot(next[1]);
-            if !(norms.is_finite()
-                && norms > 0.0
-                && cross.abs() <= ORIENTATION_TOLERANCE * norms
-                && dot > 0.0)
-            {
-                return None;
-            }
-        }
-        Some(true)
+        // ROTATION_HOLDS_EXACT_V1, no float margin. Inside the quarter set ray `k` is the incoming ray turned by `k pi / denominator`
+        // (the turns of a canonical fan are in units of pi) with the fan's orientation `o`: `left = s J (G x)` and the Gram identity
+        // `G J G = det(G) J` give `G R(n) = cos G n + o s sin sqrt(det G) J n`, so the reference's dual-metric rotation with orientation
+        // `expected` holds exactly when `expected == o` (the owner sign `s` cancels). The other direction is left to the reference.
+        let uniform = self.fan.exact.turns.iter().enumerate().all(|(index, turn)| {
+            turn * Rat::from_integer(denominator.into()) == Rat::from_integer(BigInt::from(index + 1))
+        });
+        (uniform && expected == self.fan.orientation).then_some(true)
     }
 
     /// The integer supports of every hidden ray at `point`: a bound ordinal reads its integer covector `w / sqrt(w G^-1 w)`,
@@ -386,11 +347,7 @@ mod tests {
                 left_ratio: Some(left_ratio),
             },
         );
-        ResidentFan {
-            fan,
-            gram,
-            owner_sign: 1,
-        }
+        ResidentFan { fan, gram }
     }
 
     #[test]
@@ -420,6 +377,21 @@ mod tests {
         let clockwise = canonical_fan(2, r(3, 4), -1);
         assert_eq!(clockwise.rotation_holds(-1, 4), Some(true));
         assert_eq!(clockwise.rotation_holds(1, 4), None);
+    }
+
+    #[test]
+    fn a_rotation_is_exact_only_on_uniform_turns() {
+        // ROTATION_HOLDS_EXACT_V1: the second ray is not two steps of pi/4 from the incoming one, so the identity does not hold
+        let mut fan = canonical_fan(2, r(3, 4), 1);
+        fan.fan.exact.turns = vec![r(1, 4), r(3, 4)];
+        assert_eq!(fan.rotation_holds(1, 4), None);
+        // an anisotropic chart: `G J G = det(G) J`, which makes the answer `expected == orientation`, holds for any symmetric G
+        let g = [r(4, 1), r(1, 1), r(1, 1), r(2, 1)];
+        let det = &g[0] * &g[3] - &g[1] * &g[2];
+        let v = [r(3, 1), r(-5, 1)];
+        let c = covector(&g, &v);
+        let left = [-c[1].clone(), c[0].clone()];
+        assert_eq!(covector(&g, &left), [-(&det * &v[1]), &det * &v[0]]);
     }
 
     #[test]

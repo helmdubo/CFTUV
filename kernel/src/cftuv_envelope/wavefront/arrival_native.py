@@ -143,6 +143,8 @@ def _handle_supports(context, count, point, normals, vectors):
         return None
     if any(ordinal in normals.bound and ordinal not in vectors for ordinal in range(1, count + 1)):
         return None  # a bound normal without its covector is read by the reference
+    if any(type(value) is not int for vector in vectors.values() for value in vector):
+        return None  # a covector that is not a Python int would be truncated for Rust: the reference reads the raw value
     inverse = context.metric.inverse_gram
     supports, _ = normals.fan.handle.arrival_supports(
         [_pair(point[0]), _pair(point[1])],
