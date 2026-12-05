@@ -29,8 +29,11 @@ except ModuleNotFoundError as error:
         raise
     cftuv_native = None
 
+from cftuv_envelope.wavefront.coverage_template import TEMPLATE_RECORD_SCHEMA  # noqa: E402 - after the path setup
+
 needs_native = pytest.mark.skipif(
-    cftuv_native is None or getattr(cftuv_native, "TEMPLATE_RECORD_SCHEMA", 0) != 1, reason="расширение cftuv_native не собрано (или собрано без recorded_template)"
+    cftuv_native is None or getattr(cftuv_native, "TEMPLATE_RECORD_SCHEMA", 0) != TEMPLATE_RECORD_SCHEMA,
+    reason="расширение cftuv_native не собрано (или собрано без recorded_template схемы ядра)",
 )
 
 FIELD = ("building_002_full_selection_v1", "building_002_point_contact_v1", "mesh2_patch0_cut_fans_v1", "sagging_wall_convex_partition_v1", "wall_noise_top_rung_clip_v1")
@@ -187,7 +190,7 @@ def test_the_width_step_answers_the_same_with_the_recorder_off(monkeypatch):
 
     cases = _cases()
     on, on_counts = run(cases)
-    monkeypatch.setattr(step_module, "_native_recorded", lambda partition, alpha: step_module._NO_NATIVE)
+    monkeypatch.setattr(step_module, "_native_recorded", lambda partition, alpha, serial=None: step_module._NO_NATIVE)
     off, off_counts = run(cases)
     assert len(on) == len(off)
     limited = 0
@@ -233,6 +236,46 @@ def test_the_record_is_read_once_and_belongs_to_its_partition_and_width():
         assert cftuv_native.recorded_template(partition, alpha) is None, "an untraced call is no recording pass"
         cftuv_native.coverage_at(partition, alpha, None, None, [])
         assert cftuv_native.recorded_template(partition, alpha) == "NO_STORE"
+
+
+@needs_native
+def test_a_record_of_an_earlier_call_is_never_read():
+    """Schema 2: the step takes `coverage_serial()` before its own coverage call; when that call left no record (the port declined, the oracle ran), the
+    record an earlier native call left for the same partition and width is not read."""
+
+    from cftuv_envelope.exact_sqrt_sum import isolated_factorization_memory
+
+    partition, alpha = _partition_and_alpha()
+    with isolated_factorization_memory():
+        before = cftuv_native.coverage_serial()
+        cftuv_native.coverage_at(partition, alpha, None, {}, [])
+        assert cftuv_native.coverage_serial() == before + 1
+        assert type(cftuv_native.recorded_template(partition, alpha, before)) is tuple, "the record of the reader's own call is read"
+        cftuv_native.coverage_at(partition, alpha, None, {}, [])
+        # the next pass takes its serial, and its own coverage call never reaches the native host
+        serial = cftuv_native.coverage_serial()
+        assert cftuv_native.recorded_template(partition, alpha, serial) is None
+        assert cftuv_native.recorded_template(partition, alpha) is None, "the stale record was consumed, not kept"
+
+
+@needs_native
+def test_the_step_reads_no_record_of_a_call_that_declined(monkeypatch):
+    """A recording pass whose coverage the oracle answered (the port declined) records its template by `build_template`, whatever an earlier call left."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import step as step_module
+    from cftuv_envelope.wavefront.coverage_template import NATIVE_RECORD_COUNTS
+
+    partition, alpha = _partition_and_alpha()
+    cftuv_native.coverage_at(partition, alpha, None, {}, [])  # an unread record of an earlier call, same partition and width
+    oracle = backend._python_coverage()
+    monkeypatch.setattr(backend, "coverage_compute", lambda partition, alpha, work_budget=None, store=None, traces=None: oracle(partition, alpha, work_budget, store, traces))
+    before = NATIVE_RECORD_COUNTS["NOT_RECORDED"]
+    with backend.use_backend("NATIVE"):
+        recorder = step_module._Recorder()
+        recorder.coverage(partition, alpha, None, {})
+    assert NATIVE_RECORD_COUNTS["NOT_RECORDED"] == before + 1
+    assert id(partition) in recorder.templates, "build_template recorded it"
 
 
 @needs_native

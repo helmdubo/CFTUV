@@ -132,6 +132,8 @@ struct Recorded {
     partition: Py<PyAny>,
     alpha: Rat,
     faces: Result<Vec<TemplateFace>, &'static str>,
+    /// The serial of the call that recorded it ([`Host::coverage_serial`]).
+    serial: u64,
 }
 
 #[derive(Default)]
@@ -141,6 +143,9 @@ pub struct Host {
     records: Vec<Remembered>,
     clock: u64,
     recorded: Option<Recorded>,
+    /// TEMPLATE_RECORD_NATIVE_V1, schema 2: the number of `coverage_at` calls this host has entered. A reader that took the serial before its own call
+    /// accepts only a record of a later call, so a record its call did not make (the oracle ran, the port declined) is never read.
+    serial: u64,
 }
 
 fn nanos(since: Instant) -> u64 {
@@ -234,6 +239,11 @@ impl Host {
         } else {
             pyobj::fraction_from_rat(py, pool, &pyobj::rat_from_number(pool, value)?)
         }
+    }
+
+    /// The number of `coverage_at` calls this host has entered (TEMPLATE_RECORD_NATIVE_V1, schema 2).
+    pub fn coverage_serial(&self) -> u64 {
+        self.serial
     }
 
     pub fn cache_sizes(&self) -> (usize, usize) {
@@ -351,6 +361,7 @@ impl Host {
             return Err(PyValueError::new_err("the forced refusal `unsupported` is a clip's (status 12): a coverage has no such refusal"));
         }
         self.recorded = None;
+        self.serial += 1;
         let started = Instant::now();
         let resident = bindings.map(|binding| binding.partition(partition)).transpose()?.flatten();
         let used_binding = bindings.filter(|_| resident.is_some());
@@ -461,7 +472,7 @@ impl Host {
         }
         let result_ns = building_ns + nanos(committing);
         if let (0, Some(faces)) = (status, template) {
-            self.recorded = Some(Recorded { partition: partition.clone().unbind(), alpha: alpha_rat, faces });
+            self.recorded = Some(Recorded { partition: partition.clone().unbind(), alpha: alpha_rat, faces, serial: self.serial });
         }
         Ok((built.result, status, detail, counts.as_array(), articles, changed, [prepare_ns, arguments_ns, compute_ns, result_ns, log_ns]))
     }
@@ -626,10 +637,20 @@ impl Host {
     /// The template the last call recorded for `partition` at `alpha` (TEMPLATE_RECORD_NATIVE_V1): the faces ([`template_face_to_py`]), the name of the reason
     /// (a `str`) when the recorder left it to the oracle, `None` when the last call was another one or recorded nothing. The record is read once: a later call
     /// (which may have run on the oracle) never finds the template of an earlier one.
-    pub fn recorded_template<'py>(&mut self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    /// `after` (schema 2): the [`Host::coverage_serial`] the reader took before its own call; a record of that call or an earlier one is no record of its call.
+    pub fn recorded_template<'py>(
+        &mut self,
+        py: Python<'py>,
+        partition: &Bound<'py, PyAny>,
+        alpha: &Bound<'py, PyAny>,
+        after: Option<u64>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let Some(recorded) = self.recorded.take() else {
             return Ok(None);
         };
+        if after.is_some_and(|after| recorded.serial <= after) {
+            return Ok(None);
+        }
         let pool = &self.classes()?.pool;
         if !recorded.partition.bind(py).is(partition) || pyobj::rat_from_number(pool, alpha)? != recorded.alpha {
             return Ok(None);

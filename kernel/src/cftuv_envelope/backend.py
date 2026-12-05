@@ -1374,6 +1374,22 @@ def _certificate_native_lift(inputs) -> bool:
     return module is not None and getattr(module, "CERTIFICATE_FLAT_SCHEMA", 0) == 1
 
 
+def station_radicals_compute(oracle, radicands, budget):
+    """`oracle(radicands, budget)` (`materialize.stations._station_radicals`: `SqrtSumV1.radical(1, value, budget)` по порядку), посчитанное заказанным бэкендом W1
+    (STATION_RADICALS_NATIVE_V1): все радикалы таблицы станций одним нативным вызовом, который останавливается на первом отказе, как цикл эталона на первом
+    исключении. Те же значения, та же память канонизации и статьи бюджета, то же исключение после эффектов радикалов до него. Колесо без
+    `STATION_RADICALS_SCHEMA` и бэкенд PYTHON - эталон по правилу, не по отказу."""
+
+    ledger = _SCOPE.get()
+    if ledger is None or not ledger.materialize_native or not radicands:
+        return oracle(radicands, budget)
+    module, _detail = _native()
+    if module is None or getattr(module, "STATION_RADICALS_SCHEMA", 0) != 1:
+        return oracle(radicands, budget)
+    done, answer = _attempt(ledger, MATERIALIZE_W1, lambda module: module.radicals(radicands, budget))
+    return answer if done else oracle(radicands, budget)
+
+
 def certificate_side_slopes_compute(oracle, inputs, step, key_slope, fact_slope):
     """`oracle(inputs, step, key_slope, fact_slope)` (`materialize.parametric._clip_slopes_at`), посчитанное заказанным бэкендом (CERTIFICATE_SIDE_CUTS_NATIVE_V1):
     боковые резки, проверка структуры и вторые разности сертификата одним нативным вызовом (`certificate.rs`), промежуточное в Python не выходит. Те же наклоны

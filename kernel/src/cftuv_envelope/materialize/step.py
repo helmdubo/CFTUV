@@ -134,6 +134,7 @@ class _Recorder:
     def coverage(self, partition, alpha, work_budget, store):
         traces: list = []
         spent = None if work_budget is None else work_budget.spent_by_article()
+        serial = _native_serial()
         result = backend.coverage_compute(partition, alpha, work_budget, store, traces)
         if result.outcome is not CoverageOutcome.EXACT:
             return result
@@ -141,7 +142,7 @@ class _Recorder:
         price = None if spent is None else tuple(after - was for after, was in zip(work_budget.spent_by_article(), spent))
         try:
             # TEMPLATE_RECORD_NATIVE_V1: the native coverage recorded the template in the same call; a template it left is recorded here.
-            recorded = _native_recorded(partition, alpha)
+            recorded = _native_recorded(partition, alpha, serial)
             template = None if recorded is _NO_NATIVE else native_template(partition, result, recorded)
             if template is None:
                 recording = None if work_budget is None else work_budget.forked(work_budget.stage)
@@ -160,18 +161,43 @@ class _Recorder:
 _NO_NATIVE = object()
 
 
-def _native_recorded(partition, alpha):
-    """What the native coverage that just computed `partition` at `alpha` recorded as its template (`cftuv_native.recorded_template`); `_NO_NATIVE`
-    when the coverage is not native or the wheel has no recorder (`build_template` records it, as before)."""
+def _recorder():
+    """The native module whose coverage records templates of the schema this kernel reads, else `None`."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.coverage_clip_native:
-        return _NO_NATIVE
+        return None
     module, _ = backend._native()
     if module is None or getattr(module, "TEMPLATE_RECORD_SCHEMA", 0) != TEMPLATE_RECORD_SCHEMA:
-        return _NO_NATIVE
+        return None
+    return module
+
+
+def _native_serial():
+    """`coverage_serial()` of the recorder before a recording pass's own coverage call (TEMPLATE_RECORD_NATIVE_V1, schema 2), else `None`."""
+
+    module = _recorder()
+    if module is None:
+        return None
     try:
-        return module.recorded_template(partition, alpha)
+        return module.coverage_serial()
+    except Exception:  # noqa: BLE001 - the recorder is a shortcut: its failure is named in `_native_recorded`
+        return None
+
+
+def _native_recorded(partition, alpha, serial=None):
+    """What the native coverage that just computed `partition` at `alpha` recorded as its template (`cftuv_native.recorded_template`); `_NO_NATIVE`
+    when the coverage is not native or the wheel has no recorder (`build_template` records it, as before). `serial` - `_native_serial()` taken before
+    the call: a record of an earlier call (this one declined or ran on the oracle) is no record of it (`NOT_RECORDED`)."""
+
+    module = _recorder()
+    if module is None:
+        return _NO_NATIVE
+    if serial is None:
+        NATIVE_RECORD_COUNTS["NATIVE_ERROR"] += 1
+        return None
+    try:
+        return module.recorded_template(partition, alpha, serial)
     except Exception:  # noqa: BLE001 - the recorder is a shortcut: its failure is named and the template is recorded by `build_template`
         NATIVE_RECORD_COUNTS["NATIVE_ERROR"] += 1
         return None

@@ -254,9 +254,15 @@ impl Session {
     }
 
     /// The coverage template the last `coverage_at` recorded for `partition` at `alpha` (TEMPLATE_RECORD_NATIVE_V1, `coverage.rs`): the faces, the name of the
-    /// reason the recorder left it to the oracle, or `None`.
-    fn recorded_template<'py>(&mut self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        self.coverage.recorded_template(py, partition, alpha)
+    /// reason the recorder left it to the oracle, or `None`. `after` (schema 2): the `coverage_serial` taken before the reader's own call; an older record is none.
+    #[pyo3(signature = (partition, alpha, after=None))]
+    fn recorded_template<'py>(&mut self, py: Python<'py>, partition: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>, after: Option<u64>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.coverage.recorded_template(py, partition, alpha, after)
+    }
+
+    /// The number of `coverage_at` calls the coverage host has entered (TEMPLATE_RECORD_NATIVE_V1, schema 2).
+    fn coverage_serial(&self) -> u64 {
+        self.coverage.coverage_serial()
     }
 
     /// `(partitions, store records)` the coverage side keeps converted.
@@ -1023,9 +1029,12 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
     // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
     module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
-    module.add("TEMPLATE_RECORD_SCHEMA", 1)?;
+    // TEMPLATE_RECORD_NATIVE_V1, schema 2: `recorded_template(partition, alpha, after)` reads only a record of a call after the serial `after`
+    module.add("TEMPLATE_RECORD_SCHEMA", 2)?;
     // CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat` answers the drag certificate of a flat domain (`PlaneLiftV1`) after the slopes of the facts
     module.add("CERTIFICATE_FLAT_SCHEMA", 1)?;
+    // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
+    module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
     module.add("DENSITY_CORNER_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedDensityCorner>()?;

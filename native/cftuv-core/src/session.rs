@@ -61,6 +61,9 @@ pub const COST_OPS: &[(u8, &str)] = &[
 
 /// Options bit: return the full ordered memory after every operation.
 pub const OPTION_FULL_STATE: u64 = 1;
+/// Options bit (STATION_RADICALS_NATIVE_V1): the script stops at the first operation that does not answer `ok`, as a Python loop stops at
+/// its first exception; every later operation is read but not run and answers `none` (no effect, no log, no articles).
+pub const OPTION_STOP_AT_FAILURE: u64 = 2;
 
 /// What survives between calls: the memory mirror and the (pure) product cache.
 pub struct Session {
@@ -86,6 +89,10 @@ pub struct CostRun {
     /// `budget is not None` on the host: a call without one spends an unlimited native budget that starts at zero.
     budgeted: bool,
     full_state: bool,
+    /// [`OPTION_STOP_AT_FAILURE`] was asked.
+    stop_at_failure: bool,
+    /// An operation of this call failed while `stop_at_failure` holds: the rest of the script is not run.
+    stopped: bool,
 }
 
 fn refuse(what: &'static str) -> ScriptError {
@@ -225,7 +232,7 @@ impl CostRun {
                 budget
             }
         };
-        Ok(CostRun { budget, budgeted: articles.is_some(), full_state: false })
+        Ok(CostRun { budget, budgeted: articles.is_some(), full_state: false, stop_at_failure: false, stopped: false })
     }
 
     /// Reads the cost header, brings the memory mirror to the host's content, and starts the op-log.
@@ -239,7 +246,18 @@ impl CostRun {
             _ => ScriptError::CostSync("the memory sync was refused"),
         })?;
         session.memory.start_log();
-        Ok(CostRun { budget: decode_budget(budget)?, budgeted: !matches!(budget, Value::None), full_state: options & OPTION_FULL_STATE != 0 })
+        Ok(CostRun {
+            budget: decode_budget(budget)?,
+            budgeted: !matches!(budget, Value::None),
+            full_state: options & OPTION_FULL_STATE != 0,
+            stop_at_failure: options & OPTION_STOP_AT_FAILURE != 0,
+            stopped: false,
+        })
+    }
+
+    /// Whether the rest of the script is skipped: an earlier operation failed under [`OPTION_STOP_AT_FAILURE`].
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     /// The answer `[outcome, counts, articles, log, state]` of one operation that ran on `session` under this call
@@ -479,6 +497,9 @@ pub(crate) fn execute_cost_op(session: &mut Session, run: &mut CostRun, args: &A
         let mut ctx = ExactCtx { memory: &mut session.memory, budget: &mut run.budget, counts: &mut counts, products: &mut session.products };
         run_exact(args, &mut ctx, run.budgeted)?
     };
+    if result.is_err() && run.stop_at_failure {
+        run.stopped = true;
+    }
     Ok(run.answer(session, outcome_value(result), &counts))
 }
 
@@ -577,6 +598,33 @@ mod tests {
         assert_eq!(second[0][2], vals(vec![n(0); 6]), "memory hits are free");
         assert_eq!(second[0][3], vals(vec![]), "and log nothing");
         assert_eq!(second[0][4], Value::None);
+    }
+
+    #[test]
+    fn a_script_that_stops_at_its_first_failure_runs_nothing_after_it() {
+        // STATION_RADICALS_NATIVE_V1: radicals in order; the negative radicand fails, the radical after it is read and not run
+        let radicals = [(73u8, vec![n(1), n(4)]), (73u8, vec![n(1), n(-4)]), (73u8, vec![n(1), n(9)])];
+        let raw = |options: i64| {
+            let mut session = Session::new();
+            let response = run_script(&mut session, &request(FLAG_STRICT | FLAG_COST, Some(header(options, Value::None)), &radicals)).unwrap();
+            let mut reader = Reader::new(&response, true);
+            let count = reader.get_uint().unwrap();
+            let found: Vec<Value> = (0..count).map(|_| reader.get_value().unwrap()).collect();
+            reader.finish().unwrap();
+            found
+        };
+        let outcome_code = |answer: &Value| match answer {
+            Value::List(items) => outcome(items)[0].clone(),
+            other => panic!("a run operation answers a list, got {other:?}"),
+        };
+        let stopped = raw(OPTION_STOP_AT_FAILURE as i64);
+        assert_eq!(stopped.len(), 3, "every operation answers");
+        assert_eq!(outcome_code(&stopped[0]), n(0), "the first radical answers");
+        assert_eq!(outcome_code(&stopped[1]), n(2), "a negative radicand is the oracle's outcome");
+        assert_eq!(stopped[2], Value::None, "the operation after the failure is not run");
+        // without the option the script runs to its end, as before
+        let all = raw(0);
+        assert!(matches!(&all[2], Value::List(_)), "without the option the third operation runs");
     }
 
     #[test]
