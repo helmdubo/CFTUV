@@ -72,8 +72,9 @@ SKELETON = "skeleton"
 EMBEDDING = "snap_embedding"
 #: Пятая целая операция: чистый лист контактов резолвера эффективной alpha (`reference.boundary._native_contacts`).
 EFFECTIVE_ALPHA = "effective_alpha"
-#: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`).
+#: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`). `STATION_RADICALS` (STATION_RADICALS_NATIVE_V1): радикалы таблицы станций под заказом W1 - свой счёт вызовов, откаты в откатах W1.
 MATERIALIZE_W1 = "materialize_w1"
+STATION_RADICALS = "station_radicals"
 #: Седьмая целая операция: проверка снапшота анализа (`validation_snapshot.validate_analysis_snapshot` и `reference.validation.validate_reference_geometry_payload`), чисто или отказ.
 SNAPSHOT_CHECK = "snapshot_check"
 #: `scope` операции `snapshot_check`: только `validate_analysis_snapshot` (замечания под допуском запроса) либо ещё и `validate_reference_geometry_payload` каждого домена (проверка объекта на выгрузке).
@@ -840,7 +841,7 @@ class BackendLedgerV1:
             self.materialize_requested,
             self.native.get(MATERIALIZE_W1, 0),
             self.python.get(MATERIALIZE_W1, 0),
-            fallbacks((MATERIALIZE_W1,)),
+            fallbacks((MATERIALIZE_W1, STATION_RADICALS)),
             self.snapshot_check_requested,
             self.native.get(SNAPSHOT_CHECK, 0),
             self.python.get(SNAPSHOT_CHECK, 0),
@@ -1356,7 +1357,6 @@ def _on_bound_surface(inputs, flat=False):
     """The certificate's port reads the triangles of a bound surface and, with `flat` (CERTIFICATE_FLAT_NATIVE_V1), a flat domain (`PlaneLiftV1` without a cut) on a wheel with `CERTIFICATE_FLAT_SCHEMA`; any other lift (an older wheel's flat domain too) is the oracle's by rule, not a named refusal per domain."""
 
     from .materialize import lift, lift_surface
-
     return type(inputs.plane) is lift_surface.BoundSurfaceLiftV1 or (flat and type(inputs.plane) is lift.PlaneLiftV1 and inputs.cut is None and getattr(_native()[0], "CERTIFICATE_FLAT_SCHEMA", 0) == 1)
 
 

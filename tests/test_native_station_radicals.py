@@ -168,3 +168,194 @@ def test_the_station_table_asks_its_radicals_through_one_dispatcher_call():
     # the loop of the table asks no radical of its own: every length goes through the plan, the radicals and the build
     body = text.split("def chain_station_table(", 1)[1].split("\ndef ", 1)[0]
     assert "_planned_flows(" in body and "SqrtSumV1.radical(" not in body and "_use_runs_from(" not in body
+
+
+@needs_native
+def test_a_port_refusal_after_the_first_effects_refuses_the_domain_by_name(monkeypatch):
+    """The insurance belt of the radicals (`backend._attempt` with `_effects_snapshot(budget)`, operation `STATION_RADICALS`): a refusal of the port after the op-log
+    of the first radical was applied cannot fall back to the reference loop (it would apply those effects twice), so the domain is refused
+    `NATIVE_PARTIAL_EFFECTS_REFUSED` by name; a refusal before any effect is a named fallback of `station_radicals` and the reference loop answers. Neither is a
+    W1 call (`materialize_native_calls` / `materialize_python_calls`); both are in the W1 fallbacks. A `NativeMirrorError` is no refusal of the port: it goes as is."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize.stations import _station_radicals, station_radicals_compute
+    from cftuv_native import cost
+
+    real = cost.CostMirror._apply_entries
+    radicands = [RADICANDS[7], *RADICANDS]  # a semiprime first: its op-log certainly writes the memory
+
+    def failing_at(call, error):
+        seen = [0]
+
+        def apply(exact, entries):
+            seen[0] += 1
+            if seen[0] == call:
+                raise error
+            return real(exact, entries)
+
+        return staticmethod(apply)
+
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(2, cftuv_native.NativePortUnsupported("test: the second radical's op-log")))
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        refused = _run(station_radicals_compute, radicands, 10**12)
+    assert refused[0][0] == "NativeDomainRefused" and refused[0][1].startswith("station_radicals: "), refused[0]
+    record = ledger.record()
+    assert [item[:2] for item in record.materialize_fallbacks] == [("NATIVE_PARTIAL_EFFECTS_REFUSED", "station_radicals")], record.materialize_fallbacks
+    assert ledger.refusal[0] == "NATIVE_PARTIAL_EFFECTS_REFUSED" and record.materialize_native_calls == record.materialize_python_calls == 0
+
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(1, cftuv_native.NativePortUnsupported("test: the first radical's op-log")))
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        assert _run(station_radicals_compute, radicands, 10**12) == _run(_station_radicals, radicands, 10**12)
+    record = ledger.record()
+    assert [item[:3] for item in record.materialize_fallbacks] == [("NATIVE_PORT_UNSUPPORTED", "station_radicals", 1)], record.materialize_fallbacks
+    assert ledger.refusal is None and record.materialize_native_calls == record.materialize_python_calls == 0
+
+    monkeypatch.setattr(cost.CostMirror, "_apply_entries", failing_at(2, cost.NativeMirrorError("test: a broken op-log")))
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        assert _run(station_radicals_compute, radicands, 10**12)[0] == ("NativeMirrorError", "test: a broken op-log")
+    assert not ledger.fallbacks and ledger.refusal is None
+
+
+def test_the_build_after_the_radicals_cannot_raise():
+    """The table asks ALL its radicals first and builds after (`_use_runs_built`): an exception of the build would come after the radicals of the whole table,
+    where the reference loop raised it after those of its own use. So the build only calls what cannot raise on the plan's values: `SqrtSumV1.zero`, `next`
+    of the radicals (exactly as many as the plan asked), list appends, `tuple`, `enumerate` and `StationRunV1` (a frozen dataclass without `__post_init__`),
+    and adds `SqrtSumV1` values (a merge of canonical terms). The edge records, which the reference built between the radicals, are built in the plan
+    (`_use_steps`). A new call here drops this test: it belongs in the plan."""
+
+    import ast
+    import dataclasses
+    import inspect
+    import textwrap
+
+    from cftuv_envelope.materialize import stations
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(stations._use_runs_built)))
+    called = {ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    assert called == {"SqrtSumV1.zero", "next", "raw_runs.append", "run_edges.append", "records.append", "StationRunV1", "tuple", "enumerate"}, called
+    operators = {type(node.op).__name__ for node in ast.walk(tree) if isinstance(node, (ast.BinOp, ast.AugAssign))}
+    assert operators == {"Add"}, operators  # `accumulated + next(radicals)`
+    assert dataclasses.is_dataclass(stations.StationRunV1) and "__post_init__" not in vars(stations.StationRunV1)
+    assert "StationEdgeV1(" in inspect.getsource(stations._use_steps) and "StationEdgeV1(" not in inspect.getsource(stations._use_runs_built)
+
+
+class _RecordFailed(Exception):
+    """The test's failure of the k-th edge record."""
+
+
+def _failing_records(real, at):
+    built = [0]
+
+    def record(**fields):
+        built[0] += 1
+        if built[0] == at:
+            raise _RecordFailed(at)
+        return real(**fields)
+
+    return record
+
+
+def _old_use_loop(stations, ask, chain_use, chain, ordered, gram):
+    """The loop of `_use_runs_from` before STATION_RADICALS_NATIVE_V1 split it (c6077166), verbatim but for `ask` (its radicals) and the module's names: the order
+    of the radicals and of everything that can raise in it, which the plan and the build must keep."""
+
+    lineage = tuple(sorted(item.value for item in chain.source_lineage))
+    use_id = chain_use.chain_use_id.value
+    g00, g01, g11 = gram
+    raw_runs, records = [], []
+    accumulated = stations.SqrtSumV1.zero()
+    previous_class = None
+    run_edges = []
+    for edge, along, restart in ordered:
+        if restart:
+            accumulated = stations.SqrtSumV1.zero()
+            previous_class = None
+        use_start, use_end = (edge.start, edge.end) if along else (edge.end, edge.start)
+        vector = (use_end[0] - use_start[0], use_end[1] - use_start[1])
+        line = stations.integer_line_class((use_start[0], use_start[1], use_end[0], use_end[1]))
+        squared = stations.length_squared_g(gram, vector)
+        if line is None or line != previous_class:
+            run_edges = []
+            inverse = ask(Fraction(1) / squared) if squared else stations.SqrtSumV1.zero()
+            covector = (g00 * vector[0] + g01 * vector[1], g01 * vector[0] + g11 * vector[1])
+            raw_runs.append((use_start, vector, accumulated, inverse, covector, run_edges))
+            previous_class = line
+        run_edges.append(edge.physical_edge_id)
+        records.append((
+            (edge.region_id, edge.key),
+            stations.StationEdgeV1(
+                run_id=f"{use_id}#run{len(raw_runs) - 1}", chain_id=edge.chain_id, chain_use_id=use_id, physical_edge_id=edge.physical_edge_id, start=edge.start,
+                end=edge.end, start_vertex_id=edge.start_vertex_id, end_vertex_id=edge.end_vertex_id, along_chain_use=along,
+            ),
+        ))
+        if squared:
+            accumulated = accumulated + ask(squared)
+    runs = tuple(
+        stations.StationRunV1(
+            run_id=f"{use_id}#run{number}", chain_id=ordered[0][0].chain_id, chain_use_id=use_id, run_index=number, origin=origin, direction=vector,
+            s_origin=origin_station, inverse_length=inverse, covector=covector, physical_edge_ids=tuple(names), lineage_ids=lineage,
+        )
+        for number, (origin, vector, origin_station, inverse, covector, names) in enumerate(raw_runs)
+    )
+    return runs, records, accumulated
+
+
+@pytest.mark.parametrize("name", ("mesh2_patch0_cut_fans_v1", "wall_noise_top_rung_clip_v1"))
+def test_a_record_that_raises_raises_after_the_radicals_the_old_loop_asked(monkeypatch, name):
+    """An exception of the pure part (here: the k-th edge record, at several k and at none) comes after exactly the radicals the reference loop asked before it,
+    in its order, and the native script (`station_radicals_compute`) leaves the same budget articles, sign counts and memory as the reference."""
+
+    import materialize_factories as factories
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1, isolated_factorization_memory
+    from cftuv_envelope.materialize import stations
+    from cftuv_envelope.wavefront import prepare_conveyor
+
+    snapshot, request = factories.load_fixture(name)
+    prepared = prepare_conveyor(snapshot, request)
+    real_steps, real_record, real_radicals = stations._use_steps, stations.StationEdgeV1, stations._station_radicals
+    uses = []
+    monkeypatch.setattr(stations, "_use_steps", lambda chain_use, chain, ordered, gram, radicands: uses.append((chain_use, chain, ordered, gram)) or real_steps(
+        chain_use, chain, ordered, gram, radicands))
+    with backend.use_backend("PYTHON", materialize_backend="PYTHON"), isolated_factorization_memory():
+        stations.chain_station_table(prepared, None)
+    monkeypatch.setattr(stations, "_use_steps", real_steps)
+    edges = sum(len(ordered) for _use, _chain, ordered, _gram in uses)
+    assert edges >= 10, "the fixture has too few edges: the test would prove little"
+    batches = []
+    monkeypatch.setattr(stations, "_station_radicals", lambda radicands, budget: batches.append(list(radicands)) or real_radicals(radicands, budget))
+    native = cftuv_native is not None and getattr(cftuv_native, "STATION_RADICALS_SCHEMA", 0) == 1
+    for at in sorted({1, 2, 3, edges // 3, edges // 2, edges - 1, edges, edges + 1}):
+        asked = []
+
+        def ask(value):
+            asked.append(value)
+            return SqrtSumV1.radical(1, value, None)
+
+        monkeypatch.setattr(stations, "StationEdgeV1", _failing_records(real_record, at))
+        with isolated_factorization_memory():
+            try:
+                for chain_use, chain, ordered, gram in uses:
+                    _old_use_loop(stations, ask, chain_use, chain, ordered, gram)
+                old = "built"
+            except _RecordFailed:
+                old = "raised"
+        assert old == ("raised" if at <= edges else "built"), at
+        effects = {}
+        for backend_name in ("PYTHON", "NATIVE") if native else ("PYTHON",):
+            del batches[:]
+            monkeypatch.setattr(stations, "StationEdgeV1", _failing_records(real_record, at))
+            with backend.use_backend("PYTHON", materialize_backend=backend_name), isolated_factorization_memory():
+                budget = _budget(10**12)
+                signs = _state()[0]
+                try:
+                    stations.chain_station_table(prepared, budget)
+                    outcome = "built"
+                except _RecordFailed:
+                    outcome = "raised"
+                after = _state()
+                effects[backend_name] = (outcome, budget.spent_by_article(), {key: value - signs.get(key, 0) for key, value in after[0].items()}, after[1:])
+            if backend_name == "PYTHON":
+                assert outcome == old and [value for batch in batches for value in batch] == asked, at
+        assert len(set(map(repr, effects.values()))) == 1, at

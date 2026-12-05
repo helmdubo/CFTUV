@@ -561,11 +561,11 @@ def _use_runs_from(chain_use, chain, ordered, gram, budget, accumulated):
 
     radicands: list = []
     try:
-        steps = _use_steps(ordered, gram, radicands)
+        plan = _use_steps(chain_use, chain, ordered, gram, radicands)
     except BaseException:
         _station_radicals(radicands, budget)  # the radicals the loop asked before the exception, then the exception
         raise
-    return _use_runs_built(chain_use, chain, ordered, gram, steps, iter(_station_radicals(radicands, budget)), accumulated)
+    return _use_runs_built(ordered, plan, iter(_station_radicals(radicands, budget)), accumulated)
 
 
 def _station_radicals(radicands, budget) -> list:
@@ -577,7 +577,8 @@ def _station_radicals(radicands, budget) -> list:
 def station_radicals_compute(radicands, budget) -> list:
     """`_station_radicals(radicands, budget)`, посчитанное заказанным бэкендом W1 (STATION_RADICALS_NATIVE_V1): все радикалы таблицы станций одним нативным
     вызовом, который останавливается на первом отказе, как цикл эталона на первом исключении. Те же значения, та же память канонизации и статьи бюджета, то же
-    исключение после эффектов радикалов до него. Колесо без `STATION_RADICALS_SCHEMA` и бэкенд PYTHON - эталон по правилу, не по отказу."""
+    исключение после эффектов радикалов до него. Колесо без `STATION_RADICALS_SCHEMA` и бэкенд PYTHON - эталон по правилу, не по отказу. Своя операция
+    `STATION_RADICALS` (вызовы W1 она не считает, её откат - в откатах W1) и страховочный пояс: отказ порта после эффектов - `NATIVE_PARTIAL_EFFECTS_REFUSED`."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.materialize_native or not radicands:
@@ -585,17 +586,24 @@ def station_radicals_compute(radicands, budget) -> list:
     module, _detail = backend._native()
     if module is None or getattr(module, "STATION_RADICALS_SCHEMA", 0) != 1:
         return _station_radicals(radicands, budget)
-    done, answer = backend._attempt(ledger, backend.MATERIALIZE_W1, lambda module: module.radicals(radicands, budget))
+    done, answer = backend._attempt(
+        ledger, backend.STATION_RADICALS, lambda module: module.radicals(radicands, budget), lambda: backend._effects_snapshot(budget)
+    )
     return answer if done else _station_radicals(radicands, budget)
 
 
-def _use_steps(ordered, gram, radicands: list) -> list:
-    """Чистая часть `_use_runs_from`: по ребру `(ребро, вдоль, рестарт, начало, вектор, квадрат длины, новый пробег)`; радиканды, которые счёт
-    спросит (`1/|d|^2` нового пробега, `|d|^2` ребра), дописываются в `radicands` в его порядке - по мере чтения, чтобы исключение посреди рёбер
-    оставило ровно те радиканды, что эталон успел бы посчитать до него."""
+def _use_steps(chain_use, chain, ordered, gram, radicands: list) -> tuple:
+    """ВСЁ, что может бросить, в части `_use_runs_from` без радикалов: `(id вхождения, линия источников, шаги)`, шаг ребра - `(рестарт, начало,
+    вектор, квадрат длины, ковектор нового пробега либо None, номер ребра, запись ребра)`. Радиканды (`1/|d|^2` нового пробега, `|d|^2` ребра)
+    дописываются в `radicands` там, где цикл эталона считал их радикалы, между теми же чтениями, ковектором и записью ребра: исключение любого из них
+    оставляет ровно те радиканды, что эталон успел бы посчитать до него. После этого сборке (`_use_runs_built`) нечем бросить."""
 
+    lineage = tuple(sorted(item.value for item in chain.source_lineage))
+    use_id = chain_use.chain_use_id.value
+    g00, g01, g11 = gram
     steps = []
     previous_class = None
+    runs = 0
     for edge, along, restart in ordered:
         if restart:
             previous_class = None
@@ -607,57 +615,55 @@ def _use_steps(ordered, gram, radicands: list) -> list:
             (use_start[0], use_start[1], use_end[0], use_end[1])
         )
         squared = length_squared_g(gram, vector)
-        new_run = line is None or line != previous_class
-        if new_run:
+        covector = None
+        if line is None or line != previous_class:
             if squared:
                 radicands.append(Fraction(1) / squared)
-            previous_class = line
-        if squared:
-            radicands.append(squared)
-        steps.append((edge, along, restart, use_start, vector, squared, new_run))
-    return steps
-
-
-def _use_runs_built(chain_use, chain, ordered, gram, steps, radicals, accumulated):
-    """Пробеги и записи рёбер по шагам `_use_steps` и радикалам их радикандов (`radicals` - итератор, по порядку); `accumulated` - как у `_use_runs_from`."""
-
-    lineage = tuple(sorted(item.value for item in chain.source_lineage))
-    use_id = chain_use.chain_use_id.value
-    g00, g01, g11 = gram
-    raw_runs: list[tuple] = []
-    records: list = []
-    accumulated = SqrtSumV1.zero() if accumulated is None else accumulated
-    run_edges: list[str] = []
-    for edge, along, restart, use_start, vector, squared, new_run in steps:
-        if restart:
-            accumulated = SqrtSumV1.zero()
-        if new_run:
-            run_edges = []
-            inverse = next(radicals) if squared else SqrtSumV1.zero()
             covector = (
                 g00 * vector[0] + g01 * vector[1],
                 g01 * vector[0] + g11 * vector[1],
             )
+            runs += 1
+            previous_class = line
+        physical_edge_id = edge.physical_edge_id
+        slot = (edge.region_id, edge.key)
+        record = StationEdgeV1(
+            run_id=f"{use_id}#run{runs - 1}",
+            chain_id=edge.chain_id,
+            chain_use_id=use_id,
+            physical_edge_id=physical_edge_id,
+            start=edge.start,
+            end=edge.end,
+            start_vertex_id=edge.start_vertex_id,
+            end_vertex_id=edge.end_vertex_id,
+            along_chain_use=along,
+        )
+        steps.append((restart, use_start, vector, squared, covector, physical_edge_id, (slot, record)))
+        if squared:
+            radicands.append(squared)
+    return use_id, lineage, steps
+
+
+def _use_runs_built(ordered, plan, radicals, accumulated):
+    """Пробеги и записи рёбер по плану `_use_steps` и радикалам его радикандов (`radicals` - итератор, по порядку); `accumulated` - как у
+    `_use_runs_from`. Только радикалы, сложение `SqrtSumV1`, списки и замороженные классы без проверок: бросить нечем (исключения - в плане)."""
+
+    use_id, lineage, steps = plan
+    raw_runs: list[tuple] = []
+    records: list = []
+    accumulated = SqrtSumV1.zero() if accumulated is None else accumulated
+    run_edges: list[str] = []
+    for restart, use_start, vector, squared, covector, physical_edge_id, record in steps:
+        if restart:
+            accumulated = SqrtSumV1.zero()
+        if covector is not None:
+            run_edges = []
+            inverse = next(radicals) if squared else SqrtSumV1.zero()
             raw_runs.append(
                 (use_start, vector, accumulated, inverse, covector, run_edges)
             )
-        run_edges.append(edge.physical_edge_id)
-        records.append(
-            (
-                (edge.region_id, edge.key),
-                StationEdgeV1(
-                    run_id=f"{use_id}#run{len(raw_runs) - 1}",
-                    chain_id=edge.chain_id,
-                    chain_use_id=use_id,
-                    physical_edge_id=edge.physical_edge_id,
-                    start=edge.start,
-                    end=edge.end,
-                    start_vertex_id=edge.start_vertex_id,
-                    end_vertex_id=edge.end_vertex_id,
-                    along_chain_use=along,
-                ),
-            )
-        )
+        run_edges.append(physical_edge_id)
+        records.append(record)
         if squared:
             accumulated = accumulated + next(radicals)
     runs = tuple(
@@ -929,7 +935,7 @@ def _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, c
                     continue
                 chain = context.chains_by_id[chain_use.physical_chain_id]
                 restart = any(item[2] for item in ordered[1:]) or ordered[0][2]
-                uses_of_flow.append((chain_use, ordered, chain, restart, _use_steps(ordered, gram, radicands)))
+                uses_of_flow.append((chain_use, ordered, chain, restart, _use_steps(chain_use, chain, ordered, gram, radicands)))
             planned.append(uses_of_flow)
     except BaseException:
         station_radicals_compute(radicands, budget)
@@ -991,15 +997,13 @@ def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStation
         accumulated = None
         previous_run = None
         flow_key = f"flow:{flow[0]}"
-        for position, (chain_use, ordered, chain, restart, steps) in enumerate(uses_of_flow):
+        for position, (chain_use, ordered, chain, restart, plan) in enumerate(uses_of_flow):
             if ordered is None:
                 accumulated, previous_run = None, None
                 continue
             if restart:
                 restarted.add(ordered[0][0].chain_id)
-            use_runs, records, accumulated = _use_runs_built(
-                chain_use, chain, ordered, gram, steps, radicals, accumulated
-            )
+            use_runs, records, accumulated = _use_runs_built(ordered, plan, radicals, accumulated)
             runs.update((item.run_id, item) for item in use_runs)
             edges.update(records)
             if len(flow) > 1:
