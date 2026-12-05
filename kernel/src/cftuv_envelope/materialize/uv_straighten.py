@@ -17,6 +17,7 @@
 * ЖИВАЯ ШИРИНА. Форма вершины `(U, tx, ty, 0)`: наклон `U` по карте в её треугольниках, у вершины источника - нуль (станция неподвижна). Это ЛИНЕАРИЗАЦИЯ: решение острова
   зависит от всей его сетки, точный кадр после паузы считает заново (замер разрыва - DECISIONS: UNFOLD_ALONG_U_V1).
 * Числовое ядро нативное на продуктовой дороге (`backend.unfold_compute`), Python - эталон; числа ядра (`uv_unfold.COUNTER_NAMES`) идут в ответ, ни один исход не молчит.
+  Вся функция на продуктовой дороге - один нативный вызов (STRAIGHT_UV_NATIVE_V1, `_native_straight`); функции эталона, которые он зеркалит, - в дайджестах шима.
 """
 
 from __future__ import annotations
@@ -169,7 +170,32 @@ def map_straight_uv(frame_faces, layout, canonical, rings, points, facts, final_
 
     `canonical` - канонические треугольники слитых граней (`mesh.canonical_triangles`), `rings` - кольца выпущенных граней (им нужна UV), `points` - точки карты,
     `facts` - факты `(s, r)` всех вершин (канонических и резки), `final_facts` - факты выпущенных слотов, `positions` - решёточные 3D позиции, `scale` - решётка.
+    Продуктовая дорога (STRAIGHT_UV_NATIVE_V1) - вся функция одним нативным вызовом (`_native_straight`), эталон - `_straight_uv`.
     """
+
+    arguments = (frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source)
+    found = _native_straight(*arguments)
+    return found if found is not None else _straight_uv(*arguments)
+
+
+def _native_straight(frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source):
+    """`_straight_uv(...)`, посчитанное заказанным бэкендом W1 (STRAIGHT_UV_NATIVE_V1): неизвестные, развёртка, числители и формы выпущенных слотов и меры
+    выпущенных граней одним вызовом (`cftuv_native.straight_uv`), числа - эталона бит в бит. `None` - отвечает эталон: бэкенд PYTHON и колесо без
+    `STRAIGHT_UV_SCHEMA` по правилу, отказ порта по имени (откат W1)."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "STRAIGHT_UV_SCHEMA", 0) != 1:
+        return None
+    arguments = (frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source)
+    done, answer = backend._attempt(ledger, backend.MATERIALIZE_W1, lambda native: native.straight_uv(*arguments))
+    return answer if done else None
+
+
+def _straight_uv(frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale: int, hold_source: bool = True):
+    """Эталон `map_straight_uv`."""
 
     data, slots = unfold_input(frame_faces, layout, canonical, points, facts, positions, scale, hold_source)
     result = backend.unfold_compute(unfold, data)

@@ -38,6 +38,7 @@ mod snapshot_check;
 mod domain_view;
 mod preview_model;
 mod splice;
+mod straight_uv;
 mod unfold;
 mod view;
 
@@ -878,6 +879,37 @@ impl Session {
         self.hot.plane_lift(py, points, origin, basis_a, basis_b, scale)
     }
 
+    /// `uv_straighten.map_straight_uv` whole (STRAIGHT_UV_NATIVE_V1, see `straight_uv.rs`): `(True, (values, forms, counters))` or `(False, why the port declined)`.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_straight_uv<'py>(
+        &self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        fans: &Bound<'py, PyAny>,
+        runs: &Bound<'py, PyAny>,
+        canonical: &Bound<'py, PyAny>,
+        rings: &Bound<'py, PyAny>,
+        points: &Bound<'py, PyAny>,
+        facts: &Bound<'py, PyAny>,
+        final_facts: &Bound<'py, PyAny>,
+        positions: &Bound<'py, PyAny>,
+        scale: &Bound<'py, PyAny>,
+        hold_source: bool,
+        iterations: usize,
+        guard_rounds: usize,
+        zero: &Bound<'py, PyAny>,
+        names: &Bound<'py, PyAny>,
+        compensated: bool,
+    ) -> PyResult<(bool, Bound<'py, PyAny>)> {
+        let args = straight_uv::StraightArgs {
+            regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, hold_source, iterations, guard_rounds, zero, names, compensated,
+        };
+        Ok(match self.hot.straight_uv(py, &args)? {
+            Ok(found) => (true, found.into_any()),
+            Err(why) => (false, PyString::new(py, &why).into_any()),
+        })
+    }
+
     /// Tables the W1 side keeps converted.
     fn w1_cache(&self) -> usize {
         self.w1.cache_size()
@@ -1037,6 +1069,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CERTIFICATE_FLAT_SCHEMA", 1)?;
     // CERTIFICATE_SURFACE_MEMO_V1: `certificate_core(..., nodes=true)` also returns the clip nodes' slopes, so a bound surface leads its slope source as the oracle's loop
     module.add("CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)?;
+    // STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv` answers `uv_straighten.map_straight_uv` whole (the unknowns, the unfold, the numerators, the measures)
+    module.add("STRAIGHT_UV_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

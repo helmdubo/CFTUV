@@ -37,6 +37,7 @@ import dataclasses
 import hashlib
 import importlib
 import inspect
+import sys
 from fractions import Fraction
 from time import perf_counter_ns
 from types import MappingProxyType
@@ -101,6 +102,19 @@ SHAPE_FUNCTIONS = (
     # `memo_key.rs` (CLIP_MEMO_KEY_NATIVE_V1): the canonical record of the arguments of the clip stage and its sha256
     ("materialize/clip_memo.py", "_encode", "6cd672b25eb43d40bd99adfb7ddfdb4b8663c56140bcb32cbfb9f1592103cd61"),
     ("materialize/clip_memo.py", "clip_key", "8a0f14000dad1c0d924f5b1c431959814cdfe2524ec2d34474d4a1f4cf01f021"),
+    # `straight_uv.rs` (STRAIGHT_UV_NATIVE_V1): `map_straight_uv` whole - the islands and numbers of the unfold, the chart, the interpolation, the forms, the measures and
+    # the triangulation of an emitted face (`lift.py` with `sqrt_sum_binary64` is pinned whole; the unfold's constants are checked by `_check_unfold`)
+    ("materialize/uv_straighten.py", "_straight_uv", "780a8b11d66de763d27f1ff22bf64e497b86fdd52497e791fd87364f7a1c4c88"),
+    ("materialize/uv_straighten.py", "unfold_input", "aaf401a809fa1b01f04fee4fdb057293392eab9e7e727e24e6214f1f4fe228d9"),
+    ("materialize/uv_straighten.py", "_run_station", "3bd7dc4bf6a2a98f69c7a9de7b947e4719d758789d3fa25ff3b1be4d004508a4"),
+    ("materialize/uv_straighten.py", "_chart", "d99a3f9ccdd6e98f5bee00c9770243e601ee618c4cd9c93f2f781bdec0422ab0"),
+    ("materialize/uv_straighten.py", "_located", "96a64e569b158c621772de71ce188ba7e3c1692432f29bb5df139169b877b41d"),
+    ("materialize/uv_straighten.py", "_exact", "f4e5f2a66413d6d86777bcab1945b8769513f468eee16f1f2779828e940b33d6"),
+    ("materialize/uv_straighten.py", "_emitted_measures", "0bde007ac62e87ff14117a714eb95d0c50a8b3549f6647ac9a19315ccc386e74"),
+    ("materialize/uv_unfold.py", "polyfill", "26009c423a2cc8d8ddf8c02bfb6a9a0d3b9d5a9d99cd608795119f1ae83e4064"),
+    ("materialize/uv_unfold.py", "_cross", "b7b975803f21555c697156fa20bf735df7c8939256489f84d5360c84c5cb145c"),
+    ("materialize/uv_unfold.py", "_sign", "0f80227ecc3b93af1b9f11136d745c0a32edee12d865eccaed94076ccca4a9fb"),
+    ("materialize/uv_unfold.py", "_doubled_area", "0850bb6fafda6d7bdd300956199963a4758aed0381b9d8b11d96fe4327ea1db6"),
 )
 
 #: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.
@@ -395,10 +409,7 @@ def unfold_u(mirror, data, native, constants):
     _begin(mirror)
     from cftuv_envelope.materialize import uv_unfold
 
-    if not _UNFOLD_CHECKED:
-        wanted = (uv_unfold.DEGENERATE_SINE, uv_unfold.FLAT_GRADIENT, uv_unfold.UNORIENTED_SINE, uv_unfold.GUARD_FLOOR, uv_unfold.GUARD_CEILING, uv_unfold.GUARD_FACTOR, list(uv_unfold.COUNTER_NAMES))
-        pin.check_shapes((("materialize/uv_unfold.py", "the constants and the counter names are the ones the Rust code mirrors", tuple(constants()) == wanted),))
-        _UNFOLD_CHECKED.append(True)
+    _check_unfold(constants)
     if type(data) is not uv_unfold.UnfoldInputV1:
         raise pin.NativePortUnsupported(f"unfold_u: the port reads an UnfoldInputV1, not a {type(data).__name__}")
     try:
@@ -408,6 +419,41 @@ def unfold_u(mirror, data, native, constants):
             raise pin.NativePortUnsupported(str(exc)) from exc
         raise
     return uv_unfold.UnfoldResultV1(tuple(u), tuple(slope_x), tuple(slope_y), tuple(held), tuple(counters))
+
+
+def _check_unfold(constants) -> None:
+    """The constants and counter names of `cftuv-unfold` against the reference's, once per process (`NativePortStale` naming the file)."""
+
+    if not _UNFOLD_CHECKED:
+        from cftuv_envelope.materialize import uv_unfold
+
+        wanted = (uv_unfold.DEGENERATE_SINE, uv_unfold.FLAT_GRADIENT, uv_unfold.UNORIENTED_SINE, uv_unfold.GUARD_FLOOR, uv_unfold.GUARD_CEILING, uv_unfold.GUARD_FACTOR, list(uv_unfold.COUNTER_NAMES))
+        pin.check_shapes((("materialize/uv_unfold.py", "the constants and the counter names are the ones the Rust code mirrors", tuple(constants()) == wanted),))
+        _UNFOLD_CHECKED.append(True)
+
+
+def straight_uv(mirror, constants, frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source):
+    """`uv_straighten._straight_uv(...)` whole (STRAIGHT_UV_NATIVE_V1, `straight_uv.rs`): the unknowns, the unfold (`cftuv-unfold`, the port `unfold_u` the reference
+    calls), the UV numerators and forms and the measures of the emitted faces in ONE call, the same `(values, forms, counters)` bit for bit (the builtin `sum` of the
+    running CPython). The functions it mirrors are in `SHAPE_FUNCTIONS`, the unfold constants are checked as for `unfold_u`; an input the port does not carry is
+    `NativePortUnsupported` (nothing applied) and the reference answers."""
+
+    _begin(mirror)
+    from cftuv_envelope.materialize import uv_straighten, uv_unfold
+
+    _check_unfold(constants)
+    regions = [layout.region_of(face) for face in frame_faces]
+    fans = [bool(face.is_fan) for face in frame_faces]
+    runs = [face.run for face in frame_faces]
+    names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
+    done, found = mirror._session.hot_straight_uv(
+        regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, bool(hold_source), uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
+        uv_straighten.ZERO, names, sys.version_info >= (3, 12),
+    )
+    if not done:
+        raise pin.NativePortUnsupported(f"straight_uv: {found}")
+    values, forms, counters = found
+    return values, forms, counters
 
 
 def surface_vertex_facts(mirror, plane, items, floats):
