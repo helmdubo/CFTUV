@@ -101,7 +101,7 @@ from ..reference.boundary import (
     build_domain_geometry,
     resolve_component_alphas,
 )
-from ..reference.angular import seal_angular_support_cache
+from ..reference.angular import angular_support_data, seal_angular_support_cache
 from ..reference.common import GeometryContext, ReferenceGeometryError
 from ..reference.compile import compile_reference_envelopes
 from ..reference.contracts import ReferenceOutcome
@@ -138,6 +138,7 @@ from .bridge import (
 from .coverage import CoverageOutcome, current_coverage_source
 from .hole_channel import needs_hole_channels
 from .wall_creep import drop_wall_faces, needs_creeping_walls, wall_creep_counters, with_support_extent
+from .arrival_native import resident_fan_supports, resident_strip_laws
 from .faces import (
     CrowdedChainsV1,
     EdgeKey,
@@ -814,14 +815,14 @@ def _arrival_laws(context: GeometryContext) -> _ArrivalLawsV1:
     ):
         if not isinstance(spec, StripEnvelopeSpec):
             continue
-        seed = next(
-            item
-            for item in compilation.seeds
-            if getattr(item, "seed_id", None) == spec.source_seed_id
-        )
-        for source in context.support_segments_for_use(
-            seed.chain_use_id, spec.envelope_spec_id.value
-        ):
+        seed = next(item for item in compilation.seeds if getattr(item, "seed_id", None) == spec.source_seed_id)
+        sources = context.support_segments_for_use(seed.chain_use_id, spec.envelope_spec_id.value)
+        native = resident_strip_laws(context, seed.chain_use_id, spec.envelope_spec_id.value, sources, speed_squared)
+        if native is not None:  # ARRIVAL_LAWS_NATIVE_V1: the same records, read in Rust on the resident supports
+            laws.extend(native[0])
+            rescaled_count += native[1]
+            continue
+        for source in sources:
             normal, constant = strip_front_support_line(context, source)
             law, rescaled, issue = _read_arrival_law(
                 spec.envelope_spec_id.value,
@@ -1064,6 +1065,9 @@ def _one_fan(context: GeometryContext, spec, speed_squared):
                 reason="якорь не рационален",
             ),
         )
+    native = resident_fan_supports(context, spec, point, speed_squared, angular_support_data(context, spec)[3])
+    if native is not None:  # ARRIVAL_LAWS_NATIVE_V1: bound covectors read in Rust
+        return PlainVertexFanV1(name, point, computation_loop_supports(native[0], context.metric.owner_orientation_sign)), native[1], None
     _, _, hidden = angular_hidden_support_lines(context, spec)
     supports: list[tuple[int, int, Fraction]] = []
     rescaled_count = 0

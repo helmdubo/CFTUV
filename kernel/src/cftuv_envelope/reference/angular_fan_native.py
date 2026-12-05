@@ -45,6 +45,113 @@ def _project_fan(metric, row):
     return first_id, last_id, (incoming, *hidden, outgoing)
 
 
+class ResidentFan:
+    """The rays `(incoming, hidden..., outgoing)` of one resident fan, projected into SymPy on the first read of a ray.
+
+    Rust computes (and refuses) the fan when `owned_fan` asks; SymPy expressions are built only for a consumer that still
+    reads them, once, by `_project_fan` with the metric of the context that asked first (ARRIVAL_LAWS_NATIVE_V1). Behaves as
+    the tuple it stands for: length, indexing, slicing, iteration, equality.
+    """
+
+    __slots__ = ("key", "reply", "metric", "_rays")
+
+    def __init__(self, key, reply, metric):
+        self.key = key
+        self.reply = reply
+        self.metric = metric
+        self._rays = None
+
+    def rays(self) -> tuple:
+        if self._rays is None:
+            self._rays = _project_fan(self.metric, self.reply)[2]
+        return self._rays
+
+    def __len__(self):
+        return len(self.reply["turns"]) + 2
+
+    def __getitem__(self, index):
+        return self.rays()[index]
+
+    def __iter__(self):
+        return iter(self.rays())
+
+    def __eq__(self, other):
+        return self.rays() == (other.rays() if isinstance(other, (ResidentFan, ResidentNormals)) else other)
+
+    def __hash__(self):
+        return hash(self.rays())
+
+
+class ResidentNormals:
+    """A resident fan whose hidden normals at some ordinals are bound covectors (`angular._angular_support_data_uncached`).
+
+    `bound` maps an ordinal to `(integer covector or None, the reference's SymPy normal as a thunk)`; each item is projected
+    on its first read only. The arrival laws read the covectors in Rust (`wavefront.arrival_native`).
+    """
+
+    __slots__ = ("fan", "bound", "_items")
+
+    def __init__(self, fan, bound):
+        self.fan = fan
+        self.bound = bound
+        self._items = {}
+
+    def vectors(self) -> dict:
+        return {ordinal: vector for ordinal, (vector, _) in self.bound.items() if vector is not None}
+
+    def _item(self, index):
+        size = len(self.fan)
+        position = index + size if index < 0 else index
+        if not 0 <= position < size:
+            raise IndexError("tuple index out of range")
+        if position not in self.bound:
+            return self.fan[position]
+        if position not in self._items:
+            self._items[position] = self.bound[position][1]()
+        return self._items[position]
+
+    def rays(self) -> tuple:
+        return tuple(self._item(position) for position in range(len(self.fan)))
+
+    def __len__(self):
+        return len(self.fan)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self._item(position) for position in range(*index.indices(len(self.fan))))
+        return self._item(index)
+
+    def __iter__(self):
+        return iter(self.rays())
+
+    def __eq__(self, other):
+        return self.rays() == (other.rays() if isinstance(other, (ResidentFan, ResidentNormals)) else other)
+
+    def __hash__(self):
+        return hash(self.rays())
+
+
+def with_bound_normals(ideal, bound: dict):
+    """`ideal` with the hidden normals of `bound` (`{ordinal: (covector or None, thunk)}`) put in place.
+
+    A tuple is rebuilt at once, thunks in ordinal order, exactly as the reference did. A resident fan stays lazy; a thunk that
+    could refuse (a zero covector, a normal without a covector) runs here, so a refusal keeps its place and its order.
+    """
+
+    if isinstance(ideal, ResidentFan) and any(not 0 <= ordinal < len(ideal) for ordinal in bound):
+        ideal = ideal.rays()  # the list assignment below refuses an ordinal outside the fan, as the reference did
+    if not isinstance(ideal, ResidentFan):
+        normals = list(ideal)
+        for ordinal, (_, make) in bound.items():
+            normals[ordinal] = make()
+        return tuple(normals)
+    lazy = ResidentNormals(ideal, bound)
+    for ordinal, (vector, _) in bound.items():
+        if vector is None or not any(vector):
+            lazy[ordinal]
+    return lazy
+
+
 def _matches(context, view, use_id):
     from .angular import _strip_of_chain_use
 
@@ -74,5 +181,9 @@ def owned_fan(context, first, last, anchor, count, turn_orientation, canonical, 
     if key not in cache:
         reply = _response(view.owner(context), "angular_fan", first.value, last.value, anchor.value,
                           source, count, orientation, None if canonical is None else _ratio(canonical), rays)
-        cache[key] = _project_fan(context.metric, reply)
-    return cache[key]
+        if reply["turns"] and reply["mode"] not in ("principal", "canonical", "table"):
+            raise ValueError("DOMAIN_ANGULAR_FAN_RESPONSE_INVALID")  # where `_project_fan` would refuse it
+        cache[key] = ResidentFan(key, reply, context.metric)
+    fan = cache[key]
+    first_id, last_id = fan.reply["support_ids"]
+    return first_id, last_id, fan

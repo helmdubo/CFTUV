@@ -202,6 +202,24 @@ impl OwnedSupports {
         Ok(py.detach(|| self.prepared.subturn_feasible(first_use, last_use, anchor, source, count, orientation, q)))
     }
 
+    /// The strip arrival law of every support segment of one ChainUse on one chart (ARRIVAL_LAWS_NATIVE_V1).
+    pub fn strip_laws<'py>(&self, py: Python<'py>, use_id: &str, source: bool) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.prepared.strip_laws(use_id, source))
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// The integer supports of one fan whose hidden rays are bound covectors, or `DEFER` and why (ARRIVAL_LAWS_NATIVE_V1).
+    pub fn fan_laws<'py>(&self, py: Python<'py>, facts: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        check_process(self.pid)?;
+        let bytes = py
+            .detach(|| self.prepared.fan_laws(facts))
+            .map_err(PyValueError::new_err)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
     pub fn bind_topology(&self, py: Python<'_>, facts: &[u8]) -> PyResult<OwnedDomain> {
         check_process(self.pid)?;
         let domain = py

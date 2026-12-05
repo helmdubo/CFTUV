@@ -1075,16 +1075,15 @@ def _adaptive_support_data(
             ReferenceOutcome.REFERENCE_CERTIFIED_PREDICATE_UNDECIDABLE,
             "adaptive support does not match its sealed fan authority",
         )
-    normals = list(ideal)
-    for ordinal, vector in enumerate(
-        authority.bound_primitive_integer_vectors,
-        start=1,
-    ):
-        normals[ordinal] = bound_unit_normal_from_vector(
-            context.metric,
-            vector,
-        )
-    return relation, anchor, support_ids, tuple(normals)
+    # ARRIVAL_LAWS_NATIVE_V1: on a resident fan the normals stay lazy, the arrival laws read the covectors in Rust.
+    from .angular_fan_native import with_bound_normals
+
+    metric = context.metric
+    bound = {
+        ordinal: (vector, lambda vector=vector: bound_unit_normal_from_vector(metric, vector))
+        for ordinal, vector in enumerate(authority.bound_primitive_integer_vectors, start=1)
+    }
+    return relation, anchor, support_ids, with_bound_normals(ideal, bound)
 
 
 def _angular_support_data_uncached(
@@ -1182,20 +1181,25 @@ def _angular_support_data_uncached(
             ReferenceOutcome.REFERENCE_CERTIFIED_PREDICATE_UNDECIDABLE,
             f"direction binding certificate is not proven: {exc}",
         ) from exc
-    normals = list(ideal)
-    for ordinal, certificate in enumerate(certificates, start=1):
-        if certificate is not None:
-            normals[ordinal] = (
-                bound_unit_normal_from_vector(
-                    context.metric,
-                    certificate.bound_primitive_integer_vector,
-                )
-                if density_contract is not None
-                and selection.selection_policy_id
-                is AngularProfileSelectionPolicyId.HUBER_EMANATED_COUNT_DENSITY_A_V1
-                else bound_unit_normal(context.metric, certificate)
-            )
-    return relation, anchor, support_ids, tuple(normals)
+    from .angular_fan_native import with_bound_normals
+
+    from_vector = (
+        density_contract is not None
+        and selection.selection_policy_id
+        is AngularProfileSelectionPolicyId.HUBER_EMANATED_COUNT_DENSITY_A_V1
+    )
+    metric = context.metric
+    bound = {
+        ordinal: (
+            (certificate.bound_primitive_integer_vector,
+             lambda vector=certificate.bound_primitive_integer_vector: bound_unit_normal_from_vector(metric, vector))
+            if from_vector
+            else (None, lambda certificate=certificate: bound_unit_normal(metric, certificate))
+        )
+        for ordinal, certificate in enumerate(certificates, start=1)
+        if certificate is not None
+    }
+    return relation, anchor, support_ids, with_bound_normals(ideal, bound)
 
 
 def angular_support_data(context: GeometryContext, spec: AngularEnvelopeSpec):

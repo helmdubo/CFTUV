@@ -77,6 +77,7 @@ __all__ = (
     "SUPPORT_DIRECTIONS_SCHEMA",
     "ANGULAR_FAN_SCHEMA",
     "BINDING_REASONS_SCHEMA",
+    "ARRIVAL_LAWS_SCHEMA",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
@@ -172,6 +173,8 @@ unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
+# ARRIVAL_LAWS_NATIVE_V1: `OwnedSupports.strip_laws` / `fan_laws`; an older wheel answers 0 and the reference reads the laws.
+ARRIVAL_LAWS_SCHEMA = getattr(_core, "ARRIVAL_LAWS_SCHEMA", 0)
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
 FACE_PARTITION_SCHEMA = getattr(_core, "FACE_PARTITION_SCHEMA", 0)

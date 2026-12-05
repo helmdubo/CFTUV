@@ -103,21 +103,68 @@ def _call(owner, operation, *args):
         raise NativeDomainRefused(BackendOutcomeV1.NATIVE_INTERNAL_ERROR, f"{operation}: {exc}") from exc
 
 
+_SLOTS = {name: SourceSupportSegment.__dict__[name] for name in SourceSupportSegment.__slots__}
+
+
+def _projected(name):
+    slot = _SLOTS[name]
+
+    def read(self):
+        try:
+            return slot.__get__(self, ResidentSupportSegment)
+        except AttributeError:
+            row, density = self._wire
+            if name == "tangent":
+                value = _unit(row["tangent"], density)
+            else:
+                value = _unit(row["normal"], density, row["tangent"][2] if row["face_normal"] else None)
+            slot.__set__(self, value)
+            return value
+
+    return property(read, slot.__set__)
+
+
+class ResidentSupportSegment(SourceSupportSegment):
+    """A support segment of a resident chart whose unit vectors become SymPy only when read (ARRIVAL_LAWS_NATIVE_V1).
+
+    Ids, points and provenance are the reference's, built at once; `tangent` and `owner_normal` are `_unit` of the Rust wire
+    triples, projected on the first read and kept. Consumers that read the same numbers in Rust (the arrival laws) never ask.
+    A copy or a pickle carries the projected values as a plain `SourceSupportSegment`.
+    """
+
+    __slots__ = ("_wire",)
+    tangent = _projected("tangent")
+    owner_normal = _projected("owner_normal")
+
+    def __reduce__(self):
+        return SourceSupportSegment, tuple(getattr(self, name) for name in SourceSupportSegment.__slots__)
+
+    def __eq__(self, other):  # equal to the plain segment of the same values, as the eager projection was
+        if not isinstance(other, SourceSupportSegment):
+            return NotImplemented
+        return all(getattr(self, name) == getattr(other, name) for name in SourceSupportSegment.__slots__)
+
+    __hash__ = SourceSupportSegment.__hash__
+
+
 def _project(context, row, use_id, component, base, density):
     edge = row["edge"]
     support = row["support"]
     a, b = SourceVertexId(row["chart_start"]), SourceVertexId(row["chart_end"])
-    return SourceSupportSegment(
+    fields = dict(
         chain_use_id=use_id, physical_edge_id=PhysicalEdgeId(edge),
         source_vertex_start_id=SourceVertexId(row["start"]), source_vertex_end_id=SourceVertexId(row["end"]),
         chart_start_id=a, chart_end_id=b, start=context.points_by_id[a], end=context.points_by_id[b],
-        tangent=_unit(row["tangent"], density),
-        owner_normal=_unit(row["normal"], density, row["tangent"][2] if row["face_normal"] else None),
         support_id=support, front_component_id=component,
         provenance=merge_provenance(base, make_reference_provenance(
             support_ids=frozenset({support}), physical_edge_ids=frozenset({edge}), source_face_ids=frozenset(row["faces"]),
         )),
     )
+    segment = object.__new__(ResidentSupportSegment)
+    for name, value in fields.items():
+        _SLOTS[name].__set__(segment, value)
+    object.__setattr__(segment, "_wire", (row, density))
+    return segment
 
 
 def _response(owner, operation, *args):
