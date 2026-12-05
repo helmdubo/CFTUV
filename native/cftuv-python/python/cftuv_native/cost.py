@@ -410,13 +410,45 @@ RESOLVE_ALPHAS_FUNCTIONS = (
 )
 _RESOLVE_ALPHAS_ORACLE: list = []
 
+#: DENSITY_BINDINGS_NATIVE_V1: the functions `cftuv-domain-topology/src/supports/bindings.rs` mirrors (the Density binding check of a resident principal
+#: fan), by the sha256 of their source (CRLF as LF; an empty name is the whole module). The density pin holds most of their files whole, but a re-pin for
+#: another reason must not carry the mirror along, and `direction_binding.py`, `density_binding_values.py`, `density_sign.py`, `angular_fan_native.py`,
+#: `support_directions_native.py`, `planar_types.py`, `_density_policy.py` and `density_legacy_laws_v1.py` are in no Rust-product pin.
+DENSITY_BINDINGS_FUNCTIONS = (
+    ("reference.direction_binding", "verify_huber_density_direction_bindings", "6d0694359ddce8666d1f8c13b85f1a8d8e5c105f4053569d175dc5ea8dc1ee4d"),
+    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "5940cd84534d2224ef9f03394c3f8c6f72176a21bdfbeb926a7c7df0c481552c"),
+    ("reference.adaptive_density_fan", "certify_legacy_density_bindings_factor_free", "8c352e0385b503f1c6e7c45a9029fe188923cfcd917b7e4627f39599e418c465"),
+    ("reference.adaptive_density_fan", "_legacy_density_certificate", "2b19de60a33cd2a1b081de2f9a97ae637f4c91905027b9019c4f34bac4c7bb82"),
+    ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "6ab819b9faeedf9ab5188ed9065f23ac0b54cace7b10a85535702dd43566a997"),
+    ("reference.adaptive_density_fan", "_legacy_authority_budget", "89b63c4fff875682c438c430a49a90c29d698a7c2bb59871926a66f2e9082693"),
+    ("reference.adaptive_density_fan", "_window_envelopes", "29348a4e6decf77c2102ce2bbedea5dd42fbf574f8d11ebb366c292f7a06139e"),
+    ("reference.adaptive_density_fan", "_covectors", "faea0e9946a588f847f37d541d37a57e0cf8dfd36e744a628c92d909e8f53845"),
+    ("reference.adaptive_density_fan", "_objective", "d211b22a61c8800b1fb9a519cbe8548da6159210ff378162a1e326d0ff3a1251"),
+    ("reference.adaptive_density_atlas", "preparation_budget", "07b785e8fc7a7bd940cff381f520a7a8258f0fe0418e9b5fdbb5ed5913dfa701"),
+    ("reference.adaptive_density_atlas", "DensityExactWorkBudget", "3c323dd8dba26f1d5d01956dcb524235b5167dddb1f6bde779c11ca564d13da7"),
+    ("reference.adaptive_density_band", "window_neighbours", "526ec8f331bf58a9b96b911f828d70a5dbfeb92d707ed719971808d4e25458f2"),
+    ("reference.adaptive_density_band", "window_triple", "86f455f68ccd2e8508be749f6efe2827fa7f5b388fd7083b85b6c9a6df403466"),
+    ("reference.density_controller_v1", "resolve_density_laws", "dbf3e413bec405e30b2d6f6353a77b21b266549e7d697c08a999ab66a7310a6e"),
+    ("reference.density_legacy_laws_v1", "", "45e7049183bb158e6810db59db6f092ee7fb97b72df8051d7af5a6ff801391ff"),
+    ("reference.density_projective", "", "8d4af600ec59cf9038ff5fe02edd218e26e164fa69dcfe377051ea7ba451c010"),
+    ("reference.density_residual", "", "c1497e67286953f9ca5ec3723f4839919cb2bc17929d981b4b9633fb9d5f92fe"),
+    ("reference.density_binding_values", "_density_decimal_envelope", "f3655accd666a6369c2869496ab8f0691cce97cc180bd91ea0d0499e3d3dd3c5"),
+    ("reference.density_sign", "_density_exact_sign", "1c725443272449023777b810b76c6c123598653ee1f17e4da95f93b98128eea6"),
+    ("reference.planar_types", "exact_quadratic_value", "f4bf16be097ffa4ac152c980ce76c2c21aa7fdc9f15aac790d39380bad7c00b3"),
+    ("_density_policy", "density_interval_enclosure", "3514c9cfeeaf19ee6cfdc865124ec173a2fa7008cd50c23c52893c1538a363c1"),
+    ("reference.angular_fan_native", "_project_fan", "5490742368dad3657d8e339e169b77e86c4cf24bf81bea88132f12836ac75f7b"),
+    ("reference.support_directions_native", "_unit", "2ef0f2da89cc6edced962446179c78eb7baf93bf0e65f7e467575006c736302e"),
+    ("reference.support_directions_native", "_project_unit", "b50d9fc0ee16956b5ee53e3470a4940131af2175864792d71dce0831a21542e3"),
+)
+_DENSITY_BINDINGS_ORACLE: list = []
 
-def oracle_digest(module: str, name: str) -> str:
+
+def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
     """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF.
 
     The definition is found in the module's source by `ast` (the last one of the name, its decorators included: the text `inspect.getsource` reads
     for it), not through the live attribute: a tool or a test that wraps a mirrored function (a counter, an eager projection) does not move the
-    oracle. A name the file does not define is a moved oracle.
+    oracle. A name the file does not define is a moved oracle. `parsed` keeps each module's source and tree for the next name of the same module.
     """
 
     import ast
@@ -424,9 +456,15 @@ def oracle_digest(module: str, name: str) -> str:
     import importlib
     import inspect
 
-    source = inspect.getsource(importlib.import_module("cftuv_envelope." + module)).replace("\r\n", "\n")
+    if parsed is None:
+        parsed = {}
+    if module not in parsed:
+        parsed[module] = [inspect.getsource(importlib.import_module("cftuv_envelope." + module)).replace("\r\n", "\n"), None]
+    source = parsed[module][0]
     if name:
-        lines, body, node = source.splitlines(keepends=True), ast.parse(source).body, None
+        if parsed[module][1] is None:
+            parsed[module][1] = ast.parse(source).body
+        lines, body, node = source.splitlines(keepends=True), parsed[module][1], None
         for part in name.split("."):
             found = [item for item in body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item.name == part]
             if not found:
@@ -452,6 +490,21 @@ def resolve_alphas_oracle_unchanged() -> bool:
     if not _RESOLVE_ALPHAS_ORACLE:
         _RESOLVE_ALPHAS_ORACLE.append(all(oracle_digest(module, name) == wanted for module, name, wanted in RESOLVE_ALPHAS_FUNCTIONS))
     return _RESOLVE_ALPHAS_ORACLE[0]
+
+
+def density_bindings_oracle_unchanged() -> bool:
+    """The functions of `DENSITY_BINDINGS_FUNCTIONS` and the two constants `bindings.rs` copies (the preparation cap of a Farey sweep, the
+    digits of an envelope) are the ones the native check was compared with (read once per process)."""
+
+    if not _DENSITY_BINDINGS_ORACLE:
+        from cftuv_envelope.reference import adaptive_density_atlas, density_binding_types
+
+        constants = adaptive_density_atlas.DENSITY_FAN_PREPARATION_WORK_CAP == 1 << 16 and density_binding_types._DECIMAL_DIGITS == 27
+        parsed: dict = {}
+        _DENSITY_BINDINGS_ORACLE.append(
+            constants and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS)
+        )
+    return _DENSITY_BINDINGS_ORACLE[0]
 
 @serialize_public_methods
 class CostMirror:

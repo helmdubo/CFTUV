@@ -84,6 +84,8 @@ __all__ = (
     "TEMPLATE_RECORD_SCHEMA",
     "recorded_template",
     "RESIDENT_FAN_SCHEMA",
+    "DENSITY_BINDINGS_SCHEMA",
+    "density_bindings_oracle_unchanged",
     "DENSITY_CORNER_SCHEMA",
     "prepare_domain_sources_v1",
     "bind_domain_partitions",
@@ -190,6 +192,10 @@ resolve_alphas_unit_covector = getattr(_core, "resolve_alphas_unit_covector", No
 TEMPLATE_RECORD_SCHEMA = getattr(_core, "TEMPLATE_RECORD_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
 RESIDENT_FAN_SCHEMA = getattr(_core, "RESIDENT_FAN_SCHEMA", 0)
+# DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings`; an older wheel answers 0 and the reference checks every Density binding.
+# The reference functions the check mirrors are the ones it was compared with (`cost.DENSITY_BINDINGS_FUNCTIONS`); otherwise the fan defers `ORACLE_MOVED`.
+DENSITY_BINDINGS_SCHEMA = getattr(_core, "DENSITY_BINDINGS_SCHEMA", 0)
+density_bindings_oracle_unchanged = cost.density_bindings_oracle_unchanged
 SUPPORT_DIRECTIONS_SCHEMA = getattr(_core, "SUPPORT_DIRECTIONS_SCHEMA", 0)
 REGION_BRIDGE_SCHEMA = getattr(_core, "REGION_BRIDGE_SCHEMA", 0)
 FACE_PARTITION_SCHEMA = getattr(_core, "FACE_PARTITION_SCHEMA", 0)

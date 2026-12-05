@@ -27,8 +27,10 @@ use num_traits::{One, ToPrimitive, Zero};
 
 /// One exact fan of a resident chart, with the Gram it was computed in.
 pub struct ResidentFan {
-    fan: AngularFan,
-    gram: [Rat; 4],
+    pub(super) fan: AngularFan,
+    pub(super) gram: [Rat; 4],
+    /// The owner orientation sign of the chart the fan was computed on (`metric.owner_orientation_sign`).
+    pub(super) owner: i8,
 }
 
 /// The integer support `(a, b, q)` of one hidden ray (`conveyor._integer_normal`) and whether its law was rescaled.
@@ -73,6 +75,7 @@ impl PreparedSupports {
         Ok(ResidentFan {
             fan,
             gram: binding.gram.clone(),
+            owner: self.facts.orientation_sign,
         })
     }
 }
@@ -123,7 +126,7 @@ impl ResidentFan {
     }
 
     /// Ray `k` (1-based) as `(d, s)` with the ray `= d / sqrt(s)`, when it is in the quarter-turn set.
-    fn quarter_ray(&self, k: usize) -> Option<(Vector, Rat)> {
+    pub(super) fn quarter_ray(&self, k: usize) -> Option<(Vector, Rat)> {
         let (over_pi, _) = fan_turn(&self.fan)?;
         let angle = self.fan.exact.turns.get(k.checked_sub(1)?)? * over_pi?;
         let quarters = &angle * r(4, 1);
@@ -347,7 +350,7 @@ mod tests {
                 left_ratio: Some(left_ratio),
             },
         );
-        ResidentFan { fan, gram }
+        ResidentFan { fan, gram, owner: 1 }
     }
 
     #[test]

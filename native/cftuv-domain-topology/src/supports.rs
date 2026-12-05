@@ -1,5 +1,6 @@
 //! Source and evaluation support directions for the graph owned by a single domain.
 mod arrival;
+mod bindings;
 mod density;
 pub use density::DensityCorner;
 mod fan;

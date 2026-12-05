@@ -382,6 +382,25 @@ impl OwnedAngularFan {
         Ok(self.fan.rotation_holds(expected, denominator))
     }
 
+    /// DENSITY_BINDINGS_NATIVE_V1: `None` when the reference's Density binding check (`verify_huber_density_direction_bindings`
+    /// with `supplied` EMPTY certificates) passes on this fan, else the name of why the reference must decide it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn density_bindings(
+        &self,
+        py: Python<'_>,
+        gram: Vec<(String, String)>,
+        inverse: Vec<(String, String)>,
+        owner: i8,
+        expected: i8,
+        q: u8,
+        supplied: usize,
+    ) -> PyResult<Option<&'static str>> {
+        check_process(self.pid)?;
+        Ok(py
+            .detach(|| self.fan.density_bindings_text(&gram, &inverse, owner, expected, q, supplied))
+            .err())
+    }
+
     /// `(supports, None)` with `(a, b, q numerator, q denominator, rescaled)` per hidden ray, or `(None, why)`: the bound
     /// ordinals read their integer covectors, the others their quarter-turn rays (RESIDENT_FAN_NATIVE_V1).
     pub fn arrival_supports(

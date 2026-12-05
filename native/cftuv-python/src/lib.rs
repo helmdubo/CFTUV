@@ -998,6 +998,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BINDING_REASONS_SCHEMA", 1)?;
     module.add("ARRIVAL_LAWS_SCHEMA", 1)?;
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
+    // DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings` answers the Density binding check of a principal fan or names why the reference decides
+    module.add("DENSITY_BINDINGS_SCHEMA", 1)?;
     // RESOLVE_ALPHAS_NATIVE_V1: `OwnedDomain.resolve_alphas` answers the owner path of the effective-alpha resolver whole
     module.add("RESOLVE_ALPHAS_SCHEMA", 1)?;
     module.add("TEMPLATE_RECORD_SCHEMA", 1)?;

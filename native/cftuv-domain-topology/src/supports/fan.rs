@@ -27,7 +27,7 @@ pub(super) struct AngularFan {
     pub(super) orientation: i8,
     pub(super) support_ids: [String; 2],
     pub(super) incoming: Unit,
-    outgoing: Unit,
+    pub(super) outgoing: Unit,
     incoming_tangent_squared: Option<WireRatio>,
     outgoing_tangent_squared: Option<WireRatio>,
     pub(super) left: Option<Unit>,
