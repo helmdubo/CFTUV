@@ -110,9 +110,13 @@ def _attributes_read(function, names) -> dict:
 
 
 def test_the_fact_key_names_every_field_the_fact_slopes_read():
-    """`_fact_slopes` читает у грани кадра, пробега и прямой ровно `FACT_KEY_READS`, и `_fact_key` кладёт в ключ каждое из этих полей; аргументы обеих функций те же (кроме бюджета)."""
+    """`_fact_slopes` (с её корнями `_fact_roots` и чистой частью `_fact_slopes_of`) читает у грани кадра, пробега и прямой ровно `FACT_KEY_READS`, и `_fact_key` кладёт в ключ
+    каждое из этих полей; аргументы обеих функций те же (кроме бюджета)."""
 
-    read = _attributes_read(parametric._fact_slopes, parametric.FACT_KEY_READS)
+    read = {name: set() for name in parametric.FACT_KEY_READS}
+    for function in (parametric._fact_slopes, parametric._fact_roots, parametric._fact_slopes_of):
+        for name, found in _attributes_read(function, parametric.FACT_KEY_READS).items():
+            read[name] |= found
     assert {name: tuple(sorted(found)) for name, found in read.items()} == {name: tuple(sorted(fields)) for name, fields in parametric.FACT_KEY_READS.items()}, read
     keyed = _attributes_read(parametric._fact_key, parametric.FACT_KEY_READS)
     for name, fields in parametric.FACT_KEY_READS.items():

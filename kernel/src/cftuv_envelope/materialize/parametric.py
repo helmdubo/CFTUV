@@ -400,16 +400,43 @@ def _float(value: SqrtSumV1) -> float:
 def _fact_slopes(frame_faces, cycles, layout, key_slope, rungs, budget) -> dict:
     """`{(регион, ключ): (наклон s, наклон r)}` фактов до резки: собственные формулы граней от наклонов точек (`key_slope`: ключ вершины -> наклон либо `None`); перекладина JOIN - станция вершины цепи (константа) и общий `r`."""
 
+    return _fact_slopes_of(frame_faces, cycles, layout, key_slope, rungs, _fact_roots(frame_faces, budget))
+
+
+def _fact_roots(frame_faces, budget) -> dict:
+    """`{line.q: transverse_root(line, budget)}` в порядке первой встречи по граням: единственный эффект `_fact_slopes` (память и бюджет корня), поэтому остальное -
+    чистая `_fact_slopes_of`, которую считает и порт (FACT_SLOPES_NATIVE_V1)."""
+
     roots: dict = {}
+    for frame_face in frame_faces:
+        line = frame_face.line
+        if line.q not in roots:
+            roots[line.q] = transverse_root(line, budget)
+    return roots
+
+
+#: Тексты отказа `PARAM_IDENTITY_AT_POINT` фактов по роду (`_identity_refusal`): r перекладины разные, сумма станций перекладины движется, равные ответы с разными наклонами.
+_IDENTITY_TEXTS = (
+    "rung vertex {key} in region {region}: r slopes differ",
+    "rung vertex {key} in region {region}: the station sum moves",
+    "vertex {key} in region {region}: equal answers with different slopes",
+)
+
+
+def _identity_refusal(kind: int, region, key) -> ParametricRefusal:
+    return ParametricRefusal(PARAM_IDENTITY_AT_POINT, _IDENTITY_TEXTS[kind].format(key=key, region=region))
+
+
+def _fact_slopes_of(frame_faces, cycles, layout, key_slope, rungs, roots) -> dict:
+    """`_fact_slopes` по корням прямых `roots` (`_fact_roots`): чистая функция (FACT_SLOPES_NATIVE_V1 - её порт `cftuv_native.fact_slopes`, в дайджесте шима)."""
+
     answers: dict = {}
     stations: dict = {}
     transverses: dict = {}
     for frame_face, cycle in zip(frame_faces, cycles):
         region = layout.region_of(frame_face)
         line = frame_face.line
-        root = roots.get(line.q)
-        if root is None:
-            root = roots[line.q] = transverse_root(line, budget)
+        root = roots[line.q]
         run = frame_face.run
         # Формула грани - пробег и прямая; ключ по тождеству объектов (равные формулы разных объектов дадут равные наклоны и сойдутся при сравнении): дроби в ключе хешировались бы на каждой вершине.
         formula = (run.run_id, frame_face.is_fan, id(line))
@@ -439,14 +466,14 @@ def _fact_slopes(frame_faces, cycles, layout, key_slope, rungs, budget) -> dict:
         if slot in rungs:
             # Перекладина JOIN: станция - константа таблицы; `r` общий у обоих ответов; два пробега стоят по обе стороны биссектрисы (`s_a + s_b = 2 s_v` для всех alpha).
             if any(item[1] != values[0][1] for item in values):
-                raise ParametricRefusal(PARAM_IDENTITY_AT_POINT, f"rung vertex {slot[1]} in region {slot[0]}: r slopes differ")
+                raise _identity_refusal(0, slot[0], slot[1])
             if len(values) == 2 and not (values[0][0] + values[1][0]).is_zero:
-                raise ParametricRefusal(PARAM_IDENTITY_AT_POINT, f"rung vertex {slot[1]} in region {slot[0]}: the station sum moves")
+                raise _identity_refusal(1, slot[0], slot[1])
             found[slot] = (_ZERO, values[0][1])
             continue
         first = values[0]
         if any(item != first for item in values[1:]):
-            raise ParametricRefusal(PARAM_IDENTITY_AT_POINT, f"vertex {slot[1]} in region {slot[0]}: equal answers with different slopes")
+            raise _identity_refusal(2, slot[0], slot[1])
         found[slot] = first
     return found
 
@@ -495,6 +522,31 @@ def _fact_floats(found: dict) -> dict:
     return {(f"region:{slot[0]}", slot[1]): (_float(pair[0]), _float(pair[1])) for slot, pair in found.items()}
 
 
+def _slopes_and_floats(frame_faces, cycles, layout, key_slope, rungs, budget) -> tuple:
+    """`(_fact_slopes(...), _fact_floats(...))`; под стадией W1 NATIVE - один нативный вызов (`_native_fact_slopes`), корни прямых - эталона до него."""
+
+    roots = _fact_roots(frame_faces, budget)
+    found = _native_fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots)
+    if found is not None:
+        return found
+    found = _fact_slopes_of(frame_faces, cycles, layout, key_slope, rungs, roots)
+    return found, _fact_floats(found)
+
+
+def _native_fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots):
+    """`(наклоны, их float)` `_fact_slopes_of` и `_fact_floats`, посчитанные заказанным бэкендом W1 одним вызовом (FACT_SLOPES_NATIVE_V1, `cftuv_native.fact_slopes`): объект в
+    объект эталона, отказ - тот же `ParametricRefusal`. `None` - отвечает эталон: стадия PYTHON и колесо без `FACT_SLOPES_SCHEMA` по правилу, отказ порта по имени."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "FACT_SLOPES_SCHEMA", 0) != 1:
+        return None
+    done, answer = backend._attempt(ledger, backend.MATERIALIZE_W1, lambda native: native.fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots))
+    return answer if done else None
+
+
 class SlopeMemoV1:
     """Наклоны ОДНОЙ подготовки по полным входам их функций; живёт в `MaterializeMemoV1.parametric` и с ней (пикл её не несёт).
 
@@ -531,8 +583,7 @@ class _SlopeSource:
 
         memo = self.memo
         if memo is None:
-            found = _fact_slopes(frame_faces, cycles, layout, key_slope, rungs, budget)
-            return found, _fact_floats(found)
+            return _slopes_and_floats(frame_faces, cycles, layout, key_slope, rungs, budget)
         key, numbers = _fact_key(frame_faces, cycles, layout, key_slope, rungs)
         entry = memo.facts.get(key)
         if entry is not None:
@@ -541,8 +592,7 @@ class _SlopeSource:
             return ({(numbers[slot[0]], slot[1]): pair for slot, pair in canonical.items()},
                     {(f"region:{numbers[slot[0]]}", slot[1]): pair for slot, pair in floats.items()})
         self.misses += 1
-        found = _fact_slopes(frame_faces, cycles, layout, key_slope, rungs, budget)
-        floats = _fact_floats(found)
+        found, floats = _slopes_and_floats(frame_faces, cycles, layout, key_slope, rungs, budget)
         index = {number: position for position, number in enumerate(numbers)}
         canonical = {(index[slot[0]], slot[1]): pair for slot, pair in found.items()}
         canonical_floats = {(index[slot[0]], slot[1]): floats[(f"region:{slot[0]}", slot[1])] for slot in found}

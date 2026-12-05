@@ -39,6 +39,7 @@ mod domain_view;
 mod preview_model;
 mod splice;
 mod straight_uv;
+mod fact_slopes;
 mod unfold;
 mod view;
 
@@ -910,6 +911,35 @@ impl Session {
         })
     }
 
+    /// `parametric._fact_slopes_of` with `_fact_floats` (FACT_SLOPES_NATIVE_V1, see `fact_slopes.rs`): `(0, (found, floats))`, `(1, (kind, region, key))` of the
+    /// reference's refusal, or `(2, why the port declined)`.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_fact_slopes<'py>(
+        &self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        fans: &Bound<'py, PyAny>,
+        run_ids: &Bound<'py, PyAny>,
+        run_objects: &Bound<'py, PyAny>,
+        line_objects: &Bound<'py, PyAny>,
+        root_numbers: &Bound<'py, PyAny>,
+        runs: &Bound<'py, PyAny>,
+        lines: &Bound<'py, PyAny>,
+        roots: &Bound<'py, PyAny>,
+        cycles: &Bound<'py, PyAny>,
+        key_slope: &Bound<'py, PyAny>,
+        rungs: &Bound<'py, PyAny>,
+        zero: &Bound<'py, PyAny>,
+        zero_pair: &Bound<'py, PyAny>,
+    ) -> PyResult<(u8, Bound<'py, PyAny>)> {
+        let args = fact_slopes::FactArgs { regions, fans, run_ids, run_objects, line_objects, root_numbers, runs, lines, roots, cycles, key_slope, rungs, zero, zero_pair };
+        Ok(match self.hot.fact_slopes(py, &args)? {
+            Ok(Ok(found)) => (0, found.into_any()),
+            Ok(Err((kind, region, key))) => (1, (kind, region, key).into_pyobject(py)?.into_any()),
+            Err(why) => (2, PyString::new(py, &why).into_any()),
+        })
+    }
+
     /// Tables the W1 side keeps converted.
     fn w1_cache(&self) -> usize {
         self.w1.cache_size()
@@ -1071,6 +1101,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)?;
     // STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv` answers `uv_straighten.map_straight_uv` whole (the unknowns, the unfold, the numerators, the measures)
     module.add("STRAIGHT_UV_SCHEMA", 1)?;
+    // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
+    module.add("FACT_SLOPES_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

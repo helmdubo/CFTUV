@@ -115,6 +115,8 @@ SHAPE_FUNCTIONS = (
     ("materialize/uv_unfold.py", "_cross", "b7b975803f21555c697156fa20bf735df7c8939256489f84d5360c84c5cb145c"),
     ("materialize/uv_unfold.py", "_sign", "0f80227ecc3b93af1b9f11136d745c0a32edee12d865eccaed94076ccca4a9fb"),
     ("materialize/uv_unfold.py", "_doubled_area", "0850bb6fafda6d7bdd300956199963a4758aed0381b9d8b11d96fe4327ea1db6"),
+    # `fact_slopes.rs` (FACT_SLOPES_NATIVE_V1): the pure part of `_fact_slopes` after its roots (`_fact_floats` and `_float` are above; `exact_sqrt_sum.py` is pinned whole)
+    ("materialize/parametric.py", "_fact_slopes_of", "843d9ce1e3912d3af7e326dbfe4f7fcd7ccfa6aac0d067fc9df170faf6898073"),
 )
 
 #: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.
@@ -454,6 +456,51 @@ def straight_uv(mirror, constants, frame_faces, layout, canonical, rings, points
         raise pin.NativePortUnsupported(f"straight_uv: {found}")
     values, forms, counters = found
     return values, forms, counters
+
+
+def fact_slopes(mirror, frame_faces, cycles, layout, key_slope, rungs, roots):
+    """`parametric._fact_slopes_of(...)` with `_fact_floats` of its answer (FACT_SLOPES_NATIVE_V1, `fact_slopes.rs`): the same `(found, floats)` object for object,
+    or the reference's `ParametricRefusal`. The formulas are numbered here as the reference keys them: a run by its id, a line by its IDENTITY (`id(line)`: a copy
+    of a line is another formula), a root by `line.q` (`roots` - `parametric._fact_roots`, computed by the caller). An input the port does not carry is
+    `NativePortUnsupported` (nothing applied) and the reference answers."""
+
+    _begin(mirror)
+    from cftuv_envelope.materialize import parametric
+
+    regions, fans, run_ids, run_objects, line_objects, root_numbers = [], [], [], [], [], []
+    ids: dict = {}
+    run_index: dict = {}
+    line_index: dict = {}
+    root_index: dict = {}
+    runs, lines, root_values = [], [], []
+    for frame_face in frame_faces:
+        line, run = frame_face.line, frame_face.run
+        regions.append(layout.region_of(frame_face))
+        fans.append(bool(frame_face.is_fan))
+        run_ids.append(ids.setdefault(run.run_id, len(ids)))
+        number = run_index.get(id(run))
+        if number is None:
+            number = run_index[id(run)] = len(runs)
+            runs.append((run.covector[0], run.covector[1], run.inverse_length))
+        run_objects.append(number)
+        number = line_index.get(id(line))
+        if number is None:
+            number = line_index[id(line)] = len(lines)
+            lines.append((line.a, line.b))
+        line_objects.append(number)
+        number = root_index.get(line.q)
+        if number is None:
+            number = root_index[line.q] = len(root_values)
+            root_values.append(roots[line.q])
+        root_numbers.append(number)
+    status, found = mirror._session.hot_fact_slopes(
+        regions, fans, run_ids, run_objects, line_objects, root_numbers, runs, lines, root_values, cycles, key_slope, rungs, parametric._ZERO, parametric._ZERO_PAIR,
+    )
+    if status == 2:
+        raise pin.NativePortUnsupported(f"fact_slopes: {found}")
+    if status == 1:
+        raise parametric._identity_refusal(*found)
+    return found
 
 
 def surface_vertex_facts(mirror, plane, items, floats):
