@@ -39,13 +39,29 @@ needs_native = pytest.mark.skipif(
 ORACLE = (
     "python_model", "_domain_reason", "_partner_state", "_normal_sources", "_display_reach", "_trusted_reach", "_weld_conflicts", "_entries_of", "_scatter_last", "_vertex_windows",
 )
-ORACLE_DIGEST = "0c43c96b9d0ac9076d32fdec0a995b78030937fe698327dda2a6e3d5596ab005"
+ORACLE_DIGEST = "6f83e661fdc4ea077a59693b097e268c85d0381497c0bd77505696bd74ddfc11"
+
+
+_PIN: list = []
+
+
+def _reads(module, name: str) -> str:
+    """What `name` reads from its module (`cftuv_native.pin.definition_reads`, MIRRORED_READS_V1; the pin loaded without the extension)."""
+
+    import importlib.util
+
+    if not _PIN:
+        spec = importlib.util.spec_from_file_location("_cftuv_native_pin_reads", ROOT / "native" / "cftuv-python" / "python" / "cftuv_native" / "pin.py")
+        found = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(found)
+        _PIN.append(found)
+    return _PIN[0].definition_reads(module, name)
 
 
 def _oracle_digest() -> str:
     digest = hashlib.sha256()
     for name in ORACLE:
-        digest.update(inspect.getsource(getattr(pm, name)).replace("\r\n", "\n").encode("utf-8"))
+        digest.update((inspect.getsource(getattr(pm, name)).replace("\r\n", "\n") + _reads(pm, name)).encode("utf-8"))
     return digest.hexdigest()
 
 

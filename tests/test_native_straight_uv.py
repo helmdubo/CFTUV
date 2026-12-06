@@ -189,6 +189,45 @@ def test_an_input_the_port_does_not_carry_is_declined_and_the_reference_answers(
     assert not ledger.record().materialize_fallbacks, ledger.record().materialize_fallbacks
 
 
+def _renamed(value, old: str, new: str):
+    """`value` with the str `old` renamed `new` wherever a list, tuple, frozenset or dict holds it (keys and items; every other object kept as it is)."""
+
+    if type(value) is str:
+        return new if value == old else value
+    if type(value) in (tuple, list, frozenset):
+        return type(value)(_renamed(item, old, new) for item in value)
+    if type(value) is dict:
+        return {_renamed(key, old, new): _renamed(item, old, new) for key, item in value.items()}
+    return value
+
+
+#: A vertex key UTF-8 cannot encode: a lone surrogate.
+UNENCODABLE = "v\udc80x"
+
+
+@needs_native
+def test_a_vertex_key_utf8_cannot_encode_is_declined_by_name(approved, monkeypatch):
+    """The review of COLD-3: a vertex key UTF-8 cannot encode (a lone surrogate), renamed in every table, is an input the port does not carry - declined by
+    name (`materialize_hot.rs::utf8`, shared by `straight_uv`, `fact_slopes`, the silhouette and the assembly), not a `UnicodeEncodeError` - and the
+    reference answers."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import uv_straighten
+
+    arguments, _reference, _native = _compared(monkeypatch)[0]
+    monkeypatch.undo()
+    old = next(iter(arguments[4]))
+    renamed = arguments[:2] + tuple(_renamed(item, old, UNENCODABLE) for item in arguments[2:8]) + arguments[8:]
+    assert UNENCODABLE in renamed[4] and UNENCODABLE in renamed[7]
+    with pytest.raises(cftuv_native.NativePortUnsupported, match="UTF-8"):
+        cftuv_native.straight_uv(*renamed)
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        found = uv_straighten.map_straight_uv(*renamed)
+    assert canon(found) == canon(uv_straighten._straight_uv(*renamed))
+    fallbacks = ledger.record().materialize_fallbacks
+    assert any(item[0] == "NATIVE_PORT_UNSUPPORTED" and "UTF-8" in item[-1] for item in fallbacks), fallbacks
+
+
 @needs_native
 def test_an_older_wheel_and_the_python_stage_take_the_reference_by_rule(approved, monkeypatch):
     from cftuv_envelope import backend

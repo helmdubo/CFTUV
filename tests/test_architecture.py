@@ -2308,19 +2308,23 @@ def _shim_literal(file: str, name: str):
     raise AssertionError(f"{file} has no literal {name}")
 
 
+_DIGEST_PIN: list = []
+
+
 def _live_source_digest(file: str, qualified: str):
-    import hashlib
+    """The shims' digest of a mirrored function: its source and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
+
     import importlib
-    import inspect
 
     if str(KERNEL_SOURCE) not in sys.path:
         sys.path.insert(0, str(KERNEL_SOURCE))
+    if not _DIGEST_PIN:
+        _DIGEST_PIN.append(_load_native_pin())
     found = importlib.import_module("cftuv_envelope." + file[:-3].replace("/", "."))
     try:
         for part in qualified.split("."):
             found = getattr(found, part)
-        found = found.fget if isinstance(found, property) else found
-        return hashlib.sha256(inspect.getsource(found).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        return _DIGEST_PIN[0].mirrored_digest(found)
     except (AttributeError, OSError, TypeError):
         return None
 

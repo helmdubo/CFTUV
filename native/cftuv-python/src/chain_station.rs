@@ -101,7 +101,8 @@ fn utf8<'a>(py: Python<'_>, object: &Bound<'_, PyAny>) -> Read<&'a [u8]> {
     // SAFETY: an exact `str`; its UTF-8 buffer lives as long as the string, which the snapshot (held by the caller for the whole call) keeps alive.
     let data = unsafe { ffi::PyUnicode_AsUTF8AndSize(object.as_ptr(), &mut size) };
     if data.is_null() {
-        return Err(Fail::Py(PyErr::fetch(py)));
+        // a str UTF-8 cannot encode (a lone surrogate) is an input the port does not carry: declined by name, the reference answers
+        return shape(format!("an id value is not UTF-8 encodable: {}", PyErr::fetch(py)));
     }
     // SAFETY: borrowed from a live immutable string for the lifetime of the call.
     Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) })

@@ -25,8 +25,6 @@ ORACLE (`MaterializationRefusal`, `ExactCanonicalizationWorkBudgetExhausted`) le
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import inspect
 from collections import Counter
 from fractions import Fraction
 from time import perf_counter_ns
@@ -49,9 +47,9 @@ TABLE_NAMES = ("node_vertex_ids", "joins", "frame_of_run")
 
 #: `(file, function, sha256 of its source)`: the functions of files too shared to pin whole (`stations.py`) that the Rust code mirrors. `native_status` does not see them; the binding does.
 SHAPE_FUNCTIONS = (
-    ("materialize/stations.py", "station_of", "c86c90a836635a7138771b59d3bbb0169c7547d9ea1c1ee658e7da20a7e8aae5"),
-    ("materialize/stations.py", "transverse_root", "95b6f4bc07b11729758f79a453b36d7e3dca91264f119c3dabfbf4c445cbc395"),
-    ("materialize/stations.py", "transverse_of", "c4e0d7b6b7e3145efc963e86c45daab0489441caa0560fc5bf18e06ed0dd653c"),
+    ("materialize/stations.py", "station_of", "68900847571a0606cf294d4af465d36fdc8d16185e1e1bc75d8e372423fdf7b3"),
+    ("materialize/stations.py", "transverse_root", "023bd18fb6d90b2b3a361a98622bdbd7db96318b1e70de47bc64854286bb601f"),
+    ("materialize/stations.py", "transverse_of", "84452717ce01ee19774ae8c2048e0311bd1b653eb200bb2870efc8ea8d24a7d3"),
     ("materialize/stations.py", "ChainStationTableV1.join_station", "74ac842508c9c1bd457472e3bd81356201a599d7fb1b48b00a5b2d920fb95e59"),
     ("materialize/stations.py", "ChainStationTableV1.cut_join_station", "3f945e2850f612b9990cc76a1fa698b1712c2ac8213e599d04af72d76f0fcc17"),
 )
@@ -64,9 +62,9 @@ def _names(cls) -> tuple:
 
 
 def source_digest(function) -> str:
-    """sha256 of the source text of `function` (CRLF turned into LF): the shape of a function the pin does not hold whole."""
+    """The digest of a mirrored function (a property is its getter): its source (CRLF as LF) and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
 
-    return hashlib.sha256(inspect.getsource(function).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return pin.mirrored_digest(function)
 
 
 def _resolve(module, qualified: str):
@@ -361,7 +359,7 @@ def chord_stations(mirror, frame_faces, lists, layout, table, budget, tally, cho
     raise cost.NativeMirrorError(f"the native W1 stations answered the outcome code {status}")
 
 #: `assemble.edge_kind` (a file the W1 pin does not hold): the law `seam_edges` reads, checked by the digest of its source once per process.
-EDGE_KIND_DIGEST = "aeba298fa369fad48d44bf4fa9937878fd0ce1c4fc9c7994ffc7db54ae3a700b"
+EDGE_KIND_DIGEST = "d2a792cbfa34bc3459d0be01212270ebb27679ce4eec72aca27c995b4c35759e"
 _EDGE_KIND_CHECKED: list = []
 
 
@@ -649,12 +647,15 @@ def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_
 class _LazySlope:
     """The exact slope of a lifted position in the positions memory of a certificate the native road answered: `parametric._plane_slope(plane, slope)` (`triangle` None)
     or `parametric._triangle_slope(triangle, slope, scale)`, a triple computed by the oracle's own function when first read. No reader of the memory reads it today
-    (the exact mode, the only reader of the exact values, has no memory); the entry is there so the memory holds what the oracle's would."""
+    (the exact mode, the only reader of the exact values, has no memory); the entry is there so the memory holds what the oracle's would. It keeps only what its
+    function reads: a triangle's slope does not keep the plane (a memory of `MEMO_POSITION_LIMIT` entries would keep a whole `BoundSurfaceLiftV1` alive), a plane's
+    slope does not keep the scale."""
 
     __slots__ = ("_arguments", "_values")
 
     def __init__(self, plane, triangle, slope, scale) -> None:
-        self._arguments, self._values = (plane, triangle, slope, scale), None
+        self._arguments = (plane, None, slope, None) if triangle is None else (None, triangle, slope, scale)
+        self._values = None
 
     def _get(self) -> tuple:
         if self._values is None:

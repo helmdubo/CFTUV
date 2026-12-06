@@ -55,14 +55,30 @@ ORACLE = (
     (structure_module, ("StructureSignatureV1", "_ring", "_chain_edges", "_part_digest", "batch_structure")),
     (readers_module, ("_oracle", "batch_readers")),
 )
-ORACLE_DIGEST = "e72697311d31de7fcd354a6b2029b2e5883fd6467d907b3ecde89a2553682065"
+ORACLE_DIGEST = "75993dcd502aac8680745feb856b3bf92dd3d421a30494a6f0c9777157be20e0"
+
+
+_PIN: list = []
+
+
+def _reads(module, name: str) -> str:
+    """What `name` reads from its module (`cftuv_native.pin.definition_reads`, MIRRORED_READS_V1; the pin loaded without the extension)."""
+
+    import importlib.util
+
+    if not _PIN:
+        spec = importlib.util.spec_from_file_location("_cftuv_native_pin_reads", ROOT / "native" / "cftuv-python" / "python" / "cftuv_native" / "pin.py")
+        found = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(found)
+        _PIN.append(found)
+    return _PIN[0].definition_reads(module, name)
 
 
 def _oracle_digest() -> str:
     digest = hashlib.sha256()
     for module, names in ORACLE:
         for name in names:
-            digest.update(inspect.getsource(getattr(module, name)).replace("\r\n", "\n").encode("utf-8"))
+            digest.update((inspect.getsource(getattr(module, name)).replace("\r\n", "\n") + _reads(module, name)).encode("utf-8"))
     digest.update(repr((structure_module._SEPARATOR, structure_module._RECORD, CUT_RIGHT_COPY_MARK, GEOMETRY_BATCH_SCHEMA_V1)).encode("utf-8"))
     return digest.hexdigest()
 

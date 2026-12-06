@@ -513,6 +513,25 @@ def test_a_surface_certificate_leaves_the_slope_memory_as_the_oracles_loop_does(
 
 
 @needs_native
+def test_a_lazy_slope_keeps_only_what_its_function_reads(monkeypatch):
+    """The review of COLD-3: an entry of the positions memory a native certificate replays keeps only what its function reads - a triangle's slope not the
+    plane (a memory of `MEMO_POSITION_LIMIT` entries would keep a whole `BoundSurfaceLiftV1` alive), a plane's slope not the scale; it reads the same values."""
+
+    from cftuv_envelope.materialize import parametric
+    from cftuv_native import materialize_w1_op as op
+
+    calls = []
+    monkeypatch.setattr(parametric, "_triangle_slope", lambda *arguments: calls.append(("triangle", arguments)) or (1, 2, 3))
+    monkeypatch.setattr(parametric, "_plane_slope", lambda *arguments: calls.append(("plane", arguments)) or (4, 5, 6))
+    plane, triangle, slope, scale = object(), object(), object(), object()
+    on_triangle, on_plane = op._LazySlope(plane, triangle, slope, scale), op._LazySlope(plane, None, slope, scale)
+    assert all(item is not plane for item in on_triangle._arguments) and all(item is not scale for item in on_plane._arguments)
+    assert tuple(on_triangle) == (1, 2, 3) and tuple(on_plane) == (4, 5, 6)
+    assert calls == [("triangle", (triangle, slope, scale)), ("plane", (plane, slope))]
+    assert on_triangle._arguments is None and on_plane._arguments is None
+
+
+@needs_native
 @pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_SURFACE_MEMO_V1")
 def test_a_native_certificate_gives_the_same_memo_labels_under_both_backends(approved, monkeypatch):
     """CERTIFICATE_FLAT_NATIVE_V1 and CERTIFICATE_SURFACE_MEMO_V1 end to end: the certificates of one preparation of a domain with the slope memory on

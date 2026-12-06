@@ -234,6 +234,29 @@ def test_an_input_the_port_does_not_carry_is_declined_and_the_reference_answers(
 
 
 @needs_native
+def test_a_vertex_key_utf8_cannot_encode_is_declined_by_name(approved, captured):
+    """The review of COLD-3: a vertex key UTF-8 cannot encode (a lone surrogate) with a slope, in the cycles, the key slopes and the rungs, is declined by name (the shared
+    `materialize_hot.rs::utf8`), not a `UnicodeEncodeError`, and the reference answers."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import parametric
+    from test_native_straight_uv import UNENCODABLE, _renamed
+
+    arguments = next(item[0] for item in captured if any(value is not None for value in item[0][3].values()))
+    frame_faces, cycles, layout, key_slope, rungs, roots = arguments
+    old = next(key for key, value in key_slope.items() if value is not None)
+    cycles, key_slope, rungs = (_renamed(item, old, UNENCODABLE) for item in (cycles, key_slope, rungs))
+    assert key_slope[UNENCODABLE] is not None and any(key == UNENCODABLE for cycle in cycles for key, _point in cycle)
+    with pytest.raises(cftuv_native.NativePortUnsupported, match="UTF-8"):
+        cftuv_native.fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots)
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        found = parametric._slopes_and_floats(frame_faces, cycles, layout, key_slope, rungs, None)
+    _same(_outcome(_reference, frame_faces, cycles, layout, key_slope, rungs, roots), ("ok", found))
+    fallbacks = ledger.record().materialize_fallbacks
+    assert any(item[0] == "NATIVE_PORT_UNSUPPORTED" and "UTF-8" in item[-1] for item in fallbacks), fallbacks
+
+
+@needs_native
 def test_an_older_wheel_and_the_python_stage_take_the_reference_by_rule(approved, captured, monkeypatch):
     from cftuv_envelope import backend
     from cftuv_envelope.materialize import parametric
