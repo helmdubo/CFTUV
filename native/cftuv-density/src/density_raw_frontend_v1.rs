@@ -260,7 +260,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         };
         let fan = self
             .laws
-            .principal_ideal(m, incoming, outgoing, turn, count)?;
+            .principal_ideal(m, incoming, outgoing, turn, count, Some(&witness))?;
         drop(principal);
         let feasible = span(profile::IDEAL_COUNT_FEASIBLE);
         if self
@@ -390,6 +390,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
     fn compute(&mut self, raw: &RawDensitySpecInputV1) -> Result<RawDensitySpecResultV1> {
         let _compute = span(profile::COMPUTE);
         self.canonical_fans.clear();
+        self.laws.clear_fan_memos();
         raw.validate()
             .map_err(|e| Failure::Raw(RawLawsFailureV1::Contract(e)))?;
         let q = raw.selection.q;

@@ -82,6 +82,17 @@ pub struct OwnedFanGeometryV1 {
 }
 type VectorKey = [usize; 2];
 type PairKey = [usize; 4];
+/// FAN_MATH_MEMO_PER_METRIC_V1: the caches of [`OwnedDensityLawsV1`] that read only the arena, the dual Gram and the owner
+/// orientation (dual dots and their rows, oriented crosses, subturn answers per `q`), carried from one short-lived laws of a metric to
+/// the next ([`OwnedDensityLawsV1::with_memo`], [`OwnedDensityLawsV1::into_memo`]). Its keys are arena node identities, so it lives
+/// no longer than the arena's nodes and only with laws of the same dual Gram, owner orientation and expansion limits.
+#[derive(Default)]
+pub struct MetricMemoV1 {
+    dots: FxHashMap<PairKey, OwnedExprV1>,
+    dot_rows: FxHashMap<VectorKey, [OwnedExprV1; 2]>,
+    crosses: FxHashMap<PairKey, OwnedExprV1>,
+    subturns: FxHashMap<(PairKey, usize), bool>,
+}
 pub struct OwnedDensityLawsV1<'c, 'g> {
     c: &'c mut ConstructorV1<'g>,
     values: AngleValueRegistryV1,
@@ -147,6 +158,30 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
             envelopes: FxHashMap::default(),
             shell_outcomes: Vec::new(),
         })
+    }
+    /// [`Self::new`] resuming the metric caches of an earlier laws of the same arena, dual Gram, owner orientation and limits.
+    pub fn with_memo(
+        c: &'c mut ConstructorV1<'g>,
+        input: OwnedFanGeometryV1,
+        values: AngleValueRegistryV1,
+        limits: ExpandLimits,
+        memo: MetricMemoV1,
+    ) -> LawsResultV1<Self> {
+        let mut laws = Self::new(c, input, values, limits)?;
+        laws.dots = memo.dots;
+        laws.dot_rows = memo.dot_rows;
+        laws.crosses = memo.crosses;
+        laws.subturns = memo.subturns;
+        Ok(laws)
+    }
+    /// The metric caches, for the next laws of this metric ([`Self::with_memo`]).
+    pub fn into_memo(self) -> MetricMemoV1 {
+        MetricMemoV1 {
+            dots: self.dots,
+            dot_rows: self.dot_rows,
+            crosses: self.crosses,
+            subturns: self.subturns,
+        }
     }
     pub fn constructor(&self) -> &ConstructorV1<'g> {
         self.c

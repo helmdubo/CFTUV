@@ -299,6 +299,144 @@ fn raw_turn_witness_keeps_owner_orientation_independent_of_dual_dot_sign() {
         }
     }
 }
+/// PRINCIPAL_IDEAL_KNOWN_WITNESS_V1: the witness of the supports is the witness of their unit covectors, so the principal ideal
+/// made with the caller's witness is the ideal made with its own, node for node, and a turn the supports do not realize is refused
+/// by the same name on both.
+#[test]
+fn the_principal_ideal_with_the_known_witness_is_the_ideal_with_its_own() {
+    // SPD Gram matrices [g00, g01, g11] with their exact inverses
+    let metrics = [
+        ([q(1, 1), q(0, 1), q(1, 1)], [q(1, 1), q(0, 1), q(1, 1)]),
+        ([q(2, 1), q(1, 2), q(1, 1)], [q(4, 7), q(-2, 7), q(8, 7)]),
+        ([q(3, 1), q(1, 1), q(2, 1)], [q(2, 5), q(-1, 5), q(3, 5)]),
+        ([q(5, 1), q(-2, 1), q(1, 1)], [q(1, 1), q(2, 1), q(5, 1)]),
+        ([q(1, 1), q(1, 3), q(1, 1)], [q(9, 8), q(-3, 8), q(9, 8)]),
+        ([q(2, 1), q(0, 1), q(3, 1)], [q(1, 2), q(0, 1), q(1, 3)]),
+    ];
+    let ends = [(1, 0), (0, 1), (1, 1), (2, 1), (-1, 2), (3, -1), (1, -3), (-2, -1)];
+    let mut realized = 0;
+    let mut refused = 0;
+    for (gram, inverse) in &metrics {
+        for owner in [-1, 1] {
+            let mut graph = Expressions::new();
+            let mut c = ConstructorV1::new(&mut graph);
+            let mut laws = RawDensityLawsV1::new(&mut c, limits());
+            for &(ax, ay) in &ends {
+                for &(bx, by) in &ends {
+                    let mut input = raw(false, owner);
+                    input.metric.gram = gram.clone();
+                    input.metric.inverse_gram = inverse.clone();
+                    input.incoming.end = p(ax, ay);
+                    input.outgoing.end = p(bx, by);
+                    let Ok(produced) = laws.raw_geometry(&input, true) else { continue };
+                    let m = &produced.metric;
+                    let incoming = laws.covector(m, &produced.incoming).unwrap();
+                    let outgoing = laws.covector(m, &produced.outgoing).unwrap();
+                    let left = laws.unit_covector(m, &incoming).unwrap();
+                    let right = laws.unit_covector(m, &outgoing).unwrap();
+                    for turn in [-1, 1] {
+                        let known = laws.turn_witness(m, &incoming, &outgoing, turn);
+                        let own = laws.turn_witness(m, &left, &right, turn);
+                        match (&known, &own) {
+                            (Ok(a), Ok(b)) => assert_eq!(a, b),
+                            (
+                                Err(RawLawsFailureV1::Geometry(RawGeometryRefusalV1::OrderedSupportsDoNotRealizeTurn)),
+                                Err(RawLawsFailureV1::Geometry(RawGeometryRefusalV1::OrderedSupportsDoNotRealizeTurn)),
+                            ) => {
+                                refused += 1;
+                                continue;
+                            }
+                            other => panic!("the witnesses differ: {other:?}"),
+                        }
+                        let known = known.unwrap();
+                        realized += 1;
+                        for count in 0..=3 {
+                            let mine = laws.principal_ideal(m, &incoming, &outgoing, turn, count, None);
+                            let given = laws.principal_ideal(m, &incoming, &outgoing, turn, count, Some(&known));
+                            match (mine, given) {
+                                (Ok(mine), Ok(given)) => {
+                                    let nodes = |ideal: &[[cftuv_density::density_construct_v1::OwnedExprV1; 2]]| {
+                                        ideal
+                                            .iter()
+                                            .map(|v| [v[0].interned_identity(), v[1].interned_identity()])
+                                            .collect::<Vec<_>>()
+                                    };
+                                    assert_eq!(nodes(&mine), nodes(&given), "count {count}");
+                                }
+                                (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
+                                other => panic!("the ideals differ: {other:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(realized > 100 && refused > 100, "{realized} realized, {refused} refused");
+}
+/// FAN_MATH_MEMO_PER_METRIC_V1: subturn answers of laws that carry each metric's caches from call to call (metrics interleaved, every
+/// question asked twice) are the answers of laws whose caches are cleared before every call.
+#[test]
+fn fan_laws_carrying_the_metric_caches_answer_as_fresh_laws() {
+    let metrics = [
+        ([q(1, 1), q(0, 1), q(1, 1)], [q(1, 1), q(0, 1), q(1, 1)]),
+        ([q(2, 1), q(1, 2), q(1, 1)], [q(4, 7), q(-2, 7), q(8, 7)]),
+        ([q(3, 1), q(1, 1), q(2, 1)], [q(2, 5), q(-1, 5), q(3, 5)]),
+    ];
+    let ends = [(1, 0), (0, 1), (1, 1), (-1, 2), (3, -1), (-2, -1)];
+    let answers = |clear: bool| {
+        let mut graph = Expressions::new();
+        let mut c = ConstructorV1::new(&mut graph);
+        let mut laws = RawDensityLawsV1::new(&mut c, limits());
+        let mut sets = vec![];
+        for (index, (gram, inverse)) in metrics.iter().enumerate() {
+            let owner = if index % 2 == 0 { 1 } else { -1 };
+            let mut vectors = vec![];
+            let mut metric = None;
+            for &(x, y) in &ends {
+                let mut input = raw(false, owner);
+                input.metric.gram = gram.clone();
+                input.metric.inverse_gram = inverse.clone();
+                input.incoming.end = p(x, y);
+                let Ok(produced) = laws.raw_geometry(&input, true) else { continue };
+                let covector = laws.covector(&produced.metric, &produced.incoming).unwrap();
+                vectors.push(laws.unit_covector(&produced.metric, &covector).unwrap());
+                metric = Some(produced.metric);
+            }
+            assert!(vectors.len() >= 4);
+            sets.push((metric.unwrap(), vectors));
+        }
+        let mut out = vec![];
+        for pass in 0..2 {
+            for qv in 2..=6 {
+                for (m, vectors) in &sets {
+                    let n = vectors.len();
+                    for a in 0..n {
+                        for b in 0..n {
+                            let (a, b) = if pass == 0 { (a, b) } else { (n - 1 - a, n - 1 - b) };
+                            if clear {
+                                laws.clear_fan_memos();
+                            }
+                            let inside = laws.subturn(m, &vectors[a], &vectors[b], qv).map_err(|e| format!("{e:?}"));
+                            if clear {
+                                laws.clear_fan_memos();
+                            }
+                            let boundary =
+                                laws.subturn_boundary(m, &vectors[a], &vectors[b], qv).map_err(|e| format!("{e:?}"));
+                            out.push((pass, qv, a, b, inside, boundary));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+    let carried = answers(false);
+    let fresh = answers(true);
+    assert_eq!(carried, fresh);
+    assert!(carried.iter().any(|row| row.4 == Ok(true)) && carried.iter().any(|row| row.4 == Ok(false)));
+    assert!(carried.iter().any(|row| row.5 == Ok(true)));
+}
 #[test]
 #[ignore = "Requires CFTUV_RAW_LAWS_ORACLE_PYTHON, CFTUV_RAW_LAWS_REPLAY, CFTUV_RAW_LAWS_RECEIPT; optional CFTUV_RAW_LAWS_CORPUS"]
 fn actual_python_fresh_raw_geometry_value_wires_turn_count_and_named_failures() {

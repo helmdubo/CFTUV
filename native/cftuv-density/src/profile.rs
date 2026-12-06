@@ -42,8 +42,10 @@ pub const LAWS_LOCAL_CANDIDATE: usize = 35;
 pub const LAWS_OBJECTIVE: usize = 36;
 pub const LAWS_EDGE: usize = 37;
 pub const LAWS_COMPARE: usize = 38;
+pub const FAN_MATH: usize = 39;
+pub const FAN_MATH_SETUP: usize = 40;
 
-pub const NAMES: [&str; 39] = [
+pub const NAMES: [&str; 41] = [
     "COMPUTE",
     "RAW_GEOMETRY",
     "TURN_WITNESS",
@@ -83,6 +85,8 @@ pub const NAMES: [&str; 39] = [
     "LAWS_OBJECTIVE",
     "LAWS_EDGE",
     "LAWS_COMPARE",
+    "FAN_MATH",
+    "FAN_MATH_SETUP",
 ];
 
 #[cfg(feature = "profile")]
