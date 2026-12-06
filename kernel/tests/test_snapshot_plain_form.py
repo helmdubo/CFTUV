@@ -90,6 +90,9 @@ def test_a_parent_side_preparation_of_a_handle_is_the_preparation_of_the_plain_s
     from cftuv_envelope.wavefront import prepare_conveyor
 
     lazy, snapshot, request = handle
+    # the first preparation of a process fills the process caches and spends more exact work (`work_budget`, the budgets of the regions) than any later
+    # one: the two compared preparations both come after it
+    prepare_conveyor(snapshot, request)
     of_plain = prepare_conveyor(snapshot, request)
     of_handle = prepare_conveyor(lazy, request)
     assert of_plain.outcome.value == of_handle.outcome.value == "EXACT", (of_plain.detail, of_handle.detail)

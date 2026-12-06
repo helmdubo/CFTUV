@@ -223,6 +223,8 @@ def test_a_parent_side_preparation_of_a_snapshot_of_bytes_is_the_plain_snapshots
 
     _snapshot, request, blob = _patch10()
     for backend in ("PYTHON", "NATIVE"):
+        # the first preparation of a process fills the process caches and spends more exact work than any later one: both compared ones come after it
+        prepare_for_production_recorded(cftuv_native.graph_unpack(blob), request, backend=backend)
         of_plain, plain_record = prepare_for_production_recorded(cftuv_native.graph_unpack(blob), request, backend=backend)
         of_lazy, lazy_record = prepare_for_production_recorded(handle.lazy_snapshot(blob), request, backend=backend)
         assert of_plain.outcome.value == of_lazy.outcome.value == "EXACT", (backend, of_plain.detail, of_lazy.detail)
