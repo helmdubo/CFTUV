@@ -75,8 +75,7 @@ EFFECTIVE_ALPHA = "effective_alpha"
 #: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`). `STATION_RADICALS` (STATION_RADICALS_NATIVE_V1): радикалы таблицы станций под заказом W1 - свой счёт вызовов, откаты в откатах W1.
 MATERIALIZE_W1 = "materialize_w1"
 STATION_RADICALS = "station_radicals"
-#: SHAPED_TAIL_DECLINE_TRACED_V1: ключ откатов слитого хвоста `_assemble` (`materialize.domain._native_tail`). Отказ хвоста - не вызов эталона W1 (стадии считают
-#: и записывают себя сами), поэтому он пишется только в откаты, под своим ключом (`note_decline`), и виден в откатах W1 записи; счёт вызовов W1 он не трогает.
+#: SHAPED_TAIL_DECLINE_TRACED_V1: ключ откатов слитого хвоста `_assemble` (`materialize.domain._native_tail`): его отказ - не вызов эталона W1 (стадии пишут себя сами), он только в откатах W1 записи (`note_decline`).
 SHAPED_TAIL = "materialize_w1.shaped_tail"
 #: Седьмая целая операция: проверка снапшота анализа (`validation_snapshot.validate_analysis_snapshot` и `reference.validation.validate_reference_geometry_payload`), чисто или отказ.
 SNAPSHOT_CHECK = "snapshot_check"
@@ -804,30 +803,22 @@ class BackendLedgerV1:
 
     def note_python(self, operation: str, outcome: BackendOutcomeV1, detail: str = "") -> None:
         self.python[operation] = self.python.get(operation, 0) + 1
-        slot = self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])
-        slot[0] += 1
+        self.note_decline(operation, outcome, detail)
 
     def note_decline(self, operation: str, outcome: BackendOutcomeV1, detail: str = "") -> None:
-        """Отказ пути, который заменяет несколько вызовов (`SHAPED_TAIL`): назван в откатах, а вызовы - свои у стадий, которые ответили вместо него."""
-
-        slot = self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])
-        slot[0] += 1
+        """Исход, названный в откатах без счёта вызовов: отказ `SHAPED_TAIL` (его вызовы - свои у стадий, ответивших вместо него), общая часть `note_python` и `note_refusal`."""
+        self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])[0] += 1
 
     def note_refusal(self, operation: str, outcome: BackendOutcomeV1, detail: str) -> None:
         """Отказ домена: считал не эталон и не порт, а домен отказан именем (`NATIVE_DIVISION_DIVERGED`, `NATIVE_PARTIAL_EFFECTS_REFUSED`)."""
 
-        slot = self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])
-        slot[0] += 1
+        self.note_decline(operation, outcome, detail)
         if self.refusal is None:
             self.refusal = (outcome.value, f"{operation}: {detail}"[:DETAIL_LIMIT])
 
     def record(self) -> BackendRecordV1:
         def fallbacks(operations: tuple) -> tuple:
-            return tuple(
-                (outcome, operation, slot[0], slot[1])
-                for (outcome, operation), slot in sorted(self.fallbacks.items())
-                if operation in operations
-            )
+            return tuple((outcome, operation, slot[0], slot[1]) for (outcome, operation), slot in sorted(self.fallbacks.items()) if operation in operations)
 
         return BackendRecordV1(
             self.requested,
