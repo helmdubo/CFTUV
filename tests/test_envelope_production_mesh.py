@@ -808,6 +808,43 @@ def test_the_object_is_a_child_in_the_collection_of_its_source(fake_bpy, row_res
     assert len(collection.linked) == 1 and fake_bpy.context.scene.linked == []
 
 
+def test_the_button_writes_the_same_mesh_without_the_receipt_digest(fake_bpy, row_results):
+    """MESH_DIGEST_OFF_BUTTON_V1: кнопка пишет `digest=False` - меш и квитанция те же, кроме пустого `mesh_digest` (его в продукте никто не читает)."""
+
+    import ast
+    from dataclasses import replace
+
+    source = _source(fake_bpy)
+    full = write_decal_object(source, row_results, offset=0.02, material_name="M")
+    mesh_digest = mesh_content_digest(fake_bpy.data.objects.get(full.object_name).data)
+    lean = write_decal_object(source, row_results, offset=0.02, material_name="M", digest=False)
+
+    assert lean.mesh_digest == "" and full.mesh_digest == mesh_digest
+    assert mesh_content_digest(fake_bpy.data.objects.get(lean.object_name).data) == mesh_digest
+    assert replace(lean, mesh_digest=full.mesh_digest, replaced=False, material_created=True) == full  # вторая запись того же объекта: замена, материал создан первой
+    operator = ast.parse((Path(__file__).resolve().parents[1] / "cftuv" / "envelope_production_operator.py").read_text(encoding="utf-8"))
+    writes = [node for node in ast.walk(operator) if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "write_decal_object"]
+    assert writes and all(any(item.arg == "digest" and getattr(item.value, "value", None) is False for item in node.keywords) for node in writes)
+
+
+def test_no_probe_compares_the_receipt_digest_the_button_leaves_empty():
+    """MESH_DIGEST_OFF_BUTTON_V1: отпечаток меша кнопки зонды считают сами (`mesh_content_digest` меша в Blender); пустой `receipt.mesh_digest` не сравнивается и не пишется как ответ."""
+
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    readers = [
+        f"{path.relative_to(root)}:{node.lineno}"
+        for folder in ("tools", "artifacts")
+        for path in (root / folder).rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and node.attr == "mesh_digest" and isinstance(node.value, ast.Name) and node.value.id == "receipt"
+    ]
+    assert readers == []
+    compare = ast.parse((root / "artifacts" / "production_sweep" / "compare_probe.py").read_text(encoding="utf-8"))
+    keys = next(node.value for node in compare.body if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "ANSWER_RECEIPT_KEYS")
+    assert "mesh_digest" not in ast.literal_eval(keys)
+
 def test_a_rebuild_is_idempotent_one_object_one_mesh_one_material(fake_bpy, row_results):
     source = _source(fake_bpy)
     first = write_decal_object(source, row_results, offset=0.02, material_name="M")

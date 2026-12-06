@@ -365,6 +365,28 @@ def _policy_constants(backend=DEFAULT_KERNEL_BACKEND, skeleton_backend=None, emb
     )
 
 
+#: Голова ключа текста политик в памяти прогона (CONTENT_KEY_POLICY_ONCE_PER_RUN_V1): ключи общих записей - тройки `(ревизия, id, ранг)`, этот - шестёрка с ней первой.
+_POLICY_MEMO = "content-key-policy-constants"
+
+
+def _policy_text(encoder, backend, skeleton_backend, embedding_backend, density_backend) -> str:
+    """Текст `_policy_constants` для ключа: с памятью прогона (`encoder.memo`) - один раз на прогон, а не на домен (CONTENT_KEY_POLICY_ONCE_PER_RUN_V1).
+
+    Политики хоста, схемы и идентичность исполнения (отпечатки кода, порядки стадий из среды, сборка расширения) за прогон не меняются, а их сборка
+    и запись стоили ~0.22 мс на домен (`cover.008`: 1053 домена, ~0.23 с главного потока, который в это время делит GIL с потоками воркеров пула).
+    Текст зависит только от них и от ревизии кодировщика (`_string` пишет её меткой), поэтому ключ памяти - они и ревизия; ключ содержимого тот же побитово.
+    """
+
+    memo = encoder.memo
+    if memo is None:
+        return encoder.encode(_policy_constants(backend, skeleton_backend, embedding_backend, density_backend=density_backend))
+    key = (_POLICY_MEMO, encoder.revision, backend, skeleton_backend, embedding_backend, density_backend)
+    text = memo.get(key)
+    if text is None:
+        text = memo[key] = encoder.encode(_policy_constants(backend, skeleton_backend, embedding_backend, density_backend=density_backend))
+    return text
+
+
 def _request_policy_signature(density, budget) -> tuple:
     """Подпись политики запроса: ровно то, что `envelope_angular_policy` строит из плотности и допуска.
 
@@ -413,7 +435,7 @@ def domain_content_key(export, selected_edge_ids, band_key=None, backend=DEFAULT
     from .envelope_request_policy import normalize_envelope_fan_density
 
     encoder = _Encoder(export.source_revision_value, _patch_ranks(export), memo)
-    parts = [CONTENT_KEY_SCHEMA, encoder.encode(_policy_constants(backend, skeleton_backend, embedding_backend, density_backend=density_backend))]
+    parts = [CONTENT_KEY_SCHEMA, _policy_text(encoder, backend, skeleton_backend, embedding_backend, density_backend)]
     for name in _fields(type(export)):
         if name in EXCLUDED_FIELDS:
             continue

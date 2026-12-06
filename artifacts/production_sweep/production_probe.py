@@ -247,7 +247,7 @@ def _run_stats() -> dict:
         if receipt is None
         else {
             "arrays_digest": receipt.arrays_digest,
-            "mesh_digest": receipt.mesh_digest,
+            # `mesh_digest` квитанции пуст у кнопки (MESH_DIGEST_OFF_BUTTON_V1): отпечаток меша - `object.mesh_digest`, его считает сам зонд
             "mesh_name": receipt.mesh_name,
             "object_name": receipt.object_name,
             "replaced": receipt.replaced,

@@ -503,6 +503,21 @@ def test_a_memo_shared_by_the_domains_of_a_run_changes_no_key_and_is_hit():
     assert compared >= 10 and hits > 100, (compared, hits)
 
 
+def test_the_policy_text_is_built_once_per_run_and_changes_no_key(monkeypatch):
+    """CONTENT_KEY_POLICY_ONCE_PER_RUN_V1: политики хоста и идентичность исполнения собираются один раз на прогон (память `memo`), а не на домен; ключи те же."""
+
+    from cftuv import envelope_content_key as content_key
+
+    batch = list(keyed_domains(quad_row_bundle(5)))
+    expected = {backend: [domain_content_key(export, selected, band, backend) for export, selected, band in batch] for backend in ("NATIVE", "PYTHON")}
+    original, calls = content_key._policy_constants, []
+    monkeypatch.setattr(content_key, "_policy_constants", lambda *args, **kwargs: calls.append(args) or original(*args, **kwargs))
+    memo = {}
+    for backend in ("NATIVE", "PYTHON", "NATIVE"):
+        assert [domain_content_key(export, selected, band, backend, memo=memo) for export, selected, band in batch] == expected[backend]
+    assert [item[0] for item in calls] == ["NATIVE", "PYTHON"], "one build per run and execution, none per domain"
+    assert [domain_content_key(export, selected, band, "NATIVE") for export, selected, band in batch] == expected["NATIVE"] and len(calls) == 2 + len(batch)
+
 def test_the_shared_records_of_a_surface_are_written_once_for_all_the_domains_that_hold_them():
     bundle = quad_row_bundle(5)
     batch = list(keyed_domains(bundle))

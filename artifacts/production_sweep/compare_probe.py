@@ -26,8 +26,7 @@ ANSWER_RUN_KEYS = (
     "offset_normals_digests",
 )
 ANSWER_RECEIPT_KEYS = (
-    "arrays_digest",
-    "mesh_digest",
+    "arrays_digest",  # отпечаток меша сравнивается в `object` (`mesh_digest` зонда): у квитанции кнопки он пуст (MESH_DIGEST_OFF_BUTTON_V1)
     "mesh_name",
     "seam_edges",
     "seam_edges_requested",
