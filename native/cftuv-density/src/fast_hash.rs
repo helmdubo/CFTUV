@@ -24,11 +24,10 @@ impl FxHasher {
 impl Hasher for FxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            self.add(u64::from_le_bytes(chunk.try_into().expect("eight bytes")));
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
         }
-        let rest = chunks.remainder();
         if !rest.is_empty() {
             let mut word = [0u8; 8];
             word[..rest.len()].copy_from_slice(rest);
@@ -64,3 +63,33 @@ impl Hasher for FxHasher {
 pub type FxBuild = BuildHasherDefault<FxHasher>;
 pub type FxHashMap<K, V> = HashMap<K, V, FxBuild>;
 pub type FxHashSet<K> = HashSet<K, FxBuild>;
+
+#[cfg(test)]
+mod tests {
+    use super::FxHasher;
+    use std::hash::Hasher;
+
+    /// The words of `write` are the little-endian eight-byte chunks and the zero-padded rest, as `chunks_exact(8)` cut them before
+    /// `as_chunks` (a clippy-only rewrite): every byte length 0..=40 hashes as that reference loop.
+    #[test]
+    #[allow(clippy::chunks_exact_to_as_chunks)] // the reference is the replaced loop itself
+    fn write_hashes_the_eight_byte_words_and_the_padded_rest() {
+        let bytes: Vec<u8> = (0..40u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for length in 0..=bytes.len() {
+            let slice = &bytes[..length];
+            let mut reference = FxHasher::default();
+            let mut chunks = slice.chunks_exact(8);
+            for chunk in &mut chunks {
+                reference.add(u64::from_le_bytes(chunk.try_into().unwrap()));
+            }
+            if !chunks.remainder().is_empty() {
+                let mut word = [0u8; 8];
+                word[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+                reference.add(u64::from_le_bytes(word));
+            }
+            let mut hasher = FxHasher::default();
+            hasher.write(slice);
+            assert_eq!(hasher.finish(), reference.finish(), "length {length}");
+        }
+    }
+}
