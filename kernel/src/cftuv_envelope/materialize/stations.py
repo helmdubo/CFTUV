@@ -987,6 +987,60 @@ def _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, c
     return planned, iter(station_radicals_compute(radicands, budget))
 
 
+def _flow_tables(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts):
+    """Шаги (3) и (4) `chain_station_table` по потокам `flows`: `(runs, edges, restarted, flow_of_run, frame_of_run, joins)` - пробеги, записи рёбер,
+    цепи с перезапуском, поток и кадр каждого пробега потока, стыки JOIN; `skips`, `unnamed` и `cuts` дописываются по ходу (`_planned_flows`). Эталон
+    STATION_FLOWS_NATIVE_V1 (`_native_flows`)."""
+
+    runs: dict[str, StationRunV1] = {}
+    edges: dict = {}
+    restarted: set[str] = set()
+    flow_of_run: dict[str, str] = {}
+    frame_of_run: dict[str, str] = {}
+    joins: dict = {}
+    planned, radicals = _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)
+    for (flow, closed), uses_of_flow in zip(flows, planned):
+        accumulated = None
+        previous_run = None
+        flow_key = f"flow:{flow[0]}"
+        for position, (chain_use, ordered, chain, restart, plan) in enumerate(uses_of_flow):
+            if ordered is None:
+                accumulated, previous_run = None, None
+                continue
+            if restart:
+                restarted.add(ordered[0][0].chain_id)
+            use_runs, records, accumulated = _use_runs_built(ordered, plan, radicals, accumulated)
+            runs.update((item.run_id, item) for item in use_runs)
+            edges.update(records)
+            if len(flow) > 1:
+                frame = flow_key + OPENING_FRAME_SUFFIX if closed and position == 0 else flow_key
+                flow_of_run.update((item.run_id, flow_key) for item in use_runs)
+                frame_of_run.update((item.run_id, frame) for item in use_runs)
+            if previous_run is not None and not ordered[0][2]:
+                joins[(previous_run, use_runs[0].run_id)] = use_runs[0].s_origin
+            previous_run = use_runs[-1].run_id
+    return runs, edges, restarted, flow_of_run, frame_of_run, joins
+
+
+def _native_flows(context, uses, by_use, flows, gram, budget):
+    """`_flow_tables(...)` одним нативным вызовом W1 (STATION_FLOWS_NATIVE_V1, `cftuv_native.station_flows`): те же пробеги, записи рёбер, перезапуски,
+    потоки, кадры и стыки, радикалы длин - на бюджете домена с теми же эффектами, и то, что эталон дописал бы в `skips`, `unnamed` и `cuts`, по порядку:
+    `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)`. `None` - отвечает эталон: стадия PYTHON, нет потоков и колесо без
+    `STATION_FLOWS_SCHEMA` по правилу, отказ порта по имени (всё, на чём эталон бросает, и вход, который порт не читает: эталон бросит или ответит сам, на
+    том же состоянии). Своя операция `STATION_FLOWS` (вызовом W1 не считается), откаты - в откатах W1."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native or not flows:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "STATION_FLOWS_SCHEMA", 0) != 1:
+        return None
+    done, answer = backend._attempt(
+        ledger, backend.STATION_FLOWS, lambda native: native.station_flows(context, uses, by_use, flows, gram, budget), lambda: backend._effects_snapshot(budget)
+    )
+    return answer if done else None
+
+
 def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStationTableV1:
     """Таблица станций домена по ГОТОВОЙ подготовке очереди. Точно, под бюджетом.
 
@@ -1015,13 +1069,7 @@ def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStation
     skips: list[tuple[str, str]] = []
     by_use, corners, node_ids = _collect_loops(prepared, skips)
     uses = {key.value: use for key, use in context.uses_by_id.items()}
-    runs: dict[str, StationRunV1] = {}
-    edges: dict = {}
     unnamed: set[str] = set()
-    restarted: set[str] = set()
-    flow_of_run: dict[str, str] = {}
-    frame_of_run: dict[str, str] = {}
-    joins: dict = {}
     cuts: list = []
     plan_joined: list = []
     successors, outside = _join_successors(context, uses, by_use, skips, frozenset(withdrawn), plan_joined)
@@ -1036,27 +1084,14 @@ def chain_station_table(prepared, budget, withdrawn=frozenset()) -> ChainStation
         )
     )
     flows = _flows(by_use, successors)
-    planned, radicals = _planned_flows(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)
-    for (flow, closed), uses_of_flow in zip(flows, planned):
-        accumulated = None
-        previous_run = None
-        flow_key = f"flow:{flow[0]}"
-        for position, (chain_use, ordered, chain, restart, plan) in enumerate(uses_of_flow):
-            if ordered is None:
-                accumulated, previous_run = None, None
-                continue
-            if restart:
-                restarted.add(ordered[0][0].chain_id)
-            use_runs, records, accumulated = _use_runs_built(ordered, plan, radicals, accumulated)
-            runs.update((item.run_id, item) for item in use_runs)
-            edges.update(records)
-            if len(flow) > 1:
-                frame = flow_key + OPENING_FRAME_SUFFIX if closed and position == 0 else flow_key
-                flow_of_run.update((item.run_id, flow_key) for item in use_runs)
-                frame_of_run.update((item.run_id, frame) for item in use_runs)
-            if previous_run is not None and not ordered[0][2]:
-                joins[(previous_run, use_runs[0].run_id)] = use_runs[0].s_origin
-            previous_run = use_runs[-1].run_id
+    found = _native_flows(context, uses, by_use, flows, gram, budget)
+    if found is None:
+        runs, edges, restarted, flow_of_run, frame_of_run, joins = _flow_tables(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)
+    else:
+        runs, edges, restarted, flow_of_run, frame_of_run, joins, found_skips, found_unnamed, found_cuts = found
+        skips.extend(found_skips)
+        unnamed.update(found_unnamed)
+        cuts.extend(found_cuts)
     return ChainStationTableV1(
         scale=scale,
         gram=gram,

@@ -35,6 +35,7 @@ mod pyobj;
 mod radical_v2;
 mod refusal;
 mod side_cut;
+mod station_flows;
 mod skeleton;
 mod skeleton_seams;
 mod snapshot_check;
@@ -477,6 +478,29 @@ impl Session {
         outcome
     }
 
+    /// `stations._flow_tables` (STATION_FLOWS_NATIVE_V1, `station_flows.rs`): the answer of `w1_exact_mesh` with `(runs, edges, restarted, flow_of_run,
+    /// frame_of_run, joins, skips, unnamed, cuts)` as the result; `classes` are `(StationRunV1, StationEdgeV1)`. A decline (status 12) applies nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn w1_station_flows<'py>(
+        &mut self,
+        py: Python<'py>,
+        context: &Bound<'py, PyAny>,
+        uses: &Bound<'py, PyAny>,
+        by_use: &Bound<'py, PyAny>,
+        flows: &Bound<'py, PyAny>,
+        gram: &Bound<'py, PyAny>,
+        classes: (Bound<'py, PyAny>, Bound<'py, PyAny>),
+        sync: Option<&[u8]>,
+        budget: Option<(Option<u64>, [u64; 6])>,
+        tables: memlog::Tables<'py>,
+    ) -> PyResult<materialize_w1::Answer<'py>> {
+        let forced = self.forced.take();
+        let outcome = self.w1.station_flows(py, &mut self.inner, context, uses, by_use, flows, gram, (&classes.0, &classes.1), sync, budget, &tables, forced);
+        if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
+            self.reset_memory();
+        }
+        outcome
+    }
     /// `mesh.canonical_triangles` whole: the answer of `w1_exact_mesh` with a list of faces by keys as the result.
     #[allow(clippy::too_many_arguments)]
     fn w1_canonical<'py>(
@@ -1214,6 +1238,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("EVENT_TABLE_SCHEMA", 1)?;
     // COVERED_REGIONS_NATIVE_V1: `Session.w1_covered_regions` answers `domain._covered_regions` (the match, the merge of one chain on one line, the area check) whole
     module.add("COVERED_REGIONS_SCHEMA", 1)?;
+    // STATION_FLOWS_NATIVE_V1: `Session.w1_station_flows` answers `stations._flow_tables` (the order of the edges, the steps, the radicals, the runs and records) whole
+    module.add("STATION_FLOWS_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

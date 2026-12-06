@@ -80,6 +80,8 @@ SHAPED_TAIL = "materialize_w1.shaped_tail"
 #: COVERED_REGIONS_NATIVE_V1: `materialize.domain._covered_regions` под заказом W1 (`domain._native_covered`) - как `STATION_RADICALS`, свой счёт вызовов (вызовом W1 он не
 #: считается: до порта слияние вызовом W1 не было), откаты - в откатах W1.
 COVERED_REGIONS = "materialize_w1.covered_regions"
+#: STATION_FLOWS_NATIVE_V1: `materialize.stations._flow_tables` под заказом W1 (`stations._native_flows`) - как `COVERED_REGIONS`: свой счёт вызовов, откаты - в откатах W1.
+STATION_FLOWS = "materialize_w1.station_flows"
 #: Седьмая целая операция: проверка снапшота анализа (`validation_snapshot.validate_analysis_snapshot` и `reference.validation.validate_reference_geometry_payload`), чисто или отказ.
 SNAPSHOT_CHECK = "snapshot_check"
 #: `scope` операции `snapshot_check`: только `validate_analysis_snapshot` (замечания под допуском запроса) либо ещё и `validate_reference_geometry_payload` каждого домена (проверка объекта на выгрузке).
@@ -844,7 +846,7 @@ class BackendLedgerV1:
             self.materialize_requested,
             self.native.get(MATERIALIZE_W1, 0),
             self.python.get(MATERIALIZE_W1, 0),
-            fallbacks((MATERIALIZE_W1, STATION_RADICALS, SHAPED_TAIL, COVERED_REGIONS)),
+            fallbacks((MATERIALIZE_W1, STATION_RADICALS, SHAPED_TAIL, COVERED_REGIONS, STATION_FLOWS)),
             self.snapshot_check_requested,
             self.native.get(SNAPSHOT_CHECK, 0),
             self.python.get(SNAPSHOT_CHECK, 0),

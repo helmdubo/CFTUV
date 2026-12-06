@@ -10,6 +10,8 @@
 //! * [`affine`] and [`predicates`]: the exact UV predicates of `tessellate.py` and the contour predicates of `wavefront/faces.py` the clip
 //!   port does not carry;
 //! * [`coalesce`]: `coalesce.merge_same_chain_faces` of one region (COVERED_REGIONS_NATIVE_V1), the merge that comes before the frames.
+//! * [`flows`]: `stations._flow_tables` (STATION_FLOWS_NATIVE_V1), the order, the steps, the radicals and the runs of every use of a flow of the
+//!   chain station table.
 //!
 //! Every function that can pay cost takes an [`ExactCtx`](cftuv_core::exact::ExactCtx) and asks its exact questions in the oracle's order and with
 //! the oracle's short circuits, so the budget, the canonicalization memory and the sign counters end exactly where Python leaves them. The
@@ -23,6 +25,7 @@ pub mod affine;
 pub mod coalesce;
 pub mod data;
 pub mod error;
+pub mod flows;
 pub mod intern;
 pub mod mesh;
 pub mod partition;

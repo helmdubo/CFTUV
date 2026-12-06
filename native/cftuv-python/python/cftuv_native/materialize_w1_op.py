@@ -72,8 +72,14 @@ COVERED_REGIONS_OPERATION = "materialize_w1.covered_regions"
 #: Why `covered_regions` declined, by the text of the refusal (a measuring aid; the reference answered each of them).
 COVERED_REGIONS_DECLINES: dict = {}
 
-#: How many distinct texts `COVERED_REGIONS_DECLINES` keeps (the rest are counted under `(other)`).
+#: How many distinct texts a table of declines keeps (the rest are counted under `(other)`).
 COVERED_REGIONS_DECLINE_TEXTS = 32
+
+#: Why `station_flows` (STATION_FLOWS_NATIVE_V1) declined, by the text of the refusal (a measuring aid; the reference answered or raised each of them).
+STATION_FLOWS_DECLINES: dict = {}
+
+#: The fields of `stations.StationEdgeV1`, in the order `station_flows.rs` sets its slots.
+EDGE_FIELDS = ("run_id", "chain_id", "chain_use_id", "physical_edge_id", "start", "end", "start_vertex_id", "end_vertex_id", "along_chain_use")
 
 _KERNEL: list = []
 
@@ -99,6 +105,15 @@ def covered_regions_verdict() -> tuple:
         found = ("stale", tuple(stale)) if stale else ("available",)
         pin._VERDICTS[COVERED_REGIONS_OPERATION] = found
     return found
+
+
+def _note_decline(table: dict, detail) -> None:
+    """Counts a decline of a port by the text of its refusal (at most `COVERED_REGIONS_DECLINE_TEXTS` texts, the rest under `(other)`)."""
+
+    if detail:
+        text = str(detail[0])[:200]
+        text = text if text in table or len(table) < COVERED_REGIONS_DECLINE_TEXTS else "(other)"
+        table[text] = table.get(text, 0) + 1
 
 
 def _names(cls) -> tuple:
@@ -391,10 +406,7 @@ def covered_regions(mirror, prepared, coverage, spans, budget):
     if status not in cost.ORACLE_STATUSES:
         mirror.invalidate()
         mirror.last_w1_timings = (called - started, returned - called, perf_counter_ns() - returned, perf_counter_ns() - started, *native)
-        if detail:
-            text = str(detail[0])[:200]
-            text = text if text in COVERED_REGIONS_DECLINES or len(COVERED_REGIONS_DECLINES) < COVERED_REGIONS_DECLINE_TEXTS else "(other)"
-            COVERED_REGIONS_DECLINES[text] = COVERED_REGIONS_DECLINES.get(text, 0) + 1
+        _note_decline(COVERED_REGIONS_DECLINES, detail)
         raise mirror._port_refusal(status, detail)
     mirror._settle_counts(exact, counts)
     mirror._settle_articles(exact, budget, articles)
@@ -405,6 +417,48 @@ def covered_regions(mirror, prepared, coverage, spans, budget):
         raise cost.NativeMirrorError(f"the native covered regions answered the outcome code {status}")
     items, (separators, groups, unresolved), (faces_in, matched, empty), laps = result
     return items, coalesce.MergeStatsV1(separators, groups, unresolved), coalesce.FaceMatchV1(faces_in, matched, empty), laps
+
+
+def station_flows(mirror, context, uses, by_use, flows, gram, budget):
+    """`stations._flow_tables(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)` without its in-place appends (STATION_FLOWS_NATIVE_V1,
+    `station_flows.rs`): `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)`, `restarted` a set, the last three what the
+    reference appends to its lists, in its order. The radicals of the lengths are paid on `budget` (the six articles of the exact work, the same canonicalization
+    memory). Every input on which the reference raises, and every one the port does not read (record classes other than the ones it builds), is
+    `NativePortUnsupported` (nothing applied): the reference then runs on the same state. No digest of the reference guards it at run time (the parity tests do,
+    in CI)."""
+
+    if not pin.python_supported():
+        raise pin.NativeUnsupportedPython(f"the native station flows need CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
+    _exact, _mesh, _frames, _coalesce, stations, _time, _admit, _laws = _kernel()
+    classes = (stations.StationRunV1, stations.StationEdgeV1)
+    if not all(isinstance(cls, type) and dataclasses.is_dataclass(cls) for cls in classes) or (_names(classes[0]), _names(classes[1])) != (RUN_FIELDS, EDGE_FIELDS):
+        raise pin.NativePortUnsupported("station_flows: the record classes of the station table are not the ones the port builds")
+    started = perf_counter_ns()
+    exact, sync, slow, real = _begin(mirror)
+    state = None if budget is None else (budget.cap, budget.spent_by_article())
+    called = perf_counter_ns()
+    try:
+        result, status, detail, counts, articles, bits, native = mirror._session.w1_station_flows(
+            context, uses, by_use, flows, gram, classes, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+        )
+    except BaseException:
+        mirror.invalidate()
+        raise
+    returned = perf_counter_ns()
+    if status not in cost.ORACLE_STATUSES:
+        mirror.invalidate()
+        mirror.last_w1_timings = (called - started, returned - called, perf_counter_ns() - returned, perf_counter_ns() - started, *native)
+        _note_decline(STATION_FLOWS_DECLINES, detail)
+        raise mirror._port_refusal(status, detail)
+    mirror._settle_counts(exact, counts)
+    mirror._settle_articles(exact, budget, articles)
+    mirror._remember(exact, bits, slow)
+    finished = perf_counter_ns()
+    mirror.last_w1_timings = (called - started, returned - called, finished - returned, finished - started, *native)
+    if status != 0:
+        raise cost.NativeMirrorError(f"the native station flows answered the outcome code {status}")
+    runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts = result
+    return runs, edges, set(restarted), flow_of_run, frame_of_run, joins, skips, unnamed, cuts
 
 
 def chord_stations(mirror, frame_faces, lists, layout, table, budget, tally, chords, anchors):
