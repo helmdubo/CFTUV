@@ -6,7 +6,6 @@ use crate::density_quadratic::{QuadraticFailure, QuadraticFailureKind, Quadratic
 use crate::legacy_interval::LegacyInterval;
 use crate::legacy_mpf::{LegacyError, Precision};
 use crate::{IBig, Priced, Radical, Work};
-use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignFailure {
@@ -41,7 +40,7 @@ pub struct SignEvaluation<'a> {
     intervals: Evaluation<'a>,
     quadratic: QuadraticReader<'a>,
     // Контракт пары виден в ключе; разные fallback certificates не смешиваются.
-    memo: HashMap<(NodeId, NodeId), i8>,
+    memo: crate::fast_hash::FxHashMap<(NodeId, NodeId), i8>,
 }
 impl<'a> SignEvaluation<'a> {
     pub fn new(expressions: &'a Expressions) -> Self {
@@ -49,7 +48,7 @@ impl<'a> SignEvaluation<'a> {
             expressions,
             intervals: expressions.evaluation(Precision::new(160).unwrap()),
             quadratic: QuadraticReader::new(expressions),
-            memo: HashMap::new(),
+            memo: Default::default(),
         }
     }
     pub fn sign_with_expanded_fallback(

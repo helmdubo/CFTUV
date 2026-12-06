@@ -71,6 +71,24 @@ impl std::hash::Hash for TimeValue {
 struct DivisorPlan {
     universe: Vec<UBig>,
     plan: Option<exact::ConjugationPlan>,
+    /// `radical(dividend, q) * conjugate` of every squared speed `q` a place at this time was divided with, made on the first place that needs it
+    /// (TIME_Q_CONJUGATED_RADICALS_V1): the radical of a line depends on the time and on `q` alone, so the places of one time (six on average) share
+    /// the product of their lines' radicals by the conjugate instead of multiplying each place's own combination of them again.
+    conjugated: RefCell<Vec<(Rat, Rc<SqrtSum>)>>,
+}
+
+impl DivisorPlan {
+    /// `radical * conjugate` for the squared speed `q` (`radical` is `radical(dividend, q)`, which the caller asked the memory for, as the oracle does).
+    fn conjugated(&self, conjugate: &SqrtSum, q: &Rat, radical: &SqrtSum, products: &mut ProductMemo) -> Rc<SqrtSum> {
+        crate::profile::count(crate::profile::Stat::TimeQProducts, 1);
+        if let Some((_, found)) = self.conjugated.borrow().iter().find(|(key, _)| key == q) {
+            crate::profile::count(crate::profile::Stat::TimeQProductsReused, 1);
+            return Rc::clone(found);
+        }
+        let made = Rc::new(radical.mul(conjugate, products));
+        self.conjugated.borrow_mut().push((q.clone(), Rc::clone(&made)));
+        made
+    }
 }
 
 /// `EventPointV1`: two canonical sums.
@@ -157,7 +175,7 @@ impl EventTime {
                 return Rc::clone(found);
             }
         }
-        let made = Rc::new(DivisorPlan { universe: universe.to_vec(), plan: exact::conjugation_plan(&self.divisor, universe, products) });
+        let made = Rc::new(DivisorPlan { universe: universe.to_vec(), plan: exact::conjugation_plan(&self.divisor, universe, products), conjugated: RefCell::new(Vec::new()) });
         *self.plan.borrow_mut() = Some(Rc::clone(&made));
         made
     }
@@ -383,35 +401,52 @@ fn divide_pair_by_time(
     let scale = || time.divisor.scaled(&rat_of(determinant));
     let numerators = OnceCell::new();
     let plain = || numerators.get_or_init(|| timed(Phase::EventPointArithmetic, || event_point_numerators(time, first, second, first_radical, second_radical)));
-    let base = time.divisor_plan(universe, ctx.products);
+    let base = timed(Phase::EventPointPlan, || time.divisor_plan(universe, ctx.products));
     let Some(plan) = base.plan.as_ref() else {
         let (x_numerator, y_numerator) = plain();
         let scale = scale();
         return Ok((exact::divide_with_prime_universe(ctx, x_numerator, &scale, universe)?, exact::divide_with_prime_universe(ctx, y_numerator, &scale, universe)?));
     };
     let inverse = Rat::one().div(&plan.rational.mul(&rat_of(determinant))).map_err(|_| ExactError::Internal("a zero rational denominator"))?;
-    let (radical_x, radical_y) = timed(Phase::EventPointArithmetic, || {
-        (
-            combined(first_radical, &rat_of(i128::from(second.b)), second_radical, &rat_of(i128::from(first.b))),
-            combined(second_radical, &rat_of(i128::from(first.a)), first_radical, &rat_of(i128::from(second.a))),
-        )
-    });
     let offsets = [
         IBig::from(first.c) * IBig::from(second.b) - IBig::from(second.c) * IBig::from(first.b),
         IBig::from(second.c) * IBig::from(first.a) - IBig::from(first.c) * IBig::from(second.a),
     ];
+    // `g * conjugate` of a coordinate is `(radical1 * conjugate) * b2 - (radical2 * conjugate) * b1` (and the same with `a` for `y`): the two products by the conjugate
+    // are the time's, kept per `q` (TIME_Q_CONJUGATED_RADICALS_V1), and asked only when a division agrees with the plan.
+    let mut conjugated: Option<(Rc<SqrtSum>, Rc<SqrtSum>)> = None;
     let mut quotients = Vec::with_capacity(2);
-    for (index, (radical, offset)) in [(radical_x, &offsets[0]), (radical_y, &offsets[1])].into_iter().enumerate() {
-        let mut agrees = true;
-        for prime in &plan.primes {
-            let (outside, inside) = ctx.memory.squarefree_split_unsigned(prime, ctx.budget).map_err(ExactError::from)?;
-            if outside != UBig::ONE || inside != *prime {
-                agrees = false;
-                break;
+    for (index, offset) in offsets.iter().enumerate() {
+        let agrees = timed(Phase::EventPointReplay, || -> SkelResult<bool> {
+            for prime in &plan.primes {
+                let (outside, inside) = ctx.memory.squarefree_split_unsigned(prime, ctx.budget).map_err(ExactError::from)?;
+                if outside != UBig::ONE || inside != *prime {
+                    return Ok(false);
+                }
             }
-        }
+            Ok(true)
+        })?;
         quotients.push(if agrees {
-            let product = radical.mul(&plan.conjugate, ctx.products);
+            let (first_product, second_product) = match &conjugated {
+                Some(pair) => pair.clone(),
+                None => {
+                    let pair = timed(Phase::EventPointProduct, || {
+                        (
+                            base.conjugated(&plan.conjugate, &first.q, first_radical, ctx.products),
+                            base.conjugated(&plan.conjugate, &second.q, second_radical, ctx.products),
+                        )
+                    });
+                    conjugated = Some(pair.clone());
+                    pair
+                }
+            };
+            let product = timed(Phase::EventPointArithmetic, || {
+                if index == 0 {
+                    combined(&first_product, &rat_of(i128::from(second.b)), &second_product, &rat_of(i128::from(first.b)))
+                } else {
+                    combined(&second_product, &rat_of(i128::from(first.a)), &first_product, &rat_of(i128::from(second.a)))
+                }
+            });
             rational_plus_scaled(offset, determinant, &product, &inverse)
         } else {
             let (x_numerator, y_numerator) = plain();

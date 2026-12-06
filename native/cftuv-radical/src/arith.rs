@@ -3,7 +3,7 @@
 //! `UBig` holds radicands, denominators and magnitudes, `IBig` numerators. Everything here is exact; there is no float anywhere in the crate.
 
 use dashu_base::SquareRootRem;
-use dashu_int::ops::{Gcd, UnsignedAbs};
+use dashu_int::ops::{BitTest, Gcd, UnsignedAbs};
 
 pub use dashu_int::{IBig, UBig};
 
@@ -105,9 +105,39 @@ pub fn signum(n: &IBig) -> i8 {
 }
 
 /// `_reduced(numerator, denominator)` for a positive denominator: lowest terms (`0/d` is `0/1`).
+///
+/// A denominator `2^k * q` with a one-word odd `q` (every bisection endpoint and interval enclosure is dyadic, and a rational coefficient brings a small `q`)
+/// has `gcd(n, 2^k * q) = 2^min(tz(n), k) * gcd(q, |n| mod q)`, the two factors being coprime: a shift and one word of Euclid instead of the multi-word gcd
+/// (DYADIC_REDUCED_V1). The same lowest terms by the same theorem; a many-word odd part keeps the general gcd.
 pub fn reduced(numerator: IBig, denominator: UBig) -> (IBig, UBig) {
     debug_assert!(!denominator.is_zero());
     if denominator.is_one() {
+        return (numerator, denominator);
+    }
+    let power = denominator.trailing_zeros().expect("a positive denominator");
+    if denominator.bit_len() - power <= 64 {
+        // `0/d` is `0/1`.
+        let Some(zeros) = numerator.trailing_zeros() else {
+            return (IBig::ZERO, UBig::ONE);
+        };
+        let odd = u64::try_from(&denominator >> power).expect("the odd part fits one word");
+        let odd_common = if odd == 1 {
+            1
+        } else {
+            // The remainder of the signed division is below `q` in magnitude: one word.
+            let remainder = u64::try_from((&numerator % IBig::from(odd)).unsigned_abs()).expect("|n mod q| < q");
+            gcd_u64(odd, remainder)
+        };
+        let shift = zeros.min(power);
+        if shift == 0 && odd_common == 1 {
+            return (numerator, denominator);
+        }
+        // Both steps are exact divisions: `2^shift` and the odd `odd_common` divide the numerator, so the floor shift and the truncating quotient agree.
+        let (mut numerator, mut denominator) = (numerator >> shift, denominator >> shift);
+        if odd_common != 1 {
+            numerator /= IBig::from(odd_common);
+            denominator /= odd_common;
+        }
         return (numerator, denominator);
     }
     let common = gcd_signed(&numerator, &denominator);
@@ -219,5 +249,45 @@ mod tests {
         assert_eq!(fraction(IBig::from(6), IBig::from(-4)), Some((IBig::from(-3), UBig::from(2u8))));
         assert_eq!(fraction(IBig::ONE, IBig::ZERO), None);
         assert_eq!(lcm(&UBig::from(4u8), &UBig::from(6u8)), UBig::from(12u8));
+    }
+
+    /// DYADIC_REDUCED_V1: the shift and the one-word Euclid give the lowest terms of the general gcd for every sign, zero, shared and coprime odd factors,
+    /// one-word and many-word operands, and odd parts at and past one word (the general path).
+    #[test]
+    fn dyadic_reduced_is_the_gcd_reduction() {
+        let by_gcd = |numerator: &IBig, denominator: &UBig| {
+            let common = dashu_int::ops::Gcd::gcd(&magnitude(numerator), denominator);
+            (numerator / signed(&common), denominator / &common)
+        };
+        let big_odd = UBig::from(0x9e37_79b9_7f4a_7c15u64);
+        let odd_parts = [
+            UBig::ONE,
+            UBig::from(3u8),
+            UBig::from(7u8),
+            UBig::from(45u8),
+            UBig::from(u64::MAX),
+            big_odd.clone(),
+            &big_odd * &big_odd,
+        ];
+        let numerator_odds = [UBig::ONE, UBig::from(3u8), UBig::from(5u8), UBig::from(63u8), big_odd.clone(), &big_odd * &big_odd * &big_odd + UBig::from(2u8)];
+        for power in [0usize, 1, 2, 7, 63, 64, 65, 127, 128, 200, 333, 1000] {
+            for odd in &odd_parts {
+                let denominator = odd << power;
+                if denominator.is_one() {
+                    continue;
+                }
+                for zeros in [0usize, 1, 5, 63, 64, 65, power.saturating_sub(1), power, power + 1, power + 70] {
+                    for numerator_odd in &numerator_odds {
+                        for shared in [UBig::ONE, odd.clone()] {
+                            let positive = signed(&((numerator_odd * &shared) << zeros));
+                            for numerator in [positive.clone(), -positive] {
+                                assert_eq!(reduced(numerator.clone(), denominator.clone()), by_gcd(&numerator, &denominator), "{numerator}/{denominator}");
+                            }
+                        }
+                    }
+                }
+                assert_eq!(reduced(IBig::ZERO, denominator), (IBig::ZERO, UBig::ONE));
+            }
+        }
     }
 }

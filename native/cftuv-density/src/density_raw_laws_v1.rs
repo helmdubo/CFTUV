@@ -55,6 +55,9 @@ pub struct RawDensityLawsV1<'c, 'g> {
     limits: ExpandLimits,
     metrics: HashMap<(RawDensityMetricV1, bool), ProducedRawMetricV1>,
     values: crate::density_angle_value_v1::AngleValueRegistryV1,
+    /// FAN_MATH_MEMO_PER_METRIC_V1: the metric caches of the fan laws `fan_math` makes, per metric declaration, until
+    /// [`Self::clear_fan_memos`] (the frontend clears them at the start of each spec).
+    fan_memos: HashMap<RawDensityMetricV1, crate::density_laws_v1::MetricMemoV1>,
 }
 impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
     pub fn new(c: &'c mut ConstructorV1<'g>, limits: ExpandLimits) -> Self {
@@ -63,7 +66,12 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
             limits,
             metrics: HashMap::new(),
             values: crate::density_angle_value_v1::AngleValueRegistryV1::new(),
+            fan_memos: HashMap::new(),
         }
+    }
+    /// Forgets the fan laws' metric caches (FAN_MATH_MEMO_PER_METRIC_V1).
+    pub fn clear_fan_memos(&mut self) {
+        self.fan_memos.clear();
     }
     pub fn constructor(&mut self) -> &mut ConstructorV1<'g> {
         self.c
@@ -686,6 +694,8 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
             &mut crate::density_laws_v1::OwnedDensityLawsV1<'_, '_>,
         ) -> crate::density_laws_v1::LawsResultV1<T>,
     ) -> RawLawsResultV1<T> {
+        let _fan_math = crate::profile::span(crate::profile::FAN_MATH);
+        let setup = crate::profile::span(crate::profile::FAN_MATH_SETUP);
         let inverse = &m.declaration.inverse_gram;
         let geometry = crate::density_laws_v1::OwnedFanGeometryV1 {
             inverse_gram: [
@@ -698,14 +708,31 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
             q,
             window_law: crate::geometry::WindowLaw::Voronoi,
         };
-        let mut laws = crate::density_laws_v1::OwnedDensityLawsV1::new(
+        // FAN_MATH_MEMO_PER_METRIC_V1: the laws are made per call (their ideal and turn are the call's), their metric caches are
+        // the metric's.
+        let memo = self
+            .fan_memos
+            .get_mut(&m.declaration)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mut laws = crate::density_laws_v1::OwnedDensityLawsV1::with_memo(
             self.c,
             geometry,
             crate::density_angle_value_v1::AngleValueRegistryV1::new(),
             self.limits,
+            memo,
         )
         .map_err(RawLawsFailureV1::Arithmetic)?;
-        operation(&mut laws).map_err(RawLawsFailureV1::Arithmetic)
+        drop(setup);
+        let result = operation(&mut laws);
+        let memo = laws.into_memo();
+        match self.fan_memos.get_mut(&m.declaration) {
+            Some(slot) => *slot = memo,
+            None => {
+                self.fan_memos.insert(m.declaration.clone(), memo);
+            }
+        }
+        result.map_err(RawLawsFailureV1::Arithmetic)
     }
     pub fn quarter_turn(
         &mut self,
@@ -827,7 +854,7 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
         turn: i8,
         count: usize,
     ) -> RawLawsResultV1<ProducedRawFanV1> {
-        let ideal = self.principal_ideal(m, incoming, outgoing, turn, count)?;
+        let ideal = self.principal_ideal(m, incoming, outgoing, turn, count, None)?;
         Ok(ProducedRawFanV1 {
             ideal,
             values: self.values.clone(),
@@ -835,6 +862,11 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
     }
     /// The rays of [`Self::principal_fan`] without a copy of the registry they were registered in (the frontend reads the rays only; the
     /// registry stays here and goes to the bind).
+    ///
+    /// `known` (PRINCIPAL_IDEAL_KNOWN_WITNESS_V1): the caller's [`Self::turn_witness`] of these very `incoming` and `outgoing`
+    /// under `m` and `turn`. The unit covectors are those supports divided by their positive dual norms, so their cross has the
+    /// same sign, their dot the same sign and their `cos^2` the same exact rational: the witness of the units is the same answer
+    /// to the same question and is not taken again.
     pub fn principal_ideal(
         &mut self,
         m: &ProducedRawMetricV1,
@@ -842,10 +874,14 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
         outgoing: &VectorExprV1,
         turn: i8,
         count: usize,
+        known: Option<&TurnWitnessV1>,
     ) -> RawLawsResultV1<Vec<VectorExprV1>> {
         let left = self.unit_covector(m, incoming)?;
         let right = self.unit_covector(m, outgoing)?;
-        let witness = self.turn_witness(m, &left, &right, turn)?;
+        let witness = match known {
+            Some(witness) => witness.clone(),
+            None => self.turn_witness(m, &left, &right, turn)?,
+        };
         let mut ideal = vec![left.clone()];
         if count > 0 {
             let ratio = self.c.rational(&witness.cosine_squared)?;

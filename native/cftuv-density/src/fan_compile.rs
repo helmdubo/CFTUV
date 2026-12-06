@@ -200,6 +200,7 @@ fn compile_inner<L: FanCompileLaws>(
         .any(|r| matches!(r, PreparedWindowRecord::Atlas(_)));
     let mut prep = WorkBudget::new(limits.preparation_work_cap.clone());
     let mut prep_created = false;
+    let termination_span = crate::profile::span(crate::profile::BIND_TERMINATION);
     let boxes = fan_prepare::termination_boxes_with_limits_observed(
         ideal,
         orientation,
@@ -212,14 +213,18 @@ fn compile_inner<L: FanCompileLaws>(
         },
         || prep_created = true,
     );
+    drop(termination_span);
     budgets.preparation = prep_created.then_some(prep);
     let boxes = boxes.map_err(FanCompileFailure::Preparation)?;
+    let sealed_span = crate::profile::span(crate::profile::BIND_SEALED);
     let sealed = local
         .iter()
         .enumerate()
         .map(|(i, r)| fan_prepare::sealed_local_interval(ideal, i + 1, orientation, q, r, laws))
         .collect::<Result<Vec<_>, _>>()
         .map_err(FanCompileFailure::Preparation)?;
+    drop(sealed_span);
+    let _search_span = crate::profile::span(crate::profile::BIND_SEARCH);
     let termination_height = if uses_atlas {
         global_height(&boxes)
     } else {

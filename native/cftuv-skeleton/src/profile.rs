@@ -14,6 +14,9 @@ pub enum Phase {
     EventPointRadical,
     EventPointArithmetic,
     EventPointDivide,
+    EventPointPlan,
+    EventPointReplay,
+    EventPointProduct,
     DifferenceSign,
     MemoKey,
     MemoLookup,
@@ -41,7 +44,7 @@ pub enum Phase {
 }
 
 /// `(name, phase)` in the order of the answer of [`take`].
-pub const PHASES: [(&str, Phase); 32] = [
+pub const PHASES: [(&str, Phase); 35] = [
     ("other", Phase::Other),
     ("compare_times", Phase::CompareTimes),
     ("concurrency_time", Phase::ConcurrencyTime),
@@ -50,6 +53,9 @@ pub const PHASES: [(&str, Phase); 32] = [
     ("event_point radical", Phase::EventPointRadical),
     ("event_point arithmetic", Phase::EventPointArithmetic),
     ("event_point divide", Phase::EventPointDivide),
+    ("event_point divisor plan", Phase::EventPointPlan),
+    ("event_point prime replay", Phase::EventPointReplay),
+    ("event_point product", Phase::EventPointProduct),
     ("difference_sign", Phase::DifferenceSign),
     ("memo keys", Phase::MemoKey),
     ("memo lookups", Phase::MemoLookup),
@@ -159,6 +165,8 @@ pub enum Stat {
     EventPoints,
     PlanDivisors,
     PlanDivisorsRepeated,
+    TimeQProducts,
+    TimeQProductsReused,
     CompareTimes,
     CompareTimesDecidedByFilter,
     CompareTimesRepeated,
@@ -179,7 +187,7 @@ pub enum Stat {
     ValOther,
 }
 
-pub const STATS: [(&str, Stat); 29] = [
+pub const STATS: [(&str, Stat); 31] = [
     ("position lookups", Stat::PositionLookups),
     ("position hits", Stat::PositionHits),
     ("exact_point_key calls", Stat::PointKeys),
@@ -191,6 +199,8 @@ pub const STATS: [(&str, Stat); 29] = [
     ("event_point calls", Stat::EventPoints),
     ("conjugation plans (pair divisions)", Stat::PlanDivisors),
     ("... of a divisor planned before", Stat::PlanDivisorsRepeated),
+    ("radical * conjugate per (time, q) asked", Stat::TimeQProducts),
+    ("... of a (time, q) made before", Stat::TimeQProductsReused),
     ("compare_times", Stat::CompareTimes),
     ("... decided by the filter", Stat::CompareTimesDecidedByFilter),
     ("... of a pair of times compared before", Stat::CompareTimesRepeated),

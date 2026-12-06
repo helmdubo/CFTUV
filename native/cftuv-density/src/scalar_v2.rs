@@ -3,7 +3,6 @@
 //! Origin: reference/density_scalar_v2.py; Work здесь не агрегируется и не является Density budget.
 use crate::{IBig, Radical, Rational, UBig};
 use cftuv_radical::{Failure, RefusalCode};
-use std::collections::HashMap;
 
 pub const CANON: &str = "DENSITY_SOURCE_CONSTRUCTION_V1";
 /// Явный internal prototype profile; это не ограничение Python и не product refusal.
@@ -155,7 +154,7 @@ impl ScalarLiteralAstV1 {
 #[derive(Default)]
 struct Builder {
     nodes: Vec<LiteralNode>,
-    index: HashMap<LiteralNode, usize>,
+    index: crate::fast_hash::FxHashMap<LiteralNode, usize>,
 }
 impl Builder {
     fn node(&mut self, node: LiteralNode) -> usize {

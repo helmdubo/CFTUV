@@ -23,8 +23,29 @@ pub const BIND: usize = 16;
 pub const BIND_LITERALS: usize = 17;
 pub const BIND_ATTEMPTS: usize = 18;
 pub const BATCH: usize = 19;
+pub const BIND_LAWS: usize = 20;
+pub const BIND_WINDOWS: usize = 21;
+pub const BIND_TERMINATION: usize = 22;
+pub const BIND_SEALED: usize = 23;
+pub const BIND_SEARCH: usize = 24;
+pub const LAWS_ENVELOPE_INTERVAL: usize = 25;
+pub const LAWS_ENVELOPE_ENCLOSURE: usize = 26;
+pub const LAWS_SIGN: usize = 27;
+pub const LAWS_NONZERO: usize = 28;
+pub const LAWS_DIVIDE: usize = 29;
+pub const LAWS_RESIDUAL: usize = 30;
+pub const LAWS_ROTATE: usize = 31;
+pub const LAWS_BAND: usize = 32;
+pub const LAWS_DOT: usize = 33;
+pub const LAWS_SHELL: usize = 34;
+pub const LAWS_LOCAL_CANDIDATE: usize = 35;
+pub const LAWS_OBJECTIVE: usize = 36;
+pub const LAWS_EDGE: usize = 37;
+pub const LAWS_COMPARE: usize = 38;
+pub const FAN_MATH: usize = 39;
+pub const FAN_MATH_SETUP: usize = 40;
 
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 41] = [
     "COMPUTE",
     "RAW_GEOMETRY",
     "TURN_WITNESS",
@@ -45,6 +66,27 @@ pub const NAMES: [&str; 20] = [
     "BIND_LITERALS",
     "BIND_ATTEMPTS",
     "BATCH",
+    "BIND_LAWS",
+    "BIND_WINDOWS",
+    "BIND_TERMINATION",
+    "BIND_SEALED",
+    "BIND_SEARCH",
+    "LAWS_ENVELOPE_INTERVAL",
+    "LAWS_ENVELOPE_ENCLOSURE",
+    "LAWS_SIGN",
+    "LAWS_NONZERO",
+    "LAWS_DIVIDE",
+    "LAWS_RESIDUAL",
+    "LAWS_ROTATE",
+    "LAWS_BAND",
+    "LAWS_DOT",
+    "LAWS_SHELL",
+    "LAWS_LOCAL_CANDIDATE",
+    "LAWS_OBJECTIVE",
+    "LAWS_EDGE",
+    "LAWS_COMPARE",
+    "FAN_MATH",
+    "FAN_MATH_SETUP",
 ];
 
 #[cfg(feature = "profile")]

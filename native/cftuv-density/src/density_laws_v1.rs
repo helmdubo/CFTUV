@@ -11,7 +11,7 @@ use crate::farey::{Endpoint, PrimitiveVector};
 use crate::geometry::WindowLaw;
 use crate::interval::{rational_cmp, rational_mul, rational_sub};
 use crate::{IBig, Rational, UBig};
-use std::collections::HashMap;
+use crate::fast_hash::FxHashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LawsErrorV1 {
@@ -82,18 +82,31 @@ pub struct OwnedFanGeometryV1 {
 }
 type VectorKey = [usize; 2];
 type PairKey = [usize; 4];
+/// FAN_MATH_MEMO_PER_METRIC_V1: the caches of [`OwnedDensityLawsV1`] that read only the arena, the dual Gram and the owner
+/// orientation (dual dots and their rows, oriented crosses, subturn answers per `q`), carried from one short-lived laws of a metric to
+/// the next ([`OwnedDensityLawsV1::with_memo`], [`OwnedDensityLawsV1::into_memo`]). Its keys are arena node identities, so it lives
+/// no longer than the arena's nodes and only with laws of the same dual Gram, owner orientation and expansion limits.
+#[derive(Default)]
+pub struct MetricMemoV1 {
+    dots: FxHashMap<PairKey, OwnedExprV1>,
+    dot_rows: FxHashMap<VectorKey, [OwnedExprV1; 2]>,
+    crosses: FxHashMap<PairKey, OwnedExprV1>,
+    subturns: FxHashMap<(PairKey, usize), bool>,
+}
 pub struct OwnedDensityLawsV1<'c, 'g> {
     c: &'c mut ConstructorV1<'g>,
     values: AngleValueRegistryV1,
     input: OwnedFanGeometryV1,
     inverse: [[OwnedExprV1; 2]; 2],
     limits: ExpandLimits,
-    dots: HashMap<PairKey, OwnedExprV1>,
-    crosses: HashMap<PairKey, OwnedExprV1>,
-    subturns: HashMap<(PairKey, usize), bool>,
-    neighbours: HashMap<usize, (VectorExprV1, VectorExprV1)>,
-    scores: HashMap<(usize, PrimitiveVector), OwnedExprV1>,
-    envelopes: HashMap<usize, DecimalEnvelope>,
+    dots: FxHashMap<PairKey, OwnedExprV1>,
+    /// DENSITY_DOT_ROWS_V1: `inverse·right` of each right vector already dotted; a pure cache of interned nodes.
+    dot_rows: FxHashMap<VectorKey, [OwnedExprV1; 2]>,
+    crosses: FxHashMap<PairKey, OwnedExprV1>,
+    subturns: FxHashMap<(PairKey, usize), bool>,
+    neighbours: FxHashMap<usize, (VectorExprV1, VectorExprV1)>,
+    scores: FxHashMap<(usize, PrimitiveVector), OwnedExprV1>,
+    envelopes: FxHashMap<usize, DecimalEnvelope>,
     shell_outcomes: Vec<(Vec<IBig>, crate::density_shell_v2::OutcomeBundle)>,
 }
 impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
@@ -136,14 +149,39 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
             inverse,
             values,
             limits,
-            dots: HashMap::new(),
-            crosses: HashMap::new(),
-            subturns: HashMap::new(),
-            neighbours: HashMap::new(),
-            scores: HashMap::new(),
-            envelopes: HashMap::new(),
+            dots: FxHashMap::default(),
+            dot_rows: FxHashMap::default(),
+            crosses: FxHashMap::default(),
+            subturns: FxHashMap::default(),
+            neighbours: FxHashMap::default(),
+            scores: FxHashMap::default(),
+            envelopes: FxHashMap::default(),
             shell_outcomes: Vec::new(),
         })
+    }
+    /// [`Self::new`] resuming the metric caches of an earlier laws of the same arena, dual Gram, owner orientation and limits.
+    pub fn with_memo(
+        c: &'c mut ConstructorV1<'g>,
+        input: OwnedFanGeometryV1,
+        values: AngleValueRegistryV1,
+        limits: ExpandLimits,
+        memo: MetricMemoV1,
+    ) -> LawsResultV1<Self> {
+        let mut laws = Self::new(c, input, values, limits)?;
+        laws.dots = memo.dots;
+        laws.dot_rows = memo.dot_rows;
+        laws.crosses = memo.crosses;
+        laws.subturns = memo.subturns;
+        Ok(laws)
+    }
+    /// The metric caches, for the next laws of this metric ([`Self::with_memo`]).
+    pub fn into_memo(self) -> MetricMemoV1 {
+        MetricMemoV1 {
+            dots: self.dots,
+            dot_rows: self.dot_rows,
+            crosses: self.crosses,
+            subturns: self.subturns,
+        }
     }
     pub fn constructor(&self) -> &ConstructorV1<'g> {
         self.c
@@ -180,6 +218,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         ))
     }
     pub fn source_sign(&mut self, value: &OwnedExprV1) -> LawsResultV1<i8> {
+        let _span = crate::profile::span(crate::profile::LAWS_SIGN);
         Ok(density_expand_v1::lazy_sign(self.c, value, self.limits)?
             .result
             .sign)
@@ -189,7 +228,12 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         if let Some(value) = self.dots.get(&key) {
             return Ok(value.clone());
         }
-        let value = density_construct_v1::dot(self.c, &self.inverse, l, r)?;
+        let span = crate::profile::span(crate::profile::LAWS_DOT);
+        let right = [key[2], key[3]];
+        let (value, rows) =
+            density_construct_v1::dot_with_rows(self.c, &self.inverse, l, r, self.dot_rows.get(&right))?;
+        self.dot_rows.entry(right).or_insert(rows);
+        drop(span);
         self.dots.insert(key, value.clone());
         self.dots.insert(Self::reverse(key), value.clone());
         Ok(value)
@@ -243,6 +287,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         orientation: i8,
         trig: [OwnedExprV1; 2],
     ) -> LawsResultV1<VectorExprV1> {
+        let _span = crate::profile::span(crate::profile::LAWS_ROTATE);
         let p = self.quarter_turn(v, orientation)?;
         let mut out = Vec::new();
         for axis in 0..2 {
@@ -271,6 +316,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         r: &OwnedExprV1,
         q: usize,
     ) -> LawsResultV1<i8> {
+        let _span = crate::profile::span(crate::profile::LAWS_RESIDUAL);
         if let Some(sign) = self.c.filtered_residual_sign(dot, l, r, q)? {
             return Ok(sign);
         }
@@ -373,6 +419,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         center: &VectorExprV1,
         neighbour: &VectorExprV1,
     ) -> LawsResultV1<bool> {
+        let _span = crate::profile::span(crate::profile::LAWS_BAND);
         let dot = self.dual_dot(center, neighbour)?;
         if self.source_sign(&dot)? <= 0 {
             return Ok(false);
@@ -421,6 +468,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         v: &VectorExprV1,
         q: usize,
     ) -> LawsResultV1<bool> {
+        let _span = crate::profile::span(crate::profile::LAWS_LOCAL_CANDIDATE);
         let (realp, center, realf) = self.triple(ordinal)?;
         let (p, f) = self.window_neighbours(ordinal)?;
         Ok(self.inside_ordinal(v, &p, &center, &f)?
@@ -449,7 +497,10 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         self.vector_key(v)?;
         let denominator = &v[usize::from(!use_x)];
         let numerator = &v[usize::from(use_x)];
+        let span = crate::profile::span(crate::profile::LAWS_NONZERO);
         let proof = prove_nonzero(self.c, denominator, self.limits)?;
+        drop(span);
+        let _span = crate::profile::span(crate::profile::LAWS_DIVIDE);
         Ok(self.c.divide_with_nonzero_witness(numerator, &proof)?)
     }
     pub fn decimal_envelope(&mut self, v: &OwnedExprV1) -> LawsResultV1<DecimalEnvelope> {
@@ -460,10 +511,13 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
             return Ok(envelope);
         }
         // A1/A2 меняют value shell только после прежнего literal interval admission.
-        match self.c.interval(
+        let interval_span = crate::profile::span(crate::profile::LAWS_ENVELOPE_INTERVAL);
+        let admission = self.c.interval(
             v,
             crate::legacy_mpf::Precision::new(160).expect("source precision"),
-        ) {
+        );
+        drop(interval_span);
+        match admission {
             Ok(_) => {}
             Err(ConstructErrorV1::Arena(
                 crate::density_expression::ExpressionError::UnsupportedExpression(_)
@@ -474,7 +528,10 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
             )) => return Err(LawsErrorV1::LegacyEnvelopeUnproven),
             Err(error) => return Err(error.into()),
         }
+        let enclosure_span = crate::profile::span(crate::profile::LAWS_ENVELOPE_ENCLOSURE);
         let enclosure = self.values.enclosure(self.c, v)?;
+        drop(enclosure_span);
+        let _shell_span = crate::profile::span(crate::profile::LAWS_SHELL);
         let shell = crate::density_shell_v2::integer_shell(&enclosure);
         let scale: UBig = "1000000000000000000000000000".parse().unwrap();
         let envelope = DecimalEnvelope {
@@ -512,6 +569,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         if let Some(score) = self.scores.get(&key) {
             return Ok(score.clone());
         }
+        let _span = crate::profile::span(crate::profile::LAWS_OBJECTIVE);
         let candidate = self.primitive_vector(v)?;
         let ideal = self.input.ideal[ordinal].clone();
         let dot = self.dual_dot(&candidate, &ideal)?;
@@ -535,6 +593,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         l: &PrimitiveVector,
         r: &PrimitiveVector,
     ) -> LawsResultV1<i8> {
+        let _span = crate::profile::span(crate::profile::LAWS_COMPARE);
         let ls = self.objective(ordinal, l)?;
         let le = self.decimal_envelope(&ls)?;
         let rs = self.objective(ordinal, r)?;
@@ -628,6 +687,7 @@ impl<'c, 'g> OwnedDensityLawsV1<'c, 'g> {
         l: Endpoint<'_>,
         r: Endpoint<'_>,
     ) -> LawsResultV1<bool> {
+        let _span = crate::profile::span(crate::profile::LAWS_EDGE);
         let l = self.endpoint_vector(l)?;
         let r = self.endpoint_vector(r)?;
         let cross = self.cross(&l, &r)?;

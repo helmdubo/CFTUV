@@ -260,7 +260,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         };
         let fan = self
             .laws
-            .principal_ideal(m, incoming, outgoing, turn, count)?;
+            .principal_ideal(m, incoming, outgoing, turn, count, Some(&witness))?;
         drop(principal);
         let feasible = span(profile::IDEAL_COUNT_FEASIBLE);
         if self
@@ -390,6 +390,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
     fn compute(&mut self, raw: &RawDensitySpecInputV1) -> Result<RawDensitySpecResultV1> {
         let _compute = span(profile::COMPUTE);
         self.canonical_fans.clear();
+        self.laws.clear_fan_memos();
         raw.validate()
             .map_err(|e| Failure::Raw(RawLawsFailureV1::Contract(e)))?;
         let q = raw.selection.q;
@@ -829,6 +830,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         // The registry moves into the bind and comes back after it (`replace_registry` below): no copy. A refusal before it comes back ends
         // the spec, and a spec that ends with a refusal ends the batch, so no later spec reads the registry it left.
         let registry = self.laws.take_registry();
+        let laws_span = span(profile::BIND_LAWS);
         let mut laws = OwnedDensityLawsV1::new(
             self.laws.constructor(),
             geometry,
@@ -836,6 +838,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
             self.limits.finite_expand,
         )
         .map_err(|e| Failure::Raw(RawLawsFailureV1::Arithmetic(e)))?;
+        drop(laws_span);
         let caps = self.limits.compile_limits();
         let memo = &mut self.memo;
         let delta = &mut self.delta;

@@ -7,15 +7,20 @@ the frozen reference unchanged, so every refusal keeps its name, its detail and 
 that proves or yields (`native/cftuv-domain-topology/src/supports/reasons.rs`); this module only reads plan records.
 
 The native path is used only where the reference itself reads the resident fans (`angular_fan_native.owned_fan`): a NATIVE
-domain preparation, a Density-bounded chart, a wheel with `BINDING_REASONS_SCHEMA == 1`. Without them the module answers
+domain preparation, a Density-bounded chart, a wheel with `BINDING_REASONS_SCHEMA` 1 or 2. Without them the module answers
 `None` and the reference decides alone.
+
+EVALUATION_SUBTURN_LIFT_NATIVE_V1 (schema 2): a strict evaluation subturn-count lift (`EVALUATION_GEOMETRY_SUBTURN_COUNT_LIFTED_V1`)
+is checked here on its record alone, with the reference's own words (`_strict_lift`), and its turn witness is read by Rust on the
+bound chart. The canonical-limit and exact-limit lifts, a moved reference (`cftuv_native.binding_lift_oracle_unchanged`) and a
+schema-1 wheel leave a lifted spec to the reference.
 """
 
 from __future__ import annotations
 
 import json
 
-from .._density_policy import huber_density_value_contract
+from .._density_policy import EVALUATION_SUBTURN_LIFT_PREDICATES, huber_density_value_contract
 from .._canonical_angle import canonical_count_is_tight
 from ..contracts.analysis import TurnOrientation
 from ..contracts.envelopes import (
@@ -25,11 +30,17 @@ from ..contracts.envelopes import (
     CertifiedBoundHiddenSupportSpecV1,
     DirectionBindingReasonV1,
     EvaluationGeometryDirectionBindingCertificateV1,
+    EvaluationGeometrySubturnCountLiftLawV1,
+    EvaluationGeometrySubturnCountLiftV1,
+    ExactTurnSignV1,
     ZERO_SUPPORT_SELECTION_LAWS,
 )
 from ..contracts.request import AngularProfileSelectionPolicyId
+from ..numeric import ExactRatioV1
 
-SCHEMA = 1
+#: The wheel schemas this module speaks: 1 without lifts, 2 with the turn witness of a strict lift.
+SCHEMAS = (1, 2)
+LIFT_SCHEMA = 2
 #: Where the native replies are kept on the bound context (diagnostics and tests read them; nothing decides on them twice).
 CACHE_KEY = "native-binding-reasons"
 
@@ -37,14 +48,16 @@ CACHE_KEY = "native-binding-reasons"
 class NativeBindingReasons:
     """The native owner of one bound context and its unbound twin."""
 
-    def __init__(self, context, source_context, owner):
+    def __init__(self, context, source_context, owner, lifts: bool = False):
         self.context = context
         self.source_context = source_context
         self.owner = owner
+        #: Whether a strict lift is sent with its witness (a schema-2 wheel and an unmoved reference).
+        self.lifts = lifts
 
     def certified(self, spec, hidden_by_ordinal) -> bool:
         try:
-            facts = _spec_facts(self.context, self.source_context, spec, hidden_by_ordinal)
+            facts = _spec_facts(self.context, self.source_context, spec, hidden_by_ordinal, self.lifts)
         except Exception:  # noqa: BLE001 - the reference reads the same records and names whatever broke here
             facts = None
         if facts is None:
@@ -70,7 +83,7 @@ def _owner(context, method):
         module, _ = _native()
     except Exception:  # noqa: BLE001 - no extension: the reference decides
         return None
-    if getattr(module, "BINDING_REASONS_SCHEMA", None) != SCHEMA:
+    if getattr(module, "BINDING_REASONS_SCHEMA", None) not in SCHEMAS:
         return None
     owner = view.owner(context)
     return owner if callable(getattr(owner, method, None)) else None
@@ -82,7 +95,12 @@ def native_binding_reasons(context, source_context) -> NativeBindingReasons | No
     owner = _owner(context, "binding_reasons")
     if owner is None or source_context.native_support_view is None:
         return None
-    return NativeBindingReasons(context, source_context, owner)
+    from ..backend import _native
+
+    module, _ = _native()
+    unchanged = getattr(module, "binding_lift_oracle_unchanged", None)
+    lifts = getattr(module, "BINDING_REASONS_SCHEMA", None) == LIFT_SCHEMA and unchanged is not None and unchanged()
+    return NativeBindingReasons(context, source_context, owner, lifts)
 
 
 def principal_subturn_feasible(context, relation, sector, count: int, q: int) -> bool | None:
@@ -113,7 +131,56 @@ def _ratio(value) -> list[str]:
     return [str(value.numerator), str(value.denominator)]
 
 
-def _spec_facts(context, source_context, spec, hidden_by_ordinal):
+def _strict_lift(spec, selection):
+    """`_verify_evaluation_subturn_count_lift` of a strict lift up to its turn witness: the checks of the record alone, word for word
+    (`cost.BINDING_LIFT_FUNCTIONS` pins the reference they copy). `None` when one fails, when the law is another or the turn is a right
+    angle: the reference then decides and names it. Otherwise the witness Rust compares with the bound chart's turn."""
+
+    from .angular import _lift_count_is_feasible
+
+    lift = spec.evaluation_subturn_count_lift
+    q_contract = huber_density_value_contract(selection.max_subturn_value_id)
+    if (
+        type(lift) is not EvaluationGeometrySubturnCountLiftV1
+        or lift.lift_law not in EVALUATION_SUBTURN_LIFT_PREDICATES
+        or q_contract is None
+        or lift.source_selection_certificate_id != selection.certificate_id
+        or lift.source_hidden_edge_count != selection.resolved_hidden_edge_count
+        or lift.effective_hidden_edge_count != spec.resolved_hidden_edge_count
+        or lift.max_subturn_q != q_contract[0]
+        or lift.effective_hidden_edge_count <= lift.source_hidden_edge_count
+        or any(
+            type(value) is not int
+            for value in (
+                lift.source_hidden_edge_count,
+                lift.effective_hidden_edge_count,
+                lift.max_subturn_q,
+                lift.minimality_predecessor_hidden_edge_count,
+            )
+        )
+        or lift.minimality_predecessor_hidden_edge_count != lift.effective_hidden_edge_count - 1
+        or lift.proven_predicates != EVALUATION_SUBTURN_LIFT_PREDICATES[lift.lift_law]
+        or type(lift.evaluation_turn_sign) is not ExactTurnSignV1
+        or type(lift.evaluation_turn_cosine_squared) is not ExactRatioV1
+        or type(lift.evaluation_turn_cosine_squared.numerator) is not int
+        or type(lift.evaluation_turn_cosine_squared.denominator) is not int
+    ):
+        return None
+    if not _lift_count_is_feasible(lift, lift.effective_hidden_edge_count):
+        return None
+    if lift.lift_law is not EvaluationGeometrySubturnCountLiftLawV1.EVALUATION_GEOMETRY_SUBTURN_COUNT_LIFTED_V1:
+        return None
+    for count in (lift.source_hidden_edge_count, lift.minimality_predecessor_hidden_edge_count):
+        if _lift_count_is_feasible(lift, count):
+            return None
+    sign = {ExactTurnSignV1.POSITIVE: 1, ExactTurnSignV1.NEGATIVE: -1}.get(lift.evaluation_turn_sign)
+    if sign is None:
+        return None
+    ratio = lift.evaluation_turn_cosine_squared
+    return {"sign": sign, "cosine_squared": [str(ratio.numerator), str(ratio.denominator)]}
+
+
+def _spec_facts(context, source_context, spec, hidden_by_ordinal, lifts: bool = False):
     from .angular_fan_native import _matches
     from .evaluation_binding_noise import _corner_ids, canonical_noise_fact
 
@@ -156,10 +223,17 @@ def _spec_facts(context, source_context, spec, hidden_by_ordinal):
                 return None
             canonical = fact.canonical
         bound_canonical = _ratio(canonical)
+    lift = None
     if type(spec) is AdaptiveDensityAngularEnvelopeSpecV2:
-        # `_verify_evaluation_subturn_count_lift`: a lift is proven by the reference; without one the count is the selector's.
-        if spec.evaluation_subturn_count_lift is not None or count != selection.resolved_hidden_edge_count:
-            return None
+        # `_verify_evaluation_subturn_count_lift`: without a lift the count is the selector's; a strict lift is checked on its record
+        # here and on the bound chart's turn in Rust; any other lift is proven by the reference.
+        if spec.evaluation_subturn_count_lift is None:
+            if count != selection.resolved_hidden_edge_count:
+                return None
+        else:
+            lift = _strict_lift(spec, selection) if lifts else None
+            if lift is None:
+                return None
         authority = spec.direction_fan_authority
         if type(authority) is CanonicalRationalRotationFanAuthorityV1:
             reasons = {"kind": "canonical_rays"}
@@ -183,7 +257,7 @@ def _spec_facts(context, source_context, spec, hidden_by_ordinal):
             bound.append([ordinal, certificate.binding_reason.value])
         reasons = {"kind": "plain", "bound": bound}
     source_compilation = source_context.compilation
-    return {
+    facts = {
         "first": first.value,
         "last": last.value,
         "anchor": relation.source_vertex_id.value,
@@ -200,3 +274,6 @@ def _spec_facts(context, source_context, spec, hidden_by_ordinal):
         "count_law": count_law,
         "reasons": reasons,
     }
+    if lift is not None:
+        facts["lift"] = lift
+    return facts
