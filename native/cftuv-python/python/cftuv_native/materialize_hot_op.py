@@ -223,6 +223,8 @@ def tail_verdict() -> tuple:
     """`("available",)` or `("stale", names)` of `TAIL_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
 
     found = pin._VERDICTS.get(TAIL_OPERATION)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[TAIL_OPERATION] = ("unsupported_python",)
     if found is None:
         stale = []
         for file, name, wanted in TAIL_FUNCTIONS:
@@ -241,6 +243,8 @@ def event_table_verdict() -> tuple:
     """`("available",)` or `("stale", names)` of `EVENT_TABLE_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
 
     found = pin._VERDICTS.get(EVENT_TABLE_OPERATION)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[EVENT_TABLE_OPERATION] = ("unsupported_python",)
     if found is None:
         stale = []
         for file, name, wanted in EVENT_TABLE_FUNCTIONS:
@@ -631,6 +635,8 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
 
     _begin(mirror)
     found = tail_verdict()
+    if found[0] == "unsupported_python":
+        raise pin.NativeUnsupportedPython(f"the native fused tail needs CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
     if found[0] != "available":
         raise pin.NativePortStale("the native fused tail was compared with another version of the Python oracle; changed since its digests: " + ", ".join(found[1]))
     silhouette, assemble, audit, _lift, _exact, _point = _kernel()
@@ -780,6 +786,8 @@ def event_table(mirror, prepared, triangles, scale):
 
     _begin(mirror)
     found = event_table_verdict()
+    if found[0] == "unsupported_python":
+        raise pin.NativeUnsupportedPython(f"the native event table needs CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
     if found[0] == "stale":
         raise pin.NativePortStale("the native event table was compared with another version of the reference; changed since the pin: " + ", ".join(found[1]))
     if not mirror._coverage_bound:
