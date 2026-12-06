@@ -387,8 +387,11 @@ class ContractCodecV1(Generic[T]):
 
         A caller that encodes the bytes elsewhere (PARTITION_RECOVERY_NATIVE_V1: the native canonical encoder of the preparation's
         recovery) keeps the type check and the metric-wire refusal of `dumps` at the moment `dumps` would have raised them.
+        A record of a subclass that offers `plain()` (BATCH_HANDLE_NATIVE_V1: a batch whose records are native rows) is written as its plain record.
         """
 
+        if type(record) is not cls.root_type and isinstance(record, cls.root_type) and hasattr(record, "plain"):
+            record = record.plain()
         if type(record) is not cls.root_type:
             raise ContractCodecError(
                 f"{cls.__name__} expects {cls.root_type.__name__}, got {type(record).__name__}"

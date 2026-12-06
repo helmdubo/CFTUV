@@ -142,7 +142,7 @@ def test_the_handle_answers_every_step_and_its_readers_as_the_records_do(approve
 
 @needs_handle
 def test_the_batch_of_a_handle_is_the_records_batch_to_every_other_reader(approved, monkeypatch):
-    from cftuv_envelope.codec import canonical_json_bytes
+    from cftuv_envelope.codec import GeometryBatchCodecV1, canonical_json_bytes
     from cftuv_envelope.contracts.geometry_batch import GeometryBatchV1
     from cftuv_envelope.ids import SemanticDigestValue
     from cftuv_envelope.materialize.audit import batch_shape_counters
@@ -164,6 +164,7 @@ def test_the_batch_of_a_handle_is_the_records_batch_to_every_other_reader(approv
     assert lazy.station_facts is handle.records()[2] and handle.built()
     assert lazy == plain and plain == lazy and hash(lazy) == hash(plain) and repr(lazy) == repr(plain)
     assert canonical_json_bytes(lazy) == canonical_json_bytes(plain)
+    assert GeometryBatchCodecV1.dumps(lazy) == GeometryBatchCodecV1.dumps(plain) and GeometryBatchCodecV1.canonical_record(lazy) == plain
     for twin in (*(pickle.loads(pickle.dumps(lazy, protocol=protocol)) for protocol in (0, 2, 5)), copy.copy(lazy), copy.deepcopy(lazy), lazy.plain(), lazy_batch.plain(lazy), lazy_batch.plain((lazy, 1))[0]):
         assert type(twin) is GeometryBatchV1 and twin == plain
     sealed = dataclasses.replace(lazy, semantic_digest=SemanticDigestValue("x" * 64))

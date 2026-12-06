@@ -6,6 +6,7 @@ PARTITION_RECOVERY_NATIVE_V1: the recovery records are `dumps` of the snapshot a
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -177,6 +178,31 @@ def test_the_recovery_bytes_are_the_codec_bytes_or_the_oracle_names_why(monkeypa
     assert domain_preparation.RECOVERY_ENCODINGS == {"WHEEL_HAS_NO_CANONICAL_ENCODER": 4, "_Refusal: NOT_WALKED": 2}
     with pytest.raises(ContractCodecError):
         kernel.AnalysisSnapshotCodecV1.canonical_record(request)
+
+
+def test_the_writer_writes_a_subclass_record_by_its_plain_record_and_refuses_any_other():
+    """BATCH_HANDLE_NATIVE_V1: a record of a subclass that offers `plain()` is written as that plain record; a subclass without it is refused as before."""
+
+    _, request = _inputs()
+    root = type(request)
+
+    def made(kind):
+        found = object.__new__(kind)
+        for item in dataclasses.fields(root):
+            object.__setattr__(found, item.name, getattr(request, item.name))
+        return found
+
+    class Lazy(root):
+        def plain(self):
+            return request
+
+    class Other(root):
+        pass
+
+    assert kernel.DecalRequestCodecV1.canonical_record(made(Lazy)) == kernel.DecalRequestCodecV1.canonical_record(request)
+    assert kernel.DecalRequestCodecV1.dumps(made(Lazy)) == kernel.DecalRequestCodecV1.dumps(request)
+    with pytest.raises(ContractCodecError, match="expects DecalRequestV1, got Other"):
+        kernel.DecalRequestCodecV1.dumps(made(Other))
 
 
 def test_the_recovery_encodings_are_counted_by_name_and_capped(monkeypatch):
