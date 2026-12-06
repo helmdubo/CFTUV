@@ -69,12 +69,18 @@ def density_compute(core, batch, *, candidate=False):
     return result
 
 
+#: DENSITY_SHIM_SETTLED_V1: `get_type_hints` of a memo record class, kept by the class object (a reloaded module is a new class and is read again). The
+#: hints were evaluated on every call (two thirds of the validation of an empty snapshot); the classes are pinned (`density_pin.CLASSES`), so the answer
+#: for one class object is one answer.
+_HINTS = {}
+
+
 def _validate_memo_snapshot(batch, snapshot):
     from dataclasses import fields
     from types import UnionType
     from typing import Union, get_args, get_origin, get_type_hints
     from cftuv_envelope.reference import density_attempt_memo_v1 as memo, density_oracle_v1 as facts
-    hints_by_class = {}
+    hints_by_class = _HINTS
 
     def typed(value, annotation):
         origin, args = get_origin(annotation), get_args(annotation)
@@ -205,7 +211,7 @@ def _validate_memo_snapshot(batch, snapshot):
 
 def density_compute_with_memo(core, batch, snapshot, *, candidate=False):
     from cftuv_envelope.reference.density_oracle_v1 import RawDensityBatchInputV1
-    from cftuv_envelope.reference.density_attempt_memo_v1 import DensityMemoBatchResultV1
+    from cftuv_envelope.reference.density_attempt_memo_v1 import DensityAttemptMemoSnapshotV1, DensityMemoBatchResultV1
     from cftuv_envelope.reference.density_resident_v1 import ResidentDensityBatchV1
     from . import pin
 
@@ -216,6 +222,12 @@ def density_compute_with_memo(core, batch, snapshot, *, candidate=False):
             raise pin.NativePortStale("density_compute: pin is not enabled; candidate call must be explicit")
         pin.require(OPERATION)
     batch.canon_ids.validate_candidate()
+    if type(batch) is RawDensityBatchInputV1 and batch.specs == () and type(snapshot) is DensityAttemptMemoSnapshotV1 and snapshot.entries == ():
+        # DENSITY_EMPTY_BATCH_SETTLED_V1: a batch without specs and a memo without entries is answered here, as the Rust batch answers it (no
+        # results, no failure, an empty delta; `test_native_density_memo`): the batch record proved its canon, limits and law when it was made
+        # (`RawDensityBatchInputV1.__post_init__`), and there is nothing to decode, compute, validate or replay. 831 of the 1053 Density calls
+        # of cover008 are such batches.
+        return DensityMemoBatchResultV1((), DensityAttemptMemoSnapshotV1())
     _validate_memo_snapshot(batch, snapshot)
     answer = core(batch, snapshot, Fraction)
     if type(answer) is not tuple or len(answer) != 2:

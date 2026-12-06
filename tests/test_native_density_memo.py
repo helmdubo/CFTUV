@@ -193,6 +193,30 @@ def test_empty_batch_has_empty_delta_and_public_pinned_call_is_available(native)
     assert native.density_compute_with_memo(batch,memo.DensityAttemptMemoSnapshotV1()) == answer
 
 
+def test_an_empty_batch_with_an_empty_memo_is_answered_by_the_shim_as_the_core_answers_it(native):
+    """DENSITY_EMPTY_BATCH_SETTLED_V1: no specs and no memo entries - the shim answers without the core (no decode, no snapshot check, no
+    report check), and the answer is the core's own and the reference's; any other batch still goes to the core."""
+
+    batch = replace(_batch((_raw(),)), specs=())
+    empty = memo.DensityAttemptMemoSnapshotV1()
+    calls = []
+
+    def core(*args):
+        calls.append(args)
+        return native._core.density_compute_with_memo(*args)
+
+    settled = native.density_op.density_compute_with_memo(core, batch, empty, candidate=True)
+    assert calls == []
+    assert settled == evaluate_raw_density_batch_with_memo(batch, empty) == memo.DensityMemoBatchResultV1((), empty)
+    report, delta = native._core.density_compute_with_memo(batch, empty, Fraction)
+    assert delta == empty and native.density_op._validate_report(batch, report) == settled.results
+    # a memo with entries, or a batch with specs, is the core's to answer
+    cold = native.density_op.density_compute_with_memo(core, _batch((_raw(),), search=1), empty, candidate=True)
+    assert len(calls) == 1 and cold.delta.entries
+    warm = native.density_op.density_compute_with_memo(core, replace(batch, canon_ids=_batch((_raw(),), search=1).canon_ids), cold.delta, candidate=True)
+    assert len(calls) == 2 and warm == memo.DensityMemoBatchResultV1((), empty)
+
+
 def test_named_failure_preserves_success_delta_and_stops_at_failed_spec(native):
     raw = _raw(q=5)
     bad = replace(raw,spec_id='b',source_geometry=replace(raw.source_geometry,incoming=replace(raw.source_geometry.incoming,owner_left=None)))

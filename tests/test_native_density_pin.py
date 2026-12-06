@@ -436,3 +436,80 @@ def test_every_pinned_class_and_every_kept_perturbation_is_answered_as_the_per_c
             assert same(f"{qualified} schema restored") == ()
             checked["schema before bind"] += 1
     assert checked["rebound after bind"] == checked["missing after bind"] == len(pins.CLASSES) and checked["method code after bind"] > 19 and checked["schema before bind"], checked
+
+
+# --------------------------------------------------------------------------
+# DENSITY_PIN_PROBE_WITNESS_V1: a warm call answers from its probes; every drift the full check sees is seen through them
+# --------------------------------------------------------------------------
+
+
+def test_a_warm_check_answers_from_its_probes_without_resolving_a_name(monkeypatch):
+    pins.unbind()
+    assert pins.runtime_stale() == ()  # the full check, which records the probes
+
+    def forbidden(*args):
+        raise AssertionError("a warm call resolved a pinned name again")
+
+    monkeypatch.setattr(pins, "_probed_chain", forbidden)  # not a helper of the manifest: the probes still hold
+    assert pins.runtime_stale() == ()
+    monkeypatch.undo()
+    # A rebound helper is a new check: the manifest no longer matches and the full check runs (and answers the same).
+    calls = []
+    original_chain, original_witness = pins._probed_chain, pins._witness
+    monkeypatch.setattr(pins, "_probed_chain", lambda *args: calls.append(args[1]) or original_chain(*args))
+    assert pins.runtime_stale() == () and not calls
+    monkeypatch.setattr(pins, "_witness", lambda *args: original_witness(*args))
+    assert pins.runtime_stale() == () and calls
+
+
+def test_every_function_constant_module_and_version_drift_is_seen_through_the_probes(monkeypatch):
+    def same(label):
+        found = pins.runtime_stale()
+        assert found == _reference_runtime_stale(), label
+        return found
+
+    pins.unbind()
+    assert same("unchanged") == ()
+    for file, qualified, _wanted in pins.FUNCTIONS:
+        owner, name = _owner(file, qualified)
+        monkeypatch.setattr(owner, name, lambda *args: None)
+        assert file + ":" + qualified + " (live)" in same(f"{qualified} rebound")
+        monkeypatch.undo()
+        assert same(f"{qualified} restored") == ()
+    for file, qualified, _wanted in pins.CONSTANTS:
+        owner, name = _owner(file, qualified)
+        monkeypatch.setattr(owner, name, ("another", "value"))
+        assert file + ":" + qualified + " (constant)" in same(f"{qualified} rebound")
+        monkeypatch.undo()
+        assert same(f"{qualified} restored") == ()
+        monkeypatch.delattr(owner, name)
+        assert file + ":" + qualified + " (constant missing/invalid)" in same(f"{qualified} deleted")
+        monkeypatch.undo()
+        assert same(f"{qualified} restored") == ()
+    # a constant's Fraction slot rebound in place: read on every call, through the walk
+    for file, qualified, _wanted in pins.CONSTANTS:
+        value = pins._resolve(file, qualified)
+        if type(value) is Fraction:
+            original = value._numerator
+            value._numerator = original + 1
+            try:
+                assert file + ":" + qualified + " (constant)" in same(f"{qualified} numerator")
+            finally:
+                value._numerator = original
+            assert same(f"{qualified} numerator restored") == ()
+            break
+    else:
+        pytest.fail("no Fraction constant to rebind in place")
+    # the module entry replaced in `sys.modules`: the probes no longer hold, the full check names what it reads
+    file, qualified, _wanted = pins.FUNCTIONS[0]
+    name = "cftuv_envelope." + file[:-3].replace("/", ".")
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    assert file + ":" + qualified + " (live missing/invalid)" in same("module replaced")
+    monkeypatch.undo()
+    assert same("module restored") == ()
+    # a dependency's version string
+    package_name, _version = pins.VERSIONS[0]
+    monkeypatch.setattr(importlib.import_module(package_name), "__version__", "0.0.0")
+    assert package_name + ":version" in same("version")
+    monkeypatch.undo()
+    assert same("version restored") == ()
