@@ -1074,6 +1074,7 @@ def write_decal_object(
     arrays: MeshArraysV1 | None = None,
     hotspot: str | None = None,
     wings: str | None = None,
+    digest: bool = True,
 ) -> ProductionWriteReceiptV1:
     """Записывает все MATERIALIZED домены одним объектом `<исходный>.CFTUV_Decal`.
 
@@ -1091,6 +1092,8 @@ def write_decal_object(
 
     `arrays` — массивы тех же `results` и `offset`, уже построенные вызывающим (`build_mesh_arrays`): кнопка берёт
     из них образец превью ширины, не строя их дважды. Без них писатель строит их сам; ответ тот же.
+
+    `digest=False` (MESH_DIGEST_OFF_BUTTON_V1, кнопка): квитанция без `mesh_digest` - его в продукте никто не читает, а на `cover.008` это ~0.1 с хвоста нажатия.
     """
 
     # A worker with a missing topology binary cannot supply a replacement for
@@ -1108,7 +1111,7 @@ def write_decal_object(
         if existing is None:
             return _receipt(blank, offset, material_name, object_name=None,
                             replaced=False, mesh=None, marked=0,
-                            material_created=False, warnings=warnings)
+                            material_created=False, warnings=warnings, digest=digest)
         _drop_stale_mesh(name)
         empty = bpy.data.meshes.new(name)
         warnings = warnings + _swap_mesh(existing, empty, name)
@@ -1117,7 +1120,7 @@ def write_decal_object(
         _record_width(existing.data, width)
         return _receipt(blank, offset, material_name, object_name=existing.name,
                         replaced=True, mesh=existing.data, marked=0,
-                        material_created=False, warnings=warnings)
+                        material_created=False, warnings=warnings, digest=digest)
     if existing is None:
         _drop_stale_mesh(name)
     mesh, marked = _build_mesh(name, arrays, _carry_hotspot(existing, hotspot, wings), wings)
@@ -1132,7 +1135,7 @@ def write_decal_object(
     _record_width(mesh, width)
     return _receipt(arrays, offset, material_name, object_name=decal.name,
                     replaced=existing is not None, mesh=mesh, marked=marked,
-                    material_created=material_created, warnings=warnings)
+                    material_created=material_created, warnings=warnings, digest=digest)
 
 
 def _record_width(mesh, width) -> None:

@@ -413,6 +413,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 arrays=arrays,
                 hotspot=hotspot,
                 wings=wings,
+                digest=False,  # MESH_DIGEST_OFF_BUTTON_V1: отпечаток записанного меша в продукте никто не читает
             )
         except ProductionWriteError as exc:
             mesh_settings.status = f"Decal mesh not written: {exc.outcome}"
