@@ -65,6 +65,8 @@ pub struct TailArgs<'r, 'py> {
     pub capture_uv: bool,
     /// BATCH_HANDLE_NATIVE_V1: the records stay native rows behind a BatchHandle (built in Python when something asks), not the records tuple.
     pub handle: bool,
+    /// TAIL_READERS_NATIVE_V1 (with `handle`): the batch is `(handle, its facts)` (`BatchHandle::facts`), the readers' other answers out of this crossing.
+    pub readers: bool,
 }
 
 /// `(payload, status, detail, counts, articles of the pass, articles of the frozen pass, kinds, changed, nanoseconds)`.
@@ -293,7 +295,13 @@ fn tail<'py>(
             Some(mesh) => Some(Py::new(py, mesh)?),
             None => None,
         };
-        Py::new(py, BatchHandle::new(rows, Arc::clone(assemble), mesh))?.into_bound(py).into_any()
+        let handle = Py::new(py, BatchHandle::new(rows, Arc::clone(assemble), mesh))?.into_bound(py);
+        if args.readers {
+            let facts = handle.get().facts(py)?;
+            (handle, facts).into_bound_py_any(py)?
+        } else {
+            handle.into_any()
+        }
     } else {
         records(py, assemble, keys, assembly, chains)?
     };

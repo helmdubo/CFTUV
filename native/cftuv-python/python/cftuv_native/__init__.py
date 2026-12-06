@@ -91,6 +91,7 @@ __all__ = (
     "straight_uv",
     "SHAPED_TAIL_SCHEMA",
     "BATCH_HANDLE_SCHEMA",
+    "TAIL_READERS_SCHEMA",
     "shaped_tail",
     "shaped_tail_verdict",
     "FACT_SLOPES_SCHEMA",
@@ -226,6 +227,9 @@ SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
 # BATCH_HANDLE_NATIVE_V1: `Session.hot_shaped_tail(..., handle)` answers a `BatchHandle` the native readers read (`lazy_batch`); an older wheel answers 0 and the
 # fused tail builds the records as before by rule.
 BATCH_HANDLE_SCHEMA = getattr(_core, "BATCH_HANDLE_SCHEMA", 0)
+# TAIL_READERS_NATIVE_V1: `Session.hot_shaped_tail(..., handle, facts)` answers the handle with its counts, shape counters, sorted keys and mesh in the tail's crossing
+# (`lazy_batch`); an older wheel answers 0 and each reader asks the handle as before by rule.
+TAIL_READERS_SCHEMA = getattr(_core, "TAIL_READERS_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
 # EVENT_TABLE_NATIVE_V1: `Session.hot_event_table`; an older wheel answers 0 and `interval._build_table` is the reference by rule.

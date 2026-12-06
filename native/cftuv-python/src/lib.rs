@@ -587,12 +587,13 @@ impl Session {
 
     /// SHAPED_TAIL_NATIVE_V1 (see `shaped_tail.rs`): the silhouette pass, `map_straight_uv`, the frozen pass and the records of `assemble_batch` in one call, the
     /// answer of `hot_silhouette` with the articles of both passes and their kinds. Any error resets the session, and so does a status that is a refusal of the port.
-    /// `handle` (BATCH_HANDLE_NATIVE_V1, `batch_handle.rs`) answers the batch as a native handle; omitted, the records, as a shim of an older schema asks.
+    /// `handle` (BATCH_HANDLE_NATIVE_V1, `batch_handle.rs`) answers the batch as a native handle; omitted, the records, as a shim of an older schema asks. `readers`
+    /// (TAIL_READERS_NATIVE_V1, with `handle`) answers `(handle, BatchHandle::facts)`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         polygons, cycles, vertex_cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free, fans, runs, canonical,
         lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material, capture_mesh, capture_uv, sync, budget, tables,
-        handle=false,
+        handle=false, readers=false,
     ))]
     fn hot_shaped_tail<'py>(
         &mut self,
@@ -631,11 +632,12 @@ impl Session {
         budget: (Option<u64>, [u64; 6]),
         tables: memlog::Tables<'py>,
         handle: bool,
+        readers: bool,
     ) -> PyResult<shaped_tail::TailAnswer<'py>> {
         let silhouette = materialize_hot::SilhouetteArgs { polygons, cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free };
         let args = shaped_tail::TailArgs {
             silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material,
-            capture_mesh, capture_uv, handle,
+            capture_mesh, capture_uv, handle, readers: handle && readers,
         };
         let outcome = self.hot.shaped_tail(py, &mut self.inner, &args, sync, budget, &tables);
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
@@ -1245,6 +1247,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
     // BATCH_HANDLE_NATIVE_V1: Session.hot_shaped_tail(..., handle) answers a BatchHandle; batch_checks, domain_view_bytes and the certificate's arrays read its rows
     module.add("BATCH_HANDLE_SCHEMA", 1)?;
+    // TAIL_READERS_NATIVE_V1: Session.hot_shaped_tail(..., handle, facts) answers (handle, facts): the counts, shape counters, sorted keys and mesh in the tail's crossing
+    module.add("TAIL_READERS_SCHEMA", 1)?;
     module.add_class::<batch_handle::BatchHandle>()?;
     module.add_function(wrap_pyfunction!(domain_view::domain_view_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(batch_checks::batch_checks, module)?)?;

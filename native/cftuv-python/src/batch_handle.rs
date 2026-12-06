@@ -2,7 +2,8 @@
 //! already ([`collect`](crate::assemble_hot::collect)); the Python records - `(vertices, faces, station facts, regions, boundary chains, interface chains)` - are
 //! built once, when something outside the native readers asks for them (`records`), and they are the objects the records of the call always were (values,
 //! sharing, order: [`project`]). The readers of the worker read the rows instead: `batch_checks.rs` (validation, audit, structure), `certificate.rs` (the arrays of the
-//! drag certificate) and `domain_view.rs` (the view, with the resident mesh the tail captured).
+//! drag certificate) and `domain_view.rs` (the view, with the resident mesh the tail captured). The other answers a reader asks of every batch - the counts, the
+//! shape counters, the sorted keys and the mesh - come with the handle out of the tail's own crossing when the shim asks (`facts`, TAIL_READERS_NATIVE_V1).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -59,6 +60,15 @@ impl BatchHandle {
         }
         rows.sort_unstable_by(|a, b| a.0.cmp(b.0));
         Ok(rows)
+    }
+
+    /// TAIL_READERS_NATIVE_V1: what the worker's readers ask of a handle besides the checks and the view, answered by the tail in its own crossing -
+    /// `(faces, vertices, shape counts | None, sorted keys, mesh | None)`, the answers of `counts`, `shape_counts`, `sorted_keys` (a tuple) and `mesh`.
+    pub(crate) fn facts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let (faces, vertices) = self.counts();
+        let shape = self.shape_counts(py)?;
+        let keys = PyTuple::new(py, self.sorted_rows(py)?.into_iter().map(|(_, string, _)| string.bind(py)))?;
+        (faces, vertices, shape, keys, self.mesh(py)).into_pyobject(py)
     }
 }
 

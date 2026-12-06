@@ -191,6 +191,38 @@ def test_the_batch_of_a_handle_is_the_records_batch_to_every_other_reader(approv
 
 
 @needs_handle
+def test_the_tail_answers_the_readers_facts_with_the_handle_as_the_handle_answers_them(approved, monkeypatch):
+    """TAIL_READERS_NATIVE_V1: the counts, the shape counters, the sorted keys (the same text objects) and the mesh come out of the tail's crossing with the handle and
+    are what the handle answers when asked; every step answers the same with them (the batch, the counters, the structure, the certificate, the view and the checks) as
+    without them (`TAIL_READERS_SCHEMA` 0: each reader asks the handle, as an older wheel)."""
+
+    from cftuv_native import lazy_batch
+
+    if getattr(cftuv_native, "TAIL_READERS_SCHEMA", 0) != 1:
+        pytest.skip("the wheel predates TAIL_READERS_NATIVE_V1")
+    monkeypatch.setattr(cftuv_native, "TAIL_READERS_SCHEMA", 0)
+    asked = _steps(monkeypatch, handle=True)
+    monkeypatch.setattr(cftuv_native, "TAIL_READERS_SCHEMA", 1)
+    answered = _steps(monkeypatch, handle=True)
+    assert len(asked) == len(answered) >= 10
+    seen = 0
+    for index, ((_p, without, read_without), (_q, with_facts, read_with)) in enumerate(zip(asked, answered)):
+        assert lazy_batch.facts_of(without.result.batch) is None, index
+        batch = with_facts.result.batch
+        handle = lazy_batch.handle_of(batch)
+        facts = lazy_batch.facts_of(batch)
+        assert (facts is None) == (handle is None), index
+        if facts is not None:
+            faces, vertices, shape, keys, mesh = facts
+            assert (faces, vertices) == tuple(handle.counts()) and shape == handle.shape_counts() and mesh is handle.mesh(), index
+            assert type(keys) is tuple and len(keys) == len(handle.sorted_keys()) and all(a is b for a, b in zip(keys, handle.sorted_keys())), index
+            assert batch.native_counts() == (faces, vertices) and lazy_batch.sorted_keys(batch) is keys, index
+            seen += 1
+        assert read_with == read_without and _answer(with_facts) == _answer(without), index
+    assert seen
+
+
+@needs_handle
 def test_pickle_replace_and_the_pack_of_a_handle_are_the_plain_batchs_bytes(approved, monkeypatch):
     """The bytes of the plain batch of the same step wherever the batch of native rows is written: pickle of every protocol (the batch alone, with its normals,
     met twice), the pack with the batch at the top, nested in tuples, in a frozenset and met twice, and pickle and pack of the sealed copy."""
