@@ -78,6 +78,46 @@ def warm_worker_identities() -> dict:
     return {"outcome": outcome, "seconds": time.perf_counter() - started}
 
 
+#: WORKER_WARM_UP_BOUNDED_V1: воркер сказал «готов», но итога прогрева не прислал за `READY_TIMEOUT_SECONDS` (завис импорт расширения, стоит диск) - он закрыт и назван.
+WORKER_WARM_UP_TIMEOUT = "ENVELOPE_DOMAIN_POOL_WORKER_WARM_UP_TIMEOUT"
+
+
+def worker_warmed(worker, seconds: float) -> bool:
+    """WORKER_WARM_UP_BOUNDED_V1: прогрев воркера кончился (итог прочитан либо поток ответов оборвался) не позже чем через `seconds`; до «готов» прогрев покрывала граница
+    старта, после него - эта. Прогон зовёт её перед каждой отправкой (`_Run._send`): задача не уходит воркеру, который её не прочтёт, и `False` называет каждую задачу звена."""
+
+    warmed = getattr(worker, "warmed", None)  # подставные воркеры тестов прогрева не знают
+    return warmed is None or warmed.is_set() or warmed.wait(seconds)
+
+
+def drop_unwarmed(workers, seconds: float) -> list:
+    """WORKER_WARM_UP_BOUNDED_V1: прогрев заранее (`DomainPool.warm`) ждёт итога прогрева всех воркеров ОДНОЙ границей `seconds` (не `seconds` на каждого по очереди); не
+    прогревшийся воркер назван строкой консоли (`WORKER_WARM_UP_TIMEOUT`) и закрыт, остальные возвращаются."""
+
+    deadline = time.perf_counter() + seconds
+    kept = []
+    for worker in workers:
+        if worker.warmed.wait(max(0.0, deadline - time.perf_counter())):
+            kept.append(worker)
+            continue
+        print(f"[CFTUV][EnvelopeDomainPool] {WORKER_WARM_UP_TIMEOUT}: {worker.describe()} (no warm-up in {seconds:g} s); the worker is closed", flush=True)
+        worker.close(grace=0.0)
+    return kept
+
+
+def alive_spawned(spawned, failures: list) -> list:
+    """SPAWNED_WORKER_DEAD_NAMED_V1: живые процессы раннего старта (`DomainPool.spawn`); умерший до того, как прогон его взял, закрыт, а причина - строка в `failures`."""
+
+    alive = []
+    for worker in spawned:
+        if worker.process.poll() is None and not worker._stdout_closed:
+            alive.append(worker)
+            continue
+        failures.append(f"spawned worker died before the run took it: {worker.describe()}")
+        worker.close(grace=0.0)
+    return alive
+
+
 def load_worker_modules() -> None:
     """Модули воркера до «готов» (ядро по файлам, выгрузка, покрытие, продукт); ответ - их объекты, и тот же список поднимает родитель (`warm_parent_for_replies`)."""
 
@@ -92,6 +132,10 @@ __all__ = (
     "WORKER_IDENTITY_PREWARM_DEFERRED",
     "WORKER_IDENTITY_PREWARM_UNAVAILABLE",
     "WORKER_WARMED_FRAME",
+    "WORKER_WARM_UP_TIMEOUT",
+    "alive_spawned",
+    "drop_unwarmed",
     "load_worker_modules",
     "warm_worker_identities",
+    "worker_warmed",
 )

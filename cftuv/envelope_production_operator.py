@@ -76,6 +76,7 @@ from .envelope_production_mesh import (
     write_decal_object,
 )
 from .envelope_pool_prewarm import cancel_pool_prewarm, schedule_pool_prewarm
+from .envelope_press_pool import settle_press_spawn, spawn_for_press
 from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .envelope_source_preflight import reject_source, zero_length_edge_refusal, zero_length_refusal_in_faces
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
@@ -302,43 +303,47 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             print(f"[CFTUV][DecalMesh] {refusal}", flush=True)
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
-        # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (Uniform, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
-        hotspot, refusal, detail = press_record(context.scene)
-        if refusal:
-            mesh_settings.status = f"Failed: {refusal}"
-            print(f"[CFTUV][Hotspot] {refusal}: {detail}", flush=True)
-            self.report({"ERROR"}, f"{refusal}: {detail}")
-            return {"CANCELLED"}
-        source_bm = bmesh.from_edit_mesh(source_obj.data)
-        source_bm.edges.ensure_lookup_table()
-        face_side = face_side_of(context, mesh_settings)  # BEVEL_FACES_INWARD_OUTWARD_V1: режим граней без режима рёбер - нажатие по граням бевела
-        face = None
-        if face_side is None:
-            selected = [edge.index for edge in source_bm.edges if edge.select]
-            if not selected:
-                mesh_settings.status = "Failed: select a whole PhysicalChain"
-                self.report({"WARNING"}, "ENVELOPE_DEBUG_EMPTY_SELECTION")
-                return {"CANCELLED"}
-            # Предполёт источника: ребро нулевой длины называется здесь, до анализа и
-            # расчёта, и остаётся выделенным; хост ничего не сваривает молча.
-            refusal = zero_length_edge_refusal(source_bm, selected)
-        else:
-            face = self._plan_faces(mesh_settings, source_obj, source_bm, face_side)
-            if face is None:
-                return {"CANCELLED"}
-            selected, refusal = (), zero_length_refusal_in_faces(source_bm, face.plan.scope)
-        if refusal is not None:
-            mesh_settings.status = f"Failed: {refusal.message}"
-            return reject_source(self, context, source_obj, source_bm, refusal)
-        controller = _session(context)
+        spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
-            result = self._build_and_write(context, controller, source_obj, source_bm, selected, kernel_backend, hotspot, face)
+            # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (Uniform, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
+            hotspot, refusal, detail = press_record(context.scene)
+            if refusal:
+                mesh_settings.status = f"Failed: {refusal}"
+                print(f"[CFTUV][Hotspot] {refusal}: {detail}", flush=True)
+                self.report({"ERROR"}, f"{refusal}: {detail}")
+                return {"CANCELLED"}
+            source_bm = bmesh.from_edit_mesh(source_obj.data)
+            source_bm.edges.ensure_lookup_table()
+            face_side = face_side_of(context, mesh_settings)  # BEVEL_FACES_INWARD_OUTWARD_V1: режим граней без режима рёбер - нажатие по граням бевела
+            face = None
+            if face_side is None:
+                selected = [edge.index for edge in source_bm.edges if edge.select]
+                if not selected:
+                    mesh_settings.status = "Failed: select a whole PhysicalChain"
+                    self.report({"WARNING"}, "ENVELOPE_DEBUG_EMPTY_SELECTION")
+                    return {"CANCELLED"}
+                # Предполёт источника: ребро нулевой длины называется здесь, до анализа и
+                # расчёта, и остаётся выделенным; хост ничего не сваривает молча.
+                refusal = zero_length_edge_refusal(source_bm, selected)
+            else:
+                face = self._plan_faces(mesh_settings, source_obj, source_bm, face_side)
+                if face is None:
+                    return {"CANCELLED"}
+                selected, refusal = (), zero_length_refusal_in_faces(source_bm, face.plan.scope)
+            if refusal is not None:
+                mesh_settings.status = f"Failed: {refusal.message}"
+                return reject_source(self, context, source_obj, source_bm, refusal)
+            controller = _session(context)
+            try:
+                result = self._build_and_write(context, controller, source_obj, source_bm, selected, kernel_backend, hotspot, face)
+            finally:
+                # SNAPSHOT_BYTE_CHECK_LAUNCH_AFTER_BUTTON_V1: фоновая проверка первого нажатия стартует ПОСЛЕ хвоста кнопки (она занимает первичные ядра и замедляла хвост); в `finally`, чтобы отказ хвоста её не терял.
+                controller.launch_pending_byte_check()
+            if "FINISHED" in result:
+                _watch_byte_check(controller, context.scene.name)
+            return result
         finally:
-            # SNAPSHOT_BYTE_CHECK_LAUNCH_AFTER_BUTTON_V1: фоновая проверка первого нажатия стартует ПОСЛЕ хвоста кнопки (она занимает первичные ядра и замедляла хвост); в `finally`, чтобы отказ хвоста её не терял.
-            controller.launch_pending_byte_check()
-        if "FINISHED" in result:
-            _watch_byte_check(controller, context.scene.name)
-        return result
+            settle_press_spawn(spawn)  # SPAWNED_POOL_SETTLED_AT_PRESS_END_V1: невзятые процессы - по политике тёплого пула
 
     def _plan_faces(self, mesh_settings, source_obj, source_bm, side):
         """План нажатия по граням бевела (BEVEL_FACES_INWARD_OUTWARD_V1) либо `None`: отказ плана назван в статусе и консоли."""
@@ -467,12 +472,11 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
     def _press_run(self, context, controller, keys, kernel_backend, selected, face_build, revision, build) -> tuple:
         """Пакет анализа (из кэша сессии по ревизии) и прогон продуктового пути одного нажатия: `(пакет, рёбра-источники, прогон)`."""
 
-        from .envelope_production_export import run_production, spawn_production_pool
+        from .envelope_production_export import run_production
         from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
         settings = context.scene.hotspotuv_settings
         mesh_settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
-        spawn_production_pool(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: импорт воркеров холодного пула идёт вместе с анализом; исход - `DomainPool.spawn_outcome`
         bundle = controller.get_analysis_bundle(keys[0], keys[1], revision, build)
         selected = selected if face_build is None else face_build.sources(bundle)
         run = run_production(

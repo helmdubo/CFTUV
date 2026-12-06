@@ -90,7 +90,8 @@ from .envelope_cold_reply import cold_reply_payload, native_codec
 from .envelope_pool_placement import plan_first_round, plan_resident_round, other_worker_holds
 from .envelope_pool_environment import describe_environment, kernel_fingerprint, package_directory  # noqa: F401 - kernel_fingerprint: переэкспорт
 from .envelope_pool_pipes import close_child_end, open_reply_pipe
-from .envelope_pool_worker_start import WORKER_IDENTITY_PREWARM_DEFERRED, WORKER_IDENTITY_PREWARM_UNAVAILABLE, WORKER_IDENTITY_PREWARMED, WORKER_WARMED_FRAME, load_worker_modules, warm_worker_identities
+from .envelope_pool_worker_start import WORKER_IDENTITY_PREWARM_DEFERRED, WORKER_IDENTITY_PREWARM_UNAVAILABLE, WORKER_IDENTITY_PREWARMED, WORKER_WARMED_FRAME, WORKER_WARM_UP_TIMEOUT
+from .envelope_pool_worker_start import alive_spawned, drop_unwarmed, load_worker_modules, warm_worker_identities, worker_warmed
 from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, blob_key
 
 #: Меньше двух воркеров — это последовательный путь, пула не заводится.
@@ -713,13 +714,17 @@ def _identity_difference(host: dict, worker: dict) -> tuple[int, str] | None:
     return None
 
 
-#: Исход раннего старта процессов пула (POOL_SPAWNED_AT_PRESS_V1, `DomainPool.spawn`): стартовали, нечего стартовать, замок занят, внешний интерпретатор, сбой старта, параллельность выключена.
+#: Исход раннего старта процессов пула (POOL_SPAWNED_AT_PRESS_V1, `DomainPool.spawn`): стартовали, нечего стартовать, замок занят, внешний интерпретатор, сбой старта (ни одного процесса либо
+#: часть: SPAWN_OUTCOME_NAMED_V1, причина - `DomainPool.spawn_reason`), параллельность выключена.
 POOL_SPAWNED = "ENVELOPE_DOMAIN_POOL_SPAWNED"
 POOL_SPAWN_NOT_NEEDED = "ENVELOPE_DOMAIN_POOL_SPAWN_NOT_NEEDED"
 POOL_SPAWN_BUSY = "ENVELOPE_DOMAIN_POOL_SPAWN_BUSY"
 POOL_SPAWN_EXTERNAL = "ENVELOPE_DOMAIN_POOL_SPAWN_EXTERNAL"
 POOL_SPAWN_FAILED = "ENVELOPE_DOMAIN_POOL_SPAWN_FAILED"
+POOL_SPAWN_PARTIAL = "ENVELOPE_DOMAIN_POOL_SPAWN_PARTIAL"
 POOL_SPAWN_NOT_PARALLEL = "ENVELOPE_DOMAIN_POOL_SPAWN_NOT_PARALLEL"
+#: SPAWN_OUTCOME_NAMED_V1: старт воркеров прогона, при котором процесс не поднялся либо умер до «готов», - строка консоли с причинами и числом живых (пул идёт на живых).
+POOL_WORKER_START_FAILED = "ENVELOPE_DOMAIN_POOL_WORKER_START_FAILED"
 
 
 def worker_main() -> None:
@@ -834,11 +839,13 @@ class _Worker:
         finally:
             close_child_end(stdout)
         self._stdout = self._stdout or self.process.stdout
-        self._stderr_thread = threading.Thread(
-            target=self._pump_stderr, daemon=True
-        )
-        self._stderr_thread.start()
-        threading.Thread(target=self._pump_frames, daemon=True).start()
+        self._stderr_thread = threading.Thread(target=self._pump_stderr, daemon=True)
+        try:
+            self._stderr_thread.start()
+            threading.Thread(target=self._pump_frames, daemon=True).start()
+        except BaseException:  # SPAWN_OUTCOME_NAMED_V1: поток-читатель не стартовал (`can't start new thread`) - процесс без читателя не остаётся
+            self.process.kill()
+            raise
 
     def _pump_frames(self) -> None:
         try:
@@ -1435,6 +1442,8 @@ class _Run:
         task, frame = item
         lane.flying.append((task, frame, _PLAIN))
         try:
+            if not worker_warmed(worker, READY_TIMEOUT_SECONDS):  # WORKER_WARM_UP_BOUNDED_V1: воркер, не кончивший прогрев, задачу не прочтёт - не ждать его вечно
+                raise _WorkerGone(f"{WORKER_WARM_UP_TIMEOUT}: {worker.describe()} (no warm-up in {READY_TIMEOUT_SECONDS:g} s)")
             kind = _ship(worker, task, frame, self.counted)
         except _WorkerGone as exc:
             worker.dead = True
@@ -1507,33 +1516,55 @@ class DomainPool:
         self._last_worker: dict[str, int] = {}
         #: Код привязки воркеров к первым потокам физических ядер (POOL_WORKERS_ON_PRIMARY_THREADS_V1) по последнему старту воркеров.
         self._affinity = AFFINITY_NOT_EVALUATED
-        #: POOL_SPAWNED_AT_PRESS_V1: процессы, стартовавшие до прогона (`spawn`), чей «готов» прочтёт первый `ensure_started`; исход последнего `spawn`.
+        #: POOL_SPAWNED_AT_PRESS_V1: процессы, стартовавшие до прогона (`spawn`), чей «готов» прочтёт первый `ensure_started`; исход последнего `spawn` и его причина.
         self._spawned: list[_Worker] = []
-        self.spawn_outcome = ""
+        self.spawn_outcome = self.spawn_reason = ""
 
     def spawn(self) -> str:
         """POOL_SPAWNED_AT_PRESS_V1: процессы недостающих воркеров стартуют СЕЙЧАС (кнопка - до анализа: импорт ядра в воркерах идёт вместе с ним), «готов» читает первый прогон.
 
-        Исход - `spawn_outcome`: `POOL_SPAWN_BUSY` - замок занят прогоном или прогревом (они стартуют воркеров сами); `POOL_SPAWN_EXTERNAL` - рукопожатие внешнего интерпретатора остаётся за
-        `ensure_started`; `POOL_SPAWN_FAILED` - прогон стартует заново и назовёт причину отказом пула."""
-        self.spawn_outcome = self._spawn()
+        Исход - `spawn_outcome`, причина - `spawn_reason`: `POOL_SPAWN_BUSY` - замок занят прогоном или прогревом (они стартуют воркеров сами); `POOL_SPAWN_EXTERNAL` - рукопожатие внешнего
+        интерпретатора остаётся за `ensure_started`; `POOL_SPAWN_FAILED` / `POOL_SPAWN_PARTIAL` - не поднялся ни один процесс либо часть, прогон стартует недостающих заново и назовёт причину
+        сам. SPAWN_OUTCOME_NAMED_V1: ранний старт - ускорение, и кнопку он не роняет: любое исключение - `POOL_SPAWN_FAILED` с причиной."""
+        try:
+            self.spawn_outcome, self.spawn_reason = self._spawn()
+        except Exception as exc:  # noqa: BLE001 - SPAWN_OUTCOME_NAMED_V1
+            self.spawn_outcome, self.spawn_reason = POOL_SPAWN_FAILED, f"{type(exc).__name__}: {exc}"
         return self.spawn_outcome
 
-    def _spawn(self) -> str:
+    def _spawn(self) -> tuple[str, str]:
         if self._external_python:
-            return POOL_SPAWN_EXTERNAL
+            return POOL_SPAWN_EXTERNAL, ""
         if not self._run_lock.acquire(blocking=False):
-            return POOL_SPAWN_BUSY
+            return POOL_SPAWN_BUSY, ""
         try:
+            failures: list[str] = []
             self._workers = [item for item in self._workers if not item.dead]
+            self._spawned = alive_spawned(self._spawned, failures)  # SPAWNED_WORKER_DEAD_NAMED_V1: умерший невзятый процесс не считается воркером
             missing = self.requested - len(self._workers) - len(self._spawned)
             if missing <= 0:
-                return POOL_SPAWN_NOT_NEEDED
-            failures: list[str] = []
-            self._spawned += self._start_processes(missing, *self._commands(external=False)[:2], failures)
-            return POOL_SPAWN_FAILED if failures else POOL_SPAWNED
-        except DomainPoolUnavailable:
-            return POOL_SPAWN_FAILED
+                return POOL_SPAWN_NOT_NEEDED, "; ".join(failures)
+            started = self._start_processes(missing, *self._commands(external=False)[:2], failures)
+            self._spawned += started
+            outcome = POOL_SPAWNED if len(started) == missing else (POOL_SPAWN_PARTIAL if started else POOL_SPAWN_FAILED)
+            return outcome, "; ".join(failures) + (f" ({len(started)} of {missing} processes started)" if outcome != POOL_SPAWNED else "")
+        finally:
+            self._run_lock.release()
+
+    @property
+    def spawned_processes(self) -> int:
+        """POOL_SPAWNED_AT_PRESS_V1: процессы раннего старта, которых прогон ещё не взял."""
+        return len(self._spawned)
+
+    def release_spawned(self) -> int | None:
+        """SPAWNED_POOL_SETTLED_AT_PRESS_END_V1: закрывает невзятые процессы раннего старта и возвращает их число; `None` - замок у прогона (он возьмёт их сам)."""
+        if not self._run_lock.acquire(timeout=1.0):
+            return None
+        try:
+            spawned, self._spawned = self._spawned, []
+            for worker in spawned:
+                worker.close(grace=0.0)
+            return len(spawned)
         finally:
             self._run_lock.release()
 
@@ -1607,9 +1638,8 @@ class DomainPool:
 
         started = time.perf_counter()
         with self._run_lock:
-            self.ensure_started()
-            for worker in self._workers:  # WORKER_READY_BEFORE_WARM_V1: заранее - значит и прогрев воркеров, а не только их «готов»
-                worker.warmed.wait(READY_TIMEOUT_SECONDS)
+            self.ensure_started()  # WORKER_READY_BEFORE_WARM_V1: заранее - значит и прогрев воркеров, а не только их «готов»; WORKER_WARM_UP_BOUNDED_V1: одна граница на всех
+            self._workers = drop_unwarmed(self._workers, READY_TIMEOUT_SECONDS)
         with _POOL_LOCK:
             if _POOL is not self:
                 self.close()
@@ -1673,8 +1703,8 @@ class DomainPool:
         for offset in range(count):
             try:
                 started.append(_Worker(first_free + offset, command, environment))
-            except OSError as exc:
-                failures.append(f"cannot start {command[0]!r}: {exc}")
+            except Exception as exc:  # noqa: BLE001 - SPAWN_OUTCOME_NAMED_V1: и процесс, и его поток-читатель (`can't start new thread`)
+                failures.append(f"cannot start {command[0]!r}: {type(exc).__name__}: {exc}")
                 break
         if started:
             self._affinity = apply_worker_affinity([item.process.pid for item in started], self.requested)
@@ -1686,7 +1716,7 @@ class DomainPool:
         command, environment, host = self._commands(external=external)
         failures: list[str] = []
         version = tuple(sys.version_info[:3])
-        spawned, self._spawned = ([], self._spawned) if external else (self._spawned, [])
+        spawned, self._spawned = ([], self._spawned) if external else (alive_spawned(self._spawned, failures), [])  # SPAWNED_WORKER_DEAD_NAMED_V1: умершего заменяет новый
         for surplus in spawned[missing:]:
             surplus.close(grace=0.5)
         started = spawned[:missing]
@@ -1712,6 +1742,8 @@ class DomainPool:
                     pending.close(grace=0.5)
                 raise
             self._workers.append(worker)
+        if failures and self._workers:  # SPAWN_OUTCOME_NAMED_V1: пул идёт на живых, а не живые названы
+            print(f"[CFTUV][EnvelopeDomainPool] {POOL_WORKER_START_FAILED}: {len(self._workers)} of {self.requested} workers live; {'; '.join(failures)}", flush=True)
         if not self._workers:
             detail = "; ".join(failures) or "no worker started"
             if external:
@@ -1925,10 +1957,13 @@ __all__ = (
     "POOL_SPAWN_FAILED",
     "POOL_SPAWN_NOT_NEEDED",
     "POOL_SPAWN_NOT_PARALLEL",
+    "POOL_SPAWN_PARTIAL",
+    "POOL_WORKER_START_FAILED",
     "WORKER_IDENTITY_PREWARMED",
     "WORKER_IDENTITY_PREWARM_DEFERRED",
     "WORKER_IDENTITY_PREWARM_UNAVAILABLE",
     "WORKER_WARMED_FRAME",
+    "WORKER_WARM_UP_TIMEOUT",
     "describe_environment",
     "encode_frame",
     "get_domain_pool",

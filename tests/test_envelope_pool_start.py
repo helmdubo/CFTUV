@@ -1,4 +1,5 @@
-"""Старт пула и труба ответов воркера: REPLY_PIPE_WIDE_V1, WORKER_READY_BEFORE_WARM_V1, POOL_SPAWNED_AT_PRESS_V1.
+"""Старт пула и труба ответов воркера: REPLY_PIPE_WIDE_V1, WORKER_READY_BEFORE_WARM_V1, WORKER_WARM_UP_BOUNDED_V1, POOL_SPAWNED_AT_PRESS_V1,
+SPAWN_OUTCOME_NAMED_V1, SPAWNED_WORKER_DEAD_NAMED_V1, SPAWNED_POOL_SETTLED_AT_PRESS_END_V1.
 
 Ответ от всех трёх не зависит ни в одном байте (равенство пула последовательному пути держат `test_envelope_domain_pool.py` и
 `test_envelope_pool_dynamics.py`, которые теперь идут через широкую трубу и ранний «готов»); здесь - кто кого ждёт и что каждый исход назван.
@@ -13,6 +14,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ if str(KERNEL_SRC) not in sys.path:
 
 from cftuv import envelope_domain_pool as pool_module  # noqa: E402
 from cftuv import envelope_pool_pipes as pipes  # noqa: E402
+from cftuv import envelope_press_pool as press_pool  # noqa: E402
 from cftuv.envelope_domain_pool import DomainPool, encode_frame, get_domain_pool, shutdown_domain_pool  # noqa: E402
 
 HOST = Path(__file__).resolve().parents[1] / "cftuv"
@@ -163,10 +166,85 @@ def test_a_spawn_names_why_it_started_nothing():
         assert pool.spawn() == pool_module.POOL_SPAWN_BUSY
     assert not pool._spawned
     assert DomainPool(2, external_python=sys.executable).spawn() == pool_module.POOL_SPAWN_EXTERNAL
+    assert press_pool.spawn_for_press(0) == press_pool.PressSpawnV1(None, pool_module.POOL_SPAWN_NOT_PARALLEL)
 
-    from cftuv.envelope_production_export import spawn_production_pool
 
-    assert spawn_production_pool(0) == pool_module.POOL_SPAWN_NOT_PARALLEL
+def test_a_spawn_never_raises_and_names_a_failed_or_partial_start(monkeypatch):
+    """SPAWN_OUTCOME_NAMED_V1: ранний старт - ускорение; любое исключение - `FAILED` с причиной, часть процессов - `PARTIAL` с причиной и числом."""
+
+    pool = DomainPool(3)
+    monkeypatch.setattr(pool, "_commands", lambda *, external: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+    assert pool.spawn() == pool_module.POOL_SPAWN_FAILED and pool.spawn_reason == "RuntimeError: can't start new thread"
+    assert not pool._run_lock.locked()
+
+    monkeypatch.undo()
+    real = pool_module._Worker
+    made = []
+
+    def second_fails(index, command, environment):
+        if made:
+            raise RuntimeError("can't start new thread")
+        made.append(real(index, command, environment))
+        return made[-1]
+
+    monkeypatch.setattr(pool_module, "_Worker", second_fails)
+    try:
+        assert pool.spawn() == pool_module.POOL_SPAWN_PARTIAL
+        assert "can't start new thread" in pool.spawn_reason and "(1 of 3 processes started)" in pool.spawn_reason
+        assert pool.spawned_processes == 1
+    finally:
+        pool.close()
+
+
+def _stuck_pool(workers: int, monkeypatch):
+    """Пул, чьи воркеры говорят «готов» и не кончают прогрев (завис импорт расширения): `ready` с исходом DEFERRED, потом сон."""
+
+    fake = (
+        "import os,sys,pickle,struct,time\n"
+        f"p=pickle.dumps(('ready',os.getpid(),{{'outcome':{pool_module.WORKER_IDENTITY_PREWARM_DEFERRED!r}}}),5)\n"
+        "sys.stdout.buffer.write(struct.pack('>Q',len(p))+p);sys.stdout.buffer.flush()\n"
+        "time.sleep(600)\n"
+    )
+    pool = DomainPool(workers)
+    monkeypatch.setattr(pool, "_commands", lambda *, external: ([sys.executable, "-u", "-c", fake], dict(os.environ), {}))
+    return pool
+
+
+def test_a_run_names_and_closes_a_worker_whose_warm_up_never_ends(monkeypatch):
+    """WORKER_WARM_UP_BOUNDED_V1: «готов» пришёл, прогрев - нет; задача не уходит в трубу, которую никто не прочтёт, а получает названный ответ (её досчитает родитель)."""
+
+    monkeypatch.setattr(pool_module, "READY_TIMEOUT_SECONDS", 1.0)
+    pool = _stuck_pool(1, monkeypatch)
+    task = pool_module.DomainTaskV1(0, 0, "d", None, None, "1", frozenset())
+    out = []
+    try:
+        runner = threading.Thread(target=lambda: out.append(pool.run([task])), daemon=True)
+        runner.start()
+        runner.join(timeout=30.0)
+        assert not runner.is_alive(), "the run waits for a warm-up that never ends"
+        error = out[0].results[0].error
+        assert error.startswith("worker died: " + pool_module.WORKER_WARM_UP_TIMEOUT) and "no warm-up in 1 s" in error, error
+        assert pool.worker_count == 0
+    finally:
+        pool.close()
+
+
+def test_a_warm_pool_waits_for_all_warm_ups_with_one_deadline_and_closes_the_stuck(monkeypatch, capsys):
+    """WORKER_WARM_UP_BOUNDED_V1: прогрев заранее ждёт всех ОДНОЙ границей (не граница на каждого по очереди под замком прогона), не прогревшийся назван и закрыт."""
+
+    monkeypatch.setattr(pool_module, "READY_TIMEOUT_SECONDS", 1.5)
+    pool = _stuck_pool(3, monkeypatch)
+    try:
+        pool.ensure_started()
+        processes = [item.process for item in pool._workers]
+        started = time.perf_counter()
+        pool.warm()
+        waited = time.perf_counter() - started
+    finally:
+        pool.close()
+    assert waited < 3.0, f"{waited:.2f} s: one deadline is 1.5 s, three in a row 4.5 s"
+    assert pool.worker_count == 0 and all(process.poll() is not None for process in processes)
+    assert capsys.readouterr().out.count(pool_module.WORKER_WARM_UP_TIMEOUT) == 3
 
 
 def test_closing_a_pool_stops_the_workers_it_spawned_but_never_took():
@@ -179,12 +257,73 @@ def test_closing_a_pool_stops_the_workers_it_spawned_but_never_took():
     assert not pool._spawned and all(process.poll() is not None for process in processes)
 
 
-def test_the_press_spawns_the_pool_before_its_analysis():
+def test_a_spawned_worker_that_died_before_the_run_took_it_is_replaced_and_named(capsys):
+    """SPAWNED_WORKER_DEAD_NAMED_V1: умерший невзятый процесс не считается воркером - ни повторным ранним стартом, ни стартом прогона; пул доведён до заказанного, смерть названа."""
+
+    pool = get_domain_pool(2)
+    assert pool.spawn() == pool_module.POOL_SPAWNED
+    victim = pool._spawned[0]
+    victim.process.kill()  # свой дочерний процесс
+    assert victim.warmed.wait(10.0) and victim.process.wait(10.0) is not None
+
+    assert pool.spawn() == pool_module.POOL_SPAWNED and "spawned worker died before the run took it" in pool.spawn_reason
+    assert pool.spawned_processes == 2 and victim not in pool._spawned
+
+    pool._spawned[0].process.kill()
+    pool._spawned[0].process.wait(10.0)
+    pool.ensure_started()
+
+    assert pool.worker_count == 2
+    assert pool_module.POOL_WORKER_START_FAILED in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# POOL_SPAWNED_AT_PRESS_V1 / SPAWNED_POOL_SETTLED_AT_PRESS_END_V1 - нажатие
+# --------------------------------------------------------------------------
+
+
+def test_the_press_spawns_once_before_everything_and_settles_in_its_finally():
+    """Ранний старт - первым делом нажатия (до метки, плана граней, отпечатка меша и анализа), один раз на нажатие: куски нажатия (`_press_run`) его не повторяют и не переписывают;
+    `finally` нажатия решает судьбу невзятых процессов."""
+
     tree = ast.parse((HOST / "envelope_production_operator.py").read_text(encoding="utf-8"))
-    press = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_press_run")
-    lines = {}
-    for node in ast.walk(press):
-        if isinstance(node, ast.Call):
-            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-            lines.setdefault(name, node.lineno)
-    assert lines["spawn_production_pool"] < lines["get_analysis_bundle"] < lines["run_production"]
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+    def calls(function):
+        found = {}
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call):
+                found.setdefault(node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", ""), []).append(node.lineno)
+        return found
+
+    execute = calls(functions["execute"])
+    assert len(execute["spawn_for_press"]) == 1
+    assert execute["spawn_for_press"][0] < min(execute["press_record"] + execute["_plan_faces"] + execute["_build_and_write"])
+    assert "spawn_for_press" not in calls(functions["_press_run"])
+    settled = [
+        node
+        for node in ast.walk(functions["execute"])
+        if isinstance(node, ast.Try) and any(isinstance(call, ast.Call) and getattr(call.func, "id", "") == "settle_press_spawn" for item in node.finalbody for call in ast.walk(item))
+    ]
+    assert settled and "_build_and_write" in {getattr(call.func, "attr", "") for item in settled[0].body for call in ast.walk(item) if isinstance(call, ast.Call)}
+
+
+def test_the_press_names_its_spawn_and_the_fate_of_the_processes_it_did_not_take(capsys):
+    pool = get_domain_pool(2)
+    spawn = press_pool.spawn_for_press(2)
+    assert spawn == press_pool.PressSpawnV1(pool, pool_module.POOL_SPAWNED, "")
+    assert f"{pool_module.POOL_SPAWNED}: 2 worker processes starting" in capsys.readouterr().out
+
+    assert press_pool.settle_press_spawn(spawn, keep_idle=True) == press_pool.POOL_SPAWN_KEPT  # Blender с тёплым пулом: их возьмёт следующий прогон
+    processes = [item.process for item in pool._spawned]
+    assert len(processes) == 2 and all(process.poll() is None for process in processes)
+    assert press_pool.POOL_SPAWN_KEPT in capsys.readouterr().out
+
+    assert press_pool.settle_press_spawn(spawn, keep_idle=False) == press_pool.POOL_SPAWN_RELEASED  # фоновый Blender либо прогрев выключен: закрыты
+    assert pool.spawned_processes == 0 and all(process.poll() is not None for process in processes)
+    assert "2 worker processes the press did not take are closed" in capsys.readouterr().out
+
+    pool.ensure_started()
+    assert press_pool.spawn_for_press(2).outcome == pool_module.POOL_SPAWN_NOT_NEEDED
+    assert press_pool.settle_press_spawn(press_pool.spawn_for_press(2), keep_idle=False) == ""  # прогон взял всех: решать нечего
+    assert capsys.readouterr().out == ""

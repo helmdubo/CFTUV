@@ -105,6 +105,14 @@ def _timer():
     return None
 
 
+def idle_pool_kept() -> bool:
+    """SPAWNED_POOL_SETTLED_AT_PRESS_END_V1: держит ли этот Blender тёплый пул между нажатиями сам (прогрев при регистрации: интерфейс, а не `-b`, и `CFTUV_POOL_PREWARM` не `0`)."""
+
+    import bpy
+
+    return os.environ.get(PREWARM_SWITCH, "1") != "0" and not bpy.app.background
+
+
 def schedule_pool_prewarm(*, force: bool = False) -> bool:
     """Заказывает прогрев таймером Blender; `True` - заказан. Фоновый режим без `force` и `CFTUV_POOL_PREWARM=0` не заказывают ничего."""
 
@@ -134,6 +142,7 @@ __all__ = (
     "PREWARM_UNAVAILABLE",
     "REPLY_MODULES_PREWARM_UNAVAILABLE",
     "cancel_pool_prewarm",
+    "idle_pool_kept",
     "prewarm_pool",
     "schedule_pool_prewarm",
     "warm_code_identity",
