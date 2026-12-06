@@ -77,7 +77,6 @@ from ..exact_sqrt_sum import (
     ExactCanonicalizationWorkBudgetExhausted,
     SqrtSumV1,
     exact_work_budget,
-    reset_factorization_memory,
 )
 from ..ids import GeometryDiagnosticId, LineageId
 from ..outcomes import NamedOutcome
@@ -1333,8 +1332,8 @@ def _materialize_domain(
     # разложений возвращается до любой оплаты, и статьи `EXACT_WORK_*` зависели
     # бы от того, какие домены процесс видел раньше (в пуле — от раскладки задач
     # по воркерам). Сброс меняет цену, а не ответ; потолок бюджета — авторитет
-    # отказа, и он не может быть свойством истории процесса.
-    reset_factorization_memory()
+    # отказа, и он не может быть свойством истории процесса. Память сессии нативного ядра сбрасывается с ней (EXACT_MEMORY_RESET_TOGETHER_V1).
+    backend.reset_exact_memory()
     budget = (
         work_budget
         if work_budget is not None

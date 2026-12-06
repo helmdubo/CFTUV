@@ -113,6 +113,7 @@ __all__ = (
     "clip_seam_table",
     "coverage_at",
     "default_mirror",
+    "reset_exact_memory",
     "density_compute",
     "density_compute_candidate",
     "density_compute_with_memo",
@@ -469,6 +470,16 @@ def default_mirror() -> cost.CostMirror:
         if not _DEFAULT:
             _DEFAULT.append(new_mirror())
         return _DEFAULT[0]
+
+
+def reset_exact_memory() -> None:
+    """The session half of `exact_sqrt_sum.reset_factorization_memory()`, called right after it (EXACT_MEMORY_RESET_TOGETHER_V1): the process-wide mirror forgets
+    its four tables, its product cache and its view of the host's tables, as the host has just emptied them, so the next call syncs only what the host wrote since
+    (an empty view matches empty tables) instead of diffing the last domain's tables away. The session's memory after that sync is the one the diff would leave.
+    Nothing to forget before a call made the mirror."""
+
+    if _DEFAULT:
+        _DEFAULT[0].invalidate()
 
 
 def coverage_at(partition, alpha, work_budget=None, store=None, traces=None):

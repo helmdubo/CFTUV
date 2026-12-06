@@ -1661,13 +1661,29 @@ def warm_snapshot_check() -> bool:
     Воркер пула зовёт это в своём старте (`warm_worker_identities`), так что первая задача не платит. Откат порта (`NATIVE_REFUSALS`) здесь не ошибка: первый домен назовёт его сам (`NATIVE_PORT_STALE`).
     """
 
+    return _warm("warm_snapshot_check")
+
+
+def _warm(name: str, **arguments) -> bool:
+    """Общая часть `warm_*`: `module.<name>(**arguments)` загруженного ядра; `False` - расширения или операции нет либо порт отказал по имени (`NATIVE_REFUSALS`)."""
     module, _detail = _native()
-    if module is None or not hasattr(module, "warm_snapshot_check"):
+    if module is None or not hasattr(module, name):
         return False
     try:
-        return bool(module.warm_snapshot_check())
+        return bool(getattr(module, name)(**arguments))
     except module.NATIVE_REFUSALS:
         return False
+
+
+def reset_exact_memory() -> None:
+    """`exact_sqrt_sum.reset_factorization_memory()` (граница домена) и вместе с ним память сессии нативного ядра, если ядро загружено (EXACT_MEMORY_RESET_TOGETHER_V1):
+    следующий вызов порта синхронизирует только записанное после сброса, а не разницу с таблицами прошлого домена. Память сессии после синхронизации та же, ответы и цена те же."""
+    from . import exact_sqrt_sum
+
+    exact_sqrt_sum.reset_factorization_memory()
+    module = _LOADED[0][0] if _LOADED else None
+    if module is not None and hasattr(module, "reset_exact_memory"):
+        module.reset_exact_memory()
 
 
 def snapshot_check_compute(snapshot, scope):
@@ -1780,13 +1796,7 @@ def warm_frame() -> bool:
     Воркер пула зовёт это в своём старте (`warm_worker_identities`), так что первая задача не платит. Откат порта (`NATIVE_REFUSALS`) здесь не ошибка: первый домен назовёт его сам (`NATIVE_PORT_STALE`).
     """
 
-    module, _detail = _native()
-    if module is None or not hasattr(module, "warm_frame"):
-        return False
-    try:
-        return bool(module.warm_frame())
-    except module.NATIVE_REFUSALS:
-        return False
+    return _warm("warm_frame")
 
 
 def frame_compute(**arguments):
@@ -1824,13 +1834,7 @@ def warm_angular(*, binding_inputs, dependencies) -> bool:
     нет, профиль не утверждён (пустая таблица пинов) либо пин ушёл: это не ошибка, первый домен назовёт откат сам. Аргументы opaque для ядра, как у `angular_compute`.
     """
 
-    module, _detail = _native()
-    if module is None or not hasattr(module, "warm_angular"):
-        return False
-    try:
-        return bool(module.warm_angular(binding_inputs=binding_inputs, dependencies=dependencies))
-    except module.NATIVE_REFUSALS:
-        return False
+    return _warm("warm_angular", binding_inputs=binding_inputs, dependencies=dependencies)
 
 
 def angular_compute(**arguments):
@@ -1865,26 +1869,14 @@ def warm_chain_station() -> bool:
     """Привязывает нативный `CHAIN_STATION_PLAN_V1` к живому ядру ДО первого домена (разовая цена процесса: дайджесты файлов закона и таблица классов); `False` - расширения или
     операции нет, пины не утверждены либо ушли. Воркер пула зовёт это в своём старте, когда стадия заказана `NATIVE`; первый домен назовёт откат сам."""
 
-    module, _detail = _native()
-    if module is None or not hasattr(module, "warm_chain_station"):
-        return False
-    try:
-        return bool(module.warm_chain_station())
-    except module.NATIVE_REFUSALS:
-        return False
+    return _warm("warm_chain_station")
 
 
 def warm_materialize_hot() -> bool:
     """Привязывает нативный горячий путь материализации (силуэт, подъём к хосту, подъём на плоскость) к живому ядру ДО первого домена; `False` - расширения или операции нет,
     пины не утверждены либо ушли. Воркер пула зовёт это в своём старте, когда W1 материализации заказан `NATIVE`; первый домен назовёт откат сам."""
 
-    module, _detail = _native()
-    if module is None or not hasattr(module, "warm_materialize_hot"):
-        return False
-    try:
-        return bool(module.warm_materialize_hot())
-    except module.NATIVE_REFUSALS:
-        return False
+    return _warm("warm_materialize_hot")
 
 
 def chain_station_compute(snapshot, patch_domain_id, oracle):
@@ -1987,6 +1979,7 @@ __all__ = (
     "native_status",
     "normalize_backend",
     "refresh_native",
+    "reset_exact_memory",
     "skeleton_compute",
     "snapshot_check_compute",
     "warm_snapshot_check",
