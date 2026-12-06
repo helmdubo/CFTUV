@@ -468,11 +468,76 @@ def test_a_flat_certificate_leaves_the_slope_memory_as_the_oracles_loop_does(app
 
 
 @needs_native
-@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_FLAT_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_FLAT_NATIVE_V1")
-def test_a_flat_domain_gives_the_same_memo_labels_under_both_backends(approved, monkeypatch):
-    """CERTIFICATE_FLAT_NATIVE_V1 end to end: the certificates of one preparation of a flat domain with the slope memory on (`certificate_of`), at its width, the same
-    width warm, another width (the regions renumbered, the same moving slopes) and the first width after its fact entry was evicted, carry the same `memo` label
-    and the same arrays under the PYTHON and the NATIVE backend; every certificate of the NATIVE run went through the flat road."""
+@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_SURFACE_MEMO_V1")
+def test_a_surface_certificate_leaves_the_slope_memory_as_the_oracles_loop_does(approved):
+    """CERTIFICATE_SURFACE_MEMO_V1 (the bound-surface road's `memo` label counted only the facts): the hits, the misses and the positions memory a bound-surface
+    certificate leaves in its slope source are the oracle's `source.position` loop's, its clip nodes' slopes (computed in Rust, returned with the answer) included:
+    cold, warm, after a fact miss, after the positions memory reached `MEMO_POSITION_LIMIT`, and on the refusals - a vertex without its source triangle
+    (PARAM_LIFT_UNSUPPORTED inside the loop: the positions before it only) and a loop without its fact (PARAM_FACT_UNRESOLVED after the loop: every position)."""
+
+    from cftuv_envelope.materialize import parametric
+    from cftuv_envelope.materialize.lift_surface import BoundSurfaceLiftV1
+
+    surfaces = [arguments for arguments in _captured_tails() if type(arguments[0].plane) is BoundSurfaceLiftV1 and not arguments[3].exact]
+    assert surfaces, "the cases certify no bound surface: the test would prove nothing"
+    labels = Counter()
+    clipped = 0
+    for inputs, batch, interval, request, key_slope, fact_slope, fact_floats, _source, developable in surfaces:
+        rounds = [(inputs, fact_floats, "cold"), (inputs, fact_floats, "warm"), (inputs, fact_floats, "fact missed"), (inputs, fact_floats, "limit")]
+        moving = [key for key, slope in key_slope.items() if slope is not None and key in inputs.lifted_names]
+        if len(moving) > 1:
+            names = dict(inputs.lifted_names)
+            del names[moving[len(moving) // 2]]
+            rounds.append((replace(inputs, lifted_names=names), fact_floats, "lift refused"))
+        if fact_floats:
+            rounds.append((replace(inputs, uv_numerators=None, uv_forms=None), {}, "fact refused"))
+        clipped += inputs.cut is not None and bool(inputs.cut.points)
+        memos = (parametric.SlopeMemoV1("test"), parametric.SlopeMemoV1("test"))
+        for tail_inputs, floats, event in rounds:
+            states = []
+            for memo, tail in zip(memos, (parametric._certificate_tail, _port_tail)):
+                if event == "limit":
+                    memo.positions.clear()
+                    memo.size = parametric.MEMO_POSITION_LIMIT
+                elif event.endswith("refused"):
+                    memo.positions.clear()
+                    memo.size = 0
+                source = parametric._SlopeSource(memo)
+                source.misses, source.hits = (1, 0) if event == "fact missed" else (0, 1) if event == "limit" else (0, 0)
+                outcome = _certificate_outcome(tail, tail_inputs, batch, interval, request, key_slope, fact_slope, floats, source, developable)
+                states.append((outcome, _memo_state(source)))
+            assert states[1] == states[0], (event, states[0][0][:2], states[0][1][:4], states[1][1][:4])
+            labels[(event, states[0][0][0] if event.endswith("refused") else states[0][1][0])] += 1
+    assert labels[("warm", parametric.MEMO_HIT)] and labels[("fact missed", parametric.MEMO_PARTIAL)] and labels[("limit", parametric.MEMO_PARTIAL)], labels
+    assert labels[("lift refused", "ParametricRefusal")] and labels[("fact refused", "ParametricRefusal")] and clipped, (labels, clipped)
+
+
+@needs_native
+def test_a_lazy_slope_keeps_only_what_its_function_reads(monkeypatch):
+    """The review of COLD-3: an entry of the positions memory a native certificate replays keeps only what its function reads - a triangle's slope not the
+    plane (a memory of `MEMO_POSITION_LIMIT` entries would keep a whole `BoundSurfaceLiftV1` alive), a plane's slope not the scale; it reads the same values."""
+
+    from cftuv_envelope.materialize import parametric
+    from cftuv_native import materialize_w1_op as op
+
+    calls = []
+    monkeypatch.setattr(parametric, "_triangle_slope", lambda *arguments: calls.append(("triangle", arguments)) or (1, 2, 3))
+    monkeypatch.setattr(parametric, "_plane_slope", lambda *arguments: calls.append(("plane", arguments)) or (4, 5, 6))
+    plane, triangle, slope, scale = object(), object(), object(), object()
+    on_triangle, on_plane = op._LazySlope(plane, triangle, slope, scale), op._LazySlope(plane, None, slope, scale)
+    assert all(item is not plane for item in on_triangle._arguments) and all(item is not scale for item in on_plane._arguments)
+    assert tuple(on_triangle) == (1, 2, 3) and tuple(on_plane) == (4, 5, 6)
+    assert calls == [("triangle", (triangle, slope, scale)), ("plane", (plane, slope))]
+    assert on_triangle._arguments is None and on_plane._arguments is None
+
+
+@needs_native
+@pytest.mark.skipif(cftuv_native is None or getattr(cftuv_native, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0) != 1, reason="the wheel predates CERTIFICATE_SURFACE_MEMO_V1")
+def test_a_native_certificate_gives_the_same_memo_labels_under_both_backends(approved, monkeypatch):
+    """CERTIFICATE_FLAT_NATIVE_V1 and CERTIFICATE_SURFACE_MEMO_V1 end to end: the certificates of one preparation of a domain with the slope memory on
+    (`certificate_of`), at its width, the same width warm, another width (the regions renumbered, the same moving slopes) and the first width after its fact entry
+    was evicted, carry the same `memo` label and the same arrays under the PYTHON and the NATIVE backend, the flat cases and the developable ones (a bound surface);
+    every native certificate led the slope memory. A wheel without the surface schema is called without `source` by rule: the surface replays nothing."""
 
     from decimal import Decimal
 
@@ -483,9 +548,9 @@ def test_a_flat_domain_gives_the_same_memo_labels_under_both_backends(approved, 
     from cftuv_native import materialize_w1_op as op
     from test_native_surface_lift import _cases, _certificate_fields
 
-    flat_calls = []
-    real = op._flat_positions
-    monkeypatch.setattr(op, "_flat_positions", lambda *arguments: flat_calls.append(arguments[0].memo is not None) or real(*arguments))
+    replays = []
+    real = op._replay_positions
+    monkeypatch.setattr(op, "_replay_positions", lambda *arguments: replays.append(arguments[0].memo is not None) or real(*arguments))
 
     def labels(prepare, laws, alpha, name):
         prepared = prepare()
@@ -505,15 +570,21 @@ def test_a_flat_domain_gives_the_same_memo_labels_under_both_backends(approved, 
 
     compared = Counter()
     for prepare, laws, alpha in _cases():
-        if alpha is not None:
-            continue  # the developable cases lift onto a bound surface: not the flat road
+        road = "flat" if alpha is None else "surface"
         expected = labels(prepare, laws, alpha, "PYTHON")
-        del flat_calls[:]
+        del replays[:]
         found = labels(prepare, laws, alpha, "NATIVE")
-        assert found == expected, ([item and item[0] for item in expected], [item and item[0] for item in found])
+        assert found == expected, (road, [item and item[0] for item in expected], [item and item[0] for item in found])
         certified = [item for item in found if item is not None]
-        assert all(flat_calls), "a flat certificate ran without the slope memory"
-        if certified and len(flat_calls) == len(certified):
-            compared.update(item[0] for item in certified)
+        assert all(replays), "a native certificate ran without the slope memory"
+        if certified and len(replays) == len(certified):
+            compared.update((road, item[0]) for item in certified)
+        if road == "surface":
+            monkeypatch.setattr(cftuv_native, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0)
+            del replays[:]
+            labels(prepare, laws, alpha, "NATIVE")
+            monkeypatch.setattr(cftuv_native, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)
+            assert not replays, "a wheel without the surface schema got the slope source"
     # (a plane with a cut stays the oracle's by rule: its labels are compared above, they are the oracle's on both sides)
-    assert compared and set(compared) - {"MISS"}, ("no case had every certificate on the flat road with a warm label", compared)
+    for road in ("flat", "surface"):
+        assert {label for (where, label) in compared if where == road} - {"MISS"}, (f"no {road} case had every certificate native with a warm label", compared)

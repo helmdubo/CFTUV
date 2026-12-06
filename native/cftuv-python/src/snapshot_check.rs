@@ -411,7 +411,8 @@ impl<'b, 'a, 'py> Reader<'b, 'a, 'py> {
         // SAFETY: `object` is an exact `str`; the buffer lives as long as the string, which the snapshot (held by the caller for the whole call) keeps alive.
         let data = unsafe { ffi::PyUnicode_AsUTF8AndSize(object.as_ptr(), &mut size) };
         if data.is_null() {
-            return Err(Fail::Py(PyErr::fetch(self.py)));
+            // a str UTF-8 cannot encode (a lone surrogate) is not the canonical shape: declined by name, the validators decide
+            return shape(format!("{what} is not UTF-8 encodable: {}", PyErr::fetch(self.py)));
         }
         // SAFETY: the slice is borrowed from a live immutable string for the lifetime `'a` of the call.
         let bytes: &'a [u8] = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };

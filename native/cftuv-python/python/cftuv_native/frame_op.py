@@ -17,8 +17,6 @@ a change in any of them is `NativePortStale` naming the function). `python -m cf
 
 from __future__ import annotations
 
-import hashlib
-import inspect
 import sys
 from decimal import getcontext
 
@@ -39,19 +37,19 @@ DECIMAL_DIGITS = 28
 #: `(file, qualified name, sha256 of the source text with CRLF turned into LF)` of the functions the Rust code mirrors that live in files the pin does not hold whole.
 #: Regenerate by `python -m cftuv_native.frame_op` after a deliberate catch-up.
 SHAPE_FUNCTIONS = (
-    ("contracts/metric.py", "ExactRationalV1.__post_init__", "6fb1572623c251913ce7f23010a3fe7969fb013cc2259def89d378d1c48efc98"),
-    ("contracts/metric.py", "GridScaleTrialV1.__post_init__", "9ed83f75e6cd4c26dacc1dc20b334810edfbb12e21b52e91e5a4448f5845b823"),
-    ("contracts/metric.py", "IntegerGridCertificateV1.__post_init__", "f621df2b496ada888617a3865bb3f367d3b8abdf4d15909c94041d8be6df0650"),
-    ("contracts/metric.py", "IntegerGridCertificateV1._check_trials", "7904a8cc7bd4499a2fc52b4f102f9691efef7bac1c3f9ccd88588a2b59c7dcd0"),
-    ("contracts/metric.py", "IntegerGridCertificateV1.scale_law", "1ded09f006473b30fd2deefa56e392dde3a1efc531988fbf36ee54159b1fe51e"),
-    ("contracts/metric.py", "IntegerGridCertificateV1.scales_skipped_for_plane", "c679b30ae59eff4c63a1f524d49792a50cdd8db64e711bf4ec071904cb3a5386"),
+    ("contracts/metric.py", "ExactRationalV1.__post_init__", "a6b2e82393e4e116bc0cccff61532d040211882d9a7ee011c78878e1861108d9"),
+    ("contracts/metric.py", "GridScaleTrialV1.__post_init__", "08ec21bf55ddf9d34de9739a20a6e6cfce9de7ea7782a6096e4178daa9c2d662"),
+    ("contracts/metric.py", "IntegerGridCertificateV1.__post_init__", "7e96195e133a2593070ac31369ef1c6277c8d72865c82a7bd5d3cf53396dbf96"),
+    ("contracts/metric.py", "IntegerGridCertificateV1._check_trials", "778e60f2324201504cfeccd5cc10c6b24fbe7d190083fc111adff489efc787d0"),
+    ("contracts/metric.py", "IntegerGridCertificateV1.scale_law", "5746d8b00c3e52cd7744f5494f52a92b48d32c541abb26d8c32e3a7750e43853"),
+    ("contracts/metric.py", "IntegerGridCertificateV1.scales_skipped_for_plane", "c4519b55d33434cde742114e8043ba16334056013c4a02d6a88ad4dca5743b0d"),
     ("contracts/metric.py", "ExactSourcePlaneCertificateV1.__post_init__", "042b8a92141f012be512cce01062a0e4b0bf680b6c6c94c2a6ee7dfb15dcc59f"),
-    ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "9843f6c06ef0aa263632311568d36d3da0259554bac27fbae2fb7a1374657f68"),
+    ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "556571f72d672ac9d2df3f092127579e62326d7b81d790e971115528cfb65750"),
     ("ids.py", "OpaqueId.__post_init__", "e0f93f57af960b5533329678d2d2b0c2009e19689bd50ab4c013fe911c823bc3"),
-    ("reference/angle_measure.py", "angular_fraction_of_pi", "f2bfc5c4ee10ff42534149c4a4ac9aa908d1d3f4be1cc5f9c634ccaaeb02f0f1"),
-    ("reference/angle_measure.py", "rational_intervals_over_pi", "d4f7101a8b53c0cd386ba10988d9d10362d1cf11cd9501c66fcdc77f6e35e820"),
-    ("reference/angle_measure.py", "_rational_interval", "19f484d675b821a4033b06c61e8e005527aa2b3953f002cf992a2ccfab64930f"),
-    ("reference/angle_measure.py", "_scaled", "64abdf1924209639c2cca5d8492313d1c495c0aceb2a14d7d548510c1920e8ed"),
+    ("reference/angle_measure.py", "angular_fraction_of_pi", "581bacc7d5bb19f0d8a3823c63ba04c30c0ff283aa8d7147752f38be7ffd7e22"),
+    ("reference/angle_measure.py", "rational_intervals_over_pi", "d32c18dcfc4721310f66a664f6b06596046e72c7125174978353eb32e2654087"),
+    ("reference/angle_measure.py", "_rational_interval", "38768d5efb203f1c2b10e0e95726ac14b01550d04e4ce82157fe0345dad8343c"),
+    ("reference/angle_measure.py", "_scaled", "1ad095751f2a0ef506e452d5a02c7f435afb00af3a214d9f5b7039499bf94202"),
 )
 
 #: The classes the extension reads and builds, by module: `{module: names}`; the dictionary handed to `FrameOp` maps each name to the live class.
@@ -70,10 +68,9 @@ _KERNEL: list = []
 
 
 def source_digest(function) -> str:
-    """sha256 of the source text of `function` (a property is its getter; CRLF turned into LF): the shape of a function the pin does not hold whole."""
+    """The digest of a mirrored function (a property is its getter): its source (CRLF as LF) and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
 
-    function = function.fget if isinstance(function, property) else function
-    return hashlib.sha256(inspect.getsource(function).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return pin.mirrored_digest(function)
 
 
 def _resolve(module, qualified: str):

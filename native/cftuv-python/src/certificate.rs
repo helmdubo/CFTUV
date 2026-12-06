@@ -780,14 +780,28 @@ pub struct ArrayArgs<'r, 'py> {
 
 /// `(status, detail, (position slopes, loop slopes, limits, floors) as float64 bytes, normal rate, (vertices, loops, moving vertices, clip node slopes, clip fact slopes),
 /// sign-counter deltas, changed-tables bits, (read, compute, build, memory log) nanoseconds, attempts)`.
-pub type CoreAnswer<'py> = (u8, Option<String>, Option<[Bound<'py, PyBytes>; 4]>, f64, [u64; 5], [u64; 5], u8, [u64; 4], u32);
+pub type CoreAnswer<'py> = (u8, Option<String>, Option<[Bound<'py, PyBytes>; 4]>, f64, [u64; 5], [u64; 5], u8, [u64; 4], u32, Option<Bound<'py, PyAny>>);
 
 fn core_declined<'py>(detail: String, timings: [u64; 4]) -> CoreAnswer<'py> {
-    (STATUS_DECLINED, Some(detail), None, 0.0, [0; 5], [0; 5], 0, timings, 0)
+    (STATUS_DECLINED, Some(detail), None, 0.0, [0; 5], [0; 5], 0, timings, 0, None)
 }
 
-fn core_refused<'py>(status: u8, detail: Option<String>, counts: [u64; 5], changed: u8, timings: [u64; 4], attempts: u32) -> CoreAnswer<'py> {
-    (status, detail, None, 0.0, [0; 5], counts, changed, timings, attempts)
+#[allow(clippy::too_many_arguments)]
+fn core_refused<'py>(status: u8, detail: Option<String>, counts: [u64; 5], changed: u8, timings: [u64; 4], attempts: u32, nodes: Option<Bound<'py, PyAny>>) -> CoreAnswer<'py> {
+    (status, detail, None, 0.0, [0; 5], counts, changed, timings, attempts, nodes)
+}
+
+/// `{vertex key: (slope x, slope y)}` of the clip nodes as `SqrtSumV1` (the shape `side_slopes` answers), for the shim to keep the certificate's slope source as the
+/// oracle's positions loop keeps it (CERTIFICATE_SURFACE_MEMO_V1): only when the source has a memory (`nodes`), and only when the slopes were reached.
+fn node_dict<'py>(py: Python<'py>, pool: &Pool, wanted: bool, slopes: &Result<(NodeSlopes<'_, 'py>, FactSlopes<'_, 'py>), (u8, Option<String>)>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let (true, Ok((nodes, _facts))) = (wanted, slopes) else {
+        return Ok(None);
+    };
+    let found = PyDict::new(py);
+    for (key, value) in nodes {
+        found.set_item(&key.object, PyTuple::new(py, [sqrt_sum_to_py(py, pool, &value.0)?, sqrt_sum_to_py(py, pool, &value.1)?])?)?;
+    }
+    Ok(Some(found.into_any()))
 }
 
 fn attr<'py>(object: &Bound<'py, PyAny>, name: &Bound<'py, PyString>) -> Read<Bound<'py, PyAny>> {
@@ -1109,6 +1123,7 @@ pub fn core<'py>(
     sync: Option<&[u8]>,
     tables: &Tables<'py>,
     forced: Option<Forced>,
+    wanted: bool,
 ) -> PyResult<CoreAnswer<'py>> {
     let started = Instant::now();
     let (plane, warm, pool, insort) = clip.certificate_parts(py, triangles)?;
@@ -1178,12 +1193,13 @@ pub fn core<'py>(
     };
     let compute_ns = nanos(computing);
     let building = Instant::now();
+    let nodes = node_dict(py, pool, wanted, &slopes)?;
     let (columns, rate, sizes) = match built {
         Ok(built) => built,
         Err((status, detail)) => {
             let applying = Instant::now();
             let changed = apply_log(py, pool, insort, tables, log)?;
-            return Ok(core_refused(status, detail, counts.as_array(), changed, [read_ns, compute_ns, 0, nanos(applying)], attempts));
+            return Ok(core_refused(status, detail, counts.as_array(), changed, [read_ns, compute_ns, 0, nanos(applying)], attempts, nodes));
         }
     };
     let [positions, loops, limits, floors] = &columns;
@@ -1192,7 +1208,7 @@ pub fn core<'py>(
     let applying = Instant::now();
     let changed = apply_log(py, pool, insort, tables, log)?;
     let log_ns = nanos(applying);
-    Ok((STATUS_OK, None, Some(columns), rate, sizes, counts.as_array(), changed, [read_ns, compute_ns, build_ns, log_ns], attempts))
+    Ok((STATUS_OK, None, Some(columns), rate, sizes, counts.as_array(), changed, [read_ns, compute_ns, build_ns, log_ns], attempts, nodes))
 }
 
 /// `_certificate_tail` on a flat domain outside the exact mode (CERTIFICATE_FLAT_NATIVE_V1): the lift is the exact plane (`PlaneLiftV1`, `basis_a` and `basis_b` by axis),
@@ -1228,9 +1244,9 @@ pub fn flat<'py>(py: Python<'py>, pool: &Pool, basis_a: &Bound<'py, PyAny>, basi
     let building = Instant::now();
     let (columns, rate, sizes) = match built {
         Ok(built) => built,
-        Err((status, detail)) => return Ok(core_refused(status, detail, [0; 5], 0, [read_ns, compute_ns, 0, 0], 0)),
+        Err((status, detail)) => return Ok(core_refused(status, detail, [0; 5], 0, [read_ns, compute_ns, 0, 0], 0, None)),
     };
     let [positions, loops, limits, floors] = &columns;
     let columns = [bytes_of(py, positions), bytes_of(py, loops), bytes_of(py, limits), bytes_of(py, floors)];
-    Ok((STATUS_OK, None, Some(columns), rate, sizes, [0; 5], 0, [read_ns, compute_ns, nanos(building), 0], 0))
+    Ok((STATUS_OK, None, Some(columns), rate, sizes, [0; 5], 0, [read_ns, compute_ns, nanos(building), 0], 0, None))
 }

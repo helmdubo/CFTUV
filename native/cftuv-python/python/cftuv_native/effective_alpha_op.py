@@ -21,8 +21,6 @@ products of `metric.py`) are checked by the digest of their SOURCE when the clas
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import inspect
 from fractions import Fraction
 
 from . import pin
@@ -36,9 +34,9 @@ STATUS_DECLINED = 2
 #: `(file, qualified name, sha256 of the source text with CRLF turned into LF)` of the functions the Rust code mirrors that live in files the pin does not hold whole.
 #: Regenerate by `python -m cftuv_native.effective_alpha_op` after a deliberate catch-up.
 SHAPE_FUNCTIONS = (
-    ("reference/boundary.py", "_native_contacts", "87e7db7c95b0c63094ec7f5fbba6a521a34c7f29daa28b1123f981756fe372f5"),
-    ("reference/metric.py", "_product", "a6814b08f326f34a265b03f31ae0bc797a2ffe4daa0856865235eb169842b5e2"),
-    ("reference/metric.py", "ExactPlanarMetric.dot_covector_native", "cf2d753a9549f7297ca8667f1c65537e10b11e3d35e2a26de49126119da80132"),
+    ("reference/boundary.py", "_native_contacts", "6ce76071afddede9a653885f3a2c1f01748db4b44addfde8f0185e20ffd27d06"),
+    ("reference/metric.py", "_product", "d0aa2c1357ec0c64c489be61e23f9d607a9e81e452daa5c0aadeb1b99df3b653"),
+    ("reference/metric.py", "ExactPlanarMetric.dot_covector_native", "5393c04c21ee67db2a882d35942d66eefb1b2eedcb3d9918f7ab1be5f0894f28"),
 )
 
 _KERNEL: list = []
@@ -49,9 +47,9 @@ def _names(cls) -> tuple:
 
 
 def source_digest(function) -> str:
-    """sha256 of the source text of `function` (CRLF turned into LF): the shape of a function the pin does not hold whole."""
+    """The digest of a mirrored function (a property is its getter): its source (CRLF as LF) and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
 
-    return hashlib.sha256(inspect.getsource(function).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return pin.mirrored_digest(function)
 
 
 def _resolve(module, qualified: str):

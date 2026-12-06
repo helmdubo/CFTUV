@@ -1383,8 +1383,8 @@ def certificate_side_slopes_compute(oracle, inputs, step, key_slope, fact_slope)
 def certificate_core_compute(oracle, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable):
     """`oracle(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)` (`materialize.parametric._certificate_tail`), посчитанное
     заказанным бэкендом (CERTIFICATE_CORE_NATIVE_V1): боковые резки, наклоны узлов и фактов резки и массивы сертификата по батчу одним нативным вызовом. Тот же
-    `ParametricCertificateV1` (числа, пределы, скорость нормали, счётчики) либо тот же `ParametricRefusal` по имени; на поверхности наклоны позиций нативной дороги не из
-    памяти наклонов (метка считает факты), плоский домен ведёт `source` как эталон. Точный режим, иной подъём, вход, который порт не несёт, - эталон по имени."""
+    `ParametricCertificateV1` (числа, пределы, скорость нормали, счётчики) либо тот же `ParametricRefusal` по имени; `source` нативная дорога ведёт как цикл позиций эталона
+    (CERTIFICATE_FLAT_NATIVE_V1, CERTIFICATE_SURFACE_MEMO_V1; поверхность колеса без схемы - без `source` по правилу). Точный режим, иной подъём, вход, который порт не несёт, - эталон по имени."""
 
     arguments = (inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)
     ledger = _SCOPE.get()
@@ -1394,7 +1394,7 @@ def certificate_core_compute(oracle, inputs, batch, interval, request, key_slope
     def call(module):
         if not hasattr(module, "certificate_core"):
             raise _OperationAbsent("this cftuv_native wheel has no `certificate_core` (it predates CERTIFICATE_CORE_NATIVE_V1)")
-        return module.certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, **({} if _on_bound_surface(inputs) else {"source": source}))
+        return module.certificate_core(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, developable, **({"source": source} if getattr(module, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0) == 1 or not _on_bound_surface(inputs) else {}))
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call)
     return answer if done else oracle(*arguments)

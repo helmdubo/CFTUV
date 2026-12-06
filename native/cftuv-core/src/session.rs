@@ -57,6 +57,7 @@ pub const COST_OPS: &[(u8, &str)] = &[
     (78, "EXACT_RESET_MEMORY"),
     (79, "EXACT_DIVIDED_BY_GENERIC"),
     (80, "EXACT_DIFFERENCE_SIGN"),
+    (81, "EXACT_SQUAREFREE_SPLITS"),
 ];
 
 /// Options bit: return the full ordered memory after every operation.
@@ -479,6 +480,25 @@ fn run_exact(args: &Args, ctx: &mut ExactCtx<'_>, budgeted: bool) -> Result<Resu
             args.expect(2)?;
             exact::difference_sign(ctx, args.sum(0)?, args.sum(1)?).map(int)
         }
+        81 => {
+            // STATION_RADICALS_LIST_V1: `squarefree_split` of every key of the list in order, in ONE operation that stops at the first refusal (a key
+            // the memory holds is a hit without effect, so the host sends only the first misses of its radicals): `[keys that ran, the outcome of the
+            // refused key or none]`; the splits reach the host through the op-log, the articles are those after the last key that ran.
+            args.expect(1)?;
+            let mut ran = 0u64;
+            let mut failure = Value::None;
+            for value in args.list(0)? {
+                let Value::Int(n) = value else {
+                    return Err(args.bad());
+                };
+                if let Err(error) = ctx.memory.squarefree_split(n, ctx.budget) {
+                    failure = outcome_value(Err(ExactError::from(error)));
+                    break;
+                }
+                ran += 1;
+            }
+            Ok(Value::List(vec![int(ran), failure]))
+        }
         other => return Err(ScriptError::UnknownOpcode(other)),
     })
 }
@@ -625,6 +645,23 @@ mod tests {
         // without the option the script runs to its end, as before
         let all = raw(0);
         assert!(matches!(&all[2], Value::List(_)), "without the option the third operation runs");
+    }
+
+    #[test]
+    fn a_squarefree_list_splits_in_order_and_stops_at_its_first_refusal() {
+        // STATION_RADICALS_LIST_V1: 12 and 18 split (two misses, two inserts), 12 again is a hit, -5 is refused; 50 after it is not run
+        let mut session = Session::new();
+        let list = (81u8, vec![vals(vec![n(12), n(18), n(12), n(-5), n(50)])]);
+        let response = run_script(&mut session, &request(FLAG_STRICT | FLAG_COST, Some(header(0, Value::None)), &[list])).unwrap();
+        let response = answers(&response);
+        let answered = outcome(&response[0]);
+        assert_eq!(answered[0], n(0), "the list operation itself answers ok");
+        let Value::List(found) = &answered[1] else { panic!("[ran, failure]") };
+        assert_eq!(found[0], n(3), "three keys ran before the refusal");
+        assert!(matches!(&found[1], Value::List(failure) if failure[0] == n(2)), "the negative key is the oracle's outcome");
+        let Value::List(log) = &response[0][3] else { panic!("log") };
+        let inserts: Vec<&Value> = log.iter().filter(|entry| matches!(entry, Value::List(items) if items[0] == n(6))).collect();
+        assert_eq!(inserts.len(), 2, "a hit logs nothing; nothing after the refusal ran");
     }
 
     #[test]

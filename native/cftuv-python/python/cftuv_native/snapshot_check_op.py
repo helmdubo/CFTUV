@@ -21,8 +21,6 @@ The mirrored code is pinned: whole files by `pin.SNAPSHOT_CHECK_FILES`, and the 
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import inspect
 import sys
 from decimal import getcontext
 
@@ -44,40 +42,40 @@ REASONS = {1: "ISSUE", 2: "UNSUPPORTED", 3: "SHAPE", 4: "MODE", 5: "UNDECIDED"}
 #: `(file, qualified name, sha256 of the source text with CRLF turned into LF)` of the functions the Rust code mirrors that live in files the pin does not hold whole.
 #: Regenerate by `python -m cftuv_native.snapshot_check_op` after a deliberate catch-up.
 SHAPE_FUNCTIONS = (
-    ("validation_metric.py", "validate_rational_affine_planar_metric", "fe8f4e7173c6899bad1be48bce140aec343eacf110d7f69e208060c119e1ba5a"),
-    ("validation_metric.py", "_check_gram", "3381150fe3025fb99f721f3bdc947fd4a630b073d91ca94a8c1e0e4204d407a6"),
-    ("validation_metric.py", "_check_reduced_frame", "488bef96fd8958d2e2f4f27017bd19d3ce34c4028dcac98f7321318451cada43"),
-    ("validation_metric.py", "position_under_grid_law", "5e4ed097888518e6f9fa78c06965ddec4b13214acdbae5be95ecbbd2c7c043ed"),
-    ("validation_metric.py", "expected_source_position", "69a0b9572a3e1c8cdf942d200f8360b48e3b50a228309797169605ce9270df6e"),
-    ("validation_metric.py", "validate_metric_against_source", "cc105bb9e531dac8605190e7d6dba70ec9e68df46e6ca875f563abcada1e8390"),
-    ("validation_metric.py", "validate_width_distortion_recomputation", "abcecedb48bcc5358d7b566ae9f80fe324073957368031a802b6bf449c15fbb7"),
-    ("validation_metric.py", "chart_source_vertices", "439c9d0b656b121d62f10e161604ba250ea5c89a6cdcf6dde3ea8fb373e6d1d3"),
-    ("validation_metric.py", "metric_covers_patch", "4ce4ca00736303f7ec20a32fe11b510fc2cb546581912a44b3e06530840a6217"),
-    ("validation_metric.py", "fraction_of", "ef3767b74e85df2da8bdafb4abdc63a35075add04dcd9915ea05b89a3547ce34"),
-    ("validation_metric.py", "fraction_point3", "d27b0e8f20ba79973d99881caa9cc1e64b0c9909c411d5c71d4d6bc45dc41eab"),
-    ("validation_metric.py", "fraction_dot3", "944a95b70ae4865c577b797d286864d43a24b8cb7ba3f95e4a233240dc38d7d5"),
+    ("validation_metric.py", "validate_rational_affine_planar_metric", "618be01767b2bfa8a858d524b8944b09dcd249970bead32e438b4607993b04d9"),
+    ("validation_metric.py", "_check_gram", "e029a4a5f515107c001bb7addc5b0e1ca97693b4262df14419db2136021f3825"),
+    ("validation_metric.py", "_check_reduced_frame", "6d1a635a25c070687c59094b3da2d266011e95ab26194ce2669ba34926aa897b"),
+    ("validation_metric.py", "position_under_grid_law", "8fafdfa3b976ecc6c164630c54e0507798d878fdd3bc63b06ec7cd0f99544900"),
+    ("validation_metric.py", "expected_source_position", "53f9bf753d1fdc12c2b723c14cedd5315f10488aadf0f7abf1d0d198967e3cb1"),
+    ("validation_metric.py", "validate_metric_against_source", "6242c503b95bd20c1bcaefbffb8830b8ab5fd0f9839639d7440d311fe9aba930"),
+    ("validation_metric.py", "validate_width_distortion_recomputation", "962c3ade3c046d63f1348eff84a180ce11635463400f914abf124b25a5e10af6"),
+    ("validation_metric.py", "chart_source_vertices", "88fb058ae68dd83e27f69994626c222a7614e83b732b48ee5f5df868f31250f3"),
+    ("validation_metric.py", "metric_covers_patch", "8358541af8aeff8050adcda3dfcc25bb4e4d120786e30475d5836b2a7c1658ee"),
+    ("validation_metric.py", "fraction_of", "955d465cde4f3bc6b201aee9e87deed5c58d0f2c4054a3d1fcbaabb3d57572a6"),
+    ("validation_metric.py", "fraction_point3", "719c6e076b55cb2f44781a99d14f851725016519365bec71f8f47b02dd597856"),
+    ("validation_metric.py", "fraction_dot3", "d4dee561a26e1123cb95079669ac76c67b51ec0821380eb6174377c66bd4edd2"),
     ("validation_metric.py", "fraction_cross3", "b9ad1413d1108cac7d38402e1e568dde45e00a26ef810fb49bc4d261af994f54"),
-    ("validation_chain_station.py", "seam_neighbour_face_issues", "6ce3347d2cac167d334ede42ffa5655a0bc6b9fa0b707eb33f4ce6a1f86f1a3f"),
-    ("_metric_wire.py", "classify_metric_normal_wire", "1916e96f864b2c979ec80e98e587d9c45dd48ac116bbb8e11da05c96ebb7fa2d"),
-    ("robust/grid.py", "snap_value", "31b4edd1a522e2773c5e327b51cc86e7bfdc574441130c00e7eada6dae5d85f2"),
+    ("validation_chain_station.py", "seam_neighbour_face_issues", "0025f6ed9fd4d966391ca09aa6478c6f5cb6380fce470d1c0fb487822679e18a"),
+    ("_metric_wire.py", "classify_metric_normal_wire", "236f23c42e839fa5175a080d4bab2f391f4ad94ea0dfcd5e1c0d2633da1eafb4"),
+    ("robust/grid.py", "snap_value", "6d7be5ee4812a3ad0669c2e0b6b29a58f12958adbc05b988fe1cb7bea5b9bd08"),
     ("robust/grid.py", "GridSpecV1.__post_init__", "061194e9b7573974d761967da213bca4d588679509f72e3e36006cc35c831399"),
-    ("contracts/metric.py", "source_vertex_of_chart_vertex", "ca08ce310ade5acf1a2e9f0e9a9bf12e15ffcbe36a902338bb1a0b745822f833"),
-    ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "9843f6c06ef0aa263632311568d36d3da0259554bac27fbae2fb7a1374657f68"),
-    ("contracts/metric.py", "GridSnappingLawV1.snaps_constructions", "f51123c22b105f9be52e8f72bddb6c622524deef268fc442bf0642fc007669a9"),
-    ("source_grid.py", "chart_grid_for", "d5c81264519f303ab69d527042a07c8390f93ec80cc715f2b6b3d7965f680654"),
+    ("contracts/metric.py", "source_vertex_of_chart_vertex", "f2fa2372a8e7eef16e967febc60d8a138625c6a8c109e2ced4d9cc363fcf3d2d"),
+    ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "556571f72d672ac9d2df3f092127579e62326d7b81d790e971115528cfb65750"),
+    ("contracts/metric.py", "GridSnappingLawV1.snaps_constructions", "dec0920a572305a947381283b4232c82e2be18167cde7e0753f537e59a9d3b04"),
+    ("source_grid.py", "chart_grid_for", "db4ca36b6201ab1426b6bc8d8223b194cce649f84807055c621bf8308a06a3f8"),
     # GEOMETRY_PAYLOAD_SETTLED_V1: `certificates=None` (the transaction's settled certificate answer) added; the port mirrors the call without it, unchanged
-    ("reference/validation.py", "validate_reference_geometry_payload", "38bdc814c506bb0c5a7dfb1e65ead35c2c15cfdccff2d2a5d4ccabb3cdea6e5f"),
-    ("reference/validation.py", "validate_reference_geometry_certificates", "bd447eecc2855a518d43c5fbda47b0a0a5b743610c9066cc43520c966bce6612"),
-    ("reference/validation.py", "_validate_angle_certificates", "eef8afd97108dee32e0d047c9ff7370c2f5e50cf088505a7f7f0a197c36c23e9"),
-    ("reference/validation.py", "_support_direction", "ae7789a752da4aa9e81bfe1b175721749b47c94817009e05088bac14dedb72fd"),
-    ("reference/validation.py", "_interval_contains_oriented_support_delta", "e79b0e3590e4f32717ec8953edfb74a8547cc85ae5b4ae15f40e449bc342cf33"),
-    ("reference/validation.py", "_interval_contains_oriented_support_delta_exact", "be2586d26ca83d88323e08394d02a9edf37459a951ff51ab70a9b8b2fe9211da"),
-    ("reference/metric.py", "ExactPlanarMetric.from_descriptor", "e5e49076f34ee59d6d67516f0bff1baae04c6af3e8f27d70a9cc8a4b6985f51c"),
-    ("reference/metric.py", "_chart_grid", "1dcd70bb3f92815bc7bc93ce4584b8789c3c187c81c6a482300930ef0ddd9c7f"),
-    ("reference/metric.py", "_matrix", "601e8ffffc1fcd596abe3b24a2b95cc56038dc8103c92eb2a6c9c5943a138f18"),
-    ("reference/metric.py", "_scalar", "c99e615cffd1e5a6186a6f7f5b11acede4941abc56f1f3ed152aa766e44a3adc"),
-    ("reference/symbolic_backend.py", "count", "331df92a3415eddd77da270a818da2c4875ff2f90a203ee091bc19f314b7bc94"),
-    ("reference/symbolic_backend.py", "backend_mode", "7a74eb9b3d718ff4656a7d49c293a48f51f51593b5945f380055f7d101a199c6"),
+    ("reference/validation.py", "validate_reference_geometry_payload", "5e4e880a55d7e4535d0706415323623047570e3670b8b5c87e355d37ecb54b5b"),
+    ("reference/validation.py", "validate_reference_geometry_certificates", "8c714231f52fd46d8966e6df3fe3a78350b8eaa9e60d4cff3152b578641509d0"),
+    ("reference/validation.py", "_validate_angle_certificates", "0879b8230cbc33855bd16ef2feaba5332b4d25ac389bd9205b9d0935a14e8af8"),
+    ("reference/validation.py", "_support_direction", "3d995b6f38c84cb10714517804f48aa171505dad50c0682313b3b8c005b3366c"),
+    ("reference/validation.py", "_interval_contains_oriented_support_delta", "ebf7ada9fe15d00fd75b2d4baf852ae14554b39b7c7c35d4ed6db3ded3dc3bf2"),
+    ("reference/validation.py", "_interval_contains_oriented_support_delta_exact", "f1c118077925ebe15deed6e0a3df9c9800c8021ab6ca4426bfd62605dea90011"),
+    ("reference/metric.py", "ExactPlanarMetric.from_descriptor", "db88cdeee2d064454d9b11186fabb6d672981e5a7bed7e3155745dcc814d07dd"),
+    ("reference/metric.py", "_chart_grid", "15377f9660825b6ddcb2948f2df6b17d5735f896b266ae6ef2a4119fb8ef7f42"),
+    ("reference/metric.py", "_matrix", "2609bf8a06c85ecb557f60eb2e37ed85b18b0f3168584a4ecc9615f24d3d4416"),
+    ("reference/metric.py", "_scalar", "a85c5a689e8facc13b5586e0e6a1f312555bfba72d0858b093e34b8172fe3651"),
+    ("reference/symbolic_backend.py", "count", "6b5599f4bede3d92ab152025003132a139069313c6481b2962dd55adcffd7529"),
+    ("reference/symbolic_backend.py", "backend_mode", "ca4adac1f88edb5d2fdd1cc19811800432e28ec49632c1129d186b869da6036b"),
 )
 
 #: The classes the extension reads, by module: `{module: names}`; the dictionary handed to `SnapshotCheck` maps each name to the live class.
@@ -112,10 +110,9 @@ def _names(cls) -> tuple:
 
 
 def source_digest(function) -> str:
-    """sha256 of the source text of `function` (a property is its getter; CRLF turned into LF): the shape of a function the pin does not hold whole."""
+    """The digest of a mirrored function (a property is its getter): its source (CRLF as LF) and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
 
-    function = function.fget if isinstance(function, property) else function
-    return hashlib.sha256(inspect.getsource(function).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return pin.mirrored_digest(function)
 
 
 def _resolve(module, qualified: str):

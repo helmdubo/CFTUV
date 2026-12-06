@@ -98,6 +98,7 @@ OPS = (
     (78, "EXACT_RESET_MEMORY"),
     (79, "EXACT_DIVIDED_BY_GENERIC"),
     (80, "EXACT_DIFFERENCE_SIGN"),
+    (81, "EXACT_SQUAREFREE_SPLITS"),
 )
 OPCODES = {name: code for code, name in OPS}
 

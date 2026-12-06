@@ -38,6 +38,8 @@ mod snapshot_check;
 mod domain_view;
 mod preview_model;
 mod splice;
+mod straight_uv;
+mod fact_slopes;
 mod unfold;
 mod view;
 
@@ -719,8 +721,9 @@ impl Session {
     }
     /// The certificate after the slopes of the facts in one call (`certificate.rs`, CERTIFICATE_CORE_NATIVE_V1): the side cuts when `side` is given (the arguments of
     /// `certificate_side_slopes` from `points_before` to `facts_after`, as a tuple), then the arrays of the batch. `(status, detail, (position slopes, loop slopes, limits, floors)
-    /// float64 bytes, normal rate, (vertices, loops, moving, clip node slopes, clip fact slopes), sign-counter deltas, changed-tables bits, nanoseconds, attempts)`; status 12 is a
-    /// decline of the port (nothing applied, the session's mirror reset).
+    /// float64 bytes, normal rate, (vertices, loops, moving, clip node slopes, clip fact slopes), sign-counter deltas, changed-tables bits, nanoseconds, attempts, clip nodes)`;
+    /// status 12 is a decline of the port (nothing applied, the session's mirror reset). `clip nodes` (CERTIFICATE_SURFACE_MEMO_V1): with `nodes`, `{vertex key: (slope x,
+    /// slope y)}` of the clip as `SqrtSumV1` once the slopes were reached (the shim keeps the slope source as the oracle's positions loop does), else `None`.
     #[allow(clippy::too_many_arguments)]
     fn certificate_core<'py>(
         &mut self,
@@ -739,6 +742,7 @@ impl Session {
         fact_floats: &Bound<'py, PyAny>,
         sync: Option<&[u8]>,
         tables: memlog::Tables<'py>,
+        nodes: bool,
     ) -> PyResult<certificate::CoreAnswer<'py>> {
         let forced = self.forced.take();
         let items: Option<Vec<Bound<'py, PyAny>>> = match &side {
@@ -773,7 +777,7 @@ impl Session {
             None => None,
         };
         let array_args = certificate::ArrayArgs { vertices, faces, points_after, key_slope, lifted_names, reach, window, developable, scale, fact_floats };
-        let outcome = certificate::core(py, &mut self.inner, &mut self.clip, &mut self.w1, triangles, side_args.as_ref(), &array_args, sync, &tables, forced);
+        let outcome = certificate::core(py, &mut self.inner, &mut self.clip, &mut self.w1, triangles, side_args.as_ref(), &array_args, sync, &tables, forced, nodes);
         if outcome.as_ref().map_or(true, |answer| answer.0 == certificate::STATUS_DECLINED) {
             self.reset_memory();
         }
@@ -874,6 +878,66 @@ impl Session {
     /// `{key: PlaneLiftV1(origin, basis_a, basis_b, scale).lift(point)}` of a dict of chart points; `None`: the port does not carry the input (the shim runs the oracle).
     fn hot_plane_lift<'py>(&self, py: Python<'py>, points: &Bound<'py, PyAny>, origin: &Bound<'py, PyAny>, basis_a: &Bound<'py, PyAny>, basis_b: &Bound<'py, PyAny>, scale: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyDict>>> {
         self.hot.plane_lift(py, points, origin, basis_a, basis_b, scale)
+    }
+
+    /// `uv_straighten.map_straight_uv` whole (STRAIGHT_UV_NATIVE_V1, see `straight_uv.rs`): `(True, (values, forms, counters))` or `(False, why the port declined)`.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_straight_uv<'py>(
+        &self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        fans: &Bound<'py, PyAny>,
+        runs: &Bound<'py, PyAny>,
+        canonical: &Bound<'py, PyAny>,
+        rings: &Bound<'py, PyAny>,
+        points: &Bound<'py, PyAny>,
+        facts: &Bound<'py, PyAny>,
+        final_facts: &Bound<'py, PyAny>,
+        positions: &Bound<'py, PyAny>,
+        scale: &Bound<'py, PyAny>,
+        hold_source: bool,
+        iterations: usize,
+        guard_rounds: usize,
+        zero: &Bound<'py, PyAny>,
+        names: &Bound<'py, PyAny>,
+        compensated: bool,
+    ) -> PyResult<(bool, Bound<'py, PyAny>)> {
+        let args = straight_uv::StraightArgs {
+            regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, hold_source, iterations, guard_rounds, zero, names, compensated,
+        };
+        Ok(match self.hot.straight_uv(py, &args)? {
+            Ok(found) => (true, found.into_any()),
+            Err(why) => (false, PyString::new(py, &why).into_any()),
+        })
+    }
+
+    /// `parametric._fact_slopes_of` with `_fact_floats` (FACT_SLOPES_NATIVE_V1, see `fact_slopes.rs`): `(0, (found, floats))`, `(1, (kind, region, key))` of the
+    /// reference's refusal, or `(2, why the port declined)`.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_fact_slopes<'py>(
+        &self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        fans: &Bound<'py, PyAny>,
+        run_ids: &Bound<'py, PyAny>,
+        run_objects: &Bound<'py, PyAny>,
+        line_objects: &Bound<'py, PyAny>,
+        root_numbers: &Bound<'py, PyAny>,
+        runs: &Bound<'py, PyAny>,
+        lines: &Bound<'py, PyAny>,
+        roots: &Bound<'py, PyAny>,
+        cycles: &Bound<'py, PyAny>,
+        key_slope: &Bound<'py, PyAny>,
+        rungs: &Bound<'py, PyAny>,
+        zero: &Bound<'py, PyAny>,
+        zero_pair: &Bound<'py, PyAny>,
+    ) -> PyResult<(u8, Bound<'py, PyAny>)> {
+        let args = fact_slopes::FactArgs { regions, fans, run_ids, run_objects, line_objects, root_numbers, runs, lines, roots, cycles, key_slope, rungs, zero, zero_pair };
+        Ok(match self.hot.fact_slopes(py, &args)? {
+            Ok(Ok(found)) => (0, found.into_any()),
+            Ok(Err((kind, region, key))) => (1, (kind, region, key).into_pyobject(py)?.into_any()),
+            Err(why) => (2, PyString::new(py, &why).into_any()),
+        })
     }
 
     /// Tables the W1 side keeps converted.
@@ -1037,6 +1101,12 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEMPLATE_RECORD_SCHEMA", 2)?;
     // CERTIFICATE_FLAT_NATIVE_V1: `Session.certificate_flat` answers the drag certificate of a flat domain (`PlaneLiftV1`) after the slopes of the facts
     module.add("CERTIFICATE_FLAT_SCHEMA", 1)?;
+    // CERTIFICATE_SURFACE_MEMO_V1: `certificate_core(..., nodes=true)` also returns the clip nodes' slopes, so a bound surface leads its slope source as the oracle's loop
+    module.add("CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)?;
+    // STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv` answers `uv_straighten.map_straight_uv` whole (the unknowns, the unfold, the numerators, the measures)
+    module.add("STRAIGHT_UV_SCHEMA", 1)?;
+    // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
+    module.add("FACT_SLOPES_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

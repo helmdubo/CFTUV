@@ -25,8 +25,6 @@ ORACLE (`MaterializationRefusal`, `ExactCanonicalizationWorkBudgetExhausted`) le
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import inspect
 from collections import Counter
 from fractions import Fraction
 from time import perf_counter_ns
@@ -49,9 +47,9 @@ TABLE_NAMES = ("node_vertex_ids", "joins", "frame_of_run")
 
 #: `(file, function, sha256 of its source)`: the functions of files too shared to pin whole (`stations.py`) that the Rust code mirrors. `native_status` does not see them; the binding does.
 SHAPE_FUNCTIONS = (
-    ("materialize/stations.py", "station_of", "c86c90a836635a7138771b59d3bbb0169c7547d9ea1c1ee658e7da20a7e8aae5"),
-    ("materialize/stations.py", "transverse_root", "95b6f4bc07b11729758f79a453b36d7e3dca91264f119c3dabfbf4c445cbc395"),
-    ("materialize/stations.py", "transverse_of", "c4e0d7b6b7e3145efc963e86c45daab0489441caa0560fc5bf18e06ed0dd653c"),
+    ("materialize/stations.py", "station_of", "68900847571a0606cf294d4af465d36fdc8d16185e1e1bc75d8e372423fdf7b3"),
+    ("materialize/stations.py", "transverse_root", "4a670747ee0392626a286095ded34acb97738170fa457a117ade548a64c846a1"),
+    ("materialize/stations.py", "transverse_of", "84452717ce01ee19774ae8c2048e0311bd1b653eb200bb2870efc8ea8d24a7d3"),
     ("materialize/stations.py", "ChainStationTableV1.join_station", "74ac842508c9c1bd457472e3bd81356201a599d7fb1b48b00a5b2d920fb95e59"),
     ("materialize/stations.py", "ChainStationTableV1.cut_join_station", "3f945e2850f612b9990cc76a1fa698b1712c2ac8213e599d04af72d76f0fcc17"),
 )
@@ -64,9 +62,9 @@ def _names(cls) -> tuple:
 
 
 def source_digest(function) -> str:
-    """sha256 of the source text of `function` (CRLF turned into LF): the shape of a function the pin does not hold whole."""
+    """The digest of a mirrored function (a property is its getter): its source (CRLF as LF) and what it reads from its module (`pin.mirrored_digest`, MIRRORED_READS_V1)."""
 
-    return hashlib.sha256(inspect.getsource(function).replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return pin.mirrored_digest(function)
 
 
 def _resolve(module, qualified: str):
@@ -361,7 +359,7 @@ def chord_stations(mirror, frame_faces, lists, layout, table, budget, tally, cho
     raise cost.NativeMirrorError(f"the native W1 stations answered the outcome code {status}")
 
 #: `assemble.edge_kind` (a file the W1 pin does not hold): the law `seam_edges` reads, checked by the digest of its source once per process.
-EDGE_KIND_DIGEST = "aeba298fa369fad48d44bf4fa9937878fd0ce1c4fc9c7994ffc7db54ae3a700b"
+EDGE_KIND_DIGEST = "d2a792cbfa34bc3459d0be01212270ebb27679ce4eec72aca27c995b4c35759e"
 _EDGE_KIND_CHECKED: list = []
 
 
@@ -499,8 +497,10 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
     """`parametric._certificate_tail(...)` on a bound surface outside the exact mode (CERTIFICATE_CORE_NATIVE_V1, `certificate.rs`): the side cuts of the domain's cut, the slopes
     of the clip and the arrays of the batch (positions, loops, limits, floors, the rate of the offset normal) in ONE native call that reads the batch once.
 
-    Returns the oracle's `ParametricCertificateV1` (the `memo` label is set by the caller), or raises the oracle's `ParametricRefusal` by name. The positions are computed, not taken
-    from the slope memory (the label counts the facts). Effects as `certificate_side_slopes`; a decline of the port applies nothing.
+    Returns the oracle's `ParametricCertificateV1` (the `memo` label is set by the caller), or raises the oracle's `ParametricRefusal` by name. The positions are computed natively;
+    CERTIFICATE_SURFACE_MEMO_V1: the slope source `source` then gets the hits, the misses and the positions memory the oracle's `source.position` calls would have given it
+    (`_replay_positions`, with the clip node slopes the call answers), up to the vertex an in-loop refusal names. Effects as `certificate_side_slopes`; a decline of the port
+    applies nothing.
     """
 
     from . import materialize_hot_op
@@ -533,12 +533,13 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
         )
     reach = _reach(request, key_slope, scale)
     window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))
+    remembered = source is not None and source.memo is not None
     called = perf_counter_ns()
     try:
-        status, detail, columns, rate, sizes, counts, bits, native, attempts = mirror._session.certificate_core(
+        status, detail, columns, rate, sizes, counts, bits, native, attempts, nodes = mirror._session.certificate_core(
             inputs.plane.triangles, side, batch.vertices, batch.faces, inputs.points_after, key_slope, inputs.lifted_names, reach, window, bool(developable), scale,
             fact_floats if inputs.uv_forms is None else (fact_floats, fact_slope, inputs.uv_forms),
-            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), real,
+            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), real, remembered,
         )
     except BaseException:
         mirror.invalidate()
@@ -558,8 +559,27 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
         name = CERTIFICATE_REFUSALS.get(status) or CORE_REFUSALS.get(status)
         if name is None:
             raise cost.NativeMirrorError(f"the native certificate answered the status {status}")
+        if remembered and status in CORE_REFUSALS:
+            # the arrays' refusals: a vertex without its triangle or on an edge stops the oracle's positions loop at that vertex; an unresolved fact comes after it
+            stop = _refusing_vertex(batch, status, detail) if status != 33 else None
+            _replay_positions(source, inputs, batch, key_slope, scale, None, nodes, stop)
         raise parametric.ParametricRefusal(getattr(parametric, name), detail or "")
-    return _core_certificate(inputs, scale, columns, rate, sizes)
+    certificate = _core_certificate(inputs, scale, columns, rate, sizes)
+    if remembered:
+        _replay_positions(source, inputs, batch, key_slope, scale, certificate.position_slopes, nodes, None)
+    return certificate
+
+
+def _refusing_vertex(batch, status, detail) -> str:
+    """The vertex key an in-loop refusal of the arrays names (`_certificate_tail`: `f"vertex {key}: no source triangle"`, `f"vertex {key}"`)."""
+
+    from cftuv_envelope.materialize import parametric
+
+    for vertex in parametric._sorted_vertices(batch):
+        key = vertex.vert_key.value
+        if detail == (f"vertex {key}: no source triangle" if status == 31 else f"vertex {key}"):
+            return key
+    raise cost.NativeMirrorError(f"the native certificate refused a vertex the batch does not have: {detail!r}")
 
 
 def _flat_plane(inputs) -> bool:
@@ -591,7 +611,7 @@ def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_
     """`parametric._certificate_tail(...)` on a flat domain outside the exact mode (CERTIFICATE_FLAT_NATIVE_V1, `certificate.rs::flat`): the position slopes of the exact plane
     (`_plane_slope`, the floats of `_float`) and the loops of the batch in ONE native call; no cut, no counters. The same `ParametricCertificateV1` or the same
     `ParametricRefusal` by name. The positions are computed natively; the slope source `source` then gets the hits, the misses and the positions memory the oracle's
-    `source.position` calls would have given it (`_flat_positions`), before the answer or the refusal (the oracle's refusals of a flat domain all come after its
+    `source.position` calls would have given it (`_replay_positions`), with the answer or before the refusal (the oracle's refusals of a flat domain all come after its
     positions loop); a decline of the port leaves it untouched."""
 
     from cftuv_envelope.materialize import parametric
@@ -602,7 +622,7 @@ def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_
     plane = inputs.plane
     window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))
     started = perf_counter_ns()
-    status, detail, columns, rate, sizes, _counts, _bits, native, _attempts = mirror._session.certificate_flat(
+    status, detail, columns, rate, sizes, _counts, _bits, native, _attempts, _nodes = mirror._session.certificate_flat(
         plane.basis_a, plane.basis_b, batch.vertices, batch.faces, inputs.points_after, key_slope, _reach(request, key_slope, scale), window, scale,
         fact_floats if inputs.uv_forms is None else (fact_floats, fact_slope, inputs.uv_forms),
     )
@@ -613,36 +633,37 @@ def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_
     name = CORE_REFUSALS.get(status) if status else None
     if status and name is None:
         raise cost.NativeMirrorError(f"the native flat certificate answered the status {status}")
-    if source is not None:
-        # an answer carries the floats of the positions; a refusal (rare) does not, and the oracle's functions compute those of the new entries
-        _flat_positions(source, plane, batch, key_slope, scale, None if name is not None else _float_column(columns[0]))
     if name is not None:
+        if source is not None:
+            # a refusal (rare) carries no floats: the oracle's functions compute those of the new entries
+            _replay_positions(source, inputs, batch, key_slope, scale, None, None, None)
         raise parametric.ParametricRefusal(getattr(parametric, name), detail or "")
-    return _core_certificate(inputs, scale, columns, rate, sizes)
+    certificate = _core_certificate(inputs, scale, columns, rate, sizes)
+    if source is not None:
+        _replay_positions(source, inputs, batch, key_slope, scale, certificate.position_slopes, None, None)
+    return certificate
 
 
-def _float_column(column):
-    from array import array
+class _LazySlope:
+    """The exact slope of a lifted position in the positions memory of a certificate the native road answered: `parametric._plane_slope(plane, slope)` (`triangle` None)
+    or `parametric._triangle_slope(triangle, slope, scale)`, a triple computed by the oracle's own function when first read. No reader of the memory reads it today
+    (the exact mode, the only reader of the exact values, has no memory); the entry is there so the memory holds what the oracle's would. It keeps only what its
+    function reads: a triangle's slope does not keep the plane (a memory of `MEMO_POSITION_LIMIT` entries would keep a whole `BoundSurfaceLiftV1` alive), a plane's
+    slope does not keep the scale."""
 
-    return array("d", column)
+    __slots__ = ("_arguments", "_values")
 
-
-class _PlaneSlope:
-    """The exact slope of a lifted position (`parametric._plane_slope(plane, slope)`, a triple) in the positions memory of a flat domain the native certificate
-    answered (CERTIFICATE_FLAT_NATIVE_V1): computed by the oracle's own function when first read. No reader of the memory reads it today (the exact mode, the only
-    reader of the exact values, has no memory); the entry is there so the memory holds what the oracle's would."""
-
-    __slots__ = ("_plane", "_slope", "_values")
-
-    def __init__(self, plane, slope) -> None:
-        self._plane, self._slope, self._values = plane, slope, None
+    def __init__(self, plane, triangle, slope, scale) -> None:
+        self._arguments = (plane, None, slope, None) if triangle is None else (None, triangle, slope, scale)
+        self._values = None
 
     def _get(self) -> tuple:
         if self._values is None:
             from cftuv_envelope.materialize import parametric
 
-            self._values = parametric._plane_slope(self._plane, self._slope)
-            self._plane = self._slope = None
+            plane, triangle, slope, scale = self._arguments
+            self._values = parametric._plane_slope(plane, slope) if triangle is None else parametric._triangle_slope(triangle, slope, scale)
+            self._arguments = None
         return self._values
 
     def __iter__(self):
@@ -655,7 +676,7 @@ class _PlaneSlope:
         return self._get()[index]
 
     def __eq__(self, other) -> bool:
-        return self._get() == (other._get() if isinstance(other, _PlaneSlope) else other)
+        return self._get() == (other._get() if isinstance(other, _LazySlope) else other)
 
     def __hash__(self) -> int:
         return hash(self._get())
@@ -664,44 +685,58 @@ class _PlaneSlope:
         return repr(self._get())
 
 
-def _flat_positions(source, plane, batch, key_slope, scale, floats) -> None:
-    """`source.position(plane, None, None, slope, scale)` of every moving vertex of a flat domain in the order of the oracle's loop (`_certificate_tail`): the same hits
-    and misses (the `memo` label), the same positions memory (`SlopeMemoV1.positions` by content and identity, `size`, the clear at `MEMO_POSITION_LIMIT`). A new entry
-    holds the floats the native certificate computed (`floats`: three per vertex, in the order of `_sorted_vertices`) and its exact slope as a `_PlaneSlope`; without
-    floats (a refusal) the oracle's `_plane_slope` and `_float` compute the entry. Mirrors `_SlopeSource.position` (its digest is in `materialize_hot_op.SHAPE_FUNCTIONS`)."""
+def _replay_positions(source, inputs, batch, key_slope, scale, floats, nodes, stop) -> None:
+    """`source.position(...)` of every moving vertex in the order of the oracle's loop (`_certificate_tail`), before `stop` (the vertex an in-loop refusal names):
+    the same hits and misses (the `memo` label), the same positions memory (`SlopeMemoV1.positions` by content and identity, `size`, the clear at
+    `MEMO_POSITION_LIMIT`). The slope of a vertex is its clip node's (`nodes`, a surface with a cut) or its key slope; on a surface the table is its source
+    triangle's (a moving vertex without one is the refusal that stops the loop). A new entry holds the floats the native certificate computed (`floats`: three per
+    vertex in the order of `_sorted_vertices`) and its exact slope as a `_LazySlope`; without floats (a refusal) the oracle's functions compute the entry. Mirrors
+    `_SlopeSource.position` and the loop of `_certificate_tail` (both in `materialize_hot_op.SHAPE_FUNCTIONS`): CERTIFICATE_FLAT_NATIVE_V1, CERTIFICATE_SURFACE_MEMO_V1."""
 
     from cftuv_envelope.materialize import parametric
 
     memo = source.memo
     if memo is None:
         return
-    table = None
+    plane = inputs.plane
+    triangles = None if isinstance(plane, parametric.PlaneLiftV1) else {item.name: item for item in plane.triangles}
+    nodes = nodes or {}
     for index, vertex in enumerate(parametric._sorted_vertices(batch)):
-        slope = key_slope.get(vertex.vert_key.value)
+        key = vertex.vert_key.value
+        if key == stop:
+            return
+        slope = nodes.get(key)
         if slope is None:
-            continue
+            slope = key_slope.get(key)
+            if slope is None:
+                continue
+        name = triangle = None
+        if triangles is not None:
+            name = inputs.lifted_names.get(key, (None, None))[0]
+            triangle = triangles.get(name)
+            if triangle is None:
+                raise cost.NativeMirrorError(f"vertex {key}: the native certificate answered a vertex the oracle refuses")
+        table = source.tables.get(name)
         if table is None:
-            table = source.tables.get(None)
-            if table is None:
-                content = ("plane", plane.basis_a, plane.basis_b)
-                with parametric._MEMO_LOCK:
-                    table = memo.positions.get(content)
-                    if table is None:
-                        if memo.size >= parametric.MEMO_POSITION_LIMIT:
-                            memo.positions.clear()
-                            memo.size = 0
-                        table = memo.positions[content] = {}
-                source.tables[None] = table
+            content = ("plane", plane.basis_a, plane.basis_b) if triangle is None else ("triangle", triangle.chart, triangle.corners, triangle.twice_area, scale)
+            with parametric._MEMO_LOCK:
+                table = memo.positions.get(content)
+                if table is None:
+                    if memo.size >= parametric.MEMO_POSITION_LIMIT:
+                        memo.positions.clear()
+                        memo.size = 0
+                    table = memo.positions[content] = {}
+            source.tables[name] = table
         identity = parametric._point_identity(slope)
         if table.get(identity) is not None:
             source.hits += 1
             continue
         source.misses += 1
         if floats is None:
-            values = parametric._plane_slope(plane, slope)
+            values = parametric._plane_slope(plane, slope) if triangle is None else parametric._triangle_slope(triangle, slope, scale)
             found = (values, tuple(parametric._float(item) for item in values))
         else:
-            found = (_PlaneSlope(plane, slope), (floats[3 * index], floats[3 * index + 1], floats[3 * index + 2]))
+            found = (_LazySlope(plane, triangle, slope, scale), (floats[3 * index], floats[3 * index + 1], floats[3 * index + 2]))
         with parametric._MEMO_LOCK:
             table[identity] = found
             memo.size += 1

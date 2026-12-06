@@ -503,6 +503,274 @@ def check_mirrored_functions(operation: str, checks) -> None:
         raise NativePortStale("the oracle classes the native result is built from changed: " + ", ".join(broken))
 
 
+#: MIRRORED_READS_V1: a mirrored function is its text AND what it reads from its module. The source digests of the mirrored functions (`SHAPE_FUNCTIONS` of
+#: the shims, `cost.*_FUNCTIONS`) add `definition_reads` to the text they hash, so a module constant (`uv_straighten._ANCHORED`, `parametric._ZERO_PAIR`) or an
+#: import (`hypot`, `sqrt_sum_binary64`) that moved, in the file or in the live module, is a moved function. A function or class the module defines is read by
+#: its name only: its body is its own digest, and a wrapper a tool or a test puts around it (a counter, an eager projection) does not move the reference.
+#: MIRRORED_READS_PORTABLE_V1: the text is a function of the source and of the values the source defines, the same on every interpreter, platform and set of
+#: installed packages (3.10, 3.11, 3.13; Windows, Linux; with or without the extension; numpy 1 or 2). A value is frozen in full only when it is data
+#: (numbers, strings, bytes, rationals, decimals and a decimal context, tuples and frozen sets of those) or is named by this tree (a record, an enum member, a
+#: class, a function or a module of `cftuv_envelope`, `cftuv` or the reading module's own package). Anything else (a C function whose `__module__` moved
+#: between versions, `decimal.localcontext`; a numpy function `numpy.core` -> `numpy._core`; an object; a mutable container) is opaque: its statement is in
+#: the text, and an import of it is `imported` while the live name is the object its import statement names, `rebound` after a tool or a test rebound it.
+#: A name bound under a condition (`if`, `try`, `with`) or by more than one statement (an optional import, a fallback) is read by its statements alone: its
+#: live value depends on the environment. The attributes a function reads of a module are read for a module of this tree only.
+_OWN_PACKAGES = frozenset(("cftuv_envelope", "cftuv"))
+_READ_TREES: dict = {}
+_ABSENT = object()
+_OPAQUE = ["opaque"]
+
+
+def _module_bindings(module) -> tuple:
+    """`(source, tree, {name: [top-level statements that bind it]}, {names bound under a condition})` of a module (imports, assignments, definitions, also
+    under a top-level `if`, `try` or `with`), kept while its source text is the same."""
+
+    import ast
+    import inspect
+
+    source = inspect.getsource(module).replace("\r\n", "\n")
+    cached = _READ_TREES.get(module.__name__)
+    if cached is not None and cached[0] == source:
+        return cached
+    tree = ast.parse(source)
+    bound: dict = {}
+    nested: set = set()
+
+    def visit(statements, conditional: bool) -> None:
+        for node in statements:
+            if isinstance(node, (ast.If, ast.Try, ast.With)) or type(node).__name__ == "TryStar":
+                for block in (getattr(node, "body", ()), getattr(node, "orelse", ()), getattr(node, "finalbody", ())):
+                    visit(block, True)
+                for handler in getattr(node, "handlers", ()):
+                    visit(handler.body, True)
+                continue
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [(alias.asname or alias.name).split(".")[0] for alias in node.names if alias.name != "*"]
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names = [node.name]
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                names = [item.id for target in targets for item in ast.walk(target) if isinstance(item, ast.Name)]
+            else:
+                names = []
+            for name in names:
+                bound.setdefault(name, []).append(node)
+                if conditional:
+                    nested.add(name)
+
+    visit(tree.body, False)
+    _READ_TREES[module.__name__] = (source, tree, bound, nested)
+    return source, tree, bound, nested
+
+
+def _definition(tree, qualified: str):
+    import ast
+
+    body, node = tree.body, None
+    for part in qualified.split("."):
+        found = [item for item in body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item.name == part]
+        if not found:
+            return None
+        node = found[-1]
+        body = node.body
+    return node
+
+
+def _reads_of(node, bound: dict) -> tuple:
+    """The module-level names a definition reads (a name it loads and does not bind itself, or declares `global`), and `{name: attributes}` it reads of them."""
+
+    import ast
+
+    loads, local, declared, attributes = set(), set(), set(), {}
+    for item in ast.walk(node):
+        if isinstance(item, ast.Name):
+            (loads if isinstance(item.ctx, ast.Load) else local).add(item.id)
+        elif isinstance(item, ast.arg):
+            local.add(item.arg)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item is not node:
+            local.add(item.name)
+        elif isinstance(item, ast.ExceptHandler) and item.name:
+            local.add(item.name)
+        elif isinstance(item, (ast.Import, ast.ImportFrom)):
+            local.update((alias.asname or alias.name).split(".")[0] for alias in item.names)
+        elif isinstance(item, ast.Global):
+            declared.update(item.names)
+        if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and isinstance(item.value.ctx, ast.Load):
+            attributes.setdefault(item.value.id, set()).add(item.attr)
+    return sorted(((loads - local) | declared) & bound.keys()), attributes
+
+
+def _own(name, own) -> bool:
+    return isinstance(name, str) and name.split(".")[0] in own
+
+
+def frozen_value(value, depth: int = 0, own=_OWN_PACKAGES):
+    """The canonical JSON-able form of a value a mirrored function reads (MIRRORED_READS_PORTABLE_V1): data in full (numbers, strings, bytes, rationals,
+    decimals, a decimal context, tuples and frozen sets), a record, an enum member, a class, a function (unwrapped: a counter that keeps the name is the
+    function it wraps) or a module named by the tree (`own`: the top-level packages) by its name and fields; a mutable container is `state` (a memory, a
+    counter: never its content); anything else is opaque. Nothing in the form is read from the interpreter, the platform or a package outside the tree."""
+
+    import dataclasses
+    import decimal
+    import enum
+    import fractions
+    import inspect
+    import types
+
+    kind = type(value)
+    if depth > 24:
+        return ["deep"]
+    if value is _ABSENT:
+        return ["absent"]
+    if value is None or kind in (bool, int, str):
+        return value
+    if kind is float:
+        return ["float", value.hex()]
+    if kind is complex:
+        return ["complex", value.real.hex(), value.imag.hex()]
+    if kind is bytes:
+        return ["bytes", value.hex()]
+    if kind is fractions.Fraction:
+        return ["rational", value.numerator, value.denominator]
+    if kind is decimal.Decimal:
+        return ["decimal", str(value)]
+    if kind is decimal.Context:
+        traps = sorted(signal.__name__ for signal, on in value.traps.items() if on)
+        return ["decimal context", value.prec, value.rounding, value.Emin, value.Emax, value.capitals, value.clamp, traps]
+    if kind is tuple:
+        return ["tuple", *(frozen_value(item, depth + 1, own) for item in value)]
+    if kind is frozenset:
+        return ["frozenset", *sorted((frozen_value(item, depth + 1, own) for item in value), key=_packed)]
+    if isinstance(value, (dict, list, set, bytearray)):
+        return ["state"]
+    if isinstance(value, types.ModuleType):
+        return ["module", value.__name__] if _own(value.__name__, own) else list(_OPAQUE)
+    if isinstance(value, type):
+        return ["type", value.__module__, value.__qualname__] if _own(value.__module__, own) else list(_OPAQUE)
+    if not _own(getattr(kind, "__module__", None), own):
+        if callable(value):
+            try:
+                value = inspect.unwrap(value)
+            except ValueError:
+                pass
+            if isinstance(value, types.FunctionType) and _own(value.__module__, own):
+                return ["callable", value.__module__, value.__qualname__]
+        return list(_OPAQUE)
+    if isinstance(value, enum.Enum):
+        return ["enum", kind.__module__, kind.__qualname__, value.name]
+    if isinstance(value, tuple):
+        return ["tuple", kind.__module__, kind.__qualname__, *(frozen_value(item, depth + 1, own) for item in value)]
+    if dataclasses.is_dataclass(value):
+        return ["record", kind.__module__, kind.__qualname__, *([field.name, frozen_value(getattr(value, field.name, _ABSENT), depth + 1, own)] for field in dataclasses.fields(value))]
+    return ["object", kind.__module__, kind.__qualname__]
+
+
+def _packed(value) -> str:
+    import json
+
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _import_target(module, statement, name: str):
+    """The object the import `statement` of `module` binds to `name` (looked up in the imported module as it is now), `_ABSENT` when it is not there."""
+
+    import ast
+    import importlib
+    import importlib.util
+
+    try:
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.asname == name:
+                    return importlib.import_module(alias.name)
+                if alias.asname is None and alias.name.split(".")[0] == name:
+                    return importlib.import_module(name)
+            return _ABSENT
+        base = statement.module or ""
+        if statement.level:
+            base = importlib.util.resolve_name("." * statement.level + base, module.__package__)
+        source = importlib.import_module(base)
+        for alias in statement.names:
+            if (alias.asname or alias.name) == name:
+                found = getattr(source, alias.name, _ABSENT)
+                return importlib.import_module(f"{base}.{alias.name}") if found is _ABSENT else found
+    except (ImportError, ValueError):
+        pass
+    return _ABSENT
+
+
+def _same(one, other) -> bool:
+    import inspect
+
+    if one is other:
+        return True
+    try:
+        return inspect.unwrap(one) is inspect.unwrap(other)
+    except ValueError:
+        return False
+
+
+def definition_reads(module, qualified: str) -> str:
+    """The text a mirrored definition's digest adds to its source (MIRRORED_READS_V1, MIRRORED_READS_PORTABLE_V1): for every module-level name it reads, the
+    statements of its module that bind it and its form - `definition` for a name the module only defines (a function, a class: its body is its own digest
+    and its live value may be a tool's wrapper), `conditional` for a name bound under a condition or more than once, otherwise the frozen live value, and
+    for an opaque import `imported` or `rebound`; for a module of the tree it reads, the frozen value of each attribute it reads of it. An empty
+    `qualified` is the whole module (every name it binds). Empty when the definition reads nothing of its module or is not found by name."""
+
+    import ast
+
+    source, tree, bound, nested = _module_bindings(module)
+    if qualified:
+        node = _definition(tree, qualified)
+        if node is None:
+            return ""
+        names, attributes = _reads_of(node, bound)
+    else:
+        names, attributes = sorted(bound), {}
+    own = _OWN_PACKAGES | {module.__name__.split(".")[0]}
+    lines = source.splitlines(keepends=True)
+    namespace = vars(module)
+    parts = []
+    for name in names:
+        statements = bound[name]
+        texts = []
+        for statement in statements:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                texts.append(f"{type(statement).__name__} {statement.name}\n")
+            else:
+                texts.append("".join(lines[statement.lineno - 1 : statement.end_lineno]))
+        value = namespace.get(name, _ABSENT)
+        if all(isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for statement in statements):
+            form = "definition"
+        elif len(statements) > 1 or name in nested:
+            form = "conditional"
+        else:
+            frozen = frozen_value(value, own=own)
+            if frozen == _OPAQUE and isinstance(statements[0], (ast.Import, ast.ImportFrom)):
+                frozen = "imported" if _same(value, _import_target(module, statements[0], name)) else "rebound"
+            form = _packed(frozen)
+        parts.append(f"# reads {name}\n{''.join(texts)}# = {form}\n")
+        if form != "conditional" and type(value).__name__ == "module" and _own(value.__name__, own):
+            for attribute in sorted(attributes.get(name, ())):
+                parts.append(f"# reads {name}.{attribute} = {_packed(frozen_value(getattr(value, attribute, _ABSENT), own=own))}\n")
+    return "".join(parts)
+
+
+def mirrored_digest(function) -> str:
+    """The digest of a mirrored function (a property: its getter): the sha256 of its source (CRLF as LF) and of `definition_reads` (MIRRORED_READS_V1)."""
+
+    import inspect
+
+    function = function.fget if isinstance(function, property) else function
+    text = inspect.getsource(function).replace("\r\n", "\n")
+    target = inspect.unwrap(function) if callable(function) else function
+    module = sys.modules.get(getattr(target, "__module__", None) or "")
+    qualified = getattr(target, "__qualname__", "")
+    if module is not None and qualified and "<" not in qualified:
+        text += definition_reads(module, qualified)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def main(argv=None) -> int:
     """`python -m cftuv_native.pin [kernel/src/cftuv_envelope]`: prints the `PINS` literal of the tree and the verdict against the current pin."""
 

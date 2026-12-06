@@ -90,6 +90,7 @@ pub const OPS: &[(u8, &str)] = &[
     (78, "EXACT_RESET_MEMORY"),
     (79, "EXACT_DIVIDED_BY_GENERIC"),
     (80, "EXACT_DIFFERENCE_SIGN"),
+    (81, "EXACT_SQUAREFREE_SPLITS"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,7 +420,7 @@ fn execute(code: u8, values: &[Value], memo: &mut ProductMemo) -> Result<Value, 
         20..=42 => execute_sums(&args, memo)?,
         50..=52 => execute_fused(&args, memo)?,
         60..=64 => execute_filters(&args)?,
-        70..=80 => return Err(ScriptError::BadArguments(code)),
+        70..=81 => return Err(ScriptError::BadArguments(code)),
         other => return Err(ScriptError::UnknownOpcode(other)),
     })
 }

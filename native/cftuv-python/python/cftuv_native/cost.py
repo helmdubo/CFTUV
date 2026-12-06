@@ -374,12 +374,12 @@ def serialize_public_methods(cls):
 #: TEMPLATE_RECORD_NATIVE_V1: the functions the recorder of `cftuv-core/src/coverage_template.rs` mirrors, in files the coverage pin does not hold whole
 #: (`coverage_template.py` carries the glue of the native recorder too, `_cpython311.py` is the clip pin's), by the sha256 of their source (CRLF as LF).
 TEMPLATE_RECORD_FUNCTIONS = (
-    ("wavefront.coverage_template", "build_template", "d4cfa3d725e0719518618d627c129c1411e31db4e4c3bf7938c18fc00724c2ec"),
-    ("wavefront.coverage_template", "_face_template", "68eb4c2ea6272f53bc5c377d9268ff7b92bb88fa3720f5c976483b3f4f34b43e"),
-    ("wavefront.coverage_template", "_approximate", "4703a95e3a29a3c379d96547147ab9f1d660ef05186821db3c29e7302514cdab"),
-    ("wavefront.coverage_template", "_arrival_limits", "576ed85775096d3117b36f24028e39d6433831124056eada35e7090f9a97c3d4"),
-    ("wavefront.coverage_template", "_points_of", "4a0465f75a900ef340458215730800e046cb04b558745e95b6b89cb023ab1b99"),
-    ("wavefront.coverage_template", "CutPointV1.at", "2cb3b2d55838c62c42d884c17d0ea4b06aba9b75f77723525e9df6f1759f4643"),
+    ("wavefront.coverage_template", "build_template", "376595ee97760a10e12c93e856d0a4b1f2fa8e6d27b68ba2ea7ccd6def0090cb"),
+    ("wavefront.coverage_template", "_face_template", "2b44afa7eff434e809170b8a0625ff9de64709da112ba03743a117e1ad904afe"),
+    ("wavefront.coverage_template", "_approximate", "6b2b36da7be5e681e24e51d8bfb6aa13fa247caef2bca4ce5de7d6d453c2ae14"),
+    ("wavefront.coverage_template", "_arrival_limits", "d0b5459970b8d0cd8cedf04dbffb0a04d356079d5390670520d134bfce710f00"),
+    ("wavefront.coverage_template", "_points_of", "6818d77a754749275d9b4ab2ccc2b84a4b7ce4895b6419a1a54f99ad0d447989"),
+    ("wavefront.coverage_template", "CutPointV1.at", "7f155149d9596cebdfdff077f37e24b67cfecadc6de46677307fbf06f0171368"),
     ("_cpython311", "left_fold_sum", "a7ddd6394937db5d0402808d2513b85b6008b509ff8afc8870dbf357401e5754"),
 )
 _TEMPLATE_ORACLE: list = []
@@ -389,26 +389,26 @@ _TEMPLATE_ORACLE: list = []
 #: `reference/support_directions_native.py` change for other reasons, and `reference/metric.py`, `reference/boundary_native.py` and `reference/native_exact.py`
 #: are pinned for the angular and effective-alpha operations, whose pins the resolver does not read.
 RESOLVE_ALPHAS_FUNCTIONS = (
-    ("reference.boundary", "resolve_component_alphas", "e4263c0c85289456138391c479311140be3605eb11d71348d9647f6043270659"),
-    ("reference.boundary", "_continuous_support_intervals", "d1e44442943f390a9c3681f14c3ecc3907259e3212242b7ba53ff449ae6b6875"),
-    ("reference.boundary", "_not_above", "3a7755f50ea3d6a1da91330c478d424934b1b136badfbcf8aae733e55e5ac5d3"),
-    ("reference.boundary", "_sign_traced", "69795cf4ee0e5b509e1afc53b460064c6ce99bb13c3ac4e2cc285715d27bfe50"),
-    ("reference.boundary", "_contacts_bounded", "ecb9f8525d8579231275e035596f386479ee721a995422ca605563398b7264bf"),
-    ("reference.boundary", "_contacts_of", "eaf559242fc579f5540ff5acadadce3b3353e70802423d8145a4be4af4b4d8df"),
-    ("reference.boundary", "_native_contacts", "87e7db7c95b0c63094ec7f5fbba6a521a34c7f29daa28b1123f981756fe372f5"),
-    ("reference.boundary", "_blocking_of", "6878ad55c34fa3084ab33d93312c7cbb2a5bf07597dbf951e7e980c2d503ce83"),
-    ("reference.boundary", "_source_length", "dae3c0ca1a1fced51f34c6b6d227cf127d17426e813fdab30916a617c36d67fc"),
-    ("reference.boundary", "_length_of", "a878d610ce7c802d168948eede04cc9d3714984ed16f5c4904a5bab9b0618a4b"),
-    ("reference.alpha_bounds", "", "8e32420e6799cac8ae27b07f5be67b0908747e7d4e8afcb9306e951feb0111d1"),
-    ("materialize.step", "_contact_window", "ebe1629790a80d71c2a7fb9c17abb1c22b861c22cdb5f704d57ae83c93a4496a"),
-    ("reference.support_directions_native", "_unit", "2ef0f2da89cc6edced962446179c78eb7baf93bf0e65f7e467575006c736302e"),
-    ("reference.support_directions_native", "_project_unit", "b50d9fc0ee16956b5ee53e3470a4940131af2175864792d71dce0831a21542e3"),
-    ("reference.support_directions_native", "_project", "4dc0a940e4ea4e65fdd4d9f17aa343b86dfcd348c918346682641f8f3017595a"),
-    ("reference.boundary_native", "", "f9d16e0fea57a9c8c1d274c798fa903bb3ebfe2c35943bdcff5f54ed5db2f9b7"),
-    ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "618f01c1e0520b36d362886217bb3765cf949cb70ed60a069853664bffa965e5"),
-    ("reference.metric", "_native_pair", "3b2e1aee740872cd9c8261f67617914e7261bf54540c19956f6c7157766cdc49"),
-    ("reference.metric", "ExactPlanarMetric.covector_g_native", "84d49e71f9175ac6b4c32983d5304baa38be90ee93df76511bafe770d2d9ef91"),
-    ("reference.metric", "ExactPlanarMetric.length_g_native", "2eb565344bf1f71b38ae7699f4dc2e0865353d79e51b48afa3a663e746252fbd"),
+    ("reference.boundary", "resolve_component_alphas", "86fa3bb289e5d01114cfb56560450d023f1f27475c3dee933ec2d0a151e2409c"),
+    ("reference.boundary", "_continuous_support_intervals", "85951db3d728040d426212ad01118d49dbc664aca433695cf76bfa25e15cb0a6"),
+    ("reference.boundary", "_not_above", "c481afbaee72e44d4abe27eb3712b162ffe82e844a0d121b23db667f8ccab6c4"),
+    ("reference.boundary", "_sign_traced", "1414df6c5e0b72034b8352937ebdc49ef83cf8df8bf17671414ce6a77e1af9d6"),
+    ("reference.boundary", "_contacts_bounded", "01360aa6e768f7e611a957aada7ccd0f412150cd552729da4f3d5acea0dd5c5f"),
+    ("reference.boundary", "_contacts_of", "d25286b5d88ced87713dc48143e8b03b3e9b540ccc480555f255acf331dc4202"),
+    ("reference.boundary", "_native_contacts", "6ce76071afddede9a653885f3a2c1f01748db4b44addfde8f0185e20ffd27d06"),
+    ("reference.boundary", "_blocking_of", "bc265db78178997f6bdd427762c909f466a506438772dc671c1829918d6090ff"),
+    ("reference.boundary", "_source_length", "806036a62dc945c7dd3b2f39f0405235b7dd80c9682fe7a20f9fc7a3fe66f6f5"),
+    ("reference.boundary", "_length_of", "622cad07806504042bda468b58344881807b805c81d5b04cfecf156f0847b2fd"),
+    ("reference.alpha_bounds", "", "4dc999102b4f5726816ebcfeec374e254309ee8c872a5722a416f51c50cd1359"),
+    ("materialize.step", "_contact_window", "e89c17589af61e9de741de16f6198d07c0a3ce74a50cb415b96f5ac0fa295377"),
+    ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
+    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
+    ("reference.support_directions_native", "_project", "01df474a437b61e69502575c5fd02450078beca8d814dbb596ad0757b7a1ba7d"),
+    ("reference.boundary_native", "", "cbda8279fbaa32eeed3f841527cd8f13e4063a28367eef653da33eb6a16b0c27"),
+    ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "44464963909c62ecf5f657d17bd7da436cd0a2656c32a0280efd2e74ee99b0f4"),
+    ("reference.metric", "_native_pair", "f27e1746b638d74e8a2e2835161641783ec7f9a6de926412ea70f3d86373a741"),
+    ("reference.metric", "ExactPlanarMetric.covector_g_native", "79df8d1687bc1450906223769e91027e022e6fc54794e108011ba4ea2b5399e7"),
+    ("reference.metric", "ExactPlanarMetric.length_g_native", "5e9d9f1b05eccddadaf937f449c6141c3a629084a826f4771f5c5bb23445602f"),
 )
 _RESOLVE_ALPHAS_ORACLE: list = []
 
@@ -417,45 +417,45 @@ _RESOLVE_ALPHAS_ORACLE: list = []
 #: another reason must not carry the mirror along, and `direction_binding.py`, `density_binding_values.py`, `density_sign.py`, `angular_fan_native.py`,
 #: `support_directions_native.py`, `planar_types.py`, `_density_policy.py` and `density_legacy_laws_v1.py` are in no Rust-product pin.
 DENSITY_BINDINGS_FUNCTIONS = (
-    ("reference.direction_binding", "verify_huber_density_direction_bindings", "6d0694359ddce8666d1f8c13b85f1a8d8e5c105f4053569d175dc5ea8dc1ee4d"),
-    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "5940cd84534d2224ef9f03394c3f8c6f72176a21bdfbeb926a7c7df0c481552c"),
-    ("reference.adaptive_density_fan", "certify_legacy_density_bindings_factor_free", "8c352e0385b503f1c6e7c45a9029fe188923cfcd917b7e4627f39599e418c465"),
-    ("reference.adaptive_density_fan", "_legacy_density_certificate", "2b19de60a33cd2a1b081de2f9a97ae637f4c91905027b9019c4f34bac4c7bb82"),
-    ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "6ab819b9faeedf9ab5188ed9065f23ac0b54cace7b10a85535702dd43566a997"),
-    ("reference.adaptive_density_fan", "_legacy_authority_budget", "89b63c4fff875682c438c430a49a90c29d698a7c2bb59871926a66f2e9082693"),
-    ("reference.adaptive_density_fan", "_window_envelopes", "29348a4e6decf77c2102ce2bbedea5dd42fbf574f8d11ebb366c292f7a06139e"),
-    ("reference.adaptive_density_fan", "_covectors", "faea0e9946a588f847f37d541d37a57e0cf8dfd36e744a628c92d909e8f53845"),
-    ("reference.adaptive_density_fan", "_objective", "d211b22a61c8800b1fb9a519cbe8548da6159210ff378162a1e326d0ff3a1251"),
-    ("reference.adaptive_density_atlas", "preparation_budget", "07b785e8fc7a7bd940cff381f520a7a8258f0fe0418e9b5fdbb5ed5913dfa701"),
-    ("reference.adaptive_density_atlas", "DensityExactWorkBudget", "3c323dd8dba26f1d5d01956dcb524235b5167dddb1f6bde779c11ca564d13da7"),
-    ("reference.adaptive_density_band", "window_neighbours", "526ec8f331bf58a9b96b911f828d70a5dbfeb92d707ed719971808d4e25458f2"),
-    ("reference.adaptive_density_band", "window_triple", "86f455f68ccd2e8508be749f6efe2827fa7f5b388fd7083b85b6c9a6df403466"),
-    ("reference.density_controller_v1", "resolve_density_laws", "dbf3e413bec405e30b2d6f6353a77b21b266549e7d697c08a999ab66a7310a6e"),
-    ("reference.density_legacy_laws_v1", "", "45e7049183bb158e6810db59db6f092ee7fb97b72df8051d7af5a6ff801391ff"),
-    ("reference.density_projective", "", "8d4af600ec59cf9038ff5fe02edd218e26e164fa69dcfe377051ea7ba451c010"),
-    ("reference.density_residual", "", "c1497e67286953f9ca5ec3723f4839919cb2bc17929d981b4b9633fb9d5f92fe"),
-    ("reference.density_binding_values", "_density_decimal_envelope", "f3655accd666a6369c2869496ab8f0691cce97cc180bd91ea0d0499e3d3dd3c5"),
-    ("reference.density_sign", "_density_exact_sign", "1c725443272449023777b810b76c6c123598653ee1f17e4da95f93b98128eea6"),
-    ("reference.planar_types", "exact_quadratic_value", "f4bf16be097ffa4ac152c980ce76c2c21aa7fdc9f15aac790d39380bad7c00b3"),
-    ("_density_policy", "density_interval_enclosure", "3514c9cfeeaf19ee6cfdc865124ec173a2fa7008cd50c23c52893c1538a363c1"),
-    ("reference.angular_fan_native", "_project_fan", "5490742368dad3657d8e339e169b77e86c4cf24bf81bea88132f12836ac75f7b"),
-    ("reference.support_directions_native", "_unit", "2ef0f2da89cc6edced962446179c78eb7baf93bf0e65f7e467575006c736302e"),
-    ("reference.support_directions_native", "_project_unit", "b50d9fc0ee16956b5ee53e3470a4940131af2175864792d71dce0831a21542e3"),
+    ("reference.direction_binding", "verify_huber_density_direction_bindings", "3da158f002cfe768229df2976e98b7f99664ebfa533cb093b319c89f5b25266a"),
+    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "707012632b06763f71accb33f1b098664fa5e4b90cbbb6d41794fdb1478859f9"),
+    ("reference.adaptive_density_fan", "certify_legacy_density_bindings_factor_free", "d6f6967d8c0030a81d264b8c1ef16c56d826d406e73e6948ba245e4e38993b8d"),
+    ("reference.adaptive_density_fan", "_legacy_density_certificate", "421c1d936f337988318dc2783cd560cb781a6e328202f9e70a983f66ca22e818"),
+    ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "8395dbb0e7382b2e16f4ebdf1cbbecb86a9edaac26e2eced4aca7caf6f5d810a"),
+    ("reference.adaptive_density_fan", "_legacy_authority_budget", "4aead98e4b8873e6ed8976d1d0b7b6db7da8df108ee432f359a1a417b93ebe3f"),
+    ("reference.adaptive_density_fan", "_window_envelopes", "300d1296397124b162a8147a183c4fbd46245ad292f07421194e58a12ddbd258"),
+    ("reference.adaptive_density_fan", "_covectors", "d5ccea800de11a66da4cf63a2d843413306b0d666112cd8ee3f57bfdb12e6acb"),
+    ("reference.adaptive_density_fan", "_objective", "20b00e142d3947866ab054392909afb28c93f4dd91c9caba880bb2573a7c6661"),
+    ("reference.adaptive_density_atlas", "preparation_budget", "070cdaaeafc37bfe2f181de962f0c53b2c0ac64cb58e60e1dc087300426972bc"),
+    ("reference.adaptive_density_atlas", "DensityExactWorkBudget", "d39f00f4decd081596ff5c77240cf23746aef86685e0964869d1ab696f324c5d"),
+    ("reference.adaptive_density_band", "window_neighbours", "58d0e64e676c328971e6027e279605fad41e66a510ccab244ec64970c90ee124"),
+    ("reference.adaptive_density_band", "window_triple", "f7ba2d861947a8eb10fb8c84dd03003b92460caf82f3eed311de51e7bbd6f9df"),
+    ("reference.density_controller_v1", "resolve_density_laws", "aba1d1ce4a829b18316458fe456760d8811474a83dc0a36afa5eda837ba32ce2"),
+    ("reference.density_legacy_laws_v1", "", "9fb233ecd1a2c0935ea3a74e3775c5212684cc09671f23ac839705d6c4b9c47d"),
+    ("reference.density_projective", "", "dee0a33af64cc02f782fd22b33b9907bdbeb2eeee046b892403d160cc2d103bc"),
+    ("reference.density_residual", "", "ac32cb187bfb0002880a481dc7479a3095e200fe150da490ba7bb806d4c80d9e"),
+    ("reference.density_binding_values", "_density_decimal_envelope", "d787534db0aa86fe094a1a4f5c0b417729481f169a93b12a0734faaedbb640d0"),
+    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
+    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
+    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
+    ("reference.angular_fan_native", "_project_fan", "93d42a1569ab5adc25be1ef1ad02b959a1fc4ae2da8980ac397de14097aecb4e"),
+    ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
+    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
     # the rest of the call graph the reference check runs on a projected fan (traced on both corpora): the projection's reads, the
     # expressions every predicate takes, the residual's square, the work budget and the envelope record
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "585866d3073f807f6663f309e9d8b32792ddd8e11338d825d6791d713f5d714b"),
-    ("reference.adaptive_density_band", "squared", "21840f471fb643e5f9f734982c28a07990d29388bf245c16fbf8d1682b277a00"),
-    ("reference.adaptive_density_fan", "_preparation_budget", "374ede007be16a0567930e88b50168435994df8cb52efe386267fed7d66ec6d7"),
-    ("reference.density_vectors", "_density_runtime_vector", "d5445d366bea512fcb54bbca022cbac602fe4517b9178ea3257b83a0b8209efe"),
-    ("reference.density_vectors", "_DensityRuntimeVector", "0f3aa2eea72b9ccdcd35be5da3e2b34b4e50dc249c1bf6105d7ac05370cb317b"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("reference.adaptive_density_band", "squared", "fdf4f2550cf2e9ba91428123f7fbee7ba5806b9145f755f6b8cd2f7c8c378680"),
+    ("reference.adaptive_density_fan", "_preparation_budget", "c3069f6119b12f0df3a20284ae887b38ae85855d0de0804672515c7f136adc90"),
+    ("reference.density_vectors", "_density_runtime_vector", "2bb2ac5fd5a9e6b7a5781629600d05acbd842aa6e5ddc62486050466c1de960d"),
+    ("reference.density_vectors", "_DensityRuntimeVector", "861abd388e791d5c0314de9e5047f91e7d0a7e36ce89f8a5cddfb5578dab2485"),
     ("reference.angular_fan_native", "ResidentFan.__len__", "63964479df725afa47ffa53e16ed542eb91823e1bc58b6f67f6896463a75902c"),
     ("reference.angular_fan_native", "ResidentFan.__iter__", "868883128cd9729def9c4cfb392ce7b54ba4dd9e3aac4623ff9861fc6deee52e"),
     ("reference.angular_fan_native", "ResidentFan.__getitem__", "8d6036be64eb72ce8cdd0d968b9b8ef71a570de53eabb5e8c638fd612c3f48f6"),
-    ("reference.angular_fan_native", "ResidentFan.rays", "98fe0177cc0b9ad8312383ea92f062d2d4197e60dfaa062a38ab8068d185aee3"),
-    ("reference.angular_fan_native", "ResidentFan.reply", "bfae2ee0a9522bc01333863b1524803943e9a7491abf08e34c218ac4ff4dabc0"),
-    ("reference.support_directions_native", "_rational", "95e33ad57235a620fb12119ce53d7c6610fc7613838de11788a9cc3b5ebdd7b5"),
-    ("reference.density_binding_types", "DirectionBindingCertificateUnproven", "fe69330976cd720af5152930cf061ff908011d15e934723f4135c6be8099110b"),
-    ("numeric", "CertifiedDecimalIntervalV1", "afb9023cec917e258d09112f23f17476c95eb540129a799befef098ec7007930"),
+    ("reference.angular_fan_native", "ResidentFan.rays", "0f09f0fb7196710e4eccc4aace3d4fbb203b8bc0f6754eb2fec9bce9dfa23af5"),
+    ("reference.angular_fan_native", "ResidentFan.reply", "ca1b08d1147b2ddf6f7b2a86f5db6e624590a58d6e6a64b195c34c1322428112"),
+    ("reference.support_directions_native", "_rational", "83801a321bb6c5f5f7faa088251bf833cd857aba1b6e5cbd131be1742952c874"),
+    ("reference.density_binding_types", "DirectionBindingCertificateUnproven", "c6555852bec940e338a67b03d80266e6a2a34b5fde5014c1d164851c7f85f928"),
+    ("numeric", "CertifiedDecimalIntervalV1", "c20f57753bd0360e53ce86bc6c2704937f0363314fab68efad48cf363551c6f0"),
 )
 _DENSITY_BINDINGS_ORACLE: list = []
 
@@ -465,19 +465,20 @@ _DENSITY_BINDINGS_ORACLE: list = []
 #: (traced on both corpora) is the parse of the vectors' scalars (`ExactPlanarVector.expressions`, `ExactScalar.as_expr`), whose result the
 #: native check reads too (`density_turn_native` sends `metric.density_expressions`): an input of both, not a mirrored step.
 DENSITY_TURN_FUNCTIONS = (
-    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "e05579b5e2f6da29265afe4a94ea9ce65a0575d9b65cf2137bacb717c925e6cc"),
-    ("reference.validation", "_validate_angle_certificates", "eef8afd97108dee32e0d047c9ff7370c2f5e50cf088505a7f7f0a197c36c23e9"),
-    ("reference.validation", "_support_direction", "ae7789a752da4aa9e81bfe1b175721749b47c94817009e05088bac14dedb72fd"),
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "585866d3073f807f6663f309e9d8b32792ddd8e11338d825d6791d713f5d714b"),
-    ("reference.density_sign", "_density_exact_sign", "1c725443272449023777b810b76c6c123598653ee1f17e4da95f93b98128eea6"),
-    ("reference.planar_types", "exact_quadratic_value", "f4bf16be097ffa4ac152c980ce76c2c21aa7fdc9f15aac790d39380bad7c00b3"),
-    ("_density_policy", "density_interval_enclosure", "3514c9cfeeaf19ee6cfdc865124ec173a2fa7008cd50c23c52893c1538a363c1"),
+    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "395a5beca031b3971a236f1a20b75ea6610e8364312482e677d11ac4e71619d3"),
+    ("reference.validation", "_validate_angle_certificates", "0879b8230cbc33855bd16ef2feaba5332b4d25ac389bd9205b9d0935a14e8af8"),
+    ("reference.validation", "_support_direction", "3d995b6f38c84cb10714517804f48aa171505dad50c0682313b3b8c005b3366c"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
+    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
+    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
 )
 _DENSITY_TURN_ORACLE: list = []
 
 
 def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
-    """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF.
+    """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF, and of what it reads
+    from its module (`pin.definition_reads`, MIRRORED_READS_V1).
 
     The definition is found in the module's source by `ast` (the last one of the name, its decorators included: the text `inspect.getsource` reads
     for it), not through the live attribute: a tool or a test that wraps a mirrored function (a counter, an eager projection) does not move the
@@ -506,6 +507,10 @@ def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
             body = node.body
         first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
         source = "".join(lines[first - 1 : node.end_lineno])
+    from . import pin
+
+    # MIRRORED_READS_V1: and what the definition (the whole module for an empty name) reads from its module, in the file and in the live module
+    source += pin.definition_reads(importlib.import_module("cftuv_envelope." + module), name)
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
@@ -1252,17 +1257,37 @@ class CostMirror:
         return self.run_one("EXACT_RADICAL", (coefficient, radicand), budget)
 
     def radicals(self, radicands, budget=None) -> list:
-        """`[SqrtSumV1.radical(1, value, budget) for value in radicands]` in ONE native call (STATION_RADICALS_NATIVE_V1): the same values in the same
-        order, every effect applied as the loop would apply it; the first failure is the loop's exception, raised after the effects of the
-        operations before it and of itself, nothing after it run."""
+        """`[SqrtSumV1.radical(1, value, budget) for value in radicands]` with ONE native operation (STATION_RADICALS_NATIVE_V1, the list form
+        STATION_RADICALS_LIST_V1): the same values in the same order, every effect applied as the loop would apply it; the first failure is the
+        loop's exception, raised after the effects of the radicals before it and of itself, nothing after it run (`exact_sqrt_sum.py` is pinned
+        whole: the key and the hit without effect below are its `radical` and `squarefree_split`)."""
 
-        results = self.execute([("EXACT_RADICAL", (1, value)) for value in radicands], budget, stop_at_failure=True)
-        values = []
-        for result in results:
+        # STATION_RADICALS_LIST_V1: `radical(1, v)` has one effect, `squarefree_split` of its key (`p*q` of `v = p/q`; `1/|d|^2` and `|d|^2` share it) on a
+        # memory miss; a hit, a repeat, 0 and 1 have none. So ONE list operation runs the first misses in the loop's order (and stops at the first refusal
+        # with the effects before it), then the loop itself runs on the warm memory: the same values, and a negative radicand raises where it did.
+        exact = _exact()
+        memo = exact._SQUAREFREE_MEMO
+        keys: list = []
+        seen: set = set()
+        for value in radicands:
+            key = value.numerator * value.denominator if isinstance(value, Fraction) and value.denominator != 1 else int(value)
+            if key < 0:
+                break
+            if key > 1 and key not in memo and key not in seen:
+                seen.add(key)
+                keys.append(key)
+        if keys:
+            (result,) = self.execute([("EXACT_SQUAREFREE_SPLITS", (keys,))], budget)
             if not result.ok:
-                result.raise_for(budget)
-            values.append(result.value)
-        return values
+                raise NativeMirrorError(f"the squarefree list answered the status {result.status}")
+            ran, failure = result.value
+            if failure is not None:
+                status, *detail = failure
+                OpResult(status, None, detail, None, None, None, None).raise_for(budget)
+            if ran != len(keys) or any(key not in memo for key in keys):
+                raise NativeMirrorError(f"the squarefree list ran {ran} of {len(keys)} keys")
+        radical = exact.SqrtSumV1.radical
+        return [radical(1, value, budget) for value in radicands]
 
     def radical_sum(self, parts, budget=None):
         """`radical_sum(parts, budget)`."""
