@@ -68,6 +68,9 @@
         "chart_reach_cap": {
           "$ref": "#/$defs/ExactRationalV1"
         },
+        "decal_offset": {
+          "$ref": "#/$defs/ExactRationalV1"
+        },
         "decal_request_id": {
           "$ref": "#/$defs/DecalRequestId"
         },
