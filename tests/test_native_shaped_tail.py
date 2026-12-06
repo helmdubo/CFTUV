@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import math
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -195,6 +196,60 @@ def _at_first_tail(monkeypatch, body):
     monkeypatch.setattr(domain, "_tail", real)
     assert found, "the case has no fused tail"
     return found[0]
+
+
+def _pell(radicand: int, bits: int) -> tuple:
+    """A convergent `p/q` of `sqrt(radicand)` whose `q` has `bits` bits: `q*sqrt(radicand) - p` is below `1/q`, a sign near it costs exact work."""
+
+    root = math.isqrt(radicand)
+    m, d, a, p0, p1, q0, q1 = 0, 1, root, 1, root, 0, 1
+    while q1.bit_length() < bits:
+        m = d * a - m
+        d = (radicand - m * m) // d
+        a = (root + m) // d
+        p0, p1, q0, q1 = p1, a * p1 + p0, q1, a * q1 + q0
+    return p1, q1
+
+
+@needs_native
+def test_the_budget_replay_of_the_fused_tail_is_the_stages_at_every_cap(approved, monkeypatch):
+    """The chart points moved by Pell residues near 2^-80 (synthetic, Fable's `probe_budget_rad.py`): the tail spends exact work, and at every cap from the spend so
+    far to one past the tail's whole spend the fused tail answers (or raises) and leaves the budget, the memory, the sign counts, the lines and the ledger as the
+    stages do."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope import exact_sqrt_sum as exact
+    from cftuv_envelope.materialize import domain
+
+    radical, rational = exact.SqrtSumV1.radical, exact.SqrtSumV1.rational
+    (p2, q2), (p3, q3) = _pell(2, 80), _pell(3, 80)
+    tiny = (radical(q2, 2) - rational(p2), radical(q3, 3) - rational(p3))
+
+    def body(real, clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+        points = {key: (x + tiny[0] * rational(n * 7 % 5 - 2), y + tiny[1] * rational(n * 3 % 7 - 3)) for n, (key, (x, y)) in enumerate(frame[0].items())}
+        frame = (points, *frame[1:])
+        ledger = backend._SCOPE.get()
+        start, cap = _state(budget, lines, ledger), budget.cap
+        staged = lambda: domain._staged_tail(clock, budget, setting[:5], mesh, frame, straight, lines, source_loci, diagnostics)  # noqa: E731
+        _outcome(staged)
+        spend, found = sum(budget.spent_by_article()) - sum(start["articles"]), []
+        for extra in range(spend + 2):
+            runs = []
+            for call in (staged, lambda: real(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics)):
+                _restore(start, budget, lines, ledger)
+                budget.cap = sum(start["articles"]) + extra
+                runs.append((_outcome(call), _state(budget, lines, ledger)))
+            found.append((extra, *runs))
+        budget.cap = cap
+        _restore(start, budget, lines, ledger)
+        return spend, found
+
+    spend, found = _at_first_tail(monkeypatch, body)
+    assert spend > 40, spend
+    for extra, staged, fused in found:
+        assert fused == staged, extra
+    # the cap moves the answer (a sampling skipped for the budget): the replay is exercised on both sides of it
+    assert len({repr(staged[0]) for _extra, staged, _fused in found}) >= 2
 
 
 @needs_native
