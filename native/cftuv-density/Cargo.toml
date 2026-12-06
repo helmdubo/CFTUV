@@ -7,3 +7,7 @@ publish.workspace = true
 
 [dependencies]
 cftuv-radical = { path = "../cftuv-radical" }
+
+[features]
+# the phase timers of the raw Density operation (profile::take); off in the wheel the product installs
+profile = []

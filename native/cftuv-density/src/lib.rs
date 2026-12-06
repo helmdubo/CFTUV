@@ -51,6 +51,7 @@ pub mod legacy_trig_eval;
 mod metric;
 pub mod order;
 pub mod order_set;
+pub mod profile;
 pub mod scalar_v2;
 mod transaction;
 pub mod turn_basis;
