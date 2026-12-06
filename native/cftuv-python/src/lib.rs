@@ -1088,7 +1088,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("EVALUATION_GEOMETRY_SCHEMA", 1)?;
     module.add("SUPPORT_DIRECTIONS_SCHEMA", 1)?;
     module.add("ANGULAR_FAN_SCHEMA", 1)?;
-    module.add("BINDING_REASONS_SCHEMA", 1)?;
+    // 2: a strict evaluation subturn-count lift carries its turn witness (EVALUATION_SUBTURN_LIFT_NATIVE_V1); 1 knows no `lift` field.
+    module.add("BINDING_REASONS_SCHEMA", 2)?;
     module.add("ARRIVAL_LAWS_SCHEMA", 1)?;
     module.add("RESIDENT_FAN_SCHEMA", 1)?;
     // DENSITY_BINDINGS_NATIVE_V1: `OwnedAngularFan.density_bindings` answers the Density binding check of a principal fan or names why the reference decides

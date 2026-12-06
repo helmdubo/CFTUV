@@ -475,6 +475,16 @@ DENSITY_TURN_FUNCTIONS = (
 )
 _DENSITY_TURN_ORACLE: list = []
 
+#: EVALUATION_SUBTURN_LIFT_NATIVE_V1: the reference function whose strict-lift checks `binding_reasons_native._strict_lift` copies (the record's
+#: tags, the feasibility and minimality of its counts, read with the reference's own `_lift_count_is_feasible`) and whose turn witness
+#: `cftuv-domain-topology/src/supports/reasons.rs` (`lift_witness_holds`) reads on the bound chart, by the sha256 of its source. Printed by
+#: `python -m cftuv_native.cost`, never written by hand.
+BINDING_LIFT_FUNCTIONS = (
+    ("reference.angular", "_verify_evaluation_subturn_count_lift", "1d6aa7a813f446a0c798f588aba9594770f11c163dce1e8025194844e15335f3"),
+    ("reference.angular", "_verify_evaluation_binding_reasons", "01a684bc32287ba3b2e85cd572f4cadf792f7d9624e7658ecaa6991b79218b1a"),
+)
+_BINDING_LIFT_ORACLE: list = []
+
 
 def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
     """The sha256 of the source of `cftuv_envelope.<module>.<name>` as its file writes it (the whole module for an empty name), CRLF as LF, and of what it reads
@@ -575,6 +585,26 @@ def density_turn_oracle_unchanged() -> bool:
             and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS)
         )
     return _DENSITY_TURN_ORACLE[0]
+
+
+def binding_lift_oracle_unchanged() -> bool:
+    """The functions of `BINDING_LIFT_FUNCTIONS` are the ones the native lift witness was compared with (read once per process); otherwise a
+    lifted spec is not sent and the reference decides it."""
+
+    if not _BINDING_LIFT_ORACLE:
+        parsed: dict = {}
+        _BINDING_LIFT_ORACLE.append(all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in BINDING_LIFT_FUNCTIONS))
+    return _BINDING_LIFT_ORACLE[0]
+
+
+def _print_binding_lift_functions() -> None:
+    """`python -m cftuv_native.cost`: the `BINDING_LIFT_FUNCTIONS` literal of the kernel on the path."""
+
+    parsed: dict = {}
+    print("BINDING_LIFT_FUNCTIONS = (")
+    for module, name, _ in BINDING_LIFT_FUNCTIONS:
+        print(f'    ("{module}", "{name}", "{oracle_digest(module, name, parsed)}"),')
+    print(")")
 
 @serialize_public_methods
 class CostMirror:
@@ -1330,3 +1360,7 @@ class CostMirror:
         if record is not None:
             store[key] = _record_of_wire(universe, record)
         return universe
+
+
+if __name__ == "__main__":
+    _print_binding_lift_functions()

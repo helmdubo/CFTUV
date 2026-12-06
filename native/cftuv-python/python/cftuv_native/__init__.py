@@ -77,6 +77,7 @@ __all__ = (
     "SUPPORT_DIRECTIONS_SCHEMA",
     "ANGULAR_FAN_SCHEMA",
     "BINDING_REASONS_SCHEMA",
+    "binding_lift_oracle_unchanged",
     "ARRIVAL_LAWS_SCHEMA",
     "RESOLVE_ALPHAS_SCHEMA",
     "resolve_alphas_oracle_unchanged",
@@ -194,6 +195,9 @@ unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
+# EVALUATION_SUBTURN_LIFT_NATIVE_V1: schema 2 reads the turn witness of a strict lift; the reference function it mirrors is the one it was compared with
+# (`cost.BINDING_LIFT_FUNCTIONS`), otherwise a lifted spec is not sent and the reference decides it.
+binding_lift_oracle_unchanged = cost.binding_lift_oracle_unchanged
 # ARRIVAL_LAWS_NATIVE_V1: `OwnedSupports.strip_laws` / `fan_laws`; an older wheel answers 0 and the reference reads the laws.
 ARRIVAL_LAWS_SCHEMA = getattr(_core, "ARRIVAL_LAWS_SCHEMA", 0)
 RESOLVE_ALPHAS_SCHEMA = getattr(_core, "RESOLVE_ALPHAS_SCHEMA", 0)

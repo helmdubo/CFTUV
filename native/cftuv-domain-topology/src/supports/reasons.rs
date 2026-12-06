@@ -45,6 +45,32 @@ struct SpecFacts {
     bound_canonical: Option<[String; 2]>,
     count_law: Option<CountLaw>,
     reasons: Reasons,
+    /// The turn witness of a strict evaluation subturn-count lift (`BINDING_REASONS_SCHEMA` 2), whose record checks the caller has run.
+    #[serde(default)]
+    lift: Option<LiftWitness>,
+}
+
+/// `evaluation_turn_sign` and `evaluation_turn_cosine_squared` of an `EvaluationGeometrySubturnCountLiftV1`, as the record writes them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiftWitness {
+    sign: i8,
+    cosine_squared: [String; 2],
+}
+
+/// The last check of `_verify_evaluation_subturn_count_lift` (EVALUATION_SUBTURN_LIFT_NATIVE_V1): the bound chart's turn between the
+/// incident supports has the recorded sign and `cos^2`. The reference compares `ExactRatioV1(p, q)` of the reduced SymPy rational
+/// with the record field by field, so a record in other terms is false there and is compared here as written. A right angle defers:
+/// there the reference reads an exact zero sign through its interval path.
+fn lift_witness_holds(cosine_squared: &Rat, dot_sign: i8, lift: &LiftWitness) -> std::result::Result<(), &'static str> {
+    if dot_sign == 0 || lift.sign == 0 {
+        return Err("LIFT_TURN_RIGHT_ANGLE");
+    }
+    let [numerator, denominator] = &lift.cosine_squared;
+    if lift.sign != dot_sign || *numerator != cosine_squared.numer().to_string() || *denominator != cosine_squared.denom().to_string() {
+        return Err("LIFT_TURN_WITNESS_FALSE");
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -353,6 +379,18 @@ impl PreparedSupports {
                 return Err("SOURCE_CANONICAL_RESTORATION");
             }
         }
+        // 3. `_verify_evaluation_subturn_count_lift` of a strict lift: the caller ran the checks of the record alone (its tags, the
+        //    feasibility of the lifted count, the minimality witnesses); the turn witness is the bound chart's.
+        let mut lifted = None;
+        if let Some(lift) = &f.lift {
+            let fan = self
+                .spec_fan(f, false, f.count, f.bound_canonical.as_ref())
+                .map_err(|_| "LIFT_BOUND_FAN_REFUSED")?;
+            let c2 = fan.exact.cosine_squared.as_ref().ok_or("LIFT_TURN_INCOMPLETE")?;
+            lift_witness_holds(c2, fan.dot_sign, lift)?;
+            diagnostics["lift"] = json!("WITNESS_HOLDS");
+            lifted = Some(fan);
+        }
         let needs_rays = match &f.reasons {
             Reasons::CanonicalRays => false,
             Reasons::Adaptive { .. } => true,
@@ -362,9 +400,12 @@ impl PreparedSupports {
             return Ok(());
         }
         let source_rays = self.rays(&source);
-        let bound = self
-            .spec_fan(f, false, f.count, f.bound_canonical.as_ref())
-            .map_err(|_| "BOUND_FAN_REFUSED")?;
+        let bound = match lifted {
+            Some(fan) => fan,
+            None => self
+                .spec_fan(f, false, f.count, f.bound_canonical.as_ref())
+                .map_err(|_| "BOUND_FAN_REFUSED")?,
+        };
         let bound_rays = self.rays(&bound);
         diagnostics["source"] = source_rays.iter().map(|r| r.wire()).collect();
         diagnostics["bound"] = bound_rays.iter().map(|r| r.wire()).collect();
@@ -467,6 +508,20 @@ mod tests {
         assert_eq!(principal_subturn_feasible(&r(1, 1_000_000_000_000), 1, 1, 4), Some(true));
         assert_eq!(principal_subturn_feasible(&Rat::new(1.into(), BigInt::from(10).pow(30)), 1, 1, 4), None);
         assert_eq!(principal_subturn_feasible(&r(1, 2), 1, 0, 4), None);
+    }
+
+    #[test]
+    fn a_lift_witness_holds_only_as_the_record_writes_the_reduced_turn() {
+        let lift = |sign: i8, n: &str, d: &str| LiftWitness { sign, cosine_squared: [n.into(), d.into()] };
+        // an obtuse turn with cos^2 = 9/25
+        assert_eq!(lift_witness_holds(&r(9, 25), -1, &lift(-1, "9", "25")), Ok(()));
+        // the reference compares ExactRatioV1 field by field: other terms of the same rational are false there
+        assert_eq!(lift_witness_holds(&r(9, 25), -1, &lift(-1, "18", "50")), Err("LIFT_TURN_WITNESS_FALSE"));
+        assert_eq!(lift_witness_holds(&r(9, 25), -1, &lift(1, "9", "25")), Err("LIFT_TURN_WITNESS_FALSE"));
+        assert_eq!(lift_witness_holds(&r(9, 25), -1, &lift(-1, "16", "25")), Err("LIFT_TURN_WITNESS_FALSE"));
+        // a right angle is read by the reference through its interval sign: yielded
+        assert_eq!(lift_witness_holds(&r(0, 1), 0, &lift(0, "0", "1")), Err("LIFT_TURN_RIGHT_ANGLE"));
+        assert_eq!(lift_witness_holds(&r(1, 4), 1, &lift(0, "1", "4")), Err("LIFT_TURN_RIGHT_ANGLE"));
     }
 
     #[test]
