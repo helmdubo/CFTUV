@@ -4,7 +4,7 @@ The batch is an instance of a subclass of `GeometryBatchV1` named as it is (the 
 its six record fields (`RECORD_FIELDS`) are built by the handle at the first read of any of them, all six at once, and are then the objects the records of the call
 always were (`project` in `assemble_hot.rs`: values, sharing, order). The native readers of the worker read the handle and build nothing: `batch_checks`,
 `domain_view_bytes`, the arrays of the drag certificate, the sorted keys the certificate's slope memory replays, the counts of the empty-batch check, the
-counters of the batch's shape (`shape_counters`) and the vertices of the offset normals (`vertex_views`). Any other reader reads the fields as before: equality, hashing, `repr`, `dataclasses.replace`, the codec. Pickling,
+counters of the batch's shape (`shape_counters`) and the vertices of the offset normals (`vertex_views`). Any other reader reads the fields as before: equality, hashing, `repr`, `dataclasses.replace`, the codec (which writes `plain`). Pickling,
 copying and packing (`plain`) give a plain `GeometryBatchV1`, so the subclass never leaves the process.
 """
 
@@ -63,6 +63,10 @@ def lazy_class():
                     raise AttributeError(name) from None
                 for field, value in zip(RECORD_FIELDS, handle.records()):
                     object.__setattr__(self, field, value)
+                # the mesh of the records, for a copy that shares them (`dataclasses.replace`: the sealed batch has no handle), kept as a plain batch's is
+                from . import materialized_buffers
+
+                materialized_buffers.remember(self, handle.mesh())
                 return object.__getattribute__(self, name)
             raise AttributeError(f"'GeometryBatchV1' object has no attribute {name!r}")
 
