@@ -24,6 +24,12 @@ every input it does not carry; the dispatcher then runs the oracle on the same s
   and facts of a side cut of the drag certificate and the slopes of the clip by the exact second differences of three cuts (no budget, no memory).
 * `clip_memo_key(mirror, inputs, triangles, policy)`: `clip_memo.clip_key` (CLIP_MEMO_KEY_NATIVE_V1), the key of the clip memory: the same canonical record in one walk and
   its sha256; a value the record does not know is declined (the oracle raises `ClipKeyUnsupported`).
+* `shaped_tail(mirror, constants, source, budget, straight, assembly, capture)`: `domain._staged_tail` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1
+  (SHAPED_TAIL_NATIVE_V1): the pass, `map_straight_uv`, the frozen pass and the records of the batch in ONE call (`shaped_tail.rs`), the tables handed from stage to
+  stage in native form; the two prices are replayed (or settled) in the staged order, the batch is built here as `assemble_batch` builds it. What it mirrors past
+  the pinned files and `SHAPE_FUNCTIONS` is `TAIL_FUNCTIONS`, checked by its own verdict (a moved one stales only the fused tail: the stages still answer).
+* `event_table(mirror, prepared, triangles, scale)`: `interval._build_table` (EVENT_TABLE_NATIVE_V1, `event_table.rs`), the alpha events of a preparation float for
+  float over the partitions `coverage_at` keeps converted; what it mirrors is `EVENT_TABLE_FUNCTIONS`, checked by its own verdict (no budget, no memory).
 
 What the shim reads LIVE: the chord budget (`silhouette.CHORD_BUDGET`), the copy mark of a cut vertex (`audit.CUT_RIGHT_COPY_MARK`), the classes the result is built from.
 
@@ -121,6 +127,69 @@ SHAPE_FUNCTIONS = (
     ("materialize/parametric.py", "_fact_slopes_of", "18a8faaa8003a2f24a80388fa1b612b9afc89bf797f9ebf55a54fbbedf3605a6"),
 )
 
+#: `(module, function, digest)`: what the fused tail (SHAPED_TAIL_NATIVE_V1, `shaped_tail.rs`) mirrors past the pinned files and `SHAPE_FUNCTIONS`: the staged
+#: tail it replaces whole (the order of the stages, what each reads of the one before, the counters and the note it leaves) and the stage functions the staged tail
+#: calls by name, with the dispatch the stages go through (SHAPED_TAIL_DISPATCH_PINNED_V1: `backend.silhouette_compute`, `backend.assemble_compute`,
+#: `backend._attempt` - the one W1 call each stage notes - and `uv_straighten._native_straight`; `apply_silhouette` and `assemble_batch` are in files the operation
+#: pins whole). The digest is `pin.mirrored_digest` (MIRRORED_READS_V1), checked by `tail_verdict`.
+TAIL_FUNCTIONS = (
+    ("materialize/domain.py", "_staged_tail", "ff270ed2ea834d6c5b13a9ffb95a97bda3b7c03a01f3180a7fa6fb24f5ffb712"),
+    ("materialize/domain.py", "_shaped", "c625ba41fe411584b728016b41d8bc31a32fd0db08b036a1bb9372b2727b7233"),
+    ("materialize/domain.py", "_silhouette_input", "78eddb8f9bd4565ffebe7995b771467fd6bea0ab0dd0a065d4998db345127a2a"),
+    ("materialize/domain.py", "_uniform_mapping", "518c47c071a45a7c4a0ea843c3dcda06a65d67f2ae0e0158045d29d7ab7c224c"),
+    ("materialize/domain.py", "_uniform_shaped", "bc810b4da0aabbd194427cef4821a141a645146655dd0ce59ee72676fe2b19e6"),
+    ("materialize/uv_straighten.py", "map_straight_uv", "6c773c1e0fa257e087b107281877df3cc68bd64d9db5d42171fc78d80b2500d2"),
+    ("materialize/uv_straighten.py", "_native_straight", "f5a8192840aeb9ff767f79f4e1a1486387da81cb1138b012a334618eb57d7b9e"),
+    ("backend.py", "silhouette_compute", "e488d33abceda6c2725d5aafb5699f6cd82b1a643aeb44d965c2e3c271759fb9"),
+    ("backend.py", "assemble_compute", "cb96050461acb79413c229d117df80cf3063beb42f5df354afa04027152c6e30"),
+    ("backend.py", "_attempt", "21b24c4374e35af628da7ccbf145993e4940c3eaf4425cba6efde745e01e2cec"),
+)
+
+#: The verdict key of the fused tail in `pin._VERDICTS`.
+TAIL_OPERATION = "materialize_hot.shaped_tail"
+
+#: Why the fused tail declined, by the text of the refusal (a measuring aid; the staged path answered each of them).
+TAIL_DECLINES: dict = {}
+
+#: How many distinct texts `TAIL_DECLINES` keeps (the rest are counted under `(other)`).
+TAIL_DECLINE_TEXTS = 32
+
+#: `(module, function, digest)`: what the event table (EVENT_TABLE_NATIVE_V1, `cftuv_core::event_table`) mirrors past the pinned files (`float_filter.py`,
+#: `_cpython311.py` and `exact_sqrt_sum.py` are pinned whole): `interval._build_table` whole and every function it calls - the outward interval arithmetic,
+#: the source lines and corners, the grids and their sorted queries, the clip and band events, the sort, and the two dataclasses it builds by position
+#: (`_Line`, `EventTableV1`: a class read is a `definition` in a reader's digest, so a class is its own entry). The digest is `pin.mirrored_digest`
+#: (MIRRORED_READS_V1), checked by `event_table_verdict`.
+EVENT_TABLE_FUNCTIONS = (
+    ("materialize/interval.py", "_sorted_arrays", "da864810bbee70b36e97a0e84f68caf54398a66a48f34b4bbf30fc2ba92598e6"),
+    ("materialize/interval.py", "_build_table", "3d8adbd2b3fc5844674a028bf721ece436356c58159515936e34b8d323e9bfd4"),
+    ("materialize/interval.py", "_grid_step", "8b91ede739c5d07df5f61e3f0fd1dc17091525c4c2dfbc45cb050801da105061"),
+    ("materialize/interval.py", "_clip_events", "94a4f4b28a80342b08f1f72994dda1b901eae700682ba59c3db29371bf232ad9"),
+    ("materialize/interval.py", "_band_events", "17249e07483237dda0e7c3b11ae549af7e9fe53f550d92801d828e05e26aefc6"),
+    ("materialize/interval.py", "_arrival", "d3ccaec98af8d4b52334293bdf3a4864f8f5880e344bb72adc080d685cec841a"),
+    ("materialize/interval.py", "_source_geometry", "430919a366ae8356fe229354677f8929a951ca77dcfd7b478ffdd4856768b56e"),
+    ("materialize/interval.py", "_Grid.__init__", "636b163c765b8a9eb25971a7f120482f1c9b0eeba3f12f1ef5468ffd1854ea47"),
+    ("materialize/interval.py", "_Grid.query", "89627e8a3ba113535173779fba68e5ab7d5b5dd232d4feb79279758c3d3f5075"),
+    ("materialize/interval.py", "_search_box", "3b420ff87e20c09c7ea1dbb3837a85bfc52436be5609ddeb2dbe4cd90b7580a4"),
+    ("materialize/interval.py", "_down", "08eddf4b6690446b256663ef8218060664ad6abce0f0ea660b8ba4a73ae92641"),
+    ("materialize/interval.py", "_up", "1ab42a49070f8afdd254772232ab5a0b0fd38c626c5da729ff30f164429d27a5"),
+    ("materialize/interval.py", "_add", "63341151a075ae6810d1cf0089e2042f17b18fec8017c1d2d51f0dddf2f503cb"),
+    ("materialize/interval.py", "_sub", "993b68bba333a8151b65ac0cc46032c2f9b9f88796f4a8bd63361532e2a0015f"),
+    ("materialize/interval.py", "_mul", "c619ab4b3ac4e13beaaa80e73b82eb2efd1af757421e6df591889ba724aa0bb6"),
+    ("materialize/interval.py", "_div", "90fa8cf3c579289956b8f0da14030fb9c873be6cd70fda517a32def781cbd407"),
+    ("materialize/interval.py", "_const", "f31f97b5d1713a071c59061489e1d7c7c9b5e7cd3cf622b83bb07ef1d6796d7d"),
+    ("materialize/interval.py", "_excludes_zero", "c40b729b308429ac576121a938e38b3ff7d95793a5fc5f5ff71eba688ffcc6fd"),
+    ("materialize/interval.py", "_sqrt_interval", "703ca4aa183c2af21fb6257f444404f2db54d670d277e673a5809b2cd8a26cb7"),
+    ("materialize/interval.py", "_coordinate", "ad4bd7aab9237b8b3df3c2dff322a6fbeed2c71525300749fb064977e90626b6"),
+    ("materialize/interval.py", "_Line", "f477a1ac0931264669095af36c446ec3608d6dbdc8f5a24facf2d51ff2d2cf4c"),
+    ("materialize/interval.py", "EventTableV1", "5f1f3bb9260a8d8eaa99a55a432ae60ac266765f117d49a905e70727cf4cd13a"),
+)
+
+#: The verdict key of the event table in `pin._VERDICTS`.
+EVENT_TABLE_OPERATION = "materialize_hot.event_table"
+
+#: Why the event table declined, by the text of the refusal (a measuring aid; the reference answered each of them).
+EVENT_TABLE_DECLINES: dict = {}
+
 #: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.
 ASSEMBLE_CLASSES = (
     ("ids", "SourceFaceId"), ("ids", "PhysicalEdgeId"), ("ids", "ChainUseId"), ("ids", "LineageId"), ("ids", "VertexKey"), ("ids", "SemanticLocationId"), ("ids", "GeometryFaceId"),
@@ -146,6 +215,48 @@ def refresh() -> None:
     """Forgets the verdict: the next call reads the pins again. The verdict lives in `pin`'s cache of verdicts, so `pin.refresh()` forgets it too."""
 
     pin._VERDICTS.pop(OPERATION, None)
+    pin._VERDICTS.pop(TAIL_OPERATION, None)
+    pin._VERDICTS.pop(EVENT_TABLE_OPERATION, None)
+
+
+def tail_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of `TAIL_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
+
+    found = pin._VERDICTS.get(TAIL_OPERATION)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[TAIL_OPERATION] = ("unsupported_python",)
+    if found is None:
+        stale = []
+        for file, name, wanted in TAIL_FUNCTIONS:
+            try:
+                live = source_digest(_function(file, name))
+            except (AttributeError, ImportError, OSError, TypeError):
+                live = None
+            if live != wanted:
+                stale.append(f"{file}:{name}")
+        found = ("stale", tuple(stale)) if stale else ("available",)
+        pin._VERDICTS[TAIL_OPERATION] = found
+    return found
+
+
+def event_table_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of `EVENT_TABLE_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
+
+    found = pin._VERDICTS.get(EVENT_TABLE_OPERATION)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[EVENT_TABLE_OPERATION] = ("unsupported_python",)
+    if found is None:
+        stale = []
+        for file, name, wanted in EVENT_TABLE_FUNCTIONS:
+            try:
+                live = source_digest(_function(file, name))
+            except (AttributeError, ImportError, OSError, TypeError):
+                live = None
+            if live != wanted:
+                stale.append(f"{file}:{name}")
+        found = ("stale", tuple(stale)) if stale else ("available",)
+        pin._VERDICTS[EVENT_TABLE_OPERATION] = found
+    return found
 
 
 def verdict() -> tuple:
@@ -515,6 +626,113 @@ def straight_uv(mirror, constants, frame_faces, layout, canonical, rings, points
     return values, forms, counters
 
 
+def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
+    """`domain._staged_tail(...)` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 (SHAPED_TAIL_NATIVE_V1, see the module note): `source` is the pass's
+    `SilhouetteInputV1` (`domain._silhouette_input`), `straight` is `(canonical, lattice positions, scale)`, `assembly` is `(edge_faces, request, source_revision,
+    patch_domain_id, contract_versions, diagnostics)`. Returns `(batch, counters, note, UV counters, UV values, UV forms, seconds after the pass)`; the values and
+    forms are `None` unless `capture`. Anything the port does not carry - a stage that would decline, a violation of the law the staged pass raises with its effects - is
+    `NativePortUnsupported` with nothing applied, and the staged path answers."""
+
+    _begin(mirror)
+    found = tail_verdict()
+    if found[0] == "unsupported_python":
+        raise pin.NativeUnsupportedPython(f"the native fused tail needs CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
+    if found[0] != "available":
+        raise pin.NativePortStale("the native fused tail was compared with another version of the Python oracle; changed since its digests: " + ", ".join(found[1]))
+    silhouette, assemble, audit, _lift, _exact, _point = _kernel()
+    from cftuv_envelope.materialize import uv_straighten, uv_unfold
+
+    _check_unfold(constants)
+    if budget is None:
+        raise pin.NativePortUnsupported("shaped_tail without a budget: the oracle reads `budget.cap`")
+    mark = audit.CUT_RIGHT_COPY_MARK
+    if not isinstance(mark, str) or not mark:
+        raise pin.NativePortUnsupported("the copy mark of a cut vertex is not a non-empty str")
+    if type(source) is not silhouette.SilhouetteInputV1 or source.freeze_geometry or source.uv_numerators is not None:
+        raise pin.NativePortUnsupported("shaped_tail: the source is not the first pass's SilhouetteInputV1")
+    layout, frame_faces = source.layout, source.frame_faces
+    if type(layout) is not assemble.Layout:
+        raise pin.NativePortUnsupported(f"shaped_tail: the layout is a {type(layout).__name__}, not assemble.Layout")
+    canonical, lattice, scale = straight
+    edge_faces, request, source_revision, patch_domain_id, contract_versions, diagnostics = assembly
+    try:
+        regions = [layout.region_of(item) for item in frame_faces]
+        cut = [tuple(pair) for pair in layout.cut_pairs(frame_faces)]
+        fans = [bool(item.is_fan) for item in frame_faces]
+        runs = [item.run for item in frame_faces]
+        frames = [
+            (region, layout.claim[item.claim_key], (*item.run.lineage_ids, *assemble._claim_lineage(item)), tuple(item.physical_edge_ids), tuple(item.chain_use_ids),
+             tuple(item.run.lineage_ids), item.station_model)
+            for region, item in zip(regions, frame_faces)
+        ]
+        material = assemble.MaterialId(request.material_policy_id.value)
+        facts = _uv_fact_payload(source.facts, None)
+    except pin.NativePortUnsupported:
+        raise
+    except Exception as error:  # noqa: BLE001 - the staged path meets the same input and names it itself
+        raise pin.NativePortUnsupported(f"shaped_tail: a frame face the port does not read ({type(error).__name__}: {error})") from None
+    names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
+    from . import materialized_buffers
+
+    exact = cost._exact()
+    sync, slow = mirror._sync_in(exact)
+    real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)
+    inner = budget.cap is not None
+    state = (max(budget.remaining, 0), (0, 0, 0, 0, 0, 0)) if inner else (None, budget.spent_by_article())
+    try:
+        result, status, detail, counts, first, second, kinds, bits, native = mirror._session.hot_shaped_tail(
+            source.polygons, source.cycles, source.vertex_cycles, source.positions, source.points, facts, regions, cut, mark, source.lattice_alpha, source.uv_slide,
+            silhouette.CHORD_BUDGET, bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
+            uv_straighten.ZERO, names, sys.version_info >= (3, 12), frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
+            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+        )
+    except BaseException:
+        mirror.invalidate()
+        raise
+    returned = perf_counter_ns()
+    if status != 0:
+        mirror.invalidate()
+        text = str(detail[0])[:200] if detail else f"status {status}"
+        # bounded: a live drag that keeps declining with ever new texts does not grow the table past its cap
+        text = text if text in TAIL_DECLINES or len(TAIL_DECLINES) < TAIL_DECLINE_TEXTS else "(other)"
+        TAIL_DECLINES[text] = TAIL_DECLINES.get(text, 0) + 1
+        raise mirror._port_refusal(status, detail) if status not in cost.ORACLE_STATUSES else cost.NativeMirrorError(f"the native tail answered the outcome code {status}")
+    mirror._settle_counts(exact, counts)
+    for kind, articles in zip(kinds, (first, second)):
+        if kind == 0:
+            if inner:
+                budget.replay(tuple(articles))
+            else:
+                mirror._settle_articles(exact, budget, articles)
+    mirror._remember(exact, bits, slow)
+    # the diagnostics are read only now, once the effects of the stages are applied: an exception from here on is the assembly's (the staged path raises it after
+    # the three stages before it, SHAPED_TAIL_RAISES_AS_STAGED_V1)
+    diagnosed = frozenset(diagnostics())
+    records, counters, note, straight_counters, values, forms = result
+    vertices, faces, station_facts, semantic_regions, boundary, interface, operand = records
+    batch = assemble.GeometryBatchV1(
+        schema_version=assemble.GEOMETRY_BATCH_SCHEMA_V1,
+        source_revision=source_revision,
+        decal_request_id=request.decal_request_id,
+        patch_domain_id=patch_domain_id,
+        vertices=vertices,
+        faces=faces,
+        station_facts=station_facts,
+        semantic_regions=semantic_regions,
+        boundary_chains=boundary,
+        interface_chains=interface,
+        diagnostics=diagnosed,
+        contract_versions=frozenset(assemble.ContractVersionId(x) for x in contract_versions),
+        semantic_digest=assemble.SemanticDigestValue(assemble.PENDING_SEMANTIC_DIGEST),
+    )
+    materialized_buffers.remember(batch, operand)
+    mirror.last_tail_timings = native
+    # SHAPED_TAIL_STAGE_CLOCK_V1: the seconds of the stages after the pass (straightening, frozen pass and records in Rust, the batch here): the caller laps the
+    # pass and the rest apart, as the staged path laps them
+    after = (native[2] + native[3] + native[4] + perf_counter_ns() - returned) / 1e9
+    return batch, counters, note, straight_counters, values, forms, after
+
+
 def fact_slopes(mirror, frame_faces, cycles, layout, key_slope, rungs, roots):
     """`parametric._fact_slopes_of(...)` with `_fact_floats` of its answer (FACT_SLOPES_NATIVE_V1, `fact_slopes.rs`): the same `(found, floats)` object for object,
     or the reference's `ParametricRefusal`. The formulas are numbered here as the reference keys them: a run by its id, a line by its IDENTITY (`id(line)`: a copy
@@ -558,6 +776,35 @@ def fact_slopes(mirror, frame_faces, cycles, layout, key_slope, rungs, roots):
     if status == 1:
         raise parametric._identity_refusal(*found)
     return found
+
+
+def event_table(mirror, prepared, triangles, scale):
+    """`interval._build_table(prepared, triangles, scale)` (EVENT_TABLE_NATIVE_V1, `event_table.rs`): the same `EventTableV1` float for float, a refusal of the
+    reference by its reason. The faces are the partitions `coverage_at` keeps converted (by identity). A moved reference (`EVENT_TABLE_FUNCTIONS`) is
+    `NativePortStale`; an input the port does not carry, or a place where the reference raises, is `NativePortUnsupported` (nothing applied) and the reference
+    answers."""
+
+    _begin(mirror)
+    found = event_table_verdict()
+    if found[0] == "unsupported_python":
+        raise pin.NativeUnsupportedPython(f"the native event table needs CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
+    if found[0] == "stale":
+        raise pin.NativePortStale("the native event table was compared with another version of the reference; changed since the pin: " + ", ".join(found[1]))
+    if not mirror._coverage_bound:
+        mirror._bind_coverage()
+    from cftuv_envelope.materialize import interval
+
+    status, answer = mirror._session.hot_event_table(prepared.regions, triangles, scale)
+    if status == 2:
+        text = str(answer)[:200]
+        text = text if text in EVENT_TABLE_DECLINES or len(EVENT_TABLE_DECLINES) < TAIL_DECLINE_TEXTS else "(other)"
+        EVENT_TABLE_DECLINES[text] = EVENT_TABLE_DECLINES.get(text, 0) + 1
+        raise pin.NativePortUnsupported(f"event_table: {answer}")
+    if status == 0:
+        reason = (interval.REASON_PARTITION, interval.REASON_LINES, interval.REASON_FACE, interval.REASON_PAIRS)[answer]
+        return interval.EventTableV1((), (), (), 0, 0, reason)
+    lo, hi, running, vertex_events, clip_events, arrival_lo, arrival_hi, arrival_running = answer
+    return interval.EventTableV1(lo, hi, running, vertex_events, clip_events, "", arrival_lo, arrival_hi, arrival_running)
 
 
 def surface_vertex_facts(mirror, plane, items, floats):

@@ -89,8 +89,13 @@ __all__ = (
     "CERTIFICATE_SURFACE_MEMO_SCHEMA",
     "STRAIGHT_UV_SCHEMA",
     "straight_uv",
+    "SHAPED_TAIL_SCHEMA",
+    "shaped_tail",
+    "shaped_tail_verdict",
     "FACT_SLOPES_SCHEMA",
     "fact_slopes",
+    "EVENT_TABLE_SCHEMA",
+    "event_table",
     "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
@@ -109,6 +114,7 @@ __all__ = (
     "clip_seam_table",
     "coverage_at",
     "default_mirror",
+    "reset_exact_memory",
     "density_compute",
     "density_compute_candidate",
     "density_compute_with_memo",
@@ -214,8 +220,12 @@ CERTIFICATE_FLAT_SCHEMA = getattr(_core, "CERTIFICATE_FLAT_SCHEMA", 0)
 CERTIFICATE_SURFACE_MEMO_SCHEMA = getattr(_core, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0)
 # STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv`; an older wheel answers 0 and `uv_straighten.map_straight_uv` is the reference by rule.
 STRAIGHT_UV_SCHEMA = getattr(_core, "STRAIGHT_UV_SCHEMA", 0)
+# SHAPED_TAIL_NATIVE_V1: `Session.hot_shaped_tail`; an older wheel answers 0 and `domain._staged_tail` runs stage by stage by rule.
+SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
+# EVENT_TABLE_NATIVE_V1: `Session.hot_event_table`; an older wheel answers 0 and `interval._build_table` is the reference by rule.
+EVENT_TABLE_SCHEMA = getattr(_core, "EVENT_TABLE_SCHEMA", 0)
 # STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
 STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
@@ -376,6 +386,10 @@ def native_status() -> dict:
         hasattr(_core, name) for name in ("build_domain_topology_v1", "compile_domain_sources_v1")
     ) else "unavailable"
     found["materialize_hot"] = materialize_hot_op.status()
+    # SHAPED_TAIL_DECLINE_TRACED_V1: the fused paths of `materialize_hot` with their own verdicts (a moved reference takes the stages, named here and per call)
+    for key, verdict in ((materialize_hot_op.TAIL_OPERATION, materialize_hot_op.tail_verdict), (materialize_hot_op.EVENT_TABLE_OPERATION, materialize_hot_op.event_table_verdict)):
+        state = verdict()
+        found[key] = f"stale({', '.join(state[1])})" if state[0] == "stale" else state[0]
     if "density" not in found:
         found["density"] = "pending_validation" if hasattr(_core, "density_compute") else "unavailable"
     return found
@@ -460,6 +474,16 @@ def default_mirror() -> cost.CostMirror:
         if not _DEFAULT:
             _DEFAULT.append(new_mirror())
         return _DEFAULT[0]
+
+
+def reset_exact_memory() -> None:
+    """The session half of `exact_sqrt_sum.reset_factorization_memory()`, called right after it (EXACT_MEMORY_RESET_TOGETHER_V1): the process-wide mirror forgets
+    its four tables, its product cache and its view of the host's tables, as the host has just emptied them, so the next call syncs only what the host wrote since
+    (an empty view matches empty tables) instead of diffing the last domain's tables away. The session's memory after that sync is the one the diff would leave.
+    Nothing to forget before a call made the mirror."""
+
+    if _DEFAULT:
+        _DEFAULT[0].invalidate()
 
 
 def coverage_at(partition, alpha, work_budget=None, store=None, traces=None):
@@ -768,10 +792,31 @@ def straight_uv(frame_faces, layout, canonical, rings, points, facts, final_fact
     return materialize_hot_op.straight_uv(default_mirror(), _core.unfold_constants, frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source)
 
 
+def shaped_tail(source, budget, straight, assembly, capture):
+    """`materialize.domain._staged_tail(...)` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 in one call (SHAPED_TAIL_NATIVE_V1, see `materialize_hot_op.shaped_tail`):
+    `(batch, counters, note, UV counters, UV values, UV forms, seconds after the pass)`; a refusal of the port leaves every Python-visible state as before the call."""
+
+    return materialize_hot_op.shaped_tail(default_mirror(), _core.unfold_constants, source, budget, straight, assembly, capture)
+
+
+def shaped_tail_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of the fused tail's mirrored functions (`materialize_hot_op.tail_verdict`): the caller skips a stale tail before any
+    attempt and names it (SHAPED_TAIL_DECLINE_TRACED_V1)."""
+
+    return materialize_hot_op.tail_verdict()
+
+
 def fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots):
     """`(parametric._fact_slopes_of(...), its _fact_floats)` (FACT_SLOPES_NATIVE_V1, see `materialize_hot_op.fact_slopes`): no state, a refusal of the port changes nothing."""
 
     return materialize_hot_op.fact_slopes(default_mirror(), frame_faces, cycles, layout, key_slope, rungs, roots)
+
+
+def event_table(prepared, triangles, scale):
+    """`materialize.interval._build_table(prepared, triangles, scale)` (EVENT_TABLE_NATIVE_V1, see `materialize_hot_op.event_table`): no state but the partitions
+    the coverage keeps converted, a refusal of the port changes nothing."""
+
+    return materialize_hot_op.event_table(default_mirror(), prepared, triangles, scale)
 
 
 def surface_vertex_facts(plane, items, floats):

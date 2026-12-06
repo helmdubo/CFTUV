@@ -116,11 +116,13 @@ def _run(prepare, laws, alpha):
 
 
 def _compared(monkeypatch):
-    """Every `map_straight_uv` call of the fixtures under the W1 stage NATIVE: `(arguments, reference answer, port answer)`, both computed at the call."""
+    """Every `map_straight_uv` call of the fixtures under the W1 stage NATIVE: `(arguments, reference answer, port answer)`, both computed at the call. The fused
+    tail (SHAPED_TAIL_NATIVE_V1) is held off: it would answer the host-law steps without calling `map_straight_uv` (`tests/test_native_shaped_tail.py`)."""
 
     from cftuv_envelope import backend
-    from cftuv_envelope.materialize import uv_straighten
+    from cftuv_envelope.materialize import domain, uv_straighten
 
+    monkeypatch.setattr(domain, "_native_tail", lambda *arguments: None)
     calls = []
 
     def compare(*arguments):

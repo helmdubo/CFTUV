@@ -92,7 +92,7 @@ def test_the_pin_holds_a_digest_for_exactly_the_files_the_operations_mirror():
 @needs_matching_tree
 def test_the_pin_matches_the_tree_it_was_made_from():
     assert pin.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available"}
-    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available"}
+    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}
     assert pin.fingerprint("clip") != pin.fingerprint("coverage")
     assert pin.fingerprint("clip") == pin.fingerprint("clip", KERNEL)
 
@@ -291,7 +291,7 @@ def test_an_interpreter_below_the_floor_is_a_named_refusal_not_a_fallback(monkey
     _record, call = _a_call()
     monkeypatch.setattr(pin, "MINIMUM_PYTHON", (99, 0))
     pin.refresh()
-    assert cftuv_native.native_status() == {"coverage": "unsupported_python", "clip": "unsupported_python", "skeleton": "unsupported_python", "snap_embedding": "unsupported_python", "effective_alpha": "unsupported_python", "materialize_w1": "unsupported_python", "snapshot_check": "unsupported_python", "frame": "unsupported_python", "radical_v2": "unsupported_python", "density": "unsupported_python", "angular": "unsupported_python", "mesh_assembly": "unsupported_python", "chain_station": "available", "domain_topology": "available", "materialize_hot": "unsupported_python"}
+    assert cftuv_native.native_status() == {"coverage": "unsupported_python", "clip": "unsupported_python", "skeleton": "unsupported_python", "snap_embedding": "unsupported_python", "effective_alpha": "unsupported_python", "materialize_w1": "unsupported_python", "snapshot_check": "unsupported_python", "frame": "unsupported_python", "radical_v2": "unsupported_python", "density": "unsupported_python", "angular": "unsupported_python", "mesh_assembly": "unsupported_python", "chain_station": "available", "domain_topology": "available", "materialize_hot": "unsupported_python", "materialize_hot.shaped_tail": "unsupported_python", "materialize_hot.event_table": "unsupported_python"}
     state = nc.capture_state(call.budget, None)
     with pytest.raises(cftuv_native.NativeUnsupportedPython, match="needs CPython 99.0 or newer"):
         cftuv_native.new_mirror().clip_geometry(call.args[0], call.budget, **call.kwargs)

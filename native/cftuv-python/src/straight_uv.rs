@@ -139,33 +139,61 @@ fn located(triangles: &[[Chart; 3]], target: Chart) -> Option<(usize, [f64; 3])>
 }
 
 /// A fact `(s, r)` of the table: the pair object (its items are the objects the answer keeps) and its values.
-struct Fact<'py> {
-    object: Bound<'py, PyTuple>,
-    s: SqrtSum,
-    r: SqrtSum,
+pub(crate) struct Fact<'py> {
+    pub(crate) object: Bound<'py, PyTuple>,
+    pub(crate) s: SqrtSum,
+    pub(crate) r: SqrtSum,
 }
 
-struct Tables<'r, 'a, 'py> {
-    py: Python<'py>,
-    classes: &'r Classes,
-    fact_table: &'r Bound<'py, PyDict>,
-    final_table: &'r Bound<'py, PyDict>,
-    point_table: &'r Bound<'py, PyDict>,
-    keys: Keys<'a, 'py>,
-    inverse_scale: Rat,
-    facts: HashMap<Slot, Fact<'py>, FxBuild>,
+/// Where the tables read `facts`, `final_facts` and `points`: the reference's dicts (the call of `map_straight_uv`), or the tables the silhouette pass of
+/// the same call already read (SHAPED_TAIL_NATIVE_V1): the facts by slot with their objects, the chart points by key, and `final_facts` as the pass makes it,
+/// `facts` without the keys it dissolved (the same objects).
+pub(crate) enum Source<'r, 'py> {
+    Python { fact_table: &'r Bound<'py, PyDict>, final_table: &'r Bound<'py, PyDict>, point_table: &'r Bound<'py, PyDict> },
+    Resident {
+        points: &'r [Option<(SqrtSum, SqrtSum)>],
+        facts: &'r HashMap<Slot, (SqrtSum, SqrtSum), FxBuild>,
+        objects: &'r HashMap<Slot, Bound<'py, PyTuple>, FxBuild>,
+        gone: &'r [bool],
+    },
+}
+
+pub(crate) struct Tables<'r, 'a, 'py> {
+    pub(crate) py: Python<'py>,
+    pub(crate) classes: &'r Classes,
+    pub(crate) source: Source<'r, 'py>,
+    pub(crate) keys: Keys<'a, 'py>,
+    pub(crate) inverse_scale: Rat,
+    pub(crate) facts: HashMap<Slot, Fact<'py>, FxBuild>,
     charts: HashMap<Key, Chart, FxBuild>,
+    /// The charts of the canonical triangles of each region, in their order: one per region, not one per interpolated slot or located n-gon.
+    region_charts: HashMap<u32, Vec<[Chart; 3]>, FxBuild>,
 }
 
-impl<'py> Tables<'_, '_, 'py> {
-    fn slot_object(&self, slot: Slot) -> PyResult<Bound<'py, PyTuple>> {
+impl<'r, 'a, 'py> Tables<'r, 'a, 'py> {
+    pub(crate) fn new(py: Python<'py>, classes: &'r Classes, source: Source<'r, 'py>, keys: Keys<'a, 'py>, inverse_scale: Rat) -> Tables<'r, 'a, 'py> {
+        Tables { py, classes, source, keys, inverse_scale, facts: HashMap::default(), charts: HashMap::default(), region_charts: HashMap::default() }
+    }
+
+    pub(crate) fn slot_object(&self, slot: Slot) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(self.py, [slot.0.into_pyobject(self.py)?.into_any(), self.keys.objects[slot.1 as usize].clone()])
     }
 
     /// `facts[slot]`.
     fn fact(&mut self, slot: Slot) -> Read<&Fact<'py>> {
         if !self.facts.contains_key(&slot) {
-            let Some(found) = self.fact_table.get_item(self.slot_object(slot)?)? else {
+            let fact_table = match &self.source {
+                Source::Python { fact_table, .. } => *fact_table,
+                Source::Resident { facts, objects, .. } => {
+                    let (Some((s, r)), Some(object)) = (facts.get(&slot), objects.get(&slot)) else {
+                        return unsupported("a slot without its fact (KeyError in the reference)");
+                    };
+                    let fact = Fact { object: object.clone(), s: s.clone(), r: r.clone() };
+                    self.facts.insert(slot, fact);
+                    return Ok(&self.facts[&slot]);
+                }
+            };
+            let Some(found) = fact_table.get_item(self.slot_object(slot)?)? else {
                 return unsupported("a slot without its fact (KeyError in the reference)");
             };
             let Ok(object) = found.cast_exact::<PyTuple>().map(|item| item.clone()) else {
@@ -186,18 +214,25 @@ impl<'py> Tables<'_, '_, 'py> {
         if let Some(found) = self.charts.get(&key) {
             return Ok(*found);
         }
-        let object = self.keys.objects[key as usize].clone();
-        let Some(point) = self.point_table.get_item(object)? else {
-            return unsupported("a vertex without its chart point (KeyError in the reference)");
+        let (x, y) = match &self.source {
+            Source::Python { point_table, .. } => {
+                let object = self.keys.objects[key as usize].clone();
+                let Some(point) = point_table.get_item(object)? else {
+                    return unsupported("a vertex without its chart point (KeyError in the reference)");
+                };
+                let Ok(pair) = point.cast_exact::<PyTuple>() else {
+                    return unsupported("a chart point is not a tuple");
+                };
+                if pair.len() != 2 {
+                    return unsupported("a chart point is not a pair");
+                }
+                (carried(sqrt_sum_from_py(&self.classes.pool, &pair.get_item(0)?), "a chart x")?, carried(sqrt_sum_from_py(&self.classes.pool, &pair.get_item(1)?), "a chart y")?)
+            }
+            Source::Resident { points, .. } => match points.get(key as usize) {
+                Some(Some((x, y))) => (x.clone(), y.clone()),
+                _ => return unsupported("a vertex without its chart point (KeyError in the reference)"),
+            },
         };
-        let Ok(pair) = point.cast_exact::<PyTuple>() else {
-            return unsupported("a chart point is not a tuple");
-        };
-        if pair.len() != 2 {
-            return unsupported("a chart point is not a pair");
-        }
-        let x = carried(sqrt_sum_from_py(&self.classes.pool, &pair.get_item(0)?), "a chart x")?;
-        let y = carried(sqrt_sum_from_py(&self.classes.pool, &pair.get_item(1)?), "a chart y")?;
         let found = (binary64(&x, &self.inverse_scale)?, binary64(&y, &self.inverse_scale)?);
         self.charts.insert(key, found);
         Ok(found)
@@ -206,9 +241,48 @@ impl<'py> Tables<'_, '_, 'py> {
     fn triangle_charts(&mut self, triangle: &[Key; 3]) -> Read<[Chart; 3]> {
         Ok([self.chart(triangle[0])?, self.chart(triangle[1])?, self.chart(triangle[2])?])
     }
+
+    /// The charts of `triangles` (the canonical triangles of `region`), computed once per region.
+    fn region_charts(&mut self, region: u32, triangles: &[[Key; 3]]) -> Read<&[[Chart; 3]]> {
+        if !self.region_charts.contains_key(&region) {
+            let mut charts = Vec::with_capacity(triangles.len());
+            for triangle in triangles {
+                charts.push(self.triangle_charts(triangle)?);
+            }
+            self.region_charts.insert(region, charts);
+        }
+        Ok(&self.region_charts[&region])
+    }
+
+    /// `final_facts[slot][1]`: the object and its value.
+    fn final_r(&mut self, slot: Slot) -> Read<(Bound<'py, PyAny>, SqrtSum)> {
+        match &self.source {
+            Source::Python { final_table, .. } => {
+                let Some(found) = final_table.get_item(self.slot_object(slot)?)? else {
+                    return unsupported("an emitted slot without its final fact (KeyError in the reference)");
+                };
+                let Ok(pair) = found.cast_exact::<PyTuple>() else {
+                    return unsupported("a final fact is not a tuple");
+                };
+                if pair.len() != 2 {
+                    return unsupported("a final fact is not an (s, r) pair");
+                }
+                let r = pair.get_item(1)?;
+                let value = carried(sqrt_sum_from_py(&self.classes.pool, &r), "a final r")?;
+                Ok((r, value))
+            }
+            Source::Resident { gone, .. } => {
+                if gone.get(slot.1 as usize).copied().unwrap_or(false) {
+                    return unsupported("an emitted slot without its final fact (KeyError in the reference)");
+                }
+                let fact = self.fact(slot).map_err(|_| Fail::Unsupported("an emitted slot without its final fact (KeyError in the reference)".into()))?;
+                Ok((fact.object.get_item(1)?, fact.r.clone()))
+            }
+        }
+    }
 }
 
-fn rings_of<'a, 'py>(py: Python<'py>, face: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>, what: &str) -> Read<Vec<Vec<Key>>> {
+pub(crate) fn rings_of<'a, 'py>(py: Python<'py>, face: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>, what: &str) -> Read<Vec<Vec<Key>>> {
     let mut found = Vec::new();
     for ring in sequence(face, what)? {
         let mut ids = Vec::new();
@@ -246,12 +320,14 @@ fn root(parent: &mut [usize], mut node: usize) -> usize {
     node
 }
 
-/// The UV value of an emitted slot: the objects of the answer and the numerators `_emitted_measures` reads.
-struct Emitted<'py> {
-    value: Bound<'py, PyAny>,
-    r: Bound<'py, PyAny>,
-    form: Bound<'py, PyAny>,
+/// The UV value of an emitted slot: the objects of the answer, the numerators `_emitted_measures` reads and the exact `(value, r)` (the UV numerators the
+/// frozen silhouette pass and the assembly read, SHAPED_TAIL_NATIVE_V1).
+pub(crate) struct Emitted<'py> {
+    pub(crate) value: Bound<'py, PyAny>,
+    pub(crate) r: Bound<'py, PyAny>,
+    pub(crate) form: Bound<'py, PyAny>,
     numerators: (f64, f64),
+    pub(crate) exact: (SqrtSum, SqrtSum),
 }
 
 /// The slots of the canonical rings in order of first sight, one unknown per island of equal facts (strips with strips, fans with fans):
@@ -323,10 +399,19 @@ fn islands(tables: &mut Tables<'_, '_, '_>, regions: &[u32], fans: &[bool], cano
     Ok((slots, solved))
 }
 
+/// The constants of one call that are not tables: `hold_source`, the unfold's rounds, the module's `ZERO`, which `sum` the running CPython has.
+pub(crate) struct Knobs<'r, 'py> {
+    pub(crate) hold_source: bool,
+    pub(crate) iterations: usize,
+    pub(crate) guard_rounds: usize,
+    pub(crate) zero: &'r Bound<'py, PyAny>,
+    pub(crate) compensated: bool,
+}
+
 /// `unfold_input` past its islands: the numbers of `UnfoldInputV1`.
 fn unfold_numbers(
     tables: &mut Tables<'_, '_, '_>,
-    args: &StraightArgs<'_, '_>,
+    args: &Knobs<'_, '_>,
     position_table: &Bound<'_, PyDict>,
     (regions, runs, canonical): (&[u32], &[Bound<'_, PyAny>], &[Vec<Vec<Key>>]),
     (slots, solved): (&[Vec<Slot>], &HashMap<Slot, usize, FxBuild>),
@@ -386,47 +471,56 @@ fn unfold_numbers(
     })
 }
 
-fn straight<'py>(py: Python<'py>, classes: &Classes, args: &StraightArgs<'_, 'py>) -> Read<Bound<'py, PyTuple>> {
-    if !args.scale.is_exact_instance_of::<PyInt>() {
+/// `scale` (an exact positive `int`): `(Fraction(scale), Fraction(1, scale), float(Fraction(1, scale)))`.
+pub(crate) fn scale_of(scale: &Bound<'_, PyAny>) -> Read<(Rat, Rat, f64)> {
+    if !scale.is_exact_instance_of::<PyInt>() {
         return unsupported("the scale is not an int");
     }
-    let scale = carried(ibig_from_int(args.scale), "the scale")?;
+    let scale = carried(ibig_from_int(scale), "the scale")?;
     if scale <= IBig::ZERO {
         return unsupported("the scale is not positive");
     }
     let scale_rat = Rat::from_int(scale);
     let inverse_scale = Rat::one().div(&scale_rat).map_err(|_| Fail::Unsupported("a zero scale".into()))?;
     let unit = float_of_rat(&inverse_scale)?;
-    let regions = sequence(args.regions, "regions")?.iter().map(|item| small_int(item, "a region")).collect::<Read<Vec<u32>>>()?;
-    let fans = sequence(args.fans, "fans")?.iter().map(|item| carried(item.extract::<bool>(), "a fan flag")).collect::<Read<Vec<bool>>>()?;
-    let runs = sequence(args.runs, "runs")?;
-    let canonical_faces = sequence(args.canonical, "canonical")?;
-    let ring_faces = sequence(args.rings, "rings")?;
-    let faces = regions.len();
-    if fans.len() != faces || runs.len() != faces || canonical_faces.len() != faces || ring_faces.len() != faces {
-        return unsupported("the frame faces, canonical triangles and rings are not parallel");
-    }
-    let (fact_table, final_table, point_table, position_table) =
-        (exact_dict(args.facts, "facts")?, exact_dict(args.final_facts, "final facts")?, exact_dict(args.points, "points")?, exact_dict(args.positions, "positions")?);
-    let mut tables = Tables {
-        py,
-        classes,
-        fact_table,
-        final_table,
-        point_table,
-        keys: Keys::new(),
-        inverse_scale: inverse_scale.clone(),
-        facts: HashMap::default(),
-        charts: HashMap::default(),
-    };
-    let mut canonical = Vec::with_capacity(faces);
-    let mut emitted = Vec::with_capacity(faces);
-    for (triangles, rings) in canonical_faces.iter().zip(&ring_faces) {
-        canonical.push(rings_of(py, triangles, &mut tables.keys, "canonical triangles")?);
-        emitted.push(rings_of(py, rings, &mut tables.keys, "emitted rings")?);
-    }
-    let (slots, solved) = islands(&mut tables, &regions, &fans, &canonical)?;
-    let input = unfold_numbers(&mut tables, args, position_table, (&regions[..], &runs[..], &canonical[..]), (&slots[..], &solved), unit)?;
+    Ok((scale_rat, inverse_scale, unit))
+}
+
+/// The frame faces as the port reads them: `(regions, fan flags, runs)`, parallel.
+pub(crate) type FrameRows<'py> = (Vec<u32>, Vec<bool>, Vec<Bound<'py, PyAny>>);
+
+/// The frame faces as the port reads them (`FrameRows`).
+pub(crate) fn frame_rows<'py>(regions: &Bound<'py, PyAny>, fans: &Bound<'py, PyAny>, runs: &Bound<'py, PyAny>) -> Read<FrameRows<'py>> {
+    let regions = sequence(regions, "regions")?.iter().map(|item| small_int(item, "a region")).collect::<Read<Vec<u32>>>()?;
+    let fans = sequence(fans, "fans")?.iter().map(|item| carried(item.extract::<bool>(), "a fan flag")).collect::<Read<Vec<bool>>>()?;
+    let runs = sequence(runs, "runs")?;
+    Ok((regions, fans, runs))
+}
+
+/// What `map_straight_uv` computes before it builds its dicts: the values of the emitted slots in their order, the counters of the unfold, the
+/// interpolated and outside counts and the three measures.
+pub(crate) struct Straight<'py> {
+    pub(crate) values: Values<'py>,
+    pub(crate) order: Vec<Slot>,
+    unfold_counters: Vec<(&'static str, i64)>,
+    interpolated: i64,
+    outside: i64,
+    measures: [i64; 3],
+}
+
+/// `map_straight_uv` on its tables: the islands, the unfold, the emitted values and the measures.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn straight_core<'py>(
+    tables: &mut Tables<'_, '_, 'py>,
+    knobs: &Knobs<'_, 'py>,
+    (regions, fans, runs): (&[u32], &[bool], &[Bound<'py, PyAny>]),
+    canonical: &[Vec<Vec<Key>>],
+    emitted: &[Vec<Vec<Key>>],
+    position_table: &Bound<'py, PyDict>,
+    (scale_rat, unit): (&Rat, f64),
+) -> Read<Straight<'py>> {
+    let (slots, solved) = islands(tables, regions, fans, canonical)?;
+    let input = unfold_numbers(tables, knobs, position_table, (regions, runs, canonical), (&slots[..], &solved), unit)?;
     let result = match catch_unwind(AssertUnwindSafe(|| unfold(&input))) {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => return unsupported(format!("the unfold declines: {}", error.0)),
@@ -443,36 +537,77 @@ fn straight<'py>(py: Python<'py>, classes: &Classes, args: &StraightArgs<'_, 'py
         }
     }
     let solve = Solve { u: &result.u, slope_x: &result.slope_x, slope_y: &result.slope_y, held: &result.held, solved: &solved, by_region: &by_region };
-    let (values, value_order, interpolated, outside) = emitted_values(&mut tables, args, &regions, &emitted, &solve, &scale_rat)?;
-    let measures = emitted_measures(&mut tables, &regions, &emitted, &solve, &values, args.compensated)?;
+    let (values, order, interpolated, outside) = emitted_values(tables, knobs.zero, regions, emitted, &solve, scale_rat)?;
+    let measures = emitted_measures(tables, regions, emitted, &solve, &values, knobs.compensated)?;
+    Ok(Straight { values, order, unfold_counters: result.counters, interpolated, outside, measures })
+}
 
-    let names = sequence(args.names, "the counter names")?;
-    if names.len() != 5 {
-        return unsupported("the counter names are not five");
-    }
+/// `(values, forms)` of `map_straight_uv` as the reference builds them.
+pub(crate) fn straight_dicts<'py>(tables: &Tables<'_, '_, 'py>, found: &Straight<'py>) -> Read<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    let py = tables.py;
     let values_dict = PyDict::new(py);
     let forms_dict = PyDict::new(py);
-    for slot in &value_order {
-        let item = &values[slot];
+    for slot in &found.order {
+        let item = &found.values[slot];
         let key = tables.slot_object(*slot)?;
         values_dict.set_item(&key, PyTuple::new(py, [item.value.clone(), item.r.clone()])?)?;
         forms_dict.set_item(&key, PyTuple::new(py, [item.form.clone()])?)?;
     }
+    Ok((values_dict, forms_dict))
+}
+
+/// The counter names (`INTERPOLATED, INTERPOLATED_OUTSIDE, EMITTED_FLIPPED, EMITTED_FLIPPED_AREA, CENTROID_GAP`), checked.
+pub(crate) fn counter_names<'py>(names: &Bound<'py, PyAny>) -> Read<Vec<Bound<'py, PyAny>>> {
+    let names = sequence(names, "the counter names")?;
+    if names.len() != 5 {
+        return unsupported("the counter names are not five");
+    }
+    Ok(names)
+}
+
+/// The counters of `map_straight_uv`: the unfold's, the interpolated and outside counts when not zero, the three measures.
+pub(crate) fn straight_counters<'py>(py: Python<'py>, found: &Straight<'py>, names: &[Bound<'py, PyAny>]) -> Read<Bound<'py, PyTuple>> {
     let mut counters: Vec<Bound<'py, PyAny>> = Vec::new();
-    for (name, value) in &result.counters {
+    for (name, value) in &found.unfold_counters {
         counters.push((*name, *value).into_pyobject(py)?.into_any());
     }
-    for (name, value) in [(&names[0], interpolated), (&names[1], outside)] {
+    for (name, value) in [(&names[0], found.interpolated), (&names[1], found.outside)] {
         if value != 0 {
             let Ok(number) = value.into_pyobject(py);
             counters.push(PyTuple::new(py, [name.clone(), number.into_any()])?.into_any());
         }
     }
-    for (name, value) in names[2..].iter().zip(measures) {
+    for (name, value) in names[2..].iter().zip(found.measures) {
         let Ok(number) = value.into_pyobject(py);
         counters.push(PyTuple::new(py, [name.clone(), number.into_any()])?.into_any());
     }
-    Ok(PyTuple::new(py, [values_dict.into_any(), forms_dict.into_any(), PyTuple::new(py, counters)?.into_any()])?)
+    Ok(PyTuple::new(py, counters)?)
+}
+
+fn straight<'py>(py: Python<'py>, classes: &Classes, args: &StraightArgs<'_, 'py>) -> Read<Bound<'py, PyTuple>> {
+    let (scale_rat, inverse_scale, unit) = scale_of(args.scale)?;
+    let (regions, fans, runs) = frame_rows(args.regions, args.fans, args.runs)?;
+    let canonical_faces = sequence(args.canonical, "canonical")?;
+    let ring_faces = sequence(args.rings, "rings")?;
+    let faces = regions.len();
+    if fans.len() != faces || runs.len() != faces || canonical_faces.len() != faces || ring_faces.len() != faces {
+        return unsupported("the frame faces, canonical triangles and rings are not parallel");
+    }
+    let (fact_table, final_table, point_table, position_table) =
+        (exact_dict(args.facts, "facts")?, exact_dict(args.final_facts, "final facts")?, exact_dict(args.points, "points")?, exact_dict(args.positions, "positions")?);
+    let mut tables = Tables::new(py, classes, Source::Python { fact_table, final_table, point_table }, Keys::new(), inverse_scale);
+    let mut canonical = Vec::with_capacity(faces);
+    let mut emitted = Vec::with_capacity(faces);
+    for (triangles, rings) in canonical_faces.iter().zip(&ring_faces) {
+        canonical.push(rings_of(py, triangles, &mut tables.keys, "canonical triangles")?);
+        emitted.push(rings_of(py, rings, &mut tables.keys, "emitted rings")?);
+    }
+    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, zero: args.zero, compensated: args.compensated };
+    let names = counter_names(args.names)?;
+    let found = straight_core(&mut tables, &knobs, (&regions, &fans, &runs), &canonical, &emitted, position_table, (&scale_rat, unit))?;
+    let (values, forms) = straight_dicts(&tables, &found)?;
+    let counters = straight_counters(py, &found, &names)?;
+    Ok(PyTuple::new(py, [values.into_any(), forms.into_any(), counters.into_any()])?)
 }
 
 /// The solve and the canonical triangles of each region, as `map_straight_uv` reads them after `unfold`.
@@ -485,28 +620,28 @@ struct Solve<'s> {
     by_region: &'s HashMap<u32, Vec<[Key; 3]>, FxBuild>,
 }
 
-type Values<'py> = HashMap<Slot, Emitted<'py>, FxBuild>;
+pub(crate) type Values<'py> = HashMap<Slot, Emitted<'py>, FxBuild>;
 
 /// A solved or interpolated slot: `(SqrtSumV1.rational(Fraction(u) * scale), r)` with the form `((value, _exact(gx), _exact(gy), ZERO),)`.
-fn moving<'py>(tables: &Tables<'_, '_, 'py>, zero: &Bound<'py, PyAny>, scale: &Rat, r: Bound<'py, PyAny>, r_float: f64, u: f64, slopes: (f64, f64)) -> Read<Emitted<'py>> {
+fn moving<'py>(tables: &Tables<'_, '_, 'py>, zero: &Bound<'py, PyAny>, scale: &Rat, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64), u: f64, slopes: (f64, f64)) -> Read<Emitted<'py>> {
     let (py, classes) = (tables.py, tables.classes);
     let (value, object) = rational_of(py, classes, u, scale)?;
     let (_, slope_x) = rational_of(py, classes, slopes.0, &Rat::one())?;
     let (_, slope_y) = rational_of(py, classes, slopes.1, &Rat::one())?;
     let form = PyTuple::new(py, [object.clone(), slope_x, slope_y, zero.clone()])?.into_any();
-    Ok(Emitted { value: object, r, form, numerators: (binary64(&value, &tables.inverse_scale)?, r_float) })
+    let numerators = (binary64(&value, &tables.inverse_scale)?, r_float);
+    Ok(Emitted { value: object, r, form, numerators, exact: (value, r_value) })
 }
 
 /// The loop of `map_straight_uv` over the emitted rings: `(values, their order, interpolated, outside)`.
 fn emitted_values<'py>(
     tables: &mut Tables<'_, '_, 'py>,
-    args: &StraightArgs<'_, 'py>,
+    zero: &Bound<'py, PyAny>,
     regions: &[u32],
     emitted: &[Vec<Vec<Key>>],
     solve: &Solve<'_>,
     scale: &Rat,
 ) -> Read<(Values<'py>, Vec<Slot>, i64, i64)> {
-    let zero = args.zero;
     let inverse_scale = tables.inverse_scale.clone();
     let mut values: Values<'py> = HashMap::default();
     let mut order: Vec<Slot> = Vec::new();
@@ -518,13 +653,14 @@ fn emitted_values<'py>(
                 if values.contains_key(&slot) {
                     continue;
                 }
-                let r = final_r(tables, slot)?;
-                let r_float = binary64(&carried(sqrt_sum_from_py(&tables.classes.pool, &r), "a final r")?, &inverse_scale)?;
+                let (r, r_value) = tables.final_r(slot)?;
+                let r_float = binary64(&r_value, &inverse_scale)?;
+                let r = (r, r_value, r_float);
                 let found = if let Some(number) = solve.solved.get(&slot).copied() {
                     if solve.held[number] {
-                        held(tables, slot, zero, r, r_float)?
+                        held(tables, slot, zero, r)?
                     } else {
-                        moving(tables, zero, scale, r, r_float, solve.u[number], (solve.slope_x[number], solve.slope_y[number]))?
+                        moving(tables, zero, scale, r, solve.u[number], (solve.slope_x[number], solve.slope_y[number]))?
                     }
                 } else {
                     interpolated += 1;
@@ -532,14 +668,11 @@ fn emitted_values<'py>(
                         return unsupported("a region without canonical triangles (KeyError in the reference)");
                     };
                     let target = tables.chart(*key)?;
-                    let mut charts = Vec::with_capacity(triangles.len());
-                    for triangle in triangles {
-                        charts.push(tables.triangle_charts(triangle)?);
-                    }
+                    let charts = tables.region_charts(*region, triangles)?.to_vec();
                     match located(&charts, target) {
                         None => {
                             outside += 1;
-                            held(tables, slot, zero, r, r_float)?
+                            held(tables, slot, zero, r)?
                         }
                         Some((index, weights)) => {
                             if least(&weights) < 0.0 {
@@ -557,7 +690,7 @@ fn emitted_values<'py>(
                             let doubled = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
                             let gx = ((us[1] - us[0]) * (cy - ay) - (us[2] - us[0]) * (by - ay)) / doubled;
                             let gy = ((us[2] - us[0]) * (bx - ax) - (us[1] - us[0]) * (cx - ax)) / doubled;
-                            moving(tables, zero, scale, r, r_float, u, (gx, gy))?
+                            moving(tables, zero, scale, r, u, (gx, gy))?
                         }
                     }
                 };
@@ -584,28 +717,15 @@ fn same_value(left: &SqrtSum, right: &SqrtSum) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a.radicand == b.radicand && a.coef.value() == b.coef.value())
 }
 
-/// `final_facts[slot][1]`.
-fn final_r<'py>(tables: &Tables<'_, '_, 'py>, slot: Slot) -> Read<Bound<'py, PyAny>> {
-    let Some(found) = tables.final_table.get_item(tables.slot_object(slot)?)? else {
-        return unsupported("an emitted slot without its final fact (KeyError in the reference)");
-    };
-    let Ok(pair) = found.cast_exact::<PyTuple>() else {
-        return unsupported("a final fact is not a tuple");
-    };
-    if pair.len() != 2 {
-        return unsupported("a final fact is not an (s, r) pair");
-    }
-    Ok(pair.get_item(1)?)
-}
-
 /// A slot whose station stands still: `(facts[slot][0], r)` with the form `((facts[slot][0], ZERO, ZERO, ZERO),)`.
-fn held<'py>(tables: &mut Tables<'_, '_, 'py>, slot: Slot, zero: &Bound<'py, PyAny>, r: Bound<'py, PyAny>, r_float: f64) -> Read<Emitted<'py>> {
+fn held<'py>(tables: &mut Tables<'_, '_, 'py>, slot: Slot, zero: &Bound<'py, PyAny>, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64)) -> Read<Emitted<'py>> {
     let (py, inverse_scale) = (tables.py, tables.inverse_scale.clone());
     let fact = tables.fact(slot)?;
     let value = fact.object.get_item(0)?;
     let numerator = binary64(&fact.s, &inverse_scale)?;
+    let exact = (fact.s.clone(), r_value);
     let form = PyTuple::new(py, [value.clone(), zero.clone(), zero.clone(), zero.clone()])?.into_any();
-    Ok(Emitted { value, r, form, numerators: (numerator, r_float) })
+    Ok(Emitted { value, r, form, numerators: (numerator, r_float), exact })
 }
 
 /// `_emitted_measures`: `(flipped triangles, their area in mm² rounded up, the largest n-gon centre gap in micrometres rounded up)`.
@@ -685,11 +805,8 @@ fn solved_at(tables: &mut Tables<'_, '_, '_>, region: u32, point: Chart, solve: 
     let Some(triangles) = solve.by_region.get(&region) else {
         return unsupported("a region without canonical triangles (KeyError in the reference)");
     };
-    let mut charts = Vec::with_capacity(triangles.len());
-    for triangle in triangles {
-        charts.push(tables.triangle_charts(triangle)?);
-    }
-    let Some((index, weights)) = located(&charts, point) else {
+    let charts = tables.region_charts(region, triangles)?;
+    let Some((index, weights)) = located(charts, point) else {
         return Ok(None);
     };
     if least(&weights) < 0.0 {

@@ -908,13 +908,11 @@ def run_queue_domain(
     последовательном и в пуловом пути, поэтому статьи равны по построению.
     """
 
-    from cftuv_envelope.exact_sqrt_sum import (
-        reset_factorization_memory,
-        reset_unbudgeted_work,
-    )
+    from cftuv_envelope.backend import reset_exact_memory
+    from cftuv_envelope.exact_sqrt_sum import reset_unbudgeted_work
     from cftuv_envelope.wavefront import prepare_conveyor
 
-    reset_factorization_memory()
+    reset_exact_memory()  # память канонизации и сессия нативного ядра вместе (EXACT_MEMORY_RESET_TOGETHER_V1)
     reset_unbudgeted_work()
     started = time.perf_counter()
 
@@ -969,12 +967,10 @@ def cover_prepared(
     from cftuv_envelope.wavefront import conveyor_coverage
 
     if reset_memory:
-        from cftuv_envelope.exact_sqrt_sum import (
-            reset_factorization_memory,
-            reset_unbudgeted_work,
-        )
+        from cftuv_envelope.backend import reset_exact_memory
+        from cftuv_envelope.exact_sqrt_sum import reset_unbudgeted_work
 
-        reset_factorization_memory()
+        reset_exact_memory()  # память канонизации и сессия нативного ядра вместе (EXACT_MEMORY_RESET_TOGETHER_V1)
         reset_unbudgeted_work()
     started = time.perf_counter()
     with _measure(profile, "QUEUE_COVERAGE", patch_domain_id):

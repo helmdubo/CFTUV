@@ -1282,3 +1282,59 @@ def test_a_script_threads_budget_and_memory_through_its_operations(mirror, seed)
     assert take_snapshot().primes == final.primes and take_snapshot().squarefree == final.squarefree and take_snapshot().support == final.support
     assert native_budget.spent_by_article() == budget.spent_by_article()
     COMPARED[0] += len(steps)
+
+
+def _across_a_domain_boundary(together: bool, start: Snapshot) -> tuple:
+    """Two domains on the process-wide mirror (the one `backend.reset_exact_memory()` resets): A natively, the boundary (`backend.reset_exact_memory()` when
+    `together`, the host's `reset_factorization_memory()` alone otherwise), a Python write, B natively, from the process state `start`. Returns the lengths of
+    the session after the boundary, the sync of the next call right after it and after the Python write, the outcomes, the process state, and the session's
+    ordered memory after one more call with the host's tables after it."""
+
+    from cftuv_envelope import backend
+
+    mirror = cftuv_native.default_mirror()
+    put_snapshot(start)
+    mirror.invalidate()
+    fresh = [prime_above(1 << bits) for bits in (30, 31, 32, 33, 34, 35)]
+    budget = make_budget(bounded(None))
+    seen = [attempt(lambda: mirror.prime_support(fresh[0] * fresh[1] * 12, budget)), attempt(lambda: mirror.squarefree_split(fresh[2] * 180, budget))]
+    seen.append(attempt(lambda: mirror.divided_by(SqrtSumV1.radical(1, 6), SqrtSumV1.radical(1, 2 * fresh[0]) + SqrtSumV1.radical(1, 3), budget)))
+    if together:
+        backend.reset_exact_memory()
+    else:
+        exact.reset_factorization_memory()
+    lengths = mirror.lengths()
+    after_reset = mirror._sync_in(exact)
+    budget = make_budget(bounded(None))
+    seen.append(attempt(lambda: exact.prime_support(fresh[5] * 15, budget)))
+    after_write = mirror._sync_in(exact)
+    seen += [attempt(lambda: mirror.squarefree_split(fresh[3] * fresh[1] * 10, budget)), attempt(lambda: mirror.prime_support(fresh[4] * 50, budget))]
+    seen.append(attempt(lambda: mirror.divided_by(SqrtSumV1.radical(1, 10), SqrtSumV1.radical(1, 2 * fresh[5]) + SqrtSumV1.radical(1, 7), budget)))
+    state = capture(budget, None)
+    memory = _state_of(mirror.execute([("EXACT_PRIME_SUPPORT", (fresh[1] * 6,))], full_state=True)[-1])
+    tables = capture(None, None)
+    mirror.invalidate()
+    return lengths, after_reset, after_write, seen, state, (memory, (tables[0], tables[2], tables[3], tables[4]))
+
+
+def test_the_session_forgets_its_memory_with_the_host_at_a_domain_boundary_and_ends_where_the_diff_ends():
+    """EXACT_MEMORY_RESET_TOGETHER_V1: `backend.reset_exact_memory()` empties the session with the host's tables, so the next call syncs nothing (an empty view
+    matches the empty tables, no full comparison), and after a Python write only what Python wrote (no clear, no deletions); the host's reset alone makes the next
+    call diff the last domain's tables away. Either way the answers, the tables, the counts, the articles and the session's ordered memory are the same."""
+
+    from cftuv_envelope import backend
+
+    assert backend._native()[0] is cftuv_native, backend._native()
+    start = cold_snapshot()
+    alone = _across_a_domain_boundary(False, start)
+    together = _across_a_domain_boundary(True, start)
+    assert together[0] == (0, 0, 0, 0) and alone[0] != (0, 0, 0, 0), (together[0], alone[0])
+    assert together[1][0] is native_cost.UNCHANGED_SYNC and together[1][1] is False, together[1]
+    assert alone[1][1] is True and any(part[0] or part[1] for part in alone[1][0]), "the host's reset alone diffs the last domain's tables away"
+    sync, _slow = together[2]
+    assert not any(part[0] or part[1] for part in sync) and any(part[2] for part in sync), sync
+    assert len(together[3]) == len(alone[3]) == 7 and all(outcome[0] == "ok" for outcome in alone[3]), alone[3]
+    assert all(same_outcome(want, got) for want, got in zip(alone[3], together[3]))
+    assert together[4] == alone[4], first_difference(alone[4], together[4])
+    assert together[5] == alone[5] and together[5][0] == together[5][1], "the session's ordered memory is the host's tables, as after the diff"
+    COMPARED[0] += len(alone[3])
