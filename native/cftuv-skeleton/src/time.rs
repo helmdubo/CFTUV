@@ -80,7 +80,9 @@ struct DivisorPlan {
 impl DivisorPlan {
     /// `radical * conjugate` for the squared speed `q` (`radical` is `radical(dividend, q)`, which the caller asked the memory for, as the oracle does).
     fn conjugated(&self, conjugate: &SqrtSum, q: &Rat, radical: &SqrtSum, products: &mut ProductMemo) -> Rc<SqrtSum> {
+        crate::profile::count(crate::profile::Stat::TimeQProducts, 1);
         if let Some((_, found)) = self.conjugated.borrow().iter().find(|(key, _)| key == q) {
+            crate::profile::count(crate::profile::Stat::TimeQProductsReused, 1);
             return Rc::clone(found);
         }
         let made = Rc::new(radical.mul(conjugate, products));

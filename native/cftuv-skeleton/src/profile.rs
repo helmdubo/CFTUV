@@ -165,6 +165,8 @@ pub enum Stat {
     EventPoints,
     PlanDivisors,
     PlanDivisorsRepeated,
+    TimeQProducts,
+    TimeQProductsReused,
     CompareTimes,
     CompareTimesDecidedByFilter,
     CompareTimesRepeated,
@@ -185,7 +187,7 @@ pub enum Stat {
     ValOther,
 }
 
-pub const STATS: [(&str, Stat); 29] = [
+pub const STATS: [(&str, Stat); 31] = [
     ("position lookups", Stat::PositionLookups),
     ("position hits", Stat::PositionHits),
     ("exact_point_key calls", Stat::PointKeys),
@@ -197,6 +199,8 @@ pub const STATS: [(&str, Stat); 29] = [
     ("event_point calls", Stat::EventPoints),
     ("conjugation plans (pair divisions)", Stat::PlanDivisors),
     ("... of a divisor planned before", Stat::PlanDivisorsRepeated),
+    ("radical * conjugate per (time, q) asked", Stat::TimeQProducts),
+    ("... of a (time, q) made before", Stat::TimeQProductsReused),
     ("compare_times", Stat::CompareTimes),
     ("... decided by the filter", Stat::CompareTimesDecidedByFilter),
     ("... of a pair of times compared before", Stat::CompareTimesRepeated),
