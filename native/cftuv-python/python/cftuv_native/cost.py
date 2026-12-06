@@ -477,11 +477,21 @@ _DENSITY_TURN_ORACLE: list = []
 
 #: EVALUATION_SUBTURN_LIFT_NATIVE_V1: the reference function whose strict-lift checks `binding_reasons_native._strict_lift` copies (the record's
 #: tags, the feasibility and minimality of its counts, read with the reference's own `_lift_count_is_feasible`) and whose turn witness
-#: `cftuv-domain-topology/src/supports/reasons.rs` (`lift_witness_holds`) reads on the bound chart, by the sha256 of its source. Printed by
-#: `python -m cftuv_native.cost`, never written by hand.
+#: `cftuv-domain-topology/src/supports/reasons.rs` (`lift_witness_holds`) reads on the bound chart, by the sha256 of its source. LIFT_WITNESS_GRAPH_V1:
+#: and what that witness replaces, which the function's own digest names only: the covectors and dual dots it imports inside its body
+#: (`adaptive_density_fan._covectors`, and `_dual_dot` as that module imports it), the exact sign of the dot with the rest of its call graph
+#: (the interval enclosure, the square-root field, the parse of the vectors' scalars) and the record type of `cos^2`. Printed by
+#: `python -m cftuv_native.cost`, never written by hand; a definition's digest is `pin.mirrored_digest` of it (`test_binding_reasons_native`).
 BINDING_LIFT_FUNCTIONS = (
     ("reference.angular", "_verify_evaluation_subturn_count_lift", "1d6aa7a813f446a0c798f588aba9594770f11c163dce1e8025194844e15335f3"),
     ("reference.angular", "_verify_evaluation_binding_reasons", "01a684bc32287ba3b2e85cd572f4cadf792f7d9624e7658ecaa6991b79218b1a"),
+    ("reference.adaptive_density_fan", "_covectors", "d5ccea800de11a66da4cf63a2d843413306b0d666112cd8ee3f57bfdb12e6acb"),
+    ("reference.adaptive_density_fan", "_dual_dot", "7d9181e3894be78600c4902cdc1b741aa7927c4d61ce1e55201895e7141a2d39"),
+    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
+    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
+    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("numeric", "ExactRatioV1", "6ac03e1b0484666e46721f54f58e060e03c43a4bb56f88b04e64f48fe06df6a0"),
 )
 _BINDING_LIFT_ORACLE: list = []
 
@@ -492,7 +502,8 @@ def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
 
     The definition is found in the module's source by `ast` (the last one of the name, its decorators included: the text `inspect.getsource` reads
     for it), not through the live attribute: a tool or a test that wraps a mirrored function (a counter, an eager projection) does not move the
-    oracle. A name the file does not define is a moved oracle. `parsed` keeps each module's source and tree for the next name of the same module.
+    oracle. A name the file does not define is a moved oracle, unless one unconditional `from ... import` of the tree binds it (`_imported_digest`).
+    `parsed` keeps each module's source and tree for the next name of the same module.
     """
 
     import ast
@@ -512,7 +523,7 @@ def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
         for part in name.split("."):
             found = [item for item in body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item.name == part]
             if not found:
-                return "MISSING"
+                return _imported_digest(module, name, parsed) if node is None else "MISSING"
             node = found[-1]
             body = node.body
         first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
@@ -522,6 +533,43 @@ def oracle_digest(module: str, name: str, parsed: dict | None = None) -> str:
     # MIRRORED_READS_V1: and what the definition (the whole module for an empty name) reads from its module, in the file and in the live module
     source += pin.definition_reads(importlib.import_module("cftuv_envelope." + module), name)
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _imported_digest(module: str, name: str, parsed: dict) -> str:
+    """IMPORTED_ORACLE_V1: the digest of a name the module binds by one unconditional `from <module of the tree> import`, as the reference reads
+    it through that module (`from .adaptive_density_fan import _dual_dot`): the import (where from, under which name), its live form as
+    `pin.definition_reads` writes an import (`imported`, or `rebound` after a tool or a test rebound it; a wrapper that keeps the name is
+    the function) and the digest of the definition it names. "MISSING" for any other binding or none."""
+
+    import ast
+    import hashlib
+    import importlib
+    import importlib.util
+
+    from . import pin
+
+    live = importlib.import_module("cftuv_envelope." + module)
+    _, _, bound, nested = pin._module_bindings(live)
+    statements = bound.get(name, [])
+    if len(statements) != 1 or name in nested or not isinstance(statements[0], ast.ImportFrom):
+        return "MISSING"
+    statement = statements[0]
+    alias = next((item for item in statement.names if (item.asname or item.name) == name), None)
+    try:
+        target = importlib.util.resolve_name("." * statement.level + (statement.module or ""), live.__package__)
+    except (ImportError, ValueError):
+        return "MISSING"
+    if alias is None or not target.startswith("cftuv_envelope."):
+        return "MISSING"
+    inner = oracle_digest(target[len("cftuv_envelope.") :], alias.name, parsed)
+    if inner == "MISSING":
+        return "MISSING"
+    value = vars(live).get(name, pin._ABSENT)
+    frozen = pin.frozen_value(value, own=pin._OWN_PACKAGES)
+    if frozen == pin._OPAQUE:
+        frozen = "imported" if pin._same(value, pin._import_target(live, statement, name)) else "rebound"
+    text = f"# from {target} import {alias.name} as {name}\n# = {pin._packed(frozen)}\n# definition {inner}\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def template_oracle_unchanged() -> bool:
@@ -588,12 +636,16 @@ def density_turn_oracle_unchanged() -> bool:
 
 
 def binding_lift_oracle_unchanged() -> bool:
-    """The functions of `BINDING_LIFT_FUNCTIONS` are the ones the native lift witness was compared with (read once per process); otherwise a
+    """The functions of `BINDING_LIFT_FUNCTIONS` and the SymPy and mpmath versions (the dot's sign is read from mpmath's 160-bit `iv`, whose
+    width `reasons.rs` outruns by its margin) are the ones the native lift witness was compared with (read once per process); otherwise a
     lifted spec is not sent and the reference decides it."""
 
     if not _BINDING_LIFT_ORACLE:
         parsed: dict = {}
-        _BINDING_LIFT_ORACLE.append(all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in BINDING_LIFT_FUNCTIONS))
+        _BINDING_LIFT_ORACLE.append(
+            reference_packages_pinned()
+            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in BINDING_LIFT_FUNCTIONS)
+        )
     return _BINDING_LIFT_ORACLE[0]
 
 

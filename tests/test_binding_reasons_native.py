@@ -315,3 +315,131 @@ def test_the_mirrored_lift_functions_did_not_move():
     parsed = {}
     moved = [f"{module}:{name}" for module, name, wanted in cost.BINDING_LIFT_FUNCTIONS if cost.oracle_digest(module, name, parsed) != wanted]
     assert not moved, f"compare `binding_reasons_native._strict_lift` and `reasons.rs` with the moved reference and renew `BINDING_LIFT_FUNCTIONS`: {moved}"
+
+
+#: LIFT_WITNESS_GRAPH_V1: what the Rust turn witness replaces of `_verify_evaluation_subturn_count_lift`, which that function's own digest
+#: names only (an import inside its body, a function or a class read by name).
+LIFT_GRAPH = (
+    ("reference.adaptive_density_fan", "_covectors"),
+    ("reference.adaptive_density_fan", "_dual_dot"),
+    ("reference.density_sign", "_density_exact_sign"),
+    ("reference.planar_types", "exact_quadratic_value"),
+    ("_density_policy", "density_interval_enclosure"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions"),
+    ("numeric", "ExactRatioV1"),
+)
+
+
+def _live(module: str, qualified: str):
+    import importlib
+
+    value = importlib.import_module("cftuv_envelope." + module)
+    for part in qualified.split("."):
+        value = getattr(value, part)
+    return value
+
+
+def test_the_lift_digests_are_the_mirrored_digests_of_what_rust_replaces():
+    """Every definition of `BINDING_LIFT_FUNCTIONS` is held by `pin.mirrored_digest` of it; `_dual_dot`, which the reference imports from
+    `adaptive_density_fan` and that module imports from `density_projective`, by that import and the mirrored digest of what it names
+    (IMPORTED_ORACLE_V1)."""
+
+    _native()
+    native = pytest.importorskip("cftuv_native")
+    cost, pin = native.cost, native.pin
+    listed = {(module, name): wanted for module, name, wanted in cost.BINDING_LIFT_FUNCTIONS}
+    assert set(LIFT_GRAPH) <= set(listed)
+    for (module, name), wanted in listed.items():
+        value = _live(module, name)
+        defined = value.__module__ == "cftuv_envelope." + module
+        assert cost.oracle_digest(value.__module__.removeprefix("cftuv_envelope."), value.__qualname__) == pin.mirrored_digest(value), name
+        if defined:
+            assert wanted == pin.mirrored_digest(value), name
+        else:
+            assert (module, name) == ("reference.adaptive_density_fan", "_dual_dot")
+            assert value.__module__ == "cftuv_envelope.reference.density_projective"
+            assert wanted == cost._imported_digest(module, name, {}) != pin.mirrored_digest(value)
+
+
+def _edited_source(module: str, qualified: str):
+    """The module and its source with one statement added at the end of the body of `qualified` (an edit of the file)."""
+
+    import ast
+    import importlib
+    import inspect
+
+    live = importlib.import_module("cftuv_envelope." + module)
+    source = inspect.getsource(live).replace("\r\n", "\n")
+    body, node = ast.parse(source).body, None
+    for part in qualified.split("."):
+        node = [item for item in body if isinstance(item, (ast.FunctionDef, ast.ClassDef)) and item.name == part][-1]
+        body = node.body
+    lines = source.splitlines(keepends=True)
+    lines.insert(node.end_lineno, " " * node.body[-1].col_offset + "_edited = None\n")
+    return live, "".join(lines)
+
+
+def _lift_oracle(cost, monkeypatch) -> bool:
+    monkeypatch.setattr(cost, "_BINDING_LIFT_ORACLE", [])
+    return cost.binding_lift_oracle_unchanged()
+
+
+def _read_as(monkeypatch, pin, live, source) -> None:
+    import inspect
+
+    getsource = inspect.getsource
+    monkeypatch.setattr(pin, "_READ_TREES", {})
+    monkeypatch.setattr(inspect, "getsource", lambda value, *a, **k: source if value is live else getsource(value, *a, **k))
+
+
+@pytest.mark.parametrize("module, qualified", [*LIFT_GRAPH[:1], ("reference.density_projective", "_dual_dot"), *LIFT_GRAPH[2:]])
+def test_an_edited_lift_dependency_withholds_the_lifts(module, qualified, monkeypatch):
+    """An edit of any definition the Rust witness replaces (`_dual_dot` where it is defined) moves `binding_lift_oracle_unchanged`: lifted
+    specs are then not sent and the reference decides them."""
+
+    _native()
+    native = pytest.importorskip("cftuv_native")
+    cost, pin = native.cost, native.pin
+    if not cost.reference_packages_pinned():
+        pytest.skip("SymPy and mpmath are not the versions the mirrors were compared with")
+    assert _lift_oracle(cost, monkeypatch)
+    live, edited = _edited_source(module, qualified)
+    _read_as(monkeypatch, pin, live, edited)
+    assert not _lift_oracle(cost, monkeypatch)
+
+
+def test_a_repointed_or_rebound_dual_dot_withholds_the_lifts(monkeypatch):
+    """`_dual_dot` is read through `adaptive_density_fan`: importing it there from another module, or rebinding the name in the live
+    module, moves the lift oracle; a wrapper that keeps the function (`functools.wraps`) does not, and neither does a tool's wrapper
+    around a definition (MIRRORED_READS_V1: the corpus tools count calls that way)."""
+
+    import functools
+
+    _native()
+    native = pytest.importorskip("cftuv_native")
+    cost, pin = native.cost, native.pin
+    if not cost.reference_packages_pinned():
+        pytest.skip("SymPy and mpmath are not the versions the mirrors were compared with")
+    from cftuv_envelope.reference import adaptive_density_fan, density_projective
+
+    assert _lift_oracle(cost, monkeypatch)
+    with monkeypatch.context() as patch:
+        import inspect
+
+        source = inspect.getsource(adaptive_density_fan).replace("\r\n", "\n")
+        assert source.count("    _dual_dot,\n") == 1
+        source = source.replace("    _dual_dot,\n", "") + "\nfrom .direction_binding import _dual_dot\n"
+        _read_as(patch, pin, adaptive_density_fan, source)
+        assert not _lift_oracle(cost, patch)
+    with monkeypatch.context() as patch:
+        patch.setattr(adaptive_density_fan, "_dual_dot", lambda metric, left, right: 0)
+        assert not _lift_oracle(cost, patch)
+    with monkeypatch.context() as patch:
+        dual_dot = density_projective._dual_dot
+        patch.setattr(adaptive_density_fan, "_dual_dot", functools.wraps(dual_dot)(lambda *args: dual_dot(*args)))
+        assert _lift_oracle(cost, patch)
+    with monkeypatch.context() as patch:
+        covectors = adaptive_density_fan._covectors
+        patch.setattr(adaptive_density_fan, "_covectors", lambda *args, **kwargs: covectors(*args, **kwargs))
+        assert _lift_oracle(cost, patch)
+    assert _lift_oracle(cost, monkeypatch)
