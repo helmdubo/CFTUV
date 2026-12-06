@@ -692,6 +692,9 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
             else:
                 mirror._settle_articles(exact, budget, articles)
     mirror._remember(exact, bits, slow)
+    # the diagnostics are read only now, once the effects of the stages are applied: an exception from here on is the assembly's (the staged path raises it after
+    # the three stages before it, SHAPED_TAIL_RAISES_AS_STAGED_V1)
+    diagnosed = frozenset(diagnostics())
     records, counters, note, straight_counters, values, forms = result
     vertices, faces, station_facts, semantic_regions, boundary, interface, operand = records
     batch = assemble.GeometryBatchV1(
@@ -705,7 +708,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
         semantic_regions=semantic_regions,
         boundary_chains=boundary,
         interface_chains=interface,
-        diagnostics=frozenset(diagnostics()),
+        diagnostics=diagnosed,
         contract_versions=frozenset(assemble.ContractVersionId(x) for x in contract_versions),
         semantic_digest=assemble.SemanticDigestValue(assemble.PENDING_SEMANTIC_DIGEST),
     )

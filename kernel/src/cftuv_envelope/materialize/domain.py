@@ -954,6 +954,10 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
     )
 
 
+#: Вызовы W1, которые заменяет слитый хвост: проход силуэта, UV-закон, замороженный проход, сборка (последняя).
+_TAIL_STAGES = 4
+
+
 def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
     """Хвост `_assemble` после подъёма к хосту: силуэт, UV, замороженный проход, сборка батча - `(батч, счётчики силуэта, счётчики UV, числители UV, формы UV)`.
 
@@ -980,7 +984,11 @@ def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
     (состояние как до вызова). Удачный вызов записан как четыре нативных вызова W1, которые он заменяет (проход, UV, замороженный проход, сборка).
 
     SHAPED_TAIL_DECLINE_TRACED_V1: каждый отказ хвоста назван в откатах под `backend.SHAPED_TAIL` (счёт вызовов W1 не тронут: его пишут стадии). Устаревший
-    вердикт `TAIL_FUNCTIONS` (`shaped_tail_verdict`) - отказ `NATIVE_PORT_STALE` ДО попытки: ни входа порта, ни зеркала сессии."""
+    вердикт `TAIL_FUNCTIONS` (`shaped_tail_verdict`) - отказ `NATIVE_PORT_STALE` ДО попытки: ни входа порта, ни зеркала сессии.
+
+    SHAPED_TAIL_RAISES_AS_STAGED_V1: входы последней стадии (сборки) эталон читает после эффектов трёх стадий до неё. Рёбра граней (`_edge_faces`), на которых он
+    бросает, - отказ хвоста по имени до попытки: стадии встретят исключение в своей точке. Диагностики шим читает только после того, как нативный вызов применил
+    эффекты; исключение оттуда и дальше - исключение сборки: вызовы трёх стадий до неё записаны так, как их записали бы стадии, и исключение уходит как есть."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.materialize_native:
@@ -996,20 +1004,35 @@ def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
     request, prepared, chart_cw, capture = setting
     canonical, lattice, scale = straight
     source = _silhouette_input(request, prepared, mesh, frame, chart_cw)
+    try:
+        edge_faces = _edge_faces(prepared.context)
+    except Exception as exc:  # noqa: BLE001 - сборка стадий бросит его сама, в своей точке
+        ledger.note_decline(backend.SHAPED_TAIL, backend.BackendOutcomeV1.NATIVE_PORT_UNSUPPORTED, f"the edge faces of the assembly raise {type(exc).__name__}: {exc}")
+        return None
+    applied = []
+
+    def assembled_diagnostics():
+        applied.append(True)  # шим читает диагностики только после эффектов нативного вызова
+        return diagnostics()
+
     assembly = (
-        _edge_faces(prepared.context), request, prepared.context.snapshot.source_revision, prepared.compilation.plan_key.patch_domain_id,
-        (GEOMETRY_BATCH_SCHEMA_V1, MATERIALIZER_CONTRACT, f"cftuv.envelope.uv_policy.{request.uv_policy_id.value}"), diagnostics,
+        edge_faces, request, prepared.context.snapshot.source_revision, prepared.compilation.plan_key.patch_domain_id,
+        (GEOMETRY_BATCH_SCHEMA_V1, MATERIALIZER_CONTRACT, f"cftuv.envelope.uv_policy.{request.uv_policy_id.value}"), assembled_diagnostics,
     )
     before = backend._effects_snapshot(budget)
     try:
         found = module.shaped_tail(source, budget, (canonical, lattice, scale), assembly, capture)
-    except module.NATIVE_REFUSALS as exc:
-        return _tail_declined(ledger, budget, before, exc, backend._port_outcome(module, exc))
-    except Exception as exc:
-        if not backend._is_native_defect(exc):
+    except BaseException as exc:
+        if applied:
+            for _stage in range(_TAIL_STAGES - 1):
+                ledger.note_native(backend.MATERIALIZE_W1)
             raise
-        return _tail_declined(ledger, budget, before, exc, backend.BackendOutcomeV1.NATIVE_INTERNAL_ERROR)
-    for _stage in range(4):
+        if isinstance(exc, module.NATIVE_REFUSALS):
+            return _tail_declined(ledger, budget, before, exc, backend._port_outcome(module, exc))
+        if isinstance(exc, Exception) and backend._is_native_defect(exc):
+            return _tail_declined(ledger, budget, before, exc, backend.BackendOutcomeV1.NATIVE_INTERNAL_ERROR)
+        raise
+    for _stage in range(_TAIL_STAGES):
         ledger.note_native(backend.MATERIALIZE_W1)
     return found
 

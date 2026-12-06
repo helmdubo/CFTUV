@@ -119,6 +119,125 @@ def _first_host_case():
     return [case for case in _preparations() if case[1][1].name == "SILHOUETTE_TOPOLOGY_V1"][:1]
 
 
+#: The articles of a work budget (and of `UNBUDGETED_WORK.spent_by_article()`), in their order.
+ARTICLES = ("modular_squarings", "gcd_operations", "miller_rabin_rounds", "pollard_attempts", "radical_materializations", "exact_position_hydrations")
+
+
+def _state(budget, lines, ledger) -> dict:
+    """Everything a tail call may move: the budget's articles, the canonicalization memory, the sign counts, the unbudgeted work, the lines, the ledger."""
+
+    from cftuv_envelope import exact_sqrt_sum as exact
+
+    return {
+        "articles": tuple(getattr(budget, name) for name in ARTICLES), "primes": list(exact._KNOWN_PRIMES), "prime_set": sorted(exact._KNOWN_PRIME_SET),
+        "factorization": list(exact._FACTORIZATION_MEMO.items()), "squarefree": list(exact._SQUAREFREE_MEMO.items()), "support": list(exact._PRIME_SUPPORT_MEMO.items()),
+        "signs": list(exact.SIGN_COUNTS.items()), "unbudgeted": tuple(exact.UNBUDGETED_WORK.spent_by_article()), "lines": list(lines),
+        "native": dict(ledger.native), "python": dict(ledger.python), "fallbacks": {key: list(slot) for key, slot in ledger.fallbacks.items()}, "refusal": ledger.refusal,
+    }
+
+
+def _restore(state: dict, budget, lines, ledger) -> None:
+    from cftuv_envelope import exact_sqrt_sum as exact
+
+    for name, value in zip(ARTICLES, state["articles"]):
+        setattr(budget, name, value)
+    exact._KNOWN_PRIMES[:] = state["primes"]
+    exact._KNOWN_PRIME_SET.clear()
+    exact._KNOWN_PRIME_SET.update(state["prime_set"])
+    for table, key in ((exact._FACTORIZATION_MEMO, "factorization"), (exact._SQUAREFREE_MEMO, "squarefree"), (exact._PRIME_SUPPORT_MEMO, "support")):
+        table.clear()
+        table.update(state[key])
+    exact.SIGN_COUNTS.clear()
+    exact.SIGN_COUNTS.update(state["signs"])
+    for name, value in zip(ARTICLES, state["unbudgeted"]):
+        setattr(exact.UNBUDGETED_WORK, name, value)
+    lines[:] = state["lines"]
+    for mine, key in ((ledger.native, "native"), (ledger.python, "python")):
+        mine.clear()
+        mine.update(state[key])
+    ledger.fallbacks.clear()
+    ledger.fallbacks.update({key: list(slot) for key, slot in state["fallbacks"].items()})
+    ledger.refusal = state["refusal"]
+
+
+def _outcome(call) -> tuple:
+    try:
+        return ("ok", canon(call()))
+    except BaseException as error:  # noqa: BLE001 - the exception is the outcome
+        return ("raised", type(error).__name__, str(error))
+
+
+def _at_first_tail(monkeypatch, body):
+    """`body(real _tail, its arguments)` at the first fused tail of the first host case (one step, the drag certificate on), from the state the step reached; the
+    body leaves that state as it found it and the step goes on."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import domain
+    from cftuv_envelope.materialize.admit import materialization_request
+    from cftuv_envelope.materialize.clip_memo import memo_disabled
+    from cftuv_envelope.materialize.step import step_domain
+
+    real, found = domain._tail, []
+
+    def tail(*arguments):
+        setting = arguments[2]
+        if not found and setting[2] and setting[4] is None:
+            found.append(body(real, *arguments))
+        return real(*arguments)
+
+    monkeypatch.setattr(domain, "_tail", tail)
+    prepare, laws, alpha = _first_host_case()[0]
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE"):
+        prepared = prepare()
+    text = str(prepared.requested_alpha.value) if alpha is None else alpha
+    with memo_disabled(), backend.use_backend("PYTHON", materialize_backend="NATIVE"):
+        step_domain(prepared, text, request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1"), near_planar_lift_law=laws[0], decal_topology_law=laws[1], parametric=True)
+    monkeypatch.setattr(domain, "_tail", real)
+    assert found, "the case has no fused tail"
+    return found[0]
+
+
+@needs_native
+def test_an_input_the_assembly_raises_on_leaves_the_state_the_stages_leave(approved, monkeypatch):
+    """SHAPED_TAIL_RAISES_AS_STAGED_V1 (Fable's `probe_order.py`): the edge faces and the diagnostics are read by the assembly, after the three stages before it.
+    When they raise, the fused tail raises the same exception and leaves the budget, the memory, the sign counts and the ledger as the stages leave them: the
+    edge faces are a named decline before any attempt (the stages raise at their point), the diagnostics are read after the native call applied its effects
+    (the three stages' W1 calls are noted)."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import domain
+
+    def body(real, clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+        ledger = backend._SCOPE.get()
+        start, found = _state(budget, lines, ledger), {}
+        for case in ("edge faces", "diagnostics"):
+
+            def boom(*_arguments, case=case):
+                raise KeyError(f"no {case}")
+
+            with monkeypatch.context() as patch:
+                if case == "edge faces":
+                    patch.setattr(domain, "_edge_faces", boom)
+                read = boom if case == "diagnostics" else diagnostics
+                for path, call in (("staged", lambda: domain._staged_tail(clock, budget, setting[:5], mesh, frame, straight, lines, source_loci, read)),
+                                   ("fused", lambda: real(clock, budget, setting, mesh, frame, straight, lines, source_loci, read))):
+                    _restore(start, budget, lines, ledger)
+                    answer = _outcome(call)
+                    state = _state(budget, lines, ledger)
+                    traces = {key[0]: state["fallbacks"].pop(key) for key in list(state["fallbacks"]) if key[1] == backend.SHAPED_TAIL}
+                    found[case, path] = (answer, state, traces, state["native"].get(backend.MATERIALIZE_W1, 0) - start["native"].get(backend.MATERIALIZE_W1, 0))
+        _restore(start, budget, lines, ledger)
+        return found
+
+    found = _at_first_tail(monkeypatch, body)
+    for case in ("edge faces", "diagnostics"):
+        staged, fused = found[case, "staged"], found[case, "fused"]
+        assert staged[0] == fused[0] == ("raised", "KeyError", f"'no {case}'"), (staged[0], fused[0])
+        assert staged[1] == fused[1] and staged[3] == fused[3] == 3, case
+        assert not staged[2]
+    assert list(found["edge faces", "fused"][2]) == ["NATIVE_PORT_UNSUPPORTED"] and not found["diagnostics", "fused"][2]
+
+
 @needs_native
 def test_a_tail_the_port_does_not_carry_is_declined_by_name_and_the_stages_answer(approved, monkeypatch):
     """A vertex key UTF-8 cannot encode, renamed in every table of the source: the port declines by name before anything moved (`materialize_hot.rs::utf8`),
