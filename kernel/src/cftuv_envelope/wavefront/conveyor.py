@@ -103,7 +103,7 @@ from ..reference.boundary import (
 )
 from ..reference.angular import angular_support_data, seal_angular_support_cache
 from ..reference.common import GeometryContext, ReferenceGeometryError
-from ..reference.compile import compile_reference_envelopes
+from ..reference.compile import compile_reference_envelopes, settled_geometry_payload
 from ..reference.contracts import ReferenceOutcome
 from ..reference.metric import _DensityExactMemo
 from ..reference.evaluation_geometry import (
@@ -126,7 +126,6 @@ from ..reference.raw_coverage import (
     spec_effective_alpha,
 )
 from ..reference.strip import strip_envelope_instance_id
-from ..reference.validation import validate_reference_geometry_payload
 from ..robust.grid import GridSpecV1
 from .. import backend
 from ..domain_preparation import resident_strip_names, resolved_strip_names, with_native_preparation
@@ -1534,7 +1533,7 @@ def _prepare_inputs(snapshot, request, patch_domain_id, clock: _Clock, snapshot_
         )
 
     started = time.perf_counter()
-    frame, payload_diagnostics = validate_reference_geometry_payload(
+    frame, payload_diagnostics = settled_geometry_payload(
         compilation.analysis_snapshot,
         compilation.plan_key.patch_domain_id,
         density_bounded=(

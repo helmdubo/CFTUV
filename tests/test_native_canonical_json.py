@@ -177,6 +177,65 @@ def test_the_decimal_precision_is_the_callers_context(approved):
         cftuv_native.canonical_json_bytes(value)
 
 
+class Shown(decimal.Decimal):
+    def __str__(self):
+        return "shown otherwise"
+
+
+@needs_native
+def test_a_context_that_is_not_the_default_and_a_decimal_subclass_are_declined_by_name(approved):
+    """CANONICAL_DECIMAL_DEFAULT_CONTEXT_V1 (Fable review of PREPARE-4, H7): `normalize` may clamp, overflow or trap under exponent limits, a clamp
+    or traps that are not the defaults, and a subclass may print itself otherwise; the port answers only the default context and the Decimal type."""
+
+    values = (decimal.Decimal("1.5E+20"), decimal.Decimal("-0.00012"), decimal.Decimal("1E-7"))
+    changes = (
+        {"Emax": 10}, {"Emin": -5}, {"clamp": 1}, {"traps": [decimal.InvalidOperation]},
+        {"traps": [decimal.DivisionByZero, decimal.InvalidOperation, decimal.Overflow, decimal.Inexact]},
+    )
+    for change in changes:
+        with decimal.localcontext(**change):
+            with pytest.raises(cftuv_native.NATIVE_REFUSALS, match="DECIMAL_CONTEXT_NOT_DEFAULT"):
+                cftuv_native.canonical_json_bytes(values)
+    with decimal.localcontext(prec=40):  # the precision is the caller's and goes to the Rust side
+        assert _same(values) == "answered"
+    with pytest.raises(cftuv_native.NATIVE_REFUSALS, match="a Decimal subclass"):
+        cftuv_native.canonical_json_bytes((Shown("1.5"),))
+    from cftuv_envelope.codec import canonical_json_bytes
+
+    assert canonical_json_bytes(Shown("1.5")) == b'"1.5"'  # the oracle normalizes it as a Decimal; the port leaves it to the oracle
+
+
+@needs_native
+def test_a_reimported_kernel_is_bound_again_before_the_next_call(approved):
+    """MATERIALIZE_HOT_REBIND_V1 (Fable review of PREPARE-4, H1): the kernel package imported again in the same process gives new classes under
+    the same names; the next call binds them, so ids and records of the new kernel are written as the new codec writes them, and the old
+    kernel, restored, is bound again in its turn."""
+
+    import importlib
+
+    def kernel_names():
+        return [name for name in sys.modules if name == "cftuv_envelope" or name.startswith("cftuv_envelope.")]
+
+    from cftuv_envelope.ids import VertexKey
+
+    assert _same(VertexKey("node:0")) == "answered"
+    saved = {name: sys.modules[name] for name in kernel_names()}
+    try:
+        for name in saved:
+            del sys.modules[name]
+        ids = importlib.import_module("cftuv_envelope.ids")
+        numeric = importlib.import_module("cftuv_envelope.numeric")
+        codec = importlib.import_module("cftuv_envelope.codec")
+        assert ids is not saved["cftuv_envelope.ids"] and ids.VertexKey is not VertexKey
+        values = (ids.VertexKey("node:1"), frozenset({ids.LineageId("a")}), numeric.LocalCoordinateV1(decimal.Decimal(1) / 7))
+        assert cftuv_native.canonical_json_bytes(values) == codec.canonical_json_bytes(values)
+    finally:
+        for name in kernel_names():
+            del sys.modules[name]
+        sys.modules.update(saved)
+    assert _same((VertexKey("node:2"),)) == "answered"
+
+
 @needs_native
 def test_random_floats_are_written_as_repr_writes_them(approved):
     rng = random.Random(20261020)

@@ -163,6 +163,53 @@ def _is_explicit_density(compilation) -> bool:
     )
 
 
+def settled_geometry_certificates(snapshot, patch_domain_id, *, density_bounded: bool, density_exact_memo=None):
+    """`validate_reference_geometry_certificates` of one transaction, computed once (GEOMETRY_PAYLOAD_SETTLED_V1).
+
+    The plan and the payload (below) read this one answer, whatever it is: an empty answer and a refusal diagnostic are kept alike, a refusal
+    raised as an exception is not kept. The validator is this module's name at the call, so a patched name is the one that runs; without the
+    memory the call is the validator itself.
+    """
+
+    from .common import settled_result
+
+    return settled_result(
+        density_exact_memo,
+        "geometry-certificates",
+        (snapshot, patch_domain_id, density_bounded),
+        lambda: validate_reference_geometry_certificates(
+            snapshot, patch_domain_id, density_bounded=density_bounded, density_exact_memo=density_exact_memo,
+        ),
+    )
+
+
+def settled_geometry_payload(snapshot, patch_domain_id, *, density_bounded: bool, density_exact_memo=None):
+    """`validate_reference_geometry_payload` of one transaction, computed once (GEOMETRY_PAYLOAD_SETTLED_V1).
+
+    The validator is a pure function of the snapshot, the domain and the angle authority, and one preparation asked it four times on the
+    same three objects (the evaluation geometry, its seal, the Density attachment, the frame of the conveyor). The transaction memory
+    (`settled_result`) keeps the answer by the identity of the three and holds them; a refusal (an exception) is not kept. Under the memory
+    the payload's own certificate check is the transaction's settled answer (`settled_geometry_certificates`); without the memory the call is
+    the validator itself, as before. The validator is this module's name at the call, so a patched name is the one that runs.
+    """
+
+    from .common import settled_result
+
+    if density_exact_memo is None:
+        return validate_reference_geometry_payload(snapshot, patch_domain_id, density_bounded=density_bounded, density_exact_memo=None)
+    return settled_result(
+        density_exact_memo,
+        "geometry-payload",
+        (snapshot, patch_domain_id, density_bounded),
+        lambda: validate_reference_geometry_payload(
+            snapshot, patch_domain_id, density_bounded=density_bounded, density_exact_memo=density_exact_memo,
+            certificates=lambda: settled_geometry_certificates(
+                snapshot, patch_domain_id, density_bounded=density_bounded, density_exact_memo=density_exact_memo,
+            ),
+        ),
+    )
+
+
 def _exact_ratio(numerator: int, denominator: int) -> ExactRatioV1:
     value = Fraction(numerator, denominator)
     return ExactRatioV1(value.numerator, value.denominator)
@@ -565,7 +612,7 @@ def _attach_direction_bindings_legacy_v1(
         is not SurfacePayloadMode.FULL_HOST_SURFACE
     ):
         return compilation, None
-    frame, diagnostics = validate_reference_geometry_payload(
+    frame, diagnostics = settled_geometry_payload(
         compilation.analysis_snapshot,
         compilation.plan_key.patch_domain_id,
         density_bounded=_is_explicit_density(compilation),
@@ -1091,7 +1138,7 @@ def _attach_evaluation_geometry(
         is not SurfacePayloadMode.FULL_HOST_SURFACE
     ):
         return compilation
-    frame, diagnostics = validate_reference_geometry_payload(
+    frame, diagnostics = settled_geometry_payload(
         compilation.analysis_snapshot,
         compilation.plan_key.patch_domain_id,
         density_bounded=_is_explicit_density(compilation),
@@ -1143,7 +1190,7 @@ def _seal_evaluation_geometry_authority(
     binding = compilation.evaluation_geometry_binding
     if binding is None:
         return compilation
-    frame, diagnostics = validate_reference_geometry_payload(
+    frame, diagnostics = settled_geometry_payload(
         compilation.analysis_snapshot,
         compilation.plan_key.patch_domain_id,
         density_bounded=_is_explicit_density(compilation),
@@ -1434,7 +1481,7 @@ def compile_reference_envelopes(
             return selection
         domain, selected_uses = selection
         patch_domain_id = domain.patch_domain_id
-    geometry_diagnostics = validate_reference_geometry_certificates(
+    geometry_diagnostics = settled_geometry_certificates(
         snapshot,
         patch_domain_id,
         density_bounded=(

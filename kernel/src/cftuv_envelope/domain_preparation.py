@@ -304,9 +304,61 @@ def production_step(prepared, alpha_text, **options):
         return step_domain(prepared, alpha_text, **options)
 
 
+#: PARTITION_RECOVERY_NATIVE_V1: how the bytes of each recovery record were encoded, per process: `"native"`, or the NAME of the reason the
+#: wheel's encoder yielded and `codec.canonical_json_bytes` encoded them (the exception type and its text before the first `:` after the operation's
+#: prefix: the declined value is not in the name), at most `RECOVERY_ENCODING_NAMES` names, the rest counted under `OTHER`.
+RECOVERY_ENCODINGS: dict = {}
+RECOVERY_ENCODING_NAMES = 32
+
+
+def recovery_bytes(module, record):
+    """`codec.canonical_json_bytes(record)` of a recovery record (PARTITION_RECOVERY_NATIVE_V1).
+
+    The wheel's canonical encoder (`canonical_json.rs`, the port of `codec.canonical_json_bytes` whose source the W1 pin holds) writes the same
+    bytes or yields by name before anything changed, and then the oracle writes them (or raises what it raises); a wheel without the encoder
+    takes the oracle.
+    """
+
+    from .backend import _is_native_defect
+
+    encode = getattr(module, "canonical_json_bytes", None)
+    if encode is not None:
+        try:
+            found = encode(record)
+        except Exception as exc:  # noqa: BLE001 - a refusal or a defect of the port (nothing changed): the oracle encodes; anything else goes as is
+            if not isinstance(exc, module.NATIVE_REFUSALS) and not _is_native_defect(exc):
+                raise
+            text = str(exc).removeprefix("canonical_json_bytes: ")
+            reason = f"{type(exc).__name__}: {text.split(':', 1)[0]}"[:120]
+        else:
+            RECOVERY_ENCODINGS["native"] = RECOVERY_ENCODINGS.get("native", 0) + 1
+            return found
+    else:
+        reason = "WHEEL_HAS_NO_CANONICAL_ENCODER"
+    if reason not in RECOVERY_ENCODINGS and len(RECOVERY_ENCODINGS) >= RECOVERY_ENCODING_NAMES:
+        reason = "OTHER"
+    RECOVERY_ENCODINGS[reason] = RECOVERY_ENCODINGS.get(reason, 0) + 1
+    from .codec import canonical_json_bytes
+
+    return canonical_json_bytes(record)
+
+
+def recovery_records(module, snapshot, request):
+    """`(AnalysisSnapshotCodecV1.dumps(snapshot), DecalRequestCodecV1.dumps(request))`, raising what those raised in the order they raised it: the
+    snapshot's type check and its bytes, then the request's (`canonical_record`, then `recovery_bytes`)."""
+
+    from .codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1
+
+    snapshot = recovery_bytes(module, AnalysisSnapshotCodecV1.canonical_record(snapshot))
+    return snapshot, recovery_bytes(module, DecalRequestCodecV1.canonical_record(request))
+
+
 def bind_partitions(ledger, module, owner, regions, snapshot, request):
+    """`module.bind_domain_partitions` of the records `snapshot` and `request` (their recovery bytes: `recovery_records`)."""
+
     from .backend import BackendOutcomeV1, DOMAIN_TOPOLOGY, NativeDomainRefused, _port_outcome
 
+    snapshot, request = recovery_records(module, snapshot, request)
     try:
         return module.bind_domain_partitions(owner, regions, snapshot, request)
     except module.NATIVE_REFUSALS as exc:
