@@ -826,6 +826,25 @@ def test_the_button_writes_the_same_mesh_without_the_receipt_digest(fake_bpy, ro
     writes = [node for node in ast.walk(operator) if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "write_decal_object"]
     assert writes and all(any(item.arg == "digest" and getattr(item.value, "value", None) is False for item in node.keywords) for node in writes)
 
+
+def test_no_probe_compares_the_receipt_digest_the_button_leaves_empty():
+    """MESH_DIGEST_OFF_BUTTON_V1: отпечаток меша кнопки зонды считают сами (`mesh_content_digest` меша в Blender); пустой `receipt.mesh_digest` не сравнивается и не пишется как ответ."""
+
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    readers = [
+        f"{path.relative_to(root)}:{node.lineno}"
+        for folder in ("tools", "artifacts")
+        for path in (root / folder).rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and node.attr == "mesh_digest" and isinstance(node.value, ast.Name) and node.value.id == "receipt"
+    ]
+    assert readers == []
+    compare = ast.parse((root / "artifacts" / "production_sweep" / "compare_probe.py").read_text(encoding="utf-8"))
+    keys = next(node.value for node in compare.body if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "ANSWER_RECEIPT_KEYS")
+    assert "mesh_digest" not in ast.literal_eval(keys)
+
 def test_a_rebuild_is_idempotent_one_object_one_mesh_one_material(fake_bpy, row_results):
     source = _source(fake_bpy)
     first = write_decal_object(source, row_results, offset=0.02, material_name="M")
