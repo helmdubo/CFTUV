@@ -18,6 +18,7 @@ mod region_bridge;
 mod region_faces;
 mod saved_skeleton;
 mod effective_alpha;
+mod event_table;
 mod embedding;
 mod frame;
 mod graph_pack;
@@ -993,6 +994,16 @@ impl Session {
         })
     }
 
+    /// `materialize.interval._build_table` (EVENT_TABLE_NATIVE_V1, see `event_table.rs`): `(0, number of the reference's refusal)`,
+    /// `(1, (lo, hi, running_hi, vertex_events, clip_events, arrival_lo, arrival_hi, arrival_running_hi))`, or `(2, why the port declined)`.
+    fn hot_event_table<'py>(&mut self, py: Python<'py>, regions: &Bound<'py, PyAny>, triangles: &Bound<'py, PyAny>, scale: &Bound<'py, PyAny>) -> PyResult<(u8, Bound<'py, PyAny>)> {
+        Ok(match event_table::event_table(&mut self.coverage, py, regions, triangles, scale) {
+            Ok(event_table::Answer::Refused(reason)) => (0, (reason as u8).into_pyobject(py)?.into_any()),
+            Ok(event_table::Answer::Table(arrays)) => (1, arrays.into_any()),
+            Err(why) => (2, PyString::new(py, &why).into_any()),
+        })
+    }
+
     /// Tables the W1 side keeps converted.
     fn w1_cache(&self) -> usize {
         self.w1.cache_size()
@@ -1163,6 +1174,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("SHAPED_TAIL_SCHEMA", 1)?;
     // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
     module.add("FACT_SLOPES_SCHEMA", 1)?;
+    module.add("EVENT_TABLE_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

@@ -92,6 +92,8 @@ __all__ = (
     "shaped_tail",
     "FACT_SLOPES_SCHEMA",
     "fact_slopes",
+    "EVENT_TABLE_SCHEMA",
+    "event_table",
     "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
@@ -216,6 +218,8 @@ STRAIGHT_UV_SCHEMA = getattr(_core, "STRAIGHT_UV_SCHEMA", 0)
 SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
+# EVENT_TABLE_NATIVE_V1: `Session.hot_event_table`; an older wheel answers 0 and `interval._build_table` is the reference by rule.
+EVENT_TABLE_SCHEMA = getattr(_core, "EVENT_TABLE_SCHEMA", 0)
 # STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
 STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
@@ -779,6 +783,13 @@ def fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots):
     """`(parametric._fact_slopes_of(...), its _fact_floats)` (FACT_SLOPES_NATIVE_V1, see `materialize_hot_op.fact_slopes`): no state, a refusal of the port changes nothing."""
 
     return materialize_hot_op.fact_slopes(default_mirror(), frame_faces, cycles, layout, key_slope, rungs, roots)
+
+
+def event_table(prepared, triangles, scale):
+    """`materialize.interval._build_table(prepared, triangles, scale)` (EVENT_TABLE_NATIVE_V1, see `materialize_hot_op.event_table`): no state but the partitions
+    the coverage keeps converted, a refusal of the port changes nothing."""
+
+    return materialize_hot_op.event_table(default_mirror(), prepared, triangles, scale)
 
 
 def surface_vertex_facts(plane, items, floats):

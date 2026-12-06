@@ -255,6 +255,18 @@ impl Host {
         self.records.clear();
     }
 
+    /// EVENT_TABLE_NATIVE_V1: the native faces of an EXACT `FacePartitionV1`, the one `coverage_at` keeps converted by identity (converted
+    /// here only when the session has not seen the object).
+    pub(crate) fn partition_core(&mut self, py: Python<'_>, partition: &Bound<'_, PyAny>) -> PyResult<Arc<Partition>> {
+        let (index, _converted) = self.prepare(py, partition, None)?;
+        Ok(Arc::clone(&self.prepared[index].core))
+    }
+
+    /// The conversions of the bound classes.
+    pub(crate) fn pool(&self) -> PyResult<&Pool> {
+        Ok(&self.classes()?.pool)
+    }
+
     // ---- the two refusals --------------------------------------------------------------------------------------
 
     /// `CoverageV1(PARTITION_IS_NOT_EXACT / ALPHA_IS_NEGATIVE, alpha, (), zero, polygon_doubled_area, detail)`.

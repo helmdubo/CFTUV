@@ -28,6 +28,8 @@ every input it does not carry; the dispatcher then runs the oracle on the same s
   (SHAPED_TAIL_NATIVE_V1): the pass, `map_straight_uv`, the frozen pass and the records of the batch in ONE call (`shaped_tail.rs`), the tables handed from stage to
   stage in native form; the two prices are replayed (or settled) in the staged order, the batch is built here as `assemble_batch` builds it. What it mirrors past
   the pinned files and `SHAPE_FUNCTIONS` is `TAIL_FUNCTIONS`, checked by its own verdict (a moved one stales only the fused tail: the stages still answer).
+* `event_table(mirror, prepared, triangles, scale)`: `interval._build_table` (EVENT_TABLE_NATIVE_V1, `event_table.rs`), the alpha events of a preparation float for
+  float over the partitions `coverage_at` keeps converted; what it mirrors is `EVENT_TABLE_FUNCTIONS`, checked by its own verdict (no budget, no memory).
 
 What the shim reads LIVE: the chord budget (`silhouette.CHORD_BUDGET`), the copy mark of a cut vertex (`audit.CUT_RIGHT_COPY_MARK`), the classes the result is built from.
 
@@ -146,6 +148,42 @@ TAIL_DECLINES: dict = {}
 #: How many distinct texts `TAIL_DECLINES` keeps (the rest are counted under `(other)`).
 TAIL_DECLINE_TEXTS = 32
 
+#: `(module, function, digest)`: what the event table (EVENT_TABLE_NATIVE_V1, `cftuv_core::event_table`) mirrors past the pinned files (`float_filter.py`,
+#: `_cpython311.py` and `exact_sqrt_sum.py` are pinned whole): `interval._build_table` whole and every function it calls - the outward interval arithmetic,
+#: the source lines and corners, the grids and their sorted queries, the clip and band events, the sort, and the two dataclasses it builds by position
+#: (`_Line`, `EventTableV1`: a class read is a `definition` in a reader's digest, so a class is its own entry). The digest is `pin.mirrored_digest`
+#: (MIRRORED_READS_V1), checked by `event_table_verdict`.
+EVENT_TABLE_FUNCTIONS = (
+    ("materialize/interval.py", "_sorted_arrays", "da864810bbee70b36e97a0e84f68caf54398a66a48f34b4bbf30fc2ba92598e6"),
+    ("materialize/interval.py", "_build_table", "3d8adbd2b3fc5844674a028bf721ece436356c58159515936e34b8d323e9bfd4"),
+    ("materialize/interval.py", "_grid_step", "8b91ede739c5d07df5f61e3f0fd1dc17091525c4c2dfbc45cb050801da105061"),
+    ("materialize/interval.py", "_clip_events", "94a4f4b28a80342b08f1f72994dda1b901eae700682ba59c3db29371bf232ad9"),
+    ("materialize/interval.py", "_band_events", "17249e07483237dda0e7c3b11ae549af7e9fe53f550d92801d828e05e26aefc6"),
+    ("materialize/interval.py", "_arrival", "d3ccaec98af8d4b52334293bdf3a4864f8f5880e344bb72adc080d685cec841a"),
+    ("materialize/interval.py", "_source_geometry", "430919a366ae8356fe229354677f8929a951ca77dcfd7b478ffdd4856768b56e"),
+    ("materialize/interval.py", "_Grid.__init__", "636b163c765b8a9eb25971a7f120482f1c9b0eeba3f12f1ef5468ffd1854ea47"),
+    ("materialize/interval.py", "_Grid.query", "89627e8a3ba113535173779fba68e5ab7d5b5dd232d4feb79279758c3d3f5075"),
+    ("materialize/interval.py", "_search_box", "3b420ff87e20c09c7ea1dbb3837a85bfc52436be5609ddeb2dbe4cd90b7580a4"),
+    ("materialize/interval.py", "_down", "08eddf4b6690446b256663ef8218060664ad6abce0f0ea660b8ba4a73ae92641"),
+    ("materialize/interval.py", "_up", "1ab42a49070f8afdd254772232ab5a0b0fd38c626c5da729ff30f164429d27a5"),
+    ("materialize/interval.py", "_add", "63341151a075ae6810d1cf0089e2042f17b18fec8017c1d2d51f0dddf2f503cb"),
+    ("materialize/interval.py", "_sub", "993b68bba333a8151b65ac0cc46032c2f9b9f88796f4a8bd63361532e2a0015f"),
+    ("materialize/interval.py", "_mul", "c619ab4b3ac4e13beaaa80e73b82eb2efd1af757421e6df591889ba724aa0bb6"),
+    ("materialize/interval.py", "_div", "90fa8cf3c579289956b8f0da14030fb9c873be6cd70fda517a32def781cbd407"),
+    ("materialize/interval.py", "_const", "f31f97b5d1713a071c59061489e1d7c7c9b5e7cd3cf622b83bb07ef1d6796d7d"),
+    ("materialize/interval.py", "_excludes_zero", "c40b729b308429ac576121a938e38b3ff7d95793a5fc5f5ff71eba688ffcc6fd"),
+    ("materialize/interval.py", "_sqrt_interval", "703ca4aa183c2af21fb6257f444404f2db54d670d277e673a5809b2cd8a26cb7"),
+    ("materialize/interval.py", "_coordinate", "ad4bd7aab9237b8b3df3c2dff322a6fbeed2c71525300749fb064977e90626b6"),
+    ("materialize/interval.py", "_Line", "f477a1ac0931264669095af36c446ec3608d6dbdc8f5a24facf2d51ff2d2cf4c"),
+    ("materialize/interval.py", "EventTableV1", "5f1f3bb9260a8d8eaa99a55a432ae60ac266765f117d49a905e70727cf4cd13a"),
+)
+
+#: The verdict key of the event table in `pin._VERDICTS`.
+EVENT_TABLE_OPERATION = "materialize_hot.event_table"
+
+#: Why the event table declined, by the text of the refusal (a measuring aid; the reference answered each of them).
+EVENT_TABLE_DECLINES: dict = {}
+
 #: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.
 ASSEMBLE_CLASSES = (
     ("ids", "SourceFaceId"), ("ids", "PhysicalEdgeId"), ("ids", "ChainUseId"), ("ids", "LineageId"), ("ids", "VertexKey"), ("ids", "SemanticLocationId"), ("ids", "GeometryFaceId"),
@@ -172,6 +210,7 @@ def refresh() -> None:
 
     pin._VERDICTS.pop(OPERATION, None)
     pin._VERDICTS.pop(TAIL_OPERATION, None)
+    pin._VERDICTS.pop(EVENT_TABLE_OPERATION, None)
 
 
 def tail_verdict() -> tuple:
@@ -189,6 +228,24 @@ def tail_verdict() -> tuple:
                 stale.append(f"{file}:{name}")
         found = ("stale", tuple(stale)) if stale else ("available",)
         pin._VERDICTS[TAIL_OPERATION] = found
+    return found
+
+
+def event_table_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of `EVENT_TABLE_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
+
+    found = pin._VERDICTS.get(EVENT_TABLE_OPERATION)
+    if found is None:
+        stale = []
+        for file, name, wanted in EVENT_TABLE_FUNCTIONS:
+            try:
+                live = source_digest(_function(file, name))
+            except (AttributeError, ImportError, OSError, TypeError):
+                live = None
+            if live != wanted:
+                stale.append(f"{file}:{name}")
+        found = ("stale", tuple(stale)) if stale else ("available",)
+        pin._VERDICTS[EVENT_TABLE_OPERATION] = found
     return found
 
 
@@ -700,6 +757,33 @@ def fact_slopes(mirror, frame_faces, cycles, layout, key_slope, rungs, roots):
     if status == 1:
         raise parametric._identity_refusal(*found)
     return found
+
+
+def event_table(mirror, prepared, triangles, scale):
+    """`interval._build_table(prepared, triangles, scale)` (EVENT_TABLE_NATIVE_V1, `event_table.rs`): the same `EventTableV1` float for float, a refusal of the
+    reference by its reason. The faces are the partitions `coverage_at` keeps converted (by identity). A moved reference (`EVENT_TABLE_FUNCTIONS`) is
+    `NativePortStale`; an input the port does not carry, or a place where the reference raises, is `NativePortUnsupported` (nothing applied) and the reference
+    answers."""
+
+    _begin(mirror)
+    found = event_table_verdict()
+    if found[0] == "stale":
+        raise pin.NativePortStale("the native event table was compared with another version of the reference; changed since the pin: " + ", ".join(found[1]))
+    if not mirror._coverage_bound:
+        mirror._bind_coverage()
+    from cftuv_envelope.materialize import interval
+
+    status, answer = mirror._session.hot_event_table(prepared.regions, triangles, scale)
+    if status == 2:
+        text = str(answer)[:200]
+        text = text if text in EVENT_TABLE_DECLINES or len(EVENT_TABLE_DECLINES) < TAIL_DECLINE_TEXTS else "(other)"
+        EVENT_TABLE_DECLINES[text] = EVENT_TABLE_DECLINES.get(text, 0) + 1
+        raise pin.NativePortUnsupported(f"event_table: {answer}")
+    if status == 0:
+        reason = (interval.REASON_PARTITION, interval.REASON_LINES, interval.REASON_FACE, interval.REASON_PAIRS)[answer]
+        return interval.EventTableV1((), (), (), 0, 0, reason)
+    lo, hi, running, vertex_events, clip_events, arrival_lo, arrival_hi, arrival_running = answer
+    return interval.EventTableV1(lo, hi, running, vertex_events, clip_events, "", arrival_lo, arrival_hi, arrival_running)
 
 
 def surface_vertex_facts(mirror, plane, items, floats):

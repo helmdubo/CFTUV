@@ -2298,6 +2298,8 @@ MIRRORED_FUNCTION_TABLES = (
     ("materialize_w1_op.py", "SHAPE_FUNCTIONS"),
     # SHAPED_TAIL_NATIVE_V1: the staged tail of `_assemble` the fused call replaces whole; a moved one would quietly hand every step back to the stages
     ("materialize_hot_op.py", "TAIL_FUNCTIONS"),
+    # EVENT_TABLE_NATIVE_V1: `interval._build_table` and what it calls; a moved one would quietly hand every table back to the reference
+    ("materialize_hot_op.py", "EVENT_TABLE_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
 )
 
