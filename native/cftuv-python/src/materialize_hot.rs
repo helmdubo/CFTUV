@@ -76,7 +76,7 @@ pub(crate) struct Classes {
     x: Py<PyString>,
     y: Py<PyString>,
     z: Py<PyString>,
-    insort: Py<PyAny>,
+    pub(crate) insort: Py<PyAny>,
 }
 
 #[derive(Default)]
@@ -284,7 +284,22 @@ pub(crate) fn read_fact_table<'a, 'py>(py: Python<'py>, pool: &Pool, value: &Bou
     Ok(facts)
 }
 
-fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SilhouetteArgs<'_, 'py>, keys: &mut Keys<'a, 'py>) -> Read<SilInput> {
+/// What the fused tail keeps of the pass's input (SHAPED_TAIL_NATIVE_V1): the positions and the facts in the order of their dicts with their objects, and
+/// whether every contour item is a `(key, point)` pair (what the assembly unpacks).
+pub(crate) struct Kept<'py> {
+    pub(crate) positions: Vec<(Key, Bound<'py, PyAny>)>,
+    pub(crate) fact_order: Vec<(u32, Key)>,
+    pub(crate) fact_objects: HashMap<(u32, Key), Bound<'py, PyTuple>, FxBuild>,
+    pub(crate) cycle_pairs: bool,
+}
+
+impl Kept<'_> {
+    pub(crate) fn new() -> Self {
+        Kept { positions: Vec::new(), fact_order: Vec::new(), fact_objects: HashMap::default(), cycle_pairs: true }
+    }
+}
+
+pub(crate) fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SilhouetteArgs<'_, 'py>, keys: &mut Keys<'a, 'py>, mut kept: Option<&mut Kept<'py>>) -> Read<SilInput> {
     let pool = &classes.pool;
     let mut polygons = Vec::new();
     for face in sequence(args.polygons, "polygons")? {
@@ -308,6 +323,11 @@ fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args: &Silhouett
             if item.is_empty() {
                 return unsupported("a cycle item is empty");
             }
+            if item.len() != 2 {
+                if let Some(kept) = kept.as_deref_mut() {
+                    kept.cycle_pairs = false;
+                }
+            }
             found.push(keys.key(py, &item.get_item(0)?)?);
         }
         cycles.push(found);
@@ -327,14 +347,38 @@ fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args: &Silhouett
     }
     let mut position_rows = Vec::new();
     for (key, value) in exact_dict(args.positions, "positions")?.iter() {
-        position_rows.push((keys.key(py, &key)?, position_of(classes, &value)?));
+        let key = keys.key(py, &key)?;
+        position_rows.push((key, position_of(classes, &value)?));
+        if let Some(kept) = kept.as_deref_mut() {
+            kept.positions.push((key, value));
+        }
     }
     let mut point_rows = Vec::new();
     for (key, value) in exact_dict(args.points, "points")?.iter() {
         point_rows.push((keys.key(py, &key)?, pair_of(pool, &value, "a chart point")?));
     }
     let (physical, uv, freeze_geometry) = split_uv_facts(args.facts)?;
-    let facts = read_fact_table(py, pool, &physical, keys)?;
+    let facts = match kept {
+        None => read_fact_table(py, pool, &physical, keys)?,
+        Some(kept) => {
+            let mut facts = HashMap::default();
+            for (slot, value) in exact_dict(&physical, "facts")?.iter() {
+                let parts = sequence(&slot, "a fact slot")?;
+                if parts.len() != 2 {
+                    return unsupported("a fact slot is not (region, key)");
+                }
+                let region = small_int(&parts[0], "a fact region")?;
+                let key = keys.key(py, &parts[1])?;
+                facts.insert((region, key), pair_of(pool, &value, "a fact")?);
+                let Ok(object) = value.cast_exact::<PyTuple>().cloned() else {
+                    return unsupported("a fact is not a tuple");
+                };
+                kept.fact_order.push((region, key));
+                kept.fact_objects.insert((region, key), object);
+            }
+            facts
+        }
+    };
     let uv_facts = uv.as_ref().map(|value| read_fact_table(py, pool, value, keys)).transpose()?;
     let Ok(free_set) = args.free.cast_exact::<PyFrozenSet>() else {
         return unsupported("free is not a frozenset");
@@ -571,7 +615,7 @@ impl Host {
         let started = Instant::now();
         let classes = self.classes()?;
         let mut keys = Keys::new();
-        let input = match read_silhouette(py, classes, args, &mut keys) {
+        let input = match read_silhouette(py, classes, args, &mut keys, None) {
             Ok(input) => input,
             Err(Fail::Py(error)) => return Err(error),
             Err(Fail::Unsupported(text)) => return unsupported_answer(py, &text, given),
@@ -753,7 +797,7 @@ impl Host {
         let classes = self.classes()?;
         let mut keys = Keys::new();
         let read = (|| -> Read<(SilInput, SilOutput)> {
-            let input = read_silhouette(py, classes, args, &mut keys)?;
+            let input = read_silhouette(py, classes, args, &mut keys, None)?;
             let items = sequence(result, "the result")?;
             if items.len() != 9 {
                 return unsupported("the result is not nine items");

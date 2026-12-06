@@ -39,6 +39,7 @@ mod domain_view;
 mod preview_model;
 mod splice;
 mod straight_uv;
+mod shaped_tail;
 mod fact_slopes;
 mod unfold;
 mod view;
@@ -582,6 +583,58 @@ impl Session {
         outcome
     }
 
+    /// SHAPED_TAIL_NATIVE_V1 (see `shaped_tail.rs`): the silhouette pass, `map_straight_uv`, the frozen pass and the records of `assemble_batch` in one call, the
+    /// answer of `hot_silhouette` with the articles of both passes and their kinds. Any error resets the session, and so does a status that is a refusal of the port.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_shaped_tail<'py>(
+        &mut self,
+        py: Python<'py>,
+        polygons: &Bound<'py, PyAny>,
+        cycles: &Bound<'py, PyAny>,
+        vertex_cycles: &Bound<'py, PyAny>,
+        positions: &Bound<'py, PyAny>,
+        points: &Bound<'py, PyAny>,
+        facts: &Bound<'py, PyAny>,
+        regions: &Bound<'py, PyAny>,
+        cut_pairs: &Bound<'py, PyAny>,
+        mark: &str,
+        lattice_alpha: &Bound<'py, PyAny>,
+        uv_slide: &Bound<'py, PyAny>,
+        chord: &Bound<'py, PyAny>,
+        reverse: bool,
+        free: &Bound<'py, PyAny>,
+        fans: &Bound<'py, PyAny>,
+        runs: &Bound<'py, PyAny>,
+        canonical: &Bound<'py, PyAny>,
+        lattice: &Bound<'py, PyAny>,
+        scale: &Bound<'py, PyAny>,
+        hold_source: bool,
+        iterations: usize,
+        guard_rounds: usize,
+        zero: &Bound<'py, PyAny>,
+        names: &Bound<'py, PyAny>,
+        compensated: bool,
+        frames: &Bound<'py, PyAny>,
+        edge_faces: &Bound<'py, PyAny>,
+        material: &Bound<'py, PyAny>,
+        capture_mesh: bool,
+        capture_uv: bool,
+        sync: Option<&[u8]>,
+        budget: (Option<u64>, [u64; 6]),
+        tables: memlog::Tables<'py>,
+    ) -> PyResult<shaped_tail::TailAnswer<'py>> {
+        let silhouette = materialize_hot::SilhouetteArgs { polygons, cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free };
+        let args = shaped_tail::TailArgs {
+            silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material,
+            capture_mesh, capture_uv,
+        };
+        let outcome = self.hot.shaped_tail(py, &mut self.inner, &args, sync, budget, &tables);
+        if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
+            self.reset_memory();
+        }
+        outcome
+    }
+
     /// `source_lift.lift_source_vertices` then `source_lift.settle_emitted_faces` (see `materialize_hot.rs`): the answer of `w1_exact_mesh` with `(lift, faces)` as the result.
     #[allow(clippy::too_many_arguments)]
     fn hot_source_lift<'py>(
@@ -1105,6 +1158,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CERTIFICATE_SURFACE_MEMO_SCHEMA", 1)?;
     // STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv` answers `uv_straighten.map_straight_uv` whole (the unknowns, the unfold, the numerators, the measures)
     module.add("STRAIGHT_UV_SCHEMA", 1)?;
+    // SHAPED_TAIL_NATIVE_V1: `Session.hot_shaped_tail` answers the tail of `domain._assemble` (`_staged_tail`: the silhouette pass, the straight UV, the frozen
+    // pass, the records) in one call
+    module.add("SHAPED_TAIL_SCHEMA", 1)?;
     // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
     module.add("FACT_SLOPES_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`

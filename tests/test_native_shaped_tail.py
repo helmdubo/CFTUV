@@ -1,0 +1,189 @@
+"""The fused tail of `materialize.domain._assemble` (SHAPED_TAIL_NATIVE_V1, `native/cftuv-python/src/shaped_tail.rs`) against the staged tail `_staged_tail`: under
+SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 the pass, `map_straight_uv`, the frozen pass and the records of the batch run in ONE native call, and every step of
+the kernel's fixtures (field domains, cut fans, a sagging wall, developable folds and a quarter cylinder under both topology laws, two widths each, with and
+without the drag certificate) answers bit for bit as the stages answer it: the batch, the counters, the diagnostics, the digests, the certificate, and the
+ledger of the backend (the fused call is noted as the four W1 calls it replaces). A tail the port does not carry is a named decline with nothing applied and the
+stages answer; an older wheel (`SHAPED_TAIL_SCHEMA` 0), the PYTHON stage and a moved reference (`TAIL_FUNCTIONS`) take the stages by rule.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+for path in (ROOT / "kernel" / "src", ROOT / "kernel" / "tests", ROOT / "tests"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+try:
+    import cftuv_native
+except ModuleNotFoundError as error:
+    if error.name != "cftuv_native":
+        raise
+    cftuv_native = None
+
+from test_native_straight_uv import UNENCODABLE, _preparations, _renamed, canon  # noqa: E402
+
+needs_native = pytest.mark.skipif(
+    cftuv_native is None or getattr(cftuv_native, "SHAPED_TAIL_SCHEMA", 0) != 1, reason="расширение cftuv_native не собрано (или собрано без shaped_tail)"
+)
+
+
+@pytest.fixture
+def approved():
+    from cftuv_native import materialize_hot_op as op
+
+    op.refresh()
+    assert op.status() == "available", op.status()
+    assert op.tail_verdict() == ("available",), op.tail_verdict()
+    yield
+    op.refresh()
+
+
+def _answer(step) -> list:
+    """Everything a step answers, structurally (`canon`), the seconds aside."""
+
+    r = step.result
+    return canon((
+        step.path, step.structure_switched, r.outcome, r.batch, r.detail, r.counters, r.diagnostics, r.content_digest, r.vertex_normals, r.offset_normal_law,
+        r.offset_normals_digest, r.decal_topology_law, r.digests_deferred, r.interval, r.structure, r.coverage_bounds, r.parametric,
+    ))
+
+
+def _steps(monkeypatch, fused: bool, cases=None, materialize: str = "NATIVE") -> tuple:
+    """`(answers, ledgers, fused calls, values)` of every step of the fixtures, the fused tail on (`fused`) or forced off; a fused call is `True` when it answered;
+    the values are what a step answers as Python compares it (a frozenset by its items, not by the order it was built in)."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import domain
+    from cftuv_envelope.materialize.admit import materialization_request
+    from cftuv_envelope.materialize.clip_memo import memo_disabled
+    from cftuv_envelope.materialize.step import step_domain
+
+    real = domain._native_tail
+    calls = []
+
+    def native_tail(*arguments):
+        found = real(*arguments) if fused else None
+        calls.append(found is not None)
+        return found
+
+    monkeypatch.setattr(domain, "_native_tail", native_tail)
+    answers, ledgers, values = [], [], []
+    for prepare, laws, alpha in _preparations() if cases is None else cases:
+        with backend.use_backend("PYTHON", materialize_backend=materialize):
+            prepared = prepare()
+        text = str(prepared.requested_alpha.value) if alpha is None else alpha
+        with memo_disabled():
+            for width, parametric in ((text, True), (str(Decimal(text) * Decimal("0.5")), False)):
+                with backend.use_backend("PYTHON", materialize_backend=materialize) as ledger:
+                    step = step_domain(
+                        prepared, width, request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1"), near_planar_lift_law=laws[0],
+                        decal_topology_law=laws[1], parametric=parametric,
+                    )
+                answers.append(_answer(step))
+                r = step.result
+                values.append((step.path, r.outcome, r.batch, r.detail, r.counters, r.diagnostics, r.content_digest, r.vertex_normals, r.offset_normals_digest))
+                ledgers.append(None if ledger is None else canon((sorted(ledger.native.items()), sorted(ledger.python.items()), ledger.record())))
+    monkeypatch.setattr(domain, "_native_tail", real)
+    return answers, ledgers, calls, values
+
+
+@needs_native
+def test_the_fused_tail_answers_every_step_of_the_fixtures_as_the_stages_do(approved, monkeypatch):
+    from cftuv_native import materialize_hot_op as op
+
+    declines = dict(op.TAIL_DECLINES)
+    staged = _steps(monkeypatch, fused=False)
+    fused = _steps(monkeypatch, fused=True)
+    assert len(fused[2]) >= 10 and all(fused[2]), fused[2]
+    assert op.TAIL_DECLINES == declines, op.TAIL_DECLINES
+    assert len(fused[0]) == len(staged[0])
+    for index, (found, expected) in enumerate(zip(fused[0], staged[0])):
+        assert found == expected, index
+    assert fused[1] == staged[1]
+
+
+def _first_host_case():
+    return [case for case in _preparations() if case[1][1].name == "SILHOUETTE_TOPOLOGY_V1"][:1]
+
+
+@needs_native
+def test_a_tail_the_port_does_not_carry_is_declined_by_name_and_the_stages_answer(approved, monkeypatch):
+    """A vertex key UTF-8 cannot encode, renamed in every table of the source: the port declines by name before anything moved (`materialize_hot.rs::utf8`),
+    `_native_tail` answers `None` and the staged tail answers - the same steps and the same ledger as the stages alone."""
+
+    from cftuv_native import materialize_hot_op as op
+
+    cases = _first_host_case()
+    expected = _steps(monkeypatch, fused=False, cases=cases)
+    real = cftuv_native.shaped_tail
+    raised = []
+
+    def renamed(source, *rest):
+        old = next(iter(source.positions))
+        tables = {name: _renamed(getattr(source, name), old, UNENCODABLE) for name in ("polygons", "cycles", "vertex_cycles", "positions", "points", "facts", "free")}
+        try:
+            return real(dataclasses.replace(source, **tables), *rest)
+        except BaseException as error:
+            raised.append(error)
+            raise
+
+    monkeypatch.setattr(cftuv_native, "shaped_tail", renamed)
+    before = sum(count for text, count in op.TAIL_DECLINES.items() if "UTF-8" in text)
+    found = _steps(monkeypatch, fused=True, cases=cases)
+    assert raised and all(isinstance(error, cftuv_native.NativePortUnsupported) and "UTF-8" in str(error) for error in raised), raised
+    assert sum(count for text, count in op.TAIL_DECLINES.items() if "UTF-8" in text) == before + len(raised)
+    assert not any(found[2]) and len(found[2]) == len(raised)
+    assert found[0] == expected[0] and found[1] == expected[1]
+
+
+@needs_native
+def test_an_older_wheel_the_python_stage_and_a_moved_reference_take_the_stages(approved, monkeypatch):
+    from cftuv_native import materialize_hot_op as op
+
+    cases = _first_host_case()
+    expected = _steps(monkeypatch, fused=False, cases=cases)
+    real = cftuv_native.shaped_tail
+    calls = []
+    monkeypatch.setattr(cftuv_native, "shaped_tail", lambda *args: calls.append(args) or real(*args))
+    assert _steps(monkeypatch, fused=True, cases=cases)[:2] == expected[:2] and len(calls) == 2
+    # the PYTHON stage: the stages answer, the port is not asked (its assembly builds the frozensets of the batch in another order: equal, not the same repr)
+    assert _steps(monkeypatch, fused=True, cases=cases, materialize="PYTHON")[3] == expected[3] and len(calls) == 2
+    # an older wheel: the port is not asked
+    monkeypatch.setattr(cftuv_native, "SHAPED_TAIL_SCHEMA", 0)
+    assert _steps(monkeypatch, fused=True, cases=cases)[:2] == expected[:2] and len(calls) == 2
+    monkeypatch.setattr(cftuv_native, "SHAPED_TAIL_SCHEMA", 1)
+    # a moved reference: the tail is stale (the stages still answer natively), the ledger is the stages'
+    file, name, digest = op.TAIL_FUNCTIONS[0]
+    monkeypatch.setattr(op, "TAIL_FUNCTIONS", ((file, name, "0" * len(digest)),) + op.TAIL_FUNCTIONS[1:])
+    op.refresh()
+    assert op.tail_verdict() == ("stale", (f"{file}:{name}",))
+    assert op.status() == "available"
+    found = _steps(monkeypatch, fused=True, cases=cases)
+    assert found[:2] == expected[:2] and len(calls) == 4 and not any(found[2])
+
+
+def test_the_tail_dispatches_the_fused_call_or_the_stages():
+    text = (ROOT / "kernel/src/cftuv_envelope/materialize/domain.py").read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    called = {node.func.id for node in ast.walk(functions["_tail"]) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert called == {"_native_tail", "_staged_tail"}, called
+    native = ast.unparse(functions["_native_tail"])
+    for needed in ("SHAPED_TAIL_SCHEMA", "backend.MATERIALIZE_W1", "NATIVE_REFUSALS", "materialize_native", "_effects_snapshot"):
+        assert needed in native, needed
+    # the staged tail is the reference the fused call mirrors, and every function it calls by name in this module is pinned by digest (`TAIL_FUNCTIONS`)
+    shim = ast.parse((ROOT / "native/cftuv-python/python/cftuv_native/materialize_hot_op.py").read_text(encoding="utf-8"))
+    entries = next(node.value for node in shim.body if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "TAIL_FUNCTIONS" for t in node.targets))
+    pinned = {(item.elts[0].value, item.elts[1].value) for item in entries.elts}
+    staged = {node.func.id for node in ast.walk(functions["_staged_tail"]) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    own = {name for name in staged if name in functions and name != "_edge_faces"}
+    assert {("materialize/domain.py", name) for name in own | {"_staged_tail", "_silhouette_input"}} <= pinned, own
+    assert ("materialize/uv_straighten.py", "map_straight_uv") in pinned

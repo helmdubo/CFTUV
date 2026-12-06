@@ -21,7 +21,7 @@ use cftuv_core::num::IBig;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
 use cftuv_silhouette::assemble_law::{decimal_of, decimal_text, uv_coordinate};
-use cftuv_silhouette::silhouette::{chains_of_cycles, Key, SilError, SilInput};
+use cftuv_silhouette::silhouette::{chains_of_cycles, Chain, Key, SilError, SilInput};
 
 use crate::materialize_hot::{exact_dict, pair_of, rat_of, read_fact_table, sequence, small_int, split_uv_facts, unsupported, Classes, Fail, Host, Keys, Read};
 use crate::pyobj::{alloc, ibig_from_int, note_attr_build, set_slot, Raw, SlotMode};
@@ -96,7 +96,7 @@ impl Kind {
     }
 }
 
-pub struct AssembleClasses {
+pub(crate) struct AssembleClasses {
     kinds: Vec<Kind>,
     decimal: Py<PyAny>,
     metric_space: Py<PyAny>,
@@ -176,7 +176,7 @@ fn texts_of(object: &Bound<'_, PyAny>, what: &str) -> Read<Vec<String>> {
     Ok(found)
 }
 
-struct Frame<'py> {
+pub(crate) struct Frame<'py> {
     region: u32,
     claim: u32,
     /// The four provenance sets of the face: source faces, physical edges, chain uses, lineage.
@@ -233,10 +233,10 @@ fn union(frames: &[Frame<'_>], members: &[usize]) -> [BTreeSet<String>; 4] {
     sets
 }
 
-fn read_frames<'py>(args: &AssembleArgs<'_, 'py>) -> Read<Vec<Frame<'py>>> {
-    let edge_faces = exact_dict(args.edge_faces, "edge_faces")?;
-    let mut frames = Vec::new();
-    for row in sequence(args.frames, "frames")? {
+pub(crate) fn read_frames<'py>(frames: &Bound<'py, PyAny>, edge_faces: &Bound<'py, PyAny>) -> Read<Vec<Frame<'py>>> {
+    let edge_faces = exact_dict(edge_faces, "edge_faces")?;
+    let mut found = Vec::new();
+    for row in sequence(frames, "frames")? {
         let items = sequence(&row, "a frame row")?;
         if items.len() != 7 {
             return unsupported("a frame row is not seven items");
@@ -248,7 +248,7 @@ fn read_frames<'py>(args: &AssembleArgs<'_, 'py>) -> Read<Vec<Frame<'py>>> {
                 source_faces.extend(texts_of(&names, "a source face id")?);
             }
         }
-        frames.push(Frame {
+        found.push(Frame {
             region: small_int(&items[0], "a region")?,
             claim: small_int(&items[1], "a claim number")?,
             sets: [source_faces, physical.into_iter().collect(), texts_of(&items[4], "a chain use id")?.into_iter().collect(), texts_of(&items[2], "a lineage id")?.into_iter().collect()],
@@ -256,11 +256,11 @@ fn read_frames<'py>(args: &AssembleArgs<'_, 'py>) -> Read<Vec<Frame<'py>>> {
             station_model: items[6].clone(),
         });
     }
-    Ok(frames)
+    Ok(found)
 }
 
 /// `(key, ...)` of the first items of every cycle (the vertex cycles are cycles of `(key, point)` as well).
-fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>) -> Read<Vec<Vec<Key>>> {
+pub(crate) fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>) -> Read<Vec<Vec<Key>>> {
     let mut cycles = Vec::new();
     for cycle in sequence(object, "cycles")? {
         let mut found = Vec::new();
@@ -293,10 +293,277 @@ fn key_text(keys: &Keys<'_, '_>, key: Key) -> Read<String> {
     }
 }
 
-/// The records: `(vertices, faces, station facts, regions, boundary chains, interface chains)`.
+/// Facts `(s, r)` by `(region, key)`.
+pub(crate) type FactMap = HashMap<(u32, Key), (SqrtSum, SqrtSum), FxBuild>;
+
+/// The two chain lists of a batch, `(boundary, interface)`.
+pub(crate) type ChainRows = (Vec<Chain>, Vec<Chain>);
+
+/// The chains of the batch: handed back as they are (`(boundary, interface)` frozensets), the rows a silhouette pass made, or `chains_of` of the contours,
+/// computed where the oracle computes them (after the station facts).
+pub(crate) enum Chains<'r, 'py> {
+    Given(Bound<'py, PyAny>, Bound<'py, PyAny>),
+    Rows(Vec<Chain>, Vec<Chain>),
+    Compute(Box<dyn FnOnce() -> Read<ChainRows> + 'r>),
+}
+
+/// What the records are built from, read: the frame faces, the contours and vertex contours, the faces, the positions (`(key, position)` in the order of the
+/// dict), the facts in the order of their dict, the UV numerators, the merged faces.
+pub(crate) struct Assembly<'r, 'py> {
+    pub(crate) frames: &'r [Frame<'py>],
+    pub(crate) cycles: &'r [Vec<Key>],
+    pub(crate) vertex_cycles: Option<&'r [Vec<Key>]>,
+    pub(crate) polygons: &'r [Vec<Vec<Key>>],
+    pub(crate) positions: &'r [(Key, Bound<'py, PyAny>)],
+    pub(crate) fact_order: &'r [(u32, Key)],
+    pub(crate) facts: &'r FactMap,
+    pub(crate) uv: Option<&'r FactMap>,
+    pub(crate) merged: &'r HashMap<(u32, Vec<Key>), Vec<usize>, FxBuild>,
+    pub(crate) inverse_alpha: &'r Rat,
+    pub(crate) scale: &'r IBig,
+    pub(crate) mark: &'r [u8],
+    pub(crate) material: &'r Bound<'py, PyAny>,
+    pub(crate) capture_mesh: bool,
+}
+
+/// `chain_kind(id_kind(text), tuple(VertexKey(key) ...))` of every row, one frozenset per kind.
+fn chain_sets<'py>(builder: &mut Builder<'_, 'py>, keys: &Keys<'_, 'py>, boundary: Vec<Chain>, interface: Vec<Chain>) -> Read<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let py = builder.py;
+    let mut sets = Vec::with_capacity(2);
+    for (chains, id_kind, chain_kind) in [(boundary, BOUNDARY_ID, BOUNDARY_CHAIN), (interface, INTERFACE_ID, INTERFACE_CHAIN)] {
+        let mut items = Vec::with_capacity(chains.len());
+        for (id, path) in chains {
+            let mut ordered = Vec::with_capacity(path.len());
+            for key in path {
+                ordered.push(builder.id(VERTEX_KEY, key_text(keys, key)?)?);
+            }
+            let values = vec![builder.id(id_kind, id)?, PyTuple::new(py, ordered)?.into_any()];
+            items.push(builder.make(chain_kind, values)?);
+        }
+        sets.push(PyFrozenSet::new(py, &items)?.into_any());
+    }
+    Ok((sets[0].clone(), sets[1].clone()))
+}
+
+/// The records: `(vertices, faces, station facts, regions, boundary chains, interface chains, mesh or None)`.
+pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'_, 'py>, input: &Assembly<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
+    let frames = input.frames;
+    let mark = input.mark;
+    let mut builder = Builder { py, classes, ids: HashMap::default() };
+
+    // the provenance of each frame face, and of each region (the frame faces of the region, in order)
+    let mut face_prov = Vec::with_capacity(frames.len());
+    for frame in frames {
+        face_prov.push(builder.provenance(&frame.sets)?);
+    }
+    let mut region_members: Vec<(u32, Vec<usize>)> = Vec::new();
+    let mut region_last: HashMap<u32, usize, FxBuild> = HashMap::default();
+    for (index, frame) in frames.iter().enumerate() {
+        match region_members.iter_mut().find(|(region, _)| *region == frame.region) {
+            Some((_, members)) => members.push(index),
+            None => region_members.push((frame.region, vec![index])),
+        }
+        region_last.insert(frame.region, index);
+    }
+
+    // vertices: the provenance of the faces whose cycles hold the key
+    let vertex_source = input.vertex_cycles.unwrap_or(input.cycles);
+    let mut holders: HashMap<Key, Vec<usize>, FxBuild> = HashMap::default();
+    for (index, cycle) in vertex_source.iter().enumerate().take(frames.len()) {
+        for key in cycle {
+            let entry = holders.entry(*key).or_default();
+            if !entry.contains(&index) {
+                entry.push(index);
+            }
+        }
+    }
+    let mut merged_prov: HashMap<Vec<usize>, Bound<'py, PyAny>, FxBuild> = HashMap::default();
+    let mut mesh = input.capture_mesh.then(crate::domain_view::MaterializedMesh::default);
+    let mut indices = HashMap::new();
+    if let Some(mesh) = mesh.as_mut() {
+        let mut rows = Vec::with_capacity(input.positions.len());
+        for (key, point) in input.positions {
+            let text = key_text(keys, *key)?;
+            let reference = located(keys.bytes[*key as usize], mark)?;
+            let position = [point.getattr("x")?.extract()?, point.getattr("y")?.extract()?, point.getattr("z")?.extract()?];
+            rows.push((*key, crate::domain_view::Vertex { key: text, position, reference: Some(reference) }));
+        }
+        rows.sort_unstable_by(|a,b| a.1.key.cmp(&b.1.key));
+        for (i,(key,vertex)) in rows.into_iter().enumerate() {
+            indices.insert(key, u32::try_from(i).map_err(|_| Fail::Unsupported("a mesh index exceeds u32".into()))?);
+            mesh.vertices.push(vertex);
+        }
+    }
+    let mut vertices = Vec::with_capacity(input.positions.len());
+    for (key, position) in input.positions {
+        let Some(members) = holders.get(key) else {
+            return unsupported("a lifted vertex in no cycle (the oracle raises KeyError)");
+        };
+        let mut members = members.clone();
+        members.sort_unstable();
+        let provenance = match merged_prov.get(&members) {
+            Some(found) => found.clone(),
+            None => {
+                let built = builder.provenance(&union(frames, &members))?;
+                merged_prov.insert(members, built.clone());
+                built
+            }
+        };
+        let vertex_key = builder.id(VERTEX_KEY, key_text(keys, *key)?)?;
+        let location = builder.id(LOCATION, located(keys.bytes[*key as usize], mark)?)?;
+        vertices.push(builder.make(VERTEX, vec![vertex_key, position.clone(), location, provenance])?);
+    }
+
+    // regions
+    let material = input.material.clone();
+    let claim_of_region = |region: u32| frames[region_last[&region]].claim;
+    let mut regions = Vec::with_capacity(region_members.len());
+    for (region, members) in &region_members {
+        let region_id = builder.id(REGION_ID, format!("region:{region}"))?;
+        let claim_id = builder.id(CLAIM_ID, format!("claim:{}", claim_of_region(*region)))?;
+        let provenance = builder.provenance(&union(frames, members))?;
+        regions.push(builder.make(REGION, vec![region_id, claim_id, material.clone(), provenance])?);
+    }
+
+    // faces, in the order of the frame faces and their polygons
+    let mut uv_facts: HashMap<(u32, Key), (Bound<'py, PyAny>, [f64; 2]), FxBuild> = HashMap::default();
+    let mut faces = Vec::new();
+    for (index, (frame, rings)) in frames.iter().zip(input.polygons).enumerate() {
+        let region_id = builder.id(REGION_ID, format!("region:{}", frame.region))?;
+        let claim_id = builder.id(CLAIM_ID, format!("claim:{}", frame.claim))?;
+        for ring in rings {
+            if ring.len() < 3 {
+                return unsupported("a face of fewer than three vertices (GeometryFaceV1 raises ValueError)");
+            }
+            let face_id = builder.id(FACE_ID, format!("face:{}", faces.len()))?;
+            let mut ordered = Vec::with_capacity(ring.len());
+            let mut uvs = Vec::with_capacity(ring.len());
+            for key in ring {
+                let vertex_key = builder.id(VERTEX_KEY, key_text(keys, *key)?)?;
+                ordered.push(vertex_key.clone());
+                let slot = (frame.region, *key);
+                let fact = match uv_facts.get(&slot) {
+                    Some(found) => found.clone(),
+                    None => {
+                        let Some(physical) = input.facts.get(&slot) else {
+                            return unsupported("a face vertex without a fact (the oracle raises KeyError)");
+                        };
+                        let (s, r) = match input.uv {
+                            Some(table) => table.get(&slot).ok_or_else(|| Fail::Unsupported("a face vertex without a UV numerator".into()))?,
+                            None => physical,
+                        };
+                        let (Some(u), Some(v)) = (uv_coordinate(s, input.inverse_alpha), uv_coordinate(r, input.inverse_alpha)) else {
+                            return unsupported("a UV that is not finite (UvPoint2V1 raises ValueError)");
+                        };
+                        let point = builder.make(UV_POINT, vec![PyFloat::new(py, u).into_any(), PyFloat::new(py, v).into_any()])?;
+                        let built = builder.make(UV_FACT, vec![vertex_key.clone(), point])?;
+                        let value = (built, [u, v]);
+                        uv_facts.insert(slot, value.clone());
+                        value
+                    }
+                };
+                if let Some(mesh) = mesh.as_mut() { mesh.uvs.extend_from_slice(&fact.1); }
+                uvs.push(fact.0);
+            }
+            let provenance = match input.merged.get(&(index as u32, ring.clone())) {
+                Some(others) if !others.is_empty() => {
+                    let mut members = vec![index];
+                    members.extend(others.iter().copied());
+                    builder.provenance(&union(frames, &members))?
+                }
+                _ => face_prov[index].clone(),
+            };
+            if let Some(mesh) = mesh.as_mut() {
+                let row = ring.iter().map(|key| indices.get(key).copied()
+                    .ok_or_else(|| Fail::Unsupported("face vertex absent from lifted positions".into()))).collect::<Read<_>>()?;
+                mesh.faces.push(row);
+                mesh.owners.push(i64::from(frame.claim));
+            }
+            let values = vec![face_id, PyTuple::new(py, ordered)?.into_any(), PyTuple::new(py, uvs)?.into_any(), region_id.clone(), claim_id.clone(), provenance, material.clone()];
+            faces.push(builder.make(FACE, values)?);
+        }
+    }
+
+    // station facts
+    let decimal = classes.decimal.bind(py);
+    let metric = classes.metric_space.bind(py);
+    let mut lineage_of: HashMap<u32, Bound<'py, PyAny>, FxBuild> = HashMap::default();
+    let mut station_facts = Vec::with_capacity(input.fact_order.len());
+    for (region, key) in input.fact_order {
+        let (s, r) = &input.facts[&(*region, *key)];
+        let Some(&last) = region_last.get(region) else {
+            return unsupported("a fact of a region no frame face has (the oracle raises KeyError)");
+        };
+        let lineage = match lineage_of.get(region) {
+            Some(found) => found.clone(),
+            None => {
+                let set: BTreeSet<String> = frames[last].run_lineage.iter().cloned().collect();
+                let built = builder.frozenset(LINEAGE, &set)?;
+                lineage_of.insert(*region, built.clone());
+                built
+            }
+        };
+        let mut coordinates = Vec::with_capacity(2);
+        for value in [s, r] {
+            let Some((negative, coefficient, exponent)) = decimal_of(value, input.scale) else {
+                return unsupported("a zero scale (the oracle raises ZeroDivisionError)");
+            };
+            let number = decimal.call1((decimal_text(negative, &coefficient, exponent),))?;
+            coordinates.push(builder.make(COORDINATE, vec![number, metric.clone()])?);
+        }
+        let key_name = key_text(keys, *key)?;
+        let values = vec![
+            builder.id(STATION_ID, format!("station:{region}:{key_name}"))?,
+            builder.id(VERTEX_KEY, key_name)?,
+            builder.id(REGION_ID, format!("region:{region}"))?,
+            builder.id(CLAIM_ID, format!("claim:{}", frames[last].claim))?,
+            coordinates[0].clone(),
+            coordinates[1].clone(),
+            frames[last].station_model.clone(),
+            lineage,
+        ];
+        station_facts.push(builder.make(STATION_FACT, values)?);
+    }
+
+    // chains
+    let (boundary, interface) = match chains {
+        Chains::Given(boundary, interface) => (boundary, interface),
+        Chains::Rows(boundary, interface) => chain_sets(&mut builder, keys, boundary, interface)?,
+        Chains::Compute(compute) => {
+            let (boundary, interface) = compute()?;
+            chain_sets(&mut builder, keys, boundary, interface)?
+        }
+    };
+
+    Ok(PyTuple::new(
+        py,
+        [
+            PyFrozenSet::new(py, &vertices)?.into_any(),
+            PyTuple::new(py, faces)?.into_any(),
+            PyFrozenSet::new(py, &station_facts)?.into_any(),
+            PyFrozenSet::new(py, &regions)?.into_any(),
+            boundary,
+            interface,
+            match mesh { Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(), None => py.None().into_bound(py) },
+        ],
+    )?
+    .into_any())
+}
+
+/// `chains_of(frame_faces, cycles, layout, facts, lattice_alpha)` of the contours: the oracle's `HALF_EDGE_SHARED_IN_ONE_DIRECTION` and an exhaustion are declined.
+pub(crate) fn chains_of(source: &SilInput) -> Read<(Vec<Chain>, Vec<Chain>)> {
+    match chains_of_cycles(source) {
+        Ok(found) => Ok(found),
+        Err(SilError::HalfEdgeShared(..)) => unsupported("HALF_EDGE_SHARED_IN_ONE_DIRECTION: the oracle names it"),
+        Err(SilError::Exhausted) => unsupported("an exhaustion in chains_of"),
+        Err(SilError::Unsupported(text)) => unsupported(text),
+    }
+}
+
+/// The records of one `assemble_batch` call: the shim's arguments read, then [`records`].
 fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args: &AssembleArgs<'_, 'py>) -> Read<Bound<'py, PyAny>> {
     let pool = &hot.pool;
-    let frames = read_frames(args)?;
+    let frames = read_frames(args.frames, args.edge_faces)?;
     let mut keys = Keys::new();
     let cycles = read_cycles(py, args.cycles, &mut keys)?;
     if cycles.len() != frames.len() {
@@ -320,8 +587,8 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
     for (key, value) in exact_dict(args.positions, "positions")?.iter() {
         position_rows.push((keys.key(py, &key)?, value));
     }
-    let mut fact_rows: Vec<(u32, Key, (SqrtSum, SqrtSum))> = Vec::new();
-    let mut facts: HashMap<(u32, Key), usize, FxBuild> = HashMap::default();
+    let mut fact_order: Vec<(u32, Key)> = Vec::new();
+    let mut facts: FactMap = HashMap::default();
     let (physical, uv, _freeze_geometry) = split_uv_facts(args.facts)?;
     for (slot, value) in exact_dict(&physical, "facts")?.iter() {
         let Ok(slot) = slot.cast_exact::<PyTuple>() else {
@@ -332,8 +599,8 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
         }
         let region = small_int(&slot.get_item(0)?, "a fact region")?;
         let key = keys.key(py, &slot.get_item(1)?)?;
-        facts.insert((region, key), fact_rows.len());
-        fact_rows.push((region, key, pair_of(pool, &value, "a fact")?));
+        facts.insert((region, key), pair_of(pool, &value, "a fact")?);
+        fact_order.push((region, key));
     }
     let uv_numerators = uv.as_ref().map(|value| read_fact_table(py, pool, value, &mut keys)).transpose()?;
     let mut merged: HashMap<(u32, Vec<Key>), Vec<usize>, FxBuild> = HashMap::default();
@@ -369,261 +636,66 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
     }
     let scale: IBig = ibig_from_int(args.scale)?;
     let mark = args.mark.as_bytes();
-    let mut builder = Builder { py, classes, ids: HashMap::default() };
-
-    // the provenance of each frame face, and of each region (the frame faces of the region, in order)
-    let mut face_prov = Vec::with_capacity(frames.len());
-    for frame in &frames {
-        face_prov.push(builder.provenance(&frame.sets)?);
-    }
-    let mut region_members: Vec<(u32, Vec<usize>)> = Vec::new();
-    let mut region_last: HashMap<u32, usize, FxBuild> = HashMap::default();
-    for (index, frame) in frames.iter().enumerate() {
-        match region_members.iter_mut().find(|(region, _)| *region == frame.region) {
-            Some((_, members)) => members.push(index),
-            None => region_members.push((frame.region, vec![index])),
-        }
-        region_last.insert(frame.region, index);
-    }
-
-    // vertices: the provenance of the faces whose cycles hold the key
-    let vertex_source = vertex_cycles.as_ref().unwrap_or(&cycles);
-    let mut holders: HashMap<Key, Vec<usize>, FxBuild> = HashMap::default();
-    for (index, cycle) in vertex_source.iter().enumerate().take(frames.len()) {
-        for key in cycle {
-            let entry = holders.entry(*key).or_default();
-            if !entry.contains(&index) {
-                entry.push(index);
-            }
-        }
-    }
-    let mut merged_prov: HashMap<Vec<usize>, Bound<'py, PyAny>, FxBuild> = HashMap::default();
-    let mut mesh = args.capture_mesh.then(crate::domain_view::MaterializedMesh::default);
-    let mut indices = HashMap::new();
-    if let Some(mesh) = mesh.as_mut() {
-        let mut rows = Vec::with_capacity(position_rows.len());
-        for (key, point) in &position_rows {
-            let text = key_text(&keys, *key)?;
-            let reference = located(keys.bytes[*key as usize], mark)?;
-            let position = [point.getattr("x")?.extract()?, point.getattr("y")?.extract()?, point.getattr("z")?.extract()?];
-            rows.push((*key, crate::domain_view::Vertex { key: text, position, reference: Some(reference) }));
-        }
-        rows.sort_unstable_by(|a,b| a.1.key.cmp(&b.1.key));
-        for (i,(key,vertex)) in rows.into_iter().enumerate() {
-            indices.insert(key, u32::try_from(i).map_err(|_| Fail::Unsupported("a mesh index exceeds u32".into()))?);
-            mesh.vertices.push(vertex);
-        }
-    }
-    let mut vertices = Vec::with_capacity(position_rows.len());
-    for (key, position) in &position_rows {
-        let Some(members) = holders.get(key) else {
-            return unsupported("a lifted vertex in no cycle (the oracle raises KeyError)");
-        };
-        let mut members = members.clone();
-        members.sort_unstable();
-        let provenance = match merged_prov.get(&members) {
-            Some(found) => found.clone(),
-            None => {
-                let built = builder.provenance(&union(&frames, &members))?;
-                merged_prov.insert(members, built.clone());
-                built
-            }
-        };
-        let vertex_key = builder.id(VERTEX_KEY, key_text(&keys, *key)?)?;
-        let location = builder.id(LOCATION, located(keys.bytes[*key as usize], mark)?)?;
-        vertices.push(builder.make(VERTEX, vec![vertex_key, position.clone(), location, provenance])?);
-    }
-
-    // regions
-    let material = args.material.clone();
-    let claim_of_region = |region: u32| frames[region_last[&region]].claim;
-    let mut regions = Vec::with_capacity(region_members.len());
-    for (region, members) in &region_members {
-        let region_id = builder.id(REGION_ID, format!("region:{region}"))?;
-        let claim_id = builder.id(CLAIM_ID, format!("claim:{}", claim_of_region(*region)))?;
-        let provenance = builder.provenance(&union(&frames, members))?;
-        regions.push(builder.make(REGION, vec![region_id, claim_id, material.clone(), provenance])?);
-    }
-
-    // faces, in the order of the frame faces and their polygons
-    let mut uv_facts: HashMap<(u32, Key), (Bound<'py, PyAny>, [f64; 2]), FxBuild> = HashMap::default();
-    let mut faces = Vec::new();
-    for (index, (frame, rings)) in frames.iter().zip(&polygons).enumerate() {
-        let region_id = builder.id(REGION_ID, format!("region:{}", frame.region))?;
-        let claim_id = builder.id(CLAIM_ID, format!("claim:{}", frame.claim))?;
-        for ring in rings {
-            if ring.len() < 3 {
-                return unsupported("a face of fewer than three vertices (GeometryFaceV1 raises ValueError)");
-            }
-            let face_id = builder.id(FACE_ID, format!("face:{}", faces.len()))?;
-            let mut ordered = Vec::with_capacity(ring.len());
-            let mut uvs = Vec::with_capacity(ring.len());
-            for key in ring {
-                let vertex_key = builder.id(VERTEX_KEY, key_text(&keys, *key)?)?;
-                ordered.push(vertex_key.clone());
-                let slot = (frame.region, *key);
-                let fact = match uv_facts.get(&slot) {
-                    Some(found) => found.clone(),
-                    None => {
-                        let Some(row) = facts.get(&slot) else {
-                            return unsupported("a face vertex without a fact (the oracle raises KeyError)");
-                        };
-                        let (s, r) = match &uv_numerators {
-                            Some(table) => table.get(&slot).ok_or_else(|| Fail::Unsupported("a face vertex without a UV numerator".into()))?,
-                            None => &fact_rows[*row].2,
-                        };
-                        let (Some(u), Some(v)) = (uv_coordinate(s, &inverse_alpha), uv_coordinate(r, &inverse_alpha)) else {
-                            return unsupported("a UV that is not finite (UvPoint2V1 raises ValueError)");
-                        };
-                        let point = builder.make(UV_POINT, vec![PyFloat::new(py, u).into_any(), PyFloat::new(py, v).into_any()])?;
-                        let built = builder.make(UV_FACT, vec![vertex_key.clone(), point])?;
-                        let value = (built, [u, v]);
-                        uv_facts.insert(slot, value.clone());
-                        value
-                    }
-                };
-                if let Some(mesh) = mesh.as_mut() { mesh.uvs.extend_from_slice(&fact.1); }
-                uvs.push(fact.0);
-            }
-            let provenance = match merged.get(&(index as u32, ring.clone())) {
-                Some(others) if !others.is_empty() => {
-                    let mut members = vec![index];
-                    members.extend(others.iter().copied());
-                    builder.provenance(&union(&frames, &members))?
-                }
-                _ => face_prov[index].clone(),
-            };
-            if let Some(mesh) = mesh.as_mut() {
-                let row = ring.iter().map(|key| indices.get(key).copied()
-                    .ok_or_else(|| Fail::Unsupported("face vertex absent from lifted positions".into()))).collect::<Read<_>>()?;
-                mesh.faces.push(row);
-                mesh.owners.push(i64::from(frame.claim));
-            }
-            let values = vec![face_id, PyTuple::new(py, ordered)?.into_any(), PyTuple::new(py, uvs)?.into_any(), region_id.clone(), claim_id.clone(), provenance, material.clone()];
-            faces.push(builder.make(FACE, values)?);
-        }
-    }
-
-    // station facts
-    let decimal = classes.decimal.bind(py);
-    let metric = classes.metric_space.bind(py);
-    let mut lineage_of: HashMap<u32, Bound<'py, PyAny>, FxBuild> = HashMap::default();
-    let mut station_facts = Vec::with_capacity(fact_rows.len());
-    for (region, key, (s, r)) in &fact_rows {
-        let Some(&last) = region_last.get(region) else {
-            return unsupported("a fact of a region no frame face has (the oracle raises KeyError)");
-        };
-        let lineage = match lineage_of.get(region) {
-            Some(found) => found.clone(),
-            None => {
-                let set: BTreeSet<String> = frames[last].run_lineage.iter().cloned().collect();
-                let built = builder.frozenset(LINEAGE, &set)?;
-                lineage_of.insert(*region, built.clone());
-                built
-            }
-        };
-        let mut coordinates = Vec::with_capacity(2);
-        for value in [s, r] {
-            let Some((negative, coefficient, exponent)) = decimal_of(value, &scale) else {
-                return unsupported("a zero scale (the oracle raises ZeroDivisionError)");
-            };
-            let number = decimal.call1((decimal_text(negative, &coefficient, exponent),))?;
-            coordinates.push(builder.make(COORDINATE, vec![number, metric.clone()])?);
-        }
-        let key_name = key_text(&keys, *key)?;
-        let values = vec![
-            builder.id(STATION_ID, format!("station:{region}:{key_name}"))?,
-            builder.id(VERTEX_KEY, key_name)?,
-            builder.id(REGION_ID, format!("region:{region}"))?,
-            builder.id(CLAIM_ID, format!("claim:{}", frames[last].claim))?,
-            coordinates[0].clone(),
-            coordinates[1].clone(),
-            frames[last].station_model.clone(),
-            lineage,
-        ];
-        station_facts.push(builder.make(STATION_FACT, values)?);
-    }
-
-    // chains
-    let (boundary, interface) = if args.chains.is_none() {
-        let cut_pairs_set = {
-            let mut set = std::collections::HashSet::<(u32, u32), FxBuild>::default();
-            for pair in sequence(args.cut_pairs, "cut_pairs")? {
+    let chains = if args.chains.is_none() {
+        let (keys, cycles, frames, facts, uv_numerators, inverse_alpha) = (&keys, &cycles, &frames, &facts, &uv_numerators, &inverse_alpha);
+        let cut_pairs = args.cut_pairs;
+        Chains::Compute(Box::new(move || {
+            let mut cut_pairs_set = std::collections::HashSet::<(u32, u32), FxBuild>::default();
+            for pair in sequence(cut_pairs, "cut_pairs")? {
                 let items = sequence(&pair, "a cut pair")?;
                 if items.len() != 2 {
                     return unsupported("a cut pair is not two regions");
                 }
                 let (a, b) = (small_int(&items[0], "a cut region")?, small_int(&items[1], "a cut region")?);
-                set.insert((a.min(b), a.max(b)));
+                cut_pairs_set.insert((a.min(b), a.max(b)));
             }
-            set
-        };
-        let count = keys.bytes.len();
-        let mut fact_table = HashMap::with_capacity_and_hasher(fact_rows.len(), FxBuild::default());
-        for (region, key, pair) in &fact_rows {
-            fact_table.insert((*region, *key), pair.clone());
-        }
-        let source = SilInput {
-            rank: keys.ranks(),
-            place: keys.places(mark),
-            polygons: Vec::new(),
-            cycles: cycles.clone(),
-            regions: frames.iter().map(|frame| frame.region).collect(),
-            cut_pairs: cut_pairs_set,
-            positions: vec![None; count],
-            points: vec![None; count],
-            facts: fact_table,
-            uv_facts: uv_numerators,
-            freeze_geometry: false,
-            front: SqrtSum::rational(&alpha),
-            inverse_alpha: inverse_alpha.clone(),
-            uv_slide: Rat::zero(),
-            chord_budget: Rat::zero(),
-            reverse: false,
-            free: vec![false; count],
-            free_any: false,
-        };
-        let (boundary, interface) = match chains_of_cycles(&source) {
-            Ok(found) => found,
-            Err(SilError::HalfEdgeShared(..)) => return unsupported("HALF_EDGE_SHARED_IN_ONE_DIRECTION: the oracle names it"),
-            Err(SilError::Exhausted) => return unsupported("an exhaustion in chains_of"),
-            Err(SilError::Unsupported(text)) => return unsupported(text),
-        };
-        let mut sets = Vec::with_capacity(2);
-        for (chains, id_kind, chain_kind) in [(boundary, BOUNDARY_ID, BOUNDARY_CHAIN), (interface, INTERFACE_ID, INTERFACE_CHAIN)] {
-            let mut items = Vec::with_capacity(chains.len());
-            for (id, path) in chains {
-                let mut ordered = Vec::with_capacity(path.len());
-                for key in path {
-                    ordered.push(builder.id(VERTEX_KEY, key_text(&keys, key)?)?);
-                }
-                let values = vec![builder.id(id_kind, id)?, PyTuple::new(py, ordered)?.into_any()];
-                items.push(builder.make(chain_kind, values)?);
-            }
-            sets.push(PyFrozenSet::new(py, &items)?.into_any());
-        }
-        (sets[0].clone(), sets[1].clone())
+            let count = keys.bytes.len();
+            let source = SilInput {
+                rank: keys.ranks(),
+                place: keys.places(mark),
+                polygons: Vec::new(),
+                cycles: cycles.clone(),
+                regions: frames.iter().map(|frame| frame.region).collect(),
+                cut_pairs: cut_pairs_set,
+                positions: vec![None; count],
+                points: vec![None; count],
+                facts: facts.clone(),
+                uv_facts: uv_numerators.clone(),
+                freeze_geometry: false,
+                front: SqrtSum::rational(&alpha),
+                inverse_alpha: inverse_alpha.clone(),
+                uv_slide: Rat::zero(),
+                chord_budget: Rat::zero(),
+                reverse: false,
+                free: vec![false; count],
+                free_any: false,
+            };
+            chains_of(&source)
+        }))
     } else {
         let items = sequence(args.chains, "chains")?;
         if items.len() != 2 {
             return unsupported("chains is not (boundary, interface)");
         }
-        (items[0].clone(), items[1].clone())
+        Chains::Given(items[0].clone(), items[1].clone())
     };
-
-    Ok(PyTuple::new(
-        py,
-        [
-            PyFrozenSet::new(py, &vertices)?.into_any(),
-            PyTuple::new(py, faces)?.into_any(),
-            PyFrozenSet::new(py, &station_facts)?.into_any(),
-            PyFrozenSet::new(py, &regions)?.into_any(),
-            boundary,
-            interface,
-            match mesh { Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(), None => py.None().into_bound(py) },
-        ],
-    )?
-    .into_any())
+    let input = Assembly {
+        frames: &frames,
+        cycles: &cycles,
+        vertex_cycles: vertex_cycles.as_deref(),
+        polygons: &polygons,
+        positions: &position_rows,
+        fact_order: &fact_order,
+        facts: &facts,
+        uv: uv_numerators.as_ref(),
+        merged: &merged,
+        inverse_alpha: &inverse_alpha,
+        scale: &scale,
+        mark,
+        material: args.material,
+        capture_mesh: args.capture_mesh,
+    };
+    records(py, classes, &keys, &input, chains)
 }
 
 impl Host {

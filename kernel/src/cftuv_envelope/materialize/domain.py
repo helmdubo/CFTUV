@@ -806,15 +806,17 @@ def _shaped(clock, budget, request, prepared, silhouette, mesh, frame, reverse, 
 
     if not silhouette:
         return None
-    slide = request.silhouette_uv_slide
-    free = frozenset(f"src:{vertex}" for vertex in free_vertices(prepared.compilation.chain_station_plans))
-    shaped = backend.silhouette_compute(
-        apply_silhouette,
-        SilhouetteInputV1(*mesh, *frame, Fraction(slide.numerator, slide.denominator), reverse, free, uv_numerators),
-        budget,
-    )
+    shaped = backend.silhouette_compute(apply_silhouette, _silhouette_input(request, prepared, mesh, frame, reverse, uv_numerators), budget)
     clock.lap("SILHOUETTE")
     return shaped
+
+
+def _silhouette_input(request, prepared, mesh, frame, reverse, uv_numerators=None):
+    """Вход прохода силуэта (`_shaped`): сетка, кадр, сдвиг UV запроса, направление колец и `FREE`-вершины плана станций цепей."""
+
+    slide = request.silhouette_uv_slide
+    free = frozenset(f"src:{vertex}" for vertex in free_vertices(prepared.compilation.chain_station_plans))
+    return SilhouetteInputV1(*mesh, *frame, Fraction(slide.numerator, slide.denominator), reverse, free, uv_numerators)
 
 
 def _uniform_plan(prepared, table, budget, request, uv_context):
@@ -926,24 +928,118 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
         prepared, plane, (frame_faces, cycles, points), (positions, polygons, cut), canonical, budget, chart_cw
     )
     mesh = (polygons, cycles if cut is None else cut.cycles, None if cut is None else cut.vertex_lists, sourced.positions)
-    shaped = _shaped(clock, budget, request, prepared, silhouette, mesh, (points, facts, frame_faces, layout, lattice_alpha), chart_cw)
+    # Лениво: счётчики продолжений копятся при подъёме вершин, запись — после него.
+    diagnostics = lambda: _diagnostics(  # noqa: E731
+        prepared, table, admission.planarity, lines, admission.lift_law, plane.note(), plane.gap_note(), sourced, "" if cut is None else cut.note, chords, plane.opposition_note(),
+    )
+    batch, shaped_counters, straight_counters, uv_values, uv_forms = _tail(
+        clock, budget, (request, prepared, silhouette, chart_cw, uv_plan, capture), mesh, (points, facts, frame_faces, layout, lattice_alpha), (canonical, lattice, table.scale),
+        lines, source_loci, diagnostics,
+    )
+    inputs = (
+        capture_inputs((plane, frame_faces, cycles, cut_polygons, layout, table, rungs), (points_before, points), (facts_before, facts), (coverage.alpha, lattice_alpha, law, admission.lift_law.clips_by_faces, inert), cut, lifted_names,
+                       uv_numerators=uv_values, uv_forms=uv_forms, uv_anchored=request.uv_policy_id == UV_DIRECT_STRIP_V1)
+        if capture
+        else None
+    )
+    return (
+        batch,
+        frame_faces,
+        _lift_counters(plane, sourced, faces_after, cut, tally, shaped_counters + straight_counters),
+        plane,
+        topology,
+        "" if cut is None else cut.memo,
+        inputs,
+    )
+
+
+def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+    """Хвост `_assemble` после подъёма к хосту: силуэт, UV, замороженный проход, сборка батча - `(батч, счётчики силуэта, счётчики UV, числители UV, формы UV)`.
+
+    Под `SILHOUETTE_TOPOLOGY_V1` и `UV_DIRECT_STRIP_V1` продуктовая дорога (SHAPED_TAIL_NATIVE_V1) - весь хвост одним нативным вызовом (`_native_tail`),
+    эталон - `_staged_tail`, стадия за стадией.
+    """
+
+    request, prepared, silhouette, chart_cw, uv_plan, capture = setting
+    if silhouette and uv_plan is None and request.uv_policy_id == UV_DIRECT_STRIP_V1:
+        found = _native_tail(budget, (request, prepared, chart_cw, capture), mesh, frame, straight, diagnostics)
+        if found is not None:
+            batch, counters, note, straight_counters, uv_values, uv_forms = found
+            clock.lap("SILHOUETTE")
+            if note:
+                lines.append(note)
+            clock.lap("ASSEMBLE")
+            return batch, counters, straight_counters, uv_values, uv_forms
+    return _staged_tail(clock, budget, (request, prepared, silhouette, chart_cw, uv_plan), mesh, frame, straight, lines, source_loci, diagnostics)
+
+
+def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
+    """`_staged_tail(...)` под SILHOUETTE_TOPOLOGY_V1 и UV_DIRECT_STRIP_V1 одним нативным вызовом (`cftuv_native.shaped_tail`), числа - эталона бит в бит.
+    `None` - отвечает эталон стадия за стадией, и журнал бэкенда пишут его стадии: бэкенд PYTHON, колесо без `SHAPED_TAIL_SCHEMA` и отказ порта по имени
+    (состояние как до вызова). Удачный вызов записан как четыре нативных вызова W1, которые он заменяет (проход, UV, замороженный проход, сборка)."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "SHAPED_TAIL_SCHEMA", 0) != 1:
+        return None
+    request, prepared, chart_cw, capture = setting
+    canonical, lattice, scale = straight
+    source = _silhouette_input(request, prepared, mesh, frame, chart_cw)
+    assembly = (
+        _edge_faces(prepared.context), request, prepared.context.snapshot.source_revision, prepared.compilation.plan_key.patch_domain_id,
+        (GEOMETRY_BATCH_SCHEMA_V1, MATERIALIZER_CONTRACT, f"cftuv.envelope.uv_policy.{request.uv_policy_id.value}"), diagnostics,
+    )
+    before = backend._effects_snapshot(budget)
+    try:
+        found = module.shaped_tail(source, budget, (canonical, lattice, scale), assembly, capture)
+    except module.NATIVE_REFUSALS as exc:
+        return _tail_declined(ledger, budget, before, exc)
+    except Exception as exc:
+        if not backend._is_native_defect(exc):
+            raise
+        return _tail_declined(ledger, budget, before, exc)
+    for _stage in range(4):
+        ledger.note_native(backend.MATERIALIZE_W1)
+    return found
+
+
+def _tail_declined(ledger, budget, before, exc):
+    """Отказ порта хвоста: стадии считают сами и пишут журнал сами. Страховочный пояс отката - как у `backend._attempt`: сдвинутое состояние - отказ домена."""
+
+    if backend._effects_snapshot(budget) != before:
+        refused = backend.BackendOutcomeV1.NATIVE_PARTIAL_EFFECTS_REFUSED
+        ledger.note_refusal(backend.MATERIALIZE_W1, refused, f"{type(exc).__name__}: {exc}")
+        raise backend.NativeDomainRefused(refused, f"{backend.MATERIALIZE_W1}: the native tail declined after partial effects ({exc})") from exc
+    return None
+
+
+def _staged_tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+    """Эталон хвоста `_assemble`: проход силуэта, UV-закон, замороженный проход UV, сборка батча."""
+
+    request, prepared, silhouette, chart_cw, uv_plan = setting
+    polygons, cycles, vertex_cycles, positions = mesh
+    points, facts, frame_faces, layout, lattice_alpha = frame
+    canonical, lattice, scale = straight
+    shaped = _shaped(clock, budget, request, prepared, silhouette, mesh, frame, chart_cw)
     uv_values, uv_forms = _uniform_mapping(uv_plan, budget, (frame_faces, layout, polygons, points, facts), lines, source_loci)
     uv_values, uv_forms, straight_counters = map_straight_uv(
-        frame_faces, layout, canonical, polygons if shaped is None else shaped.polygons, points, facts, facts if shaped is None else shaped.facts, lattice, table.scale,
+        frame_faces, layout, canonical, polygons if shaped is None else shaped.polygons, points, facts, facts if shaped is None else shaped.facts, lattice, scale,
     ) if request.uv_policy_id == UV_DIRECT_STRIP_V1 else (uv_values, uv_forms, ())
     shaped = _uniform_shaped(shaped, budget, request, (points, shaped.facts if shaped is not None else facts, frame_faces, layout, lattice_alpha), chart_cw, uv_values)
     batch = backend.assemble_compute(
         assemble_batch,
         frame_faces=frame_faces,
-        cycles=(cycles if cut is None else cut.cycles) if shaped is None else shaped.cycles,
-        vertex_cycles=(None if cut is None else cut.vertex_lists) if shaped is None else shaped.vertex_cycles,
-        positions=sourced.positions if shaped is None else shaped.positions,
+        cycles=cycles if shaped is None else shaped.cycles,
+        vertex_cycles=vertex_cycles if shaped is None else shaped.vertex_cycles,
+        positions=positions if shaped is None else shaped.positions,
         polygons=polygons if shaped is None else shaped.polygons,
         facts=facts if shaped is None else shaped.facts,
         merged_frames=None if shaped is None else shaped.merged_frames,
         chains=None if shaped is None or shaped.boundary_chains is None else (shaped.boundary_chains, shaped.interface_chains),
         layout=layout,
-        scale=table.scale,
+        scale=scale,
         lattice_alpha=lattice_alpha,
         edge_faces=_edge_faces(prepared.context),
         request=request,
@@ -954,39 +1050,13 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
             MATERIALIZER_CONTRACT,
             f"cftuv.envelope.uv_policy.{request.uv_policy_id.value}",
         ),
-        # Лениво: счётчики продолжений копятся при подъёме вершин, запись — после него.
-        diagnostics=lambda: _diagnostics(
-            prepared,
-            table,
-            admission.planarity,
-            lines,
-            admission.lift_law,
-            plane.note(),
-            plane.gap_note(),
-            sourced,
-            "" if cut is None else cut.note,
-            chords, plane.opposition_note(),
-        ),
+        diagnostics=diagnostics,
         **({} if uv_values is None else {"uv_numerators": uv_values}),
     )
     if shaped is not None and shaped.note:
         lines.append(shaped.note)
     clock.lap("ASSEMBLE")
-    inputs = (
-        capture_inputs((plane, frame_faces, cycles, cut_polygons, layout, table, rungs), (points_before, points), (facts_before, facts), (coverage.alpha, lattice_alpha, law, admission.lift_law.clips_by_faces, inert), cut, lifted_names,
-                       uv_numerators=uv_values, uv_forms=uv_forms, uv_anchored=request.uv_policy_id == UV_DIRECT_STRIP_V1)
-        if capture
-        else None
-    )
-    return (
-        batch,
-        frame_faces,
-        _lift_counters(plane, sourced, faces_after, cut, tally, (() if shaped is None else shaped.counters) + straight_counters),
-        plane,
-        topology,
-        "" if cut is None else cut.memo,
-        inputs,
-    )
+    return batch, () if shaped is None else shaped.counters, straight_counters, uv_values, uv_forms
 
 
 def _canonical(law, cut, polygons, frame_faces, cycles, budget, chart_cw):

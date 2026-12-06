@@ -88,6 +88,8 @@ __all__ = (
     "CERTIFICATE_SURFACE_MEMO_SCHEMA",
     "STRAIGHT_UV_SCHEMA",
     "straight_uv",
+    "SHAPED_TAIL_SCHEMA",
+    "shaped_tail",
     "FACT_SLOPES_SCHEMA",
     "fact_slopes",
     "STATION_RADICALS_SCHEMA",
@@ -210,6 +212,8 @@ CERTIFICATE_FLAT_SCHEMA = getattr(_core, "CERTIFICATE_FLAT_SCHEMA", 0)
 CERTIFICATE_SURFACE_MEMO_SCHEMA = getattr(_core, "CERTIFICATE_SURFACE_MEMO_SCHEMA", 0)
 # STRAIGHT_UV_NATIVE_V1: `Session.hot_straight_uv`; an older wheel answers 0 and `uv_straighten.map_straight_uv` is the reference by rule.
 STRAIGHT_UV_SCHEMA = getattr(_core, "STRAIGHT_UV_SCHEMA", 0)
+# SHAPED_TAIL_NATIVE_V1: `Session.hot_shaped_tail`; an older wheel answers 0 and `domain._staged_tail` runs stage by stage by rule.
+SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
 # STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
@@ -762,6 +766,13 @@ def straight_uv(frame_faces, layout, canonical, rings, points, facts, final_fact
     """`materialize.uv_straighten._straight_uv(...)` whole (STRAIGHT_UV_NATIVE_V1, see `materialize_hot_op.straight_uv`): no state, a refusal of the port changes nothing."""
 
     return materialize_hot_op.straight_uv(default_mirror(), _core.unfold_constants, frame_faces, layout, canonical, rings, points, facts, final_facts, positions, scale, hold_source)
+
+
+def shaped_tail(source, budget, straight, assembly, capture):
+    """`materialize.domain._staged_tail(...)` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 in one call (SHAPED_TAIL_NATIVE_V1, see `materialize_hot_op.shaped_tail`):
+    `(batch, counters, note, UV counters, UV values, UV forms)`; a refusal of the port leaves every Python-visible state as before the call."""
+
+    return materialize_hot_op.shaped_tail(default_mirror(), _core.unfold_constants, source, budget, straight, assembly, capture)
 
 
 def fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots):

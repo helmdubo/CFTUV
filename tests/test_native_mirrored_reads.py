@@ -112,6 +112,7 @@ def _lists():
 
     shims = (materialize_hot_op, materialize_w1_op, snapshot_check_op, frame_op, effective_alpha_op)
     found = [(shim.__name__, shim.SHAPE_FUNCTIONS, lambda file, name, shim=shim: shim.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")) for shim in shims]
+    found.append(("materialize_hot_op.TAIL_FUNCTIONS", materialize_hot_op.TAIL_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     for label in ("TEMPLATE_RECORD_FUNCTIONS", "RESOLVE_ALPHAS_FUNCTIONS", "DENSITY_BINDINGS_FUNCTIONS", "DENSITY_TURN_FUNCTIONS"):
         found.append((label, getattr(cost, label), cost.oracle_digest, lambda module: module))
     return found

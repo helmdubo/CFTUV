@@ -2296,6 +2296,8 @@ def test_the_rust_product_operations_are_the_named_list():
 MIRRORED_FUNCTION_TABLES = (
     ("effective_alpha_op.py", "SHAPE_FUNCTIONS"),
     ("materialize_w1_op.py", "SHAPE_FUNCTIONS"),
+    # SHAPED_TAIL_NATIVE_V1: the staged tail of `_assemble` the fused call replaces whole; a moved one would quietly hand every step back to the stages
+    ("materialize_hot_op.py", "TAIL_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
 )
 
