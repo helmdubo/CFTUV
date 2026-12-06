@@ -2319,6 +2319,8 @@ MIRRORED_FUNCTION_TABLES = (
     ("materialize_hot_op.py", "TAIL_FUNCTIONS"),
     # EVENT_TABLE_NATIVE_V1: `interval._build_table` and what it calls; a moved one would quietly hand every table back to the reference
     ("materialize_hot_op.py", "EVENT_TABLE_FUNCTIONS"),
+    # BATCH_HANDLE_NATIVE_V1: what the batch of native rows replaces of the kernel or needs from it; a moved one would quietly hand every batch back to the records
+    ("materialize_hot_op.py", "HANDLE_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
 )
 

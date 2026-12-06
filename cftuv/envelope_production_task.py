@@ -75,6 +75,11 @@ def _summary_normal(vertex_normals):
     return LocalVector3V1(*(axis / length for axis in total))
 
 
+def _has_faces_and_vertices(batch) -> bool:
+    """Есть и грани, и вершины (батч нативных строк, BATCH_HANDLE_NATIVE_V1, считает их без постройки записей: `native_counts`)."""
+    return all(batch.native_counts() if hasattr(batch, "native_counts") else (batch.faces, batch.vertices))
+
+
 @with_kernel_backend
 def produce_domain(
     patch_id: int,
@@ -146,7 +151,7 @@ def produce_domain(
         if not result.is_materialized:
             return _refusal(patch_id, domain_id, result.outcome.value, result.detail, time.perf_counter() - started)
         normal = _summary_normal(result.vertex_normals)
-        if normal is None and not (result.batch.faces and result.batch.vertices):
+        if normal is None and not _has_faces_and_vertices(result.batch):
             detail = f"the batch has no faces or no vertices at width {alpha_text}: no plane normal to offset along"
             return _refusal(patch_id, domain_id, OUTCOME_PRODUCTION_EMPTY_BATCH, detail, time.perf_counter() - started)
         normal = normal or plane_normal_binary64(prepared.context.frame)

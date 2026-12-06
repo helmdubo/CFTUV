@@ -29,6 +29,12 @@ def remember(batch, operand):
 def materialized_buffer_operand(batch):
     entries = _active.get()
     if entries is not None:
+        # BATCH_HANDLE_NATIVE_V1: a batch of native rows carries the mesh its tail captured in its handle (reading its faces would build its records)
+        from .lazy_batch import handle_of
+
+        handle = handle_of(batch)
+        if handle is not None:
+            return handle.mesh()
         found = entries.get(id(batch.faces))
         if found is not None and found[0] is batch.faces and found[1] is batch.vertices:
             return found[2]

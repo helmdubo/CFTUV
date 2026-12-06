@@ -11,7 +11,9 @@
 //! Carried: exact `None`, `bool`, `int` within `i64`, `float`, `str` (valid UTF-8), `bytes`, `tuple`, `frozenset`, `decimal.Decimal`; a member of an
 //! `enum.Enum` subclass that keeps `Enum.__reduce_ex__` (unpacked as `cls(value)`, which is pickle's `REDUCE`); an instance of a FROZEN `slots` dataclass that
 //! keeps `dataclasses._dataclass_getstate`/`_dataclass_setstate` and the default `__new__`/`__reduce_ex__`/`__reduce__` (unpacked as `object.__new__(cls)`
-//! and `object.__setattr__` per field, which is pickle's `NEWOBJ` + `BUILD`). Anything else (a bigger int, a lone surrogate, a list, a dict, a subclass of
+//! and `object.__setattr__` per field, which is pickle's `NEWOBJ` + `BUILD`); an instance of a class that names its plain form (`__cftuv_plain_form__`: a class it
+//! is a proper subclass of, BATCH_HANDLE_NATIVE_V1's batch of native rows) is packed as its `plain()`, which must be exactly that class (pickle writes such an
+//! object by the plain object's reduction; `plain()` is one object per instance, so the sharing is pickle's). Anything else (a bigger int, a lone surrogate, a list, a dict, a subclass of
 //! a builtin, a class with its own pickling, nesting deeper than [`DEPTH_LIMIT`]) is a DECLINE: `graph_pack` answers the reason as a `str`, and the host
 //! pickles as before (named, never silent). A buffer `graph_unpack` cannot read is a `ValueError`.
 //!
@@ -161,8 +163,13 @@ enum Plan {
     Record { entry: Vec<u8>, names: Vec<Py<PyString>> },
     Enum { entry: Vec<u8> },
     Decimal,
+    /// Packed as its `plain()`, an instance of exactly `form`.
+    PlainForm { form: Py<PyType> },
     Unsupported(Decline),
 }
+
+/// The class attribute naming the plain form of a class (BATCH_HANDLE_NATIVE_V1: `cftuv_native.lazy_batch`).
+const PLAIN_FORM: &str = "__cftuv_plain_form__";
 
 /// A class of a buffer's table resolved and checked against the running interpreter, kept per process by the entry's bytes.
 struct Resolved {
@@ -200,6 +207,11 @@ fn classify(py: Python<'_>, class: &Bound<'_, PyType>) -> PyResult<Plan> {
     let lib = Stdlib::load(py)?;
     Ok(if class.is(&lib.decimal) {
         Plan::Decimal
+    } else if let Some(form) = class.getattr_opt(PLAIN_FORM)? {
+        match form.cast_into::<PyType>() {
+            Ok(form) if !form.is(class) && class.is_subclass(&form)? => Plan::PlainForm { form: form.unbind() },
+            _ => Plan::Unsupported(format!("{} names a plain form that is not a class it subclasses", class.qualname()?)),
+        }
     } else if class.hasattr("__dataclass_fields__")? {
         match lib.record_fields(class)? {
             Ok(names) => Plan::Record { entry: entry_of(class, KIND_RECORD, &names)?, names: names.iter().map(|name| PyString::intern(py, name).unbind()).collect() },
@@ -366,6 +378,14 @@ impl<'py> Packer<'py> {
                     self.put(out, &held, depth + 1)?;
                 }
                 Ok(())
+            }
+            Plan::PlainForm { form } => {
+                // the plain object in its place, at its depth: met again, `plain()` is the same object and the memo refers to it
+                let plain = value.call_method0(pyo3::intern!(self.py, "plain"))?;
+                if !plain.get_type().is(form.bind(self.py)) {
+                    return decline(format!("the plain form of {} is a {}", class.qualname()?, plain.get_type().qualname()?));
+                }
+                self.put(out, &plain, depth)
             }
             Plan::Unsupported(reason) => decline(reason.clone()),
         }

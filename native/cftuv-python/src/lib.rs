@@ -7,6 +7,7 @@
 mod angular;
 mod cold_reply;
 mod batch_checks;
+mod batch_handle;
 mod certificate;
 mod chain_station;
 mod clip;
@@ -588,7 +589,13 @@ impl Session {
 
     /// SHAPED_TAIL_NATIVE_V1 (see `shaped_tail.rs`): the silhouette pass, `map_straight_uv`, the frozen pass and the records of `assemble_batch` in one call, the
     /// answer of `hot_silhouette` with the articles of both passes and their kinds. Any error resets the session, and so does a status that is a refusal of the port.
+    /// `handle` (BATCH_HANDLE_NATIVE_V1, `batch_handle.rs`) answers the batch as a native handle; omitted, the records, as a shim of an older schema asks.
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        polygons, cycles, vertex_cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free, fans, runs, canonical,
+        lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material, capture_mesh, capture_uv, sync, budget, tables,
+        handle=false,
+    ))]
     fn hot_shaped_tail<'py>(
         &mut self,
         py: Python<'py>,
@@ -625,11 +632,12 @@ impl Session {
         sync: Option<&[u8]>,
         budget: (Option<u64>, [u64; 6]),
         tables: memlog::Tables<'py>,
+        handle: bool,
     ) -> PyResult<shaped_tail::TailAnswer<'py>> {
         let silhouette = materialize_hot::SilhouetteArgs { polygons, cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free };
         let args = shaped_tail::TailArgs {
             silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material,
-            capture_mesh, capture_uv,
+            capture_mesh, capture_uv, handle,
         };
         let outcome = self.hot.shaped_tail(py, &mut self.inner, &args, sync, budget, &tables);
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
@@ -832,7 +840,8 @@ impl Session {
             }),
             None => None,
         };
-        let array_args = certificate::ArrayArgs { vertices, faces, points_after, key_slope, lifted_names, reach, window, developable, scale, fact_floats };
+        let handle = vertices.cast::<batch_handle::BatchHandle>().ok().map(|found| found.get());
+        let array_args = certificate::ArrayArgs { vertices, faces, handle, points_after, key_slope, lifted_names, reach, window, developable, scale, fact_floats };
         let outcome = certificate::core(py, &mut self.inner, &mut self.clip, &mut self.w1, triangles, side_args.as_ref(), &array_args, sync, &tables, forced, nodes);
         if outcome.as_ref().map_or(true, |answer| answer.0 == certificate::STATUS_DECLINED) {
             self.reset_memory();
@@ -859,7 +868,8 @@ impl Session {
     ) -> PyResult<certificate::CoreAnswer<'py>> {
         let forced = self.forced.take();
         let lifted_names = PyDict::new(py);
-        let array_args = certificate::ArrayArgs { vertices, faces, points_after, key_slope, lifted_names: lifted_names.as_any(), reach, window, developable: false, scale, fact_floats };
+        let handle = vertices.cast::<batch_handle::BatchHandle>().ok().map(|found| found.get());
+        let array_args = certificate::ArrayArgs { vertices, faces, handle, points_after, key_slope, lifted_names: lifted_names.as_any(), reach, window, developable: false, scale, fact_floats };
         certificate::flat(py, self.clip.pool()?, basis_a, basis_b, &array_args, forced)
     }
     /// Binds `fractions.Fraction`, `enum.Enum` and the shim's function of the field names of a dataclass (`memo_key.rs`).
@@ -1235,6 +1245,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(splice::mesh_splice_rebuilt, module)?)?;
     module.add_function(wrap_pyfunction!(preview_model::preview_model_build, module)?)?;
     module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
+    // BATCH_HANDLE_NATIVE_V1: Session.hot_shaped_tail(..., handle) answers a BatchHandle; batch_checks, domain_view_bytes and the certificate's arrays read its rows
+    module.add("BATCH_HANDLE_SCHEMA", 1)?;
+    module.add_class::<batch_handle::BatchHandle>()?;
     module.add_function(wrap_pyfunction!(domain_view::domain_view_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(batch_checks::batch_checks, module)?)?;
     module.add_function(wrap_pyfunction!(graph_pack::graph_pack, module)?)?;

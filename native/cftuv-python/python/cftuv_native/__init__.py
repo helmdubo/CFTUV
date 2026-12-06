@@ -51,7 +51,7 @@ Python состояние, как оно было до вызова: стать�
 
 from __future__ import annotations
 
-from . import _core, angular_op, buildid, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
+from . import _core, angular_op, buildid, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
 
 __all__ = (
     "CostMirror",
@@ -90,6 +90,7 @@ __all__ = (
     "STRAIGHT_UV_SCHEMA",
     "straight_uv",
     "SHAPED_TAIL_SCHEMA",
+    "BATCH_HANDLE_SCHEMA",
     "shaped_tail",
     "shaped_tail_verdict",
     "FACT_SLOPES_SCHEMA",
@@ -227,6 +228,9 @@ CERTIFICATE_SURFACE_MEMO_SCHEMA = getattr(_core, "CERTIFICATE_SURFACE_MEMO_SCHEM
 STRAIGHT_UV_SCHEMA = getattr(_core, "STRAIGHT_UV_SCHEMA", 0)
 # SHAPED_TAIL_NATIVE_V1: `Session.hot_shaped_tail`; an older wheel answers 0 and `domain._staged_tail` runs stage by stage by rule.
 SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
+# BATCH_HANDLE_NATIVE_V1: `Session.hot_shaped_tail(..., handle)` answers a `BatchHandle` the native readers read (`lazy_batch`); an older wheel answers 0 and the
+# fused tail builds the records as before by rule.
+BATCH_HANDLE_SCHEMA = getattr(_core, "BATCH_HANDLE_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
 # EVENT_TABLE_NATIVE_V1: `Session.hot_event_table`; an older wheel answers 0 and `interval._build_table` is the reference by rule.
@@ -631,6 +635,7 @@ def graph_pack(value) -> bytes:
     The oracle is pickle (stdlib), so there is no pin. A graph the packer does not carry is `NativePortUnsupported` with the reason, before anything changed.
     """
 
+    # BATCH_HANDLE_NATIVE_V1: a batch of native rows is packed as its `plain()` wherever it sits (`__cftuv_plain_form__`; the subclass never leaves the process)
     found = _core.graph_pack(value)
     if isinstance(found, str):
         raise NativePortUnsupported(f"graph_pack: {found}")
@@ -1079,7 +1084,13 @@ def domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id):
 
     import hashlib
 
-    found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, materialized_buffer_operand(batch))
+    # BATCH_HANDLE_NATIVE_V1: a batch of native rows with the mesh its tail captured is read from the handle (no record built); any other batch from its records
+    handle = lazy_batch.handle_of(batch) if BATCH_HANDLE_SCHEMA == 1 else None
+    resident = materialized_buffer_operand(batch)
+    if handle is not None and resident is not None:
+        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, resident, handle)
+    else:
+        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, resident)
     if isinstance(found, str):
         raise NativePortUnsupported(f"domain_view_bytes: {found}")
     return found
@@ -1091,7 +1102,12 @@ def batch_checks(batch, schema, digest_class, source_normal, vertex_normals, cop
     `materialize.audit.audit_batch` and `materialize.structure.batch_structure` (the host's Python is the oracle, its sources are pinned by `tests/test_native_batch_checks.py`).
     An input the oracle would raise on, or the port does not read like Python, is `NativePortUnsupported` with the reason, before anything changed."""
 
-    found = _core.batch_checks(batch, schema, digest_class, source_normal, vertex_normals, copy_mark, validate, audit, structure)
+    # BATCH_HANDLE_NATIVE_V1: a batch of native rows is read from its handle (no record built)
+    handle = lazy_batch.handle_of(batch) if BATCH_HANDLE_SCHEMA == 1 else None
+    if handle is not None:
+        found = _core.batch_checks(batch, schema, digest_class, source_normal, vertex_normals, copy_mark, validate, audit, structure, handle)
+    else:
+        found = _core.batch_checks(batch, schema, digest_class, source_normal, vertex_normals, copy_mark, validate, audit, structure)
     if isinstance(found, str):
         raise NativePortUnsupported(f"batch_checks: {found}")
     return found

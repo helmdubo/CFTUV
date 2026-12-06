@@ -18,6 +18,9 @@ use pyo3::types::{PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyString
 
 use cftuv_canon::fxhash::FxBuild;
 
+use crate::assemble_hot::ChainRecords;
+use crate::batch_handle::BatchHandle;
+
 enum Fail {
     Decline(String),
     Py(PyErr),
@@ -200,6 +203,7 @@ fn build<'py>(
     patch_id: &Bound<'py, PyAny>,
     blake2b: &Bound<'py, PyAny>,
     resident: Option<&MaterializedMesh>,
+    handle: Option<&BatchHandle>,
 ) -> Read<Bound<'py, PyBytes>> {
     let revision = id_text(py, &batch.getattr(pyo3::intern!(py, "source_revision"))?, "the source revision")?;
     let (face_objects, vertex_objects) = if let Some(mesh) = resident {
@@ -349,12 +353,7 @@ fn build<'py>(
     let uvs = resident.map_or(uvs.as_slice(), |mesh| mesh.uvs.as_slice());
     // seams: every consecutive pair of an interface chain whose two keys are vertices of the view
     let mut seams: BTreeSet<(u32, u32)> = BTreeSet::new();
-    let interface = batch.getattr(pyo3::intern!(py, "interface_chains"))?;
-    for chain in interface.try_iter()? {
-        let mut keys = Vec::new();
-        for key in items(&chain?.getattr(pyo3::intern!(py, "ordered_vert_keys"))?, "an interface chain")? {
-            keys.push(id_text(py, &key, "an interface chain key")?);
-        }
+    let mut seam_pairs = |keys: &[String]| {
         for pair in keys.windows(2) {
             if let (Some(first), Some(second)) = (index.get(pair[0].as_str()), index.get(pair[1].as_str())) {
                 if pair[0] != pair[1] {
@@ -362,23 +361,58 @@ fn build<'py>(
                 }
             }
         }
-    }
+    };
     // `boundary_chain_names(batch)`: by chain name
     let mut chains: Vec<(String, Vec<String>)> = Vec::new();
-    if let Some(boundary) = batch.getattr_opt(pyo3::intern!(py, "boundary_chains"))? {
-        if boundary.is_truthy()? {
-            for chain in boundary.try_iter()? {
-                let chain = chain?;
-                let name = id_text(py, &chain.getattr(pyo3::intern!(py, "semantic_boundary_id"))?, "a boundary chain name")?;
-                let mut keys = Vec::new();
-                for key in items(&chain.getattr(pyo3::intern!(py, "ordered_vert_keys"))?, "a boundary chain")? {
-                    keys.push(id_text(py, &key, "a boundary chain key")?);
+    // BATCH_HANDLE_NATIVE_V1: the chains of the handle's rows as their frozensets hold them; the order of two chains of one name would be the frozenset's
+    let rows = handle.and_then(|handle| match &handle.rows.chains {
+        ChainRecords::Rows(boundary, interface) => Some((&handle.rows, boundary, interface)),
+        ChainRecords::Given(..) => None,
+    });
+    let given = handle.and_then(|handle| match &handle.rows.chains {
+        ChainRecords::Given(boundary, interface) => Some((boundary.bind(py).clone(), interface.bind(py).clone())),
+        ChainRecords::Rows(..) => None,
+    });
+    if let Some((rows, boundary, interface)) = rows {
+        for (_id, keys) in rows.chain_texts(interface).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))? {
+            seam_pairs(&keys);
+        }
+        chains = rows.chain_texts(boundary).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?;
+        let names: BTreeSet<&str> = chains.iter().map(|(name, _)| name.as_str()).collect();
+        if names.len() != chains.len() {
+            return decline("two boundary chains of one name (their order is the frozenset's)");
+        }
+    } else {
+        let interface = match &given {
+            Some((_, interface)) => interface.clone(),
+            None => batch.getattr(pyo3::intern!(py, "interface_chains"))?,
+        };
+        for chain in interface.try_iter()? {
+            let mut keys = Vec::new();
+            for key in items(&chain?.getattr(pyo3::intern!(py, "ordered_vert_keys"))?, "an interface chain")? {
+                keys.push(id_text(py, &key, "an interface chain key")?);
+            }
+            seam_pairs(&keys);
+        }
+        let boundary = match &given {
+            Some((boundary, _)) => Some(boundary.clone()),
+            None => batch.getattr_opt(pyo3::intern!(py, "boundary_chains"))?,
+        };
+        if let Some(boundary) = boundary {
+            if boundary.is_truthy()? {
+                for chain in boundary.try_iter()? {
+                    let chain = chain?;
+                    let name = id_text(py, &chain.getattr(pyo3::intern!(py, "semantic_boundary_id"))?, "a boundary chain name")?;
+                    let mut keys = Vec::new();
+                    for key in items(&chain.getattr(pyo3::intern!(py, "ordered_vert_keys"))?, "a boundary chain")? {
+                        keys.push(id_text(py, &key, "a boundary chain key")?);
+                    }
+                    chains.push((name, keys));
                 }
-                chains.push((name, keys));
             }
         }
     }
-    chains.sort_by(|a, b| a.0.cmp(&b.0));
+    drop(seam_pairs);    chains.sort_by(|a, b| a.0.cmp(&b.0));
     let mut walls: Vec<Vec<u32>> = Vec::new();
     for (name, keys) in &chains {
         let mut parts = name.split(':');
@@ -500,7 +534,7 @@ fn build<'py>(
 }
 
 /// The bytes of the view of a materialized domain, or the text of a decline (a `str`).
-#[pyfunction(signature=(batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident=None))]
+#[pyfunction(signature=(batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident=None, handle=None))]
 pub fn domain_view_bytes<'py>(
     py: Python<'py>,
     batch: &Bound<'py, PyAny>,
@@ -510,8 +544,9 @@ pub fn domain_view_bytes<'py>(
     patch_id: &Bound<'py, PyAny>,
     blake2b: &Bound<'py, PyAny>,
     resident: Option<&MaterializedMesh>,
+    handle: Option<&Bound<'py, BatchHandle>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    match build(py, batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident) {
+    match build(py, batch, normal, vertex_normals, source_normal, patch_id, blake2b, resident, handle.map(|found| found.get())) {
         Ok(found) => Ok(found.into_any()),
         Err(Fail::Decline(reason)) => Ok(PyString::new(py, &reason).into_any()),
         Err(Fail::Py(error)) => Ok(PyString::new(py, &format!("a Python error while reading: {error}")).into_any()),

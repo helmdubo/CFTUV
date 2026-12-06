@@ -29,7 +29,7 @@ from collections import Counter
 from fractions import Fraction
 from time import perf_counter_ns
 
-from . import codec, cost, pin
+from . import codec, cost, lazy_batch, pin
 
 OPERATION = "materialize_w1"
 STATUS_REFUSAL = 11
@@ -537,7 +537,7 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
     called = perf_counter_ns()
     try:
         status, detail, columns, rate, sizes, counts, bits, native, attempts, nodes = mirror._session.certificate_core(
-            inputs.plane.triangles, side, batch.vertices, batch.faces, inputs.points_after, key_slope, inputs.lifted_names, reach, window, bool(developable), scale,
+            inputs.plane.triangles, side, *_batch_operands(batch), inputs.points_after, key_slope, inputs.lifted_names, reach, window, bool(developable), scale,
             fact_floats if inputs.uv_forms is None else (fact_floats, fact_slope, inputs.uv_forms),
             None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), real, remembered,
         )
@@ -573,13 +573,20 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
 def _refusing_vertex(batch, status, detail) -> str:
     """The vertex key an in-loop refusal of the arrays names (`_certificate_tail`: `f"vertex {key}: no source triangle"`, `f"vertex {key}"`)."""
 
-    from cftuv_envelope.materialize import parametric
-
-    for vertex in parametric._sorted_vertices(batch):
-        key = vertex.vert_key.value
+    for key in lazy_batch.sorted_keys(batch):
         if detail == (f"vertex {key}: no source triangle" if status == 31 else f"vertex {key}"):
             return key
     raise cost.NativeMirrorError(f"the native certificate refused a vertex the batch does not have: {detail!r}")
+
+
+def _batch_operands(batch) -> tuple:
+    """`(vertices, faces)` the certificate's arrays read: `(handle, None)` for a batch of native rows (BATCH_HANDLE_NATIVE_V1: its keys and its faces' regions and UV
+    keys are read from the rows, no record built), its records otherwise."""
+
+    from . import BATCH_HANDLE_SCHEMA
+
+    handle = lazy_batch.handle_of(batch) if BATCH_HANDLE_SCHEMA == 1 else None
+    return (batch.vertices, batch.faces) if handle is None else (handle, None)
 
 
 def _flat_plane(inputs) -> bool:
@@ -623,7 +630,7 @@ def _certificate_flat(mirror, inputs, batch, interval, request, key_slope, fact_
     window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))
     started = perf_counter_ns()
     status, detail, columns, rate, sizes, _counts, _bits, native, _attempts, _nodes = mirror._session.certificate_flat(
-        plane.basis_a, plane.basis_b, batch.vertices, batch.faces, inputs.points_after, key_slope, _reach(request, key_slope, scale), window, scale,
+        plane.basis_a, plane.basis_b, *_batch_operands(batch), inputs.points_after, key_slope, _reach(request, key_slope, scale), window, scale,
         fact_floats if inputs.uv_forms is None else (fact_floats, fact_slope, inputs.uv_forms),
     )
     returned = perf_counter_ns()
@@ -701,8 +708,7 @@ def _replay_positions(source, inputs, batch, key_slope, scale, floats, nodes, st
     plane = inputs.plane
     triangles = None if isinstance(plane, parametric.PlaneLiftV1) else {item.name: item for item in plane.triangles}
     nodes = nodes or {}
-    for index, vertex in enumerate(parametric._sorted_vertices(batch)):
-        key = vertex.vert_key.value
+    for index, key in enumerate(lazy_batch.sorted_keys(batch)):
         if key == stop:
             return
         slope = nodes.get(key)

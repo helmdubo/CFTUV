@@ -114,6 +114,7 @@ def _lists():
     found = [(shim.__name__, shim.SHAPE_FUNCTIONS, lambda file, name, shim=shim: shim.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")) for shim in shims]
     found.append(("materialize_hot_op.TAIL_FUNCTIONS", materialize_hot_op.TAIL_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     found.append(("materialize_hot_op.EVENT_TABLE_FUNCTIONS", materialize_hot_op.EVENT_TABLE_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
+    found.append(("materialize_hot_op.HANDLE_FUNCTIONS", materialize_hot_op.HANDLE_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     for label in ("TEMPLATE_RECORD_FUNCTIONS", "RESOLVE_ALPHAS_FUNCTIONS", "DENSITY_BINDINGS_FUNCTIONS", "DENSITY_TURN_FUNCTIONS"):
         found.append((label, getattr(cost, label), cost.oracle_digest, lambda module: module))
     return found
@@ -133,8 +134,10 @@ def test_every_list_of_mirrored_functions_covers_what_its_functions_read(monkeyp
                 continue
             module = importlib.import_module("cftuv_envelope." + module_of(file))
             reads = pin.definition_reads(module, name)
-            if reads:
-                chosen = (file, name, wanted, module, reads.split("\n", 1)[0][len("# reads ") :])
+            # a name the module only defines is read by its name (its body is its own digest): the first name read by its value is the one that moves
+            moving = [block.partition("\n")[0] for block in reads.split("# reads ")[1:] if not block.rstrip().endswith("# = definition")]
+            if moving:
+                chosen = (file, name, wanted, module, moving[0])
                 break
         assert chosen is not None, f"{label}: no function of the list reads a module-level name"
         file, name, wanted, module, read = chosen
