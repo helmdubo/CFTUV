@@ -100,6 +100,54 @@ def test_the_identity_witness_sees_every_in_place_edit_a_freeze_reads():
     assert _witnessed_digest(key, value) == fourth
 
 
+def test_a_miss_digests_the_packed_tree_so_a_bool_is_not_an_int():
+    """`1 == True` and `0 == False` as frozen trees, not as their packed text: a constant rebound from one to the other is a new digest."""
+
+    for before, after in ((1, True), (0, False), (True, 1), ((1, 2), (True, 2)), ([0], [False])):
+        key = ("witness-bool", object())
+        first = _witnessed_digest(key, before)
+        assert _witnessed_digest(key, after) != first
+
+
+def test_the_witness_reads_enum_members_and_fraction_slots_in_place():
+    """An enum member's `_name_`/`_value_`, its class's module and qualified name, and a Fraction's slots are read by `_freeze`: an in-place
+    edit of any of them is a new digest, also inside a tuple that would otherwise be proven immutable."""
+
+    import enum
+
+    class Mode(enum.Enum):
+        A = 1
+        B = (2, 3)
+
+    class Weird(enum.Enum):  # a callable member of a mutable value: no qualified name of its own, its value is walked
+        A = [1]
+
+        def __call__(self):
+            return 1
+
+    third = Fraction(1, 3)
+    value = (Mode.A, Mode.B, third)
+    key = ("witness-enum", object())
+    first = _witnessed_digest(key, value)
+    assert _witnessed_digest(key, value) == first
+    edits = (
+        (Mode.A, "_value_", 7), (Mode.A, "_name_", "Z"), (Mode, "__qualname__", "Renamed"), (Mode, "__module__", "elsewhere"),
+        (third, "_numerator", 2), (third, "_denominator", 5),
+    )
+    for target, name, replacement in edits:
+        original = getattr(target, name)
+        setattr(target, name, replacement)
+        try:
+            assert _witnessed_digest(key, value) != first, name
+        finally:
+            setattr(target, name, original)
+        assert _witnessed_digest(key, value) == first
+    weird, key = [Weird.A], ("witness-weird", object())
+    first = _witnessed_digest(key, weird)
+    Weird.A.value.append(2)
+    assert _witnessed_digest(key, weird) != first
+
+
 def test_a_witness_hit_does_not_freeze_and_a_value_without_a_witness_freezes_on_every_call(monkeypatch):
     @dataclasses.dataclass
     class Row:

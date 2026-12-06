@@ -423,10 +423,14 @@ def validate_reference_geometry_payload(
     *,
     density_bounded: bool = False,
     density_exact_memo: _DensityExactMemo | None = None,
+    certificates=None,
 ) -> tuple[
     PlanarPatchFrameV1 | RationalAffinePlanarMetricV2 | None,
     tuple[ReferenceEvaluationDiagnosticV1, ...],
 ]:
+    """`certificates`: the transaction's settled answer of `validate_reference_geometry_certificates` on the same inputs (a call without
+    arguments, GEOMETRY_PAYLOAD_SETTLED_V1); without it the certificates are validated here."""
+
     def issue(outcome: ReferenceOutcome, message: str):
         return (
             None,
@@ -478,7 +482,7 @@ def validate_reference_geometry_payload(
             ReferenceOutcome.REFERENCE_PLANAR_FRAME_REQUIRED,
             "v1 reference evaluation requires an exact planarity certificate",
         )
-    certificate_diagnostics = validate_reference_geometry_certificates(
+    certificate_diagnostics = certificates() if certificates is not None else validate_reference_geometry_certificates(
         snapshot,
         patch_domain_id,
         density_bounded=density_bounded,

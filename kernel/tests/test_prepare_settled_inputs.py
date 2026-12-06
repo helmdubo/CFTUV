@@ -42,8 +42,9 @@ def _counted(monkeypatch, module, name):
 def test_the_payload_is_settled_by_the_memory_and_asked_directly_without_it(monkeypatch):
     answers = []
 
-    def validate(snapshot, domain, *, density_bounded, density_exact_memo):
+    def validate(snapshot, domain, *, density_bounded, density_exact_memo, certificates=None):
         answers.append((snapshot, domain, density_bounded))
+        assert (certificates is None) == (density_exact_memo is None)  # under the memory the certificates are the settled ones
         return ("frame", len(answers)), ()
 
     monkeypatch.setattr(compiler, "validate_reference_geometry_payload", validate)
@@ -75,22 +76,49 @@ def test_a_refused_payload_is_not_kept(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("answer", [(None, ("payload refusal",)), (None, ())])
-def test_the_plan_certificates_yield_to_the_validator_unless_a_frame_proves_them_empty(monkeypatch, answer):
-    certificates = []
-    monkeypatch.setattr(compiler, "validate_reference_geometry_payload", lambda *args, **kwargs: answer)
-    monkeypatch.setattr(compiler, "validate_reference_geometry_certificates",
-                        lambda *args, **kwargs: certificates.append(1) or ("certificate refusal",))
+def _domain(snapshot):
+    return next(item.patch_domain_id for item in snapshot.patch_domains if any(
+        getattr(metric, "patch_domain_id", None) == item.patch_domain_id for metric in snapshot.surface_metric_descriptors))
+
+
+@pytest.mark.parametrize("plan_first", [False, True])
+def test_the_certificates_are_settled_once_and_the_payload_and_the_plan_read_that_answer(monkeypatch, plan_first):
+    """One pass for any answer: a refusal diagnostic is kept like an empty answer, and both readers get the compile module's name at the call."""
+
+    snapshot, _ = _inputs()
+    domain = _domain(snapshot)
+    refusal = (validation.ReferenceEvaluationDiagnosticV1(
+        outcome=validation.ReferenceOutcome.REFERENCE_PLANAR_METRIC_CERTIFICATE_MISMATCH,
+        severity=validation.ReferenceDiagnosticSeverity.UNSUPPORTED, message="the seam answered"),)
+    calls = []
+    monkeypatch.setattr(compiler, "validate_reference_geometry_certificates", lambda *args, **kwargs: calls.append(args) or refusal)
     memo = _DensityExactMemo()
-    found = compiler._settled_geometry_certificates(object(), object(), density_bounded=True, density_exact_memo=memo)
-    assert found == ("certificate refusal",) and certificates == [1]
-    # a frame: the payload ran the certificates on the same inputs and they answered nothing
-    monkeypatch.setattr(compiler, "validate_reference_geometry_payload", lambda *args, **kwargs: ("frame", ()))
-    assert compiler._settled_geometry_certificates(object(), object(), density_bounded=True, density_exact_memo=memo) == ()
-    assert certificates == [1]
-    # without the memory the plan asks the certificate validator alone
-    assert compiler._settled_geometry_certificates(object(), object(), density_bounded=True) == ("certificate refusal",)
-    assert certificates == [1, 1]
+    readers = [
+        lambda: compiler.settled_geometry_certificates(snapshot, domain, density_bounded=True, density_exact_memo=memo),
+        lambda: compiler.settled_geometry_payload(snapshot, domain, density_bounded=True, density_exact_memo=memo)[1],
+    ]
+    for read in (readers[::-1] if plan_first else readers) * 2:
+        assert read() is refusal
+    assert len(calls) == 1
+    # without the memory: the payload asks the validation module's certificates (the real ones: a frame), the plan the compile module's
+    frame, found = compiler.settled_geometry_payload(snapshot, domain, density_bounded=True)
+    assert frame is not None and found == ()
+    assert compiler.settled_geometry_certificates(snapshot, domain, density_bounded=True) is refusal and len(calls) == 2
+
+
+def test_a_raised_certificate_refusal_is_not_kept(monkeypatch):
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(1)
+        raise ValueError("refused")
+
+    monkeypatch.setattr(compiler, "validate_reference_geometry_certificates", refuse)
+    memo, snapshot, domain = _DensityExactMemo(), object(), object()
+    for _ in range(2):
+        with pytest.raises(ValueError, match="refused"):
+            compiler.settled_geometry_certificates(snapshot, domain, density_bounded=True, density_exact_memo=memo)
+    assert len(calls) == 2
 
 
 def test_one_density_preparation_validates_its_geometry_once(monkeypatch):
@@ -104,7 +132,22 @@ def test_one_density_preparation_validates_its_geometry_once(monkeypatch):
     assert prepared.outcome.value == "EXACT", prepared.detail
     domains = {args[1] for args, _ in payloads}
     assert len(payloads) == len(domains) == 1
-    assert len(certificates) == 1 and not plan_certificates
+    assert len(plan_certificates) == 1 and not certificates  # one pass, under the compile module's name
+
+
+def test_a_certificate_refusal_at_the_compile_seam_refuses_the_preparation(monkeypatch):
+    """The seam `compile.validate_reference_geometry_certificates` is the one the transaction reads (Fable review of PREPARE-4, H2)."""
+
+    from cftuv_envelope.wavefront import prepare_conveyor
+
+    snapshot, request = _inputs()
+    refusal = (validation.ReferenceEvaluationDiagnosticV1(
+        outcome=validation.ReferenceOutcome.REFERENCE_PLANAR_METRIC_CERTIFICATE_MISMATCH,
+        severity=validation.ReferenceDiagnosticSeverity.UNSUPPORTED, message="the seam answered"),)
+    calls = []
+    monkeypatch.setattr(compiler, "validate_reference_geometry_certificates", lambda *args, **kwargs: calls.append(1) or refusal)
+    prepared = prepare_conveyor(snapshot, request)
+    assert prepared.outcome.value != "EXACT" and len(calls) == 1
 
 
 class _Refusal(Exception):
@@ -126,13 +169,66 @@ def test_the_recovery_bytes_are_the_codec_bytes_or_the_oracle_names_why(monkeypa
         wanted = codec.dumps(record)
         assert canonical_json_bytes(canonical) == wanted
         assert domain_preparation.recovery_bytes(SimpleNamespace(NATIVE_REFUSALS=(_Refusal,)), canonical) == wanted
-        assert domain_preparation.recovery_bytes(object(), wanted) == wanted  # bytes pass through
+        with pytest.raises(ContractCodecError):  # bytes are not a record: the oracle's refusal, as `dumps` would raise it
+            domain_preparation.recovery_bytes(object(), wanted)
         assert domain_preparation.recovery_bytes(SimpleNamespace(NATIVE_REFUSALS=(_Refusal,), canonical_json_bytes=declined), canonical) == wanted
         with pytest.raises(KeyError):
             domain_preparation.recovery_bytes(SimpleNamespace(NATIVE_REFUSALS=(_Refusal,), canonical_json_bytes=broken), canonical)
-    assert domain_preparation.RECOVERY_ENCODINGS == {"WHEEL_HAS_NO_CANONICAL_ENCODER": 2, "_Refusal: NOT_WALKED": 2}
+    assert domain_preparation.RECOVERY_ENCODINGS == {"WHEEL_HAS_NO_CANONICAL_ENCODER": 4, "_Refusal: NOT_WALKED": 2}
     with pytest.raises(ContractCodecError):
         kernel.AnalysisSnapshotCodecV1.canonical_record(request)
+
+
+def test_the_recovery_encodings_are_counted_by_name_and_capped(monkeypatch):
+    """A decline names its reason before the first `:` (the declined value after it is not kept); past the cap the names go under `OTHER`."""
+
+    monkeypatch.setattr(domain_preparation, "RECOVERY_ENCODINGS", {})
+    monkeypatch.setattr(domain_preparation, "RECOVERY_ENCODING_NAMES", 3)
+
+    def module(text):
+        def declined(value):
+            raise _Refusal(text)
+
+        return SimpleNamespace(NATIVE_REFUSALS=(_Refusal,), canonical_json_bytes=declined)
+
+    for index in range(50):
+        domain_preparation.recovery_bytes(module(f"canonical_json_bytes: a Decimal the port does not normalize: 1E+{index}"), ("x",))
+    for index in range(4):
+        domain_preparation.recovery_bytes(module(f"REASON_{index}: detail {index}"), ("x",))
+    assert domain_preparation.RECOVERY_ENCODINGS == {
+        "_Refusal: a Decimal the port does not normalize": 50, "_Refusal: REASON_0": 1, "_Refusal: REASON_1": 1, "OTHER": 2,
+    }
+
+
+def test_the_recovery_records_raise_in_the_order_dumps_raised(monkeypatch):
+    """`dumps(snapshot)` then `dumps(request)`: the snapshot's type check and bytes come before the request's type check (Fable review, H9)."""
+
+    order = []
+
+    def checked(name):
+        def canonical_record(record):
+            order.append(f"{name} type")
+            if record == "wrong":
+                raise ContractCodecError(f"{name} of the wrong type")
+            return record
+
+        return canonical_record
+
+    def encode(record):
+        order.append(f"{record} bytes")
+        if record == "unencodable":
+            raise ContractCodecError("the snapshot cannot be encoded")
+        return record.encode()
+
+    monkeypatch.setattr(kernel.AnalysisSnapshotCodecV1, "canonical_record", checked("snapshot"))
+    monkeypatch.setattr(kernel.DecalRequestCodecV1, "canonical_record", checked("request"))
+    module = SimpleNamespace(NATIVE_REFUSALS=(_Refusal,), canonical_json_bytes=encode)
+    assert domain_preparation.recovery_records(module, "snap", "req") == (b"snap", b"req")
+    assert order == ["snapshot type", "snap bytes", "request type", "req bytes"]
+    order.clear()
+    with pytest.raises(ContractCodecError, match="cannot be encoded"):
+        domain_preparation.recovery_records(module, "unencodable", "wrong")
+    assert order == ["snapshot type", "unencodable bytes"]
 
 
 def test_the_wheel_encodes_the_recovery_as_the_codec_does(monkeypatch):

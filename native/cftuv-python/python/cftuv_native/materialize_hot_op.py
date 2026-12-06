@@ -34,9 +34,12 @@ PINS: gate-approved (MATERIALIZE_HOT_PINS_APPROVED_V1, PIN_APPROVAL_BY_GATES_V1,
 from __future__ import annotations
 
 import dataclasses
+import decimal
 import hashlib
 import importlib
 import inspect
+import operator
+import sys
 from fractions import Fraction
 from time import perf_counter_ns
 from types import MappingProxyType
@@ -224,9 +227,12 @@ def bind(mirror) -> None:
     shape = (context.prec, context.rounding, context.Emin, context.Emax, context.capitals, context.clamp, tuple(sorted(name.__name__ for name, on in context.traps.items() if on)))
     pin.check_shapes((("materialize/mesh.py", "DECIMAL_CONTEXT is the context the Rust division mirrors", shape == DECIMAL_CONTEXT_SHAPE),))
     table = []
+    bound = [("cftuv_envelope.exact_sqrt_sum", "SqrtSumV1", exact.SqrtSumV1), ("cftuv_envelope.numeric", "LocalPoint3V1", point), ("cftuv_envelope.ids", "OpaqueId", ids.OpaqueId)]
     for module, name in ASSEMBLE_CLASSES:
         cls = getattr(importlib.import_module("cftuv_envelope." + module), name)
         table.append((name, cls, _names(cls)))
+        bound.append(("cftuv_envelope." + module, name, cls))
+    bound += ((item.__name__, None, item) for item in (silhouette, assemble, _audit, lift))
     try:
         mirror._session.bind_hot(exact.SqrtSumV1, Fraction, point)
         mirror._session.bind_assemble(table, decimal.Decimal, _metric_default())
@@ -236,7 +242,40 @@ def bind(mirror) -> None:
         if "raw slot access was forced" in str(error):
             raise
         raise pin.NativePortStale(f"the oracle classes the native materialize_hot is built from changed: {error}") from None
-    mirror._hot_bound = True
+    mirror._hot_bound = _bound_witness(bound)
+
+
+def _bound_witness(bound):
+    """`(getter of the modules, the modules, ((namespace, getter of the names, the objects), ...))` of `(module, name or None, object)` rows: one
+    C call reads the modules again and one per module its bound names (MATERIALIZE_HOT_REBIND_V1, `_still_bound`). A module's namespace is the
+    module's own for its lifetime (`importlib.reload` runs again in it), so it is read only after the module itself is proven the same."""
+
+    names: dict = {}
+    for module, name, item in bound:
+        names.setdefault(module, [])
+        if name is not None:
+            names[module].append((name, item))
+    modules = tuple(names)
+    checks = tuple(
+        (sys.modules[module].__dict__, operator.itemgetter(*(name for name, _ in rows)), rows[0][1] if len(rows) == 1 else tuple(item for _, item in rows))
+        for module, rows in names.items() if rows
+    )
+    return operator.itemgetter(*modules), tuple(sys.modules[module] for module in modules), checks
+
+
+def _still_bound(bound) -> bool:
+    """Every module `bind` read is still the one in `sys.modules` and every class it handed over is still the module's name for it."""
+
+    modules_of, modules, checks = bound
+    try:
+        if modules_of(sys.modules) != modules:  # modules and classes compare by identity
+            return False
+        for namespace, names_of, items in checks:  # the namespace of a module that is still the one in `sys.modules`
+            if names_of(namespace) != items:
+                return False
+    except KeyError:
+        return False
+    return True
 
 
 def _record_plan(kind):
@@ -292,14 +331,21 @@ def clip_memo_key(mirror, inputs, triangles, policy):
     return found
 
 
+#: The traps of the default Decimal context (`decimal.DefaultContext` as the interpreter starts).
+_DEFAULT_TRAPS = frozenset((decimal.DivisionByZero, decimal.InvalidOperation, decimal.Overflow))
+
+
 def canonical_json_bytes(mirror, value):
     """`codec.canonical_json_bytes(value)` (`canonical_json.rs`): the same bytes, or `NativePortUnsupported` for a value the port does not walk (the oracle then answers
-    or raises as it does). The Decimal context is the caller's (`_canonical_decimal` normalizes under it): its precision goes to the Rust side."""
-
-    import decimal
+    or raises as it does). The Decimal context is the caller's (`_canonical_decimal` normalizes under it): its precision goes to the Rust side, and a
+    context whose exponent limits, clamp or traps are not the defaults is declined by name (`normalize` may clamp, overflow or trap there, the Rust
+    side does not model it); a Decimal subclass is declined by the Rust side (CANONICAL_DECIMAL_DEFAULT_CONTEXT_V1)."""
 
     _begin(mirror)
-    done, found = mirror._session.canonical_json(value, decimal.getcontext().prec)
+    context = decimal.getcontext()
+    if context.Emin != -999999 or context.Emax != 999999 or context.clamp or {kind for kind, on in context.traps.items() if on} != _DEFAULT_TRAPS:
+        raise pin.NativePortUnsupported("canonical_json_bytes: DECIMAL_CONTEXT_NOT_DEFAULT (exponent limits, clamp or traps)")
+    done, found = mirror._session.canonical_json(value, context.prec)
     if not done:
         raise pin.NativePortUnsupported(f"canonical_json_bytes: {found}")
     return found
@@ -366,9 +412,17 @@ def _metric_default():
 
 
 def _begin(mirror):
+    """The pins, then the binding (MATERIALIZE_HOT_REBIND_V1): `bind` keeps `(module, name, object)` of every kernel class it handed to the
+    extension and of every kernel module `_kernel` holds; a call whose kernel no longer gives the same objects under those names (the kernel
+    package imported again in the same process, an add-on reload) forgets the modules and binds again, so the Rust side never answers with the
+    classes of a kernel that is gone."""
+
     _require()
-    if not getattr(mirror, "_hot_bound", False):
-        bind(mirror)
+    bound = getattr(mirror, "_hot_bound", None)
+    if bound is not None and _still_bound(bound):
+        return
+    _KERNEL.clear()
+    bind(mirror)
 
 
 def warm(mirror) -> bool:

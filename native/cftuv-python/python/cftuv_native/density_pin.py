@@ -110,13 +110,15 @@ def _source_digest(function):
 
 # DENSITY_PIN_IDENTITY_WITNESS_V1: `_freeze` of a live constant on every call rebuilt the whole tree and sorted it by its JSON (two thirds of the
 # per-call check). The witness is the flat list of the objects `_freeze` READS, in its order, with the type of every node: an immutable value
-# (`str`, `int`, `bool`, `None`, `Decimal`, `Fraction`, an enum member of an immutable value, a `tuple`/`frozenset` of immutable values: proven
-# once per object and kept with the object, so its id is not reused) by itself, a class or a callable with its module and qualified name, and the
-# items of a `list`/`set`/`dict` (or of a `tuple`/`frozenset` holding something mutable) in iteration order between two markers. `_freeze` branches
-# on exactly these types and reads exactly these attributes, so a witness whose every entry IS the object kept last time freezes to the tree kept
-# last time, and the kept digest is the answer; an in-place edit of a dict, a list or a set changes the entries its iteration reads. Any other node
-# (a dataclass instance, a type `_freeze` refuses) has no witness and is frozen again, as before. A class edited in place (its hierarchy, its
-# names, the members of an enum) is outside the contract, as for the bound classes (DENSITY_SHAPES_BOUND_ONCE_V1).
+# (`str`, `int`, `bool`, `None`, `Decimal` of exactly these types, a `tuple`/`frozenset` of immutable values: proven once per object and kept with
+# the object, so its id is not reused) by itself; an enum member with the module, qualified name and `_name_` of its class and member, then the
+# witness of its `_value_`; a `Fraction` with its two slots; a class or a callable with its module and qualified name; and the items of a
+# `list`/`set`/`dict` (or of a `tuple`/`frozenset` holding anything else) in iteration order between two markers. `_freeze` branches on exactly
+# these types and reads exactly these attributes, so a witness whose every entry IS the object kept last time freezes to the tree kept last time,
+# and the kept digest is the answer; an in-place edit of a dict, a list, a set, an enum member or a Fraction changes an entry. Any other node (a
+# dataclass instance, a type `_freeze` refuses) has no witness and is frozen again, as before. Outside the contract, as for the bound classes
+# (DENSITY_SHAPES_BOUND_ONCE_V1): a class whose hierarchy or `name`/`value` properties are edited in place, and the interpreter's own immutables
+# (a `str`, an `int`, a C `Decimal`) written through their memory.
 _OPEN, _CLOSE = object(), object()
 _WITNESSED_LEAVES = (str, bool, int, Decimal)
 _WITNESSED_CONTAINERS = (tuple, list, set, frozenset)
@@ -124,13 +126,12 @@ _WITNESSED_CONTAINERS = (tuple, list, set, frozenset)
 
 def _immutable(value, proven, found) -> bool:
     """`value` holds only immutable values. `proven`: `id -> object` of the tuples and frozensets proven so by the last witness of the same
-    constant (held there, so an id stays its object's); `found` collects this walk's (only they are kept: the memory is the constant's size)."""
+    constant (held there, so an id stays its object's); `found` collects this walk's (only they are kept: the memory is the constant's size).
+    An enum member and a `Fraction` are not immutable here: their attributes can be rebound in place, so the witness reads them every call."""
 
     kind = type(value)
-    if value is None or kind in _WITNESSED_LEAVES or kind is Fraction:
+    if value is None or kind in _WITNESSED_LEAVES:
         return True
-    if isinstance(value, Enum):
-        return _immutable(value.value, proven, found)
     if kind is tuple or kind is frozenset:
         key = id(value)
         if proven.get(key) is value or all(_immutable(item, proven, found) for item in value):
@@ -144,6 +145,12 @@ def _witness(value, out, proven, found) -> bool:
     out.append(kind)
     if _immutable(value, proven, found):
         out.append(value)
+        return True
+    if isinstance(value, Enum):  # before `callable`: a callable member has no qualified name of its own
+        out += (kind.__module__, kind.__qualname__, value._name_)
+        return _witness(value._value_, out, proven, found)
+    if kind is Fraction:
+        out += (value._numerator, value._denominator)
         return True
     if isinstance(value, type):
         out += (value, value.__module__, value.__qualname__)
@@ -169,16 +176,16 @@ def _witness(value, out, proven, found) -> bool:
 def _cached_value_digest(key, value):
     cached = _VALUE_CACHE.get(key)
     witness, found = [], {}
-    if not _witness(value, witness, {} if cached is None else cached[3], found):
+    if not _witness(value, witness, {} if cached is None else cached[2], found):
         witness = None
-    if cached is not None and witness is not None and cached[2] is not None and len(witness) == len(cached[2]) and all(
-        a is b for a, b in zip(witness, cached[2])
+    if cached is not None and witness is not None and cached[1] is not None and len(witness) == len(cached[1]) and all(
+        a is b for a, b in zip(witness, cached[1])
     ):
-        _VALUE_CACHE[key] = (cached[0], cached[1], witness, found)
-        return cached[1]
-    frozen = _freeze(value)
-    digest = cached[1] if cached is not None and cached[0] == frozen else hashlib.sha256(_packed(frozen).encode("ascii")).hexdigest()
-    _VALUE_CACHE[key] = (frozen, digest, witness, found)
+        _VALUE_CACHE[key] = (cached[0], witness, found)
+        return cached[0]
+    # A miss digests the fresh tree: frozen trees compare `1 == True` (and `0 == False`), their packed text does not.
+    digest = _value_digest(value)
+    _VALUE_CACHE[key] = (digest, witness, found)
     return digest
 
 

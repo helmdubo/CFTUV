@@ -65,7 +65,8 @@ SHAPE_FUNCTIONS = (
     ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "9843f6c06ef0aa263632311568d36d3da0259554bac27fbae2fb7a1374657f68"),
     ("contracts/metric.py", "GridSnappingLawV1.snaps_constructions", "f51123c22b105f9be52e8f72bddb6c622524deef268fc442bf0642fc007669a9"),
     ("source_grid.py", "chart_grid_for", "d5c81264519f303ab69d527042a07c8390f93ec80cc715f2b6b3d7965f680654"),
-    ("reference/validation.py", "validate_reference_geometry_payload", "be7f66272ea328b7b5c4001468035f5be048951946a6298eda3d591dc2fd2d62"),
+    # GEOMETRY_PAYLOAD_SETTLED_V1: `certificates=None` (the transaction's settled certificate answer) added; the port mirrors the call without it, unchanged
+    ("reference/validation.py", "validate_reference_geometry_payload", "38bdc814c506bb0c5a7dfb1e65ead35c2c15cfdccff2d2a5d4ccabb3cdea6e5f"),
     ("reference/validation.py", "validate_reference_geometry_certificates", "bd447eecc2855a518d43c5fbda47b0a0a5b743610c9066cc43520c966bce6612"),
     ("reference/validation.py", "_validate_angle_certificates", "eef8afd97108dee32e0d047c9ff7370c2f5e50cf088505a7f7f0a197c36c23e9"),
     ("reference/validation.py", "_support_direction", "ae7789a752da4aa9e81bfe1b175721749b47c94817009e05088bac14dedb72fd"),

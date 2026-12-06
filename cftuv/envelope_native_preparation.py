@@ -70,9 +70,7 @@ def production_builder(build, snapshot, request, options):
     return NativeProductionPreparationV1(
         **{item.name: getattr(prepared, item.name) for item in fields(ConveyorPreparationV1)},
         native_owner=builder.owner,
-        # PARTITION_RECOVERY_NATIVE_V1: the recovery is `dumps` of both records, its bytes encoded by the wheel's canonical encoder
-        partition_binding=backend.bind_domain_partitions(
-            builder.owner, prepared.regions, AnalysisSnapshotCodecV1.canonical_record(snapshot), DecalRequestCodecV1.canonical_record(request),
-        ),
+        # PARTITION_RECOVERY_NATIVE_V1: the recovery is `dumps` of both records (`domain_preparation.recovery_records`), its bytes encoded by the wheel's canonical encoder
+        partition_binding=backend.bind_domain_partitions(builder.owner, prepared.regions, snapshot, request),
         _identity_at_build=_identity(options), _options=options,
     )

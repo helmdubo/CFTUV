@@ -221,6 +221,10 @@ impl Host {
             return Ok(Kind::Enum);
         }
         if kind.is_subclass(decimal.bind(py))? {
+            if kind.as_ptr() != decimal.as_ptr() {
+                // the oracle normalizes it as a Decimal; its `str` (what this side reads) may be its own (CANONICAL_DECIMAL_DEFAULT_CONTEXT_V1)
+                return Ok(Kind::Unsupported(format!("a Decimal subclass: {name}")));
+            }
             return Ok(Kind::Decimal);
         }
         if kind.hasattr(fields.bind(py))? {
@@ -238,7 +242,7 @@ impl Host {
             }
             found.sort_by(|one, two| one.text.cmp(&two.text));
             if found.iter().any(|field| field.text.as_str() < "$type") {
-                return Ok(Kind::Unsupported(format!("a field of {name} sorts before $type")));
+                return Ok(Kind::Unsupported(format!("a field sorts before $type: {name}")));
             }
             return Ok(Kind::Record { name, fields: found });
         }
@@ -255,7 +259,7 @@ impl Host {
             return Ok(Kind::Float);
         }
         if kind.is_subclass_of::<PyBool>()? {
-            return Ok(Kind::Unsupported(format!("a bool subclass {name}")));
+            return Ok(Kind::Unsupported(format!("a bool subclass: {name}")));
         }
         if kind.is_subclass_of::<PyString>()? {
             return Ok(Kind::Str);
