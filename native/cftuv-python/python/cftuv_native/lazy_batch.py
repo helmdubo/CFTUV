@@ -4,8 +4,13 @@ The batch is an instance of a subclass of `GeometryBatchV1` named as it is (the 
 its six record fields (`RECORD_FIELDS`) are built by the handle at the first read of any of them, all six at once, and are then the objects the records of the call
 always were (`project` in `assemble_hot.rs`: values, sharing, order). The native readers of the worker read the handle and build nothing: `batch_checks`,
 `domain_view_bytes`, the arrays of the drag certificate, the sorted keys the certificate's slope memory replays, the counts of the empty-batch check, the
-counters of the batch's shape (`shape_counters`) and the vertices of the offset normals (`vertex_views`). Any other reader reads the fields as before: equality, hashing, `repr`, `dataclasses.replace`, the codec (which writes `plain`). Pickling,
-copying and packing (`plain`) give a plain `GeometryBatchV1`, so the subclass never leaves the process.
+counters of the batch's shape (`shape_counters`) and the vertices of the offset normals (`vertex_views`). What they replace of the kernel is pinned by digest
+(`materialize_hot_op.HANDLE_FUNCTIONS`): a kernel that moved any of it gets plain batches (`handle_verdict`).
+
+Any other reader reads the fields as before and meets the plain batch: `__class__` is `GeometryBatchV1`, so `dataclasses.replace` (the sealed batch of the cold
+path) and a constructor call make a plain one, and pickle writes the plain batch's bytes; the codec writes `plain()` (the class is registered with it,
+`codec.register_plain_form`), copying gives `plain()`, and the native packer packs `plain()` wherever the batch sits in the graph (`__cftuv_plain_form__`,
+`graph_pack.rs`). `plain()` is one object per batch, so a batch met twice is packed and pickled as one object met twice.
 """
 
 from __future__ import annotations
@@ -42,18 +47,30 @@ class _VertexView:
 
 
 def lazy_class():
-    """The subclass of `GeometryBatchV1` (made once per process, from the kernel's live class)."""
+    """The subclass of `GeometryBatchV1` (made once per process, from the kernel's live class), registered with the kernel's writer as a plain form."""
 
     if _CLASS:
         return _CLASS[0]
     import dataclasses
 
+    from cftuv_envelope import codec
     from cftuv_envelope.contracts.geometry_batch import GeometryBatchV1 as Plain
 
     names = tuple(item.name for item in dataclasses.fields(Plain))
 
     class GeometryBatchV1(Plain):
-        __slots__ = ("_native_handle",)
+        __slots__ = ("_native_handle", "_plain")
+        #: the class the native packer packs instead (`plain()`), wherever the batch sits in the graph
+        __cftuv_plain_form__ = Plain
+
+        def __new__(cls, *args, **kwargs):
+            # a constructor call (no handle to read) makes the plain batch
+            return Plain(*args, **kwargs)
+
+        @property
+        def __class__(self):
+            # `dataclasses.replace` builds `obj.__class__(...)` and pickle checks `obj.__class__` against the class of the reduction: both meet the plain class
+            return Plain
 
         def __getattr__(self, name):
             if name in RECORD_FIELDS:
@@ -78,22 +95,21 @@ def lazy_class():
         __hash__ = Plain.__hash__
 
         def plain(self):
-            """The plain `GeometryBatchV1` of the same fields (the records built, the same objects)."""
+            """The plain `GeometryBatchV1` of the same fields (the records built, the same objects); one object per batch."""
 
+            try:
+                return object.__getattribute__(self, "_plain")
+            except AttributeError:
+                pass
             found = object.__new__(Plain)
             for name in names:
                 object.__setattr__(found, name, getattr(self, name))
+            object.__setattr__(self, "_plain", found)
             return found
 
         def __reduce_ex__(self, protocol):
-            # the plain batch's reduction; `__newobj__` of another class is refused by pickle for this object, so it is spelt as `_reconstructor` (the same
-            # `object.__new__(GeometryBatchV1)` and the same state on loading)
-            import copyreg
-
-            found = self.plain().__reduce_ex__(protocol)
-            if found[0] is copyreg.__newobj__ and len(found[1]) == 1:
-                return (copyreg._reconstructor, (found[1][0], object, None), *found[2:])
-            return found
+            # the plain batch's reduction as it is: with `__class__` the plain class, pickle writes the bytes of the plain batch
+            return self.plain().__reduce_ex__(protocol)
 
         def __copy__(self):
             return self.plain()
@@ -111,7 +127,7 @@ def lazy_class():
 
         def shape_counters(self) -> tuple:
             """`audit.batch_shape_counters(self)`: counted on the handle's rows while the records are not built (`SHAPE_COUNTERS`, its names in its order; the
-            fused tail pins the oracle, so a moved oracle is a stale tail and a plain batch); the oracle on the records otherwise."""
+            handle verdict pins the oracle, so a moved oracle is a plain batch); the oracle on the records otherwise."""
 
             handle = handle_of(self)
             counts = None if handle is None or handle.built() else handle.shape_counts()
@@ -130,6 +146,7 @@ def lazy_class():
             return [_VertexView(key, position) for key, position in handle.sorted_positions()]
 
     GeometryBatchV1.__qualname__ = "GeometryBatchV1"
+    codec.register_plain_form(GeometryBatchV1, Plain)
     _CLASS.append(GeometryBatchV1)
     return GeometryBatchV1
 
@@ -145,7 +162,7 @@ def lazy(handle, scalars: dict):
 
 
 def handle_of(batch):
-    """The handle of a batch whose records are native rows (`None`: any other batch, or a copy `dataclasses.replace` made)."""
+    """The handle of a batch whose records are native rows (`None`: any other batch)."""
 
     if not _CLASS or type(batch) is not _CLASS[0]:
         return None
@@ -153,19 +170,6 @@ def handle_of(batch):
         return object.__getattribute__(batch, "_native_handle")
     except AttributeError:
         return None
-
-
-def plain(value):
-    """`value` with a batch of native rows at its top (itself, or an item of a tuple) made plain; anything else as it is."""
-
-    if not _CLASS:
-        return value
-    kind = _CLASS[0]
-    if type(value) is kind:
-        return value.plain()
-    if type(value) is tuple and any(type(item) is kind for item in value):
-        return tuple(item.plain() if type(item) is kind else item for item in value)
-    return value
 
 
 def sorted_keys(batch) -> list:

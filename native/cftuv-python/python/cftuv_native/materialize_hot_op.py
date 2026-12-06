@@ -143,12 +143,29 @@ TAIL_FUNCTIONS = (
     ("backend.py", "silhouette_compute", "e488d33abceda6c2725d5aafb5699f6cd82b1a643aeb44d965c2e3c271759fb9"),
     ("backend.py", "assemble_compute", "cb96050461acb79413c229d117df80cf3063beb42f5df354afa04027152c6e30"),
     ("backend.py", "_attempt", "21b24c4374e35af628da7ccbf145993e4940c3eaf4425cba6efde745e01e2cec"),
-    # BATCH_HANDLE_NATIVE_V1: the handle of the tail counts what this oracle counts of the records (`BatchHandle.shape_counts`, `lazy_batch.SHAPE_COUNTERS`)
-    ("materialize/audit.py", "batch_shape_counters", "419a4199265b8167c45172b2d0104aab53778efce4c70f2f99de82ce7449229f"),
 )
 
 #: The verdict key of the fused tail in `pin._VERDICTS`.
 TAIL_OPERATION = "materialize_hot.shaped_tail"
+
+#: `(module, function, digest)`: what the batch of native rows of the fused tail (BATCH_HANDLE_NATIVE_V1, `lazy_batch`, `batch_handle.rs`) replaces of the kernel
+#: or needs from it: the writer that writes it by its plain form and the registry its class is registered in (`codec`; an older kernel has neither and would
+#: refuse the batch), the oracle its shape counters count (`audit.batch_shape_counters`), the order its sorted keys replay (`parametric._sorted_vertices`)
+#: and the reader of its vertex views (`BoundSurfaceLiftV1.offset_normals`: `vert_key.value` and `position` only). The digest is `pin.mirrored_digest`
+#: (MIRRORED_READS_V1), checked by `handle_verdict`: a moved one makes the tail answer plain batches (records by rule), the tail itself stays available.
+HANDLE_FUNCTIONS = (
+    ("codec.py", "ContractCodecV1.canonical_record", "220c3d2cc73593f0c26998f47614f1ce6aa68a2cfc4420a0624b0dd9a3f619da"),
+    ("codec.py", "register_plain_form", "ed023d5d948559e4268f192cf356039988a11e63d7199e353b640d01c5a726ce"),
+    ("materialize/audit.py", "batch_shape_counters", "419a4199265b8167c45172b2d0104aab53778efce4c70f2f99de82ce7449229f"),
+    ("materialize/parametric.py", "_sorted_vertices", "143d958d78eba2cff8014663ae0619844276da100263dd5d7070411d0cf044cc"),
+    ("materialize/lift_surface.py", "BoundSurfaceLiftV1.offset_normals", "07144bdaf0fdfa977624bd31b342c4375b7554daf791997fbcd113534bde8cf7"),
+)
+
+#: The verdict key of the batch handle in `pin._VERDICTS`.
+HANDLE_OPERATION = "materialize_hot.batch_handle"
+
+#: How many tails answered plain batches because the handle verdict was not available, by the verdict's text (named, never silent).
+HANDLE_DECLINES: dict = {}
 
 #: Why the fused tail declined, by the text of the refusal (a measuring aid; the staged path answered each of them).
 TAIL_DECLINES: dict = {}
@@ -219,46 +236,47 @@ def refresh() -> None:
     pin._VERDICTS.pop(OPERATION, None)
     pin._VERDICTS.pop(TAIL_OPERATION, None)
     pin._VERDICTS.pop(EVENT_TABLE_OPERATION, None)
+    pin._VERDICTS.pop(HANDLE_OPERATION, None)
+
+
+def _functions_verdict(key: str, table) -> tuple:
+    """`("available",)` or `("stale", names)` of a table of mirrored functions (`file:name` whose digest moved or that is missing); once per process under `key`
+    (until `refresh()` or `pin.refresh()`)."""
+
+    found = pin._VERDICTS.get(key)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[key] = ("unsupported_python",)
+    if found is None:
+        stale = []
+        for file, name, wanted in table:
+            try:
+                live = source_digest(_function(file, name))
+            except (AttributeError, ImportError, OSError, TypeError):
+                live = None
+            if live != wanted:
+                stale.append(f"{file}:{name}")
+        found = ("stale", tuple(stale)) if stale else ("available",)
+        pin._VERDICTS[key] = found
+    return found
 
 
 def tail_verdict() -> tuple:
     """`("available",)` or `("stale", names)` of `TAIL_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
 
-    found = pin._VERDICTS.get(TAIL_OPERATION)
-    if found is None and not pin.python_supported():
-        found = pin._VERDICTS[TAIL_OPERATION] = ("unsupported_python",)
-    if found is None:
-        stale = []
-        for file, name, wanted in TAIL_FUNCTIONS:
-            try:
-                live = source_digest(_function(file, name))
-            except (AttributeError, ImportError, OSError, TypeError):
-                live = None
-            if live != wanted:
-                stale.append(f"{file}:{name}")
-        found = ("stale", tuple(stale)) if stale else ("available",)
-        pin._VERDICTS[TAIL_OPERATION] = found
-    return found
+    return _functions_verdict(TAIL_OPERATION, TAIL_FUNCTIONS)
 
 
 def event_table_verdict() -> tuple:
     """`("available",)` or `("stale", names)` of `EVENT_TABLE_FUNCTIONS` (`file:name` whose digest moved); once per process (until `refresh()` or `pin.refresh()`)."""
 
-    found = pin._VERDICTS.get(EVENT_TABLE_OPERATION)
-    if found is None and not pin.python_supported():
-        found = pin._VERDICTS[EVENT_TABLE_OPERATION] = ("unsupported_python",)
-    if found is None:
-        stale = []
-        for file, name, wanted in EVENT_TABLE_FUNCTIONS:
-            try:
-                live = source_digest(_function(file, name))
-            except (AttributeError, ImportError, OSError, TypeError):
-                live = None
-            if live != wanted:
-                stale.append(f"{file}:{name}")
-        found = ("stale", tuple(stale)) if stale else ("available",)
-        pin._VERDICTS[EVENT_TABLE_OPERATION] = found
-    return found
+    return _functions_verdict(EVENT_TABLE_OPERATION, EVENT_TABLE_FUNCTIONS)
+
+
+def handle_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of `HANDLE_FUNCTIONS` (`file:name` whose digest moved or that the kernel lacks); once per process (until `refresh()`
+    or `pin.refresh()`)."""
+
+    return _functions_verdict(HANDLE_OPERATION, HANDLE_FUNCTIONS)
 
 
 def verdict() -> tuple:
@@ -676,8 +694,14 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
     from . import BATCH_HANDLE_SCHEMA, lazy_batch, materialized_buffers
 
-    # BATCH_HANDLE_NATIVE_V1: a wheel that keeps the records native answers a handle; an older wheel, the records
+    # BATCH_HANDLE_NATIVE_V1: a wheel that keeps the records native answers a handle; an older wheel, or a kernel whose functions the handle replaces or needs
+    # moved (`handle_verdict`, counted in `HANDLE_DECLINES`), the records
     handled = BATCH_HANDLE_SCHEMA == 1
+    kept = handle_verdict() if handled else ("available",)
+    if kept[0] != "available":
+        handled = False
+        text = f"stale({', '.join(kept[1])})" if kept[0] == "stale" else kept[0]
+        HANDLE_DECLINES[text] = HANDLE_DECLINES.get(text, 0) + 1
     exact = cost._exact()
     sync, slow = mirror._sync_in(exact)
     real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)

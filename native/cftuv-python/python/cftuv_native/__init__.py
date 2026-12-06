@@ -630,8 +630,8 @@ def graph_pack(value) -> bytes:
     The oracle is pickle (stdlib), so there is no pin. A graph the packer does not carry is `NativePortUnsupported` with the reason, before anything changed.
     """
 
-    # BATCH_HANDLE_NATIVE_V1: a batch of native rows is packed as the plain batch of its records (the subclass never leaves the process)
-    found = _core.graph_pack(lazy_batch.plain(value))
+    # BATCH_HANDLE_NATIVE_V1: a batch of native rows is packed as its `plain()` wherever it sits (`__cftuv_plain_form__`; the subclass never leaves the process)
+    found = _core.graph_pack(value)
     if isinstance(found, str):
         raise NativePortUnsupported(f"graph_pack: {found}")
     return found
