@@ -14,6 +14,9 @@ pub enum Phase {
     EventPointRadical,
     EventPointArithmetic,
     EventPointDivide,
+    EventPointPlan,
+    EventPointReplay,
+    EventPointProduct,
     DifferenceSign,
     MemoKey,
     MemoLookup,
@@ -41,7 +44,7 @@ pub enum Phase {
 }
 
 /// `(name, phase)` in the order of the answer of [`take`].
-pub const PHASES: [(&str, Phase); 32] = [
+pub const PHASES: [(&str, Phase); 35] = [
     ("other", Phase::Other),
     ("compare_times", Phase::CompareTimes),
     ("concurrency_time", Phase::ConcurrencyTime),
@@ -50,6 +53,9 @@ pub const PHASES: [(&str, Phase); 32] = [
     ("event_point radical", Phase::EventPointRadical),
     ("event_point arithmetic", Phase::EventPointArithmetic),
     ("event_point divide", Phase::EventPointDivide),
+    ("event_point divisor plan", Phase::EventPointPlan),
+    ("event_point prime replay", Phase::EventPointReplay),
+    ("event_point product", Phase::EventPointProduct),
     ("difference_sign", Phase::DifferenceSign),
     ("memo keys", Phase::MemoKey),
     ("memo lookups", Phase::MemoLookup),
