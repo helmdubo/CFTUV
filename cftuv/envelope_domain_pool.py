@@ -90,6 +90,8 @@ from .envelope_pool_affinity import AFFINITY_NOT_EVALUATED, apply_worker_affinit
 from .envelope_slots_pickle import dumps as slots_dumps
 from .envelope_cold_reply import cold_reply_payload, native_codec
 from .envelope_pool_placement import plan_first_round, plan_resident_round, other_worker_holds
+from .envelope_pool_pipes import close_child_end, open_reply_pipe
+from .envelope_pool_worker_start import WORKER_IDENTITY_PREWARM_DEFERRED, WORKER_IDENTITY_PREWARM_UNAVAILABLE, WORKER_IDENTITY_PREWARMED, WORKER_WARMED_FRAME, load_worker_modules, warm_worker_identities
 from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, blob_key
 
 #: Меньше двух воркеров — это последовательный путь, пула не заводится.
@@ -793,75 +795,13 @@ def _identity_difference(host: dict, worker: dict) -> tuple[int, str] | None:
     return None
 
 
-#: Исход прогрева воркера: отпечатки кода и бэкенды считаются ДО «готов», а не на первой задаче (WORKER_IDENTITY_PREWARM_V1).
-WORKER_IDENTITY_PREWARMED = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARMED"
-WORKER_IDENTITY_PREWARM_UNAVAILABLE = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARM_UNAVAILABLE"
-
-
-def warm_worker_identities() -> dict:
-    """Отпечатки кода и идентичность бэкендов ЭТОГО процесса, посчитанные заранее; `{"outcome": ..., "seconds": ...}` уходит в кадр «готов».
-
-    ЗАЧЕМ. Первая задача каждого воркера платила ~0.2-0.3 с одноразовой работы, которая не зависит от домена: отпечаток кода хоста и ядра
-    (`envelope_content_key.code_identity`, sha256 по ~290 файлам: его берёт проверка снапшота и ключ пикла), отпечаток ядра для памяти резки
-    (`materialize.clip_memo.kernel_code_identity`, тот же закон, но свой кэш) и импорт модулей нативного расширения (идентичность бэкенда).
-    На холодной кнопке первые задачи - самые тяжёлые домены, поэтому это лежало на критическом пути стены `building` (12 x 0.2 с процессорных). Теперь это
-    считается в старте воркера, который прячет прогрев пула при регистрации аддона. Значения те же: кэши процесса, результат от порядка не зависит.
-
-    Сбой - названный исход в кадре и строка в stderr воркера, а не падение: первая задача посчитает недостающее сама (ответ тот же).
-    """
-
-    started = time.perf_counter()
-    try:
-        from .envelope_content_key import execution_identity
-
-        execution_identity(DEFAULT_KERNEL_BACKEND)  # отпечаток ядра и хоста (кэш процесса) и идентичность бэкенда: нативное расширение импортируется здесь
-        from cftuv_envelope.backend import native_status
-        from cftuv_envelope.materialize.clip_memo import kernel_code_identity
-
-        kernel_code_identity()
-        native_status()  # расширение и проверка закреплённых файлов: кэш процесса, как у первой задачи
-        from .envelope_kernel_backend import stage_orders
-
-        if stage_orders(DEFAULT_KERNEL_BACKEND).snapshot_check == "NATIVE":
-            from cftuv_envelope.backend import warm_snapshot_check
-
-            warm_snapshot_check()  # привязка нативной проверки снапшота (дайджесты функций эталона, таблица классов): разовые десятки мс, не на первом домене
-        if stage_orders(DEFAULT_KERNEL_BACKEND).frame == "NATIVE":
-            from cftuv_envelope.backend import warm_frame
-
-            warm_frame()  # привязка нативного допуска рамки (дайджесты функций контрактов, таблица классов): разовые десятки мс, не на первом домене
-        if stage_orders(DEFAULT_KERNEL_BACKEND).chain_station == "NATIVE":
-            from cftuv_envelope.backend import warm_chain_station
-
-            warm_chain_station()  # CHAIN_STATION_BIND_AT_WORKER_START_V1: дайджесты файлов закона и таблица классов один раз на процесс, не на первом домене
-        if stage_orders(DEFAULT_KERNEL_BACKEND).materialize_w1 == "NATIVE":
-            from cftuv_envelope.backend import warm_materialize_hot
-
-            warm_materialize_hot()  # MATERIALIZE_HOT_UNDER_W1_SWITCH_V1: дайджесты закреплённых файлов силуэта и подъёма один раз на процесс, не на первом домене
-        if stage_orders(DEFAULT_KERNEL_BACKEND).angular == "NATIVE":
-            from cftuv_envelope.backend import warm_angular
-            from .envelope_angular_binding import build_binding_inputs, build_dependencies
-            from .envelope_request_export import _load_kernel
-
-            kernel, sympy = _load_kernel()  # те же модули, что получит ANGULAR в экспорте домена
-
-            # ANGULAR_BIND_AT_WORKER_START_V1: привязка ANGULAR (дайджесты исходников и отпечатки кода эталона, ~0.2 с) в старте воркера, не на первом домене;
-            # без утверждённого профиля - False, ничего не привязано
-            warm_angular(binding_inputs=build_binding_inputs(kernel), dependencies=build_dependencies(kernel, sympy))
-        outcome = WORKER_IDENTITY_PREWARMED
-    except Exception as exc:  # noqa: BLE001 - прогрев не ломает воркера: именованный исход и строка в stderr
-        outcome = WORKER_IDENTITY_PREWARM_UNAVAILABLE
-        print(f"[CFTUV][EnvelopeDomainPool] {outcome}: {type(exc).__name__}: {exc}; the first task computes it", flush=True)
-    return {"outcome": outcome, "seconds": time.perf_counter() - started}
-
-
-def load_worker_modules() -> None:
-    """Модули воркера до «готов» (ядро по файлам, выгрузка, покрытие, продукт); ответ - их объекты, и тот же список поднимает родитель (`warm_parent_for_replies`)."""
-
-    importlib.import_module(".envelope_queue_export", __package__).load_queue_kernel()
-    importlib.import_module(".envelope_export_input", __package__).load_export_modules()
-    importlib.import_module(".envelope_queue_pool", __package__)
-    importlib.import_module(".envelope_production_export", __package__)
+#: Исход раннего старта процессов пула (POOL_SPAWNED_AT_PRESS_V1, `DomainPool.spawn`): стартовали, нечего стартовать, замок занят, внешний интерпретатор, сбой старта, параллельность выключена.
+POOL_SPAWNED = "ENVELOPE_DOMAIN_POOL_SPAWNED"
+POOL_SPAWN_NOT_NEEDED = "ENVELOPE_DOMAIN_POOL_SPAWN_NOT_NEEDED"
+POOL_SPAWN_BUSY = "ENVELOPE_DOMAIN_POOL_SPAWN_BUSY"
+POOL_SPAWN_EXTERNAL = "ENVELOPE_DOMAIN_POOL_SPAWN_EXTERNAL"
+POOL_SPAWN_FAILED = "ENVELOPE_DOMAIN_POOL_SPAWN_FAILED"
+POOL_SPAWN_NOT_PARALLEL = "ENVELOPE_DOMAIN_POOL_SPAWN_NOT_PARALLEL"
 
 
 def worker_main() -> None:
@@ -885,9 +825,11 @@ def worker_main() -> None:
         ".envelope_debug_profile", __package__
     ).LIVE_STAGE_TRACE = False
     load_worker_modules()
+    # WORKER_READY_BEFORE_WARM_V1: «готов» - сразу после модулей; прогрев идёт, пока родитель раздаёт первые задачи (они ждут в трубе), и уходит своим кадром ДО первой задачи
+    write_frame(channel, ("ready", os.getpid(), {"outcome": WORKER_IDENTITY_PREWARM_DEFERRED}))
     warmed = warm_worker_identities()
     freeze_loaded_worker()  # GC_WORKER_FROZEN_AT_READY_V1: загруженное живёт с процессом, сборки поколения 2 его больше не обходят
-    write_frame(channel, ("ready", os.getpid(), warmed))
+    write_frame(channel, (WORKER_WARMED_FRAME, warmed))
     global _worker_cold_codec
     _worker_cold_codec = native_codec() if specification.get("cold_reply_lz4_v1") else None
     while True:
@@ -949,7 +891,7 @@ class _Worker:
         self.dead = False
         #: Что воркер назвал о себе в `hello` (внешний интерпретатор), иначе пусто.
         self.identity: dict = {}
-        #: Прогрев воркера из кадра «готов» (`warm_worker_identities`): исход и секунды; пусто, если воркер его не прислал.
+        #: Прогрев воркера (`warm_worker_identities`): `WORKER_IDENTITY_PREWARM_DEFERRED` из кадра «готов», затем исход и секунды из кадра `WORKER_WARMED_FRAME` (пишет поток-читатель); пусто, если воркер его не прислал.
         self.prewarm: dict = {}
         #: Зеркало памяти подготовок воркера (те же вложения и порядок вытеснения): ключ без пикла уходит, если воркер его держит.
         self.held = PreparationLruV1()
@@ -961,16 +903,19 @@ class _Worker:
         #: CANCELLED_REPLIES_READ_BY_THE_NEXT_RUN_V1: неотвеченные задачи отменённого прогона (как `_Lane.flying`) - их ответы выбрасывает следующий читатель (`_settle_owed`); сколько выброшено.
         self.owed, self.discarded = deque(), 0
         self._inbox: queue.Queue = queue.Queue()
+        self.warmed = threading.Event()  # WORKER_READY_BEFORE_WARM_V1: итог прогрева прочитан (либо поток ответов кончился); его ждёт прогрев заранее (`DomainPool.warm`), не прогон
         self._stderr_tail: deque = deque(maxlen=STDERR_TAIL_LINES)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=environment,
-            creationflags=flags,
-        )
+        stdout, self._stdout, *self.reply_pipe = open_reply_pipe()  # REPLY_PIPE_WIDE_V1: `(исход, причина)`
+        try:
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.PIPE, env=environment, creationflags=flags)
+        except BaseException:
+            if self._stdout is not None:
+                self._stdout.close()
+            raise
+        finally:
+            close_child_end(stdout)
+        self._stdout = self._stdout or self.process.stdout
         self._stderr_thread = threading.Thread(
             target=self._pump_stderr, daemon=True
         )
@@ -980,17 +925,24 @@ class _Worker:
     def _pump_frames(self) -> None:
         try:
             while True:
-                sized = read_frame_sized(self.process.stdout)
+                sized = read_frame_sized(self._stdout)
                 if sized is None:
                     break
                 frame, length, cpu, wall = sized
                 self.received_bytes += length
                 self.unpickle_cpu += cpu
                 self.unpickle_wall += wall
+                if type(frame) is tuple and len(frame) >= 2 and frame[0] in ("ready", WORKER_WARMED_FRAME) and isinstance(frame[-1], dict):
+                    self.prewarm = dict(frame[-1])  # WORKER_READY_BEFORE_WARM_V1: прогрев называет поток-читатель, по порядку кадров
+                    if self.prewarm.get("outcome") != WORKER_IDENTITY_PREWARM_DEFERRED:
+                        self.warmed.set()
+                    if frame[0] == WORKER_WARMED_FRAME:
+                        continue
                 self._inbox.put(frame)
         except Exception as exc:  # noqa: BLE001 - обрыв кадра == смерть воркера
             self._inbox.put(_WorkerGone(f"{type(exc).__name__}: {exc}"))
         self._stdout_closed = True
+        self.warmed.set()  # умерший воркер прогрева не пришлёт: его не ждут
         self._inbox.put(_GONE)
 
     def _pump_stderr(self) -> None:
@@ -1055,7 +1007,7 @@ class _Worker:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
-        for stream in (self.process.stdout, self.process.stderr):
+        for stream in (self._stdout, self.process.stderr):
             try:
                 stream.close()
             except (OSError, ValueError):
@@ -1637,6 +1589,35 @@ class DomainPool:
         self._last_worker: dict[str, int] = {}
         #: Код привязки воркеров к первым потокам физических ядер (POOL_WORKERS_ON_PRIMARY_THREADS_V1) по последнему старту воркеров.
         self._affinity = AFFINITY_NOT_EVALUATED
+        #: POOL_SPAWNED_AT_PRESS_V1: процессы, стартовавшие до прогона (`spawn`), чей «готов» прочтёт первый `ensure_started`; исход последнего `spawn`.
+        self._spawned: list[_Worker] = []
+        self.spawn_outcome = ""
+
+    def spawn(self) -> str:
+        """POOL_SPAWNED_AT_PRESS_V1: процессы недостающих воркеров стартуют СЕЙЧАС (кнопка - до анализа: импорт ядра в воркерах идёт вместе с ним), «готов» читает первый прогон.
+
+        Исход - `spawn_outcome`: `POOL_SPAWN_BUSY` - замок занят прогоном или прогревом (они стартуют воркеров сами); `POOL_SPAWN_EXTERNAL` - рукопожатие внешнего интерпретатора остаётся за
+        `ensure_started`; `POOL_SPAWN_FAILED` - прогон стартует заново и назовёт причину отказом пула."""
+        self.spawn_outcome = self._spawn()
+        return self.spawn_outcome
+
+    def _spawn(self) -> str:
+        if self._external_python:
+            return POOL_SPAWN_EXTERNAL
+        if not self._run_lock.acquire(blocking=False):
+            return POOL_SPAWN_BUSY
+        try:
+            self._workers = [item for item in self._workers if not item.dead]
+            missing = self.requested - len(self._workers) - len(self._spawned)
+            if missing <= 0:
+                return POOL_SPAWN_NOT_NEEDED
+            failures: list[str] = []
+            self._spawned += self._start_processes(missing, *self._commands(external=False)[:2], failures)
+            return POOL_SPAWN_FAILED if failures else POOL_SPAWNED
+        except DomainPoolUnavailable:
+            return POOL_SPAWN_FAILED
+        finally:
+            self._run_lock.release()
 
     @property
     def affinity(self) -> int:
@@ -1651,6 +1632,11 @@ class DomainPool:
         """Прогрев каждого живого воркера, как он назвал его в кадре «готов» (`warm_worker_identities`)."""
 
         return tuple(dict(item.prewarm) for item in self._workers if not item.dead)
+
+    @property
+    def reply_pipes(self) -> tuple:
+        """REPLY_PIPE_WIDE_V1: `(исход, причина)` трубы ответов каждого живого воркера (`envelope_pool_pipes`)."""
+        return tuple(tuple(item.reply_pipe) for item in self._workers if not item.dead)
 
     @property
     def external_python(self) -> str:
@@ -1704,6 +1690,8 @@ class DomainPool:
         started = time.perf_counter()
         with self._run_lock:
             self.ensure_started()
+            for worker in self._workers:  # WORKER_READY_BEFORE_WARM_V1: заранее - значит и прогрев воркеров, а не только их «готов»
+                worker.warmed.wait(READY_TIMEOUT_SECONDS)
         with _POOL_LOCK:
             if _POOL is not self:
                 self.close()
@@ -1744,8 +1732,8 @@ class DomainPool:
         }
         return python, specification, host
 
-    def _launch(self, missing: int, *, external: bool) -> None:
-        """Стартует `missing` воркеров на внешнем либо встроенном интерпретаторе."""
+    def _commands(self, *, external: bool) -> tuple[list, dict, dict]:
+        """`(команда воркера, его среда, тождество хоста для рукопожатия)` внешнего либо встроенного интерпретатора."""
 
         host: dict = {}
         flags: list[str] = []
@@ -1757,21 +1745,35 @@ class DomainPool:
             specification = _worker_specification()
         environment = dict(os.environ)
         environment[SPEC_ENVIRONMENT_VARIABLE] = json.dumps(specification)
-        command = [python, *flags, "-u", "-c", _BOOTSTRAP]
+        return [python, *flags, "-u", "-c", _BOOTSTRAP], environment, host
+
+    def _start_processes(self, count: int, command: list, environment: dict, failures: list) -> list:
+        """`count` процессов воркеров (без ожидания «готов») и привязка их к ядрам; сбой старта - строка в `failures`."""
+
         started: list[_Worker] = []
-        failures: list[str] = []
-        version = tuple(sys.version_info[:3])
-        first_free = max((item.index for item in self._workers), default=-1) + 1
-        for offset in range(missing):
+        first_free = max((item.index for item in (*self._workers, *self._spawned)), default=-1) + 1
+        for offset in range(count):
             try:
-                started.append(
-                    _Worker(first_free + offset, command, environment)
-                )
+                started.append(_Worker(first_free + offset, command, environment))
             except OSError as exc:
-                failures.append(f"cannot start {python!r}: {exc}")
+                failures.append(f"cannot start {command[0]!r}: {exc}")
                 break
         if started:
             self._affinity = apply_worker_affinity([item.process.pid for item in started], self.requested)
+        return started
+
+    def _launch(self, missing: int, *, external: bool) -> None:
+        """Стартует `missing` воркеров на внешнем либо встроенном интерпретаторе; встроенный сперва берёт процессы раннего старта (`spawn`)."""
+
+        command, environment, host = self._commands(external=external)
+        failures: list[str] = []
+        version = tuple(sys.version_info[:3])
+        spawned, self._spawned = ([], self._spawned) if external else (self._spawned, [])
+        for surplus in spawned[missing:]:
+            surplus.close(grace=0.5)
+        started = spawned[:missing]
+        started += self._start_processes(missing - len(started), command, environment, failures)
+        if started:
             importlib.import_module(".envelope_pool_prewarm", __package__).warm_parent_for_replies()  # пока воркеры поднимаются, не на первом прогоне
         for position, worker in enumerate(started):
             try:
@@ -1783,7 +1785,6 @@ class DomainPool:
                     reply = worker.receive(timeout=READY_TIMEOUT_SECONDS)
                 if not (isinstance(reply, tuple) and reply[:1] == ("ready",)):
                     raise _WorkerGone(f"unexpected first frame {reply!r}")
-                worker.prewarm = dict(reply[2]) if len(reply) > 2 and isinstance(reply[2], dict) else {}
             except _WorkerGone as exc:
                 failures.append(f"worker failed to start: {exc}")
                 worker.close(grace=0.5)
@@ -1913,6 +1914,8 @@ class DomainPool:
 
     def close(self) -> None:
         workers, self._workers = self._workers, []
+        workers += self._spawned  # POOL_SPAWNED_AT_PRESS_V1: процессы раннего старта, которых прогон ещё не взял
+        self._spawned = []
         for worker in workers:
             worker.close()
 
@@ -1998,8 +2001,16 @@ __all__ = (
     "MIN_POOL_WORKERS",
     "PoolInterpreterV1",
     "PoolStatsV1",
+    "POOL_SPAWNED",
+    "POOL_SPAWN_BUSY",
+    "POOL_SPAWN_EXTERNAL",
+    "POOL_SPAWN_FAILED",
+    "POOL_SPAWN_NOT_NEEDED",
+    "POOL_SPAWN_NOT_PARALLEL",
     "WORKER_IDENTITY_PREWARMED",
+    "WORKER_IDENTITY_PREWARM_DEFERRED",
     "WORKER_IDENTITY_PREWARM_UNAVAILABLE",
+    "WORKER_WARMED_FRAME",
     "describe_environment",
     "encode_frame",
     "get_domain_pool",

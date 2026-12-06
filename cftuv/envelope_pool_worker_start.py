@@ -1,0 +1,97 @@
+"""Старт воркера пула: модули до «готов» и прогрев отпечатков и привязок до первой задачи (WORKER_IDENTITY_PREWARM_V1, WORKER_READY_BEFORE_WARM_V1).
+
+Воркер (`envelope_domain_pool.worker_main`) пишет «готов» сразу после `load_worker_modules` с исходом `WORKER_IDENTITY_PREWARM_DEFERRED`, затем
+`warm_worker_identities` и кадр `WORKER_WARMED_FRAME` с итогом прогрева - до чтения первой задачи; поток-читатель родителя кладёт итог в `_Worker.prewarm`.
+Родитель тем временем раздаёт первые задачи (они ждут в трубе воркера) и упорядочивает остаток очереди: прогрев (~1 с на воркер холодного пула)
+идёт вместе с его работой, а не перед ней.
+"""
+
+from __future__ import annotations
+
+import importlib
+import time
+
+from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND
+
+#: Исход прогрева воркера: отпечатки кода и бэкенды считаются ДО «готов», а не на первой задаче (WORKER_IDENTITY_PREWARM_V1).
+WORKER_IDENTITY_PREWARMED = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARMED"
+WORKER_IDENTITY_PREWARM_UNAVAILABLE = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARM_UNAVAILABLE"
+#: WORKER_READY_BEFORE_WARM_V1: исход в кадре «готов» (прогрев ещё идёт) и голова кадра, которым воркер называет итог прогрева до первой задачи.
+WORKER_IDENTITY_PREWARM_DEFERRED = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARM_DEFERRED"
+WORKER_WARMED_FRAME = "ENVELOPE_DOMAIN_POOL_WORKER_WARMED"
+
+
+def warm_worker_identities() -> dict:
+    """Отпечатки кода и идентичность бэкендов ЭТОГО процесса, посчитанные заранее; `{"outcome": ..., "seconds": ...}` уходит кадром `WORKER_WARMED_FRAME` до первой задачи.
+
+    ЗАЧЕМ. Первая задача каждого воркера платила ~0.2-0.3 с одноразовой работы, которая не зависит от домена: отпечаток кода хоста и ядра
+    (`envelope_content_key.code_identity`, sha256 по ~290 файлам: его берёт проверка снапшота и ключ пикла), отпечаток ядра для памяти резки
+    (`materialize.clip_memo.kernel_code_identity`, тот же закон, но свой кэш) и импорт модулей нативного расширения (идентичность бэкенда).
+    На холодной кнопке первые задачи - самые тяжёлые домены, поэтому это лежало на критическом пути стены `building` (12 x 0.2 с процессорных). Теперь это
+    считается в старте воркера, который прячет прогрев пула при регистрации аддона. Значения те же: кэши процесса, результат от порядка не зависит.
+
+    Сбой - названный исход в кадре и строка в stderr воркера, а не падение: первая задача посчитает недостающее сама (ответ тот же).
+    """
+
+    started = time.perf_counter()
+    try:
+        from .envelope_content_key import execution_identity
+
+        execution_identity(DEFAULT_KERNEL_BACKEND)  # отпечаток ядра и хоста (кэш процесса) и идентичность бэкенда: нативное расширение импортируется здесь
+        from cftuv_envelope.backend import native_status
+        from cftuv_envelope.materialize.clip_memo import kernel_code_identity
+
+        kernel_code_identity()
+        native_status()  # расширение и проверка закреплённых файлов: кэш процесса, как у первой задачи
+        from .envelope_kernel_backend import stage_orders
+
+        if stage_orders(DEFAULT_KERNEL_BACKEND).snapshot_check == "NATIVE":
+            from cftuv_envelope.backend import warm_snapshot_check
+
+            warm_snapshot_check()  # привязка нативной проверки снапшота (дайджесты функций эталона, таблица классов): разовые десятки мс, не на первом домене
+        if stage_orders(DEFAULT_KERNEL_BACKEND).frame == "NATIVE":
+            from cftuv_envelope.backend import warm_frame
+
+            warm_frame()  # привязка нативного допуска рамки (дайджесты функций контрактов, таблица классов): разовые десятки мс, не на первом домене
+        if stage_orders(DEFAULT_KERNEL_BACKEND).chain_station == "NATIVE":
+            from cftuv_envelope.backend import warm_chain_station
+
+            warm_chain_station()  # CHAIN_STATION_BIND_AT_WORKER_START_V1: дайджесты файлов закона и таблица классов один раз на процесс, не на первом домене
+        if stage_orders(DEFAULT_KERNEL_BACKEND).materialize_w1 == "NATIVE":
+            from cftuv_envelope.backend import warm_materialize_hot
+
+            warm_materialize_hot()  # MATERIALIZE_HOT_UNDER_W1_SWITCH_V1: дайджесты закреплённых файлов силуэта и подъёма один раз на процесс, не на первом домене
+        if stage_orders(DEFAULT_KERNEL_BACKEND).angular == "NATIVE":
+            from cftuv_envelope.backend import warm_angular
+            from .envelope_angular_binding import build_binding_inputs, build_dependencies
+            from .envelope_request_export import _load_kernel
+
+            kernel, sympy = _load_kernel()  # те же модули, что получит ANGULAR в экспорте домена
+
+            # ANGULAR_BIND_AT_WORKER_START_V1: привязка ANGULAR (дайджесты исходников и отпечатки кода эталона, ~0.2 с) в старте воркера, не на первом домене;
+            # без утверждённого профиля - False, ничего не привязано
+            warm_angular(binding_inputs=build_binding_inputs(kernel), dependencies=build_dependencies(kernel, sympy))
+        outcome = WORKER_IDENTITY_PREWARMED
+    except Exception as exc:  # noqa: BLE001 - прогрев не ломает воркера: именованный исход и строка в stderr
+        outcome = WORKER_IDENTITY_PREWARM_UNAVAILABLE
+        print(f"[CFTUV][EnvelopeDomainPool] {outcome}: {type(exc).__name__}: {exc}; the first task computes it", flush=True)
+    return {"outcome": outcome, "seconds": time.perf_counter() - started}
+
+
+def load_worker_modules() -> None:
+    """Модули воркера до «готов» (ядро по файлам, выгрузка, покрытие, продукт); ответ - их объекты, и тот же список поднимает родитель (`warm_parent_for_replies`)."""
+
+    importlib.import_module(".envelope_queue_export", __package__).load_queue_kernel()
+    importlib.import_module(".envelope_export_input", __package__).load_export_modules()
+    importlib.import_module(".envelope_queue_pool", __package__)
+    importlib.import_module(".envelope_production_export", __package__)
+
+
+__all__ = (
+    "WORKER_IDENTITY_PREWARMED",
+    "WORKER_IDENTITY_PREWARM_DEFERRED",
+    "WORKER_IDENTITY_PREWARM_UNAVAILABLE",
+    "WORKER_WARMED_FRAME",
+    "load_worker_modules",
+    "warm_worker_identities",
+)

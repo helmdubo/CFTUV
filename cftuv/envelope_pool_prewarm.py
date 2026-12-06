@@ -54,7 +54,7 @@ def warm_reply_modules() -> None:
     """
 
     try:
-        from .envelope_domain_pool import load_worker_modules
+        from .envelope_pool_worker_start import load_worker_modules
 
         load_worker_modules()
     except Exception as exc:  # noqa: BLE001 - прогрев не ломает старт пула: первый ответ импортирует модули сам

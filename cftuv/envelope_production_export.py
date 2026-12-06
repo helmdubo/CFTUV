@@ -944,6 +944,15 @@ def _production_pool(domain_pool, workers):
     return get_domain_pool(workers, read_worker_python()) if domain_pool is _FROM_SETTINGS else domain_pool
 
 
+def spawn_production_pool(workers) -> str:
+    """POOL_SPAWNED_AT_PRESS_V1: пул кнопки (тот же, что возьмёт `run_production`) стартует процессы недостающих воркеров до анализа; исход `DomainPool.spawn`, без пула - `POOL_SPAWN_NOT_PARALLEL`."""
+
+    from .envelope_domain_pool import POOL_SPAWN_NOT_PARALLEL
+
+    pool = _production_pool(_FROM_SETTINGS, workers)
+    return POOL_SPAWN_NOT_PARALLEL if pool is None else pool.spawn()
+
+
 def _start_byte_check(controller, run: _RunInputsV1, pool, entries, defer: bool) -> None:
     """SNAPSHOT_BYTE_CHECK_FIRST_PRESS_IN_BACKGROUND_V1: отложенный круг кодека идёт фоном ПОСЛЕ нажатия.
 

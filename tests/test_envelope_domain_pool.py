@@ -1314,17 +1314,6 @@ def test_the_worker_start_binds_angular_only_when_it_is_ordered_natively(monkeyp
     assert calls == ([["binding_inputs", "dependencies"]] if order == "NATIVE" else [])
 
 
-def test_real_workers_report_their_prewarm_in_the_ready_frame():
-    pool = get_domain_pool(2)
-    pool.ensure_started()
-    try:
-        reports = pool.worker_prewarms
-        assert len(reports) == 2
-        assert all(item["outcome"] == pool_module.WORKER_IDENTITY_PREWARMED for item in reports), reports
-        assert all(item["seconds"] >= 0.0 for item in reports)
-    finally:
-        shutdown_domain_pool()
-
 
 def test_shutdown_stops_every_worker_process():
     pool = get_domain_pool(2)

@@ -467,11 +467,12 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
     def _press_run(self, context, controller, keys, kernel_backend, selected, face_build, revision, build) -> tuple:
         """Пакет анализа (из кэша сессии по ревизии) и прогон продуктового пути одного нажатия: `(пакет, рёбра-источники, прогон)`."""
 
-        from .envelope_production_export import run_production
+        from .envelope_production_export import run_production, spawn_production_pool
         from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
         settings = context.scene.hotspotuv_settings
         mesh_settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
+        spawn_production_pool(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: импорт воркеров холодного пула идёт вместе с анализом; исход - `DomainPool.spawn_outcome`
         bundle = controller.get_analysis_bundle(keys[0], keys[1], revision, build)
         selected = selected if face_build is None else face_build.sources(bundle)
         run = run_production(
