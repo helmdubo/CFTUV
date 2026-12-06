@@ -555,7 +555,9 @@ impl<'a> ConstructorV1<'a> {
             }
         }
         let mut numeric = ScalarV2::rational(&Rational::integer(IBig::ZERO));
-        let mut terms: FxHashMap<NodeId, ScalarV2> = FxHashMap::default();
+        // The groups in the order the reference's `groups` dict keeps them (first appearance), found by their monomial.
+        let mut terms: Vec<(NodeId, ScalarV2)> = Vec::new();
+        let mut group: FxHashMap<NodeId, usize> = FxHashMap::default();
         for id in flat {
             if let Some(value) = self.number(id) {
                 numeric = numeric.add(value);
@@ -583,20 +585,31 @@ impl<'a> ConstructorV1<'a> {
                 }
                 _ => (ScalarV2::rational(&Rational::integer(IBig::ONE)), id),
             };
-            terms
-                .entry(remainder)
-                .and_modify(|c| *c = c.add(&coefficient))
-                .or_insert(coefficient);
+            match group.entry(remainder) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    let sum = &mut terms[*at.get()].1;
+                    *sum = sum.add(&coefficient);
+                }
+                std::collections::hash_map::Entry::Vacant(at) => {
+                    at.insert(terms.len());
+                    terms.push((remainder, coefficient));
+                }
+            }
         }
-        let mut result = Vec::new();
+        // `DensityConstructArenaV1.add`: every vanished group is checked for a partial domain before any term is built, so the discard
+        // is the answer whatever else would fail and no term of a refused sum enters the arena; the terms are then built in group order.
+        if terms
+            .iter()
+            .any(|(term, coefficient)| coefficient.value().terms().is_empty() && self.partial.contains(term))
+        {
+            return Err(ConstructErrorV1::Profile(ProfileCode::PartialDomainDiscard));
+        }
+        let mut result = Vec::with_capacity(terms.len() + 1);
         if !numeric.value().terms().is_empty() {
             result.push(self.numeric_id(numeric)?);
         }
-        // Итог сортируется по AST; порядок обхода HashMap не влияет на literal export.
+        // Итог сортируется по AST; порядок групп не влияет на literal export.
         for (term, coefficient) in terms {
-            if coefficient.value().terms().is_empty() && self.partial.contains(&term) {
-                return Err(ConstructErrorV1::Profile(ProfileCode::PartialDomainDiscard));
-            }
             if !coefficient.value().terms().is_empty() {
                 result.push(self.scalar_coefficient_term(coefficient, term)?);
             }

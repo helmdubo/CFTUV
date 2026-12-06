@@ -469,3 +469,52 @@ fn numbers_asked_again_and_dots_from_cached_rows_are_the_nodes_made_afresh() {
     let fresh = build(&mut second, true, false);
     assert_eq!(carried, fresh);
 }
+
+#[test]
+fn a_sum_with_vanished_partial_groups_is_discarded_before_any_term_is_built() {
+    // `DensityConstructArenaV1.add` checks every vanished group for a partial domain before it builds a term: with two vanishing
+    // partial groups among six scaled ones, in every order of the arguments, the answer is the discard and no node of the refused
+    // sum (a group's new coefficient, its scaled term, the numeric part) enters the arena.
+    for rotation in 0..10 {
+        let mut graph = Expressions::new();
+        let mut c = ConstructorV1::new(&mut graph);
+        let two = q(&mut c, 2, 1);
+        let root2 = c.sqrt(&two).unwrap();
+        let mut args = vec![];
+        for k in 1..=6 {
+            let at = q(&mut c, k, 1);
+            let opaque = if k % 2 == 0 { c.raw_sin(&at).unwrap() } else { c.raw_cos(&at).unwrap() };
+            for factor in [3 * k, 2 * k + 1] {
+                args.push(c.scaled(&opaque, &Rational::integer(IBig::from(factor))).unwrap());
+            }
+        }
+        let pi = c.pi().unwrap();
+        let inverse_pi = c.formal_reciprocal(&pi).unwrap();
+        let first = c.mul(&[root2.clone(), inverse_pi]).unwrap();
+        let one = q(&mut c, 1, 1);
+        let sine = c.raw_sin(&one).unwrap();
+        let inverse_sine = c.formal_reciprocal(&sine).unwrap();
+        let second = c.scaled(&inverse_sine, &Rational::integer(IBig::from(5))).unwrap();
+        for partial in [first, second] {
+            assert!(c.contains_partial_reciprocal(&partial).unwrap());
+            let negative = c.neg(&partial).unwrap();
+            args.push(partial);
+            args.push(negative);
+        }
+        args.push(q(&mut c, 17, 3));
+        args.push(root2.clone());
+        let len = args.len();
+        args.rotate_left((rotation * 3) % len);
+        if rotation % 2 == 1 {
+            args.reverse();
+        }
+        let last = c.raw_atan2(&two, &pi).unwrap();
+        let before = c.raw_id(&last).unwrap();
+        assert!(matches!(
+            c.add(&args),
+            Err(ConstructErrorV1::Profile(ProfileCode::PartialDomainDiscard))
+        ));
+        let marker = c.raw_atan2(&pi, &two).unwrap();
+        assert_eq!(c.raw_id(&marker).unwrap(), before + 1, "rotation {rotation}: the refused sum put nodes in the arena");
+    }
+}
