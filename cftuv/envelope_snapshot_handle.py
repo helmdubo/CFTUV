@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import copyreg
 import os
 import threading
 
@@ -42,6 +41,8 @@ FALLBACKS: dict = {}
 
 _CLASS: list = []
 _LOCK = threading.Lock()
+#: Разворот снапшота и его `plain()` - по одному на снапшот, под этим замком (RLock: поле, прочитанное внутри разворота, его не ждёт).
+_MATERIALIZE_LOCK = threading.RLock()
 
 
 def handle_order() -> str:
@@ -124,7 +125,13 @@ def evaluate_path(value, path: tuple):
 
 
 def lazy_class():
-    """Подкласс `AnalysisSnapshotV1` ядра с тем же именем: поля - из байтов при первом чтении (один на процесс, от живого класса ядра)."""
+    """Подкласс `AnalysisSnapshotV1` ядра с тем же именем: поля - из байтов при первом чтении (один на процесс, от живого класса ядра).
+
+    Любому читателю, кроме фактов, он - обычный снапшот (тот же приём, что у батча ручки, `cftuv_native.lazy_batch`, BATCH_HANDLE_NATIVE_V1): `__class__` -
+    класс ядра, поэтому `dataclasses.replace`/`copy.replace` и вызов конструктора дают обычный снапшот, а пикл пишет байты обычного (`__reduce_ex__` -
+    сводка `plain()`); писатель кодека пишет `plain()` (класс зарегистрирован, `codec.register_plain_form`), пикл записей (`envelope_slots_pickle`) и упаковка
+    порта (`graph_pack.rs`) - тоже `plain()` (`__cftuv_plain_form__`). `plain()` - один объект на снапшот: встреченный дважды, он пиклится как один объект.
+    """
 
     if _CLASS:
         return _CLASS[0]
@@ -133,13 +140,25 @@ def lazy_class():
             return _CLASS[0]
         import dataclasses
 
+        from cftuv_envelope import codec
         from cftuv_envelope.contracts.analysis import AnalysisSnapshotV1 as Plain
 
         names = tuple(item.name for item in dataclasses.fields(Plain))
         known = frozenset(names)
 
         class AnalysisSnapshotV1(Plain):
-            __slots__ = ("_packed",)
+            __slots__ = ("_packed", "_plain")
+            #: класс, который пакуют вместо снапшота байтами (`plain()`), где бы он ни лежал в графе
+            __cftuv_plain_form__ = Plain
+
+            def __new__(cls, *args, **kwargs):
+                # вызов конструктора (байтов нет) даёт обычный снапшот
+                return Plain(*args, **kwargs)
+
+            @property
+            def __class__(self):
+                # `dataclasses.replace` строит `obj.__class__(...)`, а пикл сверяет `obj.__class__` с классом сводки: оба видят класс ядра
+                return Plain
 
             def __getattr__(self, name):
                 if name in known:  # поле не задано: снапшот ещё байты
@@ -155,16 +174,27 @@ def lazy_class():
             __hash__ = Plain.__hash__
 
             def plain(self):
-                """Обычный `AnalysisSnapshotV1` тех же полей (тех же объектов)."""
+                """Обычный `AnalysisSnapshotV1` тех же полей (тех же объектов); один объект на снапшот."""
 
-                found = object.__new__(Plain)
-                for name in names:
-                    object.__setattr__(found, name, getattr(self, name))
-                return found
+                try:
+                    return object.__getattribute__(self, "_plain")
+                except AttributeError:
+                    pass
+                values = tuple(getattr(self, name) for name in names)
+                with _MATERIALIZE_LOCK:
+                    try:
+                        return object.__getattribute__(self, "_plain")
+                    except AttributeError:
+                        pass
+                    found = object.__new__(Plain)
+                    for name, value in zip(names, values):
+                        object.__setattr__(found, name, value)
+                    object.__setattr__(self, "_plain", found)
+                    return found
 
             def __reduce_ex__(self, protocol):
-                # то, что развернёт обычный снапшот: `object.__new__(AnalysisSnapshotV1)` ядра и его `_dataclass_setstate` над значениями полей
-                return (copyreg._reconstructor, (Plain, object, None), tuple(getattr(self, name) for name in names))
+                # сводка обычного снапшота как есть: при `__class__` ядра пикл пишет байты обычного
+                return self.plain().__reduce_ex__(protocol)
 
             def __copy__(self):
                 return self.plain()
@@ -175,21 +205,27 @@ def lazy_class():
                 return copy.deepcopy(self.plain(), memo)
 
         AnalysisSnapshotV1.__qualname__ = Plain.__qualname__
+        codec.register_plain_form(AnalysisSnapshotV1, Plain)
         _CLASS.append(AnalysisSnapshotV1)
     return _CLASS[0]
 
 
 def _materialize(snapshot, plain_class, names) -> None:
+    """Поля снапшота из его байтов - один раз: читатели разных потоков ждут первого и видят те же объекты (развёрнутый снапшот байтов не держит)."""
+
     from .envelope_batch_pack import unpack
 
-    blob = object.__getattribute__(snapshot, "_packed")
-    found = unpack(blob)
-    if type(found) is not plain_class:
-        raise TypeError(f"SNAPSHOT_HANDLE_V1: the bytes of a snapshot hold a {type(found).__qualname__}")
-    for name in names:
-        object.__setattr__(snapshot, name, object.__getattribute__(found, name))
-    object.__setattr__(snapshot, "_packed", None)
-    COUNTS["materialized"] += 1
+    with _MATERIALIZE_LOCK:
+        blob = object.__getattribute__(snapshot, "_packed")
+        if blob is None:  # развернул другой поток, пока этот ждал
+            return
+        found = unpack(blob)
+        if type(found) is not plain_class:
+            raise TypeError(f"SNAPSHOT_HANDLE_V1: the bytes of a snapshot hold a {type(found).__qualname__}")
+        for name in names:
+            object.__setattr__(snapshot, name, object.__getattribute__(found, name))
+        object.__setattr__(snapshot, "_packed", None)
+        COUNTS["materialized"] += 1
 
 
 def lazy_snapshot(blob: bytes):
@@ -229,7 +265,7 @@ def facts_of(value, paths: tuple) -> list:
 
     blob = packed_bytes(value)
     if blob is not None:
-        done, answer = _native("graph_facts", blob, paths)
+        done, answer = _native("graph_facts", blob, paths, evaluate_path)
         if done:
             COUNTS["facts"] += 1
             return answer

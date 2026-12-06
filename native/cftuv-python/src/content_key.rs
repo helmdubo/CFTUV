@@ -298,8 +298,12 @@ impl<'py, 'a> Encoder<'py, 'a> {
                 out.push(';');
             }
             Kind::Enum(name) => {
+                // `f"...{value.name};"`: a name that is not exactly a str (`Flag(0).name` is `None`) the oracle formats; the port declines it by name
                 let member = value.getattr(&self.name)?;
-                let Ok(member) = member.cast::<PyString>().map_err(PyErr::from)?.to_str() else {
+                let Ok(member) = member.cast_exact::<PyString>() else {
+                    return unsupported(format!("an enum member of {name} whose name is not a str"));
+                };
+                let Ok(member) = member.to_str() else {
                     return unsupported("an enum member name with a lone surrogate");
                 };
                 let _ = write!(out, "e{name}.{member};");

@@ -3,12 +3,15 @@
 Держится: (1) на каждом значении, которое эталон пишет, порт даёт тот же sha256 либо отказывает по имени (тогда ключ пишет эталон), а на значении,
 которое эталон отказывает (`ContentKeyUnsupported`) или на котором падает, порт отказывает: скаляры на краях, контейнеры, перечисления, записи с номерами
 патчей и словарём патчей, случайные деревья; (2) ключ каждого домена каждой фикстуры под каждой политикой, бэкендом `NATIVE`, - тот же, что пишет эталон,
-и пишет его порт (счёт `COUNTS`, ни одного отката); (3) эталон закреплён отпечатком исходника кодировщика: сдвинулся эталон - порт надо догнать.
+и пишет его порт (счёт `COUNTS`, ни одного отката); (3) эталон закреплён пином времени выполнения (`cftuv_native.host_oracle`): сдвинулся эталон - порт
+отказывает `NativePortStale`, названный и сосчитанный, и ключ пишет кодировщик (проверка правкой копии в свежем интерпретаторе -
+`tests/test_native_host_oracle_flip.py`); (4) член перечисления, чьё имя не `str` (`Flag(0)`), порт отказывает по имени, и ключ пишет кодировщик.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import enum
 import hashlib
 import itertools
 import random
@@ -39,21 +42,47 @@ needs_native = pytest.mark.skipif(
     cftuv_native is None or getattr(cftuv_native, "CONTENT_KEY_NATIVE_SCHEMA", 0) != 1, reason="расширение cftuv_native не собрано (или собрано без content_key_digest)"
 )
 
-#: Отпечаток эталона, с которого снят порт (`content_key.rs`): исходник кодировщика от `ContentKeyUnsupported` до `_patch_ranks` и его константы.
-ORACLE_CONSTANTS = ("_REVISION_MARK", "_PATCH_FIELDS", "_PATCH_MAP_FIELD", "_SOURCE_REVISION", "_REVISION_RECORD", "_PLAIN", "_PATCH", "_PATCH_MAP")
-ORACLE_DIGEST = "2e77a44b97c7d9f4335ad4cf14643e174abf66ae6e790bc8ef1ca85612c3b193"
+@needs_native
+def test_the_oracle_of_the_port_is_the_pinned_one():
+    """Пин времени выполнения: каждое определение кодировщика, которое повторяет порт, - то, с которого он снят (`pin.mirrored_digest`: исходник и что оно
+    читает из модуля - константы, `_HANDLERS`)."""
+
+    from cftuv_native import host_oracle
+
+    live = host_oracle.live_digests(host_oracle.CONTENT_KEY_FUNCTIONS, content_key._fields)
+    moved = [f"{file}:{name}" for file, name, wanted in host_oracle.CONTENT_KEY_FUNCTIONS if live[(file, name)] != wanted]
+    assert not moved, f"{moved} changed: port the change to native/cftuv-python/src/content_key.rs, then update host_oracle.CONTENT_KEY_FUNCTIONS"
+    assert host_oracle.verdict(host_oracle.CONTENT_KEY_OPERATION, host_oracle.CONTENT_KEY_FUNCTIONS, content_key._fields) == ("available",)
 
 
-def _oracle_digest() -> str:
-    text = Path(content_key.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
-    region = text[text.index("class ContentKeyUnsupported(") : text.index("def _patch_ranks(")]
-    shown = lambda value: repr(sorted(value)) if isinstance(value, frozenset) else repr(value)  # noqa: E731 - порядок множества от процесса не зависит
-    constants = "".join(f"{name}={shown(getattr(content_key, name))}\n" for name in ORACLE_CONSTANTS)
-    return hashlib.sha256((region + constants).encode("utf-8")).hexdigest()
+class Shade(enum.Flag):
+    LIGHT = 1
+    DARK = 2
 
 
-def test_the_oracle_of_the_port_did_not_move():
-    assert _oracle_digest() == ORACLE_DIGEST, "the content key encoder changed: port the change to native/cftuv-python/src/content_key.rs, then update ORACLE_DIGEST"
+@needs_native
+def test_an_enum_member_whose_name_is_not_a_str_is_declined_by_name_and_the_encoder_writes_the_key(monkeypatch):
+    """Ревью HOST-2: у `Flag(0)` имя `None` (у составного члена 3.11 - тоже не всегда `str`); эталон пишет его f-строкой, порт падал голым `TypeError`."""
+
+    zero = Shade(0)
+    assert zero.name is None  # 3.11 и 3.13
+    for value in (zero, (1, zero), reference.Holder(5, {7: zero}, (), "l")):
+        found = _port(value)
+        assert found[0] == "declined" and "whose name is not a str" in found[1], found
+        assert _oracle(value)[0] == "answer"
+    bundle = reference.quad_row_bundle(3)
+    topology, patch_ids, request_id, by_domain = reference.domains(bundle)
+    export = build_host_export_input(topology, patch_ids[0], alpha=0.25, request_id=request_id, density="1")
+    selected = frozenset(by_domain[topology.patch_domain_id_by_patch[patch_ids[0]]])
+    poisoned = dataclasses.replace(export, silhouette_uv_slide=zero)
+    content_key.FALLBACKS.clear()
+    before = dict(content_key.COUNTS)
+    key = content_key.domain_content_key(poisoned, selected, None, "NATIVE")
+    assert [(str(getattr(outcome, "value", outcome)), operation) for outcome, operation in content_key.FALLBACKS] == [("NATIVE_PORT_UNSUPPORTED", "content_key_digest")]
+    monkeypatch.setenv(content_key.CONTENT_KEY_ENVIRONMENT, "PYTHON")
+    assert key == content_key.domain_content_key(poisoned, selected, None, "NATIVE")
+    assert content_key.COUNTS["python"] - before["python"] == 2 and content_key.COUNTS["native"] == before["native"]
+    assert len(content_key.FALLBACKS) == 1
 
 
 def _oracle(value, revision=reference.REVISION, patches=None):

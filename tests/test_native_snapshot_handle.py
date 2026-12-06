@@ -3,14 +3,19 @@
 Держится: (1) слепок проверки и признак карты-полосы путями фактов на объекте равны прежнему чтению (`snapshot_witness`, `carries_band`) - на
 настоящих снапшотах корпуса; (2) ответ холодного домена несёт снапшот байтами только при заказе `NATIVE`, бэкенде задачи `NATIVE` и колесе с
 `graph_facts`, и исход упаковки - счётчик домена; (3) снапшот байтами после пикла ответа - подкласс с тем же именем без развёрнутых полей, а чтение
-поля, сравнение, хеш, пикл и копия дают ровно обычный снапшот.
+поля, сравнение, хеш, пикл и копия дают ровно обычный снапшот; (4) любому читателю, кроме фактов, он - обычный снапшот (общий приём «обычной формы»
+BATCH_HANDLE_NATIVE_V1): `__class__`, `replace`, конструктор, писатель кодека, подготовка в родителе (её байты восстановления - байты обычного снапшота),
+пикл любого протокола и пикл записей (`slots_dumps`, пикл подготовок для воркеров `PreparationBlobsV1`) - байт в байт байты обычного; (5) разворот -
+один на снапшот: читатели разных потоков видят одни и те же объекты.
 """
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import pickle
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,3 +151,122 @@ def test_a_received_snapshot_compares_and_hashes_by_value_before_it_is_read():
     assert hash(_received(snapshot)) == hash(snapshot)
     assert _received(snapshot) == snapshot and snapshot == _received(snapshot)
     assert handle.lazy_class() is handle.lazy_class()
+
+
+# --------------------------------------------------------------------------
+# Обычная форма: снапшот байтами - обычный снапшот любому читателю, кроме фактов
+# --------------------------------------------------------------------------
+
+_PATCH10 = ROOT / "kernel" / "fixtures" / "building_patch10_density4_v1"
+
+
+def _patch10():
+    """Снапшот и запрос фикстуры ядра, снапшот байтами `graph_pack` и обычный граф тех же байтов (`graph_unpack`: граф, который развернёт снапшот байтами)."""
+
+    import cftuv_envelope as kernel
+
+    snapshot = kernel.AnalysisSnapshotCodecV1.loads_with_compatibility_receipt((_PATCH10 / "analysis_snapshot.json").read_bytes()).record
+    request = kernel.DecalRequestCodecV1.loads((_PATCH10 / "decal_request.json").read_bytes())
+    blob = cftuv_native.snapshot_pack(snapshot)
+    return snapshot, request, blob
+
+
+@needs_native
+def test_a_snapshot_of_bytes_is_the_plain_snapshot_to_replace_the_constructor_and_the_writer():
+    import cftuv_envelope as kernel
+    from cftuv_envelope._metric_wire import canonicalize_metric_wire_record
+    from cftuv_envelope.contracts.analysis import AnalysisSnapshotV1
+
+    snapshot, request, blob = _patch10()
+    lazy = handle.lazy_snapshot(blob)
+    assert lazy.__class__ is AnalysisSnapshotV1 and type(lazy) is handle.lazy_class() and handle.packed_bytes(lazy) == blob
+    names = [item.name for item in dataclasses.fields(AnalysisSnapshotV1)]
+    copies = [dataclasses.replace(lazy), type(lazy)(**{name: getattr(snapshot, name) for name in names})]
+    if hasattr(copy, "replace"):  # 3.13
+        copies.append(copy.replace(lazy))
+    for found in copies:
+        assert type(found) is AnalysisSnapshotV1 and found == snapshot
+    fresh = handle.lazy_snapshot(blob)
+    assert kernel.AnalysisSnapshotCodecV1.dumps(fresh) == kernel.AnalysisSnapshotCodecV1.dumps(snapshot)
+    canonical, receipt = canonicalize_metric_wire_record(handle.lazy_snapshot(blob))
+    wanted, wanted_receipt = canonicalize_metric_wire_record(snapshot)
+    assert type(canonical) is AnalysisSnapshotV1 and canonical == wanted and receipt == wanted_receipt
+
+
+@needs_native
+def test_every_pickle_of_a_snapshot_of_bytes_is_the_plain_graphs_bytes():
+    """Пикл каждого протокола, пикл записей (`slots_dumps`) и пикл подготовки для воркеров (`PreparationBlobsV1`, `envelope_queue_pool`) - байты обычного
+    графа тех же байтов, до чтения и после; снапшот, встреченный дважды, пиклится как один объект."""
+
+    _snapshot, _request, blob = _patch10()
+    plain = cftuv_native.graph_unpack(blob)
+    for read in (False, True):
+        lazy = handle.lazy_snapshot(blob)
+        if read:
+            lazy.source_revision  # noqa: B018 - чтение поля разворачивает
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            assert pickle.dumps(lazy, protocol=protocol) == pickle.dumps(plain, protocol=protocol), (read, protocol)
+        assert slots_dumps(lazy) == slots_dumps(plain)
+        assert slots_dumps((lazy, "between", lazy)) == slots_dumps((plain, "between", plain))
+        assert pickle.dumps([lazy, lazy], protocol=5) == pickle.dumps([plain, plain], protocol=5)
+    assert cftuv_native.graph_pack((lazy, lazy)) == cftuv_native.graph_pack((plain, plain))
+
+
+@needs_native
+def test_a_parent_side_preparation_of_a_snapshot_of_bytes_is_the_plain_snapshots_preparation():
+    """Ревью HOST-2: холодный домен, который считает родитель (`_produce_cold_in_parent`, контекст UV Hotspot, отладочная сессия), готовится из снапшота
+    байтами. Подготовка - та же, что из обычного снапшота: исход, запись нативной подготовки (её писатель прежде отказывал ручке по имени) и пикл
+    подготовки для воркеров (`PreparationBlobsV1`) без замеров времени (`timings` - часы, не ответ)."""
+
+    from cftuv.envelope_production_task import prepare_for_production_recorded
+    from cftuv.envelope_queue_pool import PreparationBlobsV1
+
+    _snapshot, request, blob = _patch10()
+    for backend in ("PYTHON", "NATIVE"):
+        of_plain, plain_record = prepare_for_production_recorded(cftuv_native.graph_unpack(blob), request, backend=backend)
+        of_lazy, lazy_record = prepare_for_production_recorded(handle.lazy_snapshot(blob), request, backend=backend)
+        assert of_plain.outcome.value == of_lazy.outcome.value == "EXACT", (backend, of_plain.detail, of_lazy.detail)
+        assert type(of_lazy) is type(of_plain) and lazy_record == plain_record and (lazy_record is None) == (backend == "PYTHON")
+        of_plain, of_lazy = dataclasses.replace(of_plain, timings=()), dataclasses.replace(of_lazy, timings=())
+        assert PreparationBlobsV1().blob_of(of_lazy) == PreparationBlobsV1().blob_of(of_plain), backend
+        assert pickle.dumps(of_lazy, protocol=5) == pickle.dumps(of_plain, protocol=5), backend
+
+
+@needs_native
+def test_one_materialization_per_snapshot_whatever_the_threads(monkeypatch):
+    """Ревью HOST-2: первый разворот шёл без замка - два потока разворачивали каждый своё и держали разные объекты. Теперь разворот один, и все потоки
+    видят одни и те же поля; `unpack(None)` не бывает."""
+
+    from cftuv import envelope_batch_pack
+
+    _snapshot, _request, blob = _patch10()
+    real = envelope_batch_pack.unpack
+    calls = []
+
+    def unpack(data):
+        assert data is not None
+        calls.append(1)
+        return real(data)
+
+    monkeypatch.setattr(envelope_batch_pack, "unpack", unpack)
+    switch = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _round in range(40):
+            lazy = handle.lazy_snapshot(blob)
+            gate = threading.Barrier(6)
+            seen = []
+
+            def read():
+                gate.wait()
+                seen.append((id(lazy.surface_metric_descriptors), id(lazy.patch_domains), id(lazy.plain())))
+
+            threads = [threading.Thread(target=read) for _ in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert len(set(seen)) == 1, seen
+    finally:
+        sys.setswitchinterval(switch)
+    assert len(calls) == 40

@@ -172,9 +172,9 @@ enum Plan {
 const PLAIN_FORM: &str = "__cftuv_plain_form__";
 
 /// A class of a buffer's table resolved and checked against the running interpreter, kept per process by the entry's bytes.
-struct Resolved {
-    kind: u8,
-    class: Py<PyAny>,
+pub(crate) struct Resolved {
+    pub(crate) kind: u8,
+    pub(crate) class: Py<PyAny>,
     names: Vec<Py<PyString>>,
 }
 
@@ -626,15 +626,15 @@ impl<'py, 'a> Unpacker<'py, 'a> {
 }
 
 /// The class table of a `graph_pack` buffer resolved against the live classes exactly as `graph_unpack` resolves it (the same refusals, the same cache):
-/// the offset of the value after it. `graph_facts` reads the value itself without building it.
-pub(crate) fn resolved_classes(py: Python<'_>, data: &[u8]) -> PyResult<usize> {
+/// the offset of the value after it and the live classes in the table's order. `graph_facts` reads the value itself without building it.
+pub(crate) fn resolved_classes(py: Python<'_>, data: &[u8]) -> PyResult<(usize, Vec<Arc<Resolved>>)> {
     if data.len() < MAGIC.len() || &data[..MAGIC.len()] != MAGIC {
         return Err(malformed("not a COMMIT_BATCH_PACK_V1 buffer"));
     }
     let decimal = py.import("decimal")?.getattr("Decimal")?;
     let mut unpacker = Unpacker { py, reader: Reader { data, at: MAGIC.len() }, classes: Vec::new(), memo: Vec::new(), decimal };
     unpacker.read_classes()?;
-    Ok(unpacker.reader.at)
+    Ok((unpacker.reader.at, unpacker.classes))
 }
 
 /// The graph `graph_pack` wrote; `ValueError` for a buffer it did not write (a class that moved or changed its fields included).

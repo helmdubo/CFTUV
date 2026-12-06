@@ -1772,6 +1772,10 @@ def mesh_assembly_compute(operation: str, *arguments) -> tuple:
     return (answer if done else None), ledger.fallbacks
 
 
+#: the decision that brought each operation of the graph_pack family the wheel may lack (the rest came with COMMIT_BATCH_PACK_V1)
+_GRAPH_PACK_FAMILY = {"snapshot_pack": "SNAPSHOT_HANDLE_V1", "graph_facts": "SNAPSHOT_HANDLE_V1", "content_key_digest": "CONTENT_KEY_NATIVE_V1"}
+
+
 def graph_pack_compute(operation: str, *arguments) -> tuple:
     """`(посчитал ли порт, ответ, откаты)`: упаковка графа объектов `cftuv_native.<operation>` (`graph_pack`, `graph_unpack`; COMMIT_BATCH_PACK_V1) - батч домена, который воркер шлёт на COMMIT; его семья: снапшот байтами и его факты (`snapshot_pack`, `graph_facts`; SNAPSHOT_HANDLE_V1) и ключ содержимого (`content_key_digest`; CONTENT_KEY_NATIVE_V1).
 
@@ -1779,11 +1783,12 @@ def graph_pack_compute(operation: str, *arguments) -> tuple:
     """
 
     ledger = BackendLedgerV1(KernelBackendV1.NATIVE.value)
+    introduced = _GRAPH_PACK_FAMILY.get(operation, "COMMIT_BATCH_PACK_V1")
 
     def call(module):
         function = getattr(module, operation, None)
         if function is None:
-            raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates COMMIT_BATCH_PACK_V1)")
+            raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates {introduced})")
         return function(*arguments)
 
     done, answer = _attempt(ledger, operation, call)
