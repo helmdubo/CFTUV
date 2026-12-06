@@ -769,7 +769,7 @@ def test_a_worker_freezes_what_it_loaded_after_one_collection(_unfrozen):
 
 
 def test_the_worker_freezes_its_load_before_ready_and_its_tasks_never():
-    """Воркер замораживает один раз, между прогревом и кадром «готов»; задача идёт под паузой без заморозки (её выжившее собирает обычный ход сборок)."""
+    """Воркер замораживает один раз, между прогревом и кадром его итога (WORKER_READY_BEFORE_WARM_V1: «готов» уходит раньше прогрева), до первой задачи; задача идёт под паузой без заморозки (её выжившее собирает обычный ход сборок)."""
 
     tree = ast.parse(POOL.read_text(encoding="utf-8"))
     loop = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "worker_main")

@@ -402,7 +402,7 @@ def test_the_worker_start_binds_the_port_once(approved):
     mirror = cftuv_native.default_mirror()
     assert backend.warm_materialize_hot() is True and getattr(mirror, "_hot_bound", False)
     assert backend.warm_materialize_hot() is True
-    source = (ROOT / "cftuv" / "envelope_domain_pool.py").read_text(encoding="utf-8")
+    source = (ROOT / "cftuv" / "envelope_pool_worker_start.py").read_text(encoding="utf-8")
     assert "warm_materialize_hot()" in source and ".materialize_w1 == \"NATIVE\"" in source
 
 @needs_native
