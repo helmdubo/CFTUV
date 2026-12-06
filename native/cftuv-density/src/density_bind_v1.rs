@@ -381,7 +381,10 @@ pub fn bind_owned_fan_once(
         });
         return report;
     }
-    let windows = match window_build::window_envelopes(&ideal, laws) {
+    let windows_span = crate::profile::span(crate::profile::BIND_WINDOWS);
+    let windows = window_build::window_envelopes(&ideal, laws);
+    drop(windows_span);
+    let windows = match windows {
         Ok(value) => value,
         Err(e) => {
             report.result = Err(OwnedBindingFailureV1::Windows(e));

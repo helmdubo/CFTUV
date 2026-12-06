@@ -10,7 +10,7 @@ use crate::density_sign::{SignResult, SourceSignProbe};
 use crate::scalar_v2::ScalarV2;
 use crate::{IBig, Radical, Rational, UBig};
 use cftuv_radical::arith::magnitude;
-use std::collections::HashMap;
+use crate::fast_hash::FxHashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpandProfileV1 {
@@ -61,7 +61,7 @@ pub fn expand(
     let mut worker = Worker {
         c,
         limits,
-        memo: HashMap::new(),
+        memo: FxHashMap::default(),
         stats: ExpandStatsV1::default(),
     };
     let expression = worker.expanded(source)?;
@@ -73,7 +73,7 @@ pub fn expand(
 struct Worker<'a, 'g> {
     c: &'a mut ConstructorV1<'g>,
     limits: ExpandLimits,
-    memo: HashMap<(NodeId, bool), Vec<OwnedExprV1>>,
+    memo: FxHashMap<(NodeId, bool), Vec<OwnedExprV1>>,
     stats: ExpandStatsV1,
 }
 impl Worker<'_, '_> {

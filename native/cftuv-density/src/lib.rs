@@ -34,6 +34,7 @@ pub mod density_raw_frontend_v1;
 pub mod density_attempt_memo_v1;
 pub mod density_vector_nodes;
 mod error;
+pub mod fast_hash;
 pub mod fan_prepare;
 pub mod fan_compile;
 pub mod farey;

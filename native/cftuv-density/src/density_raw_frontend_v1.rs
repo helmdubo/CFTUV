@@ -829,6 +829,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         // The registry moves into the bind and comes back after it (`replace_registry` below): no copy. A refusal before it comes back ends
         // the spec, and a spec that ends with a refusal ends the batch, so no later spec reads the registry it left.
         let registry = self.laws.take_registry();
+        let laws_span = span(profile::BIND_LAWS);
         let mut laws = OwnedDensityLawsV1::new(
             self.laws.constructor(),
             geometry,
@@ -836,6 +837,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
             self.limits.finite_expand,
         )
         .map_err(|e| Failure::Raw(RawLawsFailureV1::Arithmetic(e)))?;
+        drop(laws_span);
         let caps = self.limits.compile_limits();
         let memo = &mut self.memo;
         let delta = &mut self.delta;

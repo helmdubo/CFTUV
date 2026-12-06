@@ -4,7 +4,6 @@
 use crate::density_expression::{Expressions, Node, NodeId};
 use crate::{IBig, UBig};
 use cftuv_radical::{Failure, Priced, Radical, Work};
-use std::collections::HashMap;
 /// Внутренний конечный exponent profile читателя, НЕ product refusal.
 pub const MAX_EXPONENT_MAGNITUDE: u64 = 1 << 20;
 
@@ -45,7 +44,7 @@ impl QuadraticFailure {
 }
 pub struct QuadraticReader<'a> {
     expressions: &'a Expressions,
-    memo: HashMap<NodeId, Radical>,
+    memo: crate::fast_hash::FxHashMap<NodeId, Radical>,
 }
 impl Expressions {
     /// Значения допустимого grammar, отдельно от interval и sign admission memo.
@@ -64,7 +63,7 @@ impl<'a> QuadraticReader<'a> {
     pub fn new(expressions: &'a Expressions) -> Self {
         Self {
             expressions,
-            memo: HashMap::new(),
+            memo: Default::default(),
         }
     }
     pub fn read(&mut self, id: NodeId) -> Result<Priced<Radical>, QuadraticFailure> {

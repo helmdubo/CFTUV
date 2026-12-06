@@ -7,7 +7,6 @@ use crate::legacy_mpf::{LegacyError, Mpf, Precision, Rounding};
 use crate::legacy_trig::{mpf_pi, TrigError};
 use crate::legacy_trig_eval::{mpi_cos, mpi_sin, EvalError};
 use crate::{IBig, Radical, Rational, UBig};
-use std::collections::HashMap;
 
 pub type NodeId = usize;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -64,11 +63,11 @@ pub struct Expressions {
     nodes: Vec<Node>,
     depths: Vec<usize>,
     canonical_ids: Vec<NodeId>,
-    structural_nodes: HashMap<Node, NodeId>,
+    structural_nodes: crate::fast_hash::FxHashMap<Node, NodeId>,
     // Одна точность на транзакцию. Смена точности сбрасывает только interval memo.
     interval_memo: Option<(Precision, Vec<Option<LegacyInterval>>)>,
-    pub(crate) quadratic_memo: HashMap<NodeId, Radical>,
-    pub(crate) sign_memo: HashMap<(NodeId, NodeId), i8>,
+    pub(crate) quadratic_memo: crate::fast_hash::FxHashMap<NodeId, Radical>,
+    pub(crate) sign_memo: crate::fast_hash::FxHashMap<(NodeId, NodeId), i8>,
 }
 impl Expressions {
     pub fn new() -> Self {

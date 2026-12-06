@@ -6,7 +6,8 @@ use crate::density_expression_order::compare;
 use crate::interval::rational_mul;
 use crate::scalar_v2::{LiteralNode, ScalarError, ScalarV2, CANON, MAX_EXPONENT_MAGNITUDE};
 use crate::{IBig, Rational, UBig};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::fast_hash::{FxHashMap, FxHashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,19 +101,24 @@ pub enum OwnedFormV1 {
 /// Метаданные не содержат второй AST или root provenance; raw tree уже в Expressions.
 pub struct ConstructorV1<'a> {
     graph: &'a mut Expressions,
-    kinds: HashMap<NodeId, Kind>,
+    kinds: FxHashMap<NodeId, Kind>,
     arena: Arc<()>,
-    partial: HashSet<NodeId>,
-    source_sign_memo: HashMap<NodeId, i8>,
+    partial: FxHashSet<NodeId>,
+    source_sign_memo: FxHashMap<NodeId, i8>,
+    /// The root of every number this constructor put in the arena, by value (DENSITY_NUMERIC_ROOTS_V1): a number's literal is a function
+    /// of its value and the arena keeps the first node of each structure, so a number asked again has the root it had; only its tag is
+    /// written again, as `numeric_id` always wrote it.
+    numerics: FxHashMap<ScalarV2, NodeId>,
 }
 impl<'a> ConstructorV1<'a> {
     pub fn new(graph: &'a mut Expressions) -> Self {
         Self {
             graph,
-            kinds: HashMap::new(),
+            kinds: FxHashMap::default(),
             arena: Arc::new(()),
-            partial: HashSet::new(),
-            source_sign_memo: HashMap::new(),
+            partial: FxHashSet::default(),
+            source_sign_memo: FxHashMap::default(),
+            numerics: FxHashMap::default(),
         }
     }
     pub fn canon(&self) -> &'static str {
@@ -314,6 +320,10 @@ impl<'a> ConstructorV1<'a> {
         })
     }
     fn numeric_id(&mut self, value: ScalarV2) -> ConstructResultV1<NodeId> {
+        if let Some(&id) = self.numerics.get(&value) {
+            self.kinds.insert(id, Kind::Numeric(value));
+            return Ok(id);
+        }
         let literal = value.literal_ast();
         let mut ids = Vec::with_capacity(literal.nodes().len());
         for node in literal.nodes() {
@@ -330,7 +340,8 @@ impl<'a> ConstructorV1<'a> {
             ids.push(self.graph.intern(node)?);
         }
         let id = ids[literal.root()];
-        self.kinds.insert(id, Kind::Numeric(value));
+        self.kinds.insert(id, Kind::Numeric(value.clone()));
+        self.numerics.insert(value, id);
         Ok(id)
     }
     pub fn numeric(&mut self, value: ScalarV2) -> ConstructResultV1<OwnedExprV1> {
@@ -544,7 +555,7 @@ impl<'a> ConstructorV1<'a> {
             }
         }
         let mut numeric = ScalarV2::rational(&Rational::integer(IBig::ZERO));
-        let mut terms: HashMap<NodeId, ScalarV2> = HashMap::new();
+        let mut terms: FxHashMap<NodeId, ScalarV2> = FxHashMap::default();
         for id in flat {
             if let Some(value) = self.number(id) {
                 numeric = numeric.add(value);
@@ -650,9 +661,9 @@ impl<'a> ConstructorV1<'a> {
     fn mul_flat_ids(&mut self, args: &[NodeId]) -> ConstructResultV1<NodeId> {
         let mut queue: VecDeque<_> = args.iter().copied().collect();
         let mut numeric = ScalarV2::rational(&Rational::integer(IBig::ONE));
-        let mut powers: HashMap<NodeId, i64> = HashMap::new();
+        let mut powers: FxHashMap<NodeId, i64> = FxHashMap::default();
         let mut opaque_powers = Vec::new();
-        let mut half_pending = HashSet::new();
+        let mut half_pending = FxHashSet::default();
         loop {
             while let Some(id) = queue.pop_front() {
                 if let Kind::Mul(children) = self.kind(id) {
@@ -897,16 +908,35 @@ pub fn dot(
     left: &VectorExprV1,
     right: &VectorExprV1,
 ) -> ConstructResultV1<OwnedExprV1> {
+    Ok(dot_with_rows(c, matrix, left, right, None)?.0)
+}
+/// [`dot`] that also returns the row sums `M·right`, and takes them back for a later dot against the same matrix and right vector
+/// (DENSITY_DOT_ROWS_V1). The arena interns: the skipped products would return these very nodes, so the left products and the sum are built as before,
+/// in the same order, on the same ids.
+pub fn dot_with_rows(
+    c: &mut ConstructorV1<'_>,
+    matrix: &MatrixExprV1,
+    left: &VectorExprV1,
+    right: &VectorExprV1,
+    rows: Option<&[OwnedExprV1; 2]>,
+) -> ConstructResultV1<(OwnedExprV1, [OwnedExprV1; 2])> {
     validate_geometry(c, matrix, &[left, right])?;
+    if let Some([first_sum, second_sum]) = rows {
+        c.raw_id(first_sum)?;
+        c.raw_id(second_sum)?;
+        let first = c.mul(&[left[0].clone(), first_sum.clone()])?;
+        let second = c.mul(&[left[1].clone(), second_sum.clone()])?;
+        return Ok((c.add(&[first, second])?, [first_sum.clone(), second_sum.clone()]));
+    }
     let first_x = c.mul(&[matrix[0][0].clone(), right[0].clone()])?;
     let first_y = c.mul(&[matrix[0][1].clone(), right[1].clone()])?;
     let first_sum = c.add(&[first_x, first_y])?;
-    let first = c.mul(&[left[0].clone(), first_sum])?;
+    let first = c.mul(&[left[0].clone(), first_sum.clone()])?;
     let second_x = c.mul(&[matrix[1][0].clone(), right[0].clone()])?;
     let second_y = c.mul(&[matrix[1][1].clone(), right[1].clone()])?;
     let second_sum = c.add(&[second_x, second_y])?;
-    let second = c.mul(&[left[1].clone(), second_sum])?;
-    c.add(&[first, second])
+    let second = c.mul(&[left[1].clone(), second_sum.clone()])?;
+    Ok((c.add(&[first, second])?, [first_sum, second_sum]))
 }
 pub fn oriented_cross(
     c: &mut ConstructorV1<'_>,

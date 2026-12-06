@@ -6,7 +6,7 @@ use crate::angle_profile::{self, FixedAngleError};
 use crate::density_construct_v1::{ConstructErrorV1, ConstructorV1, OwnedExprV1, OwnedFormV1};
 use crate::interval::{rational_sub, IntervalError, RationalInterval};
 use crate::{IBig, Rational, UBig};
-use std::collections::HashMap;
+use crate::fast_hash::FxHashMap;
 
 pub const CANON: &str = "DENSITY_PRINCIPAL_ANGLE_A2_FIXED160_V1";
 pub const VALUE_BITS: u32 = 160;
@@ -51,9 +51,9 @@ struct ComponentKey {
 pub struct AngleValueRegistryV1 {
     // Owned anchor удерживает arena token и запрещает перенос memo в новую arena.
     anchor: Option<OwnedExprV1>,
-    components: HashMap<usize, (OwnedExprV1, ComponentKey)>,
-    rays: HashMap<(u8, Rational, i8, u8), crate::angle::RayEnclosure>,
-    memo: HashMap<usize, RationalInterval>,
+    components: FxHashMap<usize, (OwnedExprV1, ComponentKey)>,
+    rays: FxHashMap<(u8, Rational, i8, u8), crate::angle::RayEnclosure>,
+    memo: FxHashMap<usize, RationalInterval>,
 }
 impl AngleValueRegistryV1 {
     pub fn new() -> Self {
