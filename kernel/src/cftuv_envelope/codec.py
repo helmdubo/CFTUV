@@ -374,6 +374,19 @@ def _decode_as(data: Any, annotation: Any) -> Any:
     raise ContractCodecError(f"unsupported annotation: {annotation!r}")
 
 
+#: BATCH_HANDLE_NATIVE_V1: `{subclass: record class}` the writer writes as the record class (`plain()`), by the identity of the subclass: a port registers its
+#: class (`register_plain_form`: the batch of native rows of the fused tail, `cftuv_native.lazy_batch`). Any other subclass is refused by name, as before.
+_PLAIN_FORMS: dict = {}
+
+
+def register_plain_form(subclass: type, root: type) -> None:
+    """Lets the writer write a record of `subclass` (a proper subclass of the record class `root` with `plain()`) as its `plain()`, which must be a `root`."""
+
+    if not (isinstance(subclass, type) and isinstance(root, type) and subclass is not root and issubclass(subclass, root) and callable(getattr(subclass, "plain", None))):
+        raise ContractCodecError(f"PLAIN_FORM_REFUSED: {subclass!r} is not a subclass of {root!r} with plain()")
+    _PLAIN_FORMS[subclass] = root
+
+
 class ContractCodecV1(Generic[T]):
     root_type: type[T]
 
@@ -387,15 +400,16 @@ class ContractCodecV1(Generic[T]):
 
         A caller that encodes the bytes elsewhere (PARTITION_RECOVERY_NATIVE_V1: the native canonical encoder of the preparation's
         recovery) keeps the type check and the metric-wire refusal of `dumps` at the moment `dumps` would have raised them.
-        A record of a subclass that offers `plain()` (BATCH_HANDLE_NATIVE_V1: a batch whose records are native rows) is written as its plain record.
+        A record of a subclass registered as a plain form of the record class (BATCH_HANDLE_NATIVE_V1, `register_plain_form`: a batch whose records are native
+        rows) is written as its `plain()`; any other subclass is refused, named by its module where its name is the record class's.
         """
 
-        if type(record) is not cls.root_type and isinstance(record, cls.root_type) and hasattr(record, "plain"):
+        if _PLAIN_FORMS.get(type(record)) is cls.root_type:
             record = record.plain()
         if type(record) is not cls.root_type:
-            raise ContractCodecError(
-                f"{cls.__name__} expects {cls.root_type.__name__}, got {type(record).__name__}"
-            )
+            kind = type(record)
+            named = kind.__name__ if kind.__name__ != cls.root_type.__name__ else f"{kind.__module__}.{kind.__qualname__}"
+            raise ContractCodecError(f"{cls.__name__} expects {cls.root_type.__name__}, got {named}")
         # Writer side is strict: compatibility exists only on the explicit
         # receipt-bearing read boundary below.
         canonical, receipt = canonicalize_metric_wire_record(record)

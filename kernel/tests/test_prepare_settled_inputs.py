@@ -180,11 +180,15 @@ def test_the_recovery_bytes_are_the_codec_bytes_or_the_oracle_names_why(monkeypa
         kernel.AnalysisSnapshotCodecV1.canonical_record(request)
 
 
-def test_the_writer_writes_a_subclass_record_by_its_plain_record_and_refuses_any_other():
-    """BATCH_HANDLE_NATIVE_V1: a record of a subclass that offers `plain()` is written as that plain record; a subclass without it is refused as before."""
+def test_the_writer_writes_a_registered_plain_form_by_its_plain_record_and_refuses_any_other(monkeypatch):
+    """BATCH_HANDLE_NATIVE_V1: a record of a subclass REGISTERED as a plain form of the record class (`codec.register_plain_form`) is written as its `plain()`;
+    a subclass that only offers `plain()`, a form registered for another record class and a `plain()` that is not the record class are refused by name."""
+
+    from cftuv_envelope import codec
 
     _, request = _inputs()
     root = type(request)
+    monkeypatch.setattr(codec, "_PLAIN_FORMS", {})
 
     def made(kind):
         found = object.__new__(kind)
@@ -196,13 +200,37 @@ def test_the_writer_writes_a_subclass_record_by_its_plain_record_and_refuses_any
         def plain(self):
             return request
 
+    class Unregistered(root):
+        def plain(self):
+            return request
+
+    class Wrong(root):
+        def plain(self):
+            return self
+
     class Other(root):
         pass
 
+    codec.register_plain_form(Lazy, root)
+    codec.register_plain_form(Wrong, root)
     assert kernel.DecalRequestCodecV1.canonical_record(made(Lazy)) == kernel.DecalRequestCodecV1.canonical_record(request)
     assert kernel.DecalRequestCodecV1.dumps(made(Lazy)) == kernel.DecalRequestCodecV1.dumps(request)
-    with pytest.raises(ContractCodecError, match="expects DecalRequestV1, got Other"):
-        kernel.DecalRequestCodecV1.dumps(made(Other))
+    for kind in (Unregistered, Wrong, Other):
+        with pytest.raises(ContractCodecError, match=f"expects DecalRequestV1, got {kind.__name__}"):
+            kernel.DecalRequestCodecV1.dumps(made(kind))
+    with pytest.raises(ContractCodecError, match="expects AnalysisSnapshotV1, got Lazy"):
+        kernel.AnalysisSnapshotCodecV1.dumps(made(Lazy))
+    for subclass, base in ((Other, root), (root, root), (Lazy, type(_inputs()[0])), (object(), root)):
+        with pytest.raises(ContractCodecError, match="PLAIN_FORM_REFUSED"):
+            codec.register_plain_form(subclass, base)
+    assert codec._PLAIN_FORMS == {Lazy: root, Wrong: root}
+
+    class Named(root):
+        pass
+
+    Named.__name__ = Named.__qualname__ = root.__name__
+    with pytest.raises(ContractCodecError, match=f"got {__name__}.DecalRequestV1"):
+        kernel.DecalRequestCodecV1.dumps(made(Named))
 
 
 def test_the_recovery_encodings_are_counted_by_name_and_capped(monkeypatch):
