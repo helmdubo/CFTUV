@@ -143,6 +143,8 @@ TAIL_FUNCTIONS = (
     ("backend.py", "silhouette_compute", "e488d33abceda6c2725d5aafb5699f6cd82b1a643aeb44d965c2e3c271759fb9"),
     ("backend.py", "assemble_compute", "cb96050461acb79413c229d117df80cf3063beb42f5df354afa04027152c6e30"),
     ("backend.py", "_attempt", "21b24c4374e35af628da7ccbf145993e4940c3eaf4425cba6efde745e01e2cec"),
+    # BATCH_HANDLE_NATIVE_V1: the handle of the tail counts what this oracle counts of the records (`BatchHandle.shape_counts`, `lazy_batch.SHAPE_COUNTERS`)
+    ("materialize/audit.py", "batch_shape_counters", "419a4199265b8167c45172b2d0104aab53778efce4c70f2f99de82ce7449229f"),
 )
 
 #: The verdict key of the fused tail in `pin._VERDICTS`.
@@ -672,8 +674,10 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     except Exception as error:  # noqa: BLE001 - the staged path meets the same input and names it itself
         raise pin.NativePortUnsupported(f"shaped_tail: a frame face the port does not read ({type(error).__name__}: {error})") from None
     names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
-    from . import materialized_buffers
+    from . import BATCH_HANDLE_SCHEMA, lazy_batch, materialized_buffers
 
+    # BATCH_HANDLE_NATIVE_V1: a wheel that keeps the records native answers a handle; an older wheel, the records
+    handled = BATCH_HANDLE_SCHEMA == 1
     exact = cost._exact()
     sync, slow = mirror._sync_in(exact)
     real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)
@@ -684,7 +688,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
             source.polygons, source.cycles, source.vertex_cycles, source.positions, source.points, facts, regions, cut, mark, source.lattice_alpha, source.uv_slide,
             silhouette.CHORD_BUDGET, bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
             uv_straighten.ZERO, names, sys.version_info >= (3, 12), frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
-            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real, *((True,) if handled else ()),
         )
     except BaseException:
         mirror.invalidate()
@@ -709,23 +713,24 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     # the three stages before it, SHAPED_TAIL_RAISES_AS_STAGED_V1)
     diagnosed = frozenset(diagnostics())
     records, counters, note, straight_counters, values, forms = result
-    vertices, faces, station_facts, semantic_regions, boundary, interface, operand = records
-    batch = assemble.GeometryBatchV1(
-        schema_version=assemble.GEOMETRY_BATCH_SCHEMA_V1,
-        source_revision=source_revision,
-        decal_request_id=request.decal_request_id,
-        patch_domain_id=patch_domain_id,
-        vertices=vertices,
-        faces=faces,
-        station_facts=station_facts,
-        semantic_regions=semantic_regions,
-        boundary_chains=boundary,
-        interface_chains=interface,
-        diagnostics=diagnosed,
-        contract_versions=frozenset(assemble.ContractVersionId(x) for x in contract_versions),
-        semantic_digest=assemble.SemanticDigestValue(assemble.PENDING_SEMANTIC_DIGEST),
-    )
-    materialized_buffers.remember(batch, operand)
+    scalars = {
+        "schema_version": assemble.GEOMETRY_BATCH_SCHEMA_V1,
+        "source_revision": source_revision,
+        "decal_request_id": request.decal_request_id,
+        "patch_domain_id": patch_domain_id,
+        "diagnostics": diagnosed,
+        "contract_versions": frozenset(assemble.ContractVersionId(x) for x in contract_versions),
+        "semantic_digest": assemble.SemanticDigestValue(assemble.PENDING_SEMANTIC_DIGEST),
+    }
+    if handled:
+        # the records stay rows in the handle until something outside the native readers reads them (`lazy_batch`)
+        batch = lazy_batch.lazy(records, scalars)
+    else:
+        vertices, faces, station_facts, semantic_regions, boundary, interface, operand = records
+        batch = assemble.GeometryBatchV1(
+            vertices=vertices, faces=faces, station_facts=station_facts, semantic_regions=semantic_regions, boundary_chains=boundary, interface_chains=interface, **scalars
+        )
+        materialized_buffers.remember(batch, operand)
     mirror.last_tail_timings = native
     # SHAPED_TAIL_STAGE_CLOCK_V1: the seconds of the stages after the pass (straightening, frozen pass and records in Rust, the batch here): the caller laps the
     # pass and the rest apart, as the staged path laps them

@@ -637,6 +637,13 @@ class _Built(NamedTuple):
     parametric_inputs: object = None
 
 
+def _shape_counters(batch):
+    """`batch_shape_counters`: у батча, чьи записи - нативные строки (BATCH_HANDLE_NATIVE_V1), по строкам, без постройки записей."""
+
+    counted = getattr(batch, "shape_counters", None)
+    return batch_shape_counters(batch) if counted is None else counted()
+
+
 def _counters(built: _Built, budget):
     batch, frame_faces = built.batch, built.frame_faces
     return (
@@ -647,7 +654,7 @@ def _counters(built: _Built, budget):
         ("MATERIALIZE_MERGE_UNRESOLVED", built.stats.unresolved_groups),
         ("MATERIALIZE_FAN_FACES", sum(1 for item in frame_faces if item.is_fan)),
         ("MATERIALIZE_VERTEX_SOURCE_NAMES_DROPPED", built.dropped_names),
-        *batch_shape_counters(batch),
+        *_shape_counters(batch),
         *built.table.counters,
         *built.lift_counters,
         *built.topology_counters,
@@ -1317,6 +1324,13 @@ def _step_facts(prepared, coverage, built, admission):
     return interval, bounds
 
 
+def _offset_vertices(batch):
+    """Вершины батча, как их читает `offset_normals` (`vert_key.value`, `position`): у батча, чьи записи - нативные строки (BATCH_HANDLE_NATIVE_V1), без постройки записей."""
+
+    views = getattr(batch, "vertex_views", None)
+    return batch.vertices if views is None else views()
+
+
 def _materialize_domain(
     prepared, coverage, request, work_budget, near_planar_lift_law, law, silhouette=False, digests=True, certify=False, parametric=None, defer_checks=False, uv_context=None
 ) -> MaterializationV1:
@@ -1366,7 +1380,7 @@ def _materialize_domain(
         clock.lap("SEMANTIC_DIGEST")
     checked = not defer_checks or lean_tick_checks_sampled(domain_id, coverage.alpha)
     offset_normals = (
-        built.lift.offset_normals(batch.vertices)
+        built.lift.offset_normals(_offset_vertices(batch))
         if getattr(built.lift, "has_offset_normals", False)
         else ()
     )
