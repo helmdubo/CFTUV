@@ -977,13 +977,21 @@ def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, dia
 def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
     """`_staged_tail(...)` под SILHOUETTE_TOPOLOGY_V1 и UV_DIRECT_STRIP_V1 одним нативным вызовом (`cftuv_native.shaped_tail`), числа - эталона бит в бит.
     `None` - отвечает эталон стадия за стадией, и журнал бэкенда пишут его стадии: бэкенд PYTHON, колесо без `SHAPED_TAIL_SCHEMA` и отказ порта по имени
-    (состояние как до вызова). Удачный вызов записан как четыре нативных вызова W1, которые он заменяет (проход, UV, замороженный проход, сборка)."""
+    (состояние как до вызова). Удачный вызов записан как четыре нативных вызова W1, которые он заменяет (проход, UV, замороженный проход, сборка).
+
+    SHAPED_TAIL_DECLINE_TRACED_V1: каждый отказ хвоста назван в откатах под `backend.SHAPED_TAIL` (счёт вызовов W1 не тронут: его пишут стадии). Устаревший
+    вердикт `TAIL_FUNCTIONS` (`shaped_tail_verdict`) - отказ `NATIVE_PORT_STALE` ДО попытки: ни входа порта, ни зеркала сессии."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.materialize_native:
         return None
     module, _detail = backend._native()
     if module is None or getattr(module, "SHAPED_TAIL_SCHEMA", 0) != 1:
+        return None
+    verdict = getattr(module, "shaped_tail_verdict", None)
+    found = ("available",) if verdict is None else verdict()
+    if found[0] != "available":
+        ledger.note_decline(backend.SHAPED_TAIL, backend.BackendOutcomeV1.NATIVE_PORT_STALE, "the fused tail is stale: " + ", ".join(found[1]))
         return None
     request, prepared, chart_cw, capture = setting
     canonical, lattice, scale = straight
@@ -996,23 +1004,25 @@ def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
     try:
         found = module.shaped_tail(source, budget, (canonical, lattice, scale), assembly, capture)
     except module.NATIVE_REFUSALS as exc:
-        return _tail_declined(ledger, budget, before, exc)
+        return _tail_declined(ledger, budget, before, exc, backend._port_outcome(module, exc))
     except Exception as exc:
         if not backend._is_native_defect(exc):
             raise
-        return _tail_declined(ledger, budget, before, exc)
+        return _tail_declined(ledger, budget, before, exc, backend.BackendOutcomeV1.NATIVE_INTERNAL_ERROR)
     for _stage in range(4):
         ledger.note_native(backend.MATERIALIZE_W1)
     return found
 
 
-def _tail_declined(ledger, budget, before, exc):
-    """Отказ порта хвоста: стадии считают сами и пишут журнал сами. Страховочный пояс отката - как у `backend._attempt`: сдвинутое состояние - отказ домена."""
+def _tail_declined(ledger, budget, before, exc, outcome):
+    """Отказ порта хвоста: стадии считают сами и пишут журнал сами, отказ назван `outcome` под `backend.SHAPED_TAIL`. Страховочный пояс отката - как у
+    `backend._attempt`: сдвинутое состояние - отказ домена."""
 
     if backend._effects_snapshot(budget) != before:
         refused = backend.BackendOutcomeV1.NATIVE_PARTIAL_EFFECTS_REFUSED
         ledger.note_refusal(backend.MATERIALIZE_W1, refused, f"{type(exc).__name__}: {exc}")
         raise backend.NativeDomainRefused(refused, f"{backend.MATERIALIZE_W1}: the native tail declined after partial effects ({exc})") from exc
+    ledger.note_decline(backend.SHAPED_TAIL, outcome, f"{type(exc).__name__}: {exc}")
     return None
 
 

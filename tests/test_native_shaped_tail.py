@@ -57,8 +57,10 @@ def _answer(step) -> list:
 
 
 def _steps(monkeypatch, fused: bool, cases=None, materialize: str = "NATIVE") -> tuple:
-    """`(answers, ledgers, fused calls, values)` of every step of the fixtures, the fused tail on (`fused`) or forced off; a fused call is `True` when it answered;
-    the values are what a step answers as Python compares it (a frozenset by its items, not by the order it was built in)."""
+    """`(answers, ledgers, fused calls, values, traces)` of every step of the fixtures, the fused tail on (`fused`) or forced off; a fused call is `True` when it
+    answered; the values are what a step answers as Python compares it (a frozenset by its items, not by the order it was built in); the traces are the declines
+    of the fused tail a step's ledger names under `backend.SHAPED_TAIL` (SHAPED_TAIL_DECLINE_TRACED_V1), `(outcome, count, detail)`, taken out of the ledger
+    before it is compared with the stages'."""
 
     from cftuv_envelope import backend
     from cftuv_envelope.materialize import domain
@@ -75,7 +77,7 @@ def _steps(monkeypatch, fused: bool, cases=None, materialize: str = "NATIVE") ->
         return found
 
     monkeypatch.setattr(domain, "_native_tail", native_tail)
-    answers, ledgers, values = [], [], []
+    answers, ledgers, values, traces = [], [], [], []
     for prepare, laws, alpha in _preparations() if cases is None else cases:
         with backend.use_backend("PYTHON", materialize_backend=materialize):
             prepared = prepare()
@@ -90,9 +92,11 @@ def _steps(monkeypatch, fused: bool, cases=None, materialize: str = "NATIVE") ->
                 answers.append(_answer(step))
                 r = step.result
                 values.append((step.path, r.outcome, r.batch, r.detail, r.counters, r.diagnostics, r.content_digest, r.vertex_normals, r.offset_normals_digest))
+                own = [] if ledger is None else sorted(key for key in ledger.fallbacks if key[1] == backend.SHAPED_TAIL)
+                traces.append(tuple((key[0], *ledger.fallbacks.pop(key)) for key in own))
                 ledgers.append(None if ledger is None else canon((sorted(ledger.native.items()), sorted(ledger.python.items()), ledger.record())))
     monkeypatch.setattr(domain, "_native_tail", real)
-    return answers, ledgers, calls, values
+    return answers, ledgers, calls, values, traces
 
 
 @needs_native
@@ -104,6 +108,7 @@ def test_the_fused_tail_answers_every_step_of_the_fixtures_as_the_stages_do(appr
     fused = _steps(monkeypatch, fused=True)
     assert len(fused[2]) >= 10 and all(fused[2]), fused[2]
     assert op.TAIL_DECLINES == declines, op.TAIL_DECLINES
+    assert not any(fused[4]) and not any(staged[4]), fused[4]
     assert len(fused[0]) == len(staged[0])
     for index, (found, expected) in enumerate(zip(fused[0], staged[0])):
         assert found == expected, index
@@ -142,6 +147,9 @@ def test_a_tail_the_port_does_not_carry_is_declined_by_name_and_the_stages_answe
     assert sum(count for text, count in op.TAIL_DECLINES.items() if "UTF-8" in text) == before + len(raised)
     assert not any(found[2]) and len(found[2]) == len(raised)
     assert found[0] == expected[0] and found[1] == expected[1]
+    # every decline is named in its step's ledger (SHAPED_TAIL_DECLINE_TRACED_V1), the W1 counts are the stages'
+    assert sum(count for trace in found[4] for _outcome, count, _detail in trace) == len(raised)
+    assert all(outcome == "NATIVE_PORT_UNSUPPORTED" and "UTF-8" in detail for trace in found[4] for outcome, _count, detail in trace), found[4]
 
 
 @needs_native
@@ -160,14 +168,43 @@ def test_an_older_wheel_the_python_stage_and_a_moved_reference_take_the_stages(a
     monkeypatch.setattr(cftuv_native, "SHAPED_TAIL_SCHEMA", 0)
     assert _steps(monkeypatch, fused=True, cases=cases)[:2] == expected[:2] and len(calls) == 2
     monkeypatch.setattr(cftuv_native, "SHAPED_TAIL_SCHEMA", 1)
-    # a moved reference: the tail is stale (the stages still answer natively), the ledger is the stages'
+    # a moved reference: the tail is stale (the stages still answer natively), the ledger is the stages' and names the stale tail; the port is not attempted
     file, name, digest = op.TAIL_FUNCTIONS[0]
     monkeypatch.setattr(op, "TAIL_FUNCTIONS", ((file, name, "0" * len(digest)),) + op.TAIL_FUNCTIONS[1:])
     op.refresh()
     assert op.tail_verdict() == ("stale", (f"{file}:{name}",))
-    assert op.status() == "available"
+    assert op.status() == "available" and cftuv_native.native_status()[op.TAIL_OPERATION] == f"stale({file}:{name})"
     found = _steps(monkeypatch, fused=True, cases=cases)
-    assert found[:2] == expected[:2] and len(calls) == 4 and not any(found[2])
+    assert found[:2] == expected[:2] and len(calls) == 2 and not any(found[2])
+    assert all(trace == (("NATIVE_PORT_STALE", 1, f"the fused tail is stale: {file}:{name}"),) for trace in found[4]) and len(found[4]) == len(found[2]), found[4]
+
+
+@needs_native
+def test_a_stale_tail_is_named_and_nothing_of_the_port_runs(approved, monkeypatch):
+    """A name `_silhouette_input` reads, rebound in the live module, stales the fused tail (MIRRORED_READS_V1): every step takes the stages and names the decline
+    under `backend.SHAPED_TAIL` (SHAPED_TAIL_DECLINE_TRACED_V1), and nothing of the port runs - no shim entry, no `invalidate` of the session's mirror beyond the
+    stages' own."""
+
+    from cftuv_envelope.materialize import domain
+    from cftuv_native import cost
+    from cftuv_native import materialize_hot_op as op
+
+    cases = _first_host_case()
+    forgotten = []
+    real_invalidate = cost.CostMirror.invalidate
+    monkeypatch.setattr(cost.CostMirror, "invalidate", lambda self: forgotten.append(self) or real_invalidate(self))
+    expected = _steps(monkeypatch, fused=False, cases=cases)
+    staged_forgotten = len(forgotten)
+    real_free = domain.free_vertices
+    monkeypatch.setattr(domain, "free_vertices", lambda plans: real_free(plans))
+    op.refresh()
+    state = op.tail_verdict()
+    assert state[0] == "stale" and "materialize/domain.py:_silhouette_input" in state[1] and op.status() == "available", state
+    entered = []
+    monkeypatch.setattr(cftuv_native, "shaped_tail", lambda *args: entered.append(args))
+    found = _steps(monkeypatch, fused=True, cases=cases)
+    assert found[:2] == expected[:2] and not entered and len(forgotten) == 2 * staged_forgotten
+    assert all(len(trace) == 1 and trace[0][:2] == ("NATIVE_PORT_STALE", 1) and "_silhouette_input" in trace[0][2] for trace in found[4]) and found[4], found[4]
 
 
 def test_the_tail_dispatches_the_fused_call_or_the_stages():

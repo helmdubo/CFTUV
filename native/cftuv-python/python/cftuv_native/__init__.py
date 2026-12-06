@@ -90,6 +90,7 @@ __all__ = (
     "straight_uv",
     "SHAPED_TAIL_SCHEMA",
     "shaped_tail",
+    "shaped_tail_verdict",
     "FACT_SLOPES_SCHEMA",
     "fact_slopes",
     "EVENT_TABLE_SCHEMA",
@@ -380,6 +381,10 @@ def native_status() -> dict:
         hasattr(_core, name) for name in ("build_domain_topology_v1", "compile_domain_sources_v1")
     ) else "unavailable"
     found["materialize_hot"] = materialize_hot_op.status()
+    # SHAPED_TAIL_DECLINE_TRACED_V1: the fused paths of `materialize_hot` with their own verdicts (a moved reference takes the stages, named here and per call)
+    for key, verdict in ((materialize_hot_op.TAIL_OPERATION, materialize_hot_op.tail_verdict), (materialize_hot_op.EVENT_TABLE_OPERATION, materialize_hot_op.event_table_verdict)):
+        state = verdict()
+        found[key] = f"stale({', '.join(state[1])})" if state[0] == "stale" else state[0]
     if "density" not in found:
         found["density"] = "pending_validation" if hasattr(_core, "density_compute") else "unavailable"
     return found
@@ -777,6 +782,13 @@ def shaped_tail(source, budget, straight, assembly, capture):
     `(batch, counters, note, UV counters, UV values, UV forms)`; a refusal of the port leaves every Python-visible state as before the call."""
 
     return materialize_hot_op.shaped_tail(default_mirror(), _core.unfold_constants, source, budget, straight, assembly, capture)
+
+
+def shaped_tail_verdict() -> tuple:
+    """`("available",)` or `("stale", names)` of the fused tail's mirrored functions (`materialize_hot_op.tail_verdict`): the caller skips a stale tail before any
+    attempt and names it (SHAPED_TAIL_DECLINE_TRACED_V1)."""
+
+    return materialize_hot_op.tail_verdict()
 
 
 def fact_slopes(frame_faces, cycles, layout, key_slope, rungs, roots):

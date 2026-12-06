@@ -75,6 +75,9 @@ EFFECTIVE_ALPHA = "effective_alpha"
 #: Шестая целая операция: W1 материализации (`materialize.mesh.exact_mesh` и `materialize.mesh.canonical_triangles`). `STATION_RADICALS` (STATION_RADICALS_NATIVE_V1): радикалы таблицы станций под заказом W1 - свой счёт вызовов, откаты в откатах W1.
 MATERIALIZE_W1 = "materialize_w1"
 STATION_RADICALS = "station_radicals"
+#: SHAPED_TAIL_DECLINE_TRACED_V1: ключ откатов слитого хвоста `_assemble` (`materialize.domain._native_tail`). Отказ хвоста - не вызов эталона W1 (стадии считают
+#: и записывают себя сами), поэтому он пишется только в откаты, под своим ключом (`note_decline`), и виден в откатах W1 записи; счёт вызовов W1 он не трогает.
+SHAPED_TAIL = "materialize_w1.shaped_tail"
 #: Седьмая целая операция: проверка снапшота анализа (`validation_snapshot.validate_analysis_snapshot` и `reference.validation.validate_reference_geometry_payload`), чисто или отказ.
 SNAPSHOT_CHECK = "snapshot_check"
 #: `scope` операции `snapshot_check`: только `validate_analysis_snapshot` (замечания под допуском запроса) либо ещё и `validate_reference_geometry_payload` каждого домена (проверка объекта на выгрузке).
@@ -804,6 +807,12 @@ class BackendLedgerV1:
         slot = self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])
         slot[0] += 1
 
+    def note_decline(self, operation: str, outcome: BackendOutcomeV1, detail: str = "") -> None:
+        """Отказ пути, который заменяет несколько вызовов (`SHAPED_TAIL`): назван в откатах, а вызовы - свои у стадий, которые ответили вместо него."""
+
+        slot = self.fallbacks.setdefault((outcome.value, operation), [0, detail[:DETAIL_LIMIT]])
+        slot[0] += 1
+
     def note_refusal(self, operation: str, outcome: BackendOutcomeV1, detail: str) -> None:
         """Отказ домена: считал не эталон и не порт, а домен отказан именем (`NATIVE_DIVISION_DIVERGED`, `NATIVE_PARTIAL_EFFECTS_REFUSED`)."""
 
@@ -841,7 +850,7 @@ class BackendLedgerV1:
             self.materialize_requested,
             self.native.get(MATERIALIZE_W1, 0),
             self.python.get(MATERIALIZE_W1, 0),
-            fallbacks((MATERIALIZE_W1, STATION_RADICALS)),
+            fallbacks((MATERIALIZE_W1, STATION_RADICALS, SHAPED_TAIL)),
             self.snapshot_check_requested,
             self.native.get(SNAPSHOT_CHECK, 0),
             self.python.get(SNAPSHOT_CHECK, 0),

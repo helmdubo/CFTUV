@@ -92,7 +92,7 @@ def test_the_pin_holds_a_digest_for_exactly_the_files_the_operations_mirror():
 @needs_matching_tree
 def test_the_pin_matches_the_tree_it_was_made_from():
     assert pin.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available"}
-    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available"}
+    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}
     assert pin.fingerprint("clip") != pin.fingerprint("coverage")
     assert pin.fingerprint("clip") == pin.fingerprint("clip", KERNEL)
 
