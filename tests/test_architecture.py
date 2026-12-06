@@ -2190,6 +2190,23 @@ def test_only_the_backend_module_imports_the_native_package():
     assert not [path for path in product if _relative(path).startswith(NATIVE_PORT_FAMILY)]
 
 
+def test_the_product_resets_the_exact_memory_together_with_the_native_session():
+    """EXACT_MEMORY_RESET_TOGETHER_V1: граница домена в продукте (`cftuv/`, `kernel/src/`) сбрасывает память канонизации через `backend.reset_exact_memory()`, который
+    сбрасывает с ней и память сессии нативного ядра; прямой `reset_factorization_memory()` оставил бы сессии сравнение с таблицами прошлого домена на следующем
+    вызове. Исключения - сам эталон (`exact_sqrt_sum.py`, `isolated_factorization_memory`) и `backend.py`."""
+
+    allowed = {"kernel/src/cftuv_envelope/exact_sqrt_sum.py", NATIVE_IMPORTER}
+    offenders = [
+        f"{_relative(path)}:{node.lineno}"
+        for path in _python_files(HOST_PACKAGE) + _python_files(KERNEL_SOURCE)
+        if _relative(path) not in allowed
+        for node in ast.walk(_parse(path))
+        if isinstance(node, ast.Call) and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "reset_factorization_memory"
+    ]
+    assert not offenders, f"сброс памяти канонизации мимо `backend.reset_exact_memory()`: {offenders}"
+    assert "reset_factorization_memory()" in (REPO_ROOT / NATIVE_IMPORTER).read_text(encoding="utf-8")
+
+
 def _dispatch_hooks(tree: ast.AST) -> bool:
     """Файл обращается к модулю `backend` (импорт `backend` либо имя `backend.<...>`): в нём стоит диспетчер бэкенда."""
 
@@ -2296,6 +2313,10 @@ def test_the_rust_product_operations_are_the_named_list():
 MIRRORED_FUNCTION_TABLES = (
     ("effective_alpha_op.py", "SHAPE_FUNCTIONS"),
     ("materialize_w1_op.py", "SHAPE_FUNCTIONS"),
+    # SHAPED_TAIL_NATIVE_V1: the staged tail of `_assemble` the fused call replaces whole; a moved one would quietly hand every step back to the stages
+    ("materialize_hot_op.py", "TAIL_FUNCTIONS"),
+    # EVENT_TABLE_NATIVE_V1: `interval._build_table` and what it calls; a moved one would quietly hand every table back to the reference
+    ("materialize_hot_op.py", "EVENT_TABLE_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
 )
 

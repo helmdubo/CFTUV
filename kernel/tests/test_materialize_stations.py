@@ -319,6 +319,68 @@ def test_a_skipped_region_is_named_with_its_reason_not_dropped_silently(monkeypa
     assert list(stations.region_lattice_loops(SimpleNamespace(domain=None))) == []
 
 
+def test_the_table_and_the_span_map_share_one_pass_over_the_region_loops(monkeypatch):
+    """REGION_LOOPS_SHARED_V1: внутри `shared_region_loops` таблица станций и `source_chain_by_span` берут решёточные петли из ОДНОГО
+    обхода регионов (так их зовёт `domain._stations_of`), и ответ тот же: таблица с её пропусками и счётчиками и карта отрезков.
+    Снаружи блока и для другой подготовки внутри него - обход на каждого читателя, как прежде."""
+
+    from cftuv_envelope.materialize import domain
+
+    calls: list = []
+    original = stations._region_loops
+
+    def counted(region):
+        calls.append(region.region_id)
+        return original(region)
+
+    monkeypatch.setattr(stations, "_region_loops", counted)
+    monkeypatch.setattr(domain, "memo_of", lambda prepared: None)
+    other, _coverage, _request = factories.two_edge_chain_domain()
+    for name in factories.FIELD_FIXTURES:
+        prepared, _coverage, _request = factories.field_domain(name)
+        regions = len(prepared.domain.domain_regions)
+        del calls[:]
+        alone = (_table(prepared), source_chain_by_span(prepared))
+        assert len(calls) == 2 * regions, name
+        del calls[:]
+        with stations.shared_region_loops(prepared):
+            shared = (_table(prepared), source_chain_by_span(prepared))
+            assert len(calls) == regions, name
+            assert list(stations.region_lattice_loops(other)) and len(calls) == regions + 1, name
+        assert shared == alone, name
+        assert shared[0].skips == alone[0].skips and shared[0].counters == alone[0].counters, name
+        del calls[:]
+        assert domain._stations_of(prepared, factories.budget(), frozenset()) == alone, name
+        assert len(calls) == regions, name
+
+
+def test_a_shared_pass_replays_the_region_skips_in_their_order(monkeypatch):
+    """Повтор записанного обхода - те же строки и те же названные пропуски в том же порядке, сколько бы читателей его ни взяли."""
+
+    prepared, _coverage, _request = factories.two_edge_chain_domain()
+    region = prepared.domain.domain_regions[0]
+    broken = dataclasses.replace(region, region_id=f"{region.region_id}:unreadable")
+    original = stations._region_loops
+    monkeypatch.setattr(stations, "_region_loops", lambda item: (None, "irrational") if item.region_id == broken.region_id else original(item))
+    mixed = SimpleNamespace(context=prepared.context, lattice=prepared.lattice, domain=SimpleNamespace(domain_regions=(broken, region, broken)))
+
+    def collected(subject):
+        skips: list = []
+        found = stations._collect_loops(subject, skips)
+        rows: list = []
+        return found, skips, list(stations.region_lattice_loops(subject, rows)), rows
+
+    alone = collected(mixed)
+    assert alone[1] == alone[3] == [(broken.region_id, stations.SKIP_REGION_LOOPS_UNREADABLE)] * 2
+    assert len(alone[2]) == 1 and alone[0][0]
+    with stations.shared_region_loops(mixed):
+        assert collected(mixed) == alone
+        assert collected(mixed) == alone
+    missing = SimpleNamespace(domain=None)
+    with stations.shared_region_loops(missing):
+        assert collected(missing)[1:] == ([("domain", stations.SKIP_DOMAIN_MISSING)], [], [("domain", stations.SKIP_DOMAIN_MISSING)])
+
+
 def test_a_chain_use_the_table_cannot_order_is_counted_under_its_reason():
     prepared, _coverage, _request = factories.two_edge_chain_domain()
     context = prepared.context

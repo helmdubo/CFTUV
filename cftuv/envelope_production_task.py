@@ -112,11 +112,9 @@ def produce_domain(
         raise ValueError(f"unknown decal topology law {topology_law!r}")
     started = time.perf_counter()
     try:
+        from cftuv_envelope.backend import reset_exact_memory
         from cftuv_envelope.contracts.geometry_batch import DecalTopologyLawV1
-        from cftuv_envelope.exact_sqrt_sum import (
-            reset_factorization_memory,
-            reset_unbudgeted_work,
-        )
+        from cftuv_envelope.exact_sqrt_sum import reset_unbudgeted_work
         from cftuv_envelope.contracts.metric import NearPlanarLiftLawV1
         from cftuv_envelope.materialize.admit import (
             admit_domain,
@@ -125,7 +123,7 @@ def produce_domain(
         from cftuv_envelope.materialize.lift import plane_normal_binary64
         from cftuv_envelope.domain_preparation import production_step
 
-        reset_factorization_memory()
+        reset_exact_memory()  # память канонизации и сессия нативного ядра вместе (EXACT_MEMORY_RESET_TOGETHER_V1)
         reset_unbudgeted_work()
         if prepared.outcome.value != "EXACT":
             # Ядро называет это само: подготовка без компиляции запроса не
@@ -204,14 +202,12 @@ def prepare_for_production_recorded(
     `PreparationRefused`: подготовки у него нет.
     """
 
-    from cftuv_envelope.exact_sqrt_sum import (
-        reset_factorization_memory,
-        reset_unbudgeted_work,
-    )
+    from cftuv_envelope.backend import reset_exact_memory
+    from cftuv_envelope.exact_sqrt_sum import reset_unbudgeted_work
     from cftuv_envelope.wavefront import prepare_conveyor
     from .envelope_native_preparation import production_builder
 
-    reset_factorization_memory()
+    reset_exact_memory()  # память канонизации и сессия нативного ядра вместе (EXACT_MEMORY_RESET_TOGETHER_V1)
     reset_unbudgeted_work()
     def prepare():
         def build():

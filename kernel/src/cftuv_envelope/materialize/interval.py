@@ -37,7 +37,10 @@
 Границы интервала округлены ВНУТРЬ: заявленное `(low, high)` лежит внутри настоящего.
 
 ТАБЛИЦА СОБЫТИЙ - функция подготовки и подъёма домена (alpha в неё не входит), поэтому она живёт в памяти подготовки
-(`memo`) и считается один раз; ответ на alpha0 - два поиска в отсортированных массивах.
+(`memo`) и считается один раз; ответ на alpha0 - два поиска в отсортированных массивах. Под стадией W1 NATIVE её считает один нативный
+вызов (EVENT_TABLE_NATIVE_V1, `_native_table`) число в число; кандидаты запроса к сетке обходятся по возрастанию номера (`sorted`), чтобы
+порядок событий внутри равных `lo` был определён и одинаков у эталона и порта (ответ его не читает: `_interval_between` берёт `lo` и
+`running_hi` на концах групп равных `lo`).
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from dataclasses import dataclass, fields
 from fractions import Fraction
 from operator import attrgetter
 
-from .. import float_filter
+from .. import backend, float_filter
 from .._cpython311 import left_fold_sum
 from ..exact_sqrt_sum import SqrtSumV1
 from .clip_snap import NODE_EDGE_SNAP_CELLS
@@ -406,7 +409,7 @@ def _clip_events(face, times, law, scale, lines, corners, corner_points, grid_li
         # ребра, расширенным на РАДИУС полосы (`_search_box`, координаты): прямая из соседней ячейки не теряется. Проверка ниже
         # только отсекает лишнее по грубости ячейки. Её запас - прежний допуск ориентации, взятый как координатный (у ребра целой
         # решётки он не меньше радиуса: избыточный запас, кандидатов не убавляет), но не меньше радиуса даже у ребра нулевой длины.
-        for number in grid_lines.query(*_search_box(x_low, x_high, y_low, y_high)):
+        for number in sorted(grid_lines.query(*_search_box(x_low, x_high, y_low, y_high))):
             line = lines[number]
             box = line.box
             margin = max(line.tolerance, _SNAP_REACH)
@@ -423,7 +426,7 @@ def _clip_events(face, times, law, scale, lines, corners, corner_points, grid_li
     box_y = (min(item[1][0] for item in coordinates), max(item[1][1] for item in coordinates))
     inside = grid_corners.query(box_x[0], box_x[1], box_y[0], box_y[1])
     edges = [(points[index], points[(index + 1) % count]) for index in range(count)]
-    for number in inside:
+    for number in sorted(inside):
         zx, zy = corners[number]
         if zx < box_x[0] or zx > box_x[1] or zy < box_y[0] or zy > box_y[1]:
             continue
@@ -518,9 +521,24 @@ def event_table(prepared, triangles, lift_key: str) -> EventTableV1:
     key = ("alpha_events", lift_key, scale, len(triangles))
 
     def compute():
-        return _build_table(prepared, triangles, scale)
+        found = _native_table(prepared, triangles, scale)
+        return found if found is not None else _build_table(prepared, triangles, scale)
 
     return compute() if memo is None else memo.remembered(key, compute)
+
+
+def _native_table(prepared, triangles, scale: int):
+    """`_build_table(...)`, посчитанная заказанным бэкендом W1 одним вызовом (EVENT_TABLE_NATIVE_V1, `cftuv_native.event_table`): та же `EventTableV1`
+    число в число. `None` - отвечает эталон: стадия PYTHON и колесо без `EVENT_TABLE_SCHEMA` по правилу, отказ порта по имени."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "EVENT_TABLE_SCHEMA", 0) != 1:
+        return None
+    done, answer = backend._attempt(ledger, backend.MATERIALIZE_W1, lambda native: native.event_table(prepared, triangles, scale))
+    return answer if done else None
 
 
 def alpha_interval(prepared, alpha: Fraction, triangles=(), lift_key: str = "") -> AlphaIntervalV1:
