@@ -113,6 +113,7 @@ from .stations import (
     SKIP_JOIN_WITHDRAWN_AT_STATION_CONFLICT,
     chain_station_table,
     junction_to_withdraw,
+    shared_region_loops,
     source_chain_by_span,
 )
 from .uv_law import UV_DIRECT_STRIP_V1, UV_UNIFORM_TRIM_FAN_V1
@@ -1085,16 +1086,18 @@ def _stations_of(prepared, budget, withdrawn):
 
     Первый круг `_build` идёт при ХОЛОДНОЙ памяти канонизации (сброс стоит перед бюджетом домена), поэтому цена его
     счёта - функция подготовки, и память (`memo`) повторяет её (`priced`). Повторный круг (снятый стык `withdrawn`)
-    считает при памяти, которую заполнил первый, - его цена от истории круга зависит, и он идёт мимо памяти.
+    считает при памяти, которую заполнил первый, - его цена от истории круга зависит, и он идёт мимо памяти. Решёточные петли
+    регионов таблица и карта берут из одного обхода (`shared_region_loops`, REGION_LOOPS_SHARED_V1).
     """
 
     def compute():
-        table = (
-            chain_station_table(prepared, budget, withdrawn)
-            if withdrawn
-            else chain_station_table(prepared, budget)
-        )
-        return table, source_chain_by_span(prepared)
+        with shared_region_loops(prepared):
+            table = (
+                chain_station_table(prepared, budget, withdrawn)
+                if withdrawn
+                else chain_station_table(prepared, budget)
+            )
+            return table, source_chain_by_span(prepared)
 
     memo = memo_of(prepared)
     if memo is None or withdrawn:

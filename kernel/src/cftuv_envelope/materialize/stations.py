@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -118,29 +120,71 @@ def region_lattice_loops(prepared, skips: list | None = None):
     кому его прочесть.
     """
 
+    shared = _SHARED_REGIONS.get()
+    if shared is not None and shared.prepared is prepared:
+        if shared.events is None:
+            shared.events = tuple(_region_events(prepared))
+        events = shared.events
+    else:
+        events = _region_events(prepared)
+    for skip, row in events:
+        if row is None:
+            if skips is not None:
+                skips.append(skip)
+            continue
+        yield row
+
+
+def _region_events(prepared):
+    """Обход `region_lattice_loops` как поток событий: `(пропуск, None)` либо `(None, строка)` в его порядке."""
+
     domain = getattr(prepared, "domain", None)
     if domain is None:
-        if skips is not None:
-            skips.append(("domain", SKIP_DOMAIN_MISSING))
+        yield ("domain", SKIP_DOMAIN_MISSING), None
         return
     lattice = getattr(prepared, "lattice", None)
     for region in domain.domain_regions:
         loops, _issue = _region_loops(region)
         if loops is None:
-            if skips is not None:
-                skips.append((region.region_id, SKIP_REGION_LOOPS_UNREADABLE))
+            yield (region.region_id, SKIP_REGION_LOOPS_UNREADABLE), None
             continue
         lattice_loops, _off_lattice, _residual = _lattice_image(loops, lattice)
         sources = (region.outer, *region.holes)
         if lattice_loops is None:
-            if skips is not None:
-                skips.append((region.region_id, SKIP_REGION_LATTICE_IMAGE_FAILED))
+            yield (region.region_id, SKIP_REGION_LATTICE_IMAGE_FAILED), None
             continue
         if len(lattice_loops) != len(sources):
-            if skips is not None:
-                skips.append((region.region_id, SKIP_REGION_NODE_COUNT_MISMATCH))
+            yield (region.region_id, SKIP_REGION_NODE_COUNT_MISMATCH), None
             continue
-        yield region, sources, lattice_loops
+        yield None, (region, sources, lattice_loops)
+
+
+class _RegionEvents:
+    """События `region_lattice_loops` ОДНОЙ подготовки: считаются при первом обходе внутри `shared_region_loops` и живут, пока жив блок."""
+
+    __slots__ = ("prepared", "events")
+
+    def __init__(self, prepared) -> None:
+        self.prepared, self.events = prepared, None
+
+
+#: Блок `shared_region_loops`: решёточные петли подготовки, общие для таблицы станций и `source_chain_by_span` (REGION_LOOPS_SHARED_V1).
+_SHARED_REGIONS: ContextVar = ContextVar("cftuv_shared_region_loops", default=None)
+
+
+@contextmanager
+def shared_region_loops(prepared):
+    """Внутри блока `region_lattice_loops(prepared)` считает регионы ОДИН раз и повторяет записанные события (REGION_LOOPS_SHARED_V1).
+
+    Счёт чистый (точные дроби, ни бюджета, ни счётчиков), поэтому повтор - тот же ответ: те же строки и те же пропуски в том же
+    порядке относительно пропусков потребителя. Снаружи блока и для другой подготовки - счёт заново, как прежде.
+    """
+
+    token = _SHARED_REGIONS.set(_RegionEvents(prepared))
+    try:
+        yield
+    finally:
+        _SHARED_REGIONS.reset(token)
 
 
 def source_chain_by_span(prepared) -> dict:
