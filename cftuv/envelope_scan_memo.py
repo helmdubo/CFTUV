@@ -89,12 +89,20 @@ def _request_field_names(request_type) -> tuple:
     return tuple(item.name for item in fields(request_type))
 
 
+#: Классы сертификатов развёртки снапшота путём фактов (`envelope_snapshot_handle.evaluate_path`): `None` у дескриптора без сертификата.
+BAND_PATHS = (("surface_metric_descriptors", "*", "planarity_certificate", "@"),)
+
+
 def carries_band(snapshot) -> bool:
     """В снапшоте есть карта-полоса: её проверки читают ширину запроса, и запись для такого домена не заводится."""
 
     from .envelope_chart_band import band_certificate_type
+    from .envelope_snapshot_handle import facts_of, packed_bytes
 
     band = band_certificate_type()
+    if packed_bytes(snapshot) is not None:  # снапшот байтами (SNAPSHOT_HANDLE_V1): классы сертификатов - из байтов, не разворачивая
+        (classes,) = facts_of(snapshot, BAND_PATHS)
+        return (band.__module__, band.__qualname__) in classes
     return any(
         type(getattr(metric, "planarity_certificate", None)) is band for metric in snapshot.surface_metric_descriptors
     )

@@ -180,6 +180,9 @@ __all__ = (
     "mesh_weld",
     "graph_pack",
     "graph_unpack",
+    "graph_facts",
+    "snapshot_pack",
+    "GRAPH_FACTS_SCHEMA",
     "snapshot_check",
     "snapshot_check_raw_layouts",
     "warm_snapshot_check",
@@ -636,6 +639,33 @@ def graph_unpack(data: bytes):
     """The graph `graph_pack` wrote; `ValueError` for a buffer it did not write (a class that moved or changed its fields included)."""
 
     return _core.graph_unpack(data)
+
+
+#: SNAPSHOT_HANDLE_V1: `graph_facts` reads a `graph_pack` buffer without building it (`graph_facts.rs`); 0 - the wheel predates it.
+GRAPH_FACTS_SCHEMA = getattr(_core, "GRAPH_FACTS_SCHEMA", 0)
+
+
+def graph_facts(data: bytes, paths) -> list:
+    """SNAPSHOT_HANDLE_V1: `[envelope_snapshot_handle.evaluate_path(graph_unpack(data), path) for path in paths]` from the bytes, nothing built (`graph_facts.rs`).
+
+    The oracle is the host's `evaluate_path` (its source is pinned by `tests/test_native_graph_facts.py`). A wheel without the reader, a buffer `graph_unpack` refuses and a path
+    the reader cannot answer are `NativePortUnsupported` with the reason: the host reads the facts on the built snapshot instead.
+    """
+
+    if GRAPH_FACTS_SCHEMA != 1:
+        raise NativePortUnsupported(f"graph_facts: this wheel's schema is {GRAPH_FACTS_SCHEMA}, the host reads schema 1 (SNAPSHOT_HANDLE_V1)")
+    try:
+        return _core.graph_facts(data, paths)
+    except ValueError as error:
+        raise NativePortUnsupported(f"graph_facts: {error}") from error
+
+
+def snapshot_pack(value) -> bytes:
+    """SNAPSHOT_HANDLE_V1: `graph_pack(value)` for a reader that answers it with `graph_facts`; `NativePortUnsupported` (the host pickles) when this wheel has no `graph_facts`."""
+
+    if GRAPH_FACTS_SCHEMA != 1:
+        raise NativePortUnsupported(f"snapshot_pack: this wheel's graph_facts schema is {GRAPH_FACTS_SCHEMA}, the host reads schema 1 (SNAPSHOT_HANDLE_V1)")
+    return graph_pack(value)
 
 
 def warm_snapshot_check() -> bool:

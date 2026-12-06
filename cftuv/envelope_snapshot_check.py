@@ -82,9 +82,21 @@ def _sizes(record) -> tuple:
     return tuple(len(value) for name in _field_names(type(record)) if isinstance(value := getattr(record, name), frozenset))
 
 
-def snapshot_witness(snapshot) -> tuple:
-    """Слепок снапшота: `(ревизия источника, номера доменов, размеры множеств снапшота, размеры множеств его поверхности)`."""
+#: Слепок путями фактов (`envelope_snapshot_handle.evaluate_path`): так он читается из байтов снапшота, который родитель ещё не развернул (SNAPSHOT_HANDLE_V1).
+WITNESS_PATHS = (("source_revision", "value"), ("patch_domains", "*", "patch_domain_id", "value"), ("?",), ("surface_ir", "?"))
 
+
+def snapshot_witness(snapshot) -> tuple:
+    """Слепок снапшота: `(ревизия источника, номера доменов, размеры множеств снапшота, размеры множеств его поверхности)`.
+
+    Снапшот байтами (`envelope_snapshot_handle`) отвечает путями `WITNESS_PATHS` из байтов, не разворачиваясь; ответ тот же (тест сверяет оба чтения).
+    """
+
+    from .envelope_snapshot_handle import facts_of, packed_bytes
+
+    if packed_bytes(snapshot) is not None:
+        revision, domains, sizes, surface = facts_of(snapshot, WITNESS_PATHS)
+        return (revision, tuple(sorted(domains)), sizes, surface)
     return (
         snapshot.source_revision.value,
         tuple(sorted(item.patch_domain_id.value for item in snapshot.patch_domains)),
@@ -186,6 +198,7 @@ __all__ = (
     "SNAPSHOT_CHECK_ADOPTED",
     "SNAPSHOT_CHECK_COUNTERS",
     "SnapshotCleanV1",
+    "WITNESS_PATHS",
     "WorkerSnapshotCheck",
     "active_execution",
     "budget_key",
