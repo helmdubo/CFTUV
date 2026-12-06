@@ -129,7 +129,9 @@ SHAPE_FUNCTIONS = (
 
 #: `(module, function, digest)`: what the fused tail (SHAPED_TAIL_NATIVE_V1, `shaped_tail.rs`) mirrors past the pinned files and `SHAPE_FUNCTIONS`: the staged
 #: tail it replaces whole (the order of the stages, what each reads of the one before, the counters and the note it leaves) and the stage functions the staged tail
-#: calls by name. The digest is `pin.mirrored_digest` (MIRRORED_READS_V1), checked by `tail_verdict`.
+#: calls by name, with the dispatch the stages go through (SHAPED_TAIL_DISPATCH_PINNED_V1: `backend.silhouette_compute`, `backend.assemble_compute`,
+#: `backend._attempt` - the one W1 call each stage notes - and `uv_straighten._native_straight`; `apply_silhouette` and `assemble_batch` are in files the operation
+#: pins whole). The digest is `pin.mirrored_digest` (MIRRORED_READS_V1), checked by `tail_verdict`.
 TAIL_FUNCTIONS = (
     ("materialize/domain.py", "_staged_tail", "ff270ed2ea834d6c5b13a9ffb95a97bda3b7c03a01f3180a7fa6fb24f5ffb712"),
     ("materialize/domain.py", "_shaped", "c625ba41fe411584b728016b41d8bc31a32fd0db08b036a1bb9372b2727b7233"),
@@ -137,6 +139,10 @@ TAIL_FUNCTIONS = (
     ("materialize/domain.py", "_uniform_mapping", "518c47c071a45a7c4a0ea843c3dcda06a65d67f2ae0e0158045d29d7ab7c224c"),
     ("materialize/domain.py", "_uniform_shaped", "bc810b4da0aabbd194427cef4821a141a645146655dd0ce59ee72676fe2b19e6"),
     ("materialize/uv_straighten.py", "map_straight_uv", "6c773c1e0fa257e087b107281877df3cc68bd64d9db5d42171fc78d80b2500d2"),
+    ("materialize/uv_straighten.py", "_native_straight", "f5a8192840aeb9ff767f79f4e1a1486387da81cb1138b012a334618eb57d7b9e"),
+    ("backend.py", "silhouette_compute", "e488d33abceda6c2725d5aafb5699f6cd82b1a643aeb44d965c2e3c271759fb9"),
+    ("backend.py", "assemble_compute", "cb96050461acb79413c229d117df80cf3063beb42f5df354afa04027152c6e30"),
+    ("backend.py", "_attempt", "21b24c4374e35af628da7ccbf145993e4940c3eaf4425cba6efde745e01e2cec"),
 )
 
 #: The verdict key of the fused tail in `pin._VERDICTS`.

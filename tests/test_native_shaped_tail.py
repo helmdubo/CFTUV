@@ -398,3 +398,10 @@ def test_the_tail_dispatches_the_fused_call_or_the_stages():
     own = {name for name in staged if name in functions and name != "_edge_faces"}
     assert {("materialize/domain.py", name) for name in own | {"_staged_tail", "_silhouette_input"}} <= pinned, own
     assert ("materialize/uv_straighten.py", "map_straight_uv") in pinned
+    # SHAPED_TAIL_DISPATCH_PINNED_V1: the dispatch each stage goes through (one W1 call noted per stage) is pinned too; `apply_silhouette` and `assemble_batch`
+    # are in files the operation pins whole
+    dispatch = {("backend.py", "silhouette_compute"), ("backend.py", "assemble_compute"), ("backend.py", "_attempt"), ("materialize/uv_straighten.py", "_native_straight")}
+    assert dispatch <= pinned, dispatch - pinned
+    approved = ast.parse((ROOT / "native/cftuv-python/python/cftuv_native/materialize_hot_approved_pins.py").read_text(encoding="utf-8"))
+    files = next(ast.literal_eval(node.value) for node in approved.body if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "APPROVED" for t in node.targets))
+    assert {"materialize/silhouette.py", "materialize/assemble.py"} <= set(files)
