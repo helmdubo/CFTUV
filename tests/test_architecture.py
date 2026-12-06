@@ -2321,6 +2321,8 @@ MIRRORED_FUNCTION_TABLES = (
     ("materialize_hot_op.py", "EVENT_TABLE_FUNCTIONS"),
     # BATCH_HANDLE_NATIVE_V1: what the batch of native rows replaces of the kernel or needs from it; a moved one would quietly hand every batch back to the records
     ("materialize_hot_op.py", "HANDLE_FUNCTIONS"),
+    # COVERED_REGIONS_NATIVE_V1: `domain._covered_regions` and its area check; a moved one would quietly hand every domain's merge back to the reference
+    ("materialize_w1_op.py", "COVERED_REGIONS_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
 )
 

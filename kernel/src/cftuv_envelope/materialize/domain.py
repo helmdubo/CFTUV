@@ -618,6 +618,30 @@ def _covered_regions(prepared, coverage, table, spans, budget, clock):
     return items, stats, match
 
 
+def _native_covered(prepared, coverage, spans, budget, clock):
+    """`_covered_regions(...)` одним нативным вызовом W1 (COVERED_REGIONS_NATIVE_V1, `cftuv_native.covered_regions`): те же записи `CoveredFaceV1`,
+    `MergeStatsV1`, `FaceMatchV1` и метки часов (`CONTOURS` на регион, затем `COALESCE`), знаки простоты слитых контуров - на бюджете домена.
+    `None` - отвечает эталон: стадия PYTHON и колесо без `COVERED_REGIONS_SCHEMA` по правилу, отказ порта по имени (потеря грани, площадь,
+    контуры мимо очереди, исключение точного слоя: эталон назовёт их сам, на том же состоянии). Своя операция `COVERED_REGIONS` (вызовом W1 не считается), откаты - в откатах W1."""
+
+    ledger = backend._SCOPE.get()
+    if ledger is None or not ledger.materialize_native:
+        return None
+    module, _detail = backend._native()
+    if module is None or getattr(module, "COVERED_REGIONS_SCHEMA", 0) != 1:
+        return None
+    done, answer = backend._attempt(
+        ledger, backend.COVERED_REGIONS, lambda native: native.covered_regions(prepared, coverage, spans, budget), lambda: backend._effects_snapshot(budget)
+    )
+    if not done:
+        return None
+    items, stats, match, laps = answer
+    for _region in range(laps):
+        clock.lap("CONTOURS")
+    clock.lap("COALESCE")
+    return items, stats, match
+
+
 class _Built(NamedTuple):
     """Всё, что стадия сборки отдаёт материализатору вместе с батчем."""
 
@@ -1165,7 +1189,8 @@ def _build(prepared, coverage, request, admission, budget, clock, law, silhouett
             uv_plan = _uniform_plan(prepared, table, budget, request, uv_context)
             planned = True
         clock.lap("STATIONS")
-        items, stats, match = _covered_regions(
+        found = _native_covered(prepared, coverage, spans, budget, clock)
+        items, stats, match = found if found is not None else _covered_regions(
             prepared, coverage, table, spans, budget, clock
         )
         items, chords = station_chord_vertices(prepared, items, table)

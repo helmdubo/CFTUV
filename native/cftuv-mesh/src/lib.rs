@@ -8,7 +8,8 @@
 //!   with its fans, rung pieces, bilinear and partitioned faces);
 //! * [`partition`]: `convex_partition.py` (the exact planner up to eight vertices, the greedy merge above, the proof);
 //! * [`affine`] and [`predicates`]: the exact UV predicates of `tessellate.py` and the contour predicates of `wavefront/faces.py` the clip
-//!   port does not carry.
+//!   port does not carry;
+//! * [`coalesce`]: `coalesce.merge_same_chain_faces` of one region (COVERED_REGIONS_NATIVE_V1), the merge that comes before the frames.
 //!
 //! Every function that can pay cost takes an [`ExactCtx`](cftuv_core::exact::ExactCtx) and asks its exact questions in the oracle's order and with
 //! the oracle's short circuits, so the budget, the canonicalization memory and the sign counters end exactly where Python leaves them. The
@@ -19,6 +20,7 @@
 //! is [`error::MeshError::Unsupported`]: the host decides (the shim raises the pre-state refusal and the oracle answers).
 
 pub mod affine;
+pub mod coalesce;
 pub mod data;
 pub mod error;
 pub mod intern;

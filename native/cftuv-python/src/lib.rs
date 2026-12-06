@@ -13,6 +13,7 @@ mod chain_station;
 mod clip;
 mod clip_seams;
 mod coverage;
+mod covered_regions;
 mod density;
 mod domain_preparation;
 mod region_bridge;
@@ -447,6 +448,29 @@ impl Session {
     ) -> PyResult<materialize_w1::Answer<'py>> {
         let forced = self.forced.take();
         let outcome = self.w1.exact_mesh(py, &mut self.inner, frame_faces, region_ids, regions, table, notes, chord_names, lattice_alpha, chart_cw, law, exact_plane, consumed_piece, sync, budget, &tables, forced);
+        if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
+            self.reset_memory();
+        }
+        outcome
+    }
+
+    /// `domain._covered_regions` without its clock (COVERED_REGIONS_NATIVE_V1, see `covered_regions.rs`): the answer of `w1_exact_mesh` with
+    /// `(items, (separators, groups, unresolved), (faces_in, matched, empty), laps)` as the result; `regions` are `prepared.regions`, `coverage` is
+    /// `coverage.regions`, `spans` the chains by span, `class` the `CoveredFaceV1` of the records. A decline (status 12) applies nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn w1_covered_regions<'py>(
+        &mut self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        coverage: &Bound<'py, PyAny>,
+        spans: &Bound<'py, PyAny>,
+        class: &Bound<'py, PyAny>,
+        sync: Option<&[u8]>,
+        budget: Option<(Option<u64>, [u64; 6])>,
+        tables: memlog::Tables<'py>,
+    ) -> PyResult<materialize_w1::Answer<'py>> {
+        let forced = self.forced.take();
+        let outcome = self.w1.covered_regions(py, &mut self.inner, regions, coverage, spans, class, sync, budget, &tables, forced);
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
             self.reset_memory();
         }
@@ -1188,6 +1212,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
     module.add("FACT_SLOPES_SCHEMA", 1)?;
     module.add("EVENT_TABLE_SCHEMA", 1)?;
+    // COVERED_REGIONS_NATIVE_V1: `Session.w1_covered_regions` answers `domain._covered_regions` (the match, the merge of one chain on one line, the area check) whole
+    module.add("COVERED_REGIONS_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;

@@ -14,6 +14,10 @@ rounding are the oracle's).
 Around the clip stage (`clip.cut_domain`, `domain._at_host_positions`), on the same mirror: `chord_stations` (CHORD_STATIONS_NATIVE_V1, `mesh.station_values` of the new vertices of the
 clip with `chords` and `anchors`), `seam_edges` and `piece_triangles` (CLIP_STAGE_NATIVE_V1, the seam edges the clip may not cut and the triangles of the emitted pieces).
 
+Before the frames, on the same mirror: `covered_regions` (COVERED_REGIONS_NATIVE_V1, `domain._covered_regions` whole: the match of the coverage faces, the merge of
+the faces of one chain on one line with the exact signs of its simplicity, the area check), checked by its own verdict (`COVERED_REGIONS_FUNCTIONS`); every
+input on which the reference refuses or raises is declined by name with nothing applied, and the reference answers it.
+
 What the oracle reads LIVE, and what the shim does about it: `mesh.VERIFY_PLAIN_AFFINE` (a test turns it on to force the exact check of a plain face and an `AssertionError`): read at the call, a port
 refusal when on.
 
@@ -54,7 +58,47 @@ SHAPE_FUNCTIONS = (
     ("materialize/stations.py", "ChainStationTableV1.cut_join_station", "3f945e2850f612b9990cc76a1fa698b1712c2ac8213e599d04af72d76f0fcc17"),
 )
 
+#: `(file, function, digest)`: what `covered_regions` (COVERED_REGIONS_NATIVE_V1, `covered_regions.rs`, `cftuv_mesh::coalesce`) mirrors past the pinned files
+#: (`coalesce.py`, `wavefront/faces.py` and `exact_sqrt_sum.py` are pinned whole by the W1 pin): the reference it replaces whole and the area check it calls. The
+#: digest is `pin.mirrored_digest` (MIRRORED_READS_V1), checked by `covered_regions_verdict`: a moved one is `NativePortStale` and the reference answers by name.
+COVERED_REGIONS_FUNCTIONS = (
+    ("materialize/domain.py", "_covered_regions", "a978761ce8d91817f220953e46af96aa14c2a51a79212e14d3f55d09ff59513c"),
+    ("materialize/domain.py", "_merged_area_gap", "810ce3388f7f36ac3d4ee76ea268948c2afe53a25ef8e39685cb10ca98524414"),
+)
+
+#: The verdict key of `covered_regions` in `pin._VERDICTS` (and in `native_status()`).
+COVERED_REGIONS_OPERATION = "materialize_w1.covered_regions"
+
+#: Why `covered_regions` declined, by the text of the refusal (a measuring aid; the reference answered each of them).
+COVERED_REGIONS_DECLINES: dict = {}
+
+#: How many distinct texts `COVERED_REGIONS_DECLINES` keeps (the rest are counted under `(other)`).
+COVERED_REGIONS_DECLINE_TEXTS = 32
+
 _KERNEL: list = []
+
+
+def covered_regions_verdict() -> tuple:
+    """`("available",)`, `("unsupported_python",)` or `("stale", names)` of `COVERED_REGIONS_FUNCTIONS` (`file:name` whose digest moved or that the kernel lacks); once
+    per process (until `pin.refresh()`)."""
+
+    found = pin._VERDICTS.get(COVERED_REGIONS_OPERATION)
+    if found is None and not pin.python_supported():
+        found = pin._VERDICTS[COVERED_REGIONS_OPERATION] = ("unsupported_python",)
+    if found is None:
+        import importlib
+
+        stale = []
+        for file, name, wanted in COVERED_REGIONS_FUNCTIONS:
+            try:
+                live = source_digest(_resolve(importlib.import_module("cftuv_envelope." + file[: -len(".py")].replace("/", ".")), name))
+            except (AttributeError, ImportError, OSError, TypeError):
+                live = None
+            if live != wanted:
+                stale.append(f"{file}:{name}")
+        found = ("stale", tuple(stale)) if stale else ("available",)
+        pin._VERDICTS[COVERED_REGIONS_OPERATION] = found
+    return found
 
 
 def _names(cls) -> tuple:
@@ -318,6 +362,50 @@ def canonical_triangles(mirror, frame_faces, cycles, budget, reverse):
         _raise_refusal(detail, frame_faces, None)
     cost.OpResult(status, None, detail, counts, articles, (), None).raise_for(budget)
     raise cost.NativeMirrorError(f"the native W1 answered the outcome code {status}")
+
+
+def covered_regions(mirror, prepared, coverage, spans, budget):
+    """`domain._covered_regions(prepared, coverage, table, spans, budget, clock)` without its clock (COVERED_REGIONS_NATIVE_V1, `covered_regions.rs`): `(items,
+    MergeStatsV1, FaceMatchV1, laps)`, `laps` the `CONTOURS` marks the reference leaves before its `COALESCE`. The signs of the simplicity of the merged contours are
+    paid on `budget` with the reference's side effects. Every input on which the reference refuses or raises, and every one the port does not read, is
+    `NativePortUnsupported` (nothing applied): the reference then answers on the same state. A moved reference (`COVERED_REGIONS_FUNCTIONS`) is `NativePortStale`."""
+
+    found = covered_regions_verdict()
+    if found[0] == "unsupported_python":
+        raise pin.NativeUnsupportedPython(f"the native covered regions need CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
+    if found[0] == "stale":
+        raise pin.NativePortStale("the native covered regions were compared with another version of the reference; changed since the pin: " + ", ".join(found[1]))
+    started = perf_counter_ns()
+    exact, sync, slow, real = _begin(mirror)
+    _exact, _mesh, _frames, coalesce, _stations, _time, _admit, _laws = _kernel()
+    state = None if budget is None else (budget.cap, budget.spent_by_article())
+    called = perf_counter_ns()
+    try:
+        result, status, detail, counts, articles, bits, native = mirror._session.w1_covered_regions(
+            prepared.regions, coverage.regions, spans, coalesce.CoveredFaceV1, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+        )
+    except BaseException:
+        mirror.invalidate()
+        raise
+    returned = perf_counter_ns()
+    if status not in cost.ORACLE_STATUSES:
+        mirror.invalidate()
+        mirror.last_w1_timings = (called - started, returned - called, perf_counter_ns() - returned, perf_counter_ns() - started, *native)
+        if detail:
+            text = str(detail[0])[:200]
+            text = text if text in COVERED_REGIONS_DECLINES or len(COVERED_REGIONS_DECLINES) < COVERED_REGIONS_DECLINE_TEXTS else "(other)"
+            COVERED_REGIONS_DECLINES[text] = COVERED_REGIONS_DECLINES.get(text, 0) + 1
+        raise mirror._port_refusal(status, detail)
+    mirror._settle_counts(exact, counts)
+    mirror._settle_articles(exact, budget, articles)
+    mirror._remember(exact, bits, slow)
+    finished = perf_counter_ns()
+    mirror.last_w1_timings = (called - started, returned - called, finished - returned, finished - started, *native)
+    if status != 0:
+        raise cost.NativeMirrorError(f"the native covered regions answered the outcome code {status}")
+    items, (separators, groups, unresolved), (faces_in, matched, empty), laps = result
+    return items, coalesce.MergeStatsV1(separators, groups, unresolved), coalesce.FaceMatchV1(faces_in, matched, empty), laps
+
 
 def chord_stations(mirror, frame_faces, lists, layout, table, budget, tally, chords, anchors):
     """`mesh.station_values(frame_faces, lists, layout, table, lattice_alpha, budget, tally, chords=chords, anchors=anchors)` of the clip stage (`clip.cut_domain`), whole, with its

@@ -115,6 +115,7 @@ def _lists():
     found.append(("materialize_hot_op.TAIL_FUNCTIONS", materialize_hot_op.TAIL_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     found.append(("materialize_hot_op.EVENT_TABLE_FUNCTIONS", materialize_hot_op.EVENT_TABLE_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     found.append(("materialize_hot_op.HANDLE_FUNCTIONS", materialize_hot_op.HANDLE_FUNCTIONS, lambda file, name: materialize_hot_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
+    found.append(("materialize_w1_op.COVERED_REGIONS_FUNCTIONS", materialize_w1_op.COVERED_REGIONS_FUNCTIONS, lambda file, name: materialize_w1_op.source_digest(resolve(file, name)), lambda file: file[: -len(".py")].replace("/", ".")))
     for label in ("TEMPLATE_RECORD_FUNCTIONS", "RESOLVE_ALPHAS_FUNCTIONS", "DENSITY_BINDINGS_FUNCTIONS", "DENSITY_TURN_FUNCTIONS"):
         found.append((label, getattr(cost, label), cost.oracle_digest, lambda module: module))
     return found
