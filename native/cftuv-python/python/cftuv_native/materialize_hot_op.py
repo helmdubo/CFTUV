@@ -55,22 +55,22 @@ SHAPE_FUNCTIONS = (
     ("materialize/audit.py", "location_key", "3945a06a259d6db7e31314a06519d17a7fa55b4c06ddbaff390cc33b5399ce92"),
     # the port replaces the whole body of the oracle `domain._sourced` (lift at the host, the rebinding of the normals, the settle of the faces)
     ("materialize/domain.py", "_sourced", "74662f12e62561b57b9acf34c2ed8366b6fa6488c1f4fe2cc86a04f1d5431115"),
-    ("materialize/mesh.py", "decimal_of", "f446b4b3cf94868fb412bd8dc801ed1e35547b18bd186fb01a407f297d75a7d3"),
+    ("materialize/mesh.py", "decimal_of", "8c0dc7a35b06f933ea68123d83151f0acd932fafd5d8ea2462bdaef6d51b7360"),
     ("ids.py", "OpaqueId.__post_init__", "e0f93f57af960b5533329678d2d2b0c2009e19689bd50ab4c013fe911c823bc3"),
     # `canonical_json.rs` (MATERIALIZE_DIGEST_NATIVE_V1): the canonical tree, the C encoder's settings, the canonical Decimal and the wire-default fields
-    ("codec.py", "to_canonical_data", "48299270635d518eb264a8dc93a1671f74c36482b786822e7d5022009eaf31f9"),
-    ("codec.py", "_canonical_decimal", "de2044909e7195d5eadd4bf2e026c43bc40e2ef02ac0f649fa9d1ab8014a869f"),
-    ("codec.py", "_build_text_encoder", "7c274cdcdc762797b8c4e8e11dae55cd91f543a4f85c02c0e3b67745e3ddc447"),
-    ("codec.py", "canonical_json_bytes", "1a361d326ca44d95cac44ee27eb29c3ceab3eb76cf4d959a6307c5d42807b8ef"),
-    ("codec.py", "_json_sort_key", "fedad49b8e1da5dde87f6477491562c0c30156cb80289e727d262577c6a67da8"),
-    ("schema.py", "is_wire_default_field", "e4accc7401fd11cb4ca21a2560384075778cb297893a9c66c2595abc9ff4988b"),
+    ("codec.py", "to_canonical_data", "a74710e1b29c4907c4fc8432ca7bb0fc0ad4836d5b18fa28a8f6536aaf6f96cd"),
+    ("codec.py", "_canonical_decimal", "ea320b1f65c3ee4a6f0e96972bbcfca2148528237bf192ef4caabd4b8eb8a21b"),
+    ("codec.py", "_build_text_encoder", "f586c69305f0a919dbd081142037302169f551c52db04e331fbc23f0e33ba687"),
+    ("codec.py", "canonical_json_bytes", "e6cc7d5a9866a129e725eb0789a41aedc11f47acd2935e840c2fb3456bed088d"),
+    ("codec.py", "_json_sort_key", "5b582bfcc85d303f80521105b5b7e16eb21fb2efbe28d3412cbb5dee016e911e"),
+    ("schema.py", "is_wire_default_field", "e999d02f1bff5523cc1cd0650ea93f20f66d0197d0dc670e9959d6c489491e56"),
     # `materialize_hot.rs` `key_slopes` (MATERIALIZE_CERTIFICATE_NATIVE_V1): the slopes of the moving coverage points by the identity of the point, per vertex key
     ("materialize/parametric.py", "key_slopes_of", "b55afacbaa4b06c59ce7c20cf0da7f0bdb94a05bd6ce28a486143195ea0a2d60"),
     ("materialize/parametric.py", "point_slopes_of", "bfa483f35da4fb26c8c7f6eced7839ac3ea912f45833f027d1c326a5f6102623"),
     # `materialize_hot.rs` `instantiate` (MATERIALIZE_INSTANTIATE_NATIVE_V1): the coverage of a width step from its template (`faces.doubled_shoelace` is pinned whole)
-    ("wavefront/coverage_template.py", "instantiate", "8553c4841270a1a80439a8c6d0c49399aff8a0a5de8b7c5bd206c94455ac9b4f"),
-    ("wavefront/coverage_template.py", "_points_of", "54468cd8a5149deef8e98355662076889b0810358f9a47484666085c6f6951dc"),
-    ("wavefront/coverage_template.py", "CutPointV1.at", "78926f45f5da3c198fcf24caae80e0650d943757a66bfafce4c5490399dd6c3e"),
+    ("wavefront/coverage_template.py", "instantiate", "fa0fff1581674ab7cd6fad707434f5e04450df2f7c37ec09a4d49b200546dc6a"),
+    ("wavefront/coverage_template.py", "_points_of", "6818d77a754749275d9b4ab2ccc2b84a4b7ce4895b6419a1a54f99ad0d447989"),
+    ("wavefront/coverage_template.py", "CutPointV1.at", "7f155149d9596cebdfdff077f37e24b67cfecadc6de46677307fbf06f0171368"),
     ("materialize/parametric.py", "_point_identity", "8188dff341887f3c478f25367ce54b6c741f0606116a1f86de3f8ef9887a13e1"),
     # `cftuv_clip::surface::vertex_facts` (SURFACE_LIFT_NATIVE_V1): the exact facts of a moving vertex the certificate reads (`lift_surface.py` and `lift.py` are pinned whole)
     ("materialize/parametric.py", "_surface_vertex_facts", "b759a281d7bf73639fa1f068de98addfa54127e07f85841b65819b38e32f6fa9"),
@@ -79,44 +79,44 @@ SHAPE_FUNCTIONS = (
     ("materialize/parametric.py", "_edge_slope", "218b3b9fffa39f73e10229f57cfc7518d649b7b222558885bdbe0af9946f5ac7"),
     ("materialize/parametric.py", "_float", "1bbcfcfc0c6534fcf1424396b93443048666a25269e7cb3a37f92f6d3ce276fd"),
     # `side_cut.rs` (SIDE_CUT_NATIVE_V1): the inputs of a side cut of the drag certificate and the slopes by the second differences of three cuts
-    ("materialize/parametric.py", "_side_inputs", "16f482e4bb454a686b8867b776b4a325525ac17edff1696f38101e0098ac7b6b"),
-    ("materialize/parametric.py", "_shifted", "e69cb3b5dcef8d983007388b09d268243ebb4edfc4083a98702e99801d7cf4fb"),
-    ("materialize/parametric.py", "_nonzero", "da1662605d241bb556a444cbe8b98a995259b0afa005dcea0f8ed9b55b0f9d65"),
-    ("materialize/parametric.py", "_clip_slope_values", "219c7affaa43be29132c020a6eb74688a1e17704b306aac440ce08476c72183a"),
-    ("materialize/parametric.py", "_second_difference_slope", "f705855327e023a6e45be039cc884a2a94d5ed71ad822a412109630c82da74c9"),
+    ("materialize/parametric.py", "_side_inputs", "ff0494a1c21838910b9be90bb8c5beaeead5a238318a16ee75ce4398951fe430"),
+    ("materialize/parametric.py", "_shifted", "eebb5bf373ed8a0ac55d5c78c5e578b23f6f2dd25eed58d972237f48070a04d6"),
+    ("materialize/parametric.py", "_nonzero", "7276cd048b1d249ab35f51c8b67d05b38c8af2929c378c32d91cab587a555a12"),
+    ("materialize/parametric.py", "_clip_slope_values", "7b31eb85009bd89698079f41b94c3f39f385bfd0a1865cf84226a32de7a2129c"),
+    ("materialize/parametric.py", "_second_difference_slope", "1823891947268109fede3e5b80a72d95b13d77316a97902aebdc2393adb264a2"),
     # `certificate.rs` (CERTIFICATE_SIDE_CUTS_NATIVE_V1): the attempts of the side cuts, one side cut (`clip.py` is pinned whole by the clip pin) and the structure they are checked by
-    ("materialize/parametric.py", "_clip_slopes_at", "b75ffabe7a9ac68acb58a7b697c93eb6f2433772ed44fc811ceac43f61a4db63"),
-    ("materialize/parametric.py", "_side_cut", "4e6f476d1c87e916d7e4e5ad167f578ff24cf619c8ce599fe2e743faf2e6e6e1"),
+    ("materialize/parametric.py", "_clip_slopes_at", "5942b92f647fa71817344f1ff8230a786ca9d2b57d3b3f851c7bab1531888af5"),
+    ("materialize/parametric.py", "_side_cut", "3e7a0c73ee8723c7246bda22bcdb2bc9b3646c1de4a9621a6f5f0507c48663fc"),
     ("materialize/parametric.py", "_shape", "cb51e212669bcd803a7d685f108a49eff33ddcc80d641c1738585f3efa9fa06b"),
     # `certificate.rs` (CERTIFICATE_CORE_NATIVE_V1): the arrays of the certificate after the slopes, the slope of a lifted position, the rate of the offset normal, the floats of the facts
-    ("materialize/parametric.py", "_certificate_tail", "3805b747eedc4ea8dc518b3890c63615e032933fdf45614eda325e03ef954850"),
-    ("materialize/parametric.py", "_triangle_slope", "0261f5faab49c43d81efeac7feb15e0aa1fe20353d759bb8bbd3c0d416a7f0e9"),
-    ("materialize/parametric.py", "_normal_rate", "3eb42fefc43dc42aafb07ddf593443abdaf1f5596b0ff62fac721599f3d52071"),
+    ("materialize/parametric.py", "_certificate_tail", "9da0e5506a605aba8ad69d1a2a5c501ee578be502c2e2e123a9febe67f96d070"),
+    ("materialize/parametric.py", "_triangle_slope", "b716bdf428dbecde5ad2376c17d052efd203365cd20b762673700378740bd8b2"),
+    ("materialize/parametric.py", "_normal_rate", "ba44f5b556330e205d8da962f44ce30d3e02ae15197c547c85d1e09856ff8bce"),
     ("materialize/parametric.py", "_fact_floats", "24a2acd1582f5663c1251b0ce02cfb60f924761a4893b476a1777cb1eda71b80"),
     ("materialize/parametric.py", "_uniform_loop_slopes", "51931bb764b62bc795338ab68a19c37ed5aeaac95619d627573111dbf97e670c"),
     # `certificate.rs::flat` (CERTIFICATE_FLAT_NATIVE_V1): the slope of a position lifted onto the exact plane of a flat domain (`lift.py` is pinned whole)
     ("materialize/parametric.py", "_plane_slope", "e3215dfbfc726d69ca612b2b6d5f2b9cc94ee0c0384657288206c62167195f41"),
     # `materialize_w1_op._replay_positions`: the hits, misses and positions memory of the slope source the native certificate keeps as the oracle's loop would
-    ("materialize/parametric.py", "_SlopeSource.position", "997f049599154e26669ca88dc61979ca89e20d8138bf3cea6c2af8bdb6a39f18"),
-    ("materialize/uv_uniform.py", "uniform_uv_slopes", "a0d2fa1d67789ce9dbabea067eb95e8cad383c332719cd0c0304a46364b21a65"),
+    ("materialize/parametric.py", "_SlopeSource.position", "cf8fd095a278c9ac4928e83ea7ed0f2e81c3c4f33936107b920248651c9583fb"),
+    ("materialize/uv_uniform.py", "uniform_uv_slopes", "8cfac2f7d5a0a33a74bc98337b41b7618b6858fc0736fb8fa3fd2c51926e64c0"),
     # `memo_key.rs` (CLIP_MEMO_KEY_NATIVE_V1): the canonical record of the arguments of the clip stage and its sha256
-    ("materialize/clip_memo.py", "_encode", "458a2807487c765860d7957607761d976db9b4c74c3722c55bada71ce617dfa9"),
-    ("materialize/clip_memo.py", "clip_key", "8ae6d8b48c22ab1a71d73c6dad2d2d10ca1f58f6139a8a22f1b686a2657c1421"),
+    ("materialize/clip_memo.py", "_encode", "8ab812bfb1310e667330da98d4d75e9612e0079f9f2d1c2a371449678de24f10"),
+    ("materialize/clip_memo.py", "clip_key", "68968e37a3ab1a01abce2894d9f669362625b849ab00ba8fa4d7e0b8dfc7c225"),
     # `straight_uv.rs` (STRAIGHT_UV_NATIVE_V1): `map_straight_uv` whole - the islands and numbers of the unfold, the chart, the interpolation, the forms, the measures and
     # the triangulation of an emitted face (`lift.py` with `sqrt_sum_binary64` is pinned whole; the unfold's constants are checked by `_check_unfold`)
-    ("materialize/uv_straighten.py", "_straight_uv", "6ebd215457b981115f68b708a6b483f55158af34aefd10bb910fb230c3c54b1d"),
-    ("materialize/uv_straighten.py", "unfold_input", "48aeb801b0c6a64365c507d7c9e647d3dfd4866985c14ca1267bb115bdc0e833"),
-    ("materialize/uv_straighten.py", "_run_station", "a57133ed9df8c4c45b68504c237dd701a2122d20c8fb4c7d2ff2dfb84ad59c37"),
+    ("materialize/uv_straighten.py", "_straight_uv", "8a9318c73e56f9a724d062408c0e63962a6c6e61b7cff271d2bf5240fe089b36"),
+    ("materialize/uv_straighten.py", "unfold_input", "07fa9ba50d8223e62e7febb0be49c7fdb1137d0aa23df80fd6c234d1462df049"),
+    ("materialize/uv_straighten.py", "_run_station", "95ea71117816bce9d5ad81582d233b298d8d2d3a6fe61af7a974d4eed75a50cc"),
     ("materialize/uv_straighten.py", "_chart", "03aa3d6483f8f4b34b842161031c993b0e22e5754d9a6f5e03829a8d0b9fb644"),
     ("materialize/uv_straighten.py", "_located", "96a64e569b158c621772de71ce188ba7e3c1692432f29bb5df139169b877b41d"),
-    ("materialize/uv_straighten.py", "_exact", "601533c9cda9af94250eed457f2c24a3d12d5a43a90b052c12b171a639809864"),
-    ("materialize/uv_straighten.py", "_emitted_measures", "e02ae8966e13cd74f7f3e485e5aea26023a6173a3304c35bd7c538aa16a9bc00"),
+    ("materialize/uv_straighten.py", "_exact", "737a6d0000352c5316efd3d93280fbf5c3ec09836f6287a441ff2acbcddd950a"),
+    ("materialize/uv_straighten.py", "_emitted_measures", "c006e05ed9bf432bcc157d3d419ad00b04eabde718a497bfbc854fc1e1bde42c"),
     ("materialize/uv_unfold.py", "polyfill", "e6173355efdd599d67eed71dab645def792d92ac03fe257b07b664b079449643"),
     ("materialize/uv_unfold.py", "_cross", "b7b975803f21555c697156fa20bf735df7c8939256489f84d5360c84c5cb145c"),
     ("materialize/uv_unfold.py", "_sign", "0f80227ecc3b93af1b9f11136d745c0a32edee12d865eccaed94076ccca4a9fb"),
     ("materialize/uv_unfold.py", "_doubled_area", "0850bb6fafda6d7bdd300956199963a4758aed0381b9d8b11d96fe4327ea1db6"),
     # `fact_slopes.rs` (FACT_SLOPES_NATIVE_V1): the pure part of `_fact_slopes` after its roots (`_fact_floats` and `_float` are above; `exact_sqrt_sum.py` is pinned whole)
-    ("materialize/parametric.py", "_fact_slopes_of", "501921e203b11155ed1ebe30f9a0ca2bd796a3334da5fb93cfe0c4ab13f8aea6"),
+    ("materialize/parametric.py", "_fact_slopes_of", "18a8faaa8003a2f24a80388fa1b612b9afc89bf797f9ebf55a54fbbedf3605a6"),
 )
 
 #: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.

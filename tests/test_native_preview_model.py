@@ -39,7 +39,7 @@ needs_native = pytest.mark.skipif(
 ORACLE = (
     "python_model", "_domain_reason", "_partner_state", "_normal_sources", "_display_reach", "_trusted_reach", "_weld_conflicts", "_entries_of", "_scatter_last", "_vertex_windows",
 )
-ORACLE_DIGEST = "6f83e661fdc4ea077a59693b097e268c85d0381497c0bd77505696bd74ddfc11"
+ORACLE_DIGEST = "eec66340a8d0936d559a132c1b57be64fa96a17cb3c63ba4fcfae810bdb7a54a"
 
 
 _PIN: list = []

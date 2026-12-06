@@ -55,7 +55,7 @@ ORACLE = (
     (structure_module, ("StructureSignatureV1", "_ring", "_chain_edges", "_part_digest", "batch_structure")),
     (readers_module, ("_oracle", "batch_readers")),
 )
-ORACLE_DIGEST = "75993dcd502aac8680745feb856b3bf92dd3d421a30494a6f0c9777157be20e0"
+ORACLE_DIGEST = "c6884fc6a3f153fe99929a411edf463523809abef95f265d0eb35acd9057c3e0"
 
 
 _PIN: list = []

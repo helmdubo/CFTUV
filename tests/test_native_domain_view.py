@@ -45,7 +45,7 @@ ORACLE = (
     (weld_module, ("boundary_chain_names",)),
     (codec, ("encode_view", "_encode", "_float_rows", "_index_rows", "_pack")),
 )
-ORACLE_DIGEST = "e781823efeb746c6c19f3bce8bc2477c7a0b7019344182f37baccf2c3ecd3fa4"
+ORACLE_DIGEST = "9bcfbf6c9d48090a686285bc87f0be7bda0a8f9f74456096ddfdba7a983b364c"
 
 
 _PIN: list = []

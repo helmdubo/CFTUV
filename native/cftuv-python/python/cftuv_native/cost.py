@@ -374,12 +374,12 @@ def serialize_public_methods(cls):
 #: TEMPLATE_RECORD_NATIVE_V1: the functions the recorder of `cftuv-core/src/coverage_template.rs` mirrors, in files the coverage pin does not hold whole
 #: (`coverage_template.py` carries the glue of the native recorder too, `_cpython311.py` is the clip pin's), by the sha256 of their source (CRLF as LF).
 TEMPLATE_RECORD_FUNCTIONS = (
-    ("wavefront.coverage_template", "build_template", "e0130459e80b61e9fa21d7bd9524e7b2a15a42fadc56e650f77734796d83097a"),
+    ("wavefront.coverage_template", "build_template", "376595ee97760a10e12c93e856d0a4b1f2fa8e6d27b68ba2ea7ccd6def0090cb"),
     ("wavefront.coverage_template", "_face_template", "2b44afa7eff434e809170b8a0625ff9de64709da112ba03743a117e1ad904afe"),
-    ("wavefront.coverage_template", "_approximate", "897e175b86987625b505a84d44eefc0380d83a3066bf1ca7a4832fdd3a0bbd15"),
-    ("wavefront.coverage_template", "_arrival_limits", "a135212f36839947ce8e3ebb892609c543d173672b530ec994f7a941ddcc8e4f"),
-    ("wavefront.coverage_template", "_points_of", "54468cd8a5149deef8e98355662076889b0810358f9a47484666085c6f6951dc"),
-    ("wavefront.coverage_template", "CutPointV1.at", "78926f45f5da3c198fcf24caae80e0650d943757a66bfafce4c5490399dd6c3e"),
+    ("wavefront.coverage_template", "_approximate", "6b2b36da7be5e681e24e51d8bfb6aa13fa247caef2bca4ce5de7d6d453c2ae14"),
+    ("wavefront.coverage_template", "_arrival_limits", "d0b5459970b8d0cd8cedf04dbffb0a04d356079d5390670520d134bfce710f00"),
+    ("wavefront.coverage_template", "_points_of", "6818d77a754749275d9b4ab2ccc2b84a4b7ce4895b6419a1a54f99ad0d447989"),
+    ("wavefront.coverage_template", "CutPointV1.at", "7f155149d9596cebdfdff077f37e24b67cfecadc6de46677307fbf06f0171368"),
     ("_cpython311", "left_fold_sum", "a7ddd6394937db5d0402808d2513b85b6008b509ff8afc8870dbf357401e5754"),
 )
 _TEMPLATE_ORACLE: list = []
@@ -389,8 +389,8 @@ _TEMPLATE_ORACLE: list = []
 #: `reference/support_directions_native.py` change for other reasons, and `reference/metric.py`, `reference/boundary_native.py` and `reference/native_exact.py`
 #: are pinned for the angular and effective-alpha operations, whose pins the resolver does not read.
 RESOLVE_ALPHAS_FUNCTIONS = (
-    ("reference.boundary", "resolve_component_alphas", "322a8e99d5c6437323b2fd573776624bf7373bb8254294486b6a51c58ab3da4e"),
-    ("reference.boundary", "_continuous_support_intervals", "f18f56b3722c6d9ee271f7fd519aa965c18a0739c5fd46ec1de9f54a9154251f"),
+    ("reference.boundary", "resolve_component_alphas", "86fa3bb289e5d01114cfb56560450d023f1f27475c3dee933ec2d0a151e2409c"),
+    ("reference.boundary", "_continuous_support_intervals", "85951db3d728040d426212ad01118d49dbc664aca433695cf76bfa25e15cb0a6"),
     ("reference.boundary", "_not_above", "c481afbaee72e44d4abe27eb3712b162ffe82e844a0d121b23db667f8ccab6c4"),
     ("reference.boundary", "_sign_traced", "1414df6c5e0b72034b8352937ebdc49ef83cf8df8bf17671414ce6a77e1af9d6"),
     ("reference.boundary", "_contacts_bounded", "01360aa6e768f7e611a957aada7ccd0f412150cd552729da4f3d5acea0dd5c5f"),
@@ -399,13 +399,13 @@ RESOLVE_ALPHAS_FUNCTIONS = (
     ("reference.boundary", "_blocking_of", "bc265db78178997f6bdd427762c909f466a506438772dc671c1829918d6090ff"),
     ("reference.boundary", "_source_length", "806036a62dc945c7dd3b2f39f0405235b7dd80c9682fe7a20f9fc7a3fe66f6f5"),
     ("reference.boundary", "_length_of", "622cad07806504042bda468b58344881807b805c81d5b04cfecf156f0847b2fd"),
-    ("reference.alpha_bounds", "", "0fa9c736b2508068944e528a66afd17462f58c4c520114ef4753df494d82eee4"),
-    ("materialize.step", "_contact_window", "398a41ed2d4aea44d69e1255730467278a928cb1ecf29246e657d846d8eb3900"),
+    ("reference.alpha_bounds", "", "4dc999102b4f5726816ebcfeec374e254309ee8c872a5722a416f51c50cd1359"),
+    ("materialize.step", "_contact_window", "e89c17589af61e9de741de16f6198d07c0a3ce74a50cb415b96f5ac0fa295377"),
     ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
-    ("reference.support_directions_native", "_project_unit", "0adc34ba4b4030fdb6e462f198cb0065967b42fe3b7857ad13e8091fdf29d2bc"),
-    ("reference.support_directions_native", "_project", "585bd45793ae50ec1e57e581d3655207781a2d9e927ec83d6ba68a9464ee2c08"),
-    ("reference.boundary_native", "", "b9e08c19687e8853950a2b4db0d041a768a85c02685dd3a6a6ec0fc8dbe1e3cb"),
-    ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "51f22fc2390fb93848db926953debf32c285d26a3d0e05a4822090856babc9ca"),
+    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
+    ("reference.support_directions_native", "_project", "01df474a437b61e69502575c5fd02450078beca8d814dbb596ad0757b7a1ba7d"),
+    ("reference.boundary_native", "", "cbda8279fbaa32eeed3f841527cd8f13e4063a28367eef653da33eb6a16b0c27"),
+    ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "44464963909c62ecf5f657d17bd7da436cd0a2656c32a0280efd2e74ee99b0f4"),
     ("reference.metric", "_native_pair", "f27e1746b638d74e8a2e2835161641783ec7f9a6de926412ea70f3d86373a741"),
     ("reference.metric", "ExactPlanarMetric.covector_g_native", "79df8d1687bc1450906223769e91027e022e6fc54794e108011ba4ea2b5399e7"),
     ("reference.metric", "ExactPlanarMetric.length_g_native", "5e9d9f1b05eccddadaf937f449c6141c3a629084a826f4771f5c5bb23445602f"),
@@ -418,11 +418,11 @@ _RESOLVE_ALPHAS_ORACLE: list = []
 #: `support_directions_native.py`, `planar_types.py`, `_density_policy.py` and `density_legacy_laws_v1.py` are in no Rust-product pin.
 DENSITY_BINDINGS_FUNCTIONS = (
     ("reference.direction_binding", "verify_huber_density_direction_bindings", "3da158f002cfe768229df2976e98b7f99664ebfa533cb093b319c89f5b25266a"),
-    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "f2e72734e5e5bc63b2139bc855b373e9cd0a8cde5e3f7fe848da0ae32403cb1c"),
+    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "707012632b06763f71accb33f1b098664fa5e4b90cbbb6d41794fdb1478859f9"),
     ("reference.adaptive_density_fan", "certify_legacy_density_bindings_factor_free", "d6f6967d8c0030a81d264b8c1ef16c56d826d406e73e6948ba245e4e38993b8d"),
-    ("reference.adaptive_density_fan", "_legacy_density_certificate", "c9db5c24383f1b6db172df84eca9ada31b08b90f4de3db4f518dfb02161dc7ba"),
-    ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "cb1fc0324e00b4107b255fc9db9844ee1b592eaff2dad0ae331c1da2642c7f0e"),
-    ("reference.adaptive_density_fan", "_legacy_authority_budget", "29684805ed0596c3aa312dfa441e38d438e3410274e95d7bfcd0ee1e95e0d5d1"),
+    ("reference.adaptive_density_fan", "_legacy_density_certificate", "421c1d936f337988318dc2783cd560cb781a6e328202f9e70a983f66ca22e818"),
+    ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "8395dbb0e7382b2e16f4ebdf1cbbecb86a9edaac26e2eced4aca7caf6f5d810a"),
+    ("reference.adaptive_density_fan", "_legacy_authority_budget", "4aead98e4b8873e6ed8976d1d0b7b6db7da8df108ee432f359a1a417b93ebe3f"),
     ("reference.adaptive_density_fan", "_window_envelopes", "300d1296397124b162a8147a183c4fbd46245ad292f07421194e58a12ddbd258"),
     ("reference.adaptive_density_fan", "_covectors", "d5ccea800de11a66da4cf63a2d843413306b0d666112cd8ee3f57bfdb12e6acb"),
     ("reference.adaptive_density_fan", "_objective", "20b00e142d3947866ab054392909afb28c93f4dd91c9caba880bb2573a7c6661"),
@@ -431,31 +431,31 @@ DENSITY_BINDINGS_FUNCTIONS = (
     ("reference.adaptive_density_band", "window_neighbours", "58d0e64e676c328971e6027e279605fad41e66a510ccab244ec64970c90ee124"),
     ("reference.adaptive_density_band", "window_triple", "f7ba2d861947a8eb10fb8c84dd03003b92460caf82f3eed311de51e7bbd6f9df"),
     ("reference.density_controller_v1", "resolve_density_laws", "aba1d1ce4a829b18316458fe456760d8811474a83dc0a36afa5eda837ba32ce2"),
-    ("reference.density_legacy_laws_v1", "", "014b3d14496c224f4a6ce9f385c6eb2ed126e4eb2b620975457e46a518d6de90"),
-    ("reference.density_projective", "", "b611bc6aec25299f6db47a045126b887792d527ab921edb0d8aabe74ea0d783e"),
-    ("reference.density_residual", "", "2a757bfbe802d77ee2e922a9d7098e3431bf505c1ae7fc009bcaf729a8220874"),
-    ("reference.density_binding_values", "_density_decimal_envelope", "893982ff8678e11ec868b86e72f7f75032368903eb501d42c02b2db9c398ec9a"),
-    ("reference.density_sign", "_density_exact_sign", "a1c015b2174a2ea52d64ba5da192c761c038c79fe6473d02173f000d2b2d9489"),
-    ("reference.planar_types", "exact_quadratic_value", "9ea0ccabeeb6980fb493d8cae743478736f42e45cd58592cbab82ac08ac31bbb"),
-    ("_density_policy", "density_interval_enclosure", "5519dd23422381af20c656819240656c2c29de70dfd3fb1edfc1ad2e59f96a92"),
-    ("reference.angular_fan_native", "_project_fan", "a1a94ae2340762c21925a8a83b8c10480d3dc2169ddef4276f4006da59bd6b81"),
+    ("reference.density_legacy_laws_v1", "", "9fb233ecd1a2c0935ea3a74e3775c5212684cc09671f23ac839705d6c4b9c47d"),
+    ("reference.density_projective", "", "dee0a33af64cc02f782fd22b33b9907bdbeb2eeee046b892403d160cc2d103bc"),
+    ("reference.density_residual", "", "ac32cb187bfb0002880a481dc7479a3095e200fe150da490ba7bb806d4c80d9e"),
+    ("reference.density_binding_values", "_density_decimal_envelope", "d787534db0aa86fe094a1a4f5c0b417729481f169a93b12a0734faaedbb640d0"),
+    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
+    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
+    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
+    ("reference.angular_fan_native", "_project_fan", "93d42a1569ab5adc25be1ef1ad02b959a1fc4ae2da8980ac397de14097aecb4e"),
     ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
-    ("reference.support_directions_native", "_project_unit", "0adc34ba4b4030fdb6e462f198cb0065967b42fe3b7857ad13e8091fdf29d2bc"),
+    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
     # the rest of the call graph the reference check runs on a projected fan (traced on both corpora): the projection's reads, the
     # expressions every predicate takes, the residual's square, the work budget and the envelope record
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "f7a547fb3029892c50f7965ebb0d881d973d67aeb0888c8959be69162eb98414"),
-    ("reference.adaptive_density_band", "squared", "eccb1d521bf9b5cdbd0dd641fc2a829f27ce85c67e41d417b50b020f6bb88720"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("reference.adaptive_density_band", "squared", "fdf4f2550cf2e9ba91428123f7fbee7ba5806b9145f755f6b8cd2f7c8c378680"),
     ("reference.adaptive_density_fan", "_preparation_budget", "c3069f6119b12f0df3a20284ae887b38ae85855d0de0804672515c7f136adc90"),
-    ("reference.density_vectors", "_density_runtime_vector", "7a8f84f48878f20d3a949000a6c26f01c7ac592200b5d630e30c14079f2e2f7e"),
-    ("reference.density_vectors", "_DensityRuntimeVector", "f7f35019fe2d211f8c72ff1337af82e7ac26d1dfc9fa332bb58499ee79d328f2"),
+    ("reference.density_vectors", "_density_runtime_vector", "2bb2ac5fd5a9e6b7a5781629600d05acbd842aa6e5ddc62486050466c1de960d"),
+    ("reference.density_vectors", "_DensityRuntimeVector", "861abd388e791d5c0314de9e5047f91e7d0a7e36ce89f8a5cddfb5578dab2485"),
     ("reference.angular_fan_native", "ResidentFan.__len__", "63964479df725afa47ffa53e16ed542eb91823e1bc58b6f67f6896463a75902c"),
     ("reference.angular_fan_native", "ResidentFan.__iter__", "868883128cd9729def9c4cfb392ce7b54ba4dd9e3aac4623ff9861fc6deee52e"),
     ("reference.angular_fan_native", "ResidentFan.__getitem__", "8d6036be64eb72ce8cdd0d968b9b8ef71a570de53eabb5e8c638fd612c3f48f6"),
     ("reference.angular_fan_native", "ResidentFan.rays", "0f09f0fb7196710e4eccc4aace3d4fbb203b8bc0f6754eb2fec9bce9dfa23af5"),
-    ("reference.angular_fan_native", "ResidentFan.reply", "f139bbfab04045c112c7a3c842b6f85aba4a617ff869dae96d7f54334e00e622"),
-    ("reference.support_directions_native", "_rational", "b55a9f0ef0a062f7833f4fd27e0b700efc096f8e3a9612f5d1090cd4c5c16425"),
+    ("reference.angular_fan_native", "ResidentFan.reply", "ca1b08d1147b2ddf6f7b2a86f5db6e624590a58d6e6a64b195c34c1322428112"),
+    ("reference.support_directions_native", "_rational", "83801a321bb6c5f5f7faa088251bf833cd857aba1b6e5cbd131be1742952c874"),
     ("reference.density_binding_types", "DirectionBindingCertificateUnproven", "c6555852bec940e338a67b03d80266e6a2a34b5fde5014c1d164851c7f85f928"),
-    ("numeric", "CertifiedDecimalIntervalV1", "33aa03fbe3d37f76bc95018aea952c25ae981f4544b8bc5de2ecde171358e6d8"),
+    ("numeric", "CertifiedDecimalIntervalV1", "c20f57753bd0360e53ce86bc6c2704937f0363314fab68efad48cf363551c6f0"),
 )
 _DENSITY_BINDINGS_ORACLE: list = []
 
@@ -465,13 +465,13 @@ _DENSITY_BINDINGS_ORACLE: list = []
 #: (traced on both corpora) is the parse of the vectors' scalars (`ExactPlanarVector.expressions`, `ExactScalar.as_expr`), whose result the
 #: native check reads too (`density_turn_native` sends `metric.density_expressions`): an input of both, not a mirrored step.
 DENSITY_TURN_FUNCTIONS = (
-    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "cb7dbffedd9f468e6ad9a6c8a3adb9ead924b2f82a8869c044fd19b9fbb88230"),
+    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "395a5beca031b3971a236f1a20b75ea6610e8364312482e677d11ac4e71619d3"),
     ("reference.validation", "_validate_angle_certificates", "0879b8230cbc33855bd16ef2feaba5332b4d25ac389bd9205b9d0935a14e8af8"),
-    ("reference.validation", "_support_direction", "710860bf5b57be03a9b08ad87338e3b2282e7fcb5d5544987338e707bc2e6112"),
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "f7a547fb3029892c50f7965ebb0d881d973d67aeb0888c8959be69162eb98414"),
-    ("reference.density_sign", "_density_exact_sign", "a1c015b2174a2ea52d64ba5da192c761c038c79fe6473d02173f000d2b2d9489"),
-    ("reference.planar_types", "exact_quadratic_value", "9ea0ccabeeb6980fb493d8cae743478736f42e45cd58592cbab82ac08ac31bbb"),
-    ("_density_policy", "density_interval_enclosure", "5519dd23422381af20c656819240656c2c29de70dfd3fb1edfc1ad2e59f96a92"),
+    ("reference.validation", "_support_direction", "3d995b6f38c84cb10714517804f48aa171505dad50c0682313b3b8c005b3366c"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
+    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
+    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
 )
 _DENSITY_TURN_ORACLE: list = []
 

@@ -48,7 +48,7 @@ TABLE_NAMES = ("node_vertex_ids", "joins", "frame_of_run")
 #: `(file, function, sha256 of its source)`: the functions of files too shared to pin whole (`stations.py`) that the Rust code mirrors. `native_status` does not see them; the binding does.
 SHAPE_FUNCTIONS = (
     ("materialize/stations.py", "station_of", "68900847571a0606cf294d4af465d36fdc8d16185e1e1bc75d8e372423fdf7b3"),
-    ("materialize/stations.py", "transverse_root", "023bd18fb6d90b2b3a361a98622bdbd7db96318b1e70de47bc64854286bb601f"),
+    ("materialize/stations.py", "transverse_root", "4a670747ee0392626a286095ded34acb97738170fa457a117ade548a64c846a1"),
     ("materialize/stations.py", "transverse_of", "84452717ce01ee19774ae8c2048e0311bd1b653eb200bb2870efc8ea8d24a7d3"),
     ("materialize/stations.py", "ChainStationTableV1.join_station", "74ac842508c9c1bd457472e3bd81356201a599d7fb1b48b00a5b2d920fb95e59"),
     ("materialize/stations.py", "ChainStationTableV1.cut_join_station", "3f945e2850f612b9990cc76a1fa698b1712c2ac8213e599d04af72d76f0fcc17"),

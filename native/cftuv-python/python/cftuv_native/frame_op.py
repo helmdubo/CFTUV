@@ -37,7 +37,7 @@ DECIMAL_DIGITS = 28
 #: `(file, qualified name, sha256 of the source text with CRLF turned into LF)` of the functions the Rust code mirrors that live in files the pin does not hold whole.
 #: Regenerate by `python -m cftuv_native.frame_op` after a deliberate catch-up.
 SHAPE_FUNCTIONS = (
-    ("contracts/metric.py", "ExactRationalV1.__post_init__", "53b322b23ae618f3ebd55152a0096f8cf683d5d5422d792ec3847dd2f7d80cc5"),
+    ("contracts/metric.py", "ExactRationalV1.__post_init__", "a6b2e82393e4e116bc0cccff61532d040211882d9a7ee011c78878e1861108d9"),
     ("contracts/metric.py", "GridScaleTrialV1.__post_init__", "08ec21bf55ddf9d34de9739a20a6e6cfce9de7ea7782a6096e4178daa9c2d662"),
     ("contracts/metric.py", "IntegerGridCertificateV1.__post_init__", "7e96195e133a2593070ac31369ef1c6277c8d72865c82a7bd5d3cf53396dbf96"),
     ("contracts/metric.py", "IntegerGridCertificateV1._check_trials", "778e60f2324201504cfeccd5cc10c6b24fbe7d190083fc111adff489efc787d0"),
@@ -46,10 +46,10 @@ SHAPE_FUNCTIONS = (
     ("contracts/metric.py", "ExactSourcePlaneCertificateV1.__post_init__", "042b8a92141f012be512cce01062a0e4b0bf680b6c6c94c2a6ee7dfb15dcc59f"),
     ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "556571f72d672ac9d2df3f092127579e62326d7b81d790e971115528cfb65750"),
     ("ids.py", "OpaqueId.__post_init__", "e0f93f57af960b5533329678d2d2b0c2009e19689bd50ab4c013fe911c823bc3"),
-    ("reference/angle_measure.py", "angular_fraction_of_pi", "a077b68d5c1505c3ffbbec9145778c2a5d1ae94ac52e5cb59b04151fa3974a7e"),
-    ("reference/angle_measure.py", "rational_intervals_over_pi", "7d2f0a55afea31997226cf99c7a7aa161de1ba957785aca29d733905cfdb4089"),
-    ("reference/angle_measure.py", "_rational_interval", "1105ee223acf31d05016350b1fa646e0d788c114176ded4aee4db8a36121ee11"),
-    ("reference/angle_measure.py", "_scaled", "dab8b7a65d4611ec648db027b5e887ab25e751ab10569f7df190c374394cb44e"),
+    ("reference/angle_measure.py", "angular_fraction_of_pi", "581bacc7d5bb19f0d8a3823c63ba04c30c0ff283aa8d7147752f38be7ffd7e22"),
+    ("reference/angle_measure.py", "rational_intervals_over_pi", "d32c18dcfc4721310f66a664f6b06596046e72c7125174978353eb32e2654087"),
+    ("reference/angle_measure.py", "_rational_interval", "38768d5efb203f1c2b10e0e95726ac14b01550d04e4ce82157fe0345dad8343c"),
+    ("reference/angle_measure.py", "_scaled", "1ad095751f2a0ef506e452d5a02c7f435afb00af3a214d9f5b7039499bf94202"),
 )
 
 #: The classes the extension reads and builds, by module: `{module: names}`; the dictionary handed to `FrameOp` maps each name to the live class.
