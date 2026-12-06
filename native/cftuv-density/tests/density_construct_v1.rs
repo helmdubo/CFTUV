@@ -413,3 +413,59 @@ fn closed_gram_unit_basis_principal_ray_consumer_and_old_reader() {
         Err(ConstructErrorV1::InvalidOrientation)
     ));
 }
+
+/// DENSITY_NUMERIC_ROOTS_V1 and DENSITY_DOT_ROWS_V1: a number asked again is the node it was, with its value, and a dot made from the
+/// cached rows `M·right` is the node of the full dot; a fresh arena asked the same numbers in reverse and the full dots exports the
+/// same literals.
+#[test]
+fn numbers_asked_again_and_dots_from_cached_rows_are_the_nodes_made_afresh() {
+    let values = [(1, 1), (2, 1), (-3, 4), (5, 7), (0, 1), (12, 5), (3, 1), (1, 2)];
+    let build = |graph: &mut Expressions, reverse: bool, cached: bool| {
+        let mut c = ConstructorV1::new(graph);
+        let mut order: Vec<_> = values.to_vec();
+        if reverse {
+            order.reverse();
+        }
+        let mut numbers = std::collections::BTreeMap::new();
+        for &(n, d) in &order {
+            let value = q(&mut c, n, d);
+            let again = q(&mut c, n, d);
+            assert_eq!(value.interned_identity(), again.interned_identity(), "{n}/{d} asked again");
+            assert_eq!(c.numeric_value(&again).unwrap(), c.numeric_value(&value).unwrap());
+            if n > 0 {
+                let root = c.sqrt(&value).unwrap();
+                let root_again = c.sqrt(&again).unwrap();
+                assert_eq!(root.interned_identity(), root_again.interned_identity());
+                numbers.insert((n, d, true), root);
+            }
+            numbers.insert((n, d, false), value);
+        }
+        let n = |key: (i64, u64, bool)| numbers[&key].clone();
+        let one = c.rational(&Rational::integer(IBig::ONE)).unwrap();
+        let opaque_cos = c.raw_cos(&one).unwrap();
+        let opaque_sin = c.raw_sin(&one).unwrap();
+        let matrix = [[n((5, 7, false)), n((-3, 4, false))], [n((-3, 4, false)), n((12, 5, false))]];
+        let rights = [[n((2, 1, true)), n((1, 2, false))], [opaque_sin.clone(), n((3, 1, true))], [n((1, 1, false)), n((0, 1, false))]];
+        let lefts = [[n((1, 2, true)), n((12, 5, true))], [opaque_cos.clone(), n((5, 7, true))], [n((-3, 4, false)), opaque_sin]];
+        let mut literals = vec![];
+        for right in &rights {
+            let mut rows = None;
+            for left in &lefts {
+                let (value, made) = dot_with_rows(&mut c, &matrix, left, right, rows.as_ref()).unwrap();
+                let full = dot(&mut c, &matrix, left, right).unwrap();
+                assert_eq!(value.interned_identity(), full.interned_identity());
+                if cached {
+                    rows = Some(made);
+                }
+                literals.push(c.export_raw(&value).unwrap());
+            }
+        }
+        let numbers: Vec<_> = numbers.values().map(|value| c.export_raw(value).unwrap()).collect();
+        (numbers, literals)
+    };
+    let mut first = Expressions::new();
+    let mut second = Expressions::new();
+    let carried = build(&mut first, false, true);
+    let fresh = build(&mut second, true, false);
+    assert_eq!(carried, fresh);
+}
