@@ -182,6 +182,8 @@ __all__ = (
     "graph_unpack",
     "graph_facts",
     "snapshot_pack",
+    "content_key_digest",
+    "CONTENT_KEY_NATIVE_SCHEMA",
     "GRAPH_FACTS_SCHEMA",
     "snapshot_check",
     "snapshot_check_raw_layouts",
@@ -666,6 +668,29 @@ def snapshot_pack(value) -> bytes:
     if GRAPH_FACTS_SCHEMA != 1:
         raise NativePortUnsupported(f"snapshot_pack: this wheel's graph_facts schema is {GRAPH_FACTS_SCHEMA}, the host reads schema 1 (SNAPSHOT_HANDLE_V1)")
     return graph_pack(value)
+
+
+#: CONTENT_KEY_NATIVE_V1: `content_key_digest` writes the content key of a domain (`content_key.rs`); 0 - the wheel predates it.
+CONTENT_KEY_NATIVE_SCHEMA = getattr(_core, "CONTENT_KEY_NATIVE_SCHEMA", 0)
+
+
+def content_key_digest(head, named, revision: str, patches: dict, fields) -> str:
+    """CONTENT_KEY_NATIVE_V1: sha256 hex of `"\\x1e".join([*head, *(prefix + _Encoder(revision, patches).encode(value) for prefix, value in named)])` (`content_key.rs`).
+
+    The oracle is the host's `envelope_content_key._Encoder` (its source is pinned by `tests/test_native_content_key.py`); `fields(class)` is the host's own
+    field names of a dataclass. A wheel without the writer and a value the writer does not carry exactly (a class the oracle refuses, a patch number
+    outside the domain) are `NativePortUnsupported` with the reason: the host writes the key with its encoder, which answers or refuses as it always did.
+    """
+
+    if CONTENT_KEY_NATIVE_SCHEMA != 1:
+        raise NativePortUnsupported(f"content_key_digest: this wheel's schema is {CONTENT_KEY_NATIVE_SCHEMA}, the host writes schema 1 (CONTENT_KEY_NATIVE_V1)")
+    from enum import Enum
+    from fractions import Fraction
+
+    done, answer = _core.content_key_digest(list(head), named, revision, patches, Fraction, Enum, fields)
+    if not done:
+        raise NativePortUnsupported(f"content_key_digest: {answer}")
+    return answer
 
 
 def warm_snapshot_check() -> bool:

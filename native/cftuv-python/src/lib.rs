@@ -21,6 +21,7 @@ mod effective_alpha;
 mod event_table;
 mod embedding;
 mod frame;
+mod content_key;
 mod graph_facts;
 mod graph_pack;
 mod assemble_hot;
@@ -1240,6 +1241,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(graph_pack::graph_unpack, module)?)?;
     module.add_function(wrap_pyfunction!(graph_facts::graph_facts, module)?)?;
     module.add("GRAPH_FACTS_SCHEMA", graph_facts::GRAPH_FACTS_SCHEMA)?;
+    module.add_function(wrap_pyfunction!(content_key::content_key_digest, module)?)?;
+    module.add("CONTENT_KEY_NATIVE_SCHEMA", content_key::CONTENT_KEY_NATIVE_SCHEMA)?;
     module.add_function(wrap_pyfunction!(unfold::unfold_u, module)?)?;
     module.add_function(wrap_pyfunction!(unfold::unfold_constants, module)?)?;
     Ok(())

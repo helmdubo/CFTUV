@@ -1773,7 +1773,7 @@ def mesh_assembly_compute(operation: str, *arguments) -> tuple:
 
 
 def graph_pack_compute(operation: str, *arguments) -> tuple:
-    """`(посчитал ли порт, ответ, откаты)`: упаковка графа объектов `cftuv_native.<operation>` (`graph_pack`, `graph_unpack`; COMMIT_BATCH_PACK_V1) - батч домена, который воркер шлёт на COMMIT.
+    """`(посчитал ли порт, ответ, откаты)`: упаковка графа объектов `cftuv_native.<operation>` (`graph_pack`, `graph_unpack`; COMMIT_BATCH_PACK_V1) - батч домена, который воркер шлёт на COMMIT; его семья: снапшот байтами и его факты (`snapshot_pack`, `graph_facts`; SNAPSHOT_HANDLE_V1) и ключ содержимого (`content_key_digest`; CONTENT_KEY_NATIVE_V1).
 
     Эталон - pickle: `False` значит, что откат назван и записан в `откаты` (расширения или операции нет, порт отказал граф по имени), и вызывающий пиклит (распаковывает эталоном формата) сам.
     """

@@ -57,6 +57,13 @@
 Тип, которого кодировщик не знает, — `ContentKeyUnsupported`: домен тогда просто не адресуется по
 содержимому и считается как раньше, а ключ с молча пропущенным значением не получается никогда.
 
+ЗАПИСЬ ПОРТОМ (CONTENT_KEY_NATIVE_V1). Записи значений и sha256 ключа пишет Rust (`cftuv_native.content_key_digest`, `content_key.rs`) - тот же
+текст байт в байт, что `_Encoder` (эталон; тест сверяет оба на входах корпуса и закрепляет исходник кодировщика): ключ главного потока, который на
+кнопке делит GIL с потоками ответов пула, стоит вдвое меньше. Порт пишет, когда бэкенд ключа `NATIVE` и заказ `CFTUV_CONTENT_KEY` не `PYTHON`; иначе
+и после отказа порта ключ пишет `_Encoder`, как раньше, - с тем же ответом либо тем же `ContentKeyUnsupported`. Порт отказывает и там, где отказывает
+кодировщик (класс вне таблицы, номер патча вне домена): тогда это отказ кодировщика (`COUNTS["refused"]`). Колесо без порта и отказ порта на значении,
+которое кодировщик пишет (номер патча шире 64 бит), названы (`FALLBACKS`, строка консоли раз на причину). Счёт процесса - `COUNTS`.
+
 Модуль не знает ни Blender, ни `mathutils`: вход воркера — числа и кортежи.
 """
 
@@ -83,6 +90,14 @@ _PATCH_MAP_FIELD = "nodes"
 _SOURCE_REVISION = "SourceRevision"
 _REVISION_RECORD = "\x00SRC;"
 _PLAIN, _PATCH, _PATCH_MAP = 0, 1, 2
+
+
+#: Заказ записи ключа (`NATIVE` | `PYTHON`); неизвестное имя - `ValueError`.
+CONTENT_KEY_ENVIRONMENT = "CFTUV_CONTENT_KEY"
+#: Счёт процесса: ключей записал порт, ключей записал `_Encoder` (по заказу либо после отказа порта), отказов кодировщика там, где отказал и порт.
+COUNTS = {"native": 0, "python": 0, "refused": 0}
+#: `{(исход, операция): [число, текст первой причины]}` откатов порта за процесс.
+FALLBACKS: dict = {}
 
 
 class ContentKeyUnsupported(TypeError):
@@ -419,6 +434,47 @@ def _normalized_budget(budget):
     return None if budget == policy.DEFAULT_ENVELOPE_STRETCH_BUDGET else budget
 
 
+def _native_ordered(backend) -> bool:
+    text = os.environ.get(CONTENT_KEY_ENVIRONMENT, "").strip().upper() or "NATIVE"
+    if text not in ("NATIVE", "PYTHON"):
+        raise ValueError(f"unknown {CONTENT_KEY_ENVIRONMENT} {text!r}: expected NATIVE or PYTHON")
+    return text == "NATIVE" and getattr(backend, "value", backend) == "NATIVE"
+
+
+def _key_digest(encoder, head: list, named: list, backend) -> str:
+    """sha256 текста ключа `"\x1e".join([*head, *(prefix + encoder.encode(value) for prefix, value in named)])`: порт (CONTENT_KEY_NATIVE_V1) либо `_Encoder`."""
+
+    fallbacks = {}
+    if _native_ordered(backend):
+        from cftuv_envelope.backend import graph_pack_compute
+
+        done, answer, fallbacks = graph_pack_compute("content_key_digest", head, named, encoder.revision, encoder.patches, _fields)
+        if done:
+            COUNTS["native"] += 1
+            return answer
+    try:
+        parts = [*head, *(prefix + encoder.encode(value) for prefix, value in named)]
+    except ContentKeyUnsupported:
+        if fallbacks and all(getattr(key[0], "value", key[0]) == "NATIVE_PORT_UNSUPPORTED" for key in fallbacks):
+            COUNTS["refused"] += 1  # порт отказал там, где отказывает кодировщик: это его отказ, а не откат порта
+            raise
+        _record(fallbacks)
+        raise
+    _record(fallbacks)
+    COUNTS["python"] += 1
+    return hashlib.sha256("\x1e".join(parts).encode("utf-8")).hexdigest()
+
+
+def _record(fallbacks: dict) -> None:
+    for key, (count, detail) in fallbacks.items():
+        slot = FALLBACKS.get(key)
+        if slot is None:
+            FALLBACKS[key] = [count, detail]
+            print(f"[CFTUV][Production] CONTENT KEY: {key[1]} by python ({key[0]}: {detail})")
+        else:
+            slot[0] += count
+
+
 def domain_content_key(export, selected_edge_ids, band_key=None, backend=DEFAULT_KERNEL_BACKEND, skeleton_backend=None, embedding_backend=None, memo=None, *, density_backend=None) -> str:
     """Ключ содержимого домена: sha256 от входа воркера без ревизии, выделения домена и политик.
 
@@ -432,10 +488,28 @@ def domain_content_key(export, selected_edge_ids, band_key=None, backend=DEFAULT
     доменов); ключ от него не зависит ни в одном байте (тест сверяет его с кодировщиком без памяти и с прежним), `None` - без памяти.
     """
 
+    encoder = _Encoder(export.source_revision_value, _patch_ranks(export), memo)
+    head = [CONTENT_KEY_SCHEMA, _policy_text(encoder, backend, skeleton_backend, embedding_backend, density_backend)]
+    try:
+        named = _named_values(export, selected_edge_ids, band_key)
+    except Exception:
+        _named_values(export, selected_edge_ids, band_key, encoder)  # порядок эталона: поле, которое кодировщик отказывает, отказано раньше следующих чтений
+        raise
+    return _key_digest(encoder, head, named, backend)
+
+
+def _named_values(export, selected_edge_ids, band_key, encoder=None) -> list:
+    """`[(префикс, значение)]` ключа в порядке эталона; с `encoder` каждое значение кодируется сразу, как прочитано (тот же отказ, что прежде)."""
+
     from .envelope_request_policy import normalize_envelope_fan_density
 
-    encoder = _Encoder(export.source_revision_value, _patch_ranks(export), memo)
-    parts = [CONTENT_KEY_SCHEMA, _policy_text(encoder, backend, skeleton_backend, embedding_backend, density_backend)]
+    named = []
+
+    def put(prefix, value):
+        if encoder is not None:
+            encoder.encode(value)
+        named.append((prefix, value))
+
     for name in _fields(type(export)):
         if name in EXCLUDED_FIELDS:
             continue
@@ -449,14 +523,11 @@ def domain_content_key(export, selected_edge_ids, band_key=None, backend=DEFAULT
                 raise ContentKeyUnsupported(f"density is not canonical: {exc}") from exc
         elif name == "developable_stretch_budget":
             value = _normalized_budget(value)
-        parts.append(f"{name}={encoder.encode(value)}")
-    parts.append(
-        "policy="
-        + encoder.encode(_request_policy_signature(export.density, export.developable_stretch_budget))
-    )
-    parts.append("selected=" + encoder.encode(tuple(sorted(int(item) for item in selected_edge_ids))))
-    parts.append("band=" + encoder.encode(band_key))
-    return hashlib.sha256("\x1e".join(parts).encode("utf-8")).hexdigest()
+        put(f"{name}=", value)
+    put("policy=", _request_policy_signature(export.density, export.developable_stretch_budget))
+    put("selected=", tuple(sorted(int(item) for item in selected_edge_ids)))
+    put("band=", band_key)
+    return named
 
 
 def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None) -> tuple:
@@ -472,8 +543,11 @@ def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law:
 
 
 __all__ = (
+    "CONTENT_KEY_ENVIRONMENT",
     "CONTENT_KEY_SCHEMA",
+    "COUNTS",
     "ContentKeyUnsupported",
+    "FALLBACKS",
     "EXCLUDED_FIELDS",
     "code_identity",
     "domain_content_key",
