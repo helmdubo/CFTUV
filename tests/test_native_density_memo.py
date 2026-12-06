@@ -1,5 +1,6 @@
 """Живой закрытый memo boundary: Python/Rust receipts и ordered Density work."""
 from dataclasses import replace
+import enum
 from fractions import Fraction
 import importlib
 import os
@@ -191,6 +192,115 @@ def test_empty_batch_has_empty_delta_and_public_pinned_call_is_available(native)
     assert answer == memo.DensityMemoBatchResultV1((),memo.DensityAttemptMemoSnapshotV1())
     assert 'density' in native.pin.OPERATION_FILES
     assert native.density_compute_with_memo(batch,memo.DensityAttemptMemoSnapshotV1()) == answer
+
+
+def test_an_empty_batch_with_an_empty_memo_is_answered_by_the_shim_as_the_core_answers_it(native):
+    """DENSITY_EMPTY_BATCH_SETTLED_V1: no specs and no memo entries - the shim answers without the core (no decode, no snapshot check, no
+    report check), and the answer is the core's own and the reference's; any other batch still goes to the core."""
+
+    batch = replace(_batch((_raw(),)), specs=())
+    empty = memo.DensityAttemptMemoSnapshotV1()
+    calls = []
+
+    def core(*args):
+        calls.append(args)
+        return native._core.density_compute_with_memo(*args)
+
+    settled = native.density_op.density_compute_with_memo(core, batch, empty, candidate=True)
+    assert calls == []
+    assert settled == evaluate_raw_density_batch_with_memo(batch, empty) == memo.DensityMemoBatchResultV1((), empty)
+    report, delta = native._core.density_compute_with_memo(batch, empty, Fraction)
+    assert delta == empty and native.density_op._validate_report(batch, report) == settled.results
+    # a memo with entries, or a batch with specs, is the core's to answer
+    cold = native.density_op.density_compute_with_memo(core, _batch((_raw(),), search=1), empty, candidate=True)
+    assert len(calls) == 1 and cold.delta.entries
+    warm = native.density_op.density_compute_with_memo(core, replace(batch, canon_ids=_batch((_raw(),), search=1).canon_ids), cold.delta, candidate=True)
+    assert len(calls) == 2 and warm == memo.DensityMemoBatchResultV1((), empty)
+
+
+class _Text(str):
+    pass
+
+
+class _Tuple(tuple):
+    pass
+
+
+class _Law(str, enum.Enum):
+    NARROW = 'NARROW_ROTATION_BAND'
+
+
+def _empty_batches():
+    """Empty batches with empty memos at the edge of the core's decoder (the PREPARE-5 review's H1): `(label, batch, memo, the core answers)`."""
+
+    from cftuv_envelope.reference.density_construct_v1 import ExpandLimitsV1
+
+    batch = replace(_batch((_raw(),)), specs=())
+    limits, expand, canon = batch.limits, batch.limits.finite_expand, batch.canon_ids
+    empty = memo.DensityAttemptMemoSnapshotV1()
+    usize = 2 * sys.maxsize + 1
+
+    def expanded(**caps):
+        return replace(batch, limits=replace(limits, finite_expand=replace(expand, **caps)))
+
+    def forced(record, **values):
+        record = replace(record)
+        for name, value in values.items():
+            object.__setattr__(record, name, value)
+        return record
+
+    class _Expand(ExpandLimitsV1):
+        __slots__ = ()
+
+    yield 'plain', batch, empty, True
+    yield 'box cap at usize', replace(batch, limits=replace(limits, box_cap=usize)), empty, True
+    yield 'term cap at usize', expanded(max_terms=usize), empty, True
+    yield 'polynomial cap at u32', expanded(max_polynomial_exponent=2**32 - 1), empty, True
+    yield 'box cap beyond usize', replace(batch, limits=replace(limits, box_cap=2**70)), empty, False
+    yield 'term cap beyond usize', expanded(max_terms=2**70), empty, False
+    yield 'power bits beyond usize', expanded(max_rational_power_bits=usize + 1), empty, False
+    yield 'polynomial cap beyond u32', expanded(max_polynomial_exponent=2**32), empty, False
+    yield 'polynomial cap far beyond u32', expanded(max_polynomial_exponent=2**40), empty, False
+    yield 'window law a str subclass', replace(batch, window_law=_Text('NARROW_ROTATION_BAND')), empty, False
+    yield 'window law a str enum member', replace(batch, window_law=_Law.NARROW), empty, False
+    yield 'canon field a str subclass', replace(batch, canon_ids=replace(canon, construction=_Text(canon.construction))), empty, False
+    yield 'expansion profile a subclass', replace(batch, limits=replace(limits, finite_expand=_Expand(4096, 16, 65536))), empty, False
+    yield 'a negative cap', replace(batch, limits=forced(limits, search_cap=-1)), empty, False
+    yield 'a bool cap', replace(batch, limits=forced(limits, box_cap=True)), empty, False
+    yield 'specs an empty tuple subclass', forced(batch, specs=_Tuple()), empty, False
+    yield 'entries an empty tuple subclass', batch, forced(empty, entries=_Tuple()), False
+
+
+def _outcome(call):
+    try:
+        return ('answer', call())
+    except Exception as error:  # noqa: BLE001 - the outcome is compared, not handled
+        return ('raises', type(error), str(error))
+
+
+@pytest.mark.parametrize('label,batch,snapshot,answered', list(_empty_batches()), ids=[case[0] for case in _empty_batches()])
+def test_the_empty_batch_shortcut_answers_exactly_where_the_core_answers(native, monkeypatch, label, batch, snapshot, answered):
+    """DENSITY_EMPTY_BATCH_SETTLED_V1 (review H1): the shim answers an empty batch itself only where the core's decoder takes it (exact
+    records, `str` and `tuple`, caps within `usize`/`u32`); at the edge the core answers empty, beyond it the core raises, and the shim's
+    outcome is the outcome of the path without the shortcut."""
+
+    bare = _outcome(lambda: native._core.density_compute_with_memo(batch, snapshot, Fraction))
+    assert (bare[0] == 'answer') is answered, bare
+    assert native.density_op._core_answers_empty(batch, snapshot) is answered
+    calls = []
+
+    def core(*args):
+        calls.append(args)
+        return native._core.density_compute_with_memo(*args)
+
+    shim = _outcome(lambda: native.density_op.density_compute_with_memo(core, batch, snapshot, candidate=True))
+    assert (shim[0] == 'answer') is answered, shim
+    if answered:
+        assert calls == [], 'the shortcut answered without the core'
+    monkeypatch.setattr(native.density_op, '_core_answers_empty', lambda *_: False)
+    assert shim == _outcome(lambda: native.density_op.density_compute_with_memo(core, batch, snapshot, candidate=True))
+    if answered:
+        assert shim == ('answer', memo.DensityMemoBatchResultV1((), memo.DensityAttemptMemoSnapshotV1()))
 
 
 def test_named_failure_preserves_success_delta_and_stops_at_failed_spec(native):

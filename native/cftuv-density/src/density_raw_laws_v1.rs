@@ -74,6 +74,10 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
     pub fn registry(&self) -> crate::density_angle_value_v1::AngleValueRegistryV1 {
         self.values.clone()
     }
+    /// The registry itself, leaving an empty one in its place until [`Self::replace_registry`] puts it (or its successor) back.
+    pub fn take_registry(&mut self) -> crate::density_angle_value_v1::AngleValueRegistryV1 {
+        std::mem::take(&mut self.values)
+    }
     pub fn replace_registry(
         &mut self,
         values: crate::density_angle_value_v1::AngleValueRegistryV1,
@@ -823,6 +827,22 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
         turn: i8,
         count: usize,
     ) -> RawLawsResultV1<ProducedRawFanV1> {
+        let ideal = self.principal_ideal(m, incoming, outgoing, turn, count)?;
+        Ok(ProducedRawFanV1 {
+            ideal,
+            values: self.values.clone(),
+        })
+    }
+    /// The rays of [`Self::principal_fan`] without a copy of the registry they were registered in (the frontend reads the rays only; the
+    /// registry stays here and goes to the bind).
+    pub fn principal_ideal(
+        &mut self,
+        m: &ProducedRawMetricV1,
+        incoming: &VectorExprV1,
+        outgoing: &VectorExprV1,
+        turn: i8,
+        count: usize,
+    ) -> RawLawsResultV1<Vec<VectorExprV1>> {
         let left = self.unit_covector(m, incoming)?;
         let right = self.unit_covector(m, outgoing)?;
         let witness = self.turn_witness(m, &left, &right, turn)?;
@@ -887,9 +907,6 @@ impl<'c, 'g> RawDensityLawsV1<'c, 'g> {
             }
         }
         ideal.push(right);
-        Ok(ProducedRawFanV1 {
-            ideal,
-            values: self.values.clone(),
-        })
+        Ok(ideal)
     }
 }

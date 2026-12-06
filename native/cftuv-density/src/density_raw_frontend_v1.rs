@@ -5,7 +5,7 @@ use crate::density_bind_v1::{
     self, OwnedBindingFailureV1, OwnedBindingReportV1, OwnedBindingResultV1,
 };
 use crate::density_construct_v1::{ConstructorV1, VectorExprV1};
-use crate::density_expression::Expressions;
+use crate::density_expression::{Expressions, NodeId};
 use crate::density_laws_v1::{LawsErrorV1, OwnedDensityLawsV1, OwnedFanGeometryV1};
 use crate::density_raw_laws_v1::*;
 use crate::density_raw_noise_v1::*;
@@ -14,6 +14,7 @@ use crate::density_raw_types_v1::*;
 use crate::density_result_v1::{binding_result_facts, ResultInvalidV1};
 use crate::geometry::WindowLaw;
 use crate::interval::{rational_cmp, rational_div, rational_mul};
+use crate::profile::{self, span};
 use crate::{IBig, Rational, UBig};
 use std::collections::{BTreeMap, HashMap};
 
@@ -124,6 +125,31 @@ fn predicates(values: &[&str]) -> Vec<String> {
     values
 }
 
+/// The key of a kept canonical fan (DENSITY_CANONICAL_FAN_ONCE_PER_SPEC_V1; the review's H5): the call site (`evaluation`), the metric
+/// declaration, the interned identities of the metric's eight expressions and of the two directions, the turn, the count and the canonical
+/// angle - every argument of `RawDensityLawsV1::canonical_fan`, so two geometries never share a fan, whichever call site asks. The kept fan
+/// holds handles of the same arena, so the arena addresses named by the key stay its own while the entry lives.
+type CanonicalFanKey = (bool, RawDensityMetricV1, Vec<(usize, NodeId)>, i8, usize, Rational);
+
+fn canonical_fan_key(
+    evaluation: bool,
+    (m, incoming, outgoing): (&ProducedRawMetricV1, &VectorExprV1, &VectorExprV1),
+    turn: i8,
+    count: usize,
+    canonical: &Rational,
+) -> CanonicalFanKey {
+    let identities = m
+        .gram
+        .iter()
+        .chain(m.inverse_gram.iter())
+        .flatten()
+        .chain(incoming.iter())
+        .chain(outgoing.iter())
+        .map(|expression| expression.interned_identity())
+        .collect();
+    (evaluation, m.declaration.clone(), identities, turn, count, canonical.clone())
+}
+
 struct Frontend<'c, 'g> {
     laws: RawDensityLawsV1<'c, 'g>,
     canon: DensityOracleCanonV1,
@@ -133,6 +159,8 @@ struct Frontend<'c, 'g> {
     delta: DensityAttemptMemoSnapshotV1,
     prices: Vec<DensityPriceArticleV1>,
     shells: Vec<(Vec<IBig>, crate::density_shell_v2::OutcomeBundle)>,
+    /// The canonical fans of the spec being computed (`Frontend::canonical_fan`), emptied when a spec starts.
+    canonical_fans: HashMap<CanonicalFanKey, Vec<VectorExprV1>>,
 }
 impl<'c, 'g> Frontend<'c, 'g> {
     fn evaluate(
@@ -186,6 +214,30 @@ impl<'c, 'g> Frontend<'c, 'g> {
             })
             .collect()
     }
+    /// `canonical_fan` of this spec's evaluation (`evaluation`) or source geometry, made once per `CanonicalFanKey` (every argument of the
+    /// laws' fan, by interned identity): a spec asks the same fan up to three times (the rational candidate of `make_ideal`, its canonical
+    /// ideal, the canonical check of `feasible`), and the fan is a pure function of the arguments (the expressions are interned, the signs
+    /// remembered by the graph), so a repeat is the same vector of the same expressions (DENSITY_CANONICAL_FAN_ONCE_PER_SPEC_V1). A refusal is
+    /// not kept: it ends the spec.
+    fn canonical_fan(
+        &mut self,
+        evaluation: bool,
+        geometry: (&ProducedRawMetricV1, &VectorExprV1, &VectorExprV1),
+        turn: i8,
+        count: usize,
+        canonical: &Rational,
+    ) -> Result<Vec<VectorExprV1>> {
+        let key = canonical_fan_key(evaluation, geometry, turn, count, canonical);
+        let (m, incoming, outgoing) = geometry;
+        if let Some(found) = self.canonical_fans.get(&key) {
+            return Ok(found.clone());
+        }
+        let fan = self
+            .laws
+            .canonical_fan(m, incoming, outgoing, turn, count, canonical)?;
+        self.canonical_fans.insert(key, fan.clone());
+        Ok(fan)
+    }
     fn make_ideal(
         &mut self,
         m: &ProducedRawMetricV1,
@@ -196,30 +248,38 @@ impl<'c, 'g> Frontend<'c, 'g> {
         raw: &RawDensitySpecInputV1,
         noise: &RawNoiseDecisionV1,
         canonical_used: &mut HashMap<(bool, usize), bool>,
+        known: Option<&TurnWitnessV1>,
     ) -> Result<Vec<VectorExprV1>> {
         let turn = raw.turn_orientation_sign;
         let q = raw.selection.q;
-        let witness = self.laws.turn_witness(m, incoming, outgoing, turn)?;
+        let principal = span(profile::IDEAL_PRINCIPAL);
+        // `known`: the witness `compute` already took of these very supports (the evaluation geometry): the same question, the same answer.
+        let witness = match known {
+            Some(witness) => witness.clone(),
+            None => self.laws.turn_witness(m, incoming, outgoing, turn)?,
+        };
         let fan = self
             .laws
-            .principal_fan(m, incoming, outgoing, turn, count)?
-            .ideal;
+            .principal_ideal(m, incoming, outgoing, turn, count)?;
+        drop(principal);
+        let feasible = span(profile::IDEAL_COUNT_FEASIBLE);
         if self
             .laws
             .turn_count_feasible(witness.dot_sign, &witness.cosine_squared, count, q)?
         {
             return Ok(fan);
         }
+        drop(feasible);
         let mut canonical = raw.canonical.canonical_excess_over_pi.clone();
         if canonical.is_none()
             && evaluation
             && noise.applicable()
             && canonical_steps(noise.canonical.as_ref(), q, count + 1)
         {
-            let candidate = self.laws.canonical_fan(
-                m,
-                incoming,
-                outgoing,
+            let _candidate = span(profile::IDEAL_CANONICAL_CANDIDATE);
+            let candidate = self.canonical_fan(
+                evaluation,
+                (m, incoming, outgoing),
                 turn,
                 count,
                 noise.canonical.as_ref().unwrap(),
@@ -250,9 +310,8 @@ impl<'c, 'g> Frontend<'c, 'g> {
                     "canonical subturn exceeds the declared maximum subturn",
                 ));
             }
-            let fan = self
-                .laws
-                .canonical_fan(m, incoming, outgoing, turn, count, &canonical)?;
+            let _canonical = span(profile::IDEAL_CANONICAL);
+            let fan = self.canonical_fan(evaluation, (m, incoming, outgoing), turn, count, &canonical)?;
             canonical_used.insert((evaluation, count), true);
             Ok(fan)
         } else {
@@ -293,10 +352,9 @@ impl<'c, 'g> Frontend<'c, 'g> {
     ) -> Result<bool> {
         let q = raw.selection.q;
         if noise.applicable() && canonical_steps(noise.canonical.as_ref(), q, count + 1) {
-            let canonical = self.laws.canonical_fan(
-                m,
-                incoming,
-                outgoing,
+            let canonical = self.canonical_fan(
+                true,
+                (m, incoming, outgoing),
                 raw.turn_orientation_sign,
                 count,
                 noise.canonical.as_ref().unwrap(),
@@ -330,11 +388,14 @@ impl<'c, 'g> Frontend<'c, 'g> {
             && !self.exact_irrational(fan, count, q, witness)?)
     }
     fn compute(&mut self, raw: &RawDensitySpecInputV1) -> Result<RawDensitySpecResultV1> {
+        let _compute = span(profile::COMPUTE);
+        self.canonical_fans.clear();
         raw.validate()
             .map_err(|e| Failure::Raw(RawLawsFailureV1::Contract(e)))?;
         let q = raw.selection.q;
         let source_count = raw.selection.source_hidden_count;
         let turn = raw.turn_orientation_sign;
+        let geometry = span(profile::RAW_GEOMETRY);
         let source = self.laws.raw_geometry(&raw.source_geometry, true)?;
         let binding_present = decl_bool(
             &raw.canonical.noise_policy_declaration,
@@ -352,12 +413,22 @@ impl<'c, 'g> Frontend<'c, 'g> {
         let eo = self
             .laws
             .covector(&evaluation.metric, &evaluation.outgoing)?;
-        let witness = self.laws.turn_witness(&evaluation.metric, &ei, &eo, turn)?;
-        let noise =
-            evaluate_raw_noise(&decode_noise(raw, binding_present)?).map_err(Failure::Noise)?;
-        self.laws
-            .verify_raw_selection(raw, noise.canonical.as_ref())?;
+        drop(geometry);
+        let witness = {
+            let _witness = span(profile::TURN_WITNESS);
+            self.laws.turn_witness(&evaluation.metric, &ei, &eo, turn)?
+        };
+        let noise = {
+            let _noise = span(profile::NOISE);
+            evaluate_raw_noise(&decode_noise(raw, binding_present)?).map_err(Failure::Noise)?
+        };
+        {
+            let _selection = span(profile::SELECTION);
+            self.laws
+                .verify_raw_selection(raw, noise.canonical.as_ref())?;
+        }
         let mut used = HashMap::new();
+        let ideal_span = span(profile::IDEAL_EVALUATION);
         let mut ideal = self.make_ideal(
             &evaluation.metric,
             &ei,
@@ -367,11 +438,14 @@ impl<'c, 'g> Frontend<'c, 'g> {
             raw,
             &noise,
             &mut used,
+            Some(&witness),
         )?;
+        drop(ideal_span);
         let mut predecessor = ideal.clone();
         let mut count = source_count;
         let mut lift = None;
-        if !self.feasible(
+        let feasible_span = span(profile::FEASIBLE);
+        let feasible = self.feasible(
             &ideal,
             count,
             raw,
@@ -381,10 +455,13 @@ impl<'c, 'g> Frontend<'c, 'g> {
             &noise,
             &witness,
             &used,
-        )? {
+        )?;
+        drop(feasible_span);
+        if !feasible {
             let mut found = false;
             for next in source_count + 1..q {
                 count = next;
+                let ideal_span = span(profile::IDEAL_EVALUATION);
                 ideal = self.make_ideal(
                     &evaluation.metric,
                     &ei,
@@ -394,7 +471,10 @@ impl<'c, 'g> Frontend<'c, 'g> {
                     raw,
                     &noise,
                     &mut used,
+                    Some(&witness),
                 )?;
+                drop(ideal_span);
+                let _feasible = span(profile::FEASIBLE);
                 if self.feasible(
                     &ideal,
                     count,
@@ -414,6 +494,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
             if !found {
                 return Err(binding_unproven("BINDING_SUBTURN_LE_DELTA_MAX"));
             }
+            let _lift = span(profile::LIFT_LAW);
             let law = if !self.laws.turn_count_feasible(
                 witness.dot_sign,
                 &witness.cosine_squared,
@@ -429,10 +510,9 @@ impl<'c, 'g> Frontend<'c, 'g> {
             } else if self.exact_irrational(&predecessor, count - 1, q, &witness)? {
                 1
             } else if noise.applicable() && canonical_steps(noise.canonical.as_ref(), q, count) {
-                let canonical = self.laws.canonical_fan(
-                    &evaluation.metric,
-                    &ei,
-                    &eo,
+                let canonical = self.canonical_fan(
+                    true,
+                    (&evaluation.metric, &ei, &eo),
                     turn,
                     count - 1,
                     noise.canonical.as_ref().unwrap(),
@@ -457,6 +537,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
                 proven_predicates: lift_predicates(law),
             });
         }
+        let source_span = span(profile::IDEAL_SOURCE);
         let source_ideal = self.make_ideal(
             &source.metric,
             &si,
@@ -466,7 +547,10 @@ impl<'c, 'g> Frontend<'c, 'g> {
             raw,
             &noise,
             &mut used,
+            None,
         )?;
+        drop(source_span);
+        let _finish = span(profile::FINISH);
         self.finish(
             raw,
             &evaluation.metric,
@@ -501,6 +585,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         let turn = raw.turn_orientation_sign;
         let mut needed = vec![];
         let mut reasons = vec![];
+        let directions = span(profile::FINISH_DIRECTIONS);
         for (source, ray) in source_ideal[1..source_ideal.len() - 1]
             .iter()
             .zip(&ideal[1..ideal.len() - 1])
@@ -523,9 +608,11 @@ impl<'c, 'g> Frontend<'c, 'g> {
                 None
             });
         }
+        drop(directions);
         let mut authority = None;
         let mut certificates = vec![None; count];
         let mut rays_refusal = None;
+        let rotation = span(profile::FINISH_ROTATION);
         if let Some(canonical) = &noise.canonical {
             let rotations = rotation_table(canonical, count + 1, q);
             if rotations.is_none() {
@@ -584,6 +671,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
                 }
             }
         }
+        drop(rotation);
         let mut named_refusals = vec![];
         if authority.is_none() && (needed.iter().any(|v| *v) || lift.is_some()) {
             let (bound, law, refusal) = self.bind(
@@ -702,6 +790,8 @@ impl<'c, 'g> Frontend<'c, 'g> {
         lifted: bool,
         _use_declarations: bool,
     ) -> Result<(OwnedBindingResultV1, WindowLaw, Option<String>)> {
+        let _bind = span(profile::BIND);
+        let literals_span = span(profile::BIND_LITERALS);
         let mut primal = vec![];
         for ray in ideal {
             primal.push(self.laws.primal(m, ray)?);
@@ -722,6 +812,8 @@ impl<'c, 'g> Frontend<'c, 'g> {
         for ray in &primal {
             covectors.push(self.laws.covector(m, ray)?);
         }
+        drop(literals_span);
+        let _attempts = span(profile::BIND_ATTEMPTS);
         let inverse = &m.declaration.inverse_gram;
         let geometry = OwnedFanGeometryV1 {
             inverse_gram: [
@@ -734,7 +826,9 @@ impl<'c, 'g> Frontend<'c, 'g> {
             q,
             window_law: self.law,
         };
-        let registry = self.laws.registry();
+        // The registry moves into the bind and comes back after it (`replace_registry` below): no copy. A refusal before it comes back ends
+        // the spec, and a spec that ends with a refusal ends the batch, so no later spec reads the registry it left.
+        let registry = self.laws.take_registry();
         let mut laws = OwnedDensityLawsV1::new(
             self.laws.constructor(),
             geometry,
@@ -1048,6 +1142,7 @@ pub fn evaluate_raw_density_batch_with_memo(
     if let Err(error) = input.canon_ids.validate_candidate() {
         return invalid(format!("{error:?}"));
     }
+    let _batch = span(profile::BATCH);
     let mut memo = HashMap::new();
     for receipt in &snapshot.entries {
         if receipt.key.canon_ids != input.canon_ids {
@@ -1068,6 +1163,7 @@ pub fn evaluate_raw_density_batch_with_memo(
         delta: DensityAttemptMemoSnapshotV1::default(),
         prices: vec![],
         shells: vec![],
+        canonical_fans: HashMap::new(),
     };
     let mut report = DensityRawBatchReportV1 {
         results: vec![],
@@ -1131,5 +1227,135 @@ mod failure_contract_tests {
         ] {
             assert!(named_failure(&Failure::Raw(RawLawsFailureV1::Arithmetic(internal))).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod canonical_fan_once_tests {
+    use super::*;
+
+    fn incident(x: i32, y: i32) -> RawDensityIncidentV1 {
+        let point = |x: i32, y: i32| RawDensityPointV1 { x: Rational::integer(IBig::from(x)), y: Rational::integer(IBig::from(y)) };
+        RawDensityIncidentV1 {
+            start: point(0, 0),
+            end: point(x, y),
+            owner_left: Some(true),
+            anchor_vertex_id: None,
+            source_vertex_start_id: None,
+            source_vertex_end_id: None,
+            support_id: None,
+            chain_use_orientation: None,
+            source_direction_declarations: vec![],
+            owner_face_cycles: vec![],
+            owner_face_vertex_id_cycles: vec![],
+            owner_face_ids: vec![],
+            owner_face_edge_ordinals: vec![],
+            physical_edge_id: None,
+            chain_use_id: None,
+        }
+    }
+
+    /// DENSITY_CANONICAL_FAN_ONCE_PER_SPEC_V1: a repeat of the same `(geometry, count, canonical)` is the kept fan, and the kept fan is the
+    /// very fan (the same interned expressions) a fresh `canonical_fan` of the laws makes; another count is another fan.
+    #[test]
+    fn a_canonical_fan_asked_again_in_one_spec_is_the_fan_the_laws_make() {
+        let one = Rational::integer(IBig::ONE);
+        let zero = Rational::integer(IBig::ZERO);
+        let raw = RawDensityGeometryV1 {
+            metric: RawDensityMetricV1 {
+                gram: [one.clone(), zero.clone(), one.clone()],
+                inverse_gram: [one.clone(), zero, one],
+                owner_orientation_sign: 1,
+                metric_id: Some("metric".into()),
+            },
+            incoming: incident(1, 0),
+            outgoing: incident(-1, 1),
+        };
+        let mut graph = Expressions::new();
+        let mut constructor = ConstructorV1::new(&mut graph);
+        let limits = crate::density_expand_v1::ExpandLimits { max_terms: 4096, max_polynomial_exponent: 16, max_rational_power_bits: 65536 };
+        let mut frontend = Frontend {
+            laws: RawDensityLawsV1::new(&mut constructor, limits),
+            canon: DensityOracleCanonV1::candidate(),
+            limits: DensityOracleLimitsV1 {
+                preparation_cap: UBig::from(4096u32),
+                search_cap: UBig::from(4096u32),
+                box_cap: 4096,
+                height_cap: UBig::from(1000000u32),
+                finite_expand: limits,
+            },
+            law: WindowLaw::Voronoi,
+            memo: HashMap::new(),
+            delta: DensityAttemptMemoSnapshotV1::default(),
+            prices: vec![],
+            shells: vec![],
+            canonical_fans: HashMap::new(),
+        };
+        let geometry = frontend.laws.raw_geometry(&raw, true).unwrap();
+        let incoming = frontend.laws.covector(&geometry.metric, &geometry.incoming).unwrap();
+        let outgoing = frontend.laws.covector(&geometry.metric, &geometry.outgoing).unwrap();
+        let canonical = Rational::new(IBig::from(3), UBig::from(4u8)).unwrap();
+        let mut fans = vec![];
+        for count in [2, 2, 2] {
+            fans.push(format!("{:?}", frontend.canonical_fan(true, (&geometry.metric, &incoming, &outgoing), 1, count, &canonical).unwrap()));
+        }
+        assert_eq!(frontend.canonical_fans.len(), 1);
+        let fresh = frontend.laws.canonical_fan(&geometry.metric, &incoming, &outgoing, 1, 2, &canonical).unwrap();
+        assert!(fans.iter().all(|fan| *fan == format!("{fresh:?}")));
+        let other = frontend.canonical_fan(true, (&geometry.metric, &incoming, &outgoing), 1, 0, &canonical);
+        assert!(other.is_err(), "3/4 in one step is not a single exact rotation: a refusal, and not kept");
+        assert_eq!(frontend.canonical_fans.len(), 1);
+    }
+
+    /// The review's H5: the key is every argument of the laws' fan by interned identity, so another geometry asked at the same call site
+    /// (`evaluation`) with the same turn, count and canonical angle gets its own fan - the one the laws make for it - and not the first one's.
+    #[test]
+    fn another_geometry_at_the_same_call_site_is_another_fan() {
+        let one = Rational::integer(IBig::ONE);
+        let zero = Rational::integer(IBig::ZERO);
+        let raw = |x: i32, y: i32| RawDensityGeometryV1 {
+            metric: RawDensityMetricV1 {
+                gram: [one.clone(), zero.clone(), one.clone()],
+                inverse_gram: [one.clone(), zero.clone(), one.clone()],
+                owner_orientation_sign: 1,
+                metric_id: Some("metric".into()),
+            },
+            incoming: incident(1, 0),
+            outgoing: incident(x, y),
+        };
+        let mut graph = Expressions::new();
+        let mut constructor = ConstructorV1::new(&mut graph);
+        let limits = crate::density_expand_v1::ExpandLimits { max_terms: 4096, max_polynomial_exponent: 16, max_rational_power_bits: 65536 };
+        let mut frontend = Frontend {
+            laws: RawDensityLawsV1::new(&mut constructor, limits),
+            canon: DensityOracleCanonV1::candidate(),
+            limits: DensityOracleLimitsV1 {
+                preparation_cap: UBig::from(4096u32),
+                search_cap: UBig::from(4096u32),
+                box_cap: 4096,
+                height_cap: UBig::from(1000000u32),
+                finite_expand: limits,
+            },
+            law: WindowLaw::Voronoi,
+            memo: HashMap::new(),
+            delta: DensityAttemptMemoSnapshotV1::default(),
+            prices: vec![],
+            shells: vec![],
+            canonical_fans: HashMap::new(),
+        };
+        let canonical = Rational::new(IBig::from(3), UBig::from(4u8)).unwrap();
+        let mut kept = vec![];
+        for (x, y) in [(-1, 1), (-1, 2), (-1, 1)] {
+            let geometry = frontend.laws.raw_geometry(&raw(x, y), true).unwrap();
+            let incoming = frontend.laws.covector(&geometry.metric, &geometry.incoming).unwrap();
+            let outgoing = frontend.laws.covector(&geometry.metric, &geometry.outgoing).unwrap();
+            let asked = frontend.canonical_fan(true, (&geometry.metric, &incoming, &outgoing), 1, 2, &canonical).unwrap();
+            let fresh = frontend.laws.canonical_fan(&geometry.metric, &incoming, &outgoing, 1, 2, &canonical).unwrap();
+            assert_eq!(format!("{asked:?}"), format!("{fresh:?}"), "the kept fan of ({x}, {y}) is the laws' fan of ({x}, {y})");
+            kept.push(format!("{asked:?}"));
+        }
+        assert_ne!(kept[0], kept[1], "two directions, two fans");
+        assert_eq!(kept[0], kept[2]);
+        assert_eq!(frontend.canonical_fans.len(), 2, "the same geometry again (the interned expressions) is the kept fan");
     }
 }

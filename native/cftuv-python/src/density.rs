@@ -23,6 +23,14 @@ pub fn density_last_timings() -> (u64, u64, u64) {
     (LAST_TIMINGS[0].load(Ordering::Relaxed), LAST_TIMINGS[1].load(Ordering::Relaxed), LAST_TIMINGS[2].load(Ordering::Relaxed))
 }
 
+/// `(phase, calls, nanoseconds)` of every phase timer of the raw Density operation since the last read (the counters reset);
+/// only in a wheel built with `density-profile`.
+#[cfg(feature = "density-profile")]
+#[pyfunction]
+pub fn density_phase_timings() -> Vec<(&'static str, u64, u64)> {
+    cftuv_density::profile::take()
+}
+
 #[pyfunction]
 pub fn density_compute<'py>(
     py: Python<'py>,

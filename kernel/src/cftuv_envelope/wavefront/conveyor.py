@@ -74,6 +74,7 @@ from ..contracts.envelopes import (
     StripEnvelopeSpec,
     ZERO_SUPPORT_SELECTION_LAWS,
 )
+from .._corner_fold import shared_per_transaction
 from .._corner_treatment import density_zero_counters
 from ..contracts.analysis import AnalysisSnapshotV1
 from ..contracts.metric import DevelopableBandChartCertificateV1, band_is_reach_limited
@@ -105,7 +106,7 @@ from ..reference.angular import angular_support_data, seal_angular_support_cache
 from ..reference.common import GeometryContext, ReferenceGeometryError
 from ..reference.compile import compile_reference_envelopes, settled_geometry_payload
 from ..reference.contracts import ReferenceOutcome
-from ..reference.metric import _DensityExactMemo
+from ..reference.metric import ExactPlanarMetric, _DensityExactMemo
 from ..reference.evaluation_geometry import (
     EvaluationGeometryBindingInvalid,
     chart_lattice_for_frame,
@@ -113,7 +114,6 @@ from ..reference.evaluation_geometry import (
     evaluation_geometry_lattice,
     verify_evaluation_geometry_binding,
 )
-from ..reference.metric import ExactPlanarMetric
 from ..reference import symbolic_backend as _backend
 from ..reference.native_exact import NativeExactError, rational_ratio
 from ..reference.symbolic_backend import SymbolicBackendV1
@@ -1384,6 +1384,7 @@ def _crowded_counters(regions: tuple[PreparedRegionV1, ...]) -> Counters:
 
 
 @with_native_preparation
+@shared_per_transaction()  # CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: the corner fold doors of one preparation share their measures, and only it
 def prepare_conveyor(
     snapshot: AnalysisSnapshotV1,
     request: DecalRequestV1,

@@ -37,6 +37,8 @@ sha2 = { version = "0.10", default-features = false }
 [features]
 # the phase timers of the skeleton leaf (answered with the evaluate seam); off in the wheel the product installs
 skeleton-profile = ["cftuv-skeleton/profile"]
+# the phase timers of the raw Density operation (`density_phase_timings`); off in the wheel the product installs
+density-profile = ["cftuv-density/profile"]
 
 [build-dependencies]
 sha2 = { version = "0.10", default-features = false }

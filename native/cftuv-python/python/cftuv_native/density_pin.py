@@ -259,9 +259,10 @@ _BOUND = {}
 
 
 def unbind():
-    """Forgets the bound classes: the next check takes every schema again."""
+    """Forgets the bound classes (the next check takes every schema again) and the probe witness of the last answer."""
 
     _BOUND.clear()
+    _PROBED.clear()
 
 
 #: The module name of a pinned file and the parts of a qualified name, spelt once (the per-call check reads 83 classes).
@@ -339,39 +340,147 @@ def _shared_source_stale(root):
     return tuple(failures)
 
 
+# DENSITY_PIN_PROBE_WITNESS_V1: the per-call check resolved 110 names through `importlib` and walked them every call (1.07 ms a call under the
+# profiler, 1.13 s of cover008's PREPARE). Its answer is a function of the objects it reads: the modules (`sys.modules` entries), every attribute
+# of every resolved chain, the `__code__` of the pinned functions, the checked methods and their `__code__` of the bound classes, the version
+# strings, the values of the constants and of the enum subset, and the manifest and helpers of this module. A full check records those reads
+# as probes; the next call answers the recorded tuple while every probe is the object it read (`is`, with the default the check itself uses)
+# and the values that can change in place (a constant that is not immutable by `_immutable`, the enum subset) digest as they did, and runs
+# the full check otherwise. A check that raised anywhere records nothing (the next call is full again). `unbind()` (`pin.refresh`) forgets it.
+_PROBED = {}
+_MISSING = object()
+#: Every module-level name the full check reads besides the pin tables, its caches and the warm path itself: the helpers, their data and the
+#: modules they call. One rebound (a test, a reload of this module's names) is a new check. `test_native_density_pin` proves the list is
+#: exactly the names reachable from `runtime_stale` and that rebinding each one declines the probes (review of PREPARE-5, H4).
+_HELPERS = (
+    "_module", "_resolve", "_freeze", "_packed", "_value_digest", "_source_digest", "_immutable", "_witness", "_cached_value_digest",
+    "_class_shape", "_class_digest", "_live_module", "_methods", "_bound_class_digest", "_enum_subset", "_probed_chain",
+    "_METHOD_NAMES", "_WITNESSED_LEAVES", "_WITNESSED_CONTAINERS", "_OPEN", "_CLOSE", "_MISSING",
+    "dataclasses", "Decimal", "Enum", "Fraction", "hashlib", "importlib", "inspect", "json", "sys",
+)
+
+
+def _manifest():
+    scope = globals()
+    return (VERSIONS, FUNCTIONS, CONSTANTS, CLASSES, ENUM_SUBSETS, *(scope.get(name) for name in _HELPERS))
+
+
+def _probed_chain(file, qualified, modules, probes):
+    """`_resolve(file, qualified)`, recording the module entry and every attribute of the chain it read."""
+
+    name = _MODULE_NAMES.get(file)
+    if name is None:
+        name = _MODULE_NAMES[file] = "cftuv_envelope." + file[:-3].replace("/", ".")
+    module = importlib.import_module(name)
+    modules[name] = module
+    found = module
+    parts = _QUALIFIED_PARTS.get(qualified)
+    if parts is None:
+        parts = _QUALIFIED_PARTS[qualified] = tuple(qualified.split("."))
+    for part in parts:
+        owner, found = found, getattr(found, part)
+        probes.append((owner, part, found, _MISSING))
+    return found
+
+
+def _probed_answer():
+    """The recorded answer when every probe still holds, else `None`."""
+
+    held = _PROBED.get("witness")
+    if held is None:
+        return None
+    manifest, modules, probes, walks, subsets, answer = held
+    if any(now is not then for now, then in zip(_manifest(), manifest)):
+        return None
+    entries = sys.modules
+    for name, module in modules:
+        if entries.get(name) is not module:
+            return None
+    for owner, attribute, found, default in probes:
+        if getattr(owner, attribute, default) is not found:
+            return None
+    try:
+        for key, value, wanted, matched in walks:
+            if (_cached_value_digest(key, value) == wanted) is not matched:
+                return None
+        for file, qualified, names, wanted, matched in subsets:
+            if (_cached_value_digest((file, qualified, names), _enum_subset(file, qualified, names)) == wanted) is not matched:
+                return None
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return None
+    return answer
+
+
 def runtime_stale():
+    answer = _probed_answer()
+    if answer is not None:
+        return answer
+    _PROBED.clear()
+    manifest = _manifest()
+    modules, probes, walks, subsets = {}, [], [], []
+    complete = True
     failures = []
     for package, wanted in VERSIONS:
         try:
-            if importlib.import_module(package).__version__ != wanted:
+            module = importlib.import_module(package)
+            version = module.__version__
+            modules[package] = module
+            probes.append((module, "__version__", version, _MISSING))
+            if version != wanted:
                 failures.append(package + ":version")
         except (ImportError, AttributeError):
+            complete = False
             failures.append(package + ":version (missing)")
     for file, qualified, wanted in FUNCTIONS:
         try:
-            if _source_digest(_resolve(file, qualified)) != wanted:
+            function = _probed_chain(file, qualified, modules, probes)
+            probes.append((function, "__code__", getattr(function, "__code__", None), None))
+            if _source_digest(function) != wanted:
                 failures.append(file + ":" + qualified + " (live)")
         except (ImportError, AttributeError, OSError, TypeError):
+            complete = False
             failures.append(file + ":" + qualified + " (live missing/invalid)")
     for file, qualified, wanted in CONSTANTS:
         try:
-            if _cached_value_digest((file, qualified), _resolve(file, qualified)) != wanted:
+            value = _probed_chain(file, qualified, modules, probes)
+            matched = _cached_value_digest((file, qualified), value) == wanted
+            if not _immutable(value, {}, {}):
+                walks.append(((file, qualified), value, wanted, matched))
+            if not matched:
                 failures.append(file + ":" + qualified + " (constant)")
         except (ImportError, AttributeError, OSError, TypeError, ValueError):
+            complete = False
             failures.append(file + ":" + qualified + " (constant missing/invalid)")
     for file, qualified, wanted in CLASSES:
         try:
-            if _bound_class_digest(file, qualified) != wanted:
+            cls = _probed_chain(file, qualified, modules, probes)
+            digest = _bound_class_digest(file, qualified)
+            bound = _BOUND.get((file, qualified))
+            if bound is None or bound[0] is not cls:
+                complete = False
+            else:
+                for name, method, code in bound[1]:
+                    probes.append((cls, name, method, None))
+                    if method is not None:
+                        probes.append((method, "__code__", code, None))
+            if digest != wanted:
                 failures.append(file + ":" + qualified + " (shape)")
         except (ImportError, AttributeError, OSError, TypeError, ValueError):
+            complete = False
             failures.append(file + ":" + qualified + " (shape missing/invalid)")
     for file, qualified, names, wanted in ENUM_SUBSETS:
         try:
-            if _cached_value_digest((file, qualified, names), _enum_subset(file, qualified, names)) != wanted:
+            matched = _cached_value_digest((file, qualified, names), _enum_subset(file, qualified, names)) == wanted
+            subsets.append((file, qualified, names, wanted, matched))
+            if not matched:
                 failures.append(file + ":" + qualified + " (enum subset)")
         except (ImportError, AttributeError, TypeError):
+            complete = False
             failures.append(file + ":" + qualified + " (enum subset missing/invalid)")
-    return tuple(failures)
+    answer = tuple(failures)
+    if complete:
+        _PROBED["witness"] = (manifest, tuple(modules.items()), tuple(probes), tuple(walks), tuple(subsets), answer)
+    return answer
 
 
 def stale_sources(root):
