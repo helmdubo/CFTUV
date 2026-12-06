@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 
 use cftuv_canon::fxhash::FxBuild;
 
+use crate::batch_handle::BatchHandle;
+
 enum Fail {
     Decline(String),
     Py(PyErr),
@@ -212,6 +214,108 @@ fn read_batch(py: Python<'_>, batch: &Bound<'_, PyAny>, schema: &Bound<'_, PyAny
     Ok(Batch { schema_ok, digest_ok, vertices, faces, stations, regions, boundary, interface, diagnostics: notes })
 }
 
+/// BATCH_HANDLE_NATIVE_V1: the batch read from the rows of its handle, the same `Batch` [`read_batch`] reads from its records (the scalar fields from the batch
+/// itself): ids by the class the records are built with and their text, chains as their frozensets hold them (an equal record is one element). No record is built.
+fn read_rows(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: &BatchHandle, schema: &Bound<'_, PyAny>, digest_class: &Bound<'_, PyAny>, positions: bool, diagnostics: bool) -> Read<Batch> {
+    use crate::assemble_hot::{ChainRecords, CLAIM_ID, FACE_ID, REGION_ID, STATION_ID, UV_POINT, VERTEX_KEY};
+
+    let schema_ok = batch.getattr(pyo3::intern!(py, "schema_version"))?.eq(schema)?;
+    let declared = batch.getattr(pyo3::intern!(py, "semantic_digest"))?;
+    let digest_ok = declared.get_type().is(digest_class) && declared.getattr(pyo3::intern!(py, "value"))?.cast_exact::<PyString>().is_ok();
+    let rows = &handle.rows;
+    let classes = &handle.classes;
+    let key_class = classes.class_ptr(VERTEX_KEY);
+    let key_id = |key| -> Read<Id> {
+        match rows.text(key) {
+            Ok(found) => Ok((key_class, found.to_string())),
+            Err(_) => decline("a vertex key is not UTF-8"),
+        }
+    };
+    let mut vertices = Vec::with_capacity(rows.vertices.len());
+    for vertex in &rows.vertices {
+        let position = match (positions, vertex.xyz) {
+            (false, _) => [0.0; 3],
+            (true, Some(found)) => found,
+            (true, None) => {
+                let point = vertex.position.bind(py);
+                [
+                    float_of(&point.getattr(pyo3::intern!(py, "x"))?, "a vertex position")?,
+                    float_of(&point.getattr(pyo3::intern!(py, "y"))?, "a vertex position")?,
+                    float_of(&point.getattr(pyo3::intern!(py, "z"))?, "a vertex position")?,
+                ]
+            }
+        };
+        vertices.push((key_id(vertex.key)?, position));
+    }
+    let material = rows.material.bind(py);
+    let (face_class, region_class, claim_class, uv_class) = (classes.class_ptr(FACE_ID), classes.class_ptr(REGION_ID), classes.class_ptr(CLAIM_ID), classes.class_ptr(UV_POINT));
+    let face_material = if rows.faces.is_empty() { None } else { Some(id_of(py, material, "a face material")?) };
+    let mut faces = Vec::with_capacity(rows.faces.len());
+    for (number, face) in rows.faces.iter().enumerate() {
+        let frame = &rows.frames[face.frame];
+        let mut keys = Vec::with_capacity(face.ring.len());
+        for key in &face.ring {
+            keys.push(key_id(*key)?);
+        }
+        let mut uv = Vec::with_capacity(face.uvs.len());
+        for slot in &face.uvs {
+            let fact = &rows.uvs[*slot];
+            uv.push(Uv { vert: key_id(fact.key)?, class: uv_class, u: fact.uv[0], v: fact.uv[1] });
+        }
+        faces.push(Face {
+            id: (face_class, format!("face:{number}")),
+            keys,
+            uv,
+            region: (region_class, format!("region:{}", frame.region)),
+            claim: (claim_class, format!("claim:{}", frame.claim)),
+            material: face_material.clone().unwrap_or_default(),
+        });
+    }
+    let station_class = classes.class_ptr(STATION_ID);
+    let mut stations = Vec::with_capacity(rows.stations.len());
+    for station in &rows.stations {
+        let vert = key_id(station.key)?;
+        stations.push(Station {
+            id: (station_class, format!("station:{}:{}", station.region, vert.1)),
+            vert,
+            region: (region_class, format!("region:{}", station.region)),
+            claim: (claim_class, format!("claim:{}", rows.frames[station.last].claim)),
+        });
+    }
+    let region_rows = rows.region_rows();
+    let region_material = if region_rows.is_empty() { None } else { Some(id_of(py, material, "a region material")?) };
+    let regions = region_rows
+        .into_iter()
+        .map(|(region, claim)| Region { id: (region_class, format!("region:{region}")), claim: (claim_class, format!("claim:{claim}")), material: region_material.clone().unwrap_or_default() })
+        .collect();
+    let (boundary, interface) = match &rows.chains {
+        ChainRecords::Rows(boundary, interface) => {
+            let as_ids = |keys: Vec<String>| keys.into_iter().map(|key| (key_class, key)).collect::<Vec<Id>>();
+            let boundary = rows.chain_texts(boundary).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?;
+            let interface = rows.chain_texts(interface).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?;
+            (boundary.into_iter().map(|(name, keys)| (name, as_ids(keys))).collect(), interface.into_iter().map(|(_, keys)| as_ids(keys)).collect())
+        }
+        ChainRecords::Given(boundary, interface) => {
+            let mut found = Vec::new();
+            for chain in items(boundary.bind(py))? {
+                let name = attr_id(py, &chain, pyo3::intern!(py, "semantic_boundary_id"), "a boundary chain name")?.1;
+                found.push((name, keys_of(py, &chain, "a boundary chain key")?));
+            }
+            let mut other = Vec::new();
+            for chain in items(interface.bind(py))? {
+                other.push(keys_of(py, &chain, "an interface chain key")?);
+            }
+            (found, other)
+        }
+    };
+    let mut notes = Vec::new();
+    if diagnostics {
+        for item in items(&batch.getattr(pyo3::intern!(py, "diagnostics"))?)? {
+            notes.push(attr_id(py, &item, pyo3::intern!(py, "diagnostic_id"), "a diagnostic id")?.1);
+        }
+    }
+    Ok(Batch { schema_ok, digest_ok, vertices, faces, stations, regions, boundary, interface, diagnostics: notes })
+}
 /// `validate_geometry_batch(batch, check_semantic_digest=False)` finds no issue: every check of the oracle holds.
 fn proved_clean(batch: &Batch) -> bool {
     if !batch.schema_ok || !batch.digest_ok {
@@ -576,9 +680,13 @@ fn run<'py>(
     vertex_normals: &Bound<'py, PyAny>,
     mark: &str,
     want: (bool, bool, bool),
+    handle: Option<&BatchHandle>,
 ) -> Read<Bound<'py, PyTuple>> {
     let (want_validate, want_audit, want_structure) = want;
-    let read = read_batch(py, batch, schema, digest_class, want_audit, want_structure)?;
+    let read = match handle {
+        Some(handle) => read_rows(py, batch, handle, schema, digest_class, want_audit, want_structure)?,
+        None => read_batch(py, batch, schema, digest_class, want_audit, want_structure)?,
+    };
     let clean = if want_validate { Some(proved_clean(&read)) } else { None };
     let audited = if want_audit {
         let source = if source_normal.is_none() { None } else { Some(triple(source_normal, "the source normal")?) };
@@ -628,6 +736,7 @@ fn run<'py>(
 
 /// `(proved clean | None, audit fields | None, (digest, parts) | None)` of a materialized batch, or the text of a decline (a `str`).
 #[pyfunction]
+#[pyo3(signature = (batch, schema, digest_class, source_normal, vertex_normals, copy_mark, validate, audit, structure, handle=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn batch_checks<'py>(
     py: Python<'py>,
@@ -640,11 +749,12 @@ pub fn batch_checks<'py>(
     validate: bool,
     audit: bool,
     structure: bool,
+    handle: Option<&Bound<'py, BatchHandle>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     if copy_mark.is_empty() {
         return Ok(PyString::new(py, "the copy mark of a cut vertex is empty").into_any());
     }
-    match run(py, batch, schema, digest_class, source_normal, vertex_normals, copy_mark, (validate, audit, structure)) {
+    match run(py, batch, schema, digest_class, source_normal, vertex_normals, copy_mark, (validate, audit, structure), handle.map(|found| found.get())) {
         Ok(found) => Ok(found.into_any()),
         Err(Fail::Decline(reason)) => Ok(PyString::new(py, &reason).into_any()),
         Err(Fail::Py(error)) => Ok(PyString::new(py, &format!("a Python error while reading: {error}")).into_any()),

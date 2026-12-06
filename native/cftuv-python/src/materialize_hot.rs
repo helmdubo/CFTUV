@@ -82,7 +82,7 @@ pub(crate) struct Classes {
 #[derive(Default)]
 pub struct Host {
     classes: Option<Classes>,
-    pub(crate) assemble: Option<crate::assemble_hot::AssembleClasses>,
+    pub(crate) assemble: Option<std::sync::Arc<crate::assemble_hot::AssembleClasses>>,
     /// `coverage_template.instantiate`: the templates converted once, by the identities of the template and the partition.
     templates: HashMap<(usize, usize), Instantiable, FxBuild>,
     clock: u64,

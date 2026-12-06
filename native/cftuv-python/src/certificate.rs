@@ -766,6 +766,8 @@ pub const STATUS_FACT_UNRESOLVED: u8 = 33;
 pub struct ArrayArgs<'r, 'py> {
     pub vertices: &'r Bound<'py, PyAny>,
     pub faces: &'r Bound<'py, PyAny>,
+    /// BATCH_HANDLE_NATIVE_V1: the batch as the rows of its handle (`vertices` is the handle, `faces` is not read): its keys and its faces' regions and UV keys.
+    pub handle: Option<&'r crate::batch_handle::BatchHandle>,
     pub points_after: &'r Bound<'py, PyAny>,
     pub key_slope: &'r Bound<'py, PyAny>,
     pub lifted_names: &'r Bound<'py, PyAny>,
@@ -970,8 +972,12 @@ fn arrays<'py>(
     let lifted = dict(args.lifted_names, "lifted_names")?;
     let reach = dict(args.reach, "the reach of the cut points")?;
     let mut keys = Vec::new();
-    for vertex in args.vertices.try_iter()? {
-        keys.push(text(&attr(&attr(&vertex?, &names.0)?, &names.1)?, "a vertex key")?);
+    if let Some(handle) = args.handle {
+        keys = handle.rows.sorted_keys()?.into_iter().map(str::to_string).collect();
+    } else {
+        for vertex in args.vertices.try_iter()? {
+            keys.push(text(&attr(&attr(&vertex?, &names.0)?, &names.1)?, "a vertex key")?);
+        }
     }
     keys.sort();
     let unbounded = (f64::NEG_INFINITY, f64::INFINITY);
@@ -1073,39 +1079,60 @@ fn arrays<'py>(
     }
     let mut loops = Vec::new();
     let mut count = 0u64;
-    for face in args.faces.try_iter()? {
-        let face = face?;
-        let region = text(&attr(&attr(&face, &names.2)?, &names.1)?, "a region id")?;
-        let mut lookup = (region, String::new());
-        for fact in attr(&face, &names.3)?.try_iter()? {
-            lookup.1 = text(&attr(&attr(&fact?, &names.0)?, &names.1)?, "a vertex key")?;
-            if let Some(uniform) = uniform.as_mut() {
-                let region = lookup.0.strip_prefix("region:").and_then(|text| text.parse::<u32>().ok()).ok_or_else(|| Fail::Unsupported("a malformed UV region".into()))?;
-                let mut point = (SqrtSum::zero(), SqrtSum::zero());
-                if let Some(found) = clip_points.get(lookup.1.as_str()) {
-                    point = (*found).clone();
-                } else if let Some(found) = key_slope.get_item(&lookup.1)? {
-                    if !found.is_none() {
-                        point = pair_of(pool, &found, "a key slope")?;
-                    }
+    // one corner of a face loop: `(region id, vertex key)` of its UV fact; `Some(refusal)` stops the arrays
+    let mut corner = |lookup: &(String, String)| -> Read<Option<(u8, Option<String>)>> {
+        if let Some(uniform) = uniform.as_mut() {
+            let region = lookup.0.strip_prefix("region:").and_then(|text| text.parse::<u32>().ok()).ok_or_else(|| Fail::Unsupported("a malformed UV region".into()))?;
+            let mut point = (SqrtSum::zero(), SqrtSum::zero());
+            if let Some(found) = clip_points.get(lookup.1.as_str()) {
+                point = (*found).clone();
+            } else if let Some(found) = key_slope.get_item(&lookup.1)? {
+                if !found.is_none() {
+                    point = pair_of(pool, &found, "a key slope")?;
                 }
-                let pair = match uniform.at(&(region, lookup.1.clone()), &point) {
-                    Ok(pair) => pair,
-                    Err(detail) => return Ok(Err((STATUS_FACT_UNRESOLVED, Some(detail)))),
-                };
-                loops.push(float_of(&pair.0).map_err(Fail::Unsupported)?);
-                loops.push(float_of(&pair.1).map_err(Fail::Unsupported)?);
-                count += 1;
-                continue;
             }
-            let Some(pair) = floats.get(&lookup) else {
-                return Ok(Err((STATUS_FACT_UNRESOLVED, Some(format!("{}/{}", lookup.0, lookup.1)))));
+            let pair = match uniform.at(&(region, lookup.1.clone()), &point) {
+                Ok(pair) => pair,
+                Err(detail) => return Ok(Some((STATUS_FACT_UNRESOLVED, Some(detail)))),
             };
-            loops.push(pair.0);
-            loops.push(pair.1);
+            loops.push(float_of(&pair.0).map_err(Fail::Unsupported)?);
+            loops.push(float_of(&pair.1).map_err(Fail::Unsupported)?);
             count += 1;
+            return Ok(None);
+        }
+        let Some(pair) = floats.get(lookup) else {
+            return Ok(Some((STATUS_FACT_UNRESOLVED, Some(format!("{}/{}", lookup.0, lookup.1)))));
+        };
+        loops.push(pair.0);
+        loops.push(pair.1);
+        count += 1;
+        Ok(None)
+    };
+    if let Some(handle) = args.handle {
+        let rows = &handle.rows;
+        for face in &rows.faces {
+            let mut lookup = (format!("region:{}", rows.frames[face.frame].region), String::new());
+            for slot in &face.uvs {
+                lookup.1 = rows.text(rows.uvs[*slot].key)?.to_string();
+                if let Some(refused) = corner(&lookup)? {
+                    return Ok(Err(refused));
+                }
+            }
+        }
+    } else {
+        for face in args.faces.try_iter()? {
+            let face = face?;
+            let region = text(&attr(&attr(&face, &names.2)?, &names.1)?, "a region id")?;
+            let mut lookup = (region, String::new());
+            for fact in attr(&face, &names.3)?.try_iter()? {
+                lookup.1 = text(&attr(&attr(&fact?, &names.0)?, &names.1)?, "a vertex key")?;
+                if let Some(refused) = corner(&lookup)? {
+                    return Ok(Err(refused));
+                }
+            }
         }
     }
+    drop(corner);
     let unique_nodes = clip_points.len() as u64;
     Ok(Ok(([positions, loops, limits, floors], rate, [keys.len() as u64, count, moving, unique_nodes, clip_facts.len() as u64])))
 }

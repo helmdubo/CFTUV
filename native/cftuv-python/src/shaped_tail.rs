@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 use std::time::Instant;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -32,7 +33,8 @@ use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 use cftuv_silhouette::silhouette::{apply_silhouette, Key, SilError, SilInput, SilOutput, CONTINUOUS_INTERFACE_EDGES};
 
-use crate::assemble_hot::{chains_of, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, FactMap, Frame};
+use crate::assemble_hot::{chains_of, collect, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, FactMap, Frame};
+use crate::batch_handle::BatchHandle;
 use crate::materialize_hot::{exact_dict, nanos, read_silhouette, sequence, unsupported, Classes, Fail, Host, Kept, Keys, Read, SilhouetteArgs};
 use crate::memlog::{apply_log, Tables as MemoryTables};
 use crate::pyobj::ibig_from_int;
@@ -61,6 +63,8 @@ pub struct TailArgs<'r, 'py> {
     pub material: &'r Bound<'py, PyAny>,
     pub capture_mesh: bool,
     pub capture_uv: bool,
+    /// BATCH_HANDLE_NATIVE_V1: the records stay native rows behind a BatchHandle (built in Python when something asks), not the records tuple.
+    pub handle: bool,
 }
 
 /// `(payload, status, detail, counts, articles of the pass, articles of the frozen pass, kinds, changed, nanoseconds)`.
@@ -74,7 +78,7 @@ fn declined<'py>(py: Python<'py>, text: &str) -> PyResult<TailAnswer<'py>> {
 struct Inputs<'r, 'py> {
     input: SilInput,
     kept: Kept<'py>,
-    frames: Vec<Frame<'py>>,
+    frames: Vec<Frame>,
     vertex_cycles: Option<Vec<Vec<Key>>>,
     regions: Vec<u32>,
     fans: Vec<bool>,
@@ -144,7 +148,7 @@ type TailOutcome<'py> = (Bound<'py, PyAny>, [u64; 5], [u64; 6], [u64; 6], (u8, u
 fn tail<'py>(
     py: Python<'py>,
     classes: &Classes,
-    assemble: &AssembleClasses,
+    assemble: &Arc<AssembleClasses>,
     session: &mut Session,
     run: &mut CostRun,
     args: &TailArgs<'_, 'py>,
@@ -268,7 +272,7 @@ fn tail<'py>(
         None => Chains::Compute(Box::new(|| chains_of(&frozen))),
     };
     let assembly = Assembly {
-        frames: &frames,
+        frames,
         cycles: &frozen.cycles,
         vertex_cycles: vertex_cycles.as_deref(),
         polygons: &frozen.polygons,
@@ -283,7 +287,16 @@ fn tail<'py>(
         material: args.material,
         capture_mesh: args.capture_mesh,
     };
-    let built = records(py, assemble, keys, &assembly, chains)?;
+    let built = if args.handle {
+        let (rows, mesh) = collect(keys, assembly, chains)?;
+        let mesh = match mesh {
+            Some(mesh) => Some(Py::new(py, mesh)?),
+            None => None,
+        };
+        Py::new(py, BatchHandle::new(rows, Arc::clone(assemble), mesh))?.into_bound(py).into_any()
+    } else {
+        records(py, assemble, keys, assembly, chains)?
+    };
     let assemble_ns = nanos(assembling);
 
     // what `_uniform_shaped` leaves on the shaped mesh
