@@ -182,6 +182,16 @@ class _Clock:
         self.marks.append((stage, now - self._started))
         self._started = now
 
+    def split(self, stage: str, rest: str, rest_seconds: float) -> None:
+        """Два отрезка из одного: `rest` - `rest_seconds`, измеренные внутри него (не больше всего отрезка), `stage` - остаток (SHAPED_TAIL_STAGE_CLOCK_V1)."""
+
+        now = time.perf_counter()
+        total = now - self._started
+        rest_seconds = min(max(rest_seconds, 0.0), total)
+        self.marks.append((stage, total - rest_seconds))
+        self.marks.append((rest, rest_seconds))
+        self._started = now
+
 
 def _refused(outcome, detail, clock, counters=()) -> MaterializationV1:
     return MaterializationV1(
@@ -969,11 +979,11 @@ def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, dia
     if silhouette and uv_plan is None and request.uv_policy_id == UV_DIRECT_STRIP_V1:
         found = _native_tail(budget, (request, prepared, chart_cw, capture), mesh, frame, straight, diagnostics)
         if found is not None:
-            batch, counters, note, straight_counters, uv_values, uv_forms = found
-            clock.lap("SILHOUETTE")
+            batch, counters, note, straight_counters, uv_values, uv_forms, *after = found
             if note:
                 lines.append(note)
-            clock.lap("ASSEMBLE")
+            # SHAPED_TAIL_STAGE_CLOCK_V1: отрезки как у стадий - `SILHOUETTE` проход, `ASSEMBLE` всё после него (секунды стадий после прохода меряет порт)
+            clock.split("SILHOUETTE", "ASSEMBLE", after[0] if after else 0.0)
             return batch, counters, straight_counters, uv_values, uv_forms
     return _staged_tail(clock, budget, (request, prepared, silhouette, chart_cw, uv_plan), mesh, frame, straight, lines, source_loci, diagnostics)
 

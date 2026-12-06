@@ -779,7 +779,7 @@ def straight_uv(frame_faces, layout, canonical, rings, points, facts, final_fact
 
 def shaped_tail(source, budget, straight, assembly, capture):
     """`materialize.domain._staged_tail(...)` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 in one call (SHAPED_TAIL_NATIVE_V1, see `materialize_hot_op.shaped_tail`):
-    `(batch, counters, note, UV counters, UV values, UV forms)`; a refusal of the port leaves every Python-visible state as before the call."""
+    `(batch, counters, note, UV counters, UV values, UV forms, seconds after the pass)`; a refusal of the port leaves every Python-visible state as before the call."""
 
     return materialize_hot_op.shaped_tail(default_mirror(), _core.unfold_constants, source, budget, straight, assembly, capture)
 

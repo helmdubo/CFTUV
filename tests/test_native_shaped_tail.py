@@ -381,6 +381,44 @@ def test_a_stale_tail_is_named_and_nothing_of_the_port_runs(approved, monkeypatc
     assert all(len(trace) == 1 and trace[0][:2] == ("NATIVE_PORT_STALE", 1) and "_silhouette_input" in trace[0][2] for trace in found[4]) and found[4], found[4]
 
 
+@needs_native
+def test_the_fused_tail_laps_the_stages_of_the_staged_clock(approved, monkeypatch):
+    """SHAPED_TAIL_STAGE_CLOCK_V1: a fused step laps the stages the staged step laps, in its order, and the seconds after the pass (the straightening, the frozen
+    pass and the records in Rust, the batch in the shim) are the `ASSEMBLE` lap, not a part of `SILHOUETTE`."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import domain
+    from cftuv_envelope.materialize.admit import materialization_request
+    from cftuv_envelope.materialize.clip_memo import memo_disabled
+    from cftuv_envelope.materialize.step import step_domain
+
+    real, answered, laps = domain._native_tail, [], {}
+    prepare, laws, alpha = _first_host_case()[0]
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE"):
+        prepared = prepare()
+    text = str(prepared.requested_alpha.value) if alpha is None else alpha
+    for fused in (False, True):
+
+        def native_tail(*arguments, fused=fused):
+            found = real(*arguments) if fused else None
+            answered.append((fused, found is not None))
+            return found
+
+        monkeypatch.setattr(domain, "_native_tail", native_tail)
+        with memo_disabled(), backend.use_backend("PYTHON", materialize_backend="NATIVE"):
+            step = step_domain(
+                prepared, text, request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1"), near_planar_lift_law=laws[0],
+                decal_topology_law=laws[1], parametric=True,
+            )
+        laps[fused] = step.result.timings
+    monkeypatch.setattr(domain, "_native_tail", real)
+    assert (True, True) in answered and (True, False) not in answered, answered
+    assert [name for name, _seconds in laps[True]] == [name for name, _seconds in laps[False]], (laps[True], laps[False])
+    native = cftuv_native.default_mirror().last_tail_timings
+    assembled = dict(laps[True])["ASSEMBLE"]
+    assert assembled >= (native[2] + native[3] + native[4]) / 1e9 > 0, (assembled, native)
+
+
 def test_the_tail_dispatches_the_fused_call_or_the_stages():
     text = (ROOT / "kernel/src/cftuv_envelope/materialize/domain.py").read_text(encoding="utf-8")
     tree = ast.parse(text)

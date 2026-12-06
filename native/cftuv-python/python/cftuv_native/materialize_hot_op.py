@@ -625,8 +625,8 @@ def straight_uv(mirror, constants, frame_faces, layout, canonical, rings, points
 def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     """`domain._staged_tail(...)` under SILHOUETTE_TOPOLOGY_V1 and UV_DIRECT_STRIP_V1 (SHAPED_TAIL_NATIVE_V1, see the module note): `source` is the pass's
     `SilhouetteInputV1` (`domain._silhouette_input`), `straight` is `(canonical, lattice positions, scale)`, `assembly` is `(edge_faces, request, source_revision,
-    patch_domain_id, contract_versions, diagnostics)`. Returns `(batch, counters, note, UV counters, UV values, UV forms)`; the values and forms are `None` unless
-    `capture`. Anything the port does not carry - a stage that would decline, a violation of the law the staged pass raises with its effects - is
+    patch_domain_id, contract_versions, diagnostics)`. Returns `(batch, counters, note, UV counters, UV values, UV forms, seconds after the pass)`; the values and
+    forms are `None` unless `capture`. Anything the port does not carry - a stage that would decline, a violation of the law the staged pass raises with its effects - is
     `NativePortUnsupported` with nothing applied, and the staged path answers."""
 
     _begin(mirror)
@@ -683,6 +683,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     except BaseException:
         mirror.invalidate()
         raise
+    returned = perf_counter_ns()
     if status != 0:
         mirror.invalidate()
         text = str(detail[0])[:200] if detail else f"status {status}"
@@ -720,7 +721,10 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     )
     materialized_buffers.remember(batch, operand)
     mirror.last_tail_timings = native
-    return batch, counters, note, straight_counters, values, forms
+    # SHAPED_TAIL_STAGE_CLOCK_V1: the seconds of the stages after the pass (straightening, frozen pass and records in Rust, the batch here): the caller laps the
+    # pass and the rest apart, as the staged path laps them
+    after = (native[2] + native[3] + native[4] + perf_counter_ns() - returned) / 1e9
+    return batch, counters, note, straight_counters, values, forms, after
 
 
 def fact_slopes(mirror, frame_faces, cycles, layout, key_slope, rungs, roots):
