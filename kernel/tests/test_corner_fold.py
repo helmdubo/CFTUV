@@ -28,9 +28,14 @@
 
 from __future__ import annotations
 
+import collections
 import dataclasses
+import enum
+import gc
 import json
 import math
+import weakref
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -262,27 +267,207 @@ def test_the_integer_triangle_normals_measure_the_fold_of_the_exact_fraction_nor
         assert facts.sin2_at("v0", "p") == (_corner_fold._max_fold_sin2_fractions(exact) if exact else None)
 
 
-def test_the_facts_of_one_snapshot_share_their_measures_and_another_snapshot_starts_afresh(monkeypatch):
-    """CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: вторая дверь того же снапшота меру не пересчитывает; другой снапшот — свой счёт."""
+def _old_cross(left, right):
+    return (
+        left[1] * right[2] - left[2] * right[1],
+        left[2] * right[0] - left[0] * right[2],
+        left[0] * right[1] - left[1] * right[0],
+    )
+
+
+def _old_norm_squared(vector):
+    return vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]
+
+
+def _old_max_fold_sin2(normals) -> Fraction:
+    """`max_fold_sin2` до PREPARE-5 (a692d9ba), дословно: референс сравнения, независимый от модуля."""
+
+    worst = Fraction(0)
+    squared = [_old_norm_squared(item) for item in normals]
+    for first in range(len(normals)):
+        for second in range(first + 1, len(normals)):
+            value = Fraction(_old_norm_squared(_old_cross(normals[first], normals[second]))) / (
+                Fraction(squared[first]) * Fraction(squared[second])
+            )
+            if value > worst:
+                worst = value
+    return worst
+
+
+def _fold_outcome(function, make):
+    """Исход вызова: значение с типом либо тип и текст исключения; `make` строит вход заново (итератор не делится между вызовами)."""
+
+    try:
+        value = function(make())
+    except Exception as error:  # noqa: BLE001 - сравнивается исход, что бы ни бросило
+        return ("raised", type(error).__name__, str(error))
+    return ("answer", type(value).__name__, repr(value))
+
+
+class _Level(enum.IntEnum):
+    ONE = 1
+    TWO = 2
+
+
+_Normal = collections.namedtuple("_Normal", "x y z")
+
+
+class _Vector(tuple):
+    pass
+
+
+def test_the_public_fold_maximum_answers_as_before_on_every_input_kind():
+    """CORNER_FOLD_INTEGER_PAIRS_V1 (ревью PREPARE-5, H2): целый путь — только на ровно `int`; любой другой вход (`float`, `Fraction`,
+    `bool`, `Decimal`, inf/nan, строки, итераторы, подклассы, короткие векторы, нулевые нормали) даёт тот же исход, что прежний счёт."""
+
+    inf, nan = float("inf"), float("nan")
+    fixed = {
+        "floats of the review": lambda: [(0.1, 0.2, 0.3), (0.3, 0.1, 0.7), (0.7, 0.7, 0.1)],
+        "inf": lambda: [(inf, 0.0, 0.0), (1.0, 0.0, 0.0)],
+        "overflow to inf": lambda: [(1e200, 1e200, 0.0), (1.0, 2.0, 0.0)],
+        "nan": lambda: [(nan, 0.0, 0.0), (1.0, 0.0, 0.0)],
+        "negative zero": lambda: [(-0.0, 1.0, 0.0), (1.0, -0.0, 0.0)],
+        "iterator": lambda: iter([(1, 0, 0), (0, 1, 0)]),
+        "generator": lambda: (item for item in [(1, 0, 0), (0, 1, 1)]),
+        "zero normal among ints": lambda: [(1, 0, 0), (0, 0, 0), (0, 1, 0)],
+        "one zero normal": lambda: [(0, 0, 0)],
+        "no normals": lambda: [],
+        "string": lambda: [("1", 0, 0), (0, 1, 0)],
+        "bools": lambda: [(True, False, False), (False, True, True)],
+        "bools and ints": lambda: [(True, 0, 0), (0, 2, 1)],
+        "int enum": lambda: [(_Level.ONE, 0, 0), (0, _Level.TWO, 1)],
+        "decimals": lambda: [(Decimal("0.1"), Decimal(0), Decimal(0)), (Decimal(0), Decimal("0.3"), Decimal(1))],
+        "decimal and fraction": lambda: [(Decimal("0.1"), 0, 0), (Fraction(1, 3), 1, 0)],
+        "fractions": lambda: [(Fraction(1, 3), 0, 0), (Fraction(2, 7), Fraction(5, 9), 1)],
+        "huge ints": lambda: [(2**200, 3, 0), (1, 2**180, 7)],
+        "short vector": lambda: [(1, 0), (0, 1, 0)],
+        "long vectors": lambda: [(1, 0, 0, 5), (0, 1, 0, 7)],
+        "named tuple": lambda: [_Normal(1, 0, 0), _Normal(0, 1, 1)],
+        "tuple subclass": lambda: [_Vector((1, 0, 0)), _Vector((0, 1, 1))],
+        "tuple of lists": lambda: ([1, 0, 0], [0, 1, 1], [1, 1, 0]),
+        "None component": lambda: [(None, 0, 0), (0, 1, 0)],
+    }
+    for label, make in fixed.items():
+        assert _fold_outcome(_corner_fold.max_fold_sin2, make) == _fold_outcome(_old_max_fold_sin2, make), label
+    assert _fold_outcome(_corner_fold.max_fold_sin2, fixed["floats of the review"])[:2] == ("answer", "Fraction")
+
+    import random
+
+    rng = random.Random(1207)
+    kinds = (
+        lambda: rng.randint(-6, 6),
+        lambda: rng.uniform(-10.0, 10.0),
+        lambda: rng.choice((0.0, -0.0, 0.5, 1.0, 0.1, 5e-324, 1e308, 1e200, inf, -inf, nan)),
+        lambda: Fraction(rng.randint(-9, 9), rng.randint(1, 12)),
+        lambda: Decimal(rng.randint(-500, 500)).scaleb(-rng.randint(0, 3)),
+        lambda: rng.random() < 0.5,
+        lambda: rng.choice(tuple(_Level)),
+        lambda: rng.choice(("1", "", "x")),
+    )
+    containers = (list, tuple, iter)
+    checked = {"answer": 0, "raised": 0}
+    for _case in range(800):
+        pure = rng.random() < 0.3
+        palette = kinds[:1] if pure else rng.sample(kinds, rng.randint(1, 3))
+        vectors = [tuple(rng.choice(palette)() for _axis in range(3)) for _item in range(rng.randint(0, 6))]
+        container = rng.choice(containers)
+        make = lambda vectors=vectors, container=container: container(list(vectors))  # noqa: E731
+        outcome = _fold_outcome(_corner_fold.max_fold_sin2, make)
+        assert outcome == _fold_outcome(_old_max_fold_sin2, make), (vectors, container)
+        checked[outcome[0]] += 1
+    assert checked["answer"] > 200 and checked["raised"] > 100, checked
+
+
+def test_the_facts_of_one_snapshot_share_their_measures_inside_a_transaction_and_another_snapshot_starts_afresh(monkeypatch):
+    """CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: внутри области транзакции вторая дверь того же снапшота меру не пересчитывает; другой
+    снапшот — свой счёт; вне области каждая дверь считает сама."""
 
     snapshot, _request = _snapshot(shared=False)
     folded = _folded(snapshot, 1.0)
     vertex, patch = kernel.SourceVertexId("v1"), kernel.PatchId("patch")
-    first = _corner_fold.CornerFoldFacts(folded)
-    assert first.sin2_at(vertex, patch) == Fraction(1, 101)
     calls = []
     original = _corner_fold.CornerFoldFacts._measure
     monkeypatch.setattr(
         _corner_fold.CornerFoldFacts, "_measure", lambda self, *key: calls.append(key) or original(self, *key)
     )
-    second = _corner_fold.CornerFoldFacts(folded)
-    assert second.sin2_at(vertex, patch) == Fraction(1, 101) and calls == []
-    # Равный, но другой объект снапшота — свой счёт (память держит последний снапшот по тождеству), ответ тот же.
-    other = _folded(snapshot, 1.0)
-    assert other == folded and other is not folded
-    assert _corner_fold.CornerFoldFacts(other).sin2_at(vertex, patch) == Fraction(1, 101) and calls == [(vertex, patch)]
-    # Плоский снапшот после него: память не переносит меру складки.
-    assert _corner_fold.CornerFoldFacts(_folded(snapshot, 0.0)).sin2_at(vertex, patch) == 0
+    with _corner_fold.shared_per_transaction():
+        first = _corner_fold.CornerFoldFacts(folded)
+        assert first.sin2_at(vertex, patch) == Fraction(1, 101) and calls == [(vertex, patch)]
+        second = _corner_fold.CornerFoldFacts(folded)
+        assert second.sin2_at(vertex, patch) == Fraction(1, 101) and calls == [(vertex, patch)]
+        # Вложенная область — та же память внешней.
+        with _corner_fold.shared_per_transaction():
+            assert _corner_fold.CornerFoldFacts(folded).sin2_at(vertex, patch) == Fraction(1, 101) and len(calls) == 1
+        # Равный, но другой объект снапшота — свой счёт (память держит последний снапшот по тождеству), ответ тот же.
+        other = _folded(snapshot, 1.0)
+        assert other == folded and other is not folded
+        assert _corner_fold.CornerFoldFacts(other).sin2_at(vertex, patch) == Fraction(1, 101) and len(calls) == 2
+        # Плоский снапшот после него: память не переносит меру складки.
+        assert _corner_fold.CornerFoldFacts(_folded(snapshot, 0.0)).sin2_at(vertex, patch) == 0 and len(calls) == 3
+    # Вне области памяти нет: каждая дверь того же снапшота считает сама.
+    assert _corner_fold._SHARED.get() is None
+    calls.clear()
+    assert _corner_fold.CornerFoldFacts(folded).sin2_at(vertex, patch) == Fraction(1, 101)
+    assert _corner_fold.CornerFoldFacts(folded).sin2_at(vertex, patch) == Fraction(1, 101)
+    assert calls == [(vertex, patch), (vertex, patch)]
+
+
+class _WeakSnapshot:
+    """Снапшот-утка, на который можно взять слабую ссылку (`AnalysisSnapshotV1` — `slots=True` без `__weakref__`)."""
+
+    def __init__(self, surface_ir, source_vertices):
+        self.surface_ir = surface_ir
+        self.source_vertices = source_vertices
+
+
+def test_the_shared_memory_does_not_keep_a_snapshot_after_its_transaction():
+    """CORNER_FOLD_SHARED_PER_SNAPSHOT_V1 (ревью PREPARE-5, H3): после выхода из области и ухода дверей снапшот собирается — модуль
+    его не держит; память области не видна вне её."""
+
+    snapshot, _request = _snapshot(shared=False)
+    folded = _folded(snapshot, 1.0)
+    vertex, patch = kernel.SourceVertexId("v1"), kernel.PatchId("patch")
+    duck = _WeakSnapshot(folded.surface_ir, folded.source_vertices)
+    alive = weakref.ref(duck)
+    with _corner_fold.shared_per_transaction():
+        first = _corner_fold.CornerFoldFacts(duck)
+        second = _corner_fold.CornerFoldFacts(duck)
+        assert first.sin2_at(vertex, patch) == second.sin2_at(vertex, patch) == Fraction(1, 101)
+        assert _corner_fold._SHARED.get()["facts"][0] is duck
+    assert _corner_fold._SHARED.get() is None
+    del first, second, duck
+    gc.collect()
+    assert alive() is None
+    # Без области дверь тоже не оставляет снапшот модулю.
+    duck = _WeakSnapshot(folded.surface_ir, folded.source_vertices)
+    alive = weakref.ref(duck)
+    assert _corner_fold.CornerFoldFacts(duck).sin2_at(vertex, patch) == Fraction(1, 101)
+    del duck
+    gc.collect()
+    assert alive() is None and _corner_fold._SHARED.get() is None
+
+
+def test_the_preparation_opens_its_doors_inside_one_transaction_and_keeps_nothing(monkeypatch):
+    """`prepare_conveyor` открывает область: компиляция и сверка записей — двери одного снапшота внутри неё, каждая пара (вершина, патч)
+    меряется один раз на обе двери; после возврата памяти нет."""
+
+    snapshot, request = _load(1)
+    doors, measured = [], []
+    original_init, original_measure = _corner_fold.CornerFoldFacts.__init__, _corner_fold.CornerFoldFacts._measure
+
+    def door(self, facts_snapshot):
+        doors.append((facts_snapshot is snapshot, _corner_fold._SHARED.get() is not None))
+        original_init(self, facts_snapshot)
+
+    monkeypatch.setattr(_corner_fold.CornerFoldFacts, "__init__", door)
+    monkeypatch.setattr(
+        _corner_fold.CornerFoldFacts, "_measure", lambda self, *key: measured.append(key) or original_measure(self, *key)
+    )
+    prepared = prepare_conveyor(snapshot, request)
+    assert prepared.outcome.value == "EXACT", prepared.detail
+    assert len(doors) >= 2 and all(same and scoped for same, scoped in doors), doors
+    assert measured and len(measured) == len(set(measured)), measured
+    assert _corner_fold._SHARED.get() is None
 
 
 # --------------------------------------------------------------------------

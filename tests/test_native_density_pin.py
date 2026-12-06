@@ -1,11 +1,13 @@
 """Живые Density pins проверяются без загрузки расширения и без вычисления геометрии."""
 from __future__ import annotations
 
+import ast
 import dataclasses
 from fractions import Fraction
 import hashlib
 import importlib
 import importlib.machinery
+import inspect
 from pathlib import Path
 import sys
 import types
@@ -444,22 +446,92 @@ def test_every_pinned_class_and_every_kept_perturbation_is_answered_as_the_per_c
 
 
 def test_a_warm_check_answers_from_its_probes_without_resolving_a_name(monkeypatch):
-    pins.unbind()
-    assert pins.runtime_stale() == ()  # the full check, which records the probes
-
-    def forbidden(*args):
-        raise AssertionError("a warm call resolved a pinned name again")
-
-    monkeypatch.setattr(pins, "_probed_chain", forbidden)  # not a helper of the manifest: the probes still hold
-    assert pins.runtime_stale() == ()
-    monkeypatch.undo()
-    # A rebound helper is a new check: the manifest no longer matches and the full check runs (and answers the same).
+    # The counting chain is in place before the full check: the manifest records it, so the warm calls below are answered from the probes.
     calls = []
     original_chain, original_witness = pins._probed_chain, pins._witness
     monkeypatch.setattr(pins, "_probed_chain", lambda *args: calls.append(args[1]) or original_chain(*args))
+    pins.unbind()
+    assert pins.runtime_stale() == () and calls  # the full check, which records the probes
+    calls.clear()
     assert pins.runtime_stale() == () and not calls
+    # A rebound helper is a new check: the manifest no longer matches and the full check runs (and answers the same).
     monkeypatch.setattr(pins, "_witness", lambda *args: original_witness(*args))
     assert pins.runtime_stale() == () and calls
+    monkeypatch.undo()
+    pins.unbind()
+
+
+# The names the full check reads that are not in the manifest by design: the pin tables (named in it directly), the caches and the probe
+# record (state, refilled from the live objects: the answer does not depend on which dict holds them) and the warm path itself.
+_MANIFEST_TABLES = {"VERSIONS", "FUNCTIONS", "CONSTANTS", "CLASSES", "ENUM_SUBSETS"}
+_CHECK_STATE = {"_PROBED", "_SOURCE_CACHE", "_VALUE_CACHE", "_CLASS_CACHE", "_BOUND", "_MODULE_NAMES", "_QUALIFIED_PARTS"}
+_WARM_PATH = {"_probed_answer", "_manifest", "_HELPERS"}
+
+
+def _reachable_globals(module, start):
+    """The module-level names read by `start` and by every module function it reads, transitively (the AST of the module's source)."""
+
+    tree = ast.parse(inspect.getsource(module))
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    namespace = vars(module)
+    seen, found, pending = set(), set(), [start]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = functions[name]
+        local = {item.arg for item in ast.walk(node) if isinstance(item, ast.arg)}
+        local |= {item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)}
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id not in local and item.id in namespace:
+                found.add(item.id)
+                if item.id in functions:
+                    pending.append(item.id)
+    return found
+
+
+def test_the_manifest_holds_every_name_the_full_check_reads():
+    """DENSITY_PIN_PROBE_WITNESS_V1 (review of PREPARE-5, H4): the warm answer is the recorded answer of the full check, so it relies on every
+    name the full check reads; the manifest holds exactly those, besides the tables, the state and the warm path."""
+
+    reached = _reachable_globals(pins, "runtime_stale")
+    assert _MANIFEST_TABLES <= reached and {"_live_module", "_methods", "_immutable", "_value_digest", "_packed", "_class_shape", "_module"} <= reached
+    assert len(set(pins._HELPERS)) == len(pins._HELPERS)
+    assert set(pins._HELPERS) == reached - _MANIFEST_TABLES - _CHECK_STATE - _WARM_PATH
+
+
+def _check_outcome(call):
+    try:
+        return ("answer", call())
+    except Exception as error:  # noqa: BLE001 - the outcome of a rebound helper is compared, whatever it raises
+        return ("raised", type(error).__name__, str(error))
+
+
+@pytest.mark.parametrize("name", pins._HELPERS)
+def test_a_rebound_manifest_name_declines_the_probes_and_answers_as_the_full_check(monkeypatch, name):
+    """Each manifest name rebound after a warm call (a function to a stub that raises, a value to another object): the probes decline, and
+    the call answers what a fresh full check answers with the same rebinding."""
+
+    pins.unbind()
+    assert pins.runtime_stale() == () and pins._probed_answer() == ()
+    original = getattr(pins, name)
+
+    def rebound(*args, **kwargs):
+        raise TypeError("rebound " + name)
+
+    monkeypatch.setattr(pins, name, rebound if callable(original) else object())
+    try:
+        assert pins._probed_answer() is None, name
+        warm = _check_outcome(pins.runtime_stale)
+        pins._PROBED.clear()
+        assert _check_outcome(pins.runtime_stale) == warm, name
+    finally:
+        monkeypatch.undo()
+        pins.unbind()
+        pins._VALUE_CACHE.clear()
+        pins._CLASS_CACHE.clear()
+    assert pins.runtime_stale() == ()
 
 
 def test_every_function_constant_module_and_version_drift_is_seen_through_the_probes(monkeypatch):

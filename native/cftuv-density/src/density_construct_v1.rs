@@ -57,6 +57,14 @@ pub struct OwnedExprV1 {
     node: NodeId,
     arena: Arc<()>,
 }
+impl OwnedExprV1 {
+    /// The interned identity `(arena, node)`: equal identities are the same expression of the same arena (the graph keeps one node per
+    /// structure). The handle holds its arena token, so while a handle lives the address is not another arena's; a key built from identities
+    /// keeps the handles it names (DENSITY_CANONICAL_FAN_ONCE_PER_SPEC_V1, the review's H5).
+    pub fn interned_identity(&self) -> (usize, NodeId) {
+        (Arc::as_ptr(&self.arena) as usize, self.node)
+    }
+}
 #[derive(Clone, Debug)]
 enum Kind {
     Numeric(ScalarV2),

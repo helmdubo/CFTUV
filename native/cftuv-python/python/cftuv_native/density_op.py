@@ -1,6 +1,7 @@
 """Типизированный raw Density batch: public pin и явные candidate-входы."""
 
 from fractions import Fraction
+import sys
 
 OPERATION = "density"
 
@@ -209,6 +210,46 @@ def _validate_memo_snapshot(batch, snapshot):
     return snapshot
 
 
+#: The widest host cardinality the core's decoder takes (`density_input.rs::size`: a `usize`, twice `isize::MAX` plus one) and its polynomial cap
+#: (`max_polynomial_exponent`: a `u32`).
+_USIZE_MAX = 2 * sys.maxsize + 1
+_U32_MAX = 2**32 - 1
+_WINDOW_LAWS = ("NARROW_ROTATION_BAND", "VORONOI_OF_NEIGHBOUR_MIDPOINTS")
+
+
+def _core_answers_empty(batch, snapshot) -> bool:
+    """DENSITY_EMPTY_BATCH_SETTLED_V1 (review H1): an empty batch with an empty memo that the core's decoder takes - the batch-level checks of
+    `density_input.rs::Decoder::batch` and `density_memo_input.rs::snapshot`: exact records (`RawDensityBatchInputV1`, `DensityOracleCanonV1`,
+    `DensityOracleLimitsV1`, `ExpandLimitsV1`, `DensityAttemptMemoSnapshotV1`), exact `str` canon fields and window law (a known law), exact
+    empty `tuple` specs and entries, exact non-negative `int` caps, the cardinalities within `usize` and the polynomial cap within `u32`. The core
+    answers such a batch with no results and an empty delta; for anything else (a refusal of the decoder included) this is `False` and the
+    batch goes to the core."""
+
+    from cftuv_envelope.reference import density_attempt_memo_v1 as memo, density_oracle_v1 as facts
+    from cftuv_envelope.reference.density_construct_v1 import ExpandLimitsV1
+
+    if type(batch) is not facts.RawDensityBatchInputV1 or type(snapshot) is not memo.DensityAttemptMemoSnapshotV1:
+        return False
+    try:
+        specs, entries, canon, limits, law = batch.specs, snapshot.entries, batch.canon_ids, batch.limits, batch.window_law
+        if type(specs) is not tuple or specs or type(entries) is not tuple or entries:
+            return False
+        if type(canon) is not facts.DensityOracleCanonV1 or type(limits) is not facts.DensityOracleLimitsV1:
+            return False
+        if any(type(text) is not str for text in (canon.construction, canon.shell, canon.angle, law)) or law not in _WINDOW_LAWS:
+            return False
+        expand = limits.finite_expand
+        if type(expand) is not ExpandLimitsV1:
+            return False
+        caps = (
+            (limits.preparation_cap, None), (limits.search_cap, None), (limits.height_cap, None), (limits.box_cap, _USIZE_MAX),
+            (expand.max_terms, _USIZE_MAX), (expand.max_rational_power_bits, _USIZE_MAX), (expand.max_polynomial_exponent, _U32_MAX),
+        )
+    except AttributeError:
+        return False
+    return all(type(cap) is int and cap >= 0 and (bound is None or cap <= bound) for cap, bound in caps)
+
+
 def density_compute_with_memo(core, batch, snapshot, *, candidate=False):
     from cftuv_envelope.reference.density_oracle_v1 import RawDensityBatchInputV1
     from cftuv_envelope.reference.density_attempt_memo_v1 import DensityAttemptMemoSnapshotV1, DensityMemoBatchResultV1
@@ -222,11 +263,11 @@ def density_compute_with_memo(core, batch, snapshot, *, candidate=False):
             raise pin.NativePortStale("density_compute: pin is not enabled; candidate call must be explicit")
         pin.require(OPERATION)
     batch.canon_ids.validate_candidate()
-    if type(batch) is RawDensityBatchInputV1 and batch.specs == () and type(snapshot) is DensityAttemptMemoSnapshotV1 and snapshot.entries == ():
-        # DENSITY_EMPTY_BATCH_SETTLED_V1: a batch without specs and a memo without entries is answered here, as the Rust batch answers it (no
-        # results, no failure, an empty delta; `test_native_density_memo`): the batch record proved its canon, limits and law when it was made
-        # (`RawDensityBatchInputV1.__post_init__`), and there is nothing to decode, compute, validate or replay. 831 of the 1053 Density calls
-        # of cover008 are such batches.
+    if _core_answers_empty(batch, snapshot):
+        # DENSITY_EMPTY_BATCH_SETTLED_V1: a batch without specs and a memo without entries that the core's decoder takes is answered here, as
+        # the Rust batch answers it (no results, no failure, an empty delta; `test_native_density_memo`): there is nothing to decode, compute,
+        # validate or replay. 831 of the 1053 Density calls of cover008 are such batches. Any other batch - one the decoder refuses included -
+        # is the core's to answer, as before.
         return DensityMemoBatchResultV1((), DensityAttemptMemoSnapshotV1())
     _validate_memo_snapshot(batch, snapshot)
     answer = core(batch, snapshot, Fraction)

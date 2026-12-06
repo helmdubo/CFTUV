@@ -24,6 +24,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from math import gcd, lcm
 
@@ -72,32 +74,32 @@ def _scaled_integer_normal(ratios) -> tuple:
     return normal if common <= 1 else tuple(component // common for component in normal)
 
 
-def _integer_normal(normal) -> tuple:
-    """`normal`, умноженная на положительное общее кратное знаменателей своих координат: целый вектор того же направления."""
+def _integer_vectors(normals) -> bool:
+    """`normals` — список или кортеж списков либо кортежей, каждая компонента которых — ровно `int` (не `bool`, не подкласс)."""
 
-    if all(type(component) is int for component in normal):
-        return tuple(normal)
-    parts = [Fraction(component) for component in normal]
-    scale = lcm(*(part.denominator for part in parts))
-    return tuple(part.numerator * (scale // part.denominator) for part in parts)
+    return type(normals) in (list, tuple) and all(
+        type(item) in (list, tuple) and all(type(component) is int for component in item) for item in normals
+    )
 
 
 def max_fold_sin2(normals) -> Fraction:
     """Максимум `sin^2` угла между парами ненулевых нормалей `normals` (точно); нуль, если пар нет.
 
-    CORNER_FOLD_INTEGER_PAIRS_V1: `sin^2` пары не меняется от положительного множителя каждой нормали, поэтому пары сравниваются на целых
-    векторах (`_integer_normal`) перекрёстным умножением `n1 * d2 > n2 * d1`, а дробь собирается один раз, из победившей пары: то же значение,
-    что максимум дробей по парам (`_max_fold_sin2_fractions`, прежний счёт, остаётся для набора с нулевой нормалью — там он и бросает).
+    CORNER_FOLD_INTEGER_PAIRS_V1: на нормалях из ровно `int` (`_integer_vectors`: так их отдаёт `CornerFoldFacts._normal`) пары сравниваются
+    перекрёстным умножением `n1 * d2 > n2 * d1`, а дробь собирается один раз, из победившей пары: то же значение, что максимум дробей по
+    парам. Любой другой вход — `float`, `Fraction`, `bool`, `Decimal`, строка, итератор, набор с нулевой нормалью — считает прежний счёт
+    (`_max_fold_sin2_fractions`) в собственной арифметике входа: ответ и исключение те же, что до PREPARE-5 (ревью PREPARE-5, H2).
     """
 
-    vectors = [_integer_normal(item) for item in normals]
-    squared = [_norm_squared(item) for item in vectors]
-    if len(vectors) > 1 and not all(squared):
+    if not _integer_vectors(normals):
+        return _max_fold_sin2_fractions(normals)
+    squared = [_norm_squared(item) for item in normals]
+    if len(normals) > 1 and not all(squared):
         return _max_fold_sin2_fractions(normals)
     best_numerator, best_denominator = 0, 1
-    for first in range(len(vectors)):
-        for second in range(first + 1, len(vectors)):
-            numerator = _norm_squared(_cross(vectors[first], vectors[second]))
+    for first in range(len(normals)):
+        for second in range(first + 1, len(normals)):
+            numerator = _norm_squared(_cross(normals[first], normals[second]))
             denominator = squared[first] * squared[second]
             if numerator * best_denominator > best_numerator * denominator:
                 best_numerator, best_denominator = numerator, denominator
@@ -119,31 +121,50 @@ def _max_fold_sin2_fractions(normals) -> Fraction:
     return worst
 
 
-#: Общая память мер последнего снапшота (`CornerFoldFacts.__init__`): `{"facts": (снапшот, (поверхность, позиции, кольца, нормали, меры))}`.
-_LAST_SNAPSHOT: dict = {}
+#: Общая память мер одной транзакции (`shared_per_transaction`): `{"facts": (снапшот, (поверхность, позиции, кольца, нормали, меры))}` внутри
+#: области, `None` вне её. Переменная контекста, а не глобальная запись: память живёт ровно столько, сколько область, в своём потоке.
+_SHARED: ContextVar = ContextVar("cftuv_corner_fold_shared", default=None)
+
+
+@contextmanager
+def shared_per_transaction():
+    """CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: двери, открытые внутри (компиляция, сверка записей, проверяющий плана), делят меры одного
+    снапшота; на выходе память уходит вместе с областью (ревью PREPARE-5, H3: последний снапшот больше не живёт до конца процесса).
+    Вложенная область — та же память внешней."""
+
+    if _SHARED.get() is not None:
+        yield
+        return
+    token = _SHARED.set({})
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
 
 
 class CornerFoldFacts:
     """Меры излома окрестностей вершин снапшота: кольцо-1 строится один раз и лениво, нормали считаются по запросу.
 
     Один экземпляр на снапшот и на дверь (компиляция, сверка записей, проверяющий плана): состояния, видимого
-    снаружи, нет, ответ зависит только от снапшота; двери последнего снапшота делят память мер (`_LAST_SNAPSHOT`).
+    снаружи, нет, ответ зависит только от снапшота; внутри `shared_per_transaction` двери одного снапшота делят память мер.
     """
 
     def __init__(self, snapshot) -> None:
-        # CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: компиляция и сверка записей одной транзакции открывают по двери на ОДИН снапшот; меры — чистая
-        # функция неизменяемого снапшота, поэтому экземпляры последнего снапшота делят кольца, нормали и меры (запись держит сам снапшот: адрес
-        # не достанется другому объекту). Ответ тот же, счёт один.
-        shared = _LAST_SNAPSHOT.get("facts")
-        if shared is not None and shared[0] is snapshot:
-            self._surface, self._positions, self._memory, self._normals, self._measures = shared[1]
+        # CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: компиляция и сверка записей одной подготовки (`prepare_conveyor` открывает область) открывают по
+        # двери на ОДИН снапшот; меры — чистая функция неизменяемого снапшота, поэтому двери последнего снапшота области делят кольца, нормали
+        # и меры (запись держит сам снапшот: адрес не достанется другому объекту). Ответ тот же, счёт один. Вне области — свой счёт двери.
+        shared = _SHARED.get()
+        entry = None if shared is None else shared.get("facts")
+        if entry is not None and entry[0] is snapshot:
+            self._surface, self._positions, self._memory, self._normals, self._measures = entry[1]
             return
         self._surface = snapshot.surface_ir
         self._positions = {item.vertex_id: item.position for item in snapshot.source_vertices}
         self._memory = {}
         self._normals = {}
         self._measures = {}
-        _LAST_SNAPSHOT["facts"] = (snapshot, (self._surface, self._positions, self._memory, self._normals, self._measures))
+        if shared is not None:
+            shared["facts"] = (snapshot, (self._surface, self._positions, self._memory, self._normals, self._measures))
 
     def _ring(self, vertex_id, patch_id) -> list:
         rings = self._memory.get("rings")

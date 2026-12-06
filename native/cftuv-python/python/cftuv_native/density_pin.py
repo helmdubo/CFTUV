@@ -349,8 +349,15 @@ def _shared_source_stale(root):
 # the full check otherwise. A check that raised anywhere records nothing (the next call is full again). `unbind()` (`pin.refresh`) forgets it.
 _PROBED = {}
 _MISSING = object()
-#: The helpers of the full check: one rebound (a test, a reload of this module's names) is a new check.
-_HELPERS = ("_source_digest", "_cached_value_digest", "_bound_class_digest", "_class_digest", "_enum_subset", "_resolve", "_freeze", "_witness")
+#: Every module-level name the full check reads besides the pin tables, its caches and the warm path itself: the helpers, their data and the
+#: modules they call. One rebound (a test, a reload of this module's names) is a new check. `test_native_density_pin` proves the list is
+#: exactly the names reachable from `runtime_stale` and that rebinding each one declines the probes (review of PREPARE-5, H4).
+_HELPERS = (
+    "_module", "_resolve", "_freeze", "_packed", "_value_digest", "_source_digest", "_immutable", "_witness", "_cached_value_digest",
+    "_class_shape", "_class_digest", "_live_module", "_methods", "_bound_class_digest", "_enum_subset", "_probed_chain",
+    "_METHOD_NAMES", "_WITNESSED_LEAVES", "_WITNESSED_CONTAINERS", "_OPEN", "_CLOSE", "_MISSING",
+    "dataclasses", "Decimal", "Enum", "Fraction", "hashlib", "importlib", "inspect", "json", "sys",
+)
 
 
 def _manifest():
