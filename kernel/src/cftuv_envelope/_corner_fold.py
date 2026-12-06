@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from math import gcd, lcm
 
 from .numeric import LocalPoint3V1
 
@@ -55,8 +56,56 @@ def triangle_normal(corners):
     return _cross(first, second)
 
 
+def _ratio(value) -> tuple:
+    """Точная пара `(числитель, знаменатель)` координаты: та же дробь, что `Fraction(value)`."""
+
+    return value.as_integer_ratio() if type(value) is float else Fraction(value).as_integer_ratio()
+
+
+def _scaled_integer_normal(ratios) -> tuple:
+    """Нормаль `triangle_normal` трёх углов из девяти пар `_ratio`, умноженная на положительное число: целый вектор, сокращённый на НОД."""
+
+    scale = lcm(*(denominator for _numerator, denominator in ratios))
+    a0, a1, a2, b0, b1, b2, c0, c1, c2 = (numerator * (scale // denominator) for numerator, denominator in ratios)
+    normal = _cross((b0 - a0, b1 - a1, b2 - a2), (c0 - a0, c1 - a1, c2 - a2))
+    common = gcd(*normal)
+    return normal if common <= 1 else tuple(component // common for component in normal)
+
+
+def _integer_normal(normal) -> tuple:
+    """`normal`, умноженная на положительное общее кратное знаменателей своих координат: целый вектор того же направления."""
+
+    if all(type(component) is int for component in normal):
+        return tuple(normal)
+    parts = [Fraction(component) for component in normal]
+    scale = lcm(*(part.denominator for part in parts))
+    return tuple(part.numerator * (scale // part.denominator) for part in parts)
+
+
 def max_fold_sin2(normals) -> Fraction:
-    """Максимум `sin^2` угла между парами ненулевых нормалей `normals` (точно); нуль, если пар нет."""
+    """Максимум `sin^2` угла между парами ненулевых нормалей `normals` (точно); нуль, если пар нет.
+
+    CORNER_FOLD_INTEGER_PAIRS_V1: `sin^2` пары не меняется от положительного множителя каждой нормали, поэтому пары сравниваются на целых
+    векторах (`_integer_normal`) перекрёстным умножением `n1 * d2 > n2 * d1`, а дробь собирается один раз, из победившей пары: то же значение,
+    что максимум дробей по парам (`_max_fold_sin2_fractions`, прежний счёт, остаётся для набора с нулевой нормалью — там он и бросает).
+    """
+
+    vectors = [_integer_normal(item) for item in normals]
+    squared = [_norm_squared(item) for item in vectors]
+    if len(vectors) > 1 and not all(squared):
+        return _max_fold_sin2_fractions(normals)
+    best_numerator, best_denominator = 0, 1
+    for first in range(len(vectors)):
+        for second in range(first + 1, len(vectors)):
+            numerator = _norm_squared(_cross(vectors[first], vectors[second]))
+            denominator = squared[first] * squared[second]
+            if numerator * best_denominator > best_numerator * denominator:
+                best_numerator, best_denominator = numerator, denominator
+    return Fraction(best_numerator, best_denominator)
+
+
+def _max_fold_sin2_fractions(normals) -> Fraction:
+    """Прежний счёт `max_fold_sin2` на дробях пары за парой."""
 
     worst = Fraction(0)
     squared = [_norm_squared(item) for item in normals]
@@ -70,51 +119,78 @@ def max_fold_sin2(normals) -> Fraction:
     return worst
 
 
+#: Общая память мер последнего снапшота (`CornerFoldFacts.__init__`): `{"facts": (снапшот, (поверхность, позиции, кольца, нормали, меры))}`.
+_LAST_SNAPSHOT: dict = {}
+
+
 class CornerFoldFacts:
     """Меры излома окрестностей вершин снапшота: кольцо-1 строится один раз и лениво, нормали считаются по запросу.
 
     Один экземпляр на снапшот и на дверь (компиляция, сверка записей, проверяющий плана): состояния, видимого
-    снаружи, нет, ответ зависит только от снапшота.
+    снаружи, нет, ответ зависит только от снапшота; двери последнего снапшота делят память мер (`_LAST_SNAPSHOT`).
     """
 
     def __init__(self, snapshot) -> None:
+        # CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: компиляция и сверка записей одной транзакции открывают по двери на ОДИН снапшот; меры — чистая
+        # функция неизменяемого снапшота, поэтому экземпляры последнего снапшота делят кольца, нормали и меры (запись держит сам снапшот: адрес
+        # не достанется другому объекту). Ответ тот же, счёт один.
+        shared = _LAST_SNAPSHOT.get("facts")
+        if shared is not None and shared[0] is snapshot:
+            self._surface, self._positions, self._memory, self._normals, self._measures = shared[1]
+            return
         self._surface = snapshot.surface_ir
         self._positions = {item.vertex_id: item.position for item in snapshot.source_vertices}
-        self._rings = None
+        self._memory = {}
         self._normals = {}
+        self._measures = {}
+        _LAST_SNAPSHOT["facts"] = (snapshot, (self._surface, self._positions, self._memory, self._normals, self._measures))
 
     def _ring(self, vertex_id, patch_id) -> list:
-        if self._rings is None:
+        rings = self._memory.get("rings")
+        if rings is None:
             patch_of_face = {item.face_id: item.patch_id for item in self._surface.source_faces}
-            rings: dict = {}
+            rings = {}
             for triangle in self._surface.surface_triangles:
                 patch = patch_of_face.get(triangle.source_face_id)
                 if patch is None:
                     continue
                 for vertex in triangle.vertex_ids:
                     rings.setdefault((vertex, patch), []).append(triangle)
-            self._rings = rings
-        return self._rings.get((vertex_id, patch_id), [])
+            self._memory["rings"] = rings
+        return rings.get((vertex_id, patch_id), [])
 
     def _normal(self, triangle):
-        """Точная нормаль треугольника; `None` — позиции недоступны; нулевая — вырожденный."""
+        """Точная нормаль треугольника целым вектором; `None` — позиции недоступны; нулевая — вырожденный.
+
+        CORNER_FOLD_INTEGER_PAIRS_V1: координаты треугольника приводятся к общему знаменателю (у `float` он степень двойки), и нормаль
+        считается на целых, сокращённая на НОД компонент: положительное кратное `triangle_normal` точных дробей углов. Мера излома от
+        положительного множителя нормали не меняется, нуль остаётся нулём — ответ тот же.
+        """
 
         if triangle.triangle_id in self._normals:
             return self._normals[triangle.triangle_id]
-        corners = []
+        ratios = []
         for vertex in triangle.vertex_ids:
             position = self._positions.get(vertex)
             if not isinstance(position, LocalPoint3V1):
-                corners = None
+                ratios = None
                 break
-            corners.append((Fraction(position.x), Fraction(position.y), Fraction(position.z)))
-        normal = None if corners is None else triangle_normal(corners)
+            ratios.extend(_ratio(value) for value in (position.x, position.y, position.z))
+        normal = None if ratios is None else _scaled_integer_normal(ratios)
         self._normals[triangle.triangle_id] = normal
         return normal
 
     def sin2_at(self, vertex_id, patch_id) -> Fraction | None:
         """Мера излома вершины в патче; `None` — меры нет (позиций нет либо кольцо в патче пусто)."""
 
+        key = (vertex_id, patch_id)
+        if key in self._measures:
+            return self._measures[key]
+        measure = self._measure(vertex_id, patch_id)
+        self._measures[key] = measure
+        return measure
+
+    def _measure(self, vertex_id, patch_id) -> Fraction | None:
         ring = self._ring(vertex_id, patch_id)
         if not ring:
             return None

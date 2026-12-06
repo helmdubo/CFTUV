@@ -190,6 +190,101 @@ def test_the_fold_measure_of_a_ring_matches_the_independent_formula(lift):
         assert measured == Fraction(1, 101)
 
 
+def test_the_integer_pair_maximum_is_the_fraction_maximum_bit_for_bit():
+    """CORNER_FOLD_INTEGER_PAIRS_V1: максимум на целых векторах — то же значение, что прежний максимум дробей по парам."""
+
+    import random
+
+    rng = random.Random(20261206)
+
+    def component():
+        kind = rng.randrange(4)
+        if kind == 0:
+            return Fraction(rng.randint(-40, 40), 2 ** rng.randint(0, 60))  # dyadic, как `Fraction(float)` позиций
+        if kind == 1:
+            return Fraction(rng.uniform(-1e3, 1e3))  # точная дробь числа с плавающей точкой
+        if kind == 2:
+            return rng.randint(-5, 5)
+        return Fraction(rng.randint(-9, 9), rng.randint(1, 12))
+
+    for _case in range(400):
+        normals = []
+        for _item in range(rng.randint(0, 7)):
+            normal = (component(), component(), component())
+            if all(part == 0 for part in normal):
+                normal = (1, 0, 0)
+            normals.append(normal)
+            if normals and rng.random() < 0.2:
+                scale = Fraction(rng.randint(1, 9), 2 ** rng.randint(0, 9))
+                normals.append(tuple(part * scale for part in normals[rng.randrange(len(normals))]))
+        expected = _corner_fold._max_fold_sin2_fractions(normals)
+        measured = _corner_fold.max_fold_sin2(normals)
+        assert type(measured) is Fraction and measured == expected
+    # Нулевая нормаль в наборе пар: прежний счёт, и он бросает как прежде; одна нулевая нормаль — пар нет, нуль.
+    with pytest.raises(ZeroDivisionError):
+        _corner_fold.max_fold_sin2([(0, 0, 0), (1, 0, 0)])
+    assert _corner_fold.max_fold_sin2([(0, 0, 0)]) == 0
+
+
+def test_the_integer_triangle_normals_measure_the_fold_of_the_exact_fraction_normals():
+    """CORNER_FOLD_INTEGER_PAIRS_V1: нормаль на общем знаменателе координат — положительное кратное точной; мера та же, вырожденный — нуль."""
+
+    import random
+
+    rng = random.Random(1206)
+
+    def coordinate():
+        return rng.choice((rng.uniform(-50.0, 50.0), float(rng.randint(-3, 3)), rng.uniform(-1e-6, 1e-6), 2.0 ** rng.randint(-60, 20)))
+
+    for _case in range(120):
+        count = rng.randint(3, 9)
+        positions = {f"v{index}": LocalPoint3V1(coordinate(), coordinate(), coordinate()) for index in range(count)}
+        if rng.random() < 0.3:
+            positions["v2"] = positions["v1"]  # вырожденный треугольник кольца
+        triangles = tuple(
+            SimpleNamespace(triangle_id=f"t{index}", source_face_id="f", vertex_ids=("v0", f"v{index}", f"v{index + 1}"))
+            for index in range(1, count - 1)
+        )
+        snapshot = SimpleNamespace(
+            surface_ir=SimpleNamespace(source_faces=(SimpleNamespace(face_id="f", patch_id="p"),), surface_triangles=triangles),
+            source_vertices=tuple(SimpleNamespace(vertex_id=name, position=point) for name, point in positions.items()),
+        )
+        facts = _corner_fold.CornerFoldFacts(snapshot)
+        exact = []
+        for triangle in triangles:
+            corners = [tuple(Fraction(c) for c in (positions[v].x, positions[v].y, positions[v].z)) for v in triangle.vertex_ids]
+            normal, scaled = _corner_fold.triangle_normal(corners), facts._normal(triangle)
+            assert all(type(item) is int for item in scaled)
+            assert _corner_fold._cross(normal, scaled) == (0, 0, 0)
+            assert sum(x * y for x, y in zip(normal, scaled)) > 0 or not any(normal) and not any(scaled)
+            if any(normal):
+                exact.append(normal)
+        assert facts.sin2_at("v0", "p") == (_corner_fold._max_fold_sin2_fractions(exact) if exact else None)
+
+
+def test_the_facts_of_one_snapshot_share_their_measures_and_another_snapshot_starts_afresh(monkeypatch):
+    """CORNER_FOLD_SHARED_PER_SNAPSHOT_V1: вторая дверь того же снапшота меру не пересчитывает; другой снапшот — свой счёт."""
+
+    snapshot, _request = _snapshot(shared=False)
+    folded = _folded(snapshot, 1.0)
+    vertex, patch = kernel.SourceVertexId("v1"), kernel.PatchId("patch")
+    first = _corner_fold.CornerFoldFacts(folded)
+    assert first.sin2_at(vertex, patch) == Fraction(1, 101)
+    calls = []
+    original = _corner_fold.CornerFoldFacts._measure
+    monkeypatch.setattr(
+        _corner_fold.CornerFoldFacts, "_measure", lambda self, *key: calls.append(key) or original(self, *key)
+    )
+    second = _corner_fold.CornerFoldFacts(folded)
+    assert second.sin2_at(vertex, patch) == Fraction(1, 101) and calls == []
+    # Равный, но другой объект снапшота — свой счёт (память держит последний снапшот по тождеству), ответ тот же.
+    other = _folded(snapshot, 1.0)
+    assert other == folded and other is not folded
+    assert _corner_fold.CornerFoldFacts(other).sin2_at(vertex, patch) == Fraction(1, 101) and calls == [(vertex, patch)]
+    # Плоский снапшот после него: память не переносит меру складки.
+    assert _corner_fold.CornerFoldFacts(_folded(snapshot, 0.0)).sin2_at(vertex, patch) == 0
+
+
 # --------------------------------------------------------------------------
 # Решение угла
 # --------------------------------------------------------------------------
