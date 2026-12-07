@@ -463,7 +463,8 @@ def decal_offset_text(offset) -> str:
     """CHORD_BUDGET_FROM_OFFSET_V1: смещение декали хоста (метры, float либо `Fraction`) как точный текст `"p/q"` поля запроса материализации.
 
     Пусто - опорное смещение ядра (`DEFAULT_DECAL_OFFSET`, 1/50 м) либо `None`: ключи и запрос материализации тогда побитово прежние. Float берётся
-    по своей кратчайшей десятичной записи (`repr`), поэтому 0.02 свойства Blender - ровно 1/50, а не двоичная дробь.
+    по своей кратчайшей десятичной записи; свойство Blender хранит float32 (0.02 читается как 0.019999999552965164), поэтому число, точное во
+    float32, берётся по кратчайшей записи float32: 0.02 панели - ровно 1/50, а не двоичная дробь (`_shortest_decimal`).
     """
 
     if offset is None or offset == "":
@@ -472,8 +473,28 @@ def decal_offset_text(offset) -> str:
 
     from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET
 
-    value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(repr(float(offset)))
+    value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(_shortest_decimal(float(offset)))
     return "" if value == DEFAULT_DECAL_OFFSET else f"{value.numerator}/{value.denominator}"
+
+
+def _shortest_decimal(value: float) -> str:
+    """Кратчайшая десятичная запись числа: float32-точного - та, что даёт тот же float32 (так его показывает панель Blender), иначе `repr`."""
+
+    import struct
+
+    def single(x: float) -> float:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    try:
+        exact = single(value) == value
+    except OverflowError:
+        exact = False
+    if exact and value == value and value not in (float("inf"), float("-inf")):
+        for digits in range(1, 10):
+            text = f"{value:.{digits}g}"
+            if single(float(text)) == value:
+                return text
+    return repr(value)
 
 
 def offset_key(key: tuple, decal_offset: str) -> tuple:
