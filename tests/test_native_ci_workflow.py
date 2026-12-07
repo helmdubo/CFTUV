@@ -498,6 +498,7 @@ def test_the_host_suite_runs_with_the_wheel_of_this_tree_on_blenders_interpreter
     steps = job["steps"]
     assert _step(job, "actions/setup-python")["with"]["python-version"] == "3.11", "Blender 4.5's interpreter"
     assert _step(job, "actions/download-artifact")["with"] == {"name": "native-wheel", "path": "${{ runner.temp }}/wheel"}
+    assert _step(job, "Clean venv")["env"]["PYTHONUTF8"] == "1", "pip reads the requirements (Russian comments) in the ANSI code page of a Windows runner unless UTF-8 mode is on"
     venv = _step(job, "Clean venv")["run"]
     assert '-m pip install -r tests/requirements.txt' in venv and '--no-deps --force-reinstall "$RUNNER_TEMP"/wheel/cftuv_native-*.whl' in venv, "the host's one list of versions (numpy 1.26.4, Blender's), then the wheel"
     identity = _step(job, "The installed wheel is the build of THIS tree")

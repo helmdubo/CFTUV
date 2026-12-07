@@ -441,6 +441,9 @@ jobs:
           name: native-wheel
           path: ${{ runner.temp }}/wheel
       - name: Clean venv with the host requirements and the wheel
+        env:
+          # tests/requirements.txt carries Russian comments; pip on a Windows runner reads it in the ANSI code page (cp1252) and fails, UTF-8 mode reads it as written
+          PYTHONUTF8: "1"
         run: |
           python -VV
           python -m venv "$RUNNER_TEMP/venv"
