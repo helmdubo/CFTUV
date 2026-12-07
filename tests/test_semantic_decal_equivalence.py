@@ -116,6 +116,23 @@ def test_relabelled_owner_ids_are_representation_only():
     assert verdict == "EQUIVALENT" and any("relabelled" in item.what for item in report.findings)
 
 
+def test_renumbered_kernel_node_labels_are_representation_only_and_nothing_else_is():
+    """A result relabelled to another revision (the content store) keeps the kernel node numbers of its first computation: a bijection of `location:node:N`
+    labels with the same positions and UVs is the same product; a swapped host identity, or a node label whose vertex moved, is not."""
+
+    nodes = [None, "location:node:1", None, None, "location:node:2", None]
+    swapped = [None, "location:node:2", None, None, "location:node:1", None]
+    verdict, found, report = classes(record(strip(refs=nodes)), record(strip(refs=swapped)))
+    assert verdict == "EQUIVALENT" and found == {REPRESENTATION}, [item.line() for item in report.findings]
+    assert any("node labels renumbered" in item.what for item in report.findings)
+    assert classes(record(strip(refs=REFS)), record(strip(refs=[None, "corner:b", None, None, "corner:a", None])))[0] == GEOMETRY
+    merged = [None, "location:node:1", None, None, "location:node:1", None]
+    assert classes(record(strip(refs=nodes)), record(strip(refs=merged)))[0] == GEOMETRY
+    moved = [(0, 0, 0), (1, -0.125, 0)] + POINTS[2:]
+    verdict, _found, report = classes(record(strip(refs=nodes)), record(strip(points=moved, refs=swapped)))
+    assert verdict == GEOMETRY and any("location:node" in item.what for item in report.findings)
+
+
 def test_a_moved_silhouette_vertex_is_a_geometry_error():
     moved = [(0, -0.125, 0)] + POINTS[1:]
     verdict, found, report = classes(record(strip()), record(strip(points=moved)))

@@ -16,8 +16,9 @@ other's, and every difference is classified:
   PROVENANCE_UNCHECKED a materialized domain whose view one side does not carry: the mesh is compared, the provenance is not (verdict NOT_VERIFIABLE, which
                        is not EQUIVALENT). The provenance the record covers is the view's `semantic_location_ref` of every vertex with its positions and
                        loop UVs, not every provenance field of the geometry batch.
-  REPRESENTATION_ONLY  the product is the same: vertex / face order, corner rotation, ids (owner labels by a consistent bijection), the representation of
-                       one exact value (int, Fraction, binary64 of the same rational; 0.1 and 1/10 are two values), diagnostic text, service counters,
+  REPRESENTATION_ONLY  the product is the same: vertex / face order, corner rotation, ids (owner labels by a consistent bijection; the kernel node labels of a
+                       view, `location:node:N`, by a bijection of the same positions and UVs), the representation of one exact value (int, Fraction,
+                       binary64 of the same rational; 0.1 and 1/10 are two values), diagnostic text, service counters,
                        the triangulation inside a region.
 
 HOW. Numbers are compared exactly (`Fraction`). A face is its corners `(x, y, z, u, v)`; a REGION is a UV-continuous set of faces of one domain and one
@@ -39,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -667,11 +669,38 @@ def compare_surfaces(first: Surface, second: Surface, where: str, report: Report
     if first.refs is not None or second.refs is not None:
         refs_a, refs_b = _provenance(first), _provenance(second)
         report.compared["semantic vertices"] += len(refs_a)
-        for ref in sorted(set(refs_a) | set(refs_b)):
-            if refs_a.get(ref) != refs_b.get(ref):
-                missing = "A" if ref not in refs_a else ("B" if ref not in refs_b else "")
-                what = f"only in {'B' if missing == 'A' else 'A'}" if missing else ("position differs" if refs_a[ref][0] != refs_b[ref][0] else "UV differs")
-                report.add(GEOMETRY_ERROR, where, f"shared semantic vertex {ref}: {what}")
+        differing = sorted(ref for ref in set(refs_a) | set(refs_b) if refs_a.get(ref) != refs_b.get(ref))
+        renumbered = _renumbered_nodes(differing, refs_a, refs_b)
+        if renumbered:
+            report.add(REPRESENTATION_ONLY, where, f"kernel node labels renumbered by a bijection (the same positions and UVs): {dict(list(renumbered.items())[:6])}")
+        for ref in differing:
+            if ref in renumbered or ref in renumbered.values():
+                continue
+            missing = "A" if ref not in refs_a else ("B" if ref not in refs_b else "")
+            what = f"only in {'B' if missing == 'A' else 'A'}" if missing else ("position differs" if refs_a[ref][0] != refs_b[ref][0] else "UV differs")
+            report.add(GEOMETRY_ERROR, where, f"shared semantic vertex {ref}: {what}")
+
+
+#: A kernel node label of a view (`location:node:N`): the kernel numbers the nodes of a domain by their sorted names, and the names are hashes of the host
+#: identities, that is of the source revision. A result computed at one revision and relabelled to another (the content store) keeps the numbers of its
+#: first computation; a host identity (`host-vertex:...`, a corner) is never renumbered and is compared by name.
+_NODE_REF = re.compile(r"location:node:\d+")
+
+
+def _renumbered_nodes(differing: list, refs_a: dict, refs_b: dict) -> dict:
+    """`{node label of A: node label of B}` when the kernel node labels that differ are one bijection of the same (positions, UVs) values, else `{}` (each is a
+    finding). Only node labels take part: every other label that differs stays a GEOMETRY_ERROR."""
+
+    nodes_a = [ref for ref in differing if ref in refs_a and _NODE_REF.fullmatch(ref)]
+    nodes_b = [ref for ref in differing if ref in refs_b and _NODE_REF.fullmatch(ref)]
+    by_value_a, by_value_b = defaultdict(list), defaultdict(list)
+    for ref in nodes_a:
+        by_value_a[refs_a[ref]].append(ref)
+    for ref in nodes_b:
+        by_value_b[refs_b[ref]].append(ref)
+    if not nodes_a or {value: len(refs) for value, refs in by_value_a.items()} != {value: len(refs) for value, refs in by_value_b.items()}:
+        return {}
+    return {ref_a: ref_b for value, refs in by_value_a.items() for ref_a, ref_b in zip(refs, by_value_b[value])}
 
 
 def _representation_reason(first: dict, second: dict) -> str:
