@@ -369,9 +369,11 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
     """
 
     controller = run.controller
-    if result.lean:
-        # WIDTH_REFRESH_LEAN_V1: lean-результат НЕ ложится ни в кэш результатов сессии, ни в хранилище по содержимому (оба отказывают ему `LeanResultError`):
-        # у него нет батча, и ответом, который отдают другому нажатию, он быть не вправе. Зафиксированный ответ даёт прогон полным путём (COMMIT).
+    # WIDTH_REFRESH_LEAN_V1: lean-результат НЕ ложится ни в кэш результатов сессии, ни в хранилище по содержимому (оба отказывают ему `LeanResultError`):
+    # у него нет батча, и ответом, который отдают другому нажатию, он быть не вправе. Зафиксированный ответ даёт прогон полным путём (COMMIT).
+    # CONTENT_LEAN_RELABEL_V1: lean-домен на подготовке из хранилища перенесён на прогон ещё до вида (`produce_domain(relabel=...)`), учёт переноса ниже - тот же.
+    lean = result.lean
+    if lean and not (item.reuse and result.labels is not None):
         return None, result
     if item.carried is not None:
         result = result.with_changes(backend_record=None)
@@ -386,13 +388,14 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
         _remember(run, item.result_key, result)
         return None, result
     based = result if result.labels is not None else result.with_changes(labels=labeling)
-    controller.content_store.register_result(key, _slot(run), based)
+    if not lean:
+        controller.content_store.register_result(key, _slot(run), based)
     if item.carried is None and not item.reuse:
         # Подготовка этой ревизии (кэш ревизии): идентичности те же, что у прогона, переносить нечего.
         _remember(run, item.result_key, based)
         return None, based
     try:
-        moved = carried_to_run(based, RelabelV1(run.revision, run.request_id, item.patch_id))
+        moved = based if lean else carried_to_run(based, RelabelV1(run.revision, run.request_id, item.patch_id))
         if moved.domain_id != item.domain_id:
             raise ContentRelabelFailed("the domain id moved to another value")
     except ContentRelabelFailed as exc:
@@ -407,7 +410,8 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
         run.relabeled.append(item.patch_id)
     if item.carried is not None:
         moved = moved.with_changes(seconds=0.0, placement=PLACEMENT_CACHED)
-    _remember(run, item.result_key, moved)
+    if not lean:
+        _remember(run, item.result_key, moved)
     return None, moved
 
 
@@ -429,6 +433,7 @@ def _produced_by_parent(run: _RunInputsV1, item: _DomainEntryV1) -> ProductionDo
         decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         lean=lean_ready(run, item),
+        relabel=RelabelV1(run.revision, run.request_id, item.patch_id, item.labeling) if lean_ready(run, item) and item.labeling is not None else None,
         backend=run.backend,
         skeleton_backend=run.skeleton_backend,
         embedding_backend=run.embedding_backend,
@@ -868,8 +873,8 @@ def run_production(
     `kernel_backend` — ГЛАВНЫЙ переключатель всех стадий ядра; `skeleton_backend`/`embedding_backend` (только API) — порядок одной стадии, `None` — как главный (`stage_orders`).
 
     `lean=True` — WIDTH_REFRESH_LEAN_V1: обновление БЕЗ работы, нужной только фиксации (воркер не пакует батч, результат не ложится ни в какой кэш). Геометрия, исходы доменов
-    и счётчики материализатора те же побитово; зафиксированный ответ даёт только прогон с `lean=False`. Домены без готовой подготовки этой ревизии (холодные, с переносом
-    из хранилища) идут полным путём в том же прогоне, и профиль называет их число (`PRODUCTION_REFRESH_LEAN_FULL_DOMAINS`).
+    и счётчики материализатора те же побитово; зафиксированный ответ даёт только прогон с `lean=False`. Холодные домены и готовые результаты из хранилища идут полным путём в том же
+    прогоне (профиль называет их число: `PRODUCTION_REFRESH_LEAN_FULL_DOMAINS`), домен на подготовке из хранилища - lean с переносом до вида (CONTENT_LEAN_RELABEL_V1).
 
     `served` / `skipped` (WIDTH_REFRESH_INCREMENTAL_V1, только с `lean=True`): домены, которых прогон не считает; описание - в шапке модуля `envelope_width_incremental`.
     `defer_byte_check=True` (кнопка): фоновая проверка первого нажатия ждёт в сессии, вызывающий обязан запустить её после своего хвоста (`_start_byte_check`).

@@ -104,6 +104,176 @@ def test_two_cold_runs_of_one_content_agree_up_to_kernel_labels():
     assert first.batch.semantic_digest != second.batch.semantic_digest
 
 
+# --------------------------------------------------------------------------
+# Сертификат перетаскивания переносится с результатом (CONTENT_RELABEL_KEEPS_CERTIFICATE_V1)
+# --------------------------------------------------------------------------
+
+
+def _vertex_rows(result):
+    """`{позиция: [(наклон позиции, предел, начало дуги), ...]}`: строки сертификата по вершинам вида. Вершины двух ревизий сравниваются по месту, а не по имени (метки ядра разные)."""
+
+    from cftuv.envelope_production_view import build_domain_view
+
+    positions = build_domain_view(result).vertices.positions
+    certificate = result.parametric
+    rows: dict = {}
+    for index, position in enumerate(positions):
+        slope = tuple(certificate.position_slopes[3 * index : 3 * index + 3])
+        rows.setdefault(position, []).append((slope, certificate.vertex_limit_widths[index], certificate.vertex_floor_widths[index]))
+    return {key: sorted(value) for key, value in rows.items()}
+
+
+def _loop_rows(result):
+    """`{(место грани, место вершины): [наклоны петли UV]}`: петля называется местами своей грани и вершины (порядок граней двух ревизий разный)."""
+
+    from cftuv.envelope_production_view import build_domain_view
+
+    view = build_domain_view(result)
+    positions = view.vertices.positions
+    slopes = result.parametric.loop_slopes
+    rows: dict = {}
+    loop = 0
+    for face in view.faces:
+        place = frozenset(positions[index] for index in face)
+        for index in face:
+            rows.setdefault((place, positions[index]), []).append(tuple(slopes[2 * loop : 2 * loop + 2]))
+            loop += 1
+    assert loop == len(view.uvs) == result.parametric.loop_count
+    return {key: sorted(value) for key, value in rows.items()}
+
+
+@pytest.mark.parametrize("patch", range(ROW))
+def test_a_moved_certificate_is_the_certificate_of_a_cold_run_at_the_target_and_never_wider(patch):
+    """Перенесённый сертификат - сертификат холодного прогона на цели: те же наклоны у тех же вершин и петель, те же пределы и тот же интервал ядра.
+
+    СОСТОЯТЕЛЬНОСТЬ: обслуженный сертификатом домен не уходит дальше, чем позволил бы свежий счёт, - пределы вершин и интервал не шире свежих (здесь они равны).
+    """
+
+    before, cold, relabel = _pair(patch)
+
+    moved = carried_to_run(before, relabel)
+    one, fresh = moved.parametric, cold.parametric
+
+    assert one is not None and fresh is not None and one.vertex_count and not one.markers  # сертификат с числами: проверка не пуста
+    shape = ("law", "alpha", "scale", "markers", "approximate", "vertex_count", "loop_count", "approximate_rate")
+    assert [getattr(one, name) for name in shape] == [getattr(fresh, name) for name in shape]
+    assert _vertex_rows(moved) == _vertex_rows(cold)  # наклоны, пределы и начала дуг каждой вершины: равны, значит не шире
+    assert _loop_rows(moved) == _loop_rows(cold)
+    low, high = moved.alpha_interval.low, moved.alpha_interval.high
+    assert low >= cold.alpha_interval.low and (cold.alpha_interval.high is None or (high is not None and high <= cold.alpha_interval.high))
+
+
+def test_a_moved_certificate_carries_the_moved_view_to_the_exact_moved_answer_at_another_width():
+    """Сдвиг перенесённого результата его сертификатом (`rebase_result`) равен точному счёту на другой ширине, перенесённому тем же переносом: числа стоят у своих вершин."""
+
+    from cftuv.envelope_production_view import build_domain_view
+    from cftuv.envelope_width_rebase import rebase_result
+
+    source, target, shift = _moved_scene()
+    _cold, _prepared, revision_to, request_to = cold_domain(target, 2 + shift, EDGES)
+    relabel = RelabelV1(revision_to, request_to, 2 + shift)
+    moved = carried_to_run(cold_domain(source, 2, EDGES)[0], relabel)
+    interval = moved.alpha_interval
+    wider = 0.25 * 1.02 if interval.high is None else (0.25 + float(interval.high)) / 2
+    assert interval.status == "CERTIFIED" and wider > 0.25
+
+    rebased, reason = rebase_result(moved, str(wider))
+    exact = build_domain_view(carried_to_run(cold_domain(source, 2, EDGES, alpha=wider)[0], relabel))
+
+    assert reason == "" and rebased.view.faces == exact.faces and rebased.view.vertices.refs == exact.vertices.refs
+    gap = max(abs(a - b) for one, two in zip(rebased.view.vertices.positions, exact.vertices.positions) for a, b in zip(one, two))
+    uv_gap = max(abs(a - b) for one, two in zip(rebased.view.uvs, exact.uvs) for a, b in zip(one, two))
+    assert gap <= 1e-9 and uv_gap <= 1e-9
+    assert any(abs(a - b) > 1e-6 for one, two in zip(build_domain_view(moved).vertices.positions, exact.vertices.positions) for a, b in zip(one, two))  # ширина сдвинула вершины: проверка не пуста
+
+
+def test_a_certificate_that_does_not_fit_the_batch_is_refused_by_name_and_an_identity_move_keeps_the_object():
+    from array import array
+
+    from cftuv.envelope_content_store import CERTIFICATE_RELABEL_REFUSED, relabeled_certificate
+
+    before, _cold, _relabel = _pair(1)
+    certificate = before.parametric
+    keys = [item.vert_key.value for item in before.batch.vertices]
+
+    assert relabeled_certificate(certificate, keys, lambda key: key) is certificate
+    assert relabeled_certificate(None, keys, str.upper) is None
+    refused = relabeled_certificate(certificate, keys[:-1], lambda key: key)
+    assert refused.markers == (CERTIFICATE_RELABEL_REFUSED,) and refused.vertex_count == 0 and refused.position_slopes == array("d")
+    collided = relabeled_certificate(certificate, keys, lambda key: "same")
+    assert collided.markers == (CERTIFICATE_RELABEL_REFUSED,)
+    reverse = {key: f"{len(keys) - rank:08d}" for rank, key in enumerate(sorted(keys))}
+    backwards = relabeled_certificate(certificate, keys, reverse.__getitem__)  # новые имена идут в обратном порядке
+    count = certificate.vertex_count
+    assert list(backwards.position_slopes) == [value for row in reversed(range(count)) for value in certificate.position_slopes[3 * row : 3 * row + 3]]
+    assert list(backwards.vertex_limit_widths) == list(reversed(certificate.vertex_limit_widths))
+    assert backwards.loop_slopes is certificate.loop_slopes  # петли идут в порядке граней: перенос их не трогает
+
+
+# --------------------------------------------------------------------------
+# Lean-перенос без обхода батча (CONTENT_LEAN_RELABEL_V1)
+# --------------------------------------------------------------------------
+
+
+def _walked_and_fresh(patch, lifted=0.0):
+    """`(lean-результат полного переноса, свежий результат на источнике, куда переносить)`: то, что воркер получил бы от `produce_domain`."""
+
+    from cftuv.envelope_production_result import lean_result
+
+    before, _cold, relabel = _pair(patch, lifted=lifted)
+    fresh = before.materialized(with_digest=False)
+    return lean_result(carried_to_run(fresh, relabel, digests=False)), fresh, relabel
+
+
+def _refused(*_args, **_kwargs):
+    raise AssertionError("the lean move walked the whole result")
+
+
+def _fields_of(value):
+    """Значение для сравнения: датакласс - кортежем полей (сертификат сравнивается по тождеству, а не по полям)."""
+
+    return dataclasses.astuple(value) if dataclasses.is_dataclass(value) and not isinstance(value, type) else value
+
+
+@pytest.mark.parametrize("patch, lifted", [*((patch, 0.0) for patch in range(ROW)), (ROW - 1, 1.0)])
+def test_a_lean_move_is_the_lean_result_of_the_full_move_without_walking_the_batch(patch, lifted, monkeypatch):
+    """Вид (байты), подпись структуры, сертификат, нормали и каждое другое поле - те же, что у lean-результата полного переноса; батч не обходится."""
+
+    from cftuv.envelope_content_store import lean_carried
+
+    walked, fresh, relabel = _walked_and_fresh(patch, lifted)
+    monkeypatch.setattr(store_module, "relabel_result", _refused)
+
+    moved, lean = lean_carried(fresh, relabel)
+
+    assert lean and moved.lean and walked.lean
+    assert moved.__dict__.keys() == walked.__dict__.keys()
+    for name, value in walked.__dict__.items():
+        assert _fields_of(moved.__dict__[name]) == _fields_of(value), name
+    assert moved.view_bytes and moved.view == walked.view and moved.structure_digest == walked.structure_digest != fresh.structure_digest
+    assert moved.labels.revision == relabel.revision_to and moved.patch_id == relabel.patch_to
+
+
+def test_a_batch_the_projection_cannot_read_is_moved_by_the_full_walk_and_named(monkeypatch):
+    from cftuv.envelope_content_store import LEAN_RELABEL_FULL_WALK, lean_carried
+    from cftuv.envelope_production_result import lean_result
+
+    walked, fresh, relabel = _walked_and_fresh(2)
+
+    def unreadable(batch, move):
+        raise AttributeError("a field the projection does not carry")
+
+    monkeypatch.setattr(store_module, "_projection", unreadable)
+    moved, lean = lean_carried(fresh, relabel)
+    moved = lean_result(moved)  # так его делает lean `produce_domain`
+
+    assert lean and moved.lean
+    assert dict(moved.counters)[LEAN_RELABEL_FULL_WALK] == 1
+    assert (moved.view_bytes, moved.structure_digest, _fields_of(moved.parametric)) == (walked.view_bytes, walked.structure_digest, _fields_of(walked.parametric))
+    unlabeled = fresh.with_changes(labels=None)
+    assert lean_carried(unlabeled, relabel) == (unlabeled, False)  # без записи идентичностей переноса нет: домен идёт полным путём
+
+
 def test_every_field_of_a_result_is_classified_for_the_move():
     """Поле результата либо переписывается обходом строк, либо пересчитывается явно, либо не несёт идентичностей.
 
@@ -114,12 +284,13 @@ def test_every_field_of_a_result_is_classified_for_the_move():
     from cftuv.envelope_production_export import ProductionDomainResultV1
 
     rewritten_strings = {"domain_id", "outcome", "detail", "diagnostics", "vertex_normals", "batch", "counters"}
-    recomputed = {"patch_id", "content_digest", "offset_normals_digest", "labels", "structure_digest"}
+    # Аффинный сертификат (S6a) идёт в порядке ключей вершин: перенос переставляет его числа в порядок новых ключей (`relabeled_certificate`,
+    # CONTENT_RELABEL_KEEPS_CERTIFICATE_V1) - `test_a_moved_certificate_is_the_certificate_of_a_cold_run_at_the_target_and_never_wider`.
+    recomputed = {"patch_id", "content_digest", "offset_normals_digest", "labels", "structure_digest", "parametric"}
     # Присланный воркером вид и пикл батча несут чужие идентичности: перенос их НЕ переписывает, а сбрасывает (результат переноса
     # собран заново без них, воркер выводит их снова) - `test_a_moved_result_carries_neither_the_old_view_nor_the_old_batch_bytes`.
-    # Аффинный сертификат (S6a) привязан к порядку ключей вершин ПРОГОНА: перенос на другую ревизию переименовывает ключи, и результат переноса его не несёт (`parametric=None`).
     # Вид байтами (VIEW_BYTES_V1) - тот же присланный вид: сбрасывается вместе с ним (`materialized`).
-    dropped = {"view", "view_bytes", "heavy", "parametric"}
+    dropped = {"view", "view_bytes", "heavy"}
     identity_free = {
         "normal",
         "source_normal",

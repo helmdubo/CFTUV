@@ -154,13 +154,14 @@ class _RunInputsV1:
 
 
 def lean_ready(run: _RunInputsV1, entry: _DomainEntryV1) -> bool:
-    """Домен получает lean-путь (WIDTH_REFRESH_LEAN_V1): прогон lean, подготовка этой ревизии уже в кэше сессии, переноса из хранилища нет.
+    """Домен получает lean-путь (WIDTH_REFRESH_LEAN_V1): прогон lean и у домена есть подготовка - этой ревизии (кэш сессии) либо из хранилища по содержимому.
 
-    Перенос на ревизию читает батч (`relabel_result`), поэтому домен с переносом (`carried`, `reuse`) всегда идёт полным путём; холодный домен
-    считается воркером вместе с подготовкой и тоже полным: его подготовка и результат ложатся в кэши сессии и хранилище.
+    Домен на подготовке из хранилища (`reuse="preparation"`) переносится на прогон там же, где считается, до вида (CONTENT_LEAN_RELABEL_V1, `lean_carried`).
+    Готовый результат из хранилища (`carried`) переносится полным путём (перенос читает его батч); холодный домен считается воркером вместе с подготовкой
+    и тоже полным: его подготовка и результат ложатся в кэши сессии и хранилище.
     """
 
-    return run.lean and entry.prepared is not None and entry.carried is None and not entry.reuse
+    return run.lean and entry.prepared is not None and entry.carried is None
 
 
 def _check_cancel(run: _RunInputsV1) -> None:
@@ -255,7 +256,9 @@ def _bound_entry(run: _RunInputsV1, patch_id, domain_id, selected, binding=_NO_B
         return None
     cached = run.controller.peek_production_result(("content", key, run.revision, _slot(run)))
     if cached is None:
-        return None
+        # CONTENT_BOUND_PREPARATION_V1: подготовка из хранилища по привязке - без выгрузки домена и ключа (тот же вход, тот же ключ), только где выгрузка была бы.
+        bound = not run.controller.has_patch_metric(run.topology_export, patch_id)
+        return _stored_entry(run, _DomainEntryV1(patch_id, domain_id, selected, content_key=key), key, bound=True) if bound else None
     return _DomainEntryV1(
         patch_id, domain_id, selected, cached=cached, content_key=key, reuse="result"
     )
@@ -333,23 +336,30 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
         key = domain_content_key(export, selected, _band_key(run, patch_id), run.backend, run.skeleton_backend, run.embedding_backend, run.scan_records.setdefault("key_memo", {}), density_backend=run.density_backend)
     except ContentKeyUnsupported:
         return cold
-    controller = run.controller
     binding = _binding(run, patch_id, domain_id, selected)
     if binding is not None:
-        controller.bind_content_key(binding, key)
-    slot = _slot(run)
+        run.controller.bind_content_key(binding, key)
     cold = replace(cold, content_key=key)
-    result_key = ("content", key, run.revision, slot)
-    cached = controller.peek_production_result(result_key)
+    cached = run.controller.peek_production_result(("content", key, run.revision, _slot(run)))
     if cached is not None:
         return replace(cold, export=None, cached=cached, reuse="result")
+    return _stored_entry(run, cold, key)
+
+
+def _stored_entry(run: _RunInputsV1, cold: _DomainEntryV1, key: str, *, bound: bool = False) -> _DomainEntryV1 | None:
+    """Домен по ключу содержимого из хранилища: результат (на перенос либо этой ревизии), подготовка либо `cold`. `bound` (по привязке, без выгрузки):
+    только перенос с ДРУГОЙ ревизии либо патча; всё прочее - `None`, и домен идёт путём выгрузки, как прежде."""
+
+    controller = run.controller
+    slot = _slot(run)
+    result_key = ("content", key, run.revision, slot)
     found = controller.content_store.find(key)
-    if found is None:
-        return cold
+    if found is None or bound and found.labeling.revision == run.revision and found.labeling.patch_id == cold.patch_id:
+        return None if bound else cold
     stored = controller.content_store.result(key, slot)
     if stored is not None:
         labels = stored.labels
-        if labels.revision == run.revision and labels.patch_id == patch_id:
+        if labels.revision == run.revision and labels.patch_id == cold.patch_id:
             controller.remember_production_result(result_key, stored)
             return replace(cold, export=None, cached=stored, reuse="result")
         return replace(
@@ -360,18 +370,14 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
         # Карта подготовки сужена под ДРУГУЮ alpha: подготовка устарела (ключ содержимого от alpha не зависит), её убирают,
         # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании. Подготовка без снапшота
         # (отказ до геометрического контекста) фактов не даёт: её путь тот же, что у вытесненной записи.
+        if bound:
+            return None
         controller.content_store.forget(key)
         return cold
     refusal = _alpha_refusal(run, facts)
     if refusal is not None:
         return replace(cold, export=None, failure=refusal)
-    return replace(
-        cold,
-        prepared=found.prepared,
-        labeling=found.labeling,
-        result_key=result_key,
-        reuse="preparation",
-    )
+    return replace(cold, prepared=found.prepared, labeling=found.labeling, result_key=result_key, reuse="preparation")
 
 
 def _note_relabel_failure(run: _RunInputsV1, patch_id, exc) -> None:

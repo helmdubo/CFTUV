@@ -160,7 +160,7 @@ class ProductionInputV1:
     #: Ключ пикла в памяти подготовок воркера (`envelope_worker_store.blob_key`); пусто - подготовка не запоминается. Пул шлёт
     #: задачу без `blob` (одним ключом) воркеру, который подготовку держит, и с `blob` - остальным.
     key: str = ""
-    #: `WIDTH_REFRESH_LEAN_V1`: воркер не пакует батч, а присылает вид домена (`lean_result`). Только для домена без переноса (`relabel` пуст, `carried` нет).
+    #: `WIDTH_REFRESH_LEAN_V1`: воркер не пакует батч, а присылает вид домена (`lean_result`). Не для `carried`; с `relabel` домен переносится до вида (CONTENT_LEAN_RELABEL_V1).
     lean: bool = False
     uv_context: object | None = field(default=None, kw_only=True)
     decal_offset: str = field(default="", kw_only=True)  # CHORD_BUDGET_FROM_OFFSET_V1: `decal_offset_text` прогона, пусто - опорное
@@ -260,8 +260,8 @@ class ProductionDomainResultV1:
     #: заверенного интервала), `FALLBACK:<причина>` (полный счёт, причина названа) либо `VERIFY_MISMATCH:<части>`. Метка запуска, не ответ.
     step_path: str = field(default="", compare=False)
     #: Аффинный сертификат перетаскивания ширины (`cftuv_envelope.materialize.parametric.ParametricCertificateV1`) из ЭТОГО точного прогона: наклон по ширине позиции каждой вершины вида домена и
-    #: петель UV, либо названные причины (`PARAM_*`), по которым домен моделью не обслуживается. Записанный факт, не ответ; `None` - сертификата нет (шаг ширины выключен, результат перенесён
-    #: на другую ревизию: порядок ключей вершин там другой, и наклоны к нему не приложить).
+    #: петель UV, либо названные причины (`PARAM_*`), по которым домен моделью не обслуживается. Записанный факт, не ответ; `None` - сертификата нет (шаг ширины выключен). Перенос на
+    #: другую ревизию переставляет наклоны в порядок новых ключей вершин (`envelope_content_store.relabeled_certificate`, CONTENT_RELABEL_KEEPS_CERTIFICATE_V1).
     parametric: object | None = field(default=None, compare=False, repr=False)
     #: Запись идентичностей хоста, при которых посчитан результат (`DomainLabelingV1`), либо `None`: по ней
     #: результат переносится на другую ревизию источника (`envelope_content_store.relabel_result`). Это
