@@ -139,7 +139,10 @@ def test_the_output_laws_and_alpha_may_differ_and_nothing_else_may():
         "requested_alpha",
         "uv_policy_id",
         "material_policy_id",
+        "decal_offset",  # CHORD_BUDGET_FROM_OFFSET_V1: the offset sets the materialize chord budget, never the preparation
     }
+    other_offset = materialization_request(prepared, uv_policy_id=UV_DIRECT_STRIP_V1, decal_offset="1/1000")
+    assert request_mismatch(prepared, coverage, other_offset) == ""
     other_material = dataclasses.replace(
         good, material_policy_id=PolicyId("SOME_MATERIAL_V1")
     )

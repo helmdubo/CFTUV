@@ -1445,6 +1445,7 @@ _BASE_POLICIES_V1: tuple[TolerancePolicyV1, ...] = (
         ),
         declaration_sites=(
             "cftuv_envelope.materialize.clip_cells.CLIP_DIAGONAL_CHORD_BUDGET",
+            "cftuv_envelope.materialize.clip_cells.CLIP_DIAGONAL_CHORD_FRACTION",
         ),
         positive_fixture=(
             f"{_KERNEL_TESTS}/test_clip_faces_law.py"
