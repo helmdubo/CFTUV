@@ -49,6 +49,15 @@ from cftuv.envelope_production_mesh import (  # noqa: E402
 from envelope_fixture_bundles import quad_row_bundle  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _reference_mesh_arrays(monkeypatch):
+    """POOL_WHEEL_HOST_TESTS_V1: модель `bpy` ниже повторяет только `from_pydata`; с колесом нативная сборка отдала бы буферы (`arrays.buffers`), и писатель
+    пошёл бы путём `_fill_mesh_buffers` (`vertices.add`, атрибуты `position`/`.corner_vert`), которого у модели нет. Сборка массивов здесь - эталон по имени
+    (`CFTUV_MESH_ASSEMBLY_BACKEND=PYTHON`); буферы равны эталону в `tests/test_native_mesh_buffers.py`, а запись буферов в настоящий меш - в `tests/blender/`."""
+
+    monkeypatch.setenv("CFTUV_MESH_ASSEMBLY_BACKEND", "PYTHON")
+
+
 # --------------------------------------------------------------------------
 # Модель `bpy`
 # --------------------------------------------------------------------------

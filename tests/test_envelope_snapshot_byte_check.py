@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import ast
+import io
 import pickle
 import re
 import sys
@@ -30,7 +31,7 @@ from cftuv import envelope_snapshot_byte_check as byte_check  # noqa: E402
 from cftuv import envelope_snapshot_check as check_module  # noqa: E402
 from cftuv.envelope_debug_profile import EnvelopeDebugProfileBuilderV1  # noqa: E402
 from cftuv.envelope_debug_session import EnvelopeDebugSessionController  # noqa: E402
-from cftuv.envelope_domain_pool import DomainPoolRunV1, order_by_cost, shutdown_domain_pool, solve_task  # noqa: E402
+from cftuv.envelope_domain_pool import DomainPoolRunV1, order_by_cost, read_frame, serve_task, shutdown_domain_pool  # noqa: E402
 from cftuv.envelope_production_export import ColdProductionInputV1, run_production  # noqa: E402
 from cftuv.envelope_snapshot_check import SNAPSHOT_CHECK_ADOPTED  # noqa: E402
 from cftuv.envelope_snapshot_byte_check import (  # noqa: E402
@@ -221,7 +222,9 @@ class _Room:
 
 
 class _InProcessPool:
-    """Пул «в процессе»: задача проходит пиклом туда и обратно, как труба, и считается как в воркере."""
+    """Пул «в процессе»: задача решается и пакуется кадром ответа воркера (`serve_task`: холодная подготовка уходит пиклом `prepared_blob`),
+    а родитель читает кадр, как поток-читатель трубы (`read_frame`). POOL_WHEEL_HOST_TESTS_V1: `pickle.loads(pickle.dumps(solve_task(task)))` разворачивал
+    подготовку колеса (`NativeProductionPreparationV1`, пикл-рецепт) в «воркере» второй раз, чего настоящий пул не делает."""
 
     requested = 2
 
@@ -230,7 +233,7 @@ class _InProcessPool:
         _Room.where = "worker"
         try:
             for task, _frame in order_by_cost(tasks):
-                results[task.task_id] = pickle.loads(pickle.dumps(solve_task(task)))
+                results[task.task_id] = read_frame(io.BytesIO(serve_task(task)))
         finally:
             _Room.where = "parent"
         return DomainPoolRunV1(results, self.requested)

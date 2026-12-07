@@ -443,27 +443,40 @@ def _note_task_fallback(domain_id: str, error: str) -> str:
 
 
 def _record_pool_counters(
-    profile, run, failure, dispatched, fallbacks, covered
+    profile, run, failure, dispatched, fallbacks, covered, *, accumulate=False
 ) -> None:
-    profile.set_counter(POOL_WORKERS, 0 if run is None else run.workers)
-    profile.set_counter(POOL_DISPATCHED, dispatched)
-    profile.set_counter(POOL_COVERAGE_DISPATCHED, covered)
-    profile.set_counter(POOL_TASK_FALLBACK, fallbacks)
-    profile.set_counter(POOL_UNAVAILABLE, int(bool(failure)))
+    """Счётчики пула одного прогона пула в профиль.
+
+    `accumulate` (POOL_COUNTERS_PER_PRESS_V1): нажатие продукта зовёт пул не раз (голова холодных потоком, поздние задачи, повтор лотереи привязки), и
+    каждый вызов ставил счётчики заново: панель и строка времени видели только последний (на `cover.008` после отладочной кнопки - 0 откатов вместо 1042).
+    Числа складываются; прогон без пула (`run is None`) не стирает того, что описал прогон до него.
+    """
+
+    count = profile.add_counter if accumulate else profile.set_counter
+    if run is None and accumulate:
+        def describe(name, _value):
+            profile.add_counter(name, 0)
+    else:
+        describe = profile.set_counter
+    describe(POOL_WORKERS, 0 if run is None else run.workers)
+    count(POOL_DISPATCHED, dispatched)
+    count(POOL_COVERAGE_DISPATCHED, covered)
+    count(POOL_TASK_FALLBACK, fallbacks)
+    count(POOL_UNAVAILABLE, int(bool(failure)))
     interpreter = None if run is None else getattr(run, "interpreter", None)
-    profile.set_counter(
+    describe(
         POOL_PYTHON_VERSION, 0 if interpreter is None else interpreter.version_code
     )
-    profile.set_counter(
+    describe(
         POOL_EXTERNAL_PYTHON, int(interpreter is not None and interpreter.external)
     )
-    profile.set_counter(
+    describe(
         POOL_INTERPRETER_FALLBACK, int(bool(getattr(interpreter, "outcome", "")))
     )
-    profile.set_counter(
+    describe(
         POOL_INTERPRETER_REASON, getattr(interpreter, "reason_code", 0)
     )
-    profile.set_counter(POOL_WORKER_AFFINITY, int(getattr(run, "affinity", 0)))
+    describe(POOL_WORKER_AFFINITY, int(getattr(run, "affinity", 0)))
 
 
 def _name_interpreter_fallback(run, tasks, staged) -> None:
