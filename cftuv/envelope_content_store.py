@@ -29,10 +29,10 @@
 архитектуры запрещает коду хоста класть хранилище в файл: запись, пережившая смену кода, была бы устаревшим
 результатом; ключ несёт отпечаток кода, но замком служит именно отсутствие диска.
 
-ПАМЯТЬ — это не только хранилище. Предел `CONTENT_STORE_ENTRY_LIMIT` (около 0.1 МБ на запись с ручкой подготовки) держит саму
-запись; сверху живут перенесённые копии результатов текущей ревизии в кэше ревизии (`production_result_limit`: по сцене,
-сбрасываются при смене ревизии) и пиклы тех подготовок, которые хранилище держит (порядка 6 МБ на 122 домена). Худший случай —
-от двух до трёх хранилищ, а не одно; цифры измерены и записаны в DECISIONS.
+ПАМЯТЬ — это не только хранилище. Предел записей (`entry_limit`: пол `CONTENT_STORE_ENTRY_LIMIT`, сверх него полторы наибольших сцены сессии;
+около 0.1 МБ на запись с ручкой подготовки) держит саму запись; сверху живут перенесённые копии результатов текущей ревизии в кэше ревизии
+(`production_result_limit`: по сцене, сбрасываются при смене ревизии) и пиклы тех подготовок, которые хранилище держит (порядка 6 МБ на
+122 домена). Худший случай — от двух до трёх хранилищ, а не одно; цифры измерены и записаны в DECISIONS.
 
 СЕРТИФИКАТ И LEAN-ПУТЬ. Перенос не теряет сертификат перетаскивания (`relabeled_certificate`: те же наклоны в порядке новых ключей вершин), и
 домен на подготовке отсюда идёт lean-путём тика (`lean_carried`: перенос до вида), поэтому после правки он обслуживается сертификатом и
@@ -59,11 +59,11 @@ from .envelope_host_labels import (
     relabeled,
 )
 
-#: Сколько доменов по содержимому держит хранилище (вытесняется давнее по обращению). Запись с ручкой подготовки
-#: (`LazyPreparationV1`) на `cover.008`: пикл 63 КБ в среднем (до 0.7 МБ) и 15-70 КБ результатов, 256 записей - 20-35 МБ.
-#: Домен на подготовке отсюда идёт lean-путём тика (CONTENT_LEAN_RELABEL_V1).
+#: Сколько доменов по содержимому держит хранилище (вытесняется давнее по обращению) - ПОЛ: сверх него предел идёт за сценой (`size_for`,
+#: CONTENT_STORE_BY_SCENE_V1). Запись с ручкой подготовки (`LazyPreparationV1`) на `cover.008`: пикл 63 КБ в среднем (до 0.7 МБ) и 15-70 КБ
+#: результатов. Домен отсюда идёт lean-путём тика (CONTENT_LEAN_RELABEL_V1), поэтому хранилище на всю сцену не замедляет шаг ширины после правки.
 CONTENT_STORE_ENTRY_LIMIT = 256
-#: Сколько результатов (по ключу содержимого и слоту alpha/законов) держит хранилище.
+#: Сколько результатов (по ключу содержимого и слоту alpha/законов) держит хранилище - пол, сверх него тоже за сценой.
 CONTENT_STORE_RESULT_LIMIT = 512
 #: Названная причина, по которой сертификат перенесённого результата без чисел (`relabeled_certificate`): число вершин сертификата не равно батчу либо ключ повторён.
 CERTIFICATE_RELABEL_REFUSED = "CONTENT_RELABEL_CERTIFICATE_REFUSED"
@@ -115,12 +115,29 @@ class ContentStoreV1:
         self._by_preparation: dict[int, str] = {}
         self._result_ids: dict[int, int] = {}
         self._on_forget = on_forget
+        self._scene = 0
 
     def __reduce_ex__(self, protocol):
         raise TypeError("ContentStoreV1 is process-local and is never serialised")
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    def size_for(self, domains: int) -> None:
+        """Прогон считает `domains` доменов: пределы записей и результатов не меньше полутора наибольших прогонов сессии (CONTENT_STORE_BY_SCENE_V1).
+
+        Наибольший, а не последний: хранилище переживает смену ревизии и объекта, и меньший прогон не вытесняет домены большего.
+        """
+
+        self._scene = max(self._scene, int(domains))
+
+    @property
+    def entry_limit(self) -> int:
+        return max(CONTENT_STORE_ENTRY_LIMIT, -(-3 * self._scene // 2))
+
+    @property
+    def result_limit(self) -> int:
+        return max(CONTENT_STORE_RESULT_LIMIT, -(-3 * self._scene // 2))
 
     @property
     def result_count(self) -> int:
@@ -173,7 +190,8 @@ class ContentStoreV1:
         entry = ContentEntryV1(prepared, labeling)
         self._entries[key] = entry
         self._by_preparation[id(prepared)] = key
-        while len(self._entries) > CONTENT_STORE_ENTRY_LIMIT:
+        limit = self.entry_limit
+        while len(self._entries) > limit:
             self._drop(next(iter(self._entries)))
         return entry
 
@@ -195,7 +213,8 @@ class ContentStoreV1:
         pair = (key, slot)
         self._recent[pair] = None
         self._recent.move_to_end(pair)
-        while len(self._recent) > CONTENT_STORE_RESULT_LIMIT:
+        limit = self.result_limit
+        while len(self._recent) > limit:
             old_key, old_slot = next(iter(self._recent))
             del self._recent[(old_key, old_slot)]
             old = self._entries.get(old_key)
@@ -227,6 +246,7 @@ class ContentStoreV1:
     def clear(self) -> None:
         for key in list(self._entries):
             self._drop(key)
+        self._scene = 0
 
     def _drop(self, key: str) -> None:
         entry = self._entries.pop(key)
