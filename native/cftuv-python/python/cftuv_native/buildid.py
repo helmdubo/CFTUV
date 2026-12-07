@@ -13,8 +13,11 @@ the binary. It is a sha256 over the CONTENT of what makes the accelerator what i
 * `reference` (PIN_REFERENCE_CERTIFIED_V1): the sha256 of the frozen Python reference the build was made against - the `cftuv_envelope` package of the
   same checkout (`kernel/src/cftuv_envelope`), computed at build time by the same `digest.rs` and embedded like `rust` ("" when the build saw no kernel
   tree). The rule (`reference_file_digests`, `reference_digest_of`): every `*.py` under the package, recursively, `__pycache__` and hidden directories
-  skipped, links not followed; per file the sha256 of its content with CRLF turned into LF (the digest `pin.digest` reads, so the file pins are read from
-  the same table); the tree digest is the sha256 over `relative path 0x00 file digest 0x0A` in the order of the relative path (UTF-8 bytes, `/`).
+  skipped; per file the sha256 of its content with CRLF turned into LF (the digest `pin.digest` reads, so the file pins are read from the same table);
+  the tree digest is the sha256 over `relative path 0x00 file digest 0x0A` in the order of the relative path (UTF-8 bytes, `/`). A tree the rule cannot
+  vouch for is REFUSED by name (`ReferenceTreeRefused`), not hashed: an entry that is a link (a symlink, a junction, any reparse point) or a module
+  Python imports without its source (`SOURCELESS_SUFFIXES`) outside `__pycache__` and hidden directories - either could make the imported code differ
+  from the hashed `*.py` (PIN_REFERENCE_TREE_REFUSED_V1; `digest.rs` and the kernel's `source_files.py` hold the same rule).
   The shim compares it with the installed tree once per process (`pin.certified`): equal is the whole-reference verdict of the product's fast path.
 
 `compose(rust, shim, reference)` is `sha256("cftuv-native-build-id-v2\\nrust:<rust>\\nshim:<shim>\\nreference:<reference>\\n")`, lowercase hex: stable across
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 
 SCHEME = "cftuv-native-build-id-v2"
@@ -45,8 +49,24 @@ def shim_digest(directory: Path | str | None = None) -> str:
     return hasher.hexdigest()
 
 
+#: PIN_REFERENCE_TREE_REFUSED_V1: suffixes of a module the import system loads without its `*.py` (compared in lower case).
+SOURCELESS_SUFFIXES = (".pyc", ".pyo", ".pyd", ".so")
+
+
+class ReferenceTreeRefused(ValueError):
+    """The reference rule does not hash this tree (a link, a sourceless module): the text names the entry and why."""
+
+
+def _is_link(entry: os.DirEntry) -> bool:
+    if entry.is_symlink():
+        return True
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
 def reference_files(root: Path | str) -> list:
-    """The relative paths (`/` separators) of the `*.py` files of the reference package at `root`, in the order of their UTF-8 bytes (the rule in the module note)."""
+    """The relative paths (`/` separators) of the `*.py` files of the reference package at `root`, in the order of their UTF-8 bytes (the rule in the module
+    note); `ReferenceTreeRefused` when the rule refuses the tree."""
 
     found: list = []
 
@@ -54,9 +74,13 @@ def reference_files(root: Path | str) -> list:
         with os.scandir(directory) as entries:
             for entry in entries:
                 name = entry.name
+                if _is_link(entry):
+                    raise ReferenceTreeRefused(f"{relative}{name}: a link (symlink or junction)")
                 if entry.is_dir(follow_symlinks=False):
                     if name != "__pycache__" and not name.startswith("."):
                         walk(entry.path, f"{relative}{name}/")
+                elif name.lower().endswith(SOURCELESS_SUFFIXES):
+                    raise ReferenceTreeRefused(f"{relative}{name}: a module without its source")
                 elif name.endswith(".py") and entry.is_file(follow_symlinks=False):
                     found.append(f"{relative}{name}")
 

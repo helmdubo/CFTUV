@@ -240,6 +240,19 @@ def test_the_status_of_a_present_native_module_is_the_status_of_its_shim(monkeyp
     assert backend.backend_identity("PYTHON") == "PYTHON"
 
 
+def test_the_status_names_the_mode_of_the_pins(monkeypatch):
+    """NATIVE_STATUS_SPLIT_V1 (the review's N5): `reference` of the shim (`available` - the whole-reference fast path - or `exact(<why>)`) is a field of the
+    kernel's status and of its record; a shim that does not name it is `unavailable`."""
+
+    install_native(monkeypatch, status={"coverage": "available", "reference": "exact(forced by CFTUV_NATIVE_PINS=exact)"})
+    status = backend.native_status()
+    assert status.reference == "exact(forced by CFTUV_NATIVE_PINS=exact)" and status.as_record()["reference"] == status.reference
+    install_native(monkeypatch, status={"coverage": "available"})
+    backend.refresh_native()
+    assert backend.native_status().reference == "unavailable"
+    assert backend.NativeStatusV1 is __import__("cftuv_envelope.backend_status", fromlist=["NativeStatusV1"]).NativeStatusV1
+
+
 def test_the_identity_of_the_backend_is_the_build_and_not_the_wheel_number(monkeypatch):
     install_native(monkeypatch, version="0.1.0", build_id="11" * 32)
     first = backend.backend_identity("NATIVE")

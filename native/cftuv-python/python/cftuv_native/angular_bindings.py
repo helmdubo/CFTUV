@@ -146,11 +146,11 @@ class BoundAssembly:
     def validate(self, wire, maps, *, anchors_checked=False):
         """Once per wholeop, BEFORE scalar staging. Stale is not ordinary decline. anchors_checked: the caller ran check_anchors in this call already.
 
-        PIN_REFERENCE_CERTIFIED_V1: under the whole-reference verdict (`pin.certified`) the per-call guards against a live rebinding after the bind (the
-        anchors, the JSON of the bound wire metadata) are not run - the bind itself stays exact, once per process; a wire that carries other metadata is
-        still compared."""
+        PIN_REFERENCE_CERTIFIED_V1: the anchors are checked on every call on both paths - they guard host `cftuv.*` objects and SymPy, which the
+        reference digest does not cover; under the whole-reference verdict (`pin.certified`) only the JSON of the bound wire metadata is not dumped again
+        (the shim's own object, never rebound by the product); a wire that carries other metadata is still compared."""
         guarded = not _pin.certified()
-        if guarded and not anchors_checked: self.check_anchors()
+        if not anchors_checked: self.check_anchors()
         if self.stage_owner.stage_names != self.stage_names: raise NativePortStale('STAGE_NAMES_CHANGED')
         if self.sympy_owner.core is not self.sympy_core: raise NativePortStale('SYMPY_CORE_CHANGED')
         if (guarded and _metadata(self.wire_binding.metadata) != self.wire_metadata) or (wire.binding_metadata is not self.wire_binding.metadata and _metadata(wire.binding_metadata) != self.wire_metadata):

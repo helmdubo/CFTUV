@@ -14,6 +14,7 @@ CONTRACT_PARITY_V1 / REFERENCE_DRIFT_NOT_A_REFUSAL_V1: у стадий, где �
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -326,11 +327,19 @@ def test_the_verdict_is_computed_once_per_process_and_forgotten_on_refresh(monke
 # --------------------------------------------------------------------------
 
 
+#: Where the wheel is required (CI, `CFTUV_TEST_REQUIRE_WHEEL=1`), a wheel not built against this kernel tree FAILS the fast-path tests by name: a skip
+#: there would let the product's fast path go untested (PIN_REFERENCE_CERTIFIED_V1, the review's S3).
+REQUIRE_WHEEL = "CFTUV_TEST_REQUIRE_WHEEL"
+
+
 def _certified_or_skip(monkeypatch) -> None:
     monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT, raising=False)
     pin.refresh()
     if not pin.certified():
-        pytest.skip(f"колесо собрано не против этого дерева ядра (продукт идёт точным путём): {pin.reference_status()}; `python tools/native_build.py`")
+        why = f"колесо собрано не против этого дерева ядра (продукт идёт точным путём): {pin.reference_status()}; `python tools/native_build.py`"
+        if os.environ.get(REQUIRE_WHEEL) == "1":
+            pytest.fail(f"{REQUIRE_WHEEL}=1: {why}")
+        pytest.skip(why)
 
 
 def _status_everywhere() -> tuple:
@@ -416,6 +425,172 @@ def test_an_unknown_mode_and_a_build_without_a_reference_are_named_exact_paths(m
     monkeypatch.setattr(pin, "MINIMUM_PYTHON", (99, 0))
     pin.refresh()
     assert pin.reference_status() == "unsupported_python"
+
+
+@needs_matching_tree
+def test_the_hashed_tree_is_the_imported_tree_whatever_sys_path_says_later(monkeypatch, tmp_path):
+    """The review's S1: the verdict hashes the `cftuv_envelope` this process IMPORTED (`__path__`), and a certified verdict holds only while the imported
+    root is the root it hashed. A tree put first on `sys.path` after the import is not what runs, so it changes nothing; a kernel imported from another
+    tree is hashed again, without a `refresh()`."""
+
+    import cftuv_envelope
+
+    _certified_or_skip(monkeypatch)
+    imported = Path(cftuv_envelope.__path__[0])
+    assert pin.kernel_root() == imported and pin._reference()[2] == str(imported)
+    edited = tmp_path / "first_on_sys_path" / "cftuv_envelope"
+    shutil.copytree(KERNEL, edited, ignore=shutil.ignore_patterns("__pycache__"))
+    (edited / PYTHON_PRODUCT_ONLY).write_bytes((edited / PYTHON_PRODUCT_ONLY).read_bytes() + b"\n# not imported\n")
+    monkeypatch.syspath_prepend(str(edited.parent))
+    assert pin.certified() and pin._reference()[2] == str(imported), "the tree that runs is the imported one"
+    other = type(sys)("cftuv_envelope")
+    other.__path__ = [str(edited)]
+    monkeypatch.setitem(sys.modules, "cftuv_envelope", other)
+    assert not pin.certified(), "a kernel imported from another tree is hashed again"
+    assert pin._reference()[2] == str(edited) and pin.reference_status().startswith("exact(the installed reference ")
+    monkeypatch.setitem(sys.modules, "cftuv_envelope", cftuv_envelope)
+    assert pin.certified() and pin._reference()[2] == str(imported)
+
+
+# --------------------------------------------------------------------------
+# PIN_REFERENCE_TREE_REFUSED_V1 / SOURCE_PASS_SHARED_V1: the three walkers of the reference rule
+# --------------------------------------------------------------------------
+
+
+def _odd_tree(root: Path) -> Path:
+    """A synthetic package with every corner the rule names: CRLF, a lone CR, a BOM, non-UTF-8 bytes, case, a dash and a dot against `/`, a hidden
+    directory, `__pycache__` (with a `.pyc`, which is allowed there), a directory named `*.py`, an empty directory, a stub and non-Python files."""
+
+    for folder in ("sub/deep", ".hidden", "__pycache__", "dir.py", "empty"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    files = {
+        "__init__.py": b"", "a.py": b"x = 1\r\ny = 2\r\n", "b.py": b"lone\rcr\r\r\nend\r", "bom.py": b"\xef\xbb\xbfx = 1\n", "latin.py": b"# \xe9\xff\n",
+        "A.py": b"upper\n", "sub/__init__.py": b"\n", "sub/z.py": b"z\n", "sub/deep/q.py": b"\r\n\r\n", "sub-x.py": b"dash\n", "sub.py": b"dot\n",
+        ".hidden/h.py": b"hidden\n", ".hidden/h.pyc": b"hidden bytecode", "__pycache__/c.py": b"cache\n", "__pycache__/c.cpython-311.pyc": b"pyc",
+        "dir.py/inner.py": b"inner\n", "notpy.txt": b"t\n", "UPPER.PY": b"u\n", "я.py": b"cyr\n", "x.pyi": b"stub\n",
+    }
+    for name, content in files.items():
+        (root / name).write_bytes(content)
+    return root
+
+
+def test_the_three_walkers_of_the_reference_rule_agree_on_an_odd_tree(tmp_path, monkeypatch):
+    """`digest.rs` (the build), `buildid` (the shim's Python rule) and the kernel's shared pass (`source_files`, what the product reads) give one digest;
+    the shared pass's fingerprint is the host content key's (`package_fingerprint`), and its file table is `buildid`'s."""
+
+    from cftuv_envelope import source_files
+    from cftuv_native import buildid
+
+    root = _odd_tree(tmp_path / "pkg")
+    expected = buildid.reference_digest(root)
+    assert cftuv_native.tree_reference_digest(root) == expected
+    found = source_files.source_pass(root)
+    assert found.refused == "" and found.digests == buildid.reference_file_digests(root)
+    assert buildid.reference_digest_of(found.digests) == expected
+    assert not any(name.startswith((".hidden/", "__pycache__/")) for name in found.digests) and "UPPER.PY" not in found.digests
+    assert "dir.py/inner.py" in found.digests and "dir.py" not in found.digests, "a directory named `*.py` is a directory"
+    monkeypatch.syspath_prepend(str(ROOT))
+    from cftuv import envelope_content_key
+
+    assert found.fingerprint == envelope_content_key.package_fingerprint(root), "the os.walk law of the host content key (hidden files included)"
+
+
+def _make_link(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        import subprocess
+
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        if made.returncode != 0:
+            pytest.skip(f"no junction here: {made.stdout} {made.stderr}")
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+@pytest.mark.parametrize("anomaly", ["sub/stray.pyc", "sub/deep/EVIL.PYD", "native.so", "old.pyo", "materialize_like/__init__.pyc", "link"])
+def test_a_tree_the_rule_cannot_vouch_for_is_refused_by_name_in_all_three_walkers(tmp_path, anomaly):
+    """PIN_REFERENCE_TREE_REFUSED_V1 (the review's N2/N3): a module Python imports without its source, or a link (a symlink, a junction), outside
+    `__pycache__` and hidden directories, could make the imported code differ from the hashed `*.py`: every walker refuses the tree by the same name,
+    and the shim's fast path takes the exact path."""
+
+    from cftuv_envelope import source_files
+    from cftuv_native import buildid
+
+    root = _odd_tree(tmp_path / "pkg")
+    if anomaly == "link":
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "j.py").write_bytes(b"linked\n")
+        _make_link(root / "sub" / "linked", outside)
+        named = "sub/linked: a link"
+    else:
+        (root / anomaly).parent.mkdir(parents=True, exist_ok=True)
+        (root / anomaly).write_bytes(b"bytecode")
+        named = f"{anomaly}: a module without its source"
+    try:
+        with pytest.raises(buildid.ReferenceTreeRefused, match=named):
+            buildid.reference_files(root)
+        with pytest.raises(ValueError, match=f"refused: {named}"):
+            cftuv_native.tree_reference_digest(root)
+        source_files.forget()
+        assert source_files.source_pass(root).refused.startswith(named)
+    finally:
+        if anomaly == "link" and os.name == "nt":
+            os.rmdir(root / "sub" / "linked")
+
+
+def test_a_refused_imported_tree_takes_the_exact_path_by_name(monkeypatch, tmp_path):
+    copy = tmp_path / "cftuv_envelope"
+    shutil.copytree(KERNEL, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "materialize" / "stray.pyc").write_bytes(b"bytecode")
+    monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT, raising=False)
+    monkeypatch.setattr(pin, "_EMBEDDED", ["0" * 64])
+    monkeypatch.setattr(pin, "kernel_root", lambda: copy)
+    pin.refresh()
+    assert not pin.certified()
+    assert pin.reference_status() == "exact(the reference tree is refused: materialize/stray.pyc: a module without its source)"
+
+
+def test_refresh_racing_the_verdict_never_breaks_a_reader(monkeypatch):
+    """The review's N8: `_reference()` reads a local copy of the cache, so a concurrent `refresh()` (tests, the field cycle) never makes it fail."""
+
+    import threading
+    import time
+
+    monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT, raising=False)
+    errors = []
+    stop = time.monotonic() + 1.0
+
+    def reader():
+        while time.monotonic() < stop:
+            try:
+                pin.certified()
+                pin.reference_status()
+            except Exception as error:  # noqa: BLE001 - the test records any failure
+                errors.append(repr(error))
+                return
+
+    def clearer():
+        while time.monotonic() < stop:
+            pin._REFERENCE.clear()
+
+    threads = [threading.Thread(target=reader) for _ in range(3)] + [threading.Thread(target=clearer)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+
+
+def test_the_build_refuses_its_own_wheel_on_any_exact_pin_problem():
+    """PIN_BUILD_PROVES_EXACT_V1: `tools/native_build.py` reads the exact `native_status()` of the wheel it installed; a stale operation or reference drift
+    fails the build by name (the fast path would not have checked the functions)."""
+
+    import native_build
+
+    clean = {"clip": "available", "angular": "unavailable", "reference": "exact(forced by CFTUV_NATIVE_PINS=exact)"}
+    assert native_build.pin_problems(clean) == []
+    moved = dict(clean, frame="stale(reference/frame.py)", **{pin.REFERENCE_DRIFT_KEY: f"clip: {CLIP_ONLY}"})
+    assert native_build.pin_problems(moved) == ["frame: stale(reference/frame.py)", f"reference_drift: clip: {CLIP_ONLY}"]
 
 
 # --------------------------------------------------------------------------

@@ -24,14 +24,21 @@ fn main() {
     }
     let kernel = root.parent().map(|checkout| checkout.join("kernel").join("src").join("cftuv_envelope"));
     match kernel {
-        Some(package) if package.is_dir() => {
-            let reference = digest::reference_digest(&package)
-                .unwrap_or_else(|error| panic!("cftuv-python: cannot hash the Python reference under {}: {error}", package.display()));
-            println!("cargo:rustc-env=CFTUV_NATIVE_REFERENCE_DIGEST={}", reference.hex);
-            for path in &reference.watched {
-                println!("cargo:rerun-if-changed={}", path.display());
+        Some(package) if package.is_dir() => match digest::reference_digest(&package) {
+            Ok(reference) => {
+                println!("cargo:rustc-env=CFTUV_NATIVE_REFERENCE_DIGEST={}", reference.hex);
+                for path in &reference.watched {
+                    println!("cargo:rerun-if-changed={}", path.display());
+                }
             }
-        }
+            // PIN_REFERENCE_TREE_REFUSED_V1: a tree the rule refuses (a link, a sourceless module) is not vouched for: no digest, the shim checks every pin exactly
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                println!("cargo:warning=cftuv-python: {error}; the build embeds no reference digest");
+                println!("cargo:rustc-env=CFTUV_NATIVE_REFERENCE_DIGEST=");
+                println!("cargo:rerun-if-changed={}", package.display());
+            }
+            Err(error) => panic!("cftuv-python: cannot hash the Python reference under {}: {error}", package.display()),
+        },
         Some(package) => {
             println!("cargo:rustc-env=CFTUV_NATIVE_REFERENCE_DIGEST=");
             println!("cargo:rerun-if-changed={}", package.display());

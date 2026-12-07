@@ -245,7 +245,8 @@ def build_reference(root: Path) -> dict:
         "nested cache": root / "sub" / "__pycache__" / "y.py",
         "hidden directory": root / ".hidden" / "c.py",
         "text": root / "notes.txt",
-        "compiled": root / "a.pyc",
+        # a sourceless module outside `__pycache__` and hidden directories REFUSES the tree (PIN_REFERENCE_TREE_REFUSED_V1, tests/test_native_pin.py)
+        "compiled in a hidden directory": root / ".hidden" / "a.pyc",
         "data": root / "sub" / "table.json",
     }
     for label, path in {**files, **ignored}.items():

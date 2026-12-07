@@ -52,7 +52,7 @@ Python состояние, как оно было до вызова: стать�
 
 from __future__ import annotations
 
-from . import _core, angular_op, buildid, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
+from . import _core, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
 
 __all__ = (
     "CostMirror",
@@ -332,6 +332,8 @@ def native_build_parts() -> dict:
 
     with cost.NATIVE_LOCK:
         if not _BUILD:
+            from . import buildid  # imported when the identity is asked, not with the shim
+
             rust, shim, reference = _core.source_digest(), buildid.shim_digest(), _core.reference_digest()
             _BUILD.append({"id": buildid.compose(rust, shim, reference), "rust": rust, "shim": shim, "reference": reference, "version": _core.version()})
         return dict(_BUILD[0])
@@ -413,6 +415,8 @@ def native_status() -> dict:
     """
 
     found = pin.native_status()
+    from . import angular_op  # the ANGULAR facade is imported when it is asked, not with the shim
+
     found["angular"] = angular_op.status()
     found["chain_station"] = chain_station_op.status()
     found["domain_topology"] = "available" if DOMAIN_SOURCE_PLAN_SCHEMA == 2 and all(
@@ -1049,6 +1053,8 @@ def skeleton_seam_table() -> tuple[tuple[int, str], ...]:
 
 def angular_compute(*, binding_inputs, dependencies, raw, symbolic_mode, before_assemble):
     """Whole ANGULAR operation; unavailable until approved profile pins exist."""
+    from . import angular_op
+
     return angular_op.angular_compute(_core,binding_inputs=binding_inputs,dependencies=dependencies,
                                       raw=raw,symbolic_mode=symbolic_mode,before_assemble=before_assemble)
 
@@ -1062,6 +1068,8 @@ def angular_patch(patch):
 
 def warm_angular(*, binding_inputs, dependencies):
     """Warm checked bindings using caller-supplied actual host dependencies."""
+    from . import angular_op
+
     return angular_op.warm(_core,binding_inputs=binding_inputs,dependencies=dependencies)
 
 

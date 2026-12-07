@@ -87,16 +87,9 @@ def kernel_code_identity() -> str:
     root = Path(__file__).resolve().parents[1]
     if not root.is_dir():
         return "<нет каталога>"
-    digest = hashlib.sha256()
-    for current, directories, files in os.walk(root):
-        directories[:] = sorted(item for item in directories if item != "__pycache__")
-        for name in sorted(files):
-            if not name.endswith(".py"):
-                continue
-            path = Path(current, name)
-            digest.update(path.relative_to(root).as_posix().encode())
-            digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
-    return digest.hexdigest()[:16]
+    from ..source_files import source_pass
+
+    return source_pass(str(root)).fingerprint  # SOURCE_PASS_SHARED_V1: один проход по исходникам ядра на процесс для всех отпечатков
 
 
 _DATACLASS_FIELDS: dict[type, tuple[str, ...]] = {}

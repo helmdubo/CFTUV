@@ -264,7 +264,7 @@ impl Grid {
             let (i0, i1, j0, j1) = (cell(x_low, step)?, cell(x_high, step)?, cell(y_low, step)?, cell(y_high, step)?);
             let width = (i128::from(i1) - i128::from(i0) + 1).max(0);
             let height = (i128::from(j1) - i128::from(j0) + 1).max(0);
-            walked += width * height;
+            walked = walked.saturating_add(width.saturating_mul(height));
             if walked > MAX_GRID_CELLS {
                 return Ok(Err(Refusal::Grid));
             }

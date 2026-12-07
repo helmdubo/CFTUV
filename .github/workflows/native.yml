@@ -382,6 +382,22 @@ jobs:
           # `tr`: a CR at the end of a path (a Windows text stream) would be part of the file name
           mapfile -t FILES < <(tr -d '\r' < "$RUNNER_TEMP/shard-files.txt")
           "$PY" -m pytest "${FILES[@]}" -m "not native_field" -p no:cacheprovider -q -rsfE --durations=25
+      # PIN_REFERENCE_CERTIFIED_V1 (FAST_PATH_CI_LEG_V1): the differentials of the operations on the PRODUCT's path of the pins (`CFTUV_NATIVE_PINS=auto`, the
+      # whole-reference verdict) after proving that path is the one taken (`reference == "available"`). The suite above runs exact (`tests/conftest.py`): its
+      # moved-oracle tests rebind live functions, which only the exact path sees; these files compare answers with the oracle and move nothing.
+      - name: Differential tests on the product's fast path of the pins (strict)
+        if: matrix.slots == 'auto' && startsWith(matrix.shard, '1/')
+        env:
+          CFTUV_NATIVE_STRICT: "1"
+          CFTUV_NATIVE_PINS: auto
+          CFTUV_NATIVE_SLOTS: ${{ matrix.slots }}
+          CFTUV_NATIVE_EXPECT_PYTHON: ${{ matrix.python }}
+          CFTUV_EMBEDDING_SYNTHETIC: "600"
+          CFTUV_NATIVE_CORPUS: ${{ runner.temp }}/skeleton-corpus
+          CFTUV_SYNTHETIC_CLIP_OUT: ${{ runner.temp }}/synthetic-clip
+        run: |
+          PYTHONPATH=kernel/src "$PY" -c "import cftuv_native; found = cftuv_native.native_status()['reference']; print('pins auto | reference', found); raise SystemExit(0 if found == 'available' else f'NATIVE_PINS_FAST_PATH_NOT_TAKEN: {found}')"
+          "$PY" -m pytest tests/test_native_pin.py tests/test_native_coverage.py tests/test_native_clip_geometry.py tests/test_native_materialize_w1.py tests/test_native_materialize_hot.py tests/test_native_snap_embedding.py tests/test_native_skeleton_whole.py -m "not native_field" -p no:cacheprovider -q -rsfE --durations=10
       - name: Architecture rules of the native port (the shim is the only importer, the Rust-only stages stay at their pin)
         if: matrix.slots == 'auto' && startsWith(matrix.shard, '1/')
         env:
