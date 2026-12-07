@@ -10,6 +10,11 @@ pins must establish the remaining trust. This is not arbitrary mutation coverage
 """
 import hashlib,marshal,sys,types
 SUPPORTED=frozenset({'CPython-3.11','CPython-3.13'})
+#: ANGULAR_RUNTIME_PINS_MARSHAL_V2: marshal version 3+ writes FLAG_REF on every object whose reference count is above 1, so the bytes (and the pins)
+#: depended on what else the process had imported (the same EnvelopeHostAdapterError fingerprinted differently in the authoring tool and in a pool
+#: worker: RUNTIME_CODE_PIN_MISMATCH:host_error). Version 2 has no references: the bytes are the code alone.
+MARSHAL_VERSION=2
+def _dumps(data):return marshal.dumps(data,MARSHAL_VERSION)
 
 def runtime_tag():return ('CPython' if sys.implementation.name=='cpython' else sys.implementation.name)+'-'+str(sys.version_info.major)+'.'+str(sys.version_info.minor)
 def _normalized(code):
@@ -19,7 +24,7 @@ def _code(value):
     value=getattr(value,'__func__',value)
     code=getattr(value,'__code__',None)
     if code is None:return ('C_OR_NONCODE',getattr(value,'__module__',type(value).__module__),getattr(value,'__qualname__',type(value).__qualname__))
-    return ('PYTHON_CODE',hashlib.sha256(marshal.dumps(_normalized(code))).hexdigest())
+    return ('PYTHON_CODE',hashlib.sha256(_dumps(_normalized(code))).hexdigest())
 def fingerprint(value):
     if isinstance(value,type):
         data=('CLASS',tuple((base.__module__,base.__qualname__,tuple(
@@ -27,7 +32,7 @@ def fingerprint(value):
             if callable(item) or isinstance(item,(classmethod,staticmethod))))
             for base in value.__mro__ if base is not object))
     else:data=_code(value)
-    return hashlib.sha256(marshal.dumps(data)).hexdigest()
+    return hashlib.sha256(_dumps(data)).hexdigest()
 def observe(values):
     """Diagnostic data only; NEVER substitute for checked production constants."""
     return {'runtime':runtime_tag(),'fingerprints':{name:fingerprint(value) for name,value in values.items()}}

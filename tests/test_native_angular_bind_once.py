@@ -41,6 +41,12 @@ def _observed_pins():
     return profile, dict(hashes=bindings.observe_hashes(deps, wb), runtime=runtime.observe(objects), wire_metadata=wb.metadata)
 
 
+@pytest.fixture(autouse=True)
+def _failed_binds_stay_in_the_test(monkeypatch):
+    """ANGULAR_FAILED_BIND_REMEMBERED_V1: a refusal a test provokes is remembered by the process; it must not reach the next test's `native_status()`."""
+    monkeypatch.setattr(op, '_FAILED', {})
+
+
 @pytest.fixture
 def test_only_pins(monkeypatch):
     profile, pins = _observed_pins()
@@ -109,6 +115,37 @@ def test_a_changed_source_digest_fails_the_bind(test_only_pins, monkeypatch):
     with pytest.raises(cftuv_native.NativePortStale, match='SOURCE_PIN_MISMATCH:wire.oracle'):
         cftuv_native.warm_angular(binding_inputs=host.build_binding_inputs(kernel), dependencies=host.build_dependencies(kernel, sympy))
     assert profile not in op._BINDINGS
+
+
+def test_a_failed_bind_is_remembered_named_in_the_status_and_forgotten_on_refresh(test_only_pins, monkeypatch):
+    """ANGULAR_FAILED_BIND_REMEMBERED_V1: `native_status()['angular']` never says `available` while the bind refuses; the same inputs refuse again at once
+    (no second bind: a pool worker does not pay a failing bind per domain); `pin.refresh()` forgets the refusal and the next call binds again."""
+    profile = test_only_pins
+    pins = dict(op.APPROVED_PINS[profile])
+    pins['hashes'] = dict(pins['hashes'], **{'wire.oracle': '0' * 64})
+    monkeypatch.setattr(op, 'APPROVED_PINS', MappingProxyType({profile: pins}))
+    assert cftuv_native.native_status()['angular'] == 'available', 'the file pin alone'
+    with pytest.raises(cftuv_native.NativePortStale, match='SOURCE_PIN_MISMATCH:wire.oracle'):
+        _rewarm()
+    assert cftuv_native.native_status()['angular'].startswith('stale(bind: SOURCE_PIN_MISMATCH:wire.oracle')
+    binds = []
+    original = wire.bind
+    monkeypatch.setattr(wire, 'bind', lambda **kwargs: binds.append(1) or original(**kwargs))
+    with pytest.raises(cftuv_native.NativePortStale, match='SOURCE_PIN_MISMATCH:wire.oracle'):
+        _rewarm()
+    assert binds == [], 'the remembered refusal answers; nothing is bound again'
+    pin.refresh()
+    assert cftuv_native.native_status()['angular'] == 'available'
+    with pytest.raises(cftuv_native.NativePortStale, match='SOURCE_PIN_MISMATCH:wire.oracle'):
+        _rewarm()
+    assert binds == [1], 'after refresh the bind is tried again'
+
+
+def test_an_interpreter_without_an_approved_profile_is_named_in_the_status(test_only_pins, monkeypatch):
+    monkeypatch.setattr(op, 'APPROVED_PINS', MappingProxyType({'CPython-0.0:none': op.APPROVED_PINS[test_only_pins]}))
+    with pytest.raises(cftuv_native.NativePortStale, match='ANGULAR_APPROVED_PROFILE_MISSING'):
+        _rewarm()
+    assert cftuv_native.native_status()['angular'] == f'stale(bind: ANGULAR_APPROVED_PROFILE_MISSING:{test_only_pins})'
 
 
 def test_the_source_scope_reads_exactly_what_inspect_reads():

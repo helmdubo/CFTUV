@@ -150,11 +150,11 @@ def _bind(core) -> tuple:
     from cftuv_envelope.source_grid import GRID_SCALE_SEARCH_ORDER
     from cftuv_envelope.contracts.metric import GridScaleSearchOrderV1
 
-    modules = _kernel_modules()
-    live = shape_digests(modules)
+    # PIN_REFERENCE_CERTIFIED_V1: the digests of the mirrored functions are the exact path's (a function of the certified tree's text); the two live constants stay
+    live = {} if pin.certified() else shape_digests(_kernel_modules())
     pin.check_shapes(
         (
-            *((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS),
+            *((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS if live),
             ("reference/angle_measure.py", f"DECIMALS is {DECIMAL_DIGITS}", angle_measure.DECIMALS == DECIMAL_DIGITS),
             ("source_grid.py", "the search order is FINEST_ADMISSIBLE_FIRST_V1", GRID_SCALE_SEARCH_ORDER is GridScaleSearchOrderV1.FINEST_ADMISSIBLE_FIRST_V1),
         )

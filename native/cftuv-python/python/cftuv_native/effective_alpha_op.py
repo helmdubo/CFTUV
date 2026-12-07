@@ -74,8 +74,6 @@ def shape_digests(modules: dict) -> dict:
 def _bind(native_exact, planar_types, boundary_native, boundary, metric) -> tuple:
     """`(terms_wire, (Fraction, RadicalSumV1, ExactScalar, ExactPlanarPoint))` after checking the kernel has the shape the Rust side reads (`NativePortStale` otherwise)."""
 
-    modules = {"reference/boundary.py": boundary, "reference/metric.py": metric}
-    live = shape_digests(modules)
     frame = boundary_native.SourceContactFrame
     pin.check_shapes(
         (
@@ -95,7 +93,9 @@ def _bind(native_exact, planar_types, boundary_native, boundary, metric) -> tupl
             ),
         )
     )
-    pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
+    if not pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the digests of the mirrored functions are the exact path's (a function of the certified tree's text)
+        live = shape_digests({"reference/boundary.py": boundary, "reference/metric.py": metric})
+        pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
     return native_exact.terms_wire, (Fraction, native_exact.RadicalSumV1, planar_types.ExactScalar, planar_types.ExactPlanarPoint)
 
 

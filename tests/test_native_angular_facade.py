@@ -28,6 +28,8 @@ def facade(monkeypatch):
             raise pin.NativePortStale('the native `angular` port was compared with another version of the Python oracle; changed since the pin: ' + pin.verdict[0])
     pin.require = require
     pin.status = lambda operation: pin.verdict[0] if pin.verdict[0] == 'available' else f'stale({pin.verdict[0]})'
+    # PIN_REFERENCE_CERTIFIED_V1: the exact path (the per-call guards of `BoundAssembly.validate` run).
+    pin.certified = lambda: False
     sys.modules[pin.__name__] = pin
     try:
         op = importlib.import_module(name + '.angular_op')

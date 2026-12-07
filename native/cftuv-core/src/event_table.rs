@@ -28,8 +28,11 @@ const SNAP_CELLS: f64 = 1.0;
 /// `1.0 - 2.3e-16` and `1.0 + 2.3e-16` of `_sqrt_interval`, rounded as Python rounds them.
 const ROOT_LOW: f64 = 1.0 - 2.3e-16;
 const ROOT_HIGH: f64 = 1.0 + 2.3e-16;
-/// The most grid cells one box may walk before the port declines (the reference would walk them all, for as long as it takes).
+/// The most grid cells one query box may walk before the port declines (the reference would walk them all, for as long as it takes).
 const CELL_LIMIT: i128 = 1 << 22;
+/// `interval.MAX_GRID_CELLS` (EVENT_GRID_CELL_LIMIT_V1): the boxes of one grid walking more cells than this together and the table is refused
+/// (`Refusal::Grid`), before the box that crosses it is walked. Not above [`CELL_LIMIT`]: a box the port would decline is refused first.
+pub const MAX_GRID_CELLS: i128 = 1 << 20;
 
 /// `(low, high)` binary64 bounds.
 pub type Interval = (f64, f64);
@@ -44,6 +47,7 @@ pub enum Refusal {
     Lines = 1,
     Face = 2,
     Pairs = 3,
+    Grid = 4,
 }
 
 /// The arrays of an `EventTableV1` that was computed.
@@ -251,10 +255,19 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(boxes: impl Iterator<Item = [f64; 4]>, step: f64) -> Result<Grid, Decline> {
+    /// `_Grid(boxes, step)`, or `Refusal::Grid` when the boxes walk more than [`MAX_GRID_CELLS`] cells together (`_GridCellLimit`, raised before the
+    /// box that crosses it is walked: the four cells of a box are read first, as the reference reads them).
+    fn new(boxes: impl Iterator<Item = [f64; 4]>, step: f64) -> Result<Result<Grid, Refusal>, Decline> {
         let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let mut walked: i128 = 0;
         for (number, [x_low, x_high, y_low, y_high]) in boxes.enumerate() {
-            let (i0, i1, j0, j1) = cell_ranges(x_low, x_high, y_low, y_high, step)?;
+            let (i0, i1, j0, j1) = (cell(x_low, step)?, cell(x_high, step)?, cell(y_low, step)?, cell(y_high, step)?);
+            let width = (i128::from(i1) - i128::from(i0) + 1).max(0);
+            let height = (i128::from(j1) - i128::from(j0) + 1).max(0);
+            walked = walked.saturating_add(width.saturating_mul(height));
+            if walked > MAX_GRID_CELLS {
+                return Ok(Err(Refusal::Grid));
+            }
             let number = u32::try_from(number).map_err(|_| "more boxes than 32 bits number".to_string())?;
             for i in i0..=i1 {
                 for j in j0..=j1 {
@@ -262,7 +275,7 @@ impl Grid {
                 }
             }
         }
-        Ok(Grid { step, cells })
+        Ok(Ok(Grid { step, cells }))
     }
 
     fn query(&self, x_low: f64, x_high: f64, y_low: f64, y_high: f64, found: &mut Vec<u32>) -> Result<(), Decline> {
@@ -504,8 +517,14 @@ pub fn build_table(
         None
     } else {
         let step = grid_step(faces)?;
-        let grid_lines = Grid::new(lines.iter().map(|line| line.bounds), step)?;
-        let grid_corners = Grid::new(corners.iter().map(|&(x, y)| [x as f64, x as f64, y as f64, y as f64]), step)?;
+        let grid_lines = match Grid::new(lines.iter().map(|line| line.bounds), step)? {
+            Ok(grid) => grid,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let grid_corners = match Grid::new(corners.iter().map(|&(x, y)| [x as f64, x as f64, y as f64, y as f64]), step)? {
+            Ok(grid) => grid,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let corner_points = corners.iter().map(|&(x, y)| (SqrtSum::rational(&Rat::from_i64(x)), SqrtSum::rational(&Rat::from_i64(y)))).collect();
         Some(Clip { lines, corners, corner_points, grid_lines, grid_corners })
     };
@@ -605,13 +624,26 @@ mod tests {
 
     #[test]
     fn a_grid_query_answers_ascending_numbers_once() {
-        let grid = Grid::new([[0.0, 3.0, 0.0, 0.0], [-2.0, -1.0, -2.0, -1.0], [2.0, 2.0, 0.0, 5.0]].into_iter(), 1.0).unwrap();
+        let grid = Grid::new([[0.0, 3.0, 0.0, 0.0], [-2.0, -1.0, -2.0, -1.0], [2.0, 2.0, 0.0, 5.0]].into_iter(), 1.0).unwrap().unwrap();
         let mut found = Vec::new();
         grid.query(-1.5, 2.5, -1.5, 0.5, &mut found).unwrap();
         assert_eq!(found, vec![0, 1, 2]);
         grid.query(10.0, 11.0, 10.0, 11.0, &mut found).unwrap();
         assert!(found.is_empty());
         assert!(grid.query(f64::NAN, 1.0, 0.0, 1.0, &mut found).is_err());
+    }
+
+    #[test]
+    fn a_grid_past_its_cell_ceiling_is_refused_by_name_before_it_is_walked() {
+        // EVENT_GRID_CELL_LIMIT_V1: 1024 x 1024 cells is the ceiling itself; one cell more over two boxes is the reference's `REASON_GRID`
+        let side = 1023.0;
+        assert!(Grid::new([[0.0, side, 0.0, side]].into_iter(), 1.0).unwrap().is_ok());
+        assert_eq!(Grid::new([[0.0, side, 0.0, side], [5.0, 5.0, 5.0, 5.0]].into_iter(), 1.0).unwrap().err(), Some(Refusal::Grid));
+        // a box the query walk would decline (past `CELL_LIMIT`) is refused, not declined
+        assert_eq!(Grid::new([[0.0, 4096.0, 0.0, 4096.0]].into_iter(), 1.0).unwrap().err(), Some(Refusal::Grid));
+        let face = square(4);
+        let long = vec![vec![(Rat::from_i64(0), Rat::from_i64(0)), (Rat::from_i64(1 << 21), Rat::from_i64(1 << 21)), (Rat::from_i64(1), Rat::from_i64(0))]];
+        assert_eq!(build_table(&[&face], Some(&long), &int(1), &mut |_| Ok(Some(1))).unwrap(), Err(Refusal::Grid));
     }
 
     fn square(size: i64) -> Face {

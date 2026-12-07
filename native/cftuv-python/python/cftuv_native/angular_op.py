@@ -6,16 +6,28 @@ from . import angular_wire as wire, angular_bindings as bindings, angular_operat
 from .angular_approved_pins import APPROVED as _APPROVED
 APPROVED_PINS = MappingProxyType(_APPROVED)
 _BINDINGS = {}
+#: ANGULAR_FAILED_BIND_REMEMBERED_V1: `{profile: (identity, pins, callback, message)}` of a bind that refused in this process: the same inputs refuse again at
+#: once (a pool worker does not repeat a ~0.2 s failing bind per domain) and `status()` names it instead of `available`; `pin.refresh()` forgets it.
+_FAILED = {}
 _DEPENDENCIES = ('kernel','sympy','angle_measure','measure','replay_event','host_error',
                  'outcomes','typed_value','stage_names')
 
 
 def status():
-    # Пустая таблица: стадия недоступна при любом пине файлов; утверждённый профиль - вердикт файлового пина (pin.OPERATION_FILES['angular']).
+    # Пустая таблица: стадия недоступна при любом пине файлов; утверждённый профиль - вердикт файлового пина (pin.OPERATION_FILES['angular']);
+    # привязка, отказавшая в этом процессе, - `stale(<её отказ>)`, а не `available` (ANGULAR_FAILED_BIND_REMEMBERED_V1).
     if not APPROVED_PINS:
         return 'unavailable'
+    failed = list(_FAILED.values())
+    if failed:
+        return f'stale(bind: {failed[0][3]})'
     from . import pin
     return pin.status('angular')
+
+
+def forget_failed_binds():
+    """`pin.refresh()`: the next bind is tried again."""
+    _FAILED.clear()
 
 
 def _identity_inputs(inputs, dependencies):
@@ -40,6 +52,9 @@ def _prepared(core, binding_inputs, dependencies):
         raise NativePortStale('ANGULAR_BINDING_INPUTS_REQUIRED')
     profile=binding_inputs.get('profile')
     if type(profile)is not str or profile not in APPROVED_PINS:
+        if type(profile)is str and APPROVED_PINS:
+            # this interpreter has no approved profile: the stage cannot bind here, and `status()` says so (ANGULAR_FAILED_BIND_REMEMBERED_V1)
+            _FAILED[profile]=(None,None,None,'ANGULAR_APPROVED_PROFILE_MISSING:'+profile)
         raise NativePortStale('ANGULAR_APPROVED_PROFILE_MISSING')
     pins=APPROVED_PINS[profile]
     from .pin import require
@@ -54,10 +69,18 @@ def _prepared(core, binding_inputs, dependencies):
         if old_pins is not pins or old_callback is not callback or not _same(old_identity,identity):
             raise NativePortStale('ANGULAR_BINDING_INPUTS_CHANGED')
         return bound,callback
-    with wire.source_scope():
-        wb=wire.bind(**values)
-        bound=bindings.freeze(dependencies,checked_hashes=pins['hashes'],checked_runtime=pins['runtime'],
-                              wire_binding=wb,checked_wire_metadata=pins['wire_metadata'])
+    failed=_FAILED.get(profile)
+    if failed is not None and failed[1] is pins and failed[2] is callback and _same(failed[0],identity):
+        raise bindings.NativePortStale(failed[3])
+    try:
+        with wire.source_scope():
+            wb=wire.bind(**values)
+            bound=bindings.freeze(dependencies,checked_hashes=pins['hashes'],checked_runtime=pins['runtime'],
+                                  wire_binding=wb,checked_wire_metadata=pins['wire_metadata'])
+    except bindings.NativePortStale as error:
+        _FAILED[profile]=(identity,pins,callback,str(error))
+        raise
+    _FAILED.pop(profile,None)
     _BINDINGS[profile]=(identity,pins,callback,bound)
     return bound,callback
 
