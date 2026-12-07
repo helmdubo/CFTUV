@@ -82,17 +82,17 @@ def _bytes(plans) -> list:
     return [pickle.dumps(plan, protocol=5) for plan in sorted(plans, key=lambda plan: plan.physical_chain_id.value)]
 
 
-def compare(snapshot, domain, label: str = "") -> str:
-    """`answered` / `declined` (where the oracle raises); any other outcome fails with the case named."""
+def compare(snapshot, domain, label: str = "", budget=None) -> str:
+    """`answered` / `declined` (where the oracle raises); any other outcome fails with the case named. `budget` - the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1)."""
 
     try:
-        expected = ORACLE(snapshot, domain)
+        expected = ORACLE(snapshot, domain, budget=budget)
     except Exception as error:  # noqa: BLE001 - the oracle's exception is an outcome the port must decline
         with pytest.raises(cftuv_native.NativePortUnsupported):
-            cftuv_native.chain_station_plans(snapshot, domain)
+            cftuv_native.chain_station_plans(snapshot, domain, budget)
         return f"oracle raised {type(error).__name__}, port declined"
     try:
-        found = cftuv_native.chain_station_plans(snapshot, domain)
+        found = cftuv_native.chain_station_plans(snapshot, domain, budget)
     except cftuv_native.NativePortUnsupported as error:
         pytest.fail(f"{label}: the port declined an input the oracle answers: {error}")
     assert found == expected, label
@@ -185,9 +185,9 @@ def test_every_world_of_the_kernel_law_tests_is_answered_alike(approved, monkeyp
     module, cases = _kernel_law_tests()
     outcomes: Counter = Counter()
 
-    def shadow(snapshot, domain, facts=None):
-        outcomes[compare(snapshot, domain, "kernel world")] += 1
-        return ORACLE(snapshot, domain, facts)
+    def shadow(snapshot, patch_domain_id, facts=None, budget=None):
+        outcomes[compare(snapshot, patch_domain_id, "kernel world", budget)] += 1
+        return ORACLE(snapshot, patch_domain_id, facts, budget)
 
     monkeypatch.setattr(law, "chain_station_plans", shadow)
     for name, function, arguments in cases:
@@ -385,8 +385,8 @@ def test_the_worlds_and_the_mutants_reach_every_reason_the_field_does_not_show(a
 
     reasons: Counter = Counter()
 
-    def recording(snapshot, domain, facts=None):
-        plans = ORACLE(snapshot, domain, facts)
+    def recording(snapshot, patch_domain_id, facts=None, budget=None):
+        plans = ORACLE(snapshot, patch_domain_id, facts, budget)
         reasons.update(station.reason.name for plan in plans for station in plan.stations)
         return plans
 

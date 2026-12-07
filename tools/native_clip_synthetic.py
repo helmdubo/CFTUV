@@ -172,32 +172,37 @@ def _capturing(collector: _Collector):
     original_init, original_run = clip.ClipStageV1.__init__, clip.ClipStageV1.run
     clip_memo.MEMO.enabled = False
 
-    def geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
-        if collector.depth == 0:
+    # CHORD_BUDGET_FROM_OFFSET_V1: a record carries no request chord, so a call at another chord budget is counted, never recorded
+    def geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
+        if collector.depth == 0 and chord is None:
             collector.capture("clip_geometry", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, by_faces, inert))
+        elif collector.depth == 0:
+            collector.skipped["clip_geometry: request chord"] += 1
         collector.depth += 1
         try:
-            return original_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert)
+            return original_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert, chord=chord)
         finally:
             collector.depth -= 1
 
-    def cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset()):
-        if collector.depth == 0:
+    def cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset(), chord=None):
+        if collector.depth == 0 and chord is None:
             collector.capture("_cut_by_faces", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, True, inert))
+        elif collector.depth == 0:
+            collector.skipped["_cut_by_faces: request chord"] += 1
         collector.depth += 1
         try:
-            return original_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert)
+            return original_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert, chord)
         finally:
             collector.depth -= 1
 
-    def init(self, plane, budget, points, cells=None, shared=None):
+    def init(self, plane, budget, points, cells=None, shared=None, chord=None):
         self._synthetic = None
-        if collector.depth == 0 and cells is None and shared is None:
+        if collector.depth == 0 and cells is None and shared is None and chord is None:
             try:
                 self._synthetic = {"before": nc.capture_state(budget, None), "plane": plane, "budget": budget, "points": points, "runs": 0}
             except Exception as exc:  # noqa: BLE001
                 collector.skipped[f"ClipStageV1: {type(exc).__name__}"] += 1
-        return original_init(self, plane, budget, points, cells, shared)
+        return original_init(self, plane, budget, points, cells, shared, chord)
 
     def run(self, cycles, polygons, law, seam=frozenset(), fans=None, cuts=None):
         info = getattr(self, "_synthetic", None)
