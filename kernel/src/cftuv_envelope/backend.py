@@ -61,6 +61,8 @@ from dataclasses import dataclass, field, fields
 from enum import Enum
 from operator import attrgetter
 
+from .backend_status import UNAVAILABLE, NativeStatusV1  # NATIVE_STATUS_SPLIT_V1: запись статуса - свой модуль (бюджет строк этого)
+
 COVERAGE = "coverage"
 CLIP = "clip"
 DOMAIN_TOPOLOGY = "build_domain_topology_v1"
@@ -96,8 +98,6 @@ ANGULAR = "angular"
 CHAIN_STATION = "chain_station"
 #: Ключ `native_status()` шима: дрейф замороженного эталона стадий, где продукт — Rust (CONTRACT_PARITY_V1; стадия остаётся `available`).
 REFERENCE_DRIFT = "reference_drift"
-#: Статус операции нативного ядра, когда `cftuv_native` не импортируется.
-UNAVAILABLE = "unavailable"
 #: Сколько символов текста исключения несёт запись об откате.
 DETAIL_LIMIT = 240
 #: Как начинается текст `TypeError` расширения о входе, который оно не умеет нести (`pyobj.rs`, `cost.py`).
@@ -207,98 +207,6 @@ def refresh_native() -> None:
     importlib.invalidate_caches()
 
 
-@dataclass(frozen=True, slots=True)
-class NativeStatusV1:
-    """Статус нативных операций: `available`, `stale(<файлы>)`, `unsupported_python` либо `unavailable`.
-
-    `version` — номер колеса (для панели), `build_id` — содержательный отпечаток сборки (`native_build_id()`, то, что входит в идентичность бэкенда).
-    `skeleton` — статус третьей операции: колесо без ключа `skeleton` в `native_status()` (старое колесо) — именованный `unavailable`.
-    `available` говорит о покрытии и резке (стадиях, которые продукт уже считает нативно); готовность скелета — `skeleton_available`.
-    """
-
-    coverage: str
-    clip: str
-    version: str = ""
-    detail: str = ""
-    build_id: str = ""
-    skeleton: str = UNAVAILABLE
-    embedding: str = UNAVAILABLE
-    effective_alpha: str = UNAVAILABLE
-    materialize_w1: str = UNAVAILABLE
-    snapshot_check: str = UNAVAILABLE
-    frame: str = UNAVAILABLE
-    density: str = field(default=UNAVAILABLE, kw_only=True)
-    angular: str = field(default=UNAVAILABLE, kw_only=True)
-    chain_station: str = field(default=UNAVAILABLE, kw_only=True)
-    domain_topology: str = field(default=UNAVAILABLE, kw_only=True)
-    #: CONTRACT_PARITY_V1: the frozen Python reference of a Rust-product stage moved past its pin (`cftuv_native.pin.REFERENCE_DRIFT_KEY`): reported, the stage stays `available`; "" — no drift.
-    reference_drift: str = field(default="", kw_only=True)
-
-    @property
-    def available(self) -> bool:
-        return self.coverage == "available" and self.clip == "available"
-
-    @property
-    def skeleton_available(self) -> bool:
-        return self.skeleton == "available"
-
-    @property
-    def embedding_available(self) -> bool:
-        return self.embedding == "available"
-
-    @property
-    def effective_alpha_available(self) -> bool:
-        return self.effective_alpha == "available"
-
-    @property
-    def materialize_w1_available(self) -> bool:
-        return self.materialize_w1 == "available"
-
-    @property
-    def snapshot_check_available(self) -> bool:
-        return self.snapshot_check == "available"
-
-    @property
-    def frame_available(self) -> bool:
-        return self.frame == "available"
-
-    @property
-    def density_available(self) -> bool:
-        return self.density == "available"
-
-    @property
-    def angular_available(self) -> bool:
-        return self.angular == "available"
-
-    @property
-    def domain_topology_available(self) -> bool:
-        return self.domain_topology == "available"
-
-    @property
-    def chain_station_available(self) -> bool:
-        return self.chain_station == "available"
-
-    def as_record(self) -> dict:
-        return {
-            "angular": self.angular,
-            "chain_station": self.chain_station,
-            "domain_topology": self.domain_topology,
-            "density": self.density,
-            "snap_embedding": self.embedding,
-            "effective_alpha": self.effective_alpha,
-            "materialize_w1": self.materialize_w1,
-            "snapshot_check": self.snapshot_check,
-            "frame": self.frame,
-            "coverage": self.coverage,
-            "clip": self.clip,
-            "skeleton": self.skeleton,
-            "version": self.version,
-            "detail": self.detail,
-            "build_id": self.build_id,
-            "reference_drift": self.reference_drift,
-        }
-
-
 def native_status() -> NativeStatusV1:
     """Статус нативного ядра; без `cftuv_native` — именованный `unavailable` с причиной, а не исключение."""
 
@@ -315,7 +223,7 @@ def native_status() -> NativeStatusV1:
         build_id = str(module.native_build_id())
     except Exception as exc:  # noqa: BLE001 - статус, который не удалось снять, назван, а не брошен
         return NativeStatusV1(UNAVAILABLE, UNAVAILABLE, "", f"native_status failed: {type(exc).__name__}: {exc}"[:DETAIL_LIMIT])
-    return NativeStatusV1(str(raw.get(COVERAGE, UNAVAILABLE)), str(raw.get(CLIP, UNAVAILABLE)), version, "", build_id, str(raw.get(SKELETON, UNAVAILABLE)), str(raw.get(EMBEDDING, UNAVAILABLE)), str(raw.get(EFFECTIVE_ALPHA, UNAVAILABLE)), str(raw.get(MATERIALIZE_W1, UNAVAILABLE)), str(raw.get(SNAPSHOT_CHECK, UNAVAILABLE)), str(raw.get(FRAME, UNAVAILABLE)), density=str(raw.get(DENSITY, UNAVAILABLE)), angular=str(raw.get(ANGULAR, UNAVAILABLE)), chain_station=str(raw.get(CHAIN_STATION, UNAVAILABLE)), domain_topology=str(raw.get("domain_topology", UNAVAILABLE)), reference_drift=str(raw.get(REFERENCE_DRIFT, "")))
+    return NativeStatusV1(str(raw.get(COVERAGE, UNAVAILABLE)), str(raw.get(CLIP, UNAVAILABLE)), version, "", build_id, str(raw.get(SKELETON, UNAVAILABLE)), str(raw.get(EMBEDDING, UNAVAILABLE)), str(raw.get(EFFECTIVE_ALPHA, UNAVAILABLE)), str(raw.get(MATERIALIZE_W1, UNAVAILABLE)), str(raw.get(SNAPSHOT_CHECK, UNAVAILABLE)), str(raw.get(FRAME, UNAVAILABLE)), density=str(raw.get(DENSITY, UNAVAILABLE)), angular=str(raw.get(ANGULAR, UNAVAILABLE)), chain_station=str(raw.get(CHAIN_STATION, UNAVAILABLE)), domain_topology=str(raw.get("domain_topology", UNAVAILABLE)), reference_drift=str(raw.get(REFERENCE_DRIFT, "")), reference=str(raw.get("reference", UNAVAILABLE)))
 
 
 def stage_identity(backend) -> str:

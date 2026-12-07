@@ -334,6 +334,13 @@ def package_fingerprint(root: str) -> str:
 
 @functools.lru_cache(maxsize=None)
 def _fingerprint_once(root: str) -> str:
+    try:
+        import cftuv_envelope as kernel
+        from cftuv_envelope.source_files import source_pass
+    except ImportError:
+        return package_fingerprint(root)
+    if os.path.realpath(root) == os.path.realpath(os.path.dirname(kernel.__file__)):
+        return source_pass(root).fingerprint  # SOURCE_PASS_SHARED_V1: тот же закон, один проход ядра на процесс (его читают и память резки, и шим)
     return package_fingerprint(root)
 
 

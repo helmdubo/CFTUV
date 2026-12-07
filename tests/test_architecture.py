@@ -2756,7 +2756,7 @@ def test_effective_alpha_hook_is_one_call_and_the_function_without_it_is_the_ora
 
 #: Имена параметров, полей и свойств сцены, которыми хост заказывает бэкенд ядра.
 _BACKEND_NAMES = frozenset({"backend", "kernel_backend", "backend_id", "skeleton_backend", "embedding_backend", "density_backend", "angular_backend"})
-#: Постадийные параметры имеют None: stage_orders выводит их из master; кандидат ANGULAR пока PYTHON без явного opt-in.
+#: Постадийные параметры имеют None: stage_orders выводит их из master (ANGULAR тоже, ANGULAR_NATIVE_BY_DEFAULT_V1).
 _BACKEND_STAGE_NAMES = frozenset({"skeleton_backend", "embedding_backend", "density_backend", "angular_backend"})
 _BACKEND_MASTER_DEFAULTS = frozenset({"DEFAULT_KERNEL_BACKEND", "None"})
 

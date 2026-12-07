@@ -131,6 +131,9 @@ def test_the_refusals_of_the_reference_are_its_reasons(approved, captured):
         (SimpleNamespace(regions=(*prepared.regions, SimpleNamespace(partition=SimpleNamespace(outcome=SimpleNamespace(value="NOT_EXACT"))))), triangles, interval.REASON_PARTITION),
         (prepared, (*triangles, SimpleNamespace(chart=((Fraction(1, 2), Fraction(0)), (Fraction(1), Fraction(0)), (Fraction(0), Fraction(1))))), interval.REASON_LINES),
         (prepared, (*triangles, SimpleNamespace(chart=((Fraction(1 << 40), Fraction(0)), (Fraction(1), Fraction(0)), (Fraction(0), Fraction(1))))), interval.REASON_LINES),
+        # EVENT_GRID_CELL_LIMIT_V1: a source line whose box spans ~2^39 lattice units each way walks far more than `MAX_GRID_CELLS` cells of the grid
+        # (step ~ a face): both sides refuse it by name before the grid is walked (before this guard the reference filled the memory)
+        (prepared, (*triangles, SimpleNamespace(chart=((Fraction(0), Fraction(0)), (Fraction(1 << 39), Fraction(0)), (Fraction(0), Fraction(1 << 39))))), interval.REASON_GRID),
     )
     assert region.partition is not None
     for subject, charts, reason in cases:

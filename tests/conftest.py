@@ -16,6 +16,11 @@ if str(ROOT) not in sys.path:
 # целиком. Значение, заданное снаружи (`sample` для проверки выборки), уважается.
 os.environ.setdefault("CFTUV_SNAPSHOT_BYTE_CHECK", "all")
 
+# PIN_REFERENCE_CERTIFIED_V1: the product checks the pins by ONE digest of the whole reference (`cftuv_native.pin.certified`); the tests (as CI) check every
+# pin exactly - the digests of the mirrored functions, the density closure, the per-call guards - and many of them move a reference function on purpose.
+# The tests of the fast path itself unset it (`monkeypatch.delenv`); a value given from outside is respected.
+os.environ.setdefault("CFTUV_NATIVE_PINS", "exact")
+
 # A source checkout can exercise Blender-free host behavior without building the
 # extension. Tests of the product's native contract remove this explicit QA order.
 if importlib.util.find_spec("cftuv_native") is None:

@@ -660,6 +660,18 @@ def test_the_pinned_dependencies_of_the_workflow_name_every_package_the_corpus_k
     assert "mpmath==1.3.0" in line and "mpmath==1.3.0" in (ROOT / "tests" / "requirements.txt").read_text(encoding="utf-8"), "the workflow pins what the host requirements and the kernel pin"
 
 
+def test_the_product_fast_path_of_the_pins_runs_differentials_after_proving_it_is_taken(workflow):
+    """PIN_REFERENCE_CERTIFIED_V1 (the review's S3): CI runs operations on the whole-reference verdict, not only on the exact path the suite forces."""
+    differential = workflow['jobs']['differential']
+    fast = _step(differential, "Differential tests on the product's fast path of the pins")
+    assert fast['env']['CFTUV_NATIVE_PINS'] == 'auto' and fast['env']['CFTUV_NATIVE_STRICT'] == '1'
+    run = fast['run']
+    assert run.index("native_status()['reference']") < run.index('-m pytest'), 'the path is proved before the tests run'
+    assert "found == 'available'" in run and 'tests/test_native_pin.py' in run and '-m "not native_field"' in run
+    steps = differential['steps']
+    assert steps.index(_step(differential, 'Differential tests against the live oracle')) < steps.index(fast)
+
+
 def test_density_pinned_status_and_tracked_live_oracle_seed_are_mandatory_in_every_strict_leg(workflow):
     differential = workflow['jobs']['differential']
     strict = _step(differential, 'Differential tests against the live oracle')

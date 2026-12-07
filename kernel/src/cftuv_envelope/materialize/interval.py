@@ -33,7 +33,8 @@
 ВСЁ ЧИСЛЕННОЕ - С ГРАНИЦЕЙ ОШИБКИ. Координаты вершин скелета - суммы корней; центр и граница их `binary64` берутся у
 `float_filter.centre_and_bound` (заведомо верхняя граница ошибки), а арифметика - интервальная с округлением наружу
 (`math.nextafter`). Событие, чьи границы накрывают alpha0, либо не считаемое (координата не берёт `binary64`, прямая не
-целочисленна, перебор не уложился в `PAIR_LIMIT`), не молчит: интервал тогда СХЛОПНУТ в точку с названным статусом.
+целочисленна, перебор не уложился в `PAIR_LIMIT`, сетка прямых не уложилась в `MAX_GRID_CELLS`), не молчит: интервал тогда СХЛОПНУТ в точку
+с названным статусом.
 Границы интервала округлены ВНУТРЬ: заявленное `(low, high)` лежит внутри настоящего.
 
 ТАБЛИЦА СОБЫТИЙ - функция подготовки и подъёма домена (alpha в неё не входит), поэтому она живёт в памяти подготовки
@@ -76,9 +77,13 @@ REASON_PARTITION = "PARTITION_NOT_EXACT"
 REASON_FACE = "FACE_NOT_REPRESENTABLE_IN_BINARY64"
 REASON_LINES = "SOURCE_LINES_NOT_INTEGER_LATTICE"
 REASON_PAIRS = "CLIP_EVENT_PAIR_LIMIT"
+REASON_GRID = "EVENT_GRID_CELL_LIMIT"
 
 #: Предел пар «ребро грани, прямая источника» на домен: тяжелее - домен не получает интервала, а причина названа.
 PAIR_LIMIT = 600_000
+#: EVENT_GRID_CELL_LIMIT_V1: предел ячеек, которые обходят габариты ОДНОЙ сетки (`_Grid`, сумма по габаритам): сетка - плотный словарь, и габарит
+#: прямой источника, длинной против шага сетки, без предела заполнял бы память; тяжелее - домен не получает интервала, а причина названа.
+MAX_GRID_CELLS = 1 << 20
 #: Целые координаты источника не крупнее: `binary64` представляет их ТОЧНО (то же ограничение, что у фильтра знака резки).
 _COORDINATE_LIMIT = 1 << 40
 _INF = math.inf
@@ -199,20 +204,31 @@ def _source_geometry(triangles):
     return tuple(lines.values()), tuple(sorted(corners))
 
 
+class _GridCellLimit(Exception):
+    """Габариты сетки обходят больше `MAX_GRID_CELLS` ячеек (EVENT_GRID_CELL_LIMIT_V1): таблица событий отказывает по имени (`REASON_GRID`)."""
+
+
 class _Grid:
     """Равномерная сетка: `ячейка -> [номера]` по габаритам; запрос отдаёт номера, чьи габариты касаются прямоугольника.
 
     Ячейка точки - `floor(x / step)`: отображение монотонно (деление на шаг округляется монотонно), поэтому закрытые габариты,
     касающиеся друг друга, делят ячейку; номер не теряется ни на границе ячейки, ни при отрицательных координатах. Лишние
-    номера допустимы (ячейка грубее габарита), потерянные - нет.
+    номера допустимы (ячейка грубее габарита), потерянные - нет. Габариты, которые вместе обходят больше `MAX_GRID_CELLS` ячеек,
+    сетку не строят (`_GridCellLimit` ДО обхода габарита, что перешёл предел; `_build_table` называет отказ `REASON_GRID`).
     """
 
     def __init__(self, boxes, step: float) -> None:
         self.step = step
         self.cells: dict = {}
+        walked = 0
         for number, (x_low, x_high, y_low, y_high) in enumerate(boxes):
-            for i in range(math.floor(x_low / step), math.floor(x_high / step) + 1):
-                for j in range(math.floor(y_low / step), math.floor(y_high / step) + 1):
+            i_low, i_high = math.floor(x_low / step), math.floor(x_high / step)
+            j_low, j_high = math.floor(y_low / step), math.floor(y_high / step)
+            walked += max(0, i_high - i_low + 1) * max(0, j_high - j_low + 1)
+            if walked > MAX_GRID_CELLS:
+                raise _GridCellLimit(walked)
+            for i in range(i_low, i_high + 1):
+                for j in range(j_low, j_high + 1):
                     self.cells.setdefault((i, j), []).append(number)
 
     def query(self, x_low, x_high, y_low, y_high) -> set:
@@ -311,8 +327,11 @@ def _build_table(prepared, triangles, scale: int) -> EventTableV1:
     grid_lines = grid_corners = None
     if lines:
         step = _grid_step(faces)
-        grid_lines = _Grid((line.box for line in lines), step)
-        grid_corners = _Grid(((x, x, y, y) for x, y in corners), step)
+        try:
+            grid_lines = _Grid((line.box for line in lines), step)
+            grid_corners = _Grid(((x, x, y, y) for x, y in corners), step)
+        except _GridCellLimit:
+            return EventTableV1((), (), (), 0, 0, REASON_GRID)
         corner_points = [(SqrtSumV1.rational(x), SqrtSumV1.rational(y)) for x, y in corners]
     events: list = []
     arrivals: list = []
