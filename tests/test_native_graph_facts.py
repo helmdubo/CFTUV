@@ -399,6 +399,22 @@ def test_a_mutated_buffer_is_refused_by_name_or_answered_as_the_graph_graph_unpa
 # --------------------------------------------------------------------------
 
 
+def _big_ints(value, seen=None) -> int:
+    """Число `int` шире 64 бит в графе снапшота (точные дроби сертификатов метрики: `ExactRationalV1`)."""
+
+    seen = set() if seen is None else seen
+    if type(value) is int:
+        return int(not -(2**63) <= value < 2**63)
+    if value is None or isinstance(value, (bool, float, str, bytes)) or id(value) in seen:
+        return 0
+    seen.add(id(value))
+    if isinstance(value, (tuple, frozenset)):
+        return sum(_big_ints(item, seen) for item in value)
+    if dataclasses.is_dataclass(value):
+        return sum(_big_ints(getattr(value, item.name), seen) for item in dataclasses.fields(value))
+    return 0
+
+
 def _field_snapshot_paths():
     if str(ROOT / "tests") not in sys.path:
         sys.path.insert(0, str(ROOT / "tests"))
@@ -417,10 +433,13 @@ def test_the_witness_and_the_band_read_from_the_bytes_of_a_field_snapshot_as_on_
     from cftuv.envelope_snapshot_check import WITNESS_PATHS, snapshot_witness
 
     snapshot = load_snapshot(path.parent)
-    try:
-        data = cftuv_native.snapshot_pack(snapshot)
-    except cftuv_native.NativePortUnsupported as error:  # граф, которого упаковка не несёт: снапшот едет пиклом, и читать из байтов нечего
-        pytest.skip(str(error))
+    if _big_ints(snapshot):
+        # SNAPSHOT_HANDLE_BIG_INT_DECLINE_V1: упаковка не несёт `int` шире 64 бит (точные дроби сертификатов метрики) и отказывает ПО ИМЕНИ;
+        # снапшот едет пиклом, читать из байтов нечего. Отказ проверяется, а не пропускается.
+        with pytest.raises(cftuv_native.NativePortUnsupported, match="an int beyond 64 bits"):
+            cftuv_native.snapshot_pack(snapshot)
+        return
+    data = cftuv_native.snapshot_pack(snapshot)
     for paths in (WITNESS_PATHS, BAND_PATHS):
         assert all(_same(one, handle.evaluate_path(snapshot, item)) for one, item in zip(cftuv_native.graph_facts(data, paths, handle.evaluate_path), paths))
     before = dict(handle.COUNTS)
