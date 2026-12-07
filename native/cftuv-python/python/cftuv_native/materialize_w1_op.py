@@ -87,11 +87,14 @@ _KERNEL: list = []
 
 def covered_regions_verdict() -> tuple:
     """`("available",)`, `("unsupported_python",)` or `("stale", names)` of `COVERED_REGIONS_FUNCTIONS` (`file:name` whose digest moved or that the kernel lacks); once
-    per process (until `pin.refresh()`)."""
+    per process (until `pin.refresh()`); under the whole-reference verdict (`pin.certified`) `available` without the digests."""
 
     found = pin._VERDICTS.get(COVERED_REGIONS_OPERATION)
     if found is None and not pin.python_supported():
         found = pin._VERDICTS[COVERED_REGIONS_OPERATION] = ("unsupported_python",)
+    if found is None and pin.certified():
+        # PIN_REFERENCE_CERTIFIED_V1: the digests of the functions are the exact path's (a function of the certified tree's text)
+        found = pin._VERDICTS[COVERED_REGIONS_OPERATION] = ("available",)
     if found is None:
         import importlib
 
