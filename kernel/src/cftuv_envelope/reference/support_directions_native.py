@@ -182,12 +182,25 @@ def _response(owner, operation, *args):
     return reply
 
 
+def _no_view():
+    return None
+
+
 class SupportView:
+    """The support directions of one resident chart, read from its Rust owner (`geometry.receipt`) of this process.
+
+    PREPARATION_PICKLES_AS_VALUES_V1: a pickle carries no view (`None`): the owner lives in this process only, and a preparation
+    without a view takes the reference path (`domain_preparation.resident_resolution`) with the same answer.
+    """
+
     def __init__(self, geometry, compilation, metric, points):
         self.geometry = geometry
         self.compilation = compilation
         self.metric = metric
         self.points = points
+
+    def __reduce__(self):
+        return _no_view, ()
 
     def matches(self, context, use_id, chain_use, chain):
         current = context.compilation
