@@ -18,9 +18,12 @@ name: Native accelerator
 #                    пропуск = провал; пропущенным по имени остаётся только уровень `native_field` (нужен полевой корпус владельца из сцены Blender, его в CI нет), он назван в отчёте.
 #                    Шард — набор ФАЙЛОВ `tests/test_native_*.py` (`kernel/tools/shard_tests.py`, детерминированно, по весам `tests/data/native_ci_shard_weights.json`); шарды вместе — ровно эти файлы,
 #                    и это проверяется в каждой ножке (`check`) и тестом (`tests/test_native_ci_workflow.py`): каждый тест идёт на каждой ножке Python x слоты, как до шардирования;
-#   changes          какие пути трогает коммит (`tools/native_ci_changes.py`, обычный git, без чужих действий): `native=true|false`; любая ошибка = `true`;
+#   host-with-wheel  хост-набор С КОЛЕСОМ (HOST_WITH_WHEEL_CI_V1): Python 3.11, зависимости хоста, колесо ЭТОГО дерева, шарды `tests/test_*.py` без `test_native_*.py` и `blender/`,
+#                    не строго (пропуск — не провал); идёт и на правке хоста без нативных путей (`host_wheel=true`), тогда вместе с колесом и без остальных тяжёлых задач;
+#   changes          какие пути трогает коммит (`tools/native_ci_changes.py`, обычный git, без чужих действий): `native=true|false` и `host_wheel=true|false`; любая ошибка = `true`;
 #   native-gate      единственная проверка, которую можно сделать обязательной (имена ножек матрицы меняются, её имя — нет); отчитывается на КАЖДОМ коммите
-#                    (`tools/native_ci_gate.py`): проходит, только если `changes` отработала И (нативных путей нет ИЛИ все тяжёлые задачи `success`).
+#                    (`tools/native_ci_gate.py`): проходит, только если `changes` отработала И все задачи, которых требует коммит, `success` (нативный — все тяжёлые;
+#                    только хост — `wheel` и `host-with-wheel`; ни того, ни другого — ни одна).
 #
 # ФИЛЬТРОВ ПУТЕЙ НА УРОВНЕ WORKFLOW НЕТ: у защищённой ветки проверка, чей workflow не запустился, висит «ожидается» вечно. Workflow идёт на каждом пуше и PR, а нужны ли тяжёлые задачи,
 # решает `changes` по тому же набору путей (`NATIVE_PATHS` в `tools/native_ci_changes.py`, раньше — `paths:` здесь). Хост-коммит: тяжёлые задачи пропущены, `native-gate` зелёный.
@@ -68,6 +71,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       native: ${{ steps.decide.outputs.native || 'true' }}
+      host_wheel: ${{ steps.decide.outputs.host_wheel || 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,10 +121,11 @@ jobs:
         working-directory: native
         run: cargo test --workspace --locked
 
+  # The wheel is built for a native change AND for a host change (HOST_WITH_WHEEL_CI_V1): the host suite with the wheel needs it.
   wheel:
     name: release wheel (maturin)
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.host_wheel == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -406,6 +411,62 @@ jobs:
           "$PY" -m pytest tests/test_architecture.py -k "native or rust_only or pinned_oracle"
           -p no:cacheprovider -q -rsfE
 
+  # HOST_WITH_WHEEL_CI_V1: the HOST suite with the wheel installed, the way the owner's Blender always runs it. `host-suite.yml` runs the host suite WITHOUT the
+  # wheel, and on main f6734159 the suite with the wheel had 45 product failures nobody saw (POOL-WHEEL: debug QUEUE preparations that could not be pickled).
+  # Python 3.11 and tests/requirements.txt (numpy 1.26.4): Blender 4.5's interpreter and packages, the host suite's one list of versions. NOT strict: the host
+  # suite skips by design (a fixture the wheel does not answer, the owner's corpora), and a skip here is not a failure; a failing test is. The files of
+  # `tests/test_native_*.py` are not this job's: the strict differential legs run them. Shards: `kernel/tools/shard_tests.py` over `tests/test_*.py` without
+  # them and without `tests/blender/` (Blender only), balanced by `tests/data/host_wheel_shard_weights.json`; every leg proves the shards are the suite.
+  host-with-wheel:
+    name: host suite with the wheel (py3.11, shard ${{ matrix.shard }})
+    needs: [changes, wheel]
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.host_wheel == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # `index/total`: the two numbers in ONE value, so they cannot disagree; the list of values must be all of 1..total (tests/test_native_ci_workflow.py)
+        shard: ["1/3", "2/3", "3/3"]
+    env:
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: kernel/src
+      # no owner corpus on a runner: the field tier is deselected by name, and nothing reads the owner's drive
+      CFTUV_NATIVE_CORPUS: ${{ runner.temp }}/no-field-corpus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-wheel
+          path: ${{ runner.temp }}/wheel
+      - name: Clean venv with the host requirements and the wheel
+        run: |
+          python -VV
+          python -m venv "$RUNNER_TEMP/venv"
+          PY="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$PY" -m pip install -r tests/requirements.txt
+          "$PY" -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/wheel/cftuv_native-*.whl
+          "$PY" -m pip freeze
+          echo "PY=$PY" >> "$GITHUB_ENV"
+      - name: The installed wheel is the build of THIS tree (native_build_id, nonzero exit on mismatch)
+        run: |
+          "$PY" tools/native_build_id.py --require
+          "$PY" -c "import cftuv_native; print(cftuv_native.native_status())"
+      - name: The shard of the host suite (the shards are exactly the suite)
+        run: |
+          "$PY" kernel/tools/shard_tests.py check --root tests --glob "test_*.py" --exclude "test_native_*.py" --exclude "blender/*" --weights tests/data/host_wheel_shard_weights.json --shards "${SHARD#*/}"
+          "$PY" kernel/tools/shard_tests.py list --root tests --glob "test_*.py" --exclude "test_native_*.py" --exclude "blender/*" --weights tests/data/host_wheel_shard_weights.json --shard "$SHARD" > "$RUNNER_TEMP/shard-files.txt"
+          cat "$RUNNER_TEMP/shard-files.txt"
+      # three pytest-xdist processes per file, as host-suite.yml (`--dist loadfile`: each file whole in one process)
+      - name: Host suite with the wheel (not strict)
+        run: |
+          # `tr`: a CR at the end of a path (a Windows text stream) would be part of the file name
+          mapfile -t FILES < <(tr -d '\r' < "$RUNNER_TEMP/shard-files.txt")
+          "$PY" -m pytest "${FILES[@]}" -m "not native_field" -p no:cacheprovider -q -rfE -n 3 --dist loadfile --durations=25
+
   # ADVISORY, not part of `native-gate`: the interpreters the product does not run (yet). The instance layout of `Fraction`/`SqrtSumV1` is no part of the stable ABI, so a
   # wheel that LOADS on 3.12 or 3.14 (abi3) proves nothing about its raw slot access: `raw` forced makes the probe's verdict a failure here instead of a quiet fallback.
   # A red leg is information (the layout moved, or the kernel does not run there), never a block.
@@ -448,12 +509,12 @@ jobs:
           -p no:cacheprovider -q -rsfE
 
   # THE required check. `if: always()`: it reports on every commit, whatever happened before it. The verdict is `tools/native_ci_gate.py` (the truth table is tested,
-  # tests/test_native_ci_workflow.py): `changes` succeeded AND (native == false OR rust, wheel, corpus-clip, corpus-skeleton and differential all `success`); a failed, cancelled or SKIPPED
-  # heavy job on a native-relevant change fails it. `interpreters-advisory` is deliberately not among the `needs`: a red leg there is information, not a block.
+  # tests/test_native_ci_workflow.py): `changes` succeeded AND every job the commit requires is `success` (native: rust, wheel, corpus-clip, corpus-skeleton, differential and
+  # host-with-wheel; host only: wheel and host-with-wheel); a failed, cancelled or SKIPPED required job fails it. `interpreters-advisory` is deliberately not among the `needs`: a red leg there is information, not a block.
   native-gate:
     name: native-gate
     if: always()
-    needs: [changes, rust, wheel, corpus-clip, corpus-skeleton, differential]
+    needs: [changes, rust, wheel, corpus-clip, corpus-skeleton, differential, host-with-wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -465,9 +526,11 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           NATIVE: ${{ needs.changes.outputs.native }}
+          HOST_WHEEL: ${{ needs.changes.outputs.host_wheel }}
           RUST_RESULT: ${{ needs.rust.result }}
           WHEEL_RESULT: ${{ needs.wheel.result }}
           CORPUS_CLIP_RESULT: ${{ needs.corpus-clip.result }}
           CORPUS_SKELETON_RESULT: ${{ needs.corpus-skeleton.result }}
           DIFFERENTIAL_RESULT: ${{ needs.differential.result }}
+          HOST_WITH_WHEEL_RESULT: ${{ needs.host-with-wheel.result }}
         run: python3 tools/native_ci_gate.py

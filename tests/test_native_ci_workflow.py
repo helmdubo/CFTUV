@@ -9,7 +9,9 @@
 3. таблица истинности `native-gate` (`tools/native_ci_gate.py`): все сочетания результатов против независимо записанного правила;
 4. структура самого workflow (разбор YAML): нет фильтров путей, у каждой тяжёлой задачи `needs: changes` и условие на `native == 'true'`, `native-gate` с `if: always()` и всеми нужными `needs`, `changes` берёт только `actions/checkout`;
 5. кэш корпусов и шарды дифференциала: корпус восстанавливается только по точному ключу из файлов (без `restore-keys`) и пишется заново только при промахе; шарды матрицы — ровно файлы `tests/test_native_*.py`, каждый
-   на каждой ножке Python x слоты (то же покрытие, что до шардирования).
+   на каждой ножке Python x слоты (то же покрытие, что до шардирования);
+6. хост-набор с колесом (HOST_WITH_WHEEL_CI_V1): выход `host_wheel` задачи `changes` (нативный коммит и правка хоста), задача `host-with-wheel` (колесо этого дерева, Python 3.11,
+   не строго), её шарды — ровно `tests/test_*.py` без `test_native_*.py` и `blender/`, и её место в вердикте `native-gate`.
 """
 
 from __future__ import annotations
@@ -99,6 +101,31 @@ def test_the_native_path_set_is_the_old_workflow_filter(path, native):
     assert changes.is_native_path(path) is native
 
 
+@pytest.mark.parametrize(
+    "path, host_wheel",
+    [
+        ("cftuv/envelope_queue_pool.py", True),
+        ("cftuv/sub/x.py", True),
+        ("tests/test_envelope_domain_pool.py", True),
+        ("tests/data/host_wheel_shard_weights.json", True),
+        ("tools/blender_field_sweep.py", True),
+        ("native/Cargo.lock", True),
+        ("kernel/src/cftuv_envelope/backend.py", True),
+        ("pytest.ini", True),
+        ("DECISIONS.md", False),
+        ("AGENTS.md", False),
+        ("README.md", False),
+        ("kernel/README.md", False),
+        (".github/workflows/host-suite.yml", False),
+    ],
+)
+def test_the_host_suite_with_the_wheel_is_required_by_every_native_and_every_host_path(path, host_wheel):
+    """HOST_WITH_WHEEL_CI_V1: the owner's product always runs with the wheel, so a host change runs the host suite with it; a native change always does."""
+
+    assert changes.is_host_wheel_path(path) is host_wheel
+    assert not changes.is_native_path(path) or changes.is_host_wheel_path(path), "a native path is a host-wheel path"
+
+
 def test_the_path_set_is_exactly_the_filter_the_workflow_used_to_carry():
     assert changes.NATIVE_PATHS == (
         "native/**", "tools/native_*.py", "tests/test_native_*.py", "tests/native_gate.py", "tests/conftest.py", "tests/test_architecture.py",
@@ -172,6 +199,21 @@ def test_a_push_of_host_files_only_does_not_require_the_native_acceptance(repo):
     tip = repo.commit("cftuv/b.py", "DECISIONS.md")
     decision = push(repo, tip, before=repo.native)
     assert decision.native is False and decision.matched == [] and sorted(decision.files) == ["DECISIONS.md", "cftuv/b.py"]
+    assert decision.host_wheel is True, "but it requires the host suite with the wheel"
+
+
+def test_a_push_of_documents_only_requires_neither(repo):
+    tip = repo.commit("DECISIONS.md", "README.md")
+    decision = push(repo, tip, before=repo.native)
+    assert decision.native is False and decision.host_wheel is False
+
+
+def test_a_native_push_and_every_fail_safe_answer_require_the_host_suite_with_the_wheel(repo, tmp_path):
+    tip = repo.commit("native/y.rs")
+    assert push(repo, tip, before=repo.native).host_wheel is True
+    assert changes.decide({"EVENT": "workflow_dispatch"}, tmp_path).host_wheel is True
+    assert changes.decide({"EVENT": "schedule"}, repo.path).host_wheel is True, "an error is true for both outputs"
+    assert changes.Decision(True, "x", host_wheel=False).host_wheel is True, "native implies host_wheel whatever the caller passed"
 
 
 def test_an_embedding_corpus_only_push_requires_the_native_gate(repo):
@@ -283,12 +325,12 @@ def test_the_program_writes_the_output_and_the_report_and_never_fails(repo, tmp_
     tip = repo.commit("cftuv/b.py")
     environment = {"EVENT": "push", "SHA": tip, "BEFORE": repo.native, "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
     assert changes.main(environment, repo.path) == 0
-    assert out.read_text(encoding="utf-8") == "native=false\n"
+    assert out.read_text(encoding="utf-8") == "native=false\nhost_wheel=true\n"
     assert "not required" in summary.read_text(encoding="utf-8") and "host    cftuv/b.py" in capsys.readouterr().out
     native = repo.commit("native/y.rs")
     environment.update(SHA=native, BEFORE=tip)
     assert changes.main(environment, repo.path) == 0
-    assert out.read_text(encoding="utf-8").splitlines() == ["native=false", "native=true"]
+    assert out.read_text(encoding="utf-8").splitlines() == ["native=false", "host_wheel=true", "native=true", "host_wheel=true"]
     assert "NATIVE  native/y.rs" in capsys.readouterr().out
 
 
@@ -300,46 +342,61 @@ RESULTS = ("success", "failure", "cancelled", "skipped")
 HEAVY = {name: "success" for name in gate.HEAVY_JOBS}
 
 
-def _rule(changes_result, native, results) -> bool:
-    """Правило, записанное независимо от `gate.decide`: `changes` успешна И (`native == 'false'` ИЛИ (`native == 'true'` И все тяжёлые `success`))."""
+def _rule(changes_result, native, results, host_wheel) -> bool:
+    """Правило, записанное независимо от `gate.decide`: `changes` успешна И выходы известны и согласны (native=true влечёт host_wheel=true) И
+    (native=true: все тяжёлые `success`; иначе host_wheel=true: `wheel` и `host-with-wheel` `success`; иначе ничего)."""
 
-    return changes_result == "success" and (native == "false" or (native == "true" and all(value == "success" for value in results.values())))
+    if changes_result != "success" or native not in ("true", "false") or host_wheel not in ("true", "false") or (native, host_wheel) == ("true", "false"):
+        return False
+    if native == "true":
+        return all(value == "success" for value in results.values())
+    return host_wheel == "false" or (results["wheel"] == "success" and results["host-with-wheel"] == "success")
 
 
 def test_the_gate_truth_table_in_words():
     ok = dict(HEAVY)
-    assert gate.decide("success", "false", {name: "skipped" for name in HEAVY})[0] is True, "a host commit: the heavy jobs are skipped and the gate is green"
-    assert gate.decide("success", "false", ok)[0] is True
-    assert gate.decide("success", "true", ok)[0] is True, "a native commit: everything succeeded"
+    skipped = {name: "skipped" for name in HEAVY}
+    assert gate.decide("success", "false", skipped, "false")[0] is True, "a documents-only commit: the heavy jobs are skipped and the gate is green"
+    assert gate.decide("success", "false", ok, "false")[0] is True
+    assert gate.decide("success", "true", ok, "true")[0] is True, "a native commit: everything succeeded"
+    host_only = {**skipped, "wheel": "success", "host-with-wheel": "success"}
+    assert gate.decide("success", "false", host_only, "true")[0] is True, "a host commit: the wheel and the host suite with it succeeded, the rest is skipped"
+    for name in gate.HOST_WHEEL_JOBS:
+        for result in ("failure", "cancelled", "skipped", ""):
+            passed, why = gate.decide("success", "false", {**host_only, name: result}, "true")
+            assert passed is False and name in why, f"{name}={result!r} on a host commit must fail the gate and say which job"
     for name in HEAVY:
         for result in ("failure", "cancelled", "skipped", ""):
-            passed, why = gate.decide("success", "true", {**ok, name: result})
+            passed, why = gate.decide("success", "true", {**ok, name: result}, "true")
             assert passed is False and name in why, f"{name}={result!r} on a native commit must fail the gate and say which job"
     for result in ("failure", "cancelled", "skipped", ""):
-        assert gate.decide(result, "false", {name: "skipped" for name in HEAVY})[0] is False, "`changes` did not succeed: nothing is known"
-        assert gate.decide(result, "true", ok)[0] is False
+        assert gate.decide(result, "false", skipped, "false")[0] is False, "`changes` did not succeed: nothing is known"
+        assert gate.decide(result, "true", ok, "true")[0] is False
     for native in ("", "True", "yes", "null"):
-        assert gate.decide("success", native, ok)[0] is False, f"an unknown output {native!r} is not `false`"
+        assert gate.decide("success", native, ok, "true")[0] is False, f"an unknown output {native!r} is not `false`"
+        assert gate.decide("success", "false", ok, native)[0] is False, f"an unknown host_wheel {native!r} is not `false`"
+    assert gate.decide("success", "true", ok, "false")[0] is False, "native=true with host_wheel=false is a broken wiring"
 
 
 def test_the_gate_agrees_with_the_independent_rule_on_every_combination():
     checked = 0
-    for changes_result, native in itertools.product(RESULTS + ("",), ("true", "false", "", "maybe")):
+    for changes_result, native, host_wheel in itertools.product(RESULTS + ("",), ("true", "false", "", "maybe"), ("true", "false", "")):
         for combination in itertools.product(RESULTS + ("",), repeat=len(HEAVY)):
             results = dict(zip(HEAVY, combination))
-            assert gate.decide(changes_result, native, results)[0] is _rule(changes_result, native, results), (changes_result, native, results)
+            assert gate.decide(changes_result, native, results, host_wheel)[0] is _rule(changes_result, native, results, host_wheel), (changes_result, native, host_wheel, results)
             checked += 1
-    assert checked == 5 * 4 * 5 ** len(HEAVY)
+    assert checked == 5 * 4 * 3 * 5 ** len(HEAVY)
 
 
 def test_the_gate_judges_every_job_the_native_acceptance_consists_of():
-    assert gate.HEAVY_JOBS == ("rust", "wheel", "corpus-clip", "corpus-skeleton", "differential"), "a job dropped from the verdict would no longer be required"
-    assert [gate.result_variable(name) for name in gate.HEAVY_JOBS] == ["RUST_RESULT", "WHEEL_RESULT", "CORPUS_CLIP_RESULT", "CORPUS_SKELETON_RESULT", "DIFFERENTIAL_RESULT"]
+    assert gate.HEAVY_JOBS == ("rust", "wheel", "corpus-clip", "corpus-skeleton", "differential", "host-with-wheel"), "a job dropped from the verdict would no longer be required"
+    assert gate.HOST_WHEEL_JOBS == ("wheel", "host-with-wheel") and set(gate.HOST_WHEEL_JOBS) <= set(gate.HEAVY_JOBS)
+    assert [gate.result_variable(name) for name in gate.HEAVY_JOBS] == ["RUST_RESULT", "WHEEL_RESULT", "CORPUS_CLIP_RESULT", "CORPUS_SKELETON_RESULT", "DIFFERENTIAL_RESULT", "HOST_WITH_WHEEL_RESULT"]
 
 
 def test_the_gate_program_reads_the_needs_from_the_environment_and_exits_nonzero_on_failure(capsys):
     results = {gate.result_variable(name): "success" for name in gate.HEAVY_JOBS}
-    environment = {"CHANGES_RESULT": "success", "NATIVE": "true", **results}
+    environment = {"CHANGES_RESULT": "success", "NATIVE": "true", "HOST_WHEEL": "true", **results}
     assert gate.main(environment) == 0 and "NATIVE_GATE_PASSED" in capsys.readouterr().out
     assert gate.main({**environment, "DIFFERENTIAL_RESULT": "skipped"}) == 1
     out = capsys.readouterr().out
@@ -350,7 +407,12 @@ def test_the_gate_program_reads_the_needs_from_the_environment_and_exits_nonzero
         assert gate.main({key: value for key, value in environment.items() if key != gate.result_variable(name)}) == 1, f"{name} missing from the environment (a broken wiring) is a failure"
         capsys.readouterr()
     assert gate.main({}) == 1, "an empty environment (a broken wiring) is a failure, not a pass"
-    assert gate.main({**environment, "NATIVE": "false", **{gate.result_variable(name): "skipped" for name in gate.HEAVY_JOBS}}) == 0
+    assert gate.main({key: value for key, value in environment.items() if key != "HOST_WHEEL"}) == 1, "HOST_WHEEL missing (a broken wiring) is a failure"
+    skipped = {gate.result_variable(name): "skipped" for name in gate.HEAVY_JOBS}
+    assert gate.main({**environment, "NATIVE": "false", "HOST_WHEEL": "false", **skipped}) == 0
+    assert gate.main({**environment, "NATIVE": "false", "HOST_WHEEL": "true", **skipped}) == 1, "a host commit whose host suite with the wheel was skipped"
+    capsys.readouterr()
+    assert gate.main({**environment, "NATIVE": "false", "HOST_WHEEL": "true", **skipped, "WHEEL_RESULT": "success", "HOST_WITH_WHEEL_RESULT": "success"}) == 0
 
 
 # --------------------------------------------------------------------------
@@ -379,9 +441,13 @@ def test_the_workflow_has_no_path_filters_so_the_required_check_always_reports(w
 
 def test_every_heavy_job_waits_for_changes_and_runs_only_on_a_native_relevant_commit(workflow):
     jobs = workflow["jobs"]
+    either = "needs.changes.outputs.native == 'true' || needs.changes.outputs.host_wheel == 'true'"
     for name in (*gate.HEAVY_JOBS, "interpreters-advisory"):
         assert "changes" in _needs(jobs[name]), f"{name}: needs `changes`"
-        assert jobs[name].get("if") == "needs.changes.outputs.native == 'true'", f"{name}: runs only when `changes` said native=true"
+        if name in gate.HOST_WHEEL_JOBS:
+            assert jobs[name].get("if") == either, f"{name}: runs on a native AND on a host change (HOST_WITH_WHEEL_CI_V1)"
+        else:
+            assert jobs[name].get("if") == "needs.changes.outputs.native == 'true'", f"{name}: runs only when `changes` said native=true"
     assert "wheel" in _needs(jobs["corpus-clip"]), "the clip corpus is encoded by the shim, which imports the compiled extension"
     assert set(_needs(jobs["differential"])) >= {"wheel", "corpus-clip", "corpus-skeleton"}, "the earlier chains are kept: the differential legs read the wheel and both corpora"
     assert "wheel" not in _needs(jobs["corpus-skeleton"]), "the skeleton corpus is recorded and answered by the oracle alone: it starts with `changes`, beside the wheel"
@@ -398,6 +464,7 @@ def test_the_changes_job_is_plain_git_on_the_full_history_and_falls_back_to_true
     assert decide.get("continue-on-error") is True and decide["run"].strip() == "python3 tools/native_ci_changes.py"
     assert {"EVENT", "BASE_SHA", "HEAD_SHA", "BEFORE", "SHA"} <= set(decide["env"])
     assert job["outputs"]["native"] == "${{ steps.decide.outputs.native || 'true' }}", "no output (the program did not run at all) means true"
+    assert job["outputs"]["host_wheel"] == "${{ steps.decide.outputs.host_wheel || 'true' }}", "the same fail-safe for the host suite with the wheel"
 
 
 def test_the_gate_always_runs_waits_for_everything_it_judges_and_hands_the_results_to_the_script(workflow):
@@ -409,8 +476,68 @@ def test_the_gate_always_runs_waits_for_everything_it_judges_and_hands_the_resul
     assert step["env"] == {
         "CHANGES_RESULT": "${{ needs.changes.result }}",
         "NATIVE": "${{ needs.changes.outputs.native }}",
+        "HOST_WHEEL": "${{ needs.changes.outputs.host_wheel }}",
         **{gate.result_variable(name): f"${{{{ needs.{name}.result }}}}" for name in gate.HEAVY_JOBS},
     }
+
+
+HOST_SHARD_ARGUMENTS = '--root tests --glob "test_*.py" --exclude "test_native_*.py" --exclude "blender/*" --weights tests/data/host_wheel_shard_weights.json'
+HOST_WEIGHTS = ROOT / "tests" / "data" / "host_wheel_shard_weights.json"
+
+
+def _host_suite_files() -> list:
+    return shard_tests.discover(ROOT / "tests", "test_*.py", ("test_native_*.py", "blender/*"))
+
+
+def test_the_host_suite_runs_with_the_wheel_of_this_tree_on_blenders_interpreter_and_not_strict(workflow):
+    """HOST_WITH_WHEEL_CI_V1: the owner's product always runs with the wheel; on main f6734159 the host suite with it had 45 product failures that no job saw."""
+
+    job = workflow["jobs"]["host-with-wheel"]
+    assert set(_needs(job)) == {"changes", "wheel"}
+    assert job["runs-on"] == "windows-latest" and job["timeout-minutes"] <= 45
+    steps = job["steps"]
+    assert _step(job, "actions/setup-python")["with"]["python-version"] == "3.11", "Blender 4.5's interpreter"
+    assert _step(job, "actions/download-artifact")["with"] == {"name": "native-wheel", "path": "${{ runner.temp }}/wheel"}
+    venv = _step(job, "Clean venv")["run"]
+    assert '-m pip install -r tests/requirements.txt' in venv and '--no-deps --force-reinstall "$RUNNER_TEMP"/wheel/cftuv_native-*.whl' in venv, "the host's one list of versions (numpy 1.26.4, Blender's), then the wheel"
+    identity = _step(job, "The installed wheel is the build of THIS tree")
+    assert '"$PY" tools/native_build_id.py --require' in identity["run"]
+    run = _step(job, "Host suite with the wheel")
+    assert "CFTUV_NATIVE_STRICT" not in json.dumps(job), "not strict: the host suite skips by design; a failure, not a skip, is red"
+    assert '"${FILES[@]}"' in run["run"] and '-m "not native_field"' in run["run"] and " -k " not in run["run"]
+    assert "-n 3 --dist loadfile" in run["run"], "three processes per file, as host-suite.yml"
+    assert steps.index(identity) < steps.index(_step(job, "The shard of the host suite")) < steps.index(run), "the wheel is proved, then the shard, then the tests run"
+    assert job["env"]["PYTHONPATH"] == "kernel/src" and "no-field-corpus" in job["env"]["CFTUV_NATIVE_CORPUS"]
+
+
+def test_the_host_shards_are_all_of_one_to_n_and_are_exactly_the_host_suite_without_the_native_files(workflow):
+    job = workflow["jobs"]["host-with-wheel"]
+    shards = job["strategy"]["matrix"]["shard"]
+    total = int(shards[0].split("/")[1])
+    assert shards == [f"{index}/{total}" for index in range(1, total + 1)], "every shard of 1..N is a leg, with the SAME N"
+    assert job["env"]["SHARD"] == "${{ matrix.shard }}"
+    step = _step(job, "The shard of the host suite")
+    assert f'kernel/tools/shard_tests.py check {HOST_SHARD_ARGUMENTS} --shards "${{SHARD#*/}}"' in step["run"]
+    assert f'kernel/tools/shard_tests.py list {HOST_SHARD_ARGUMENTS} --shard "$SHARD" > "$RUNNER_TEMP/shard-files.txt"' in step["run"]
+    files = _host_suite_files()
+    assert len(files) >= 100 and "test_envelope_domain_pool.py" in files and "test_native_preparation_pickle.py" not in files and not any(name.startswith("blender/") for name in files)
+    native = shard_tests.discover(ROOT / "tests", "test_native_*.py")
+    assert set(files) | set(native) == {name for name in shard_tests.discover(ROOT / "tests", "test_*.py") if not name.startswith("blender/")}, (
+        "every host test file outside tests/blender runs in a strict differential leg or in a host-with-wheel leg"
+    )
+    default, weights = shard_tests.load_weights(HOST_WEIGHTS)
+    groups = shard_tests.assign(files, default, weights, total)
+    assert shard_tests.problems(files, groups) == []
+    loads = [sum(weights.get(name, default) for name in group) for group in groups]
+    assert max(loads) <= 1.25 * min(loads), f"the shards are balanced by the measured table: {loads}"
+
+
+def test_the_weights_of_the_host_shards_are_a_measured_table_of_real_files():
+    document = json.loads(HOST_WEIGHTS.read_text(encoding="utf-8"))
+    assert document["schema"] == shard_tests.WEIGHTS_SCHEMA and document["default_seconds"] > 0
+    files = set(_host_suite_files())
+    assert set(document["seconds"]) <= files, f"weights of files that are gone or are not this suite's: {sorted(set(document['seconds']) - files)}"
+    assert sum(document["seconds"].values()) > 300, "the table was measured on a real run, not invented"
 
 
 def test_the_workflow_installs_the_yaml_reader_this_test_needs(workflow):

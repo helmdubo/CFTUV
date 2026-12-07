@@ -4,7 +4,7 @@ CI runs a long suite as N parallel jobs; each job runs the files of ONE shard. A
 file's tests), chosen by a pure function of the file names and a weights table, so that the same checkout gives the same shards in every
 job and the shards together are exactly the files `--glob` finds under `--root`:
 
-    python tools/shard_tests.py list  --root tests --shard 2/4 [--glob "test_*.py"] [--weights tools/shard_weights.json]
+    python tools/shard_tests.py list  --root tests --shard 2/4 [--glob "test_*.py"] [--exclude "blender/*" ...] [--weights tools/shard_weights.json]
     python tools/shard_tests.py check --root tests --shards 4   [--glob "test_*.py"] [--weights tools/shard_weights.json]
     python tools/shard_tests.py plan  --root tests --shards 4   [...]            # the estimated load of each shard
     python tools/shard_tests.py weights --junit report.xml | --durations-log pytest.log     # a new weights table on stdout
@@ -20,6 +20,7 @@ Stdlib only: the script is part of the extracted kernel (`kernel/tools`) and run
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import sys
@@ -31,12 +32,16 @@ DEFAULT_SECONDS = 2.0
 EXIT_EMPTY_SHARD = 3
 
 
-def discover(root: Path, pattern: str = "test_*.py") -> list[str]:
-    """Paths (POSIX, relative to `root`) of every file matching `pattern`, sorted; `__pycache__` is not a test directory."""
+def discover(root: Path, pattern: str = "test_*.py", exclude: tuple[str, ...] = ()) -> list[str]:
+    """Paths (POSIX, relative to `root`) of every file matching `pattern`, sorted; `__pycache__` is not a test directory.
+
+    `exclude`: patterns of relative POSIX paths (`fnmatch.fnmatchcase`, `*` also crosses `/`) that are NOT this suite, e.g. `blender/*` or the files
+    another job runs (`test_native_*.py`); an excluded file is outside the suite by definition, so `check` does not report it as lost.
+    """
 
     root = Path(root)
     found = [path.relative_to(root).as_posix() for path in root.rglob(pattern) if path.is_file() and "__pycache__" not in path.parts]
-    return sorted(found)
+    return sorted(name for name in found if not any(fnmatch.fnmatchcase(name, item) for item in exclude))
 
 
 def load_weights(path: Path | None) -> tuple[float, dict[str, float]]:
@@ -136,6 +141,7 @@ def plan_lines(groups: list[list[str]], default: float, weights: dict[str, float
 def _suite_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--root", type=Path, required=True, help="the directory the test files live in")
     parser.add_argument("--glob", default="test_*.py", help="which files are the suite (default test_*.py)")
+    parser.add_argument("--exclude", action="append", default=[], help="a relative path pattern that is not the suite (repeatable, fnmatchcase)")
     parser.add_argument("--weights", type=Path, default=None, help="seconds per file, balances the shards only")
 
 
@@ -165,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(weights_document(seconds, arguments.default_seconds))
         return 0
 
-    files = discover(arguments.root, arguments.glob)
+    files = discover(arguments.root, arguments.glob, tuple(arguments.exclude))
     default, weights = load_weights(arguments.weights)
     if arguments.command == "list":
         index, total = parse_shard(arguments.shard)
