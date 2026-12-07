@@ -33,8 +33,35 @@ def test_generator_import_has_no_host_or_native_or_blender_execution():
 
 
 #: ANGULAR_PINS_APPROVED_V1 (владелец, 2026-10-17): ровно кандидаты r4 на 0cb37dad. Любое добавление или изменение - новое утверждение владельца.
-APPROVED_DIGESTS={'CPython-3.11:full':'6fade87372c0a91a8174392ff02e305e598fab7c607c35327c23fea50bb562af',
-                  'CPython-3.11:light':'cd3bdd69b65512114503142a5cc9da4e455839b56acf0a13b6977f1927f14d8c'}
+#: ANGULAR_PINS_CAUGHT_UP_V1 (гейты, PIN_APPROVAL_BY_GATES_V1, 2026-12-07): кандидаты rust/pin-1 - отпечатки кода в marshal v2
+#: (ANGULAR_RUNTIME_PINS_MARSHAL_V2) и два сдвинувшихся хеша `outcomes.*`.
+APPROVED_DIGESTS={'CPython-3.11:full':'ae061c2ce5928d57bf6c49742f86af5ddf8380d21160cee3657682d8801cf8e4',
+                  'CPython-3.11:light':'ed3b7a9d54803659701835a98a62872ed90305cd51856715517a5fc4fa2d94b1'}
+
+
+def _runtime_pins():
+    spec=importlib.util.spec_from_file_location('_angular_runtime_pins_test',ROOT/'native/cftuv-python/python/cftuv_native/angular_runtime_pins.py')
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_runtime_code_fingerprints_do_not_depend_on_reference_counts():
+    """ANGULAR_RUNTIME_PINS_MARSHAL_V2: marshal 3+ marks every object with more than one reference (FLAG_REF), so one code fingerprinted differently
+    in the authoring tool and in a pool worker (another import state). Version 2 writes the value alone: an extra reference changes nothing."""
+    runtime=_runtime_pins()
+    assert runtime.MARSHAL_VERSION==2
+    alone=runtime._dumps((int('7'*40),'x'))
+    shared=int('7'*40)
+    assert runtime._dumps((shared,'x'))==alone
+    namespace={}
+    exec(compile('def sample(v):\n    return (v, 1.25, "angular")\n','<sample>','exec'),namespace)
+    before=runtime.fingerprint(namespace['sample'])
+    held=[namespace['sample'].__code__.co_consts,namespace['sample'].__code__.co_names]*3
+    assert runtime.fingerprint(namespace['sample'])==before and held
+    source=(ROOT/'native/cftuv-python/python/cftuv_native/angular_runtime_pins.py').read_text(encoding='utf-8')
+    calls=[node for node in ast.walk(ast.parse(source)) if isinstance(node,ast.Call) and ast.unparse(node.func)=='marshal.dumps']
+    assert [ast.unparse(node) for node in calls]==['marshal.dumps(data, MARSHAL_VERSION)'],'one marshal call, at version 2'
 
 
 def test_production_profile_table_is_exactly_the_owner_approved_pins():
