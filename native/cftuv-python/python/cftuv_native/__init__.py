@@ -51,7 +51,7 @@ Python состояние, как оно было до вызова: стать�
 
 from __future__ import annotations
 
-from . import _core, angular_op, buildid, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
+from . import _core, angular_op, buildid, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, host_oracle, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
 
 __all__ = (
     "CostMirror",
@@ -186,6 +186,11 @@ __all__ = (
     "mesh_weld",
     "graph_pack",
     "graph_unpack",
+    "graph_facts",
+    "snapshot_pack",
+    "content_key_digest",
+    "CONTENT_KEY_NATIVE_SCHEMA",
+    "GRAPH_FACTS_SCHEMA",
     "snapshot_check",
     "snapshot_check_raw_layouts",
     "warm_snapshot_check",
@@ -659,6 +664,60 @@ def graph_unpack(data: bytes):
     """The graph `graph_pack` wrote; `ValueError` for a buffer it did not write (a class that moved or changed its fields included)."""
 
     return _core.graph_unpack(data)
+
+
+#: SNAPSHOT_HANDLE_V1: `graph_facts` reads a `graph_pack` buffer without building it (`graph_facts.rs`); 0 - the wheel predates it.
+GRAPH_FACTS_SCHEMA = getattr(_core, "GRAPH_FACTS_SCHEMA", 0)
+
+
+def graph_facts(data: bytes, paths, oracle) -> list:
+    """SNAPSHOT_HANDLE_V1: `[oracle(graph_unpack(data), path) for path in paths]` from the bytes, nothing built (`graph_facts.rs`).
+
+    `oracle` is the host's `envelope_snapshot_handle.evaluate_path`: what the reader mirrors of its module is pinned (`host_oracle.GRAPH_FACTS_FUNCTIONS`), and
+    a moved definition is `NativePortStale` naming it. A wheel without the reader, a buffer the reader does not answer (every buffer `graph_unpack` refuses
+    among them) and a path it cannot answer are `NativePortUnsupported` with the reason: the host reads the facts on the built snapshot instead.
+    """
+
+    if GRAPH_FACTS_SCHEMA != 1:
+        raise NativePortUnsupported(f"graph_facts: this wheel's schema is {GRAPH_FACTS_SCHEMA}, the host reads schema 1 (SNAPSHOT_HANDLE_V1)")
+    host_oracle.require(host_oracle.GRAPH_FACTS_OPERATION, host_oracle.GRAPH_FACTS_FUNCTIONS, oracle, "graph_facts")
+    try:
+        return _core.graph_facts(data, paths)
+    except Exception as error:  # noqa: BLE001 - whatever the bytes make the reader raise is a refusal of those bytes, named
+        raise NativePortUnsupported(f"graph_facts: {type(error).__name__}: {error}") from error
+
+
+def snapshot_pack(value) -> bytes:
+    """SNAPSHOT_HANDLE_V1: `graph_pack(value)` for a reader that answers it with `graph_facts`; `NativePortUnsupported` (the host pickles) when this wheel has no `graph_facts`."""
+
+    if GRAPH_FACTS_SCHEMA != 1:
+        raise NativePortUnsupported(f"snapshot_pack: this wheel's graph_facts schema is {GRAPH_FACTS_SCHEMA}, the host reads schema 1 (SNAPSHOT_HANDLE_V1)")
+    return graph_pack(value)
+
+
+#: CONTENT_KEY_NATIVE_V1: `content_key_digest` writes the content key of a domain (`content_key.rs`); 0 - the wheel predates it.
+CONTENT_KEY_NATIVE_SCHEMA = getattr(_core, "CONTENT_KEY_NATIVE_SCHEMA", 0)
+
+
+def content_key_digest(head, named, revision: str, patches: dict, fields) -> str:
+    """CONTENT_KEY_NATIVE_V1: sha256 hex of `"\\x1e".join([*head, *(prefix + _Encoder(revision, patches).encode(value) for prefix, value in named)])` (`content_key.rs`).
+
+    The oracle is the host's `envelope_content_key._Encoder`; `fields(class)` is the host's own field names of a dataclass (`_fields`), and what the writer
+    mirrors of their module is pinned (`host_oracle.CONTENT_KEY_FUNCTIONS`): a moved definition is `NativePortStale` naming it. A wheel without the writer
+    and a value the writer does not carry exactly (a class the oracle refuses, a patch number outside the domain, an enum member whose name is not a str)
+    are `NativePortUnsupported` with the reason: the host writes the key with its encoder, which answers or refuses as it always did.
+    """
+
+    if CONTENT_KEY_NATIVE_SCHEMA != 1:
+        raise NativePortUnsupported(f"content_key_digest: this wheel's schema is {CONTENT_KEY_NATIVE_SCHEMA}, the host writes schema 1 (CONTENT_KEY_NATIVE_V1)")
+    host_oracle.require(host_oracle.CONTENT_KEY_OPERATION, host_oracle.CONTENT_KEY_FUNCTIONS, fields, "content_key_digest")
+    from enum import Enum
+    from fractions import Fraction
+
+    done, answer = _core.content_key_digest(list(head), named, revision, patches, Fraction, Enum, fields)
+    if not done:
+        raise NativePortUnsupported(f"content_key_digest: {answer}")
+    return answer
 
 
 def warm_snapshot_check() -> bool:

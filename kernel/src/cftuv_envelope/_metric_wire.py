@@ -240,6 +240,10 @@ def canonicalize_metric_wire_record(
     dispositions = []
     hits = 0
     ratchet = policy or PositiveScaledNormalCompatibilityPolicyV1(0)
+    # a record that stands for its plain form (`__cftuv_plain_form__`: a handle whose fields are read lazily) is canonicalized as that plain record
+    plain_form = getattr(type(record), "__cftuv_plain_form__", None)
+    if plain_form is not None and type(record) is not plain_form and record.__class__ is plain_form:
+        record = record.plain()
 
     def canonical_metric(metric):
         nonlocal hits

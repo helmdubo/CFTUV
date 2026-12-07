@@ -35,23 +35,23 @@ use crate::pyobj;
 pub const DEPTH_LIMIT: usize = 200;
 pub const MAGIC: &[u8; 4] = b"CGP1";
 
-const T_NONE: u8 = 0;
-const T_FALSE: u8 = 1;
-const T_TRUE: u8 = 2;
-const T_INT: u8 = 3;
-const T_FLOAT: u8 = 4;
-const T_STR: u8 = 5;
-const T_BYTES: u8 = 6;
-const T_TUPLE: u8 = 7;
-const T_FROZENSET: u8 = 8;
-const T_DECIMAL: u8 = 9;
-const T_ENUM: u8 = 10;
-const T_RECORD: u8 = 11;
-const T_REF: u8 = 12;
-const T_EMPTY_TUPLE: u8 = 13;
+pub(crate) const T_NONE: u8 = 0;
+pub(crate) const T_FALSE: u8 = 1;
+pub(crate) const T_TRUE: u8 = 2;
+pub(crate) const T_INT: u8 = 3;
+pub(crate) const T_FLOAT: u8 = 4;
+pub(crate) const T_STR: u8 = 5;
+pub(crate) const T_BYTES: u8 = 6;
+pub(crate) const T_TUPLE: u8 = 7;
+pub(crate) const T_FROZENSET: u8 = 8;
+pub(crate) const T_DECIMAL: u8 = 9;
+pub(crate) const T_ENUM: u8 = 10;
+pub(crate) const T_RECORD: u8 = 11;
+pub(crate) const T_REF: u8 = 12;
+pub(crate) const T_EMPTY_TUPLE: u8 = 13;
 
-const KIND_RECORD: u8 = 0;
-const KIND_ENUM: u8 = 1;
+pub(crate) const KIND_RECORD: u8 = 0;
+pub(crate) const KIND_ENUM: u8 = 1;
 
 type Decline = String;
 
@@ -172,9 +172,9 @@ enum Plan {
 const PLAIN_FORM: &str = "__cftuv_plain_form__";
 
 /// A class of a buffer's table resolved and checked against the running interpreter, kept per process by the entry's bytes.
-struct Resolved {
-    kind: u8,
-    class: Py<PyAny>,
+pub(crate) struct Resolved {
+    pub(crate) kind: u8,
+    pub(crate) class: Py<PyAny>,
     names: Vec<Py<PyString>>,
 }
 
@@ -424,17 +424,17 @@ pub fn graph_pack<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<B
 // unpacking
 // --------------------------------------------------------------------------
 
-fn malformed(text: impl Into<String>) -> PyErr {
+pub(crate) fn malformed(text: impl Into<String>) -> PyErr {
     PyValueError::new_err(format!("COMMIT_BATCH_PACK_V1: {}", text.into()))
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn byte(&mut self) -> PyResult<u8> {
+    pub(crate) fn byte(&mut self) -> PyResult<u8> {
         let Some(found) = self.data.get(self.at) else {
             return Err(malformed("the buffer ends early"));
         };
@@ -442,7 +442,7 @@ impl<'a> Reader<'a> {
         Ok(*found)
     }
 
-    fn varint(&mut self) -> PyResult<u64> {
+    pub(crate) fn varint(&mut self) -> PyResult<u64> {
         let mut value = 0u64;
         let mut shift = 0;
         loop {
@@ -458,14 +458,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn take(&mut self, count: usize) -> PyResult<&'a [u8]> {
+    pub(crate) fn take(&mut self, count: usize) -> PyResult<&'a [u8]> {
         let end = self.at.checked_add(count).filter(|end| *end <= self.data.len()).ok_or_else(|| malformed("the buffer ends early"))?;
         let found = &self.data[self.at..end];
         self.at = end;
         Ok(found)
     }
 
-    fn length(&mut self) -> PyResult<usize> {
+    pub(crate) fn length(&mut self) -> PyResult<usize> {
         let value = self.varint()?;
         if value > (self.data.len() - self.at) as u64 {
             return Err(malformed("a length beyond the buffer"));
@@ -473,7 +473,7 @@ impl<'a> Reader<'a> {
         Ok(value as usize)
     }
 
-    fn text(&mut self) -> PyResult<&'a str> {
+    pub(crate) fn text(&mut self) -> PyResult<&'a str> {
         let count = self.length()?;
         std::str::from_utf8(self.take(count)?).map_err(|_| malformed("a text that is not UTF-8"))
     }
@@ -623,6 +623,18 @@ impl<'py, 'a> Unpacker<'py, 'a> {
             other => return Err(malformed(format!("an unknown tag {other}"))),
         })
     }
+}
+
+/// The class table of a `graph_pack` buffer resolved against the live classes exactly as `graph_unpack` resolves it (the same refusals, the same cache):
+/// the offset of the value after it and the live classes in the table's order. `graph_facts` reads the value itself without building it.
+pub(crate) fn resolved_classes(py: Python<'_>, data: &[u8]) -> PyResult<(usize, Vec<Arc<Resolved>>)> {
+    if data.len() < MAGIC.len() || &data[..MAGIC.len()] != MAGIC {
+        return Err(malformed("not a COMMIT_BATCH_PACK_V1 buffer"));
+    }
+    let decimal = py.import("decimal")?.getattr("Decimal")?;
+    let mut unpacker = Unpacker { py, reader: Reader { data, at: MAGIC.len() }, classes: Vec::new(), memo: Vec::new(), decimal };
+    unpacker.read_classes()?;
+    Ok((unpacker.reader.at, unpacker.classes))
 }
 
 /// The graph `graph_pack` wrote; `ValueError` for a buffer it did not write (a class that moved or changed its fields included).

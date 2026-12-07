@@ -2,6 +2,8 @@
 
 import pickle
 
+from .envelope_snapshot_handle import reply_fields as snapshot_reply_fields  # noqa: F401 - SNAPSHOT_HANDLE_V1: снапшот холодного ответа байтами
+
 # Compress only substantial cold answers. A single oversized domain keeps the
 # ordinary frame path and never allocates an unbounded decoder buffer.
 _MIN_COLD_REPLY = 16 * 1024

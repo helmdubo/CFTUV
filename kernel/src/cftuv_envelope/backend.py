@@ -1076,6 +1076,14 @@ class _OperationAbsent(RuntimeError):
     """Внутренний отказ диспетчера (не исключение шима): колесо не даёт самой операции (старое колесо без `build_skeleton`); записывается как `NATIVE_UNAVAILABLE`."""
 
 
+def _native_operation(module, operation: str, predates: str):
+    """`cftuv_native.<operation>` колеса, либо `_OperationAbsent` с именем операции и решения, которое её принесло."""
+    function = getattr(module, operation, None)
+    if function is None:
+        raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates {predates})")
+    return function
+
+
 def _port_outcome(module, exc) -> BackendOutcomeV1:
     """Исход, которым записывается отказ порта; член `NATIVE_REFUSALS`, которого хост по имени не знает, — `NATIVE_INTERNAL_ERROR` (виден как дефект)."""
 
@@ -1297,9 +1305,7 @@ def exact_mesh_compute(oracle, frame_faces, region_ids, layout, table, notes, ch
         return oracle(*arguments)
 
     def call(module):
-        if not hasattr(module, "exact_mesh"):
-            raise _OperationAbsent("this cftuv_native wheel has no `exact_mesh` (it predates the W1 operation)")
-        return module.exact_mesh(*arguments)
+        return _native_operation(module, "exact_mesh", "the W1 operation")(*arguments)
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call, lambda: _effects_snapshot(budget, None, notes))
     return answer if done else oracle(*arguments)
@@ -1314,9 +1320,7 @@ def canonical_triangles_compute(oracle, frame_faces, cycles, budget, reverse):
         return oracle(*arguments)
 
     def call(module):
-        if not hasattr(module, "canonical_triangles"):
-            raise _OperationAbsent("this cftuv_native wheel has no `canonical_triangles` (it predates the W1 operation)")
-        return module.canonical_triangles(*arguments)
+        return _native_operation(module, "canonical_triangles", "the W1 operation")(*arguments)
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call, lambda: _effects_snapshot(budget))
     return answer if done else oracle(*arguments)
@@ -1331,9 +1335,7 @@ def side_inputs_compute(oracle, points_before, cycles_before, facts_before, key_
         return oracle(points_before, cycles_before, facts_before, key_slope, fact_slope, shift)
 
     def call(module):
-        if not hasattr(module, "side_inputs"):
-            raise _OperationAbsent("this cftuv_native wheel has no `side_inputs` (it predates SIDE_CUT_NATIVE_V1)")
-        return module.side_inputs(points_before, cycles_before, facts_before, key_slope, fact_slope, shift)
+        return _native_operation(module, "side_inputs", "SIDE_CUT_NATIVE_V1")(points_before, cycles_before, facts_before, key_slope, fact_slope, shift)
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call)
     return answer if done else oracle(points_before, cycles_before, facts_before, key_slope, fact_slope, shift)
@@ -1350,9 +1352,7 @@ def clip_slope_values_compute(oracle, cut, up, down, facts_before, facts_after, 
         return oracle(*arguments)
 
     def call(module):
-        if not hasattr(module, "clip_slope_values"):
-            raise _OperationAbsent("this cftuv_native wheel has no `clip_slope_values` (it predates SIDE_CUT_NATIVE_V1)")
-        return module.clip_slope_values(*arguments)
+        return _native_operation(module, "clip_slope_values", "SIDE_CUT_NATIVE_V1")(*arguments)
 
     done, answer = _attempt(ledger, MATERIALIZE_W1, call)
     return answer if done else oracle(*arguments)
@@ -1768,28 +1768,27 @@ def mesh_assembly_compute(operation: str, *arguments) -> tuple:
     def call(module):
         if operation == "mesh_assemble" and len(arguments) == 7 and getattr(module, "MESH_MATERIALIZATION_SCHEMA", 0) != 1:
             raise _OperationAbsent("Blender write buffers require mesh materialization schema 1")
-        function = getattr(module, operation, None)
-        if function is None:
-            raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates MESH_ASSEMBLY_NATIVE_V1)")
-        return function(*arguments)
+        return _native_operation(module, operation, "MESH_ASSEMBLY_NATIVE_V1")(*arguments)
 
     done, answer = _attempt(ledger, operation, call)
     return (answer if done else None), ledger.fallbacks
 
 
+#: the decision that brought each operation of the graph_pack family the wheel may lack (the rest came with COMMIT_BATCH_PACK_V1)
+_GRAPH_PACK_FAMILY = {"snapshot_pack": "SNAPSHOT_HANDLE_V1", "graph_facts": "SNAPSHOT_HANDLE_V1", "content_key_digest": "CONTENT_KEY_NATIVE_V1"}
+
+
 def graph_pack_compute(operation: str, *arguments) -> tuple:
-    """`(посчитал ли порт, ответ, откаты)`: упаковка графа объектов `cftuv_native.<operation>` (`graph_pack`, `graph_unpack`; COMMIT_BATCH_PACK_V1) - батч домена, который воркер шлёт на COMMIT.
+    """`(посчитал ли порт, ответ, откаты)`: упаковка графа объектов `cftuv_native.<operation>` (`graph_pack`, `graph_unpack`; COMMIT_BATCH_PACK_V1) - батч домена, который воркер шлёт на COMMIT; его семья: снапшот байтами и его факты (`snapshot_pack`, `graph_facts`; SNAPSHOT_HANDLE_V1) и ключ содержимого (`content_key_digest`; CONTENT_KEY_NATIVE_V1).
 
     Эталон - pickle: `False` значит, что откат назван и записан в `откаты` (расширения или операции нет, порт отказал граф по имени), и вызывающий пиклит (распаковывает эталоном формата) сам.
     """
 
     ledger = BackendLedgerV1(KernelBackendV1.NATIVE.value)
+    introduced = _GRAPH_PACK_FAMILY.get(operation, "COMMIT_BATCH_PACK_V1")
 
     def call(module):
-        function = getattr(module, operation, None)
-        if function is None:
-            raise _OperationAbsent(f"this cftuv_native wheel has no `{operation}` (it predates COMMIT_BATCH_PACK_V1)")
-        return function(*arguments)
+        return _native_operation(module, operation, introduced)(*arguments)
 
     done, answer = _attempt(ledger, operation, call)
     return done, answer, ledger.fallbacks

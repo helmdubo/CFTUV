@@ -449,6 +449,8 @@ def test_a_poisoned_export_is_refused_with_the_same_message():
         dataclasses.replace(export, host_chains=(*export.host_chains, object())),
         dataclasses.replace(export, developable_stretch_budget=object()),
         dataclasses.replace(export, density=object()),
+        dataclasses.replace(export, host_chains=(*export.host_chains, object()), developable_stretch_budget=object()),
+        dataclasses.replace(export, host_chains=(*export.host_chains, object()), density=object()),
     ):
         with pytest.raises(ContentKeyUnsupported) as legacy:
             legacy_domain_content_key(poisoned, selected)
@@ -485,7 +487,8 @@ def keyed_domains(bundle):
         yield export, frozenset(by_domain[narrowed.patch_domain_id_by_patch[patch]]), band_key_of(narrowed, patch)
 
 
-def test_a_memo_shared_by_the_domains_of_a_run_changes_no_key_and_is_hit():
+def test_a_memo_shared_by_the_domains_of_a_run_changes_no_key_and_is_hit(monkeypatch):
+    monkeypatch.setenv("CFTUV_CONTENT_KEY", "PYTHON")  # память - свойство кодировщика; порт (CONTENT_KEY_NATIVE_V1) пишет ключ без неё
     hits = compared = 0
     for bundle in fixture_bundles():
         try:
@@ -518,7 +521,8 @@ def test_the_policy_text_is_built_once_per_run_and_changes_no_key(monkeypatch):
     assert [item[0] for item in calls] == ["NATIVE", "PYTHON"], "one build per run and execution, none per domain"
     assert [domain_content_key(export, selected, band, "NATIVE") for export, selected, band in batch] == expected["NATIVE"] and len(calls) == 2 + len(batch)
 
-def test_the_shared_records_of_a_surface_are_written_once_for_all_the_domains_that_hold_them():
+def test_the_shared_records_of_a_surface_are_written_once_for_all_the_domains_that_hold_them(monkeypatch):
+    monkeypatch.setenv("CFTUV_CONTENT_KEY", "PYTHON")  # память - свойство кодировщика; порт (CONTENT_KEY_NATIVE_V1) пишет ключ без неё
     bundle = quad_row_bundle(5)
     batch = list(keyed_domains(bundle))
     assert len(batch) == 5
