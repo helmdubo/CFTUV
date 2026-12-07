@@ -61,6 +61,7 @@ from .envelope_host_labels import (
     LabelMapV1,
     RelabelIncomplete,
     relabeled,
+    size_labelings_for,
 )
 
 #: Сколько доменов по содержимому держит хранилище (вытесняется давнее по обращению) - ПОЛ: сверх него предел идёт за сценой (`size_for`,
@@ -135,9 +136,11 @@ class ContentStoreV1:
         """Прогон считает `domains` доменов: пределы записей и результатов не меньше полутора наибольших прогонов сессии (CONTENT_STORE_BY_SCENE_V1).
 
         Наибольший, а не последний: хранилище переживает смену ревизии и объекта, и меньший прогон не вытесняет домены большего.
+        Память записей идентичностей процесса (LABELINGS_BY_SCENE_V1, `size_labelings_for`) идёт за той же сценой: записи доменов отсюда едут в каждой задаче тика.
         """
 
         self._scene = max(self._scene, int(domains))
+        size_labelings_for(self._scene)
 
     @property
     def entry_limit(self) -> int:

@@ -477,6 +477,35 @@ def test_a_labeling_travels_as_its_bytes_taken_once_and_read_once_and_the_walk_n
         _rewritten(("text", labeling), move)
 
 
+def test_a_labeling_read_from_its_bytes_is_the_same_record_and_the_labeling_memory_follows_the_scene(monkeypatch):
+    """LABELINGS_BY_SCENE_V1: байты записи - строки токенов кортежами, разбор даёт равную запись из `HostTokenV1`; память записей процесса растёт за наибольшим
+    прогоном хранилища (`size_for`), меньший прогон её не сжимает, и до предела она не очищается (на полу 2048 родитель `cover.008` очищал её на каждом тике после правки)."""
+
+    from cftuv import envelope_host_labels as labels_module
+    from cftuv.envelope_host_labels import HostTokenV1
+
+    monkeypatch.setattr(labels_module, "_BYTES_OF", {})
+    monkeypatch.setattr(labels_module, "_OF_BYTES", {})
+    monkeypatch.setattr(labels_module, "_SCENE", [0])
+    before, _cold, _relabel = _pair(1)
+    labeling = before.materialized(with_digest=False).labels
+
+    data = labels_module.labeling_bytes(labeling)
+    read = labels_module._labeling_of_bytes(data)
+
+    assert read == labeling and read is not labeling and read.tokens and all(type(item) is HostTokenV1 for item in read.tokens)
+    assert labels_module._labeling_of_bytes(data) is read and labels_module.labeling_bytes(read) is data
+    assert labels_module.labeling_limit() == labels_module.LABELING_BYTES_LIMIT
+    store = ContentStoreV1()
+    store.size_for(1051)
+    store.size_for(10)
+    assert labels_module.labeling_limit() == labels_module.LABELINGS_PER_DOMAIN * 1051
+    many = [dataclasses.replace(labeling, patch_id=number) for number in range(labels_module.LABELING_BYTES_LIMIT + 10)]
+    for item in many:
+        labels_module.labeling_bytes(item)
+    assert len(labels_module._BYTES_OF) == len(many) + 2
+
+
 def _encoded(names, refs, revision, patch_id, move=None):
     """Байты маленького вида (одна грань, цепи `names`, ссылки `refs`) и его токен; `move` - те же байты после переименования строк."""
 

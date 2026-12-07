@@ -24,7 +24,7 @@
   запрос-вид (`REQUEST_SCOPED_KINDS`): id запроса прогона приходит в выгрузку готовой строкой,
   его переименовывает подстановка, а не запись.
 
-Модуль не знает ни Blender, ни ядра: только `hashlib`, `json`, `pickle`, `re`.
+Модуль не знает ни Blender, ни ядра: только `hashlib`, `itertools`, `json`, `pickle`, `re`.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import starmap
 
 #: Вид токена, чьё значение — id ЗАПРОСА прогона (`DecalRequestId`): его строит родитель до выгрузки
 #: домена и отдаёт воркеру готовой строкой, поэтому в записи домена его токена нет, а переименовывает
@@ -111,28 +112,46 @@ class DomainLabelingV1:
 
     def __reduce__(self):
         """LABELING_BY_BYTES_V1: запись пиклится байтами, снятыми один раз на объект записи (`labeling_bytes`), а разбирается один раз на байты в процессе
-        (`_labeling_of_bytes`). Запись едет в каждой задаче домена из хранилища и в каждом его ответе (~0.15 мс пикла и столько же разбора на
-        `cover.008`): на шаге ширины это одна и та же запись, и процесс, получивший её байты раньше, отдаёт тот же объект записи."""
+        (`_labeling_of_bytes`). Запись едет в каждой задаче домена из хранилища и в каждом его ответе: на шаге ширины это одна и та же запись, и процесс,
+        получивший её байты раньше, отдаёт тот же объект записи. Байты - строки токенов кортежами, а не пикл `HostTokenV1` (запись из 59 токенов, как средняя
+        на `cover.008`, в Python Blender: 0.034 мс снятия против 0.18 мс, 0.11 мс разбора против 0.2 мс)."""
 
         return _labeling_of_bytes, (labeling_bytes(self),)
 
 
-#: LABELING_BY_BYTES_V1: сколько записей процесс помнит байтами (по объекту) и разобранными (по байтам); переполнение очищает память целиком.
+#: LABELING_BY_BYTES_V1: сколько записей процесс помнит байтами (по объекту) и разобранными (по байтам) - ПОЛ; переполнение очищает память целиком.
+#: LABELINGS_BY_SCENE_V1: сверх пола предел идёт за сценой (`size_labelings_for`). Родитель держит до четырёх записей домена (разобранные из ответов и свои,
+#: при старой и новой ревизии): с полом 2048 на `cover.008` (1051 домен) память очищалась на каждом из трёх тиков после правки (~0.16 с снятия и до 0.33 с разбора на тик).
 LABELING_BYTES_LIMIT = 2048
+LABELINGS_PER_DOMAIN = 4
+_SCENE = [0]
 _BYTES_OF: dict = {}
 _OF_BYTES: dict = {}
 _BYTES_LOCK = threading.Lock()
 
 
+def size_labelings_for(domains: int) -> None:
+    """Прогон процесса считает `domains` доменов: память записей держит `LABELINGS_PER_DOMAIN` записей на домен наибольшего прогона (LABELINGS_BY_SCENE_V1)."""
+
+    _SCENE[0] = max(_SCENE[0], int(domains))
+
+
+def labeling_limit() -> int:
+    """`max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * доменов наибольшего прогона процесса)`."""
+
+    return max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * _SCENE[0])
+
+
 def labeling_bytes(labeling: DomainLabelingV1) -> bytes:
-    """Пикл полей записи, снятый один раз на объект записи (объект держится памятью: его `id` не достанется другому)."""
+    """Байты полей записи (токены - кортежами строк), снятые один раз на объект записи (объект держится памятью: его `id` не достанется другому)."""
 
     held = _BYTES_OF.get(id(labeling))
     if held is not None and held[0] is labeling:
         return held[1]
-    data = pickle.dumps((labeling.revision, labeling.request_id, labeling.patch_id, labeling.tokens), protocol=pickle.HIGHEST_PROTOCOL)
+    rows = tuple((item.kind, item.revision, item.parts, item.token) for item in labeling.tokens)
+    data = pickle.dumps((labeling.revision, labeling.request_id, labeling.patch_id, rows), protocol=pickle.HIGHEST_PROTOCOL)
     with _BYTES_LOCK:
-        if len(_BYTES_OF) >= LABELING_BYTES_LIMIT:
+        if len(_BYTES_OF) >= labeling_limit():
             _BYTES_OF.clear()
         _BYTES_OF[id(labeling)] = (labeling, data)
     return data
@@ -143,10 +162,12 @@ def _labeling_of_bytes(data: bytes) -> DomainLabelingV1:
 
     found = _OF_BYTES.get(data)
     if found is None:
-        found = DomainLabelingV1(*pickle.loads(data))
+        revision, request_id, patch_id, rows = pickle.loads(data)
+        found = DomainLabelingV1(revision, request_id, patch_id, tuple(starmap(HostTokenV1, rows)))
         with _BYTES_LOCK:
+            limit = labeling_limit()
             for memo in (_OF_BYTES, _BYTES_OF):
-                if len(memo) >= LABELING_BYTES_LIMIT:
+                if len(memo) >= limit:
                     memo.clear()
             _OF_BYTES[data] = found
             _BYTES_OF[id(found)] = (found, data)  # отправка той же записи дальше - те же байты, без пикла
