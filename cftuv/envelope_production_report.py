@@ -162,6 +162,31 @@ def diagnostic_summary_lines(results) -> list[str]:
     return lines
 
 
+#: CHORD_BUDGET_FROM_OFFSET_V1: счётчики материализатора у запроса с не опорным смещением декали (`materialize.domain`).
+CHORD_BUDGET_NM = "MATERIALIZE_CHORD_BUDGET_NM"
+STATION_PLANS_RECOMPUTED = "MATERIALIZE_STATION_PLANS_RECOMPUTED"
+
+
+def chord_budget_lines(results) -> list[str]:
+    """Строка `CHORD` квитанции: бюджет хорды, действующий у доменов прогона (смещение декали не опорное), и сколько доменов пересчитали планы станций.
+
+    У опорного смещения счётчиков нет, и строки нет: квитанция прежняя.
+    """
+
+    budgets, domains, recomputed = set(), 0, 0
+    for item in results:
+        counters = dict(getattr(item, "counters", ()) or ())
+        if CHORD_BUDGET_NM not in counters:
+            continue
+        domains += 1
+        budgets.add(int(counters[CHORD_BUDGET_NM]))
+        recomputed += int(counters.get(STATION_PLANS_RECOMPUTED, 0))
+    if not domains:
+        return []
+    shown = ", ".join(f"{value / 1e6:.4f} mm" for value in sorted(budgets))
+    return [f"[CFTUV][Production] CHORD: budget {shown} in effect on {domains} domains (decal offset x 1/4), plans recomputed {recomputed}"]
+
+
 def receipt_console_lines(receipt, results) -> list[str]:
     """Консольная сводка квитанции: каждый пропущенный домен, предупреждения, диагностики, итог."""
 
@@ -175,6 +200,7 @@ def receipt_console_lines(receipt, results) -> list[str]:
     lines.extend(diagnostic_summary_lines(results))
     lines.extend(developable_stretch_lines(results))
     lines.extend(weld_console_lines(getattr(receipt, "weld_counters", ())))
+    lines.extend(chord_budget_lines(results))
     offset = dict(getattr(receipt, "offset_counters", ()) or ())
     if offset.get(COUNTER_FACES_OFF_PLANE_AFTER_OFFSET):
         lines.append(

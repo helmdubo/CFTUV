@@ -1321,30 +1321,11 @@ DEFAULT_SILHOUETTE_UV_SLIDE_V1 = ExactRationalV1(
 )
 """Сдвиг UV по умолчанию в проводной форме: значение поля запроса, когда оно не названо."""
 
-# ВНИМАНИЕ: СМЫСЛ каждого запроса без поля `decal_offset` (на проводе умолчание опущено): менять число можно только
-# вместе с новой версией схемы запроса.
-DEFAULT_DECAL_OFFSET = Fraction(1, 50)
-"""Смещение декали над источником по умолчанию, метры: умолчание хоста `DEFAULT_DECAL_OFFSET` (0.02 м). Точная дробь.
-
-Политика ЗАПРОСА (`DecalRequestV1.decal_offset`, CHORD_BUDGET_FROM_OFFSET_V1): на сколько хост сдвинет декаль вдоль нормалей
-смещения. Ядро судит им глубины: допуск хорды резки, силуэта и плана станций цепей — доля смещения
-(`materialize.clip_cells.chord_budget`), глубина противостояния нормали — на этом смещении (`materialize.offset_normal`). Поле
-выходной политики: подготовку не меняет, меняет материализацию.
-"""
-
-MAX_DECAL_OFFSET = Fraction(1, 2)
-"""Наибольшее смещение, которое вправе назвать запрос: полметра. Точная дробь."""
-
-
-def decal_offset_is_lawful(offset: Fraction) -> bool:
-    """Смещение законно: строго положительно (нуль не даёт допуска) и не выше `MAX_DECAL_OFFSET`."""
-
-    return 0 < offset <= MAX_DECAL_OFFSET
-
-
+#: CHORD_BUDGET_FROM_OFFSET_V1: смещение декали по умолчанию (м, хост 0.02) - СМЫСЛ запроса без поля `decal_offset` (на проводе опущено; число - только с новой
+#: версией схемы). Поле выходной политики: допуск хорды = смещение x 1/4 (`clip_cells.chord_budget`), противостояние нормали - на нём; подготовку не меняет.
+DEFAULT_DECAL_OFFSET, MAX_DECAL_OFFSET = Fraction(1, 50), Fraction(1, 2)
 DEFAULT_DECAL_OFFSET_V1 = ExactRationalV1(DEFAULT_DECAL_OFFSET.numerator, DEFAULT_DECAL_OFFSET.denominator)
-"""Смещение по умолчанию в проводной форме: значение поля запроса, когда оно не названо."""
-
+decal_offset_is_lawful = lambda offset: 0 < offset <= MAX_DECAL_OFFSET  # noqa: E731 - строго положительно (нуль не даёт допуска), не выше полуметра
 
 @dataclass(frozen=True, slots=True)
 class DevelopableStretchCertificateV1:

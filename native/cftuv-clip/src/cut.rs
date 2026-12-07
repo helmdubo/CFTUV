@@ -57,8 +57,8 @@ pub struct Cut {
 /// `[(region, [piece nodes, ...])]`: the groups the cut of one polygon found, before the empty ones are dropped.
 type Groups = Vec<(usize, Vec<Vec<NodeId>>)>;
 
-/// `CLIP_DIAGONAL_CHORD_BUDGET ** 2`: `(1/200)^2`.
-pub(crate) fn chord_budget_square() -> Rat {
+/// `CLIP_DIAGONAL_CHORD_BUDGET ** 2`: `(1/200)^2`, the square of the reference chord budget (the offset 0.02 m times a quarter).
+pub fn chord_budget_square() -> Rat {
     Rat::reduced(1.into(), UBig::from(40_000u32))
 }
 
@@ -400,7 +400,7 @@ impl<'a, 'c> Stage<'a, 'c> {
     /// `over_budget(cuts)`: `{cell or group key: the largest squared chord depth}` of the cells with a piece deeper than the budget.
     pub fn over_budget(&mut self, cuts: &[Vec<Cut>]) -> ClipResult<Vec<(CellKey, Rat)>> {
         let mut found: Vec<(CellKey, Rat)> = Vec::new();
-        let limit = chord_budget_square();
+        let limit = self.chord_square.clone();
         for face_cuts in cuts {
             for cut in face_cuts {
                 let Some(pieces) = &cut.pieces else {

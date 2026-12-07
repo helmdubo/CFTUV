@@ -31,7 +31,7 @@ every input it does not carry; the dispatcher then runs the oracle on the same s
 * `event_table(mirror, prepared, triangles, scale)`: `interval._build_table` (EVENT_TABLE_NATIVE_V1, `event_table.rs`), the alpha events of a preparation float for
   float over the partitions `coverage_at` keeps converted; what it mirrors is `EVENT_TABLE_FUNCTIONS`, checked by its own verdict (no budget, no memory).
 
-What the shim reads LIVE: the chord budget (`silhouette.CHORD_BUDGET`), the copy mark of a cut vertex (`audit.CUT_RIGHT_COPY_MARK`), the classes the result is built from.
+What the shim reads LIVE: the chord budget (`silhouette.chord_of(source)`: the request's, else `silhouette.CHORD_BUDGET`), the copy mark of a cut vertex (`audit.CUT_RIGHT_COPY_MARK`), the classes the result is built from.
 
 PINS: gate-approved (MATERIALIZE_HOT_PINS_APPROVED_V1, PIN_APPROVAL_BY_GATES_V1, `materialize_hot_approved_pins.py`, data only). A file that differs from its pin makes the operation
 `stale(<file>)` and a call refuse (`NativePortStale`); the functions of files that change for other reasons (`SHAPE_FUNCTIONS`) are checked by the verdict, by the digest
@@ -94,7 +94,7 @@ SHAPE_FUNCTIONS = (
     ("materialize/parametric.py", "_second_difference_slope", "1823891947268109fede3e5b80a72d95b13d77316a97902aebdc2393adb264a2"),
     # `certificate.rs` (CERTIFICATE_SIDE_CUTS_NATIVE_V1): the attempts of the side cuts, one side cut (`clip.py` is pinned whole by the clip pin) and the structure they are checked by
     ("materialize/parametric.py", "_clip_slopes_at", "5942b92f647fa71817344f1ff8230a786ca9d2b57d3b3f851c7bab1531888af5"),
-    ("materialize/parametric.py", "_side_cut", "3e7a0c73ee8723c7246bda22bcdb2bc9b3646c1de4a9621a6f5f0507c48663fc"),
+    ("materialize/parametric.py", "_side_cut", "b9a4e4d0af33193d1eb368c02ee40e87ec3d481c7cbd3633ca5f30487ceb9627"),
     ("materialize/parametric.py", "_shape", "cb51e212669bcd803a7d685f108a49eff33ddcc80d641c1738585f3efa9fa06b"),
     # `certificate.rs` (CERTIFICATE_CORE_NATIVE_V1): the arrays of the certificate after the slopes, the slope of a lifted position, the rate of the offset normal, the floats of the facts
     ("materialize/parametric.py", "_certificate_tail", "9da0e5506a605aba8ad69d1a2a5c501ee578be502c2e2e123a9febe67f96d070"),
@@ -135,9 +135,9 @@ SHAPE_FUNCTIONS = (
 TAIL_FUNCTIONS = (
     ("materialize/domain.py", "_staged_tail", "ff270ed2ea834d6c5b13a9ffb95a97bda3b7c03a01f3180a7fa6fb24f5ffb712"),
     ("materialize/domain.py", "_shaped", "c625ba41fe411584b728016b41d8bc31a32fd0db08b036a1bb9372b2727b7233"),
-    ("materialize/domain.py", "_silhouette_input", "78eddb8f9bd4565ffebe7995b771467fd6bea0ab0dd0a065d4998db345127a2a"),
+    ("materialize/domain.py", "_silhouette_input", "d2468711c6ff6b8e5659457e24bf7f4764ef4c4f3dddcc874c81d5ee4f5f3d1b"),
     ("materialize/domain.py", "_uniform_mapping", "518c47c071a45a7c4a0ea843c3dcda06a65d67f2ae0e0158045d29d7ab7c224c"),
-    ("materialize/domain.py", "_uniform_shaped", "bc810b4da0aabbd194427cef4821a141a645146655dd0ce59ee72676fe2b19e6"),
+    ("materialize/domain.py", "_uniform_shaped", "bbd2b31bde6e1d775a2ce7da00e17c4bceb184e7d7b949c856373ff56ff4e2db"),
     ("materialize/uv_straighten.py", "map_straight_uv", "6c773c1e0fa257e087b107281877df3cc68bd64d9db5d42171fc78d80b2500d2"),
     ("materialize/uv_straighten.py", "_native_straight", "f5a8192840aeb9ff767f79f4e1a1486387da81cb1138b012a334618eb57d7b9e"),
     ("backend.py", "silhouette_compute", "e488d33abceda6c2725d5aafb5699f6cd82b1a643aeb44d965c2e3c271759fb9"),
@@ -221,7 +221,7 @@ ASSEMBLE_CLASSES = (
 #: `mesh.DECIMAL_CONTEXT` as the Rust side divides (`cftuv_silhouette::assemble_law`): 28 digits, half even, exponent limits a station never reaches, the three traps.
 DECIMAL_CONTEXT_SHAPE = (28, "ROUND_HALF_EVEN", -999999, 999999, 1, 0, ("DivisionByZero", "InvalidOperation", "Overflow"))
 
-SILHOUETTE_INPUT_FIELDS = ("polygons", "cycles", "vertex_cycles", "positions", "points", "facts", "frame_faces", "layout", "lattice_alpha", "uv_slide", "reverse", "free", "uv_numerators", "freeze_geometry")
+SILHOUETTE_INPUT_FIELDS = ("polygons", "cycles", "vertex_cycles", "positions", "points", "facts", "frame_faces", "layout", "lattice_alpha", "uv_slide", "reverse", "free", "uv_numerators", "freeze_geometry", "chord_budget")
 SILHOUETTE_FIELDS = (
     "polygons", "cycles", "vertex_cycles", "positions", "facts", "merged_frames", "dissolved", "counters", "note", "changed", "runs", "fits", "boundary_chains", "interface_chains",
 )
@@ -710,7 +710,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     try:
         result, status, detail, counts, first, second, kinds, bits, native = mirror._session.hot_shaped_tail(
             source.polygons, source.cycles, source.vertex_cycles, source.positions, source.points, facts, regions, cut, mark, source.lattice_alpha, source.uv_slide,
-            silhouette.CHORD_BUDGET, bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
+            silhouette.chord_of(source), bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
             uv_straighten.ZERO, names, sys.version_info >= (3, 12), frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
             None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real, *((True,) if handled else ()),
         )
@@ -883,7 +883,7 @@ def apply_silhouette(mirror, source, budget):
     called = perf_counter_ns()
     try:
         result, status, detail, counts, articles, bits, native = mirror._session.hot_silhouette(
-            source.polygons, source.cycles, source.positions, source.points, _uv_fact_payload(source.facts, source.uv_numerators, getattr(source, "freeze_geometry", False)), regions, cut, mark, source.lattice_alpha, source.uv_slide, silhouette.CHORD_BUDGET,
+            source.polygons, source.cycles, source.positions, source.points, _uv_fact_payload(source.facts, source.uv_numerators, getattr(source, "freeze_geometry", False)), regions, cut, mark, source.lattice_alpha, source.uv_slide, silhouette.chord_of(source),
             bool(source.reverse), source.free, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
         )
     except BaseException:

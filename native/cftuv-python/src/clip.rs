@@ -212,6 +212,18 @@ pub(crate) fn inert_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String
     Ok(pairs)
 }
 
+/// The square of the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1): `None` is the reference law, otherwise a
+/// `(numerator, denominator)` tuple of exact ints with a positive denominator (anything else is a named refusal).
+pub(crate) fn chord_square_of(chord: Option<&Bound<'_, PyAny>>) -> PyResult<Rat> {
+    match chord {
+        Some(found) if !found.is_none() => {
+            let (numerator, denominator) = crate::chain_station::rational(found)?;
+            Rat::new(&numerator * &numerator, &denominator * &denominator).map_err(|_| refuse("a chord budget with a positive denominator"))
+        }
+        _ => Ok(cftuv_clip::cut::chord_budget_square()),
+    }
+}
+
 fn arguments_of<'py>(
     pool: &Pool,
     points: &Bound<'py, PyDict>,
@@ -664,6 +676,7 @@ impl Host {
         flows: &Bound<'py, PyAny>,
         by_faces: bool,
         inert: &Bound<'py, PyAny>,
+        chord: Option<&Bound<'py, PyAny>>,
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         normals: Option<&Bound<'py, PyDict>>,
@@ -674,6 +687,7 @@ impl Host {
         let index = self.prepare(py, triangles)?;
         let plane_ns = nanos(started);
         let began = Instant::now();
+        let chord_square = chord_square_of(chord)?;
         let mut arguments = arguments_of(&self.classes()?.pool, points, cycles, polygons, seam, fans, flows, inert)?;
         let law = match law {
             0 => Law::PlanarPolygons,
@@ -708,6 +722,7 @@ impl Host {
                 flows: arguments.flows.as_deref(),
                 by_faces,
                 inert: &arguments.inert,
+                chord_square: chord_square.clone(),
             };
             let mut ctx = ExactCtx { memory: &mut session.memory, budget: run.budget_mut(), counts: &mut counts, products: &mut session.products };
             let mut ran = clip_geometry(&mut ctx, warm, &prepared.plane, &input);

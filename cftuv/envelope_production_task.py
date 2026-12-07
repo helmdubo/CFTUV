@@ -91,7 +91,7 @@ def produce_domain(
     topology_law: str = PRODUCTION_TOPOLOGY_LAW,
     defer: bool = False,
     lean: bool = False,
-    uv_context=None,
+    uv_context=None, decal_offset: str = "",
 ) -> ProductionDomainResultV1:
     """Покрытие на готовой подготовке и материализация: общий код всех путей.
 
@@ -106,7 +106,7 @@ def produce_domain(
 
     `lean=True` (WIDTH_REFRESH_LEAN_V1; подразумевает `defer`) - lean-результат (`lean_result`): тот же вид, но батч НЕ пакуется (пикл и zlib - работа, нужная только
     зафиксированному ответу), а проверка и аудит батча отложены до COMMIT (LEAN_TICK_DIAGNOSTICS_DEFERRED_V1, кроме выборки одного домена из 16): отказ `VALIDATE`
-    либо `AUDIT` на lean-тике виден только у выборки, счётчики аудита - только у неё; геометрия та же.
+    либо `AUDIT` на lean-тике виден только у выборки, счётчики аудита - только у неё; геометрия та же. `decal_offset` - CHORD_BUDGET_FROM_OFFSET_V1 (`decal_offset_text`).
     """
 
     defer = defer or lean
@@ -139,7 +139,7 @@ def produce_domain(
         stepped = production_step(
             prepared,
             alpha_text,
-            request=materialization_request(prepared, uv_policy_id=uv_policy_id),
+            request=materialization_request(prepared, uv_policy_id=uv_policy_id, decal_offset=decal_offset or None),
             near_planar_lift_law=NearPlanarLiftLawV1(HOST_NEAR_PLANAR_LIFT_POLICY.value),
             decal_topology_law=DecalTopologyLawV1(topology_law),
             digests=not defer,
@@ -303,7 +303,7 @@ def _solve_cold_production_task(task, ledger):
         prepared,
         task.alpha_text,
         uv_policy_id=task.cold.uv_policy_id,
-        uv_context=task.cold.uv_context,
+        uv_context=task.cold.uv_context, decal_offset=getattr(task.cold, "decal_offset", ""),
         topology_law=task.cold.topology_law,
         defer=True,
         backend=task.backend,
@@ -346,7 +346,7 @@ def solve_production_task(task):
             payload,
             task.alpha_text,
             uv_policy_id=production.uv_policy_id,
-            uv_context=production.uv_context,
+            uv_context=production.uv_context, decal_offset=getattr(production, "decal_offset", ""),
             topology_law=production.topology_law,
             defer=True,
             lean=lean,

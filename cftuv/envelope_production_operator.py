@@ -493,6 +493,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             workers=settings.envelope_debug_workers,
             kernel_backend=kernel_backend,
             defer_byte_check=True,
+            # CHORD_BUDGET_FROM_OFFSET_V1: смещение меша декали - и бюджет хорды материализации (ключ результата, не подготовки)
+            decal_offset=getattr(mesh_settings, "offset", None),
         )
         return bundle, selected, run
 

@@ -165,6 +165,9 @@ pub struct Stage<'a, 'c> {
     pub(crate) across: i64,
     pub(crate) avoided: i64,
     pub(crate) kept_depth: Rat,
+    /// The square of the chord budget the stage judges (`ClipStageV1.chord`, CHORD_BUDGET_FROM_OFFSET_V1): the reference `chord_budget_square()` unless the
+    /// request names its own (`ClipInput::chord_square`).
+    pub chord_square: Rat,
     /// `plan_pairs` / `plan_glued`: the pairs of faces of the chain station plan the cells glued, and the cuts across them the clip did not make.
     pub plan_pairs: u64,
     pub(crate) plan_glued: i64,
@@ -310,6 +313,7 @@ impl<'a, 'c> Stage<'a, 'c> {
             across: 0,
             avoided: 0,
             kept_depth: Rat::zero(),
+            chord_square: crate::cut::chord_budget_square(),
             plan_pairs: 0,
             plan_glued: 0,
             verdict: None,

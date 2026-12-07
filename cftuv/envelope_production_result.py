@@ -146,8 +146,7 @@ class LeanResultError(RuntimeError):
 class ProductionInputV1:
     """Вход задачи пула: пикл готовой подготовки, закон UV и закон топологии.
 
-    Остальное воркер берёт из самой задачи (`DomainTaskV1.alpha_text`,
-    `patch_id`, `domain_id`). Снапшот и запрос не пересылаются: запрос подготовки
+    Остальное воркер берёт из самой задачи (`DomainTaskV1.alpha_text`, `patch_id`, `domain_id`). Снапшот и запрос не пересылаются: запрос подготовки
     лежит в ней самой, а законы — по одному параметру. Закон топологии — поле со
     значением по умолчанию, поэтому задача без него (прежняя форма) читается.
     """
@@ -166,6 +165,7 @@ class ProductionInputV1:
     #: `WIDTH_REFRESH_LEAN_V1`: воркер не пакует батч, а присылает вид домена (`lean_result`). Только для домена без переноса (`relabel` пуст, `carried` нет).
     lean: bool = False
     uv_context: object | None = field(default=None, kw_only=True)
+    decal_offset: str = field(default="", kw_only=True)  # CHORD_BUDGET_FROM_OFFSET_V1: `decal_offset_text` прогона, пусто - опорное
 
 @dataclass(frozen=True, slots=True)
 class ColdProductionInputV1:
@@ -179,6 +179,7 @@ class ColdProductionInputV1:
     topology_law: str = PRODUCTION_TOPOLOGY_LAW
     snapshot_byte_check: object | None = None  # `SnapshotByteCheckPlanV1` нажатия (`None` - проверка байтов на каждом домене); воркер кладёт его в экспорт топологии задачи
     uv_context: object | None = field(default=None, kw_only=True)
+    decal_offset: str = field(default="", kw_only=True)  # CHORD_BUDGET_FROM_OFFSET_V1, как у `ProductionInputV1`
 
 #: Поля результата, которых у ОТЛОЖЕННОГО результата нет в `__dict__` до первого чтения: они лежат в `heavy` (`batch` и нормали
 #: вершин) либо считаются из батча (`content_digest`), и `__getattr__` отдаёт их по требованию. У них нет значения по

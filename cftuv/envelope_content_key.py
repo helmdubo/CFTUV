@@ -459,8 +459,32 @@ def domain_content_key(export, selected_edge_ids, band_key=None, backend=DEFAULT
     return hashlib.sha256("\x1e".join(parts).encode("utf-8")).hexdigest()
 
 
-def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None) -> tuple:
-    """Часть ключа РЕЗУЛЬТАТА поверх ключа содержимого: alpha, законы материализации и идентичность бэкенда ядра (без неё — идентичность умолчания продукта)."""
+def decal_offset_text(offset) -> str:
+    """CHORD_BUDGET_FROM_OFFSET_V1: смещение декали хоста (метры, float либо `Fraction`) как точный текст `"p/q"` поля запроса материализации.
+
+    Пусто - опорное смещение ядра (`DEFAULT_DECAL_OFFSET`, 1/50 м) либо `None`: ключи и запрос материализации тогда побитово прежние. Float берётся
+    по своей кратчайшей десятичной записи (`repr`), поэтому 0.02 свойства Blender - ровно 1/50, а не двоичная дробь.
+    """
+
+    if offset is None or offset == "":
+        return ""
+    from fractions import Fraction
+
+    from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET
+
+    value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(repr(float(offset)))
+    return "" if value == DEFAULT_DECAL_OFFSET else f"{value.numerator}/{value.denominator}"
+
+
+def offset_key(key: tuple, decal_offset: str) -> tuple:
+    """Ключ результата со смещением декали прогона: у опорного (пустого) ключ прежний, иначе смещение - последний элемент."""
+
+    return key if not decal_offset else (*key, ("decal_offset", decal_offset))
+
+
+def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None, decal_offset: str = "") -> tuple:
+    """Часть ключа РЕЗУЛЬТАТА поверх ключа содержимого: alpha, законы материализации, смещение декали (CHORD_BUDGET_FROM_OFFSET_V1, только не опорное) и
+    идентичность бэкенда ядра (без неё — идентичность умолчания продукта)."""
 
     if backend_id is None:
         from .envelope_kernel_backend import backend_identity_of
@@ -468,7 +492,7 @@ def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law:
         backend_id = backend_identity_of(DEFAULT_KERNEL_BACKEND)
     from .envelope_uniform_context import context_key
 
-    return context_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), uv_context)
+    return context_key(offset_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), decal_offset), uv_context)
 
 
 __all__ = (
@@ -476,8 +500,10 @@ __all__ = (
     "ContentKeyUnsupported",
     "EXCLUDED_FIELDS",
     "code_identity",
+    "decal_offset_text",
     "domain_content_key",
     "execution_identity",
+    "offset_key",
     "package_fingerprint",
     "result_slot",
 )

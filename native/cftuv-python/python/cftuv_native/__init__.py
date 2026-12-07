@@ -399,9 +399,10 @@ def native_status() -> dict:
     return found
 
 
-def chain_station_plans(snapshot, patch_domain_id):
-    """`CHAIN_STATION_PLAN_V1`: the frozenset of `ChainStationPlanV1` the Python law answers, or `NativePortUnsupported` naming why the port declined (see `chain_station_op.py`)."""
-    return chain_station_op.chain_station_plans(_core, snapshot, patch_domain_id)
+def chain_station_plans(snapshot, patch_domain_id, budget=None):
+    """`CHAIN_STATION_PLAN_V1`: the frozenset of `ChainStationPlanV1` the Python law answers, or `NativePortUnsupported` naming why the port declined (see `chain_station_op.py`).
+    `budget` - the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1); `None` - the reference."""
+    return chain_station_op.chain_station_plans(_core, snapshot, patch_domain_id, budget)
 
 
 def warm_chain_station() -> bool:
@@ -511,13 +512,13 @@ def coverage_serial() -> int:
     return default_mirror().coverage_serial()
 
 
-def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
+def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
     """`materialize.clip.clip_geometry(plane, budget, ...)`, native and whole (see `CostMirror.clip_geometry`).
 
     A refusal of the port (`NATIVE_REFUSALS`) leaves every Python-visible state exactly as before the call; an exception of the oracle leaves its partial effects.
     """
 
-    return default_mirror().clip_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert)
+    return default_mirror().clip_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert, chord=chord)
 
 
 def build_skeleton(polygon, *, split_search=None, work_budget=None, dense_hydration=False):

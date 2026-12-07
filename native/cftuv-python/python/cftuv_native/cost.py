@@ -196,6 +196,12 @@ def _clip_kernel():
 UNCHANGED_SYNC = codec.Raw(codec.encode_value([[False, [], []] for _ in range(4)]))
 
 
+def chord_pair(chord):
+    """The request's chord budget as the extension reads it (CHORD_BUDGET_FROM_OFFSET_V1): `None` for the reference, else `(numerator, denominator)`."""
+
+    return None if chord is None else (chord.numerator, chord.denominator)
+
+
 class StoreKey(tuple):
     """The lookup key of a `prime-universe` store, `(name, fractions, hash, plain, seen)`, with its hash taken once.
 
@@ -1025,7 +1031,7 @@ class CostMirror:
         self._clip_classes = (laws.PLANAR_POLYGONS_V1, laws.QUAD_STRIPS_V1, outcomes, refusal)
         self._clip_bound = True
 
-    def clip_geometry(self, plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
+    def clip_geometry(self, plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
         """`materialize.clip.clip_geometry(plane, budget, ...)`, whole, with its exact side effects (the compute `clip_memo.run_clip` memoizes).
 
         The plane's triangles are converted once per session (kept by the identity of `plane.triangles`); per call the arguments are
@@ -1049,6 +1055,7 @@ class CostMirror:
 
         `inert` is the chain station plan's set of face pairs (`frozenset[frozenset[str]]`, only read by a clip by faces): the extension
         reads it in the iteration order of the set the caller passed, which is the order the oracle's `_plan_groups` walks it in.
+        `chord` is the request's chord budget (`Fraction`, CHORD_BUDGET_FROM_OFFSET_V1), `None` for the reference law.
         """
 
         pin.require("clip")
@@ -1067,7 +1074,7 @@ class CostMirror:
         called = perf_counter_ns()
         try:
             result, status, detail, counts, articles, bits, native = self._session.clip_geometry(
-                plane.triangles, points, cycles, polygons, code, seam, fans, flows, bool(by_faces), inert,
+                plane.triangles, points, cycles, polygons, code, seam, fans, flows, bool(by_faces), inert, chord_pair(chord),
                 None if sync is UNCHANGED_SYNC else codec.encode_value(sync), state, normals, real,
             )
         except BaseException:

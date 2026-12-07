@@ -166,8 +166,9 @@ def _within(plane, points, budget) -> bool:
 class StationFacts:
     """Грани вокруг вершин снапшота и решения по ним; один экземпляр на снапшот и на дверь, состояния вне снапшота нет."""
 
-    def __init__(self, snapshot) -> None:
-        self.budget = flatness_budget()
+    def __init__(self, snapshot, budget: Fraction | None = None) -> None:
+        #: Допуск закона, метры: у материализации запроса со своим смещением — его (`clip_cells.chord_budget`), иначе опорный `flatness_budget()`.
+        self.budget = flatness_budget() if budget is None else budget
         full = snapshot.surface_ir.payload_mode is SurfacePayloadMode.FULL_HOST_SURFACE
         self.position: dict = {}
         for item in snapshot.source_vertices:
@@ -465,14 +466,18 @@ def _joint_arms(chain, other, vertex, ends) -> tuple | None:
     return (near_first, chain.kind), (near_second, other.kind)
 
 
-def chain_station_plans(snapshot, patch_domain_id, facts: StationFacts | None = None) -> frozenset:
+def chain_station_plans(snapshot, patch_domain_id, facts: StationFacts | None = None, budget: Fraction | None = None) -> frozenset:
     """Планы станций всех цепей домена: по записи на цепь с вершинами-кандидатами (внутренние вершины куска и стыки кусков).
 
     Цепь домена — цепь, у которой есть вход (`ChainUse`) в домене, выделена она запросом или нет: стена домена делит вершины с
     соседом так же, как источник. Стык — вершина, где кончаются ровно два куска, оба входят в домен.
+
+    `budget` — допуск запроса (CHORD_BUDGET_FROM_OFFSET_V1; `None` — опорный `flatness_budget()`, его судит компиляция); план записывает допуск, под
+    которым посчитан (у переданных `facts` — их допуск).
     """
 
-    facts = StationFacts(snapshot) if facts is None else facts
+    facts = StationFacts(snapshot, budget) if facts is None else facts
+    record = ExactRatioV1(facts.budget.numerator, facts.budget.denominator)
     in_domain = {item.physical_chain_id for item in snapshot.chain_uses if item.patch_domain_id == patch_domain_id}
     chains = sorted(
         (item for item in snapshot.physical_chains if item.physical_chain_id in in_domain),
@@ -517,7 +522,7 @@ def chain_station_plans(snapshot, patch_domain_id, facts: StationFacts | None = 
             ChainStationPlanV1(
                 LAW,
                 chain_id,
-                budget_record(),
+                record,
                 tuple(
                     ChainStationV1(
                         vertices[ordinal],

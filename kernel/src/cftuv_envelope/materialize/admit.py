@@ -32,10 +32,12 @@ from enum import Enum
 from fractions import Fraction
 
 from ..contracts.metric import (
+    ExactRationalV1,
     ExactSourcePlaneCertificateV1,
     NearPlanarLiftLawV1,
     NearPlanarProjectionCertificateV1,
     RationalAffinePlanarMetricV2,
+    decal_offset_is_lawful,
     is_unfolded_certificate,
 )
 from .._stretch import stretch_refusal_text, stretch_violations
@@ -122,6 +124,10 @@ class MaterializationOutcome(str, Enum):
     # источника, в котором кусок обязан лежать (доказательство каждого выпущенного куска точным
     # знаком трёх рёбер не сошлось). Это не молчаливый разрез, а отказ с числами.
     CLIP_PIECE_LEFT_ITS_TRIANGLE = "CLIP_PIECE_LEFT_ITS_TRIANGLE"
+    # Смещение декали переданного запроса вне (0, 1/2] м (CHORD_BUDGET_FROM_OFFSET_V1): бюджет хорды из
+    # него не строится. Компиляция судит то же поле (`decal_offset_issues`), а смещение материализации
+    # подставляется хостом после неё, поэтому допуск судит его заново.
+    DECAL_OFFSET_OUT_OF_RANGE = "DECAL_OFFSET_OUT_OF_RANGE"
 
 
 class PlanarityKind(str, Enum):
@@ -149,13 +155,17 @@ class AdmissionV1:
 #: подготовки хоста их не содержит). Всё остальное обязано совпасть с запросом,
 #: по которому подготовка скомпилирована: ключ исполнения батча —
 #: `(DecalRequestId, PatchDomainId)`, и чужой запрос дал бы батч с чужим ключом.
+#: Смещение декали (`decal_offset`, CHORD_BUDGET_FROM_OFFSET_V1) — тоже закон
+#: выхода: компиляция держит эталонный бюджет хорды, а материализация считает
+#: бюджет от смещения переданного запроса.
 OUTPUT_POLICY_FIELDS = frozenset(
-    {"requested_alpha", "uv_policy_id", "material_policy_id"}
+    {"requested_alpha", "uv_policy_id", "material_policy_id", "decal_offset"}
 )
 
 
-def materialization_request(prepared, *, uv_policy_id):
-    """Скомпилированный запрос подготовки, в котором заменён ТОЛЬКО закон UV.
+def materialization_request(prepared, *, uv_policy_id, decal_offset=None):
+    """Скомпилированный запрос подготовки, в котором заменены ТОЛЬКО законы выхода:
+    закон UV и (если передано) смещение декали — `Fraction`, `ExactRationalV1` либо текст `"p/q"`.
 
     Закон UV — явный параметр материализации: личность запроса (`DecalRequestId`
     и всё, что влияет на план) остаётся ровно той, с которой подготовка
@@ -168,9 +178,12 @@ def materialization_request(prepared, *, uv_policy_id):
     compiled = getattr(getattr(prepared, "compilation", None), "decal_request", None)
     if compiled is None:
         raise ValueError("the preparation carries no compiled DecalRequestV1")
-    return replace(
-        compiled, uv_policy_id=PolicyId(getattr(uv_policy_id, "value", uv_policy_id))
-    )
+    changes = {"uv_policy_id": PolicyId(getattr(uv_policy_id, "value", uv_policy_id))}
+    if decal_offset is not None:
+        # текст хоста (`"p/q"`, CHORD_BUDGET_FROM_OFFSET_V1) читается точной дробью
+        value = Fraction(decal_offset) if isinstance(decal_offset, str) else decal_offset
+        changes["decal_offset"] = ExactRationalV1(value.numerator, value.denominator)
+    return replace(compiled, **changes)
 
 
 def _shown(value) -> str:
@@ -241,6 +254,14 @@ def admit_domain(
     if mismatch:
         return AdmissionV1(
             MaterializationOutcome.REQUEST_DOES_NOT_MATCH_PREPARATION, mismatch
+        )
+    offset = getattr(request, "decal_offset", None)
+    if offset is not None and not decal_offset_is_lawful(
+        Fraction(offset.numerator, offset.denominator)
+    ):
+        return AdmissionV1(
+            MaterializationOutcome.DECAL_OFFSET_OUT_OF_RANGE,
+            f"decal_offset {offset.numerator}/{offset.denominator} m outside (0, 1/2] m",
         )
     context = getattr(prepared, "context", None)
     frame = getattr(context, "frame", None)

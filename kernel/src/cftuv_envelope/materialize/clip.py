@@ -1571,6 +1571,8 @@ def clip_policy() -> tuple:
         ("node_edge_snap_cells", clip_snap.NODE_EDGE_SNAP_CELLS),
         ("chord_budget", CLIP_DIAGONAL_CHORD_BUDGET),
         ("chord_budget_cells", clip_cells.CLIP_DIAGONAL_CHORD_BUDGET),
+        # CHORD_BUDGET_FROM_OFFSET_V1: допуск запроса = смещение x доля; сам допуск запроса входит в ключ входом `chord`, когда он не опорный
+        ("chord_fraction", clip_cells.CLIP_DIAGONAL_CHORD_FRACTION),
         (
             "enclosure_bits",
             (lift.ENCLOSURE_BITS, lift_surface.ENCLOSURE_BITS, clip_cells.ENCLOSURE_BITS, clip_snap.ENCLOSURE_BITS),

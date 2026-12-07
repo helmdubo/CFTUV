@@ -99,11 +99,12 @@ def developable_domain(parts, route_names, *, alpha="0.2", developable_stretch_b
     return snapshot, request
 
 
-def materialize_developable(parts, route_names, *, alpha="0.2", **kwargs):
+def materialize_developable(parts, route_names, *, alpha="0.2", decal_offset=None, **kwargs):
     """`(MaterializationV1, подготовка)` домена-развёртки продуктовым путём ядра.
 
     `kwargs` — остальные именованные параметры `materialize_domain` (закон топологии, закон
-    укладки `near_planar_lift_law`, по умолчанию `SOURCE_TRIANGLES_V1`).
+    укладки `near_planar_lift_law`, по умолчанию `SOURCE_TRIANGLES_V1`). `decal_offset` —
+    смещение декали запроса материализации (`Fraction`, CHORD_BUDGET_FROM_OFFSET_V1; `None` — опорное).
     """
 
     from materialize_factories import prepare_and_cover
@@ -117,7 +118,7 @@ def materialize_developable(parts, route_names, *, alpha="0.2", **kwargs):
     result = materialize_domain(
         prepared,
         coverage,
-        request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1"),
+        request=materialization_request(prepared, uv_policy_id="UV_DIRECT_STRIP_V1", decal_offset=decal_offset),
         **kwargs,
     )
     return result, prepared
