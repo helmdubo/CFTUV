@@ -81,6 +81,28 @@ def test_no_property_of_the_union_depends_on_the_weights_table(tmp_path):
             assert shards.problems(found, shards.assign(found, 2.0, weights, total)) == []
 
 
+def test_an_excluded_pattern_is_not_the_suite_and_every_other_file_still_is(tmp_path, capsys):
+    """The host-with-wheel job splits `tests/` without the files another job runs (`test_native_*.py`) and without `blender/`: excluded files are outside the
+    suite (never reported lost), every other file is in exactly one shard, and an exclusion that leaves nothing is the vacuous suite, a named failure."""
+
+    root = tmp_path / "tests"
+    (root / "blender").mkdir(parents=True)
+    for name in ("test_a.py", "test_b.py", "test_native_x.py", "test_native_y.py", "blender/test_c.py", "blender/test_native_z.py"):
+        (root / name).write_text("", encoding="utf-8")
+    assert shards.discover(root) == ["blender/test_c.py", "blender/test_native_z.py", "test_a.py", "test_b.py", "test_native_x.py", "test_native_y.py"]
+    assert shards.discover(root, exclude=("test_native_*.py", "blender/*")) == ["test_a.py", "test_b.py"]
+    assert shards.discover(root, exclude=("TEST_A.py",)) == shards.discover(root), "case-sensitive on every platform: the shards do not depend on the runner's OS"
+    arguments = ["--root", str(root), "--exclude", "test_native_*.py", "--exclude", "blender/*"]
+    assert shards.main(["check", *arguments, "--shards", "2"]) == 0
+    assert "(2 files in 2 shards)" in capsys.readouterr().out
+    printed: list[str] = []
+    for index in (1, 2):
+        assert shards.main(["list", *arguments, "--shard", f"{index}/2"]) == 0
+        printed += capsys.readouterr().out.split()
+    assert sorted(Path(item).name for item in printed) == ["test_a.py", "test_b.py"]
+    assert shards.main(["check", "--root", str(root), "--exclude", "*", "--shards", "1"]) == 1, "an exclusion that leaves nothing is not a passing suite"
+
+
 def test_the_problems_are_named():
     files = ["test_a.py", "test_b.py"]
     assert any("empty" in text for text in shards.problems(files, [["test_a.py", "test_b.py"], []]))
