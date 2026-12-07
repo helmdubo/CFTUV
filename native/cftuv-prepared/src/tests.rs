@@ -366,6 +366,168 @@ fn a_bad_payload_under_a_good_checksum_is_malformed() {
     assert!(matches!(&refusal, Refusal::SectionMalformed(SectionTag::Frame, why) if why.contains("NotInLowestTerms")), "{refusal}");
 }
 
+/// A section of `tag` whose raw payload is `raw` (stored as an LZ4 block when `lz4`) under a good checksum.
+fn section(tag: SectionTag, raw: &[u8], lz4: bool) -> (u16, u16, Vec<u8>, u32, u64) {
+    let flags = u16::from(tag.required()) | if lz4 { 2 } else { 0 };
+    let stored = if lz4 { lz4_flex::block::compress(raw) } else { raw.to_vec() };
+    (tag as u16, flags, stored, raw.len() as u32, twox_hash::XxHash64::oneshot(0, raw))
+}
+
+/// The sample wire with the section of `tag` replaced, under good section and table checksums.
+fn with_section(tag: SectionTag, raw: &[u8], lz4: bool) -> Vec<u8> {
+    let mut sections = split(&encode(&sample(false)).unwrap());
+    *sections.iter_mut().find(|item| item.0 == tag as u16).unwrap() = section(tag, raw, lz4);
+    join(&sections)
+}
+
+/// Rows built by hand: the LEB128 `uint`s of `head`, then `padding` copies of `fill`.
+fn rows_of(head: &[u64], fill: u8, padding: usize) -> Vec<u8> {
+    let mut out = cftuv_core::codec::Writer::new();
+    head.iter().for_each(|value| out.put_uint(*value));
+    let mut bytes = out.into_bytes();
+    bytes.resize(bytes.len() + padding, fill);
+    bytes
+}
+
+fn malformed_in(wire: &[u8], tag: SectionTag) -> String {
+    match decode(wire) {
+        Err(Refusal::SectionMalformed(at, why)) if at == tag => why,
+        other => panic!("{tag:?}: {other:?}"),
+    }
+}
+
+/// Counts and lengths that are valid LEB128 and lie, under good checksums, near the 16 MiB raw cap of a section: every one is a named
+/// refusal and none reserves what it claims (a REGIONS count of 8 Mi used to ask for 8 Mi * size_of::<Region>() bytes up front).
+#[test]
+fn counts_that_lie_under_good_checksums_are_malformed_not_an_abort() {
+    let padding = 12 * 1024 * 1024;
+    let count = 8 * 1024 * 1024;
+    // an empty string table, then 8 Mi regions of zero bytes: the first region names a string the table does not have
+    let why = malformed_in(&with_section(SectionTag::Regions, &rows_of(&[0, count], 0, padding), true), SectionTag::Regions);
+    assert!(why.contains("outside the table"), "{why}");
+    // a string table claiming 8 Mi strings of 127 bytes in 12 MiB: it runs out after 96 Ki of them
+    let why = malformed_in(&with_section(SectionTag::Frame, &rows_of(&[count], 0x7f, padding), true), SectionTag::Frame);
+    assert!(why.contains("string table"), "{why}");
+    // a string table count past the bytes left
+    let why = malformed_in(&with_section(SectionTag::PlanFacts, &rows_of(&[1 << 40], 0, 16), false), SectionTag::PlanFacts);
+    assert!(why.contains("string table"), "{why}");
+    // program sources one byte longer than the bytes left
+    let raw = rows_of(&[0, 1, padding as u64 + 1], 0, padding);
+    let why = malformed_in(&with_section(SectionTag::CoverageProgram, &raw, true), SectionTag::CoverageProgram);
+    assert!(why.contains("exceeds"), "{why}");
+    // 8 Mi chains (the fourth list of SNAPSHOT_FACTS) in 16 bytes
+    let why = malformed_in(&with_section(SectionTag::SnapshotFacts, &rows_of(&[0, 0, 0, 0, count], 0, 16), false), SectionTag::SnapshotFacts);
+    assert!(why.contains("exceeds"), "{why}");
+    // one region whose partition has one face of 8 Mi points, the first point a square-root sum of 8 Mi terms: both counts fit in what
+    // remains, so only the terms read can refuse them (the first radicand is negative)
+    let mut rows = cftuv_core::codec::Writer::new();
+    // regions 1 | region_id .. face_spec_ids (11 rows) | partition yes | outcome | faces 1 | owner key 0 | source start, end | points | terms
+    for value in [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, count, count] {
+        rows.put_uint(value);
+    }
+    let mut raw = rows_of(&[1, 1], b'x', 1);
+    raw.extend_from_slice(&rows.into_bytes());
+    raw.resize(raw.len() + padding, 0x09);
+    let why = malformed_in(&with_section(SectionTag::Regions, &raw, true), SectionTag::Regions);
+    assert!(why.contains("sqrt sum") && why.contains("NegativeRadicand"), "{why}");
+}
+
+/// One long string named again and again: the strings of one section expand to at most `MAX_TEXT_OUT` bytes.
+#[test]
+fn a_long_string_named_again_and_again_is_malformed_not_an_abort() {
+    let long = 1024 * 1024;
+    let mut raw = rows_of(&[1, long as u64], b'x', long);
+    let times = crate::rows::MAX_TEXT_OUT / long + 1;
+    raw.extend_from_slice(&rows_of(&[0, 0], 0, 0));
+    raw.extend_from_slice(&rows_of(&[times as u64], 0, times));
+    raw.extend_from_slice(&rows_of(&[0, 0, 0], 0, 0));
+    let why = malformed_in(&with_section(SectionTag::PlanFacts, &raw, true), SectionTag::PlanFacts);
+    assert!(why.contains("expand past"), "{why}");
+    // the same rows naming it fewer times decode
+    let mut fewer = rows_of(&[1, long as u64], b'x', long);
+    fewer.extend_from_slice(&rows_of(&[0, 0, 3, 0, 0, 0, 0, 0, 0], 0, 0));
+    let back = decode(&with_section(SectionTag::PlanFacts, &fewer, true)).unwrap();
+    assert_eq!(back.plan.free_vertices, vec!["x".repeat(long); 3]);
+}
+
+/// The raw caps hold before anything is allocated: one section past 16 MiB, or the sections together past 32 MiB, are TOO_LARGE.
+#[test]
+fn raw_lengths_past_the_caps_are_too_large_before_anything_is_allocated() {
+    let mut sections = split(&encode(&sample(false)).unwrap());
+    let frame = sections.iter_mut().find(|item| item.0 == SectionTag::Frame as u16).unwrap();
+    frame.3 = 16 * 1024 * 1024 + 1;
+    assert_eq!(decode(&join(&sections)).unwrap_err(), Refusal::TooLarge("FRAME"));
+    // three sections of 15 MiB each claim 45 MiB together: refused before the first LZ4 block is even looked at
+    let mut sections = split(&encode(&sample(false)).unwrap());
+    for item in sections.iter_mut().take(3) {
+        item.1 |= 2;
+        item.3 = 15 * 1024 * 1024;
+    }
+    assert_eq!(decode(&join(&sections)).unwrap_err(), Refusal::TooLarge("the raw sections together"));
+}
+
+/// An LZ4 block under a raw length it does not decompress to is SECTION_CORRUPT (and a raw length no block of that length can hold is
+/// refused before the buffer is allocated).
+#[test]
+fn an_lz4_block_under_a_wrong_raw_length_is_corrupt() {
+    let sections = split(&encode(&sample(true)).unwrap());
+    let index = sections.iter().position(|item| item.1 & 2 != 0).expect("the sample has a compressed section");
+    let tag = SectionTag::from_u16(sections[index].0).unwrap();
+    let stored = sections[index].2.len() as u32;
+    for raw_length in [sections[index].3 - 1, sections[index].3 + 1, 0, stored * 255 + 65, 16 * 1024 * 1024] {
+        let mut spoiled = sections.clone();
+        spoiled[index].3 = raw_length;
+        let refusal = decode(&join(&spoiled)).unwrap_err();
+        assert!(matches!(refusal, Refusal::SectionCorrupt(at, _) if at == tag), "{raw_length}: {refusal}");
+    }
+}
+
+/// A flipped section header byte is TABLE_CORRUPT: the table is proven before a raw length is believed.
+#[test]
+fn a_flipped_raw_length_is_table_corrupt_before_it_is_believed() {
+    let wire = encode(&sample(true)).unwrap();
+    let mut at = 24;
+    for (_, _, payload, _, _) in split(&wire) {
+        // the raw length (low and high byte), the LZ4 flag and the checksum; a flipped STORED length moves the walk itself and ends in
+        // TRUNCATED or TABLE_CORRUPT (every_flipped_byte_is_a_named_refusal_or_the_same_value)
+        for (byte, mask) in [(8, 0x01u8), (11, 0x7f), (2, 0x02), (12, 0x80)] {
+            let mut spoiled = wire.clone();
+            spoiled[at + byte] ^= mask;
+            assert_eq!(decode(&spoiled).unwrap_err(), Refusal::TableCorrupt, "header at {at}, byte {byte}");
+        }
+        at += 20 + payload.len();
+    }
+}
+
+#[test]
+fn the_other_variants_round_trip() {
+    let mut variants = Vec::new();
+    for operand in [TopologyOperand::Sources, TopologyOperand::Geometry, TopologyOperand::Supports] {
+        let mut value = sample(false);
+        value.program.operand = operand;
+        value.program.geometry = None;
+        value.program.supports = Some(b"{\"supports\":[]}".to_vec());
+        variants.push(value);
+    }
+    let mut value = sample(false);
+    value.identity.budget = None;
+    value.frame.plane_normal = None;
+    value.frame.source_normal = None;
+    value.frame.lattice_scale = None;
+    value.plan.laws.extend([
+        ("int".to_string(), Law::Value(Value::Int(IBig::from(-7)))),
+        ("bool".to_string(), Law::Value(Value::Bool(true))),
+        ("float".to_string(), Law::Value(Value::Float(0.25))),
+    ]);
+    variants.push(value);
+    let mut value = sample(true);
+    value.identity.budget.as_mut().unwrap().cap = None;
+    variants.push(value);
+    for value in variants {
+        assert_eq!(decode(&encode(&value).unwrap()).unwrap(), value);
+    }
+}
+
 #[test]
 fn a_program_whose_sources_were_refused_is_a_named_replay_refusal() {
     let mut program = sample(false).program;

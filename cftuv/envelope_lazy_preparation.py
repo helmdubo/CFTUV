@@ -35,7 +35,7 @@ class LazyPreparationV1:
         #: `band_facts_of(снапшот подготовки)`, снятые воркером; `None` - воркер их не прислал (потребитель разворачивает подготовку).
         self.facts = facts
         #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без Python и без GIL;
-        #: `None` - воркер его не написал (причина названа в `envelope_prepared_wire.WIRE_OUTCOMES` воркера), пикл остаётся запасным путём.
+        #: `None` - воркер его не написал (причину родитель считает по имени, `record_wire_outcomes`), пикл остаётся запасным путём.
         self.wire = wire
         self.live = None
         #: Ключ кэша подготовок сессии, под которым лежит ручка (ставит контроллер); разворот заменяет значение под ним.

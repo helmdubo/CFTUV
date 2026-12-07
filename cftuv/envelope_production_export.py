@@ -596,8 +596,11 @@ def settle_dispatch(run: _RunInputsV1, ready, cold, domain_pool, tasks, pooled, 
         else:
             done[item.domain_id] = result
     if domain_pool is not None:
+        from .envelope_prepared_wire import record_wire_outcomes  # исход провода PREPARED_DOMAIN_WIRE_V1 каждого холодного ответа - счётчик нажатия по имени
+
         _record_pool_counters(run.profile, pooled, failure, dispatched, fallbacks, dispatched, accumulate=True)  # POOL_COUNTERS_PER_PRESS_V1
         _record_transfer_counters(run.profile, getattr(pooled, "stats", None))
+        record_wire_outcomes(run.profile, () if pooled is None or failure else pooled.results.values())
     _record_cold_inputs(run, cold)
     return done, refused
 

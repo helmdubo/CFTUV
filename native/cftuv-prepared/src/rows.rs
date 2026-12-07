@@ -125,8 +125,16 @@ impl RowWriter {
 pub(crate) struct RowReader<'a> {
     body: Reader<'a>,
     table: Vec<String>,
-    remaining: usize,
+    text_left: usize,
 }
+
+/// The most items a reader reserves ahead of reading them: a count is a claim, the items read are the proof (a count that lies under good
+/// checksums must end in a named refusal, not in an allocation of `count * size_of::<T>()`).
+pub(crate) const RESERVE_AHEAD: usize = 64;
+/// The most string bytes the rows of one section expand to. An index takes one byte and names a string of any length, so without a bound a
+/// payload under a good checksum could ask for its longest string a million times; with it every decoded value stays within a constant
+/// factor of the raw caps of the container.
+pub(crate) const MAX_TEXT_OUT: usize = 64 * 1024 * 1024;
 
 fn named<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> Read<T> {
     result.map_err(|error| format!("{what}: {error}"))
@@ -136,27 +144,36 @@ impl<'a> RowReader<'a> {
     pub fn new(bytes: &'a [u8]) -> Read<RowReader<'a>> {
         let mut body = Reader::new(bytes, true);
         let count = named(body.get_uint(), "string table")?;
-        if count > bytes.len() as u64 {
-            return Err("string table: more strings than bytes".to_string());
+        if count > body.remaining() as u64 {
+            return Err(format!("string table: {count} strings in {} bytes", body.remaining()));
         }
-        let mut table = Vec::with_capacity(count as usize);
+        let mut table = Vec::with_capacity((count as usize).min(RESERVE_AHEAD));
         for _ in 0..count {
             let length = named(body.get_uint(), "string table")?;
             let raw = named(body.take(usize::try_from(length).map_err(|_| "string table: length".to_string())?), "string table")?;
             table.push(named(std::str::from_utf8(raw), "string table")?.to_string());
         }
-        Ok(RowReader { body, table, remaining: bytes.len() })
+        Ok(RowReader { body, table, text_left: MAX_TEXT_OUT })
+    }
+
+    /// The string at `index` of the table, counted against [`MAX_TEXT_OUT`].
+    fn text(&mut self, index: u64) -> Read<String> {
+        let text = self.table.get(usize::try_from(index).unwrap_or(usize::MAX)).ok_or_else(|| format!("string index {index} outside the table"))?;
+        self.text_left = self.text_left.checked_sub(text.len()).ok_or_else(|| format!("the strings of the rows expand past {MAX_TEXT_OUT} bytes"))?;
+        Ok(text.clone())
     }
 
     pub fn uint(&mut self) -> Read<u64> {
         named(self.body.get_uint(), "uint")
     }
 
-    /// A count of items each at least one byte long: a corrupt count cannot ask for more items than bytes remain.
+    /// A count of items each at least one byte long: a corrupt count cannot ask for more items than bytes REMAIN (not than the payload
+    /// holds: the bound tightens as the rows are read).
     pub fn count(&mut self) -> Read<usize> {
         let value = self.uint()?;
-        if value > self.remaining as u64 {
-            return Err(format!("count {value} exceeds the payload"));
+        let remaining = self.body.remaining();
+        if value > remaining as u64 {
+            return Err(format!("count {value} exceeds the {remaining} bytes left"));
         }
         Ok(value as usize)
     }
@@ -186,13 +203,13 @@ impl<'a> RowReader<'a> {
 
     pub fn str(&mut self) -> Read<String> {
         let index = self.uint()?;
-        self.table.get(index as usize).cloned().ok_or_else(|| format!("string index {index} outside the table"))
+        self.text(index)
     }
 
     pub fn opt_str(&mut self) -> Read<Option<String>> {
         match self.uint()? {
             0 => Ok(None),
-            index => self.table.get(index as usize - 1).cloned().map(Some).ok_or_else(|| format!("string index {} outside the table", index - 1)),
+            index => self.text(index - 1).map(Some),
         }
     }
 

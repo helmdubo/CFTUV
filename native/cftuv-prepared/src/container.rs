@@ -9,7 +9,8 @@
 //!
 //! The encoder writes the sections in tag order and nothing after the last one. The decoder takes them in any order, refuses a duplicate,
 //! skips an unknown OPTIONAL tag (a later minor addition) and refuses an unknown REQUIRED one; every refusal is named ([`Refusal`]). The
-//! table checksum covers what the payload checksums cannot: a flipped tag must not turn a known optional section into a skipped one.
+//! table checksum covers what the payload checksums cannot: a flipped tag must not turn a known optional section into a skipped one. It is
+//! proven FIRST, before any payload is allocated or decompressed; then the raw lengths are capped per section and in total.
 
 use std::hash::Hasher;
 
@@ -26,8 +27,12 @@ const SECTION_HEADER: usize = 20;
 const FLAG_REQUIRED: u16 = 1;
 const FLAG_LZ4: u16 = 2;
 const KNOWN_FLAGS: u16 = FLAG_REQUIRED | FLAG_LZ4;
-/// No section decompresses past this (a corrupt raw length must not allocate gigabytes).
-const MAX_RAW: u32 = 256 * 1024 * 1024;
+/// No section decompresses past this, and no wire past [`MAX_TOTAL_RAW`] (a lying raw length must not allocate gigabytes). The largest wire of
+/// the field corpora (cover008, with RECOVERY) is about 1 MiB raw: the caps leave a wide margin and still bound what a wire can claim.
+const MAX_RAW: u32 = 16 * 1024 * 1024;
+const MAX_TOTAL_RAW: u64 = 32 * 1024 * 1024;
+/// An LZ4 block cannot expand one stored byte to more than 255 raw bytes (plus a short tail).
+const LZ4_MAX_RATIO: usize = 255;
 /// Sections at least this long are compressed when that saves at least an eighth.
 const COMPRESS_FROM: usize = 1024;
 
@@ -217,6 +222,9 @@ fn raw_payload(tag: SectionTag, flags: u16, stored: &[u8], raw_length: u32, chec
         if stored.len() > lz4_flex::block::get_maximum_output_size(size) {
             return Err(Refusal::SectionCorrupt(tag, "the LZ4 block is longer than its raw length allows"));
         }
+        if size > stored.len().saturating_mul(LZ4_MAX_RATIO).saturating_add(64) {
+            return Err(Refusal::SectionCorrupt(tag, "the raw length is more than an LZ4 block of this length can hold"));
+        }
         let mut raw = vec![0; size];
         if lz4_flex::block::decompress_into(stored, &mut raw).ok() != Some(size) {
             return Err(Refusal::SectionCorrupt(tag, "the LZ4 block does not decompress to its raw length"));
@@ -250,8 +258,11 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
     }
     let count = cursor.u32("header")?;
     let table_checksum = cursor.u64("header")?;
+    // First pass: walk the section headers and prove the table BEFORE anything is allocated or decompressed for a section (a flipped
+    // header byte is TABLE_CORRUPT, not a 256 MiB allocation followed by a refusal). Every section takes at least 20 bytes of the input,
+    // so the list grows with the bytes walked, not with the claimed count.
     let mut table = XxHash64::with_seed(0);
-    let mut found: [Option<Vec<u8>>; 7] = Default::default();
+    let mut walked = Vec::new();
     for _ in 0..count {
         let header = cursor.take(SECTION_HEADER, "section header")?;
         table.write(header);
@@ -262,6 +273,18 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         let raw_length = fields.u32("section header")?;
         let checksum = fields.u64("section header")?;
         let stored = cursor.take(stored_length as usize, "section payload")?;
+        walked.push((tag, flags, stored, raw_length, checksum));
+    }
+    if table.finish() != table_checksum {
+        return Err(Refusal::TableCorrupt);
+    }
+    if cursor.at != bytes.len() {
+        return Err(Refusal::TrailingBytes(bytes.len() - cursor.at));
+    }
+    // Second pass: the sections the table vouches for (flags, tags, duplicates) and the total raw cap, all before the first decompression.
+    let mut vouched: [Option<(u16, &[u8], u32, u64)>; 7] = Default::default();
+    let mut total_raw = 0u64;
+    for (tag, flags, stored, raw_length, checksum) in walked {
         if flags & !KNOWN_FLAGS != 0 {
             return Err(Refusal::FlagsUnsupported(flags));
         }
@@ -274,17 +297,22 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         if (flags & FLAG_REQUIRED != 0) != known.required() {
             return Err(Refusal::FlagsUnsupported(flags));
         }
-        let slot = &mut found[known as usize - 1];
+        let slot = &mut vouched[known as usize - 1];
         if slot.is_some() {
             return Err(Refusal::SectionDuplicate(tag));
         }
-        *slot = Some(raw_payload(known, flags, stored, raw_length, checksum)?);
+        total_raw += u64::from(raw_length);
+        *slot = Some((flags, stored, raw_length, checksum));
     }
-    if table.finish() != table_checksum {
-        return Err(Refusal::TableCorrupt);
+    if total_raw > MAX_TOTAL_RAW {
+        return Err(Refusal::TooLarge("the raw sections together"));
     }
-    if cursor.at != bytes.len() {
-        return Err(Refusal::TrailingBytes(bytes.len() - cursor.at));
+    // Third pass: each section decompressed (within its own cap) and checked against its checksum, in tag order.
+    let mut found: [Option<Vec<u8>>; 7] = Default::default();
+    for known in SectionTag::ALL {
+        if let Some((flags, stored, raw_length, checksum)) = vouched[known as usize - 1] {
+            found[known as usize - 1] = Some(raw_payload(known, flags, stored, raw_length, checksum)?);
+        }
     }
     let mut take = |tag: SectionTag| found[tag as usize - 1].take().ok_or(Refusal::SectionMissing(tag));
     let identity = take(SectionTag::Identity)?;

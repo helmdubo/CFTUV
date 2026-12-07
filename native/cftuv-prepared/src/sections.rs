@@ -1,6 +1,6 @@
 //! The payload of every section, as rows ([`crate::rows`]). One writer and one reader per section, field by field in declaration order.
 
-use crate::rows::{Read, RowReader, RowWriter};
+use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 use crate::{
     BoundaryLoop, Chain, ChainUse, CoverageProgram, Face, Frame, Identity, Law, Line, MiterCorner, Partition, PlanFacts, Recovery,
     Region, SnapshotFacts, SourceFace, TopologyOperand, WorkBudget,
@@ -22,7 +22,7 @@ fn read<T>(bytes: &[u8], body: impl FnOnce(&mut RowReader<'_>) -> Read<T>) -> Re
 
 fn many<T>(input: &mut RowReader<'_>, mut item: impl FnMut(&mut RowReader<'_>) -> Read<T>) -> Read<Vec<T>> {
     let count = input.count()?;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count.min(RESERVE_AHEAD));
     for _ in 0..count {
         out.push(item(input)?);
     }

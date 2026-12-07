@@ -13,11 +13,18 @@
 //! * [`SnapshotFacts`]: the snapshot facts the tick reads (vertices with host positions, edges, source faces, chains, uses, loops);
 //! * [`Recovery`] (optional): the canonical snapshot and request bytes, the recipe the Python reference re-prepares from.
 //!
-//! Not on the wire: the skeleton, the bridge report, the work budget, and the plan memo (step certificates, coverage templates, priced
-//! station entries, the clip memo): those are caches of pure functions of this data and the width, rebuilt by the first tick.
+//! Not on the wire: the skeleton, the bridge report, and the plan memo (step certificates, coverage templates, priced station entries,
+//! the clip memo): those are caches of pure functions of this data and the width, rebuilt by the first tick. The PREPARE work budget IS on
+//! the wire ([`Identity::budget`]): coverage forks it.
 //!
 //! A wire that is truncated, of another version, missing a required section, corrupt or malformed is a named [`Refusal`], never a partial
-//! value (AGENTS rule 4: no silent disappearance).
+//! value (AGENTS rule 4: no silent disappearance). The table checksum is proven before any section is decompressed; counts are bounded by
+//! the bytes left, and the raw sections by a per-section and a total cap. The other names a reader meets are outside the container:
+//! `PREPARED_WIRE_PROGRAM_REFUSED` ([`CoverageProgram::replay`]) and `PREPARED_WIRE_LAW_UNSUPPORTED` (the Python rows of a [`Law::Value`]
+//! that is not None/bool/int/fraction/float, `cftuv-python`).
+//!
+//! [`decode`] checks STRUCTURE only. It does not validate semantics: the length of `orders`, `face_spec_ids` against the face count, the
+//! outcome and enum strings and the ids are read as written; their consumer checks them (and names what it refuses).
 
 mod container;
 mod program;

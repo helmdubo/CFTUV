@@ -26,7 +26,7 @@ def _ratio(value):
 
 def _declarations(snapshot):
     result = {}
-    for sector in snapshot.angular_owner_sectors:
+    for sector in sorted(snapshot.angular_owner_sectors, key=lambda item: item.owner_sector_id.value):
         for side in (sector.incoming_support_ref, sector.outgoing_support_ref):
             payload = side.direction_payload
             if not isinstance(payload, (CertifiedPlanarSupportDirectionV1, CertifiedAffineSupportDirectionV2)):
@@ -40,7 +40,7 @@ def _declarations(snapshot):
 def _chart_ends(context):
     result = []
     if context._ring_cut() is not None:
-        for edge in context.snapshot.surface_ir.source_edges:
+        for edge in sorted(context.snapshot.surface_ir.source_edges, key=lambda item: item.edge_id.value):
             for start, end in ((edge.vertex_a_id, edge.vertex_b_id), (edge.vertex_b_id, edge.vertex_a_id)):
                 a, b = context.chart_ends_of(start, end)
                 if (a, b) != (start, end):
@@ -57,7 +57,7 @@ def _facts(context):
         "metric_id": context.frame.reference_metric_id.value,
         "edges": {e.edge_id.value: [e.vertex_a_id.value, e.vertex_b_id.value] for e in surface.source_edges},
         "faces": [{"id": f.face_id.value, "patch": f.patch_id.value, "edges": [e.value for e in f.edge_cycle],
-                   "vertices": [v.value for v in context.chart_cycle_of(f)]} for f in surface.source_faces],
+                   "vertices": [v.value for v in context.chart_cycle_of(f)]} for f in sorted(surface.source_faces, key=lambda item: item.face_id.value)],
         "chart_ends": _chart_ends(context),
         "declarations": _declarations(context.snapshot),
         "density": context._density_bounded(),
@@ -237,7 +237,8 @@ class SupportView:
         density = context._density_bounded()
         owner = self.geometry.support_bindings.get(density)
         if owner is None:
-            facts = json.dumps(_facts(context), separators=(",", ":")).encode()
+            # the snapshot's sets are iterated in id order in `_facts` and the keys sorted here: the same bytes under any `PYTHONHASHSEED`
+            facts = json.dumps(_facts(context), separators=(",", ":"), sort_keys=True).encode()
             owner = _call(self.geometry.receipt, "prepare_supports", facts)
             self.geometry.support_bindings[density] = owner
         return owner

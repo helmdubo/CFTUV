@@ -226,7 +226,8 @@ def build(compilation, frame, lattice):
             for v in frame.exact_source_vertex_coordinates
         },
     }
-    receipt, response = domain_geometry_compute(json.dumps(facts, separators=(",", ":")).encode())
+    # sorted keys: the points are a set, the request is the same bytes under any `PYTHONHASHSEED` (PREPARED_DOMAIN_WIRE_V1)
+    receipt, response = domain_geometry_compute(json.dumps(facts, separators=(",", ":"), sort_keys=True).encode())
     reply = json.loads(response)
     if reply["outcome"] == "REFUSED":
         exceptions = (

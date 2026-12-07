@@ -8,8 +8,11 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
 
-ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина в `WIRE_OUTCOMES` (`PREPARED_WIRE_*`), а не сбой задачи:
-пикл остаётся запасным путём. Порченый провод - названный отказ расширения (`PREPARED_WIRE_*`), а не частичное значение.
+ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
+запасным путём. Причина едет в ответе воркера (`DomainTaskResultV1.prepared_wire_outcome`), и родитель считает исходы нажатия по имени
+(`record_wire_outcomes`: счётчики `PRODUCTION_POOL_PREPARED_WIRE_*`); `WIRE_OUTCOMES` - тот же счёт внутри процесса воркера. Паника кодера
+(`PanicException` pyo3 - `BaseException`) - тоже названная причина (`PREPARED_WIRE_ENCODE_REFUSED`), а не смерть воркера. Порченый провод -
+названный отказ расширения (`PREPARED_WIRE_*`), а не частичное значение.
 
 ДОКАЗАТЕЛЬСТВО ПОЛНОТЫ (`rebuild_at_edge`): подготовка собирается второй раз только из провода - вход (план, контекст, домен) из записанного
 рецепта (`RECOVERY`), регионы и разбиения из `REGIONS`, владелец и опоры повтором `COVERAGE_PROGRAM` в Rust, - и продукт обеих сверяется
@@ -25,10 +28,14 @@ from fractions import Fraction
 
 WIRE_SCHEMA = 1
 
-#: Сколько проводов воркер написал (`"written"`) и почему не написал остальные (имя причины `PREPARED_WIRE_*`), за процесс: не более
+#: Исход воркера, написавшего провод.
+WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
+#: Сколько проводов воркер написал (`WIRE_WRITTEN`) и почему не написал остальные (имя причины `PREPARED_WIRE_*`), за процесс: не более
 #: `WIRE_OUTCOME_NAMES` имён, остальное под `OTHER`.
 WIRE_OUTCOMES: dict = {}
 WIRE_OUTCOME_NAMES = 32
+#: Счётчик нажатия родителя на исход провода: префикс и имя исхода (`PRODUCTION_POOL_PREPARED_WIRE_WRITTEN`, `..._ENCODE_REFUSED`, ...).
+WIRE_OUTCOME_COUNTER_PREFIX = "PRODUCTION_POOL_"
 
 
 class WireRefused(ValueError):
@@ -265,7 +272,8 @@ def wire_of(prepared, *, recovery: bool = False) -> bytes:
 
 
 def cold_preparation_fields(prepared) -> dict:
-    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос и провод; не снялось - `None` и названная причина."""
+    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос, провод и исход провода (`WIRE_WRITTEN` либо имя
+    причины, по которой провода нет). Зовётся вне `try` кадра ответа (`_reply_frame`): отсюда не выходит ничего, кроме прерываний процесса."""
 
     try:
         from .envelope_chart_band import band_facts_of
@@ -273,17 +281,29 @@ def cold_preparation_fields(prepared) -> dict:
         facts = band_facts_of(prepared.context.snapshot)
     except Exception:  # noqa: BLE001 - без фактов родитель разворачивает пикл, когда факты нужны: ответ тот же
         facts = None
+    wire = None
     try:
-        wire = wire_of(prepared)
+        wire, outcome = wire_of(prepared), WIRE_WRITTEN
     except WireRefused as refusal:
-        _note(refusal.name)
-        wire = None
+        outcome = refusal.name
+    except (KeyboardInterrupt, SystemExit, GeneratorExit):
+        raise
     except Exception as exc:  # noqa: BLE001 - провод - ускорение: его сбой - названная причина, а не сбой задачи
-        _note(f"PREPARED_WIRE_FAILED: {type(exc).__name__}")
-        wire = None
-    else:
-        _note("written")
-    return {"prepared_facts": facts, "prepared_wire": wire}
+        outcome = f"PREPARED_WIRE_FAILED: {type(exc).__name__}"
+    except BaseException:  # noqa: BLE001 - паника Rust (`PanicException` pyo3) - `BaseException`: кодер отказал, воркер жив
+        outcome = "PREPARED_WIRE_ENCODE_REFUSED"
+    _note(outcome)
+    return {"prepared_facts": facts, "prepared_wire": wire, "prepared_wire_outcome": outcome}
+
+
+def record_wire_outcomes(profile, replies) -> None:
+    """Родитель: исходы провода ответов прогона пула (`prepared_wire_outcome`, у холодных ответов) - счётчики профиля нажатия по имени исхода
+    (`WIRE_OUTCOME_COUNTER_PREFIX` + имя до `:`). Складываются по вызовам пула за нажатие, как POOL_COUNTERS_PER_PRESS_V1."""
+
+    for reply in replies:
+        outcome = getattr(reply, "prepared_wire_outcome", "")
+        if outcome:
+            profile.add_counter(WIRE_OUTCOME_COUNTER_PREFIX + outcome.split(":", 1)[0], 1)
 
 
 # ---- the completeness proof: the preparation rebuilt from the wire only -------------------------------------------
@@ -397,10 +417,13 @@ def rebuild_at_edge(wire: bytes):
 
 __all__ = (
     "WIRE_OUTCOMES",
+    "WIRE_OUTCOME_COUNTER_PREFIX",
     "WIRE_SCHEMA",
+    "WIRE_WRITTEN",
     "WireRefused",
     "cold_preparation_fields",
     "prepared_rows",
     "rebuild_at_edge",
+    "record_wire_outcomes",
     "wire_of",
 )

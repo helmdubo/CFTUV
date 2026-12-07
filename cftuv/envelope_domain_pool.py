@@ -272,8 +272,9 @@ class DomainTaskResultV1:
     prepared_key: str = ""
     #: `band_facts_of(снапшот подготовки)`, снятые воркером: всё, что родитель читает в подготовке без разворота; `None` - не сняты.
     prepared_facts: tuple | None = None
-    #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без GIL; `None` - не написан.
+    #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без GIL; `None` - не написан, и исход (имя причины) родитель считает.
     prepared_wire: bytes | None = None
+    prepared_wire_outcome: str = ""
     #: `((ключ, размер), ...)` подготовок, которые воркер положил в память, пока считал эту задачу: зеркало родителя повторяет это.
     stored: tuple = ()
     #: Запись экспорта, если он завершился до production (отказ либо ошибка).

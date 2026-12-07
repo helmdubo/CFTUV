@@ -132,7 +132,7 @@ def test_the_worker_writes_the_wire_of_a_native_preparation_and_names_why_not_ot
     from cftuv import envelope_worker_store as store
     from cftuv.envelope_domain_pool import DomainTaskResultV1
     from cftuv.envelope_lazy_preparation import LazyPreparationV1
-    from cftuv.envelope_prepared_wire import WIRE_OUTCOMES, WireRefused, cold_preparation_fields, prepared_rows, wire_of
+    from cftuv.envelope_prepared_wire import WIRE_OUTCOMES, WIRE_WRITTEN, WireRefused, cold_preparation_fields, prepared_rows, wire_of
 
     live = _prepared(*FIXTURES[0])
     reply = DomainTaskResultV1(0, prepared=live, production=_produce(live, "0.25"))
@@ -142,13 +142,93 @@ def test_the_worker_writes_the_wire_of_a_native_preparation_and_names_why_not_ot
     finally:
         store.STORE.clear()
     assert packed.prepared is None and packed.prepared_blob and packed.prepared_wire
+    assert packed.prepared_wire_outcome == WIRE_WRITTEN
     assert _rows(native, packed.prepared_wire) == prepared_rows(live)
     handle = LazyPreparationV1(packed.prepared_blob, packed.prepared_key, packed.prepared_facts, packed.prepared_wire)
     assert handle.wire is packed.prepared_wire  # the parent keeps the bytes; nothing decodes them on the way
 
     reference = _prepared(*FIXTURES[0], backend="PYTHON")
     before = WIRE_OUTCOMES.get("PREPARED_WIRE_NOT_NATIVE", 0)
-    assert cold_preparation_fields(reference)["prepared_wire"] is None
+    fields = cold_preparation_fields(reference)
+    assert fields["prepared_wire"] is None and fields["prepared_wire_outcome"] == "PREPARED_WIRE_NOT_NATIVE"
     assert WIRE_OUTCOMES["PREPARED_WIRE_NOT_NATIVE"] == before + 1
     with pytest.raises(WireRefused, match="PREPARED_WIRE_NOT_NATIVE"):
         wire_of(reference)
+
+
+_WIRE_DIGEST = """
+import hashlib, sys
+from pathlib import Path
+from cftuv.envelope_prepared_wire import wire_of
+from cftuv.envelope_production_task import prepare_for_production_recorded, produce_domain
+from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1
+fixture = Path(sys.argv[1])
+snapshot = AnalysisSnapshotCodecV1.loads((fixture / "analysis_snapshot.json").read_bytes())
+request = DecalRequestCodecV1.loads((fixture / sys.argv[2]).read_bytes())
+prepared = prepare_for_production_recorded(snapshot, request)[0]
+produce_domain(0, prepared.compilation.plan_key.patch_domain_id.value, prepared, "0.25", backend="NATIVE")
+print("WIRE", hashlib.sha256(wire_of(prepared, recovery=True)).hexdigest())
+"""
+
+
+@pytest.mark.parametrize("name,request_name", FIXTURES)
+def test_the_wire_is_the_same_bytes_under_any_hash_seed(name, request_name):
+    """The snapshot's collections are sets: the facts the coverage program is compiled from are sorted at their producers, so the wire of the same
+    preparation is the same bytes in processes with different `PYTHONHASHSEED` (two workers, or a worker and the parent)."""
+
+    _wire_module()
+    import os
+    import subprocess
+    import sys
+
+    digests = {}
+    for seed in ("1", "2"):
+        path = os.pathsep.join(item for item in (str(ROOT / "kernel" / "src"), str(ROOT), os.environ.get("PYTHONPATH", "")) if item)
+        done = subprocess.run(
+            [sys.executable, "-c", _WIRE_DIGEST, str(ROOT / "kernel/fixtures" / name), request_name],
+            env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": path}, capture_output=True, text=True, timeout=600, check=False,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        digests[seed] = [line for line in done.stdout.splitlines() if line.startswith("WIRE ")][-1]
+    assert digests["1"] == digests["2"], digests
+
+
+class PanicException(BaseException):
+    """What pyo3 raises for a Rust panic: a `BaseException`, which `except Exception` lets through."""
+
+
+def test_an_encoder_panic_is_named_in_the_reply_and_counted_by_the_parent(monkeypatch):
+    """Rule 4 across the pipe: the worker names why it wrote no wire (`prepared_wire_outcome`), the answer is still the decal (the pickle path),
+    and the parent's press profile counts the outcome by name. The pool runs in this process: each task is answered through the worker's
+    reply frame (`serve_task`, where `cold_preparation_fields` is called outside the frame's `try`) and read back like the pipe reader does."""
+
+    pytest.importorskip("cftuv_envelope")
+    import io
+
+    from cftuv import envelope_domain_pool as pool_module
+    from cftuv import envelope_prepared_wire as wire_module
+    from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+    from cftuv.envelope_production_export import run_production
+    from envelope_fixture_bundles import quad_row_bundle
+
+    def panicking(prepared, *, recovery=False):
+        raise PanicException("the encoder panicked")
+
+    class _InProcessPool:
+        requested = 2
+
+        def run(self, tasks):
+            frames = {task.task_id: pool_module.serve_task(task) for task in tasks}
+            return pool_module.DomainPoolRunV1({key: pool_module.read_frame(io.BytesIO(frame)) for key, frame in frames.items()}, self.requested)
+
+    monkeypatch.setattr(wire_module, "wire_of", panicking)
+    monkeypatch.setattr(pool_module, "get_domain_pool", lambda workers, external_python="": _InProcessPool())
+    rows = 4
+    run = run_production(
+        EnvelopeDebugSessionController(), quad_row_bundle(rows), frozenset(range(rows)), 0.25,
+        source_object_key="object", source_data_key="mesh", density=None, workers=2,
+    )
+
+    assert len(run.results) == rows and all(item.is_materialized for item in run.results)
+    assert run.counter(wire_module.WIRE_OUTCOME_COUNTER_PREFIX + "PREPARED_WIRE_ENCODE_REFUSED") == rows
+    assert run.counter(wire_module.WIRE_OUTCOME_COUNTER_PREFIX + wire_module.WIRE_WRITTEN) is None

@@ -51,7 +51,7 @@ def _band(certificate):
     if type(certificate) is not DevelopableBandChartCertificateV1:
         return None
     return {
-        "support": _ids(certificate.support_triangle_ids),
+        "support": sorted(_ids(certificate.support_triangle_ids)),
         "sides": [{
             "edge": side.physical_edge_id.value, "start": side.start_vertex_id.value,
             "end": side.end_vertex_id.value, "role": side.role.value, "use_id": _optional_id(side.chain_use_id),
@@ -72,17 +72,17 @@ def _snapshot_facts(context, *, resident_points=False, resident_supports=False):
         "loops": {loop.boundary_loop_id.value: {
             "domain": loop.patch_domain_id.value, "kind": loop.kind.value, "uses": _ids(loop.ordered_chain_use_ids),
         } for loop in snapshot.boundary_loops},
-        "constraints": [_constraint(item) for item in snapshot.boundary_constraints],
-        "triangles": [[t.triangle_id.value, t.source_face_id.value] for t in surface.surface_triangles],
+        "constraints": sorted((_constraint(item) for item in snapshot.boundary_constraints), key=lambda row: row["id"]),
+        "triangles": sorted([t.triangle_id.value, t.source_face_id.value] for t in surface.surface_triangles),
         "band": _band(context.frame.planarity_certificate),
     }
     if not resident_supports:
         facts["edges"] = {e.edge_id.value: [e.vertex_a_id.value, e.vertex_b_id.value] for e in surface.source_edges}
         facts["chains"] = {c.physical_chain_id.value: {
             "vertices": _ids(c.ordered_source_vertex_ids), "edges": _ids(c.ordered_physical_edge_ids),
-            "closed": c.is_closed, "lineage": _ids(c.source_lineage),
+            "closed": c.is_closed, "lineage": sorted(_ids(c.source_lineage)),
         } for c in snapshot.physical_chains}
-        facts["faces"] = [[f.face_id.value, f.patch_id.value] for f in surface.source_faces]
+        facts["faces"] = sorted([f.face_id.value, f.patch_id.value] for f in surface.source_faces)
     if not resident_points:
         facts["points"] = {key.value: point_key(point) for key, point in context.points_by_id.items()}
     return facts
@@ -142,7 +142,8 @@ def build_native_domain(context: GeometryContext) -> SparsePatchDomainGeometryV1
     supports = geometry.support_bindings.get(context._density_bounded()) if resident else None
     facts = _snapshot_facts(context, resident_points=resident, resident_supports=supports is not None)
     owner = supports if supports is not None else geometry.receipt if resident else None
-    payload = domain_topology_compute(json.dumps(facts, separators=(",", ":")).encode("utf-8"), owner)
+    # set-derived lists are sorted in `_snapshot_facts` and the keys here: the same bytes under any `PYTHONHASHSEED` (PREPARED_DOMAIN_WIRE_V1)
+    payload = domain_topology_compute(json.dumps(facts, separators=(",", ":"), sort_keys=True).encode("utf-8"), owner)
     domain_id = context.compilation.plan_key.patch_domain_id
     if not isinstance(payload, bytes):
         outcome, detail, outer_count, region_id = payload.topology_status()
