@@ -1101,10 +1101,11 @@ class CostMirror:
         """`assemble.lift_vertices(points, plane)` on a `BoundSurfaceLiftV1`: `({key: position}, {key: (triangle name, offset normal or None)})`.
 
         `locate` (window, box prefilter, `_inside` with its signs paid on `plane._budget`) and `lift_known` run in Rust (`cftuv_clip::surface`); the
-        counters `locate` moves (`LOCATIONS`, `CANDIDATES`, `PREDICATES`, `ON_EDGE`) go into `plane._tally`, the normal writes into
-        `plane._normal_by_position` in point order, the articles into the plane's budget, `SIGN_COUNTS` and the memory tables as the oracle leaves them.
-        A point in no triangle (the continuation `_nearest`), an exhaustion and every other failure are a refusal of the PORT (`NativePortUnsupported`):
-        nothing is applied and the caller runs the oracle on the same state, which then answers or raises with its own effects.
+        counters `locate` and its continuation `_nearest` move (`LOCATIONS`, `CANDIDATES`, `PREDICATES`, `ON_EDGE`, `EXTRAPOLATED`, `AMBIGUOUS`,
+        `EXACT_TIES`) go into `plane._tally` and the widest continued exit into `plane._max_outside`, the normal writes into `plane._normal_by_position`
+        in point order, the articles into the plane's budget, `SIGN_COUNTS` and the memory tables as the oracle leaves them. A point beyond every
+        continuation, an exhaustion and every other failure are a refusal of the PORT (`NativePortUnsupported`): nothing is applied and the caller
+        runs the oracle on the same state, which then answers or raises with its own effects.
         """
 
         pin.require("clip")
@@ -1135,9 +1136,14 @@ class CostMirror:
         self._settle_counts(exact, counts)
         self._settle_articles(exact, budget, articles)
         self._remember(exact, bits, slow)
-        for name, delta in zip((lift_surface.LOCATIONS, lift_surface.CANDIDATES, lift_surface.PREDICATES, lift_surface.ON_EDGE), gained):
+        gained, max_outside = gained
+        names = (lift_surface.LOCATIONS, lift_surface.CANDIDATES, lift_surface.PREDICATES, lift_surface.ON_EDGE, lift_surface.EXTRAPOLATED, lift_surface.AMBIGUOUS, lift_surface.EXACT_TIES)
+        for name, delta in zip(names, gained):
             if delta:
                 tally[name] += delta
+        if max_outside is not None:
+            # `_nearest`: `self._max_outside = max(self._max_outside, sqrt(float(high)))` per continued point; the max of maxima is the same float
+            plane._max_outside = max(plane._max_outside, max_outside)
         return result
 
     def surface_vertex_facts(self, plane, items, floats: bool):

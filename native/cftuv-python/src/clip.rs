@@ -838,7 +838,7 @@ impl Host {
                     ClipError::Unsupported(text) => text.clone(),
                     other => format!("{other:?}"),
                 };
-                return Ok((None, STATUS_UNSUPPORTED, Some(PyTuple::new(py, [PyString::new(py, &detail)])?), [0; 4], [0; 5], given, 0));
+                return Ok((None, STATUS_UNSUPPORTED, Some(PyTuple::new(py, [PyString::new(py, &detail)])?), ([0; 7], None), [0; 5], given, 0));
             }
         };
         // new objects only, nothing of the host is written yet
@@ -878,7 +878,8 @@ impl Host {
         let changed = apply_log(py, &classes.pool, &classes.insort, tables, log)?;
         commit_normals(Some(normals), &written)?;
         let found = PyTuple::new(py, [positions.into_any(), sources.into_any()])?.into_any();
-        Ok((Some(found), 0, None, [tally.locations, tally.candidates, tally.predicates, tally.on_edge], counts.as_array(), articles, changed))
+        let gained = [tally.locations, tally.candidates, tally.predicates, tally.on_edge, tally.extrapolated, tally.ambiguous, tally.exact_ties];
+        Ok((Some(found), 0, None, (gained, tally.max_outside), counts.as_array(), articles, changed))
     }
 
     /// `parametric._surface_vertex_facts` for each `(triangle name, point, slope)` of `items` (SURFACE_LIFT_NATIVE_V1, `cftuv_clip::surface::vertex_facts`):
@@ -924,4 +925,4 @@ impl Host {
 }
 
 /// `(result or None, status, detail, counters (LOCATIONS, CANDIDATES, PREDICATES, ON_EDGE), sign counts, articles, changed tables)` of `surface_lift`.
-pub type SurfaceAnswer<'py> = (Option<Bound<'py, PyAny>>, u8, Option<Bound<'py, PyTuple>>, [u64; 4], [u64; 5], [u64; 6], u8);
+pub type SurfaceAnswer<'py> = (Option<Bound<'py, PyAny>>, u8, Option<Bound<'py, PyTuple>>, ([u64; 7], Option<f64>), [u64; 5], [u64; 6], u8);

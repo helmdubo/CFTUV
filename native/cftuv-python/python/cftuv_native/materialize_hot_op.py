@@ -13,7 +13,7 @@ every input it does not carry; the dispatcher then runs the oracle on the same s
   check of the emitted faces), the triangulations exact and priced on the domain's budget.
 * `lift_vertices(mirror, points, plane)`: `({key: PlaneLiftV1.lift(point)}, {key: (None, None)})` for a `PlaneLiftV1` (no budget, no memory); on a `BoundSurfaceLiftV1`
   (SURFACE_LIFT_NATIVE_V1) `locate` and `lift_known` of every point (`cost.CostMirror.surface_lift`: the signs on the plane's budget, its counters and offset normals as the
-  oracle leaves them; a point in no triangle, the continuation `_nearest`, is declined); any other lift is declined.
+  oracle leaves them; a point in no triangle is continued by `_nearest` as the oracle continues it, a point beyond every continuation is declined); any other lift is declined.
 * `surface_vertex_facts(mirror, plane, items, floats)`: `parametric._surface_vertex_facts_of` (SURFACE_LIFT_NATIVE_V1), the exact facts of the moving vertices of the drag
   certificate on a `BoundSurfaceLiftV1` (no budget, no memory).
 * `key_slopes(mirror, prepared, coverage, templates, points)`: `parametric.key_slopes_of` (MATERIALIZE_CERTIFICATE_NATIVE_V1), the slopes of the points before the cut by vertex

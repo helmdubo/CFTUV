@@ -21,7 +21,7 @@ from developable_route import materialize_developable
 from test_chain_station_plan import DOMAIN_A, World, _pair_depth
 
 from cftuv_envelope import _chain_station as law
-from cftuv_envelope.contracts.chain_station import StationDisposition
+from cftuv_envelope.contracts.chain_station import ChainStationDispositionV1 as StationDisposition
 from cftuv_envelope.contracts.geometry_batch import DecalTopologyLawV1
 from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET, NearPlanarLiftLawV1
 from cftuv_envelope.materialize import clip_cells
