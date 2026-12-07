@@ -176,17 +176,19 @@ TAIL_DECLINE_TEXTS = 32
 #: `(module, function, digest)`: what the event table (EVENT_TABLE_NATIVE_V1, `cftuv_core::event_table`) mirrors past the pinned files (`float_filter.py`,
 #: `_cpython311.py` and `exact_sqrt_sum.py` are pinned whole): `interval._build_table` whole and every function it calls - the outward interval arithmetic,
 #: the source lines and corners, the grids and their sorted queries, the clip and band events, the sort, and the two dataclasses it builds by position
-#: (`_Line`, `EventTableV1`: a class read is a `definition` in a reader's digest, so a class is its own entry). The digest is `pin.mirrored_digest`
+#: (`_Line`, `EventTableV1`: a class read is a `definition` in a reader's digest, so a class is its own entry), and the exception of the grid's cell
+#: ceiling (`_GridCellLimit`, EVENT_GRID_CELL_LIMIT_V1: `cftuv_core::event_table::MAX_GRID_CELLS`, refusal number 4). The digest is `pin.mirrored_digest`
 #: (MIRRORED_READS_V1), checked by `event_table_verdict`.
 EVENT_TABLE_FUNCTIONS = (
     ("materialize/interval.py", "_sorted_arrays", "da864810bbee70b36e97a0e84f68caf54398a66a48f34b4bbf30fc2ba92598e6"),
-    ("materialize/interval.py", "_build_table", "3d8adbd2b3fc5844674a028bf721ece436356c58159515936e34b8d323e9bfd4"),
+    ("materialize/interval.py", "_build_table", "ac5b9d8224f8abbc2fb938a54eb8e82913c7c2bb191f207087d94173eebd69d2"),
     ("materialize/interval.py", "_grid_step", "8b91ede739c5d07df5f61e3f0fd1dc17091525c4c2dfbc45cb050801da105061"),
     ("materialize/interval.py", "_clip_events", "94a4f4b28a80342b08f1f72994dda1b901eae700682ba59c3db29371bf232ad9"),
     ("materialize/interval.py", "_band_events", "17249e07483237dda0e7c3b11ae549af7e9fe53f550d92801d828e05e26aefc6"),
     ("materialize/interval.py", "_arrival", "d3ccaec98af8d4b52334293bdf3a4864f8f5880e344bb72adc080d685cec841a"),
     ("materialize/interval.py", "_source_geometry", "430919a366ae8356fe229354677f8929a951ca77dcfd7b478ffdd4856768b56e"),
-    ("materialize/interval.py", "_Grid.__init__", "636b163c765b8a9eb25971a7f120482f1c9b0eeba3f12f1ef5468ffd1854ea47"),
+    ("materialize/interval.py", "_Grid.__init__", "6271323dc3e1ad398858ea22c3a38d49baf4e24b157282757e155653c20a1579"),
+    ("materialize/interval.py", "_GridCellLimit", "e56e33a915e7cfb9a0c107c9e95723431b1e1d730a48a331a435e51bc0e9e617"),
     ("materialize/interval.py", "_Grid.query", "89627e8a3ba113535173779fba68e5ab7d5b5dd232d4feb79279758c3d3f5075"),
     ("materialize/interval.py", "_search_box", "3b420ff87e20c09c7ea1dbb3837a85bfc52436be5609ddeb2dbe4cd90b7580a4"),
     ("materialize/interval.py", "_down", "08eddf4b6690446b256663ef8218060664ad6abce0f0ea660b8ba4a73ae92641"),
@@ -830,7 +832,7 @@ def event_table(mirror, prepared, triangles, scale):
         EVENT_TABLE_DECLINES[text] = EVENT_TABLE_DECLINES.get(text, 0) + 1
         raise pin.NativePortUnsupported(f"event_table: {answer}")
     if status == 0:
-        reason = (interval.REASON_PARTITION, interval.REASON_LINES, interval.REASON_FACE, interval.REASON_PAIRS)[answer]
+        reason = (interval.REASON_PARTITION, interval.REASON_LINES, interval.REASON_FACE, interval.REASON_PAIRS, interval.REASON_GRID)[answer]
         return interval.EventTableV1((), (), (), 0, 0, reason)
     lo, hi, running, vertex_events, clip_events, arrival_lo, arrival_hi, arrival_running = answer
     return interval.EventTableV1(lo, hi, running, vertex_events, clip_events, "", arrival_lo, arrival_hi, arrival_running)

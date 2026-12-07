@@ -225,6 +225,24 @@ def test_an_event_that_cannot_be_computed_collapses_the_interval_and_is_named(mo
     assert named.status == NOT_CERTIFIED and named.reason == interval_module.REASON_LINES
 
 
+def test_a_grid_past_its_cell_ceiling_is_a_named_refusal_before_it_is_walked(monkeypatch):
+    """EVENT_GRID_CELL_LIMIT_V1: the grid of the event table is a dense dictionary of cells; boxes that together walk more than `MAX_GRID_CELLS` cells
+    refuse the table by name (`REASON_GRID`) BEFORE the box that crosses the ceiling is walked (a box of 10^18 cells costs nothing), the interval collapses."""
+
+    grid = interval_module._Grid
+    assert interval_module.MAX_GRID_CELLS == 1 << 20
+    with pytest.raises(interval_module._GridCellLimit):
+        grid([(0.0, 1e9, 0.0, 1e9)], 1.0)
+    monkeypatch.setattr(interval_module, "MAX_GRID_CELLS", 4)
+    assert sum(len(numbers) for numbers in grid([(0.0, 1.5, 0.0, 0.5), (0.0, 0.5, 1.0, 2.5)], 1.0).cells.values()) == 4, "exactly the ceiling is a grid"
+    with pytest.raises(interval_module._GridCellLimit):
+        grid([(0.0, 1.5, 0.0, 0.5), (0.0, 0.5, 1.0, 2.5), (3.0, 3.0, 3.0, 3.0)], 1.0)
+    monkeypatch.setattr(interval_module, "MAX_GRID_CELLS", 0)
+    limited = materialize(developable(df.fold_strip), "0.3").interval
+    assert limited.status == NOT_CERTIFIED and limited.reason == interval_module.REASON_GRID == "EVENT_GRID_CELL_LIMIT"
+    assert limited.low == limited.high == limited.alpha and not limited.contains(limited.alpha)
+
+
 def test_the_event_table_lives_in_the_memory_of_the_preparation():
     prepared = developable(df.quarter_cylinder)
     memo = memo_of(prepared)
