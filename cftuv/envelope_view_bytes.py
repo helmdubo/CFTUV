@@ -22,6 +22,7 @@ from array import array
 from functools import wraps
 
 VIEW_BYTES_VERSION = 1
+_MISSING = object()
 _MAGIC = b"CFVB"
 _FAILED = 1
 #: magic, версия, флаги, patch_id, V, F, углы, L (пары UV), S, W, вершины стен, C, ключи цепей, T (строки), байты строк, ревизия, исход, деталь, токен структуры
@@ -314,4 +315,62 @@ def _texts(offsets: array, blob: bytes) -> list:
     return [blob[a:b].decode("utf-8") for a, b in zip(offsets, offsets[1:])]
 
 
-__all__ = ("VIEW_BYTES_VERSION", "ViewBytesUnsupported", "cached_view", "decode_view", "encode_view", "put_view", "view_bytes_failed", "view_parts")
+def view_token(data: bytes) -> str:
+    """Токен структуры из заголовка байтов вида (у вида-отказа пусто), без разбора."""
+
+    return _HEADER.unpack_from(data, 0)[18].rstrip(b"\0").decode("ascii")
+
+
+def relabeled_view_bytes(data: bytes, move, patch_id: int, token: str, memo: dict | None = None) -> bytes | None:
+    """Те же байты вида, у которых каждая строка переписана `move`, а номер патча и токен структуры - данные (CONTENT_LEAN_SPLICE_V1), либо `None`.
+
+    Это байты вида перенесённого батча ровно тогда, когда перенос не меняет порядка: вершин (его проверяет вызывающий по подписи структуры), цепей (по имени: проверено
+    здесь) и строк (номер строки - первое появление; переписанные строки остаются разными - проверено здесь). Числа, грани, владельцы и швы - номера, они не меняются.
+    `None` - вид-отказ, байты не этой версии, две строки слились, порядок цепей либо их род (`WALL`) сменился: вид считается заново.
+    `memo` (словарь карты `move`) помнит переписанный раздел строк по байтам раздела и номерам строк цепей: на шагах ширины он тот же, меняются числа.
+    """
+
+    header = _HEADER.unpack_from(data, 0)
+    if header[0] != _MAGIC or header[1] != VIEW_BYTES_VERSION or header[2] & _FAILED:
+        return None
+    count, faces, corners, loops, seams, walls, wall_items, chains = header[4:12]
+    strings, blob = header[13], header[14]
+    at = len(data) - blob - 4 * (strings + 1)
+    named = _HEADER.size + 8 * (6 * count + 2 * loops + faces) + 4 * (faces + 1 + corners + 2 * seams + count + walls + 1 + wall_items)
+    key = ("view", data[at:], data[named:named + 4 * chains])
+    section = _MISSING if memo is None else memo.get(key, _MISSING)
+    if section is _MISSING:
+        section = _moved_section(key[1], key[2], strings, move)
+        if memo is not None:
+            memo[key] = section
+    if section is None:
+        return None
+    tail = len(section) - 4 * (strings + 1)
+    head = _HEADER.pack(_MAGIC, VIEW_BYTES_VERSION, header[2], patch_id, *header[4:14], tail, *header[15:18], token.encode("ascii").ljust(_TOKEN_BYTES, b"\0"))
+    return b"".join((head, data[_HEADER.size:at], section))
+
+
+def _moved_section(section: bytes, chain_names: bytes, strings: int, move) -> bytes | None:
+    """Раздел строк вида (смещения и байты строк) со строками, переписанными `move`, либо `None` (строки слились, порядок цепей либо их род сменился)."""
+
+    offsets = array("I")
+    offsets.frombytes(section[:4 * (strings + 1)])
+    before = _texts(offsets, section[4 * (strings + 1):])
+    many = getattr(move, "moved_all", None)
+    texts = list(map(move, before) if many is None else many(tuple(before)))
+    if len(set(texts)) != len(texts):
+        return None
+    names = array("I")
+    names.frombytes(chain_names)
+    if any(texts[a] >= texts[b] for a, b in zip(names, names[1:])) or any((texts[n].split(":")[1:2] == ["WALL"]) != (before[n].split(":")[1:2] == ["WALL"]) for n in names):
+        return None
+    encoded = [text.encode("utf-8") for text in texts]
+    moved = array("I", [0])
+    for text in encoded:
+        moved.append(moved[-1] + len(text))
+    return moved.tobytes() + b"".join(encoded)
+
+
+__all__ = (
+    "VIEW_BYTES_VERSION", "ViewBytesUnsupported", "cached_view", "decode_view", "encode_view", "put_view", "relabeled_view_bytes", "view_bytes_failed", "view_parts", "view_token",
+)

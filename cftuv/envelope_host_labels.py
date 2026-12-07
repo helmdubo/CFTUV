@@ -24,13 +24,14 @@
   запрос-вид (`REQUEST_SCOPED_KINDS`): id запроса прогона приходит в выгрузку готовой строкой,
   его переименовывает подстановка, а не запись.
 
-Модуль не знает ни Blender, ни ядра: только `hashlib`, `json`, `re`.
+Модуль не знает ни Blender, ни ядра: только `hashlib`, `json`, `pickle`, `re`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 import re
 import threading
 from contextlib import contextmanager
@@ -107,6 +108,49 @@ class DomainLabelingV1:
             if item.kind == "patch-domain":
                 return typed_id("patch-domain", item.token)
         raise RelabelIncomplete("the record has no token of the domain")
+
+    def __reduce__(self):
+        """LABELING_BY_BYTES_V1: запись пиклится байтами, снятыми один раз на объект записи (`labeling_bytes`), а разбирается один раз на байты в процессе
+        (`_labeling_of_bytes`). Запись едет в каждой задаче домена из хранилища и в каждом его ответе (~0.15 мс пикла и столько же разбора на
+        `cover.008`): на шаге ширины это одна и та же запись, и процесс, получивший её байты раньше, отдаёт тот же объект записи."""
+
+        return _labeling_of_bytes, (labeling_bytes(self),)
+
+
+#: LABELING_BY_BYTES_V1: сколько записей процесс помнит байтами (по объекту) и разобранными (по байтам); переполнение очищает память целиком.
+LABELING_BYTES_LIMIT = 2048
+_BYTES_OF: dict = {}
+_OF_BYTES: dict = {}
+_BYTES_LOCK = threading.Lock()
+
+
+def labeling_bytes(labeling: DomainLabelingV1) -> bytes:
+    """Пикл полей записи, снятый один раз на объект записи (объект держится памятью: его `id` не достанется другому)."""
+
+    held = _BYTES_OF.get(id(labeling))
+    if held is not None and held[0] is labeling:
+        return held[1]
+    data = pickle.dumps((labeling.revision, labeling.request_id, labeling.patch_id, labeling.tokens), protocol=pickle.HIGHEST_PROTOCOL)
+    with _BYTES_LOCK:
+        if len(_BYTES_OF) >= LABELING_BYTES_LIMIT:
+            _BYTES_OF.clear()
+        _BYTES_OF[id(labeling)] = (labeling, data)
+    return data
+
+
+def _labeling_of_bytes(data: bytes) -> DomainLabelingV1:
+    """Запись из байтов `labeling_bytes`: равные байты - тот же объект записи (равные байты - равная запись)."""
+
+    found = _OF_BYTES.get(data)
+    if found is None:
+        found = DomainLabelingV1(*pickle.loads(data))
+        with _BYTES_LOCK:
+            for memo in (_OF_BYTES, _BYTES_OF):
+                if len(memo) >= LABELING_BYTES_LIMIT:
+                    memo.clear()
+            _OF_BYTES[data] = found
+            _BYTES_OF[id(found)] = (found, data)  # отправка той же записи дальше - те же байты, без пикла
+    return found
 
 
 def token_hash(kind: str, revision: str, parts) -> str:
@@ -208,6 +252,12 @@ class LabelMapV1:
             moved = _BARE_TOKEN.sub(lambda match: tokens.get(match.group(), match.group()), moved)
         self._memo[value] = moved
         return moved
+
+    def moved_all(self, values: tuple) -> tuple:
+        """`tuple(map(self, values))`; когда каждая строка уже переименовывалась, ответ берётся из памяти без вызова на строку."""
+
+        found = tuple(map(self._memo.get, values))
+        return found if None not in found else tuple(map(self, values))
 
     def moved_literals(self, value: str) -> str:
         """Ревизия, id запроса и номер патча — буквальной подстановкой (токены — таблицей, отдельно)."""

@@ -13,7 +13,7 @@ import time
 import traceback
 from dataclasses import replace
 
-from .envelope_content_store import carried_or_kept, lean_carried
+from .envelope_content_store import carried_or_kept, deferred_carried, lean_carried
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
     PreparationRefused,
@@ -107,7 +107,7 @@ def produce_domain(
     `lean=True` (WIDTH_REFRESH_LEAN_V1; подразумевает `defer`) - lean-результат (`lean_result`): тот же вид, но батч НЕ пакуется (пикл и zlib - работа, нужная только
     зафиксированному ответу), а проверка и аудит батча отложены до COMMIT (LEAN_TICK_DIAGNOSTICS_DEFERRED_V1, кроме выборки одного домена из 16): отказ `VALIDATE`
     либо `AUDIT` на lean-тике виден только у выборки, счётчики аудита - только у неё; геометрия та же. `decal_offset` - CHORD_BUDGET_FROM_OFFSET_V1 (`decal_offset_text`).
-    `relabel`: подготовка из хранилища - домен переносится на прогон до вида и упаковки (`lean_carried`, CONTENT_LEAN_RELABEL_V1; иначе без дайджестов при `defer`); не вышло - без переноса.
+    `relabel`: подготовка из хранилища - домен переносится на прогон до вида и упаковки (`lean_carried`, CONTENT_LEAN_RELABEL_V1; при `defer` - `deferred_carried`, батч при первом чтении); не вышло - без переноса.
     """
 
     defer = defer or lean
@@ -180,8 +180,8 @@ def produce_domain(
             parametric=result.parametric,
             uv_policy_id=str(uv_policy_id),
         )
-        if relabel is not None:
-            produced, lean = lean_carried(produced, relabel) if lean else (carried_or_kept(produced, relabel, digests=not defer), False)
+        if relabel is not None:  # отложенный перенос батча - при первом чтении (CONTENT_RELABEL_AT_THAW_V1)
+            produced, lean = lean_carried(produced, relabel) if lean else (deferred_carried(produced, relabel) if defer else carried_or_kept(produced, relabel), False)
         if defer:
             produced = (lean_result if lean else deferred_result)(produced).with_changes(seconds=time.perf_counter() - started)
         return produced

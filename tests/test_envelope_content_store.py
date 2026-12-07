@@ -38,6 +38,14 @@ ROW = 5
 EDGES = frozenset(range(ROW))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_maps(monkeypatch):
+    """Карты переноса и выученные склейки (CONTENT_LEAN_SPLICE_V1) - память процесса: каждый тест начинает без них."""
+
+    for name in ("_MAPS", "_HELD"):
+        monkeypatch.setattr(store_module, name, {})
+
+
 def _moved_scene(lifted=0.0, shift=3):
     """Тот же меш в двух видах: исходный и другой (другой объект, ревизия, номера патчей)."""
 
@@ -272,6 +280,246 @@ def test_a_batch_the_projection_cannot_read_is_moved_by_the_full_walk_and_named(
     assert (moved.view_bytes, moved.structure_digest, _fields_of(moved.parametric)) == (walked.view_bytes, walked.structure_digest, _fields_of(walked.parametric))
     unlabeled = fresh.with_changes(labels=None)
     assert lean_carried(unlabeled, relabel) == (unlabeled, False)  # без записи идентичностей переноса нет: домен идёт полным путём
+
+
+def _at_widths(patch, *alphas):
+    """`(свежие результаты источника на ширинах alphas, куда переносить)`: один домен, одна подготовка, шаги ширины, как их считает воркер."""
+
+    from cftuv.envelope_production_task import produce_domain
+
+    source, target, shift = _moved_scene()
+    before, prepared, _revision, _request = cold_domain(source, patch, EDGES)
+    _cold, _prepared, revision_to, request_to = cold_domain(target, patch + shift, EDGES)
+    fresh = []
+    for alpha in alphas:
+        # `produce_domain` снаружи кладёт вид порта (`capture_materialized_buffers`); перенос воркера идёт внутри него, до вида
+        state = dict(produce_domain(before.patch_id, before.domain_id, prepared, alpha).with_changes(labels=before.labels).__dict__)
+        state.pop("view_bytes", None)
+        fresh.append(object.__new__(type(before)))
+        fresh[-1].__dict__.update(state)
+    return fresh, RelabelV1(revision_to, request_to, patch + shift)
+
+
+def _assert_same_fields(moved, walked):
+    assert moved.__dict__.keys() == walked.__dict__.keys()
+    for name, value in walked.__dict__.items():
+        assert _fields_of(moved.__dict__[name]) == _fields_of(value), name
+
+
+@pytest.mark.parametrize("patch", [0, 2])
+def test_a_learned_splice_moves_a_later_width_without_the_projection_and_equals_the_full_move(patch, monkeypatch):
+    """CONTENT_LEAN_SPLICE_V1: точный перенос одного шага учит склейку; следующий шаг той же структуры идёт склейкой вида порта (без проекции батча) и равен
+    lean-результату полного переноса поле в поле."""
+
+    from cftuv.envelope_content_store import lean_carried
+    from cftuv.envelope_production_result import lean_result
+    from cftuv.envelope_view_bytes import native_view_bytes
+
+    (first, second), relabel = _at_widths(patch, "0.25", "0.2501")
+    if native_view_bytes(first) is None:
+        pytest.skip("the native view bytes (VIEW_BYTES_NATIVE_V1) are not available: the splice has nothing to splice")
+    assert first.structure_digest == second.structure_digest and first.view_bytes is None
+    walked = lean_result(carried_to_run(second, relabel, digests=False))
+    taught, lean = lean_carried(first, relabel)
+    assert lean and taught.lean
+    monkeypatch.setattr(store_module, "_projection", _refused)
+
+    moved, lean = lean_carried(second, relabel)
+
+    assert lean and moved.lean
+    _assert_same_fields(moved, walked)
+    assert moved.view == walked.view and moved.view_bytes != taught.view_bytes
+
+
+def test_a_splice_that_does_not_match_the_exact_move_is_refused_for_the_structure_and_the_exact_move_goes_on(monkeypatch):
+    from cftuv import envelope_view_bytes as view_module
+    from cftuv.envelope_content_store import lean_carried
+    from cftuv.envelope_production_result import lean_result
+
+    (first, second), relabel = _at_widths(2, "0.25", "0.2501")
+    walked = lean_result(carried_to_run(second, relabel, digests=False))
+    monkeypatch.setattr(view_module, "relabeled_view_bytes", lambda *args: b"not the exact view")
+    lean_carried(first, relabel)
+    projections = []
+    original = store_module._projection
+    monkeypatch.setattr(store_module, "_projection", lambda batch, move: projections.append(1) or original(batch, move))
+
+    moved, lean = lean_carried(second, relabel)
+
+    assert lean and projections == [1]
+    _assert_same_fields(moved, walked)
+    assert all(value is store_module._REFUSED for key, value in next(iter(store_module._MAPS.values()))[2].items() if key[0] == "structure")
+
+
+@pytest.mark.parametrize("patch", [0, 2, ROW - 1])
+def test_a_deferred_carried_result_is_the_deferred_full_move_and_moves_its_batch_at_the_first_read(patch, monkeypatch):
+    """CONTENT_RELABEL_AT_THAW_V1: всё, что читает родитель, равно отложенному результату полного переноса; батч, нормали вершин и оба дайджеста после
+    первого чтения - те же; при упаковке батч не обходится."""
+
+    import zlib
+
+    from cftuv.envelope_content_store import deferred_carried
+    from cftuv.envelope_production_result import deferred_result
+
+    (fresh,), relabel = _at_widths(patch, "0.25")
+    walked = deferred_result(carried_to_run(fresh, relabel, digests=False))
+    monkeypatch.setattr(store_module, "relabel_result", _refused)
+
+    moved = deferred_carried(fresh, relabel)
+
+    assert moved.__dict__.keys() == walked.__dict__.keys() and not moved.lean and moved.is_materialized
+    for name, value in walked.__dict__.items():
+        if name != "heavy":
+            assert _fields_of(moved.__dict__[name]) == _fields_of(value), name
+    assert pickle.loads(zlib.decompress(moved.heavy)) is not None  # the batch moves at the first read
+    monkeypatch.undo()
+    read, full = moved.materialized(), walked.materialized()
+    assert read.batch == full.batch and read.batch.semantic_digest == full.batch.semantic_digest
+    assert read.vertex_normals == full.vertex_normals and read.content_digest == full.content_digest
+    later = pickle.loads(pickle.dumps(moved))  # the pool pickles it: the move travels with the bytes
+    assert later.batch == full.batch and later.content_digest == full.content_digest
+
+
+def test_a_batch_that_cannot_be_moved_at_its_first_read_is_refused_by_name():
+    from cftuv.envelope_content_store import _moved_heavy
+    from cftuv.envelope_batch_pack import pack
+
+    (fresh,), relabel = _at_widths(1, "0.25")
+    foreign = dataclasses.replace(fresh.batch.plain() if hasattr(fresh.batch, "plain") else fresh.batch, schema_version="host-vertex:" + fresh.labels.revision + ":host-v0:patch:" + "f" * 24)
+    with pytest.raises(ContentRelabelFailed, match="first read"):
+        _moved_heavy(pack((foreign, fresh.vertex_normals)), fresh.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)
+
+
+def test_the_fields_are_moved_one_by_one_as_the_whole_walk_moves_them_and_a_foreign_str_is_refused():
+    from cftuv.envelope_content_store import _moved_state, _relabeled_once, _rewritten, lean_carried
+
+    before, _cold, relabel = _pair(1)
+    fresh = before.materialized(with_digest=False)
+    _labels, move, _splices = _relabeled_once(fresh.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)
+
+    walked = _rewritten(dataclasses.replace(fresh, labels=None, batch=None), move).__dict__
+    moved = _moved_state(fresh.__dict__, move)
+
+    # `replace` строит результат конструктором: вид (поле вне конструктора) у него пуст, у переписанных по одному полей его нет вовсе - lean-перенос кладёт вид сам
+    assert walked.pop("view") is None and moved.keys() == walked.keys(), set(moved) ^ set(walked)
+    for name, value in walked.items():
+        assert _fields_of(moved[name]) == _fields_of(value), name
+
+    class Tag(str):
+        pass
+
+    foreign = fresh.with_changes(diagnostics=(*fresh.diagnostics, Tag("host-vertex:" + fresh.labels.revision + ":5")))
+    assert lean_carried(foreign, relabel) == (foreign, False)
+
+
+def _typed(value):
+    """Значение с типом каждой части: быстрый путь обязан дать не только равное, но и того же типа (кортеж не список, массив не кортеж, дробь не float)."""
+
+    if isinstance(value, (tuple, list)):
+        return type(value), [_typed(item) for item in value]
+    if hasattr(value, "typecode"):
+        return type(value), value.typecode, list(value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return type(value), [_typed(getattr(value, item.name)) for item in dataclasses.fields(value)]
+    return type(value), value
+
+
+def test_a_value_moved_directly_is_the_value_and_the_types_the_whole_walk_gives():
+    """Быстрые пути `_moved_value` (кортежи чисел, строк и пар «имя-число», slots-датаклассы ядра, массивы, дроби) дают то же, что обход `_rewritten`, с теми же типами."""
+
+    from array import array
+    from fractions import Fraction
+
+    from cftuv.envelope_content_store import _moved_value, _relabeled_once, _rewritten
+
+    before, _cold, relabel = _pair(1)
+    fresh = before.materialized(with_digest=False)
+    _labels, move, _splices = _relabeled_once(fresh.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)
+    old = "host-vertex:" + fresh.labels.revision + ":5"
+    assert move(old) != old
+    values = (
+        (1.0, 2, True, None, Fraction(1, 3), b"\x00"),
+        ((0.0, 1.0, 2.0), (3.0, 4.0, 5.0)),
+        (old, "plain"),
+        (("COUNTER", 3), (old, 4.5)),
+        (("x", 1, 2), (old, (1.0,)), ()),
+        ((old, "two"), (1, 2)),
+        array("d", [1.0, 2.0]),
+        fresh.parametric,
+        fresh.alpha_interval,
+        fresh.backend_record,
+        (fresh.parametric, [old], {old: 1}),
+    )
+    for value in values:
+        assert _typed(_moved_value(value, move)) == _typed(_rewritten(value, move)), value
+
+
+def test_a_labeling_travels_as_its_bytes_taken_once_and_read_once_and_the_walk_names_one_it_cannot_rename():
+    """LABELING_BY_BYTES_V1: запись идентичностей (в задаче домена из хранилища и в его ответе) снимается в байты один раз на объект записи, равные байты дают
+    тот же объект записи (его карта переноса уже в памяти), а обход `_rewritten`, который строк записи не видит, называет её, а не пропускает молча."""
+
+    from cftuv import envelope_host_labels as labels_module
+    from cftuv.envelope_content_store import _relabeled_once, _rewritten
+    from cftuv.envelope_host_labels import RelabelIncomplete
+    from cftuv.envelope_slots_pickle import dumps
+
+    before, _cold, relabel = _pair(1)
+    labeling = before.materialized(with_digest=False).labels
+    target = RelabelV1(relabel.revision_to, relabel.request_to, relabel.patch_to, labeling)
+
+    first, second = pickle.loads(dumps(target)), pickle.loads(pickle.dumps(target))
+
+    assert first == target == second and first.base is second.base and first.base == labeling
+    assert labels_module._BYTES_OF[id(labeling)] == (labeling, labels_module.labeling_bytes(labeling))
+    assert pickle.loads(pickle.dumps(relabel)) == relabel and relabel.base is None
+    _labels, move, _splices = _relabeled_once(labeling, relabel.revision_to, relabel.request_to, relabel.patch_to)
+    with pytest.raises(RelabelIncomplete, match="record of host identities"):
+        _rewritten(("text", labeling), move)
+
+
+def _encoded(names, refs, revision, patch_id, move=None):
+    """Байты маленького вида (одна грань, цепи `names`, ссылки `refs`) и его токен; `move` - те же байты после переименования строк."""
+
+    from cftuv.envelope_production_view import DomainViewV1, structure_token
+    from cftuv.envelope_production_weld import DomainVerticesV1
+    from cftuv.envelope_view_bytes import encode_view
+
+    move = move or (lambda text: text)
+    positions, normals, faces = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((0.0, 0.0, 1.0),) * 3, ((0, 1, 2),)
+    walls = tuple((0, 1) for name in names if name.split(":")[1] == "WALL")
+    chains = tuple((move(name), (move(f"v:{revision}:0"), move(f"v:{revision}:1"))) for name in names)
+    view = DomainViewV1(None, DomainVerticesV1(patch_id, positions, normals, tuple(None if ref is None else move(ref) for ref in refs), walls, faces), faces, ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)), (0,), ((0, 1),), chains, move(revision))
+    token = structure_token(view)
+    return encode_view(view, token), token
+
+
+def test_view_bytes_with_moved_texts_are_the_bytes_of_the_moved_view_or_none_when_the_order_or_the_texts_would_change():
+    from cftuv.envelope_view_bytes import encode_view, relabeled_view_bytes
+    from cftuv.envelope_production_view import _failed
+
+    names, refs = ("boundary:SOURCE:Q1", "boundary:SOURCE:Q2", "boundary:WALL:Q3"), ("loc:Q:0", "loc:Q:1", None)
+
+    def rename(text):
+        return text.replace("Q", "R")
+
+    data, _token = _encoded(names, refs, "Q", 4)
+    expected, token = _encoded(names, refs, "Q", 9, rename)
+    assert relabeled_view_bytes(data, rename, 9, token) == expected
+    assert relabeled_view_bytes(data, lambda text: {"boundary:SOURCE:Q1": "boundary:SOURCE:Q9"}.get(text, text), 9, token) is None  # the chains change order
+    assert relabeled_view_bytes(data, lambda text: {"boundary:SOURCE:Q2": "boundary:WALL:Q0"}.get(text, text), 9, token) is None  # a chain becomes a wall
+    assert relabeled_view_bytes(data, lambda text: "loc:Q:0" if text == "loc:Q:1" else text, 9, token) is None  # two texts merge
+    assert relabeled_view_bytes(encode_view(_failed("ADAPTER_EMPTY_BATCH", "none"), ""), rename, 9, token) is None
+    memo, moves = {}, []
+
+    def counted(text):
+        moves.append(text)
+        return rename(text)
+
+    # память карты: тот же раздел строк на следующем шаге ширины не переписывается заново, а номер патча и токен - данные этого вызова
+    assert relabeled_view_bytes(data, counted, 9, token, memo) == expected and moves and len(memo) == 1
+    moves.clear()
+    assert relabeled_view_bytes(data, counted, 9, token, memo) == expected and not moves
+    assert relabeled_view_bytes(data, counted, 7, token, memo) == _encoded(names, refs, "Q", 7, rename)[0] and not moves
 
 
 def test_every_field_of_a_result_is_classified_for_the_move():

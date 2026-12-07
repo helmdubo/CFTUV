@@ -36,7 +36,8 @@
 
 СЕРТИФИКАТ И LEAN-ПУТЬ. Перенос не теряет сертификат перетаскивания (`relabeled_certificate`: те же наклоны в порядке новых ключей вершин), и
 домен на подготовке отсюда идёт lean-путём тика (`lean_carried`: перенос до вида), поэтому после правки он обслуживается сертификатом и
-считается lean, как домен подготовки этой ревизии.
+считается lean, как домен подготовки этой ревизии. Шаг ширины переносит вид склейкой вида порта с выученными подписью и токеном
+(`_spliced`, CONTENT_LEAN_SPLICE_V1), а COMMIT - отложенно: батч переносится при первом чтении (`deferred_carried`, CONTENT_RELABEL_AT_THAW_V1).
 
 Модуль не знает ни Blender, ни ядра на уровне импорта: ядро берётся лениво, как у продуктового пути.
 """
@@ -46,9 +47,12 @@ from __future__ import annotations
 import io
 import pickle
 import threading
+from array import array
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from fractions import Fraction
+from itertools import chain
 
 from .envelope_lazy_preparation import canonical
 from .envelope_production_result import LeanResultError
@@ -71,8 +75,12 @@ CERTIFICATE_RELABEL_REFUSED = "CONTENT_RELABEL_CERTIFICATE_REFUSED"
 LEAN_RELABEL_FULL_WALK = "CONTENT_LEAN_RELABEL_FULL_WALK"
 #: Сколько карт переноса (`relabeled`: запись, ревизия, id запроса, патч) помнит процесс: карта и её память строк служат каждому шагу ширины домена.
 RELABEL_MAP_LIMIT = 256
+#: CONTENT_LEAN_SPLICE_V1: сколько выученных склеек (подпись структуры и токен вида, `_learned`) помнит одна карта: структура домена на шагах ширины меняется редко.
+SPLICE_LIMIT = 64
 _MISSING = object()
+_REFUSED = object()
 _MAPS: dict = {}
+_HELD: dict = {}
 _MAPS_LOCK = threading.Lock()
 
 
@@ -266,40 +274,54 @@ def _rewritten(value, move: LabelMapV1):
     датаклассы, множества и кортежи батча собираются так же, как собирались бы для пула.
     """
 
-    strings: list[str] = []
-    index: dict[str, int | None] = {}
-    str_subclass: dict[type, bool] = {}
-
-    class _Out(pickle.Pickler):
-        def persistent_id(self, item):
-            kind = type(item)
-            if kind is not str:
-                foreign = str_subclass.get(kind)
-                if foreign is None:
-                    # Член `str`-перечисления — константа без идентичностей; любой другой потомок `str`
-                    # обход бы пропустил молча, поэтому он называется.
-                    foreign = issubclass(kind, str) and not issubclass(kind, Enum)
-                    str_subclass[kind] = foreign
-                if foreign:
-                    raise RelabelIncomplete(f"{kind.__qualname__} is a str subclass: its value cannot be renamed")
-                return None
-            found = index.get(item, _MISSING)
-            if found is _MISSING:
-                moved = move(item)
-                found = None
-                if moved != item:
-                    found = len(strings)
-                    strings.append(moved)
-                index[item] = found
-            return found
-
-    class _In(pickle.Unpickler):
-        def persistent_load(self, pid):
-            return strings[pid]
-
     buffer = io.BytesIO()
-    _Out(buffer, protocol=pickle.HIGHEST_PROTOCOL).dump(value)
-    return _In(io.BytesIO(buffer.getvalue())).load()
+    out = _MovingPickler(buffer, move)
+    out.dump(value)
+    return _MovedUnpickler(io.BytesIO(buffer.getvalue()), out.strings).load()
+
+
+#: Потомок `str` - перечисление (константа без идентичностей) либо нет (`_MovingPickler` его называет): ответ - свойство класса.
+_STR_SUBCLASS: dict[type, bool] = {}
+
+
+class _MovingPickler(pickle.Pickler):
+    """Пикл обхода `_rewritten`: переписанная строка уходит ссылкой на таблицу `strings` (классы - на уровне модуля: класс на вызов стоил десятки мкс)."""
+
+    def __init__(self, file, move) -> None:
+        super().__init__(file, protocol=pickle.HIGHEST_PROTOCOL)
+        self.move, self.strings, self.index = move, [], {}
+
+    def persistent_id(self, item):
+        kind = type(item)
+        if kind is not str:
+            foreign = _STR_SUBCLASS.get(kind)
+            if foreign is None:
+                # Член `str`-перечисления — константа без идентичностей; любой другой потомок `str`
+                # обход бы пропустил молча, поэтому он называется.
+                foreign = _STR_SUBCLASS[kind] = issubclass(kind, str) and not issubclass(kind, Enum)
+            if foreign:
+                raise RelabelIncomplete(f"{kind.__qualname__} is a str subclass: its value cannot be renamed")
+            if kind is DomainLabelingV1:  # запись пиклится байтами (LABELING_BY_BYTES_V1): её строк обход не видит, и молча она не переносится
+                raise RelabelIncomplete("a record of host identities inside the walked value cannot be renamed by the walk")
+            return None
+        found = self.index.get(item, _MISSING)
+        if found is _MISSING:
+            moved = self.move(item)
+            found = None
+            if moved != item:
+                found = len(self.strings)
+                self.strings.append(moved)
+            self.index[item] = found
+        return found
+
+
+class _MovedUnpickler(pickle.Unpickler):
+    def __init__(self, file, strings: list) -> None:
+        super().__init__(file)
+        self.strings = strings
+
+    def persistent_load(self, pid):
+        return self.strings[pid]
 
 
 def _with_labels(result, labels):
@@ -357,21 +379,178 @@ def lean_carried(result, relabel: RelabelV1):
         return result, False
 
 
-def _relabeled_once(labeling, revision_to: str, request_to: str, patch_to: int):
-    """`relabeled` один раз на процесс для той же записи и той же цели: та же пара `(запись, карта)`, а память строк карты служит каждому шагу ширины."""
+def deferred_carried(result, relabel: RelabelV1):
+    """Отложенный результат (`deferred_result`) домена на подготовке из хранилища, перенесённый на прогон, без обхода батча (CONTENT_RELABEL_AT_THAW_V1).
 
-    key = (labeling, revision_to, request_to, int(patch_to))
+    Это `deferred_result(carried_to_run(результат, digests=False))`, в котором всё, что читает родитель, перенесено сразу (вид, подпись структуры,
+    сертификат, поля - lean-переносом `lean_carried`), а батч и нормали вершин упакованы ПРЕЖНИМИ (`_MovedHeavy`) и переносятся при первом чтении (`_thaw`
+    результата: распаковка зовёт `_moved_heavy`). COMMIT батч не читает: обход графа записей (3 мс на домен `cover.008`) идёт только у того, кто его читает
+    (перенос на следующую ревизию, отчёт); строка, которую тогда не перенести, - `ContentRelabelFailed` по имени, а перенос называет его, как всегда.
+    Lean-перенос, которого не вышло, - то, что дал `lean_carried` (полный перенос, счётчик `LEAN_RELABEL_FULL_WALK`, либо результат без переноса).
+    """
+
+    import zlib
+
+    from .envelope_batch_pack import pack
+    from .envelope_production_result import HEAVY_COMPRESSION_LEVEL, PICKLE_PROTOCOL
+
+    moved, carried = lean_carried(result, relabel)
+    if not carried or not moved.__dict__.get("lean") or result.__dict__.get("batch") is None:
+        return moved
+    labeling = result.labels if result.labels is not None else relabel.base
+    state = dict(moved.__dict__)
+    inner = pack((result.batch, result.vertex_normals))
+    heavy = _MovedHeavy(inner, labeling, relabel.revision_to, relabel.request_to, int(relabel.patch_to))
+    state.update(lean=False, heavy=zlib.compress(pickle.dumps(heavy, protocol=PICKLE_PROTOCOL), HEAVY_COMPRESSION_LEVEL))
+    copy = object.__new__(type(result))
+    copy.__dict__.update(state)
+    return copy
+
+
+class _MovedHeavy:
+    """Байты батча и нормалей вершин ПРЕЖНИХ идентичностей и цель переноса: пикл распаковывается вызовом `_moved_heavy` (CONTENT_RELABEL_AT_THAW_V1)."""
+
+    __slots__ = ("packed", "labeling", "revision_to", "request_to", "patch_to")
+
+    def __init__(self, packed: bytes, labeling, revision_to: str, request_to: str, patch_to: int) -> None:
+        self.packed, self.labeling, self.revision_to, self.request_to, self.patch_to = packed, labeling, revision_to, request_to, patch_to
+
+    def __reduce__(self):
+        return _moved_heavy, (self.packed, self.labeling, self.revision_to, self.request_to, self.patch_to)
+
+
+def _moved_heavy(packed: bytes, labeling, revision_to: str, request_to: str, patch_to: int):
+    """`(батч, нормали вершин)` из байтов прежних идентичностей, перенесённые на цель; батч без дайджеста (его запечатывает `_thaw`), как после переноса воркера."""
+
+    from cftuv_envelope.canonical import PENDING_SEMANTIC_DIGEST
+    from cftuv_envelope.ids import SemanticDigestValue
+
+    from .envelope_batch_pack import unpack
+
+    batch, vertex_normals = unpack(packed)
+    try:
+        _labels, move, _splices = _relabeled_once(labeling, revision_to, request_to, patch_to)
+        batch, vertex_normals = _rewritten((batch, vertex_normals), move)
+    except RelabelIncomplete as exc:
+        raise ContentRelabelFailed(f"the batch moved at its first read: {exc}") from exc
+    return replace(batch, semantic_digest=SemanticDigestValue(PENDING_SEMANTIC_DIGEST)), vertex_normals
+
+
+def _relabeled_once(labeling, revision_to: str, request_to: str, patch_to: int):
+    """`(запись, карта, склейки)`: `relabeled` один раз на процесс для той же записи и той же цели; память строк карты и выученные склейки
+    lean-переноса (`_learned`, CONTENT_LEAN_SPLICE_V1) служат каждому шагу ширины. Тот же объект записи (байты записи разбираются в один объект: LABELING_BY_BYTES_V1) находит карту без хэша записи."""
+
+    target = (revision_to, request_to, int(patch_to))
+    held = _HELD.get(id(labeling))
+    if held is not None and held[0] is labeling and held[1] == target:
+        return held[2]
+    key = (labeling, *target)
     try:
         found = _MAPS.get(key)
     except TypeError:  # часть записи не хешируется: без памяти, ответ тот же
-        return relabeled(labeling, revision_to, request_to, patch_to)
+        return (*relabeled(labeling, revision_to, request_to, patch_to), {})
     if found is None:
-        found = relabeled(labeling, revision_to, request_to, patch_to)
+        found = (*relabeled(labeling, revision_to, request_to, patch_to), {})
         with _MAPS_LOCK:
             if len(_MAPS) >= RELABEL_MAP_LIMIT:
                 _MAPS.clear()
+                _HELD.clear()
             _MAPS[key] = found
+    with _MAPS_LOCK:
+        if len(_HELD) >= RELABEL_MAP_LIMIT:
+            _HELD.clear()
+        _HELD[id(labeling)] = (labeling, target, found)  # объект держится памятью: его `id` не достанется другому
     return found
+
+
+#: Неизменяемые значения без строк: обход `_rewritten` вернул бы равное значение того же типа.
+_AS_IS = frozenset({int, float, bool, type(None), Fraction, bytes})
+_STR = frozenset({str})
+_TUPLE = frozenset({tuple})
+_PAIR = frozenset({2})
+_FIELDS: dict = {}
+
+
+def _moved_value(value, move):
+    """`value` со строками, переписанными `move`, - то же, что дал бы обход `_rewritten`: строки, кортежи (счётчики, диагностики, нормали вершин) и
+    объекты, которые пикл собирает по состоянию (сертификат, интервал alpha, запись бэкенда: `_form`) - напрямую, числа - как есть, любой другой объект - его
+    собственным обходом (`_rewritten`: он же называет потомка `str`, которого не переписать)."""
+
+    kind = type(value)
+    if kind is str:
+        return move(value)
+    if kind is tuple:
+        return _moved_tuple(value, move)
+    if kind in _AS_IS:
+        return value
+    if kind is array:
+        return value[:]  # числа без строк, но изменяемые: копия, как у обхода
+    form = _form(kind)
+    if form is None:
+        return _rewritten(value, move)
+    copy = kind.__new__(kind)  # то, что делает пикл класса: `copyreg.__newobj__`, затем состояние
+    if form is _STATE:
+        state = value.__getstate__()
+        if state is not None:  # пикл не пишет `None`-состояния и не зовёт `__setstate__`
+            copy.__setstate__([_moved_value(item, move) for item in state] if type(state) is list else _moved_value(state, move))
+        return copy
+    for name in form:  # `_dataclass_setstate` по полям
+        object.__setattr__(copy, name, _moved_value(getattr(value, name), move))
+    return copy
+
+
+def _moved_tuple(value: tuple, move) -> tuple:
+    kinds = set(map(type, value))
+    if kinds <= _AS_IS:
+        return value
+    if kinds == _STR:
+        return _strings(value, move)
+    if kinds == _TUPLE:
+        inner = set(map(type, chain.from_iterable(value)))
+        if inner <= _AS_IS:
+            return value  # нормали вершин
+        if inner - _AS_IS == _STR and set(map(len, value)) == _PAIR:
+            names, numbers = zip(*value)
+            if set(map(type, names)) == _STR and set(map(type, numbers)) <= _AS_IS:
+                return tuple(zip(_strings(names, move), numbers))  # счётчики: (имя, число)
+    return tuple([_moved_value(item, move) for item in value])
+
+
+def _strings(values: tuple, move) -> tuple:
+    many = getattr(move, "moved_all", None)
+    return tuple(map(move, values)) if many is None else many(values)
+
+
+_STATE = object()
+
+
+def _form(kind):
+    """Как пикл собирает объект класса: имена полей (пара `_dataclass_getstate`/`_dataclass_setstate`, `envelope_slots_pickle.carried`), `_STATE` (свои
+    `__getstate__`/`__setstate__` при сводке `object`: `copyreg.__newobj__`, затем `__setstate__` разобранного состояния) либо `None` (иное: обход `_rewritten`)."""
+
+    found = _FIELDS.get(kind, _MISSING)
+    if found is _MISSING:
+        import copyreg
+        from dataclasses import fields
+
+        from .envelope_slots_pickle import carried
+
+        found = None
+        if carried(kind):
+            found = tuple(item.name for item in fields(kind))
+        elif (
+            kind.__reduce_ex__ is object.__reduce_ex__ and kind.__reduce__ is object.__reduce__ and kind not in copyreg.dispatch_table
+            and callable(getattr(kind, "__setstate__", None)) and not hasattr(kind, "__getnewargs_ex__") and not hasattr(kind, "__getnewargs__")
+        ):
+            found = _STATE
+        _FIELDS[kind] = found
+    return found
+
+
+def _moved_state(state: dict, move) -> dict:
+    """Поля результата без батча и записи, переписанные `move` по одному (`_moved_value`): `_rewritten(replace(результат, labels=None, batch=None))` без пикла целого результата."""
+
+    return {name: None if name in ("batch", "labels") else _moved_value(value, move) for name, value in state.items()}
 
 
 class _Unprojectable(ValueError):
@@ -491,61 +670,113 @@ def _lean_moved(result, labeling, relabel: RelabelV1):
     Полный перенос переписывает весь граф записей батча (на `building` около 200 объектов на вершину, 90 % цены переноса), а lean-результат
     батча не несёт: из перенесённого батча он берёт вид, подпись структуры и порядок ключей сертификата. Здесь они считаются ТЕМИ ЖЕ функциями
     (`build_domain_view` с `encode_view`, `batch_structure`, `relabeled_certificate`) по проекции батча (`_projection`): записи, в которых каждая
-    строка, которую эти функции читают, переписана той же картой. Остальные поля результата переписывает тот же обход (`_rewritten`).
+    строка, которую эти функции читают, переписана той же картой. Остальные поля результата переписываются по одному (`_moved_state`) так, как их переписал бы обход `_rewritten`.
     Чтение поля, которого в проекции нет, и запись не того вида - `None`, а не догадка. Вид порта (`native_view_bytes`) равен виду питона
     (VIEW_BYTES_NATIVE_V1), поэтому вид здесь считает питон.
+
+    CONTENT_LEAN_SPLICE_V1. Проекция и вид питона стоят больше миллисекунды на домен на КАЖДОМ шаге ширины. Склейка (`_spliced`) берёт вид порта ПРЕЖНИХ
+    идентичностей и переписывает в нём строки (`relabeled_view_bytes`), а подпись структуры и токен вида - выученные: перенесённые подпись и токен - функции
+    прежних (подпись структуры - отпечаток ключей вершин, граней, фактов и цепей; токен - граней, швов и ссылок вершин) и карты, поэтому выученное на одном
+    шаге верно на любом шаге с теми же прежними подписью и токеном. Выучивает их точный путь (`_learned`): склейка учится, только если она побайтно равна виду
+    точного пути, а порядок ключей вершин после переноса тот же; иначе подпись структуры отказана для карты, и домен идёт точным путём.
     """
 
-    from cftuv_envelope.materialize.structure import batch_structure
-
     from .envelope_production_result import _LAZY_FIELDS
-    from .envelope_production_view import build_domain_view, structure_token
-    from .envelope_view_bytes import ViewBytesUnsupported, encode_view
 
     state = result.__dict__
     batch = state.get("batch")
     if batch is None or state.get("heavy") is not None or state.get("lean") or state.get("view") is not None or state.get("view_bytes") is not None:
         return None
+    patch_to = int(relabel.patch_to)
     try:
-        new_labeling, move = _relabeled_once(labeling, relabel.revision_to, relabel.request_to, relabel.patch_to)
-        try:
-            projected, keys = _projection(batch, move)
-        except (AttributeError, _Unprojectable):
-            return None
-        moved = _rewritten(replace(result, labels=None, batch=None), move)
+        new_labeling, move, splices = _relabeled_once(labeling, relabel.revision_to, relabel.request_to, patch_to)
+        moved = _moved_state(state, move)
+        found = _spliced(result, move, splices, patch_to) or _projected(result, batch, move, splices, patch_to, moved)
     except RelabelIncomplete as exc:
         raise ContentRelabelFailed(str(exc)) from exc
-    patch_to = int(relabel.patch_to)
-    offset_digest = moved.offset_normals_digest
+    if found is None:
+        return None
+    view, structure, keys = found
+    offset_digest = moved["offset_normals_digest"]
     if offset_digest:
         from cftuv_envelope.materialize.offset_normal import offset_normals_digest
 
-        offset_digest = offset_normals_digest(moved.vertex_normals)
-    try:
-        structure = batch_structure(projected).digest if moved.structure_digest else ""
-        view = build_domain_view(_ViewInput(projected, moved.normal, moved.vertex_normals, moved.source_normal, patch_to))
-    except AttributeError:
-        return None
-    full = replace(
-        moved,
-        patch_id=patch_to,
-        offset_normals_digest=offset_digest,
-        structure_digest=structure,
-        labels=new_labeling,
-        parametric=relabeled_certificate(moved.parametric, keys, move),
-    )
-    lean = dict(full.__dict__)
-    try:
-        lean["view_bytes"] = encode_view(view, "" if view.failure is not None else structure_token(view))
-        lean.pop("view", None)
-    except ViewBytesUnsupported:
-        lean["view"] = view
+        offset_digest = offset_normals_digest(moved["vertex_normals"])
+    parametric = relabeled_certificate(moved["parametric"], keys, move)
+    moved.update(patch_id=patch_to, offset_normals_digest=offset_digest, structure_digest=structure, labels=new_labeling, parametric=parametric, lean=True)
+    if type(view) is bytes:
+        moved["view_bytes"] = view
+        moved.pop("view", None)
+    else:
+        moved["view"] = view
     for name in _LAZY_FIELDS:
-        lean.pop(name, None)
-    lean["lean"] = True
+        moved.pop(name, None)
     copy = object.__new__(type(result))
-    copy.__dict__.update(lean)
+    copy.__dict__.update(moved)
     return copy
+
+
+def _spliced(result, move, splices: dict, patch_to: int):
+    """`(байты вида, подпись структуры, прежние ключи вершин)` lean-переноса склейкой (CONTENT_LEAN_SPLICE_V1) либо `None`: не выучено, вида порта нет, склейка не подошла."""
+
+    from .envelope_view_bytes import native_view_bytes, relabeled_view_bytes, view_token
+
+    structure = result.__dict__.get("structure_digest")
+    learned = splices.get(("structure", structure)) if structure else None
+    if learned is None or learned is _REFUSED:
+        return None
+    data = native_view_bytes(result)
+    token = None if data is None else splices.get(("token", view_token(data)))
+    spliced = None if token is None else relabeled_view_bytes(data, move, patch_to, token, splices)
+    if len(splices) > SPLICE_LIMIT:
+        with _MAPS_LOCK:
+            splices.clear()
+    return None if spliced is None else (spliced, *learned)
+
+
+def _projected(result, batch, move, splices: dict, patch_to: int, moved: dict):
+    """`(вид байтами либо объектом, подпись структуры, прежние ключи вершин)` точного lean-переноса по проекции батча (`_projection`) либо `None`; учит склейку (`_learned`)."""
+
+    from cftuv_envelope.materialize.structure import batch_structure
+
+    from .envelope_production_view import build_domain_view, structure_token
+    from .envelope_view_bytes import ViewBytesUnsupported, encode_view
+
+    try:
+        projected, keys = _projection(batch, move)
+        structure = batch_structure(projected).digest if result.__dict__.get("structure_digest") else ""
+        view = build_domain_view(_ViewInput(projected, moved["normal"], moved["vertex_normals"], moved["source_normal"], patch_to))
+    except (AttributeError, _Unprojectable):
+        return None
+    try:
+        data = encode_view(view, "" if view.failure is not None else structure_token(view))
+    except ViewBytesUnsupported:
+        return view, structure, keys
+    _learned(result, move, splices, patch_to, keys, structure, data)
+    return data, structure, keys
+
+
+def _learned(result, move, splices: dict, patch_to: int, keys: list, structure: str, data: bytes) -> None:
+    """Учит склейку по точному lean-переносу этого шага: подпись структуры (с прежними ключами) и токен вида, если склейка вида порта побайтно равна
+    точному виду `data`, а перенос не меняет порядка ключей вершин; иначе подпись структуры отказана для этой карты."""
+
+    from .envelope_view_bytes import native_view_bytes, relabeled_view_bytes, view_token
+
+    before = result.__dict__.get("structure_digest")
+    token = view_token(data)
+    if not before or not token or splices.get(("structure", before)) is _REFUSED:
+        return  # вид-отказ (без токена) ничему не учит
+    native = native_view_bytes(result)
+    if native is None:
+        return
+    ordered = [move(key) for key in keys]
+    good = ordered == sorted(ordered) and relabeled_view_bytes(native, move, patch_to, token, splices) == data
+    with _MAPS_LOCK:
+        if len(splices) >= SPLICE_LIMIT:
+            splices.clear()
+        splices[("structure", before)] = (structure, tuple(keys)) if good else _REFUSED
+        if good:
+            splices[("token", view_token(native))] = token
 
 
 def _ring(keys) -> tuple:
@@ -632,7 +863,7 @@ def relabel_result(result, revision_to: str, request_to: str, patch_to: int, *, 
         # смена выделения в другом месте не стоит переноса.
         return result
     try:
-        new_labeling, move = _relabeled_once(labeling, revision_to, request_to, patch_to)
+        new_labeling, move, _splices = _relabeled_once(labeling, revision_to, request_to, patch_to)
         # Перенос идёт по ПОЛНОМУ результату: отложенный (вид и пикл батча воркера) разворачивается, а вид не переживает переписывание.
         full = result.materialized(with_digest=False) if hasattr(result, "materialized") else result
         moved = _rewritten(replace(full, labels=None), move)
@@ -691,6 +922,7 @@ __all__ = (
     "RelabelV1",
     "carried_or_kept",
     "carried_to_run",
+    "deferred_carried",
     "lean_carried",
     "relabel_result",
     "relabeled_certificate",
