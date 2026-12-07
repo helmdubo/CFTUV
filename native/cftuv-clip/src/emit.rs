@@ -16,7 +16,7 @@ use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::{SqrtSum, SIGN_FILTER_BITS};
 
 use crate::cells::CellKey;
-use crate::cut::{chord_budget_square, pts, refusal, Cut, Piece, Suppressed, TESSELLATION_DID_NOT_CLOSE};
+use crate::cut::{pts, refusal, Cut, Piece, Suppressed, TESSELLATION_DID_NOT_CLOSE};
 use crate::error::{ClipError, ClipResult};
 use crate::fxhash::FxSet;
 use crate::lift::{self, Lifted};
@@ -733,7 +733,7 @@ impl<'a, 'c> Stage<'a, 'c> {
         reasons.sort();
         let reasons = format!("{{{}}}", reasons.iter().map(|(reason, count)| format!("'{reason}': {count}")).collect::<Vec<_>>().join(", "));
         let widest = verdict.over.iter().fold(Rat::zero(), |best, (_, depth)| if *depth > best { depth.clone() } else { best });
-        let budget_square = chord_budget_square();
+        let budget_square = self.chord_square.clone();
         Ok(format!(
             " diagonals: faces_whole={} pieces_across={} cuts_avoided={} faces_cut_not_planar={} faces_cut_unmergeable={}{} \
              max_chord_kept_nm={} max_chord_over_budget_nm={} chord_budget_nm={}",

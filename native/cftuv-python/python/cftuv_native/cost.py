@@ -196,6 +196,12 @@ def _clip_kernel():
 UNCHANGED_SYNC = codec.Raw(codec.encode_value([[False, [], []] for _ in range(4)]))
 
 
+def chord_pair(chord):
+    """The request's chord budget as the extension reads it (CHORD_BUDGET_FROM_OFFSET_V1): `None` for the reference, else `(numerator, denominator)`."""
+
+    return None if chord is None else (chord.numerator, chord.denominator)
+
+
 class StoreKey(tuple):
     """The lookup key of a `prime-universe` store, `(name, fractions, hash, plain, seen)`, with its hash taken once.
 
@@ -1025,7 +1031,7 @@ class CostMirror:
         self._clip_classes = (laws.PLANAR_POLYGONS_V1, laws.QUAD_STRIPS_V1, outcomes, refusal)
         self._clip_bound = True
 
-    def clip_geometry(self, plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
+    def clip_geometry(self, plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
         """`materialize.clip.clip_geometry(plane, budget, ...)`, whole, with its exact side effects (the compute `clip_memo.run_clip` memoizes).
 
         The plane's triangles are converted once per session (kept by the identity of `plane.triangles`); per call the arguments are
@@ -1049,6 +1055,7 @@ class CostMirror:
 
         `inert` is the chain station plan's set of face pairs (`frozenset[frozenset[str]]`, only read by a clip by faces): the extension
         reads it in the iteration order of the set the caller passed, which is the order the oracle's `_plan_groups` walks it in.
+        `chord` is the request's chord budget (`Fraction`, CHORD_BUDGET_FROM_OFFSET_V1), `None` for the reference law.
         """
 
         pin.require("clip")
@@ -1067,7 +1074,7 @@ class CostMirror:
         called = perf_counter_ns()
         try:
             result, status, detail, counts, articles, bits, native = self._session.clip_geometry(
-                plane.triangles, points, cycles, polygons, code, seam, fans, flows, bool(by_faces), inert,
+                plane.triangles, points, cycles, polygons, code, seam, fans, flows, bool(by_faces), inert, chord_pair(chord),
                 None if sync is UNCHANGED_SYNC else codec.encode_value(sync), state, normals, real,
             )
         except BaseException:
@@ -1094,10 +1101,11 @@ class CostMirror:
         """`assemble.lift_vertices(points, plane)` on a `BoundSurfaceLiftV1`: `({key: position}, {key: (triangle name, offset normal or None)})`.
 
         `locate` (window, box prefilter, `_inside` with its signs paid on `plane._budget`) and `lift_known` run in Rust (`cftuv_clip::surface`); the
-        counters `locate` moves (`LOCATIONS`, `CANDIDATES`, `PREDICATES`, `ON_EDGE`) go into `plane._tally`, the normal writes into
-        `plane._normal_by_position` in point order, the articles into the plane's budget, `SIGN_COUNTS` and the memory tables as the oracle leaves them.
-        A point in no triangle (the continuation `_nearest`), an exhaustion and every other failure are a refusal of the PORT (`NativePortUnsupported`):
-        nothing is applied and the caller runs the oracle on the same state, which then answers or raises with its own effects.
+        counters `locate` and its continuation `_nearest` move (`LOCATIONS`, `CANDIDATES`, `PREDICATES`, `ON_EDGE`, `EXTRAPOLATED`, `AMBIGUOUS`,
+        `EXACT_TIES`) go into `plane._tally` and the widest continued exit into `plane._max_outside`, the normal writes into `plane._normal_by_position`
+        in point order, the articles into the plane's budget, `SIGN_COUNTS` and the memory tables as the oracle leaves them. A point beyond every
+        continuation, an exhaustion and every other failure are a refusal of the PORT (`NativePortUnsupported`): nothing is applied and the caller
+        runs the oracle on the same state, which then answers or raises with its own effects.
         """
 
         pin.require("clip")
@@ -1128,9 +1136,14 @@ class CostMirror:
         self._settle_counts(exact, counts)
         self._settle_articles(exact, budget, articles)
         self._remember(exact, bits, slow)
-        for name, delta in zip((lift_surface.LOCATIONS, lift_surface.CANDIDATES, lift_surface.PREDICATES, lift_surface.ON_EDGE), gained):
+        gained, max_outside = gained
+        names = (lift_surface.LOCATIONS, lift_surface.CANDIDATES, lift_surface.PREDICATES, lift_surface.ON_EDGE, lift_surface.EXTRAPOLATED, lift_surface.AMBIGUOUS, lift_surface.EXACT_TIES)
+        for name, delta in zip(names, gained):
             if delta:
                 tally[name] += delta
+        if max_outside is not None:
+            # `_nearest`: `self._max_outside = max(self._max_outside, sqrt(float(high)))` per continued point; the max of maxima is the same float
+            plane._max_outside = max(plane._max_outside, max_outside)
         return result
 
     def surface_vertex_facts(self, plane, items, floats: bool):

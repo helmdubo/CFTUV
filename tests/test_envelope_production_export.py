@@ -1176,27 +1176,31 @@ def test_a_selection_edit_recomputes_only_the_domains_it_touches():
     assert _counter(both, production.PRODUCTION_PREPARATION_BUILDS) == 0
 
 
-def test_the_result_cache_is_bounded_and_forgets_the_least_recently_used(monkeypatch):
+def test_the_result_cache_holds_a_whole_sweep_over_its_floor_and_forgets_the_least_recently_used_beyond(monkeypatch):
+    """CACHE_LIMITS_BY_SCENE_V1: предел - `max(пол, ceil(1.5 * доменов прогона))`. При поле 3 и пяти доменах (сцена больше прежнего предела)
+    повторное нажатие находит все пять; при постоянном пределе 3 два первых вытеснялись бы и считались заново на каждом нажатии."""
+
     from cftuv import envelope_debug_session
 
     monkeypatch.setattr(envelope_debug_session, "PRODUCTION_RESULT_CACHE_LIMIT", 3)
     bundle = quad_row_bundle(ROW)
     first, controller = _production(bundle)
 
-    assert controller.production_result_count == 3
-    # Остались три последних домена; первые два вытеснены и считаются заново.
+    assert controller.production_result_limit == 8 and controller.production_result_count == ROW
     again, _ = _production(bundle, controller)
 
-    assert (_hits(again), _misses(again)) == (3, 2)
+    assert (_hits(again), _misses(again)) == (ROW, 0)
     assert _answers(again) == _answers(first)
-    assert [item.placement for item in again.results] == [
-        "parent",
-        "parent",
-        PLACEMENT_CACHED,
-        PLACEMENT_CACHED,
-        PLACEMENT_CACHED,
-    ]
-    assert controller.production_result_count == 3
+    assert {item.placement for item in again.results} == {PLACEMENT_CACHED}
+    # Сверх предела уходит давнее по обращению.
+    for index in range(10):
+        controller.remember_production_result(("extra", index), first.results[0])
+    assert controller.production_result_count == 8
+    assert controller.peek_production_result(("extra", 1)) is None
+    assert controller.peek_production_result(("extra", 9)) is first.results[0]
+    # Сброс забывает и размер прогона: предел снова пол.
+    controller.clear()
+    assert controller.production_result_limit == 3
 
 
 def test_a_session_reset_drops_the_cached_results():

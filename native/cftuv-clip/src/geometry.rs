@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use cftuv_core::exact::ExactCtx;
+use cftuv_core::rat::Rat;
 
 use crate::cells::{build_cells, CellKey, InertPairs};
 use crate::cut::Cut;
@@ -38,6 +39,8 @@ pub struct ClipInput<'a> {
     pub by_faces: bool,
     /// The pairs of faces of the chain station plan (`inert`, only read by a clip by faces), in the iteration order of the oracle's frozenset.
     pub inert: &'a InertPairs,
+    /// The square of the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1, `clip_geometry(..., chord=)`): `cut::chord_budget_square()` for the reference.
+    pub chord_square: Rat,
 }
 
 /// The answer of the operation and the normal writes it made before it answered (or failed).
@@ -54,7 +57,8 @@ pub fn clip_geometry(ctx: &mut ExactCtx<'_>, warm: &mut Warm, plane: &Plane, inp
 }
 
 fn cut_by_triangles(ctx: &mut ExactCtx<'_>, warm: &mut Warm, plane: &Plane, input: &ClipInput<'_>, writes: &mut Vec<NormalWrite>) -> ClipResult<Clipped> {
-    let stage = Stage::new(plane, ctx, warm, input.points, plane.triangle_regions(), false, None)?;
+    let mut stage = Stage::new(plane, ctx, warm, input.points, plane.triangle_regions(), false, None)?;
+    stage.chord_square = input.chord_square.clone();
     finish(stage, input, None, writes)
 }
 
@@ -73,6 +77,7 @@ fn cut_by_faces(ctx: &mut ExactCtx<'_>, warm: &mut Warm, plane: &Plane, input: &
         plane.first_stage(input.inert)?
     };
     let mut first = Stage::new(plane, &mut *ctx, &mut *warm, input.points, built.regions.clone(), true, None)?;
+    first.chord_square = input.chord_square.clone();
     let cuts = first.cuts_of(input.polygons)?;
     let over = first.over_budget(&cuts)?;
     let unmergeable = built.unmergeable.clone();
@@ -87,6 +92,7 @@ fn cut_by_faces(ctx: &mut ExactCtx<'_>, warm: &mut Warm, plane: &Plane, input: &
     let second_plan = build_cells(&plane.triangles, &split, &mut memo, input.inert)?;
     let mut second = Stage::new(plane, ctx, warm, input.points, Arc::new(RegionSet::new(second_plan.cells)), true, Some(shared))?;
     second.plan_pairs = built.plan_pairs;
+    second.chord_square = input.chord_square.clone();
     // the cuts of stage 1 are discarded: stage 2 cuts again on the same nodes (the signs of the cells that were not split are cached)
     let cuts = second.cuts_of(input.polygons)?;
     second.verdict = Some(Verdict { over, unmergeable });

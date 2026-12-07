@@ -288,7 +288,9 @@ def test_the_plan_reads_the_snapshot_only_so_no_selection_and_no_other_chain_can
     changed = world.snapshot(chain_uses=snapshot.chain_uses | {other})
 
     assert law.chain_station_plans(changed, DOMAIN_A) == law.chain_station_plans(snapshot, DOMAIN_A)
-    assert law.chain_station_plans.__code__.co_argcount == 3 and "request" not in law.chain_station_plans.__code__.co_varnames
+    # CHORD_BUDGET_FROM_OFFSET_V1: четвёртый аргумент - допуск хорды (число), не запрос и не выделение
+    code = law.chain_station_plans.__code__
+    assert code.co_varnames[: code.co_argcount] == ("snapshot", "patch_domain_id", "facts", "budget") and "request" not in code.co_varnames
 
 
 def test_named_reasons_closed_chain_no_positions_other_seam_a_face_without_area_and_a_relation_vertex():

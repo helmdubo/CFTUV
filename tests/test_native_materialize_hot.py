@@ -31,7 +31,7 @@ SEED = ROOT / "tests" / "data" / "native_materialize_hot_seed.recs.xz"
 
 #: MATERIALIZE_HOT_PINS_APPROVED_V1 (by the gates, PIN_APPROVAL_BY_GATES_V1).
 APPROVED = {
-    "materialize/silhouette.py": "ced75fc2ffac3ec13f9ef5f5a779f5722c875e3b9f2a12493333a4e3d1a96d98",
+    "materialize/silhouette.py": "00afa4e738705e849faac175c9a4bee07465125f895a5d2b826b0cd975591c62",
     "materialize/assemble.py": "1482868265b88ac0e7873e432b6cdf11a65a83d22835cc631fdc2125c0355424",
     "materialize/source_lift.py": "2ebb0e8e7f8690cd6f37887129d4efae6c50f59c61f83b237b7a6373bd30698f",
     "materialize/uv_law.py": "087abfe35056b6179f40b49cb9c3da4715e8cbfe7f1fd8292983fd502fca38bc",

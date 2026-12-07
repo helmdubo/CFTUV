@@ -537,8 +537,70 @@ def _named_values(export, selected_edge_ids, band_key, encoder=None) -> list:
     return named
 
 
-def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None) -> tuple:
-    """Часть ключа РЕЗУЛЬТАТА поверх ключа содержимого: alpha, законы материализации и идентичность бэкенда ядра (без неё — идентичность умолчания продукта)."""
+#: Исход нажатия у смещения декали вне законного (0, 1/2] м ядра либо не числа (NaN, бесконечность): то же имя, что у отказа ядра, но ОДНА строка
+#: нажатия до любой работы, а не отказ каждого домена (`run_production` судит смещение первым; отказ ядра остаётся защитой).
+OUTCOME_DECAL_OFFSET_OUT_OF_RANGE = "DECAL_OFFSET_OUT_OF_RANGE"
+
+
+class DecalOffsetOutOfRange(ValueError):
+    """Смещение декали вне законного диапазона ядра либо не конечное число; `outcome` - имя исхода (строка статуса нажатия)."""
+
+    outcome = OUTCOME_DECAL_OFFSET_OUT_OF_RANGE
+
+
+def decal_offset_text(offset) -> str:
+    """CHORD_BUDGET_FROM_OFFSET_V1: смещение декали хоста (метры, float либо `Fraction`) как точный текст `"p/q"` поля запроса материализации.
+
+    Пусто - опорное смещение ядра (`DEFAULT_DECAL_OFFSET`, 1/50 м) либо `None`: ключи и запрос материализации тогда побитово прежние. Float берётся
+    по своей кратчайшей десятичной записи; свойство Blender хранит float32 (0.02 читается как 0.019999999552965164), поэтому число, точное во
+    float32, берётся по кратчайшей записи float32: 0.02 панели - ровно 1/50, а не двоичная дробь (`_shortest_decimal`). Смещение вне (0, 1/2] м,
+    NaN и бесконечность - `DecalOffsetOutOfRange` (`DECAL_OFFSET_OUT_OF_RANGE`), а не голое `ValueError`.
+    """
+
+    if offset is None or offset == "":
+        return ""
+    from fractions import Fraction
+
+    from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET, decal_offset_is_lawful
+
+    try:
+        value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(_shortest_decimal(float(offset)))
+    except (ValueError, OverflowError, ZeroDivisionError, TypeError) as exc:
+        raise DecalOffsetOutOfRange(f"{OUTCOME_DECAL_OFFSET_OUT_OF_RANGE}: decal offset {offset!r} is not a finite number") from exc
+    if not decal_offset_is_lawful(value):
+        raise DecalOffsetOutOfRange(f"{OUTCOME_DECAL_OFFSET_OUT_OF_RANGE}: decal offset {offset!r} m outside (0, 1/2] m")
+    return "" if value == DEFAULT_DECAL_OFFSET else f"{value.numerator}/{value.denominator}"
+
+
+def _shortest_decimal(value: float) -> str:
+    """Кратчайшая десятичная запись числа: float32-точного - та, что даёт тот же float32 (так его показывает панель Blender), иначе `repr`."""
+
+    import struct
+
+    def single(x: float) -> float:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    try:
+        exact = single(value) == value
+    except OverflowError:
+        exact = False
+    if exact and value == value and value not in (float("inf"), float("-inf")):
+        for digits in range(1, 10):
+            text = f"{value:.{digits}g}"
+            if single(float(text)) == value:
+                return text
+    return repr(value)
+
+
+def offset_key(key: tuple, decal_offset: str) -> tuple:
+    """Ключ результата со смещением декали прогона: у опорного (пустого) ключ прежний, иначе смещение - последний элемент."""
+
+    return key if not decal_offset else (*key, ("decal_offset", decal_offset))
+
+
+def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None, decal_offset: str = "") -> tuple:
+    """Часть ключа РЕЗУЛЬТАТА поверх ключа содержимого: alpha, законы материализации, смещение декали (CHORD_BUDGET_FROM_OFFSET_V1, только не опорное) и
+    идентичность бэкенда ядра (без неё — идентичность умолчания продукта)."""
 
     if backend_id is None:
         from .envelope_kernel_backend import backend_identity_of
@@ -546,7 +608,7 @@ def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law:
         backend_id = backend_identity_of(DEFAULT_KERNEL_BACKEND)
     from .envelope_uniform_context import context_key
 
-    return context_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), uv_context)
+    return context_key(offset_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), decal_offset), uv_context)
 
 
 __all__ = (
@@ -554,11 +616,15 @@ __all__ = (
     "CONTENT_KEY_SCHEMA",
     "COUNTS",
     "ContentKeyUnsupported",
+    "DecalOffsetOutOfRange",
     "FALLBACKS",
+    "OUTCOME_DECAL_OFFSET_OUT_OF_RANGE",
     "EXCLUDED_FIELDS",
     "code_identity",
+    "decal_offset_text",
     "domain_content_key",
     "execution_identity",
+    "offset_key",
     "package_fingerprint",
     "result_slot",
 )

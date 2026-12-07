@@ -10,6 +10,7 @@ from ..numeric import ExactAngleV1, MetricLengthV1, MetricSpace
 from ..schema import wire_default_field
 from .metric import (
     DEFAULT_CHART_REACH_CAP_V1,
+    DEFAULT_DECAL_OFFSET_V1,
     DEFAULT_DEVELOPABLE_STRETCH_BUDGET_V1,
     DEFAULT_SILHOUETTE_UV_SLIDE_V1,
     ExactRationalV1,
@@ -83,6 +84,11 @@ class DecalRequestV1:
     поля читается как `DEFAULT_SILHOUETTE_UV_SLIDE` (1/256), на проводе значение по умолчанию опущено, поэтому прежние
     запросы, их хэши и фикстуры побитово те же. Поле читает только материализатор под этим законом; остальные законы топологии
     его не видят.
+
+    `decal_offset` — смещение декали над источником, метры (точная дробь из `(0, MAX_DECAL_OFFSET]`; законность — в
+    `validate_decal_request`). Запись без поля читается как `DEFAULT_DECAL_OFFSET` (0.02 м), на проводе значение по умолчанию
+    опущено, поэтому прежние запросы, их хэши и фикстуры побитово те же. Поле выходной политики (`admit.OUTPUT_POLICY_FIELDS`):
+    подготовка его не читает, материализатор судит им глубины (CHORD_BUDGET_FROM_OFFSET_V1).
     """
 
     schema_version: str
@@ -106,4 +112,5 @@ class DecalRequestV1:
     )
     chart_reach_cap: ExactRationalV1 = wire_default_field(DEFAULT_CHART_REACH_CAP_V1)
     silhouette_uv_slide: ExactRationalV1 = wire_default_field(DEFAULT_SILHOUETTE_UV_SLIDE_V1)
+    decal_offset: ExactRationalV1 = wire_default_field(DEFAULT_DECAL_OFFSET_V1)
 

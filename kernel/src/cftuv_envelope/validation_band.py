@@ -25,6 +25,7 @@ from .contracts.metric import (
     DevelopableBandChartCertificateV1,
     band_is_reach_limited,
     chart_reach_cap_is_lawful,
+    decal_offset_is_lawful,
     silhouette_uv_slide_is_lawful,
 )
 from .validation_issues import ValidationCode, add_issue
@@ -218,6 +219,16 @@ def silhouette_uv_slide_issues(request) -> tuple:
         return ()
     issues: list = []
     add_issue(issues, ValidationCode.POLICY_MISMATCH, ("silhouette_uv_slide",), "silhouette UV slide must lie in [0, 1/16] of alpha")
+    return tuple(issues)
+
+
+def decal_offset_issues(request) -> tuple:
+    """Смещение декали законно: строго положительно и не выше `MAX_DECAL_OFFSET` (CHORD_BUDGET_FROM_OFFSET_V1)."""
+
+    if decal_offset_is_lawful(_fraction(request.decal_offset)):
+        return ()
+    issues: list = []
+    add_issue(issues, ValidationCode.POLICY_MISMATCH, ("decal_offset",), "decal offset must lie in (0, 1/2] m")
     return tuple(issues)
 
 

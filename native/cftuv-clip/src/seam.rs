@@ -656,7 +656,10 @@ fn dispatch(code: u8, args: &[Value], ctx: &mut ExactCtx<'_>, extras: &mut Vec<V
             order::ordered(ctx, &first, &second, &refs).map(|permutation| Value::List(permutation.into_iter().map(|index| int(index as u64)).collect()))
         }
         124 => {
-            expect(10)?;
+            // the 11th argument is the request's chord budget, absent at the reference (CHORD_BUDGET_FROM_OFFSET_V1)
+            if !(10..=11).contains(&args.len()) {
+                return Err(bad("the argument count"));
+            }
             geometry_seam::clip_geometry_seam(args, ctx, extras)?
         }
         other => return Err(SeamError(format!("unknown clip seam opcode {other}"))),

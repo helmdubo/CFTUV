@@ -143,7 +143,7 @@ fn boolean(object: &Bound<'_, PyAny>) -> Read<bool> {
     Ok(object.as_ptr() == unsafe { ffi::Py_True() })
 }
 
-fn rational(object: &Bound<'_, PyAny>) -> PyResult<(IBig, IBig)> {
+pub(crate) fn rational(object: &Bound<'_, PyAny>) -> PyResult<(IBig, IBig)> {
     let pair = object.cast::<PyTuple>().map_err(|_| crate::pyobj::refuse("a rational is a (numerator, denominator) tuple"))?;
     if pair.len() != 2 {
         return Err(crate::pyobj::refuse("a rational is a (numerator, denominator) tuple"));

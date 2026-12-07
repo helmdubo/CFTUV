@@ -68,6 +68,8 @@ from .envelope_kernel_backend import (
     kernel_backend_of,
 )
 from .envelope_production_mesh import (
+    DECAL_OFFSET_MAX,
+    DECAL_OFFSET_MIN,
     DEFAULT_DECAL_MATERIAL,
     DEFAULT_DECAL_OFFSET,
     ProductionWriteError,
@@ -103,8 +105,9 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
     offset: FloatProperty(
         name="Decal Offset",
         default=DEFAULT_DECAL_OFFSET,
-        min=0.0,
-        soft_max=0.5,
+        # Жёсткие границы (CHORD_BUDGET_FROM_OFFSET_V1): панель не даёт смещения вне законного (0, 0.5] м ядра; отказ ядра остаётся защитой.
+        min=DECAL_OFFSET_MIN,
+        max=DECAL_OFFSET_MAX,
         unit="LENGTH",
         description=(
             "Lift of the decal mesh above the surface along the patch normal "
@@ -493,6 +496,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             workers=settings.envelope_debug_workers,
             kernel_backend=kernel_backend,
             defer_byte_check=True,
+            # CHORD_BUDGET_FROM_OFFSET_V1: смещение меша декали - и бюджет хорды материализации (ключ результата, не подготовки)
+            decal_offset=getattr(mesh_settings, "offset", None),
         )
         return bundle, selected, run
 

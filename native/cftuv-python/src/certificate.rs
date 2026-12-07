@@ -79,6 +79,8 @@ pub struct SideArgs<'r, 'py> {
     pub attempts: u32,
     pub cut: &'r Bound<'py, PyAny>,
     pub facts_after: &'r Bound<'py, PyAny>,
+    /// The request's chord budget `(numerator, denominator)`, `None` for the reference (CHORD_BUDGET_FROM_OFFSET_V1).
+    pub chord: Option<&'r Bound<'py, PyAny>>,
 }
 
 type Slot = (u32, String);
@@ -115,6 +117,8 @@ struct Inputs<'py> {
     lattice_alpha: Rat,
     scale: Rat,
     step: Rat,
+    /// The square of the chord budget every side cut is judged at (the domain's own cut was judged at it too).
+    chord_square: Rat,
     base: BaseCut<'py>,
     /// The facts of `facts_after` that are not in `facts_before` (the clip's own), with their slot objects.
     added: Vec<(Bound<'py, PyAny>, Slot, Point)>,
@@ -287,6 +291,7 @@ fn read<'py>(pool: &Pool, args: &SideArgs<'_, 'py>) -> Read<Inputs<'py>> {
         lattice_alpha: rat_of(pool, args.lattice_alpha, "lattice_alpha")?,
         scale: rat_of(pool, args.scale, "the scale")?,
         step: rat_of(pool, args.step, "the step")?,
+        chord_square: carried(crate::clip::chord_square_of(args.chord), "the chord budget")?,
         base,
         added,
     })
@@ -440,6 +445,7 @@ fn side_cut(
         flows: Some(&inputs.flows),
         by_faces,
         inert: &inputs.inert,
+        chord_square: inputs.chord_square.clone(),
     };
     // the offset normals of the side lifts (`ran.writes`) are not written anywhere (module note)
     let ran = clip_geometry(ctx, warm, plane, &input);

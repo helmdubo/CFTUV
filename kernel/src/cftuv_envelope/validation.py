@@ -108,7 +108,7 @@ from .validation_issues import ContractValidationError, ValidationCode, Validati
 from .validation_snapshot import junction_route_pairs as _junction_route_pairs, validate_analysis_snapshot
 from .validation_chain_station import validate_plan_chain_stations, validate_plan_chain_stations_against_snapshot
 from .validation_corner_treatment import validate_plan_corner_treatments, validate_plan_corner_treatments_against_snapshot
-from .validation_band import band_policy_issues, chart_reach_cap_issues, silhouette_uv_slide_issues
+from .validation_band import band_policy_issues, chart_reach_cap_issues, decal_offset_issues, silhouette_uv_slide_issues
 from .validation_metric import fraction_of as _fraction, validate_rational_affine_planar_metric
 
 
@@ -589,7 +589,7 @@ def validate_decal_request(request: DecalRequestV1) -> tuple[ValidationIssue, ..
             ("developable_stretch_budget",),
             "developable stretch budget must lie in (0, 1/2]",
         )
-    issues.extend(chart_reach_cap_issues(request) + silhouette_uv_slide_issues(request))
+    issues.extend(chart_reach_cap_issues(request) + silhouette_uv_slide_issues(request) + decal_offset_issues(request))
     if not request.selected_chain_use_ids:
         _issue(issues, ValidationCode.MISSING_REFERENCE, ("selected_chain_use_ids",), "at least one ChainUse is required")
     return tuple(issues)

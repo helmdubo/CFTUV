@@ -330,7 +330,9 @@ def test_the_stage_does_not_change_its_own_input(monkeypatch):
 
 def test_the_key_inputs_are_exactly_what_the_stage_takes_and_cut_domain_passes(monkeypatch):
     plane, _budget, _policy, inputs = _captured(monkeypatch)
-    assert set(inspect.signature(clip_geometry).parameters) - {"plane", "budget"} == set(inputs)
+    # `chord` (CHORD_BUDGET_FROM_OFFSET_V1) входит во входы памяти только у не опорного допуска запроса: у опорного ключ прежний побитово
+    assert set(inspect.signature(clip_geometry).parameters) - {"plane", "budget", "chord"} == set(inputs) and "chord" not in inputs
+    assert inspect.signature(clip_geometry).parameters["chord"].default is None
     # `cut_domain` зовёт стадию только через память: ни прямого `clip_geometry`, ни `_cut_by_faces`, ни `ClipStageV1`.
     tree = ast.parse(Path(clip.__file__).read_text(encoding="utf-8"))
     (cut_domain,) = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "cut_domain"]

@@ -69,6 +69,8 @@ class OppositionV1:
     vertex: str
     cosine: float
     depth: float
+    #: Смещение (метры), на котором судилась глубина: опорное либо смещение запроса (CHORD_BUDGET_FROM_OFFSET_V1).
+    offset: Fraction = OFFSET_REFERENCE_METRES
 
 
 def _vector(first, second):
@@ -102,13 +104,16 @@ def _refusal(detail: str) -> MaterializationRefusal:
     )
 
 
-def opposition_bound(normals, triangle_normal):
+def opposition_bound(normals, triangle_normal, offset=None):
     """`(худший косинус, граница глубины в метрах, в допуске ли)` либо `None`, если границы нет (`μ <= 0`).
 
     `normals` — три единичные нормали вершин треугольника, `triangle_normal` — его единичная нормаль.
-    Граница `offset · D / μ` на опорном смещении (см. докстринг модуля); допуск судит ТОЧНОЕ
-    сравнение дробей двух binary64 `D` и `μ`: `offset · D <= tolerance · μ`, без деления.
+    Граница `offset · D / μ` на смещении `offset` (метры; `None` — опорное `OFFSET_REFERENCE_METRES`, у запроса — его
+    `decal_offset`, CHORD_BUDGET_FROM_OFFSET_V1); допуск судит ТОЧНОЕ сравнение дробей двух binary64 `D` и `μ`:
+    `offset · D <= tolerance · μ`, без деления.
     """
+
+    offset = OFFSET_REFERENCE_METRES if offset is None else offset
 
     worst = min(_dot(normal, triangle_normal) for normal in normals)
     total = tuple(normals[0][axis] + normals[1][axis] + normals[2][axis] for axis in range(3))
@@ -120,20 +125,20 @@ def opposition_bound(normals, triangle_normal):
         return None
     reach = max(0.0, -worst)
     within = (
-        OFFSET_REFERENCE_METRES * Fraction(reach)
+        offset * Fraction(reach)
         <= OFFSET_OPPOSITION_DEPTH_TOLERANCE * Fraction(floor)
     )
-    return worst, float(OFFSET_REFERENCE_METRES) * reach / floor, within
+    return worst, float(offset) * reach / floor, within
 
 
-def source_vertex_normals(triangles, position, tolerated=None) -> dict:
+def source_vertex_normals(triangles, position, tolerated=None, offset=None) -> dict:
     """`vertex_id -> единичная нормаль смещения` по треугольникам владельца.
 
     `triangles` — треугольники владельца (по имени), `position` — точные привязанные
     3D-позиции вершин. Отказывает, если нормаль вершины нулевая либо смотрит против
     нормали своего треугольника. `tolerated` — список для допущенных противостояний
     (`OppositionV1`): с ним противостояние в допуске глубины не отказ, а запись; без него
-    (`None`) закон строгий, как прежде.
+    (`None`) закон строгий, как прежде. `offset` — смещение, на котором судится глубина (`opposition_bound`).
     """
 
     corners = {
@@ -165,11 +170,11 @@ def source_vertex_normals(triangles, position, tolerated=None) -> dict:
             )
         result[vertex] = _unit(vector)
     for item in triangles:
-        _judge_opposition(item, result, unit[item.triangle_id], tolerated)
+        _judge_opposition(item, result, unit[item.triangle_id], tolerated, offset)
     return result
 
 
-def _judge_opposition(item, result, triangle_normal, tolerated) -> None:
+def _judge_opposition(item, result, triangle_normal, tolerated, offset=None) -> None:
     """Противостояние нормалей вершин треугольника его нормали: отказ либо допущенная запись."""
 
     normals = tuple(result[vertex] for vertex in item.vertex_ids)
@@ -178,18 +183,23 @@ def _judge_opposition(item, result, triangle_normal, tolerated) -> None:
     ]
     if not opposing:
         return
-    bound = opposition_bound(normals, triangle_normal)
+    offset = OFFSET_REFERENCE_METRES if offset is None else offset
+    bound = opposition_bound(normals, triangle_normal, offset)
     if tolerated is not None and bound is not None and bound[2]:
-        tolerated.append(OppositionV1(item.triangle_id.value, opposing[0].value, bound[0], bound[1]))
+        tolerated.append(OppositionV1(item.triangle_id.value, opposing[0].value, bound[0], bound[1], offset))
         return
     depth = "" if bound is None else (
-        f" (depth bound {bound[1]:.6g} m at the reference offset {float(OFFSET_REFERENCE_METRES):g} m "
+        f" (depth bound {bound[1]:.6g} m at the {_offset_name(offset)} offset {float(offset):g} m "
         f"against the tolerance {float(OFFSET_OPPOSITION_DEPTH_TOLERANCE):g} m)"
     )
     raise _refusal(
         f"the offset normal of vertex {opposing[0].value} opposes the normal "
         f"of its triangle {item.triangle_id.value}{depth}"
     )
+
+
+def _offset_name(offset) -> str:
+    return "reference" if offset == OFFSET_REFERENCE_METRES else "request's"
 
 
 def opposition_totals(tolerated) -> tuple[tuple[str, int], ...]:
@@ -213,8 +223,8 @@ def opposition_note(tolerated) -> str:
     return (
         f"{len(tolerated)} source triangles tolerated: the vertex offset normal opposes the triangle at a "
         f"corner, so the offset surface dips below its plane by offset * |cosine|; worst depth "
-        f"{worst.depth * NANOMETRES_PER_METRE:.0f} nm at the reference offset "
-        f"{float(OFFSET_REFERENCE_METRES):g} m (triangle {worst.triangle}, vertex {worst.vertex}, "
+        f"{worst.depth * NANOMETRES_PER_METRE:.0f} nm at the {_offset_name(worst.offset)} offset "
+        f"{float(worst.offset):g} m (triangle {worst.triangle}, vertex {worst.vertex}, "
         f"cosine {worst.cosine:.9g}; depth scales linearly with the host offset), within the tolerance "
         f"{float(OFFSET_OPPOSITION_DEPTH_TOLERANCE):g} m"
     )

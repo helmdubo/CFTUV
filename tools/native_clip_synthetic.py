@@ -70,6 +70,7 @@ TEST_FILES = (
     "test_station_plan_silhouette.py",
     "test_developable_materialize.py",
     "test_near_planar_surface_law.py",
+    "test_chord_budget_from_offset.py",
 )
 
 
@@ -127,12 +128,15 @@ def pytest_configure(config) -> None:
         _TRACER.start()
 
 
-def _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()) -> dict:
-    """Входы `clip_geometry`; `inert` (пары плана станций цепей) пишется, только когда он есть: записи без плана остаются в прежней форме."""
+def _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None) -> dict:
+    """Входы `clip_geometry`; `inert` (пары плана станций цепей) и `chord` (допуск хорды запроса, CHORD_BUDGET_FROM_OFFSET_V1) пишутся, только когда они
+    есть: записи без плана и с опорным допуском остаются в прежней форме."""
 
     kwargs = {"points": points, "cycles": cycles, "polygons": polygons, "law": law, "seam": seam, "fans": fans, "flows": flows, "by_faces": by_faces}
     if inert:
         kwargs["inert"] = inert
+    if chord is not None:
+        kwargs["chord"] = chord
     return kwargs
 
 
@@ -172,39 +176,40 @@ def _capturing(collector: _Collector):
     original_init, original_run = clip.ClipStageV1.__init__, clip.ClipStageV1.run
     clip_memo.MEMO.enabled = False
 
-    def geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
+    # CHORD_BUDGET_FROM_OFFSET_V1: a call at the request's chord budget is recorded with it (`chord`), and replayed with it on both sides
+    def geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
         if collector.depth == 0:
-            collector.capture("clip_geometry", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, by_faces, inert))
+            collector.capture("clip_geometry", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, by_faces, inert, chord))
         collector.depth += 1
         try:
-            return original_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert)
+            return original_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert, chord=chord)
         finally:
             collector.depth -= 1
 
-    def cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset()):
+    def cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset(), chord=None):
         if collector.depth == 0:
-            collector.capture("_cut_by_faces", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, True, inert))
+            collector.capture("_cut_by_faces", plane, budget, _clip_kwargs(points, cycles, polygons, law, seam, fans, flows, True, inert, chord))
         collector.depth += 1
         try:
-            return original_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert)
+            return original_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert, chord)
         finally:
             collector.depth -= 1
 
-    def init(self, plane, budget, points, cells=None, shared=None):
+    def init(self, plane, budget, points, cells=None, shared=None, chord=None):
         self._synthetic = None
         if collector.depth == 0 and cells is None and shared is None:
             try:
-                self._synthetic = {"before": nc.capture_state(budget, None), "plane": plane, "budget": budget, "points": points, "runs": 0}
+                self._synthetic = {"before": nc.capture_state(budget, None), "plane": plane, "budget": budget, "points": points, "runs": 0, "chord": chord}
             except Exception as exc:  # noqa: BLE001
                 collector.skipped[f"ClipStageV1: {type(exc).__name__}"] += 1
-        return original_init(self, plane, budget, points, cells, shared)
+        return original_init(self, plane, budget, points, cells, shared, chord)
 
     def run(self, cycles, polygons, law, seam=frozenset(), fans=None, cuts=None):
         info = getattr(self, "_synthetic", None)
         if info is not None and collector.depth == 0 and info["runs"] == 0:
             info["runs"] += 1
             try:
-                kwargs = _clip_kwargs(info["points"], cycles, polygons, law, seam, fans, self.flows, False)
+                kwargs = _clip_kwargs(info["points"], cycles, polygons, law, seam, fans, self.flows, False, chord=info["chord"])
                 blob = nc.encode_call(nc.Call(nc.OP_CLIP, (info["plane"],), kwargs, info["budget"], None))
                 collector.pending.append({"test": collector.test, "label": "ClipStageV1.run", "before": info["before"], "blob": blob})
             except Exception as exc:  # noqa: BLE001

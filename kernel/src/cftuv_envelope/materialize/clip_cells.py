@@ -44,8 +44,9 @@
   аффинного подъёма самого большого её треугольника. На ячейке поверхность и любая выпуклая комбинация
   вершин отстоят от этого аффинного подъёма не более `ρ` каждая. Оценка не зависит от размера куска.
 
-Допуск — ЧЕТВЕРТЬ СМЕЩЕНИЯ ХОСТА (0.02 м -> 5 мм), `CLIP_DIAGONAL_CHORD_BUDGET`, запись реестра допусков
-`CLIP_DIAGONAL_CHORD_DEPTH_V1`; число — умолчание в ожидании решения владельца и меняется одной строкой.
+Допуск — ДОЛЯ СМЕЩЕНИЯ ЗАПРОСА (CHORD_BUDGET_FROM_OFFSET_V1): `chord_budget(DecalRequestV1.decal_offset)` =
+смещение × `CLIP_DIAGONAL_CHORD_FRACTION` (одно число, запись реестра допусков `CLIP_DIAGONAL_CHORD_DEPTH_V1`). Опорное
+смещение 0.02 м даёт `CLIP_DIAGONAL_CHORD_BUDGET` = 5 мм: прежнее число, поэтому у запроса без смещения ответ побитово тот же.
 Ячейка, у которой хоть один кусок глубже допуска, расщепляется на треугольники своей грани (резка по
 диагонали, как раньше) под счётчиком `MATERIALIZE_CLIP_DIAGONAL_KEPT_FACE_NOT_PLANAR`; наибольшая глубина
 записана в нанометрах (до и после допуска). Точно планарная грань (`k = 0`, `ρ = 0`) диагональю не режется никогда.
@@ -57,11 +58,30 @@ import math
 from dataclasses import dataclass
 from fractions import Fraction
 
+from ..contracts.metric import DEFAULT_DECAL_OFFSET
 from .lift import ENCLOSURE_BITS
 
-#: Допуск глубины хорды куска над диагональю грани источника, метры (единицы 3D ядра): четверть смещения
-#: хоста (0.02 м). УМОЛЧАНИЕ, РЕШЕНИЕ ВЛАДЕЛЬЦА ЖДЁТ. Запись реестра допусков `CLIP_DIAGONAL_CHORD_DEPTH_V1`.
-CLIP_DIAGONAL_CHORD_BUDGET = Fraction(1, 200)
+#: Доля смещения декали, до которой хорда куска вправе уходить за диагональ грани источника (CHORD_BUDGET_FROM_OFFSET_V1):
+#: ОДНО число закона, запись реестра допусков `CLIP_DIAGONAL_CHORD_DEPTH_V1`. Четверть: хорда, ушедшая под поверхность на долю
+#: смещения, оставляет декали три четверти зазора на наклон нормалей смещения.
+CLIP_DIAGONAL_CHORD_FRACTION = Fraction(1, 4)
+
+#: Допуск глубины хорды на ОПОРНОМ смещении (умолчание запроса `DEFAULT_DECAL_OFFSET` = 0.02 м), метры: 5 мм. Его судит
+#: компиляция (план станций цепей подготовки) и всякий запрос без поля `decal_offset`.
+CLIP_DIAGONAL_CHORD_BUDGET = DEFAULT_DECAL_OFFSET * CLIP_DIAGONAL_CHORD_FRACTION
+
+
+def chord_budget(offset=None) -> Fraction:
+    """Допуск глубины хорды при смещении декали `offset` (метры; `None` либо `ExactRationalV1` запроса): смещение × доля.
+
+    ЕДИНСТВЕННОЕ место, где допуск выводится из смещения: резка (`clip`), силуэт (`silhouette`) и план станций цепей
+    (`_chain_station`) получают готовое число. Опорное смещение возвращает сам `CLIP_DIAGONAL_CHORD_BUDGET` (тот же объект).
+    """
+
+    if offset is None:
+        return CLIP_DIAGONAL_CHORD_BUDGET
+    value = Fraction(offset.numerator, offset.denominator)
+    return CLIP_DIAGONAL_CHORD_BUDGET if value == DEFAULT_DECAL_OFFSET else value * CLIP_DIAGONAL_CHORD_FRACTION
 
 DIAGONAL_FACES_WHOLE = "MATERIALIZE_CLIP_DIAGONAL_FACES_KEPT_WHOLE"
 DIAGONAL_PIECES_ACROSS = "MATERIALIZE_CLIP_DIAGONAL_PIECES_ACROSS"

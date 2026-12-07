@@ -70,10 +70,14 @@ class MaterializeMemoV1:
     чужие числа за свои), как у памяти контактов источников.
     """
 
-    __slots__ = ("entries", "hits", "misses", "parametric", "__weakref__")
+    __slots__ = ("entries", "slots", "hits", "misses", "parametric", "__weakref__")
 
     def __init__(self) -> None:
         self.entries: dict = {}
+        #: Записи под допуском запроса, отличным от опорного (CHORD_BUDGET_FROM_OFFSET_V1: планы станций, подъём): ОДНО заменяемое место на вид
+        #: (`вид -> (ключ, значение)`), вне очереди `entries`. Смена смещения декали заменяет место, а не вытесняет из очереди опорные записи и
+        #: сертификаты шага ширины (иначе пятое новое смещение давало `FALLBACK:NO_CERTIFICATE`).
+        self.slots: dict = {}
         self.hits = 0
         self.misses = 0
         #: Память наклонов сертификата перетаскивания (`parametric.SlopeMemoV1`, PARAMETRIC_SLOPE_MEMO_V1) либо `None`: СВОЁ место, а не запись `entries`, поэтому
@@ -87,20 +91,30 @@ class MaterializeMemoV1:
     def __len__(self) -> int:
         return len(self.entries)
 
-    def remembered(self, key: tuple, compute):
-        """`compute()` один раз на ключ: чистое значение без цены (подъём домена, таблица событий)."""
+    def remembered(self, key: tuple, compute, *, replaceable: bool = False):
+        """`compute()` один раз на ключ: чистое значение без цены (подъём домена, таблица событий).
+
+        `replaceable` - запись живёт в заменяемом месте своего вида (`slots`, вид - `key[0]`), а не в очереди `entries`."""
 
         if not _ENABLED[0]:
             return compute()
         full = (kernel_code_identity(), *key)
-        found = self.entries.get(full)
+        found = self._slot(full) if replaceable else self.entries.get(full)
         if found is None:
             found = compute()
-            self._store(full, found)
+            if replaceable:
+                with _LOCK:
+                    self.slots[key[0]] = (full, found)
+            else:
+                self._store(full, found)
             self.misses += 1
         else:
             self.hits += 1
         return found
+
+    def _slot(self, full: tuple):
+        held = self.slots.get(full[1])
+        return held[1] if held is not None and held[0] == full else None
 
     def priced(self, key: tuple, budget, compute):
         """`compute()` через память С ЦЕНОЙ: попадание воспроизводит записанные статьи бюджета и записи памяти канонизации.
@@ -132,7 +146,9 @@ class MaterializeMemoV1:
 
         if not _ENABLED[0]:
             return None
-        return self.entries.get((kernel_code_identity(), *key))
+        full = (kernel_code_identity(), *key)
+        found = self.entries.get(full)
+        return self._slot(full) if found is None else found
 
     def put(self, key: tuple, value) -> None:
         """Записать (заменить) значение под ключом: запись шага ширины заменяется новой, а не сохраняется первой."""
@@ -158,6 +174,7 @@ def clear_live_memos() -> None:
 
     for memo in tuple(_LIVE):
         memo.entries.clear()
+        memo.slots.clear()
         memo.hits = memo.misses = 0
         memo.parametric = None
 

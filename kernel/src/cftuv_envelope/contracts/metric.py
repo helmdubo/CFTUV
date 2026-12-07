@@ -1321,6 +1321,11 @@ DEFAULT_SILHOUETTE_UV_SLIDE_V1 = ExactRationalV1(
 )
 """Сдвиг UV по умолчанию в проводной форме: значение поля запроса, когда оно не названо."""
 
+#: CHORD_BUDGET_FROM_OFFSET_V1: смещение декали по умолчанию (м, хост 0.02) - СМЫСЛ запроса без поля `decal_offset` (на проводе опущено; число - только с новой
+#: версией схемы). Поле выходной политики: допуск хорды = смещение x 1/4 (`clip_cells.chord_budget`), противостояние нормали - на нём; подготовку не меняет.
+DEFAULT_DECAL_OFFSET, MAX_DECAL_OFFSET = Fraction(1, 50), Fraction(1, 2)
+DEFAULT_DECAL_OFFSET_V1 = ExactRationalV1(DEFAULT_DECAL_OFFSET.numerator, DEFAULT_DECAL_OFFSET.denominator)
+decal_offset_is_lawful = lambda offset: 0 < offset <= MAX_DECAL_OFFSET  # noqa: E731 - строго положительно (нуль не даёт допуска), не выше полуметра
 
 @dataclass(frozen=True, slots=True)
 class DevelopableStretchCertificateV1:

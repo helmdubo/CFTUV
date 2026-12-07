@@ -922,6 +922,7 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
                 front: SqrtSum::rational(&alpha),
                 inverse_alpha: inverse_alpha.clone(),
                 uv_slide: Rat::zero(),
+                // never read: `chains_of_cycles` reads no budget (the silhouette that judges chords takes the request's own, CHORD_BUDGET_FROM_OFFSET_V1)
                 chord_budget: Rat::zero(),
                 reverse: false,
                 free: vec![false; count],

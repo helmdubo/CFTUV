@@ -279,9 +279,12 @@ class ClipStageV1:
     стадия-преемник берёт как есть (вторая стадия закона по граням).
     """
 
-    def __init__(self, plane, budget, points, cells=None, shared=None) -> None:
+    def __init__(self, plane, budget, points, cells=None, shared=None, chord=None) -> None:
         self.plane = plane
         self.budget = budget
+        #: Допуск глубины хорды куска (метры, CHORD_BUDGET_FROM_OFFSET_V1): у запроса — `clip_cells.chord_budget(смещение)`, без него —
+        #: опорный `CLIP_DIAGONAL_CHORD_BUDGET`; стадия-преемник берёт допуск предшественницы.
+        self.chord = shared.chord if shared is not None else CLIP_DIAGONAL_CHORD_BUDGET if chord is None else chord
         #: Признак региона потока у каждой слитой грани (числа `FLOW_FREE_CUT_EDGES`); `None` — нигде.
         self.flows = None
         self.triangles = plane.triangles
@@ -1194,7 +1197,7 @@ class ClipStageV1:
         """
 
         found: dict = {}
-        limit = CLIP_DIAGONAL_CHORD_BUDGET**2
+        limit = self.chord**2
         for face_cuts in cuts:
             for cut in face_cuts:
                 for ti, piece, _area in cut.pieces or ():
@@ -1435,7 +1438,7 @@ class ClipStageV1:
             f"faces_cut_unmergeable={len(verdict.unmergeable)}{dict(sorted(reasons.items()))} "
             f"max_chord_kept_nm={nanometres(self.kept_depth)} "
             f"max_chord_over_budget_nm={nanometres(max(verdict.over.values(), default=Fraction(0)))} "
-            f"chord_budget_nm={nanometres(CLIP_DIAGONAL_CHORD_BUDGET**2)}"
+            f"chord_budget_nm={nanometres(self.chord**2)}"
         )
 
 
@@ -1486,11 +1489,11 @@ def piece_triangles(polygons, points, budget):
     return found
 
 
-def _cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset()) -> ClippedV1:
+def _cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows=None, inert=frozenset(), chord=None) -> ClippedV1:
     """Закон `SOURCE_FACES_CLIPPED_V1`: ячейки-грани, затем расщепление граней, у которых хорда глубже допуска.
 
     Стадия 1 режет по ячейкам и оценивает хорду каждого куска; грань с куском глубже допуска
-    (`CLIP_DIAGONAL_CHORD_BUDGET`) расщепляется на свои треугольники и стадия 2 режет заново на тех же узлах
+    (`chord`, без него опорный `CLIP_DIAGONAL_CHORD_BUDGET`) расщепляется на свои треугольники и стадия 2 режет заново на тех же узлах
     (знаки ячеек, которые не расщеплялись, берутся из кэша). Куски остальных граней стадия 2 не меняет, так что
     оценка, по которой решено, остаётся верной.
 
@@ -1499,7 +1502,7 @@ def _cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flow
 
     memo: dict = {}
     plan = build_cells(plane.triangles, memo=memo, inert=inert)
-    stage = ClipStageV1(plane, budget, points, plan.cells)
+    stage = ClipStageV1(plane, budget, points, plan.cells, chord=chord)
     cuts = stage.cuts_of(polygons)
     over = stage.over_budget(cuts)
     if over:
@@ -1543,12 +1546,15 @@ def _chords_of(cycles, refined) -> list:
     return found
 
 
-def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()) -> ClippedV1:
-    """Геометрическая резка домена: ТО, что `cut_domain` отдаёт памяти; каждый её аргумент входит в ключ памяти."""
+def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None) -> ClippedV1:
+    """Геометрическая резка домена: ТО, что `cut_domain` отдаёт памяти; каждый её аргумент входит в ключ памяти.
+
+    `chord` — допуск глубины хорды запроса (`clip_cells.chord_budget`); `None` — опорный `CLIP_DIAGONAL_CHORD_BUDGET`.
+    """
 
     if by_faces:
-        return _cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert)
-    stage = ClipStageV1(plane, budget, points)
+        return _cut_by_faces(plane, budget, points, cycles, polygons, law, seam, fans, flows, inert, chord)
+    stage = ClipStageV1(plane, budget, points, chord=chord)
     stage.flows = flows
     return stage.run(cycles, polygons, law, seam, fans)
 
@@ -1565,6 +1571,8 @@ def clip_policy() -> tuple:
         ("node_edge_snap_cells", clip_snap.NODE_EDGE_SNAP_CELLS),
         ("chord_budget", CLIP_DIAGONAL_CHORD_BUDGET),
         ("chord_budget_cells", clip_cells.CLIP_DIAGONAL_CHORD_BUDGET),
+        # CHORD_BUDGET_FROM_OFFSET_V1: допуск запроса = смещение x доля; сам допуск запроса входит в ключ входом `chord`, когда он не опорный
+        ("chord_fraction", clip_cells.CLIP_DIAGONAL_CHORD_FRACTION),
         (
             "enclosure_bits",
             (lift.ENCLOSURE_BITS, lift_surface.ENCLOSURE_BITS, clip_cells.ENCLOSURE_BITS, clip_snap.ENCLOSURE_BITS),
@@ -1589,6 +1597,7 @@ def cut_domain(
     tally=None,
     inert=frozenset(),
     use_memo=True,
+    chord=None,
 ) -> ClippedV1:
     """Стадия резки домена: грани тесселяции -> куски; факты `(s, r)` новых вершин дописываются в `facts`.
 
@@ -1596,7 +1605,9 @@ def cut_domain(
     функции карты, что у остальных вершин её грани (точно); второй ответ на вершину региона —
     отказ, как у `station_values`. `inert` — пары граней источника, по рёбрам которых резка не режет (план станций цепей, закон по
     граням); входит в ключ памяти как любой другой аргумент резки. `use_memo=False` - резка мимо памяти резки (CLIP_MEMO_MODE_PER_CALL_V1: параметр
-    вызова, а не флаг процесса; так идут боковые резки сертификата).
+    вызова, а не флаг процесса; так идут боковые резки сертификата). `chord` — допуск глубины хорды запроса (`clip_cells.chord_budget`,
+    CHORD_BUDGET_FROM_OFFSET_V1): опорный (`None` либо равный `CLIP_DIAGONAL_CHORD_BUDGET`) в резку и в ключ памяти НЕ передаётся, поэтому
+    ключ и ответ запроса без смещения те же, что до закона; иной входит в ключ как любой другой аргумент.
     """
 
     seam = backend.seam_edges_compute(seam_edges, frame_faces, polygons, facts, layout, lattice_alpha)
@@ -1617,6 +1628,7 @@ def cut_domain(
         flows=flows,
         by_faces=by_faces,
         inert=inert,
+        **({} if chord is None or chord == CLIP_DIAGONAL_CHORD_BUDGET else {"chord": chord}),
     )
     clipped = replace(clipped, memo=memo)
     extra = backend.chord_stations_compute(

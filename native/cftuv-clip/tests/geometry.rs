@@ -78,7 +78,7 @@ fn case(vertices: &[Point]) -> Case {
 }
 
 fn input(case: &Case) -> ClipInput<'_> {
-    ClipInput { points: &case.points, cycles: &case.cycles, polygons: &case.polygons, law: Law::PlanarPolygons, seam: &case.seam, fans: None, flows: None, by_faces: false, inert: &[] }
+    ClipInput { points: &case.points, cycles: &case.cycles, polygons: &case.polygons, law: Law::PlanarPolygons, seam: &case.seam, fans: None, flows: None, by_faces: false, inert: &[], chord_square: cftuv_clip::cut::chord_budget_square() }
 }
 
 fn counter(clipped: &cftuv_clip::emit::Clipped, name: &str) -> UBig {

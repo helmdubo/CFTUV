@@ -294,13 +294,14 @@ def _fraction(value) -> Fraction:
     return Fraction(value.numerator, value.denominator)
 
 
-def surface_lift_of(frame, snapshot, owner_patch_id, scale: int) -> SurfaceLiftV1:
+def surface_lift_of(frame, snapshot, owner_patch_id, scale: int, offset=None) -> SurfaceLiftV1:
     """Подъём домена по его метрике, сертификату искажения и треугольникам снапшота.
 
     Позиции берутся из `snapped_source_positions` сертификата — тех самых, от
     которых измерено искажение, — а проекции вершин из координат карты метрики.
     Домен без сертификата искажения к укладке на поверхность не допущен
-    (`admit_domain` отказывает до работы), поэтому здесь он обязателен.
+    (`admit_domain` отказывает до работы), поэтому здесь он обязателен. `offset` — смещение запроса, на котором судится
+    глубина противостояния нормалей смещения (`offset_normal.opposition_bound`; `None` — опорное).
     """
 
     certificate = frame.planarity_certificate
@@ -372,7 +373,7 @@ def surface_lift_of(frame, snapshot, owner_patch_id, scale: int) -> SurfaceLiftV
     tolerated: list = []
     # Нормали смещения - по ВЕЕРУ вершины источника (целому), а не по половине веера у копии вершины разреза: обе копии
     # - одна точка поверхности и одна нормаль.
-    normals = source_vertex_normals(owned, position, tolerated) if unfolded else None
+    normals = source_vertex_normals(owned, position, tolerated, offset) if unfolded else None
     cut = getattr(certificate, "cut", None)
     if cut is not None:
         strip = strip_of(owned, cut)

@@ -38,6 +38,7 @@ use cftuv_core::rat::Rat;
 use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 
+use crate::identity_cache::Tally;
 use crate::memlog::{apply_log, insort, Tables};
 use crate::pyobj::{self, alloc, fresh_sqrt_sum_to_py, int_from_ibig, int_from_ubig, note_attr_build, refuse, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, Raw, SlotMode};
 use crate::refusal::{is_native_only, Forced};
@@ -136,16 +137,24 @@ struct Recorded {
     serial: u64,
 }
 
-#[derive(Default)]
 pub struct Host {
     classes: Option<Classes>,
     prepared: Vec<Prepared>,
+    /// The limit and the counters of the converted partitions (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`).
+    partitions: Tally,
     records: Vec<Remembered>,
+    record_tally: Tally,
     clock: u64,
     recorded: Option<Recorded>,
     /// TEMPLATE_RECORD_NATIVE_V1, schema 2: the number of `coverage_at` calls this host has entered. A reader that took the serial before its own call
     /// accepts only a record of a later call, so a record its call did not make (the oracle ran, the port declined) is never read.
     serial: u64,
+}
+
+impl Default for Host {
+    fn default() -> Host {
+        Host { classes: None, prepared: Vec::new(), partitions: Tally::new(PARTITION_LIMIT), records: Vec::new(), record_tally: Tally::new(RECORD_LIMIT), clock: 0, recorded: None, serial: 0 }
+    }
 }
 
 fn nanos(since: Instant) -> u64 {
@@ -250,6 +259,11 @@ impl Host {
         (self.prepared.len(), self.records.len())
     }
 
+    /// `(hits, conversions, evictions, kept, limit)` of the converted partitions and of the store records.
+    pub fn identity_stats(&self) -> [(u64, u64, u64, usize, usize); 2] {
+        [self.partitions.view(self.prepared.len()), self.record_tally.view(self.records.len())]
+    }
+
     pub fn forget(&mut self) {
         self.prepared.clear();
         self.records.clear();
@@ -299,14 +313,12 @@ impl Host {
         self.clock += 1;
         if let Some(index) = self.prepared.iter().position(|entry| entry.id == id) {
             self.prepared[index].stamp = self.clock;
+            self.partitions.hits += 1;
             return Ok((index, false));
         }
         let entry = convert_partition(py, self.classes()?, partition, id, self.clock, resident)?;
-        if self.prepared.len() >= PARTITION_LIMIT {
-            if let Some(oldest) = self.prepared.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
-                self.prepared.swap_remove(oldest);
-            }
-        }
+        self.partitions.converted += 1;
+        self.partitions.make_room(&mut self.prepared, 1, |entry| entry.stamp);
         self.prepared.push(entry);
         Ok((self.prepared.len() - 1, true))
     }
@@ -330,22 +342,20 @@ impl Host {
         self.clock += 1;
         if let Some(entry) = self.records.iter_mut().find(|entry| entry.id == id) {
             entry.stamp = self.clock;
+            self.record_tally.hits += 1;
             return Ok(Some(entry.record.clone()));
         }
         let Some(record) = record_from_py(found)? else {
             return Ok(None);
         };
+        self.record_tally.converted += 1;
         let record = Arc::new(record);
         self.remember(found, record.clone());
         Ok(Some(record))
     }
 
     fn remember(&mut self, holder: &Bound<'_, PyAny>, record: Arc<UniverseRecord>) {
-        if self.records.len() >= RECORD_LIMIT {
-            if let Some(oldest) = self.records.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
-                self.records.swap_remove(oldest);
-            }
-        }
+        self.record_tally.make_room(&mut self.records, 1, |entry| entry.stamp);
         self.records.push(Remembered { id: holder.as_ptr() as usize, stamp: self.clock, _holder: holder.clone().unbind(), record });
     }
 
