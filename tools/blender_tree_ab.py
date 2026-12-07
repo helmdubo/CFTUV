@@ -88,8 +88,14 @@ ANSWER_FIELDS = (
 )
 #: Fields a WIDTH_REFRESH_LEAN_V1 domain does not carry (no batch to digest): skipped when either side's row is lean, and counted in the notes.
 LEAN_UNCARRIED_FIELDS = ("content_digest", "semantic_digest", "vertex_normals_hash")
-#: Counters a lean run adds or moves on purpose: its own class counters, and the registration in the content store (a lean result is never stored).
-LEAN_COUNTER_PREFIXES = ("PRODUCTION_REFRESH_LEAN", "PRODUCTION_CONTENT_REGISTERED")
+#: Counters a lean run adds or moves on purpose: its own class counters, the checks its lean domains deferred or sampled, and the registration in the content store (a lean result is never stored).
+LEAN_COUNTER_PREFIXES = ("PRODUCTION_REFRESH_LEAN", "PRODUCTION_LEAN_CHECKS_", "PRODUCTION_CONTENT_REGISTERED")
+#: LEAN_TICK_DIAGNOSTICS_DEFERRED_V1 (`lean_tick_comparable` of the kernel): the audit counters a lean domain's deferred check leaves out, and the mark that names the deferral or the sample.
+#: A domain lean on ONE side only (a change that makes more domains lean, e.g. a domain carried from the content store) is compared without them, counted in the notes.
+LEAN_DEFERRED_COUNTERS = (
+    "MATERIALIZE_BOUNDARY_EDGES", "MATERIALIZE_TRIANGLES_FLIPPED_VS_SOURCE", "MATERIALIZE_TRIANGLES_UV_DEGENERATE", "MATERIALIZE_TRIANGLES_UV_REVERSED",
+    "MATERIALIZE_FACES_MAX_OFFSET_NORMAL_ANGLE_MILLIDEG", "LEAN_TICK_CHECKS_DEFERRED", "LEAN_TICK_CHECKS_SAMPLED",
+)
 #: Fields that say HOW the answer was reached (counted and listed, never a failure).
 LABEL_FIELDS = ("step_path", "placement", "clip_memo", "ran", "effective_alpha_ran", "materialize_ran", "snapshot_check_ran", "frame_ran")
 #: Counters whose value depends on which worker a domain landed on; each group is compared by its sum.
@@ -327,10 +333,13 @@ def _compare_rows(label: str, first: dict, second: dict, allowed: tuple, out: Co
                 continue
             if a.get(name, ABSENT) != b.get(name, ABSENT):
                 out.differences.append(f"[{label}] patch {patch} {name}: base {_short(a.get(name, ABSENT))} != branch {_short(b.get(name, ABSENT))}")
-        _counter_difference_domain(label, patch, a, b, allowed, out)
+        _counter_difference_domain(label, patch, a, b, allowed, out, LEAN_DEFERRED_COUNTERS if bool(a.get("lean")) != bool(b.get("lean")) else ())
     leaned = sum(1 for patch in common if rows_a[patch].get("lean") or rows_b[patch].get("lean"))
     if leaned:
         out.notes.append(f"[{label}] {leaned} lean (WIDTH_REFRESH_LEAN_V1) domains: batch digests {', '.join(LEAN_UNCARRIED_FIELDS)} not carried, compared on everything else")
+    one_sided = sum(1 for patch in common if bool(rows_a[patch].get("lean")) != bool(rows_b[patch].get("lean")))
+    if one_sided:
+        out.notes.append(f"[{label}] {one_sided} domains lean on one side only: compared without the counters of the checks a lean domain defers (LEAN_TICK_DIAGNOSTICS_DEFERRED_V1: {', '.join(LEAN_DEFERRED_COUNTERS)})")
     for name in LABEL_FIELDS:
         changed = sum(1 for patch in common if rows_a[patch].get(name) != rows_b[patch].get(name))
         if changed:
@@ -345,11 +354,14 @@ def _compare_rows(label: str, first: dict, second: dict, allowed: tuple, out: Co
             out.differences.append(f"[{label}] domain counters, scheduling group '{title}' by sum over the domains: base {group_totals[title][0]} != branch {group_totals[title][1]}")
 
 
-def _counter_difference_domain(label: str, patch, a: dict, b: dict, allowed: tuple, out: Comparison) -> None:
-    first, second = a.get("counters_all", {}), b.get("counters_all", {})
+def _counter_difference_domain(label: str, patch, a: dict, b: dict, allowed: tuple, out: Comparison, deferred: tuple = ()) -> None:
+    """`deferred`: names left out of both sides (the checks a domain lean on one side only deferred), counted by the caller."""
+
     if a.get("counters_all") is None or b.get("counters_all") is None:
         out.differences.append(f"[{label}] patch {patch}: the counters of the domain are missing in one of the runs")
         return
+    first = {name: value for name, value in a["counters_all"].items() if name not in deferred}
+    second = {name: value for name, value in b["counters_all"].items() if name not in deferred}
     _counter_difference(first, second, allowed, is_timing_counter, f"[{label}] patch {patch}", out, groups=False)
 
 
@@ -1428,7 +1440,12 @@ def track_live_state(controller, preview, run, arrays, kind: str, alpha: float, 
 
 
 def record_content_keys(key_log: list):
-    """Wraps `domain_content_key` (patch -> key, every call) and pins the code identity; returns the real `code_identity` for the origin check."""
+    """Wraps `domain_content_key` (patch -> key, every call) and pins the code identity; returns the real `code_identity` for the origin check.
+
+    CONTENT_BOUND_PREPARATION_V1: a domain the scan sends to the content store by its binding (`_bound_entry` with no cached result) runs on
+    a key it did not compute again; that key is logged too, so the keys a press runs on are compared whichever way the scan found them. A
+    tree without that path (its `_bound_entry` returns cached results only) logs nothing more.
+    """
 
     import cftuv.envelope_content_key as content_key_module
 
@@ -1443,7 +1460,24 @@ def record_content_keys(key_log: list):
     real = content_key_module.code_identity
     content_key_module.domain_content_key = recording
     content_key_module.code_identity = lambda: PINNED_IDENTITY
+    record_bound_keys(key_log)
     return content_key_module, real
+
+
+def record_bound_keys(key_log: list) -> None:
+    import cftuv.envelope_production_scan as scan_module
+
+    bound = getattr(scan_module, "_bound_entry", None)
+    if bound is None:
+        return
+
+    def recording(run, patch_id, *args, **kwargs):
+        entry = bound(run, patch_id, *args, **kwargs)
+        if entry is not None and entry.cached is None and entry.content_key is not None:
+            key_log.append((int(patch_id), entry.content_key))
+        return entry
+
+    scan_module._bound_entry = recording
 
 
 def _open_case(args):
