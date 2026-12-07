@@ -95,8 +95,8 @@ from .frames import MaterializationRefusal, resolve_frame
 from .interval import alpha_interval, coverage_interval
 from .lift import plane_lift_of
 from .mesh import RUNG_CHORD_STATIONS, RUNG_STATIONS_CONSUMED_PIECE, RUNG_STATIONS_FROM_CHAIN_VERTEX, canonical_triangles, exact_mesh
-from .memo import memo_of
-from .offset_normal import OFFSET_NORMAL_LAW, offset_normals_digest
+from .memo import memo_enabled, memo_of
+from .offset_normal import OFFSET_NORMAL_LAW, OFFSET_REFERENCE_METRES, offset_normals_digest
 from .parametric import capture_inputs, certificate_of
 from .lift_surface import surface_lift_of
 from .silhouette import SilhouetteInputV1, apply_silhouette
@@ -123,12 +123,11 @@ from .uv_uniform import UniformUvRefusal, build_uniform_plan, map_uniform_uv, pl
 
 MATERIALIZER_CONTRACT = "cftuv.envelope.materializer.v1"
 
-#: CHORD_BUDGET_FROM_OFFSET_V1: допуск глубины хорды запроса (нанометры) и число планов станций цепей, посчитанных под ним; только у
-#: запроса, чей допуск не опорный (у опорного счётчиков нет, и ответ побитово прежний).
+#: CHORD_BUDGET_FROM_OFFSET_V1: допуск глубины хорды запроса (нанометры) и число планов станций цепей, посчитанных под ним (только у закона
+#: силуэта - остальные законы планов не читают); только у запроса, чей допуск не опорный (у опорного счётчиков нет, и ответ побитово прежний).
+#: Взяты ли планы из памяти подготовки, говорит метка `MaterializationV1.station_memo`, а не счётчик: счётчик - ответ, память - история процесса.
 CHORD_BUDGET_NM = "MATERIALIZE_CHORD_BUDGET_NM"
 STATION_PLANS_AT_REQUEST_BUDGET = "MATERIALIZE_STATION_PLANS_AT_REQUEST_BUDGET"
-#: 1 - планы станций под допуском запроса посчитаны этой материализацией (в памяти подготовки их не было), 0 - взяты из памяти.
-STATION_PLANS_RECOMPUTED = "MATERIALIZE_STATION_PLANS_RECOMPUTED"
 
 
 def _request_chord(request) -> Fraction:
@@ -157,29 +156,32 @@ def _station_plans(prepared, chord) -> frozenset:
         return backend.chain_station_compute(snapshot, domain_id, chain_station_plans, budget=chord)
 
     memo = memo_of(prepared)
-    return compute() if memo is None else memo.remembered(("station_plans", chord), compute)
+    return compute() if memo is None else memo.remembered(("station_plans", chord), compute, replaceable=True)
 
 
-def _plans_recomputed(prepared, chord) -> int:
-    """1, если планы станций под допуском `chord` этот вызов посчитает заново (в памяти подготовки их нет), иначе 0; у опорного допуска 0."""
+def _station_memo(prepared, request, silhouette: bool) -> str:
+    """Метка запуска `MaterializationV1.station_memo`: `HIT` - планы станций под допуском запроса уже в памяти подготовки, `MISS` - эта
+    материализация их посчитает, `OFF` - памяти нет; пусто - планы под допуском запроса не читаются (опорный допуск либо закон не силуэта)."""
 
-    if _is_reference_chord(chord):
-        return 0
+    chord = _request_chord(request)
+    if not silhouette or _is_reference_chord(chord):
+        return ""
     memo = memo_of(prepared)
-    return int(memo is None or memo.fetch(("station_plans", chord)) is None)
+    if memo is None or not memo_enabled():
+        return "OFF"
+    return "MISS" if memo.fetch(("station_plans", chord)) is None else "HIT"
 
 
-def _chord_counters(prepared, chord, recomputed: int) -> tuple:
-    """Счётчики допуска запроса (`CHORD_BUDGET_NM`, `STATION_PLANS_AT_REQUEST_BUDGET`, `STATION_PLANS_RECOMPUTED`); у опорного допуска пусто."""
+def _chord_counters(prepared, chord, silhouette: bool) -> tuple:
+    """Счётчики допуска запроса (`CHORD_BUDGET_NM`, у закона силуэта и `STATION_PLANS_AT_REQUEST_BUDGET`); у опорного допуска пусто.
+
+    Планы читает только закон силуэта (`_inert_pairs`, `_silhouette_input`), и к счётчикам они уже в памяти; у остальных законов счётчик планов не
+    пишется, чтобы счёт не заказывал пересчёт, который ответу не нужен."""
 
     if _is_reference_chord(chord):
         return ()
-    nanometres = -((-chord * 10**9) // 1)
-    return (
-        (CHORD_BUDGET_NM, int(nanometres)),
-        (STATION_PLANS_AT_REQUEST_BUDGET, len(_station_plans(prepared, chord))),
-        (STATION_PLANS_RECOMPUTED, int(recomputed)),
-    )
+    nanometres = (CHORD_BUDGET_NM, int(-((-chord * 10**9) // 1)))
+    return (nanometres, (STATION_PLANS_AT_REQUEST_BUDGET, len(_station_plans(prepared, chord)))) if silhouette else (nanometres,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +212,8 @@ class MaterializationV1:
     #: Как получена резка домена (`clip_memo.HIT/MISS/OFF/BYPASS`; пусто — резки нет): метка запуска, как секунды, а не
     #: ответ, поэтому в сравнение не входит и в счётчики ответа не пишется.
     clip_memo: str = field(default="", compare=False)
+    #: Как получены планы станций под допуском запроса (`_station_memo`: `HIT/MISS/OFF`; пусто - не читались): метка запуска, как `clip_memo`.
+    station_memo: str = field(default="", compare=False)
     #: Материализация шла с `digests=False`: `batch.semantic_digest` — `PENDING_SEMANTIC_DIGEST`, `content_digest` пуст у
     #: материализованного домена. Дайджесты — чистые функции батча: `finalize_digests` считает их те же, что eager-путь.
     digests_deferred: bool = False
@@ -770,6 +774,9 @@ def _lift_of(prepared, admission, scale, budget, offset=None):
     на котором судится глубина противостояния нормалей смещения (`offset_normal`)."""
 
     context = prepared.context
+    # Противостояние нормалей судится на min(смещение запроса, опорное): ниже опорного - на настоящем, выше - как прежде на опорном, и
+    # смещение крупнее опорного не отказывает доменов, которые опорное допускало (тогда и запись памяти - опорная).
+    offset = None if offset is None or offset >= OFFSET_REFERENCE_METRES else offset
     if not _on_exact_plane(admission):
         memo = memo_of(prepared)
 
@@ -785,7 +792,7 @@ def _lift_of(prepared, admission, scale, budget, offset=None):
         # Подъём домена - значение подготовки и масштаба (alpha в него не входит), без цены бюджета: память отдаёт то же. Смещение запроса,
         # отличное от опорного, - в ключе (CHORD_BUDGET_FROM_OFFSET_V1); у опорного ключ прежний.
         key = ("surface_lift", scale) if offset is None else ("surface_lift", scale, offset)
-        lift = compute() if memo is None else memo.remembered(key, compute)
+        lift = compute() if memo is None else memo.remembered(key, compute, replaceable=offset is not None)
         return lift.bind(budget)
     return plane_lift_of(context.frame, scale)
 
@@ -1021,8 +1028,7 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
     chord = _request_chord(request)
     reference = _is_reference_chord(chord)
     offset = None if reference else Fraction(request.decal_offset.numerator, request.decal_offset.denominator)
-    recomputed = _plans_recomputed(prepared, chord)
-    plane = _lift_of(prepared, admission, table.scale, budget, offset)
+    plane =_lift_of(prepared, admission, table.scale, budget, offset)
     inert = _inert_pairs(prepared, silhouette, admission, chord)
     points_before, facts_before, cut_polygons = (points, dict(facts), polygons) if capture else (None, None, None)
     cut = _cut(plane, budget, admission, (frame_faces, cycles, points, polygons, facts, layout, table, lattice_alpha, law), tally, inert, None if reference else chord)
@@ -1061,7 +1067,7 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
     return (
         batch,
         frame_faces,
-        _lift_counters(plane, sourced, faces_after, cut, tally, shaped_counters + straight_counters + _chord_counters(prepared, chord, recomputed)),
+        _lift_counters(plane, sourced, faces_after, cut, tally, shaped_counters + straight_counters + _chord_counters(prepared, chord, silhouette)),
         plane,
         topology,
         "" if cut is None else cut.memo,
@@ -1453,6 +1459,7 @@ def _materialize_domain(
         if work_budget is not None
         else exact_work_budget(stage="MATERIALIZE", domain_id=domain_id)
     )
+    station_memo = _station_memo(prepared, request, silhouette)
     try:
         built = _build(prepared, coverage, request, admission, budget, clock, law, silhouette, certify and parametric is not None, uv_context)
     except UniformUvRefusal as refusal:
@@ -1540,6 +1547,7 @@ def _materialize_domain(
         offset_normal_law=OFFSET_NORMAL_LAW if offset_normals else "",
         offset_normals_digest=offset_normals_digest(offset_normals),
         clip_memo=built.clip_memo,
+        station_memo=station_memo,
         digests_deferred=not digests,
         interval=interval,
         structure=structure,

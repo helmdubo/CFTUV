@@ -702,7 +702,7 @@ def _domain_results(entries, done, refused):
         elif entry.rebased:
             results.append(entry.cached)
         elif entry.cached is not None:
-            results.append(entry.cached.with_changes(seconds=0.0, placement=PLACEMENT_CACHED, clip_memo="", backend_record=entry.export_record))
+            results.append(entry.cached.with_changes(seconds=0.0, placement=PLACEMENT_CACHED, clip_memo="", station_memo="", backend_record=entry.export_record))
         elif entry.domain_id in done:
             results.append(with_preparation_record(done[entry.domain_id], entry.export_record))
         else:
@@ -873,8 +873,7 @@ def run_production(
 
     `served` / `skipped` (WIDTH_REFRESH_INCREMENTAL_V1, только с `lean=True`): домены, которых прогон не считает; описание - в шапке модуля `envelope_width_incremental`.
     `defer_byte_check=True` (кнопка): фоновая проверка первого нажатия ждёт в сессии, вызывающий обязан запустить её после своего хвоста (`_start_byte_check`).
-    `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): смещение декали, от которого ядро считает бюджет хорды материализации. Оно входит
-    в ключ и слот РЕЗУЛЬТАТА, но не в ключ подготовки и не в ключ содержимого: смена смещения не готовит домен заново.
+    `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): от него ядро считает бюджет хорды; оно в ключе и слоте РЕЗУЛЬТАТА, не в ключе подготовки и содержимого.
     """
 
     from .envelope_chart_band import policy_alpha
@@ -886,6 +885,7 @@ def run_production(
         raise ValueError(f"unknown decal topology law {topology_law!r}")
     if (served or skipped) and not lean:
         raise ValueError("served domains (WIDTH_REFRESH_INCREMENTAL_V1) belong to a lean run: a committed answer is computed whole")
+    offset_text = decal_offset_text(decal_offset)  # до любой работы: смещение вне закона - одна строка нажатия (`DecalOffsetOutOfRange`), а не отказ каждого домена
     # Поток превью alpha считает на тех же подготовках, что и эта кнопка: сперва стоп и ожидание.
     if quiesce:
         controller.quiesce_preview("Build Decal Mesh")
@@ -935,7 +935,7 @@ def run_production(
         served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
         skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check,
         uv_context=uv_context,
-        decal_offset=decal_offset_text(decal_offset),
+        decal_offset=offset_text,
     )
     run = with_uniform_context(run, pool, prepass=_scan_and_dispatch)
     entries, done, refused = _scan_and_dispatch(run, pool)

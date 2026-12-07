@@ -172,7 +172,7 @@ def produce_domain(
             offset_normals_digest=result.offset_normals_digest,
             decal_topology_law=result.decal_topology_law.value,
             seconds=time.perf_counter() - started,
-            clip_memo=result.clip_memo,
+            clip_memo=result.clip_memo, station_memo=result.station_memo,
             alpha_interval=result.interval,
             structure_digest="" if result.structure is None else result.structure.digest,
             step_path=stepped.path,

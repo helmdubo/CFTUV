@@ -537,21 +537,38 @@ def _named_values(export, selected_edge_ids, band_key, encoder=None) -> list:
     return named
 
 
+#: Исход нажатия у смещения декали вне законного (0, 1/2] м ядра либо не числа (NaN, бесконечность): то же имя, что у отказа ядра, но ОДНА строка
+#: нажатия до любой работы, а не отказ каждого домена (`run_production` судит смещение первым; отказ ядра остаётся защитой).
+OUTCOME_DECAL_OFFSET_OUT_OF_RANGE = "DECAL_OFFSET_OUT_OF_RANGE"
+
+
+class DecalOffsetOutOfRange(ValueError):
+    """Смещение декали вне законного диапазона ядра либо не конечное число; `outcome` - имя исхода (строка статуса нажатия)."""
+
+    outcome = OUTCOME_DECAL_OFFSET_OUT_OF_RANGE
+
+
 def decal_offset_text(offset) -> str:
     """CHORD_BUDGET_FROM_OFFSET_V1: смещение декали хоста (метры, float либо `Fraction`) как точный текст `"p/q"` поля запроса материализации.
 
     Пусто - опорное смещение ядра (`DEFAULT_DECAL_OFFSET`, 1/50 м) либо `None`: ключи и запрос материализации тогда побитово прежние. Float берётся
     по своей кратчайшей десятичной записи; свойство Blender хранит float32 (0.02 читается как 0.019999999552965164), поэтому число, точное во
-    float32, берётся по кратчайшей записи float32: 0.02 панели - ровно 1/50, а не двоичная дробь (`_shortest_decimal`).
+    float32, берётся по кратчайшей записи float32: 0.02 панели - ровно 1/50, а не двоичная дробь (`_shortest_decimal`). Смещение вне (0, 1/2] м,
+    NaN и бесконечность - `DecalOffsetOutOfRange` (`DECAL_OFFSET_OUT_OF_RANGE`), а не голое `ValueError`.
     """
 
     if offset is None or offset == "":
         return ""
     from fractions import Fraction
 
-    from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET
+    from cftuv_envelope.contracts.metric import DEFAULT_DECAL_OFFSET, decal_offset_is_lawful
 
-    value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(_shortest_decimal(float(offset)))
+    try:
+        value = offset if isinstance(offset, Fraction) else Fraction(offset) if isinstance(offset, str) else Fraction(_shortest_decimal(float(offset)))
+    except (ValueError, OverflowError, ZeroDivisionError, TypeError) as exc:
+        raise DecalOffsetOutOfRange(f"{OUTCOME_DECAL_OFFSET_OUT_OF_RANGE}: decal offset {offset!r} is not a finite number") from exc
+    if not decal_offset_is_lawful(value):
+        raise DecalOffsetOutOfRange(f"{OUTCOME_DECAL_OFFSET_OUT_OF_RANGE}: decal offset {offset!r} m outside (0, 1/2] m")
     return "" if value == DEFAULT_DECAL_OFFSET else f"{value.numerator}/{value.denominator}"
 
 
@@ -599,7 +616,9 @@ __all__ = (
     "CONTENT_KEY_SCHEMA",
     "COUNTS",
     "ContentKeyUnsupported",
+    "DecalOffsetOutOfRange",
     "FALLBACKS",
+    "OUTCOME_DECAL_OFFSET_OUT_OF_RANGE",
     "EXCLUDED_FIELDS",
     "code_identity",
     "decal_offset_text",

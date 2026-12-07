@@ -117,6 +117,9 @@ DECAL_SOURCE_PROPERTY = "cftuv_source_object"
 DECAL_WIDTH_PROPERTY = "cftuv_decal_width"
 #: Смещение над поверхностью по умолчанию, метры: прежнее значение декаль-режима.
 DEFAULT_DECAL_OFFSET = 0.02
+#: Жёсткие границы свойства панели (CHORD_BUDGET_FROM_OFFSET_V1): внутри законного (0, 1/2] м ядра (`MAX_DECAL_OFFSET`, сверено тестом).
+DECAL_OFFSET_MIN = 0.0001
+DECAL_OFFSET_MAX = 0.5
 DEFAULT_DECAL_MATERIAL = "CFTUV_Decal"
 
 #: Имя ID Blender — не больше 63 байт UTF-8 (`MAX_ID_NAME - 2`).
@@ -1310,6 +1313,8 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
 __all__ = (
     "DECAL_DOMAIN_ATTRIBUTE",
     "DECAL_OBJECT_SUFFIX",
+    "DECAL_OFFSET_MAX",
+    "DECAL_OFFSET_MIN",
     "DECAL_OWNER_ATTRIBUTE",
     "DECAL_REVISION_PROPERTY",
     "DECAL_SOURCE_PROPERTY",

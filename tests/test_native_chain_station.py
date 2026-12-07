@@ -25,6 +25,7 @@ import pickle
 import random
 import sys
 from collections import Counter
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -196,6 +197,59 @@ def test_every_world_of_the_kernel_law_tests_is_answered_alike(approved, monkeyp
         function(**arguments)
     assert len(cases) >= 15 and outcomes["answered"] >= 40, (len(cases), outcomes)
     CHECKED["kernel worlds"] += sum(outcomes.values())
+
+
+#: Seeded worlds of the request-budget test (each seen from three sides), and the floors of what they decide: sides whose plan changes with the budget, and depths where the
+#: plan a billionth below, at and a billionth above the depth is not one plan (measured 147 and 117 over 70 worlds; the floors keep the budgets deciding something).
+BUDGET_TRIALS = 70
+FLIPPING_FLOORS = (120, 90)
+
+
+def _plan_signature(plans) -> tuple:
+    return tuple(sorted((plan.physical_chain_id.value, tuple((s.ordinal, s.disposition.name, s.reason.name, len(s.inert_face_pairs)) for s in plan.stations)) for plan in plans))
+
+
+def test_request_budgets_at_a_bend_height_and_a_billionth_around_it_are_answered_alike(approved):
+    """CHORD_BUDGET_FROM_OFFSET_V1: the request's budget decides a station EXACTLY at a depth of the world (a bend height, the height of an outer edge) and a billionth
+    above and below it; the port reads the same exact rational (`budget`) and answers the same plan on every side of the decision."""
+
+    module, _cases = _kernel_law_tests()
+    rng = random.Random(7)
+    worlds_that_flip, decisions_at_a_billionth, budgets_compared = 0, 0, 0
+
+    def answered(snapshot, domain, budget, label):
+        expected = ORACLE(snapshot, domain, budget=budget)
+        found = cftuv_native.chain_station_plans(snapshot, domain, budget)
+        assert found == expected and _bytes(found) == _bytes(expected), label
+        return _plan_signature(expected)
+
+    for trial in range(BUDGET_TRIALS):
+        count = rng.randint(2, 6)
+        scale = rng.choice([1e-4, 1e-3, 5e-3, 2e-2])
+        heights_a = [rng.choice([0.0, rng.uniform(-scale, scale)]) for _ in range(count + 1)]
+        heights_b = [rng.choice([0.0, rng.uniform(-scale, scale)]) for _ in range(count + 1)]
+        bends, exact = {}, []
+        for index in range(1, count):
+            if rng.random() < 0.5:
+                height = rng.choice([0.001, 0.00025, 0.004, 0.0005, rng.uniform(0, scale)])
+                bends[index] = rng.choice([(0.0, height), (height, 0.0), (0.0, 0.0, 0.0), (0.0, height * 0.5, height)])
+                exact.append(Fraction(height))
+        split = tuple(sorted(rng.sample(range(1, count), k=rng.choice([0, 0, 1])))) if count > 2 else ()
+        world = module.World(count, heights_a=heights_a, heights_b=heights_b, split=split, bends=bends)
+        budgets = [None, Fraction(1, 4000), Fraction(1, 800), Fraction(1, 40000), Fraction(1, 8), Fraction(1, 4 * 10**7), Fraction("0.075000000000000001")]
+        around = []
+        for value in exact + [Fraction(abs(height)) for height in heights_a + heights_b if height]:
+            if value > 0:
+                around.append((value * Fraction(10**9 - 1, 10**9), value, value * Fraction(10**9 + 1, 10**9)))
+                budgets += [*around[-1], value / 2, value * 2]
+        for own, domain in (("A", module.DOMAIN_A), ("AB", module.DOMAIN_A), ("B", module.DOMAIN_B)):
+            snapshot = world.snapshot(domain=domain, own=own)
+            seen = {budget: answered(snapshot, domain, budget, f"trial {trial} own {own} budget {budget}") for budget in dict.fromkeys(budgets)}
+            budgets_compared += len(seen)
+            worlds_that_flip += len(set(seen.values())) > 1
+            decisions_at_a_billionth += sum(len({seen[budget] for budget in triple}) > 1 for triple in around)
+    CHECKED["request budgets"] += budgets_compared
+    assert worlds_that_flip >= FLIPPING_FLOORS[0] and decisions_at_a_billionth >= FLIPPING_FLOORS[1], (worlds_that_flip, decisions_at_a_billionth)
 
 
 # --------------------------------------------------------------------------

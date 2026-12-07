@@ -44,8 +44,7 @@ PRODUCTION_REFUSED = "PRODUCTION_REFUSED"
 #: Домены, чей результат лежал в кэше сессии, и домены, которые пришлось считать.
 PRODUCTION_RESULT_CACHE_HIT = "PRODUCTION_RESULT_CACHE_HIT"
 PRODUCTION_RESULT_CACHE_MISS = "PRODUCTION_RESULT_CACHE_MISS"
-#: Из посчитанных в этом прогоне доменов: чья резка взята из памяти стадии (`cftuv_envelope.materialize.clip_memo`, у
-#: воркера своя) и чья посчитана и записана в неё. Остальные — без резки либо память выключена.
+#: Из посчитанных в этом прогоне доменов: чья резка взята из памяти стадии (`cftuv_envelope.materialize.clip_memo`, у воркера своя) и чья посчитана и записана в неё. Остальные — без резки либо память выключена.
 PRODUCTION_CLIP_MEMO_HITS = "PRODUCTION_CLIP_MEMO_HITS"
 PRODUCTION_CLIP_MEMO_MISSES = "PRODUCTION_CLIP_MEMO_MISSES"
 #: Из посчитанных доменов с сертификатом перетаскивания: метка памяти наклонов (`parametric.MEMO_LABELS`, PARAMETRIC_SLOPE_MEMO_V1; `HIT` и `MISS` пишутся всегда). Метка запуска, не ответ.
@@ -250,6 +249,7 @@ class ProductionDomainResultV1:
     placement: str = field(default=PLACEMENT_PARENT, compare=False)
     #: Как получена резка домена (`clip_memo.HIT/MISS/OFF/BYPASS`, пусто — резки нет): метка запуска, не ответ.
     clip_memo: str = field(default="", compare=False)
+    station_memo: str = field(default="", compare=False)  # планы станций под допуском запроса (`MaterializationV1.station_memo`): метка запуска, как `clip_memo`
     #: ЗАПИСАННЫЕ факты шага ширины (`MaterializationV1.interval` и `.structure`), не ответ: заверенный интервал ширины, внутри
     #: которого структура покрытия и резки домена та же (`cftuv_envelope.materialize.interval.AlphaIntervalV1`), и подпись структуры
     #: батча по содержанию (`structure.StructureSignatureV1.digest`; ключи вершин несут идентичности ревизии, поэтому перенос на
@@ -428,7 +428,7 @@ def rebased_result(result: ProductionDomainResultV1, *, view, certificate) -> Pr
     state.pop("heavy", None)
     state.pop("view_bytes", None)  # байты - вид ПРЕЖНЕЙ ширины: у копии разобранный вид новой
     frozen_at = float(getattr(result, "normals_alpha", 0.0) or result.parametric.alpha)
-    state.update(view=view, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", step_path="REBASED", normals_alpha=frozen_at)
+    state.update(view=view, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", station_memo="", step_path="REBASED", normals_alpha=frozen_at)
     copy = object.__new__(type(result))
     copy.__dict__.update(state)
     return copy
