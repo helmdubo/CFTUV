@@ -4,7 +4,7 @@
 //!
 //! * the TABLE (`ChainStationTableV1`: the vertex names of the lattice nodes, the JOIN stations, the frames of the runs) is converted once and kept by
 //!   the identity of the table object together with a strong reference to it (a retry round builds a new table, so a new entry); the least recently used
-//!   goes out at [`TABLE_LIMIT`].
+//!   goes out at the limit: [`TABLE_LIMIT`] until the host sizes it by the preparations its worker holds (`set_w1_table_limit`, CACHE_LIMITS_BY_SCENE_V1).
 //! * the faces (`FrameFaceV1` with its `CoveredFaceV1`, `SupportLineV1`, `StationRunV1`) are read from the Python objects directly. Their points are
 //!   converted per call; the objects the result reuses (the point pairs, the key strings) are the inputs themselves.
 //! * the RESULT (`ExactMeshV1`, the key strings, the `(s, r)` pairs, the containers) is built from Rust. A point that the oracle returns (`cycles[i][j][1]`,
@@ -44,11 +44,12 @@ use cftuv_mesh::tally::Tally;
 use cftuv_mesh::tessellate::{contour_polygons, fan_faces, Contour, Piece, PieceContext, UvMap};
 
 use crate::coverage::exact_status;
+use crate::identity_cache::Tally as CacheTally;
 use crate::memlog::{apply_log, insort, Tables};
 use crate::pyobj::{alloc, coef_from_number, ibig_from_int, int_from_ibig, is_exactly, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, SlotMode};
 use crate::refusal::{is_native_only, Forced};
 
-/// Tables kept converted per session.
+/// Tables kept converted per session until the host sizes the limit (the floor of its law, CACHE_LIMITS_BY_SCENE_V1).
 pub const TABLE_LIMIT: usize = 8;
 
 const STATUS_REFUSAL: u8 = 11;
@@ -125,12 +126,14 @@ struct CachedTable {
 pub struct Host {
     classes: Option<Classes>,
     tables: Vec<CachedTable>,
+    /// The limit and the counters of the converted tables (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`).
+    tally: CacheTally,
     clock: u64,
 }
 
 impl Default for Host {
     fn default() -> Host {
-        Host { classes: None, tables: Vec::new(), clock: 0 }
+        Host { classes: None, tables: Vec::new(), tally: CacheTally::new(TABLE_LIMIT), clock: 0 }
     }
 }
 
@@ -504,6 +507,16 @@ impl Host {
         self.tables.len()
     }
 
+    /// `(hits, conversions, evictions, kept, limit)` of the converted tables.
+    pub fn identity_stats(&self) -> (u64, u64, u64, usize, usize) {
+        self.tally.view(self.tables.len())
+    }
+
+    /// The number of tables kept converted (the least recently used over it go now).
+    pub fn set_table_limit(&mut self, limit: usize) {
+        self.tally.set_limit(&mut self.tables, limit, |entry| entry.stamp);
+    }
+
     pub fn forget(&mut self) {
         self.tables.clear();
     }
@@ -546,14 +559,12 @@ impl Host {
         self.clock += 1;
         if let Some(found) = self.tables.iter_mut().find(|entry| entry.id == id) {
             found.stamp = self.clock;
+            self.tally.hits += 1;
             return Ok(found.table.clone());
         }
         let native = Arc::new(table_of(self.classes.as_ref().ok_or_else(|| Fail::Unsupported("the classes were not bound".to_string()))?, table)?);
-        if self.tables.len() >= TABLE_LIMIT {
-            if let Some(oldest) = self.tables.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
-                self.tables.swap_remove(oldest);
-            }
-        }
+        self.tally.converted += 1;
+        self.tally.make_room(&mut self.tables, 1, |entry| entry.stamp);
         self.tables.push(CachedTable { id, stamp: self.clock, _holder: table.clone().unbind(), table: native.clone() });
         Ok(native)
     }

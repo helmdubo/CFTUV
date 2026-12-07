@@ -122,6 +122,7 @@ __all__ = (
     "coverage_at",
     "default_mirror",
     "reset_exact_memory",
+    "set_w1_table_limit",
     "density_compute",
     "density_compute_candidate",
     "density_compute_with_memo",
@@ -522,6 +523,14 @@ def default_mirror() -> cost.CostMirror:
         if not _DEFAULT:
             _DEFAULT.append(new_mirror())
         return _DEFAULT[0]
+
+
+def set_w1_table_limit(limit: int) -> None:
+    """How many W1 tables (`materialize_w1.rs`, one per preparation) the process-wide session keeps converted (CACHE_LIMITS_BY_SCENE_V1): the host sizes it by
+    the preparations its worker store holds. A cache has no answer to change: the limit moves only the time of converting a table again."""
+
+    with cost.NATIVE_LOCK:
+        default_mirror()._session.set_w1_table_limit(int(limit))
 
 
 def reset_exact_memory() -> None:

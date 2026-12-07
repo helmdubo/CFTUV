@@ -356,9 +356,10 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
             cold, carried=stored, result_key=result_key, labeling=found.labeling, reuse="result"
         )
     facts = controller.preparation_facts(found.prepared)
-    if not tightening_is_current_facts(run.topology_export, facts):
+    if facts is None or not tightening_is_current_facts(run.topology_export, facts):
         # Карта подготовки сужена под ДРУГУЮ alpha: подготовка устарела (ключ содержимого от alpha не зависит), её убирают,
-        # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании.
+        # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании. Подготовка без снапшота
+        # (отказ до геометрического контекста) фактов не даёт: её путь тот же, что у вытесненной записи.
         controller.content_store.forget(key)
         return cold
     refusal = _alpha_refusal(run, facts)

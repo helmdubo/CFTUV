@@ -48,14 +48,15 @@ if TYPE_CHECKING:
 
 COMPILE_CONTRACT_ALPHA_INDEPENDENT = False
 WINDOW_MANAGER_SESSION_ATTRIBUTE = "_cftuv_envelope_debug_session"
-#: Сколько результатов продуктового пути держит сессия (вытесняется давнее по обращению).
-#: Результат домена — батч с сеткой, поэтому запас считан в доменах: `building` (121) в
-#: четыре прогона при разных alpha.
+#: Пол предела результатов продуктового пути в сессии (вытесняется давнее по обращению): `building` (122 домена) в четыре прогона
+#: при разных alpha. Сверх пола предел идёт за сценой (`production_result_limit`, CACHE_LIMITS_BY_SCENE_V1): при 512 на `cover.008`
+#: (1053 домена) повторное нажатие находило 507 результатов из 1050 и считало остальные (0.50 с вместо 0.06 с).
 PRODUCTION_RESULT_CACHE_LIMIT = 512
 #: Предел памяти замечаний к снапшотам доменов (по давности): домены одной ревизии (сотни на `building`) в него
 #: входят с запасом, а сессия с несколькими мешами не копит снапшоты без счёта. Меш крупнее предела (`cover.008`, 1051 домен)
 #: растит память до числа записей кэша метрик (`_patch_metric_cache` держит те же снапшоты, и памяти сверх неё запись не стоит):
-#: при пределе в 512 каждый шаг ширины проверял заново ВСЕ снапшоты, а это 1.1 с родителя до первой задачи пула.
+#: при пределе в 512 каждый шаг ширины проверял заново ВСЕ снапшоты, а это 1.1 с родителя до первой задачи пула. С этим законом
+#: вытеснений нет (замер CACHE_LIMITS_BY_SCENE_V1: `cover.008`, нажатие, правка и десять шагов ширины - ни одного).
 SNAPSHOT_ISSUES_CACHE_LIMIT = 512
 
 
@@ -252,8 +253,10 @@ class EnvelopeDebugSessionController:
         self._band_chart_cap: dict[tuple, object] = {}
         # Результаты продуктового пути по доменам: функция подготовки (её ключ), alpha и
         # законов, поэтому тот же ключ даёт тот же ответ без единого покрытия. Вытеснение
-        # — по давности обращения (`PRODUCTION_RESULT_CACHE_LIMIT`).
+        # — по давности обращения, предел - по сцене (`production_result_limit`).
         self._production_result_cache: OrderedDict[tuple, object] = OrderedDict()
+        # Наибольшее число доменов одного продуктового прогона этой ревизии (`note_sweep`): от него предел кэша результатов.
+        self._sweep_domains = 0
         # Подготовки и результаты продуктового пути ПО СОДЕРЖИМОМУ домена: смена ревизии источника их не
         # сбрасывает (правка меша пересчитывает только домены, чьё содержимое изменилось), а `clear()` —
         # полный сброс — сбрасывает. Ключи и перенос на ревизию — `envelope_content_store`.
@@ -574,6 +577,7 @@ class EnvelopeDebugSessionController:
         self._conveyor_preparation_cache.clear()
         self._band_chart_cap.clear()
         self._production_result_cache.clear()
+        self._sweep_domains = 0
         self._stage_inputs_memo.clear()
         self._scan_memo.clear()
         self._snapshot_issues.clear()
@@ -1084,12 +1088,16 @@ class EnvelopeDebugSessionController:
                 self._lazy_unpickled[2] += time.perf_counter() - wall
             return item.live
 
-    def preparation_facts(self, item) -> tuple:
-        """Факты карт-полос снапшота подготовки (`band_facts_of`): у ручки - присланные воркером, иначе по снапшоту живой подготовки."""
+    def preparation_facts(self, item) -> tuple | None:
+        """Факты карт-полос снапшота подготовки (`band_facts_of`): у ручки - присланные воркером, иначе по снапшоту живой подготовки.
+
+        `None` - снапшота нет: подготовка отказала раньше геометрического контекста (`DOMAIN_GEOMETRY_REFUSED`), и фактов у неё нет.
+        """
 
         if type(item) is LazyPreparationV1 and item.facts is not None:
             return item.facts
-        return band_facts_of(self.live_preparation(item).context.snapshot)
+        context = self.live_preparation(item).context
+        return None if context is None else band_facts_of(context.snapshot)
 
     @property
     def lazy_unpickled(self) -> tuple:
@@ -1285,8 +1293,20 @@ class EnvelopeDebugSessionController:
         cache = self._production_result_cache
         cache[key] = result
         cache.move_to_end(key)
-        while len(cache) > PRODUCTION_RESULT_CACHE_LIMIT:
+        limit = self.production_result_limit
+        while len(cache) > limit:
             cache.popitem(last=False)
+
+    def note_sweep(self, domains: int) -> None:
+        """Прогон этой ревизии считает `domains` доменов: предел кэша результатов не меньше полутора таких прогонов (CACHE_LIMITS_BY_SCENE_V1)."""
+
+        self._sweep_domains = max(self._sweep_domains, int(domains))
+
+    @property
+    def production_result_limit(self) -> int:
+        """`max(PRODUCTION_RESULT_CACHE_LIMIT, ceil(1.5 * доменов наибольшего прогона ревизии))`: повторное нажатие находит весь прогон, а не его последнюю часть."""
+
+        return max(PRODUCTION_RESULT_CACHE_LIMIT, -(-3 * self._sweep_domains // 2))
 
     @property
     def production_result_count(self) -> int:

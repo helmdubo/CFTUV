@@ -351,7 +351,7 @@ def _register_content(run: _RunInputsV1, entry: _DomainEntryV1, request, result)
         return
     store = controller.content_store
     known = store.find(entry.content_key)
-    cap = lambda item: tightened_cap_of_facts(controller.preparation_facts(item))  # noqa: E731 - факты, а не разворот подготовки
+    cap = lambda item: tightened_cap_of_facts(controller.preparation_facts(item) or ())  # noqa: E731 - факты, а не разворот; без снапшота - карт нет
     if known is not None and cap(known.prepared) != cap(prepared):
         store.forget(entry.content_key)  # запись лежит на карте другой суженной досягаемости: новая подготовка её заменяет
     store.register_preparation(entry.content_key, prepared, result.labels)
@@ -890,10 +890,7 @@ def run_production(
     if quiesce:
         controller.quiesce_preview("Build Decal Mesh")
     started = time.perf_counter()
-    profile = EnvelopeDebugProfileBuilderV1(
-        getattr(analysis_bundle.source_revision, "source_name", "source"),
-        PRODUCTION_BUILD_KIND,
-    )
+    profile = EnvelopeDebugProfileBuilderV1(getattr(analysis_bundle.source_revision, "source_name", "source"), PRODUCTION_BUILD_KIND)
     builds_before, lazy_before = controller.build_counts, controller.lazy_unpickled
     density_backend = resolve_density_backend(kernel_backend, density_backend)
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
@@ -910,6 +907,7 @@ def run_production(
         analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
     )
     profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
+    controller.note_sweep(len(patch_ids))  # предел кэша результатов - по сцене (CACHE_LIMITS_BY_SCENE_V1)
     refused_by_byte_check = controller.byte_check_refused_patches(revision)  # домены, помеченные фоном: подмножество инкрементального такта их не обслуживает и не пропускает, `_scan` отказывает их
     run = _RunInputsV1(
         controller,

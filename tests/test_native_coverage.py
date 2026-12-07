@@ -832,6 +832,27 @@ def test_the_partition_cache_is_bounded_and_an_evicted_partition_still_answers(s
     assert mirror.coverage_at(copies[1], Fraction(3)) == want
 
 
+def test_the_identity_caches_count_their_work_and_the_host_sizes_the_w1_tables(shared_mirror):
+    """CACHE_LIMITS_BY_SCENE_V1: `(попадания, преобразования, вытеснения, держится, предел)` кэшей тождества сессии; предел таблиц W1 ставит хост."""
+
+    import wavefront_cases
+
+    mirror = cftuv_native.new_mirror()
+    polygon = wavefront_cases.axis_square(8)
+    base = build_faces(polygon, build_skeleton(polygon))
+    copies = [pickle.loads(pickle.dumps(base)) for _ in range(66)]
+    for partition in copies:
+        mirror.coverage_at(partition, Fraction(3))
+    hits, converted, evicted, kept, limit = mirror._session.identity_cache_stats()[0]
+    assert (converted, evicted, kept, limit) == (66, 2, 64, 64)
+    mirror.coverage_at(copies[-1], Fraction(3))
+    after = mirror._session.identity_cache_stats()[0]
+    assert after[1:3] == (converted, evicted) and after[0] > hits  # a kept partition is found, not converted again
+    assert mirror._session.identity_cache_stats()[2][4] == 8
+    mirror._session.set_w1_table_limit(300)
+    assert mirror._session.identity_cache_stats()[2][3:] == (0, 300)
+
+
 def test_a_store_that_is_not_a_plain_dict_is_read_and_written_through_its_methods():
     import wavefront_cases
 
