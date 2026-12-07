@@ -648,3 +648,26 @@ def test_the_pool_run_reports_its_transfer_statistics():
 
     assert isinstance(run.stats, PoolStatsV1) and run.stats.bytes_sent > 0
     assert run.stats.blobs_shipped == 0 and run.stats.blob_hits == 0 and run.stats.bytes_received > 0
+
+
+def test_the_native_w1_table_limit_follows_the_preparations_the_worker_holds(monkeypatch):
+    """CACHE_LIMITS_BY_SCENE_V1: предел таблиц W1 нативной сессии - `max(8, ceil(1.5 * подготовок памяти))`, и он ставится лишь при смене.
+
+    На `cover.008` воркер держит около 88 подготовок, а при постоянных 8 таблицах шаг ширины находил 40 таблиц из 1088 и вытеснял остальные.
+    Колеса нет либо оно старше операции - предел не ставится, а ответ тот же (кэш ответа не меняет).
+    """
+
+    limits = []
+    monkeypatch.setitem(sys.modules, "cftuv_native", SimpleNamespace(set_w1_table_limit=limits.append))
+    monkeypatch.setattr(store, "_W1_TABLE_LIMIT", [0])
+    memory = store.PreparationStoreV1(limit=1 << 20)
+    for index in range(20):
+        memory.put(f"k{index}", object(), 10)
+    assert limits[0] == 8 and limits[-1] == 30 and limits == sorted(set(limits))
+    # Память, вытесняющая по байтам, держит пять подготовок: предел снова пол.
+    small = store.PreparationStoreV1(limit=50)
+    for index in range(9):
+        small.put(f"s{index}", object(), 10)
+    assert len(small) == 5 and limits[-1] == 8
+    monkeypatch.setitem(sys.modules, "cftuv_native", SimpleNamespace())
+    assert store.size_native_tables(100) == 0

@@ -625,6 +625,34 @@ def test_a_stored_preparation_on_a_map_tightened_for_another_alpha_is_dropped_no
         assert controller.content_store.find("content-key") is None
 
 
+def test_a_stored_preparation_refused_before_its_geometry_context_is_dropped_and_computed_anew(monkeypatch):
+    """Подготовка, отказавшая до снапшота (`DOMAIN_GEOMETRY_REFUSED`, `context=None`), фактов карт не даёт: запись уходит, домен холодный.
+
+    Прежде скан читал `context.snapshot` такой записи и падал на шаге ширины после правки; на большой сцене запись вытеснялась раньше.
+    """
+
+    import cftuv.envelope_content_key as content_key
+    from cftuv import envelope_production_export as production
+
+    monkeypatch.setattr(content_key, "domain_content_key", lambda *args, **kwargs: "content-key")
+    controller = session.EnvelopeDebugSessionController()
+    refused = SimpleNamespace(context=None)
+    assert controller.preparation_facts(refused) is None
+    controller.content_store.register_preparation("content-key", refused, object())
+    entry = production._content_entry(_content_run(controller, Fraction(1, 4)), 0, "domain0", frozenset({2}), object())
+    assert entry.prepared is None and not entry.reuse and entry.content_key == "content-key"
+    assert controller.content_store.find("content-key") is None
+    # Новая подготовка поверх записи без снапшота её заменяет, не читая фактов, которых нет.
+    request = _request()
+    run = _content_run(controller, Fraction(1, 4))
+    controller.content_store.register_preparation("content-key", refused, object())
+    fresh = SimpleNamespace(context=None)
+    controller.get_conveyor_preparation("rev", "domain0", frozenset({2}), request, lambda: fresh, skeleton_id=run.skeleton_id)
+    item = SimpleNamespace(content_key="content-key", patch_id=0, domain_id="domain0", selected=frozenset({2}))
+    production._register_content(run, item, request, SimpleNamespace(labels=object(), outcome="DOMAIN_GEOMETRY_REFUSED"))
+    assert controller.content_store.find("content-key") is not None
+
+
 def test_a_new_preparation_on_another_tightened_map_replaces_the_stored_one_and_an_equal_one_leaves_it(monkeypatch):
     from cftuv import envelope_production_export as production
 

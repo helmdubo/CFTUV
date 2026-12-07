@@ -58,6 +58,7 @@ use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 
 use crate::coverage::exact_status;
+use crate::identity_cache::Tally;
 use crate::memlog::{apply_log, insort, Tables};
 use crate::pyobj::{alloc, int_from_ibig, int_from_ubig, note_attr_build, rat_from_number, refuse, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, Raw, SlotMode};
 use crate::refusal::{is_native_only, Forced};
@@ -123,6 +124,8 @@ struct PreparedPlane {
 pub struct Host {
     classes: Option<Classes>,
     planes: Vec<PreparedPlane>,
+    /// The limit and the counters of the converted planes (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`).
+    tally: Tally,
     clock: u64,
     /// The cross-call cache (`cftuv_clip::warm`): exact results kept for the next call of the session.
     warm: Warm,
@@ -130,7 +133,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Host {
-        Host { classes: None, planes: Vec::new(), clock: 0, warm: Warm::new() }
+        Host { classes: None, planes: Vec::new(), tally: Tally::new(PLANE_LIMIT), clock: 0, warm: Warm::new() }
     }
 }
 
@@ -597,6 +600,11 @@ impl Host {
         self.planes.len()
     }
 
+    /// `(hits, conversions, evictions, kept, limit)` of the converted planes.
+    pub fn identity_stats(&self) -> (u64, u64, u64, usize, usize) {
+        self.tally.view(self.planes.len())
+    }
+
     pub fn forget(&mut self) {
         self.planes.clear();
         self.warm.clear();
@@ -635,14 +643,12 @@ impl Host {
         self.clock += 1;
         if let Some(index) = self.planes.iter().position(|entry| entry.id == id) {
             self.planes[index].stamp = self.clock;
+            self.tally.hits += 1;
             return Ok(index);
         }
         let entry = convert_plane(py, self.classes()?, triangles, id, self.clock)?;
-        if self.planes.len() >= PLANE_LIMIT {
-            if let Some(oldest) = self.planes.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
-                self.planes.swap_remove(oldest);
-            }
-        }
+        self.tally.converted += 1;
+        self.tally.make_room(&mut self.planes, 1, |entry| entry.stamp);
         self.planes.push(entry);
         Ok(self.planes.len() - 1)
     }

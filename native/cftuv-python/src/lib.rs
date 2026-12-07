@@ -22,6 +22,7 @@ mod saved_skeleton;
 mod effective_alpha;
 mod event_table;
 mod embedding;
+mod identity_cache;
 mod frame;
 mod content_key;
 mod graph_facts;
@@ -1088,6 +1089,19 @@ impl Session {
     /// Tables the W1 side keeps converted.
     fn w1_cache(&self) -> usize {
         self.w1.cache_size()
+    }
+
+    /// `(hits, conversions, evictions, kept, limit)` of the identity caches of the session, in this order: coverage partitions, coverage store records, W1 tables, clip planes
+    /// (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`; counted over the life of the session).
+    fn identity_cache_stats(&self) -> Vec<(u64, u64, u64, usize, usize)> {
+        let [partitions, records] = self.coverage.identity_stats();
+        vec![partitions, records, self.w1.identity_stats(), self.clip.identity_stats()]
+    }
+
+    /// How many W1 tables stay converted: one per preparation the process holds, so the host sizes it by the preparations its worker store holds
+    /// (CACHE_LIMITS_BY_SCENE_V1). A cache has no answer to change; tables over a lowered limit go now, least recently used first.
+    fn set_w1_table_limit(&mut self, limit: usize) {
+        self.w1.set_table_limit(limit);
     }
 
     /// Drops every converted table of the W1 side.
