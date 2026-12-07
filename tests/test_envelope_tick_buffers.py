@@ -85,3 +85,53 @@ def test_what_the_bytes_would_not_repeat_is_named():
         encode_tick_buffers(_lean(view=None))
     with pytest.raises(TickBuffersUnsupported):
         decode_tick_buffers(encode_tick_buffers(_lean()) + b"\0", 3, "d")
+
+
+def _refusal_bytes() -> bytes:
+    return encode_tick_buffers(_refusal(3, "patch:3/domain:0", "EXACT_WORK_BUDGET_EXHAUSTED", "MATERIALIZE x"))
+
+
+def _patched(data: bytes, old: bytes, new: bytes) -> bytes:
+    assert data.count(old) == 1, old
+    return data.replace(old, new)
+
+
+def test_an_integer_beyond_i64_is_named():
+    with pytest.raises(TickBuffersUnsupported, match="beyond i64"):
+        encode_tick_buffers(_lean(counters=(("A", 1 << 63),)))
+
+
+def test_bytes_shorter_than_the_header_are_named():
+    for data in (b"", b"CFTK", b"CFTK\x01\x00\x00"):
+        with pytest.raises(TickBuffersUnsupported, match="shorter than"):
+            decode_tick_buffers(data, 3, "d")
+
+
+def test_a_text_that_is_not_utf8_is_named():
+    data = _patched(_refusal_bytes(), b"MATERIALIZE x", b"MATERIALIZE \xff")
+    with pytest.raises(TickBuffersUnsupported, match="not UTF-8"):
+        decode_tick_buffers(data, 3, "d")
+
+
+def test_a_zero_certificate_denominator_is_named():
+    data = _patched(encode_tick_buffers(_lean()), b"\x02\x00\x00\x0040", b"\x02\x00\x00\x0000")
+    with pytest.raises(TickBuffersUnsupported, match="denominator 0"):
+        decode_tick_buffers(data, 3, "d")
+
+
+def test_a_view_flag_that_disagrees_with_the_outcome_is_named():
+    lean = encode_tick_buffers(_lean())
+    without_flag = lean[:6] + (int.from_bytes(lean[6:8], "little") & ~1).to_bytes(2, "little") + lean[8:]
+    with pytest.raises(TickBuffersUnsupported, match="view flag disagrees"):
+        decode_tick_buffers(without_flag, 3, "d")
+    refused = _refusal_bytes()
+    with_flag = refused[:6] + (int.from_bytes(refused[6:8], "little") | 1).to_bytes(2, "little") + refused[8:]
+    with pytest.raises(TickBuffersUnsupported, match="view flag disagrees"):
+        decode_tick_buffers(with_flag, 3, "d")
+
+
+def test_every_truncation_is_named():
+    data = encode_tick_buffers(_lean())
+    for end in range(len(data)):
+        with pytest.raises(TickBuffersUnsupported):
+            decode_tick_buffers(data[:end], 3, "d")

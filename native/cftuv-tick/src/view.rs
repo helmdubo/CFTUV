@@ -9,17 +9,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use cftuv_canon::fxhash::FxBuild;
+
 use crate::blake2b::blake2b_hex;
+use crate::{declined as decline, Declined as Decline};
 
 const MAGIC: &[u8; 4] = b"CFVB";
 const VERSION: u16 = 1;
 const TOKEN_BYTES: usize = 20;
-
-pub type Decline<T> = Result<T, String>;
-
-fn decline<T>(reason: impl Into<String>) -> Decline<T> {
-    Err(reason.into())
-}
 
 /// One vertex of the view: the key (`vert_key.value`), the position and the location reference (`semantic_location_ref.value`).
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +47,7 @@ pub struct ViewInput<'a> {
     /// The plane normal of the domain (`result.normal`).
     pub plane: [f64; 3],
     /// The offset normal of every vertex (`vertex_normals`); empty: every vertex shifts along the plane normal.
-    pub shifts: &'a HashMap<String, [f64; 3]>,
+    pub shifts: &'a HashMap<String, [f64; 3], FxBuild>,
     /// The source normal the plane normal must not oppose, when there are no offset normals and the source normal is truthy.
     pub source: Option<[f64; 3]>,
     /// The vertices in the order of the view (sorted by key).
@@ -59,26 +56,26 @@ pub struct ViewInput<'a> {
     /// The vertex keys of every interface chain (seams).
     pub interface_chains: &'a [Vec<String>],
     /// `(name, vertex keys)` of every boundary chain, in any order (sorted by name here, stably).
-    pub boundary_chains: Vec<(String, Vec<String>)>,
+    pub boundary_chains: &'a [(String, Vec<String>)],
 }
 
-/// The strings of the encoder in the order of their first number (`number_of`).
+/// The strings of the encoder in the order of their first number (`number_of`), borrowed from the input.
 #[derive(Default)]
-struct Strings {
-    order: Vec<String>,
-    index: HashMap<String, u32>,
+struct Strings<'a> {
+    order: Vec<&'a str>,
+    index: HashMap<&'a str, u32, FxBuild>,
 }
 
-impl Strings {
-    fn number_of(&mut self, value: &str) -> Decline<u32> {
+impl<'a> Strings<'a> {
+    fn number_of(&mut self, value: &'a str) -> Decline<u32> {
         if let Some(found) = self.index.get(value) {
             return Ok(*found);
         }
         let Ok(next) = u32::try_from(self.order.len()) else {
             return decline("too many strings");
         };
-        self.index.insert(value.to_string(), next);
-        self.order.push(value.to_string());
+        self.index.insert(value, next);
+        self.order.push(value);
         Ok(next)
     }
 }
@@ -130,8 +127,8 @@ fn put_rows(out: &mut String, rows: &[Vec<u32>]) {
 }
 
 /// `_claim_ordinals`: `claim:N` -> N for every claim when every suffix is plain digits; any other suffix is declined (Python's `int` reads more forms).
-pub fn claim_ordinals<'a>(names: impl IntoIterator<Item = &'a String>) -> Decline<HashMap<String, i64>> {
-    let mut found = HashMap::new();
+pub fn claim_ordinals<'a>(names: impl IntoIterator<Item = &'a str>) -> Decline<HashMap<&'a str, i64, FxBuild>> {
+    let mut found = HashMap::default();
     for name in names {
         let Some((_, suffix)) = name.split_once(':') else {
             return decline("an ownership claim without ':'");
@@ -139,13 +136,13 @@ pub fn claim_ordinals<'a>(names: impl IntoIterator<Item = &'a String>) -> Declin
         if suffix.is_empty() || suffix.len() > 18 || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
             return decline("an ownership claim whose ordinal is not plain digits");
         }
-        found.insert(name.clone(), suffix.parse::<i64>().map_err(|_| "an ownership ordinal".to_string())?);
+        found.insert(name, suffix.parse::<i64>().map_err(|_| "an ownership ordinal".to_string())?);
     }
     Ok(found)
 }
 
 /// The VIEW_BYTES_V1 bytes of `input`, or the text of a decline.
-pub fn view_bytes(input: &ViewInput<'_>) -> Decline<Vec<u8>> {
+pub fn view_bytes<'a>(input: &ViewInput<'a>) -> Decline<Vec<u8>> {
     let plane = input.plane;
     if !plane.iter().all(|value| value.is_finite()) {
         return decline("the plane normal is not finite (ADAPTER_NORMAL_MISSING)");
@@ -158,7 +155,7 @@ pub fn view_bytes(input: &ViewInput<'_>) -> Decline<Vec<u8>> {
         }
     }
     let vertices = input.vertices;
-    let mut index: HashMap<&str, u32> = HashMap::with_capacity(vertices.len());
+    let mut index: HashMap<&str, u32, FxBuild> = HashMap::with_capacity_and_hasher(vertices.len(), FxBuild::default());
     for (number, vertex) in vertices.iter().enumerate() {
         index.insert(vertex.key.as_str(), u32_of(number, "a vertex number")?);
     }
@@ -204,9 +201,9 @@ pub fn view_bytes(input: &ViewInput<'_>) -> Decline<Vec<u8>> {
                 }
                 faces.push(ring);
             }
-            let names: BTreeSet<&String> = read.iter().map(|face| &face.claim).collect();
+            let names: BTreeSet<&str> = read.iter().map(|face| face.claim.as_str()).collect();
             let ordinals = claim_ordinals(names)?;
-            keyed_owners = read.iter().map(|face| ordinals[&face.claim]).collect::<Vec<i64>>();
+            keyed_owners = read.iter().map(|face| ordinals[face.claim.as_str()]).collect::<Vec<i64>>();
             keyed_faces = faces;
             keyed_uvs = uvs;
             (&keyed_faces, &keyed_uvs, &keyed_owners)
@@ -223,7 +220,7 @@ pub fn view_bytes(input: &ViewInput<'_>) -> Decline<Vec<u8>> {
             }
         }
     }
-    let mut chains = input.boundary_chains.clone();
+    let mut chains: Vec<&'a (String, Vec<String>)> = input.boundary_chains.iter().collect();
     chains.sort_by(|a, b| a.0.cmp(&b.0));
     let mut walls: Vec<Vec<u32>> = Vec::new();
     for (name, keys) in &chains {
@@ -276,12 +273,12 @@ pub fn view_bytes(input: &ViewInput<'_>) -> Decline<Vec<u8>> {
         wall_starts.push(u32_of(wall_items.len(), "the wall items")?);
     }
     let mut chain_names = Vec::with_capacity(chains.len());
-    for (name, _keys) in &chains {
+    for (name, _keys) in chains.iter().copied() {
         chain_names.push(strings.number_of(name)?);
     }
     let mut chain_starts = vec![0u32];
     let mut chain_items: Vec<u32> = Vec::new();
-    for (_name, keys) in &chains {
+    for (_name, keys) in chains.iter().copied() {
         for key in keys {
             chain_items.push(strings.number_of(key)?);
         }

@@ -10,11 +10,7 @@ use sha2::{Digest, Sha256};
 
 use cftuv_canon::fxhash::FxBuild;
 
-pub type Decline<T> = Result<T, String>;
-
-fn decline<T>(reason: impl Into<String>) -> Decline<T> {
-    Err(reason.into())
-}
+use crate::{declined as decline, Declined as Decline};
 
 /// An id record as Python compares it: a frozen dataclass whose one field is `value` - equal when the class is the same and the text is the same.
 /// The class is any number that tells the classes apart (the reader uses the type pointer, the tick its own kinds).

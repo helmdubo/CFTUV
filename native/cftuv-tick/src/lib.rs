@@ -12,6 +12,14 @@ pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};
 
+/// What a core stage (`view`, `checks`, `buffers`) answers: the value, or the text of why the oracle must answer instead. A tick turns the text
+/// into `Decline::Input` / `Decline::Internal`; the pyo3 readers hand it to Python as the decline string.
+pub type Declined<T> = Result<T, String>;
+
+pub(crate) fn declined<T>(reason: impl Into<String>) -> Declined<T> {
+    Err(reason.into())
+}
+
 /// Why a tick hands the WHOLE domain back to the Python reference (`TICK_DOMAIN_DECLINED:<reason>`): nothing of the
 /// domain is kept, the reference reruns it from a reset memory.
 #[derive(Clone, Debug, PartialEq, Eq)]

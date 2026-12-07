@@ -5,7 +5,11 @@
 //! (`u32` count + texts); the alpha interval (by flag); the drag certificate (by flag); the view (`u32` length + VIEW_BYTES_V1 bytes,
 //! present when the domain materialized).
 
+use crate::{declined, Declined};
+
 pub const TICK_BUFFERS_VERSION: u16 = 1;
+/// The outcome whose answer carries a view (`result.outcome == "MATERIALIZED"` in the Python encoder).
+pub const MATERIALIZED_OUTCOME: &str = "MATERIALIZED";
 const MAGIC: &[u8; 4] = b"CFTK";
 const MATERIALIZED: u16 = 1;
 const CERTIFICATE: u16 = 2;
@@ -71,11 +75,16 @@ pub struct DomainTickBuffers {
     pub view: Option<Vec<u8>>,
 }
 
-struct Out(Vec<u8>);
+/// The bytes, and whether a length went past `u32` (the Python encoder refuses it as `TickBuffersUnsupported`).
+struct Out(Vec<u8>, bool);
 
 impl Out {
     fn count(&mut self, value: usize) {
-        self.0.extend_from_slice(&u32::try_from(value).expect("a count beyond u32").to_le_bytes());
+        let value = u32::try_from(value).unwrap_or_else(|_| {
+            self.1 = true;
+            u32::MAX
+        });
+        self.0.extend_from_slice(&value.to_le_bytes());
     }
 
     fn text(&mut self, value: &str) {
@@ -115,14 +124,21 @@ impl Out {
 }
 
 impl DomainTickBuffers {
-    /// The TICK_BUFFERS_V1 bytes.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let flags = (if self.view.is_some() { MATERIALIZED } else { 0 })
+    /// The TICK_BUFFERS_V1 bytes, or the text of why the Python encoder would refuse this answer (`TickBuffersUnsupported`): a MATERIALIZED
+    /// outcome without a view, a view on another outcome (the bytes would not carry it), a length past `u32`.
+    pub fn to_bytes(&self) -> Declined<Vec<u8>> {
+        let materialized = self.outcome == MATERIALIZED_OUTCOME;
+        match (materialized, self.view.is_some()) {
+            (true, false) => return declined("a materialized result without view bytes"),
+            (false, true) => return declined(format!("a view on the outcome {}", self.outcome)),
+            _ => {}
+        }
+        let flags = (if materialized { MATERIALIZED } else { 0 })
             | (if self.certificate.is_some() { CERTIFICATE } else { 0 })
             | (if self.alpha_interval.is_some() { INTERVAL } else { 0 })
             | (if self.normal.is_some() { NORMAL } else { 0 })
             | (if self.source_normal.is_some() { SOURCE_NORMAL } else { 0 });
-        let mut out = Out(Vec::with_capacity(256 + self.view.as_ref().map_or(0, Vec::len)));
+        let mut out = Out(Vec::with_capacity(256 + self.view.as_ref().map_or(0, Vec::len)), false);
         out.0.extend_from_slice(MAGIC);
         out.0.extend_from_slice(&TICK_BUFFERS_VERSION.to_le_bytes());
         out.0.extend_from_slice(&flags.to_le_bytes());
@@ -179,6 +195,9 @@ impl DomainTickBuffers {
             out.count(view.len());
             out.0.extend_from_slice(view);
         }
-        out.0
+        if out.1 {
+            return declined("a length beyond u32");
+        }
+        Ok(out.0)
     }
 }

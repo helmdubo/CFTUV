@@ -4,12 +4,16 @@
 холодная ширина задачи, x1.005, x1.01, x0.99 и три ширины из зерна домена. Порядок один и тот же, поэтому память шага (сертификаты, шаблоны,
 попытки записи) у прогона та же: вторая ширина проверяет состояние памяти шага, а не только холодный счёт.
 
-`--mode reference` - эталон: lean-результат питона кодирует `encode_tick_buffers`. `--mode native` - тот же вызов продукта с нативным тиком
-(`CFTUV_TICK_DOMAIN`): байты дал тик либо, при отказе тика по имени, эталон целого домена (`TICK_DOMAIN_DECLINED:<причина>`), и отказы сосчитаны.
-Ответ - JSON-строка на домен (`--out`); `compare` сверяет два файла: равенство байтов и исходов по каждой ширине, отказы тика перечислены.
+`--mode reference` - эталон: lean-результат питона кодирует `encode_tick_buffers`. `--mode native` зарезервирован за нативным тиком
+(TICK_DOMAIN_NATIVE_V1) и пока отказывает по имени: тика в этом дереве ещё нет, а прогон, который молча считает эталон, выдал бы себя за сверку.
+Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса). Ответ - JSON-строка на домен (`--out`).
+
+`compare` сверяет два файла: равенство байтов и исходов по каждой ширине, счёт исходов и текстов UNSUPPORTED по сторонам. Провал (код 1): любое
+расхождение, любая ширина UNSUPPORTED (байты не закодированы - равенство двух таких строк ничего не доказывает), ноль ширин MATERIALIZED, файл с
+несколькими колёсами или режимами, а с `--cross-wheel` - одно и то же колесо по обе стороны. Меньше двух путей - код 2 с подсказкой.
 
     python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K]
-    python tools/native_tick_gate.py compare ref.jsonl native.jsonl
+    python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel]
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import hashlib
 import json
 import sys
 import time
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,6 +31,19 @@ ROOT = Path(__file__).resolve().parents[1]
 #: Множители ширины тика после холодной ширины: шаг внутрь интервала, шаг дальше, шаг вниз; потом три ширины из зерна домена.
 TICK_FACTORS = ("1.005", "1.01", "0.99")
 SEEDED_WIDTHS = 3
+#: Личность прогона без колеса: эталон питона без `cftuv_native`.
+NO_WHEEL = "NO_WHEEL"
+UNSUPPORTED = "UNSUPPORTED:"
+
+
+def wheel_identity() -> str:
+    """`native_build_id()` установленного колеса (содержимое исходников Rust и шима), `NO_WHEEL` без колеса."""
+
+    try:
+        import cftuv_native
+    except ImportError:
+        return NO_WHEEL
+    return str(cftuv_native.native_build_id())
 
 
 def seeded_factors(domain_id: str) -> tuple[str, ...]:
@@ -50,13 +68,13 @@ def _laws(task) -> dict:
     return {name: getattr(cold, name) for name in ("uv_policy_id", "uv_context", "topology_law") if getattr(cold, name, None) is not None}
 
 
-def run_domain(task, inputs, mode: str) -> dict:
+def run_domain(task, inputs, mode: str, wheel: str) -> dict:
     """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [[метка, исход, sha256, путь шага] ...]}`."""
 
     from cftuv import envelope_production_task as task_module
     from cftuv.envelope_tick_buffers import TickBuffersUnsupported, encode_tick_buffers, tick_buffers_digest
 
-    record = {"domain": task.domain_id, "widths": []}
+    record = {"domain": task.domain_id, "mode": mode, "wheel": wheel, "widths": []}
     try:
         prepared, _ = task_module.prepare_for_production_recorded(
             inputs.snapshot, inputs.request, backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None, checker=inputs.checker,
@@ -74,10 +92,6 @@ def run_domain(task, inputs, mode: str) -> dict:
         except TickBuffersUnsupported as exc:
             digest = f"UNSUPPORTED:{exc}"
         record["widths"].append([label, result.outcome, digest, result.step_path])
-    if mode == "native":
-        from cftuv_envelope import backend
-
-        record["tick"] = dict(getattr(backend, "TICK_DOMAIN_COUNTS", {}))
     return record
 
 
@@ -89,6 +103,9 @@ def run(argv) -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.mode == "native":
+        print("native_tick_gate: --mode native needs the native tick (TICK_DOMAIN_NATIVE_V1), which this tree does not have yet", file=sys.stderr)
+        return 2
     sys.path[:0] = [str(ROOT / "kernel" / "src"), str(ROOT)]
     from cftuv.envelope_export_input import task_inputs
     from cftuv.envelope_kernel_backend import entered_backend
@@ -98,16 +115,17 @@ def run(argv) -> int:
     tasks = [task for _, task in corpus.read_tasks(args.tasks)][args.start:]
     if args.limit:
         tasks = tasks[: args.limit]
+    wheel = wheel_identity()
     started = time.perf_counter()
     with open(args.out, "w", encoding="utf-8") as out:
         for task in tasks:
             with entered_backend("NATIVE", None, None, density_backend=None):
                 inputs = task_inputs(task)
             if getattr(inputs, "snapshot", None) is None or getattr(inputs, "request", None) is None:
-                out.write(json.dumps({"domain": task.domain_id, "skipped": True}) + "\n")
+                out.write(json.dumps({"domain": task.domain_id, "mode": args.mode, "wheel": wheel, "skipped": True}) + "\n")
                 continue
-            out.write(json.dumps(run_domain(task, inputs, args.mode)) + "\n")
-    print(json.dumps({"tasks": len(tasks), "mode": args.mode, "seconds": round(time.perf_counter() - started, 1)}))
+            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel)) + "\n")
+    print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "seconds": round(time.perf_counter() - started, 1)}))
     return 0
 
 
@@ -118,10 +136,47 @@ def _records(path: str) -> dict:
         return {(number, record["domain"]): record for number, record in enumerate(map(json.loads, lines))}
 
 
-def compare(argv) -> int:
-    """Сверка двух прогонов: домены, ширины, равные байты и исходы; расхождения перечислены (первые 20). Код возврата 1 - есть расхождение."""
+def _identity(records: dict, path: str) -> tuple[str, str]:
+    """`(колесо, режим)` файла: одно на все записи, иначе файл не сверяется."""
 
-    first, second = (_records(path) for path in argv[:2])
+    found = {(record.get("wheel"), record.get("mode")) for record in records.values()}
+    if len(found) != 1:
+        raise SystemExit(f"native_tick_gate compare: {path} mixes wheels or modes {sorted(map(str, found))}")
+    wheel, mode = found.pop()
+    if wheel is None or mode is None:
+        raise SystemExit(f"native_tick_gate compare: {path} has no wheel identity (written before the gate recorded it): run it again")
+    return wheel, mode
+
+
+def _tally(records: dict) -> dict:
+    """Счёт стороны: ширины по исходам, тексты UNSUPPORTED, отказы подготовки, пропуски."""
+
+    outcomes, unsupported = Counter(), Counter()
+    prepare = skipped = 0
+    for record in records.values():
+        skipped += bool(record.get("skipped"))
+        prepare += "prepare" in record
+        for _label, outcome, digest, _path in record.get("widths", ()):
+            outcomes[outcome] += 1
+            if digest.startswith(UNSUPPORTED):
+                unsupported[digest[len(UNSUPPORTED):]] += 1
+    return {"outcomes": dict(sorted(outcomes.items())), "unsupported": dict(sorted(unsupported.items())), "prepare_refused": prepare, "skipped": skipped}
+
+
+def compare(argv) -> int:
+    """Сверка двух прогонов: домены, ширины, равные байты и исходы, счёт по сторонам; расхождения перечислены (первые 20). Код 1 - провал."""
+
+    parser = argparse.ArgumentParser(prog="native_tick_gate compare")
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--cross-wheel", action="store_true", help="the two runs must come from two different wheels")
+    args = parser.parse_args(argv)
+    if len(args.paths) != 2:
+        print("native_tick_gate compare: give exactly two run files (reference first), e.g. compare ref.jsonl other.jsonl [--cross-wheel]", file=sys.stderr)
+        return 2
+    first, second = (_records(path) for path in args.paths)
+    identities = [_identity(records, path) for records, path in zip((first, second), args.paths)]
+    if args.cross_wheel and identities[0][0] == identities[1][0]:
+        raise SystemExit(f"native_tick_gate compare: --cross-wheel, but both runs come from the wheel {identities[0][0]}")
     widths = same = 0
     differing = []
     for domain in sorted(set(first) | set(second)):
@@ -138,10 +193,24 @@ def compare(argv) -> int:
                 same += 1
             else:
                 differing.append((domain, label, outcome_a, outcome_b, digest_a[:16], digest_b[:16]))
-    print(json.dumps({"domains": len(set(first) | set(second)), "widths": widths, "same": same, "differing": len(differing)}))
+    tallies = [_tally(first), _tally(second)]
+    print(json.dumps({
+        "domains": len(set(first) | set(second)), "widths": widths, "same": same, "differing": len(differing),
+        "sides": [{"wheel": wheel, "mode": mode, **tally} for (wheel, mode), tally in zip(identities, tallies)],
+    }))
     for item in differing[:20]:
         print("DIFF", json.dumps(item))
-    return 1 if differing else 0
+    failures = []
+    if differing:
+        failures.append(f"{len(differing)} differing")
+    for side, tally in zip(("first", "second"), tallies):
+        if tally["unsupported"]:
+            failures.append(f"{side}: {sum(tally['unsupported'].values())} widths UNSUPPORTED (not encoded, equality proves nothing)")
+        if not tally["outcomes"].get("MATERIALIZED"):
+            failures.append(f"{side}: no MATERIALIZED width")
+    for failure in failures:
+        print("FAIL", failure)
+    return 1 if failures else 0
 
 
 def main(argv=None) -> int:

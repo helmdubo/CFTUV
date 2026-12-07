@@ -64,7 +64,7 @@ const LEAN_HEX: &str = concat!(
 
 #[test]
 fn a_lean_result_writes_the_bytes_of_the_python_encoder() {
-    assert_eq!(hex(&lean().to_bytes()), LEAN_HEX);
+    assert_eq!(hex(&lean().to_bytes().expect("the bytes")), LEAN_HEX);
 }
 
 const REFUSAL_HEX: &str = concat!(
@@ -76,9 +76,20 @@ const REFUSAL_HEX: &str = concat!(
 fn a_refusal_writes_the_bytes_of_the_python_encoder() {
     let refused = DomainTickBuffers { outcome: "EXACT_WORK_BUDGET_EXHAUSTED".into(), detail: "MATERIALIZE x".into(), ..DomainTickBuffers::default() };
     assert_eq!(
-        hex(&refused.to_bytes()),
+        hex(&refused.to_bytes().expect("the bytes")),
         REFUSAL_HEX,
     );
+}
+
+#[test]
+fn the_view_flag_follows_the_outcome_as_the_python_encoder_writes_it() {
+    let without_view = DomainTickBuffers { view: None, ..lean() };
+    assert_eq!(without_view.to_bytes().unwrap_err(), "a materialized result without view bytes");
+    let view_on_refusal = DomainTickBuffers { outcome: "COVERAGE_IS_NOT_EXACT".into(), view: Some(b"CFVB".to_vec()), ..DomainTickBuffers::default() };
+    assert_eq!(view_on_refusal.to_bytes().unwrap_err(), "a view on the outcome COVERAGE_IS_NOT_EXACT");
+    // the flag word of the golden: MATERIALIZED | CERTIFICATE | INTERVAL | NORMAL | SOURCE_NORMAL, and 0 for the refusal
+    assert_eq!(&LEAN_HEX[12..16], "1f00");
+    assert_eq!(&REFUSAL_HEX[12..16], "0000");
 }
 
 #[test]
@@ -93,6 +104,7 @@ fn blake2b_is_the_hash_of_hashlib() {
     let bytes: Vec<u8> = (0..=255u8).collect();
     assert_eq!(blake2b_hex(b"", 10), "6fa1d8fcfd719046d762");
     assert_eq!(blake2b_hex(&bytes[..3], 10), "3c8a6f54e989579b1f70");
+    assert_eq!(blake2b_hex(&bytes[..127], 10), "3ec6b7f7900e4d9ac09b");
     assert_eq!(blake2b_hex(&bytes[..128], 10), "754701d9cc88da44982d");
     assert_eq!(blake2b_hex(&bytes[..129], 10), "476d6a8d0e655bfd3229");
     assert_eq!(
@@ -119,6 +131,7 @@ const VIEW_HEX: &str = concat!(
 #[test]
 fn a_view_writes_the_bytes_of_the_python_encoder() {
     use crate::view::{view_bytes, KeyedFace, ViewFaces, ViewInput, ViewVertex};
+    use cftuv_canon::fxhash::FxBuild;
     use std::collections::HashMap;
     let vertex = |key: &str, position: [f64; 3], reference: Option<&str>| ViewVertex { key: key.into(), position, reference: reference.map(str::to_owned) };
     let vertices = vec![
@@ -131,8 +144,9 @@ fn a_view_writes_the_bytes_of_the_python_encoder() {
         KeyedFace { ring: texts(&["a", "b", "c"]), uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], claim: "claim:0".into() },
         KeyedFace { ring: texts(&["a", "c", "d"]), uvs: vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]], claim: "claim:1".into() },
     ];
-    let shifts = HashMap::new();
+    let shifts: HashMap<String, [f64; 3], FxBuild> = HashMap::default();
     let interface = vec![texts(&["a", "c"])];
+    let chains = vec![("boundary:WALL:x".to_string(), texts(&["a", "b"])), ("boundary:OPEN:y".to_string(), texts(&["c", "d"]))];
     let input = ViewInput {
         patch_id: 7,
         revision: "rev-1",
@@ -142,9 +156,125 @@ fn a_view_writes_the_bytes_of_the_python_encoder() {
         vertices: &vertices,
         faces: ViewFaces::Keyed(&faces),
         interface_chains: &interface,
-        boundary_chains: vec![("boundary:WALL:x".into(), texts(&["a", "b"])), ("boundary:OPEN:y".into(), texts(&["c", "d"]))],
+        boundary_chains: &chains,
     };
     assert_eq!(hex(&view_bytes(&input).expect("the view")), VIEW_HEX);
-    let opposed = ViewInput { source: Some([0.0, 0.0, -1.0]), ..input };
+    // the resident mesh's numbered faces, flat UV and owners write the same bytes as the keyed faces
+    let (rings, uvs, owners) = (vec![vec![0u32, 1, 2], vec![0, 2, 3]], vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0], vec![0i64, 1]);
+    let resident = ViewInput { faces: ViewFaces::Resident { faces: &rings, uvs: &uvs, owners: &owners }, ..input };
+    assert_eq!(hex(&view_bytes(&resident).expect("the view")), VIEW_HEX);
+    let opposed = ViewInput { source: Some([0.0, 0.0, -1.0]), ..resident };
     assert_eq!(view_bytes(&opposed).unwrap_err(), "the plane normal opposes the source (ADAPTER_NORMAL_OPPOSES_SOURCE)");
+}
+
+/// `encode_view(view, structure_token(view)).hex()` of one face (the token's `repr` writes the one-tuple `((0, 1, 2),)`), offset normals per vertex,
+/// no seams and one wall (`t1/goldens2.py`).
+const OFFSET_SINGLE_HEX: &str = concat!(
+    "43465642010000000900000000000000030000000100000003000000030000000000000001000000020000000200000004000000070000003400000000000000",
+    "00000000000000003161616561666630646335323935306563616464000000000000000000000000000000000000000000000000000000000000004000000000",
+    "00000000000000000000d03f00000000000000000000000000000840000000000000008000000000000000000000000000000000000000000000f03f00000000",
+    "00000000333333333333e33f9a9999999999e93f333333333333e33f00000000000000009a9999999999e93f0000000000000000000000000000000000000000",
+    "0000f03f00000000000000000000000000000000000000000000f83f050000000000000000000000030000000000000001000000020000000000000002000000",
+    "00000000000000000200000001000000020000000200000003000000000000000200000004000000040000000500000006000000050000000000000005000000",
+    "1300000022000000310000003200000033000000340000007265762d326c6f636174696f6e3a7372633a31626f756e646172793a4f50454e3a7a626f756e6461",
+    "72793a57414c4c3a77616362",
+);
+
+#[test]
+fn one_face_with_offset_normals_writes_the_bytes_of_the_python_encoder() {
+    use crate::view::{view_bytes, KeyedFace, ViewFaces, ViewInput, ViewVertex};
+    use cftuv_canon::fxhash::FxBuild;
+    use std::collections::HashMap;
+    let vertex = |key: &str, position: [f64; 3], reference: Option<&str>| ViewVertex { key: key.into(), position, reference: reference.map(str::to_owned) };
+    let vertices = vec![vertex("a", [0.0, 0.0, 0.0], None), vertex("b", [2.0, 0.0, 0.25], Some("location:src:1")), vertex("c", [0.0, 3.0, -0.0], None)];
+    let faces = vec![KeyedFace { ring: texts(&["a", "b", "c"]), uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.5]], claim: "claim:5".into() }];
+    let mut shifts: HashMap<String, [f64; 3], FxBuild> = HashMap::default();
+    shifts.insert("a".into(), [0.0, 0.0, 1.0]);
+    shifts.insert("b".into(), [0.0, 0.6, 0.8]);
+    shifts.insert("c".into(), [0.6, 0.0, 0.8]);
+    let chains = vec![("boundary:WALL:w".to_string(), texts(&["b", "c"])), ("boundary:OPEN:z".to_string(), texts(&["a", "c"]))];
+    let input = ViewInput {
+        patch_id: 9,
+        revision: "rev-2",
+        plane: [0.0, 0.0, 1.0],
+        shifts: &shifts,
+        // offset normals present: the source is not consulted (as in the oracle)
+        source: Some([0.0, 0.0, -1.0]),
+        vertices: &vertices,
+        faces: ViewFaces::Keyed(&faces),
+        interface_chains: &[],
+        boundary_chains: &chains,
+    };
+    assert_eq!(hex(&view_bytes(&input).expect("the view")), OFFSET_SINGLE_HEX);
+    let mut partial = shifts.clone();
+    partial.remove("c");
+    let missing = ViewInput { shifts: &partial, ..input };
+    assert_eq!(view_bytes(&missing).unwrap_err(), "the offset normal of a vertex is absent (ADAPTER_NORMAL_MISSING)");
+}
+
+mod checks {
+    use crate::checks::{audit, proved_clean, Batch, Face, Id, Region, Station, Uv};
+    use cftuv_canon::fxhash::FxBuild;
+    use std::collections::HashMap;
+
+    fn id(class: usize, text: &str) -> Id {
+        (class, text.to_string())
+    }
+
+    /// One unit square, counter-clockwise, its four stations, one wall chain around it.
+    fn square() -> Batch {
+        let keys = ["a", "b", "c", "d"];
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        Batch {
+            schema_ok: true,
+            digest_ok: true,
+            vertices: keys.iter().zip(points).map(|(key, point)| (id(1, key), point)).collect(),
+            faces: vec![Face {
+                id: id(5, "f"),
+                keys: keys.iter().map(|key| id(1, key)).collect(),
+                uv: keys.iter().zip(uvs).map(|(key, (u, v))| Uv { vert: id(1, key), class: 6, u, v }).collect(),
+                region: id(2, "r"),
+                claim: id(3, "claim:0"),
+                material: id(4, "m"),
+            }],
+            stations: keys.iter().map(|key| Station { id: id(7, &format!("s:{key}")), vert: id(1, key), region: id(2, "r"), claim: id(3, "claim:0") }).collect(),
+            regions: vec![Region { id: id(2, "r"), claim: id(3, "claim:0"), material: id(4, "m") }],
+            boundary: vec![("boundary:WALL:x".into(), ["a", "b", "c", "d", "a"].iter().map(|key| id(1, key)).collect())],
+            interface: Vec::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_clean_square_is_proved_clean_and_each_break_is_seen() {
+        assert!(proved_clean(&square()));
+        let mut twice = square();
+        twice.vertices.push((id(1, "a"), [0.0, 0.0, 0.0]));
+        assert!(!proved_clean(&twice));
+        let mut stray = square();
+        stray.faces[0].keys[3] = id(1, "z");
+        assert!(!proved_clean(&stray));
+        let mut other_class = square();
+        other_class.faces[0].region = id(9, "r");
+        assert!(!proved_clean(&other_class));
+        let mut unstationed = square();
+        unstationed.stations.pop();
+        assert!(!proved_clean(&unstationed));
+        let mut legacy_key = square();
+        legacy_key.vertices[0].0 = id(1, "Coord:1");
+        assert!(!proved_clean(&legacy_key));
+    }
+
+    #[test]
+    fn the_audit_of_a_square_counts_its_edges_and_orientation() {
+        let normals: HashMap<String, [f64; 3], FxBuild> = HashMap::default();
+        let found = audit(&square(), Some([0.0, 0.0, 1.0]), &normals, "").expect("the audit");
+        assert_eq!((found.faces, found.boundary_edges, found.overshared, found.duplicated, found.mismatch), (1, 4, 0, 0, 0));
+        assert_eq!((found.flipped, found.degenerate, found.reversed, found.seam_clip), (0, 0, 0, 0));
+        assert_eq!((found.v_min, found.v_max, found.spread), (0.0, 1.0, None));
+        let below = audit(&square(), Some([0.0, 0.0, -1.0]), &normals, "").expect("the audit");
+        assert_eq!(below.flipped, 1);
+        assert_eq!(audit(&square(), None, &normals, "").err().as_deref(), Some("no source normal and no vertex normals (the oracle raises)"));
+    }
 }

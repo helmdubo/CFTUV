@@ -11,7 +11,8 @@
 
 РАСКЛАДКА (little-endian). Заголовок `<4sHH` (магия, версия, флаги); строки - `u32` длины и UTF-8; числа - `f64` и `i64`; списки - `u32` счёта и
 элементы; массивы наклонов - `u32` счёта и `f64` подряд; вид - `u32` длины и байты. Значение, которое байты не повторили бы точно (счётчик не `int`,
-наклон не `float`, точный сертификат), не кодируется (`TickBuffersUnsupported`).
+наклон не `float`, целое вне `i64`, длина вне `u32`, точный сертификат), не кодируется (`TickBuffersUnsupported`). Байты, которые не читаются
+как TICK_BUFFERS_V1 (коротки, не UTF-8, нулевой знаменатель, флаг вида не по исходу, хвост), - тоже `TickBuffersUnsupported`, с названной причиной.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ _CERTIFICATE = 2
 _INTERVAL = 4
 _NORMAL = 8
 _SOURCE_NORMAL = 16
+_I64 = (-(1 << 63), (1 << 63) - 1)
+_U32 = (1 << 32) - 1
 #: Строковые поля результата в порядке байтов.
 _TEXT_FIELDS = (
     "outcome", "detail", "step_path", "clip_memo", "chart_orientation", "offset_normal_law", "offset_normals_digest",
@@ -40,6 +43,12 @@ class TickBuffersUnsupported(ValueError):
     """Результат, который байты тика не повторили бы точно, либо байты не этой версии."""
 
 
+def _length(value: int) -> bytes:
+    if value > _U32:
+        raise TickBuffersUnsupported(f"a length of {value} is beyond u32")
+    return struct.pack("<I", value)
+
+
 class _Writer:
     def __init__(self) -> None:
         self.parts: list[bytes] = []
@@ -47,12 +56,15 @@ class _Writer:
     def text(self, value) -> None:
         if type(value) is not str:
             raise TickBuffersUnsupported(f"a text is a {type(value).__name__}")
-        data = value.encode("utf-8")
-        self.parts.append(struct.pack("<I", len(data)) + data)
+        try:
+            data = value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise TickBuffersUnsupported("a text is not encodable as UTF-8 (a lone surrogate)") from exc
+        self.parts.append(_length(len(data)) + data)
 
     def texts(self, values) -> None:
         values = tuple(values)
-        self.parts.append(struct.pack("<I", len(values)))
+        self.parts.append(_length(len(values)))
         for value in values:
             self.text(value)
 
@@ -64,11 +76,13 @@ class _Writer:
     def integer(self, value) -> None:
         if type(value) is not int:
             raise TickBuffersUnsupported(f"an integer is a {type(value).__name__}")
+        if not _I64[0] <= value <= _I64[1]:
+            raise TickBuffersUnsupported(f"the integer {value} is beyond i64")
         self.parts.append(struct.pack("<q", value))
 
     def counters(self, pairs) -> None:
         pairs = tuple(pairs)
-        self.parts.append(struct.pack("<I", len(pairs)))
+        self.parts.append(_length(len(pairs)))
         for name, value in pairs:
             self.text(name)
             self.integer(value)
@@ -83,10 +97,10 @@ class _Writer:
             if not all(type(value) is float for value in values):
                 raise TickBuffersUnsupported("a slope is not a float")
             data = array("d", values)
-        self.parts.append(struct.pack("<I", len(data)) + data.tobytes())
+        self.parts.append(_length(len(data)) + data.tobytes())
 
     def blob(self, data: bytes) -> None:
-        self.parts.append(struct.pack("<I", len(data)) + bytes(data))
+        self.parts.append(_length(len(data)) + bytes(data))
 
 
 def encode_tick_buffers(result) -> bytes:
@@ -187,7 +201,10 @@ class _Reader:
         return struct.unpack("<I", self.take(4))[0]
 
     def text(self) -> str:
-        return bytes(self.take(self.count())).decode("utf-8")
+        try:
+            return bytes(self.take(self.count())).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise TickBuffersUnsupported("a text of the tick bytes is not UTF-8") from exc
 
     def texts(self) -> tuple:
         return tuple(self.text() for _ in range(self.count()))
@@ -200,6 +217,18 @@ class _Reader:
 
     def counters(self) -> tuple:
         return tuple((self.text(), self.integer()) for _ in range(self.count()))
+
+    def flag(self) -> bool:
+        value = self.take(1)[0]
+        if value > 1:
+            raise TickBuffersUnsupported(f"a presence byte is {value}, not 0 or 1")
+        return bool(value)
+
+    def decimal(self) -> int:
+        text = self.text()
+        if not text or not (text.isascii() and (text.isdigit() or (text[0] == "-" and text[1:].isdigit()))):
+            raise TickBuffersUnsupported(f"{text[:40]!r} is not a decimal integer")
+        return int(text)
 
     def reals(self) -> array:
         values = array("d")
@@ -218,12 +247,18 @@ def decode_tick_buffers(data: bytes, patch_id: int, domain_id: str):
 
     from .envelope_production_result import ProductionDomainResultV1
 
+    if len(data) < _HEAD.size:
+        raise TickBuffersUnsupported(f"{len(data)} bytes are shorter than the TICK_BUFFERS_V{TICK_BUFFERS_VERSION} header")
     magic, version, flags = _HEAD.unpack_from(data, 0)
     if magic != _MAGIC or version != TICK_BUFFERS_VERSION:
         raise TickBuffersUnsupported(f"not TICK_BUFFERS_V{TICK_BUFFERS_VERSION} bytes")
+    if flags & ~(_MATERIALIZED | _CERTIFICATE | _INTERVAL | _NORMAL | _SOURCE_NORMAL):
+        raise TickBuffersUnsupported(f"unknown flags {flags:#x}")
     read = _Reader(data)
     read.take(_HEAD.size)
     texts = {name: read.text() for name in _TEXT_FIELDS}
+    if bool(flags & _MATERIALIZED) != (texts["outcome"] == "MATERIALIZED"):
+        raise TickBuffersUnsupported(f"the view flag disagrees with the outcome {texts['outcome'][:60]!r}")
     normal = (read.real(), read.real(), read.real()) if flags & _NORMAL else None
     source_normal = (read.real(), read.real(), read.real()) if flags & _SOURCE_NORMAL else None
     counters = read.counters()
@@ -231,14 +266,17 @@ def decode_tick_buffers(data: bytes, patch_id: int, domain_id: str):
     interval = None
     if flags & _INTERVAL:
         status, reason, alpha, low = read.text(), read.text(), read.real(), read.real()
-        has_high = bool(read.take(1)[0])
+        has_high = read.flag()
         high = read.real()
         interval = AlphaIntervalV1(status, reason, alpha, low, high if has_high else None, read.integer(), read.integer())
     certificate = None
     if flags & _CERTIFICATE:
         law = read.text()
-        alpha = Fraction(int(read.text()), int(read.text()))
-        scale = int(read.text())
+        numerator, denominator = read.decimal(), read.decimal()
+        if denominator <= 0:
+            raise TickBuffersUnsupported(f"the certificate width has the denominator {denominator}")
+        alpha = Fraction(numerator, denominator)
+        scale = read.decimal()
         markers, detail = read.texts(), read.text()
         vertex_count, loop_count = read.integer(), read.integer()
         position_slopes, loop_slopes = read.reals(), read.reals()

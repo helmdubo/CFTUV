@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use cftuv_canon::fxhash::FxBuild;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyString, PyTuple};
 
@@ -102,7 +103,7 @@ pub struct MaterializedMesh {
 }
 
 /// The plane normal, the offset normals by key and the source normal the plane must not oppose (`None`: no check).
-type Normals = ([f64; 3], HashMap<String, [f64; 3]>, Option<[f64; 3]>);
+type Normals = ([f64; 3], HashMap<String, [f64; 3], FxBuild>, Option<[f64; 3]>);
 
 fn read_normals<'py>(normal: &Bound<'py, PyAny>, vertex_normals: &Bound<'py, PyAny>, source_normal: &Bound<'py, PyAny>) -> Read<Normals> {
     if normal.is_none() {
@@ -117,7 +118,7 @@ fn read_normals<'py>(normal: &Bound<'py, PyAny>, vertex_normals: &Bound<'py, PyA
         return decline("the plane normal is not finite (ADAPTER_NORMAL_MISSING)");
     }
     // `dict(getattr(result, "vertex_normals", ()) or ())`
-    let mut shifts: HashMap<String, [f64; 3]> = HashMap::new();
+    let mut shifts: HashMap<String, [f64; 3], FxBuild> = HashMap::default();
     let pairs: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = if vertex_normals.is_none() {
         Vec::new()
     } else if let Ok(dict) = vertex_normals.cast_exact::<PyDict>() {
@@ -305,7 +306,7 @@ fn build<'py>(
         vertices: resident.map_or(read_vertices.as_slice(), |mesh| mesh.vertices.as_slice()),
         faces,
         interface_chains: &interface,
-        boundary_chains: boundary,
+        boundary_chains: &boundary,
     };
     match view_bytes(&input) {
         Ok(found) => Ok(PyBytes::new(py, &found)),
