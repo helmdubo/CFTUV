@@ -1968,3 +1968,25 @@ def test_a_late_basis_mismatch_of_a_domain_built_by_the_snap_retry_goes_to_the_s
     assert [item.outcome for item in merged] == ["MATERIALIZED", "MATERIALIZED", snap.UNIFORM_BASIS_MISMATCH]
     assert counters[snap.SNAP_RETRY_RECOVERED] == 1
     assert snap.uniform_basis_retry(SimpleNamespace(uv_context=None), entries[1], results[1]) is None
+
+
+def test_the_pool_counters_of_one_press_add_up_over_its_dispatches():
+    """POOL_COUNTERS_PER_PRESS_V1: нажатие зовёт пул не раз (голова холодных, поздние задачи, повтор лотереи привязки); счётчики складываются, а вызов без
+    прогона пула не стирает число воркеров. Прежде каждый вызов ставил их заново, и `cover.008` после отладочной кнопки показывал 0 откатов вместо 1042."""
+
+    from cftuv.envelope_queue_export import _pool_timing_suffix
+    from cftuv.envelope_queue_pool import _record_pool_counters
+
+    profile = EnvelopeDebugProfileBuilderV1("row", "PRODUCTION")
+    _record_pool_counters(profile, DomainPoolRunV1({}, 4), "", 1048, 1042, 1048, accumulate=True)
+    _record_pool_counters(profile, DomainPoolRunV1({}, 4), "", 5, 0, 5, accumulate=True)
+    _record_pool_counters(profile, None, "", 0, 1, 0, accumulate=True)
+    counters = {item.name: item.value for item in profile.snapshot().counters if item.patch_domain_id is None}
+    assert counters[POOL_DISPATCHED] == 1053 and counters[POOL_TASK_FALLBACK] == 1043 and counters[POOL_WORKERS] == 4
+    assert counters[POOL_UNAVAILABLE] == 0
+    assert "pool fallback on 1043 domains" in _pool_timing_suffix(profile.snapshot())
+
+    single = EnvelopeDebugProfileBuilderV1("row", "QUEUE")
+    _record_pool_counters(single, DomainPoolRunV1({}, 4), "", 7, 2, 7)
+    _record_pool_counters(single, DomainPoolRunV1({}, 4), "", 3, 0, 3)
+    assert {item.name: item.value for item in single.snapshot().counters}[POOL_TASK_FALLBACK] == 0  # без `accumulate` - прежняя установка

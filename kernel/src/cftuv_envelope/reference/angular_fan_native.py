@@ -157,9 +157,14 @@ class ResidentNormals:
 
     `bound` maps an ordinal to `(integer covector or None, the reference's SymPy normal as a thunk)`; each item is projected
     on its first read only. The arrival laws read the covectors in Rust (`wavefront.arrival_native`).
+    PREPARATION_PICKLES_AS_VALUES_V1: a pickle carries the projected normals as the plain tuple the reference builds (the thunks are
+    closures of this process).
     """
 
     __slots__ = ("fan", "bound", "_items")
+
+    def __reduce__(self):
+        return tuple, (self.rays(),)
 
     def __init__(self, fan, bound):
         self.fan = fan

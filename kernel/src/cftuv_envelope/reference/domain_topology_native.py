@@ -88,8 +88,18 @@ def _snapshot_facts(context, *, resident_points=False, resident_supports=False):
     return facts
 
 
+def _value(geometry):
+    return geometry
+
+
 class NativePatchDomain:
-    """Keep topology on its Rust owner until a consumer asks for the Python geometry."""
+    """Keep topology on its Rust owner until a consumer asks for the Python geometry.
+
+    PREPARATION_PICKLES_AS_VALUES_V1: a pickle carries the projected geometry (`SparsePatchDomainGeometryV1`), not the owner.
+    """
+
+    def __reduce__(self):
+        return _value, (self.project_geometry(),)
 
     def __init__(self, owner, domain_id, region_id, points):
         self.native_region_owner = owner

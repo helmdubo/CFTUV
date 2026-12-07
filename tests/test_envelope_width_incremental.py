@@ -314,9 +314,15 @@ def test_the_subset_run_with_served_results_computes_only_the_domains_the_certif
             )
 
 
-def test_a_small_subset_goes_to_the_pool_where_a_small_full_batch_stays_in_the_parent(clipped):
-    """Мало байт подготовок значит мало доменов, а не то, что пересылка не окупится: подмножество всегда в пул, а полная партия ниже порога остаётся в родителе (как было)."""
+def test_a_small_subset_goes_to_the_pool_where_a_small_full_batch_stays_in_the_parent(clipped, monkeypatch):
+    """Мало байт подготовок значит мало доменов, а не то, что пересылка не окупится: подмножество всегда в пул, а полная партия ниже порога остаётся в родителе (как было).
 
+    POOL_WHEEL_HOST_TESTS_V1: «ниже порога» поставлено порогом, а не весом пиклов фикстуры: с колесом подготовка пиклится рецептом (снапшот и запрос байтами,
+    `NativeProductionPreparationV1`), и пять доменов фикстуры весят больше `COVERAGE_POOL_MIN_BYTES`, без колеса - меньше."""
+
+    from cftuv import envelope_queue_pool
+
+    monkeypatch.setattr(envelope_queue_pool, "COVERAGE_POOL_MIN_BYTES", 1 << 40)
     session = _Session(clipped)
     plan = session.plan(1.999)
     pool_full = InProcessPool()
