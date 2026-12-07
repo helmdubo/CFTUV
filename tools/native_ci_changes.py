@@ -3,7 +3,7 @@
 Workflow `native.yml` работает на КАЖДОМ коммите и PR (фильтров путей на уровне workflow нет): обязательная проверка `native-gate` обязана отчитаться всегда, а проверка, чей workflow
 не запустился, у защищённой ветки висит «ожидается» вечно. Тяжёлые задачи (cargo, колесо, корпус, матрица) идут только когда коммит трогает нативные пути; эта программа решает, трогает ли.
 
-    python tools/native_ci_changes.py        # среда: EVENT, BASE_SHA, HEAD_SHA, BEFORE, SHA; пишет `native=true|false` в $GITHUB_OUTPUT, печатает совпавшие файлы
+    python tools/native_ci_changes.py        # среда: EVENT, BASE_SHA, HEAD_SHA, BEFORE, SHA; пишет `native=true|false` и `host_wheel=true|false` в $GITHUB_OUTPUT, печатает совпавшие файлы
 
 Диапазон (обычный git, чужих действий нет; репозиторий обязан быть получен с полной историей, `fetch-depth: 0`):
 
@@ -57,6 +57,15 @@ NATIVE_PATHS = (
     ".github/workflows/native.yml",
 )
 
+#: HOST_WITH_WHEEL_CI_V1: пути хоста, правка которых требует хост-набора С КОЛЕСОМ (задачи `wheel` и `host-with-wheel`), даже если нативных путей коммит не трогает:
+#: продукт владельца всегда идёт с колесом, а `host-suite.yml` гоняет набор без него (POOL-WHEEL: 45 падений продукта с колесом на main, которых CI не видел).
+#: `host_wheel=true` ещё и всегда, когда `native=true`.
+HOST_WHEEL_PATHS = (
+    "cftuv/**",
+    "tests/**",
+    "tools/**",
+)
+
 
 def _regex(pattern: str) -> "re.Pattern[str]":
     out, index = [], 0
@@ -72,12 +81,19 @@ def _regex(pattern: str) -> "re.Pattern[str]":
 
 
 _COMPILED = tuple(_regex(pattern) for pattern in NATIVE_PATHS)
+_HOST_WHEEL_COMPILED = tuple(_regex(pattern) for pattern in HOST_WHEEL_PATHS)
 
 
 def is_native_path(path: str) -> bool:
     """Путь (с `/`, от корня репозитория) подпадает под `NATIVE_PATHS`."""
 
     return any(compiled.fullmatch(path) for compiled in _COMPILED)
+
+
+def is_host_wheel_path(path: str) -> bool:
+    """Путь требует хост-набора с колесом: нативный (`NATIVE_PATHS`) либо хоста (`HOST_WHEEL_PATHS`)."""
+
+    return is_native_path(path) or any(compiled.fullmatch(path) for compiled in _HOST_WHEEL_COMPILED)
 
 
 class ChangeError(RuntimeError):
@@ -141,10 +157,16 @@ class Decision:
     how: str
     files: list = field(default_factory=list)
     matched: list = field(default_factory=list)
+    #: HOST_WITH_WHEEL_CI_V1: хост-набор с колесом нужен (всегда, когда `native`); по умолчанию — как `native`, отказ в безопасную сторону.
+    host_wheel: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.host_wheel is None or self.native:
+            self.host_wheel = bool(self.native or self.host_wheel)
 
 
 def decide(environment: dict, cwd: Path) -> Decision:
-    """`native=true`, если коммит трогает нативные пути, ручной запуск либо диапазон определить не удалось."""
+    """`native=true`, если коммит трогает нативные пути, ручной запуск либо диапазон определить не удалось; `host_wheel` — то же либо пути хоста."""
 
     try:
         files, how = changed_files(environment, cwd)
@@ -153,7 +175,7 @@ def decide(environment: dict, cwd: Path) -> Decision:
     if files is None:
         return Decision(True, how)
     matched = [name for name in files if is_native_path(name)]
-    return Decision(bool(matched), how, files, matched)
+    return Decision(bool(matched), how, files, matched, host_wheel=any(is_host_wheel_path(name) for name in files))
 
 
 def report(decision: Decision) -> list:
@@ -163,6 +185,7 @@ def report(decision: Decision) -> list:
         lines.append(f"  ... and {len(decision.files) - 300} more")
     lines.append(f"native-relevant files: {len(decision.matched)}")
     lines.append(f"native={'true' if decision.native else 'false'}")
+    lines.append(f"host_wheel={'true' if decision.host_wheel else 'false'}")
     return lines
 
 
@@ -174,7 +197,7 @@ def main(environment: dict | None = None, cwd: Path | None = None) -> int:
     target = environment.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as handle:
-            handle.write(f"native={'true' if decision.native else 'false'}\n")
+            handle.write(f"native={'true' if decision.native else 'false'}\nhost_wheel={'true' if decision.host_wheel else 'false'}\n")
     summary = environment.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
