@@ -332,11 +332,20 @@ jobs:
           "$PY" - <<'PYCODE'
           import sys
           import cftuv_native
+          import os
+          from cftuv_native import pin
 
+          # PIN_REFERENCE_CERTIFIED_V1: the product's whole-reference verdict (the wheel of this tree is certified against this kernel), then the exact per-function verdicts
           status = cftuv_native.native_status()
           print("python", sys.version.split()[0], "| build_id", cftuv_native.native_build_id(), "| slots", cftuv_native.slot_mode(), "|", status)
-          if status != {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}:
+          if status != {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available", "reference": "available"}:
               raise SystemExit(f"NATIVE_NOT_AVAILABLE {status}")
+          os.environ[pin.REFERENCE_ENVIRONMENT] = "exact"
+          pin.refresh()
+          exact_status = cftuv_native.native_status()
+          print("exact pins |", exact_status)
+          if exact_status != {**status, "reference": "exact(forced by CFTUV_NATIVE_PINS=exact)"}:
+              raise SystemExit(f"NATIVE_NOT_AVAILABLE_EXACT {exact_status}")
           mode = cftuv_native.slot_mode()
           layouts = cftuv_native.new_mirror().raw_layouts()
           skeleton_layouts = cftuv_native.new_mirror().skeleton_raw_layouts()

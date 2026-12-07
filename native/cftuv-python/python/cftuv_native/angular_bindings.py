@@ -11,6 +11,7 @@ from operator import is_
 from types import MappingProxyType
 from . import angular_assemble as assembly
 from . import angular_runtime_pins as runtime_pins
+from . import pin as _pin
 from .angular_wire import getsource
 
 class NativePortStale(RuntimeError):
@@ -143,12 +144,16 @@ class BoundAssembly:
             if table is not None and not _members_unchanged(*table): raise NativePortStale('CLASS_MEMBERS_CHANGED:'+name)
 
     def validate(self, wire, maps, *, anchors_checked=False):
-        """Once per wholeop, BEFORE scalar staging. Stale is not ordinary decline. anchors_checked: the caller ran check_anchors in this call already."""
-        if not anchors_checked: self.check_anchors()
+        """Once per wholeop, BEFORE scalar staging. Stale is not ordinary decline. anchors_checked: the caller ran check_anchors in this call already.
+
+        PIN_REFERENCE_CERTIFIED_V1: under the whole-reference verdict (`pin.certified`) the per-call guards against a live rebinding after the bind (the
+        anchors, the JSON of the bound wire metadata) are not run - the bind itself stays exact, once per process; a wire that carries other metadata is
+        still compared."""
+        guarded = not _pin.certified()
+        if guarded and not anchors_checked: self.check_anchors()
         if self.stage_owner.stage_names != self.stage_names: raise NativePortStale('STAGE_NAMES_CHANGED')
         if self.sympy_owner.core is not self.sympy_core: raise NativePortStale('SYMPY_CORE_CHANGED')
-        bound=_metadata(self.wire_binding.metadata)
-        if bound != self.wire_metadata or (wire.binding_metadata is not self.wire_binding.metadata and _metadata(wire.binding_metadata) != self.wire_metadata):
+        if (guarded and _metadata(self.wire_binding.metadata) != self.wire_metadata) or (wire.binding_metadata is not self.wire_binding.metadata and _metadata(wire.binding_metadata) != self.wire_metadata):
             raise NativePortStale('WIRE_BINDING_METADATA_CHANGED')
         try:
             if type(maps) is not dict or set(maps)!=set(IDS)-{'domain','metric'}: return BindingDecline('MAP_SET')

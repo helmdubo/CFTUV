@@ -1,10 +1,11 @@
 """Личность сборки нативного ускорителя: `cftuv_native.native_build_id()` — содержательный отпечаток, а не байты `_core.pyd`.
 
-MSVC пишет в каждую сборку метку времени и GUID PDB, поэтому две сборки одного кода различаются побайтно и хеш бинарника личностью не служит. Личность — sha256 от двух
-половин: `rust` (отпечаток исходников Rust, вшитый при сборке `build.rs`: `Cargo.toml`, `Cargo.lock`, манифесты крейтов, `build.rs`, `digest.rs`, `src/**/*.rs`; CRLF -> LF) и
-`shim` (отпечаток `*.py` шима, берётся при вызове; CRLF -> LF). Проверяется: устойчивость и вид, что смена файла шима меняет личность (на копии шима), что алгоритм отпечатка Rust один у
-расширения и у `tools/native_build_id.py` (на дереве, которое строит сам тест: что хешируется и что нет, CRLF, порядок), и что вшитый отпечаток равен отпечатку дерева, из которого
-расширение собрано (пропуск с названной причиной, если расширение собрано из другого дерева: `python tools/native_build_id.py`).
+MSVC пишет в каждую сборку метку времени и GUID PDB, поэтому две сборки одного кода различаются побайтно и хеш бинарника личностью не служит. Личность — sha256 от трёх
+частей: `rust` (отпечаток исходников Rust, вшитый при сборке `build.rs`: `Cargo.toml`, `Cargo.lock`, манифесты крейтов, `build.rs`, `digest.rs`, `src/**/*.rs`; CRLF -> LF),
+`shim` (отпечаток `*.py` шима, берётся при вызове; CRLF -> LF) и `reference` (PIN_REFERENCE_CERTIFIED_V1: отпечаток эталона `kernel/src/cftuv_envelope`, вшитый при сборке тем
+же `digest.rs`). Проверяется: устойчивость и вид, что смена файла шима меняет личность (на копии шима), что алгоритмы отпечатков Rust и эталона одни у расширения и у
+`tools/native_build_id.py` / `buildid.py` (на деревьях, которые строит сам тест: что хешируется и что нет, CRLF, порядок), и что вшитые отпечатки равны отпечаткам дерева, из
+которого расширение собрано (пропуск с названной причиной, если расширение собрано из другого дерева: `python tools/native_build_id.py`).
 
 Модуль пропускается с названной причиной, пока расширение не собрано (`python tools/native_build.py`).
 """
@@ -52,12 +53,13 @@ def copy_shim(destination: Path) -> Path:
 # --------------------------------------------------------------------------
 
 
-def test_the_build_id_is_a_stable_lowercase_sha256_and_is_made_of_its_two_halves():
+def test_the_build_id_is_a_stable_lowercase_sha256_and_is_made_of_its_three_parts():
     first, second = cftuv_native.native_build_id(), cftuv_native.native_build_id()
     parts = cftuv_native.native_build_parts()
     assert first == second == parts["id"] and HEX.fullmatch(first)
     assert HEX.fullmatch(parts["rust"]) and HEX.fullmatch(parts["shim"]) and parts["rust"] != parts["shim"]
-    assert parts["id"] == buildid.compose(parts["rust"], parts["shim"])
+    assert parts["reference"] == "" or HEX.fullmatch(parts["reference"]), "a sha256, or empty for a build that saw no kernel tree"
+    assert parts["id"] == buildid.compose(parts["rust"], parts["shim"], parts["reference"])
     assert parts["version"] == cftuv_native.native_version()
     assert cftuv_native.native_build_parts() is not cftuv_native.native_build_parts(), "a caller's edit of the answer does not reach the cache"
 
@@ -87,44 +89,48 @@ def test_the_shim_half_is_the_digest_of_the_shim_files_and_ignores_line_endings(
     for path in crlf.glob("*.py"):
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     assert buildid.shim_digest(crlf) == buildid.shim_digest(), "a Windows checkout and a Linux one agree"
-    assert buildid.build_id("0" * 64, crlf) == buildid.build_id("0" * 64)
+    assert buildid.build_id("0" * 64, "", crlf) == buildid.build_id("0" * 64, "")
 
 
 def test_a_changed_added_removed_or_renamed_shim_file_changes_the_id(tmp_path):
-    rust = cftuv_native.native_build_parts()["rust"]
-    base = buildid.build_id(rust)
-    assert buildid.build_id(rust, copy_shim(tmp_path / "same")) == base
+    parts = cftuv_native.native_build_parts()
+    rust, reference = parts["rust"], parts["reference"]
+    base = buildid.build_id(rust, reference)
+    assert base == parts["id"]
+    assert buildid.build_id(rust, reference, copy_shim(tmp_path / "same")) == base
     changed = copy_shim(tmp_path / "changed")
     (changed / "cost.py").write_bytes((changed / "cost.py").read_bytes() + b"# one more line\n")
-    assert buildid.build_id(rust, changed) != base, "an edit of a shim file"
+    assert buildid.build_id(rust, reference, changed) != base, "an edit of a shim file"
     pin_edit = copy_shim(tmp_path / "pin")
     text = (pin_edit / "pin.py").read_bytes()
     assert b"PINS" in text
     (pin_edit / "pin.py").write_bytes(text.replace(b"PINS", b"PINZ", 1))
-    assert buildid.build_id(rust, pin_edit) not in {base, buildid.build_id(rust, changed)}, "a catch-up of the pins is a change of the shim"
+    assert buildid.build_id(rust, reference, pin_edit) not in {base, buildid.build_id(rust, reference, changed)}, "a catch-up of the pins is a change of the shim"
     added = copy_shim(tmp_path / "added")
     (added / "extra.py").write_text("x = 1\n")
-    assert buildid.build_id(rust, added) != base, "a new shim file"
+    assert buildid.build_id(rust, reference, added) != base, "a new shim file"
     removed = copy_shim(tmp_path / "removed")
     (removed / "numbers_oracle.py").unlink()
-    assert buildid.build_id(rust, removed) != base, "a removed shim file"
+    assert buildid.build_id(rust, reference, removed) != base, "a removed shim file"
     renamed = copy_shim(tmp_path / "renamed")
     (renamed / "codec.py").rename(renamed / "codec2.py")
-    assert buildid.build_id(rust, renamed) != base, "the content is the same, the name is not"
+    assert buildid.build_id(rust, reference, renamed) != base, "the content is the same, the name is not"
     ignored = copy_shim(tmp_path / "ignored")
     (ignored / "notes.txt").write_text("not a shim file\n")
     (ignored / "__pycache__").mkdir()
     (ignored / "__pycache__" / "cost.cpython-313.pyc").write_bytes(b"\x00\x01")
     (ignored / "sub").mkdir()
     (ignored / "sub" / "deep.py").write_text("y = 2\n")
-    assert buildid.build_id(rust, ignored) == base, "only the `*.py` files of the shim directory itself count"
+    assert buildid.build_id(rust, reference, ignored) == base, "only the `*.py` files of the shim directory itself count"
 
 
-def test_the_id_follows_the_rust_half():
+def test_the_id_follows_the_rust_half_and_the_reference_part():
     shim = buildid.shim_digest()
-    first, second = buildid.compose("a" * 64, shim), buildid.compose("b" * 64, shim)
-    assert first != second and HEX.fullmatch(first) and buildid.compose("a" * 64, shim) == first
-    assert buildid.compose("a" * 64, "c" * 64) != first
+    first, second = buildid.compose("a" * 64, shim, ""), buildid.compose("b" * 64, shim, "")
+    assert first != second and HEX.fullmatch(first) and buildid.compose("a" * 64, shim, "") == first
+    assert buildid.compose("a" * 64, "c" * 64, "") != first
+    references = {first, buildid.compose("a" * 64, shim, "d" * 64), buildid.compose("a" * 64, shim, "e" * 64)}
+    assert len(references) == 3, "the reference the build was made against is part of its identity"
 
 
 # --------------------------------------------------------------------------
@@ -215,8 +221,87 @@ def test_a_directory_that_is_no_workspace_is_a_named_refusal_not_a_digest(tmp_pa
         tool.rust_tree_digest(tmp_path)
 
 
+# --------------------------------------------------------------------------
+# Часть эталона: один алгоритм у расширения (`digest.rs`) и у `buildid.py`
+# --------------------------------------------------------------------------
+
+
+def build_reference(root: Path) -> dict:
+    """Пакет эталона в миниатюре: что хешируется (`*.py` на любой глубине) и что нет. Порядок имён различает сортировку по байтам и по компонентам пути."""
+
+    files = {
+        "init": root / "__init__.py",
+        "module": root / "a.py",
+        "dash before dot and slash": root / "sub-x.py",
+        "dot before slash": root / "sub.py",
+        "package": root / "sub" / "__init__.py",
+        "nested": root / "sub" / "deep" / "b.py",
+        "upper case": root / "Z.py",
+        "non-ascii": root / "sub" / "ü.py",
+    }
+    ignored = {
+        "bytecode": root / "__pycache__" / "a.cpython-313.pyc",
+        "source in a cache": root / "__pycache__" / "x.py",
+        "nested cache": root / "sub" / "__pycache__" / "y.py",
+        "hidden directory": root / ".hidden" / "c.py",
+        "text": root / "notes.txt",
+        "compiled": root / "a.pyc",
+        "data": root / "sub" / "table.json",
+    }
+    for label, path in {**files, **ignored}.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"# {label}\r\nVALUE = 1\r\n".encode())
+    return {"hashed": files, "ignored": ignored}
+
+
+def both_reference_digests(root: Path) -> tuple:
+    return cftuv_native.tree_reference_digest(str(root)), buildid.reference_digest(root)
+
+
+def test_the_reference_digest_is_one_algorithm_for_the_extension_and_the_shim(tmp_path):
+    tree = build_reference(tmp_path)
+    found, wanted = both_reference_digests(tmp_path)
+    assert found == wanted and HEX.fullmatch(found)
+    assert buildid.reference_files(tmp_path) == ["Z.py", "__init__.py", "a.py", "sub-x.py", "sub.py", "sub/__init__.py", "sub/deep/b.py", "sub/ü.py"]
+    import hashlib
+
+    table = buildid.reference_file_digests(tmp_path)
+    assert table["a.py"] == hashlib.sha256(b"# module\nVALUE = 1\n").hexdigest(), "a file digest is the digest `pin.digest` reads: the content with CRLF as LF"
+    baseline = found
+    for label, path in tree["hashed"].items():
+        before = path.read_bytes()
+        path.write_bytes(before + b"# edited\n")
+        found, wanted = both_reference_digests(tmp_path)
+        assert found == wanted != baseline, f"an edit of the {label} file changes the digest"
+        path.write_bytes(before)
+    for label, path in tree["ignored"].items():
+        before = path.read_bytes()
+        path.write_bytes(before + b"# edited\n")
+        found, wanted = both_reference_digests(tmp_path)
+        assert found == wanted == baseline, f"an edit of the {label} does not change the digest"
+        path.write_bytes(before)
+    for path in tmp_path.rglob("*.py"):
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    assert both_reference_digests(tmp_path) == (baseline, baseline), "CRLF and LF checkouts agree"
+    (tmp_path / "sub" / "deep" / "b.py").rename(tmp_path / "sub" / "deep" / "c.py")
+    renamed = both_reference_digests(tmp_path)
+    assert renamed[0] == renamed[1] != baseline, "a renamed file with the same content"
+    (tmp_path / "new.py").write_text("")
+    added = both_reference_digests(tmp_path)
+    assert added[0] == added[1] not in {baseline, renamed[0]}, "a new empty file"
+
+
+def test_an_empty_or_missing_reference(tmp_path):
+    assert both_reference_digests(tmp_path) == (buildid.reference_digest_of({}),) * 2, "an empty package has the digest of no files"
+    with pytest.raises(ValueError, match="tree_reference_digest"):
+        cftuv_native.tree_reference_digest(str(tmp_path / "missing"))
+    with pytest.raises(OSError):
+        buildid.reference_digest(tmp_path / "missing")
+
+
 def test_the_require_switch_of_the_tool_fails_unless_the_installed_build_is_the_build_of_the_tree(monkeypatch, capsys):
-    """`native_build_id.py --require` (the CI step): an absent extension, a moved Rust half, a moved shim half and a moved id are each a failure; all three equal is success."""
+    """`native_build_id.py --require` (the CI step): an absent extension, a moved Rust half, shim half, reference part or id are each a failure, and so is a
+    wheel of the two-part scheme (no `reference`); all four equal is success."""
 
     tree = tool.tree_parts()
 
@@ -225,9 +310,11 @@ def test_the_require_switch_of_the_tool_fails_unless_the_installed_build_is_the_
 
     installed()
     assert tool.main(["--require"]) == 0
-    for half in ("rust", "shim", "id"):
+    for half in ("rust", "shim", "reference", "id"):
         installed(**{half: "0" * 64})
-        assert tool.main(["--require"]) == 1, f"a moved {half} half must fail the CI step"
+        assert tool.main(["--require"]) == 1, f"a moved {half} part must fail the CI step"
+    monkeypatch.setattr(cftuv_native, "native_build_parts", lambda: {name: value for name, value in {**tree, "version": "0"}.items() if name != "reference"})
+    assert tool.main(["--require"]) == 1, "a wheel without the reference part is not the build of this tree"
     assert "match: " in capsys.readouterr().out
     monkeypatch.setitem(sys.modules, "cftuv_native", None)
     assert tool.main(["--require"]) == 1, "no extension installed: the step fails, it does not pass for lack of a counterpart"
@@ -241,5 +328,18 @@ def test_the_embedded_rust_digest_is_the_digest_of_the_tree_the_extension_was_bu
             "расширение собрано из другого дерева Rust, чем это (отпечатки исходников различаются): `python tools/native_build.py`; `python tools/native_build_id.py` показывает половины"
         )
     tree = tool.tree_parts()
-    if buildid.shim_digest() == tree["shim"]:
-        assert cftuv_native.native_build_id() == tree["id"], "the same sources and the same shim: one identity, built or computed from the tree"
+    if buildid.shim_digest() == tree["shim"] and cftuv_native.native_build_parts()["reference"] == tree["reference"]:
+        assert cftuv_native.native_build_id() == tree["id"], "the same sources, shim and reference: one identity, built or computed from the tree"
+
+
+def test_the_embedded_reference_digest_is_the_digest_of_the_kernel_the_extension_was_built_against():
+    """`build.rs` hashes `kernel/src/cftuv_envelope` of the checkout it builds; with the wheel of this tree that is this tree's kernel."""
+
+    parts = cftuv_native.native_build_parts()
+    if parts["rust"] != tool.rust_tree_digest(ROOT / "native"):
+        pytest.skip("расширение собрано из другого дерева Rust, чем это: `python tools/native_build.py`")
+    assert parts["reference"], "a build from a checkout with a kernel embeds its reference digest"
+    found = buildid.reference_digest(ROOT / "kernel" / "src" / "cftuv_envelope")
+    if parts["reference"] != found:
+        pytest.skip("эталон дерева правлен после сборки колеса (продукт идёт точным путём): `python tools/native_build.py`")
+    assert found == tool.tree_parts()["reference"]

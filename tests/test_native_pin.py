@@ -48,8 +48,13 @@ SHARED = "exact_sqrt_sum.py"
 SKELETON_ONLY = "wavefront/symbolic_runtime_commit.py"
 
 
+#: PIN_REFERENCE_CERTIFIED_V1: the mode of the pins in this module, unless a test asks for the whole-reference verdict (`_certified_or_skip`).
+EXACT = f"exact(forced by {pin.REFERENCE_ENVIRONMENT}=exact)"
+
+
 @pytest.fixture(autouse=True)
-def _verdicts_are_read_again():
+def _verdicts_are_read_again(monkeypatch):
+    monkeypatch.setenv(pin.REFERENCE_ENVIRONMENT, "exact")
     pin.refresh()
     with exact.isolated_factorization_memory():
         yield
@@ -91,8 +96,8 @@ def test_the_pin_holds_a_digest_for_exactly_the_files_the_operations_mirror():
 
 @needs_matching_tree
 def test_the_pin_matches_the_tree_it_was_made_from():
-    assert pin.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available"}
-    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}
+    assert pin.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "reference": EXACT}
+    assert cftuv_native.native_status() == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "reference": EXACT, "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}
     assert pin.fingerprint("clip") != pin.fingerprint("coverage")
     assert pin.fingerprint("clip") == pin.fingerprint("clip", KERNEL)
 
@@ -291,7 +296,7 @@ def test_an_interpreter_below_the_floor_is_a_named_refusal_not_a_fallback(monkey
     _record, call = _a_call()
     monkeypatch.setattr(pin, "MINIMUM_PYTHON", (99, 0))
     pin.refresh()
-    assert cftuv_native.native_status() == {"coverage": "unsupported_python", "clip": "unsupported_python", "skeleton": "unsupported_python", "snap_embedding": "unsupported_python", "effective_alpha": "unsupported_python", "materialize_w1": "unsupported_python", "snapshot_check": "unsupported_python", "frame": "unsupported_python", "radical_v2": "unsupported_python", "density": "unsupported_python", "angular": "unsupported_python", "mesh_assembly": "unsupported_python", "chain_station": "available", "domain_topology": "available", "materialize_hot": "unsupported_python", "materialize_hot.shaped_tail": "unsupported_python", "materialize_hot.event_table": "unsupported_python"}
+    assert cftuv_native.native_status() == {"coverage": "unsupported_python", "clip": "unsupported_python", "skeleton": "unsupported_python", "snap_embedding": "unsupported_python", "effective_alpha": "unsupported_python", "materialize_w1": "unsupported_python", "snapshot_check": "unsupported_python", "frame": "unsupported_python", "radical_v2": "unsupported_python", "density": "unsupported_python", "angular": "unsupported_python", "mesh_assembly": "unsupported_python", "reference": "unsupported_python", "chain_station": "available", "domain_topology": "available", "materialize_hot": "unsupported_python", "materialize_hot.shaped_tail": "unsupported_python", "materialize_hot.event_table": "unsupported_python"}
     state = nc.capture_state(call.budget, None)
     with pytest.raises(cftuv_native.NativeUnsupportedPython, match="needs CPython 99.0 or newer"):
         cftuv_native.new_mirror().clip_geometry(call.args[0], call.budget, **call.kwargs)
@@ -314,6 +319,103 @@ def test_the_verdict_is_computed_once_per_process_and_forgotten_on_refresh(monke
     pin.refresh()
     pin.native_status()
     assert len(calls) == 24
+
+
+# --------------------------------------------------------------------------
+# PIN_REFERENCE_CERTIFIED_V1: the whole-reference verdict (the product's fast path)
+# --------------------------------------------------------------------------
+
+
+def _certified_or_skip(monkeypatch) -> None:
+    monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT, raising=False)
+    pin.refresh()
+    if not pin.certified():
+        pytest.skip(f"колесо собрано не против этого дерева ядра (продукт идёт точным путём): {pin.reference_status()}; `python tools/native_build.py`")
+
+
+def _status_everywhere() -> tuple:
+    return cftuv_native.native_status(), pin.reference_drift()
+
+
+@needs_matching_tree
+def test_the_whole_reference_verdict_is_the_exact_answer_in_one_step(monkeypatch):
+    """The installed kernel IS the tree the build embeds: every verdict and the drift are what the exact per-function path answers, only `reference` says how."""
+
+    _certified_or_skip(monkeypatch)
+    fast = _status_everywhere()
+    assert fast[0]["reference"] == "available" and pin.certified()
+    monkeypatch.setenv(pin.REFERENCE_ENVIRONMENT, "exact")
+    pin.refresh()
+    exact_answer = _status_everywhere()
+    assert exact_answer[0]["reference"] == EXACT and not pin.certified()
+    assert fast == ({**exact_answer[0], "reference": "available"}, exact_answer[1])
+    monkeypatch.setenv(pin.REFERENCE_ENVIRONMENT, "AUTO")
+    pin.refresh()
+    assert pin.certified(), "the mode is read case-insensitively"
+
+
+@needs_matching_tree
+def test_an_edited_kernel_file_takes_the_exact_path_and_the_verdict_of_its_operation_flips(monkeypatch, tmp_path):
+    """A real edit, on a copy of the whole kernel package: the copy is certified while equal; an edited pinned file of a Python-product operation makes the
+    whole verdict exact and that operation stale by name; an edit of a file no operation pins makes it exact and nothing stale."""
+
+    _certified_or_skip(monkeypatch)
+    copy = tmp_path / "cftuv_envelope"
+    shutil.copytree(KERNEL, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(pin, "kernel_root", lambda: copy)
+    pin.refresh()
+    assert pin.certified() and cftuv_native.native_status()["radical_v2"] == "available", "the same content elsewhere is the same reference"
+    edited = copy / PYTHON_PRODUCT_ONLY
+    edited.write_bytes(edited.read_bytes() + b"\n# the oracle moved\n")
+    pin.refresh()
+    assert not pin.certified() and pin.reference_status().startswith("exact(the installed reference ")
+    assert cftuv_native.native_status()["radical_v2"] == f"stale({PYTHON_PRODUCT_ONLY})"
+    with pytest.raises(cftuv_native.NativePortStale, match="reference/radical_v2.py"):
+        cftuv_native.radical_v2_eval(None)
+    shutil.copyfile(KERNEL / PYTHON_PRODUCT_ONLY, edited)
+    from cftuv_native import buildid, chain_station_op, density_pin, materialize_hot_op, skeleton_seams
+
+    pinned = {*pin.PINS, *materialize_hot_op.APPROVED_PINS, *chain_station_op.APPROVED_PINS, *density_pin.FILES, *skeleton_seams.LEAF_FILES}
+    pinned |= {row[0] for rows in (density_pin.FUNCTIONS, density_pin.SOURCE_CONSTANTS, density_pin.SOURCE_ENUMS) for row in rows}
+    unpinned = next(name for name in buildid.reference_files(copy) if name not in pinned)
+    (copy / unpinned).write_bytes((copy / unpinned).read_bytes() + b"\n# not pinned by any operation\n")
+    pin.refresh()
+    assert not pin.certified(), f"an edit of {unpinned} is an edit of the reference"
+    status = cftuv_native.native_status()
+    assert not any(value.startswith("stale(") for value in status.values()), status
+
+
+@needs_matching_tree
+def test_a_tampered_read_of_a_rust_product_file_is_drift_on_the_exact_path(monkeypatch):
+    _certified_or_skip(monkeypatch)
+    _tamper(monkeypatch, CLIP_ONLY)
+    assert not pin.certified()
+    assert _moved() == {"clip": (CLIP_ONLY,)}
+
+
+@needs_matching_tree
+def test_the_whole_reference_verdict_still_checks_the_density_package_versions(monkeypatch):
+    from cftuv_native import density_pin
+
+    _certified_or_skip(monkeypatch)
+    monkeypatch.setattr(density_pin, "VERSIONS", (("sympy", "0.0.0"), ("mpmath", density_pin.VERSIONS[1][1])))
+    pin.refresh()
+    assert pin.certified(), "the versions are the environment, not the tree"
+    assert pin.reference_drift().get("density") == ("sympy:version",)
+
+
+def test_an_unknown_mode_and_a_build_without_a_reference_are_named_exact_paths(monkeypatch):
+    monkeypatch.setenv(pin.REFERENCE_ENVIRONMENT, "fast")
+    pin.refresh()
+    assert not pin.certified()
+    assert pin.reference_status() == f"exact(unknown {pin.REFERENCE_ENVIRONMENT}='fast', the modes are auto and exact)"
+    monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT)
+    monkeypatch.setattr(pin, "_EMBEDDED", [""])
+    pin.refresh()
+    assert not pin.certified() and pin.reference_status() == "exact(the build embeds no reference digest)"
+    monkeypatch.setattr(pin, "MINIMUM_PYTHON", (99, 0))
+    pin.refresh()
+    assert pin.reference_status() == "unsupported_python"
 
 
 # --------------------------------------------------------------------------

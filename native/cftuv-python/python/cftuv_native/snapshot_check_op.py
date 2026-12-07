@@ -171,9 +171,9 @@ def _class_table() -> dict:
 def _bind(core) -> tuple:
     """`(handle, signature)`: the extension's reader built on the live classes, after checking the oracle functions it mirrors are the ones it was written against."""
 
-    modules = _kernel_modules()
-    live = shape_digests(modules)
-    pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
+    if not pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the digests of the mirrored functions are the exact path's (a function of the certified tree's text)
+        live = shape_digests(_kernel_modules())
+        pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
     table = _class_table()
     try:
         handle = core.SnapshotCheck(table)

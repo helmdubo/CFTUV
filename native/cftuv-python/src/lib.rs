@@ -114,6 +114,21 @@ fn tree_digest(native_root: &str) -> PyResult<String> {
     digest::tree_digest(std::path::Path::new(native_root)).map(|found| found.hex).map_err(|error| PyValueError::new_err(format!("tree_digest({native_root:?}): {error}")))
 }
 
+/// `reference_digest() -> str`: the sha256 of the frozen Python reference (`kernel/src/cftuv_envelope`) the extension was built against (`build.rs`,
+/// rule in `digest.rs`; PIN_REFERENCE_CERTIFIED_V1); "" when the build saw no kernel tree.
+#[pyfunction]
+fn reference_digest() -> &'static str {
+    env!("CFTUV_NATIVE_REFERENCE_DIGEST")
+}
+
+/// `tree_reference_digest(package: str) -> str`: the same digest over the package at `package` (test-only: the algorithm on a tree of the test's own).
+#[pyfunction]
+fn tree_reference_digest(package: &str) -> PyResult<String> {
+    digest::reference_digest(std::path::Path::new(package))
+        .map(|found| found.hex)
+        .map_err(|error| PyValueError::new_err(format!("tree_reference_digest({package:?}): {error}")))
+}
+
 /// `process_slot_mode() -> str`: the mode of the raw slot access the extension read from `CFTUV_NATIVE_SLOTS` when it was imported (`raw`, `attr` or `auto`).
 #[pyfunction]
 fn process_slot_mode() -> &'static str {
@@ -1213,6 +1228,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(int_round_trip, module)?)?;
     module.add_function(wrap_pyfunction!(source_digest, module)?)?;
     module.add_function(wrap_pyfunction!(tree_digest, module)?)?;
+    module.add_function(wrap_pyfunction!(reference_digest, module)?)?;
+    module.add_function(wrap_pyfunction!(tree_reference_digest, module)?)?;
     module.add_function(wrap_pyfunction!(refusal::oracle_statuses, module)?)?;
     module.add_function(wrap_pyfunction!(skeleton::skeleton_oracle_statuses, module)?)?;
     module.add_class::<Session>()?;

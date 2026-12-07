@@ -17,6 +17,14 @@ of the classes the result is built from) is checked structurally when the operat
 The verdict is computed once per process per operation (the oracle in memory is the oracle on disk at that moment; a module
 reload is a new process for this purpose) and kept; `refresh()` forgets it. This module imports no extension.
 
+PIN_REFERENCE_CERTIFIED_V1 (the product's fast path). The extension embeds the digest of the whole reference tree it was built against (`buildid.py`);
+the shim registers it (`register_reference`) and ONE pass over the installed tree compares it (`certified`). Equal: every file pin is read from that pass,
+and the exact per-function machinery is skipped - the digests of the mirrored functions (`mirrored_digest`, `cost.oracle_digest`), the density closure's
+sources and its per-call probes, the angular per-call anchors - because each of those is a function of the tree's text (MIRRORED_READS_PORTABLE_V1) or a
+guard against a live rebinding the product never does, and the build tree's exact verdicts are what CI proves (`CFTUV_NATIVE_PINS=exact`). What stays: the
+interpreter floor, the file pins, the structural shapes at bind (`check_shapes`), the cheap live constants (`frame_op`, `cost.density_bindings_oracle_unchanged`)
+and the SymPy/mpmath versions (the environment, not the tree), once per process. Different, or `CFTUV_NATIVE_PINS=exact`: every verdict is the exact one.
+
 CONTRACT_PARITY_V1 (NATIVE_PATH_PRODUCT_CONTRACT_V1). For the operations where Rust IS the product and Python the frozen reference
 (`RUST_PRODUCT_OPERATIONS`) a moved reference is NOT a refusal at runtime: the port stays `available`, and the drift (the files, the mirrored
 functions, the density closure entries that differ from the pin) is reported by `native_status()` under `REFERENCE_DRIFT_KEY` and by
@@ -31,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -331,8 +340,96 @@ def read_source(root: Path, name: str) -> bytes | None:
 
 
 def digest(root: Path, name: str) -> str | None:
+    """The sha256 of an oracle file (CRLF as LF), `None` when it is gone. Under the whole-reference verdict (`certified`) a file of the certified tree is read
+    from the table of that verdict's one pass over the tree (the same digest, `buildid.reference_file_digests`), not from the disk again."""
+
+    state = _reference()
+    if state[0] and root == state[2]:
+        return state[3].get(name)
     content = read_source(root, name)
     return None if content is None else hashlib.sha256(content).hexdigest()
+
+
+#: PIN_REFERENCE_CERTIFIED_V1: the environment variable that chooses how the pins are checked: `auto` (or unset) - the whole-reference verdict (`certified`)
+#: when the installed kernel tree is the one the build embeds, the exact per-function verdicts otherwise; `exact` - always the exact verdicts (CI, the dev
+#: tree: `tests/conftest.py` sets it). Any other value is a named exact (`reference_status`), never a guess.
+REFERENCE_ENVIRONMENT = "CFTUV_NATIVE_PINS"
+
+#: The key of `native_status()` that names the mode of the pins: `available` (certified: the fast path), `exact(<why>)` or `unsupported_python`.
+REFERENCE_KEY = "reference"
+
+#: `[digest]` the shim registered from the extension (`_core.reference_digest()`); empty while no extension registered one (this module alone: exact).
+_EMBEDDED: list = []
+#: `[(certified, reason, root, {file: digest})]` of this process (until `refresh()`).
+_REFERENCE: list = []
+
+
+def register_reference(embedded: str) -> None:
+    """The shim hands the reference digest its extension embeds (PIN_REFERENCE_CERTIFIED_V1); the installed tree is hashed now when the kernel is importable,
+    otherwise at the first verdict. Forgets the previous whole-reference verdict."""
+
+    _EMBEDDED[:] = [str(embedded or "")]
+    _REFERENCE.clear()
+    if importlib.util.find_spec("cftuv_envelope") is not None:
+        _reference()
+
+
+def _reference() -> tuple:
+    """`(certified, reason, root, table)`: the whole-reference verdict of this process (PIN_REFERENCE_CERTIFIED_V1), computed once (until `refresh()`).
+
+    Certified when the mode is `auto`, the interpreter is at the floor, the extension embeds a reference digest and ONE pass over the installed
+    `cftuv_envelope` tree (`buildid.reference_file_digests`, read by `read_source`) gives that digest. A kernel that is not importable yet is not cached
+    (the verdict that needs it raises its own named refusal)."""
+
+    if _REFERENCE:
+        return _REFERENCE[0]
+    raw = os.environ.get(REFERENCE_ENVIRONMENT, "")
+    mode = raw.strip().lower()
+    if mode == "exact":
+        state = (False, f"forced by {REFERENCE_ENVIRONMENT}=exact", None, None)
+    elif mode not in ("", "auto"):
+        state = (False, f"unknown {REFERENCE_ENVIRONMENT}={raw!r}, the modes are auto and exact", None, None)
+    elif not _EMBEDDED or not _EMBEDDED[0]:
+        state = (False, "the build embeds no reference digest", None, None)
+    elif not python_supported():
+        state = (False, "unsupported_python", None, None)
+    else:
+        try:
+            root = kernel_root()
+        except NativePortStale:
+            return (False, "the reference `cftuv_envelope` is not importable", None, None)
+        from . import buildid
+
+        try:
+            table = buildid.reference_file_digests(root, read=read_source)
+        except OSError as error:
+            state = (False, f"the reference tree could not be read ({type(error).__name__})", None, None)
+        else:
+            found = buildid.reference_digest_of(table)
+            if found == _EMBEDDED[0]:
+                state = (True, "", root, table)
+            else:
+                state = (False, f"the installed reference {found[:16]} is not the one the build embeds ({_EMBEDDED[0][:16]})", None, None)
+    _REFERENCE.append(state)
+    return state
+
+
+def certified() -> bool:
+    """PIN_REFERENCE_CERTIFIED_V1: the installed reference IS the tree the build was made against (one digest of the whole tree, once per process), so the
+    exact per-function machinery (`mirrored_digest`, the density closure's sources and per-call probes, `cost.oracle_digest`, the angular per-call anchors) is
+    not run: the file pins are still checked exactly (from the same pass), and so are the interpreter floor, the structural shapes at bind and the cheap live
+    constants and package versions. `False` in the exact mode (`REFERENCE_ENVIRONMENT`) and whenever the trees differ: then every verdict is exact."""
+
+    return _reference()[0]
+
+
+def reference_status() -> str:
+    """`available` (certified), `exact(<why>)` or `unsupported_python` (below the floor): the mode of the pins, as `native_status()` names it."""
+
+    if not python_supported():
+        return "unsupported_python"
+    state = _reference()
+    return "available" if state[0] else f"exact({state[1]})"
 
 
 def digests(operation: str, root: Path | None = None) -> dict:
@@ -376,9 +473,10 @@ _BOUND_DRIFT: dict = {}
 
 
 def refresh() -> None:
-    """Forgets the cached verdicts, the recorded drift and the bound Density classes: the next call reads the oracle again."""
+    """Forgets the cached verdicts, the whole-reference verdict, the recorded drift and the bound Density classes: the next call reads the oracle again."""
 
     _VERDICTS.clear()
+    _REFERENCE.clear()
     _FILE_DRIFT.clear()
     _LIVE_DRIFT.clear()
     _BOUND_DRIFT.clear()
@@ -398,6 +496,9 @@ def verdict(operation: str) -> tuple:
 
     A Rust-product operation (`RUST_PRODUCT_OPERATIONS`) whose reference moved is `("available",)` with the drift recorded (`reference_drift`);
     only a structural change of the density closure (`structural`) is `stale` for it.
+
+    Certified (`certified`, PIN_REFERENCE_CERTIFIED_V1): the files from the one pass over the tree, and for `density` the package versions once per process
+    (`density_pin.VERSIONS`: the environment, not the tree) instead of the closure's sources and its per-call probes.
     """
 
     product = operation in RUST_PRODUCT_OPERATIONS
@@ -408,15 +509,19 @@ def verdict(operation: str) -> tuple:
         else:
             files = stale_files(operation)
             if operation == "density":
-                from .density_pin import stale_sources
-                files += stale_sources(kernel_root())
+                if certified():
+                    from .density_pin import package_versions_stale
+                    files += package_versions_stale()
+                else:
+                    from .density_pin import stale_sources
+                    files += stale_sources(kernel_root())
             if product:
                 _FILE_DRIFT[operation] = files
                 cached = ("available",)
             else:
                 cached = ("stale", files) if files else ("available",)
         _VERDICTS[operation] = cached
-    if operation == "density" and cached[0] != "unsupported_python":
+    if operation == "density" and cached[0] != "unsupported_python" and not certified():
         from .density_pin import runtime_stale
         live = runtime_stale()
         if product:
@@ -452,9 +557,11 @@ def status(operation: str) -> str:
 
 
 def native_status() -> dict:
-    """`{operation: status}` for every native whole operation, and `REFERENCE_DRIFT_KEY` naming the reference drift of the Rust-product operations when there is one."""
+    """`{operation: status}` for every native whole operation, `REFERENCE_KEY` naming the mode of the pins (`reference_status`), and `REFERENCE_DRIFT_KEY`
+    naming the reference drift of the Rust-product operations when there is one."""
 
     found = {operation: status(operation) for operation in OPERATION_FILES}
+    found[REFERENCE_KEY] = reference_status()
     moved = reference_drift()
     if moved:
         found[REFERENCE_DRIFT_KEY] = "; ".join(f"{operation}: {', '.join(names)}" for operation, names in moved.items())

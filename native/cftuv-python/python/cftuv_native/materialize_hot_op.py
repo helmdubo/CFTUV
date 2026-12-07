@@ -248,6 +248,8 @@ def _functions_verdict(key: str, table) -> tuple:
     found = pin._VERDICTS.get(key)
     if found is None and not pin.python_supported():
         found = pin._VERDICTS[key] = ("unsupported_python",)
+    if found is None and pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the digests of the mirrored functions are the exact path's
+        found = pin._VERDICTS[key] = ("available",)
     if found is None:
         stale = []
         for file, name, wanted in table:
@@ -296,8 +298,9 @@ def verdict() -> tuple:
         else:
             root = pin.kernel_root()
             stale = tuple(name if pin.digest(root, name) is not None else f"{name} (missing)" for name, wanted in APPROVED_PINS.items() if pin.digest(root, name) != wanted)
-            live = shape_digests()
-            stale += tuple(f"{file}:{name}" for file, name, wanted in SHAPE_FUNCTIONS if live[(file, name)] != wanted)
+            if not pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the file pins above come from the one pass; the function digests are the exact path's
+                live = shape_digests()
+                stale += tuple(f"{file}:{name}" for file, name, wanted in SHAPE_FUNCTIONS if live[(file, name)] != wanted)
             found = ("stale", stale) if stale else ("available",)
         pin._VERDICTS[OPERATION] = found
     return found

@@ -41,7 +41,8 @@
 Python состояние, как оно было до вызова: статьи бюджета, `SIGN_COUNTS`, `UNBUDGETED_WORK`, четыре таблицы памяти с порядком, `plane._normal_by_position`, `store`,
 `traces`. Вызывающий вправе запустить эталон на тех же бюджете, плоскости и таблицах и получить исход и состояние чистого прогона эталона.
 
-Личность сборки: `native_build_id()` — содержательный отпечаток (sha256) нативного кода и шима, устойчивый к перелинковке (`buildid.py`).
+Личность сборки: `native_build_id()` — содержательный отпечаток (sha256) нативного кода, шима и эталона, против которого собрано колесо, устойчивый к перелинковке (`buildid.py`).
+Совпадение вшитого отпечатка эталона с установленным деревом ядра — целый вердикт пинов быстрого пути продукта (`pin.certified`, PIN_REFERENCE_CERTIFIED_V1).
 
 Доступ к слотам (`Fraction`, `SqrtSumV1`, `FaceCoverageV1`, `LocalPoint3V1`): по смещению, найденному пробой настоящего экземпляра, либо по протоколу атрибутов. Режим читается ОДИН раз при импорте
 расширения из `CFTUV_NATIVE_SLOTS`: `auto` (умолчание: смещение там, где проба подтвердила раскладку, иначе протокол атрибутов), `raw` (только смещение; раскладка, которую проба не подтвердила, —
@@ -187,6 +188,7 @@ __all__ = (
     "warm_frame",
     "squarefree_split",
     "tree_digest",
+    "tree_reference_digest",
 )
 
 CostMirror = cost.CostMirror
@@ -309,17 +311,23 @@ def native_version() -> str:
 
 
 def native_build_parts() -> dict:
-    """`{"id", "rust", "shim", "version"}`: the content identity of this build and the two halves it is made of (`buildid.py`).
+    """`{"id", "rust", "shim", "reference", "version"}`: the content identity of this build and the three parts it is made of (`buildid.py`).
 
     `rust` is the sha256 of the Rust sources the extension was built from (embedded at build time), `shim` the sha256 of the shim's own `.py` files as they are
-    now; both normalise CRLF to LF. Computed once per process.
+    now, `reference` the sha256 of the frozen Python reference the build was made against (embedded at build time, PIN_REFERENCE_CERTIFIED_V1); all normalise
+    CRLF to LF. Computed once per process.
     """
 
     with cost.NATIVE_LOCK:
         if not _BUILD:
-            rust, shim = _core.source_digest(), buildid.shim_digest()
-            _BUILD.append({"id": buildid.compose(rust, shim), "rust": rust, "shim": shim, "version": _core.version()})
+            rust, shim, reference = _core.source_digest(), buildid.shim_digest(), _core.reference_digest()
+            _BUILD.append({"id": buildid.compose(rust, shim, reference), "rust": rust, "shim": shim, "reference": reference, "version": _core.version()})
         return dict(_BUILD[0])
+
+
+# PIN_REFERENCE_CERTIFIED_V1: the reference digest the build embeds goes to the pin (which imports no extension); the installed kernel tree is hashed once,
+# here, when it is already importable (otherwise at the first verdict). Equal is the whole-reference verdict of the fast path (`pin.certified`).
+pin.register_reference(_core.reference_digest())
 
 
 #: The environment variable the extension reads the process-wide slot mode from, once, when it is imported (see the module note).
@@ -355,7 +363,7 @@ def reset_slot_counters() -> None:
 
 
 def native_build_id() -> str:
-    """A content identity of this build: 64 lowercase hex characters, the sha256 of the Rust sources it was built from and of the shim's `.py` files.
+    """A content identity of this build: 64 lowercase hex characters, the sha256 of the Rust sources it was built from, of the shim's `.py` files and of the reference it was built against.
 
     Stable across relinks and rebuilds of the same content (the MSVC link stamps a timestamp and a PDB GUID into `_core.pyd`, so the binary's bytes are NOT the identity),
     different whenever the native code, its manifests or the shim change. See `buildid.py` and `tools/native_build_id.py`.
@@ -376,11 +384,20 @@ def tree_digest(native_root) -> str:
     return _core.tree_digest(str(native_root))
 
 
+def tree_reference_digest(package) -> str:
+    """Test-only: the reference digest of the package at `package`, by the algorithm `build.rs` embeds (`digest.rs`; `buildid.reference_digest` is the same rule in Python)."""
+
+    return _core.tree_reference_digest(str(package))
+
+
 def native_status() -> dict:
     """`{operation: "available" | "stale(files)" | "unsupported_python"}` for the whole operations (`coverage`, `clip`, `skeleton`, `snap_embedding`, `effective_alpha`, `materialize_w1`, `snapshot_check`) and the capability `radical_v2` (the mirror of the `RadicalSumV2` oracle, not a product stage).
 
     `unsupported_python` only below the floor (`pin.MINIMUM_PYTHON`, 3.11); the ports are tested on 3.11 and 3.13 (`pin.TESTED_PYTHON`) and nothing in their
     answers depends on the interpreter version (the kernel names the CPython 3.11 sort and float fold explicitly, `_cpython311.py`).
+
+    `reference` (PIN_REFERENCE_CERTIFIED_V1, `pin.reference_status`) names the mode of the pins: `available` (the installed reference is the tree the build
+    embeds: the whole-reference fast path), `exact(<why>)` or `unsupported_python`.
     """
 
     found = pin.native_status()
