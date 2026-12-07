@@ -13,6 +13,7 @@ mod chain_station;
 mod clip;
 mod clip_seams;
 mod coverage;
+mod covered_regions;
 mod density;
 mod domain_preparation;
 mod region_bridge;
@@ -36,6 +37,7 @@ mod pyobj;
 mod radical_v2;
 mod refusal;
 mod side_cut;
+mod station_flows;
 mod skeleton;
 mod skeleton_seams;
 mod snapshot_check;
@@ -455,6 +457,56 @@ impl Session {
         outcome
     }
 
+    /// `domain._covered_regions` without its clock (COVERED_REGIONS_NATIVE_V1, see `covered_regions.rs`): the answer of `w1_exact_mesh` with
+    /// `(items, (separators, groups, unresolved), (faces_in, matched, empty), laps)` as the result; `regions` are `prepared.regions`, `coverage` is
+    /// `coverage.regions`, `spans` the chains by span, `class` the `CoveredFaceV1` of the records. A decline (status 12) applies nothing; an
+    /// oracle status (the budget in a merge) applies the effects up to the failure, as the reference does.
+    #[allow(clippy::too_many_arguments)]
+    fn w1_covered_regions<'py>(
+        &mut self,
+        py: Python<'py>,
+        regions: &Bound<'py, PyAny>,
+        coverage: &Bound<'py, PyAny>,
+        spans: &Bound<'py, PyAny>,
+        class: &Bound<'py, PyAny>,
+        sync: Option<&[u8]>,
+        budget: Option<(Option<u64>, [u64; 6])>,
+        tables: memlog::Tables<'py>,
+    ) -> PyResult<materialize_w1::Answer<'py>> {
+        let forced = self.forced.take();
+        let outcome = self.w1.covered_regions(py, &mut self.inner, regions, coverage, spans, class, sync, budget, &tables, forced);
+        if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
+            self.reset_memory();
+        }
+        outcome
+    }
+
+    /// `stations._flow_tables` (STATION_FLOWS_NATIVE_V1, `station_flows.rs`): the answer of `w1_exact_mesh` with `(runs, edges, restarted, flow_of_run,
+    /// frame_of_run, joins, skips, unnamed, cuts)` as the result; `classes` are `(StationRunV1, StationEdgeV1)`, `texts` the reference's
+    /// `(OPENING_FRAME_SUFFIX, SKIP_USE_NOT_IN_SNAPSHOT, SKIP_USE_EDGE_VERTEX_UNNAMED, SKIP_USE_EDGE_PAIR_UNRESOLVED)`, read live. A decline (status 12)
+    /// applies nothing; an oracle status (the budget, a negative length) applies the effects up to the failure, as the reference's loop does.
+    #[allow(clippy::too_many_arguments)]
+    fn w1_station_flows<'py>(
+        &mut self,
+        py: Python<'py>,
+        context: &Bound<'py, PyAny>,
+        uses: &Bound<'py, PyAny>,
+        by_use: &Bound<'py, PyAny>,
+        flows: &Bound<'py, PyAny>,
+        gram: &Bound<'py, PyAny>,
+        classes: (Bound<'py, PyAny>, Bound<'py, PyAny>),
+        texts: &Bound<'py, PyAny>,
+        sync: Option<&[u8]>,
+        budget: Option<(Option<u64>, [u64; 6])>,
+        tables: memlog::Tables<'py>,
+    ) -> PyResult<materialize_w1::Answer<'py>> {
+        let forced = self.forced.take();
+        let outcome = self.w1.station_flows(py, &mut self.inner, context, uses, by_use, flows, gram, (&classes.0, &classes.1), texts, sync, budget, &tables, forced);
+        if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
+            self.reset_memory();
+        }
+        outcome
+    }
     /// `mesh.canonical_triangles` whole: the answer of `w1_exact_mesh` with a list of faces by keys as the result.
     #[allow(clippy::too_many_arguments)]
     fn w1_canonical<'py>(
@@ -589,12 +641,13 @@ impl Session {
 
     /// SHAPED_TAIL_NATIVE_V1 (see `shaped_tail.rs`): the silhouette pass, `map_straight_uv`, the frozen pass and the records of `assemble_batch` in one call, the
     /// answer of `hot_silhouette` with the articles of both passes and their kinds. Any error resets the session, and so does a status that is a refusal of the port.
-    /// `handle` (BATCH_HANDLE_NATIVE_V1, `batch_handle.rs`) answers the batch as a native handle; omitted, the records, as a shim of an older schema asks.
+    /// `handle` (BATCH_HANDLE_NATIVE_V1, `batch_handle.rs`) answers the batch as a native handle; omitted, the records, as a shim of an older schema asks. `readers`
+    /// (TAIL_READERS_NATIVE_V1, with `handle`) answers `(handle, BatchHandle::facts)`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         polygons, cycles, vertex_cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free, fans, runs, canonical,
         lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material, capture_mesh, capture_uv, sync, budget, tables,
-        handle=false,
+        handle=false, readers=false,
     ))]
     fn hot_shaped_tail<'py>(
         &mut self,
@@ -633,11 +686,12 @@ impl Session {
         budget: (Option<u64>, [u64; 6]),
         tables: memlog::Tables<'py>,
         handle: bool,
+        readers: bool,
     ) -> PyResult<shaped_tail::TailAnswer<'py>> {
         let silhouette = materialize_hot::SilhouetteArgs { polygons, cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free };
         let args = shaped_tail::TailArgs {
             silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material,
-            capture_mesh, capture_uv, handle,
+            capture_mesh, capture_uv, handle, readers: handle && readers,
         };
         let outcome = self.hot.shaped_tail(py, &mut self.inner, &args, sync, budget, &tables);
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
@@ -1188,6 +1242,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes` answers `parametric._fact_slopes_of` with `_fact_floats` (the slopes of the facts before the cut)
     module.add("FACT_SLOPES_SCHEMA", 1)?;
     module.add("EVENT_TABLE_SCHEMA", 1)?;
+    // COVERED_REGIONS_NATIVE_V1: `Session.w1_covered_regions` answers `domain._covered_regions` (the match, the merge of one chain on one line, the area check) whole
+    module.add("COVERED_REGIONS_SCHEMA", 1)?;
+    // STATION_FLOWS_NATIVE_V1: `Session.w1_station_flows` answers `stations._flow_tables` (the order of the edges, the steps, the radicals, the runs and records) whole
+    module.add("STATION_FLOWS_SCHEMA", 1)?;
     // STATION_RADICALS_NATIVE_V1: a cost script that stops at its first failure (`OPTION_STOP_AT_FAILURE`), read by `cftuv_native.radicals`
     module.add("STATION_RADICALS_SCHEMA", 1)?;
     module.add_class::<domain_preparation::OwnedAngularFan>()?;
@@ -1247,6 +1305,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
     // BATCH_HANDLE_NATIVE_V1: Session.hot_shaped_tail(..., handle) answers a BatchHandle; batch_checks, domain_view_bytes and the certificate's arrays read its rows
     module.add("BATCH_HANDLE_SCHEMA", 1)?;
+    // TAIL_READERS_NATIVE_V1: Session.hot_shaped_tail(..., handle, facts) answers (handle, facts): the counts, shape counters, sorted keys and mesh in the tail's crossing
+    module.add("TAIL_READERS_SCHEMA", 1)?;
     module.add_class::<batch_handle::BatchHandle>()?;
     module.add_function(wrap_pyfunction!(domain_view::domain_view_bytes, module)?)?;
     module.add_function(wrap_pyfunction!(batch_checks::batch_checks, module)?)?;
