@@ -72,6 +72,12 @@ class _Table(dict):
             return registered
         if issubclass(cls, type):
             raise KeyError(cls)  # класс-объект (метакласс): пикл кладёт ссылку на класс, как без таблицы
+        form = getattr(cls, "__cftuv_plain_form__", None)
+        if isinstance(form, type) and form is not cls and issubclass(cls, form):
+            # ручка, которая стоит за обычной записью (снапшот байтами, батч ручки): сводка её `plain()` - байты обычной записи
+            plain = self[form]
+            found = self[cls] = lambda obj: plain(obj.plain())
+            return found
         found = self[cls] = _reducer(cls) if carried(cls) else _DEFAULT
         return found
 
