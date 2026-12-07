@@ -692,7 +692,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     except Exception as error:  # noqa: BLE001 - the staged path meets the same input and names it itself
         raise pin.NativePortUnsupported(f"shaped_tail: a frame face the port does not read ({type(error).__name__}: {error})") from None
     names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
-    from . import BATCH_HANDLE_SCHEMA, lazy_batch, materialized_buffers
+    from . import BATCH_HANDLE_SCHEMA, TAIL_READERS_SCHEMA, lazy_batch, materialized_buffers
 
     # BATCH_HANDLE_NATIVE_V1: a wheel that keeps the records native answers a handle; an older wheel, or a kernel whose functions the handle replaces or needs
     # moved (`handle_verdict`, counted in `HANDLE_DECLINES`), the records
@@ -702,6 +702,8 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
         handled = False
         text = f"stale({', '.join(kept[1])})" if kept[0] == "stale" else kept[0]
         HANDLE_DECLINES[text] = HANDLE_DECLINES.get(text, 0) + 1
+    # TAIL_READERS_NATIVE_V1: the handle comes with its counts, shape counters, sorted keys and mesh (`lazy_batch`), the readers' crossings in this one
+    fused = handled and TAIL_READERS_SCHEMA == 1
     exact = cost._exact()
     sync, slow = mirror._sync_in(exact)
     real = (exact._KNOWN_PRIMES, exact._KNOWN_PRIME_SET, exact._FACTORIZATION_MEMO, exact._SQUAREFREE_MEMO, exact._PRIME_SUPPORT_MEMO)
@@ -712,7 +714,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
             source.polygons, source.cycles, source.vertex_cycles, source.positions, source.points, facts, regions, cut, mark, source.lattice_alpha, source.uv_slide,
             silhouette.chord_of(source), bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
             uv_straighten.ZERO, names, sys.version_info >= (3, 12), frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
-            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real, *((True,) if handled else ()),
+            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real, *((True, True) if fused else (True,) if handled else ()),
         )
     except BaseException:
         mirror.invalidate()
@@ -748,7 +750,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
     }
     if handled:
         # the records stay rows in the handle until something outside the native readers reads them (`lazy_batch`)
-        batch = lazy_batch.lazy(records, scalars)
+        batch = lazy_batch.lazy(*records, scalars) if fused else lazy_batch.lazy(records, None, scalars)
     else:
         vertices, faces, station_facts, semantic_regions, boundary, interface, operand = records
         batch = assemble.GeometryBatchV1(

@@ -494,6 +494,12 @@ impl Host {
         self.classes.as_ref().ok_or_else(|| PyRuntimeError::new_err("cftuv_native: the materialize_w1 classes were not bound (`bind_w1`)"))
     }
 
+    /// COVERED_REGIONS_NATIVE_V1 (`covered_regions.rs`): the bound conversions and the `bisect.insort` the memory log is replayed with.
+    pub(crate) fn bound(&self) -> PyResult<(&Pool, &Py<PyAny>)> {
+        let classes = self.classes()?;
+        Ok((&classes.pool, &classes.insort))
+    }
+
     pub fn cache_size(&self) -> usize {
         self.tables.len()
     }

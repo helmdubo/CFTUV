@@ -5,9 +5,11 @@ use cftuv_canon::{CanonMemory, WorkBudget};
 use cftuv_clip::faces::Pt;
 use cftuv_clip::point::Point;
 use cftuv_core::exact::ExactCtx;
+use cftuv_core::num::IBig;
 use cftuv_core::products::ProductMemo;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::{SignCounts, SqrtSum};
+use cftuv_mesh::coalesce::{integer_line_class, merge_same_chain_faces, CoalesceFace, MergePlan};
 use cftuv_mesh::partition::{plan_partition, verify_partition, REASON_NO_TRIANGULATION};
 use cftuv_mesh::predicates::{contour_is_simple, convex_polygon_ring, counter_clockwise_ring, has_crossings, segments_cross, triangulate_from_apex};
 use cftuv_mesh::tally::Tally;
@@ -109,4 +111,68 @@ fn the_exact_partition_of_an_arrow_takes_one_diagonal_and_the_proof_accepts_it()
     let mut anything = |_: &mut ExactCtx<'_>, _: &[usize]| -> cftuv_mesh::error::MeshResult<bool> { Ok(true) };
     let refused = plan_partition(&mut world.ctx(), &refs(&degenerate), &mut anything).unwrap();
     assert_eq!(refused.err(), Some(REASON_NO_TRIANGULATION));
+}
+
+/// A face of a test: its owner (the chain's line) and its contour.
+type FaceSpec = ([i64; 4], &'static [(i64, i64)]);
+
+/// `(owner, keys, points)` of faces of one group, the points numbered by value across the faces (`coalesce.point_key`).
+fn coalesce_input(faces: &[FaceSpec]) -> Vec<(Vec<IBig>, Vec<u32>, Vec<Point>)> {
+    let mut numbers: std::collections::HashMap<(i64, i64), u32> = std::collections::HashMap::new();
+    faces
+        .iter()
+        .map(|(owner, contour)| {
+            let keys = contour
+                .iter()
+                .map(|at| {
+                    let next = numbers.len() as u32;
+                    *numbers.entry(*at).or_insert(next)
+                })
+                .collect();
+            (owner.iter().map(|value| IBig::from(*value)).collect(), keys, contour.iter().map(|(x, y)| point(*x, *y)).collect())
+        })
+        .collect()
+}
+
+fn merge_plan(faces: &[FaceSpec]) -> MergePlan {
+    let input = coalesce_input(faces);
+    let faces: Vec<CoalesceFace<'_>> = input.iter().map(|(owner, keys, points)| CoalesceFace { group: Some(0), owner, keys, points }).collect();
+    let mut world = World::new();
+    merge_same_chain_faces(&mut world.ctx(), &faces).unwrap()
+}
+
+const LEFT: FaceSpec = ([0, 0, 2, 0], &[(0, 0), (2, 0), (2, 1), (0, 1)]);
+const RIGHT: FaceSpec = ([2, 0, 4, 0], &[(2, 0), (4, 0), (4, 1), (2, 1)]);
+
+#[test]
+fn two_faces_of_one_chain_on_one_line_merge_around_their_union_and_the_least_owner_names_it() {
+    let plan = merge_plan(&[RIGHT, LEFT]);
+    assert_eq!((plan.separators, plan.groups, plan.unresolved), (1, 1, 0));
+    assert_eq!(plan.dropped, vec![false, true], "the record takes the place of the first face");
+    let (at, merged) = &plan.merged[0];
+    assert_eq!((*at, merged.primary, merged.merged_owners.clone(), merged.members.clone()), (0, 1, vec![0], vec![0, 1]));
+    // the walk from the start of the first half-edge left: (2,0) -> (4,0) -> (4,1) -> (2,1) -> (0,1) -> (0,0); a vertex is the point of the face whose
+    // half-edge starts there ((2,1) is the left face's: its half-edge (2,1) -> (0,1) is the one left)
+    assert_eq!(merged.contour, vec![(0, 0), (0, 1), (0, 2), (1, 2), (1, 3), (1, 0)]);
+}
+
+#[test]
+fn a_twin_edge_and_a_twisted_union_stay_unmerged_and_counted_and_faces_apart_are_no_failure() {
+    let twin: FaceSpec = ([4, 0, 6, 0], &[(2, 0), (4, 0), (4, 1), (2, 1)]);
+    let plan = merge_plan(&[LEFT, RIGHT, twin]);
+    assert_eq!((plan.separators, plan.groups, plan.unresolved, plan.merged.len()), (0, 0, 1, 0));
+    let twisted: FaceSpec = ([2, 0, 4, 0], &[(2, 0), (4, 0), (4, 2), (3, -1), (2, 1)]);
+    let plan = merge_plan(&[LEFT, twisted]);
+    assert_eq!((plan.separators, plan.groups, plan.unresolved), (0, 0, 1), "the walk closes, the contour crosses itself");
+    let apart: FaceSpec = ([10, 0, 12, 0], &[(10, 0), (12, 0), (12, 1), (10, 1)]);
+    assert_eq!(merge_plan(&[LEFT, apart]), MergePlan { dropped: vec![false, false], ..MergePlan::default() });
+}
+
+#[test]
+fn the_line_class_is_the_bridge_formula_on_integers() {
+    let class = |owner: [i64; 4]| integer_line_class(&owner.iter().map(|value| IBig::from(*value)).collect::<Vec<_>>());
+    assert_eq!(class([0, 0, 2, 0]), class([2, 0, 4, 0]));
+    assert_ne!(class([0, 0, 2, 0]), class([2, 0, 0, 0]), "opposite edges of one line keep their sign");
+    assert_eq!(class([2, 1, 2, 1]), None);
+    assert_eq!(class([0, 0, 3, 5]), Some((Rat::from_i64(-1), Rat::new(IBig::from(3), IBig::from(5)).unwrap(), Rat::from_i64(0))));
 }

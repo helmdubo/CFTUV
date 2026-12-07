@@ -30,8 +30,12 @@ def materialized_buffer_operand(batch):
     entries = _active.get()
     if entries is not None:
         # BATCH_HANDLE_NATIVE_V1: a batch of native rows carries the mesh its tail captured in its handle (reading its faces would build its records)
-        from .lazy_batch import handle_of
+        from .lazy_batch import facts_of, handle_of
 
+        facts = facts_of(batch)
+        if facts is not None:
+            # TAIL_READERS_NATIVE_V1: the mesh came with the handle out of the tail's crossing
+            return facts[4]
         handle = handle_of(batch)
         if handle is not None:
             return handle.mesh()
