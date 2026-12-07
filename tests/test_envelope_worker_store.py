@@ -625,7 +625,8 @@ def test_a_cold_press_keeps_the_preparations_as_bytes_and_the_parent_develops_ea
 def test_the_first_width_step_after_a_cold_press_pickles_nothing_even_past_the_content_store_limit(_pool_always, monkeypatch):
     from cftuv import envelope_content_store
 
-    monkeypatch.setattr(envelope_content_store, "CONTENT_STORE_ENTRY_LIMIT", 2)  # на `cover.008` (1051 домен) предел 256 вытесняет три четверти записей
+    monkeypatch.setattr(envelope_content_store, "CONTENT_STORE_ENTRY_LIMIT", 2)  # хранилище меньше прогона: записи вытесняются (сессия из нескольких объектов)
+    monkeypatch.setattr(envelope_content_store.ContentStoreV1, "size_for", lambda self, domains: None)  # пределы - только пол: сцена их не поднимает (CONTENT_STORE_BY_SCENE_V1)
     bundle = quad_row_bundle(ROW)
     reference = _production_run(bundle, alpha=0.4, workers=0)[0]
     _cold, controller = _production_run(bundle, alpha=0.25)
