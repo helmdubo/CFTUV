@@ -115,16 +115,29 @@ def _received(snapshot):
     return pickle.loads(slots_dumps((fields["snapshot"], "the rest of the reply")))[0]
 
 
+def _big_ints(value, seen=None) -> int:
+    """Число `int` шире 64 бит в графе снапшота (точные дроби сертификатов метрики: `ExactRationalV1`)."""
+
+    seen = set() if seen is None else seen
+    if type(value) is int:
+        return int(not -(2**63) <= value < 2**63)
+    if value is None or isinstance(value, (bool, float, str, bytes)) or id(value) in seen:
+        return 0
+    seen.add(id(value))
+    if isinstance(value, (tuple, frozenset)):
+        return sum(_big_ints(item, seen) for item in value)
+    if dataclasses.is_dataclass(value):
+        return sum(_big_ints(getattr(value, item.name), seen) for item in dataclasses.fields(value))
+    return 0
+
+
 @needs_native
-@pytest.mark.parametrize("path", SNAPSHOT_PATHS[:3] + SNAPSHOT_PATHS[-3:], ids=lambda path: path.parent.name)
+@pytest.mark.parametrize("path", SNAPSHOT_PATHS[:3], ids=lambda path: path.parent.name)
 def test_a_received_snapshot_is_bytes_until_read_and_then_the_same_snapshot(path):
     from cftuv_envelope.contracts.analysis import AnalysisSnapshotV1
 
     snapshot = load_snapshot(path.parent)
-    try:
-        cftuv_native.snapshot_pack(snapshot)
-    except cftuv_native.NativePortUnsupported as error:
-        pytest.skip(str(error))
+    assert _big_ints(snapshot) == 0
     before = dict(handle.COUNTS)
     lazy = _received(snapshot)
     assert type(lazy) is handle.lazy_class() and isinstance(lazy, AnalysisSnapshotV1) and type(lazy).__name__ == "AnalysisSnapshotV1"
@@ -143,6 +156,30 @@ def test_a_received_snapshot_is_bytes_until_read_and_then_the_same_snapshot(path
     received = pickle.loads(pickle.dumps(snapshot, protocol=5))
     assert pickle.dumps(lazy.plain(), protocol=5) == pickle.dumps(received, protocol=5)
     assert pickle.dumps(pickle.loads(pickle.dumps(lazy, protocol=5)), protocol=5) == pickle.dumps(pickle.loads(pickle.dumps(received, protocol=5)), protocol=5)
+
+
+@needs_native
+@pytest.mark.parametrize("path", SNAPSHOT_PATHS[-3:], ids=lambda path: path.parent.name)
+def test_a_snapshot_with_an_int_beyond_64_bits_rides_pickled_and_the_decline_is_named(path):
+    """Точная дробь сертификата метрики шире 64 бит (near-planar, развёртка) - законный снапшот, который `graph_pack` не несёт: он едет пиклом, как до
+    ручки, домен несёт счётчик `HANDLE_DECLINED`, откат назван (`FALLBACKS`, операция `snapshot_pack`, причина), а родитель получает тот же снапшот.
+    Не пропуск: это объявленный исход ручки (корпус EXPORT: building 10 из 122 ответов, cover008 26 из 1053)."""
+
+    from cftuv_envelope.contracts.analysis import AnalysisSnapshotV1
+
+    snapshot = load_snapshot(path.parent)
+    assert _big_ints(snapshot) > 0
+    with pytest.raises(cftuv_native.NativePortUnsupported, match="an int beyond 64 bits"):
+        cftuv_native.snapshot_pack(snapshot)
+    handle.FALLBACKS.clear()
+    before = dict(handle.COUNTS)
+    fields = handle.reply_fields(_task(), _result(snapshot))
+    assert "snapshot" not in fields and _outcome(fields) == handle.HANDLE_DECLINED
+    ((_outcome_name, operation), (count, detail)) = handle.FALLBACKS.popitem()
+    assert operation == "snapshot_pack" and count == 1 and "an int beyond 64 bits" in detail and not handle.FALLBACKS
+    # ответ без поля `snapshot` в изменениях несёт сам снапшот: родитель распикливает обычный снапшот
+    received = pickle.loads(slots_dumps((_result(snapshot).snapshot, "the rest of the reply")))[0]
+    assert type(received) is AnalysisSnapshotV1 and received == snapshot and handle.COUNTS == before
 
 
 @needs_native
