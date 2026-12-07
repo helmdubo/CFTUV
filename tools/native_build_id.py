@@ -2,11 +2,13 @@
 
     python tools/native_build_id.py            # id и половины установленного расширения, id дерева; код возврата 1, если Rust-половины различаются
     python tools/native_build_id.py --json
-    python tools/native_build_id.py --require  # код возврата 1, если расширения нет или ЛЮБАЯ из трёх величин (rust, shim, id) установленного не равна дереву (так CI доказывает, что стоит колесо ЭТОГО дерева)
+    python tools/native_build_id.py --require  # код возврата 1, если расширения нет или ЛЮБАЯ из четырёх величин (rust, shim, reference, id) установленного не равна дереву (так CI доказывает, что стоит колесо ЭТОГО дерева)
 
 `cftuv_native.native_build_id()` — sha256 содержимого (не байтов `_core.pyd`: MSVC пишет в каждую сборку метку времени и GUID PDB, и две сборки одного кода
 различаются побайтно): половина `rust` — отпечаток исходников Rust, вшитый при сборке (`native/cftuv-python/build.rs`, правило в `digest.rs`), половина `shim` — отпечаток
-`.py` самого шима (`cftuv_native/buildid.py`). Здесь — та же `rust` половина, посчитанная по дереву без сборки: `rust_tree_digest(native_root)`.
+`.py` самого шима (`cftuv_native/buildid.py`), часть `reference` — отпечаток замороженного эталона `kernel/src/cftuv_envelope`, вшитый при сборке тем же `digest.rs`
+(PIN_REFERENCE_CERTIFIED_V1; правило — `buildid.reference_digest`). Здесь — те же части, посчитанные по дереву без сборки: `rust_tree_digest(native_root)` и
+`buildid.reference_digest` эталона рядом с `native_root`.
 
 Правило (то же, что в `digest.rs`) — по рабочему каталогу `native/`: `Cargo.toml` и `Cargo.lock` корня; в каждом каталоге крейта (прямой подкаталог с `Cargo.toml`, кроме
 `target` и скрытых) файлы прямо в нём с именем `Cargo.toml`, `pyproject.toml` или `*.rs` (`build.rs`, `digest.rs`) и каждый `*.rs` под его `src/`; sha256 по файлам в порядке
@@ -59,21 +61,24 @@ def rust_tree_digest(native_root: Path = NATIVE_ROOT) -> str:
 
 
 def tree_parts(native_root: Path = NATIVE_ROOT) -> dict:
-    """Половины и id дерева: `rust` по исходникам, `shim` по `.py` шима в дереве."""
+    """Части и id дерева: `rust` по исходникам, `shim` по `.py` шима в дереве, `reference` по эталону `kernel/src/cftuv_envelope` рядом с `native_root` ("" без него, как у `build.rs`)."""
 
-    shim_directory = Path(native_root) / "cftuv-python" / "python" / "cftuv_native"
+    native_root = Path(native_root)
+    shim_directory = native_root / "cftuv-python" / "python" / "cftuv_native"
     spec = importlib.util.spec_from_file_location("cftuv_native_buildid_file", shim_directory / "buildid.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     rust = rust_tree_digest(native_root)
     shim = module.shim_digest(shim_directory)
-    return {"id": module.compose(rust, shim), "rust": rust, "shim": shim}
+    kernel = native_root.parent / "kernel" / "src" / "cftuv_envelope"
+    reference = module.reference_digest(kernel) if kernel.is_dir() else ""
+    return {"id": module.compose(rust, shim, reference), "rust": rust, "shim": shim, "reference": reference}
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true", help="напечатать JSON")
-    parser.add_argument("--require", action="store_true", help="код возврата 1, если расширения нет или rust, shim либо id установленного не равны дереву")
+    parser.add_argument("--require", action="store_true", help="код возврата 1, если расширения нет или rust, shim, reference либо id установленного не равны дереву")
     arguments = parser.parse_args(argv)
     tree = tree_parts()
     report = {"tree": tree, "installed": None, "match": None}
@@ -85,16 +90,16 @@ def main(argv=None) -> int:
     else:
         installed = cftuv_native.native_build_parts()
         report["installed"] = installed
-        report["match"] = {"rust": installed["rust"] == tree["rust"], "shim": installed["shim"] == tree["shim"], "id": installed["id"] == tree["id"]}
+        report["match"] = {name: installed.get(name) == tree[name] for name in ("rust", "shim", "reference", "id")}
     if arguments.json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"tree      id {tree['id']}  rust {tree['rust'][:16]}  shim {tree['shim'][:16]}")
+        print(f"tree      id {tree['id']}  rust {tree['rust'][:16]}  shim {tree['shim'][:16]}  reference {tree['reference'][:16]}")
         if report["installed"] is None:
             print("installed: нет расширения cftuv_native (`python tools/native_build.py`)")
         else:
             installed = report["installed"]
-            print(f"installed id {installed['id']}  rust {installed['rust'][:16]}  shim {installed['shim'][:16]}  (version {installed['version']})")
+            print(f"installed id {installed['id']}  rust {installed['rust'][:16]}  shim {installed['shim'][:16]}  reference {str(installed.get('reference'))[:16]}  (version {installed['version']})")
             print("match: " + ", ".join(f"{name} {'yes' if value else 'NO'}" for name, value in report["match"].items()))
     if arguments.require:
         return 0 if report["match"] is not None and all(report["match"].values()) else 1

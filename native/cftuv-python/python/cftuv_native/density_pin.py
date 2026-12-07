@@ -487,6 +487,20 @@ def stale_sources(root):
     return _shared_source_stale(root)
 
 
+def package_versions_stale():
+    """The `VERSIONS` entries of `runtime_stale` alone (the same names): what the whole-reference verdict still checks of the closure, once per process
+    (PIN_REFERENCE_CERTIFIED_V1: the versions are the environment, not the tree the build was made against)."""
+
+    failures = []
+    for package, wanted in VERSIONS:
+        try:
+            if importlib.import_module(package).__version__ != wanted:
+                failures.append(package + ":version")
+        except (ImportError, AttributeError):
+            failures.append(package + ":version (missing)")
+    return tuple(failures)
+
+
 def expected_closure_digest():
     """Идентичность ожидаемого контракта; не читает runtime oracle."""
     manifest = (FUNCTIONS, CONSTANTS, CLASSES, ENUM_SUBSETS, VERSIONS, SOURCE_CONSTANTS, SOURCE_ENUMS)

@@ -582,7 +582,7 @@ def template_oracle_unchanged() -> bool:
     """The functions of `TEMPLATE_RECORD_FUNCTIONS` are the ones the recorder was compared with (read once per process)."""
 
     if not _TEMPLATE_ORACLE:
-        _TEMPLATE_ORACLE.append(all(oracle_digest(module, name) == wanted for module, name, wanted in TEMPLATE_RECORD_FUNCTIONS))
+        _TEMPLATE_ORACLE.append(pin.certified() or all(oracle_digest(module, name) == wanted for module, name, wanted in TEMPLATE_RECORD_FUNCTIONS))
     return _TEMPLATE_ORACLE[0]
 
 
@@ -590,7 +590,7 @@ def resolve_alphas_oracle_unchanged() -> bool:
     """The functions of `RESOLVE_ALPHAS_FUNCTIONS` are the ones the Rust resolver was compared with (read once per process)."""
 
     if not _RESOLVE_ALPHAS_ORACLE:
-        _RESOLVE_ALPHAS_ORACLE.append(all(oracle_digest(module, name) == wanted for module, name, wanted in RESOLVE_ALPHAS_FUNCTIONS))
+        _RESOLVE_ALPHAS_ORACLE.append(pin.certified() or all(oracle_digest(module, name) == wanted for module, name, wanted in RESOLVE_ALPHAS_FUNCTIONS))
     return _RESOLVE_ALPHAS_ORACLE[0]
 
 
@@ -623,7 +623,7 @@ def density_bindings_oracle_unchanged() -> bool:
         _DENSITY_BINDINGS_ORACLE.append(
             constants
             and reference_packages_pinned()
-            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS)
+            and (pin.certified() or all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_BINDINGS_FUNCTIONS))
         )
     return _DENSITY_BINDINGS_ORACLE[0]
 
@@ -636,7 +636,7 @@ def density_turn_oracle_unchanged() -> bool:
         parsed: dict = {}
         _DENSITY_TURN_ORACLE.append(
             reference_packages_pinned()
-            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS)
+            and (pin.certified() or all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in DENSITY_TURN_FUNCTIONS))
         )
     return _DENSITY_TURN_ORACLE[0]
 
@@ -650,7 +650,7 @@ def binding_lift_oracle_unchanged() -> bool:
         parsed: dict = {}
         _BINDING_LIFT_ORACLE.append(
             reference_packages_pinned()
-            and all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in BINDING_LIFT_FUNCTIONS)
+            and (pin.certified() or all(oracle_digest(module, name, parsed) == wanted for module, name, wanted in BINDING_LIFT_FUNCTIONS))
         )
     return _BINDING_LIFT_ORACLE[0]
 

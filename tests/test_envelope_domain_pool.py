@@ -1311,7 +1311,8 @@ def test_the_worker_start_binds_angular_only_when_it_is_ordered_natively(monkeyp
     report = pool_module.warm_worker_identities()
 
     assert report["outcome"] == pool_module.WORKER_IDENTITY_PREWARMED
-    assert calls == ([["binding_inputs", "dependencies"]] if order == "NATIVE" else [])
+    # ANGULAR_NATIVE_BY_DEFAULT_V1: no order is the product's default, NATIVE
+    assert calls == ([["binding_inputs", "dependencies"]] if order in ("NATIVE", None) else [])
 
 
 

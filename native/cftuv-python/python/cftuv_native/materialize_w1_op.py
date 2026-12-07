@@ -87,11 +87,14 @@ _KERNEL: list = []
 
 def covered_regions_verdict() -> tuple:
     """`("available",)`, `("unsupported_python",)` or `("stale", names)` of `COVERED_REGIONS_FUNCTIONS` (`file:name` whose digest moved or that the kernel lacks); once
-    per process (until `pin.refresh()`)."""
+    per process (until `pin.refresh()`); under the whole-reference verdict (`pin.certified`) `available` without the digests."""
 
     found = pin._VERDICTS.get(COVERED_REGIONS_OPERATION)
     if found is None and not pin.python_supported():
         found = pin._VERDICTS[COVERED_REGIONS_OPERATION] = ("unsupported_python",)
+    if found is None and pin.certified():
+        # PIN_REFERENCE_CERTIFIED_V1: the digests of the functions are the exact path's (a function of the certified tree's text)
+        found = pin._VERDICTS[COVERED_REGIONS_OPERATION] = ("available",)
     if found is None:
         import importlib
 
@@ -164,7 +167,6 @@ def bind(mirror) -> None:
     """Hands the result classes to the extension, after checking they have the shape the Rust side reads and builds (`NativePortStale` else)."""
 
     exact, mesh, frames, coalesce, stations, event_time, admit, laws = _kernel()
-    live = shape_digests()
     pin.check_shapes(
         (
             ("materialize/mesh.py", "ExactMeshV1 fields", _names(mesh.ExactMeshV1) == RESULT_FIELDS),
@@ -177,7 +179,9 @@ def bind(mirror) -> None:
             ("contracts/geometry_batch.py", "DecalTopologyLawV1 members", hasattr(laws, "PLANAR_POLYGONS_V1") and hasattr(laws, "QUAD_STRIPS_V1")),
         )
     )
-    pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
+    if not pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the digests of the mirrored functions are the exact path's (a function of the certified tree's text)
+        live = shape_digests()
+        pin.check_mirrored_functions(OPERATION, tuple((file, f"{name} is the function the Rust code mirrors", live[(file, name)] == wanted) for file, name, wanted in SHAPE_FUNCTIONS))
     try:
         mirror._session.bind_w1(exact.SqrtSumV1, Fraction, mesh.ExactMeshV1, Counter)
     except TypeError as error:
@@ -521,9 +525,10 @@ def _clip_stage(mirror):
     pin.require("clip")
     exact, sync, slow, real = _begin(mirror)
     if not _EDGE_KIND_CHECKED:
-        from cftuv_envelope.materialize import assemble
+        if not pin.certified():  # PIN_REFERENCE_CERTIFIED_V1: the digest of a mirrored function is the exact path's
+            from cftuv_envelope.materialize import assemble
 
-        pin.check_mirrored_functions("clip", (("materialize/assemble.py", "edge_kind is the function the Rust code mirrors", source_digest(assemble.edge_kind) == EDGE_KIND_DIGEST),))
+            pin.check_mirrored_functions("clip", (("materialize/assemble.py", "edge_kind is the function the Rust code mirrors", source_digest(assemble.edge_kind) == EDGE_KIND_DIGEST),))
         _EDGE_KIND_CHECKED.append(True)
     return exact, sync, slow, real
 

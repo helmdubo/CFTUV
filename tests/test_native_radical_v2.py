@@ -231,7 +231,7 @@ def test_a_moved_oracle_stales_the_capability_and_refuses_by_name_and_is_drift_f
         assert status["radical_v2"] == "stale(reference/radical_v2.py)"
         # REFERENCE_DRIFT_NOT_A_REFUSAL_V1: Density is a Rust-product stage; the same moved file is drift there, named, and the stage stays available
         assert status["density"] == "available" and status[pin.REFERENCE_DRIFT_KEY] == "density: reference/radical_v2.py"
-        assert all(status[name] == "available" for name in status if name not in ("radical_v2", "angular", pin.REFERENCE_DRIFT_KEY)), status
+        assert all(status[name] == "available" for name in status if name not in ("radical_v2", "angular", pin.REFERENCE_DRIFT_KEY, pin.REFERENCE_KEY)), status
         with pytest.raises(cftuv_native.NativePortStale, match="radical_v2.py"):
             cftuv_native.radical_v2_eval([("zero",)])
     finally:

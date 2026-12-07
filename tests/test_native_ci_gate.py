@@ -185,9 +185,28 @@ def _extension():
     return cftuv_native
 
 
-def test_all_native_operations_are_available_against_this_tree_of_the_kernel():
-    status = _extension().native_status()
-    assert status == {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available", "materialize_w1.covered_regions": "available"}, f"a native operation is not compared with THIS kernel (the pin moved, or the interpreter is below the floor): {status}"
+AVAILABLE = {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available", "materialize_w1.covered_regions": "available"}
+
+
+def test_all_native_operations_are_available_against_this_tree_of_the_kernel(monkeypatch):
+    """Exact per-function verdicts first (`tests/conftest.py` forces them), then the product's whole-reference verdict (PIN_REFERENCE_CERTIFIED_V1): the wheel
+    of this tree is certified against this kernel, and the fast path answers what the exact path answers."""
+
+    extension = _extension()
+    from cftuv_native import pin
+
+    monkeypatch.setenv(pin.REFERENCE_ENVIRONMENT, "exact")
+    pin.refresh()
+    status = extension.native_status()
+    assert status == {**AVAILABLE, "reference": f"exact(forced by {pin.REFERENCE_ENVIRONMENT}=exact)"}, f"a native operation is not compared with THIS kernel (the pin moved, or the interpreter is below the floor): {status}"
+    monkeypatch.delenv(pin.REFERENCE_ENVIRONMENT)
+    pin.refresh()
+    try:
+        status = extension.native_status()
+        assert status == {**AVAILABLE, "reference": "available"}, f"the product's whole-reference verdict does not hold for the wheel of this tree: {status}"
+    finally:
+        monkeypatch.undo()
+        pin.refresh()
 
 
 def test_the_installed_build_is_the_build_of_this_tree():
@@ -195,10 +214,10 @@ def test_the_installed_build_is_the_build_of_this_tree():
     import native_build_id as tool
 
     tree, installed = tool.tree_parts(), extension.native_build_parts()
-    if installed["rust"] != tree["rust"] or installed["shim"] != tree["shim"]:
+    if installed["rust"] != tree["rust"] or installed["shim"] != tree["shim"] or installed.get("reference") != tree["reference"]:
         pytest.skip(
-            f"the installed build is not the build of this tree: installed rust {installed['rust'][:16]} shim {installed['shim'][:16]}, tree rust {tree['rust'][:16]} shim {tree['shim'][:16]} "
-            "(`python tools/native_build.py`; `python tools/native_build_id.py` shows the halves)"
+            f"the installed build is not the build of this tree: installed rust {installed['rust'][:16]} shim {installed['shim'][:16]} reference {str(installed.get('reference'))[:16]}, "
+            f"tree rust {tree['rust'][:16]} shim {tree['shim'][:16]} reference {tree['reference'][:16]} (`python tools/native_build.py`; `python tools/native_build_id.py` shows the parts)"
         )
     assert installed["id"] == tree["id"] == extension.native_build_id()
 

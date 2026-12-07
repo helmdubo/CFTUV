@@ -3,12 +3,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
+# PIN_REFERENCE_CERTIFIED_V1: the product checks the native pins by one digest of the whole reference; the kernel tests (as CI) check every pin exactly and
+# move reference functions on purpose (`ORACLE_MOVED`). Set before anything imports the extension; a value given from outside is respected.
+os.environ.setdefault("CFTUV_NATIVE_PINS", "exact")
 
-from cftuv_envelope.exact_sqrt_sum import set_canonical_audit
-from ec0_adapter import load_projection
-from kernel_test_paths import installed_kernel_guard
-from kernel_test_tiers import strict_tier, tier_switches
+import pytest  # noqa: E402
+
+from cftuv_envelope.exact_sqrt_sum import set_canonical_audit  # noqa: E402
+from ec0_adapter import load_projection  # noqa: E402
+from kernel_test_paths import installed_kernel_guard  # noqa: E402
+from kernel_test_tiers import strict_tier, tier_switches  # noqa: E402
 
 
 _WHEEL_GUARD = installed_kernel_guard() if os.environ.get("CFTUV_TEST_REQUIRE_WHEEL") == "1" else None
