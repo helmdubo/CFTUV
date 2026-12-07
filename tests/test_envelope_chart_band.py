@@ -588,6 +588,7 @@ def _content_run(controller, alpha):
         topology_law=PRODUCTION_TOPOLOGY_LAW,
         backend="PYTHON",
         backend_id="PYTHON",
+        decal_offset="",  # CHORD_BUDGET_FROM_OFFSET_V1: the reference offset
         grid_scale_law=None,
         skeleton_backend="PYTHON",
         skeleton_id="PYTHON",
