@@ -5,9 +5,11 @@ From the same process state (`native_corpus.capture_state` / `restore_state`) th
 (the dicts in their order, the sets with their iteration order, what the reference appends to `skips`, `unnamed` and `cuts`), the same sharing of the
 lengths between the records (a new object wherever the reference makes one), the input objects reused where the reference reuses them, the same budget
 articles, `SIGN_COUNTS` and canonicalization memory. A decline of the port leaves all of that as it was, and the reference then answers or raises by its own
-name. Sources: every `_flow_tables` call of kernel fixtures, the whole station table of those fixtures under both stages, synthetic chains that show each
-outcome (one run, bends, edges against the use, a restart, a zero edge, a flow of two uses, a closed flow, a closed chain, every skip, irrational lengths,
-repeated radicands) and a mutation for every decline.
+name. An exhausted budget and a negative length are the reference's outcomes (STATION_FLOWS_ORACLE_OUTCOMES_V1): the port raises the same exception after
+the same effects, with no fallback. Sources: every `_flow_tables` call of kernel fixtures, the whole station table of those fixtures under both stages,
+synthetic chains that show each outcome (one run, bends, edges against the use, a restart, a zero edge, a flow of two uses, a closed flow, a closed chain,
+every skip, irrational lengths, repeated radicands), a mutation for every decline, every cap of a costly metric, the reference's texts read live and a
+second thread on the same session.
 """
 
 from __future__ import annotations
@@ -117,6 +119,8 @@ def _port(call, mirror=None, forced=None):
         found = materialize_w1_op.station_flows(mirror, context, uses, by_use, flows, gram, budget)
     except cftuv_native.NATIVE_REFUSALS as refused:
         return ("DECLINED", type(refused).__name__, str(refused)), nc.capture_state(budget, None)
+    except Exception as raised:  # noqa: BLE001 - an outcome of the reference, raised by the port
+        return ("RAISED", type(raised).__name__, str(raised)), nc.capture_state(budget, None)
     return ("ANSWER", _view(found, call)), nc.capture_state(budget, None)
 
 
@@ -145,7 +149,8 @@ def _declined(call, why):
 
 @pytest.fixture
 def approved():
-    """The port runs on this interpreter (no digest of the reference guards it at run time: these tests are its guard, in CI)."""
+    """The port runs on this interpreter (no digest of the reference guards it at run time: these tests and the wheel-free
+    `test_station_flows_reference_is_the_ported_one` of `tests/test_architecture.py` are its guard, in CI)."""
 
     from cftuv_native import pin
 
@@ -435,7 +440,6 @@ DECLINES = {
     "a closed chain without vertices": (lambda: _call(_use("u1", SQUARE, closed=True), vertices={"u1": ()}), "closed chain without vertices", "RAISED"),
     "a use without loop edges": (lambda: _call(_use("u1", BEND), flows=[(["u1", "u9"], False)]), "without loop edges", "RAISED"),
     "an empty flow": (lambda: _call(_use("u1", BEND), flows=[([], False)]), "an empty flow", "RAISED"),
-    "a negative length": (lambda: _call(_use("u1", BEND), gram=(Fraction(-1), Fraction(0), Fraction(-1))), "the exact layer refused", "RAISED"),
     "a Gram entry that is an int": (lambda: _call(_use("u1", BEND), gram=(1, Fraction(0), Fraction(1))), "a Gram entry must be a Fraction", "ANSWER"),
     "a node of Fractions": (
         lambda: (lambda call: _replaced(call, by_use=_edges_with(call, start=(Fraction(0), Fraction(0)))))(_call(_use("u1", STRAIGHT))), "must be an int", "ANSWER",
@@ -460,12 +464,183 @@ def test_every_input_the_reference_raises_on_or_the_port_does_not_read_is_declin
     assert expected[0][0] == reference, expected[0]
 
 
+def _raised_as_the_reference(call):
+    """The port raises the reference's exception (type and text) and leaves the reference's effects; returns the outcome."""
+
+    expected = _reference(call)
+    found = _port(call)
+    assert found == expected, (found[0], expected[0])
+    return expected
+
+
+#: A metric whose radicals cost (`1000003 * 1000033` is a product of two primes past the trial division).
+COSTLY_GRAM = (Fraction(2), Fraction(0), Fraction(1000003 * 1000033))
+
+
 @needs_native
-def test_an_exhausted_budget_is_declined_and_the_reference_raises_it_with_its_effects(approved):
-    call = _call(_use("u1", BEND), _use("u2", ((0, 0), (3, 7), (11, 13), (1013, 2027))), budget=_budget(0))
-    expected = _declined(call, "the exact layer refused")
-    assert expected[0][:2] == ("RAISED", "ExactCanonicalizationWorkBudgetExhausted"), expected[0]
-    assert expected[1] != call[5]
+def test_a_negative_length_is_the_references_exception_after_its_effects(approved):
+    """STATION_FLOWS_ORACLE_OUTCOMES_V1: the first radicand is negative: `NegativeRadicandError` of the reference, raised by the port, nothing declined."""
+
+    expected = _raised_as_the_reference(_call(_use("u1", BEND), gram=(Fraction(-1), Fraction(0), Fraction(-1))))
+    assert expected[0][:2] == ("RAISED", "NegativeRadicandError"), expected[0]
+
+
+@needs_native
+def test_an_exhausted_budget_is_the_references_exception_at_every_cap(approved):
+    """STATION_FLOWS_ORACLE_OUTCOMES_V1: at every cap from 0 to 500 the port raises what the reference raises (or answers what it answers), with the same
+    budget articles, sign counts and memory; the dispatcher lets the exception through without a fallback."""
+
+    import native_corpus as nc
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.materialize import stations
+
+    raised = answered = 0
+    for cap in range(0, 501):
+        call = _call(_use("u1", BEND), _use("u2", ((0, 0), (3, 7), (11, 13), (1013, 2027))), gram=COSTLY_GRAM, budget=_budget(cap))
+        expected = _raised_as_the_reference(call)
+        if expected[0][0] == "RAISED":
+            assert expected[0][1] == "ExactCanonicalizationWorkBudgetExhausted", (cap, expected[0])
+            raised += 1
+        else:
+            answered += 1
+    assert raised >= 100, (raised, answered)
+    call = _call(_use("u1", BEND), _use("u2", ((0, 0), (3, 7), (11, 13), (1013, 2027))), gram=COSTLY_GRAM, budget=_budget(0))
+    expected = _reference(call)
+    budget, _store = nc.restore_state(call[5])
+    with backend.use_backend("PYTHON", materialize_backend="NATIVE") as ledger:
+        with pytest.raises(Exception) as caught:
+            stations._native_flows(*call[:5], budget)
+    assert ("RAISED", type(caught.value).__name__, str(caught.value)) == expected[0]
+    assert nc.capture_state(budget, None) == expected[1]
+    # an outcome of the reference is no fallback (and, raised, no answer of the port is counted)
+    assert not ledger.fallbacks and not ledger.record().materialize_fallbacks, ledger.record()
+
+
+@needs_native
+def test_the_texts_of_the_records_are_the_references_constants_read_live(approved, monkeypatch):
+    """The port takes `OPENING_FRAME_SUFFIX` and the `SKIP_USE_*` of the reference at the call: changed, the port follows, and a skip holds the very object."""
+
+    from cftuv_envelope.materialize import stations
+
+    monkeypatch.setattr(stations, "OPENING_FRAME_SUFFIX", "#open-" + "ing")
+    monkeypatch.setattr(stations, "SKIP_USE_NOT_IN_SNAPSHOT", "".join(("NOT_", "IN_", "THIS_", "SNAPSHOT")))
+    monkeypatch.setattr(stations, "SKIP_USE_EDGE_PAIR_UNRESOLVED", "".join(("PAIR_", "NOT_", "FOUND")))
+    for case in ("a closed flow", "a use not in the snapshot", "an ambiguous pair"):
+        call = SYNTHETIC[case]()
+        _same(call)
+        found = _port(call)
+        assert all(found[0][1][6]), "a skip does not hold the reference's constant"
+    context, uses, by_use, flows, gram, state = SYNTHETIC["a closed flow"]()
+    import native_corpus as nc
+
+    from cftuv_native import materialize_w1_op
+
+    budget, _store = nc.restore_state(state)
+    answer = materialize_w1_op.station_flows(cftuv_native.default_mirror(), context, uses, by_use, flows, gram, budget)
+    assert set(answer[4].values()) == {"flow:u1#open-ing", "flow:u1"}
+    budget, _store = nc.restore_state(SYNTHETIC["a use not in the snapshot"]()[5])
+    skips = materialize_w1_op.station_flows(cftuv_native.default_mirror(), *SYNTHETIC["a use not in the snapshot"]()[:5], budget)[6]
+    assert [reason for _use_id, reason in skips] == ["NOT_IN_THIS_SNAPSHOT"] and skips[0][1] is stations.SKIP_USE_NOT_IN_SNAPSHOT
+
+
+@needs_native
+def test_the_texts_must_be_exact_strings(approved, monkeypatch):
+    from cftuv_envelope.materialize import stations
+
+    monkeypatch.setattr(stations, "OPENING_FRAME_SUFFIX", _Text("@opening"))
+    call = SYNTHETIC["a closed flow"]()
+    found = _port(call)
+    assert found[0][:2] == ("DECLINED", "NativePortUnsupported") and "a text of the reference must be a str" in found[0][2], found[0]
+    assert found[1] == call[5]
+
+
+@needs_native
+def test_the_ports_hold_the_native_lock(approved):
+    """The extension releases the GIL around the radicals (and around the merges of `covered_regions`): both shims run under `cost.NATIVE_LOCK`, so a call of
+    another thread on the same session waits."""
+
+    from cftuv_native import cost, materialize_w1_op
+
+    assert hasattr(materialize_w1_op.station_flows, "__wrapped__") and hasattr(materialize_w1_op.covered_regions, "__wrapped__")
+    import native_corpus as nc
+
+    mirror = cftuv_native.new_mirror()
+    unguarded = []
+    session = mirror._session
+
+    class Spy:
+        def __getattr__(self, name):
+            member = getattr(session, name)
+            if not callable(member):
+                return member
+
+            def spied(*arguments, **keywords):
+                if not cost.NATIVE_LOCK._is_owned():
+                    unguarded.append(name)
+                return member(*arguments, **keywords)
+
+            return spied
+
+    mirror._session = Spy()
+    call = SYNTHETIC["bends"]()
+    budget, _store = nc.restore_state(call[5])
+    materialize_w1_op.station_flows(mirror, *call[:5], budget)
+    assert not unguarded, unguarded
+
+
+@needs_native
+def test_a_second_thread_on_the_session_meets_no_unnamed_error_and_the_answer_is_the_one_alone(approved):
+    """A long call of the port in one thread and the native radicals in another (the review's `p5_threads`): no `RuntimeError` of a borrowed session, and
+    the port answers what it answers alone."""
+
+    import random
+    import threading
+
+    import native_corpus as nc
+
+    from cftuv_native import materialize_w1_op
+
+    rng = random.Random(5)
+    nodes = [(0, 0)]
+    for _ in range(400):
+        nodes.append((nodes[-1][0] + rng.randint(1, 60), nodes[-1][1] + rng.randint(1, 60)))
+    gram = (Fraction(1000000007 * 998244353), Fraction(0), Fraction(1000000009 * 999999937))
+    context, uses, by_use, flows, gram, state = _call(_use("u1", nodes), gram=gram, budget=_budget(10**13))
+    budget, _store = nc.restore_state(state)
+    alone = nc.canonical(materialize_w1_op.station_flows(cftuv_native.default_mirror(), context, uses, by_use, flows, gram, budget)[:2])
+    budget, _store = nc.restore_state(state)
+    found: dict = {}
+    seen: dict = {}
+
+    def first():
+        try:
+            found["answer"] = materialize_w1_op.station_flows(cftuv_native.default_mirror(), context, uses, by_use, flows, gram, budget)
+        except BaseException as error:  # noqa: BLE001 - the outcome is what the test reads
+            found["error"] = f"{type(error).__name__}: {error}"
+
+    def second():
+        other = _budget(10**9)
+        count = 0
+        while thread.is_alive() and count < 2000:
+            count += 1
+            try:
+                cftuv_native.radicals([Fraction(1000003 + 2 * count)], other)
+                key = "ok"
+            except BaseException as error:  # noqa: BLE001 - the outcome is what the test reads
+                key = f"{type(error).__name__}: {str(error)[:120]}"
+            seen[key] = seen.get(key, 0) + 1
+
+    thread = threading.Thread(target=first)
+    helper = threading.Thread(target=second)
+    thread.start()
+    helper.start()
+    thread.join()
+    helper.join()
+    assert "error" not in found, found["error"]
+    assert nc.canonical(found["answer"][:2]) == alone
+    assert set(seen) <= {"ok"}, seen
+    _same(SYNTHETIC["bends"]())
 
 
 @needs_native

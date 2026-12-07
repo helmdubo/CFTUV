@@ -1026,8 +1026,9 @@ def _native_flows(context, uses, by_use, flows, gram, budget):
     """`_flow_tables(...)` одним нативным вызовом W1 (STATION_FLOWS_NATIVE_V1, `cftuv_native.station_flows`): те же пробеги, записи рёбер, перезапуски,
     потоки, кадры и стыки, радикалы длин - на бюджете домена с теми же эффектами, и то, что эталон дописал бы в `skips`, `unnamed` и `cuts`, по порядку:
     `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)`. `None` - отвечает эталон: стадия PYTHON, нет потоков и колесо без
-    `STATION_FLOWS_SCHEMA` по правилу, отказ порта по имени (всё, на чём эталон бросает, и вход, который порт не читает: эталон бросит или ответит сам, на
-    том же состоянии). Своя операция `STATION_FLOWS` (вызовом W1 не считается), откаты - в откатах W1."""
+    `STATION_FLOWS_SCHEMA` по правилу, отказ порта по имени (всё прочее, на чём эталон бросает, и вход, который порт не читает: эталон бросит или ответит
+    сам, на том же состоянии). Исчерпанный бюджет и отрицательная длина - исход эталона: то же исключение после тех же эффектов
+    (STATION_FLOWS_ORACLE_OUTCOMES_V1). Своя операция `STATION_FLOWS` (вызовом W1 не считается), откаты - в откатах W1."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.materialize_native or not flows:

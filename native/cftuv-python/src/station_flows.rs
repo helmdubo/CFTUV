@@ -5,17 +5,24 @@
 //!
 //! The port answers only a call on which the reference answers. It DECLINES by name, with nothing applied, everything on which the reference raises (a
 //! closed flow whose first use is not in the snapshot, a chain the context does not hold, a use without loop edges or without an ordered edge, a closed
-//! chain without vertices, an exception of the exact layer: a negative length, the budget) and every input it does not read (a value that is not of the
-//! exact class the reference builds); the reference then runs on the same state and raises or answers itself, with its own effects.
+//! chain without vertices) and every input it does not read (a value that is not of the exact class the reference builds); the reference then runs on the
+//! same state and raises or answers itself, with its own effects. The exceptions of the radicals are the ORACLE's outcomes (STATION_FLOWS_ORACLE_OUTCOMES_V1):
+//! an exhausted budget, a negative length or a failed reconstruction stops the radicals where the reference's loop stops, the effects up to it (articles,
+//! sign counts, the memory log) are applied, and the shim raises the reference's exception (`OpResult.raise_for`), as the list op of the radicals does.
+//!
+//! The texts of the reference that the records carry are its own constants, handed over live by the shim (`OPENING_FRAME_SUFFIX` and the three
+//! `SKIP_*` a use can meet): the skip reasons are those very objects, the frame key of an opening is the suffix appended to the flow key.
 //!
 //! What the result reuses: every input object the reference's records hold (the use ids of the flows, the chain use id values, the lineage values, the
 //! chain ids, edge ids, vertex names, region ids, keys and nodes of the loop edges, the physical chain id value of a cut). New, as in the reference: the run
-//! ids, the flow and frame keys, the lineage tuples, the vectors, the covectors, the lengths (one object per length, a zero too), the records, the dicts and
-//! the lists of what the reference appends (`skips`, `unnamed`, `cuts`) and adds (`restarted`), in its order.
+//! ids, the flow and frame keys, the lineage tuples, the vectors, the covectors, the lengths (one `SqrtSumV1` object per length, a zero too, so the runs
+//! share their `s_origin` objects as the reference's do; the coefficient `Fraction`s inside the lengths are fresh, where the reference's sums may share
+//! some, which no reader observes: the pickle of a batch is byte-identical), the records, the dicts and the lists of what the reference appends (`skips`,
+//! `unnamed`, `cuts`) and adds (`restarted`), in its order.
 //!
 //! The answer is the one of `w1_exact_mesh` with `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)` as the result. The
 //! radicals of the lengths (the only exact work, on the session's memory and budget) run with the GIL released; reading the inputs and building the records
-//! hold it.
+//! hold it. The shim holds `NATIVE_LOCK` around the whole call, so no other call reaches the session while the GIL is away.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -31,16 +38,37 @@ use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::{SignCounts, SqrtSum};
 use cftuv_mesh::flows::{self, FlowEdge, Skip, Step};
 
+use crate::coverage::exact_status;
 use crate::materialize_w1::{Answer, Host};
 use crate::memlog::{apply_log, Tables};
 use crate::pyobj::{alloc, fraction_from_rat, fresh_sqrt_sum_to_py, ibig_from_int, int_from_ibig, is_exactly, rat_from_number, set_slot, Pool};
-use crate::refusal::Forced;
+use crate::refusal::{is_native_only, Forced};
 
 const STATUS_DIVERGED: u8 = 6;
 const STATUS_UNSUPPORTED: u8 = 12;
 
-/// `stations.OPENING_FRAME_SUFFIX`.
-const OPENING_FRAME_SUFFIX: &str = "@opening";
+/// The reference's texts, read live from `stations` by the shim: `OPENING_FRAME_SUFFIX` (as Rust text) and the skip reasons a use can meet, the
+/// objects themselves, in the order of [`Skip::index`].
+struct Texts<'py> {
+    opening: String,
+    skips: [Bound<'py, PyAny>; 3],
+}
+
+fn texts<'py>(given: &Bound<'py, PyAny>) -> Read<Texts<'py>> {
+    let Ok(given) = given.cast_exact::<PyTuple>() else {
+        return decline("the texts of the reference must be a tuple");
+    };
+    if given.len() != 4 {
+        return decline("the texts of the reference must be (OPENING_FRAME_SUFFIX, SKIP_USE_NOT_IN_SNAPSHOT, SKIP_USE_EDGE_VERTEX_UNNAMED, SKIP_USE_EDGE_PAIR_UNRESOLVED)");
+    }
+    let items: Vec<Bound<'py, PyAny>> = given.iter().collect();
+    for item in &items {
+        if !item.is_exact_instance_of::<PyString>() {
+            return decline("a text of the reference must be a str");
+        }
+    }
+    Ok(Texts { opening: items[0].extract::<String>()?, skips: [items[1].clone(), items[2].clone(), items[3].clone()] })
+}
 
 /// Why the port declines (never an answer): the text of the refusal.
 struct Decline(String);
@@ -283,7 +311,7 @@ fn declined<'py>(py: Python<'py>, text: &str, given: [u64; 6]) -> PyResult<Answe
 
 impl Host {
     /// One `_flow_tables(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)` without its in-place appends (see the module note): `classes`
-    /// are `(StationRunV1, StationEdgeV1)`.
+    /// are `(StationRunV1, StationEdgeV1)`, `reference_texts` the reference's constants (see [`Texts`]).
     #[allow(clippy::too_many_arguments)]
     pub fn station_flows<'py>(
         &mut self,
@@ -295,6 +323,7 @@ impl Host {
         flows: &Bound<'py, PyAny>,
         gram: &Bound<'py, PyAny>,
         classes: (&Bound<'py, PyAny>, &Bound<'py, PyAny>),
+        reference_texts: &Bound<'py, PyAny>,
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         tables: &Tables<'py>,
@@ -302,6 +331,10 @@ impl Host {
     ) -> PyResult<Answer<'py>> {
         let given = budget.map_or([0; 6], |(_, articles)| articles);
         let (pool, insort) = self.bound()?;
+        let texts = match texts(reference_texts) {
+            Ok(texts) => texts,
+            Err(Decline(text)) => return declined(py, &format!("station_flows: {text}"), given),
+        };
         let read = (|| -> Read<Planned<'py>> {
             let Ok(uses) = uses.cast_exact::<PyDict>() else {
                 return decline("the uses must be a dict");
@@ -363,9 +396,17 @@ impl Host {
         let radicals = match result {
             Ok(radicals) => radicals,
             Err(ExactError::Diverged) => return Ok((None, STATUS_DIVERGED, None, [0; 5], given, 0, [0; 8])),
-            Err(error) => return declined(py, &format!("station_flows: the exact layer refused ({error:?}); the reference raises it with its own effects"), given),
+            Err(error) => {
+                let (status, detail) = exact_status(py, pool, &error)?;
+                if is_native_only(status) {
+                    return declined(py, &format!("station_flows: the exact layer refused ({error:?}); the reference raises it with its own effects"), given);
+                }
+                // STATION_FLOWS_ORACLE_OUTCOMES_V1: the reference's loop stops here with the effects before it and of itself; the shim raises its exception
+                let changed = apply_log(py, pool, insort, tables, log)?;
+                return Ok((None, status, detail, counts.as_array(), articles, changed, [0; 8]));
+            }
         };
-        let built = build(py, pool, classes, &plans, radicals, &skips, &unnamed)?;
+        let built = build(py, pool, classes, &plans, radicals, &skips, &unnamed, &texts)?;
         let changed = apply_log(py, pool, insort, tables, log)?;
         Ok((Some(built), 0, None, counts.as_array(), articles, changed, [0; 8]))
     }
@@ -392,6 +433,7 @@ impl<'py> Lengths<'py> {
 }
 
 /// The tables of the flow loop of the reference (`_flow_tables` after `_planned_flows`), from the plans and the radicals in their order.
+#[allow(clippy::too_many_arguments)]
 fn build<'py>(
     py: Python<'py>,
     pool: &Pool,
@@ -400,6 +442,7 @@ fn build<'py>(
     radicals: Vec<SqrtSum>,
     skips: &[(Bound<'py, PyAny>, Skip)],
     unnamed: &[Bound<'py, PyAny>],
+    texts: &Texts<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let run_class = classes.0.clone().unbind();
     let edge_class = classes.1.clone().unbind();
@@ -487,7 +530,7 @@ fn build<'py>(
                 edges.set_item(PyTuple::new(py, [edge.region_id.clone(), edge.key.clone()])?, record)?;
             }
             if plan.size > 1 {
-                let frame = if plan.closed && position == 0 { PyString::new(py, &format!("{flow_text}{OPENING_FRAME_SUFFIX}")).into_any() } else { flow_key.clone() };
+                let frame = if plan.closed && position == 0 { PyString::new(py, &format!("{flow_text}{}", texts.opening)).into_any() } else { flow_key.clone() };
                 for (run_id, _) in &made {
                     flow_of_run.set_item(run_id, &flow_key)?;
                 }
@@ -506,10 +549,10 @@ fn build<'py>(
             previous_run = Some(last_id.clone());
         }
     }
-    // the reason is the module's constant (`stations.SKIP_*`, a name-like literal CPython interns), as the reference appends it
+    // the reason is the module's constant itself (`stations.SKIP_*`, handed over live), as the reference appends it
     let skips = PyList::new(
         py,
-        skips.iter().map(|(use_id, reason)| PyTuple::new(py, [use_id.clone(), PyString::intern(py, reason.name()).into_any()])).collect::<PyResult<Vec<_>>>()?,
+        skips.iter().map(|(use_id, reason)| PyTuple::new(py, [use_id.clone(), texts.skips[reason.index()].clone()])).collect::<PyResult<Vec<_>>>()?,
     )?;
     let unnamed = PyList::new(py, unnamed.iter().cloned())?;
     Ok(PyTuple::new(

@@ -16,7 +16,8 @@ clip with `chords` and `anchors`), `seam_edges` and `piece_triangles` (CLIP_STAG
 
 Before the frames, on the same mirror: `covered_regions` (COVERED_REGIONS_NATIVE_V1, `domain._covered_regions` whole: the match of the coverage faces, the merge of
 the faces of one chain on one line with the exact signs of its simplicity, the area check), checked by its own verdict (`COVERED_REGIONS_FUNCTIONS`); every
-input on which the reference refuses or raises is declined by name with nothing applied, and the reference answers it.
+input on which the reference refuses is declined by name with nothing applied, and the reference answers it; an exhausted budget is the reference's own
+exception after its effects. Before the frames too: `station_flows` (STATION_FLOWS_NATIVE_V1, `stations._flow_tables`). Both hold `cost.NATIVE_LOCK`.
 
 What the oracle reads LIVE, and what the shim does about it: `mesh.VERIFY_PLAIN_AFFINE` (a test turns it on to force the exact check of a plain face and an `AssertionError`): read at the call, a port
 refusal when on.
@@ -379,11 +380,14 @@ def canonical_triangles(mirror, frame_faces, cycles, budget, reverse):
     raise cost.NativeMirrorError(f"the native W1 answered the outcome code {status}")
 
 
+@cost._serialized
 def covered_regions(mirror, prepared, coverage, spans, budget):
     """`domain._covered_regions(prepared, coverage, table, spans, budget, clock)` without its clock (COVERED_REGIONS_NATIVE_V1, `covered_regions.rs`): `(items,
     MergeStatsV1, FaceMatchV1, laps)`, `laps` the `CONTOURS` marks the reference leaves before its `COALESCE`. The signs of the simplicity of the merged contours are
-    paid on `budget` with the reference's side effects. Every input on which the reference refuses or raises, and every one the port does not read, is
-    `NativePortUnsupported` (nothing applied): the reference then answers on the same state. A moved reference (`COVERED_REGIONS_FUNCTIONS`) is `NativePortStale`."""
+    paid on `budget` with the reference's side effects. Every input on which the reference refuses, and every one the port does not read, is
+    `NativePortUnsupported` (nothing applied): the reference then answers on the same state. An exhausted budget in a merge is the reference's own exception,
+    raised here after the effects it leaves (COVERED_REGIONS_ORACLE_OUTCOMES_V1). A moved reference (`COVERED_REGIONS_FUNCTIONS`) is `NativePortStale`. The call
+    holds `cost.NATIVE_LOCK` (the extension releases the GIL while it computes), as every public method of `CostMirror` does."""
 
     found = covered_regions_verdict()
     if found[0] == "unsupported_python":
@@ -414,18 +418,22 @@ def covered_regions(mirror, prepared, coverage, spans, budget):
     finished = perf_counter_ns()
     mirror.last_w1_timings = (called - started, returned - called, finished - returned, finished - started, *native)
     if status != 0:
+        cost.OpResult(status, None, detail, counts, articles, (), None).raise_for(budget)
         raise cost.NativeMirrorError(f"the native covered regions answered the outcome code {status}")
     items, (separators, groups, unresolved), (faces_in, matched, empty), laps = result
     return items, coalesce.MergeStatsV1(separators, groups, unresolved), coalesce.FaceMatchV1(faces_in, matched, empty), laps
 
 
+@cost._serialized
 def station_flows(mirror, context, uses, by_use, flows, gram, budget):
     """`stations._flow_tables(context, uses, by_use, flows, gram, budget, skips, unnamed, cuts)` without its in-place appends (STATION_FLOWS_NATIVE_V1,
     `station_flows.rs`): `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)`, `restarted` a set, the last three what the
     reference appends to its lists, in its order. The radicals of the lengths are paid on `budget` (the six articles of the exact work, the same canonicalization
-    memory). Every input on which the reference raises, and every one the port does not read (record classes other than the ones it builds), is
-    `NativePortUnsupported` (nothing applied): the reference then runs on the same state. No digest of the reference guards it at run time (the parity tests do,
-    in CI)."""
+    memory); an exhausted budget or a negative length is the reference's own exception, raised here after the effects its loop leaves
+    (STATION_FLOWS_ORACLE_OUTCOMES_V1). Every other input on which the reference raises, and every one the port does not read (record classes other than the
+    ones it builds), is `NativePortUnsupported` (nothing applied): the reference then runs on the same state. The texts the records carry are the reference's
+    constants, read here at the call (`OPENING_FRAME_SUFFIX`, the `SKIP_*` of a use). No digest of the reference guards it at run time: the wheel-free
+    `test_station_flows_reference_is_the_ported_one` (tests/test_architecture.py) and the parity tests do, in CI. The call holds `cost.NATIVE_LOCK`."""
 
     if not pin.python_supported():
         raise pin.NativeUnsupportedPython(f"the native station flows need CPython {'.'.join(map(str, pin.MINIMUM_PYTHON))} or newer")
@@ -433,13 +441,14 @@ def station_flows(mirror, context, uses, by_use, flows, gram, budget):
     classes = (stations.StationRunV1, stations.StationEdgeV1)
     if not all(isinstance(cls, type) and dataclasses.is_dataclass(cls) for cls in classes) or (_names(classes[0]), _names(classes[1])) != (RUN_FIELDS, EDGE_FIELDS):
         raise pin.NativePortUnsupported("station_flows: the record classes of the station table are not the ones the port builds")
+    texts = (stations.OPENING_FRAME_SUFFIX, stations.SKIP_USE_NOT_IN_SNAPSHOT, stations.SKIP_USE_EDGE_VERTEX_UNNAMED, stations.SKIP_USE_EDGE_PAIR_UNRESOLVED)
     started = perf_counter_ns()
     exact, sync, slow, real = _begin(mirror)
     state = None if budget is None else (budget.cap, budget.spent_by_article())
     called = perf_counter_ns()
     try:
         result, status, detail, counts, articles, bits, native = mirror._session.w1_station_flows(
-            context, uses, by_use, flows, gram, classes, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
+            context, uses, by_use, flows, gram, classes, texts, None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real,
         )
     except BaseException:
         mirror.invalidate()
@@ -456,6 +465,7 @@ def station_flows(mirror, context, uses, by_use, flows, gram, budget):
     finished = perf_counter_ns()
     mirror.last_w1_timings = (called - started, returned - called, finished - returned, finished - started, *native)
     if status != 0:
+        cost.OpResult(status, None, detail, counts, articles, (), None).raise_for(budget)
         raise cost.NativeMirrorError(f"the native station flows answered the outcome code {status}")
     runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts = result
     return runs, edges, set(restarted), flow_of_run, frame_of_run, joins, skips, unnamed, cuts

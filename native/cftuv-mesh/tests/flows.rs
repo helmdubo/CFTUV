@@ -41,7 +41,7 @@ fn the_order_of_a_use_names_its_restarts_and_its_skips() {
     assert_eq!(order_or_reason(&names(&["a", "b", "a"]), false, &[edge((0, 0), (1, 0), (Some("a"), Some("b")))]).unwrap_err(), Skip::EdgePairUnresolved);
     let twice = [edge((0, 0), (1, 0), (Some("a"), Some("b"))), edge((0, 0), (1, 0), (Some("a"), Some("b")))];
     assert_eq!(order_or_reason(&vertices, false, &twice).unwrap_err(), Skip::EdgePairUnresolved);
-    assert_eq!(Skip::UseNotInSnapshot.name(), "CHAIN_USE_NOT_IN_SNAPSHOT");
+    assert_eq!([Skip::UseNotInSnapshot.index(), Skip::EdgeVertexUnnamed.index(), Skip::EdgePairUnresolved.index()], [0, 1, 2]);
 }
 
 #[test]

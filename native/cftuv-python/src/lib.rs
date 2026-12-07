@@ -457,7 +457,8 @@ impl Session {
 
     /// `domain._covered_regions` without its clock (COVERED_REGIONS_NATIVE_V1, see `covered_regions.rs`): the answer of `w1_exact_mesh` with
     /// `(items, (separators, groups, unresolved), (faces_in, matched, empty), laps)` as the result; `regions` are `prepared.regions`, `coverage` is
-    /// `coverage.regions`, `spans` the chains by span, `class` the `CoveredFaceV1` of the records. A decline (status 12) applies nothing.
+    /// `coverage.regions`, `spans` the chains by span, `class` the `CoveredFaceV1` of the records. A decline (status 12) applies nothing; an
+    /// oracle status (the budget in a merge) applies the effects up to the failure, as the reference does.
     #[allow(clippy::too_many_arguments)]
     fn w1_covered_regions<'py>(
         &mut self,
@@ -479,7 +480,9 @@ impl Session {
     }
 
     /// `stations._flow_tables` (STATION_FLOWS_NATIVE_V1, `station_flows.rs`): the answer of `w1_exact_mesh` with `(runs, edges, restarted, flow_of_run,
-    /// frame_of_run, joins, skips, unnamed, cuts)` as the result; `classes` are `(StationRunV1, StationEdgeV1)`. A decline (status 12) applies nothing.
+    /// frame_of_run, joins, skips, unnamed, cuts)` as the result; `classes` are `(StationRunV1, StationEdgeV1)`, `texts` the reference's
+    /// `(OPENING_FRAME_SUFFIX, SKIP_USE_NOT_IN_SNAPSHOT, SKIP_USE_EDGE_VERTEX_UNNAMED, SKIP_USE_EDGE_PAIR_UNRESOLVED)`, read live. A decline (status 12)
+    /// applies nothing; an oracle status (the budget, a negative length) applies the effects up to the failure, as the reference's loop does.
     #[allow(clippy::too_many_arguments)]
     fn w1_station_flows<'py>(
         &mut self,
@@ -490,12 +493,13 @@ impl Session {
         flows: &Bound<'py, PyAny>,
         gram: &Bound<'py, PyAny>,
         classes: (Bound<'py, PyAny>, Bound<'py, PyAny>),
+        texts: &Bound<'py, PyAny>,
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         tables: memlog::Tables<'py>,
     ) -> PyResult<materialize_w1::Answer<'py>> {
         let forced = self.forced.take();
-        let outcome = self.w1.station_flows(py, &mut self.inner, context, uses, by_use, flows, gram, (&classes.0, &classes.1), sync, budget, &tables, forced);
+        let outcome = self.w1.station_flows(py, &mut self.inner, context, uses, by_use, flows, gram, (&classes.0, &classes.1), texts, sync, budget, &tables, forced);
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
             self.reset_memory();
         }

@@ -3,14 +3,17 @@
 //!
 //! The port answers only a call on which the reference answers. It DECLINES by name, with nothing applied, a region of the coverage without a
 //! prepared region, a prepared region without coverage, partition or contours (the reference would count the contours again on a budget of their
-//! own), a face the match loses, an area that does not close, an owner without a line, an input it does not read (a value that is not of the exact
-//! class the reference builds) and an exception of the exact layer (the budget): the reference then runs on the same state and names its refusal or
-//! raises its exception itself, with its own effects.
+//! own), a face the match loses, an area that does not close, an owner without a line and an input it does not read (a value that is not of the exact
+//! class the reference builds): the reference then runs on the same state and names its refusal or raises its exception itself, with its own effects.
+//! An exception of the exact layer in a merge (an exhausted budget) is the ORACLE's outcome (COVERED_REGIONS_ORACLE_OUTCOMES_V1): the reference raises it
+//! out of the merge at once (the refusals it collects come after), so the effects up to it are applied and the shim raises it (`OpResult.raise_for`);
+//! only when a region merged before it is in doubt (the reference could raise there first) is it declined.
 //!
 //! What the result reuses: every object of the reference's answer that is an input object there (the region ids, the items of the owners, the point
 //! tuples and pairs, the areas of the plain faces, the lines, the chain ids). New, as in the reference: the owner tuples, the records, the contours,
-//! areas, merged owners and parts of the merged faces, the source key sets (`frozenset(...) | frozenset(...)`, by the same two Python operations)
-//! and the items.
+//! areas (a `SqrtSumV1` object per merged face, a zero too), merged owners and parts of the merged faces, the source key sets (`frozenset(...) |
+//! frozenset(...)`, by the same two Python operations) and the items. The coefficient `Fraction`s inside the new areas are fresh where the reference's
+//! sums may share some; no reader observes it (the pickle of a batch is byte-identical).
 //!
 //! The answer is the one of `w1_exact_mesh` with `(items, (separators, groups, unresolved), (faces_in, matched, empty), laps)` as the result.
 
@@ -33,8 +36,9 @@ use cftuv_mesh::error::MeshError;
 
 use crate::materialize_w1::{Answer, Host};
 use crate::memlog::{apply_log, Tables};
-use crate::pyobj::{alloc, ibig_from_int, int_from_ibig, is_exactly, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool};
-use crate::refusal::Forced;
+use crate::coverage::exact_status;
+use crate::pyobj::{alloc, fresh_sqrt_sum_to_py, ibig_from_int, int_from_ibig, is_exactly, set_slot, sqrt_sum_from_py, Pool};
+use crate::refusal::{is_native_only, Forced};
 
 const STATUS_DIVERGED: u8 = 6;
 const STATUS_UNSUPPORTED: u8 = 12;
@@ -358,7 +362,8 @@ fn build_region<'py>(py: Python<'py>, pool: &Pool, class: &Py<PyAny>, slots: &[P
                         primary.getattr(pyo3::intern!(py, "envelope_spec_id"))?,
                         primary.getattr(pyo3::intern!(py, "envelope_instance_id"))?,
                         contour.into_any(),
-                        sqrt_sum_to_py(py, pool, &total)?,
+                        // the reference's sum is a new object, a zero too (`fresh`: never the pool's shared zero)
+                        fresh_sqrt_sum_to_py(py, pool, &total)?,
                         primary.getattr(pyo3::intern!(py, "source_chain_id"))?,
                         PyTuple::new(py, merged.merged_owners.iter().map(|at| owners[*at].clone()))?.into_any(),
                         PyTuple::new(py, merged.members.iter().map(|at| plain[*at].clone()))?.into_any(),
@@ -470,6 +475,18 @@ impl Host {
         match result {
             Ok(()) => {}
             Err(MeshError::Exact(ExactError::Diverged)) => return Ok((None, STATUS_DIVERGED, None, [0; 5], given, 0, [0; 8])),
+            Err(MeshError::Exact(error)) => {
+                let (status, detail) = exact_status(py, pool, &error)?;
+                // the reference raises before this merge only out of a region merged before it (an owner without a line: `KeyError`): any doubt about
+                // the regions already merged is a decline, and the reference answers
+                let doubtful = read.iter().zip(&plans).any(|(region, plan)| final_faces(region, plan).is_err());
+                if is_native_only(status) || doubtful {
+                    return declined(py, &format!("covered_regions: the exact layer refused ({error:?}); the reference raises it with its own effects"), given);
+                }
+                // COVERED_REGIONS_ORACLE_OUTCOMES_V1: the reference's merge stops here with the effects before it and of itself; the shim raises its exception
+                let changed = apply_log(py, pool, insort, tables, log)?;
+                return Ok((None, status, detail, counts.as_array(), articles, changed, [0; 8]));
+            }
             Err(error) => return declined(py, &format!("covered_regions: the exact layer refused ({error:?}); the reference raises it with its own effects"), given),
         }
         let mut finals = Vec::with_capacity(read.len());

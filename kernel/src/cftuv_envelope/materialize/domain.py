@@ -622,7 +622,8 @@ def _native_covered(prepared, coverage, spans, budget, clock):
     """`_covered_regions(...)` одним нативным вызовом W1 (COVERED_REGIONS_NATIVE_V1, `cftuv_native.covered_regions`): те же записи `CoveredFaceV1`,
     `MergeStatsV1`, `FaceMatchV1` и метки часов (`CONTOURS` на регион, затем `COALESCE`), знаки простоты слитых контуров - на бюджете домена.
     `None` - отвечает эталон: стадия PYTHON и колесо без `COVERED_REGIONS_SCHEMA` по правилу, отказ порта по имени (потеря грани, площадь,
-    контуры мимо очереди, исключение точного слоя: эталон назовёт их сам, на том же состоянии). Своя операция `COVERED_REGIONS` (вызовом W1 не считается), откаты - в откатах W1."""
+    контуры мимо очереди: эталон назовёт их сам, на том же состоянии). Исчерпанный бюджет слияния - исход эталона: то же исключение после тех же эффектов
+    (COVERED_REGIONS_ORACLE_OUTCOMES_V1), метки часов при нём не ставятся. Своя операция `COVERED_REGIONS` (вызовом W1 не считается), откаты - в откатах W1."""
 
     ledger = backend._SCOPE.get()
     if ledger is None or not ledger.materialize_native:

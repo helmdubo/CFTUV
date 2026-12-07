@@ -2372,6 +2372,28 @@ def test_functions_mirrored_by_rust_product_stages_stay_at_their_pin():
     assert not drift, "функция эталона, которую зеркалит Rust стадии-продукта, изменена мимо закрепления:\n" + "\n".join(drift)
 
 
+#: STATION_FLOWS_NATIVE_V1: the functions of `stations.py` that `cftuv-mesh/src/flows.rs` and `cftuv-python/src/station_flows.rs` port, at the digest
+#: (`pin.mirrored_digest`, MIRRORED_READS_V1) of the source the port was written against. There is no run-time table: this check is the stale guard.
+STATION_FLOWS_PORTED = (
+    ("materialize/stations.py", "_flow_tables", "986ab05d49fa966636e2b67e784825ce3dcf304fd673f575b5ff2c3853402f48"),
+    ("materialize/stations.py", "_planned_flows", "6f03697261703972ccf5d619ae4ec380eaef6b98079bcd1f852a9f8a0fc53a3f"),
+    ("materialize/stations.py", "_use_order", "d0056a03c4d650d91452cb5e787aff428daedd3f0961e73536fdb98c5b1eb916"),
+    ("materialize/stations.py", "_order_or_reason", "f49b143b61e5bd33a99e1e6604d3588ff8c5ad05a46b6909ccb8027ad8b7fcde"),
+    ("materialize/stations.py", "_pair_index", "eec36f88f085ac54620b503038c8dee1a07bfa81e413d92b430c7f2b5358a190"),
+    ("materialize/stations.py", "_use_steps", "eec24492723c30e9eaa9df39e7e9a068668fb16dba3593f42843628a7086ee1a"),
+    ("materialize/stations.py", "_use_runs_built", "ebfb4ce6ba02fc08fc5bfd9731bd8f98fee279e72f772cdd5bade1b766852601"),
+    ("materialize/stations.py", "length_squared_g", "c3ab880735641f1e052cb24d811a9cc467f6b9649b7b8e40616ff794e57718bf"),
+)
+
+
+def test_station_flows_reference_is_the_ported_one():
+    """STATION_FLOWS_NATIVE_V1: правка эталона, который перенесён в Rust (`_flow_tables` и то, что он зовёт), идёт в одном изменении с портом и с этой
+    таблицей (Rust-сессия); без колеса — дайджесты исходников живого ядра. Тексты записей (`OPENING_FRAME_SUFFIX`, `SKIP_USE_*`) шим передаёт живыми."""
+
+    drift = [f"{file}:{name}" for file, name, wanted in STATION_FLOWS_PORTED if _live_source_digest(file, name) != wanted]
+    assert not drift, "эталон потоков станций изменён мимо порта (cftuv-mesh/src/flows.rs, cftuv-python/src/station_flows.rs):\n" + "\n".join(drift)
+
+
 def _pin_package():
     """`cftuv_native.pin` и `density_pin` пакетом без `__init__` (без расширения): рантайм пина проверяется в чистом клоне."""
 

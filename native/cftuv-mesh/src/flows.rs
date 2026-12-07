@@ -16,7 +16,8 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::coalesce::integer_line_class;
 
-/// Why the oracle skips a use (`stations.SKIP_*`): its name is the oracle's constant.
+/// Why the oracle skips a use (`stations.SKIP_*`). The texts are not here: the caller holds the oracle's own constants, read live, and
+/// [`Skip::index`] picks one (`SKIP_USE_NOT_IN_SNAPSHOT`, `SKIP_USE_EDGE_VERTEX_UNNAMED`, `SKIP_USE_EDGE_PAIR_UNRESOLVED`, in that order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
     UseNotInSnapshot,
@@ -25,11 +26,12 @@ pub enum Skip {
 }
 
 impl Skip {
-    pub fn name(self) -> &'static str {
+    /// The position of the reason among the oracle's constants the caller holds.
+    pub fn index(self) -> usize {
         match self {
-            Skip::UseNotInSnapshot => "CHAIN_USE_NOT_IN_SNAPSHOT",
-            Skip::EdgeVertexUnnamed => "USE_EDGE_VERTEX_UNNAMED",
-            Skip::EdgePairUnresolved => "USE_EDGE_PAIR_UNRESOLVED",
+            Skip::UseNotInSnapshot => 0,
+            Skip::EdgeVertexUnnamed => 1,
+            Skip::EdgePairUnresolved => 2,
         }
     }
 }
