@@ -2,7 +2,8 @@
 //! decoded from the boundary values the other seams use, answered as the boundary value of `ClippedV1` (the Python side
 //! rebuilds the oracle's own types from it). The fast boundary that builds Python objects directly is the next step.
 //!
-//! Arguments: `[python major, minor, triangles, points, cycles, polygons, law, seam, fans, flows, by_faces, inert]`
+//! Arguments: `[python major, minor, triangles, points, cycles, polygons, law, seam, fans, flows, by_faces, inert, chord?]`
+//! (`chord` the request's chord budget as a Fraction; absent or none is the reference law, CHORD_BUDGET_FROM_OFFSET_V1)
 //! `triangles`  the seam's triangle records (`seam::triangles_of`), in the order of `plane.triangles`
 //! `points`     `[[key, point], ...]` in dictionary order      `cycles`   `[[key, ...], ...]` (only the keys are read)
 //! `polygons`   `[[[key, ...], ...], ...]` per face            `law`      0 planar polygons, 1 quad strips, 2 anything else
@@ -119,7 +120,26 @@ pub fn clip_geometry_seam(args: &[Value], ctx: &mut ExactCtx<'_>, extras: &mut V
     let (fans, flows) = (flags_of(&args[6], "fans")?, flags_of(&args[7], "flows")?);
     let by_faces = flag_of(&args[8], "by_faces")?;
     let inert = inert_pairs_of(&args[9])?;
-    let input = ClipInput { points: &points, cycles: &cycles, polygons: &polygons, law, seam: &seam, fans: fans.as_deref(), flows: flows.as_deref(), by_faces, inert: &inert };
+    // the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1): absent or None is the reference
+    let chord_square = match args.get(10) {
+        None | Some(Value::None) => crate::cut::chord_budget_square(),
+        Some(found) => {
+            let chord = crate::seam::rat_of(found, "the chord budget")?;
+            chord.mul(&chord)
+        }
+    };
+    let input = ClipInput {
+        points: &points,
+        cycles: &cycles,
+        polygons: &polygons,
+        law,
+        seam: &seam,
+        fans: fans.as_deref(),
+        flows: flows.as_deref(),
+        by_faces,
+        inert: &inert,
+        chord_square,
+    };
     let started = std::time::Instant::now();
     let ClipRun { result, writes } = if SEAM_WARM_ON.load(Ordering::Relaxed) {
         SEAM_WARM.with(|warm| clip_geometry(ctx, &mut warm.borrow_mut(), &plane, &input))

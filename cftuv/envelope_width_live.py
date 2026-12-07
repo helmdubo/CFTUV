@@ -851,6 +851,7 @@ def _begin(controller, request):
                     density_backend=density_backend,
                     lean=lean,
                     skipped=None if plan is None else plan.served,
+                    decal_offset=offset,  # CHORD_BUDGET_FROM_OFFSET_V1: бюджет хорды - от смещения меша цели (ключ образца его уже несёт)
                 )
             except ProductionCancelled as exc:
                 raise PreviewCancelled(str(exc)) from exc

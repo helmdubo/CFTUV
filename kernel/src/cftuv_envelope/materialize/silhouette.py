@@ -174,6 +174,15 @@ class SilhouetteInputV1:
     uv_numerators: dict | None = None
     #: Только выборка UV на УЖЕ зафиксированном физическом силуэте DIRECT: геометрия не меняется.
     freeze_geometry: bool = False
+    #: Допуск глубины хорды запроса (`clip_cells.chord_budget`, CHORD_BUDGET_FROM_OFFSET_V1); `None` — опорный `CHORD_BUDGET` (читается живым).
+    chord_budget: Fraction | None = None
+
+
+def chord_of(source) -> Fraction:
+    """Допуск глубины хорды прохода: у входа с допуском запроса — его, иначе опорный `CHORD_BUDGET` (читается живым)."""
+
+    found = getattr(source, "chord_budget", None)
+    return CHORD_BUDGET if found is None else found
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,7 +476,7 @@ class _Mesh:
             return
         union = self._union(one, two, first, second)
         depth = self._merge_depth(one, two, union)
-        if depth is None or not _within(depth, CHORD_BUDGET):
+        if depth is None or not _within(depth, chord_of(self.source)):
             self.tally[KEPT_CHORD] += 1
             return
         cert = self._affine_union(one, two)
@@ -668,7 +677,7 @@ class _Mesh:
         low, high = sorted((before, after))  # концы по ключам: те же числа, что у проверки (обход ребра на округление не влияет)
         start, end = self.xyz(low), self.xyz(high)
         worst = max(_along(start, end, self.xyz(item))[1] for item in run)
-        if not _within(worst, CHORD_BUDGET):
+        if not _within(worst, chord_of(self.source)):
             self.tally[PLAN_KEPT_CHORD if planned else KEPT_CHORD] += 1
             return False
         slide = self._slide(incident[key], low, high, run)
@@ -972,7 +981,7 @@ def _verify_runs(source, result) -> list:
             worst_chord = max(worst_chord, _along(start, end, mesh.xyz(item))[1])
     if sorted(covered) != sorted(result.dissolved):
         found.append("RUNS_DO_NOT_COVER_THE_DISSOLVED_VERTICES")
-    if _nanometres(worst_chord) > recorded.get(MAX_CHORD_NM, 0) or not _within(worst_chord, CHORD_BUDGET):
+    if _nanometres(worst_chord) > recorded.get(MAX_CHORD_NM, 0) or not _within(worst_chord, chord_of(source)):
         found.append("CHORD_DEPTH_BEYOND_RECORDED_MAXIMUM")
     if _milli_alpha(worst_slide) > recorded.get(MAX_UV_SLIDE_MILLI_ALPHA, 0) or not _within(worst_slide, source.uv_slide):
         found.append("UV_SLIDE_BEYOND_RECORDED_MAXIMUM")

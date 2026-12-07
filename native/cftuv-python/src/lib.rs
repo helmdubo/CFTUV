@@ -22,6 +22,7 @@ mod saved_skeleton;
 mod effective_alpha;
 mod event_table;
 mod embedding;
+mod identity_cache;
 mod frame;
 mod content_key;
 mod graph_facts;
@@ -306,7 +307,7 @@ impl Session {
 
     /// `clip.clip_geometry` whole (see `clip.rs`): `(result or None, status, detail, sign-counter deltas, budget articles after,
     /// changed-tables bits, (plane, arguments, compute, result, memory log) nanoseconds)`. `triangles` is `plane.triangles`, `law` the code of
-    /// the topology law (0 planar polygons, 1 quad strips, 2 any other), `inert` the chain station plan's pairs of faces (a frozenset of frozensets of names), `sync` the memory sync
+    /// the topology law (0 planar polygons, 1 quad strips, 2 any other), `inert` the chain station plan's pairs of faces (a frozenset of frozensets of names), `chord` the request's chord budget `(numerator, denominator)` or `None` for the reference (CHORD_BUDGET_FROM_OFFSET_V1), `sync` the memory sync
     /// in the wire format (`None`: unchanged), `budget` `(cap, six articles)` or `None`, `normals` the plane's
     /// `_normal_by_position`, `tables` the real memory tables `(registry list, registry set, factorizations, squarefree splits,
     /// supports)` the memory log of the call is replayed on, in place. Any error resets the session, as `run` does, and so does a status that is a refusal of the port (`refusal.rs`): then nothing of the call is applied to `tables` or `normals`.
@@ -324,13 +325,14 @@ impl Session {
         flows: &Bound<'py, PyAny>,
         by_faces: bool,
         inert: &Bound<'py, PyAny>,
+        chord: Option<&Bound<'py, PyAny>>,
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         normals: Option<&Bound<'py, pyo3::types::PyDict>>,
         tables: memlog::Tables<'py>,
     ) -> PyResult<clip::Answer<'py>> {
         let forced = self.forced.take();
-        let outcome = self.clip.clip_geometry(py, &mut self.inner, triangles, points, cycles, polygons, law, seam, fans, flows, by_faces, inert, sync, budget, normals, &tables, forced);
+        let outcome = self.clip.clip_geometry(py, &mut self.inner, triangles, points, cycles, polygons, law, seam, fans, flows, by_faces, inert, chord, sync, budget, normals, &tables, forced);
         // an error, or an answer that is a refusal of the port: nothing of the call reached the host, and the mirror holds what the call did to it
         if outcome.as_ref().map_or(true, |answer| refusal::is_native_only(answer.1)) {
             self.reset_memory();
@@ -838,13 +840,14 @@ impl Session {
         attempts: u32,
         cut: &Bound<'py, PyAny>,
         facts_after: &Bound<'py, PyAny>,
+        chord: Option<&Bound<'py, PyAny>>,
         sync: Option<&[u8]>,
         tables: memlog::Tables<'py>,
     ) -> PyResult<certificate::Answer<'py>> {
         let forced = self.forced.take();
         let args = certificate::SideArgs {
             triangles, points_before, cycles, facts_before, key_slope, fact_slope, frame_faces, regions, fans, flows, polygons, law, by_faces, inert, table, lattice_alpha, scale, step,
-            attempts, cut, facts_after,
+            attempts, cut, facts_after, chord,
         };
         let outcome = certificate::side_slopes(py, &mut self.inner, &mut self.clip, &mut self.w1, &args, sync, &tables, forced);
         if outcome.as_ref().map_or(true, |answer| answer.0 == certificate::STATUS_DECLINED) {
@@ -879,8 +882,8 @@ impl Session {
     ) -> PyResult<certificate::CoreAnswer<'py>> {
         let forced = self.forced.take();
         let items: Option<Vec<Bound<'py, PyAny>>> = match &side {
-            Some(tuple) if tuple.len() == 20 => Some(tuple.iter().collect()),
-            Some(_) => return Err(PyValueError::new_err("certificate_core: `side` is the 20 arguments of the side cuts")),
+            Some(tuple) if tuple.len() == 20 || tuple.len() == 21 => Some(tuple.iter().collect()),
+            Some(_) => return Err(PyValueError::new_err("certificate_core: `side` is the 20 arguments of the side cuts and the optional chord budget")),
             None => None,
         };
         let side_args = match &items {
@@ -906,6 +909,7 @@ impl Session {
                 attempts: item[17].extract::<u32>()?,
                 cut: &item[18],
                 facts_after: &item[19],
+                chord: item.get(20),
             }),
             None => None,
         };
@@ -1088,6 +1092,19 @@ impl Session {
     /// Tables the W1 side keeps converted.
     fn w1_cache(&self) -> usize {
         self.w1.cache_size()
+    }
+
+    /// `(hits, conversions, evictions, kept, limit)` of the identity caches of the session, in this order: coverage partitions, coverage store records, W1 tables, clip planes
+    /// (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`; counted over the life of the session).
+    fn identity_cache_stats(&self) -> Vec<(u64, u64, u64, usize, usize)> {
+        let [partitions, records] = self.coverage.identity_stats();
+        vec![partitions, records, self.w1.identity_stats(), self.clip.identity_stats()]
+    }
+
+    /// How many W1 tables stay converted: one per preparation the process holds, so the host sizes it by the preparations its worker store holds
+    /// (CACHE_LIMITS_BY_SCENE_V1). A cache has no answer to change; tables over a lowered limit go now, least recently used first.
+    fn set_w1_table_limit(&mut self, limit: usize) {
+        self.w1.set_table_limit(limit);
     }
 
     /// Drops every converted table of the W1 side.

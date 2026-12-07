@@ -122,6 +122,7 @@ __all__ = (
     "coverage_at",
     "default_mirror",
     "reset_exact_memory",
+    "set_w1_table_limit",
     "density_compute",
     "density_compute_candidate",
     "density_compute_with_memo",
@@ -442,9 +443,10 @@ def native_status() -> dict:
     return found
 
 
-def chain_station_plans(snapshot, patch_domain_id):
-    """`CHAIN_STATION_PLAN_V1`: the frozenset of `ChainStationPlanV1` the Python law answers, or `NativePortUnsupported` naming why the port declined (see `chain_station_op.py`)."""
-    return chain_station_op.chain_station_plans(_core, snapshot, patch_domain_id)
+def chain_station_plans(snapshot, patch_domain_id, budget=None):
+    """`CHAIN_STATION_PLAN_V1`: the frozenset of `ChainStationPlanV1` the Python law answers, or `NativePortUnsupported` naming why the port declined (see `chain_station_op.py`).
+    `budget` - the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1); `None` - the reference."""
+    return chain_station_op.chain_station_plans(_core, snapshot, patch_domain_id, budget)
 
 
 def warm_chain_station() -> bool:
@@ -523,6 +525,14 @@ def default_mirror() -> cost.CostMirror:
         return _DEFAULT[0]
 
 
+def set_w1_table_limit(limit: int) -> None:
+    """How many W1 tables (`materialize_w1.rs`, one per preparation) the process-wide session keeps converted (CACHE_LIMITS_BY_SCENE_V1): the host sizes it by
+    the preparations its worker store holds. A cache has no answer to change: the limit moves only the time of converting a table again."""
+
+    with cost.NATIVE_LOCK:
+        default_mirror()._session.set_w1_table_limit(int(limit))
+
+
 def reset_exact_memory() -> None:
     """The session half of `exact_sqrt_sum.reset_factorization_memory()`, called right after it (EXACT_MEMORY_RESET_TOGETHER_V1): the process-wide mirror forgets
     its four tables, its product cache and its view of the host's tables, as the host has just emptied them, so the next call syncs only what the host wrote since
@@ -554,13 +564,13 @@ def coverage_serial() -> int:
     return default_mirror().coverage_serial()
 
 
-def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset()):
+def clip_geometry(plane, budget, *, points, cycles, polygons, law, seam, fans, flows, by_faces, inert=frozenset(), chord=None):
     """`materialize.clip.clip_geometry(plane, budget, ...)`, native and whole (see `CostMirror.clip_geometry`).
 
     A refusal of the port (`NATIVE_REFUSALS`) leaves every Python-visible state exactly as before the call; an exception of the oracle leaves its partial effects.
     """
 
-    return default_mirror().clip_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert)
+    return default_mirror().clip_geometry(plane, budget, points=points, cycles=cycles, polygons=polygons, law=law, seam=seam, fans=fans, flows=flows, by_faces=by_faces, inert=inert, chord=chord)
 
 
 def build_skeleton(polygon, *, split_search=None, work_budget=None, dense_hydration=False):

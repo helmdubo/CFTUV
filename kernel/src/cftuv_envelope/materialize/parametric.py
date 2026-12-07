@@ -729,6 +729,7 @@ def _side_cut(inputs, delta: Fraction, key_slope, fact_slope):
         tally=Counter(),
         inert=inputs.inert,
         use_memo=False,
+        chord=inputs.chord,
     )
     return clipped, facts
 
@@ -837,17 +838,19 @@ class ParametricInputsV1:
     uv_forms: dict | None = None
     #: Числители UV вершин источника - станции цепи, а не карта положения (`uv_straighten`): сдвинутая резкой вершина `src:` не двигает их фазу.
     uv_anchored: bool = False
+    #: Допуск глубины хорды запроса (CHORD_BUDGET_FROM_OFFSET_V1): боковые резки режут под ним; `None` - опорный.
+    chord: Fraction | None = None
 
 
 def capture_inputs(stage, points, facts, scalars, cut, lifted_names, *, uv_numerators=None, uv_forms=None, uv_anchored=False) -> ParametricInputsV1:
     """`ParametricInputsV1` из объектов сборки (`domain._assemble`): ссылки, ничего не считается.
 
     `stage` - `(подъём, слитые грани, контуры до резки, многоугольники до резки, раскладка, таблица станций, перекладины)`; `points`, `facts` - `(до резки, после)`;
-    `scalars` - `(alpha метры, alpha решётки, закон топологии, резка по граням, инертные пары)`.
+    `scalars` - `(alpha метры, alpha решётки, закон топологии, резка по граням, инертные пары[, допуск хорды запроса])`.
     """
 
     plane, frame_faces, cycles, polygons, layout, table, rungs = stage
-    alpha, lattice_alpha, law, by_faces, inert = scalars
+    alpha, lattice_alpha, law, by_faces, inert, *rest = scalars
     return ParametricInputsV1(
         plane=plane,
         frame_faces=frame_faces,
@@ -871,6 +874,7 @@ def capture_inputs(stage, points, facts, scalars, cut, lifted_names, *, uv_numer
         uv_numerators=uv_numerators,
         uv_forms=uv_forms,
         uv_anchored=uv_anchored,
+        chord=rest[0] if rest else None,
     )
 
 

@@ -63,7 +63,7 @@ from hashlib import sha256
 from typing import NamedTuple
 
 from .. import backend
-from .._chain_station import free_vertices, inert_face_pairs
+from .._chain_station import chain_station_plans, free_vertices, inert_face_pairs
 from ..canonical import sealed_geometry_batch
 from ..codec import canonical_json_bytes
 from ..contracts.geometry_batch import (
@@ -88,14 +88,15 @@ from .assemble import Layout, assemble_batch, lift_vertices, settle_topology
 from .batch_readers import batch_readers
 from .chord_station import station_chord_vertices
 from .clip import cut_domain, piece_triangles
+from .clip_cells import CLIP_DIAGONAL_CHORD_BUDGET, chord_budget
 from .coalesce import FaceMatchV1, MergeStatsV1
 from .coalesce import match_region_faces, merge_same_chain_faces, region_contours
 from .frames import MaterializationRefusal, resolve_frame
 from .interval import alpha_interval, coverage_interval
 from .lift import plane_lift_of
 from .mesh import RUNG_CHORD_STATIONS, RUNG_STATIONS_CONSUMED_PIECE, RUNG_STATIONS_FROM_CHAIN_VERTEX, canonical_triangles, exact_mesh
-from .memo import memo_of
-from .offset_normal import OFFSET_NORMAL_LAW, offset_normals_digest
+from .memo import memo_enabled, memo_of
+from .offset_normal import OFFSET_NORMAL_LAW, OFFSET_REFERENCE_METRES, offset_normals_digest
 from .parametric import capture_inputs, certificate_of
 from .lift_surface import surface_lift_of
 from .silhouette import SilhouetteInputV1, apply_silhouette
@@ -121,6 +122,66 @@ from .uv_straighten import map_straight_uv
 from .uv_uniform import UniformUvRefusal, build_uniform_plan, map_uniform_uv, plan_from_context
 
 MATERIALIZER_CONTRACT = "cftuv.envelope.materializer.v1"
+
+#: CHORD_BUDGET_FROM_OFFSET_V1: допуск глубины хорды запроса (нанометры) и число планов станций цепей, посчитанных под ним (только у закона
+#: силуэта - остальные законы планов не читают); только у запроса, чей допуск не опорный (у опорного счётчиков нет, и ответ побитово прежний).
+#: Взяты ли планы из памяти подготовки, говорит метка `MaterializationV1.station_memo`, а не счётчик: счётчик - ответ, память - история процесса.
+CHORD_BUDGET_NM = "MATERIALIZE_CHORD_BUDGET_NM"
+STATION_PLANS_AT_REQUEST_BUDGET = "MATERIALIZE_STATION_PLANS_AT_REQUEST_BUDGET"
+
+
+def _request_chord(request) -> Fraction:
+    """Допуск глубины хорды запроса (`clip_cells.chord_budget(decal_offset)`); опорный - тот же объект `CLIP_DIAGONAL_CHORD_BUDGET`."""
+
+    return chord_budget(getattr(request, "decal_offset", None))
+
+
+def _is_reference_chord(chord) -> bool:
+    return chord == CLIP_DIAGONAL_CHORD_BUDGET
+
+
+def _station_plans(prepared, chord) -> frozenset:
+    """Планы станций цепей домена под допуском `chord`: опорный - планы компиляции (подготовка их уже несёт), иной - пересчёт на снапшоте
+    подготовки, один раз на подготовку и допуск (`memo`, ключ `("station_plans", допуск)`; память ограничена числом записей подготовки).
+
+    Планы читает только материализация (`_inert_pairs`, `_silhouette_input`): покрытие, тик и подготовка их не читают, поэтому смещение
+    запроса - поле выходной политики (`admit.OUTPUT_POLICY_FIELDS`), и подготовка у смещений общая.
+    """
+
+    if _is_reference_chord(chord):
+        return prepared.compilation.chain_station_plans
+    snapshot, domain_id = prepared.context.snapshot, prepared.compilation.plan_key.patch_domain_id
+
+    def compute():
+        return backend.chain_station_compute(snapshot, domain_id, chain_station_plans, budget=chord)
+
+    memo = memo_of(prepared)
+    return compute() if memo is None else memo.remembered(("station_plans", chord), compute, replaceable=True)
+
+
+def _station_memo(prepared, request, silhouette: bool) -> str:
+    """Метка запуска `MaterializationV1.station_memo`: `HIT` - планы станций под допуском запроса уже в памяти подготовки, `MISS` - эта
+    материализация их посчитает, `OFF` - памяти нет; пусто - планы под допуском запроса не читаются (опорный допуск либо закон не силуэта)."""
+
+    chord = _request_chord(request)
+    if not silhouette or _is_reference_chord(chord):
+        return ""
+    memo = memo_of(prepared)
+    if memo is None or not memo_enabled():
+        return "OFF"
+    return "MISS" if memo.fetch(("station_plans", chord)) is None else "HIT"
+
+
+def _chord_counters(prepared, chord, silhouette: bool) -> tuple:
+    """Счётчики допуска запроса (`CHORD_BUDGET_NM`, у закона силуэта и `STATION_PLANS_AT_REQUEST_BUDGET`); у опорного допуска пусто.
+
+    Планы читает только закон силуэта (`_inert_pairs`, `_silhouette_input`), и к счётчикам они уже в памяти; у остальных законов счётчик планов не
+    пишется, чтобы счёт не заказывал пересчёт, который ответу не нужен."""
+
+    if _is_reference_chord(chord):
+        return ()
+    nanometres = (CHORD_BUDGET_NM, int(-((-chord * 10**9) // 1)))
+    return (nanometres, (STATION_PLANS_AT_REQUEST_BUDGET, len(_station_plans(prepared, chord)))) if silhouette else (nanometres,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +212,8 @@ class MaterializationV1:
     #: Как получена резка домена (`clip_memo.HIT/MISS/OFF/BYPASS`; пусто — резки нет): метка запуска, как секунды, а не
     #: ответ, поэтому в сравнение не входит и в счётчики ответа не пишется.
     clip_memo: str = field(default="", compare=False)
+    #: Как получены планы станций под допуском запроса (`_station_memo`: `HIT/MISS/OFF`; пусто - не читались): метка запуска, как `clip_memo`.
+    station_memo: str = field(default="", compare=False)
     #: Материализация шла с `digests=False`: `batch.semantic_digest` — `PENDING_SEMANTIC_DIGEST`, `content_digest` пуст у
     #: материализованного домена. Дайджесты — чистые функции батча: `finalize_digests` считает их те же, что eager-путь.
     digests_deferred: bool = False
@@ -706,10 +769,14 @@ def _on_exact_plane(admission) -> bool:
     return not admission.lift_law.onto_surface
 
 
-def _lift_of(prepared, admission, scale, budget):
-    """Подъём домена по ДЕЙСТВУЮЩЕМУ закону укладки (`admission.lift_law`)."""
+def _lift_of(prepared, admission, scale, budget, offset=None):
+    """Подъём домена по ДЕЙСТВУЮЩЕМУ закону укладки (`admission.lift_law`); `offset` - смещение запроса (метры, точная дробь; `None` - опорное),
+    на котором судится глубина противостояния нормалей смещения (`offset_normal`)."""
 
     context = prepared.context
+    # Противостояние нормалей судится на min(смещение запроса, опорное): ниже опорного - на настоящем, выше - как прежде на опорном, и
+    # смещение крупнее опорного не отказывает доменов, которые опорное допускало (тогда и запись памяти - опорная).
+    offset = None if offset is None or offset >= OFFSET_REFERENCE_METRES else offset
     if not _on_exact_plane(admission):
         memo = memo_of(prepared)
 
@@ -719,10 +786,13 @@ def _lift_of(prepared, admission, scale, budget):
                 context.snapshot,
                 prepared.compilation.owner_patch_id,
                 scale,
+                *(() if offset is None else (offset,)),
             )
 
-        # Подъём домена - значение подготовки и масштаба (alpha в него не входит), без цены бюджета: память отдаёт то же.
-        lift = compute() if memo is None else memo.remembered(("surface_lift", scale), compute)
+        # Подъём домена - значение подготовки и масштаба (alpha в него не входит), без цены бюджета: память отдаёт то же. Смещение запроса,
+        # отличное от опорного, - в ключе (CHORD_BUDGET_FROM_OFFSET_V1); у опорного ключ прежний.
+        key = ("surface_lift", scale) if offset is None else ("surface_lift", scale, offset)
+        lift = compute() if memo is None else memo.remembered(key, compute, replaceable=offset is not None)
         return lift.bind(budget)
     return plane_lift_of(context.frame, scale)
 
@@ -799,22 +869,23 @@ def _sourced(plane, positions, triangles, host_positions, step, polygons, points
     return final, sourced, faces_after
 
 
-def _inert_pairs(prepared, silhouette: bool, admission) -> frozenset:
-    """Пары граней источника, по рёбрам которых резка не режет: план станций цепей (`CHAIN_STATION_PLAN_V1`), закон `SILHOUETTE_TOPOLOGY_V1`.
+def _inert_pairs(prepared, silhouette: bool, admission, chord=CLIP_DIAGONAL_CHORD_BUDGET) -> frozenset:
+    """Пары граней источника, по рёбрам которых резка не режет: план станций цепей (`CHAIN_STATION_PLAN_V1`) под допуском запроса, закон
+    `SILHOUETTE_TOPOLOGY_V1`.
 
     Только у резки по граням под законом силуэта: остальные законы план не читают (их ответы побитово прежние).
     """
 
     if silhouette and _is_clipped(admission) and admission.lift_law.clips_by_faces:
-        return inert_face_pairs(prepared.compilation.chain_station_plans)
+        return inert_face_pairs(_station_plans(prepared, chord))
     return frozenset()
 
 
-def _cut(plane, budget, admission, stage, tally, inert=frozenset()):
+def _cut(plane, budget, admission, stage, tally, inert=frozenset(), chord=None):
     """Резка домена (закон `SOURCE_TRIANGLES_CLIPPED_V1`): `ClippedV1` либо `None`, если укладка без резки.
 
     `stage` — `(слитые грани, контуры, точки, многоугольники, факты, раскладка, таблица, alpha решётки, закон)`;
-    `inert` — пары граней плана станций цепей (`_inert_pairs`).
+    `inert` — пары граней плана станций цепей (`_inert_pairs`); `chord` — допуск глубины хорды запроса (`None` - опорный).
     """
 
     frame_faces, cycles, points, polygons, facts, layout, table, lattice_alpha, law = stage
@@ -835,6 +906,7 @@ def _cut(plane, budget, admission, stage, tally, inert=frozenset()):
         by_faces=admission.lift_law.clips_by_faces,
         tally=tally,
         inert=inert,
+        chord=chord,
     )
 
 
@@ -857,8 +929,11 @@ def _silhouette_input(request, prepared, mesh, frame, reverse, uv_numerators=Non
     """Вход прохода силуэта (`_shaped`): сетка, кадр, сдвиг UV запроса, направление колец и `FREE`-вершины плана станций цепей."""
 
     slide = request.silhouette_uv_slide
-    free = frozenset(f"src:{vertex}" for vertex in free_vertices(prepared.compilation.chain_station_plans))
-    return SilhouetteInputV1(*mesh, *frame, Fraction(slide.numerator, slide.denominator), reverse, free, uv_numerators)
+    chord = _request_chord(request)
+    free = frozenset(f"src:{vertex}" for vertex in free_vertices(_station_plans(prepared, chord)))
+    return SilhouetteInputV1(
+        *mesh, *frame, Fraction(slide.numerator, slide.denominator), reverse, free, uv_numerators, chord_budget=None if _is_reference_chord(chord) else chord
+    )
 
 
 def _uniform_plan(prepared, table, budget, request, uv_context):
@@ -898,10 +973,12 @@ def _uniform_shaped(shaped, budget, request, frame, reverse, uv_values):
     if shaped is None or uv_values is None:
         return shaped
     slide = request.silhouette_uv_slide
+    chord = _request_chord(request)
     sampled = backend.silhouette_compute(
         apply_silhouette,
         SilhouetteInputV1(shaped.polygons, shaped.cycles, shaped.vertex_cycles, shaped.positions, *frame,
-                          Fraction(slide.numerator, slide.denominator), reverse, uv_numerators=uv_values, freeze_geometry=True),
+                          Fraction(slide.numerator, slide.denominator), reverse, uv_numerators=uv_values, freeze_geometry=True,
+                          chord_budget=None if _is_reference_chord(chord) else chord),
         budget,
     )
     continuous = "MATERIALIZE_SILHOUETTE_CONTINUOUS_INTERFACE_EDGES"
@@ -948,10 +1025,13 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
     )
     cycles, points, facts, polygons, tally, rungs = exact.cycles, exact.points, exact.facts, exact.polygons, exact.tally, exact.rungs
     source_loci = {slot: points[slot[1]] for slot, pair in facts.items() if slot[1].startswith("src:") and pair[1].is_zero} if request.uv_policy_id == UV_UNIFORM_TRIM_FAN_V1 else None
-    plane = _lift_of(prepared, admission, table.scale, budget)
-    inert = _inert_pairs(prepared, silhouette, admission)
+    chord = _request_chord(request)
+    reference = _is_reference_chord(chord)
+    offset = None if reference else Fraction(request.decal_offset.numerator, request.decal_offset.denominator)
+    plane =_lift_of(prepared, admission, table.scale, budget, offset)
+    inert = _inert_pairs(prepared, silhouette, admission, chord)
     points_before, facts_before, cut_polygons = (points, dict(facts), polygons) if capture else (None, None, None)
-    cut = _cut(plane, budget, admission, (frame_faces, cycles, points, polygons, facts, layout, table, lattice_alpha, law), tally, inert)
+    cut = _cut(plane, budget, admission, (frame_faces, cycles, points, polygons, facts, layout, table, lattice_alpha, law), tally, inert, None if reference else chord)
     if clipped:
         clock.lap("CLIP")
     positions, names = _lifted(plane, points, cut)
@@ -979,7 +1059,7 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
         lines, source_loci, diagnostics,
     )
     inputs = (
-        capture_inputs((plane, frame_faces, cycles, cut_polygons, layout, table, rungs), (points_before, points), (facts_before, facts), (coverage.alpha, lattice_alpha, law, admission.lift_law.clips_by_faces, inert), cut, lifted_names,
+        capture_inputs((plane, frame_faces, cycles, cut_polygons, layout, table, rungs), (points_before, points), (facts_before, facts), (coverage.alpha, lattice_alpha, law, admission.lift_law.clips_by_faces, inert, None if reference else chord), cut, lifted_names,
                        uv_numerators=uv_values, uv_forms=uv_forms, uv_anchored=request.uv_policy_id == UV_DIRECT_STRIP_V1)
         if capture
         else None
@@ -987,7 +1067,7 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
     return (
         batch,
         frame_faces,
-        _lift_counters(plane, sourced, faces_after, cut, tally, shaped_counters + straight_counters),
+        _lift_counters(plane, sourced, faces_after, cut, tally, shaped_counters + straight_counters + _chord_counters(prepared, chord, silhouette)),
         plane,
         topology,
         "" if cut is None else cut.memo,
@@ -1379,6 +1459,7 @@ def _materialize_domain(
         if work_budget is not None
         else exact_work_budget(stage="MATERIALIZE", domain_id=domain_id)
     )
+    station_memo = _station_memo(prepared, request, silhouette)
     try:
         built = _build(prepared, coverage, request, admission, budget, clock, law, silhouette, certify and parametric is not None, uv_context)
     except UniformUvRefusal as refusal:
@@ -1466,6 +1547,7 @@ def _materialize_domain(
         offset_normal_law=OFFSET_NORMAL_LAW if offset_normals else "",
         offset_normals_digest=offset_normals_digest(offset_normals),
         clip_memo=built.clip_memo,
+        station_memo=station_memo,
         digests_deferred=not digests,
         interval=interval,
         structure=structure,

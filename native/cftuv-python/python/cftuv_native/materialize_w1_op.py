@@ -624,7 +624,7 @@ def certificate_side_slopes(mirror, inputs, step, key_slope, fact_slope):
         status, detail, point_slopes, fact_slopes, counts, bits, native, attempts = mirror._session.certificate_side_slopes(
             inputs.plane.triangles, inputs.points_before, inputs.cycles, inputs.facts_before, key_slope, fact_slope, frame_faces, regions, fans, flows, inputs.polygons, code,
             bool(inputs.by_faces), inputs.inert, inputs.table, inputs.lattice_alpha, inputs.scale, step, parametric._STEP_ATTEMPTS, inputs.cut, inputs.facts_after,
-            None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), real,
+            cost.chord_pair(getattr(inputs, "chord", None)), None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), real,
         )
     except BaseException:
         mirror.invalidate()
@@ -686,7 +686,7 @@ def certificate_core(mirror, inputs, batch, interval, request, key_slope, fact_s
             inputs.points_before, inputs.cycles, inputs.facts_before, key_slope, fact_slope, frame_faces, [layout.region_of(item) for item in frame_faces],
             [item.is_fan for item in frame_faces], [getattr(item, "flow_key", None) is not None for item in frame_faces], inputs.polygons,
             0 if law is laws.PLANAR_POLYGONS_V1 else 1 if law is laws.QUAD_STRIPS_V1 else 2, bool(inputs.by_faces), inputs.inert, inputs.table, inputs.lattice_alpha, scale,
-            step, parametric._STEP_ATTEMPTS, inputs.cut, inputs.facts_after,
+            step, parametric._STEP_ATTEMPTS, inputs.cut, inputs.facts_after, cost.chord_pair(getattr(inputs, "chord", None)),
         )
     reach = _reach(request, key_slope, scale)
     window = (float(interval.low), float("inf") if interval.high is None else float(interval.high))

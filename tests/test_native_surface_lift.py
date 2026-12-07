@@ -2,7 +2,8 @@
 certificate reads (`parametric._surface_vertex_facts_of`) in Rust (`cftuv_clip::surface`), against the oracle.
 
 The lift: the same positions, triangle names and offset normals in the same order, the same counters in `plane._tally`, the same writes into `plane._normal_by_position`, the
-same articles of the plane's budget and the same `SIGN_COUNTS`; a point in no triangle (the continuation `_nearest`) is declined with nothing applied, and the oracle answers.
+same articles of the plane's budget and the same `SIGN_COUNTS`; a point in no triangle is continued by `_nearest` as the oracle continues it (CHORD_BUDGET_FROM_OFFSET_V1), and
+a point beyond every continuation is declined with nothing applied, and the oracle answers.
 The facts: the same list. The whole: a developable domain materialized and certified under the W1 stage NATIVE and PYTHON gives the same answer and the same certificate.
 """
 
@@ -203,6 +204,48 @@ def test_a_point_in_no_triangle_is_declined_with_nothing_applied(approved):
     with pytest.raises(Exception) as raised:
         lift_vertices(far, _fresh(lift))
     assert "SURFACE_LIFT_POINT_OUTSIDE_PROJECTED_TRIANGULATION" in str(raised.value)
+
+
+@needs_native
+def test_a_point_just_outside_the_triangulation_is_continued_as_the_oracle_continues_it(approved):
+    """CHORD_BUDGET_FROM_OFFSET_V1: `_nearest` is ported. Points a cell or so outside the corners of the source triangles: those the oracle
+    continues (`EXTRAPOLATED`, with `AMBIGUOUS` / `EXACT_TIES` and `_max_outside`) the port answers with the same lifts and the same state."""
+
+    from cftuv_envelope import exact_sqrt_sum
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+    from cftuv_envelope.materialize import lift_surface
+    from cftuv_envelope.materialize.assemble import lift_vertices
+
+    continued = ambiguous = 0
+    for lift, _ in _captured_lifts()[:3]:
+        corners = sorted({corner for triangle in lift.triangles for corner in triangle.chart})
+        offsets = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+        points = {}
+        for corner in corners:
+            for dx, dy in offsets:
+                point = (SqrtSumV1.rational(corner[0] + dx), SqrtSumV1.rational(corner[1] + dy))
+                probe = _fresh(lift)
+                try:
+                    lift_vertices({"p": point}, probe)
+                except Exception:  # noqa: BLE001 - beyond every continuation: the oracle's refusal, covered above
+                    continue
+                if probe._tally[lift_surface.EXTRAPOLATED]:
+                    points[f"p{len(points)}"] = point
+                    ambiguous += probe._tally[lift_surface.AMBIGUOUS]
+        continued += len(points)
+        if not points:
+            continue
+        oracle_plane, port_plane = _fresh(lift), _fresh(lift)
+        before = dict(exact_sqrt_sum.SIGN_COUNTS)
+        expected = lift_vertices(points, oracle_plane)
+        middle = dict(exact_sqrt_sum.SIGN_COUNTS)
+        found = cftuv_native.lift_vertices(points, port_plane)
+        after = dict(exact_sqrt_sum.SIGN_COUNTS)
+        assert list(found[0].items()) == list(expected[0].items())
+        assert list(found[1].items()) == list(expected[1].items())
+        assert _state(port_plane) == _state(oracle_plane) and port_plane._max_outside > 0
+        assert {key: middle.get(key, 0) - before.get(key, 0) for key in middle} == {key: after.get(key, 0) - middle.get(key, 0) for key in after}
+    assert continued >= 3 and ambiguous >= 1, (continued, ambiguous)
 
 
 @needs_native

@@ -58,6 +58,7 @@ use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 
 use crate::coverage::exact_status;
+use crate::identity_cache::Tally;
 use crate::memlog::{apply_log, insort, Tables};
 use crate::pyobj::{alloc, int_from_ibig, int_from_ubig, note_attr_build, rat_from_number, refuse, set_slot, sqrt_sum_from_py, sqrt_sum_to_py, Pool, Raw, SlotMode};
 use crate::refusal::{is_native_only, Forced};
@@ -123,6 +124,8 @@ struct PreparedPlane {
 pub struct Host {
     classes: Option<Classes>,
     planes: Vec<PreparedPlane>,
+    /// The limit and the counters of the converted planes (CACHE_LIMITS_BY_SCENE_V1, `identity_cache.rs`).
+    tally: Tally,
     clock: u64,
     /// The cross-call cache (`cftuv_clip::warm`): exact results kept for the next call of the session.
     warm: Warm,
@@ -130,7 +133,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Host {
-        Host { classes: None, planes: Vec::new(), clock: 0, warm: Warm::new() }
+        Host { classes: None, planes: Vec::new(), tally: Tally::new(PLANE_LIMIT), clock: 0, warm: Warm::new() }
     }
 }
 
@@ -210,6 +213,18 @@ pub(crate) fn inert_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String
         }
     }
     Ok(pairs)
+}
+
+/// The square of the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1): `None` is the reference law, otherwise a
+/// `(numerator, denominator)` tuple of exact ints with a positive denominator (anything else is a named refusal).
+pub(crate) fn chord_square_of(chord: Option<&Bound<'_, PyAny>>) -> PyResult<Rat> {
+    match chord {
+        Some(found) if !found.is_none() => {
+            let (numerator, denominator) = crate::chain_station::rational(found)?;
+            Rat::new(&numerator * &numerator, &denominator * &denominator).map_err(|_| refuse("a chord budget with a positive denominator"))
+        }
+        _ => Ok(cftuv_clip::cut::chord_budget_square()),
+    }
 }
 
 fn arguments_of<'py>(
@@ -597,6 +612,11 @@ impl Host {
         self.planes.len()
     }
 
+    /// `(hits, conversions, evictions, kept, limit)` of the converted planes.
+    pub fn identity_stats(&self) -> (u64, u64, u64, usize, usize) {
+        self.tally.view(self.planes.len())
+    }
+
     pub fn forget(&mut self) {
         self.planes.clear();
         self.warm.clear();
@@ -635,14 +655,12 @@ impl Host {
         self.clock += 1;
         if let Some(index) = self.planes.iter().position(|entry| entry.id == id) {
             self.planes[index].stamp = self.clock;
+            self.tally.hits += 1;
             return Ok(index);
         }
         let entry = convert_plane(py, self.classes()?, triangles, id, self.clock)?;
-        if self.planes.len() >= PLANE_LIMIT {
-            if let Some(oldest) = self.planes.iter().enumerate().min_by_key(|(_, entry)| entry.stamp).map(|(index, _)| index) {
-                self.planes.swap_remove(oldest);
-            }
-        }
+        self.tally.converted += 1;
+        self.tally.make_room(&mut self.planes, 1, |entry| entry.stamp);
         self.planes.push(entry);
         Ok(self.planes.len() - 1)
     }
@@ -664,6 +682,7 @@ impl Host {
         flows: &Bound<'py, PyAny>,
         by_faces: bool,
         inert: &Bound<'py, PyAny>,
+        chord: Option<&Bound<'py, PyAny>>,
         sync: Option<&[u8]>,
         budget: Option<(Option<u64>, [u64; 6])>,
         normals: Option<&Bound<'py, PyDict>>,
@@ -674,6 +693,7 @@ impl Host {
         let index = self.prepare(py, triangles)?;
         let plane_ns = nanos(started);
         let began = Instant::now();
+        let chord_square = chord_square_of(chord)?;
         let mut arguments = arguments_of(&self.classes()?.pool, points, cycles, polygons, seam, fans, flows, inert)?;
         let law = match law {
             0 => Law::PlanarPolygons,
@@ -708,6 +728,7 @@ impl Host {
                 flows: arguments.flows.as_deref(),
                 by_faces,
                 inert: &arguments.inert,
+                chord_square: chord_square.clone(),
             };
             let mut ctx = ExactCtx { memory: &mut session.memory, budget: run.budget_mut(), counts: &mut counts, products: &mut session.products };
             let mut ran = clip_geometry(&mut ctx, warm, &prepared.plane, &input);
@@ -823,7 +844,7 @@ impl Host {
                     ClipError::Unsupported(text) => text.clone(),
                     other => format!("{other:?}"),
                 };
-                return Ok((None, STATUS_UNSUPPORTED, Some(PyTuple::new(py, [PyString::new(py, &detail)])?), [0; 4], [0; 5], given, 0));
+                return Ok((None, STATUS_UNSUPPORTED, Some(PyTuple::new(py, [PyString::new(py, &detail)])?), ([0; 7], None), [0; 5], given, 0));
             }
         };
         // new objects only, nothing of the host is written yet
@@ -863,7 +884,8 @@ impl Host {
         let changed = apply_log(py, &classes.pool, &classes.insort, tables, log)?;
         commit_normals(Some(normals), &written)?;
         let found = PyTuple::new(py, [positions.into_any(), sources.into_any()])?.into_any();
-        Ok((Some(found), 0, None, [tally.locations, tally.candidates, tally.predicates, tally.on_edge], counts.as_array(), articles, changed))
+        let gained = [tally.locations, tally.candidates, tally.predicates, tally.on_edge, tally.extrapolated, tally.ambiguous, tally.exact_ties];
+        Ok((Some(found), 0, None, (gained, tally.max_outside), counts.as_array(), articles, changed))
     }
 
     /// `parametric._surface_vertex_facts` for each `(triangle name, point, slope)` of `items` (SURFACE_LIFT_NATIVE_V1, `cftuv_clip::surface::vertex_facts`):
@@ -909,4 +931,4 @@ impl Host {
 }
 
 /// `(result or None, status, detail, counters (LOCATIONS, CANDIDATES, PREDICATES, ON_EDGE), sign counts, articles, changed tables)` of `surface_lift`.
-pub type SurfaceAnswer<'py> = (Option<Bound<'py, PyAny>>, u8, Option<Bound<'py, PyTuple>>, [u64; 4], [u64; 5], [u64; 6], u8);
+pub type SurfaceAnswer<'py> = (Option<Bound<'py, PyAny>>, u8, Option<Bound<'py, PyTuple>>, ([u64; 7], Option<f64>), [u64; 5], [u64; 6], u8);

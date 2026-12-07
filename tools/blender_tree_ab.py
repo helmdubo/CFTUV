@@ -1523,6 +1523,8 @@ def run_presses(args, report: dict, state: dict) -> None:
                 developable_stretch_budget=envelope_stretch_budget(args.stretch), silhouette_uv_slide=envelope_dissolve_uv_slide(settings.envelope_debug_dissolve_uv_tolerance),
                 workers=args.workers if args.workers >= 2 else 0, kernel_backend=kernel_backend_of(mesh_settings), **({"lean": True} if lean else {}),
                 **({"skipped": plan.served} if plan is not None and plan.incremental else {}),
+                # CHORD_BUDGET_FROM_OFFSET_V1: the press carries the panel's offset, as the operator does (a tree without the field ignores it)
+                **({"decal_offset": float(mesh_settings.offset)} if "decal_offset" in inspect.signature(export_module.run_production).parameters else {}),
             )
         seconds = time.perf_counter() - started
         counters = counters_delta(counters_before, process_counters()) if args.workers < 2 else None  # a pool worker keeps its own counters

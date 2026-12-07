@@ -34,7 +34,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from .envelope_chart_band import tightened_cap_of_facts
-from .envelope_content_key import result_slot  # noqa: F401 - переэкспорт: имя прежнее
+from .envelope_content_key import decal_offset_text, result_slot  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_content_store import ContentRelabelFailed, RelabelV1, carried_to_run
 from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
 from .envelope_host_labels import record_host_tokens
@@ -227,6 +227,7 @@ def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
         run.alpha_text,
         uv_policy_id=run.uv_policy_id,
         uv_context=run.uv_context,
+        decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         backend=run.backend,
         skeleton_backend=run.skeleton_backend,
@@ -350,7 +351,7 @@ def _register_content(run: _RunInputsV1, entry: _DomainEntryV1, request, result)
         return
     store = controller.content_store
     known = store.find(entry.content_key)
-    cap = lambda item: tightened_cap_of_facts(controller.preparation_facts(item))  # noqa: E731 - факты, а не разворот подготовки
+    cap = lambda item: tightened_cap_of_facts(controller.preparation_facts(item) or ())  # noqa: E731 - факты, а не разворот; без снапшота - карт нет
     if known is not None and cap(known.prepared) != cap(prepared):
         store.forget(entry.content_key)  # запись лежит на карте другой суженной досягаемости: новая подготовка её заменяет
     store.register_preparation(entry.content_key, prepared, result.labels)
@@ -425,6 +426,7 @@ def _produced_by_parent(run: _RunInputsV1, item: _DomainEntryV1) -> ProductionDo
         run.alpha_text,
         uv_policy_id=run.uv_policy_id,
         uv_context=run.uv_context,
+        decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         lean=lean_ready(run, item),
         backend=run.backend,
@@ -463,7 +465,8 @@ def _production_input(run: _RunInputsV1, entry: _DomainEntryV1, blob: bytes) -> 
     # Память подготовок воркера держит подготовки, а не результаты на перенос: у `carried` пикл едет всегда.
     key = "" if entry.carried is not None else run.controller.preparation_blobs.key_of(entry.prepared)
     return ProductionInputV1(
-        blob, run.uv_policy_id, run.topology_law, relabel, entry.carried is not None, key, lean_ready(run, entry), uv_context=run.uv_context
+        blob, run.uv_policy_id, run.topology_law, relabel, entry.carried is not None, key, lean_ready(run, entry), uv_context=run.uv_context,
+        decal_offset=run.decal_offset,
     )
 
 
@@ -498,7 +501,7 @@ def _worker_tasks(run: _RunInputsV1, ready, shipped, cold):
 
 
 def cold_laws(run) -> ColdProductionInputV1:
-    return ColdProductionInputV1(run.uv_policy_id, run.topology_law, run.topology_export.snapshot_byte_check, uv_context=run.uv_context)
+    return ColdProductionInputV1(run.uv_policy_id, run.topology_law, run.topology_export.snapshot_byte_check, uv_context=run.uv_context, decal_offset=run.decal_offset)
 
 
 def _dispatch(run: _RunInputsV1, ready, cold, domain_pool):
@@ -644,6 +647,8 @@ class ProductionRunV1:
     density_backend: str | None = field(default=None, kw_only=True)
     uv_policy_id: str = field(default=PRODUCTION_UV_POLICY, kw_only=True)
     uv_context: object | None = field(default=None, kw_only=True)
+    #: CHORD_BUDGET_FROM_OFFSET_V1: текст смещения декали прогона (`decal_offset_text`), пусто - опорное.
+    decal_offset: str = field(default="", kw_only=True)
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
     refresh: str = REFRESH_COMMIT
 
@@ -697,7 +702,7 @@ def _domain_results(entries, done, refused):
         elif entry.rebased:
             results.append(entry.cached)
         elif entry.cached is not None:
-            results.append(entry.cached.with_changes(seconds=0.0, placement=PLACEMENT_CACHED, clip_memo="", backend_record=entry.export_record))
+            results.append(entry.cached.with_changes(seconds=0.0, placement=PLACEMENT_CACHED, clip_memo="", station_memo="", backend_record=entry.export_record))
         elif entry.domain_id in done:
             results.append(with_preparation_record(done[entry.domain_id], entry.export_record))
         else:
@@ -845,6 +850,7 @@ def run_production(
     served: dict | None = None,
     skipped=None,
     defer_byte_check: bool = False,
+    decal_offset=None,
 ) -> ProductionRunV1:
     """Один продуктовый прогон по доменам выделения: сессия, пул, названные исходы.
 
@@ -867,6 +873,7 @@ def run_production(
 
     `served` / `skipped` (WIDTH_REFRESH_INCREMENTAL_V1, только с `lean=True`): домены, которых прогон не считает; описание - в шапке модуля `envelope_width_incremental`.
     `defer_byte_check=True` (кнопка): фоновая проверка первого нажатия ждёт в сессии, вызывающий обязан запустить её после своего хвоста (`_start_byte_check`).
+    `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): от него ядро считает бюджет хорды; оно в ключе и слоте РЕЗУЛЬТАТА, не в ключе подготовки и содержимого.
     """
 
     from .envelope_chart_band import policy_alpha
@@ -878,14 +885,12 @@ def run_production(
         raise ValueError(f"unknown decal topology law {topology_law!r}")
     if (served or skipped) and not lean:
         raise ValueError("served domains (WIDTH_REFRESH_INCREMENTAL_V1) belong to a lean run: a committed answer is computed whole")
+    offset_text = decal_offset_text(decal_offset)  # до любой работы: смещение вне закона - одна строка нажатия (`DecalOffsetOutOfRange`), а не отказ каждого домена
     # Поток превью alpha считает на тех же подготовках, что и эта кнопка: сперва стоп и ожидание.
     if quiesce:
         controller.quiesce_preview("Build Decal Mesh")
     started = time.perf_counter()
-    profile = EnvelopeDebugProfileBuilderV1(
-        getattr(analysis_bundle.source_revision, "source_name", "source"),
-        PRODUCTION_BUILD_KIND,
-    )
+    profile = EnvelopeDebugProfileBuilderV1(getattr(analysis_bundle.source_revision, "source_name", "source"), PRODUCTION_BUILD_KIND)
     builds_before, lazy_before = controller.build_counts, controller.lazy_unpickled
     density_backend = resolve_density_backend(kernel_backend, density_backend)
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
@@ -902,6 +907,7 @@ def run_production(
         analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
     )
     profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
+    controller.note_sweep(len(patch_ids))  # предел кэша результатов - по сцене (CACHE_LIMITS_BY_SCENE_V1)
     refused_by_byte_check = controller.byte_check_refused_patches(revision)  # домены, помеченные фоном: подмножество инкрементального такта их не обслуживает и не пропускает, `_scan` отказывает их
     run = _RunInputsV1(
         controller,
@@ -927,6 +933,7 @@ def run_production(
         served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
         skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check,
         uv_context=uv_context,
+        decal_offset=offset_text,
     )
     run = with_uniform_context(run, pool, prepass=_scan_and_dispatch)
     entries, done, refused = _scan_and_dispatch(run, pool)
@@ -989,6 +996,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         density_backend=run.density_backend,
         uv_policy_id=run.uv_policy_id,
         uv_context=run.uv_context,
+        decal_offset=run.decal_offset,
         refresh=REFRESH_INCREMENTAL if rebased or omitted else (REFRESH_LEAN if run.lean else REFRESH_COMMIT),
     )
 

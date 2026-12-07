@@ -342,6 +342,7 @@ def enc_geometry(plane, kwargs: dict) -> list:
     for pair in kwargs["seam"]:
         keys = tuple(pair)
         seam.append([enc_str(keys[0]), enc_str(keys[-1])])
+    chord = kwargs.get("chord")
     return [
         enc_triangles(plane.triangles),
         enc_named_points(kwargs["points"]),
@@ -353,6 +354,8 @@ def enc_geometry(plane, kwargs: dict) -> list:
         _flags(kwargs["flows"]),
         bool(kwargs["by_faces"]),
         enc_inert(kwargs.get("inert", ())),
+        # the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1) rides only when it is not the reference: the seam reads an absent item as the reference
+        *(() if chord is None else (chord,)),
     ]
 
 

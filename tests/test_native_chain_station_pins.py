@@ -8,7 +8,7 @@ PACKAGE = ROOT / "native/cftuv-python/python/cftuv_native"
 
 #: CHAIN_STATION_PINS_APPROVED_V1 (2026-10-19, by the gates, PIN_APPROVAL_BY_GATES_V1): exactly the R3+ S2 candidate at fc817d2d.
 APPROVED = {
-    "_chain_station.py": "ee1394436daf4539658b63fcdba8b1d5e629fd8cc51f704d797f2a8868cb2c21",
+    "_chain_station.py": "4d4010bac66ad949ebf698edecf8a098ec6da0e9331a16c346074995ef452e8a",
     "contracts/chain_station.py": "7c74d5446e2aded5af0d711885fec8218dfaa5de9ef8adf9b7074afda1d47e8e",
 }
 

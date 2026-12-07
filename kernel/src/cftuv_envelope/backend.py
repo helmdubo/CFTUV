@@ -1791,24 +1791,26 @@ def warm_materialize_hot() -> bool:
     return _warm("warm_materialize_hot")
 
 
-def chain_station_compute(snapshot, patch_domain_id, oracle):
+def chain_station_compute(snapshot, patch_domain_id, oracle, budget=None):
     """`oracle(snapshot, patch_domain_id)` (`_chain_station.chain_station_plans`), посчитанное заказанным бэкендом: те же планы (frozenset `ChainStationPlanV1`).
 
     Вне блока и в блоке, где стадия не заказана, - вызов эталона, журнала нет. Порт без состояния: вход, который он не несёт (а также вход, на котором эталон бросил бы),
-    он отказывает по имени (`NativePortUnsupported`) до любого эффекта, и считает эталон - с его ответом или его исключением.
+    он отказывает по имени (`NativePortUnsupported`) до любого эффекта, и считает эталон - с его ответом или его исключением. `budget` - допуск хорды запроса
+    (CHORD_BUDGET_FROM_OFFSET_V1, план материализации): `None` - опорный, и вызовы те же, что до закона; иной уходит эталону и порту именованным аргументом.
     """
 
+    extra = {} if budget is None else {"budget": budget}
     ledger = _SCOPE.get()
     if ledger is None or not ledger.chain_station_native:
-        return oracle(snapshot, patch_domain_id)
+        return oracle(snapshot, patch_domain_id, **extra)
 
     def call(module):
         if not hasattr(module, "chain_station_plans"):
             raise _OperationAbsent("this cftuv_native wheel has no `chain_station_plans`")
-        return module.chain_station_plans(snapshot, patch_domain_id)
+        return module.chain_station_plans(snapshot, patch_domain_id, **extra)
 
     done, answer = _attempt(ledger, CHAIN_STATION, call)
-    return answer if done else oracle(snapshot, patch_domain_id)
+    return answer if done else oracle(snapshot, patch_domain_id, **extra)
 
 
 def density_compute(batch, *, memo_snapshot=None):

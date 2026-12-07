@@ -27,11 +27,31 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections import OrderedDict
 
 #: Сколько байтов пиклов подготовок держит воркер. Развёрнутые объекты больше пикла в несколько раз: 32 МБ пиклов держат всю подготовку
 #: `building` (9.65 МБ) в одном воркере с трёхкратным запасом, а память воркера остаётся порядка сотен мегабайт.
 WORKER_STORE_LIMIT_BYTES = 32 * 1024 * 1024
+#: CACHE_LIMITS_BY_SCENE_V1: нативная сессия процесса держит преобразованной таблицу станций W1 одной подготовки (`materialize_w1.rs`), и её предел
+#: идёт за числом подготовок этой памяти - `max(пол, ceil(1.5 * подготовок))`. При прежних 8 таблицах воркер `cover.008` (около 88 доменов) находил
+#: 40 таблиц из 1088 за шаг ширины и вытеснял остальные; по закону - 1056-1082, и память воркеров та же.
+W1_TABLE_FLOOR = 8
+_W1_TABLE_LIMIT = [0]
+
+
+def size_native_tables(held: int) -> int:
+    """Предел таблиц W1 нативной сессии по числу подготовок `held` (0 - колеса нет либо оно старше операции). Ответа предел не меняет."""
+
+    limit = max(W1_TABLE_FLOOR, -(-3 * int(held) // 2))
+    if limit == _W1_TABLE_LIMIT[0]:
+        return limit
+    setter = getattr(sys.modules.get("cftuv_native"), "set_w1_table_limit", None)
+    if setter is None:
+        return 0
+    setter(limit)
+    _W1_TABLE_LIMIT[0] = limit
+    return limit
 
 
 class PreparationMissing(LookupError):
@@ -130,6 +150,7 @@ class PreparationStoreV1(PreparationLruV1):
             self._objects[key] = prepared
         else:
             self._objects.pop(key, None)
+        size_native_tables(len(self))
 
     def get(self, key: str):
         """Подготовка под `key` либо `PreparationMissing`."""
@@ -186,4 +207,5 @@ __all__ = (
     "blob_key",
     "capture_budget",
     "prepared_of",
+    "size_native_tables",
 )

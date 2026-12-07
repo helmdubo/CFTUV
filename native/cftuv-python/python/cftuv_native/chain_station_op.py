@@ -138,12 +138,15 @@ def _handle(core) -> tuple:
     return bound
 
 
-def chain_station_plans(core, snapshot, patch_domain_id) -> frozenset:
-    """The plans of `chain_station_plans(snapshot, patch_domain_id)`; `NativePortUnsupported` naming why the port declined, `NativePortStale` without approved pins."""
+def chain_station_plans(core, snapshot, patch_domain_id, budget=None) -> frozenset:
+    """The plans of `chain_station_plans(snapshot, patch_domain_id, budget=budget)`; `NativePortUnsupported` naming why the port declined, `NativePortStale` without
+    approved pins. `budget` - the request's chord budget (CHORD_BUDGET_FROM_OFFSET_V1); `None` - the reference `flatness_budget()`."""
 
     _require()
     handle, law, kinds, dispositions, reasons, station_class, plan_class, full_mode = _handle(core)
-    budget, bend = law.flatness_budget(), law.BEND_LIMIT
+    budget, bend = law.flatness_budget() if budget is None else budget, law.BEND_LIMIT
+    record = law.budget_record()
+    record = type(record)(budget.numerator, budget.denominator)
     surface = snapshot.surface_ir
     # the oracle's own expressions (`StationFacts.__init__`, `chain_station_plans`): equality of ids and the payload mode stay Python
     full = surface.payload_mode is full_mode
@@ -172,7 +175,7 @@ def chain_station_plans(core, snapshot, patch_domain_id) -> frozenset:
             station_class(vertices[ordinal], ordinal, kinds[kind], dispositions[disposition], named if reason == 0 else reasons[reason], pairs)
             for ordinal, kind, disposition, reason, pairs in rows
         )
-        plans.append(plan_class(law.LAW, chain.physical_chain_id, law.budget_record(), stations))
+        plans.append(plan_class(law.LAW, chain.physical_chain_id, record, stations))
     return frozenset(plans)
 
 

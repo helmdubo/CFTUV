@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from .envelope_chart_band import tightening_is_current_facts
-from .envelope_content_key import result_slot
+from .envelope_content_key import offset_key, result_slot
 from .envelope_gc_pause import released
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
@@ -138,6 +138,8 @@ class _RunInputsV1:
     #: SNAPSHOT_BYTE_CHECK_FIRST_PRESS_IN_BACKGROUND_V1: домены, чей снапшот воркер отложил на фоновый круг кодека в ЭТОМ прогоне (по одному на каждый ответ с отложенным); общий у повтора лотереи привязки.
     byte_check_ledger: list = field(default_factory=list)
     uv_context: object | None = field(default=None, kw_only=True)
+    #: CHORD_BUDGET_FROM_OFFSET_V1: текст смещения декали (`decal_offset_text`; пусто - опорное). Входит в ключ и слот результата, не в ключ подготовки и содержимого.
+    decal_offset: str = field(default="", kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self)
@@ -187,7 +189,7 @@ def _inputs_of(run: _RunInputsV1, entry_key, provider):
 
 
 def _result_key(run: _RunInputsV1, domain_id, selected, request) -> tuple:
-    return context_key(run.controller.production_result_key(
+    return context_key(offset_key(run.controller.production_result_key(
         run.revision,
         domain_id,
         selected,
@@ -199,7 +201,7 @@ def _result_key(run: _RunInputsV1, domain_id, selected, request) -> tuple:
         run.backend_id,
         skeleton_id=run.skeleton_id,
         grid_scale_law=run.grid_scale_law,
-    ), run.uv_context)
+    ), run.decal_offset), run.uv_context)
 
 
 def _entry_with_inputs(run: _RunInputsV1, patch_id, domain_id, selected, inputs):
@@ -231,6 +233,7 @@ def _slot(run: _RunInputsV1) -> tuple:
         HOST_NEAR_PLANAR_LIFT_POLICY.value,
         run.backend_id,
         uv_context=run.uv_context,
+        decal_offset=run.decal_offset,
     )
 
 
@@ -353,9 +356,10 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
             cold, carried=stored, result_key=result_key, labeling=found.labeling, reuse="result"
         )
     facts = controller.preparation_facts(found.prepared)
-    if not tightening_is_current_facts(run.topology_export, facts):
+    if facts is None or not tightening_is_current_facts(run.topology_export, facts):
         # Карта подготовки сужена под ДРУГУЮ alpha: подготовка устарела (ключ содержимого от alpha не зависит), её убирают,
-        # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании.
+        # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании. Подготовка без снапшота
+        # (отказ до геометрического контекста) фактов не даёт: её путь тот же, что у вытесненной записи.
         controller.content_store.forget(key)
         return cold
     refusal = _alpha_refusal(run, facts)
@@ -387,14 +391,14 @@ def _entry_from_record(run: _RunInputsV1, patch_id, domain_id, selected, record,
     from .envelope_scan_memo import request_at
 
     controller = run.controller
-    key = context_key((
+    key = context_key(offset_key((
         record.prep_key,
         run.alpha_text,
         run.uv_policy_id,
         run.topology_law,
         HOST_NEAR_PLANAR_LIFT_POLICY.value,
         run.backend_id,
-    ), run.uv_context)
+    ), run.decal_offset), run.uv_context)
     return _DomainEntryV1(
         patch_id,
         domain_id,
