@@ -167,12 +167,14 @@ def parse_case(text: str) -> Case:
     return Case(name, parts[0], float(parts[1]), parts[2], int(parts[3]), float(parts[4]) if len(parts) > 4 else -1.0, parts[5] if len(parts) > 5 else "testscene")
 
 
-#: Kinds of the presses after the cold one (`warm` is the old name of `step`); each widens by the step width over the previous press.
-LATER_PRESSES = {"step": "step", "warm": "step", "tick": "tick", "incr": "incr", "confirm": "confirm"}
+#: Kinds of the presses after the cold one (`warm` is the old name of `step`); each widens by the step width over the previous press, except `edit`.
+#: `edit` edits the mesh (`edit_mesh`: one interior vertex of the smallest materialized patch moves 5 % towards its ring) and presses the button again at the SAME width (the full path):
+#: the session after an edit, where unchanged domains come from the content store.
+LATER_PRESSES = {"step": "step", "warm": "step", "tick": "tick", "incr": "incr", "confirm": "confirm", "edit": "edit"}
 
 
 def parse_presses(text: str, alpha: float, step_width: float = STEP_WIDTH) -> list[tuple[str, str, float]]:
-    """`cold,step,tick,confirm` -> `[(label, kind, alpha)]`: `cold`, `step1`, `tick1`, `confirm1`; every press after the cold one widens by `step_width` over the previous one."""
+    """`cold,step,tick,confirm` -> `[(label, kind, alpha)]`: `cold`, `step1`, `tick1`, `confirm1`; every press after the cold one widens by `step_width` over the previous one (`edit` keeps the width)."""
 
     presses, steps, numbers = [], 0, {}
     for kind in (item.strip() for item in text.split(",") if item.strip()):
@@ -184,11 +186,11 @@ def parse_presses(text: str, alpha: float, step_width: float = STEP_WIDTH) -> li
             if not presses:
                 raise ValueError("the first press is `cold`")
             name = LATER_PRESSES[kind]
-            steps += 1
+            steps += name != "edit"
             numbers[name] = numbers.get(name, 0) + 1
             presses.append((f"{name}{numbers[name]}", name, round(alpha + step_width * steps, 6)))
         else:
-            raise ValueError(f"press {kind!r}: `cold`, `step`, `tick` or `confirm`")
+            raise ValueError(f"press {kind!r}: `cold`, `step`, `tick`, `incr`, `edit` or `confirm`")
     if not presses:
         raise ValueError("no presses")
     return presses
@@ -300,8 +302,9 @@ def _counter_difference(first: dict, second: dict, allowed: tuple, volatile, whe
         if exact_a.get(name, ABSENT) != exact_b.get(name, ABSENT):
             out.differences.append(f"{where}: counter {name}: base {exact_a.get(name, ABSENT)} != branch {exact_b.get(name, ABSENT)}")
     for title in SCHEDULING_GROUPS if groups else ():
-        sum_a = sum(value for name, value in first.items() if scheduling_group(name) == title)
-        sum_b = sum(value for name, value in second.items() if scheduling_group(name) == title)
+        # a counter named on purpose is listed below, not summed into its group (the parametric memo of a change that keeps more certificates)
+        sum_a = sum(value for name, value in first.items() if scheduling_group(name) == title and not listed(name))
+        sum_b = sum(value for name, value in second.items() if scheduling_group(name) == title and not listed(name))
         if sum_a != sum_b:
             out.differences.append(f"{where}: scheduling group '{title}' by sum: base {sum_a} != branch {sum_b}")
     named = {name: (first.get(name, ABSENT), second.get(name, ABSENT)) for name in sorted(set(first) | set(second)) if listed(name) and first.get(name) != second.get(name)}
@@ -334,7 +337,10 @@ def _compare_rows(label: str, first: dict, second: dict, allowed: tuple, out: Co
             out.notes.append(f"[{label}] label-only field {name}: {changed} domains differ")
     group_totals = {}
     for title in SCHEDULING_GROUPS:
-        group_totals[title] = [sum(value for row in rows.values() for name, value in row.get("counters_all", {}).items() if scheduling_group(name) == title) for rows in (rows_a, rows_b)]
+        group_totals[title] = [
+            sum(value for row in rows.values() for name, value in row.get("counters_all", {}).items() if scheduling_group(name) == title and not any(name.startswith(prefix) for prefix in allowed))
+            for rows in (rows_a, rows_b)
+        ]
         if group_totals[title][0] != group_totals[title][1]:
             out.differences.append(f"[{label}] domain counters, scheduling group '{title}' by sum over the domains: base {group_totals[title][0]} != branch {group_totals[title][1]}")
 
@@ -517,6 +523,8 @@ def compare_runs(base: dict, branch: dict, allowed: tuple = (), compare_keys: bo
         return out
     for label in base["presses"]:
         press = branch["presses"][label]
+        if base["presses"][label].get("edit") != press.get("edit"):
+            out.differences.append(f"[{label}] edit: base {base['presses'][label].get('edit')} != branch {press.get('edit')} (the runs did not start from the same inputs)")
         if (press.get("plan") or {}).get("mode") == REFRESH_INCREMENTAL:
             compare_incremental_press(label, base["presses"][label], press, tuple(allowed), out, load)
             continue
@@ -1408,7 +1416,7 @@ def track_live_state(controller, preview, run, arrays, kind: str, alpha: float, 
     """The sample, the model and the verification record the product keeps after each refresh, so that an `incr` press has what it needs (a tree with `plan_tick` only). The live run (`None` after the cold press)."""
 
     key = ("tree-ab",)
-    if kind == "cold":
+    if kind in ("cold", "edit"):  # a press of the button (after an edit too) is the displayed sample of the button
         preview.note_button_display(controller, preview.build_sample(run.results, arrays, key, alpha))
         return None
     preview.ensure_model(controller)
@@ -1450,15 +1458,69 @@ def _open_case(args):
     return scene, bpy.data.objects[args.mesh], scene.hotspotuv_settings, scene.hotspotuv_decal_mesh
 
 
-def run_presses(args, report: dict, state: dict) -> None:
-    """The presses of the case on ONE controller, as a session takes them."""
+def edit_vertex(obj, bundle, materialized_patches):
+    """`(vertex, patch)` the `edit` press moves: an interior vertex of the smallest materialized patch whose faces around it are coplanar and seam-free (the lowest index), or `None`."""
 
     import bmesh
 
-    import cftuv.envelope_production_export as export_module
-    import cftuv.envelope_production_mesh as mesh_module
+    mesh = bmesh.from_edit_mesh(obj.data)
+    mesh.verts.ensure_lookup_table()
+    mesh.faces.ensure_lookup_table()
+    nodes = bundle.patch_graph.nodes
+    for _size, patch in sorted((len(nodes[patch].face_indices), patch) for patch in materialized_patches if patch in nodes):
+        faces = set(nodes[patch].face_indices)
+        for index in sorted({vertex.index for face in faces for vertex in mesh.faces[face].verts}):
+            vertex = mesh.verts[index]
+            ring = [face.index for face in vertex.link_faces]
+            if len(ring) < 3 or any(face not in faces for face in ring):
+                continue
+            if any(edge.seam or not edge.is_manifold or edge.is_boundary for edge in vertex.link_edges):
+                continue
+            if all(mesh.faces[face].normal.dot(mesh.faces[ring[0]].normal) >= 0.9999999 for face in ring):
+                return index, patch
+    return None
+
+
+def edit_mesh(obj, bundle, results) -> dict:
+    """The `edit` press: one interior vertex (`edit_vertex`) moves 5 % towards the centre of its ring, in edit mode (the scene is never saved). The record of what moved."""
+
+    import bmesh
+
+    found = edit_vertex(obj, bundle, [item.patch_id for item in results if item.is_materialized])
+    if found is None:
+        raise RuntimeError("edit: no interior coplanar seam-free vertex in a materialized patch")
+    index, patch = found
+    mesh = bmesh.from_edit_mesh(obj.data)
+    mesh.verts.ensure_lookup_table()
+    vertex = mesh.verts[index]
+    ring = [edge.other_vert(vertex).co for edge in vertex.link_edges]
+    before = vertex.co.copy()
+    vertex.co = before + (sum(ring, before * 0) / len(ring) - before) * 0.05
+    bmesh.update_edit_mesh(obj.data)
+    return {"vertex": index, "patch": int(patch), "before": [round(value, 9) for value in before], "after": [round(value, 9) for value in vertex.co]}
+
+
+def source_bundle(obj, controller):
+    """`(bundle, revision)` of the mesh as it is now (after an `edit`, a new revision)."""
+
+    import bmesh
+
     from cftuv.analysis import build_analysis_bundle
     from cftuv.analysis_surface import source_revision_from_bmesh
+
+    source_bm = bmesh.from_edit_mesh(obj.data)
+    source_bm.faces.ensure_lookup_table()
+    face_indices = tuple(face.index for face in source_bm.faces)
+    revision = source_revision_from_bmesh(source_bm, obj, face_indices)
+    key, data_key = int(obj.as_pointer()), int(obj.data.as_pointer())
+    return controller.get_analysis_bundle(key, data_key, revision, lambda: build_analysis_bundle(source_bm, face_indices, obj)), revision
+
+
+def run_presses(args, report: dict, state: dict) -> None:
+    """The presses of the case on ONE controller, as a session takes them."""
+
+    import cftuv.envelope_production_export as export_module
+    import cftuv.envelope_production_mesh as mesh_module
     from cftuv.envelope_kernel_backend import kernel_backend_of
     from cftuv.envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
@@ -1466,12 +1528,9 @@ def run_presses(args, report: dict, state: dict) -> None:
     selected = select_edges(obj, "stored" if args.scene_kind == "cover008" else "seam")
     report["selected_edges"] = len(selected)
     report["selection_sha256_16"] = hashlib.sha256(json.dumps(sorted(selected)).encode()).hexdigest()[:16]
-    source_bm = bmesh.from_edit_mesh(obj.data)
-    source_bm.faces.ensure_lookup_table()
-    face_indices = tuple(face.index for face in source_bm.faces)
-    revision = source_revision_from_bmesh(source_bm, obj, face_indices)
     key, data_key = int(obj.as_pointer()), int(obj.data.as_pointer())
-    bundle = controller.get_analysis_bundle(key, data_key, revision, lambda: build_analysis_bundle(source_bm, face_indices, obj))
+    bundle, _revision = source_bundle(obj, controller)
+    run = None
     try:
         from cftuv.envelope_gc_pause import gc_paused
     except ImportError:
@@ -1503,10 +1562,14 @@ def run_presses(args, report: dict, state: dict) -> None:
     for label, kind in zip(state["labels"], state["kinds"]):
         alpha = state["alphas"][label]
         before = len(state["keys"])
-        paused = gc_paused is not None and args.gc_pause != "off" and (kind == "cold" or (width_pause and kind in ("step", "tick", "incr", "confirm")))
+        paused = gc_paused is not None and args.gc_pause != "off" and (kind == "cold" or (width_pause and kind in ("step", "tick", "incr", "confirm", "edit")))
         # GC_FROZEN_AFTER_BUTTON_V1: the button's pause freezes what the press accumulated (a tree that has the parameter); ticks and steps do not.
         pause = gc_paused(**({"freeze": True} if kind == "cold" and "freeze" in inspect.signature(gc_paused).parameters else {})) if paused else nullcontext()
         lean = kind in ("tick", "incr") and lean_supported
+        edit = None
+        if kind == "edit":
+            edit = edit_mesh(obj, bundle, run.results)
+            bundle, _revision = source_bundle(obj, controller)
         counters_before = process_counters()
         plan = None
         approximate = ()
@@ -1535,6 +1598,8 @@ def run_presses(args, report: dict, state: dict) -> None:
         arrays_seconds = time.perf_counter() - arrays_started
         report["presses"][label] = press_report(run, mesh_module, mesh_settings.offset, seconds, state["keys"][before:], counters, kind=kind, lean=lean, arrays_seconds=arrays_seconds)
         item = report["presses"][label]
+        if edit is not None:
+            item["edit"] = edit
         if getattr(args, "semantic_record", False):
             item["semantic_record"] = write_semantic_record(run, arrays, args.out, label)
         live_run = track_live_state(controller, live_preview, run, arrays, kind, alpha, plan, lean, float(mesh_settings.offset)) if incremental_supported else None

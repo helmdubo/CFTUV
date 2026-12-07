@@ -647,6 +647,35 @@ def test_a_drag_is_a_cold_press_ticks_and_a_confirm_each_at_the_next_width():
         ab.parse_presses("cold,drag", 1.0)
 
 
+def test_an_edit_presses_again_at_the_same_width_and_the_ticks_after_it_widen():
+    assert ab.parse_presses("cold,edit,tick,tick,confirm", 1.0, 0.5) == [
+        ("cold", "cold", 1.0), ("edit1", "edit", 1.0), ("tick1", "tick", 1.5), ("tick2", "tick", 2.0), ("confirm1", "confirm", 2.5),
+    ]
+    assert ab.parse_presses("cold,tick,edit", 1.0, 0.5)[-1] == ("edit1", "edit", 1.5)
+
+
+def test_the_edit_of_both_trees_must_be_the_same_edit():
+    """`edit` moves one vertex chosen from the cold press: a different vertex (or none) means the two runs did not answer the same question."""
+
+    base, branch = make_report(labels=("cold", "edit1")), make_report(labels=("cold", "edit1"))
+    base["presses"]["edit1"]["edit"] = {"vertex": 7, "patch": 3, "before": [0.0, 0.0, 0.0], "after": [0.1, 0.0, 0.0]}
+    branch["presses"]["edit1"]["edit"] = dict(base["presses"]["edit1"]["edit"])
+    assert not ab.compare_runs(base, branch).differences
+    branch["presses"]["edit1"]["edit"]["vertex"] = 8
+    assert any("did not start from the same inputs" in item for item in ab.compare_runs(base, branch).differences)
+
+
+def test_a_counter_named_on_purpose_leaves_its_scheduling_group_out_of_the_sum():
+    """`--allow-counter` covers a counter that also sits in a scheduling group (e.g. the parametric memo): listed in the notes, not a group difference."""
+
+    base, branch = make_report(labels=("cold",)), make_report(labels=("cold",))
+    base["presses"]["cold"]["profile_counters"]["PRODUCTION_PARAMETRIC_MEMO_HIT"] = 3
+    branch["presses"]["cold"]["profile_counters"]["PRODUCTION_PARAMETRIC_MEMO_HIT"] = 5
+    assert any("parametric memo" in item for item in ab.compare_runs(base, branch).differences)
+    allowed = ab.compare_runs(base, branch, allowed=("PRODUCTION_PARAMETRIC_MEMO_",))
+    assert not allowed.differences and any("PRODUCTION_PARAMETRIC_MEMO_HIT" in item for item in allowed.notes)
+
+
 def _lean_pair(mutate=None):
     """Base: the full tick; branch: the same tick as WIDTH_REFRESH_LEAN_V1 (no batch digests, its own class counters)."""
 
