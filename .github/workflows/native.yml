@@ -431,8 +431,6 @@ jobs:
     env:
       SHARD: ${{ matrix.shard }}
       PYTHONPATH: kernel/src
-      # no owner corpus on a runner: the field tier is deselected by name, and nothing reads the owner's drive
-      CFTUV_NATIVE_CORPUS: ${{ runner.temp }}/no-field-corpus
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -462,6 +460,9 @@ jobs:
           cat "$RUNNER_TEMP/shard-files.txt"
       # three pytest-xdist processes per file, as host-suite.yml (`--dist loadfile`: each file whole in one process)
       - name: Host suite with the wheel (not strict)
+        env:
+          # no owner corpus on a runner: the field tier is deselected by name, and nothing reads the owner's drive (`runner` is a step context, not a job one)
+          CFTUV_NATIVE_CORPUS: ${{ runner.temp }}/no-field-corpus
         run: |
           # `tr`: a CR at the end of a path (a Windows text stream) would be part of the file name
           mapfile -t FILES < <(tr -d '\r' < "$RUNNER_TEMP/shard-files.txt")

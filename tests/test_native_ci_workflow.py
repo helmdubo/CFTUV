@@ -507,7 +507,15 @@ def test_the_host_suite_runs_with_the_wheel_of_this_tree_on_blenders_interpreter
     assert '"${FILES[@]}"' in run["run"] and '-m "not native_field"' in run["run"] and " -k " not in run["run"]
     assert "-n 3 --dist loadfile" in run["run"], "three processes per file, as host-suite.yml"
     assert steps.index(identity) < steps.index(_step(job, "The shard of the host suite")) < steps.index(run), "the wheel is proved, then the shard, then the tests run"
-    assert job["env"]["PYTHONPATH"] == "kernel/src" and "no-field-corpus" in job["env"]["CFTUV_NATIVE_CORPUS"]
+    assert job["env"]["PYTHONPATH"] == "kernel/src" and "no-field-corpus" in run["env"]["CFTUV_NATIVE_CORPUS"]
+
+
+def test_no_job_env_of_the_workflow_reads_a_context_github_refuses_there(workflow):
+    """A `runner.*` expression in a JOB's `env` makes GitHub refuse the whole workflow file (no job runs, `native-gate` never reports): `runner` is a step context."""
+
+    for name, job in workflow["jobs"].items():
+        for key, value in (job.get("env") or {}).items():
+            assert "runner." not in str(value), f"{name}.env.{key}: the `runner` context exists in steps only"
 
 
 def test_the_host_shards_are_all_of_one_to_n_and_are_exactly_the_host_suite_without_the_native_files(workflow):
