@@ -2041,6 +2041,42 @@ def test_the_frame_crate_is_pure_and_can_only_answer_or_decline():
     assert raised <= {"pin.NativePortUnsupported", "pin.NativePortStale"}, f"the shim answers with a metric, a decline or a stale pin; raised: {sorted(raised)}"
 
 
+def test_the_prepared_wire_crate_is_plain_data_with_named_refusals():
+    """`native/cftuv-prepared` is the wire of one prepared domain (PREPARED_DOMAIN_WIRE_V1): the parent keeps it as bytes and Rust threads decode it with no Python object and no GIL
+    (THREAD-1). So the crate and everything it links are free of pyo3 (read from `Cargo.lock`, not trusted from the manifest), it does no I/O and no unsafe, and every way a wire can be
+    refused is one `PREPARED_WIRE_*` name: a corrupt or partial wire never decodes to a partial value (rule 4 of AGENTS.md; the round trips are `tests/test_native_prepared_wire.py`)."""
+
+    import re
+
+    crate = REPO_ROOT / "native" / "cftuv-prepared"
+    manifest = (crate / "Cargo.toml").read_text(encoding="utf-8")
+    dependencies = re.search(r"^\[dependencies\]\s*$(.*?)(?=^\[|\Z)", manifest, re.MULTILINE | re.DOTALL).group(1)
+    assert {line.split("=")[0].strip().split(".")[0] for line in dependencies.splitlines() if "=" in line and not line.lstrip().startswith("#")} == {
+        "cftuv-core", "cftuv-domain-topology", "lz4_flex", "twox-hash",
+    }
+    graph = {}
+    for block in (REPO_ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8").split("[[package]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE).group(1)
+        listed = re.search(r"^dependencies = \[(.*?)\]", block, re.MULTILINE | re.DOTALL)
+        graph.setdefault(name, set()).update(item.split()[0] for item in re.findall(r'"([^"]+)"', listed.group(1) if listed else ""))
+    linked, frontier = set(), ["cftuv-prepared"]
+    while frontier:
+        for item in graph[frontier.pop()] - linked:
+            linked.add(item)
+            frontier.append(item)
+    assert not {item for item in linked if item.startswith("pyo3") or item == "cftuv-python"}, "the wire links no Python"
+    names = set()
+    for source in sorted((crate / "src").glob("*.rs")):
+        text = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8"))
+        assert not re.search(r"pyo3|\bunsafe\b|std::(fs|env|process|net|thread)\b", text), f"{source.name}: the wire is plain data"
+        if source.name != "tests.rs":
+            names.update(re.findall(r'"(PREPARED_[A-Z_]+)"', text))
+    assert names and all(name.startswith("PREPARED_WIRE_") for name in names), sorted(names)
+    container = re.sub(r"//[^\n]*", "", (crate / "src" / "container.rs").read_text(encoding="utf-8"))
+    variants = re.findall(r"^\s*([A-Z][A-Za-z]+)(?:\(|,)", re.search(r"pub enum Refusal \{(.*?)\}", container, re.DOTALL).group(1), re.MULTILINE)
+    assert len(variants) == len(set(re.findall(r"Refusal::([A-Z][A-Za-z]+)(?:\(.*?\))? => \"PREPARED_WIRE_", container))), "every refusal has its name"
+
+
 # --------------------------------------------------------------------------
 # 11. Цена вычисления домена - функция его входа: бюджет подготовки не меняется покрытием
 # --------------------------------------------------------------------------

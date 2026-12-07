@@ -272,6 +272,8 @@ class DomainTaskResultV1:
     prepared_key: str = ""
     #: `band_facts_of(снапшот подготовки)`, снятые воркером: всё, что родитель читает в подготовке без разворота; `None` - не сняты.
     prepared_facts: tuple | None = None
+    #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без GIL; `None` - не написан.
+    prepared_wire: bytes | None = None
     #: `((ключ, размер), ...)` подготовок, которые воркер положил в память, пока считал эту задачу: зеркало родителя повторяет это.
     stored: tuple = ()
     #: Запись экспорта, если он завершился до production (отказ либо ошибка).
@@ -626,13 +628,9 @@ def _packed_cold_reply(task: DomainTaskV1, result: DomainTaskResultV1) -> Domain
         return result
     STORE.put(key, result.prepared, len(blob))
     stored = ((key, len(blob)),) if key in STORE else ()
-    try:
-        from .envelope_chart_band import band_facts_of
+    from .envelope_prepared_wire import cold_preparation_fields  # факты карт-полос и провод PREPARED_DOMAIN_WIRE_V1; не снялось - None и названная причина
 
-        facts = band_facts_of(result.prepared.context.snapshot)
-    except Exception:  # noqa: BLE001 - без фактов родитель разворачивает пикл, когда факты нужны: ответ тот же
-        facts = None
-    return replace(result, prepared=None, prepared_blob=blob, prepared_key=key, stored=stored, prepared_facts=facts, **snapshot_reply_fields(task, result))
+    return replace(result, prepared=None, prepared_blob=blob, prepared_key=key, stored=stored, **cold_preparation_fields(result.prepared), **snapshot_reply_fields(task, result))
 
 
 _worker_cold_codec = None

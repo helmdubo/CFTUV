@@ -26,14 +26,17 @@ PRODUCTION_PREPARATION_UNPICKLE_CPU_US = "PRODUCTION_PREPARATION_UNPICKLE_CPU_US
 class LazyPreparationV1:
     """Пикл подготовки, ключ этого пикла в памяти воркеров, факты карт-полос и (после разворота) живой объект."""
 
-    __slots__ = ("blob", "key", "facts", "live", "cache_key")
+    __slots__ = ("blob", "key", "facts", "wire", "live", "cache_key")
 
-    def __init__(self, blob: bytes, key: str, facts) -> None:
+    def __init__(self, blob: bytes, key: str, facts, wire: bytes | None = None) -> None:
         self.blob = blob
         #: Ключ пикла в памяти воркеров (`envelope_worker_store.blob_key`); пусто - подготовка не запоминается.
         self.key = key
         #: `band_facts_of(снапшот подготовки)`, снятые воркером; `None` - воркер их не прислал (потребитель разворачивает подготовку).
         self.facts = facts
+        #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без Python и без GIL;
+        #: `None` - воркер его не написал (причина названа в `envelope_prepared_wire.WIRE_OUTCOMES` воркера), пикл остаётся запасным путём.
+        self.wire = wire
         self.live = None
         #: Ключ кэша подготовок сессии, под которым лежит ручка (ставит контроллер); разворот заменяет значение под ним.
         self.cache_key = None
