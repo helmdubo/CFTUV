@@ -185,7 +185,7 @@ def _extension():
     return cftuv_native
 
 
-AVAILABLE = {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available"}
+AVAILABLE = {"coverage": "available", "clip": "available", "skeleton": "available", "snap_embedding": "available", "effective_alpha": "available", "materialize_w1": "available", "snapshot_check": "available", "frame": "available", "radical_v2": "available", "density": "available", "angular": "available", "mesh_assembly": "available", "chain_station": "available", "domain_topology": "available", "materialize_hot": "available", "materialize_hot.shaped_tail": "available", "materialize_hot.event_table": "available", "materialize_w1.covered_regions": "available"}
 
 
 def test_all_native_operations_are_available_against_this_tree_of_the_kernel(monkeypatch):

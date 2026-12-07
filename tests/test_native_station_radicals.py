@@ -141,6 +141,8 @@ def test_the_station_table_is_the_same_with_the_native_radicals(monkeypatch):
     calls = []
     real = cftuv_native.radicals
     monkeypatch.setattr(cftuv_native, "radicals", lambda radicands, budget=None: calls.append(len(radicands)) or real(radicands, budget))
+    # the port of the flows (STATION_FLOWS_NATIVE_V1) answers the whole loop with its own radicals: off here, so the reference loop asks them natively
+    monkeypatch.setattr(cftuv_native, "STATION_FLOWS_SCHEMA", 0)
     native, ledger = _tables("NATIVE")
     assert calls and sum(calls) >= 10, "the fixtures asked no radicals natively: the test would prove nothing"
     assert not [item for item in ledger.fallbacks if "radicals" in repr(item)], ledger.fallbacks
@@ -165,9 +167,12 @@ def test_the_station_table_asks_its_radicals_through_one_dispatcher_call():
     text = (ROOT / "kernel/src/cftuv_envelope/materialize/stations.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     plan = text.split("def _planned_flows(", 1)[1].split("\ndef ", 1)[0]
     assert plan.count("station_radicals_compute(radicands, budget)") == 2
-    # the loop of the table asks no radical of its own: every length goes through the plan, the radicals and the build
+    # the loop of the table asks no radical of its own: every length goes through the plan, the radicals and the build (the reference loop is
+    # `_flow_tables`, which the table runs when the port of the flows, STATION_FLOWS_NATIVE_V1, does not answer)
     body = text.split("def chain_station_table(", 1)[1].split("\ndef ", 1)[0]
-    assert "_planned_flows(" in body and "SqrtSumV1.radical(" not in body and "_use_runs_from(" not in body
+    tables = text.split("def _flow_tables(", 1)[1].split("\ndef ", 1)[0]
+    assert "_planned_flows(" in tables and "_flow_tables(" in body and "_native_flows(" in body
+    assert not any(name in part for part in (body, tables) for name in ("SqrtSumV1.radical(", "_use_runs_from("))
 
 
 @needs_native

@@ -92,12 +92,17 @@ __all__ = (
     "straight_uv",
     "SHAPED_TAIL_SCHEMA",
     "BATCH_HANDLE_SCHEMA",
+    "TAIL_READERS_SCHEMA",
     "shaped_tail",
     "shaped_tail_verdict",
     "FACT_SLOPES_SCHEMA",
     "fact_slopes",
     "EVENT_TABLE_SCHEMA",
     "event_table",
+    "COVERED_REGIONS_SCHEMA",
+    "covered_regions",
+    "STATION_FLOWS_SCHEMA",
+    "station_flows",
     "STATION_RADICALS_SCHEMA",
     "RESIDENT_FAN_SCHEMA",
     "DENSITY_BINDINGS_SCHEMA",
@@ -228,10 +233,17 @@ SHAPED_TAIL_SCHEMA = getattr(_core, "SHAPED_TAIL_SCHEMA", 0)
 # BATCH_HANDLE_NATIVE_V1: `Session.hot_shaped_tail(..., handle)` answers a `BatchHandle` the native readers read (`lazy_batch`); an older wheel answers 0 and the
 # fused tail builds the records as before by rule.
 BATCH_HANDLE_SCHEMA = getattr(_core, "BATCH_HANDLE_SCHEMA", 0)
+# TAIL_READERS_NATIVE_V1: `Session.hot_shaped_tail(..., handle, facts)` answers the handle with its counts, shape counters, sorted keys and mesh in the tail's crossing
+# (`lazy_batch`); an older wheel answers 0 and each reader asks the handle as before by rule.
+TAIL_READERS_SCHEMA = getattr(_core, "TAIL_READERS_SCHEMA", 0)
 # FACT_SLOPES_NATIVE_V1: `Session.hot_fact_slopes`; an older wheel answers 0 and `parametric._SlopeSource.facts` is the reference by rule.
 FACT_SLOPES_SCHEMA = getattr(_core, "FACT_SLOPES_SCHEMA", 0)
 # EVENT_TABLE_NATIVE_V1: `Session.hot_event_table`; an older wheel answers 0 and `interval._build_table` is the reference by rule.
 EVENT_TABLE_SCHEMA = getattr(_core, "EVENT_TABLE_SCHEMA", 0)
+# COVERED_REGIONS_NATIVE_V1: `Session.w1_covered_regions`; an older wheel answers 0 and `domain._covered_regions` is the reference by rule.
+COVERED_REGIONS_SCHEMA = getattr(_core, "COVERED_REGIONS_SCHEMA", 0)
+# STATION_FLOWS_NATIVE_V1: `station_flows` (the flow tables of the chain station table); an older wheel answers 0 and the reference builds them by rule.
+STATION_FLOWS_SCHEMA = getattr(_core, "STATION_FLOWS_SCHEMA", 0)
 # STATION_RADICALS_NATIVE_V1: `radicals` (a cost script that stops at its first failure); an older wheel answers 0 and the station radicals are the reference loop by rule.
 STATION_RADICALS_SCHEMA = getattr(_core, "STATION_RADICALS_SCHEMA", 0)
 # RESIDENT_FAN_NATIVE_V1: `OwnedSupports.fan_handle` / `OwnedAngularFan`; an older wheel answers 0 and the fan is read as a wire.
@@ -408,7 +420,12 @@ def native_status() -> dict:
     ) else "unavailable"
     found["materialize_hot"] = materialize_hot_op.status()
     # SHAPED_TAIL_DECLINE_TRACED_V1: the fused paths of `materialize_hot` with their own verdicts (a moved reference takes the stages, named here and per call)
-    for key, verdict in ((materialize_hot_op.TAIL_OPERATION, materialize_hot_op.tail_verdict), (materialize_hot_op.EVENT_TABLE_OPERATION, materialize_hot_op.event_table_verdict)):
+    # COVERED_REGIONS_NATIVE_V1: the covered regions of W1 with their own verdict (`materialize_w1_op.COVERED_REGIONS_FUNCTIONS`)
+    for key, verdict in (
+        (materialize_hot_op.TAIL_OPERATION, materialize_hot_op.tail_verdict),
+        (materialize_hot_op.EVENT_TABLE_OPERATION, materialize_hot_op.event_table_verdict),
+        (materialize_w1_op.COVERED_REGIONS_OPERATION, materialize_w1_op.covered_regions_verdict),
+    ):
         state = verdict()
         found[key] = f"stale({', '.join(state[1])})" if state[0] == "stale" else state[0]
     if "density" not in found:
@@ -839,6 +856,20 @@ def event_table(prepared, triangles, scale):
     the coverage keeps converted, a refusal of the port changes nothing."""
 
     return materialize_hot_op.event_table(default_mirror(), prepared, triangles, scale)
+
+
+def covered_regions(prepared, coverage, spans, budget):
+    """`materialize.domain._covered_regions(prepared, coverage, table, spans, budget, clock)` without its clock (COVERED_REGIONS_NATIVE_V1, see
+    `materialize_w1_op.covered_regions`): `(items, stats, match, laps)`; a refusal of the port changes nothing."""
+
+    return materialize_w1_op.covered_regions(default_mirror(), prepared, coverage, spans, budget)
+
+
+def station_flows(context, uses, by_use, flows, gram, budget):
+    """`materialize.stations._flow_tables(...)` without its in-place appends (STATION_FLOWS_NATIVE_V1, see `materialize_w1_op.station_flows`):
+    `(runs, edges, restarted, flow_of_run, frame_of_run, joins, skips, unnamed, cuts)`; a refusal of the port changes nothing."""
+
+    return materialize_w1_op.station_flows(default_mirror(), context, uses, by_use, flows, gram, budget)
 
 
 def surface_vertex_facts(plane, items, floats):
