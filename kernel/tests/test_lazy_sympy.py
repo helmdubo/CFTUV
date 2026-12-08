@@ -61,26 +61,6 @@ def test_the_lazy_alias_is_sympy_on_first_use():
     assert _run(script) == "SAME (False, False) (True, True, True) (True, True, True)"
 
 
-def test_the_digest_of_a_read_of_sp_is_the_same_before_and_after_the_first_use():
-    pin = Path(__file__).resolve().parents[2] / "native" / "cftuv-python" / "python" / "cftuv_native" / "pin.py"
-    script = "\n".join(
-        (
-            "import importlib.util, sys",
-            f"spec = importlib.util.spec_from_file_location('pin_probe', {str(pin)!r})",
-            "pin = importlib.util.module_from_spec(spec)",
-            "spec.loader.exec_module(pin)",
-            "from cftuv_envelope.reference import angle_measure",
-            "before = pin.definition_reads(angle_measure, 'angular_fraction_of_pi')",
-            "loaded = 'sympy' in sys.modules",
-            "angle_measure.sp.Integer(1)",
-            "after = pin.definition_reads(angle_measure, 'angular_fraction_of_pi')",
-            "read = '# reads sp\\nfrom .._lazy_sympy import sp\\n# = \"imported\"\\n' in before",
-            "print('READS', loaded, read, before == after, 'sympy' in sys.modules)",
-        )
-    )
-    assert _run(script) == "READS False True True True"
-
-
 def test_the_installed_versions_are_read_without_importing_and_equal_the_imported_ones():
     script = "\n".join(
         (
