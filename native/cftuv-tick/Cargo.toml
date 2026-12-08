@@ -10,4 +10,5 @@ cftuv-canon = { path = "../cftuv-canon" }
 cftuv-core = { path = "../cftuv-core" }
 cftuv-domain-topology = { path = "../cftuv-domain-topology" }
 cftuv-prepared = { path = "../cftuv-prepared" }
+cftuv-silhouette = { path = "../cftuv-silhouette" }
 sha2 = { version = "0.10", default-features = false }

@@ -158,11 +158,11 @@ pub(crate) enum Source<'r, 'py> {
     },
 }
 
-pub(crate) struct Tables<'r, 'a, 'py> {
+pub(crate) struct Tables<'r, 'py> {
     pub(crate) py: Python<'py>,
     pub(crate) classes: &'r Classes,
     pub(crate) source: Source<'r, 'py>,
-    pub(crate) keys: Keys<'a, 'py>,
+    pub(crate) keys: Keys<'py>,
     pub(crate) inverse_scale: Rat,
     pub(crate) facts: HashMap<Slot, Fact<'py>, FxBuild>,
     charts: HashMap<Key, Chart, FxBuild>,
@@ -170,8 +170,8 @@ pub(crate) struct Tables<'r, 'a, 'py> {
     region_charts: HashMap<u32, Vec<[Chart; 3]>, FxBuild>,
 }
 
-impl<'r, 'a, 'py> Tables<'r, 'a, 'py> {
-    pub(crate) fn new(py: Python<'py>, classes: &'r Classes, source: Source<'r, 'py>, keys: Keys<'a, 'py>, inverse_scale: Rat) -> Tables<'r, 'a, 'py> {
+impl<'r, 'py> Tables<'r, 'py> {
+    pub(crate) fn new(py: Python<'py>, classes: &'r Classes, source: Source<'r, 'py>, keys: Keys<'py>, inverse_scale: Rat) -> Tables<'r, 'py> {
         Tables { py, classes, source, keys, inverse_scale, facts: HashMap::default(), charts: HashMap::default(), region_charts: HashMap::default() }
     }
 
@@ -282,7 +282,7 @@ impl<'r, 'a, 'py> Tables<'r, 'a, 'py> {
     }
 }
 
-pub(crate) fn rings_of<'a, 'py>(py: Python<'py>, face: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>, what: &str) -> Read<Vec<Vec<Key>>> {
+pub(crate) fn rings_of<'a, 'py>(py: Python<'py>, face: &Bound<'py, PyAny>, keys: &mut Keys<'py>, what: &str) -> Read<Vec<Vec<Key>>> {
     let mut found = Vec::new();
     for ring in sequence(face, what)? {
         let mut ids = Vec::new();
@@ -332,7 +332,7 @@ pub(crate) struct Emitted<'py> {
 
 /// The slots of the canonical rings in order of first sight, one unknown per island of equal facts (strips with strips, fans with fans):
 /// `(slots of each unknown, the unknown of each slot)`.
-fn islands(tables: &mut Tables<'_, '_, '_>, regions: &[u32], fans: &[bool], canonical: &[Vec<Vec<Key>>]) -> Read<(Vec<Vec<Slot>>, HashMap<Slot, usize, FxBuild>)> {
+fn islands(tables: &mut Tables<'_, '_>, regions: &[u32], fans: &[bool], canonical: &[Vec<Vec<Key>>]) -> Read<(Vec<Vec<Slot>>, HashMap<Slot, usize, FxBuild>)> {
     let mut order: HashMap<Slot, usize, FxBuild> = HashMap::default();
     let mut ordered: Vec<Slot> = Vec::new();
     for (face, region) in regions.iter().enumerate() {
@@ -410,7 +410,7 @@ pub(crate) struct Knobs<'r, 'py> {
 
 /// `unfold_input` past its islands: the numbers of `UnfoldInputV1`.
 fn unfold_numbers(
-    tables: &mut Tables<'_, '_, '_>,
+    tables: &mut Tables<'_, '_>,
     args: &Knobs<'_, '_>,
     position_table: &Bound<'_, PyDict>,
     (regions, runs, canonical): (&[u32], &[Bound<'_, PyAny>], &[Vec<Vec<Key>>]),
@@ -511,7 +511,7 @@ pub(crate) struct Straight<'py> {
 /// `map_straight_uv` on its tables: the islands, the unfold, the emitted values and the measures.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn straight_core<'py>(
-    tables: &mut Tables<'_, '_, 'py>,
+    tables: &mut Tables<'_, 'py>,
     knobs: &Knobs<'_, 'py>,
     (regions, fans, runs): (&[u32], &[bool], &[Bound<'py, PyAny>]),
     canonical: &[Vec<Vec<Key>>],
@@ -543,7 +543,7 @@ pub(crate) fn straight_core<'py>(
 }
 
 /// `(values, forms)` of `map_straight_uv` as the reference builds them.
-pub(crate) fn straight_dicts<'py>(tables: &Tables<'_, '_, 'py>, found: &Straight<'py>) -> Read<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+pub(crate) fn straight_dicts<'py>(tables: &Tables<'_, 'py>, found: &Straight<'py>) -> Read<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let py = tables.py;
     let values_dict = PyDict::new(py);
     let forms_dict = PyDict::new(py);
@@ -623,7 +623,7 @@ struct Solve<'s> {
 pub(crate) type Values<'py> = HashMap<Slot, Emitted<'py>, FxBuild>;
 
 /// A solved or interpolated slot: `(SqrtSumV1.rational(Fraction(u) * scale), r)` with the form `((value, _exact(gx), _exact(gy), ZERO),)`.
-fn moving<'py>(tables: &Tables<'_, '_, 'py>, zero: &Bound<'py, PyAny>, scale: &Rat, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64), u: f64, slopes: (f64, f64)) -> Read<Emitted<'py>> {
+fn moving<'py>(tables: &Tables<'_, 'py>, zero: &Bound<'py, PyAny>, scale: &Rat, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64), u: f64, slopes: (f64, f64)) -> Read<Emitted<'py>> {
     let (py, classes) = (tables.py, tables.classes);
     let (value, object) = rational_of(py, classes, u, scale)?;
     let (_, slope_x) = rational_of(py, classes, slopes.0, &Rat::one())?;
@@ -635,7 +635,7 @@ fn moving<'py>(tables: &Tables<'_, '_, 'py>, zero: &Bound<'py, PyAny>, scale: &R
 
 /// The loop of `map_straight_uv` over the emitted rings: `(values, their order, interpolated, outside)`.
 fn emitted_values<'py>(
-    tables: &mut Tables<'_, '_, 'py>,
+    tables: &mut Tables<'_, 'py>,
     zero: &Bound<'py, PyAny>,
     regions: &[u32],
     emitted: &[Vec<Vec<Key>>],
@@ -703,7 +703,7 @@ fn emitted_values<'py>(
 }
 
 /// Value equality of two facts (`facts[a] == facts[b]`: the terms compared by value, an `int` coefficient equal to the same `Fraction`).
-fn same_fact(tables: &mut Tables<'_, '_, '_>, left: Slot, right: Slot) -> Read<bool> {
+fn same_fact(tables: &mut Tables<'_, '_>, left: Slot, right: Slot) -> Read<bool> {
     let (s, r) = {
         let fact = tables.fact(left)?;
         (fact.s.clone(), fact.r.clone())
@@ -718,7 +718,7 @@ fn same_value(left: &SqrtSum, right: &SqrtSum) -> bool {
 }
 
 /// A slot whose station stands still: `(facts[slot][0], r)` with the form `((facts[slot][0], ZERO, ZERO, ZERO),)`.
-fn held<'py>(tables: &mut Tables<'_, '_, 'py>, slot: Slot, zero: &Bound<'py, PyAny>, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64)) -> Read<Emitted<'py>> {
+fn held<'py>(tables: &mut Tables<'_, 'py>, slot: Slot, zero: &Bound<'py, PyAny>, (r, r_value, r_float): (Bound<'py, PyAny>, SqrtSum, f64)) -> Read<Emitted<'py>> {
     let (py, inverse_scale) = (tables.py, tables.inverse_scale.clone());
     let fact = tables.fact(slot)?;
     let value = fact.object.get_item(0)?;
@@ -730,7 +730,7 @@ fn held<'py>(tables: &mut Tables<'_, '_, 'py>, slot: Slot, zero: &Bound<'py, PyA
 
 /// `_emitted_measures`: `(flipped triangles, their area in mm² rounded up, the largest n-gon centre gap in micrometres rounded up)`.
 fn emitted_measures(
-    tables: &mut Tables<'_, '_, '_>,
+    tables: &mut Tables<'_, '_>,
     regions: &[u32],
     emitted: &[Vec<Vec<Key>>],
     solve: &Solve<'_>,
@@ -801,7 +801,7 @@ fn ceiling(value: f64) -> Read<i64> {
 }
 
 /// `solved_at(region, point)` of `_emitted_measures`: the solved `(u, r)` at a chart point inside a canonical triangle of the region, else `None`.
-fn solved_at(tables: &mut Tables<'_, '_, '_>, region: u32, point: Chart, solve: &Solve<'_>) -> Read<Option<(f64, f64)>> {
+fn solved_at(tables: &mut Tables<'_, '_>, region: u32, point: Chart, solve: &Solve<'_>) -> Read<Option<(f64, f64)>> {
     let Some(triangles) = solve.by_region.get(&region) else {
         return unsupported("a region without canonical triangles (KeyError in the reference)");
     };

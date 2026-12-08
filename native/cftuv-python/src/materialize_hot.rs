@@ -33,6 +33,10 @@ use cftuv_silhouette::plane_lift::Plane;
 use cftuv_silhouette::silhouette::{apply_silhouette, Key, SilError, SilInput, SilOutput};
 use cftuv_silhouette::source_lift::{lift_source_vertices, settle_emitted_faces, LiftInput, LiftOutput, Placed, Settled};
 
+use cftuv_tick::hot::{faces_agree, lifted_index, silhouette_input, source_lift_input, FactTable, SilhouetteRows, SourceLiftRows};
+use cftuv_tick::keys::KeyTable;
+use cftuv_tick::Decline;
+
 use crate::coverage::exact_status;
 use crate::memlog::{apply_log, insort, Tables};
 use crate::refusal::is_native_only;
@@ -51,6 +55,17 @@ pub(crate) enum Fail {
 impl From<PyErr> for Fail {
     fn from(error: PyErr) -> Fail {
         Fail::Py(error)
+    }
+}
+
+/// A decline of a core of the tick (`cftuv_tick`) is an input the port does not carry here: the reference answers. An input decline keeps the
+/// text the readers have always named; any other scope is named by its reason.
+impl From<Decline> for Fail {
+    fn from(decline: Decline) -> Fail {
+        match decline {
+            Decline::Input(text) => Fail::Unsupported(text),
+            other => Fail::Unsupported(other.reason()),
+        }
     }
 }
 
@@ -157,51 +172,49 @@ pub(crate) fn small_int(object: &Bound<'_, PyAny>, what: &str) -> Read<u32> {
     u32::try_from(&value).map_err(|_| Fail::Unsupported(format!("{what} is not a 32-bit non-negative int")))
 }
 
-/// The vertex keys of one call, numbered by first sight, with the objects (the result hands back the input strings).
-pub(crate) struct Keys<'a, 'py> {
-    map: HashMap<&'a [u8], Key, FxBuild>,
-    pub(crate) bytes: Vec<&'a [u8]>,
+/// The vertex keys of one call: the resident table of the tick (`cftuv_tick::keys::KeyTable`, numbered by first sight) and, at this edge
+/// only, the `str` objects (the result hands back the input strings).
+pub(crate) struct Keys<'py> {
+    pub(crate) table: KeyTable,
     pub(crate) objects: Vec<Bound<'py, PyAny>>,
 }
 
-impl<'a, 'py> Keys<'a, 'py> {
-    pub(crate) fn new() -> Keys<'a, 'py> {
-        Keys { map: HashMap::default(), bytes: Vec::new(), objects: Vec::new() }
+impl<'py> Keys<'py> {
+    pub(crate) fn new() -> Keys<'py> {
+        Keys { table: KeyTable::new(), objects: Vec::new() }
     }
 
     pub(crate) fn key(&mut self, py: Python<'py>, object: &Bound<'py, PyAny>) -> Read<Key> {
-        let bytes: &'a [u8] = utf8(py, object)?;
-        if let Some(found) = self.map.get(bytes) {
-            return Ok(*found);
+        let bytes = utf8(py, object)?;
+        // CPython's UTF-8 of a `str` is valid UTF-8; a failure here would be a defect, named like any input the port does not carry
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            return unsupported("a vertex key is not valid UTF-8");
+        };
+        if let Some(found) = self.table.find(name) {
+            return Ok(found);
         }
-        let next = self.bytes.len() as Key;
-        self.map.insert(bytes, next);
-        self.bytes.push(bytes);
+        let next = self.table.key(name);
         self.objects.push(object.clone());
         Ok(next)
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// The UTF-8 bytes of the name of `key`.
+    pub(crate) fn bytes(&self, key: Key) -> &[u8] {
+        self.table.name(key).as_bytes()
+    }
+
     /// The rank of each key's name in Python's `str` order (the byte order of UTF-8).
     pub(crate) fn ranks(&self) -> Vec<u32> {
-        let mut order: Vec<u32> = (0..self.bytes.len() as u32).collect();
-        order.sort_by(|a, b| self.bytes[*a as usize].cmp(self.bytes[*b as usize]));
-        let mut rank = vec![0u32; order.len()];
-        for (position, index) in order.into_iter().enumerate() {
-            rank[index as usize] = position as u32;
-        }
-        rank
+        self.table.ranks()
     }
 
     /// `audit.location_key` of every key, numbered.
-    pub(crate) fn places(&self, mark: &[u8]) -> Vec<u32> {
-        let mut map: HashMap<&[u8], u32, FxBuild> = HashMap::default();
-        let mut found = Vec::with_capacity(self.bytes.len());
-        for bytes in &self.bytes {
-            let place = if !mark.is_empty() && bytes.ends_with(mark) { &bytes[..bytes.len() - mark.len()] } else { bytes };
-            let next = map.len() as u32;
-            found.push(*map.entry(place).or_insert(next));
-        }
-        found
+    pub(crate) fn places(&self, mark: &str) -> Vec<u32> {
+        self.table.places(mark)
     }
 }
 
@@ -270,7 +283,7 @@ pub(crate) fn split_uv_facts<'py>(value: &Bound<'py, PyAny>) -> Read<(Bound<'py,
     Ok((value.clone(), None, false))
 }
 
-pub(crate) fn read_fact_table<'a, 'py>(py: Python<'py>, pool: &Pool, value: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>) -> Read<HashMap<(u32, Key), Point, FxBuild>> {
+pub(crate) fn read_fact_table<'py>(py: Python<'py>, pool: &Pool, value: &Bound<'py, PyAny>, keys: &mut Keys<'py>) -> Read<FactTable> {
     let mut facts = HashMap::default();
     for (slot, value) in exact_dict(value, "facts")?.iter() {
         let parts = sequence(&slot, "a fact slot")?;
@@ -299,7 +312,8 @@ impl Kept<'_> {
     }
 }
 
-pub(crate) fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SilhouetteArgs<'_, 'py>, keys: &mut Keys<'a, 'py>, mut kept: Option<&mut Kept<'py>>) -> Read<SilInput> {
+/// The pass's input read from the shim's Python containers into rows (`cftuv_tick::hot::SilhouetteRows`), then built by the tick's core.
+pub(crate) fn read_silhouette<'py>(py: Python<'py>, classes: &Classes, args: &SilhouetteArgs<'_, 'py>, keys: &mut Keys<'py>, mut kept: Option<&mut Kept<'py>>) -> Read<SilInput> {
     let pool = &classes.pool;
     let mut polygons = Vec::new();
     for face in sequence(args.polygons, "polygons")? {
@@ -333,17 +347,14 @@ pub(crate) fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args:
         cycles.push(found);
     }
     let regions: Vec<u32> = sequence(args.regions, "regions")?.iter().map(|item| small_int(item, "a region")).collect::<Read<_>>()?;
-    if regions.len() != polygons.len() || cycles.len() != polygons.len() {
-        return unsupported("polygons, cycles and regions must have one length");
-    }
-    let mut cut_pairs = std::collections::HashSet::<(u32, u32), FxBuild>::default();
+    faces_agree(polygons.len(), cycles.len(), regions.len())?;
+    let mut cut_pairs = Vec::new();
     for pair in sequence(args.cut_pairs, "cut_pairs")? {
         let items = sequence(&pair, "a cut pair")?;
         if items.len() != 2 {
             return unsupported("a cut pair is not two regions");
         }
-        let (a, b) = (small_int(&items[0], "a cut region")?, small_int(&items[1], "a cut region")?);
-        cut_pairs.insert((a.min(b), a.max(b)));
+        cut_pairs.push((small_int(&items[0], "a cut region")?, small_int(&items[1], "a cut region")?));
     }
     let mut position_rows = Vec::new();
     for (key, value) in exact_dict(args.positions, "positions")?.iter() {
@@ -383,50 +394,33 @@ pub(crate) fn read_silhouette<'a, 'py>(py: Python<'py>, classes: &Classes, args:
     let Ok(free_set) = args.free.cast_exact::<PyFrozenSet>() else {
         return unsupported("free is not a frozenset");
     };
-    let mut free_keys = Vec::new();
+    let mut free = Vec::new();
     for key in free_set.iter() {
-        free_keys.push(keys.key(py, &key)?);
+        free.push(keys.key(py, &key)?);
     }
-    let alpha = rat_of(pool, args.lattice_alpha, "lattice_alpha")?;
-    if alpha.is_zero() {
+    let lattice_alpha = rat_of(pool, args.lattice_alpha, "lattice_alpha")?;
+    if lattice_alpha.is_zero() {
         return unsupported("lattice_alpha is zero");
     }
-    let inverse_alpha = Rat::one().div(&alpha).map_err(|_| Fail::Unsupported("lattice_alpha is zero".to_string()))?;
     let uv_slide = rat_of(pool, args.uv_slide, "uv_slide")?;
     let chord_budget = rat_of(pool, args.chord, "the chord budget")?;
-    let count = keys.bytes.len();
-    let mut positions = vec![None; count];
-    for (key, value) in position_rows {
-        positions[key as usize] = Some(value);
-    }
-    let mut points = vec![None; count];
-    for (key, value) in point_rows {
-        points[key as usize] = Some(value);
-    }
-    let mut free = vec![false; count];
-    for key in &free_keys {
-        free[*key as usize] = true;
-    }
-    Ok(SilInput {
-        rank: keys.ranks(),
-        place: keys.places(args.mark.as_bytes()),
+    let rows = SilhouetteRows {
         polygons,
         cycles,
         regions,
         cut_pairs,
-        positions,
-        points,
+        positions: position_rows,
+        points: point_rows,
         facts,
         uv_facts,
         freeze_geometry,
-        front: SqrtSum::rational(&alpha),
-        inverse_alpha,
+        free,
+        lattice_alpha,
         uv_slide,
         chord_budget,
         reverse: args.reverse,
-        free,
-        free_any: !free_keys.is_empty(),
-    })
+    };
+    Ok(silhouette_input(&keys.table, args.mark, rows)?)
 }
 
 fn key_tuple<'py>(py: Python<'py>, objects: &[Bound<'py, PyAny>], keys: &[Key]) -> PyResult<Bound<'py, PyTuple>> {
@@ -480,7 +474,9 @@ pub struct SourceLiftArgs<'r, 'py> {
 
 type SourceRead<'py> = (LiftInput, Vec<Bound<'py, PyAny>>, Vec<Option<Bound<'py, PyAny>>>, Vec<Vec<Vec<usize>>>);
 
-fn read_source_lift<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SourceLiftArgs<'_, 'py>, keys: &mut Keys<'a, 'py>) -> Read<SourceRead<'py>> {
+/// The source lift's input read from the shim's Python containers into rows (`cftuv_tick::hot::SourceLiftRows`), then built by the tick's core;
+/// the host positions are read from the Python dict by vertex name, their objects kept for the answer.
+fn read_source_lift<'py>(py: Python<'py>, classes: &Classes, args: &SourceLiftArgs<'_, 'py>, keys: &mut Keys<'py>) -> Read<SourceRead<'py>> {
     let positions_dict = exact_dict(args.positions, "positions")?;
     let mut positions = Vec::with_capacity(positions_dict.len());
     for (key, value) in positions_dict.iter() {
@@ -491,19 +487,14 @@ fn read_source_lift<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SourceLi
         positions.push(position_of(classes, &value)?);
     }
     let count = positions.len();
-    let known = |index: Key| -> Read<usize> {
-        if (index as usize) < count {
-            Ok(index as usize)
-        } else {
-            unsupported("a vertex of a face or a triangle has no lifted position (the oracle raises KeyError)")
-        }
-    };
+    // a key past the lifted ones is named where it is read (the oracle raises KeyError there), before the next container is read
     let mut triangles = Vec::new();
     for triangle in sequence(args.triangles, "triangles")? {
         let mut found = Vec::new();
         for key in sequence(&triangle, "a triangle")? {
             let index = keys.key(py, &key)?;
-            found.push(known(index)?);
+            lifted_index(index, count)?;
+            found.push(index);
         }
         triangles.push(found);
     }
@@ -514,43 +505,34 @@ fn read_source_lift<'a, 'py>(py: Python<'py>, classes: &Classes, args: &SourceLi
             let mut found = Vec::new();
             for key in sequence(&ring, "a polygon")? {
                 let index = keys.key(py, &key)?;
-                found.push(known(index)?);
+                lifted_index(index, count)?;
+                found.push(index);
             }
             rings.push(found);
         }
         polygons.push(rings);
     }
     let hosts_dict = exact_dict(args.host_positions, "host_positions")?;
-    let mark = args.mark.as_bytes();
-    let mut source = vec![false; count];
-    let mut node = vec![false; count];
-    let mut host = vec![None; count];
     let mut host_objects: Vec<Option<Bound<'py, PyAny>>> = vec![None; count];
-    for index in 0..count {
-        let bytes = keys.bytes[index];
-        node[index] = bytes.starts_with(b"node:");
-        if !bytes.starts_with(b"src:") {
-            continue;
-        }
-        source[index] = true;
-        let name = &bytes[4..];
-        let name = if !mark.is_empty() && name.ends_with(mark) { &name[..name.len() - mark.len()] } else { name };
-        let Ok(text) = std::str::from_utf8(name) else {
-            return unsupported("a source key is not UTF-8 after its prefix");
-        };
-        let Some(found) = hosts_dict.get_item(text)? else {
-            continue;
+    let rows = SourceLiftRows { positions, triangles, polygons, step: None };
+    let (mut input, polygons) = source_lift_input(&keys.table, args.mark, rows, |index, name| -> Read<Option<[f64; 3]>> {
+        let Some(found) = hosts_dict.get_item(name)? else {
+            return Ok(None);
         };
         if found.get_type().as_ptr() == classes.local_point.as_ptr() {
-            host[index] = Some(position_of(classes, &found)?);
+            let position = position_of(classes, &found)?;
             host_objects[index] = Some(found);
+            Ok(Some(position))
         } else if found.is_instance(classes.local_point.bind(py))? {
-            return unsupported("a host position of a subclass of LocalPoint3V1");
+            unsupported("a host position of a subclass of LocalPoint3V1")
+        } else {
+            Ok(None)
         }
-    }
-    let step = if args.step.is_none() { None } else { Some(rat_of(&classes.pool, args.step, "the source step")?) };
+    })?;
+    // read after the hosts, as before: the first input the port does not carry is the one named
+    input.step = if args.step.is_none() { None } else { Some(rat_of(&classes.pool, args.step, "the source step")?) };
     let objects = keys.objects.clone();
-    Ok((LiftInput { positions, source, node, host, triangles, step }, objects, host_objects, polygons))
+    Ok((input, objects, host_objects, polygons))
 }
 
 /// `(final positions, lifted, moved, displaced, unavailable, kept, total, worst or None, max lifted, budget or None, followed, followed drivers, max follow)`.
@@ -875,9 +857,9 @@ impl Host {
             };
             // the keys first seen in the result: the input tables of the law grow to the same length
             let mut input = input;
-            let count = keys.bytes.len();
+            let count = keys.len();
             input.rank = keys.ranks();
-            input.place = keys.places(args.mark.as_bytes());
+            input.place = keys.places(args.mark);
             input.positions.resize(count, None);
             input.points.resize(count, None);
             input.free.resize(count, false);

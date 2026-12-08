@@ -240,6 +240,7 @@ dependencies = [
  "cftuv-core",
  "cftuv-domain-topology",
  "cftuv-prepared",
+ "cftuv-silhouette",
  "sha2",
 ]
 

@@ -92,7 +92,7 @@ struct Inputs<'r, 'py> {
     scale_int: IBig,
 }
 
-fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs<'r, 'py>, keys: &mut Keys<'a, 'py>) -> Read<Inputs<'r, 'py>> {
+fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs<'r, 'py>, keys: &mut Keys<'py>) -> Read<Inputs<'r, 'py>> {
     let mut kept = Kept::new();
     let input = read_silhouette(py, classes, &args.silhouette, keys, Some(&mut kept))?;
     if !kept.cycle_pairs {
@@ -154,7 +154,7 @@ fn tail<'py>(
     session: &mut Session,
     run: &mut CostRun,
     args: &TailArgs<'_, 'py>,
-    keys: &mut Keys<'_, 'py>,
+    keys: &mut Keys<'py>,
     inputs: Inputs<'_, 'py>,
     (cap, given): (Option<u64>, [u64; 6]),
 ) -> Read<TailOutcome<'py>> {
@@ -166,7 +166,7 @@ fn tail<'py>(
     let started = Instant::now();
     let (first, articles_first) = pass(session, run, &mut counts, &input, "silhouette pass")?;
     let pass_ns = nanos(started);
-    let count = keys.bytes.len();
+    let count = keys.len();
     let mut gone = vec![false; count];
     let mut merged: HashMap<(u32, Vec<Key>), Vec<usize>, FxBuild> = HashMap::default();
     let polygons = if first.kind == 0 {
@@ -216,11 +216,11 @@ fn tail<'py>(
 
     // the frozen pass (`_uniform_shaped`): the shaped faces, contours, positions and facts, the same points, the UV numerators, no free vertices
     let freezing = Instant::now();
-    let count = keys.bytes.len();
+    let count = keys.len();
     let SilInput { mut rank, mut place, cycles, regions: pass_regions, cut_pairs, mut positions, mut points, facts, front, inverse_alpha, uv_slide, chord_budget, reverse, .. } = input;
     if rank.len() != count {
         rank = keys.ranks();
-        place = keys.places(mark);
+        place = keys.places(args.silhouette.mark);
     }
     positions.resize(count, None);
     points.resize(count, None);

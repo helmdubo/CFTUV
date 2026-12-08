@@ -12,6 +12,8 @@ pub mod cache;
 pub mod checks;
 pub mod coverage;
 pub mod domain;
+pub mod hot;
+pub mod keys;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};

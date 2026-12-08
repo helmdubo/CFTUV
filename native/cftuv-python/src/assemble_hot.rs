@@ -302,7 +302,7 @@ pub(crate) fn read_frames<'py>(frames: &Bound<'py, PyAny>, edge_faces: &Bound<'p
 }
 
 /// `(key, ...)` of the first items of every cycle (the vertex cycles are cycles of `(key, point)` as well).
-pub(crate) fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, keys: &mut Keys<'a, 'py>) -> Read<Vec<Vec<Key>>> {
+pub(crate) fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, keys: &mut Keys<'py>) -> Read<Vec<Vec<Key>>> {
     let mut cycles = Vec::new();
     for cycle in sequence(object, "cycles")? {
         let mut found = Vec::new();
@@ -506,8 +506,8 @@ fn check_chains(texts: &[Option<String>], boundary: &[Chain], interface: &[Chain
 
 /// Every check the records make, in the order they make it (the first decline is the one the records always named), and the rows [`project`] builds them from; the
 /// mesh of the view when `capture_mesh`. Nothing Python is built here but the reads of the positions.
-pub(crate) fn collect(keys: &Keys<'_, '_>, input: Assembly<'_, '_>, chains: Chains<'_, '_>) -> Read<(BatchRows, Option<crate::domain_view::MaterializedMesh>)> {
-    let texts: Vec<Option<String>> = keys.bytes.iter().map(|bytes| std::str::from_utf8(bytes).ok().map(str::to_string)).collect();
+pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_, '_>, chains: Chains<'_, '_>) -> Read<(BatchRows, Option<crate::domain_view::MaterializedMesh>)> {
+    let texts: Vec<Option<String>> = keys.table.names().map(|name| Some(name.to_owned())).collect();
     let mark = input.mark;
     let frames = input.frames;
 
@@ -547,7 +547,7 @@ pub(crate) fn collect(keys: &Keys<'_, '_>, input: Assembly<'_, '_>, chains: Chai
         let mut rows = Vec::with_capacity(input.positions.len());
         for (at, (key, point)) in input.positions.iter().enumerate() {
             let text = text_at(&texts, *key)?.to_string();
-            let reference = located(keys.bytes[*key as usize], mark)?;
+            let reference = located(keys.bytes(*key), mark)?;
             let x = point.getattr("x")?;
             let first: f64 = x.extract()?;
             let y = point.getattr("y")?;
@@ -576,7 +576,7 @@ pub(crate) fn collect(keys: &Keys<'_, '_>, input: Assembly<'_, '_>, chains: Chai
         if blank(text_at(&texts, *key)?) {
             return blank_id(VERTEX_KEY);
         }
-        let location = located(keys.bytes[*key as usize], mark)?;
+        let location = located(keys.bytes(*key), mark)?;
         vertices.push(VertexRow { key: *key, location, position: position.clone().unbind(), xyz: exact[at], members });
     }
 
@@ -796,7 +796,7 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
 }
 
 /// The records: `(vertices, faces, station facts, regions, boundary chains, interface chains, mesh or None)`.
-pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'_, 'py>, input: Assembly<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
+pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'py>, input: Assembly<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
     let (rows, mesh) = collect(keys, input, chains)?;
     let [vertices, faces, station_facts, regions, boundary, interface] = project(py, classes, &rows, None)?;
     let mesh = match mesh {
@@ -892,6 +892,7 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
     }
     let scale: IBig = ibig_from_int(args.scale)?;
     let mark = args.mark.as_bytes();
+    let mark_text = args.mark;
     let frame_regions: Vec<u32> = frames.iter().map(|frame| frame.region).collect();
     let chains = if args.chains.is_none() {
         let (keys, cycles, frame_regions, facts, uv_numerators, inverse_alpha) = (&keys, &cycles, &frame_regions, &facts, &uv_numerators, &inverse_alpha);
@@ -906,10 +907,10 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
                 let (a, b) = (small_int(&items[0], "a cut region")?, small_int(&items[1], "a cut region")?);
                 cut_pairs_set.insert((a.min(b), a.max(b)));
             }
-            let count = keys.bytes.len();
+            let count = keys.len();
             let source = SilInput {
                 rank: keys.ranks(),
-                place: keys.places(mark),
+                place: keys.places(mark_text),
                 polygons: Vec::new(),
                 cycles: cycles.clone(),
                 regions: frame_regions.clone(),

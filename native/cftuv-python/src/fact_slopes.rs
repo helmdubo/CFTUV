@@ -247,7 +247,7 @@ fn slopes<'py>(py: Python<'py>, classes: &Classes, args: &FactArgs<'_, 'py>) -> 
 }
 
 /// The rungs as `(region, key)` slots; an item that is not an `(int, str)` pair is a decline (the reference would compare it by value).
-fn rung_slots<'py>(py: Python<'py>, rungs: &Bound<'py, PyAny>, keys: &mut Keys<'_, 'py>) -> Read<HashMap<(u32, Key), (), FxBuild>> {
+fn rung_slots<'py>(py: Python<'py>, rungs: &Bound<'py, PyAny>, keys: &mut Keys<'py>) -> Read<HashMap<(u32, Key), (), FxBuild>> {
     let mut found: HashMap<(u32, Key), (), FxBuild> = HashMap::default();
     let iterator = carried(rungs.try_iter(), "the rungs")?;
     for item in iterator {
@@ -270,7 +270,7 @@ fn emit<'py>(
     py: Python<'py>,
     classes: &Classes,
     args: &FactArgs<'_, 'py>,
-    keys: &Keys<'_, 'py>,
+    keys: &Keys<'py>,
     slots: &[(u32, Key)],
     chosen: &[(Pair, bool)],
     values: &Values,
