@@ -149,6 +149,29 @@ class PreviewAppliedV1:
     latency_seconds: float
 
 
+class CancelOrderV1(threading.Event):
+    """Заказ остановки счёта: `threading.Event`, чей `set` ставит и связанные с ним флаги (TICK_BATCH_THREADS_V1, THREAD-1a2: флаг отмены
+    пакетного тика кадра, который потоки Rust читают без GIL). Флаг, связанный после `set`, ставится сразу."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._linked: list = []
+
+    def link(self, flag) -> None:
+        self._linked.append(flag)
+        if self.is_set():
+            flag.set()
+
+    def unlink(self, flag) -> None:
+        if flag in self._linked:
+            self._linked.remove(flag)
+
+    def set(self) -> None:
+        super().set()
+        for flag in tuple(self._linked):
+            flag.set()
+
+
 class ThreadedPreviewJob:
     """Счёт в потоке: `compute(cancel)` и больше ничего.
 
@@ -160,7 +183,7 @@ class ThreadedPreviewJob:
         self.context = context
         self.seconds = 0.0
         self.started_at = self.finished_at = 0.0
-        self._cancel = threading.Event()
+        self._cancel = CancelOrderV1()
         self._value = None
         self._error: BaseException | None = None
         self._handed = ""
@@ -738,6 +761,7 @@ class AlphaPreviewScheduler:
 
 __all__ = (
     "AlphaPreviewScheduler",
+    "CancelOrderV1",
     "DEBOUNCE_SECONDS",
     "MIN_DELAY_SECONDS",
     "POLL_SECONDS",

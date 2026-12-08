@@ -1080,9 +1080,9 @@ class EnvelopeDebugSessionController:
                     self._conveyor_preparation_cache[cache_key] = live
                 self._content_store.replace_preparation(item, live)
                 if item.tick is None and item.wire is not None:  # TICK_DOMAIN_NATIVE_V1: the domain's tick side outlives the handle
-                    from .envelope_tick_domain import DomainTickV1
+                    from .envelope_tick_domain import side_of
 
-                    item.tick = DomainTickV1(item.wire)
+                    side_of(item)  # THREAD-1a2: one side per handle, set under the tick's lock (the frame's tick may set it too)
                 blobs = self.preparation_blobs if item.tick is not None else self._preparation_blobs
                 if blobs is not None:
                     blobs.adopt(live, item.blob, item.key, item.tick)

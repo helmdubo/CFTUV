@@ -1,6 +1,7 @@
 //! TICK_BATCH_THREADS_V1 on synthetic prepared domains (no owner data): the batch of a frame answers the same bytes, declines and kept
-//! declines at 1 and N threads, in the order of its entries; a handle twice in one batch is ticked in order; a panic is that entry's named
-//! decline; the coverage seam's batch is the single seam.
+//! declines at 1 and N threads, in the order of its entries; a wire opened in the batch answers as the open handle; a handle twice in one batch is
+//! ticked in order; a panic is that entry's named decline, under the handle's lock too; a cancelled entry touches nothing; a single tick and a
+//! batch on one handle at once answer what each answers alone; a new thread count builds its own pool; the coverage seam's batch is the single seam.
 
 use cftuv_core::num::{IBig, UBig};
 use cftuv_core::rat::{Coef, Rat};
@@ -8,8 +9,8 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 use cftuv_tick::TickPolicy;
 
-use super::{checked_threads, run_grouped, tick_all, TickAnswer, MAX_TICK_THREADS};
-use crate::tick_domain::TickDomain;
+use super::{checked_threads, pool_of, run_grouped, tick_all, Slot, Stop, TickCancelV1, Ticked, MAX_TICK_THREADS};
+use crate::tick_domain::{TickDomain, POISONED};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
     Rat::new(IBig::from(numerator), IBig::from(denominator)).unwrap()
@@ -109,14 +110,25 @@ fn policy(offset: &str) -> TickPolicy {
     TickPolicy { uv_policy_id: "UV_DIRECT_STRIP_V1".into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: offset.into(), uv_context: false }
 }
 
+/// An answer without the handle it may carry: `(bytes, decline, kept decline)`.
+type Answer = (Option<Vec<u8>>, String, String);
+
+fn answers(ticked: Vec<Ticked>) -> Vec<Answer> {
+    ticked.into_iter().map(|answer| (answer.bytes, answer.reason, answer.kept)).collect()
+}
+
+fn slots(handles: &[TickDomain]) -> Vec<Slot<'_>> {
+    handles.iter().map(Slot::Handle).collect()
+}
+
 /// The frames of a drag: widths (one the tick does not read: a decline of the run), an offset outside the law (answered), a policy off the wire.
-fn drag(threads: usize, wires: &[Vec<u8>]) -> Vec<Vec<TickAnswer>> {
+fn drag(threads: usize, wires: &[Vec<u8>]) -> Vec<Vec<Answer>> {
     let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
-    let refs: Vec<&TickDomain> = handles.iter().collect();
+    let refs = slots(&handles);
     let mut uniform = policy("");
     uniform.uv_policy_id = "UV_UNIFORM_TRIM_FAN_V1".into();
     let frames = [("0.25", policy("")), ("0", policy("")), ("0.3", policy("3/4")), ("0.3", uniform), ("0.27", policy("")), ("0.125", policy("1/200"))];
-    frames.iter().map(|(alpha, policy)| tick_all(&refs, alpha, policy, threads).unwrap()).collect()
+    frames.iter().map(|(alpha, policy)| answers(tick_all(&refs, alpha, policy, threads, None).unwrap())).collect()
 }
 
 #[test]
@@ -138,13 +150,34 @@ fn a_frame_answers_the_same_bytes_and_declines_at_one_and_many_threads() {
 }
 
 #[test]
+fn a_wire_opened_in_the_batch_answers_as_the_open_handle_and_comes_back_only_while_the_domain_is_the_ticks() {
+    let wires = wires();
+    let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
+    let expected = answers(tick_all(&slots(&handles), "0.25", &policy(""), 1, None).unwrap());
+    for threads in [1, 4, 12] {
+        let entries: Vec<Slot> = wires.iter().map(|bytes| Slot::Wire(bytes)).collect();
+        let ticked = tick_all(&entries, "0.25", &policy(""), threads, None).unwrap();
+        // M4: a handle whose decline is kept is dropped where it was opened; an answered (or run-declined) domain's handle comes back
+        assert!(ticked.iter().all(|answer| answer.opened.is_some() == answer.kept.is_empty()), "{threads} threads");
+        // the handle that came back is the domain's: its next tick answers as the handle opened by the host
+        let next: Vec<Answer> = ticked
+            .into_iter()
+            .filter_map(|answer| answer.opened)
+            .map(|handle| answers(tick_all(&[Slot::Handle(&handle)], "0.25", &policy(""), 1, None).unwrap()).remove(0))
+            .collect();
+        assert!(!next.is_empty() && next.iter().all(|(bytes, _, _)| bytes.is_some()));
+        assert_eq!(answers(tick_all(&entries, "0.25", &policy(""), threads, None).unwrap()), expected, "{threads} threads");
+    }
+}
+
+#[test]
 fn the_entries_of_one_handle_run_in_their_order_and_the_answers_keep_the_input_order() {
     let declined = wire(2, 1, 1 << 23);
     let answered = wire(2, 6, 15);
     let ticked = |threads: usize| {
         let (first, second) = (TickDomain::open_detached(&declined), TickDomain::open_detached(&answered));
-        let refs = [&first, &second, &first, &second, &first];
-        tick_all(&refs, "0.25", &policy(""), threads).unwrap()
+        let refs = [Slot::Handle(&first), Slot::Handle(&second), Slot::Handle(&first), Slot::Handle(&second), Slot::Handle(&first)];
+        answers(tick_all(&refs, "0.25", &policy(""), threads, None).unwrap())
     };
     let serial = ticked(1);
     assert_eq!(ticked(8), serial);
@@ -157,14 +190,106 @@ fn the_entries_of_one_handle_run_in_their_order_and_the_answers_keep_the_input_o
 fn a_panic_is_the_named_decline_of_its_entry_and_the_others_run_on() {
     let entries: Vec<usize> = (0..16).collect();
     for threads in [1, 4] {
-        let answers = run_grouped(threads, &entries, |entry| *entry, |entry| if *entry == 5 { panic!("boom {entry}") } else { Ok(*entry * 2) }).unwrap();
+        let answers = run_grouped(threads, &entries, |entry| *entry, || false, |entry| if *entry == 5 { panic!("boom {entry}") } else { *entry * 2 }).unwrap();
         for (index, answer) in answers.iter().enumerate() {
             if index == 5 {
-                assert_eq!(answer.as_ref().unwrap_err(), "INTERNAL:TICK_DOMAIN_PANIC: boom 5");
+                assert_eq!(answer, &Err(Stop::Panic("INTERNAL:TICK_DOMAIN_PANIC: boom 5".to_owned())));
             } else {
-                assert_eq!(answer.as_ref().unwrap(), &(index * 2));
+                assert_eq!(answer, &Ok(index * 2));
             }
         }
+    }
+}
+
+#[test]
+fn a_panic_under_the_handle_lock_is_a_named_decline_and_never_a_hang() {
+    let answered = wire(2, 6, 15);
+    let (poisoned, healthy) = (TickDomain::open_detached(&answered), TickDomain::open_detached(&answered));
+    poisoned.poison_for_test();
+    for threads in [1, 4] {
+        let ticked = answers(tick_all(&[Slot::Handle(&poisoned), Slot::Handle(&healthy)], "0.25", &policy(""), threads, None).unwrap());
+        assert_eq!((ticked[0].0.is_none(), ticked[0].1.as_str(), ticked[0].2.as_str()), (true, POISONED, POISONED));
+        assert!(ticked[1].0.is_some());
+    }
+    assert_eq!(poisoned.stats_detached(), Err(POISONED.to_owned()));
+    assert_eq!(poisoned.coverage_detached("0.25").unwrap_err(), POISONED);
+    assert_eq!(healthy.stats_detached(), Ok((2, 1, 2)));
+}
+
+#[test]
+fn a_cancelled_entry_answers_run_cancelled_and_touches_nothing_of_its_handle() {
+    let wires = wires();
+    let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
+    let cancel = TickCancelV1::new();
+    cancel.set();
+    let mut entries = slots(&handles);
+    entries.extend(wires.iter().map(|bytes| Slot::Wire(bytes)));
+    for threads in [1, 4] {
+        for answer in tick_all(&entries, "0.25", &policy(""), threads, Some(&cancel)).unwrap() {
+            assert_eq!((answer.opened.is_none(), answer.bytes, answer.reason.as_str(), answer.kept.as_str()), (true, None, "RUN:CANCELLED", ""));
+        }
+    }
+    assert_eq!(super::CANCELLED, "CANCELLED");
+    // nothing advanced: the handles answer as fresh ones, with no tick asked and no decline kept by the cancelled frames
+    assert!(handles.iter().all(|handle| handle.stats_detached().is_ok_and(|stats| stats.0 == 0)));
+    let fresh: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
+    let expected = answers(tick_all(&slots(&fresh), "0.25", &policy(""), 1, None).unwrap());
+    assert_eq!(answers(tick_all(&slots(&handles), "0.25", &policy(""), 4, None).unwrap()), expected);
+}
+
+#[test]
+fn a_flag_set_during_a_batch_stops_the_entries_that_have_not_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let entries: Vec<usize> = (0..10).collect();
+    let flag = AtomicBool::new(false);
+    let stop_at = |entry: &usize| {
+        if *entry == 3 {
+            flag.store(true, Ordering::SeqCst);
+        }
+        *entry
+    };
+    let serial = run_grouped(1, &entries, |entry| *entry, || flag.load(Ordering::SeqCst), stop_at).unwrap();
+    assert_eq!(serial[..4], [Ok(0), Ok(1), Ok(2), Ok(3)]);
+    assert!(serial[4..].iter().all(|answer| *answer == Err(Stop::Cancelled)));
+    flag.store(false, Ordering::SeqCst);
+    let threaded = run_grouped(4, &entries, |entry| *entry, || flag.load(Ordering::SeqCst), stop_at).unwrap();
+    assert_eq!(threaded[3], Ok(3));
+    assert!(threaded.iter().enumerate().all(|(index, answer)| *answer == Ok(index) || *answer == Err(Stop::Cancelled)));
+}
+
+#[test]
+fn a_single_tick_and_a_batch_on_the_same_handles_at_once_answer_what_each_answers_alone() {
+    let wires: Vec<Vec<u8>> = wires().into_iter().take(16).collect();
+    let fresh: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
+    let expected = answers(tick_all(&slots(&fresh), "0.25", &policy(""), 1, None).unwrap());
+    let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..10 {
+                    for (handle, (bytes, reason, _)) in handles.iter().zip(&expected) {
+                        match handle.tick_detached("0.25", &policy("")) {
+                            Ok(answer) => assert_eq!(Some(&answer), bytes.as_ref()),
+                            Err(decline) => assert_eq!(&decline, reason),
+                        }
+                    }
+                }
+            });
+        }
+        for _ in 0..10 {
+            assert_eq!(answers(tick_all(&slots(&handles), "0.25", &policy(""), 8, None).unwrap()), expected);
+        }
+    });
+}
+
+#[test]
+fn a_new_thread_count_builds_its_own_pool_and_the_answers_do_not_move() {
+    let wires = wires();
+    let serial = drag(1, &wires);
+    for threads in [2, 3, 2] {
+        assert_eq!(pool_of(threads).unwrap().current_num_threads(), threads);
+        assert_eq!(drag(threads, &wires), serial, "{threads} threads");
     }
 }
 
@@ -173,7 +298,14 @@ fn the_thread_count_is_checked() {
     assert!(checked_threads(0).is_err());
     assert!(checked_threads(MAX_TICK_THREADS + 1).is_err());
     assert_eq!(checked_threads(1), Ok(1));
-    assert!(run_grouped(0, &[1u8], |entry| *entry, |entry| Ok(*entry)).is_err());
+    assert!(run_grouped(0, &[1u8], |entry| *entry, || false, |entry| *entry).is_err());
+}
+
+#[test]
+fn the_policy_the_tick_does_not_port_is_named_before_anything_is_opened() {
+    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", false), "");
+    assert_eq!(super::tick_policy_decline_v1("UV_UNIFORM_TRIM_FAN_V1", "SILHOUETTE_TOPOLOGY_V1", "", false), "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1");
+    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", true), "UNSUPPORTED:UV_CONTEXT");
 }
 
 #[test]
@@ -183,12 +315,12 @@ fn the_coverage_seam_of_a_batch_is_the_single_seam_at_any_number_of_threads() {
     let covered = |threads: usize| {
         let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
         let entries: Vec<(&TickDomain, &str)> = widths.iter().flat_map(|alpha| handles.iter().map(move |handle| (handle, *alpha))).collect();
-        run_grouped(threads, &entries, |(handle, _)| *handle as *const TickDomain as usize, |(handle, alpha)| handle.coverage_detached(alpha)).unwrap()
+        run_grouped(threads, &entries, |(handle, _)| *handle as *const TickDomain as usize, || false, |(handle, alpha)| handle.coverage_detached(alpha)).unwrap()
     };
     let serial = covered(1);
     assert_eq!(covered(8), serial);
     let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
-    let single: Vec<_> = widths.iter().flat_map(|alpha| handles.iter().map(move |handle| handle.coverage_detached(alpha))).collect();
+    let single: Vec<_> = widths.iter().flat_map(|alpha| handles.iter().map(move |handle| Ok(handle.coverage_detached(alpha)))).collect();
     assert_eq!(serial, single);
-    assert!(serial.iter().any(|answer| answer.is_ok()));
+    assert!(serial.iter().any(|answer| matches!(answer, Ok(Ok(_)))));
 }

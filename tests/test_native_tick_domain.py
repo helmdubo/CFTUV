@@ -365,10 +365,10 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
     def reference(width):
         return produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
 
-    # a policy off the wire is named and not kept: the domain is still the tick's afterwards
+    # a policy off the wire is named and not kept: the domain is still the tick's afterwards, and nothing was opened for it (THREAD-1a2, M4)
     _, backend = _tick(holder, lambda: reference(WIDTHS[0]), WIDTHS[0], uv_policy_id="UV_UNIFORM_TRIM_FAN_V1")
     assert backend == shim.DECLINED + "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1"
-    assert holder.declined == "" and holder.handle.stats() == (0, 0, 0)
+    assert holder.declined == "" and holder.handle is None and holder.wire is not None
     tokens = []
     for width in WIDTHS:
         result, backend = _tick(holder, lambda width=width: reference(width), width)
@@ -376,12 +376,14 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
         alone = reference(width)
         assert (result.outcome, _token(result)) == (alone.outcome, _token(alone))
         tokens.append(_token(result))
-    assert holder.declined == NOT_PORTED
-    assert holder.handle.stats() == (1, 1, 0)  # one tick reached Rust, the program replayed once, no native answer yet
+    assert holder.declined == NOT_PORTED and holder.handle is None and holder.wire is None  # M4: the kept decline released the handle and the wire
+    probe = native.tick_domain_open_v1(wire_of(prepared))
+    assert probe.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", False) == (None, NOT_PORTED)
+    assert probe.stats() == (1, 1, 0)  # one tick reached Rust, the program replayed once, no native answer yet
     assert tokens[0] == tokens[-1] and tokens[0] is not None
     assert isinstance(native.tick_domain_open_v1(b"not a wire").declined, str)
     assert native.tick_domain_open_v1(b"not a wire").declined.startswith("INPUT:PREPARED_WIRE_")
-    assert holder.handle.coverage_v1(WIDTHS[0]) == (None, NOT_PORTED)  # the test seam answers the kept decline too
+    assert probe.coverage_v1(WIDTHS[0]) == (None, NOT_PORTED)  # the test seam answers the kept decline too
 
 
 def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept():

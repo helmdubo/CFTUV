@@ -230,6 +230,9 @@ tick_domain_known_values = getattr(_core, "tick_domain_known_values", None)
 TICK_BATCH_SCHEMA = getattr(_core, "TICK_BATCH_SCHEMA", 0)
 tick_batch_v1 = getattr(_core, "tick_batch_v1", None)
 tick_coverage_batch_v1 = getattr(_core, "tick_coverage_batch_v1", None)
+# THREAD-1a2 (schema 2): the run's cancel flag the batch reads without the GIL, and the run's policy declined before anything is opened
+TickCancelV1 = getattr(_core, "TickCancelV1", None)
+tick_policy_decline_v1 = getattr(_core, "tick_policy_decline_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
