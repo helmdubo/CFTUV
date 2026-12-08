@@ -102,6 +102,13 @@ pub struct MaterializedMesh {
     pub(crate) owners: Vec<i64>,
 }
 
+impl From<cftuv_tick::assemble::Mesh> for MaterializedMesh {
+    fn from(mesh: cftuv_tick::assemble::Mesh) -> MaterializedMesh {
+        let cftuv_tick::assemble::Mesh { vertices, faces, uvs, owners } = mesh;
+        MaterializedMesh { vertices, faces, uvs, owners }
+    }
+}
+
 /// The plane normal, the offset normals by key and the source normal the plane must not oppose (`None`: no check).
 type Normals = ([f64; 3], HashMap<String, [f64; 3], FxBuild>, Option<[f64; 3]>);
 
@@ -210,7 +217,7 @@ fn read_chains(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: Option<&BatchHa
     // BATCH_HANDLE_NATIVE_V1: the chains of the handle's rows as their frozensets hold them; the order of two chains of one name would be the frozenset's
     let rows = handle.and_then(|handle| match &handle.rows.chains {
         ChainRecords::Rows(boundary, interface) => Some((&handle.rows, boundary, interface)),
-        ChainRecords::Given(..) => None,
+        ChainRecords::Given => None,
     });
     if let Some((rows, boundary, interface)) = rows {
         let interface = rows.chain_texts(interface).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?.into_iter().map(|(_id, keys)| keys).collect();
@@ -221,10 +228,13 @@ fn read_chains(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: Option<&BatchHa
         }
         return Ok((interface, chains));
     }
-    let given = handle.and_then(|handle| match &handle.rows.chains {
-        ChainRecords::Given(boundary, interface) => Some((boundary.bind(py).clone(), interface.bind(py).clone())),
-        ChainRecords::Rows(..) => None,
-    });
+    let given = match handle {
+        Some(handle) if matches!(handle.rows.chains, ChainRecords::Given) => {
+            let (boundary, interface) = handle.objects.given()?;
+            Some((boundary.bind(py).clone(), interface.bind(py).clone()))
+        }
+        _ => None,
+    };
     let interface_object = match &given {
         Some((_, interface)) => interface.clone(),
         None => batch.getattr(pyo3::intern!(py, "interface_chains"))?,

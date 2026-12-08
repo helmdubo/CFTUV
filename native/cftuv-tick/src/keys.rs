@@ -69,6 +69,11 @@ impl KeyTable {
         self.names.iter().map(|name| &**name)
     }
 
+    /// The names in key order, shared (no copy of a name: the rows of a batch keep them past the table, ASSEMBLE_ROWS_V1).
+    pub fn shared_names(&self) -> impl ExactSizeIterator<Item = Arc<str>> + '_ {
+        self.names.iter().cloned()
+    }
+
     /// `rank[k]`: the place of the name of `k` among all names in Python's `str` order (the byte order of UTF-8), kept until the next append.
     pub fn ranked(&mut self) -> &[u32] {
         let ranks = match self.ranks.take() {
