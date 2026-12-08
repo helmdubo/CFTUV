@@ -155,7 +155,7 @@ class WorkerSnapshotCheck:
     def __call__(self, snapshot, stretch_budget) -> tuple:
         from .envelope_request_export import _load_kernel
 
-        kernel, _ = _load_kernel()
+        kernel, _ = _load_kernel(sympy_module=False)
         budget = budget_key(stretch_budget)
         issues = request_snapshot_issues(kernel, snapshot, budget)
         execution = None if issues else active_execution()

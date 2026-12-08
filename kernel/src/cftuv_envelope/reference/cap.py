@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.envelopes import CapEnvelopeSpec
 from ..numeric import LocalLengthV1

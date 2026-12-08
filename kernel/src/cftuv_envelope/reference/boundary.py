@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..domain_preparation import contact_boundaries
 from .. import backend as kernel_backend

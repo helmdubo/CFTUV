@@ -9,7 +9,7 @@ from fractions import Fraction
 from hashlib import sha256
 from math import gcd
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import (
     AnalysisSnapshotV1,

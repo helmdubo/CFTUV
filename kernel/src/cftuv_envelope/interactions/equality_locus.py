@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from .._cpython311 import sorted_as_cpython311
 from ..ids import (

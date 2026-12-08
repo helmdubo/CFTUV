@@ -38,7 +38,7 @@ from decimal import Decimal
 from fractions import Fraction
 from math import gcd, isqrt
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from .._cpython311 import sorted_as_cpython311
 from ..contracts.analysis import TurnOrientation

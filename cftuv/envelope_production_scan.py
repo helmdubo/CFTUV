@@ -431,7 +431,7 @@ class _Scan:
         if self.empty is _NO_BINDING:
             from .envelope_request_export import _load_kernel
 
-            self.kernel = _load_kernel()[0]
+            self.kernel = _load_kernel(sympy_module=False)[0]
             with entered_backend(run.backend, run.skeleton_backend, run.embedding_backend, density_backend=run.density_backend) as ledger:
                 self.empty = ledger_record(ledger)
         entry = _entry_from_record(run, patch_id, domain_id, selected, record, self.alpha, self.kernel)

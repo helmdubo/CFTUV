@@ -2922,3 +2922,82 @@ def test_the_button_starts_the_byte_check_after_its_tail_and_nobody_else_defers_
     assert "_build_and_write" in body_calls, "запуск стоит не после хвоста кнопки"
     watch_lines = [call.lineno for call in ast.walk(execute) if isinstance(call, ast.Call) and _called_names_of(call) == "_watch_byte_check"]
     assert watch_lines and min(watch_lines) > launched[0].lineno, "таймер статуса читает задачу, которой ещё нет"
+
+
+# --------------------------------------------------------------------------
+# 15. SymPy не импортируется загрузкой модулей продукта (SYMPY_LAZY_IMPORT_V1)
+# --------------------------------------------------------------------------
+# Перепись 2026-12-08: родитель Blender импортировал SymPy (~0.7 с, ~435 модулей, +36 МБ) ради проверки версии закрепа и ни разу им не
+# считал; ядро импортировало его уже загрузкой модулей. Ядро берёт SymPy через `cftuv_envelope._lazy_sympy` (при первом обращении), хост и
+# шим нативного ядра - внутри функций. Воркер пула поднимает его сам и названно (`envelope_pool_worker_start.warm_worker_sympy`).
+
+NATIVE_SHIM_PACKAGE = REPO_ROOT / "native" / "cftuv-python" / "python" / "cftuv_native"
+
+
+def _import_time_sympy(tree: ast.AST) -> list[int]:
+    """Строки, где SymPy импортируется ПРИ ЗАГРУЗКЕ модуля: вне тела функции (декораторы и значения по умолчанию исполняются при загрузке)."""
+
+    found: list[int] = []
+
+    def sympy_name(name) -> bool:
+        return isinstance(name, str) and name.split(".")[0] == "sympy"
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for loaded in (*node.decorator_list, *node.args.defaults, *(value for value in node.args.kw_defaults if value is not None)):
+                visit(loaded)
+            return
+        if isinstance(node, ast.Lambda):
+            for loaded in (*node.args.defaults, *(value for value in node.args.kw_defaults if value is not None)):
+                visit(loaded)
+            return
+        if isinstance(node, ast.Import) and any(sympy_name(alias.name) for alias in node.names):
+            found.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and sympy_name(node.module):
+            found.append(node.lineno)
+        elif (
+            isinstance(node, ast.Call)
+            and _called_names_of(node) in {"import_module", "__import__"}
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and sympy_name(node.args[0].value)
+        ):
+            found.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
+    return found
+
+
+def test_no_product_module_imports_sympy_when_it_is_loaded():
+    """Ни модуль хоста, ни модуль ядра, ни шим нативного ядра не импортирует SymPy загрузкой: только внутри функции (редкий путь, воркер, эталон)."""
+
+    offenders = {
+        _relative(path): lines
+        for folder in (HOST_PACKAGE, KERNEL_SOURCE / "cftuv_envelope", NATIVE_SHIM_PACKAGE)
+        for path in _python_files(folder)
+        if (lines := _import_time_sympy(_parse(path)))
+    }
+    assert not offenders, (
+        f"SYMPY_IMPORTED_AT_LOAD: {offenders}. Ядро - `from ._lazy_sympy import sp` (импорт при первом обращении), хост и шим - импорт внутри функции"
+    )
+
+
+def test_the_import_time_sympy_rule_sees_what_it_names():
+    spoiled = (
+        "import sympy as sp\n"
+        "from sympy import Rational\n"
+        "import sympy.core\n"
+        "try:\n    import importlib; importlib.import_module('sympy')\nexcept ImportError:\n    pass\n"
+        "class Holder:\n    module = __import__('sympy')\n"
+        "@decorate(__import__('sympy'))\ndef f(x=__import__('sympy')):\n    import sympy\n"
+    )
+    honest = (
+        "from ._lazy_sympy import sp\n"
+        "def f():\n    import sympy\n    from sympy import Rational\n    return sympy, Rational\n"
+        "g = lambda: __import__('sympy')\n"
+        "class Holder:\n    def method(self):\n        import sympy as sp\n        return sp\n"
+    )
+    assert _import_time_sympy(ast.parse(spoiled)) == [1, 2, 3, 5, 9, 10, 11]
+    assert _import_time_sympy(ast.parse(honest)) == []

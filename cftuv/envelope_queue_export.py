@@ -1239,7 +1239,7 @@ def evaluate_envelope_queue_staged(
     kernel = None
     kernel_failure = None
     try:
-        kernel, _ = _load_kernel()
+        kernel, _ = _load_kernel(sympy_module=False)
     except EnvelopeHostAdapterError as exc:
         kernel_failure = exc.diagnostic()
     staged: dict = {}

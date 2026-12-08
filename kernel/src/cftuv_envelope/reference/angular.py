@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import TurnOrientation
 from ..contracts.envelopes import (

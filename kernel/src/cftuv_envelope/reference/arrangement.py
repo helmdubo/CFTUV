@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from .._cpython311 import sorted_as_cpython311
 from ..robust.grid import active_grid

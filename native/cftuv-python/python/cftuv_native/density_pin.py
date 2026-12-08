@@ -356,6 +356,7 @@ _HELPERS = (
     "_module", "_resolve", "_freeze", "_packed", "_value_digest", "_source_digest", "_immutable", "_witness", "_cached_value_digest",
     "_class_shape", "_class_digest", "_live_module", "_methods", "_bound_class_digest", "_enum_subset", "_probed_chain",
     "_METHOD_NAMES", "_WITNESSED_LEAVES", "_WITNESSED_CONTAINERS", "_OPEN", "_CLOSE", "_MISSING",
+    "installed_version",
     "dataclasses", "Decimal", "Enum", "Fraction", "hashlib", "importlib", "inspect", "json", "sys",
 )
 
@@ -422,10 +423,13 @@ def runtime_stale():
     failures = []
     for package, wanted in VERSIONS:
         try:
-            module = importlib.import_module(package)
-            version = module.__version__
+            module = sys.modules.get(package)
+            # SYMPY_LAZY_IMPORT_V1: a package not loaded yet is read without importing it (`installed_version`); its `None` entry is a probe, so its
+            # later import is a new check (which then reads the module's own `__version__`)
+            version = installed_version(package) if module is None else module.__version__
             modules[package] = module
-            probes.append((module, "__version__", version, _MISSING))
+            if module is not None:
+                probes.append((module, "__version__", version, _MISSING))
             if version != wanted:
                 failures.append(package + ":version")
         except (ImportError, AttributeError):
@@ -487,14 +491,22 @@ def stale_sources(root):
     return _shared_source_stale(root)
 
 
+def installed_version(package):
+    """`importlib.import_module(package).__version__` without importing a package that is not loaded yet (SYMPY_LAZY_IMPORT_V1): the kernel's reader
+    (`cftuv_envelope._lazy_sympy.installed_version`). The parent of the pool checks the SymPy and mpmath versions of the Density pin but never computes
+    with them, and the import cost it ~0.7 s. Not installed: `ImportError`."""
+
+    return importlib.import_module("cftuv_envelope._lazy_sympy").installed_version(package)
+
+
 def package_versions_stale():
     """The `VERSIONS` entries of `runtime_stale` alone (the same names): what the whole-reference verdict still checks of the closure, once per process
-    (PIN_REFERENCE_CERTIFIED_V1: the versions are the environment, not the tree the build was made against)."""
+    (PIN_REFERENCE_CERTIFIED_V1: the versions are the environment, not the tree the build was made against). Read by `installed_version`: no import."""
 
     failures = []
     for package, wanted in VERSIONS:
         try:
-            if importlib.import_module(package).__version__ != wanted:
+            if installed_version(package) != wanted:
                 failures.append(package + ":version")
         except (ImportError, AttributeError):
             failures.append(package + ":version (missing)")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import gcd
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import TurnOrientation
 from . import density_residual as _residual

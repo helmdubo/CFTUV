@@ -7,7 +7,7 @@ from fractions import Fraction
 import math
 from typing import TYPE_CHECKING
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..exact_sqrt_sum import SqrtSumV1
 from ..contracts.analysis import PlanarPatchFrameV1

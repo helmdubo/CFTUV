@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 from mpmath import iv
 from mpmath.libmp import to_rational
 

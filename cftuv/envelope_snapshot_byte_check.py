@@ -313,7 +313,7 @@ def serve_byte_check(step: ByteCheckStepV1) -> ByteCheckReplyV1:
 
     from .envelope_request_export import _load_kernel
 
-    kernel, _ = _load_kernel()
+    kernel, _ = _load_kernel(sympy_module=False)
     started = time.perf_counter()
     checked = 0
     violations: list = []

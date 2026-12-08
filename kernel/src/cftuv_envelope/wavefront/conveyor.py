@@ -62,7 +62,7 @@ from enum import Enum
 from fractions import Fraction
 from math import gcd
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.envelopes import (
     AdaptiveBoundHiddenSupportSpecV2,

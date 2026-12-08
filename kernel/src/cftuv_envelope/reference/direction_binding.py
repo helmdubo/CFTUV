@@ -27,7 +27,7 @@ from fractions import Fraction
 from math import gcd, isqrt
 
 from mpmath import iv, libmp
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import TurnOrientation
 from ..contracts.envelopes import (

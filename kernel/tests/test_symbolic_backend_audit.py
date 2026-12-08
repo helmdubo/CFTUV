@@ -430,7 +430,12 @@ def _sympy_features(path: Path) -> set[str]:
                     aliases[alias.asname or root] = alias.name
         elif isinstance(node, ast.ImportFrom) and node.module:
             root = node.module.split(".")[0]
-            if root in {"sympy", "mpmath"}:
+            if node.level and node.module == "_lazy_sympy":
+                # SYMPY_LAZY_IMPORT_V1: `from ._lazy_sympy import sp` - тот же sympy, импортируемый при первом обращении
+                for alias in node.names:
+                    if alias.name == "sp":
+                        aliases[alias.asname or alias.name] = "sympy"
+            elif root in {"sympy", "mpmath"}:
                 for alias in node.names:
                     aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
                     features.add(f"{node.module}.{alias.name}")

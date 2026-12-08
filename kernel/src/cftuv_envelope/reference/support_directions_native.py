@@ -5,7 +5,7 @@ from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..backend import BackendOutcomeV1, NativeDomainRefused
 from ..contracts.analysis import CertifiedPlanarSupportDirectionV1

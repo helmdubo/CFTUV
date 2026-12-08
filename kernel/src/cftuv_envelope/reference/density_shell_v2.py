@@ -13,7 +13,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from .radical_v2 import (
     NO_WORK,

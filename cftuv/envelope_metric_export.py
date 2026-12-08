@@ -6,6 +6,7 @@ alpha.  They may therefore be reused by the explicit debug session.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING
@@ -77,10 +78,16 @@ def build_envelope_patch_metric_export(
     *,
     profile: EnvelopeDebugProfileBuilderV1 | None = None,
 ) -> EnvelopePatchMetricExportV1:
-    """Export one exact Patch metric without copying the AnalysisBundle."""
+    """Export one exact Patch metric without copying the AnalysisBundle.
 
+    The export is exact in SymPy (`envelope_request_export._load_kernel`): a pool worker has it warm (`warm_worker_sympy`), and the main process that
+    exports a metric itself imports it here and names it (`name_parent_sympy`, SYMPY_PARENT_IMPORT_NAMED_V1).
+    """
+
+    from .envelope_pool_worker_start import name_parent_sympy
     from .envelope_request_export import build_envelope_analysis_snapshot
 
+    sympy_loaded = "sympy" in sys.modules
     patch_id = int(patch_id)
     domain_id = topology_export.patch_domain_id_by_patch[patch_id]
     analysis_view = build_analysis_bundle_id_view(
@@ -103,6 +110,7 @@ def build_envelope_patch_metric_export(
                 topology_export=topology_export,
                 analysis_view=analysis_view,
             )
+    name_parent_sympy(sympy_loaded)
     return EnvelopePatchMetricExportV1(
         topology_export.source_revision_value,
         patch_id,

@@ -373,12 +373,9 @@ def load_export_modules() -> None:
         "envelope_request_export",
     ):
         importlib.import_module(f".{name}", __package__)
-    # Первое же сложение выражений sympy (`Add.flatten`) лениво подгружает
-    # `sympy.tensor.tensor` и ещё 16 модулей — ~0.35 с на процесс. Родитель
-    # платил это один раз, воркер платил бы на первой задаче, то есть на
-    # критическом пути стены (первые задачи — самые тяжёлые домены).
-    sympy = importlib.import_module("sympy")
-    sympy.Symbol("warm") + 1
+    # SymPy здесь больше не поднимается (SYMPY_LAZY_IMPORT_V1): родитель зовёт
+    # этот список ради разбора ответов, и SymPy ему не нужен; воркер поднимает
+    # его отдельно (`envelope_pool_worker_start.warm_worker_sympy`).
 
 
 __all__ = (
