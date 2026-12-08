@@ -16,6 +16,7 @@ pub mod domain;
 pub mod fact_slopes;
 pub mod hot;
 pub mod keys;
+pub mod straight_uv;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};

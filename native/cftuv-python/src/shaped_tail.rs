@@ -28,17 +28,17 @@ use cftuv_canon::WorkBudget;
 use cftuv_core::codec::Reader;
 use cftuv_core::exact::ExactCtx;
 use cftuv_core::num::IBig;
-use cftuv_core::rat::Rat;
 use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
 use cftuv_silhouette::silhouette::{apply_silhouette, Key, SilError, SilInput, SilOutput, CONTINUOUS_INTERFACE_EDGES};
+use cftuv_tick::straight_uv::{straight as straight_core, Knobs, Resident, Scale};
 
 use crate::assemble_hot::{chains_of, collect, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, FactMap, Frame};
 use crate::batch_handle::BatchHandle;
 use crate::materialize_hot::{exact_dict, nanos, read_silhouette, sequence, unsupported, Classes, Fail, Host, Kept, Keys, Read, SilhouetteArgs};
 use crate::memlog::{apply_log, Tables as MemoryTables};
 use crate::pyobj::ibig_from_int;
-use crate::straight_uv::{counter_names, frame_rows, rings_of, scale_of, straight_core, straight_counters, straight_dicts, Knobs, Source, Tables};
+use crate::straight_uv::{counter_names, frame_rows, rings_of, scale_of, straight_counters, straight_dicts, FactSource, FrameRows, PyTables};
 
 const STATUS_UNSUPPORTED: u8 = 12;
 
@@ -82,13 +82,11 @@ struct Inputs<'r, 'py> {
     kept: Kept<'py>,
     frames: Vec<Frame>,
     vertex_cycles: Option<Vec<Vec<Key>>>,
-    regions: Vec<u32>,
-    fans: Vec<bool>,
-    runs: Vec<Bound<'py, PyAny>>,
+    frame: FrameRows<'py>,
     canonical: Vec<Vec<Vec<Key>>>,
     lattice: &'r Bound<'py, pyo3::types::PyDict>,
     names: Vec<Bound<'py, PyAny>>,
-    scale: (Rat, Rat, f64),
+    scale: Scale,
     scale_int: IBig,
 }
 
@@ -105,10 +103,10 @@ fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs
     let vertex_cycles = if args.vertex_cycles.is_none() { None } else { Some(read_cycles(py, args.vertex_cycles, keys)?) };
     let scale = scale_of(args.scale)?;
     let scale_int = ibig_from_int(args.scale)?;
-    let (regions, fans, runs) = frame_rows(args.silhouette.regions, args.fans, args.runs)?;
+    let frame = frame_rows(args.silhouette.regions, args.fans, args.runs)?;
     let canonical_faces = sequence(args.canonical, "canonical")?;
-    let faces = regions.len();
-    if fans.len() != faces || runs.len() != faces || canonical_faces.len() != faces || input.polygons.len() != faces {
+    let faces = frame.regions.len();
+    if frame.fans.len() != faces || frame.run_numbers.len() != faces || canonical_faces.len() != faces || input.polygons.len() != faces {
         return unsupported("the frame faces, canonical triangles and rings are not parallel");
     }
     let mut canonical = Vec::with_capacity(faces);
@@ -117,7 +115,7 @@ fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs
     }
     let lattice = exact_dict(args.lattice, "positions")?;
     let names = counter_names(args.names)?;
-    Ok(Inputs { input, kept, frames, vertex_cycles, regions, fans, runs, canonical, lattice, names, scale, scale_int })
+    Ok(Inputs { input, kept, frames, vertex_cycles, frame, canonical, lattice, names, scale, scale_int })
 }
 
 fn pass_failed<T>(error: SilError) -> Read<T> {
@@ -158,7 +156,7 @@ fn tail<'py>(
     inputs: Inputs<'_, 'py>,
     (cap, given): (Option<u64>, [u64; 6]),
 ) -> Read<TailOutcome<'py>> {
-    let Inputs { mut input, kept, frames, vertex_cycles, regions, fans, runs, canonical, lattice, names, scale, scale_int } = inputs;
+    let Inputs { mut input, kept, frames, vertex_cycles, frame, canonical, lattice, names, scale, scale_int } = inputs;
     let mark = args.silhouette.mark.as_bytes();
     let mut counts = SignCounts::default();
 
@@ -194,23 +192,14 @@ fn tail<'py>(
 
     // `map_straight_uv(frame_faces, layout, canonical, shaped.polygons, points, facts, shaped.facts, lattice, scale)`
     let straightening = Instant::now();
-    let (scale_rat, inverse_scale, unit) = scale;
-    let source = Source::Resident { points: &input.points, facts: &input.facts, objects: &kept.fact_objects, gone: &gone };
-    let mut tables = Tables::new(py, classes, source, std::mem::replace(keys, Keys::new()), inverse_scale);
-    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, zero: args.zero, compensated: args.compensated };
-    let straightened = straight_core(&mut tables, &knobs, (&regions, &fans, &runs), &canonical, &polygons, lattice, (&scale_rat, unit));
-    let found = match straightened {
-        Ok(found) => found,
-        Err(error) => {
-            *keys = tables.keys;
-            return Err(error);
-        }
-    };
-    let uv_counters = straight_counters(py, &found, &names);
-    let dicts = if args.capture_uv { Some(straight_dicts(&tables, &found)) } else { None };
-    *keys = tables.keys;
-    let uv_counters = uv_counters?;
-    let dicts = dicts.transpose()?;
+    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, compensated: args.compensated };
+    let resident = Resident { points: &input.points, facts: &input.facts, gone: &gone, positions: &[], runs: &[] };
+    let source = FactSource::Resident { resident, objects: &kept.fact_objects };
+    let mut tables = PyTables::new(py, classes, keys, source, lattice, &frame.runs);
+    let found = straight_core(&mut tables, &knobs, &frame.frame(), &canonical, &polygons, &scale)?;
+    let uv_counters = straight_counters(py, &found, &names)?;
+    let dicts = if args.capture_uv { Some(straight_dicts(&tables, &found, args.zero)?) } else { None };
+    drop(tables);
     let uv: FactMap = found.values.into_iter().map(|(slot, item)| (slot, item.exact)).collect();
     let straight_ns = nanos(straightening);
 
