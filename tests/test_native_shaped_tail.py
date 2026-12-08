@@ -182,7 +182,7 @@ def _at_first_tail(monkeypatch, body):
 
     def tail(*arguments):
         setting = arguments[2]
-        if not found and setting[2] and setting[4] is None:
+        if not found and setting[2]:
             found.append(body(real, *arguments))
         return real(*arguments)
 
@@ -225,17 +225,17 @@ def test_the_budget_replay_of_the_fused_tail_is_the_stages_at_every_cap(approved
     (p2, q2), (p3, q3) = _pell(2, 80), _pell(3, 80)
     tiny = (radical(q2, 2) - rational(p2), radical(q3, 3) - rational(p3))
 
-    def body(real, clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+    def body(real, clock, budget, setting, mesh, frame, straight, lines, diagnostics):
         points = {key: (x + tiny[0] * rational(n * 7 % 5 - 2), y + tiny[1] * rational(n * 3 % 7 - 3)) for n, (key, (x, y)) in enumerate(frame[0].items())}
         frame = (points, *frame[1:])
         ledger = backend._SCOPE.get()
         start, cap = _state(budget, lines, ledger), budget.cap
-        staged = lambda: domain._staged_tail(clock, budget, setting[:5], mesh, frame, straight, lines, source_loci, diagnostics)  # noqa: E731
+        staged = lambda: domain._staged_tail(clock, budget, setting[:4], mesh, frame, straight, lines, diagnostics)  # noqa: E731
         _outcome(staged)
         spend, found = sum(budget.spent_by_article()) - sum(start["articles"]), []
         for extra in range(spend + 2):
             runs = []
-            for call in (staged, lambda: real(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics)):
+            for call in (staged, lambda: real(clock, budget, setting, mesh, frame, straight, lines, diagnostics)):
                 _restore(start, budget, lines, ledger)
                 budget.cap = sum(start["articles"]) + extra
                 runs.append((_outcome(call), _state(budget, lines, ledger)))
@@ -262,7 +262,7 @@ def test_an_input_the_assembly_raises_on_leaves_the_state_the_stages_leave(appro
     from cftuv_envelope import backend
     from cftuv_envelope.materialize import domain
 
-    def body(real, clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+    def body(real, clock, budget, setting, mesh, frame, straight, lines, diagnostics):
         ledger = backend._SCOPE.get()
         start, found = _state(budget, lines, ledger), {}
         for case in ("edge faces", "diagnostics"):
@@ -274,8 +274,8 @@ def test_an_input_the_assembly_raises_on_leaves_the_state_the_stages_leave(appro
                 if case == "edge faces":
                     patch.setattr(domain, "_edge_faces", boom)
                 read = boom if case == "diagnostics" else diagnostics
-                for path, call in (("staged", lambda: domain._staged_tail(clock, budget, setting[:5], mesh, frame, straight, lines, source_loci, read)),
-                                   ("fused", lambda: real(clock, budget, setting, mesh, frame, straight, lines, source_loci, read))):
+                for path, call in (("staged", lambda: domain._staged_tail(clock, budget, setting[:4], mesh, frame, straight, lines, read)),
+                                   ("fused", lambda: real(clock, budget, setting, mesh, frame, straight, lines, read))):
                     _restore(start, budget, lines, ledger)
                     answer = _outcome(call)
                     state = _state(budget, lines, ledger)

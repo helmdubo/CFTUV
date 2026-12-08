@@ -543,7 +543,7 @@ def test_a_policy_question_that_raises_is_named_and_the_handle_decides(monkeypat
 
     monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_policy_decline_v1=raising))
     profile = _Profile()
-    assert shim.policy_decline(*LAWS, "", False, profile) == "" and shim.policy_decline(*LAWS, "", False) == ""
+    assert shim.policy_decline(*LAWS, "", profile) == "" and shim.policy_decline(*LAWS, "") == ""
     assert profile.counters == {shim.COUNTER_POLICY_RAISED: 1}
     handles, ready = _domains()
     module = _Module(handles)

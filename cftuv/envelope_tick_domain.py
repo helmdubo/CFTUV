@@ -529,7 +529,7 @@ def _batch_answers(module, run, batch, threads):
 
     token = _linked_token(module, run)
     try:
-        # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный `uv_context` перед ними)
+        # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный параметр контекста UV перед ними: прежнее расширение отвечает так же)
         answers = module.tick_batch_v1(
             [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "", threads=threads,
             cancel=token,
