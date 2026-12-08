@@ -1,90 +1,205 @@
-"""`tools/native_tick_gate.py compare` не проходит пусто: UNSUPPORTED, ноль MATERIALIZED, одно колесо при `--cross-wheel`, смесь колёс и меньше двух путей - провал."""
+"""`tools/native_tick_gate.py compare` сверяет проекцию продукта (NATIVE_PATH_PRODUCT_CONTRACT_V1) и не проходит пусто.
+
+Вид - SEMANTIC_DECAL_EQUIVALENCE_V1 (другой порядок вершин проходит, сдвинутая вершина и другая нормаль смещения - нет); интервал и сертификат здравы
+(шире эталона - провал, уже - только под именем решения); отказ по ресурсу - провал без `--allow-resource`; сторона-натив, у которой тик отказал на всех
+ширинах, - провал; файлы чужой схемы, смешанных колёс и одного колеса при `--cross-wheel` не сверяются.
+"""
 
 from __future__ import annotations
 
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for entry in (ROOT, ROOT / "kernel" / "src"):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
+from cftuv.envelope_production_view import DomainViewV1, structure_token  # noqa: E402
+from cftuv.envelope_production_weld import DomainVerticesV1  # noqa: E402
+from cftuv.envelope_view_bytes import encode_view  # noqa: E402
 from tools import native_tick_gate as gate  # noqa: E402
 
+UP = (0.0, 0.0, 1.0)
+SQUARE = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0))
 
-def _write(path: Path, wheel: str, widths, *, mode: str = "reference", extra=()) -> str:
-    records = [{"domain": "patch:1/domain:0", "mode": mode, "wheel": wheel, "widths": widths}, *extra]
+
+def _view(positions=SQUARE, normals=None, order=(0, 1, 2, 3)) -> bytes:
+    """A unit square of two triangles; `order` renumbers the vertices (the same product), `positions` / `normals` move them (another product)."""
+
+    where = {old: new for new, old in enumerate(order)}
+    points = tuple(positions[old] for old in order)
+    shifts = tuple((normals or (UP,) * 4)[old] for old in order)
+    refs = tuple(("location:src:1" if old == 1 else None) for old in order)
+    rings = ((0, 1, 2), (0, 2, 3))
+    faces = tuple(tuple(where[v] for v in face) for face in rings)
+    vertices = DomainVerticesV1(7, points, shifts, refs, (), faces)
+    uvs = tuple(SQUARE[v][:2] for face in rings for v in face)
+    view = DomainViewV1(None, vertices, faces, uvs, (0, 0), (), (("boundary:OPEN:y", ("a", "b")),), "rev-1")
+    return encode_view(view, structure_token(view))
+
+
+CERT = {
+    "law": "AFFINE_DRAG_CERTIFICATE_V1", "alpha": "1/40", "scale": "7", "markers": [], "approximate": [],
+    "slopes": [0.5.hex()] * 12, "loop_slopes": [], "limits": [0.03.hex()] * 4, "floors": [0.02.hex()] * 4,
+}
+INTERVAL = ["CERTIFIED", 0.02.hex(), 0.03.hex()]
+
+
+def _width(label="cold", outcome="MATERIALIZED", view=None, interval=INTERVAL, cert=CERT, backend="REFERENCE") -> dict:
+    materialized = outcome == "MATERIALIZED"
+    return {
+        "label": label, "outcome": outcome, "backend": backend, "view_bytes": (view or _view()) if materialized else None,
+        "interval": interval if materialized else None, "cert_value": cert if materialized else None,
+    }
+
+
+def _write(path: Path, wheel: str, widths, *, mode="reference", schema=gate.SCHEMA, extra=()) -> str:
+    records = [{"schema": schema, "domain": "patch:1/domain:0", "mode": mode, "wheel": wheel, "widths": []}, *extra]
+    with zipfile.ZipFile(gate.side_path(str(path)), "w") as archive:
+        for index, width in enumerate(widths):
+            entry = {key: width[key] for key in ("label", "outcome", "backend", "interval")}
+            entry.update(view=None, token=None, cert=None)
+            if width["view_bytes"] is not None:
+                entry["view"] = gate._digest(width["view_bytes"])
+                archive.writestr(f"0/{index}/view", width["view_bytes"])
+            if width["cert_value"] is not None:
+                data = gate._canonical(width["cert_value"])
+                entry["cert"] = gate._digest(data)
+                archive.writestr(f"0/{index}/cert", data)
+            records[0]["widths"].append(entry)
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     return str(path)
 
 
-MATERIALIZED = [["cold", "MATERIALIZED", "a" * 64, "FALLBACK:NO_CERTIFICATE"], ["x1.005", "MATERIALIZED", "b" * 64, "FAST_HIT"]]
+def _pair(tmp_path, first, second, *, mode="reference", wheels=("wheel-a", "wheel-b")):
+    return _write(tmp_path / "a.jsonl", wheels[0], first), _write(tmp_path / "b.jsonl", wheels[1], second, mode=mode)
+
+
+def _summary(capsys) -> dict:
+    return json.loads(capsys.readouterr().out.splitlines()[0])
 
 
 def test_equal_runs_of_two_wheels_pass(tmp_path, capsys):
-    a = _write(tmp_path / "a.jsonl", "wheel-a", MATERIALIZED)
-    b = _write(tmp_path / "b.jsonl", "wheel-b", MATERIALIZED)
+    a, b = _pair(tmp_path, [_width()], [_width()])
 
     assert gate.compare([a, b, "--cross-wheel"]) == 0
-    summary = json.loads(capsys.readouterr().out.splitlines()[0])
-    assert summary["same"] == 2 and summary["sides"][0]["outcomes"] == {"MATERIALIZED": 2}
+    assert _summary(capsys)["verdicts"] == {"certificate EQUAL": 1, "interval EQUAL": 1, "view EQUAL": 1}
 
 
-def test_equal_unsupported_digests_fail(tmp_path, capsys):
-    widths = [*MATERIALIZED, ["x1.01", "MATERIALIZED", "UNSUPPORTED:a slope is not a float", "FAST_HIT"]]
-    a = _write(tmp_path / "a.jsonl", "wheel-a", widths)
-    b = _write(tmp_path / "b.jsonl", "wheel-b", widths)
+def test_a_renumbered_view_is_equivalent(tmp_path, capsys):
+    a, b = _pair(tmp_path, [_width()], [_width(view=_view(order=(2, 0, 3, 1)))])
+
+    assert gate.compare([a, b]) == 0
+    assert _summary(capsys)["verdicts"]["view EQUIVALENT"] == 1
+
+
+def test_a_moved_vertex_is_a_geometry_error(tmp_path, capsys):
+    moved = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.25), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0))
+    a, b = _pair(tmp_path, [_width()], [_width(view=_view(positions=moved))])
+
+    assert gate.compare([a, b]) == 1
+    assert "VIEW_GEOMETRY_ERROR" in capsys.readouterr().out
+
+
+def test_another_offset_normal_is_a_geometry_error(tmp_path, capsys):
+    tilted = (UP, (0.0, 0.6, 0.8), UP, UP)
+    a, b = _pair(tmp_path, [_width()], [_width(view=_view(normals=tilted))])
+
+    assert gate.compare([a, b]) == 1
+    assert "offset normal differs" in capsys.readouterr().out
+
+
+def test_a_wider_interval_fails_and_a_narrower_one_needs_a_name(tmp_path):
+    for wider in (["CERTIFIED", 0.01.hex(), 0.03.hex()], ["CERTIFIED", 0.02.hex(), None]):
+        a, b = _pair(tmp_path, [_width()], [_width(interval=wider)])
+        assert gate.compare([a, b]) == 1
+        assert gate.compare([a, b, "--narrower-named", "NATIVE_PATH_PRODUCT_CONTRACT_V1"]) == 1
+    narrower = ["CERTIFIED", 0.021.hex(), 0.03.hex()]
+    a, b = _pair(tmp_path, [_width()], [_width(interval=narrower)])
+    assert gate.compare([a, b]) == 1
+    assert gate.compare([a, b, "--narrower-named", "NATIVE_PATH_PRODUCT_CONTRACT_V1"]) == 0
+    assert gate.compare([a, b, "--narrower-named", "NO_SUCH_DECISION_V9"]) == 2
+
+
+def test_a_certificate_must_keep_its_slopes_and_stay_inside_its_bounds(tmp_path, capsys):
+    a, b = _pair(tmp_path, [_width()], [_width(cert={**CERT, "limits": [0.04.hex()] + [0.03.hex()] * 3})])
+    assert gate.compare([a, b]) == 1
+    assert "CERTIFICATE_WIDER" in capsys.readouterr().out
+    a, b = _pair(tmp_path, [_width()], [_width(cert={**CERT, "slopes": [0.25.hex()] * 12})])
+    assert gate.compare([a, b]) == 1
+    assert "CERTIFICATE_DIFFERS" in capsys.readouterr().out
+    a, b = _pair(tmp_path, [_width()], [_width(cert={**CERT, "floors": [0.025.hex()] + [0.02.hex()] * 3})])
+    assert gate.compare([a, b]) == 1
+    assert gate.compare([a, b, "--narrower-named", "NATIVE_PATH_PRODUCT_CONTRACT_V1"]) == 0
+
+
+def test_another_outcome_fails_and_a_resource_refusal_only_with_leave(tmp_path):
+    a, b = _pair(tmp_path, [_width()], [_width(outcome="COVERAGE_IS_NOT_EXACT")])
+    assert gate.compare([a, b]) == 1
+    assert gate.compare([a, b, "--allow-resource"]) == 1
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(), _width("x1.005", outcome="EXACT_WORK_BUDGET_EXHAUSTED")])
+    assert gate.compare([a, b]) == 1
+    assert gate.compare([a, b, "--allow-resource"]) == 0
+
+
+def test_a_native_side_whose_tick_declined_every_width_fails(tmp_path, capsys):
+    reason = "DECLINED:UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1"
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend=reason), _width("x1.005", backend=reason)], mode="native")
 
     assert gate.compare([a, b]) == 1
     out = capsys.readouterr().out
-    assert "UNSUPPORTED" in out and '"a slope is not a float": 1' in out
+    assert "TICK_DECLINES" in out and "every width declined" in out
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend=reason), _width("x1.005", backend="NATIVE")], mode="native")
+    assert gate.compare([a, b]) == 0
 
 
 def test_no_materialized_width_fails(tmp_path):
-    refused = [["cold", "COVERAGE_IS_NOT_EXACT", "c" * 64, ""]]
-    a = _write(tmp_path / "a.jsonl", "wheel-a", refused)
-    b = _write(tmp_path / "b.jsonl", "wheel-b", refused)
+    refused = [_width(outcome="COVERAGE_IS_NOT_EXACT")]
+    a, b = _pair(tmp_path, refused, refused)
 
     assert gate.compare([a, b]) == 1
 
 
-def test_prepare_refused_on_both_sides_fails(tmp_path):
-    a = tmp_path / "a.jsonl"
-    b = tmp_path / "b.jsonl"
-    for path, wheel in ((a, "wheel-a"), (b, "wheel-b")):
-        path.write_text(json.dumps({"domain": "d", "mode": "reference", "wheel": wheel, "widths": [], "prepare": "X"}) + "\n", encoding="utf-8")
-
-    assert gate.compare([str(a), str(b)]) == 1
-
-
-def test_the_same_wheel_on_both_sides_is_refused_when_cross_wheel_is_claimed(tmp_path):
-    a = _write(tmp_path / "a.jsonl", "wheel-a", MATERIALIZED)
-    b = _write(tmp_path / "b.jsonl", "wheel-a", MATERIALIZED)
-
+def test_runs_that_cannot_be_compared_are_refused(tmp_path):
+    a, b = _pair(tmp_path, [_width()], [_width()], wheels=("wheel-a", "wheel-a"))
     with pytest.raises(SystemExit, match="both runs come from the wheel"):
         gate.compare([a, b, "--cross-wheel"])
     assert gate.compare([a, b]) == 0
-
-
-def test_a_file_mixing_wheels_or_without_identity_is_refused(tmp_path):
-    other = {"domain": "patch:2/domain:0", "mode": "reference", "wheel": "wheel-c", "widths": MATERIALIZED}
-    mixed = _write(tmp_path / "mixed.jsonl", "wheel-a", MATERIALIZED, extra=(other,))
-    plain = _write(tmp_path / "plain.jsonl", "wheel-b", MATERIALIZED)
+    other = {"schema": gate.SCHEMA, "domain": "patch:2/domain:0", "mode": "reference", "wheel": "wheel-c", "widths": []}
+    mixed = _write(tmp_path / "mixed.jsonl", "wheel-a", [_width()], extra=(other,))
     with pytest.raises(SystemExit, match="mixes wheels"):
-        gate.compare([mixed, plain])
-    old = tmp_path / "old.jsonl"
-    old.write_text(json.dumps({"domain": "patch:1/domain:0", "widths": MATERIALIZED}) + "\n", encoding="utf-8")
-    with pytest.raises(SystemExit, match="no wheel identity"):
-        gate.compare([str(old), plain])
+        gate.compare([mixed, b])
+    old = _write(tmp_path / "old.jsonl", "wheel-a", [_width()], schema=None)
+    with pytest.raises(SystemExit, match="not a tick-gate.v2 run"):
+        gate.compare([old, b])
 
 
 def test_fewer_than_two_paths_is_a_usage_error(tmp_path):
     assert gate.compare([]) == 2
-    assert gate.compare([_write(tmp_path / "a.jsonl", "wheel-a", MATERIALIZED)]) == 2
+    assert gate.compare([_write(tmp_path / "a.jsonl", "wheel-a", [_width()])]) == 2
 
 
 def test_native_mode_is_refused_until_the_tick_exists(tmp_path):
     assert gate.run(["tasks.xz", "--out", str(tmp_path / "x.jsonl"), "--mode", "native"]) == 2
+
+
+def test_interval_soundness_cases():
+    ref = ["CERTIFIED", 0.02.hex(), 0.03.hex()]
+    assert gate.interval_verdict(ref, ref) == gate.EQUAL
+    assert gate.interval_verdict(ref, None) == gate.NARROWER
+    assert gate.interval_verdict(None, ref) == gate.WIDER
+    assert gate.interval_verdict(ref, ["NOT_CERTIFIED", 0.02.hex(), 0.03.hex()]) == gate.DIFFERS
+    assert gate.interval_verdict(["CERTIFIED", 0.02.hex(), None], ref) == gate.NARROWER
+
+
+def test_a_repeated_label_keeps_each_width_apart(tmp_path, capsys):
+    moved = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.25), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0))
+    a, b = _pair(tmp_path, [_width("s0.873"), _width("s0.873")], [_width("s0.873"), _width("s0.873", view=_view(positions=moved))])
+
+    assert gate.compare([a, b]) == 1
+    assert "VIEW_GEOMETRY_ERROR" in capsys.readouterr().out
