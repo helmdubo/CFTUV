@@ -672,3 +672,25 @@ def test_the_native_w1_table_limit_follows_the_preparations_the_worker_holds(mon
     assert len(small) == 5 and limits[-1] == 8
     monkeypatch.setitem(sys.modules, "cftuv_native", SimpleNamespace())
     assert store.size_native_tables(100) == 0
+
+
+def test_the_relabel_memories_follow_the_preparations_the_worker_holds(monkeypatch):
+    """RELABEL_MEMORIES_BY_STORE_V1: в воркере предел карт переноса - `max(256, ceil(1.5 * подготовок памяти))`, памяти записей идентичностей -
+    `max(2048, 4 * подготовок)`, как таблицы W1; память, вытесняющая по байтам, возвращает их к полу. Хранилище родителя - другой источник: предел по наибольшему."""
+
+    from cftuv import envelope_content_store as content_store, envelope_host_labels as labels
+
+    monkeypatch.setitem(sys.modules, "cftuv_native", SimpleNamespace())  # таблицы W1 здесь не ставятся: проверяется только перенос
+    monkeypatch.setattr(store, "_RELABEL_HELD", [-1])
+    monkeypatch.setattr(content_store, "_MEMORY_DOMAINS", {})
+    monkeypatch.setattr(labels, "_DOMAINS", {})
+    memory = store.PreparationStoreV1(limit=1 << 20)
+    for index in range(600):
+        memory.put(f"k{index}", object(), 10)
+    assert content_store.relabel_map_limit() == 900 and labels.labeling_limit() == 2400
+    small = store.PreparationStoreV1(limit=50)
+    for index in range(9):
+        small.put(f"s{index}", object(), 10)
+    assert len(small) == 5 and content_store.relabel_map_limit() == content_store.RELABEL_MAP_LIMIT and labels.labeling_limit() == labels.LABELING_BYTES_LIMIT
+    content_store.ContentStoreV1().size_for(1051)
+    assert content_store.relabel_map_limit() == 1577 and labels.labeling_limit() == 4 * 1051

@@ -40,10 +40,13 @@ EDGES = frozenset(range(ROW))
 
 @pytest.fixture(autouse=True)
 def _fresh_maps(monkeypatch):
-    """Карты переноса и выученные склейки (CONTENT_LEAN_SPLICE_V1) - память процесса: каждый тест начинает без них."""
+    """Карты переноса, выученные склейки (CONTENT_LEAN_SPLICE_V1) и пределы памяти по доменам процесса (RELABEL_MEMORIES_BY_STORE_V1) - память процесса: каждый тест начинает без них."""
 
-    for name in ("_MAPS", "_HELD"):
+    from cftuv import envelope_host_labels
+
+    for name in ("_MAPS", "_HELD", "_MEMORY_DOMAINS"):
         monkeypatch.setattr(store_module, name, {})
+    monkeypatch.setattr(envelope_host_labels, "_DOMAINS", {})
 
 
 def _moved_scene(lifted=0.0, shift=3):
@@ -486,7 +489,6 @@ def test_a_labeling_read_from_its_bytes_is_the_same_record_and_the_labeling_memo
 
     monkeypatch.setattr(labels_module, "_BYTES_OF", {})
     monkeypatch.setattr(labels_module, "_OF_BYTES", {})
-    monkeypatch.setattr(labels_module, "_SCENE", [0])
     before, _cold, _relabel = _pair(1)
     labeling = before.materialized(with_digest=False).labels
 
@@ -504,6 +506,34 @@ def test_a_labeling_read_from_its_bytes_is_the_same_record_and_the_labeling_memo
     for item in many:
         labels_module.labeling_bytes(item)
     assert len(labels_module._BYTES_OF) == len(many) + 2
+
+
+def test_the_relabel_maps_follow_the_domains_the_process_relabels():
+    """RELABEL_MEMORIES_BY_STORE_V1: карт переноса процесс держит `max(256, ceil(1.5 * доменов))` - в родителе за хранилищем по содержимому, в воркере за его
+    памятью подготовок, по наибольшему источнику. На полу память очищается целиком на 257-й карте; по закону карты всех доменов остаются."""
+
+    from cftuv import envelope_host_labels as labels_module
+    from cftuv.envelope_content_store import _relabeled_once, relabel_map_limit, size_relabel_memories
+
+    before, _cold, relabel = _pair(1)
+    labeling = before.materialized(with_digest=False).labels
+    floor = store_module.RELABEL_MAP_LIMIT
+    count = floor + 20
+
+    def fill():
+        store_module._MAPS.clear()
+        store_module._HELD.clear()
+        for patch in range(count):
+            _relabeled_once(labeling, relabel.revision_to, relabel.request_to, patch)
+        return len(store_module._MAPS)
+
+    assert relabel_map_limit() == floor and fill() == count - floor
+    size_relabel_memories(200, "worker")
+    assert relabel_map_limit() == 300 and labels_module.labeling_limit() == labels_module.LABELING_BYTES_LIMIT and fill() == count
+    ContentStoreV1().size_for(1051)
+    assert relabel_map_limit() == 1577 and labels_module.labeling_limit() == labels_module.LABELINGS_PER_DOMAIN * 1051
+    size_relabel_memories(5, "worker")
+    assert relabel_map_limit() == 1577
 
 
 def _encoded(names, refs, revision, patch_id, move=None):

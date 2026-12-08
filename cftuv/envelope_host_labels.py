@@ -120,26 +120,28 @@ class DomainLabelingV1:
 
 
 #: LABELING_BY_BYTES_V1: сколько записей процесс помнит байтами (по объекту) и разобранными (по байтам) - ПОЛ; переполнение очищает память целиком.
-#: LABELINGS_BY_SCENE_V1: сверх пола предел идёт за сценой (`size_labelings_for`). Родитель держит до четырёх записей домена (разобранные из ответов и свои,
+#: LABELINGS_BY_SCENE_V1: сверх пола предел идёт за доменами, которые процесс переносит (`size_labelings_for`: в родителе - наибольший прогон хранилища по
+#: содержимому, в воркере - подготовки его памяти, RELABEL_MEMORIES_BY_STORE_V1). Родитель держит до четырёх записей домена (разобранные из ответов и свои,
 #: при старой и новой ревизии): с полом 2048 на `cover.008` (1051 домен) память очищалась на каждом из трёх тиков после правки (~0.16 с снятия и до 0.33 с разбора на тик).
 LABELING_BYTES_LIMIT = 2048
 LABELINGS_PER_DOMAIN = 4
-_SCENE = [0]
+_DOMAINS: dict = {}
 _BYTES_OF: dict = {}
 _OF_BYTES: dict = {}
 _BYTES_LOCK = threading.Lock()
 
 
-def size_labelings_for(domains: int) -> None:
-    """Прогон процесса считает `domains` доменов: память записей держит `LABELINGS_PER_DOMAIN` записей на домен наибольшего прогона (LABELINGS_BY_SCENE_V1)."""
+def size_labelings_for(domains: int, source: str) -> None:
+    """Процесс переносит до `domains` доменов по источнику `source` (хранилище родителя либо память подготовок воркера): память записей держит
+    `LABELINGS_PER_DOMAIN` записей на домен наибольшего из источников (LABELINGS_BY_SCENE_V1)."""
 
-    _SCENE[0] = max(_SCENE[0], int(domains))
+    _DOMAINS[source] = int(domains)
 
 
 def labeling_limit() -> int:
-    """`max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * доменов наибольшего прогона процесса)`."""
+    """`max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * доменов наибольшего источника процесса)`."""
 
-    return max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * _SCENE[0])
+    return max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * max(_DOMAINS.values(), default=0))
 
 
 def labeling_bytes(labeling: DomainLabelingV1) -> bytes:

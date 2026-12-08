@@ -74,7 +74,10 @@ CONTENT_STORE_RESULT_LIMIT = 512
 CERTIFICATE_RELABEL_REFUSED = "CONTENT_RELABEL_CERTIFICATE_REFUSED"
 #: Счётчик домена, перенесённого на lean-тике полным обходом результата (`relabel_result`), а не проекцией батча (`_lean_moved`): ответ тот же, путь медленнее.
 LEAN_RELABEL_FULL_WALK = "CONTENT_LEAN_RELABEL_FULL_WALK"
-#: Сколько карт переноса (`relabeled`: запись, ревизия, id запроса, патч) помнит процесс: карта и её память строк служат каждому шагу ширины домена.
+#: Сколько карт переноса (`relabeled`: запись, ревизия, id запроса, патч) помнит процесс: карта и её память строк служат каждому шагу ширины домена - ПОЛ;
+#: переполнение очищает память целиком. RELABEL_MEMORIES_BY_STORE_V1: сверх пола предел идёт за доменами, которые процесс переносит (`size_relabel_memories`),
+#: `max(пол, ceil(1.5 * доменов))`, как таблицы W1 (CACHE_LIMITS_BY_SCENE_V1): в родителе домены - наибольший прогон хранилища по содержимому (`size_for`), в воркере -
+#: подготовки его памяти (`envelope_worker_store`). Воркер с подготовками больше чем на 170 доменов (мало воркеров на большой сцене) очищал бы карты на каждом тике.
 RELABEL_MAP_LIMIT = 256
 #: CONTENT_LEAN_SPLICE_V1: сколько выученных склеек (подпись структуры и токен вида, `_learned`) помнит одна карта: структура домена на шагах ширины меняется редко.
 SPLICE_LIMIT = 64
@@ -83,6 +86,21 @@ _REFUSED = object()
 _MAPS: dict = {}
 _HELD: dict = {}
 _MAPS_LOCK = threading.Lock()
+_MEMORY_DOMAINS: dict = {}
+
+
+def size_relabel_memories(domains: int, source: str) -> None:
+    """RELABEL_MEMORIES_BY_STORE_V1: процесс переносит до `domains` доменов по источнику `source` (`"content"` - хранилище родителя, `"worker"` - память подготовок
+    воркера): за наибольшим из источников идут предел карт переноса (`relabel_map_limit`) и память записей идентичностей (`size_labelings_for`)."""
+
+    _MEMORY_DOMAINS[source] = int(domains)
+    size_labelings_for(domains, source)
+
+
+def relabel_map_limit() -> int:
+    """`max(RELABEL_MAP_LIMIT, ceil(1.5 * доменов наибольшего источника процесса))`."""
+
+    return max(RELABEL_MAP_LIMIT, -(-3 * max(_MEMORY_DOMAINS.values(), default=0) // 2))
 
 
 class ContentRelabelFailed(ValueError):
@@ -136,11 +154,12 @@ class ContentStoreV1:
         """Прогон считает `domains` доменов: пределы записей и результатов не меньше полутора наибольших прогонов сессии (CONTENT_STORE_BY_SCENE_V1).
 
         Наибольший, а не последний: хранилище переживает смену ревизии и объекта, и меньший прогон не вытесняет домены большего.
-        Память записей идентичностей процесса (LABELINGS_BY_SCENE_V1, `size_labelings_for`) идёт за той же сценой: записи доменов отсюда едут в каждой задаче тика.
+        Карты переноса и память записей идентичностей процесса (RELABEL_MEMORIES_BY_STORE_V1, `size_relabel_memories`) идут за той же сценой: домены отсюда
+        переносятся на каждом тике, и их записи едут в каждой задаче.
         """
 
         self._scene = max(self._scene, int(domains))
-        size_labelings_for(self._scene)
+        size_relabel_memories(self._scene, "content")
 
     @property
     def entry_limit(self) -> int:
@@ -455,12 +474,12 @@ def _relabeled_once(labeling, revision_to: str, request_to: str, patch_to: int):
     if found is None:
         found = (*relabeled(labeling, revision_to, request_to, patch_to), {})
         with _MAPS_LOCK:
-            if len(_MAPS) >= RELABEL_MAP_LIMIT:
+            if len(_MAPS) >= relabel_map_limit():
                 _MAPS.clear()
                 _HELD.clear()
             _MAPS[key] = found
     with _MAPS_LOCK:
-        if len(_HELD) >= RELABEL_MAP_LIMIT:
+        if len(_HELD) >= relabel_map_limit():
             _HELD.clear()
         _HELD[id(labeling)] = (labeling, target, found)  # объект держится памятью: его `id` не достанется другому
     return found
