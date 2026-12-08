@@ -116,6 +116,49 @@ def test_relabelled_owner_ids_are_representation_only():
     assert verdict == "EQUIVALENT" and any("relabelled" in item.what for item in report.findings)
 
 
+NODES = [None, "location:node:1", None, None, "location:node:2", None]
+SWAPPED_NODES = [None, "location:node:2", None, None, "location:node:1", None]
+
+
+def test_renumbered_kernel_node_labels_are_representation_only_after_a_relabel_and_nothing_else_is():
+    """A result relabelled to another revision (the content store) keeps the kernel node numbers of its first computation: a bijection of `location:node:N`
+    labels with the same positions and UVs is the same product (`node_bijection`); a swapped host identity, or a node label whose vertex moved, is not."""
+
+    def carried(first, second):
+        report = sde.compare_press_records(first, second, node_bijection=True)
+        return report.verdict, {kind for kind in report.counts if report.counts[kind]}, report
+
+    verdict, found, report = carried(record(strip(refs=NODES)), record(strip(refs=SWAPPED_NODES)))
+    assert verdict == "EQUIVALENT" and found == {REPRESENTATION}, [item.line() for item in report.findings]
+    assert any("node labels renumbered" in item.what and "2 pairs in all" in item.what for item in report.findings)
+    assert report.renumbered == {"domain 7"} and report.as_record()["renumbered_domains"] == 1 and "renumbered_domains=1" in report.line()
+    assert carried(record(strip(refs=REFS)), record(strip(refs=[None, "corner:b", None, None, "corner:a", None])))[0] == GEOMETRY
+    merged = [None, "location:node:1", None, None, "location:node:1", None]
+    assert carried(record(strip(refs=NODES)), record(strip(refs=merged)))[0] == GEOMETRY
+    moved = [(0, 0, 0), (1, -0.125, 0)] + POINTS[2:]
+    verdict, _found, report = carried(record(strip(refs=NODES)), record(strip(points=moved, refs=SWAPPED_NODES)))
+    assert verdict == GEOMETRY and any("location:node" in item.what for item in report.findings) and not report.renumbered
+
+
+def test_without_a_relabel_renumbered_kernel_node_labels_stay_a_geometry_error(tmp_path):
+    """NODE_LABEL_BIJECTION_GATED_V1: where nothing was carried (native against the reference, one revision) a renumbering is the kernel's ordering
+    nondeterminism: the default comparator, the CLI without `--node-bijection` and a determinism check without it name every node."""
+
+    first, second = record(strip(refs=NODES)), record(strip(refs=SWAPPED_NODES))
+    verdict, _found, report = classes(first, second)
+    assert verdict == GEOMETRY and not report.renumbered and "renumbered_domains=0" in report.line()
+    assert sorted(item.what for item in report.of(GEOMETRY)) == [f"shared semantic vertex location:node:{n}: position differs" for n in (1, 2)]
+    assert sde.compare_determinism({"w0": first, "w12": second}).verdict == GEOMETRY
+    found = sde.compare_determinism({"w0": first, "w12": second}, node_bijection=True)
+    assert found.verdict == "EQUIVALENT" and len(found.renumbered) == 1
+    paths = [tmp_path / "a.json", tmp_path / "b.json"]
+    for path, item in zip(paths, (first, second)):
+        path.write_text(json.dumps(item), encoding="utf-8")
+    assert sde.main([str(paths[0]), str(paths[1])]) == 1
+    assert sde.main([str(paths[0]), str(paths[1]), "--node-bijection", "--json", str(tmp_path / "r.json")]) == 0
+    assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["renumbered_domains"] == 1
+
+
 def test_a_moved_silhouette_vertex_is_a_geometry_error():
     moved = [(0, -0.125, 0)] + POINTS[1:]
     verdict, found, report = classes(record(strip()), record(strip(points=moved)))
@@ -344,8 +387,34 @@ def test_tree_ab_does_not_call_an_unverified_provenance_equivalent(tmp_path):
     results = [{"verdict": "EQUIVALENT"}, {"verdict": "NOT_VERIFIABLE"}]
     line, code = ab.final_verdict(results, [], semantic=True)
     assert line.startswith("TREE_AB_NOT_VERIFIABLE ") and "TREE_AB_EQUIVALENT" not in line and code == ab.EXIT_NOT_VERIFIABLE
-    assert ab.final_verdict(results[:1], [], semantic=True) == ("TREE_AB_EQUIVALENT cases=1 differing=0", ab.EXIT_IDENTICAL)
+    assert ab.final_verdict(results[:1], [], semantic=True) == ("TREE_AB_EQUIVALENT cases=1 differing=0 renumbered_domains=0", ab.EXIT_IDENTICAL)
     assert ab.final_verdict(results + [{"verdict": "GEOM_ERROR(1)"}], [], semantic=True)[0].startswith("TREE_AB_DIFFERENT ")
+
+
+def test_tree_ab_matches_node_labels_by_a_bijection_only_from_the_first_relabel_on(tmp_path):
+    """NODE_LABEL_BIJECTION_GATED_V1 in the driver: a press before any relabel compares node labels strictly; from the first press in which either tree
+    relabelled a stored result (`PRODUCTION_CONTENT_RELABELED`) on - a later press may serve the carried result - they may be a bijection, and the
+    run's last line counts the domains so matched."""
+
+    nodes, swapped = tmp_path / "nodes.json", tmp_path / "swapped.json"
+    nodes.write_text(json.dumps(record(strip(refs=NODES))), encoding="utf-8")
+    swapped.write_text(json.dumps(record(strip(refs=SWAPPED_NODES))), encoding="utf-8")
+
+    def tree(path, relabeled_at):
+        report = _tree_report(path, "aa")
+        cold = report["presses"]["cold"]
+        report["presses"] = {label: {**cold, "profile_counters": {ab.RELABELED_COUNTER: int(label == relabeled_at)}} for label in ("cold", "edit", "alpha")}
+        return report
+
+    found = ab.compare_runs_semantic(tree(nodes, ""), tree(swapped, "edit"))
+    assert ab.carried_presses([tree(nodes, ""), tree(swapped, "edit")]) == {"edit", "alpha"}
+    assert [line.split("]")[0] for line in found.differences] == ["[cold"] * 2, found.differences
+    assert found.renumbered == 2 and found.presses["edit"]["semantic"]["renumbered_domains"] == 1 and found.presses["cold"]["semantic"]["renumbered_domains"] == 0
+    assert ab.verdict_of(ab.compare_runs_semantic(tree(nodes, "cold"), tree(swapped, ""))) == "EQUIVALENT"
+    line, code = ab.final_verdict([{"verdict": "EQUIVALENT", "renumbered_domains": 2}], [{"differences": [], "renumbered_domains": 1}], semantic=True)
+    assert (line, code) == ("TREE_AB_EQUIVALENT cases=1 differing=0 renumbered_domains=3", ab.EXIT_IDENTICAL)
+    [(_press, strict), (_edit, carried), (_alpha, _found)] = ab.semantic_determinism("c", {0: tree(nodes, ""), 12: tree(swapped, "edit")})
+    assert strict.verdict == GEOMETRY and carried.verdict == "EQUIVALENT" and len(carried.renumbered) == 1
 
 
 def test_tree_ab_semantic_determinism_across_worker_counts(tmp_path):

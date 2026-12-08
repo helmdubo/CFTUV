@@ -220,6 +220,64 @@ def test_a_refused_domain_is_refused_the_same_way_by_the_lean_refresh(unfolded_r
 
 
 @pytest.mark.parametrize("pooled", [False, True], ids=["parent", "pool"])
+@pytest.mark.parametrize("fixture", ["row", "unfolded_row"])
+def test_after_an_edit_a_domain_on_a_stored_preparation_is_lean_with_the_view_and_certificate_of_the_full_move(request, fixture, pooled):
+    """CONTENT_LEAN_RELABEL_V1: после правки домен берёт подготовку из хранилища по содержимому (её идентичности - прежней ревизии). Lean-тик считает его lean и переносит
+    до вида, и ответ - побитово ответ полного пути с переносом (вид, подпись структуры, сертификат перетаскивания), а учёт переноса тот же; ни кэш, ни хранилище lean-результат не берут."""
+
+    from cftuv_envelope.materialize.domain import lean_tick_comparable
+
+    bundle = request.getfixturevalue(fixture)
+    edited = with_revision(bundle, "another-object", "d" * 64)  # то же содержимое под другой ревизией: каждый домен - из хранилища, с переносом
+
+    full = _press(_warm(bundle, pooled=pooled), edited, STEP, pooled=pooled)
+    controller = _warm(bundle, pooled=pooled)
+    stored = controller.content_store.result_count
+    lean = _press(controller, edited, STEP, lean=True, pooled=pooled)
+
+    assert {item.outcome for item in full.results} == {"MATERIALIZED"}
+    assert all(item.lean for item in lean.results) and not any(item.lean for item in full.results)
+    assert lean.counter(PRODUCTION_REFRESH_LEAN_DOMAINS) == ROW and lean.counter(PRODUCTION_REFRESH_LEAN_FULL_DOMAINS) == 0
+    for name in (production.PRODUCTION_CONTENT_PREPARATION_REUSED, production.PRODUCTION_CONTENT_RELABELED):
+        assert lean.counter(name) == full.counter(name) == ROW
+    assert lean.counter(production.PRODUCTION_CONTENT_RELABEL_FAILED) == 0
+    _same_but_deferred_checks(full.results, lean.results)
+    assert [repr(_view_of(item)) for item in full.results] == [repr(_view_of(item)) for item in lean.results]
+    assert all(item.labels.revision == lean.revision for item in lean.results)
+    for one, two in zip(full.results, lean.results):
+        assert one.parametric is not None and one.parametric.vertex_count  # сертификат пережил перенос
+        assert (bytes(one.parametric.position_slopes), bytes(one.parametric.loop_slopes)) == (bytes(two.parametric.position_slopes), bytes(two.parametric.loop_slopes))
+        assert lean_tick_comparable(one.counters) == lean_tick_comparable(two.counters)
+    assert controller.content_store.result_count == stored  # lean-результат не лёг в хранилище
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["parent", "pool"])
+def test_a_later_tick_after_an_edit_takes_the_stored_preparation_by_its_binding_without_building_an_export(row, pooled, monkeypatch):
+    """CONTENT_BOUND_PREPARATION_V1: первый тик после правки строит выгрузку домена и ключ содержимого и привязывает ключ; следующий тик берёт подготовку из хранилища
+    по привязке, выгрузки не строит, и ответ и учёт переноса - те же, что у полного пути на той же ширине."""
+
+    from cftuv.envelope_debug_session import _WorkerExportHooks
+
+    edited = with_revision(row, "another-object", "d" * 64)
+    later = STEP * 1.01
+    full = _press(_warm(row, pooled=pooled), edited, later, pooled=pooled)
+    controller = _warm(row, pooled=pooled)
+    _press(controller, edited, STEP, lean=True, pooled=pooled)
+    exports = []
+    original = _WorkerExportHooks.export_provider
+    monkeypatch.setattr(_WorkerExportHooks, "export_provider", lambda self, *args: exports.append(args[0]) or original(self, *args))
+
+    lean = _press(controller, edited, later, lean=True, pooled=pooled)
+
+    assert exports == []  # ни один домен не строил выгрузку
+    assert all(item.lean for item in lean.results) and lean.counter(PRODUCTION_REFRESH_LEAN_DOMAINS) == ROW
+    for name in (production.PRODUCTION_CONTENT_PREPARATION_REUSED, production.PRODUCTION_CONTENT_RELABELED):
+        assert lean.counter(name) == full.counter(name) == ROW
+    _same_but_deferred_checks(full.results, lean.results)
+    assert [repr(_view_of(item)) for item in full.results] == [repr(_view_of(item)) for item in lean.results]
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["parent", "pool"])
 def test_the_lean_arrays_are_the_full_arrays_bit_for_bit_in_the_six_mesh_arrays_and_in_all_of_them_with_reports(row, pooled):
     full, lean, _controller = _both(row, pooled=pooled)
 

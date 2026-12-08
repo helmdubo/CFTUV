@@ -1298,9 +1298,10 @@ class EnvelopeDebugSessionController:
             cache.popitem(last=False)
 
     def note_sweep(self, domains: int) -> None:
-        """Прогон этой ревизии считает `domains` доменов: предел кэша результатов не меньше полутора таких прогонов (CACHE_LIMITS_BY_SCENE_V1)."""
+        """Прогон этой ревизии считает `domains` доменов: пределы кэша результатов (CACHE_LIMITS_BY_SCENE_V1) и хранилища по содержимому (CONTENT_STORE_BY_SCENE_V1) не меньше полутора таких прогонов."""
 
         self._sweep_domains = max(self._sweep_domains, int(domains))
+        self._content_store.size_for(domains)
 
     @property
     def production_result_limit(self) -> int:

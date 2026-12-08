@@ -24,17 +24,19 @@
   запрос-вид (`REQUEST_SCOPED_KINDS`): id запроса прогона приходит в выгрузку готовой строкой,
   его переименовывает подстановка, а не запись.
 
-Модуль не знает ни Blender, ни ядра: только `hashlib`, `json`, `re`.
+Модуль не знает ни Blender, ни ядра: только `hashlib`, `itertools`, `json`, `pickle`, `re`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import starmap
 
 #: Вид токена, чьё значение — id ЗАПРОСА прогона (`DecalRequestId`): его строит родитель до выгрузки
 #: домена и отдаёт воркеру готовой строкой, поэтому в записи домена его токена нет, а переименовывает
@@ -68,8 +70,28 @@ _TOKEN_IN_ID = re.compile(r"host-v0:([a-z][a-z0-9-]*):([0-9a-f]{24})")
 _DIRECT_HOST_TOKEN = re.compile(r"host-(?!v0:)([a-z][a-z0-9-]*):([0-9a-f]{24})(?![0-9a-f])")
 _BARE_TOKEN = re.compile(r"(?<![0-9a-f])[0-9a-f]{24}(?![0-9a-f])")
 _CHAIN_SOURCE_TAIL = re.compile(r"^chain-source:.*:([0-9a-f]{24})$")
+#: THAW_PROOF_V1: те же три правила `_reject_unrecorded` на байтах упакованного графа - на КАЖДОМ вхождении префикса (он сам с собой не перекрывается, а остаток
+#: читает опережающая проверка), шире строковых (вид из любых `[a-z0-9-]`, `host-v0:` и для прямого правила): строка графа - её байты UTF-8 подряд, за ними байт тега
+#: (меньше 14, не hex) либо конец, поэтому каждый отказ строки - совпадение здесь.
+_TOKEN_IN_PACKED = re.compile(rb"host-v0:(?=([a-z0-9-]*):([0-9a-f]{24}))")
+_DIRECT_IN_PACKED = re.compile(rb"host-(?=[a-z0-9-]*:([0-9a-f]{24})(?![0-9a-f]))")
 
 _state = threading.local()
+
+#: RELABEL_FALLBACKS_NAMED_V1: `{имя: число}` медленных путей и очисток памяти переноса за процесс; первое по имени печатается (`note_relabel_fallback`).
+RELABEL_FALLBACKS: dict = {}
+LABEL_MAP_MEMO_CLEARED = "LABEL_MAP_MEMO_CLEARED"
+LABELING_MEMORY_CLEARED = "LABELING_MEMORY_CLEARED"
+
+
+def note_relabel_fallback(name: str, count: int = 1) -> None:
+    """Медленный путь или очистка памяти переноса - по имени: число за процесс, первое по имени - строкой в консоли (воркер пула не делится памятью с родителем)."""
+
+    if count <= 0:
+        return
+    if name not in RELABEL_FALLBACKS:
+        print(f"[CFTUV][Production] RELABEL MEMORY: {name}")
+    RELABEL_FALLBACKS[name] = RELABEL_FALLBACKS.get(name, 0) + count
 
 
 class RelabelIncomplete(ValueError):
@@ -107,6 +129,73 @@ class DomainLabelingV1:
             if item.kind == "patch-domain":
                 return typed_id("patch-domain", item.token)
         raise RelabelIncomplete("the record has no token of the domain")
+
+    def __reduce__(self):
+        """LABELING_BY_BYTES_V1: запись пиклится байтами, снятыми один раз на объект записи (`labeling_bytes`), а разбирается один раз на байты в процессе
+        (`_labeling_of_bytes`). Запись едет в каждой задаче домена из хранилища и в каждом его ответе: на шаге ширины это одна и та же запись, и процесс,
+        получивший её байты раньше, отдаёт тот же объект записи. Байты - строки токенов кортежами, а не пикл `HostTokenV1` (запись из 59 токенов, как средняя
+        на `cover.008`, в Python Blender: 0.034 мс снятия против 0.18 мс, 0.11 мс разбора против 0.2 мс)."""
+
+        return _labeling_of_bytes, (labeling_bytes(self),)
+
+
+#: LABELING_BY_BYTES_V1: сколько записей процесс помнит байтами (по объекту) и разобранными (по байтам) - ПОЛ; переполнение очищает память целиком.
+#: LABELINGS_BY_SCENE_V1: сверх пола предел идёт за доменами, которые процесс переносит (`size_labelings_for`: в родителе - наибольший прогон хранилища по
+#: содержимому, в воркере - подготовки его памяти, RELABEL_MEMORIES_BY_STORE_V1). Родитель держит до четырёх записей домена (разобранные из ответов и свои,
+#: при старой и новой ревизии): с полом 2048 на `cover.008` (1051 домен) память очищалась на каждом из трёх тиков после правки (~0.16 с снятия и до 0.33 с разбора на тик).
+LABELING_BYTES_LIMIT = 2048
+LABELINGS_PER_DOMAIN = 4
+_DOMAINS: dict = {}
+_BYTES_OF: dict = {}
+_OF_BYTES: dict = {}
+_BYTES_LOCK = threading.Lock()
+
+
+def size_labelings_for(domains: int, source: str) -> None:
+    """Процесс переносит до `domains` доменов по источнику `source` (хранилище родителя либо память подготовок воркера): память записей держит
+    `LABELINGS_PER_DOMAIN` записей на домен наибольшего из источников (LABELINGS_BY_SCENE_V1)."""
+
+    _DOMAINS[source] = int(domains)
+
+
+def labeling_limit() -> int:
+    """`max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * доменов наибольшего источника процесса)`."""
+
+    return max(LABELING_BYTES_LIMIT, LABELINGS_PER_DOMAIN * max(_DOMAINS.values(), default=0))
+
+
+def labeling_bytes(labeling: DomainLabelingV1) -> bytes:
+    """Байты полей записи (токены - кортежами строк), снятые один раз на объект записи (объект держится памятью: его `id` не достанется другому)."""
+
+    held = _BYTES_OF.get(id(labeling))
+    if held is not None and held[0] is labeling:
+        return held[1]
+    rows = tuple((item.kind, item.revision, item.parts, item.token) for item in labeling.tokens)
+    data = pickle.dumps((labeling.revision, labeling.request_id, labeling.patch_id, rows), protocol=pickle.HIGHEST_PROTOCOL)
+    with _BYTES_LOCK:
+        if len(_BYTES_OF) >= labeling_limit():
+            _BYTES_OF.clear()
+            note_relabel_fallback(LABELING_MEMORY_CLEARED)
+        _BYTES_OF[id(labeling)] = (labeling, data)
+    return data
+
+
+def _labeling_of_bytes(data: bytes) -> DomainLabelingV1:
+    """Запись из байтов `labeling_bytes`: равные байты - тот же объект записи (равные байты - равная запись)."""
+
+    found = _OF_BYTES.get(data)
+    if found is None:
+        revision, request_id, patch_id, rows = pickle.loads(data)
+        found = DomainLabelingV1(revision, request_id, patch_id, tuple(starmap(HostTokenV1, rows)))
+        with _BYTES_LOCK:
+            limit = labeling_limit()
+            for memo in (_OF_BYTES, _BYTES_OF):
+                if len(memo) >= limit:
+                    memo.clear()
+                    note_relabel_fallback(LABELING_MEMORY_CLEARED)
+            _OF_BYTES[data] = found
+            _BYTES_OF[id(found)] = (found, data)  # отправка той же записи дальше - те же байты, без пикла
+    return found
 
 
 def token_hash(kind: str, revision: str, parts) -> str:
@@ -160,6 +249,10 @@ def record_host_tokens():
         _state.sink = previous
 
 
+#: Сколько строк помнит одна карта (`LabelMapV1._memo`): переполнение очищает её память, и это названо (`LABEL_MAP_MEMO_CLEARED`). Строк домена `cover.008` - тысячи.
+LABEL_MAP_MEMO_LIMIT = 1 << 16
+
+
 class LabelMapV1:
     """Переименование строки: ревизия буквально, токены по таблице, остаток — отказ."""
 
@@ -198,7 +291,8 @@ class LabelMapV1:
         self._memo: dict[str, str] = {}
 
     def __call__(self, value: str) -> str:
-        known = self._memo.get(value)
+        memo = self._memo
+        known = memo.get(value)
         if known is not None:
             return known
         self._reject_unrecorded(value)
@@ -206,8 +300,17 @@ class LabelMapV1:
         tokens = self.tokens
         if tokens:
             moved = _BARE_TOKEN.sub(lambda match: tokens.get(match.group(), match.group()), moved)
-        self._memo[value] = moved
+        if len(memo) >= LABEL_MAP_MEMO_LIMIT:  # карта живёт, пока домен тянут: текст, зависящий от ширины, иначе копился бы в ней тик за тиком
+            memo.clear()
+            note_relabel_fallback(LABEL_MAP_MEMO_CLEARED)
+        memo[value] = moved
         return moved
+
+    def moved_all(self, values: tuple) -> tuple:
+        """`tuple(map(self, values))`; когда каждая строка уже переименовывалась, ответ берётся из памяти без вызова на строку."""
+
+        found = tuple(map(self._memo.get, values))
+        return found if None not in found else tuple(map(self, values))
 
     def moved_literals(self, value: str) -> str:
         """Ревизия, id запроса и номер патча — буквальной подстановкой (токены — таблицей, отдельно)."""
@@ -218,6 +321,24 @@ class LabelMapV1:
         if self.patch_literal is not None:
             value = self.patch_literal[0].sub(self.patch_literal[1], value)
         return value
+
+    def refusal_in_packed(self, data: bytes, strings_from) -> str:
+        """THAW_PROOF_V1: `""`, если НИ ОДНА строка упакованного графа (`envelope_batch_pack`: строка - её байты UTF-8 подряд, за ними тег либо конец) не даёт
+        `_reject_unrecorded` отказа; иначе токен, который может его дать. Три правила - на байтах (`_TOKEN_IN_PACKED`, `_DIRECT_IN_PACKED`, шире строковых), хвост
+        `chain-source:` - на строках, которые с него начинаются (`strings_from(data, префикс)` - каждая такая строка графа, возможно и лишние): ответ `""` - доказательство."""
+
+        tokens = self.tokens
+        for kind, token in set(_TOKEN_IN_PACKED.findall(data)):
+            if kind.decode() not in REQUEST_SCOPED_KINDS and token.decode() not in tokens:
+                return typed_id(kind.decode(), token.decode())
+        for token in set(_DIRECT_IN_PACKED.findall(data)):
+            if token.decode() not in tokens:
+                return f"host-*:{token.decode()}"
+        for text in strings_from(data, b"chain-source:"):
+            tail = _CHAIN_SOURCE_TAIL.match(text)
+            if tail is not None and tail.group(1) not in tokens:
+                return f"chain-source:*:{tail.group(1)}"
+        return ""
 
     def _reject_unrecorded(self, value: str) -> None:
         """Токен хоста в исходной строке, которого нет в записи, не переименовывается молча."""
@@ -279,10 +400,15 @@ def relabeled(
 __all__ = (
     "DomainLabelingV1",
     "HostTokenV1",
+    "LABELING_MEMORY_CLEARED",
+    "LABEL_MAP_MEMO_CLEARED",
+    "LABEL_MAP_MEMO_LIMIT",
     "LabelMapV1",
     "PATCH_SCOPED_KINDS",
+    "RELABEL_FALLBACKS",
     "REQUEST_SCOPED_KINDS",
     "RelabelIncomplete",
+    "note_relabel_fallback",
     "record_host_tokens",
     "relabeled",
     "stable_token",

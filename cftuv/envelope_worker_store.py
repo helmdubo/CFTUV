@@ -38,6 +38,8 @@ WORKER_STORE_LIMIT_BYTES = 32 * 1024 * 1024
 #: 40 таблиц из 1088 за шаг ширины и вытеснял остальные; по закону - 1056-1082, и память воркеров та же.
 W1_TABLE_FLOOR = 8
 _W1_TABLE_LIMIT = [0]
+#: RELABEL_MEMORIES_BY_STORE_V1: число подготовок, под которое воркер последний раз поставил пределы карт переноса и записей идентичностей (`size_relabel_memories`).
+_RELABEL_HELD = [-1]
 
 
 def size_native_tables(held: int) -> int:
@@ -52,6 +54,19 @@ def size_native_tables(held: int) -> int:
     setter(limit)
     _W1_TABLE_LIMIT[0] = limit
     return limit
+
+
+def size_relabel_memories(held: int) -> int:
+    """RELABEL_MEMORIES_BY_STORE_V1: карты переноса и записи идентичностей воркера идут за числом подготовок `held` его памяти, как таблицы W1
+    (`envelope_content_store.size_relabel_memories`, источник `"worker"`); ставится лишь при смене. Ответа пределы не меняют."""
+
+    held = int(held)
+    if held != _RELABEL_HELD[0]:
+        from .envelope_content_store import size_relabel_memories as size_for_process
+
+        size_for_process(held, "worker")
+        _RELABEL_HELD[0] = held
+    return held
 
 
 class PreparationMissing(LookupError):
@@ -151,6 +166,7 @@ class PreparationStoreV1(PreparationLruV1):
         else:
             self._objects.pop(key, None)
         size_native_tables(len(self))
+        size_relabel_memories(len(self))
 
     def get(self, key: str):
         """Подготовка под `key` либо `PreparationMissing`."""
@@ -208,4 +224,5 @@ __all__ = (
     "capture_budget",
     "prepared_of",
     "size_native_tables",
+    "size_relabel_memories",
 )

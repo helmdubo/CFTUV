@@ -13,7 +13,7 @@ import time
 import traceback
 from dataclasses import replace
 
-from .envelope_content_store import ContentRelabelFailed, carried_to_run
+from .envelope_content_store import carried_or_kept, deferred_carried, lean_carried
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
     PreparationRefused,
@@ -91,7 +91,7 @@ def produce_domain(
     topology_law: str = PRODUCTION_TOPOLOGY_LAW,
     defer: bool = False,
     lean: bool = False,
-    uv_context=None, decal_offset: str = "",
+    uv_context=None, decal_offset: str = "", relabel=None,
 ) -> ProductionDomainResultV1:
     """Покрытие на готовой подготовке и материализация: общий код всех путей.
 
@@ -107,6 +107,7 @@ def produce_domain(
     `lean=True` (WIDTH_REFRESH_LEAN_V1; подразумевает `defer`) - lean-результат (`lean_result`): тот же вид, но батч НЕ пакуется (пикл и zlib - работа, нужная только
     зафиксированному ответу), а проверка и аудит батча отложены до COMMIT (LEAN_TICK_DIAGNOSTICS_DEFERRED_V1, кроме выборки одного домена из 16): отказ `VALIDATE`
     либо `AUDIT` на lean-тике виден только у выборки, счётчики аудита - только у неё; геометрия та же. `decal_offset` - CHORD_BUDGET_FROM_OFFSET_V1 (`decal_offset_text`).
+    `relabel`: подготовка из хранилища - домен переносится на прогон до вида и упаковки (`lean_carried`, CONTENT_LEAN_RELABEL_V1; при `defer` - `deferred_carried`, батч при первом чтении); не вышло - без переноса.
     """
 
     defer = defer or lean
@@ -179,6 +180,8 @@ def produce_domain(
             parametric=result.parametric,
             uv_policy_id=str(uv_policy_id),
         )
+        if relabel is not None:  # отложенный перенос батча - при первом чтении (CONTENT_RELABEL_AT_THAW_V1)
+            produced, lean = lean_carried(produced, relabel) if lean else (deferred_carried(produced, relabel) if defer else carried_or_kept(produced, relabel), False)
         if defer:
             produced = (lean_result if lean else deferred_result)(produced).with_changes(seconds=time.perf_counter() - started)
         return produced
@@ -306,10 +309,7 @@ def _solve_cold_production_task(task, ledger):
         uv_context=task.cold.uv_context, decal_offset=getattr(task.cold, "decal_offset", ""),
         topology_law=task.cold.topology_law,
         defer=True,
-        backend=task.backend,
-        skeleton_backend=task.skeleton_backend,
-        embedding_backend=task.embedding_backend,
-        density_backend=task.density_backend,
+        backend=task.backend, skeleton_backend=task.skeleton_backend, embedding_backend=task.embedding_backend, density_backend=task.density_backend,
     )
     return inputs.result(
         prepared=prepared,
@@ -336,7 +336,7 @@ def solve_production_task(task):
 
     production = task.production
     payload = prepared_of(production, retain=not production.carried)
-    lean = production.lean and production.relabel is None and not production.carried  # перенос на ревизию читает батч: такой домен идёт полным путём
+    lean = production.lean and not production.carried  # готовый результат из хранилища переносится полным путём; подготовка из хранилища - lean с переносом (CONTENT_LEAN_RELABEL_V1)
     result = (
         payload
         if production.carried
@@ -350,18 +350,13 @@ def solve_production_task(task):
             topology_law=production.topology_law,
             defer=True,
             lean=lean,
-            backend=task.backend,
-            skeleton_backend=task.skeleton_backend,
-            embedding_backend=task.embedding_backend,
-            density_backend=task.density_backend,
+            relabel=production.relabel,
+            backend=task.backend, skeleton_backend=task.skeleton_backend, embedding_backend=task.embedding_backend, density_backend=task.density_backend,
         )
     )
-    if production.relabel is not None:
-        try:
-            result = carried_to_run(result, production.relabel)
-        except ContentRelabelFailed:
-            # Родитель повторит перенос, получит тот же отказ, назовёт его и посчитает домен заново.
-            pass
+    if production.relabel is not None and not result.lean:
+        # Готовый результат из хранилища и отказ домена; у перенесённого уже - тот же объект. Дайджесты считает первое чтение (CONTENT_RELABEL_DIGESTS_DEFERRED_V1).
+        result = carried_or_kept(result, production.relabel, digests=False)
     return DomainTaskResultV1(
         task.task_id,
         production=_placed(deferred_result(result), PLACEMENT_WORKER),

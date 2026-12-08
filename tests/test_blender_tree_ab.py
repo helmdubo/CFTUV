@@ -647,6 +647,35 @@ def test_a_drag_is_a_cold_press_ticks_and_a_confirm_each_at_the_next_width():
         ab.parse_presses("cold,drag", 1.0)
 
 
+def test_an_edit_presses_again_at_the_same_width_and_the_ticks_after_it_widen():
+    assert ab.parse_presses("cold,edit,tick,tick,confirm", 1.0, 0.5) == [
+        ("cold", "cold", 1.0), ("edit1", "edit", 1.0), ("tick1", "tick", 1.5), ("tick2", "tick", 2.0), ("confirm1", "confirm", 2.5),
+    ]
+    assert ab.parse_presses("cold,tick,edit", 1.0, 0.5)[-1] == ("edit1", "edit", 1.5)
+
+
+def test_the_edit_of_both_trees_must_be_the_same_edit():
+    """`edit` moves one vertex chosen from the cold press: a different vertex (or none) means the two runs did not answer the same question."""
+
+    base, branch = make_report(labels=("cold", "edit1")), make_report(labels=("cold", "edit1"))
+    base["presses"]["edit1"]["edit"] = {"vertex": 7, "patch": 3, "before": [0.0, 0.0, 0.0], "after": [0.1, 0.0, 0.0]}
+    branch["presses"]["edit1"]["edit"] = dict(base["presses"]["edit1"]["edit"])
+    assert not ab.compare_runs(base, branch).differences
+    branch["presses"]["edit1"]["edit"]["vertex"] = 8
+    assert any("did not start from the same inputs" in item for item in ab.compare_runs(base, branch).differences)
+
+
+def test_a_counter_named_on_purpose_leaves_its_scheduling_group_out_of_the_sum():
+    """`--allow-counter` covers a counter that also sits in a scheduling group (e.g. the parametric memo): listed in the notes, not a group difference."""
+
+    base, branch = make_report(labels=("cold",)), make_report(labels=("cold",))
+    base["presses"]["cold"]["profile_counters"]["PRODUCTION_PARAMETRIC_MEMO_HIT"] = 3
+    branch["presses"]["cold"]["profile_counters"]["PRODUCTION_PARAMETRIC_MEMO_HIT"] = 5
+    assert any("parametric memo" in item for item in ab.compare_runs(base, branch).differences)
+    allowed = ab.compare_runs(base, branch, allowed=("PRODUCTION_PARAMETRIC_MEMO_",))
+    assert not allowed.differences and any("PRODUCTION_PARAMETRIC_MEMO_HIT" in item for item in allowed.notes)
+
+
 def _lean_pair(mutate=None):
     """Base: the full tick; branch: the same tick as WIDTH_REFRESH_LEAN_V1 (no batch digests, its own class counters)."""
 
@@ -688,6 +717,59 @@ def test_the_class_counters_of_a_lean_tick_are_allowed_there_and_a_difference_in
     comparison = _lean_pair(lambda branch: branch["presses"]["confirm1"]["profile_counters"].update({"PRODUCTION_CONTENT_REGISTERED": 0}))
 
     assert not comparison.identical and any("PRODUCTION_CONTENT_REGISTERED" in line and "[confirm1]" in line for line in comparison.differences)
+
+
+def test_a_domain_lean_on_one_side_only_is_compared_without_the_checks_it_deferred_and_counted():
+    """A change that makes more domains lean (a domain carried from the content store): the audit counters its deferred check leaves out and the mark of the deferral are not a
+    difference on such a domain, and only there; the run counters of the lean checks are class counters of the lean press."""
+
+    audit = {"MATERIALIZE_BOUNDARY_EDGES": 33, "MATERIALIZE_TRIANGLES_UV_REVERSED": 0, "MATERIALIZE_FACES_MAX_OFFSET_NORMAL_ANGLE_MILLIDEG": 63393}
+    base, branch = make_report(labels=("cold", "tick1", "confirm1")), make_report(labels=("cold", "tick1", "confirm1"))
+    for report in (base, branch):
+        report["presses"]["tick1"].update(kind="tick", lean=True)
+        for patch in (1, 3):
+            row_of(report, "tick1", patch).update(lean=True)
+        row_of(report, "confirm1")["counters_all"].update(audit)
+    row_of(base, "tick1")["counters_all"].update(audit)  # patch 2: full in the base, lean in the branch, its checks deferred
+    row_of(branch, "tick1").update(lean=True)
+    row_of(branch, "tick1")["counters_all"]["LEAN_TICK_CHECKS_DEFERRED"] = 1
+    branch["presses"]["tick1"]["profile_counters"]["PRODUCTION_LEAN_CHECKS_DEFERRED"] = 3
+    comparison = ab.compare_runs(base, branch)
+
+    assert comparison.identical, comparison.differences
+    assert any("1 domains lean on one side only" in note and "[tick1]" in note for note in comparison.notes)
+    row_of(branch, "tick1")["counters_all"]["EXACT_WORK_PRIME"] = 999
+    assert any("[tick1] patch 2: counter EXACT_WORK_PRIME" in line for line in ab.compare_runs(base, branch).differences), "every other counter of the domain is still compared"
+    row_of(branch, "tick1")["counters_all"]["EXACT_WORK_PRIME"] = 12
+    row_of(branch, "confirm1")["counters_all"].pop("MATERIALIZE_BOUNDARY_EDGES")
+    assert any("[confirm1] patch 2: counter MATERIALIZE_BOUNDARY_EDGES" in line for line in ab.compare_runs(base, branch).differences), "a domain full on both sides keeps its checks"
+
+
+def test_the_counters_a_lean_domain_defers_are_the_ones_the_kernel_leaves_out_of_a_lean_tick():
+    from cftuv_envelope.materialize.audit import AUDIT_COUNTER_NAMES
+    from cftuv_envelope.materialize.domain import LEAN_TICK_CHECKS_DEFERRED, LEAN_TICK_CHECKS_SAMPLED
+
+    assert set(ab.LEAN_DEFERRED_COUNTERS) == {*AUDIT_COUNTER_NAMES, LEAN_TICK_CHECKS_DEFERRED, LEAN_TICK_CHECKS_SAMPLED}
+
+
+def test_a_domain_the_scan_bound_to_a_stored_preparation_logs_the_key_it_runs_on(monkeypatch):
+    """CONTENT_BOUND_PREPARATION_V1: the key of a domain sent to the content store by its binding is logged as if computed; a cached result by binding, or no entry, logs nothing."""
+
+    import types
+
+    import cftuv.envelope_production_scan as scan_module
+
+    entries = {
+        1: types.SimpleNamespace(cached=None, content_key="k1"),
+        2: types.SimpleNamespace(cached=object(), content_key="k2"),
+        3: None,
+    }
+    monkeypatch.setattr(scan_module, "_bound_entry", lambda run, patch_id, *args: entries[patch_id])
+    log = []
+    ab.record_bound_keys(log)
+
+    assert [scan_module._bound_entry(None, patch, "d", frozenset()) for patch in (1, 2, 3)] == [entries[1], entries[2], None]
+    assert log == [(1, "k1")]
 
 
 def test_a_confirm_after_lean_ticks_must_leave_no_trace_in_the_committed_mesh():

@@ -46,7 +46,9 @@ SEMANTIC MODE (`--compare semantic`, SEMANTIC_DECAL_EQUIVALENCE_V1)  every press
   (and, with `--fail-on-resource`, a RESOURCE_POLICY) finding is a difference, REPRESENTATION_ONLY findings and every byte difference of the same runs are notes. With
   several `--workers` the records of each tree are also compared across the worker counts (determinism: no difference but representation). Verdict `EQUIVALENT`;
   a materialized domain whose view one side lacks (PROVENANCE_UNCHECKED: the mesh compared, `semantic_location_ref` not) makes the case `NOT_VERIFIABLE` and the run
-  ends `TREE_AB_NOT_VERIFIABLE` (exit 3), never `TREE_AB_EQUIVALENT`.
+  ends `TREE_AB_NOT_VERIFIABLE` (exit 3), never `TREE_AB_EQUIVALENT`. From the first press in which either side relabelled a stored result to another revision
+  (`PRODUCTION_CONTENT_RELABELED`) on, kernel node labels may be a bijection (`node_bijection`, NODE_LABEL_BIJECTION_GATED_V1); before it the comparator is
+  strict, and the last line counts the domains so matched (`renumbered_domains=N`).
 
 TIMING (`--timing --reps N`)  alternating base/branch, order flipped every repetition; before each run the tool waits while a FOREIGN blender.exe is busy (it never stops one) and re-runs a
   repetition during which one was; every Blender it starts is recorded in <work-dir>/pids.log and nothing else is ever stopped. Medians, minima and the change are in the table.
@@ -88,8 +90,14 @@ ANSWER_FIELDS = (
 )
 #: Fields a WIDTH_REFRESH_LEAN_V1 domain does not carry (no batch to digest): skipped when either side's row is lean, and counted in the notes.
 LEAN_UNCARRIED_FIELDS = ("content_digest", "semantic_digest", "vertex_normals_hash")
-#: Counters a lean run adds or moves on purpose: its own class counters, and the registration in the content store (a lean result is never stored).
-LEAN_COUNTER_PREFIXES = ("PRODUCTION_REFRESH_LEAN", "PRODUCTION_CONTENT_REGISTERED")
+#: Counters a lean run adds or moves on purpose: its own class counters, the checks its lean domains deferred or sampled, and the registration in the content store (a lean result is never stored).
+LEAN_COUNTER_PREFIXES = ("PRODUCTION_REFRESH_LEAN", "PRODUCTION_LEAN_CHECKS_", "PRODUCTION_CONTENT_REGISTERED")
+#: LEAN_TICK_DIAGNOSTICS_DEFERRED_V1 (`lean_tick_comparable` of the kernel): the audit counters a lean domain's deferred check leaves out, and the mark that names the deferral or the sample.
+#: A domain lean on ONE side only (a change that makes more domains lean, e.g. a domain carried from the content store) is compared without them, counted in the notes.
+LEAN_DEFERRED_COUNTERS = (
+    "MATERIALIZE_BOUNDARY_EDGES", "MATERIALIZE_TRIANGLES_FLIPPED_VS_SOURCE", "MATERIALIZE_TRIANGLES_UV_DEGENERATE", "MATERIALIZE_TRIANGLES_UV_REVERSED",
+    "MATERIALIZE_FACES_MAX_OFFSET_NORMAL_ANGLE_MILLIDEG", "LEAN_TICK_CHECKS_DEFERRED", "LEAN_TICK_CHECKS_SAMPLED",
+)
 #: Fields that say HOW the answer was reached (counted and listed, never a failure).
 LABEL_FIELDS = ("step_path", "placement", "clip_memo", "ran", "effective_alpha_ran", "materialize_ran", "snapshot_check_ran", "frame_ran")
 #: Counters whose value depends on which worker a domain landed on; each group is compared by its sum.
@@ -167,12 +175,14 @@ def parse_case(text: str) -> Case:
     return Case(name, parts[0], float(parts[1]), parts[2], int(parts[3]), float(parts[4]) if len(parts) > 4 else -1.0, parts[5] if len(parts) > 5 else "testscene")
 
 
-#: Kinds of the presses after the cold one (`warm` is the old name of `step`); each widens by the step width over the previous press.
-LATER_PRESSES = {"step": "step", "warm": "step", "tick": "tick", "incr": "incr", "confirm": "confirm"}
+#: Kinds of the presses after the cold one (`warm` is the old name of `step`); each widens by the step width over the previous press, except `edit`.
+#: `edit` edits the mesh (`edit_mesh`: one interior vertex of the smallest materialized patch moves 5 % towards its ring) and presses the button again at the SAME width (the full path):
+#: the session after an edit, where unchanged domains come from the content store.
+LATER_PRESSES = {"step": "step", "warm": "step", "tick": "tick", "incr": "incr", "confirm": "confirm", "edit": "edit"}
 
 
 def parse_presses(text: str, alpha: float, step_width: float = STEP_WIDTH) -> list[tuple[str, str, float]]:
-    """`cold,step,tick,confirm` -> `[(label, kind, alpha)]`: `cold`, `step1`, `tick1`, `confirm1`; every press after the cold one widens by `step_width` over the previous one."""
+    """`cold,step,tick,confirm` -> `[(label, kind, alpha)]`: `cold`, `step1`, `tick1`, `confirm1`; every press after the cold one widens by `step_width` over the previous one (`edit` keeps the width)."""
 
     presses, steps, numbers = [], 0, {}
     for kind in (item.strip() for item in text.split(",") if item.strip()):
@@ -184,11 +194,11 @@ def parse_presses(text: str, alpha: float, step_width: float = STEP_WIDTH) -> li
             if not presses:
                 raise ValueError("the first press is `cold`")
             name = LATER_PRESSES[kind]
-            steps += 1
+            steps += name != "edit"
             numbers[name] = numbers.get(name, 0) + 1
             presses.append((f"{name}{numbers[name]}", name, round(alpha + step_width * steps, 6)))
         else:
-            raise ValueError(f"press {kind!r}: `cold`, `step`, `tick` or `confirm`")
+            raise ValueError(f"press {kind!r}: `cold`, `step`, `tick`, `incr`, `edit` or `confirm`")
     if not presses:
         raise ValueError("no presses")
     return presses
@@ -278,6 +288,8 @@ class Comparison:
     classes: dict = field(default_factory=dict)
     #: `--compare semantic`: findings whose provenance could not be checked (PROVENANCE_UNCHECKED): not a difference, and not a full EQUIVALENT either.
     unverified: list = field(default_factory=list)
+    #: `--compare semantic`: the domains (over the presses) whose kernel node labels were matched by a bijection after a relabel (NODE_LABEL_BIJECTION_GATED_V1).
+    renumbered: int = 0
 
     @property
     def identical(self) -> bool:
@@ -300,8 +312,9 @@ def _counter_difference(first: dict, second: dict, allowed: tuple, volatile, whe
         if exact_a.get(name, ABSENT) != exact_b.get(name, ABSENT):
             out.differences.append(f"{where}: counter {name}: base {exact_a.get(name, ABSENT)} != branch {exact_b.get(name, ABSENT)}")
     for title in SCHEDULING_GROUPS if groups else ():
-        sum_a = sum(value for name, value in first.items() if scheduling_group(name) == title)
-        sum_b = sum(value for name, value in second.items() if scheduling_group(name) == title)
+        # a counter named on purpose is listed below, not summed into its group (the parametric memo of a change that keeps more certificates)
+        sum_a = sum(value for name, value in first.items() if scheduling_group(name) == title and not listed(name))
+        sum_b = sum(value for name, value in second.items() if scheduling_group(name) == title and not listed(name))
         if sum_a != sum_b:
             out.differences.append(f"{where}: scheduling group '{title}' by sum: base {sum_a} != branch {sum_b}")
     named = {name: (first.get(name, ABSENT), second.get(name, ABSENT)) for name in sorted(set(first) | set(second)) if listed(name) and first.get(name) != second.get(name)}
@@ -324,26 +337,35 @@ def _compare_rows(label: str, first: dict, second: dict, allowed: tuple, out: Co
                 continue
             if a.get(name, ABSENT) != b.get(name, ABSENT):
                 out.differences.append(f"[{label}] patch {patch} {name}: base {_short(a.get(name, ABSENT))} != branch {_short(b.get(name, ABSENT))}")
-        _counter_difference_domain(label, patch, a, b, allowed, out)
+        _counter_difference_domain(label, patch, a, b, allowed, out, LEAN_DEFERRED_COUNTERS if bool(a.get("lean")) != bool(b.get("lean")) else ())
     leaned = sum(1 for patch in common if rows_a[patch].get("lean") or rows_b[patch].get("lean"))
     if leaned:
         out.notes.append(f"[{label}] {leaned} lean (WIDTH_REFRESH_LEAN_V1) domains: batch digests {', '.join(LEAN_UNCARRIED_FIELDS)} not carried, compared on everything else")
+    one_sided = sum(1 for patch in common if bool(rows_a[patch].get("lean")) != bool(rows_b[patch].get("lean")))
+    if one_sided:
+        out.notes.append(f"[{label}] {one_sided} domains lean on one side only: compared without the counters of the checks a lean domain defers (LEAN_TICK_DIAGNOSTICS_DEFERRED_V1: {', '.join(LEAN_DEFERRED_COUNTERS)})")
     for name in LABEL_FIELDS:
         changed = sum(1 for patch in common if rows_a[patch].get(name) != rows_b[patch].get(name))
         if changed:
             out.notes.append(f"[{label}] label-only field {name}: {changed} domains differ")
     group_totals = {}
     for title in SCHEDULING_GROUPS:
-        group_totals[title] = [sum(value for row in rows.values() for name, value in row.get("counters_all", {}).items() if scheduling_group(name) == title) for rows in (rows_a, rows_b)]
+        group_totals[title] = [
+            sum(value for row in rows.values() for name, value in row.get("counters_all", {}).items() if scheduling_group(name) == title and not any(name.startswith(prefix) for prefix in allowed))
+            for rows in (rows_a, rows_b)
+        ]
         if group_totals[title][0] != group_totals[title][1]:
             out.differences.append(f"[{label}] domain counters, scheduling group '{title}' by sum over the domains: base {group_totals[title][0]} != branch {group_totals[title][1]}")
 
 
-def _counter_difference_domain(label: str, patch, a: dict, b: dict, allowed: tuple, out: Comparison) -> None:
-    first, second = a.get("counters_all", {}), b.get("counters_all", {})
+def _counter_difference_domain(label: str, patch, a: dict, b: dict, allowed: tuple, out: Comparison, deferred: tuple = ()) -> None:
+    """`deferred`: names left out of both sides (the checks a domain lean on one side only deferred), counted by the caller."""
+
     if a.get("counters_all") is None or b.get("counters_all") is None:
         out.differences.append(f"[{label}] patch {patch}: the counters of the domain are missing in one of the runs")
         return
+    first = {name: value for name, value in a["counters_all"].items() if name not in deferred}
+    second = {name: value for name, value in b["counters_all"].items() if name not in deferred}
     _counter_difference(first, second, allowed, is_timing_counter, f"[{label}] patch {patch}", out, groups=False)
 
 
@@ -517,6 +539,8 @@ def compare_runs(base: dict, branch: dict, allowed: tuple = (), compare_keys: bo
         return out
     for label in base["presses"]:
         press = branch["presses"][label]
+        if base["presses"][label].get("edit") != press.get("edit"):
+            out.differences.append(f"[{label}] edit: base {base['presses'][label].get('edit')} != branch {press.get('edit')} (the runs did not start from the same inputs)")
         if (press.get("plan") or {}).get("mode") == REFRESH_INCREMENTAL:
             compare_incremental_press(label, base["presses"][label], press, tuple(allowed), out, load)
             continue
@@ -550,6 +574,23 @@ def read_semantic_record(path: str) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+#: The run counter of the domains a press relabelled from the content store to its own revision (`envelope_production_result`).
+RELABELED_COUNTER = "PRODUCTION_CONTENT_RELABELED"
+
+
+def carried_presses(reports: list) -> set:
+    """NODE_LABEL_BIJECTION_GATED_V1: the presses from the first one in which ANY of `reports` relabelled a stored result on (a relabelled result keeps the
+    kernel node labels of its first computation, and a later press may serve it). Before it nothing was carried: a node renumbering there is the kernel's
+    ordering nondeterminism and stays a GEOMETRY_ERROR."""
+
+    carried, out = False, set()
+    for label in (reports[0].get("presses") or {}) if reports else ():
+        carried = carried or any((((report.get("presses") or {}).get(label) or {}).get("profile_counters") or {}).get(RELABELED_COUNTER, 0) for report in reports)
+        if carried:
+            out.add(label)
+    return out
+
+
 def compare_runs_semantic(base: dict, branch: dict, allowed: tuple = (), compare_keys: bool = True, read=read_semantic_record, own_natives: bool = False, fail_on_resource: bool = False) -> Comparison:
     """`--compare semantic`: every press's semantic records (`press_record`) compared under the product contract. GEOMETRY_ERROR (and, with
     `fail_on_resource`, RESOURCE_POLICY) findings are differences; REPRESENTATION_ONLY findings and every byte difference of the same runs are notes."""
@@ -561,18 +602,20 @@ def compare_runs_semantic(base: dict, branch: dict, allowed: tuple = (), compare
     if hard:
         out.differences.extend(hard)
         return out
+    carried = carried_presses([base, branch])
     for label in base["presses"]:
         paths = [report["presses"][label].get("semantic_record") for report in (base, branch)]
         if not all(paths):
             out.differences.append(f"[{label}] {library.GEOMETRY_ERROR} semantic record missing (base {paths[0]}, branch {paths[1]}): run the trees with --compare semantic")
             continue
-        found = library.compare_press_records(read(paths[0]), read(paths[1]))
+        found = library.compare_press_records(read(paths[0]), read(paths[1]), node_bijection=label in carried)
         for item in found.findings:
             out.classes[item.kind] += 1
             failing = item.kind == library.GEOMETRY_ERROR or (fail_on_resource and item.kind == library.RESOURCE_POLICY)
             unchecked = item.kind == library.PROVENANCE_UNCHECKED
             (out.differences if failing else out.unverified if unchecked else out.notes).append(f"[{label}] {item.line()}")
-        out.presses.setdefault(label, {})["semantic"] = {"verdict": found.verdict, "counts": found.counts, "compared": dict(found.compared)}
+        out.renumbered += len(found.renumbered)
+        out.presses.setdefault(label, {})["semantic"] = {"verdict": found.verdict, "counts": found.counts, "renumbered_domains": len(found.renumbered), "compared": dict(found.compared)}
     out.notes.extend(f"{library.REPRESENTATION_ONLY} (bytes) {line}" for line in in_bytes.differences)
     out.classes[library.REPRESENTATION_ONLY] += len(in_bytes.differences)
     out.notes.extend(in_bytes.notes)
@@ -584,6 +627,7 @@ def semantic_determinism(case: str, reports: dict, read=read_semantic_record) ->
 
     library = semantic_library()
     counts = sorted(reports)
+    carried = carried_presses([reports[workers] for workers in counts])
     out = []
     for label in (reports[counts[0]].get("presses") or {}):
         records = {}
@@ -592,7 +636,7 @@ def semantic_determinism(case: str, reports: dict, read=read_semantic_record) ->
             if path:
                 records[f"{case}/w{workers}"] = read(path)
         if len(records) > 1:
-            out.append((label, library.compare_determinism(records)))
+            out.append((label, library.compare_determinism(records, node_bijection=label in carried)))
     return out
 
 
@@ -658,11 +702,13 @@ def final_verdict(results: list, determinism: list, semantic: bool) -> tuple:
 
     differing = sum(1 for item in results if item["verdict"] not in PASSING_VERDICTS + (NOT_VERIFIABLE,)) + sum(1 for item in determinism if item["differences"])
     unverifiable = sum(1 for item in results if item["verdict"] == NOT_VERIFIABLE)
+    # NODE_LABEL_BIJECTION_GATED_V1: the domains whose kernel node labels were matched by a bijection after a relabel, in the last line of a semantic run
+    renumbered = f" renumbered_domains={sum(item.get('renumbered_domains', 0) for item in [*results, *determinism])}" if semantic else ""
     if differing:
-        return f"TREE_AB_DIFFERENT cases={len(results)} differing={differing}", EXIT_DIFFERENT
+        return f"TREE_AB_DIFFERENT cases={len(results)} differing={differing}{renumbered}", EXIT_DIFFERENT
     if unverifiable:
-        return f"TREE_AB_NOT_VERIFIABLE cases={len(results)} unverifiable={unverifiable} (mesh equal, provenance unchecked)", EXIT_NOT_VERIFIABLE
-    return f"TREE_AB_{'EQUIVALENT' if semantic else 'IDENTICAL'} cases={len(results)} differing=0", EXIT_IDENTICAL
+        return f"TREE_AB_NOT_VERIFIABLE cases={len(results)} unverifiable={unverifiable}{renumbered} (mesh equal, provenance unchecked)", EXIT_NOT_VERIFIABLE
+    return f"TREE_AB_{'EQUIVALENT' if semantic else 'IDENTICAL'} cases={len(results)} differing=0{renumbered}", EXIT_IDENTICAL
 
 
 def summary_row(case: str, workers: int, comparison: Comparison, timing: dict | None = None) -> dict:
@@ -995,7 +1041,7 @@ def _drive(options, cases, workers_list, scenes, blender, work_dir, trees, envir
             rows.append(summary_row(case.name, workers, comparison, timing))
             results.append({"case": case.name, "workers": workers, "verdict": verdict_of(comparison), "differences": comparison.differences, "notes": comparison.notes,
                             "domains_compared": comparison.domains_compared, "presses": comparison.presses, "timing": timing, "seconds": seconds,
-                            "reports": {label: report for label, report in reports.items()}})
+                            "renumbered_domains": comparison.renumbered, "reports": {label: report for label, report in reports.items()}})
             for line in comparison.differences[:12]:
                 log("  DIFFERENT " + line)
             for line in comparison.notes[:6]:
@@ -1004,8 +1050,8 @@ def _drive(options, cases, workers_list, scenes, blender, work_dir, trees, envir
             for label in trees:
                 for press, found in semantic_determinism(case.name, {workers: reports[label] for workers, reports in by_workers.items() if label in reports}):
                     failing = [item.line() for item in found.findings if item.kind != "REPRESENTATION_ONLY"]
-                    determinism.append({"case": case.name, "tree": label, "press": press, "verdict": found.verdict, "differences": failing, "counts": found.counts})
-                    log(f"  determinism {case.name} {label} {press} over workers {sorted(by_workers)}: {found.verdict} {found.counts}")
+                    determinism.append({"case": case.name, "tree": label, "press": press, "verdict": found.verdict, "differences": failing, "counts": found.counts, "renumbered_domains": len(found.renumbered)})
+                    log(f"  determinism {case.name} {label} {press} over workers {sorted(by_workers)}: {found.verdict} {found.counts} renumbered_domains={len(found.renumbered)}")
                     for line in failing[:6]:
                         log("  DIFFERENT " + line)
     after = scene_digests(scenes)
@@ -1408,7 +1454,7 @@ def track_live_state(controller, preview, run, arrays, kind: str, alpha: float, 
     """The sample, the model and the verification record the product keeps after each refresh, so that an `incr` press has what it needs (a tree with `plan_tick` only). The live run (`None` after the cold press)."""
 
     key = ("tree-ab",)
-    if kind == "cold":
+    if kind in ("cold", "edit"):  # a press of the button (after an edit too) is the displayed sample of the button
         preview.note_button_display(controller, preview.build_sample(run.results, arrays, key, alpha))
         return None
     preview.ensure_model(controller)
@@ -1420,7 +1466,12 @@ def track_live_state(controller, preview, run, arrays, kind: str, alpha: float, 
 
 
 def record_content_keys(key_log: list):
-    """Wraps `domain_content_key` (patch -> key, every call) and pins the code identity; returns the real `code_identity` for the origin check."""
+    """Wraps `domain_content_key` (patch -> key, every call) and pins the code identity; returns the real `code_identity` for the origin check.
+
+    CONTENT_BOUND_PREPARATION_V1: a domain the scan sends to the content store by its binding (`_bound_entry` with no cached result) runs on
+    a key it did not compute again; that key is logged too, so the keys a press runs on are compared whichever way the scan found them. A
+    tree without that path (its `_bound_entry` returns cached results only) logs nothing more.
+    """
 
     import cftuv.envelope_content_key as content_key_module
 
@@ -1435,7 +1486,24 @@ def record_content_keys(key_log: list):
     real = content_key_module.code_identity
     content_key_module.domain_content_key = recording
     content_key_module.code_identity = lambda: PINNED_IDENTITY
+    record_bound_keys(key_log)
     return content_key_module, real
+
+
+def record_bound_keys(key_log: list) -> None:
+    import cftuv.envelope_production_scan as scan_module
+
+    bound = getattr(scan_module, "_bound_entry", None)
+    if bound is None:
+        return
+
+    def recording(run, patch_id, *args, **kwargs):
+        entry = bound(run, patch_id, *args, **kwargs)
+        if entry is not None and entry.cached is None and entry.content_key is not None:
+            key_log.append((int(patch_id), entry.content_key))
+        return entry
+
+    scan_module._bound_entry = recording
 
 
 def _open_case(args):
@@ -1450,15 +1518,69 @@ def _open_case(args):
     return scene, bpy.data.objects[args.mesh], scene.hotspotuv_settings, scene.hotspotuv_decal_mesh
 
 
-def run_presses(args, report: dict, state: dict) -> None:
-    """The presses of the case on ONE controller, as a session takes them."""
+def edit_vertex(obj, bundle, materialized_patches):
+    """`(vertex, patch)` the `edit` press moves: an interior vertex of the smallest materialized patch whose faces around it are coplanar and seam-free (the lowest index), or `None`."""
 
     import bmesh
 
-    import cftuv.envelope_production_export as export_module
-    import cftuv.envelope_production_mesh as mesh_module
+    mesh = bmesh.from_edit_mesh(obj.data)
+    mesh.verts.ensure_lookup_table()
+    mesh.faces.ensure_lookup_table()
+    nodes = bundle.patch_graph.nodes
+    for _size, patch in sorted((len(nodes[patch].face_indices), patch) for patch in materialized_patches if patch in nodes):
+        faces = set(nodes[patch].face_indices)
+        for index in sorted({vertex.index for face in faces for vertex in mesh.faces[face].verts}):
+            vertex = mesh.verts[index]
+            ring = [face.index for face in vertex.link_faces]
+            if len(ring) < 3 or any(face not in faces for face in ring):
+                continue
+            if any(edge.seam or not edge.is_manifold or edge.is_boundary for edge in vertex.link_edges):
+                continue
+            if all(mesh.faces[face].normal.dot(mesh.faces[ring[0]].normal) >= 0.9999999 for face in ring):
+                return index, patch
+    return None
+
+
+def edit_mesh(obj, bundle, results) -> dict:
+    """The `edit` press: one interior vertex (`edit_vertex`) moves 5 % towards the centre of its ring, in edit mode (the scene is never saved). The record of what moved."""
+
+    import bmesh
+
+    found = edit_vertex(obj, bundle, [item.patch_id for item in results if item.is_materialized])
+    if found is None:
+        raise RuntimeError("edit: no interior coplanar seam-free vertex in a materialized patch")
+    index, patch = found
+    mesh = bmesh.from_edit_mesh(obj.data)
+    mesh.verts.ensure_lookup_table()
+    vertex = mesh.verts[index]
+    ring = [edge.other_vert(vertex).co for edge in vertex.link_edges]
+    before = vertex.co.copy()
+    vertex.co = before + (sum(ring, before * 0) / len(ring) - before) * 0.05
+    bmesh.update_edit_mesh(obj.data)
+    return {"vertex": index, "patch": int(patch), "before": [round(value, 9) for value in before], "after": [round(value, 9) for value in vertex.co]}
+
+
+def source_bundle(obj, controller):
+    """`(bundle, revision)` of the mesh as it is now (after an `edit`, a new revision)."""
+
+    import bmesh
+
     from cftuv.analysis import build_analysis_bundle
     from cftuv.analysis_surface import source_revision_from_bmesh
+
+    source_bm = bmesh.from_edit_mesh(obj.data)
+    source_bm.faces.ensure_lookup_table()
+    face_indices = tuple(face.index for face in source_bm.faces)
+    revision = source_revision_from_bmesh(source_bm, obj, face_indices)
+    key, data_key = int(obj.as_pointer()), int(obj.data.as_pointer())
+    return controller.get_analysis_bundle(key, data_key, revision, lambda: build_analysis_bundle(source_bm, face_indices, obj)), revision
+
+
+def run_presses(args, report: dict, state: dict) -> None:
+    """The presses of the case on ONE controller, as a session takes them."""
+
+    import cftuv.envelope_production_export as export_module
+    import cftuv.envelope_production_mesh as mesh_module
     from cftuv.envelope_kernel_backend import kernel_backend_of
     from cftuv.envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
@@ -1466,12 +1588,9 @@ def run_presses(args, report: dict, state: dict) -> None:
     selected = select_edges(obj, "stored" if args.scene_kind == "cover008" else "seam")
     report["selected_edges"] = len(selected)
     report["selection_sha256_16"] = hashlib.sha256(json.dumps(sorted(selected)).encode()).hexdigest()[:16]
-    source_bm = bmesh.from_edit_mesh(obj.data)
-    source_bm.faces.ensure_lookup_table()
-    face_indices = tuple(face.index for face in source_bm.faces)
-    revision = source_revision_from_bmesh(source_bm, obj, face_indices)
     key, data_key = int(obj.as_pointer()), int(obj.data.as_pointer())
-    bundle = controller.get_analysis_bundle(key, data_key, revision, lambda: build_analysis_bundle(source_bm, face_indices, obj))
+    bundle, _revision = source_bundle(obj, controller)
+    run = None
     try:
         from cftuv.envelope_gc_pause import gc_paused
     except ImportError:
@@ -1503,10 +1622,14 @@ def run_presses(args, report: dict, state: dict) -> None:
     for label, kind in zip(state["labels"], state["kinds"]):
         alpha = state["alphas"][label]
         before = len(state["keys"])
-        paused = gc_paused is not None and args.gc_pause != "off" and (kind == "cold" or (width_pause and kind in ("step", "tick", "incr", "confirm")))
+        paused = gc_paused is not None and args.gc_pause != "off" and (kind == "cold" or (width_pause and kind in ("step", "tick", "incr", "confirm", "edit")))
         # GC_FROZEN_AFTER_BUTTON_V1: the button's pause freezes what the press accumulated (a tree that has the parameter); ticks and steps do not.
         pause = gc_paused(**({"freeze": True} if kind == "cold" and "freeze" in inspect.signature(gc_paused).parameters else {})) if paused else nullcontext()
         lean = kind in ("tick", "incr") and lean_supported
+        edit = None
+        if kind == "edit":
+            edit = edit_mesh(obj, bundle, run.results)
+            bundle, _revision = source_bundle(obj, controller)
         counters_before = process_counters()
         plan = None
         approximate = ()
@@ -1535,6 +1658,8 @@ def run_presses(args, report: dict, state: dict) -> None:
         arrays_seconds = time.perf_counter() - arrays_started
         report["presses"][label] = press_report(run, mesh_module, mesh_settings.offset, seconds, state["keys"][before:], counters, kind=kind, lean=lean, arrays_seconds=arrays_seconds)
         item = report["presses"][label]
+        if edit is not None:
+            item["edit"] = edit
         if getattr(args, "semantic_record", False):
             item["semantic_record"] = write_semantic_record(run, arrays, args.out, label)
         live_run = track_live_state(controller, live_preview, run, arrays, kind, alpha, plan, lean, float(mesh_settings.offset)) if incremental_supported else None
