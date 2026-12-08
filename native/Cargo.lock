@@ -238,6 +238,7 @@ name = "cftuv-tick"
 version = "0.1.0"
 dependencies = [
  "cftuv-canon",
+ "cftuv-clip",
  "cftuv-core",
  "cftuv-domain-topology",
  "cftuv-prepared",
