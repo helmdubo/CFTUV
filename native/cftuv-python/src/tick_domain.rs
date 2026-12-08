@@ -40,7 +40,7 @@ pub struct TickDomain {
     state: Mutex<State>,
 }
 
-const POISONED: &str = "INTERNAL:the tick state was poisoned by a panic";
+pub(crate) const POISONED: &str = "INTERNAL:the tick state was poisoned by a panic";
 
 type FaceRow = (Vec<i64>, String, Option<String>, String, Vec<(String, String)>);
 type RegionRow = (String, String, String, String, String, Vec<FaceRow>);
@@ -107,17 +107,14 @@ impl TickDomain {
         }
     }
 
-    /// `(ticks asked, program replays, native answers)`.
-    fn stats(&self) -> (u64, u32, u64) {
-        match self.state.lock() {
-            Ok(state) => (state.memo.ticks(), state.memo.replays(), state.native),
-            Err(_) => (0, 0, 0),
-        }
+    /// `(ticks asked, program replays, native answers)`; a handle poisoned by a panic is a `RuntimeError` by that name, never zeros (THREAD-1a2).
+    fn stats(&self) -> PyResult<(u64, u32, u64)> {
+        self.stats_detached().map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 
     /// TEST SEAM of the coverage at the width (slice B3a; the product never calls it): `(rows, "")` or `(None, decline)`. A declined handle
     /// answers its decline, as `tick` does. It reads the domain's memo, whose coverage part is a pure cache (the partitions in the native form and
-    /// the product memory), and keeps nothing on the handle: no decline, no count of ticks or answers. `rows` is `(outcome, detail, regions)`, a
+    /// the product memory), and keeps nothing on the handle: no decline (but a panic's), no count of ticks or answers. `rows` is `(outcome, detail, regions)`, a
     /// region `(region id, outcome, detail, doubled area, polygon doubled area, faces)`, a face `(owner, spec id, instance id | None, doubled area,
     /// ((x, y), ...))`; every exact sum is `cftuv_tick::coverage::sum_text`.
     #[allow(clippy::type_complexity)]
@@ -170,6 +167,11 @@ impl TickDomain {
         self.declined()
     }
 
+    pub(crate) fn stats_detached(&self) -> Result<(u64, u32, u64), String> {
+        let state = self.state.lock().map_err(|_| POISONED.to_owned())?;
+        Ok((state.memo.ticks(), state.memo.replays(), state.native))
+    }
+
     pub(crate) fn coverage_detached(&self, alpha_text: &str) -> Result<CoverageRows, String> {
         let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
         let State { prepared, memo, declined, .. } = &mut *state;
@@ -179,9 +181,31 @@ impl TickDomain {
         let Some(prepared) = prepared.as_ref() else {
             return Err(state_declined(declined));
         };
-        let alpha = cftuv_tick::domain::alpha_of(alpha_text).map_err(|decline| decline.reason())?;
-        let coverage = memo.coverage_at(prepared, &alpha).map_err(|decline| decline.reason())?;
-        Ok(coverage_rows(prepared, &coverage))
+        // guarded as the tick is (THREAD-1a2): a panic never poisons the handle's lock; the memo it may have left half-written is never read
+        // again, the panic is the handle's kept decline (the one thing the seam keeps)
+        let computed = catch_unwind(AssertUnwindSafe(|| -> Result<CoverageRows, String> {
+            let alpha = cftuv_tick::domain::alpha_of(alpha_text).map_err(|decline| decline.reason())?;
+            let coverage = memo.coverage_at(prepared, &alpha).map_err(|decline| decline.reason())?;
+            Ok(coverage_rows(prepared, &coverage))
+        }));
+        computed.unwrap_or_else(|panic| {
+            let reason = Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref()))).reason();
+            *declined = Some(reason.clone());
+            Err(reason)
+        })
+    }
+
+    /// TEST ONLY: a panic while the handle's lock is held (the state a panic outside every guard would leave).
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = self.state.lock();
+                    panic!("poisoned on purpose");
+                })
+                .join()
+        });
     }
 
     pub(crate) fn tick_detached(&self, alpha_text: &str, policy: &TickPolicy) -> Result<Vec<u8>, String> {

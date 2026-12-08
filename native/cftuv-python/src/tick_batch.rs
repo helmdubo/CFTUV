@@ -1,24 +1,30 @@
-//! THREAD-1a (TICK_BATCH_THREADS_V1): the drag tick of EVERY domain of a frame as ONE crossing. The handles of the frame (`TickDomain`,
-//! TICK_DOMAIN_NATIVE_V1) are ticked on a dedicated pool of threads under one `py.detach`, instead of one crossing per domain (or a task of the
-//! worker processes per domain).
+//! THREAD-1a (TICK_BATCH_THREADS_V1): the drag tick of EVERY domain of a frame as ONE crossing. The domains of the frame (an open `TickDomain`,
+//! TICK_DOMAIN_NATIVE_V1, or the bytes of its wire, PREPARED_DOMAIN_WIRE_V1) are opened and ticked on a dedicated pool of threads under one
+//! `py.detach`, instead of one crossing per domain (or a task of the worker processes per domain).
 //!
 //! The batch is the single tick N times: every entry runs `TickDomain::tick_detached`, the body of `TickDomain.tick`, so the stickiness rules
 //! are ONE set (a domain decline is kept by the handle, a decline of the run is not). On top of it the batch keeps:
 //! * ORDER: the answers come back in the order of the entries. Entries of the same handle are one task, run in their input order on one thread;
 //!   different handles share nothing (each owns its memo), so the answers are the same bytes at any number of threads;
+//! * OPEN: a wire entry is opened on the pool (`TickDomain::open_detached`, in parallel, inside the batch's wall); the handle comes back to the
+//!   host only while the domain is the tick's: a handle whose decline is kept is dropped where it was opened (THREAD-1a2, M4);
 //! * PANIC: a panic of an entry is that entry's named decline (`INTERNAL:TICK_DOMAIN_PANIC: ...`), kept by the host; the other entries run on;
+//! * CANCEL: an entry that starts after the run's flag (`TickCancelV1`) is set answers `RUN:CANCELLED`, a decline of that call: nothing of its
+//!   handle is touched (no open, no lock, no tick), nothing is kept (THREAD-1a2, M2);
 //! * THREADS: from the argument (the host reads `CFTUV_TICK_THREADS`, default the physical cores); 1 runs the entries in order on the calling
 //!   thread, with no pool. The pool is the batch's own (never rayon's global one), built once per thread count and kept for the process.
 //!
-//! `tick_coverage_batch_v1` is the batch form of the TEST SEAM `TickDomain.coverage_v1` (the product never calls it): the determinism and the
-//! speed of the threads are measured on real Rust work while the tick still declines its materialization.
+//! A call that fails as a whole (a thread count out of range, a pool that does not start) is a `ValueError` and ticks nothing; the host answers
+//! that frame with single ticks, by name (THREAD-1a2, M1). `tick_policy_decline_v1` names the run's policy the tick does not port BEFORE the host
+//! opens anything (M4). `tick_coverage_batch_v1` is the batch form of the TEST SEAM `TickDomain.coverage_v1` (the product never calls it).
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cftuv_tick::TickPolicy;
-use pyo3::exceptions::PyValueError;
+use cftuv_tick::{Decline, TickPolicy};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rayon::prelude::*;
@@ -26,17 +32,21 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::tick_domain::{panic_text, CoverageRows, TickDomain, PANIC};
 
-/// The version of the batch entries (`tick_batch_v1`, `tick_coverage_batch_v1`); the host shim checks it.
-pub const TICK_BATCH_SCHEMA: u32 = 1;
+/// The version of the batch entries (`tick_batch_v1`, `tick_coverage_batch_v1`, `tick_policy_decline_v1`, `TickCancelV1`); the host shim checks it.
+/// 2: wire entries opened in the batch, the opened handle in the answer, the cancel flag, the policy asked before opening (THREAD-1a2).
+pub const TICK_BATCH_SCHEMA: u32 = 2;
 /// The most threads a batch takes (a guard against a misread setting, not a tuning).
 pub const MAX_TICK_THREADS: usize = 256;
 /// The stack of a pool thread: the tick runs on the worker's main thread elsewhere, so it gets a main thread's room, not a spawned thread's 2 MiB.
 const STACK_BYTES: usize = 8 << 20;
+/// The decline of an entry that started after the run was cancelled: `RUN:CANCELLED`, that call only.
+pub(crate) const CANCELLED: &str = "CANCELLED";
 
-/// The batch's own pool, for the thread count it was built with: the next batch with the same count reuses it.
+/// The batch's own pool, for the thread count it was built with: the next batch with the same count reuses it; another count builds its own and the
+/// old one ends when the last batch holding it returns.
 static POOL: Mutex<Option<(usize, Arc<ThreadPool>)>> = Mutex::new(None);
 
-fn pool_of(threads: usize) -> Result<Arc<ThreadPool>, String> {
+pub(crate) fn pool_of(threads: usize) -> Result<Arc<ThreadPool>, String> {
     let mut kept = POOL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((count, pool)) = kept.as_ref() {
         if *count == threads {
@@ -62,26 +72,64 @@ pub(crate) fn checked_threads(threads: usize) -> Result<usize, String> {
     Ok(threads)
 }
 
+/// The run's order to stop, read by the threads of a batch without the GIL (M2). The host links it to the run's `threading.Event`
+/// (`CancelOrderV1.link`): setting the order sets the flag, and every entry that has not started answers `RUN:CANCELLED`.
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct TickCancelV1 {
+    flag: AtomicBool,
+}
+
+#[pymethods]
+impl TickCancelV1 {
+    #[new]
+    fn new() -> Self {
+        TickCancelV1 { flag: AtomicBool::new(false) }
+    }
+
+    /// Sets the flag (never cleared: a cancelled run stays cancelled).
+    pub(crate) fn set(&self) {
+        self.flag.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+}
+
+/// Why an entry has no answer of its work: a panic escaped it (named; the host keeps it), or the run was cancelled before it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Panic(String),
+    Cancelled,
+}
+
 /// The name of a panic that escaped an entry (the inner tick catches its own; this one catches the rest of the entry).
 fn panicked(payload: Box<dyn std::any::Any + Send>) -> String {
     format!("INTERNAL:{PANIC}: {}", panic_text(payload.as_ref()))
 }
 
 /// `work` over `entries`, answered in the order of the entries. Entries with the same `key` (one handle) form one task that runs them in their
-/// input order; the tasks run on the batch's pool of `threads` (1: in order on this thread). A panic of `work` is that entry's `Err`.
+/// input order; the tasks run on the batch's pool of `threads` (1: in order on this thread). An entry that starts after `cancelled()` is
+/// `Stop::Cancelled` without its work; a panic of `work` is that entry's `Stop::Panic`.
 pub(crate) fn run_grouped<E, K, R>(
     threads: usize,
     entries: &[E],
     key: impl Fn(&E) -> K,
-    work: impl Fn(&E) -> Result<R, String> + Sync,
-) -> Result<Vec<Result<R, String>>, String>
+    cancelled: impl Fn() -> bool + Sync,
+    work: impl Fn(&E) -> R + Sync,
+) -> Result<Vec<Result<R, Stop>>, String>
 where
     E: Sync,
     K: Eq + std::hash::Hash,
     R: Send,
 {
     let threads = checked_threads(threads)?;
-    let guarded = |entry: &E| catch_unwind(AssertUnwindSafe(|| work(entry))).unwrap_or_else(|payload| Err(panicked(payload)));
+    let guarded = |entry: &E| {
+        if cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        catch_unwind(AssertUnwindSafe(|| work(entry))).map_err(|payload| Stop::Panic(panicked(payload)))
+    };
     if threads == 1 {
         return Ok(entries.iter().map(guarded).collect());
     }
@@ -95,60 +143,127 @@ where
         groups[group].push(index);
     }
     let pool = pool_of(threads)?;
-    let answered: Vec<Vec<(usize, Result<R, String>)>> = pool.install(|| {
+    let answered: Vec<Vec<(usize, Result<R, Stop>)>> = pool.install(|| {
         groups.par_iter().with_max_len(1).map(|group| group.iter().map(|&index| (index, guarded(&entries[index]))).collect()).collect()
     });
-    let mut ordered: Vec<Option<Result<R, String>>> = (0..entries.len()).map(|_| None).collect();
+    let mut ordered: Vec<Option<Result<R, Stop>>> = (0..entries.len()).map(|_| None).collect();
     for (index, answer) in answered.into_iter().flatten() {
         ordered[index] = Some(answer);
     }
-    Ok(ordered.into_iter().map(|answer| answer.unwrap_or_else(|| Err("INTERNAL:TICK_BATCH_ENTRY_UNANSWERED".to_owned()))).collect())
+    Ok(ordered.into_iter().map(|answer| answer.unwrap_or_else(|| Err(Stop::Panic("INTERNAL:TICK_BATCH_ENTRY_UNANSWERED".to_owned())))).collect())
 }
 
-/// One entry of a tick batch: `(TICK_BUFFERS_V1 bytes | None, the decline of this call, the decline the handle keeps after it)`.
-pub(crate) type TickAnswer = (Option<Vec<u8>>, String, String);
+/// One entry of a tick batch: a handle the host holds, or the wire of a domain the batch opens.
+pub(crate) enum Slot<'a> {
+    Handle(&'a TickDomain),
+    Wire(&'a [u8]),
+}
 
-/// The tick of every handle at one width and one policy: `TickDomain::tick_detached` per handle, then the decline the handle keeps.
-pub(crate) fn tick_all(handles: &[&TickDomain], alpha_text: &str, policy: &TickPolicy, threads: usize) -> Result<Vec<TickAnswer>, String> {
-    let answers = run_grouped(threads, handles, |handle| *handle as *const TickDomain as usize, |handle| {
-        Ok(match handle.tick_detached(alpha_text, policy) {
-            Ok(bytes) => (Some(bytes), String::new(), String::new()),
-            Err(reason) => (None, reason, handle.kept_decline()),
-        })
+/// The answer of one entry: the handle the batch opened (only for a wire entry, only while the domain is the tick's), the TICK_BUFFERS_V1 bytes
+/// or `None`, the decline of this call and the decline the handle keeps after it (empty while the domain is the tick's).
+#[derive(Default)]
+pub(crate) struct Ticked {
+    pub(crate) opened: Option<TickDomain>,
+    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) reason: String,
+    pub(crate) kept: String,
+}
+
+fn ticked(handle: &TickDomain, alpha_text: &str, policy: &TickPolicy) -> Ticked {
+    match handle.tick_detached(alpha_text, policy) {
+        Ok(bytes) => Ticked { bytes: Some(bytes), ..Ticked::default() },
+        Err(reason) => Ticked { reason, kept: handle.kept_decline(), ..Ticked::default() },
+    }
+}
+
+/// The tick of every entry at one width and one policy: a wire is opened here, then `TickDomain::tick_detached` per entry and the decline the
+/// handle keeps. `cancel` set: the entries not started yet answer `RUN:CANCELLED` and touch nothing.
+pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, threads: usize, cancel: Option<&TickCancelV1>) -> Result<Vec<Ticked>, String> {
+    let key = |slot: &Slot| match slot {
+        Slot::Handle(handle) => (0u8, *handle as *const TickDomain as usize),
+        Slot::Wire(wire) => (1u8, wire.as_ptr() as usize),
+    };
+    let answers = run_grouped(threads, slots, key, || cancel.is_some_and(TickCancelV1::is_set), |slot| match slot {
+        Slot::Handle(handle) => ticked(handle, alpha_text, policy),
+        Slot::Wire(wire) => {
+            let handle = TickDomain::open_detached(wire);
+            let answer = ticked(&handle, alpha_text, policy);
+            // a kept decline: the domain is the reference's for good, its handle is dropped here and never held by the host (M4)
+            Ticked { opened: answer.kept.is_empty().then_some(handle), ..answer }
+        }
     })?;
-    // a panic past the inner guard leaves the handle's state poisoned: the entry is declined by the panic's name, and the host keeps that name
-    Ok(answers.into_iter().map(|answer| answer.unwrap_or_else(|reason| (None, reason.clone(), reason))).collect())
+    Ok(answers
+        .into_iter()
+        .map(|answer| match answer {
+            Ok(ticked) => ticked,
+            Err(Stop::Cancelled) => Ticked { reason: Decline::Run(CANCELLED.to_owned()).reason(), ..Ticked::default() },
+            // a panic past the inner guard: the entry is declined by the panic's name, and the host keeps that name
+            Err(Stop::Panic(reason)) => Ticked { kept: reason.clone(), reason, ..Ticked::default() },
+        })
+        .collect())
 }
 
-/// The batch of a frame: `[(bytes | None, decline, kept decline), ...]` in the order of `handles` (TICK_BATCH_THREADS_V1). A handle that
-/// appears twice is ticked twice, in order, on one thread. `threads` outside `1..=256` and a pool that does not start are a `ValueError` of the
-/// call (nothing was ticked).
+/// The batch of a frame: `[(opened handle | None, bytes | None, decline, kept decline), ...]` in the order of `entries` (TICK_BATCH_THREADS_V1).
+/// An entry is an open `TickDomain` or the bytes of a wire (opened here; the handle comes back while the domain is the tick's). A handle that
+/// appears twice is ticked twice, in order, on one thread. `cancel` (a `TickCancelV1`) stops the entries that have not started. `threads`
+/// outside `1..=256` and a pool that does not start are a `ValueError` of the call (nothing was ticked); an entry of another type is a `TypeError`.
 #[pyfunction]
-#[pyo3(signature = (handles, alpha_text, uv_policy_id, topology_law, decal_offset = "", uv_context = false, threads = 1))]
+#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, decal_offset = "", uv_context = false, threads = 1, cancel = None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_batch_v1<'py>(
     py: Python<'py>,
-    handles: Vec<Bound<'py, TickDomain>>,
+    entries: Vec<Bound<'py, PyAny>>,
     alpha_text: &str,
     uv_policy_id: &str,
     topology_law: &str,
     decal_offset: &str,
     uv_context: bool,
     threads: usize,
-) -> PyResult<Vec<(Option<Bound<'py, PyBytes>>, String, String)>> {
+    cancel: Option<Bound<'py, TickCancelV1>>,
+) -> PyResult<Vec<(Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyBytes>>, String, String)>> {
     let policy = TickPolicy {
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
         uv_context,
     };
-    let refs: Vec<&TickDomain> = handles.iter().map(|handle| handle.get()).collect();
-    let answers = py.detach(|| tick_all(&refs, alpha_text, &policy, threads)).map_err(PyValueError::new_err)?;
-    Ok(answers.into_iter().map(|(bytes, reason, kept)| (bytes.map(|bytes| PyBytes::new(py, &bytes)), reason, kept)).collect())
+    let mut slots = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        if let Ok(handle) = entry.cast::<TickDomain>() {
+            slots.push(Slot::Handle(handle.get()));
+        } else if let Ok(wire) = entry.cast::<PyBytes>() {
+            slots.push(Slot::Wire(wire.as_bytes()));
+        } else {
+            return Err(PyTypeError::new_err("an entry of a tick batch is a TickDomain or the bytes of a prepared wire"));
+        }
+    }
+    let flag = cancel.as_ref().map(|cancel| cancel.get());
+    let answers = py.detach(|| tick_all(&slots, alpha_text, &policy, threads, flag)).map_err(PyValueError::new_err)?;
+    answers
+        .into_iter()
+        .map(|answer| {
+            let opened = answer.opened.map(|handle| Bound::new(py, handle)).transpose()?;
+            Ok((opened, answer.bytes.map(|bytes| PyBytes::new(py, &bytes)), answer.reason, answer.kept))
+        })
+        .collect()
+}
+
+/// The decline of a run's policy the tick does not port (`UNSUPPORTED:<policy>`, `UNSUPPORTED:UV_CONTEXT`), `""` when the tick reads it: the
+/// same decline every handle answers, asked ONCE before the host opens anything (M4). A decline of the run, never kept.
+#[pyfunction]
+#[pyo3(signature = (uv_policy_id, topology_law, decal_offset = "", uv_context = false))]
+pub fn tick_policy_decline_v1(uv_policy_id: &str, topology_law: &str, decal_offset: &str, uv_context: bool) -> String {
+    let policy = TickPolicy {
+        uv_policy_id: uv_policy_id.to_owned(),
+        topology_law: topology_law.to_owned(),
+        decal_offset: decal_offset.to_owned(),
+        uv_context,
+    };
+    policy.unsupported().map(|decline| decline.reason()).unwrap_or_default()
 }
 
 /// TEST SEAM, batch form of `TickDomain.coverage_v1`: `[(rows | None, decline), ...]` in the order of `entries` (`(handle, width)`), on
-/// `threads` as the tick batch runs (TICK_BATCH_THREADS_V1). Keeps nothing on the handles.
+/// `threads` as the tick batch runs (TICK_BATCH_THREADS_V1). Keeps nothing on the handles but a panic's decline.
 #[pyfunction]
 #[pyo3(signature = (entries, threads = 1))]
 #[allow(clippy::type_complexity)]
@@ -160,14 +275,15 @@ pub fn tick_coverage_batch_v1<'py>(
     let refs: Vec<(&TickDomain, &str)> = entries.iter().map(|(handle, alpha)| (handle.get(), alpha.as_str())).collect();
     let answers = py
         .detach(|| {
-            run_grouped(threads, &refs, |(handle, _)| *handle as *const TickDomain as usize, |(handle, alpha)| handle.coverage_detached(alpha))
+            run_grouped(threads, &refs, |(handle, _)| *handle as *const TickDomain as usize, || false, |(handle, alpha)| handle.coverage_detached(alpha))
         })
         .map_err(PyValueError::new_err)?;
     Ok(answers
         .into_iter()
         .map(|answer| match answer {
-            Ok(rows) => (Some(rows), String::new()),
-            Err(reason) => (None, reason),
+            Ok(Ok(rows)) => (Some(rows), String::new()),
+            Ok(Err(reason)) | Err(Stop::Panic(reason)) => (None, reason),
+            Err(Stop::Cancelled) => (None, Decline::Run(CANCELLED.to_owned()).reason()),
         })
         .collect())
 }

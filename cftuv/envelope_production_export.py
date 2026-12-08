@@ -171,7 +171,7 @@ from .envelope_production_stream import plan as plan_streamed
 from .envelope_byte_check_background import PendingByteCheckV1, deferred_domains, launch as launch_byte_check
 from .envelope_snapshot_byte_check import finish_press, resolve_plan
 from .envelope_scan_memo import remember_inputs
-from .envelope_tick_domain import parent_tick, tick_frame
+from .envelope_tick_domain import frame_settled, parent_tick, tick_frame
 from .envelope_stretch_lines import developable_stretch_lines  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_request_policy import ENVELOPE_UV_POLICIES
 from .envelope_uniform_context import with_uniform_context
@@ -550,7 +550,7 @@ def _dispatch(run: _RunInputsV1, ready, cold, domain_pool):
     pooled, failure = (
         _run_tasks(domain_pool, tasks, run.profile, cancel=run.cancel) if tasks else (None, "")
     )
-    return settle_dispatch(run, ready, cold, domain_pool, tasks, pooled, failure, shipping_failures)
+    return frame_settled(run, lambda: settle_dispatch(run, ready, cold, domain_pool, tasks, pooled, failure, shipping_failures))  # L5: the frame's decisions end with it
 
 
 def settle_dispatch(run: _RunInputsV1, ready, cold, domain_pool, tasks, pooled, failure, shipping_failures):

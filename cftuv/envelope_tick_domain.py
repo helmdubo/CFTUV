@@ -28,7 +28,13 @@ TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в т
 `CFTUV_TICK_THREADS`, по умолчанию физические ядра, `1` - по порядку в вызывающем потоке); отвеченные тиком домены пулу не уходят, остальные
 (отказ этого кадра, липкий отказ, переразметка, нет провода) идут прежним путём - пул либо эталон родителя. Решение кадра лежит в прогоне
 (`run.tick_frame`), и `parent_tick` берёт его, не спрашивая тик второй раз: каждый lean-домен кадра считается ОДНИМ счётчиком по имени, кто бы его
-потом ни досчитал. Вызов пакета, который упал целиком, - названный липкий отказ каждого его домена (`TICK_BATCH_RAISED` на кадр).
+потом ни досчитал (решения снимаются, когда диспетчеризация кадра закончилась, `frame_settled`).
+
+ПРАВКИ РЕВЬЮ (THREAD-1a2). Вызов пакета, который упал целиком, - не отказ ни одного домена: кадр досчитывают одиночные тики (`TICK_BATCH_RAISED`,
+`TICK_BATCH_SINGLE_TICKS`). Отмена прогона (`CancelOrderV1`, флаг `TickCancelV1` читают потоки Rust без GIL) останавливает записи, которые ещё не
+начались: `RUN:CANCELLED` - отказ этого вызова, ручки не тронуты, счётчики - в прогон, который спросил. Сторона меняется под своим замком, отказ
+стороны не стирается. Запомненный отказ отпускает ручку и провод; закон прогона, которого тик не переносит, отказывается до открытия любой ручки.
+Провода кадра открывает сам пакет на своих потоках (стена `TICK_BATCH_WALL` включает открытие).
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import threading
 import time
 
 #: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим.
@@ -91,10 +98,35 @@ def counter_of(reason: str) -> str:
     return COUNTER_DECLINED + name
 
 
-class DomainTickV1:
-    """Тиковая сторона ОДНОЙ подготовки: провод, нативная ручка (открывается на первом тике), запомненный отказ и число ответов тика."""
+def _failure(exc: BaseException) -> str:
+    """Имя паники либо исключения расширения (`KeyboardInterrupt`, `SystemExit` сюда не попадают)."""
 
-    __slots__ = ("wire", "handle", "declined", "answered")
+    return f"{PANIC if not isinstance(exc, Exception) else RAISED}: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, uv_context: bool) -> str:
+    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:UV_CONTEXT`), ДО открытия любой ручки (THREAD-1a2, M4);
+    пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после открытия)."""
+
+    module = _module()
+    check = None if module is None else getattr(module, "tick_policy_decline_v1", None)
+    if check is None:
+        return ""
+    try:
+        return check(uv_policy_id, topology_law, decal_offset or "", bool(uv_context))
+    except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде
+        return ""
+
+
+class DomainTickV1:
+    """Тиковая сторона ОДНОЙ подготовки: провод, нативная ручка (открывается на первом тике), запомненный отказ и число ответов тика.
+
+    АТОМАРНО (THREAD-1a2, M3). Состояние стороны меняется под её замком: ручка открывается и ставится один раз, отказ запоминается один раз (первый
+    названный остаётся) и НИКОГДА не стирается - ни ответом, ни отказом прогона. Замок не держится через тик в Rust (у ручки свой замок), только
+    через открытие. Запомненный отказ отпускает ручку и провод (M4): домен у эталона до конца сеанса подготовки, тику они больше не нужны.
+    """
+
+    __slots__ = ("wire", "handle", "declined", "answered", "lock")
 
     def __init__(self, wire: bytes | None) -> None:
         self.wire = wire
@@ -103,35 +135,79 @@ class DomainTickV1:
         self.declined = ""
         #: Ширины, на которые ответил тик.
         self.answered = 0
+        self.lock = threading.Lock()
+
+    def _keep(self, reason: str) -> None:
+        """Под замком: первый названный отказ остаётся; ручка и провод отпускаются."""
+
+        if not self.declined:
+            self.declined = reason
+        self.handle = None
+        self.wire = None
+
+    def keep(self, reason: str) -> str:
+        """Запоминает отказ стороны (если она ещё у тика) и отпускает ручку и провод; возвращает `reason`."""
+
+        with self.lock:
+            self._keep(reason)
+        return reason
 
     def _failed(self, exc: BaseException) -> str:
         """Паника либо исключение расширения: липкий названный отказ (`KeyboardInterrupt`, `SystemExit` сюда не попадают)."""
 
-        name = PANIC if not isinstance(exc, Exception) else RAISED
-        self.declined = f"{name}: {type(exc).__name__}: {str(exc)[:200]}"
-        return self.declined
+        return self.keep(_failure(exc))
 
     def _open(self):
-        if self.handle is None and not self.declined:
-            module = None if self.wire is None else _module()
-            if self.wire is None:
-                self.declined = NO_WIRE
-            elif module is None:
-                self.declined = NO_EXTENSION
-            else:
-                try:
-                    self.handle = module.tick_domain_open_v1(self.wire)
-                    self.declined = self.handle.declined
-                except _PROPAGATED:
-                    raise
-                except BaseException as exc:  # noqa: BLE001 - паника Rust - BaseException: дефект порта, домен уходит эталону по имени
-                    self.handle = None
-                    self._failed(exc)
-        return None if self.declined else self.handle
+        with self.lock:
+            if self.handle is None and not self.declined:
+                module = None if self.wire is None else _module()
+                if self.wire is None:
+                    self._keep(NO_WIRE)
+                elif module is None:
+                    self._keep(NO_EXTENSION)
+                else:
+                    try:
+                        handle = module.tick_domain_open_v1(self.wire)
+                        declined = handle.declined
+                    except _PROPAGATED:
+                        raise
+                    except BaseException as exc:  # noqa: BLE001 - паника Rust - BaseException: дефект порта, домен уходит эталону по имени
+                        self._keep(_failure(exc))
+                    else:
+                        if declined:
+                            self._keep(declined)
+                        else:
+                            self.handle = handle
+            return None if self.declined else self.handle
+
+    def entry(self):
+        """Вход пакета кадра (TICK_BATCH_THREADS_V1): открытая ручка либо провод (его откроет пакет на своих потоках, L1); `None` - сторона
+        отказана (провода нет, расширения нет: названо и запомнено, как у `_open`). Сам ничего не открывает."""
+
+        with self.lock:
+            if not self.declined and self.handle is None:
+                if self.wire is None:
+                    self._keep(NO_WIRE)
+                elif _module() is None:
+                    self._keep(NO_EXTENSION)
+            if self.declined:
+                return None
+            return self.handle if self.handle is not None else self.wire
+
+    def adopt(self, handle) -> None:
+        """Ручка, которую открыл пакет: ставится, если сторона всё ещё у тика и ручки у неё нет (первая остаётся)."""
+
+        with self.lock:
+            if self.handle is None and not self.declined:
+                self.handle = handle
 
     def tick(self, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str, decal_offset: str = "", uv_context=None):
         """`(lean-результат нативного тика, "")` либо `(None, причина)` - тогда домен считает эталон."""
 
+        if not self.declined and self.handle is None and self.wire is not None:
+            refused = policy_decline(uv_policy_id, topology_law, decal_offset, uv_context is not None)
+            if refused:
+                return None, refused  # M4: закон прогона отказан до открытия - ручка не открывается, отказ не запоминается
         handle = self._open()
         if handle is None:
             return None, self.declined
@@ -146,22 +222,23 @@ class DomainTickV1:
 
     def settle(self, data, reason: str, declined: str, patch_id: int, domain_id: str):
         """Ответ расширения на один тик (одиночный либо из пакета кадра): `(lean-результат, "")` либо `(None, причина)`; `declined` - отказ, который
-        ручка запомнила после этого тика (пусто у отказа закона прогона)."""
+        ручка запомнила после этого тика (пусто у отказа закона прогона и у отменённого тика: они ничего не меняют и НИКОГДА не стирают отказ
+        стороны, M3)."""
 
         from .envelope_tick_buffers import TickBuffersUnsupported, decode_tick_buffers
 
         if data is None:
-            self.declined = declined  # пусто у отказа закона прогона: он не запоминается
+            if declined:
+                self.keep(declined)
             return None, reason
         try:
             result = decode_tick_buffers(data, patch_id, domain_id)
         except TickBuffersUnsupported:
-            self.declined = UNREADABLE
-            return None, UNREADABLE
+            return None, self.keep(UNREADABLE)
         except Exception as exc:  # noqa: BLE001 - нечитаемый ответ - дефект порта, не исключение прогона
-            self.declined = f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}"
-            return None, self.declined
-        self.answered += 1
+            return None, self.keep(f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}")
+        with self.lock:
+            self.answered += 1
         return result, ""
 
 
@@ -187,12 +264,32 @@ def tick_side(run, holder):
     from .envelope_lazy_preparation import LazyPreparationV1
 
     if type(holder) is LazyPreparationV1:
-        if holder.tick is None:
-            holder.tick = DomainTickV1(holder.wire)
-        return holder.tick
+        return side_of(holder)
     blobs = getattr(run.controller, "preparation_blobs", None)
     side = None if blobs is None else blobs.tick_of(holder)
     return DomainTickV1(None) if side is None else side
+
+
+#: Замок постановки тиковой стороны ручки (`side_of`): тик кадра и разворот подготовки в сессии (`live_preparation`) ставят ОДНУ сторону.
+_SIDE_LOCK = threading.Lock()
+
+
+def side_of(holder):
+    """Тиковая сторона ручки `LazyPreparationV1`: одна на ручку, ставится один раз под замком (THREAD-1a2, M3)."""
+
+    with _SIDE_LOCK:
+        if holder.tick is None:
+            holder.tick = DomainTickV1(holder.wire)
+        return holder.tick
+
+
+def _release_wire(holder, side) -> None:
+    """M4: отказ стороны запомнен - провод ручки больше никому не нужен (сторона уже стоит на ручке, тик к домену не вернётся)."""
+
+    from .envelope_lazy_preparation import LazyPreparationV1
+
+    if side.declined and type(holder) is LazyPreparationV1 and holder.tick is side:
+        holder.wire = None
 
 
 def parent_tick(run, item, reference):
@@ -207,38 +304,47 @@ def parent_tick(run, item, reference):
     # the switch first: without it the parent's path is the reference's, untouched (nothing of the run is read)
     if not (tick_enabled() and lean_ready(run, item)):
         return reference()
-    decided = getattr(run, "tick_frame", {}).get(item.domain_id)
+    frame = getattr(run, "tick_frame", None)
+    decided = None if frame is None else frame.pop(item.domain_id, None)
     if decided is not None and decided[0] is item.prepared:
-        # TICK_BATCH_THREADS_V1: the frame already ticked this domain and counted it; the tick is not asked twice
+        # TICK_BATCH_THREADS_V1: the frame already ticked this domain and counted it; the tick is not asked twice (the decision is consumed)
         return reference() if decided[1] is None else decided[1]
     side = tick_side(run, item.prepared)
     if item.labeling is not None and not side.declined:
-        side.declined = RELABEL_NEEDED  # a native answer would keep the wire's host identities: never unmoved, sticky like any decline
+        side.keep(RELABEL_NEEDED)  # a native answer would keep the wire's host identities: never unmoved, sticky like any decline
+        _release_wire(item.prepared, side)
         if run.profile is not None:
             run.profile.add_counter(counter_of(RELABEL_NEEDED), 1)
         return reference()
-    return ticked(
+    result = ticked(
         side, reference, item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
         decal_offset=run.decal_offset, uv_context=run.uv_context, profile=run.profile,
     )[0]
+    _release_wire(item.prepared, side)
+    return result
 
 
 # ---- TICK_BATCH_THREADS_V1: the frame as one call ---------------------------------------------------------------------------------------------
 
-#: Версия пакетного входа расширения (`TICK_BATCH_SCHEMA` модуля `cftuv_native`), под которую написан шим.
-TICK_BATCH_SCHEMA = 1
+#: Версия пакетного входа расширения (`TICK_BATCH_SCHEMA` модуля `cftuv_native`), под которую написан шим. 2 (THREAD-1a2): провод открывает
+#: пакет, флаг отмены прогона, закон прогона спрашивается до открытия.
+TICK_BATCH_SCHEMA = 2
 #: Переменная окружения процесса: потоки пакетного тика кадра (целое `1..256`); пусто - физические ядра, `1` - по порядку в вызывающем потоке.
 TICK_THREADS_ENV = "CFTUV_TICK_THREADS"
 MAX_TICK_THREADS = 256
-#: Счётчики кадра: вызовы пакета, домены в них, потоки, вызов, упавший целиком, расширение без пакета (домены тикаются по одному), нечитаемое
-#: число потоков (взяты физические ядра); стена пакета - тайминг `TICK_BATCH_WALL`.
+#: Счётчики кадра: вызовы пакета, домены в них, потоки; вызов, упавший целиком (M1: ни один его домен не отказан - кадр досчитан одиночными
+#: тиками), расширение без пакета (тоже одиночные тики), домены, досчитанные одиночными тиками вместо пакета; нечитаемое число потоков
+#: (взяты физические ядра). Стена тика кадра (с открытием проводов, L1) - тайминг `TICK_BATCH_WALL`.
 COUNTER_BATCH_CALLS = "TICK_BATCH_CALLS"
 COUNTER_BATCH_DOMAINS = "TICK_BATCH_DOMAINS"
 COUNTER_BATCH_THREADS = "TICK_BATCH_THREADS"
 COUNTER_BATCH_RAISED = "TICK_BATCH_RAISED"
 COUNTER_BATCH_UNAVAILABLE = "TICK_BATCH_UNAVAILABLE"
+COUNTER_BATCH_SINGLE = "TICK_BATCH_SINGLE_TICKS"
 COUNTER_THREADS_UNREAD = "TICK_BATCH_THREADS_UNREAD"
 BATCH_WALL = "TICK_BATCH_WALL"
+#: Отказ записи пакета, начатой после отмены прогона (M2): отказ этого вызова, ничего не меняет и не запоминается.
+CANCELLED = "RUN:CANCELLED"
 
 
 def _batch_module():
@@ -269,27 +375,39 @@ def tick_threads(profile=None) -> int:
     return physical_cores()
 
 
+def _count(profile, name: str, value: int = 1) -> None:
+    if profile is not None:
+        profile.add_counter(name, value)
+
+
+def _stopped(run) -> bool:
+    return run.cancel is not None and run.cancel.is_set()
+
+
 def _decided(run, item, side, result, reason: str, kept: bool) -> None:
-    """Решение кадра о домене: в прогон (`run.tick_frame`, `parent_tick` его берёт) и один счётчик по имени, как у `ticked`."""
+    """Решение кадра о домене: в прогон (`run.tick_frame`, `parent_tick` его берёт) и один счётчик по имени, как у `ticked`; запомненный отказ
+    отпускает провод ручки (M4)."""
 
     run.tick_frame[item.domain_id] = (item.prepared, result)
-    if run.profile is not None:
-        run.profile.add_counter(COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason), 1)
+    _release_wire(item.prepared, side)
+    _count(run.profile, COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason))
 
 
 def tick_frame(run, ready) -> list:
     """TICK_BATCH_THREADS_V1: тик lean-кадра по всем доменам `ready` до пула; возвращает домены, которым нужен прежний путь (пул либо эталон).
 
     Без `CFTUV_TICK_DOMAIN=1` и у прогона не lean - `ready` как есть (ничего из прогона не читается). Иначе каждый lean-домен кадра решён здесь
-    ровно один раз и посчитан: домены с живой тиковой стороной - одним вызовом `tick_batch_v1` (потоки - `tick_threads`), остальные - по
-    правилам `parent_tick` (липкий отказ, переразметка, нет провода либо расширения). Отвеченные тиком домены из возврата убраны: их результат
-    отдаёт `parent_tick` из решения кадра. Порядок `ready` сохранён.
+    ровно один раз и посчитан: липкий отказ, переразметка, нет провода либо расширения - по правилам `parent_tick`; закон прогона, которого тик не
+    переносит, - отказ прогона ДО открытия любой ручки (M4); остальные - одним вызовом `tick_batch_v1` (потоки - `tick_threads`, провода
+    открывает пакет, L1). Отвеченные тиком домены из возврата убраны: их результат отдаёт `parent_tick` из решения кадра. Порядок `ready`
+    сохранён. Прогон, отменённый во время пакета, - `ProductionCancelled` сразу после него (решения кадра сняты).
     """
 
-    from .envelope_production_scan import lean_ready
+    from .envelope_production_scan import _check_cancel, lean_ready
 
-    if not (tick_enabled() and run.lean) or (run.cancel is not None and run.cancel.is_set()):
+    if not (tick_enabled() and run.lean) or _stopped(run):
         return ready
+    refused = None
     batch = []
     for item in ready:
         run.tick_frame.pop(item.domain_id, None)
@@ -298,68 +416,129 @@ def tick_frame(run, ready) -> list:
         side = tick_side(run, item.prepared)
         if side.declined:
             _decided(run, item, side, None, side.declined, True)
-        elif item.labeling is not None:
-            side.declined = RELABEL_NEEDED  # as `parent_tick`: a native answer would keep the wire's host identities
-            _decided(run, item, side, None, RELABEL_NEEDED, False)
-        elif side._open() is None:
+            continue
+        if item.labeling is not None:  # as `parent_tick`: a native answer would keep the wire's host identities
+            _decided(run, item, side, None, side.keep(RELABEL_NEEDED), False)
+            continue
+        entry = side.entry()
+        if entry is None:  # no wire, no extension: named and kept, as the single tick names them
             _decided(run, item, side, None, side.declined, False)
-        else:
-            batch.append((item, side))
+            continue
+        if refused is None:
+            refused = policy_decline(run.uv_policy_id, run.topology_law, run.decal_offset, run.uv_context is not None)
+        if refused:  # the run's policy: a decline of the run, nothing opened, nothing kept
+            _decided(run, item, side, None, refused, False)
+            continue
+        batch.append((item, side, entry))
     if batch:
         _tick_batch(run, batch)
-    answered = {item.domain_id for item, _side in batch if run.tick_frame[item.domain_id][1] is not None}
+    if _stopped(run):
+        run.tick_frame.clear()
+        _check_cancel(run)
+    answered = {item.domain_id for item, _side, _entry in batch if run.tick_frame[item.domain_id][1] is not None}
     return [item for item in ready if item.domain_id not in answered] if answered else ready
 
 
 def _tick_batch(run, batch) -> None:
-    """Один вызов `tick_batch_v1` на домены кадра с живой тиковой стороной; расширение без пакета - те же тики по одному."""
+    """Один вызов `tick_batch_v1` на домены кадра с живой тиковой стороной. Расширение без пакета и вызов, упавший целиком (M1), - те же тики по
+    одному, по имени: отказ домена бывает только от его собственного тика."""
 
     profile = run.profile
-    module = _batch_module()
     started = time.perf_counter()
-    if module is None:
-        profile.add_counter(COUNTER_BATCH_UNAVAILABLE, 1)
-        for item, side in batch:
-            result, reason = side.tick(
-                item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
-                decal_offset=run.decal_offset, uv_context=run.uv_context,
-            )
+    try:
+        module = _batch_module()
+        if module is None:
+            _count(profile, COUNTER_BATCH_UNAVAILABLE)
+            _single_ticks(run, batch)
+            return
+        threads = tick_threads(profile)
+        _count(profile, COUNTER_BATCH_CALLS)
+        _count(profile, COUNTER_BATCH_DOMAINS, len(batch))
+        if profile is not None:
+            profile.set_counter(COUNTER_BATCH_THREADS, threads)
+        answers = _batch_answers(module, run, batch, threads)
+        if answers is None:
+            _count(profile, COUNTER_BATCH_RAISED)
+            _single_ticks(run, batch)
+            return
+        for (item, side, _entry), (opened, data, reason, kept) in zip(batch, answers):
+            if opened is not None:
+                side.adopt(opened)
+            result, reason = side.settle(data, reason, kept, item.patch_id, item.domain_id)
             _decided(run, item, side, result, reason, False)
-        return
-    threads = tick_threads(profile)
+    finally:
+        if profile is not None:
+            profile.add_timing(BATCH_WALL, time.perf_counter() - started)
+
+
+def _batch_answers(module, run, batch, threads):
+    """Ответы одного вызова пакета в порядке `batch`; `None` - вызов упал целиком (пул не поднялся, паника вне записей, не тот ответ): это не
+    отказ ни одного домена (M1). Флаг отмены пакета связан с заказом остановки прогона на время вызова (M2)."""
+
+    token = _linked_token(module, run.cancel)
     try:
         answers = module.tick_batch_v1(
-            [side.handle for _item, side in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "",
-            run.uv_context is not None, threads,
+            [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "",
+            run.uv_context is not None, threads, token,
         )
-        if len(answers) != len(batch):
-            raise RuntimeError(f"TICK_BATCH_ANSWERS: {len(answers)} answers for {len(batch)} domains")
-        failure = None
+        return answers if len(answers) == len(batch) else None
     except _PROPAGATED:
         raise
-    except BaseException as exc:  # noqa: BLE001 - паника либо исключение пакета: дефект порта, каждый его домен уходит эталону по имени
-        answers, failure = None, exc
-        profile.add_counter(COUNTER_BATCH_RAISED, 1)
-    for index, (item, side) in enumerate(batch):
-        if failure is not None:
-            result, reason = None, side._failed(failure)
-        else:
-            data, reason, kept = answers[index]
-            result, reason = side.settle(data, reason, kept, item.patch_id, item.domain_id)
+    except BaseException:  # noqa: BLE001 - вызов целиком (ValueError TICK_BATCH_POOL_UNAVAILABLE, паника вне записей) - кадр досчитают одиночные тики
+        return None
+    finally:
+        unlink = None if token is None else getattr(run.cancel, "unlink", None)
+        if unlink is not None:
+            unlink(token)
+
+
+def _linked_token(module, cancel):
+    """Флаг отмены пакета (`TickCancelV1`), который Rust читает без GIL: связан с заказом остановки (`CancelOrderV1.link` - его `set` ставит и
+    флаг), у простого `threading.Event` - поставлен сейчас, если заказ уже стоит."""
+
+    factory = getattr(module, "TickCancelV1", None)
+    if factory is None or cancel is None:
+        return None
+    token = factory()
+    link = getattr(cancel, "link", None)
+    if link is not None:
+        link(token)
+    elif cancel.is_set():
+        token.set()
+    return token
+
+
+def _single_ticks(run, batch) -> None:
+    _count(run.profile, COUNTER_BATCH_SINGLE, len(batch))
+    for item, side, _entry in batch:
+        result, reason = side.tick(
+            item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
+            decal_offset=run.decal_offset, uv_context=run.uv_context,
+        )
         _decided(run, item, side, result, reason, False)
-    profile.add_counter(COUNTER_BATCH_CALLS, 1)
-    profile.add_counter(COUNTER_BATCH_DOMAINS, len(batch))
-    profile.set_counter(COUNTER_BATCH_THREADS, threads)
-    profile.add_timing(BATCH_WALL, time.perf_counter() - started)
+
+
+def frame_settled(run, settle):
+    """L5: решения кадра (`run.tick_frame`) живут ровно столько, сколько диспетчеризация, которая их приняла: `settle()` и снятие решений -
+    прогон, который держат дольше кадра (`PendingByteCheckV1`, повтор лотереи), не держит ни подготовок, ни результатов тика."""
+
+    try:
+        return settle()
+    finally:
+        frame = getattr(run, "tick_frame", None)
+        if frame:
+            frame.clear()
 
 
 __all__ = (
     "AT_WIDTH",
     "BATCH_WALL",
+    "CANCELLED",
     "COUNTER_ANSWERED",
     "COUNTER_BATCH_CALLS",
     "COUNTER_BATCH_DOMAINS",
     "COUNTER_BATCH_RAISED",
+    "COUNTER_BATCH_SINGLE",
     "COUNTER_BATCH_THREADS",
     "COUNTER_BATCH_UNAVAILABLE",
     "COUNTER_DECLINED",
@@ -380,8 +559,11 @@ __all__ = (
     "TICK_THREADS_ENV",
     "UNREADABLE",
     "counter_of",
+    "frame_settled",
     "parent_tick",
     "physical_cores",
+    "policy_decline",
+    "side_of",
     "tick_available",
     "tick_enabled",
     "tick_frame",

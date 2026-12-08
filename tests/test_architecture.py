@@ -2124,6 +2124,11 @@ def test_the_frame_batch_is_the_single_tick_on_its_own_pool():
     export = (HOST_PACKAGE / "envelope_production_export.py").read_text(encoding="utf-8")
     dispatch = export[export.index("def _dispatch("): export.index("def settle_dispatch(")]
     assert dispatch.index("tick_frame(run, ready)") < dispatch.index("_ship_preparations("), "the frame is ticked before the pool ships it"
+    # THREAD-1a2: the frame's decisions end with its dispatch (L5); the tick never runs rayon under its handle's lock (a nested pool would wait
+    # on the batch's threads while they wait on the lock): the tick crate and the handle do not know rayon
+    assert "frame_settled(run, lambda: settle_dispatch(" in dispatch, "the frame's decisions end with the dispatch that made them"
+    tick_crate = (REPO_ROOT / "native" / "cftuv-tick" / "Cargo.toml").read_text(encoding="utf-8")
+    assert "rayon" not in tick_crate and "rayon" not in single, "no rayon under the handle's lock"
 
 
 # --------------------------------------------------------------------------
