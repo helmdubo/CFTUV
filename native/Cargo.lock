@@ -175,6 +175,7 @@ dependencies = [
  "cftuv-skeleton",
  "cftuv-snapshot",
  "cftuv-station",
+ "cftuv-tick",
  "cftuv-unfold",
  "lz4_flex",
  "mimalloc",
@@ -229,6 +230,14 @@ name = "cftuv-station"
 version = "0.1.0"
 dependencies = [
  "dashu-int",
+]
+
+[[package]]
+name = "cftuv-tick"
+version = "0.1.0"
+dependencies = [
+ "cftuv-canon",
+ "sha2",
 ]
 
 [[package]]
