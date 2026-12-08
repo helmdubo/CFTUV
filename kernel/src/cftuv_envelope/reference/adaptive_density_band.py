@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 ADAPTIVE_FAN_NARROW_BAND_HALF_TANGENT = Fraction(1, 57)
 ADAPTIVE_FAN_NARROW_ROTATION_BAND = "ADAPTIVE_FAN_NARROW_ROTATION_BAND"

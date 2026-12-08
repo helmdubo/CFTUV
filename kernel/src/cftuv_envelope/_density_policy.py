@@ -5,7 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 from mpmath import iv
-import sympy as sp
+from ._lazy_sympy import sp
 
 from .contracts.envelopes import (
     AdmissibilityUpperBound,

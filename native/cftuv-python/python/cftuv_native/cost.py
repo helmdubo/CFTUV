@@ -395,7 +395,7 @@ _TEMPLATE_ORACLE: list = []
 #: `reference/support_directions_native.py` change for other reasons, and `reference/metric.py`, `reference/boundary_native.py` and `reference/native_exact.py`
 #: are pinned for the angular and effective-alpha operations, whose pins the resolver does not read.
 RESOLVE_ALPHAS_FUNCTIONS = (
-    ("reference.boundary", "resolve_component_alphas", "86fa3bb289e5d01114cfb56560450d023f1f27475c3dee933ec2d0a151e2409c"),
+    ("reference.boundary", "resolve_component_alphas", "bfb5fb46784150112baba9c5e86c6935b2ddfedc3b5ca14d9cb0f8e3ee27a3c3"),
     ("reference.boundary", "_continuous_support_intervals", "85951db3d728040d426212ad01118d49dbc664aca433695cf76bfa25e15cb0a6"),
     ("reference.boundary", "_not_above", "c481afbaee72e44d4abe27eb3712b162ffe82e844a0d121b23db667f8ccab6c4"),
     ("reference.boundary", "_sign_traced", "1414df6c5e0b72034b8352937ebdc49ef83cf8df8bf17671414ce6a77e1af9d6"),
@@ -405,10 +405,10 @@ RESOLVE_ALPHAS_FUNCTIONS = (
     ("reference.boundary", "_blocking_of", "bc265db78178997f6bdd427762c909f466a506438772dc671c1829918d6090ff"),
     ("reference.boundary", "_source_length", "806036a62dc945c7dd3b2f39f0405235b7dd80c9682fe7a20f9fc7a3fe66f6f5"),
     ("reference.boundary", "_length_of", "622cad07806504042bda468b58344881807b805c81d5b04cfecf156f0847b2fd"),
-    ("reference.alpha_bounds", "", "4dc999102b4f5726816ebcfeec374e254309ee8c872a5722a416f51c50cd1359"),
+    ("reference.alpha_bounds", "", "3625c70d92a3e169070b9c920983992fdb8d44be26330ca253c860777012a588"),
     ("materialize.step", "_contact_window", "e89c17589af61e9de741de16f6198d07c0a3ce74a50cb415b96f5ac0fa295377"),
     ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
-    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
+    ("reference.support_directions_native", "_project_unit", "dc5ea4f6efc1f4e7e450af5297d59951c4ac82063b00e027f8e2f70b945567e4"),
     ("reference.support_directions_native", "_project", "01df474a437b61e69502575c5fd02450078beca8d814dbb596ad0757b7a1ba7d"),
     ("reference.boundary_native", "", "cbda8279fbaa32eeed3f841527cd8f13e4063a28367eef653da33eb6a16b0c27"),
     ("reference.native_exact", "RadicalSumV1.sqrt_of_rational", "44464963909c62ecf5f657d17bd7da436cd0a2656c32a0280efd2e74ee99b0f4"),
@@ -424,7 +424,7 @@ _RESOLVE_ALPHAS_ORACLE: list = []
 #: `support_directions_native.py`, `planar_types.py`, `_density_policy.py` and `density_legacy_laws_v1.py` are in no Rust-product pin.
 DENSITY_BINDINGS_FUNCTIONS = (
     ("reference.direction_binding", "verify_huber_density_direction_bindings", "3da158f002cfe768229df2976e98b7f99664ebfa533cb093b319c89f5b25266a"),
-    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "707012632b06763f71accb33f1b098664fa5e4b90cbbb6d41794fdb1478859f9"),
+    ("reference.adaptive_density_fan", "verify_legacy_density_bindings_factor_free", "5cbc02b946aadb6890785b9e682b6dbdd6045a65c0af2f41289b45fed9a2ad86"),
     ("reference.adaptive_density_fan", "certify_legacy_density_bindings_factor_free", "d6f6967d8c0030a81d264b8c1ef16c56d826d406e73e6948ba245e4e38993b8d"),
     ("reference.adaptive_density_fan", "_legacy_density_certificate", "421c1d936f337988318dc2783cd560cb781a6e328202f9e70a983f66ca22e818"),
     ("reference.adaptive_density_fan", "_legacy_full_fan_valid", "8395dbb0e7382b2e16f4ebdf1cbbecb86a9edaac26e2eced4aca7caf6f5d810a"),
@@ -438,28 +438,28 @@ DENSITY_BINDINGS_FUNCTIONS = (
     ("reference.adaptive_density_band", "window_triple", "f7ba2d861947a8eb10fb8c84dd03003b92460caf82f3eed311de51e7bbd6f9df"),
     ("reference.density_controller_v1", "resolve_density_laws", "aba1d1ce4a829b18316458fe456760d8811474a83dc0a36afa5eda837ba32ce2"),
     ("reference.density_legacy_laws_v1", "", "9fb233ecd1a2c0935ea3a74e3775c5212684cc09671f23ac839705d6c4b9c47d"),
-    ("reference.density_projective", "", "dee0a33af64cc02f782fd22b33b9907bdbeb2eeee046b892403d160cc2d103bc"),
-    ("reference.density_residual", "", "ac32cb187bfb0002880a481dc7479a3095e200fe150da490ba7bb806d4c80d9e"),
+    ("reference.density_projective", "", "bd5376de910ffa9b449660024995fa1b18418a4fa21f6b55cda7a35b3f7745fb"),
+    ("reference.density_residual", "", "87c84f6441e6af1c5bfa4b1b07ad6932a1838569093b23c2d9c96b8d1f5604a4"),
     ("reference.density_binding_values", "_density_decimal_envelope", "d787534db0aa86fe094a1a4f5c0b417729481f169a93b12a0734faaedbb640d0"),
-    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
-    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
-    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
-    ("reference.angular_fan_native", "_project_fan", "93d42a1569ab5adc25be1ef1ad02b959a1fc4ae2da8980ac397de14097aecb4e"),
+    ("reference.density_sign", "_density_exact_sign", "ac66dcc685f556f3f75dbaa2006bed5d2263c3a85e7f715f0527d38cbe874fa1"),
+    ("reference.planar_types", "exact_quadratic_value", "bb0f4bfebaf03bf00a975b0119387de567ff6c4fb44c2fc13aee9fef207f9bfa"),
+    ("_density_policy", "density_interval_enclosure", "740abc33cb4a980a95bf704f4e54b8b605e1c0d2c504d97a609a76f25f1afc88"),
+    ("reference.angular_fan_native", "_project_fan", "e8b8a8ab491b0535634cbec318516a1dd1427dfe104eb848b490f0e2ca01d414"),
     ("reference.support_directions_native", "_unit", "bf73ba7d2d9e5a4a3c18350e2610c5d8dfc8cde928153834d68ac412d0d04020"),
-    ("reference.support_directions_native", "_project_unit", "9c5c1feac3b73dcd0b00f1b3c47b2bf30505798a96276eef8af1bccf102b651c"),
+    ("reference.support_directions_native", "_project_unit", "dc5ea4f6efc1f4e7e450af5297d59951c4ac82063b00e027f8e2f70b945567e4"),
     # the rest of the call graph the reference check runs on a projected fan (traced on both corpora): the projection's reads, the
     # expressions every predicate takes, the residual's square, the work budget and the envelope record
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
-    ("reference.adaptive_density_band", "squared", "fdf4f2550cf2e9ba91428123f7fbee7ba5806b9145f755f6b8cd2f7c8c378680"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "5148ea74d7ad0ac7060f00f6c1e71533658317269cbead2761e1c7c5592d6267"),
+    ("reference.adaptive_density_band", "squared", "f8f59722fbc14a99fb59b46aa6e58074b4b49a552eb6fe471a6b5c3c405894ce"),
     ("reference.adaptive_density_fan", "_preparation_budget", "c3069f6119b12f0df3a20284ae887b38ae85855d0de0804672515c7f136adc90"),
-    ("reference.density_vectors", "_density_runtime_vector", "2bb2ac5fd5a9e6b7a5781629600d05acbd842aa6e5ddc62486050466c1de960d"),
-    ("reference.density_vectors", "_DensityRuntimeVector", "861abd388e791d5c0314de9e5047f91e7d0a7e36ce89f8a5cddfb5578dab2485"),
+    ("reference.density_vectors", "_density_runtime_vector", "d9e0a130d99d7b2919d4cc315186207029a5b61ade2d99effad46f5d5b3f9307"),
+    ("reference.density_vectors", "_DensityRuntimeVector", "ba21a8ad5453fd0e0a49d187657a95ee2bb82e7d2eb442db77e42caeae5732a1"),
     ("reference.angular_fan_native", "ResidentFan.__len__", "63964479df725afa47ffa53e16ed542eb91823e1bc58b6f67f6896463a75902c"),
     ("reference.angular_fan_native", "ResidentFan.__iter__", "868883128cd9729def9c4cfb392ce7b54ba4dd9e3aac4623ff9861fc6deee52e"),
     ("reference.angular_fan_native", "ResidentFan.__getitem__", "8d6036be64eb72ce8cdd0d968b9b8ef71a570de53eabb5e8c638fd612c3f48f6"),
     ("reference.angular_fan_native", "ResidentFan.rays", "0f09f0fb7196710e4eccc4aace3d4fbb203b8bc0f6754eb2fec9bce9dfa23af5"),
     ("reference.angular_fan_native", "ResidentFan.reply", "ca1b08d1147b2ddf6f7b2a86f5db6e624590a58d6e6a64b195c34c1322428112"),
-    ("reference.support_directions_native", "_rational", "83801a321bb6c5f5f7faa088251bf833cd857aba1b6e5cbd131be1742952c874"),
+    ("reference.support_directions_native", "_rational", "58aa653b37f6cde311c265c695240c75233515b578d3b226b528e45052ae430b"),
     ("reference.density_binding_types", "DirectionBindingCertificateUnproven", "c6555852bec940e338a67b03d80266e6a2a34b5fde5014c1d164851c7f85f928"),
     ("numeric", "CertifiedDecimalIntervalV1", "c20f57753bd0360e53ce86bc6c2704937f0363314fab68efad48cf363551c6f0"),
 )
@@ -471,13 +471,13 @@ _DENSITY_BINDINGS_ORACLE: list = []
 #: (traced on both corpora) is the parse of the vectors' scalars (`ExactPlanarVector.expressions`, `ExactScalar.as_expr`), whose result the
 #: native check reads too (`density_turn_native` sends `metric.density_expressions`): an input of both, not a mirrored step.
 DENSITY_TURN_FUNCTIONS = (
-    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "395a5beca031b3971a236f1a20b75ea6610e8364312482e677d11ac4e71619d3"),
+    ("reference.validation", "_density_interval_contains_oriented_support_delta_exact", "f15dc202250c8978d65b1837a1e581bca6e4faf9f1caf89b2a6f2d8d5d2b8e82"),
     ("reference.validation", "_validate_angle_certificates", "0879b8230cbc33855bd16ef2feaba5332b4d25ac389bd9205b9d0935a14e8af8"),
-    ("reference.validation", "_support_direction", "3d995b6f38c84cb10714517804f48aa171505dad50c0682313b3b8c005b3366c"),
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
-    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
-    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
-    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
+    ("reference.validation", "_support_direction", "117f1f97d915f8420b592abd78cc35dd59d4f5b18f35f41e21b480f56c060c1b"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "5148ea74d7ad0ac7060f00f6c1e71533658317269cbead2761e1c7c5592d6267"),
+    ("reference.density_sign", "_density_exact_sign", "ac66dcc685f556f3f75dbaa2006bed5d2263c3a85e7f715f0527d38cbe874fa1"),
+    ("reference.planar_types", "exact_quadratic_value", "bb0f4bfebaf03bf00a975b0119387de567ff6c4fb44c2fc13aee9fef207f9bfa"),
+    ("_density_policy", "density_interval_enclosure", "740abc33cb4a980a95bf704f4e54b8b605e1c0d2c504d97a609a76f25f1afc88"),
 )
 _DENSITY_TURN_ORACLE: list = []
 
@@ -489,14 +489,14 @@ _DENSITY_TURN_ORACLE: list = []
 #: (the interval enclosure, the square-root field, the parse of the vectors' scalars) and the record type of `cos^2`. Printed by
 #: `python -m cftuv_native.cost`, never written by hand; a definition's digest is `pin.mirrored_digest` of it (`test_binding_reasons_native`).
 BINDING_LIFT_FUNCTIONS = (
-    ("reference.angular", "_verify_evaluation_subturn_count_lift", "1d6aa7a813f446a0c798f588aba9594770f11c163dce1e8025194844e15335f3"),
+    ("reference.angular", "_verify_evaluation_subturn_count_lift", "c0f8dcea6ad91649b7aa7f8ea26e7b719224e02307d2cff8559365f21e1bc06a"),
     ("reference.angular", "_verify_evaluation_binding_reasons", "01a684bc32287ba3b2e85cd572f4cadf792f7d9624e7658ecaa6991b79218b1a"),
     ("reference.adaptive_density_fan", "_covectors", "d5ccea800de11a66da4cf63a2d843413306b0d666112cd8ee3f57bfdb12e6acb"),
     ("reference.adaptive_density_fan", "_dual_dot", "7d9181e3894be78600c4902cdc1b741aa7927c4d61ce1e55201895e7141a2d39"),
-    ("reference.density_sign", "_density_exact_sign", "02cfffbdef760871c049088666aa2263ab1c0a6da35e7e2b9af38a9af5f567ed"),
-    ("reference.planar_types", "exact_quadratic_value", "1c7e562d79234c8dda711209a1e60530065ebf0600b474ba399cd0320b856e3c"),
-    ("_density_policy", "density_interval_enclosure", "d67872b7e1ab89466096da59c5f9f440cbeafc2b687292cf4b465dc8cb2a04e9"),
-    ("reference.metric", "ExactPlanarMetric.density_expressions", "7fb9ca633581e70a7db460c7c28d29feacf4e76cbe50c7e320c6972492b4a56b"),
+    ("reference.density_sign", "_density_exact_sign", "ac66dcc685f556f3f75dbaa2006bed5d2263c3a85e7f715f0527d38cbe874fa1"),
+    ("reference.planar_types", "exact_quadratic_value", "bb0f4bfebaf03bf00a975b0119387de567ff6c4fb44c2fc13aee9fef207f9bfa"),
+    ("_density_policy", "density_interval_enclosure", "740abc33cb4a980a95bf704f4e54b8b605e1c0d2c504d97a609a76f25f1afc88"),
+    ("reference.metric", "ExactPlanarMetric.density_expressions", "5148ea74d7ad0ac7060f00f6c1e71533658317269cbead2761e1c7c5592d6267"),
     ("numeric", "ExactRatioV1", "6ac03e1b0484666e46721f54f58e060e03c43a4bb56f88b04e64f48fe06df6a0"),
 )
 _BINDING_LIFT_ORACLE: list = []
@@ -598,13 +598,11 @@ def reference_packages_pinned() -> bool:
     """SymPy and mpmath are the versions the Density mirrors were compared with (`density_pin.VERSIONS`, the kernel's pin): the square
     classes are SymPy 1.14.0's `factorint`, and the `2^-100` margins outrun the widths of mpmath 1.3.0's 160-bit `iv`."""
 
-    import importlib
-
-    from .density_pin import VERSIONS
+    from .density_pin import VERSIONS, installed_version
 
     for package, wanted in VERSIONS:
         try:
-            if importlib.import_module(package).__version__ != wanted:
+            if installed_version(package) != wanted:
                 return False
         except (ImportError, AttributeError):
             return False

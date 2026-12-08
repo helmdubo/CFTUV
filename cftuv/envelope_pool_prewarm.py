@@ -46,17 +46,18 @@ def warm_code_identity() -> None:
 
 
 def warm_reply_modules() -> None:
-    """Поднимает в РОДИТЕЛЕ модули, из которых состоит ответ воркера (`envelope_domain_pool.load_worker_modules`, тот же список, что у воркера до «готов»).
+    """Поднимает в РОДИТЕЛЕ модули, из которых состоит ответ воркера (`envelope_pool_worker_start.load_reply_modules`, тот же список, что у воркера до «готов»).
 
     ЗАЧЕМ (POOL_REPLY_MODULES_PREIMPORTED_V1). Первый ответ, который родитель разбирает (`pickle.loads` в потоке-читателе воркера), импортировал ~67
     модулей ядра (`materialize.*`, `wavefront.*`, `interactions.*`) под замком импорта, и остальные потоки-читатели (они же шлют воркеру следующую задачу)
-    ждали его ~0.65 с: воркеры простаивали. Отказ - строка с именем: разбор ответа импортирует недостающее сам (ответ тот же).
+    ждали его ~0.65 с: воркеры простаивали. Отказ - строка с именем: разбор ответа импортирует недостающее сам (ответ тот же). SymPy родителю не нужен
+    (SYMPY_LAZY_IMPORT_V1): его поднимает только воркер (`warm_worker_sympy`).
     """
 
     try:
-        from .envelope_pool_worker_start import load_worker_modules
+        from .envelope_pool_worker_start import load_reply_modules
 
-        load_worker_modules()
+        load_reply_modules()
     except Exception as exc:  # noqa: BLE001 - прогрев не ломает старт пула: первый ответ импортирует модули сам
         print(f"[CFTUV][EnvelopeDomainPool] {REPLY_MODULES_PREWARM_UNAVAILABLE}: {type(exc).__name__}: {exc}; the first reply imports them", flush=True)
 

@@ -42,7 +42,7 @@ from functools import lru_cache
 from math import gcd, isqrt, lcm
 import re
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 EXACT_NATIVE_OUTSIDE_FIELD = "EXACT_NATIVE_OUTSIDE_FIELD"
 EXACT_NATIVE_SIGN_UNDECIDED = "EXACT_NATIVE_SIGN_UNDECIDED"

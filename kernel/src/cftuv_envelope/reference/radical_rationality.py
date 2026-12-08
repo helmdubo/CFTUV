@@ -27,7 +27,7 @@ from fractions import Fraction
 from functools import lru_cache
 from math import gcd, isqrt
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 # Столько квадратных классов в одной величине допускается: оценка стоимости
 # обращения суммы сопряжением, а не математический предел.

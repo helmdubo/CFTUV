@@ -32,7 +32,8 @@ cftuv-snapshot = { path = "../cftuv-snapshot" }
 cftuv-station = { path = "../cftuv-station" }
 cftuv-unfold = { path = "../cftuv-unfold" }
 pyo3 = { version = "0.29", features = ["extension-module", "abi3-py311"] }
-mimalloc = { version = "0.1", default-features = false }
+# MIMALLOC_V2_V1: the v2 line of mimalloc. v3 (the default of libmimalloc-sys 0.1.49) breaks when the extension is first loaded on a thread that later exits (Blender: a width tick thread): the next threads read a theap with a NULL tld (EXCEPTION_ACCESS_VIOLATION in `_mi_subproc`).
+mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
 # the digest of the Rust sources (`digest.rs`, shared with `build.rs`): `native_build_id()`
 sha2 = { version = "0.10", default-features = false }
 

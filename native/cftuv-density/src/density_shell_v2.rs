@@ -1,7 +1,7 @@
 //! Отдельный A1 numerical shell candidate; продуктовый evaluator/admission не меняется.
 //! Whole AST -> invocation-local QuadraticReader -> V2 enclosure160 -> grid10^-27.
 //! Origin: reference/density_shell_v2.py; Work — только V2 диагностика.
-//! Source SHA256 74063bff8e7d9db2860c22f4032706c40685c375417c11e4c35c150c51e9a0d0.
+//! Source SHA256 066e0eae61b24d9ce8337339a2c477faa48f8f06c202b208deab22eb91569cdb.
 use crate::density_expression::{Expressions, Node, NodeId};
 use crate::density_quadratic::{QuadraticFailure, QuadraticFailureKind, QuadraticReader};
 use crate::interval::RationalInterval;

@@ -9,9 +9,13 @@
 from __future__ import annotations
 
 import importlib
+import sys
 import time
 
 from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND
+
+#: SYMPY_PARENT_IMPORT_NAMED_V1: строка консоли нажатия, которое импортировало SymPy в ГЛАВНОМ процессе (`name_parent_sympy`).
+PARENT_SYMPY_IMPORTED = "ENVELOPE_PARENT_SYMPY_IMPORTED"
 
 #: Исход прогрева воркера: отпечатки кода и бэкенды считаются ДО «готов», а не на первой задаче (WORKER_IDENTITY_PREWARM_V1).
 WORKER_IDENTITY_PREWARMED = "ENVELOPE_DOMAIN_POOL_WORKER_IDENTITY_PREWARMED"
@@ -118,8 +122,11 @@ def alive_spawned(spawned, failures: list) -> list:
     return alive
 
 
-def load_worker_modules() -> None:
-    """Модули воркера до «готов» (ядро по файлам, выгрузка, покрытие, продукт); ответ - их объекты, и тот же список поднимает родитель (`warm_parent_for_replies`)."""
+def load_reply_modules() -> None:
+    """Модули, из которых состоит ответ воркера (ядро по файлам, выгрузка, покрытие, продукт): их поднимает и воркер до «готов», и родитель (`warm_parent_for_replies`).
+
+    Без SymPy (SYMPY_LAZY_IMPORT_V1): ядро берёт его при первом обращении, а ответ воркера объектов SymPy не несёт, поэтому родитель пула его не импортирует.
+    """
 
     importlib.import_module(".envelope_queue_export", __package__).load_queue_kernel()
     importlib.import_module(".envelope_export_input", __package__).load_export_modules()
@@ -127,7 +134,49 @@ def load_worker_modules() -> None:
     importlib.import_module(".envelope_production_export", __package__)
 
 
+def warm_worker_sympy() -> None:
+    """SymPy воркера до «готов» (SYMPY_WORKER_WARM_V1), там же, где он поднимался прежде.
+
+    Ядро импортирует SymPy при первом обращении (`cftuv_envelope._lazy_sympy`), но перепись 2026-12-08 нашла его в воркерах на каждой полевой сцене
+    (`building`, `cover008`): мера угла `atan2/pi` (`reference/angle_measure.py`) и мост ANGULAR (`cftuv_native.angular_assemble`), проверка интервала угла
+    `cos(pi*r)` (`reference/validation.py`), проекция веера (`reference/angular_fan_native.py`), эталоны плотности. Без прогрева импорт (~0.6 с) и первое
+    сложение выражений (`Add.flatten` подгружает `sympy.tensor.tensor` и ещё 16 модулей, ~0.35 с) легли бы на первую задачу, то есть на критический путь
+    стены (первые задачи - самые тяжёлые домены).
+    """
+
+    sympy = importlib.import_module("sympy")
+    sympy.Symbol("warm") + 1
+
+
+def load_worker_modules() -> None:
+    """Модули воркера до «готов»: модули ответа (`load_reply_modules`) и SymPy (`warm_worker_sympy`)."""
+
+    load_reply_modules()
+    warm_worker_sympy()
+
+
+def name_parent_sympy(loaded_before: bool) -> bool:
+    """Называет выгрузку метрики патча, которая импортировала SymPy в процессе (SYMPY_PARENT_IMPORT_NAMED_V1): одна строка консоли, `True` - эта.
+
+    Зовёт `envelope_metric_export.build_envelope_patch_metric_export`: выгрузка точна в SymPy. Воркер пула греет его до «готов» и здесь молчит; главный
+    процесс пула SymPy не импортирует (перепись 2026-12-08: кнопка, шаги и тики `building`, `cover008`, малых сцен) и выгружает метрику сам только в
+    последовательном режиме (Workers 0/1) и на названных откатах пула (`ENVELOPE_DOMAIN_POOL_UNAVAILABLE`, `..._TASK_FALLBACK`). Один раз на процесс,
+    ~0.65 с того нажатия (`building`, Workers 0: холодное 6.37 -> 7.02 с); прежде это платили первая отрисовка панели (статус нативного ядра) и старт
+    пула. Не счётчик профиля: ответ и счётчики нажатия не зависят от истории процесса.
+    """
+
+    if loaded_before or "sympy" not in sys.modules:
+        return False
+    print(
+        f"[CFTUV][EnvelopeDomainPool] {PARENT_SYMPY_IMPORTED}: a patch metric was exported in this process (the main process: Workers 0/1 or a "
+        "named pool fallback) and imported SymPy here (once per process)",
+        flush=True,
+    )
+    return True
+
+
 __all__ = (
+    "PARENT_SYMPY_IMPORTED",
     "WORKER_IDENTITY_PREWARMED",
     "WORKER_IDENTITY_PREWARM_DEFERRED",
     "WORKER_IDENTITY_PREWARM_UNAVAILABLE",
@@ -135,7 +184,10 @@ __all__ = (
     "WORKER_WARM_UP_TIMEOUT",
     "alive_spawned",
     "drop_unwarmed",
+    "load_reply_modules",
     "load_worker_modules",
+    "name_parent_sympy",
     "warm_worker_identities",
+    "warm_worker_sympy",
     "worker_warmed",
 )

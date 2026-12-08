@@ -1249,6 +1249,71 @@ def test_the_parent_decodes_a_cold_reply_without_importing_a_module_its_pool_sta
     assert late_modules(True) == []
 
 
+def test_the_pool_parent_never_imports_sympy_and_the_worker_warms_it_by_name():
+    """SYMPY_LAZY_IMPORT_V1, SYMPY_WORKER_WARM_V1: старт пула в родителе (модули ответа, отпечаток кода), идентичность исполнения и статус нативного ядра
+    (проверка версий закрепа Density) не импортируют SymPy; воркер поднимает его до «готов» одним названным прогревом (`warm_worker_sympy`)."""
+
+    def sympy_loaded(lines: tuple) -> bool:
+        script = "\n".join(("import sys", *lines, "print('SYMPY', 'sympy' in sys.modules)"))
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = os.pathsep.join((str(KERNEL_SRC.parents[1]), str(KERNEL_SRC)))
+        completed = subprocess.run([sys.executable, "-c", script], capture_output=True, env=environment, timeout=300)
+        assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+        line = completed.stdout.decode().strip().splitlines()[-1]
+        assert line in ("SYMPY True", "SYMPY False"), line
+        return line == "SYMPY True"
+
+    parent = (
+        "from cftuv.envelope_pool_prewarm import warm_parent_for_replies",
+        "warm_parent_for_replies()",
+        "from cftuv.envelope_content_key import execution_identity",
+        "from cftuv.envelope_kernel_backend import DEFAULT_KERNEL_BACKEND",
+        "execution_identity(DEFAULT_KERNEL_BACKEND)",
+        "from cftuv_envelope.backend import native_status",
+        "native_status()",
+    )
+    assert not sympy_loaded(parent)
+    assert not sympy_loaded(("from cftuv.envelope_pool_worker_start import load_reply_modules", "load_reply_modules()"))
+    assert sympy_loaded(("from cftuv.envelope_pool_worker_start import load_worker_modules", "load_worker_modules()"))
+
+
+def test_a_press_that_imports_sympy_in_the_main_process_is_named_once(monkeypatch, capsys):
+    """SYMPY_PARENT_IMPORT_NAMED_V1: выгрузка метрики патча в главном процессе (Workers 0/1, откат пула) импортирует SymPy и называет это одной
+    строкой консоли; следующее нажатие и выгрузка, при которой SymPy уже был, молчат. В чистом процессе - настоящие нажатия последовательного режима."""
+
+    from cftuv.envelope_pool_worker_start import PARENT_SYMPY_IMPORTED, name_parent_sympy
+
+    assert name_parent_sympy(True) is False
+    monkeypatch.delitem(sys.modules, "sympy", raising=False)
+    assert name_parent_sympy(False) is False
+    monkeypatch.setitem(sys.modules, "sympy", object())
+    assert name_parent_sympy(False) is True
+    assert capsys.readouterr().out.count(PARENT_SYMPY_IMPORTED) == 1
+
+    script = "\n".join(
+        (
+            "import sys",
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})",
+            "import conftest  # noqa: F401 - the Blender stubs of the host tests (mathutils, bmesh, bpy)",
+            "from envelope_fixture_bundles import quad_row_bundle",
+            "from cftuv.envelope_debug_session import EnvelopeDebugSessionController",
+            "from cftuv.envelope_production_export import run_production",
+            "bundle, controller = quad_row_bundle(3), EnvelopeDebugSessionController()",
+            "before = 'sympy' in sys.modules",
+            "for alpha in (0.25, 0.26):",
+            "    run_production(controller, bundle, frozenset(range(3)), alpha, source_object_key='object', source_data_key='mesh', density=None, workers=0)",
+            "print('SYMPY', before, 'sympy' in sys.modules)",
+        )
+    )
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = os.pathsep.join((str(KERNEL_SRC.parents[1]), str(KERNEL_SRC)))
+    completed = subprocess.run([sys.executable, "-c", script], capture_output=True, env=environment, timeout=600)
+    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    out = completed.stdout.decode(errors="replace")
+    assert out.strip().splitlines()[-1] == "SYMPY False True", out
+    assert out.count(PARENT_SYMPY_IMPORTED) == 1, out
+
+
 def test_a_ready_worker_has_its_code_identities_before_its_first_task():
     """WORKER_IDENTITY_PREWARM_V1: отпечатки кода (хост + ядро, кэш процесса) и память резки считаются в старте воркера, не в секундах первого домена.
 

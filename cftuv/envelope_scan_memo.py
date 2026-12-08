@@ -73,7 +73,7 @@ def request_at(record: ScanRecordV1, alpha: Decimal, kernel=None):
     if kernel is None:  # модуль ядра скан берёт один раз на обход (_Scan.kernel): импорт на каждый домен стоил половину этой функции
         from .envelope_request_export import _load_kernel
 
-        kernel, _ = _load_kernel()
+        kernel, _ = _load_kernel(sympy_module=False)
     request = record.request
     clone = object.__new__(type(request))
     for name in _request_field_names(type(request)):

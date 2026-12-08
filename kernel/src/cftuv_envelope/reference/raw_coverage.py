@@ -8,7 +8,7 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Callable
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.envelopes import (
     AngularEnvelopeSpec,

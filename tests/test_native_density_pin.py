@@ -297,6 +297,29 @@ def test_dependency_version_refuses(monkeypatch):
     assert "mpmath:version" in pins.runtime_stale()
 
 
+def test_the_pinned_versions_are_read_without_importing_the_packages():
+    """SYMPY_LAZY_IMPORT_V1: the parent of the pool checks the SymPy and mpmath versions of the pin (`package_versions_stale`, `runtime_stale`) without
+    importing them; a clean interpreter reads what the import would give and leaves both unloaded."""
+
+    import os
+    import subprocess
+
+    script = "\n".join((
+        "import importlib, importlib.util, sys",
+        f"spec = importlib.util.spec_from_file_location('_standalone_density_pin', {str(ROOT / 'native/cftuv-python/python/cftuv_native/density_pin.py')!r})",
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)",
+        "read = {package: module.installed_version(package) for package, _ in module.VERSIONS}",
+        "stale = module.package_versions_stale()",
+        "loaded = [package for package, _ in module.VERSIONS if package in sys.modules]",
+        "imported = {package: importlib.import_module(package).__version__ for package, _ in module.VERSIONS}",
+        "print('VERSIONS', read == imported, stale, loaded)",
+    ))
+    environment = dict(os.environ, PYTHONPATH=str(ROOT / "kernel/src"))  # the reader is the kernel's (`cftuv_envelope._lazy_sympy`)
+    completed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300, env=environment)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip().splitlines()[-1] == "VERSIONS True () []"
+
+
 def test_no_unrelated_shared_modules_are_whole_pinned():
     assert pin.DENSITY_FILES == pins.FILES
     assert pin.DENSITY_CLOSURE_DIGEST == pins.expected_closure_digest()

@@ -194,7 +194,9 @@ def _measure(profile, stage: str, patch_domain_id: str | None = None):
     return profile.measure(stage, patch_domain_id)
 
 
-def _load_kernel():
+def _load_kernel(sympy_module: bool = True):
+    """`(kernel, sympy)`; `sympy_module=False`: `(kernel, None)` with the same refusals, the version read without importing SymPy (SYMPY_LAZY_IMPORT_V1:
+    a caller that needs the kernel alone - the scan, the snapshot checks - keeps SymPy out of the main process). The line count is kept (angular pins)."""
     try:
         kernel = importlib.import_module("cftuv_envelope")
     except ModuleNotFoundError as exc:
@@ -203,16 +205,14 @@ def _load_kernel():
             f"cftuv-envelope-core is unavailable: {exc}",
         ) from exc
     try:
-        sympy = importlib.import_module("sympy")
+        sympy = importlib.import_module("sympy") if sympy_module else None
+        version = sympy.__version__ if sympy_module else importlib.import_module("cftuv_envelope._lazy_sympy").installed_version("sympy")
     except ModuleNotFoundError as exc:
-        raise EnvelopeHostAdapterError(
-            EnvelopeDebugHostOutcome.ENVELOPE_DEBUG_KERNEL_UNAVAILABLE,
-            f"SymPy is unavailable: {exc}",
-        ) from exc
-    if sympy.__version__ != "1.14.0":
+        raise EnvelopeHostAdapterError(EnvelopeDebugHostOutcome.ENVELOPE_DEBUG_KERNEL_UNAVAILABLE, f"SymPy is unavailable: {exc}") from exc
+    if version != "1.14.0":
         raise EnvelopeHostAdapterError(
             EnvelopeDebugHostOutcome.ENVELOPE_DEBUG_SYMPY_VERSION_UNSUPPORTED,
-            f"exact Envelope debug requires sympy==1.14.0, found {sympy.__version__}",
+            f"exact Envelope debug requires sympy==1.14.0, found {version}",
         )
     return kernel, sympy
 
@@ -1695,7 +1695,7 @@ def build_envelope_decal_request(
 ) -> envelope_kernel.DecalRequestV1:
     """Compile whole-chain selection into one immutable debug request; `snapshot_issues_of(snapshot, stretch_budget)` — замечания снапшота из памяти сессии (допуск растяжения ЭТОГО запроса), `None` — считаются здесь."""
 
-    kernel, _ = _load_kernel()
+    kernel, _ = _load_kernel(sympy_module=False)
     angular_policy = envelope_angular_policy(kernel, density, developable_stretch_budget, chart_reach_cap, silhouette_uv_slide)
     if not selected_physical_edge_ids:
         raise EnvelopeHostAdapterError(
@@ -1861,7 +1861,7 @@ def evaluate_envelope_debug(
     diagnostics: list[EnvelopeDebugHostDiagnosticV1] = []
     started = time.perf_counter()
     try:
-        kernel, _ = _load_kernel()
+        kernel, _ = _load_kernel(sympy_module=False)
         scope = _selected_scope(
             analysis_bundle,
             selected_physical_edge_ids,
@@ -2094,7 +2094,7 @@ def evaluate_envelope_debug_staged(
     domain_evaluations = []
 
     try:
-        kernel, _ = _load_kernel()
+        kernel, _ = _load_kernel(sympy_module=False)
     except EnvelopeHostAdapterError as exc:
         diagnostic = exc.diagnostic()
         for patch_id in patch_ids:
