@@ -10,6 +10,8 @@ publish = false
 
 [workspace.dependencies]
 dashu-int = "0.6"
+# THREAD-1 (TICK_BATCH_THREADS_V1): the drag tick of every domain of a frame on one dedicated pool of threads
+rayon = "1.10"
 
 [profile.release]
 lto = "fat"

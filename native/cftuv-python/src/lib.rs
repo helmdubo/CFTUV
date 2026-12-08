@@ -48,6 +48,7 @@ mod preview_model;
 mod splice;
 mod straight_uv;
 mod shaped_tail;
+mod tick_batch;
 mod tick_domain;
 mod fact_slopes;
 mod unfold;
@@ -1307,6 +1308,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tick_domain::TickDomain>()?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_open_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_known_values, module)?)?;
+    // TICK_BATCH_THREADS_V1: the ticks of every domain of a frame as one crossing, on a dedicated pool of threads
+    module.add("TICK_BATCH_SCHEMA", tick_batch::TICK_BATCH_SCHEMA)?;
+    module.add_function(wrap_pyfunction!(tick_batch::tick_batch_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_batch::tick_coverage_batch_v1, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;
