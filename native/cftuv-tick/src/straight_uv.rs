@@ -163,6 +163,21 @@ pub struct Straight {
     pub measures: [i64; 3],
 }
 
+/// The counters of `map_straight_uv` (what its third answer names): the unfold's, the interpolated and outside counts, the three measures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UvCounters {
+    pub unfold: Vec<(&'static str, i64)>,
+    pub interpolated: i64,
+    pub outside: i64,
+    pub measures: [i64; 3],
+}
+
+impl Straight {
+    pub fn counters(&self) -> UvCounters {
+        UvCounters { unfold: self.unfold_counters.clone(), interpolated: self.interpolated, outside: self.outside, measures: self.measures }
+    }
+}
+
 /// `lift.sqrt_sum_binary64(value, factor=factor)`.
 fn binary64<E: From<Decline>>(value: &SqrtSum, factor: &Rat) -> Result<f64, E> {
     if value.is_zero() {

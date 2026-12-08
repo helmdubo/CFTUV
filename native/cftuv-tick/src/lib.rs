@@ -17,6 +17,7 @@ pub mod domain;
 pub mod fact_slopes;
 pub mod hot;
 pub mod keys;
+pub mod shaped;
 pub mod straight_uv;
 pub mod view;
 

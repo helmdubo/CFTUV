@@ -246,11 +246,10 @@ pub(crate) fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, 
     Ok(cycles)
 }
 
-/// The chains of the batch: handed back as they are (`(boundary, interface)` frozensets), the rows a silhouette pass made, or `chains_of` of the contours,
-/// computed where the oracle computes them (after the station facts).
+/// The chains of one `assemble_batch` call: handed back as they are (`(boundary, interface)` frozensets), or `chains_of` of the contours, computed where the
+/// oracle computes them (after the station facts). The rows a silhouette pass made are the fused tail's (`cftuv_tick::shaped`).
 pub(crate) enum Chains<'r, 'py> {
     Given(Bound<'py, PyAny>, Bound<'py, PyAny>),
-    Rows(Vec<Chain>, Vec<Chain>),
     Compute(Box<dyn FnOnce() -> Read<ChainRows> + 'r>),
 }
 
@@ -274,8 +273,8 @@ impl BatchObjects {
 }
 
 /// The lifted positions of the shim, in the order of their dict: their coordinates read as the mesh of the view reads them (three `getattr` and `float(...)`).
-struct PyPositions<'r, 'py> {
-    rows: &'r [(Key, Bound<'py, PyAny>)],
+pub(crate) struct PyPositions<'r, 'py> {
+    pub(crate) rows: &'r [(Key, Bound<'py, PyAny>)],
 }
 
 impl Positions for PyPositions<'_, '_> {
@@ -315,7 +314,6 @@ pub(crate) struct EdgeObjects<'r, 'py> {
 pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_>, objects: EdgeObjects<'_, '_>, chains: Chains<'_, '_>) -> Read<(BatchRows, BatchObjects, Option<crate::domain_view::MaterializedMesh>)> {
     let (chains, given) = match chains {
         Chains::Given(boundary, interface) => (core::Chains::Given, Some((boundary.unbind(), interface.unbind()))),
-        Chains::Rows(boundary, interface) => (core::Chains::Rows(boundary, interface), None),
         Chains::Compute(compute) => (core::Chains::Compute(compute), None),
     };
     let mut positions = PyPositions { rows: objects.positions };
@@ -327,6 +325,16 @@ pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_>, objects: EdgeObjects
         given,
     };
     Ok((rows, kept, mesh.map(crate::domain_view::MaterializedMesh::from)))
+}
+
+/// The records of rows already collected: `(vertices, faces, station facts, regions, boundary chains, interface chains, mesh or None)`.
+pub(crate) fn records_of<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &BatchRows, kept: &BatchObjects, mesh: Option<crate::domain_view::MaterializedMesh>) -> Read<Bound<'py, PyAny>> {
+    let [vertices, faces, station_facts, regions, boundary, interface] = project(py, classes, rows, kept, None)?;
+    let mesh = match mesh {
+        Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(),
+        None => py.None().into_bound(py),
+    };
+    Ok(PyTuple::new(py, [vertices, faces, station_facts, regions, boundary, interface, mesh])?.into_any())
 }
 
 /// `chain_kind(id_kind(text), tuple(VertexKey(key) ...))` of every row, one frozenset per kind.
@@ -472,12 +480,7 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
 /// The records: `(vertices, faces, station facts, regions, boundary chains, interface chains, mesh or None)`.
 pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'py>, input: Assembly<'_>, objects: EdgeObjects<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
     let (rows, kept, mesh) = collect(keys, input, objects, chains)?;
-    let [vertices, faces, station_facts, regions, boundary, interface] = project(py, classes, &rows, &kept, None)?;
-    let mesh = match mesh {
-        Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(),
-        None => py.None().into_bound(py),
-    };
-    Ok(PyTuple::new(py, [vertices, faces, station_facts, regions, boundary, interface, mesh])?.into_any())
+    records_of(py, classes, &rows, &kept, mesh)
 }
 
 /// `chains_of(frame_faces, cycles, layout, facts, lattice_alpha)` of the contours (the core's: the oracle's `HALF_EDGE_SHARED_IN_ONE_DIRECTION` and an exhaustion are
