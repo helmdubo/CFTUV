@@ -48,8 +48,12 @@ def _exact(value):
     return value
 
 
+#: What records the path, not the answer: the numpy buffers, and the port operation that assembled the arrays (FRAME_MESH_V1).
+_PATH_FIELDS = frozenset(("buffers", "assembly", "tick_entries"))
+
+
 def _fields(arrays: MeshArraysV1) -> dict:
-    return {item.name: _exact(getattr(arrays, item.name)) for item in dataclasses.fields(arrays) if item.name != "buffers"}
+    return {item.name: _exact(getattr(arrays, item.name)) for item in dataclasses.fields(arrays) if item.name not in _PATH_FIELDS}
 
 
 class _Result:
@@ -149,6 +153,7 @@ def test_random_scenes_assemble_as_the_reference(monkeypatch, seed):
     expected, found = _both(monkeypatch, results, offset, reports)
 
     assert expected.buffers is None and found.buffers is not None
+    assert (expected.assembly, found.assembly) == ("", "mesh_assemble")
     assert assembly.FALLBACKS == {}
     assert _fields(found) == _fields(expected)
     assert found == expected

@@ -34,6 +34,7 @@ mod materialize_w1;
 mod memlog;
 mod memo_key;
 mod mesh_assembly;
+mod frame_mesh;
 mod prepared_wire;
 mod tick_admit;
 mod pyobj;
@@ -49,6 +50,7 @@ mod preview_model;
 mod splice;
 mod straight_uv;
 mod shaped_tail;
+mod tick_answer;
 mod tick_batch;
 mod tick_domain;
 mod fact_slopes;
@@ -1359,6 +1361,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(mesh_assembly::mesh_weld, module)?)?;
     module.add_function(wrap_pyfunction!(mesh_assembly::mesh_reports, module)?)?;
     module.add_function(wrap_pyfunction!(mesh_assembly::mesh_assemble, module)?)?;
+    // FRAME_MESH_V1 (THREAD-1b): the frame's mesh from tick answers (TICK_BUFFERS_V1, the view read in place) and views in one call
+    module.add_function(wrap_pyfunction!(frame_mesh::frame_mesh_v1, module)?)?;
+    module.add("FRAME_MESH_SCHEMA", frame_mesh::FRAME_MESH_SCHEMA)?;
     module.add_function(wrap_pyfunction!(splice::mesh_splice_weld, module)?)?;
     module.add_function(wrap_pyfunction!(splice::mesh_splice_rebuilt, module)?)?;
     module.add_function(wrap_pyfunction!(preview_model::preview_model_build, module)?)?;

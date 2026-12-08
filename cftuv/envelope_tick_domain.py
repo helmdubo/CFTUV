@@ -275,7 +275,29 @@ class DomainTickV1:
             if not self._current(source):
                 return None, STALE_ANSWER
             self.answered += 1
+        keep_tick_answer(result, data)
         return result, ""
+
+
+#: FRAME_MESH_V1 (THREAD-1b): поле результата тика - `(байты тика, объект view_bytes, из которых он разобран)`.
+TICK_ANSWER_FIELD = "tick_answer"
+
+
+def keep_tick_answer(result, data) -> None:
+    """Кладёт сырые байты тика рядом с результатом: сборка кадра (`frame_mesh`) читает вид из них в Rust, а не из разобранных питоном байтов вида.
+    Байты держатся вместе с ТЕМ объектом `view_bytes`, из которого разобран результат: путь, который вид заменил или снял (сдвиг сертификатом,
+    переразметка, смена входа вида), рвёт тождество, и кадр берёт байты вида (`tick_entry`) - тик не подменяет чужой вид."""
+
+    view = result.__dict__.get("view_bytes")
+    if view is not None and isinstance(data, (bytes, bytearray)):
+        result.__dict__[TICK_ANSWER_FIELD] = (data, view)
+
+
+def tick_entry(result):
+    """Байты тика результата, пока его вид - тот, что из них разобран; иначе `None`."""
+
+    kept = result.__dict__.get(TICK_ANSWER_FIELD)
+    return kept[0] if kept is not None and kept[1] is result.__dict__.get("view_bytes") else None
 
 
 def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
@@ -620,6 +642,7 @@ __all__ = (
     "RAISED",
     "RELABEL_NEEDED",
     "STALE_ANSWER",
+    "TICK_ANSWER_FIELD",
     "TICK_BATCH_SCHEMA",
     "TICK_DOMAIN_ENV",
     "TICK_DOMAIN_SCHEMA",
@@ -627,12 +650,14 @@ __all__ = (
     "UNREADABLE",
     "counter_of",
     "frame_settled",
+    "keep_tick_answer",
     "parent_tick",
     "physical_cores",
     "policy_decline",
     "side_of",
     "tick_available",
     "tick_enabled",
+    "tick_entry",
     "tick_frame",
     "tick_side",
     "tick_threads",

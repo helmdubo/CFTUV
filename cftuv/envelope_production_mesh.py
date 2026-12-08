@@ -95,6 +95,7 @@ from .envelope_mesh_assembly import (
     report_counters,
 )
 from .envelope_view_bytes import view_bytes_failed
+from .envelope_tick_domain import tick_enabled, tick_entry
 from .envelope_production_view import (
     OUTCOME_EMPTY_BATCH,
     OUTCOME_NON_FINITE,
@@ -207,6 +208,10 @@ class MeshArraysV1:
     #: MESH_ASSEMBLY_BUFFERS_V1: плоские массивы numpy нативной сборки (`MeshBuffersV1`) либо `None` (эталон). У массивов с буферами кортежи `positions`, `faces`, `uvs`, `face_domain`,
     #: `face_owner`, `seam_edges` и `domain_vertex_index` не строятся, пока их не прочтут: первое чтение разворачивает их из буферов в те же кортежи (побитово), что строит эталон.
     buffers: object = field(default=None, compare=False, repr=False)
+    #: FRAME_MESH_V1: операция порта, собравшая массивы (`frame_mesh`, `mesh_assemble`; пусто - эталон), и число доменов, чей вид пришёл байтами тика.
+    #: Запись о пути, не ответ: в сравнение и дайджест не входит.
+    assembly: str = field(default="", compare=False, repr=False)
+    tick_entries: int = field(default=0, compare=False, repr=False)
 
     def __getattr__(self, name):
         if name not in _LAZY_ARRAYS:
@@ -480,10 +485,12 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         domains.append(result.patch_id)
         warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
-    answer = native_answer(
-        MESH_ASSEMBLE_OPERATION, [result.__dict__["view_bytes"] for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports),
-        bool(digest), True,
-    )
+    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest) if tick_enabled() else (None, "", 0)
+    if answer is None:
+        answer, assembly, ticked = native_answer(
+            MESH_ASSEMBLE_OPERATION, [result.__dict__["view_bytes"] for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending),
+            bool(reports), bool(digest), True,
+        ), MESH_ASSEMBLE_OPERATION, 0
     if answer is None:
         return None
     (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced, write_buffers) = answer
@@ -511,9 +518,30 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         ("reports", reports),
         ("offset", float(offset)),
         ("buffers", buffers),
+        ("assembly", assembly),
+        ("tick_entries", ticked),
     ):
         object.__setattr__(arrays, name, value)
     return arrays
+
+
+#: FRAME_MESH_V1 (THREAD-1b): the operation of the port that assembles a lean frame from the tick answers (TICK_BUFFERS_V1, the view read in place
+#: by Rust) and the views of the other domains in one call.
+FRAME_MESH_OPERATION = "frame_mesh"
+
+
+def _frame_answer(pending, offset: float, reports: bool, digest: bool) -> tuple:
+    """`(ответ, операция, домены тика)` сборки кадра под `CFTUV_TICK_DOMAIN=1`: домен, на который ответил нативный тик, идёт сырыми байтами тика
+    (`tick_entry`: вид читает Rust, пока вид результата - тот, что из них разобран), остальные - байтами вида; `(None, "", 0)` - откат назван, кадр
+    собирает `mesh_assemble` по байтам видов (ответ тот же: сборка общая)."""
+
+    ticks = [tick_entry(result) for result in pending]
+    entries = [view if tick is None else tick for tick, view in zip(ticks, (result.__dict__["view_bytes"] for result in pending))]
+    ticked = sum(1 for tick in ticks if tick is not None)
+    answer = native_answer(
+        FRAME_MESH_OPERATION, entries, [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports), bool(digest), True,
+    )
+    return (None, "", 0) if answer is None else (answer, FRAME_MESH_OPERATION, ticked)
 
 
 def _weld_counters(weld, conflicts: int, folds: int, reports: bool, wall_splits=(), unplaced: int = 0) -> tuple:

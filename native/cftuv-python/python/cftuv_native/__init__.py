@@ -678,6 +678,22 @@ def mesh_assemble(views, patch_ids, offset, law, reports, digest=True, blender_b
     return _mesh_answer(_core.mesh_assemble(views, patch_ids, offset, law, reports, digest, blender_buffers))
 
 
+#: FRAME_MESH_V1 (THREAD-1b): the version of the frame entry (`frame_mesh`); an older wheel answers 0 and has no `frame_mesh_v1`.
+FRAME_MESH_SCHEMA = getattr(_core, "FRAME_MESH_SCHEMA", 0)
+
+
+def frame_mesh(entries, patch_ids, offset, law, reports, digest=True, blender_buffers=False):
+    """FRAME_MESH_V1: the buffers of `mesh_assemble` for a lean drag frame in one call, an entry per materialized domain: the TICK_BUFFERS_V1 of a
+    domain the native tick answered (its view read in place, never decoded in Python) or the VIEW_BYTES_V1 of a domain the pool or the reference
+    answered; the same tuple as `mesh_assemble` over the same views. `NATIVE_REFUSALS` as `mesh_off_plane` (an older wheel: no `frame_mesh_v1`)."""
+
+    pin.require("mesh_assembly")
+    entry = getattr(_core, "frame_mesh_v1", None)
+    if entry is None:
+        raise NativePortUnsupported("frame_mesh: this wheel predates FRAME_MESH_V1")
+    return _mesh_answer(entry(entries, patch_ids, offset, law, reports, digest, blender_buffers))
+
+
 def mesh_splice_weld(views, rebases, alpha, offset, law):
     """COMPOSITE_SPLICE_NATIVE_V1: `weld_vertices` over the VIEW_BYTES_V1 of a composite group at the width of the tick (a rebase `(position slopes, loop slopes,
     certificate alpha)` moves a served view first, `None` keeps it): `(positions f64x3, index u32, vertex counts, partners)`; `NATIVE_REFUSALS` as `mesh_off_plane`."""
