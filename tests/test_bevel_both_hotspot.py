@@ -19,8 +19,7 @@ import pytest
 from cftuv import bevel_wings as bw
 from cftuv import envelope_production_mesh, hotspot_blender
 from cftuv.bevel_faces import BOTH
-from cftuv.bevel_wings_blender import BEVEL_WINGS_OFF_UNDER_UNIFORM, press_record
-from cftuv.envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
+from cftuv.bevel_wings_blender import press_record
 from cftuv.hotspot_islands import (
     COUNTER_UNMATCHED,
     GROUP_DOMAIN_SCALE,
@@ -229,11 +228,12 @@ def test_island_marks_of_pchain_sides_and_of_segments_never_carry_into_each_othe
 
 def test_the_wing_record_is_made_under_hotspot_too_and_no_off_under_hotspot_path_is_left():
     face_build = SimpleNamespace(plan=SimpleNamespace(side=BOTH))
-    record, outcome = press_record(face_build, 7, ENVELOPE_UV_POLICY_DIRECT_STRIP)
+    record, outcome = press_record(face_build, 7)
     assert outcome == "" and bw.wings_from_json(record).copy_domain == 7
-    assert press_record(face_build, 7, "UV_UNIFORM_TRIM_V1") == (None, BEVEL_WINGS_OFF_UNDER_UNIFORM)
     for path in (ROOT / "cftuv").glob("*.py"):
-        assert "BEVEL_WINGS_OFF_UNDER_HOTSPOT" not in path.read_text(encoding="utf-8"), (path.name, "Hotspot is the last UV stage: Both never turns off under it")
+        text = path.read_text(encoding="utf-8")
+        assert "BEVEL_WINGS_OFF_UNDER_HOTSPOT" not in text, (path.name, "Hotspot is the last UV stage: Both never turns off under it")
+        assert "BEVEL_WINGS_OFF_UNDER_UNIFORM" not in text, (path.name, "UNIFORM_UV_CUT_V1: no UV law turns the wings off any more")
 
 
 class _Edges:

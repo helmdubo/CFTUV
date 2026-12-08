@@ -62,26 +62,43 @@ def request_alpha_decimal(alpha) -> Decimal:
 # продуктовый закон: `(source_s, source_r) -> (u, v)` без атласа.
 ENVELOPE_UV_POLICY_DEBUG_NO_UV = "ENVELOPE_DEBUG_NO_UV_V1"
 ENVELOPE_UV_POLICY_DIRECT_STRIP = "UV_DIRECT_STRIP_V1"
-ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN = "UV_UNIFORM_TRIM_FAN_V1"
 ENVELOPE_UV_POLICIES = (
     ENVELOPE_UV_POLICY_DEBUG_NO_UV,
     ENVELOPE_UV_POLICY_DIRECT_STRIP,
-    ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN,
 )
-# Порядок пунктов — формат хранения Blender: DIRECT остаётся первым и умолчанием.
+# Порядок пунктов — формат хранения Blender: DIRECT остаётся первым (номер 0) и умолчанием.
 ENVELOPE_PRODUCT_UV_POLICY_ITEMS = (
     (
         ENVELOPE_UV_POLICY_DIRECT_STRIP,
         "Straight strips",
         "Preserve straight strip UVs; corner fans may collapse in UV",
     ),
-    (
-        ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN,
-        "Uniform trim",
-        "Give corner fans UV area and keep the pattern continuous into adjacent straight strips; "
-        "contacts between different corner fans may have UV seams",
-    ),
 )
+
+# UNIFORM_UV_CUT_V1 (решение владельца 2026-12-08): режим «Uniform trim» вырезан из продукта. Сцена, сохранённая с ним, хранит в
+# настройках декали номер его пункта (1: второй пункт прежнего `ENVELOPE_PRODUCT_UV_POLICY_ITEMS`), и Blender читает такой номер
+# пустой строкой. Такой режим читается как «Straight strips» с именованным исходом `UV_MODE_RETIRED:UNIFORM` (строка статуса,
+# отчёт кнопки, консоль): режим не меняется молча и кнопка не падает. Любое другое непрочитанное значение остаётся как есть -
+# отказ по имени ниже по течению (`unknown UV policy`, `HOTSPOT_UV_POLICY_UNSUPPORTED`).
+RETIRED_UV_POLICY_UNIFORM_TRIM_FAN = "UV_UNIFORM_TRIM_FAN_V1"
+#: Номер пункта вырезанного режима в хранении Blender (`EnumProperty` без явных номеров нумерует пункты по порядку).
+RETIRED_UV_POLICY_STORED_NUMBERS = {1: RETIRED_UV_POLICY_UNIFORM_TRIM_FAN}
+#: Исход прочтения сохранённого вырезанного режима.
+UV_MODE_RETIRED_UNIFORM = "UV_MODE_RETIRED:UNIFORM"
+
+
+def stored_uv_policy(mesh_settings) -> tuple:
+    """`(закон UV, исход)` настроек меша декали: прочитанный пункт как есть с пустым исходом; вырезанный Uniform trim (его имя либо его
+    сохранённый номер, который Blender читает пустой строкой) - `UV_DIRECT_STRIP_V1` с исходом `UV_MODE_RETIRED:UNIFORM` (UNIFORM_UV_CUT_V1)."""
+
+    value = str(getattr(mesh_settings, "uv_policy_id", ENVELOPE_UV_POLICY_DIRECT_STRIP))
+    if value in ENVELOPE_UV_POLICIES:
+        return value, ""
+    getter = getattr(mesh_settings, "get", None)
+    stored = getter("uv_policy_id") if callable(getter) else None
+    if value == RETIRED_UV_POLICY_UNIFORM_TRIM_FAN or (not value and RETIRED_UV_POLICY_STORED_NUMBERS.get(stored) == RETIRED_UV_POLICY_UNIFORM_TRIM_FAN):
+        return ENVELOPE_UV_POLICY_DIRECT_STRIP, UV_MODE_RETIRED_UNIFORM
+    return value, ""
 
 
 ENVELOPE_FAN_DENSITY_ITEMS = (
@@ -445,8 +462,10 @@ __all__ = (
     "ENVELOPE_UV_POLICIES",
     "ENVELOPE_UV_POLICY_DEBUG_NO_UV",
     "ENVELOPE_UV_POLICY_DIRECT_STRIP",
-    "ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN",
     "MEASURED_REQUEST_ALPHA",
+    "RETIRED_UV_POLICY_STORED_NUMBERS",
+    "RETIRED_UV_POLICY_UNIFORM_TRIM_FAN",
+    "UV_MODE_RETIRED_UNIFORM",
     "EnvelopeAngularPolicyV1",
     "build_envelope_request_contract",
     "envelope_angular_policy",
@@ -458,5 +477,6 @@ __all__ = (
     "envelope_stretch_budget",
     "normalize_envelope_fan_density",
     "request_alpha_decimal",
+    "stored_uv_policy",
     "topology_chart_reach_cap",
 )

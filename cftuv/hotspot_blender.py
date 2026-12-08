@@ -8,7 +8,8 @@
   писатель меша (`envelope_production_mesh`) не трогает UV. Включён - кнопка разрешает метку ДО прогона ядра (отказ по имени, ядро не считает),
   кладёт отображение в свойство НОВОГО меша, и каждая запись UV этого меша (кнопка, подтверждение и кадры живой ширины) проходит через
   `map_mesh_uvs`: превью и точный кадр отображаются одной функцией.
-* Uniform trim под Hotspot не поддержан: именованный отказ кнопки `HOTSPOT_UV_POLICY_UNSUPPORTED` (и строка панели).
+* Режим UV, который не читается как Straight strips, под Hotspot - именованный отказ кнопки `HOTSPOT_UV_POLICY_UNSUPPORTED` (и строка панели); сохранённый
+  вырезанный Uniform trim читается как Straight strips (`stored_uv_policy`, UNIFORM_UV_CUT_V1).
 * Декаль Both (BEVEL_FACES_BOTH_HOTSPOT_V1): Hotspot - последняя стадия UV, её вход - UV крыльев; остров - сегмент (`segment_layout`: запись
   крыльев и атрибут `cftuv_bevel_segment`), вид островов записи выводится из меша (`with_mesh_islands`), в JSON не пишется.
 """
@@ -358,15 +359,15 @@ def decal_material(scene):
 def resolve_press(scene) -> tuple:
     """`(отображение | None, отказ, подробность)` нажатия: режим выключен - `(None, "", "")`, иначе метка или отказ по имени ДО прогона ядра."""
 
-    from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
+    from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP, stored_uv_policy
 
     settings = getattr(scene, SETTINGS_ATTRIBUTE, None)
     if settings is None or not settings.enabled:
         return None, "", ""
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
-    policy = getattr(mesh_settings, "uv_policy_id", ENVELOPE_UV_POLICY_DIRECT_STRIP)
+    policy = stored_uv_policy(mesh_settings)[0] if mesh_settings is not None else ENVELOPE_UV_POLICY_DIRECT_STRIP
     if policy != ENVELOPE_UV_POLICY_DIRECT_STRIP:
-        return None, HOTSPOT_UV_POLICY_UNSUPPORTED, "Hotspot maps Straight strips only; switch UV layout to Straight strips or turn Hotspot off"
+        return None, HOTSPOT_UV_POLICY_UNSUPPORTED, f"Hotspot maps Straight strips only; the stored UV layout {policy!r} is not one; set UV layout to Straight strips"
     name, markup, problems = read_material_markup(decal_material(scene))
     if markup is None or problems:
         first = problems[0].name if problems else MARKUP_NOT_LINKED

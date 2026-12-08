@@ -37,7 +37,7 @@ pub(crate) fn declined<T>(reason: impl Into<String>) -> Declined<T> {
 /// is declined on that call only and never kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decline {
-    /// A law or a feature the tick does not port (`UV_UNIFORM_TRIM_FAN_V1`, ...).
+    /// A law or a feature the tick does not port (`ENVELOPE_DEBUG_NO_UV_V1`, ...).
     Unsupported(String),
     /// An input the tick does not read as the reference would.
     Input(String),

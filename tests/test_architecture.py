@@ -357,7 +357,6 @@ _WIDTH_COMPUTE_NAMES = frozenset(
         "embedding_backend",
         "density_backend",
         "uv_policy_id",
-        "uv_context",
         "pool",
         "cancel",
         "exc",
@@ -415,7 +414,7 @@ def test_the_width_live_worker_thread_function_touches_no_blender_data():
     used = {node.id for node in ast.walk(compute) if isinstance(node, ast.Name)}
     used -= {arg.arg for arg in compute.args.args}
     foreign = used - _WIDTH_COMPUTE_NAMES
-    for name in ("density_backend", "uv_policy_id", "uv_context"):
+    for name in ("density_backend", "uv_policy_id"):
         captured = [node for node in begin.body if isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
         assert len(captured) == 1
@@ -1011,7 +1010,59 @@ DELETED_LEGACY_PATHS = (
     "cftuv/decal_modal.py",
     "cftuv/decal_gpu_preview.py",
     "cftuv/decal_transform.py",
+    # UNIFORM_UV_CUT_V1 (решение владельца 2026-12-08): режим UV «Uniform trim» вырезан целиком до переноса на Rust.
+    "cftuv/envelope_uniform_context.py",
+    "kernel/src/cftuv_envelope/materialize/uv_phase.py",
+    "kernel/src/cftuv_envelope/materialize/uv_uniform.py",
+    "kernel/tests/test_materialize_uniform_uv.py",
 )
+
+#: UNIFORM_UV_CUT_V1: имена вырезанного режима «Uniform trim» в исходниках хоста, ядра, нативного кода и инструментов. Имя закона
+#: (`UV_UNIFORM_TRIM_FAN_V1`) остаётся только там, где сохранённая сцена читается как «Straight strips» с исходом `UV_MODE_RETIRED:UNIFORM`.
+#: Закон наклонов UV-форм (`uniform_uv_slopes`, тексты отказов `UV_UNIFORM_SLOPE_*`) и счётчики силуэта `UNIFORM_*` - DIRECT, не этот режим.
+CUT_UNIFORM_NAMES = (
+    "UV_UNIFORM_TRIM_FAN_V1",
+    "ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN",
+    "uv_context",
+    "UV_CONTEXT",
+    "UniformUvPhase",
+    "UniformUvPlanV1",
+    "UniformUvRefusal",
+    "compile_uniform_uv_context",
+    "compile_uniform_phase_plan",
+    "collect_phase_facts",
+    "with_uniform_context",
+    "build_uniform_plan",
+    "map_uniform_uv",
+    "plan_from_context",
+    "uniform_support_graph",
+    "envelope_uniform_context",
+    "uv_uniform",
+    "uv_phase",
+    "_uniform_plan",
+    "_uniform_mapping",
+    "uv_anchored",
+    "UNIFORM_BASIS_MISMATCH",
+    "BEVEL_WINGS_OFF_UNDER_UNIFORM",
+)
+CUT_UNIFORM_NAME_KEPT_IN = {"UV_UNIFORM_TRIM_FAN_V1": {"cftuv/envelope_request_policy.py"}}
+
+
+def test_the_cut_uniform_uv_mode_stays_cut():
+    """UNIFORM_UV_CUT_V1: имена режима «Uniform trim» не возвращаются в исходники; вернуть режим - осознанный коммит, который правит эту таблицу."""
+
+    roots = ("cftuv", "kernel/src", "native", "tools")
+    found = []
+    for root in roots:
+        for path in sorted((REPO_ROOT / root).rglob("*")):
+            if path.suffix not in (".py", ".rs") or not path.is_file() or "target" in path.relative_to(REPO_ROOT).parts:
+                continue
+            relative = path.relative_to(REPO_ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            for name in CUT_UNIFORM_NAMES:
+                if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) and relative not in CUT_UNIFORM_NAME_KEPT_IN.get(name, ()):
+                    found.append((relative, name))
+    assert not found, f"имена вырезанного режима Uniform trim вернулись: {found}"
 
 
 def test_deleted_legacy_stays_deleted():

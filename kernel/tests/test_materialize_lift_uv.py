@@ -76,5 +76,7 @@ def test_uv_direct_strip_is_the_division_by_alpha():
 
 def test_only_the_declared_uv_policies_are_supported():
     assert uv_law.UV_DIRECT_STRIP_V1 == PolicyId("UV_DIRECT_STRIP_V1")
-    assert uv_law.SUPPORTED_UV_POLICIES == {uv_law.UV_DIRECT_STRIP_V1, uv_law.UV_UNIFORM_TRIM_FAN_V1}
+    assert uv_law.SUPPORTED_UV_POLICIES == {uv_law.UV_DIRECT_STRIP_V1}
     assert PolicyId("ENVELOPE_DEBUG_NO_UV_V1") not in uv_law.SUPPORTED_UV_POLICIES
+    # UNIFORM_UV_CUT_V1: Uniform trim вырезан; его запрос - именованный отказ закона, а не молчаливый DIRECT.
+    assert PolicyId("UV_UNIFORM_TRIM_FAN_V1") not in uv_law.SUPPORTED_UV_POLICIES and not hasattr(uv_law, "UV_UNIFORM_TRIM_FAN_V1")

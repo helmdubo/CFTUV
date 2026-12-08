@@ -116,10 +116,8 @@ from .stations import (
     shared_region_loops,
     source_chain_by_span,
 )
-from .uv_law import UV_DIRECT_STRIP_V1, UV_UNIFORM_TRIM_FAN_V1
-from .uv_phase import station_basis
+from .uv_law import UV_DIRECT_STRIP_V1
 from .uv_straighten import map_straight_uv
-from .uv_uniform import UniformUvRefusal, build_uniform_plan, map_uniform_uv, plan_from_context
 
 MATERIALIZER_CONTRACT = "cftuv.envelope.materializer.v1"
 
@@ -936,37 +934,6 @@ def _silhouette_input(request, prepared, mesh, frame, reverse, uv_numerators=Non
     )
 
 
-def _uniform_plan(prepared, table, budget, request, uv_context):
-    """План UV-карт домена (UV_UNIFORM_TRIM_FAN_V1) либо `None` у другого закона.
-
-    UNIFORM_UV_PER_DOMAIN_REFUSAL_V1: план - функция подготовки и контекста фаз, alpha в него не входит, поэтому он
-    считается сразу после первой таблицы станций (память канонизации там - функция подготовки) и лежит в памяти
-    подготовки с ценой (`priced`): шаги ширины и перетаскивание не пересчитывают граф опор.
-    """
-
-    if request.uv_policy_id != UV_UNIFORM_TRIM_FAN_V1:
-        return None
-
-    memo = memo_of(prepared)
-    if memo is None or uv_context is None:
-        return plan_from_context(prepared, table, budget, uv_context)
-    # Базис проверяется на КАЖДОМ шаге (контекст мог смениться при том же digest только подменой); сам базис помнит подготовка.
-    key, expected = memo.remembered(("uniform_station_basis",), lambda: station_basis(prepared, table))
-    uv_context.validate_basis_value(key, expected)
-    return memo.priced(
-        ("uniform_plan", str(uv_context.digest), expected), budget,
-        lambda: build_uniform_plan(prepared, table, budget, phase_offsets_metres=uv_context.offsets(), cut_ids=uv_context.cut_ids),
-    )
-
-
-def _uniform_mapping(plan, budget, stage, lines, source_loci=None):
-    if plan is None:
-        return None, None
-    values, forms = map_uniform_uv(plan, *stage, source_loci=source_loci)
-    lines.extend(f"{name}: {key}" for name, key in plan.cuts)
-    return values, forms
-
-
 def _uniform_shaped(shaped, budget, request, frame, reverse, uv_values):
     """UV не выбирает физический силуэт: второй проход только по сохранённым кольцам DIRECT."""
 
@@ -987,13 +954,13 @@ def _uniform_shaped(shaped, budget, request, frame, reverse, uv_values):
                    boundary_chains=sampled.boundary_chains, interface_chains=sampled.interface_chains)
 
 
-def _assemble(prepared, coverage, request, admission, budget, clock, parts, law, silhouette=False, capture=False, uv_context=None):
+def _assemble(prepared, coverage, request, admission, budget, clock, parts, law, silhouette=False, capture=False):
     """Кадры, вершины, станции, тесселяция, батч — по слитым граням домена.
 
     `capture` - оставить сертификату перетаскивания ссылки на объекты стадий (`parametric.ParametricInputsV1`, седьмой элемент ответа); ответ от него не зависит.
     """
 
-    items, table, lines, notes, chords, uv_plan = parts
+    items, table, lines, notes, chords = parts
     frame_faces = [
         resolve_frame(table, region_id, face, line, source_keys)
         for region_id, face, line, source_keys in items
@@ -1024,7 +991,6 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
         request.uv_policy_id == UV_DIRECT_STRIP_V1,
     )
     cycles, points, facts, polygons, tally, rungs = exact.cycles, exact.points, exact.facts, exact.polygons, exact.tally, exact.rungs
-    source_loci = {slot: points[slot[1]] for slot, pair in facts.items() if slot[1].startswith("src:") and pair[1].is_zero} if request.uv_policy_id == UV_UNIFORM_TRIM_FAN_V1 else None
     chord = _request_chord(request)
     reference = _is_reference_chord(chord)
     offset = None if reference else Fraction(request.decal_offset.numerator, request.decal_offset.denominator)
@@ -1055,12 +1021,12 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
         prepared, table, admission.planarity, lines, admission.lift_law, plane.note(), plane.gap_note(), sourced, "" if cut is None else cut.note, chords, plane.opposition_note(),
     )
     batch, shaped_counters, straight_counters, uv_values, uv_forms = _tail(
-        clock, budget, (request, prepared, silhouette, chart_cw, uv_plan, capture), mesh, (points, facts, frame_faces, layout, lattice_alpha), (canonical, lattice, table.scale),
-        lines, source_loci, diagnostics,
+        clock, budget, (request, prepared, silhouette, chart_cw, capture), mesh, (points, facts, frame_faces, layout, lattice_alpha), (canonical, lattice, table.scale),
+        lines, diagnostics,
     )
     inputs = (
         capture_inputs((plane, frame_faces, cycles, cut_polygons, layout, table, rungs), (points_before, points), (facts_before, facts), (coverage.alpha, lattice_alpha, law, admission.lift_law.clips_by_faces, inert, None if reference else chord), cut, lifted_names,
-                       uv_numerators=uv_values, uv_forms=uv_forms, uv_anchored=request.uv_policy_id == UV_DIRECT_STRIP_V1)
+                       uv_numerators=uv_values, uv_forms=uv_forms)
         if capture
         else None
     )
@@ -1079,15 +1045,15 @@ def _assemble(prepared, coverage, request, admission, budget, clock, parts, law,
 _TAIL_STAGES = 4
 
 
-def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+def _tail(clock, budget, setting, mesh, frame, straight, lines, diagnostics):
     """Хвост `_assemble` после подъёма к хосту: силуэт, UV, замороженный проход, сборка батча - `(батч, счётчики силуэта, счётчики UV, числители UV, формы UV)`.
 
     Под `SILHOUETTE_TOPOLOGY_V1` и `UV_DIRECT_STRIP_V1` продуктовая дорога (SHAPED_TAIL_NATIVE_V1) - весь хвост одним нативным вызовом (`_native_tail`),
     эталон - `_staged_tail`, стадия за стадией.
     """
 
-    request, prepared, silhouette, chart_cw, uv_plan, capture = setting
-    if silhouette and uv_plan is None and request.uv_policy_id == UV_DIRECT_STRIP_V1:
+    request, prepared, silhouette, chart_cw, capture = setting
+    if silhouette and request.uv_policy_id == UV_DIRECT_STRIP_V1:
         found = _native_tail(budget, (request, prepared, chart_cw, capture), mesh, frame, straight, diagnostics)
         if found is not None:
             batch, counters, note, straight_counters, uv_values, uv_forms, *after = found
@@ -1096,7 +1062,7 @@ def _tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, dia
             # SHAPED_TAIL_STAGE_CLOCK_V1: отрезки как у стадий - `SILHOUETTE` проход, `ASSEMBLE` всё после него (секунды стадий после прохода меряет порт)
             clock.split("SILHOUETTE", "ASSEMBLE", after[0] if after else 0.0)
             return batch, counters, straight_counters, uv_values, uv_forms
-    return _staged_tail(clock, budget, (request, prepared, silhouette, chart_cw, uv_plan), mesh, frame, straight, lines, source_loci, diagnostics)
+    return _staged_tail(clock, budget, (request, prepared, silhouette, chart_cw), mesh, frame, straight, lines, diagnostics)
 
 
 def _native_tail(budget, setting, mesh, frame, straight, diagnostics):
@@ -1170,18 +1136,17 @@ def _tail_declined(ledger, budget, before, exc, outcome):
     return None
 
 
-def _staged_tail(clock, budget, setting, mesh, frame, straight, lines, source_loci, diagnostics):
+def _staged_tail(clock, budget, setting, mesh, frame, straight, lines, diagnostics):
     """Эталон хвоста `_assemble`: проход силуэта, UV-закон, замороженный проход UV, сборка батча."""
 
-    request, prepared, silhouette, chart_cw, uv_plan = setting
+    request, prepared, silhouette, chart_cw = setting
     polygons, cycles, vertex_cycles, positions = mesh
     points, facts, frame_faces, layout, lattice_alpha = frame
     canonical, lattice, scale = straight
     shaped = _shaped(clock, budget, request, prepared, silhouette, mesh, frame, chart_cw)
-    uv_values, uv_forms = _uniform_mapping(uv_plan, budget, (frame_faces, layout, polygons, points, facts), lines, source_loci)
     uv_values, uv_forms, straight_counters = map_straight_uv(
         frame_faces, layout, canonical, polygons if shaped is None else shaped.polygons, points, facts, facts if shaped is None else shaped.facts, lattice, scale,
-    ) if request.uv_policy_id == UV_DIRECT_STRIP_V1 else (uv_values, uv_forms, ())
+    ) if request.uv_policy_id == UV_DIRECT_STRIP_V1 else (None, None, ())
     shaped = _uniform_shaped(shaped, budget, request, (points, shaped.facts if shaped is not None else facts, frame_faces, layout, lattice_alpha), chart_cw, uv_values)
     batch = backend.assemble_compute(
         assemble_batch,
@@ -1259,16 +1224,10 @@ def _stations_of(prepared, budget, withdrawn):
     return memo.priced(("stations",), budget, compute)
 
 
-def _build(prepared, coverage, request, admission, budget, clock, law, silhouette=False, capture=False, uv_context=None) -> _Built:
+def _build(prepared, coverage, request, admission, budget, clock, law, silhouette=False, capture=False) -> _Built:
     withdrawn: frozenset = frozenset()
-    uv_plan = None
-    planned = False
     while True:
         table, spans = _stations_of(prepared, budget, withdrawn)
-        if not planned:
-            # UV-план привязан к статической таблице запроса; снятый физический JOIN не меняет его фазы.
-            uv_plan = _uniform_plan(prepared, table, budget, request, uv_context)
-            planned = True
         clock.lap("STATIONS")
         found = _native_covered(prepared, coverage, spans, budget, clock)
         items, stats, match = found if found is not None else _covered_regions(
@@ -1281,7 +1240,7 @@ def _build(prepared, coverage, request, admission, budget, clock, law, silhouett
         try:
             batch, frame_faces, lift_counters, lift, topology, clip_memo, parametric_inputs = _assemble(
                 prepared, coverage, request, admission, budget, clock,
-                (items, table, lines, notes, chords, uv_plan), law, silhouette, capture, uv_context,
+                (items, table, lines, notes, chords), law, silhouette, capture,
             )
             break
         except MaterializationRefusal as refusal:
@@ -1336,7 +1295,6 @@ def materialize_domain(
     certify: bool = False,
     parametric=None,
     defer_checks: bool = False,
-    uv_context=None,
 ) -> MaterializationV1:
     """Материализует ОДИН домен очереди. Исход назван, отказ не бросает исключение.
 
@@ -1375,7 +1333,6 @@ def materialize_domain(
         certify,
         parametric,
         defer_checks,
-        uv_context,
     )
     return replace(result, decal_topology_law=decal_topology_law)
 
@@ -1438,7 +1395,7 @@ def _offset_vertices(batch):
 
 
 def _materialize_domain(
-    prepared, coverage, request, work_budget, near_planar_lift_law, law, silhouette=False, digests=True, certify=False, parametric=None, defer_checks=False, uv_context=None
+    prepared, coverage, request, work_budget, near_planar_lift_law, law, silhouette=False, digests=True, certify=False, parametric=None, defer_checks=False
 ) -> MaterializationV1:
     clock = _Clock()
     request = request if request is not None else prepared.compilation.decal_request
@@ -1461,10 +1418,7 @@ def _materialize_domain(
     )
     station_memo = _station_memo(prepared, request, silhouette)
     try:
-        built = _build(prepared, coverage, request, admission, budget, clock, law, silhouette, certify and parametric is not None, uv_context)
-    except UniformUvRefusal as refusal:
-        return _refused(MaterializationOutcome.__members__.get(refusal.name, MaterializationOutcome.UV_UNIFORM_MAPPING_UNSUPPORTED),
-                        str(refusal), clock, (*refusal.counters, *budget.counters()))
+        built = _build(prepared, coverage, request, admission, budget, clock, law, silhouette, certify and parametric is not None)
     except MaterializationRefusal as refusal:
         return _refused(
             refusal.outcome,

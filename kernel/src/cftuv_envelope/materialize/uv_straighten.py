@@ -1,7 +1,7 @@
 """Закон `UNFOLD_ALONG_U_V1` (режим Straight strips, политика `UV_DIRECT_STRIP_V1`): ряды прямые, `u` развёрнута по геометрии, как Straighten + Unfold along U в Maya.
 
 Физические факты `(s, r)` (`mesh.station_values`) не трогаются: регионы, цепи, станции батча и решения топологии читают их, как раньше. Здесь считаются ТОЛЬКО числители UV `(U, r)`:
-`u = U / alpha`, `v = r / alpha` (`uv_law.uv_direct_strip_v1`), тем же путём `uv_numerators`, что у карт Uniform.
+`u = U / alpha`, `v = r / alpha` (`uv_law.uv_direct_strip_v1`), путём `uv_numerators` сборки.
 
 * `v` НЕ ТРОНУТА: `r / alpha`, источник на `v = 0`, фронт на `v = 1`, у гребня верх неровный (высота трима постоянна).
 * ВХОД НЕ ЗАВИСИТ ОТ ЗАКОНА ТОПОЛОГИИ, РЕЗКИ И ПОДЪЁМА: треугольники - канонические `TRIANGLES_V1` слитых граней (`mesh.canonical_triangles`, до закона топологии,

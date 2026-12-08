@@ -85,7 +85,7 @@ def widths_of(alpha_text: str, domain_id: str) -> list[tuple[str, str]]:
 
 def _laws(task) -> dict:
     cold = task.cold
-    return {name: getattr(cold, name) for name in ("uv_policy_id", "uv_context", "topology_law") if getattr(cold, name, None) is not None}
+    return {name: getattr(cold, name) for name in ("uv_policy_id", "topology_law") if getattr(cold, name, None) is not None}
 
 
 # --------------------------------------------------------------------------
@@ -196,7 +196,7 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
 
             result, backend = ticked(
                 holder, reference, task.patch_id, task.domain_id, alpha, uv_policy_id=laws.get("uv_policy_id", PRODUCTION_UV_POLICY),
-                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), uv_context=laws.get("uv_context"), decal_offset=offset,
+                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), decal_offset=offset,
             )
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
         record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}")})

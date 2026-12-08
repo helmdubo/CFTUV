@@ -1115,11 +1115,6 @@ class EnvelopeDebugSessionController:
 
         return self._conveyor_preparation_cache.get(key)
 
-    def peek_conveyor_preparation_by_key(self, key: tuple):
-        """Живая подготовка из кэша по готовому ключу либо `None` (`peek_conveyor_item_by_key`, ручка разворачивается)."""
-
-        return self.live_preparation(self.peek_conveyor_item_by_key(key))
-
     def peek_conveyor_item(
         self,
         source_revision_value: str,

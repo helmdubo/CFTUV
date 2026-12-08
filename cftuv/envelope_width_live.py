@@ -166,7 +166,6 @@ class LastProductionBuildV1:
     density_backend: str | None = field(default=None, kw_only=True)
     #: Закон UV фактического прогона кнопки: настройка сцены не переопределяет запомненную сборку.
     uv_policy_id: str = field(default=PRODUCTION_UV_POLICY, kw_only=True)
-    uv_context: object | None = field(default=None, kw_only=True)
     #: Отпечаток МЕША источника при кнопке (с ним шаг сверяет меш сейчас). Пусто - тот же, что `source_digest`; у нажатия по граням бевела
     #: отпечаток анализа другой (BEVEL_FACES_INWARD_OUTWARD_V1: грани и разрез в нём), а меш - тот же.
     mesh_digest: str = field(default="", kw_only=True)
@@ -262,7 +261,6 @@ def remember_build(
         embedding_backend=None if embedding_backend is None else str(embedding_backend),
         density_backend=run.density_backend if density_backend is None else density_backend,
         uv_policy_id=run.uv_policy_id,
-        uv_context=run.uv_context,
         mesh_digest="" if str(mesh_digest) == bundle.source_revision.digest else str(mesh_digest),
     )
     controller.width_build = record
@@ -799,7 +797,6 @@ def _begin(controller, request):
     embedding_backend = record.embedding_backend
     density_backend = record.density_backend
     uv_policy_id = record.uv_policy_id
-    uv_context = record.uv_context
     # Образец на экране, прежняя модель, журнал доверия и ключ читает главный поток; поток счёта получает их значениями (образцы, модели и журналы неизменяемы).
     grade = target.grade
     lean = grade in DRAG_GRADES  # WIDTH_REFRESH_LEAN_V1; инкрементальный такт (WIDTH_REFRESH_INCREMENTAL_V1) - тоже lean-прогон
@@ -839,7 +836,6 @@ def _begin(controller, request):
                     source_data_key=data_key,
                     density=density,
                     uv_policy_id=uv_policy_id,
-                    uv_context=uv_context,
                     developable_stretch_budget=budget,
                     silhouette_uv_slide=slide,
                     domain_pool=pool,

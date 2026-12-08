@@ -238,34 +238,6 @@ def _captured_tails():
     return calls
 
 
-def _uniform_tails(monkeypatch):
-    import materialize_factories as factories
-    import developable_factories as df
-    from test_parametric_certificate import developable, HOST_LAWS, CERTIFIED_LAWS
-    from cftuv_envelope import backend
-    from cftuv_envelope.materialize.admit import materialization_request
-    from cftuv_envelope.materialize.step import step_domain
-    from cftuv_envelope.materialize.uv_phase import compile_uniform_uv_context
-
-    calls = []
-    def capture(oracle, *arguments):
-        calls.append(arguments)
-        return oracle(*arguments)
-    monkeypatch.setattr(backend, "certificate_core_compute", capture)
-    cases = ((lambda: factories.field_domain("building_002_point_contact_v1")[0], HOST_LAWS, "0.25"),
-             (lambda: factories.field_domain("building_002_full_selection_v1")[0], HOST_LAWS, "0.25"),
-             (lambda: factories.field_domain("mesh2_patch0_cut_fans_v1")[0], HOST_LAWS, "0.25"),
-             (lambda: developable(df.fold_strip), CERTIFIED_LAWS, "0.3"))
-    with backend.use_backend("PYTHON", materialize_backend="PYTHON"):
-        for build, laws, alpha in cases:
-            prepared = build()
-            context = compile_uniform_uv_context((prepared,))
-            result = step_domain(prepared, alpha, request=materialization_request(prepared, uv_policy_id="UV_UNIFORM_TRIM_FAN_V1"),
-                                 near_planar_lift_law=laws[0], decal_topology_law=laws[1], digests=False, parametric=True, uv_context=context).result
-            assert result.is_materialized and result.parametric is not None and not result.parametric.markers, (result.detail, result.parametric)
-    return calls
-
-
 def _certificate_outcome(function, *arguments):
     from test_native_surface_lift import _certificate_fields
 
@@ -344,31 +316,27 @@ def test_a_flat_certificate_is_the_oracles_on_every_width_and_refusal(approved):
 
 
 @needs_native
-def test_uniform_certificate_transforms_physical_clip_slopes_and_names_missing_uv_forms(approved, monkeypatch):
+def test_a_missing_uv_form_of_straight_strips_is_the_oracles_refusal_by_name(approved):
+    """UNIFORM_UV_CUT_V1: the slope law of the UV forms (`parametric.uniform_uv_slopes`) is the law of Straight strips' forms (`uv_straighten`); a tail
+    without the form of a slot is the same named refusal on both sides (`UV_UNIFORM_SLOPE_FORM_MISSING`, the name the certificate port keeps)."""
+
     from cftuv_envelope.materialize import parametric
 
-    calls = _uniform_tails(monkeypatch)
-    assert len(calls) == 4
-    clipped = declined = 0
     compared = Counter()
-    for arguments in calls:
-        assert arguments[0].uv_forms and arguments[0].uv_numerators
+    for arguments in _captured_tails():
         lift = _native_lift(arguments[0])
-        if lift is None:
-            with pytest.raises(cftuv_native.NATIVE_REFUSALS):
-                cftuv_native.certificate_core(*arguments[:7], arguments[8])
-            declined += 1
+        if not arguments[0].uv_forms or lift is None or arguments[3].exact:
             continue
         expected, found = _both(arguments)
-        assert found == expected and expected[0] == "answer", (expected, found)
-        clipped += arguments[0].cut is not None and bool(arguments[0].cut.points)
-        compared[lift] += 1
+        assert found == expected, (expected, found)
+        if expected[0] != "answer":
+            continue
         inputs = replace(arguments[0], uv_forms={})
         expected, found = _both((inputs, *arguments[1:]))
-        assert found == expected and expected[:2] == ("ParametricRefusal", parametric.PARAM_FACT_UNRESOLVED)
+        assert found == expected and expected[:2] == ("ParametricRefusal", parametric.PARAM_FACT_UNRESOLVED), expected
         assert "UV_UNIFORM_SLOPE_FORM_MISSING" in expected[2]
-    # CERTIFICATE_FLAT_NATIVE_V1: a plane without a cut is answered; a plane with one stays the oracle's
-    assert compared["surface"] == 1 and compared["flat"] + declined == 3 and clipped, ("the bound-surface physical clip and the planes were not exercised", compared, declined)
+        compared[lift] += 1
+    assert compared["surface"], ("no surface certificate of the cases carries the UV forms of Straight strips: the test would prove nothing", compared)
 
 
 @needs_native

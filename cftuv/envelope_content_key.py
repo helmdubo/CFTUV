@@ -598,7 +598,7 @@ def offset_key(key: tuple, decal_offset: str) -> tuple:
     return key if not decal_offset else (*key, ("decal_offset", decal_offset))
 
 
-def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, uv_context=None, decal_offset: str = "") -> tuple:
+def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law: str, backend_id: str | None = None, *, decal_offset: str = "") -> tuple:
     """Часть ключа РЕЗУЛЬТАТА поверх ключа содержимого: alpha, законы материализации, смещение декали (CHORD_BUDGET_FROM_OFFSET_V1, только не опорное) и
     идентичность бэкенда ядра (без неё — идентичность умолчания продукта)."""
 
@@ -606,9 +606,7 @@ def result_slot(alpha_text: str, uv_policy_id: str, topology_law: str, lift_law:
         from .envelope_kernel_backend import backend_identity_of
 
         backend_id = backend_identity_of(DEFAULT_KERNEL_BACKEND)
-    from .envelope_uniform_context import context_key
-
-    return context_key(offset_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), decal_offset), uv_context)
+    return offset_key((str(alpha_text), str(uv_policy_id), str(topology_law), str(lift_law), str(backend_id)), decal_offset)
 
 
 __all__ = (

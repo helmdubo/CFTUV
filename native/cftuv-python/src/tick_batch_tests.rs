@@ -107,7 +107,7 @@ fn wires() -> Vec<Vec<u8>> {
 }
 
 fn policy(offset: &str) -> TickPolicy {
-    TickPolicy { uv_policy_id: "UV_DIRECT_STRIP_V1".into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: offset.into(), uv_context: false }
+    TickPolicy { uv_policy_id: "UV_DIRECT_STRIP_V1".into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: offset.into() }
 }
 
 /// An answer without the handle it may carry: `(bytes, decline, kept decline)`.
@@ -125,9 +125,9 @@ fn slots(handles: &[TickDomain]) -> Vec<Slot<'_>> {
 fn drag(threads: usize, wires: &[Vec<u8>]) -> Vec<Vec<Answer>> {
     let handles: Vec<TickDomain> = wires.iter().map(|bytes| TickDomain::open_detached(bytes)).collect();
     let refs = slots(&handles);
-    let mut uniform = policy("");
-    uniform.uv_policy_id = "UV_UNIFORM_TRIM_FAN_V1".into();
-    let frames = [("0.25", policy("")), ("0", policy("")), ("0.3", policy("3/4")), ("0.3", uniform), ("0.27", policy("")), ("0.125", policy("1/200"))];
+    let mut debug = policy("");
+    debug.uv_policy_id = "ENVELOPE_DEBUG_NO_UV_V1".into();
+    let frames = [("0.25", policy("")), ("0", policy("")), ("0.3", policy("3/4")), ("0.3", debug), ("0.27", policy("")), ("0.125", policy("1/200"))];
     frames.iter().map(|(alpha, policy)| answers(tick_all(&refs, alpha, policy, threads, None).unwrap())).collect()
 }
 
@@ -145,8 +145,8 @@ fn a_frame_answers_the_same_bytes_and_declines_at_one_and_many_threads() {
     assert!(first.iter().any(|(_, reason, kept)| reason.starts_with("INPUT:PREPARED_WIRE_") && kept == reason));
     let run = &serial[1];
     assert!(run.iter().filter(|(_, _, kept)| kept.is_empty()).all(|(bytes, reason, _)| bytes.is_none() && reason.starts_with("RUN:ALPHA")));
-    let uniform = &serial[3];
-    assert!(uniform.iter().any(|(_, reason, kept)| reason == "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1" && kept.is_empty()));
+    let debug = &serial[3];
+    assert!(debug.iter().any(|(_, reason, kept)| reason == "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1" && kept.is_empty()));
 }
 
 #[test]
@@ -303,9 +303,8 @@ fn the_thread_count_is_checked() {
 
 #[test]
 fn the_policy_the_tick_does_not_port_is_named_before_anything_is_opened() {
-    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", false), "");
-    assert_eq!(super::tick_policy_decline_v1("UV_UNIFORM_TRIM_FAN_V1", "SILHOUETTE_TOPOLOGY_V1", "", false), "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1");
-    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", true), "UNSUPPORTED:UV_CONTEXT");
+    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", ""), "");
+    assert_eq!(super::tick_policy_decline_v1("ENVELOPE_DEBUG_NO_UV_V1", "SILHOUETTE_TOPOLOGY_V1", ""), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
 }
 
 #[test]

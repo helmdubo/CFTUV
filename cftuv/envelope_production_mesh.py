@@ -442,7 +442,7 @@ def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: b
 
 
 def weld_law_of(results) -> tuple:
-    """Закон сварки прогона: `WALL_NODE_MEAN_LEVEL_V1` только у «Straight strips»; Uniform trim и `DEBUG_NO_UV` - прежний закон."""
+    """Закон сварки прогона: `WALL_NODE_MEAN_LEVEL_V1` только у «Straight strips»; `DEBUG_NO_UV` - прежний закон."""
 
     return WELD_LAW_MEAN_LEVEL if any(getattr(item, "uv_policy_id", "") == ENVELOPE_UV_POLICY_DIRECT_STRIP for item in results) else WELD_LAW
 

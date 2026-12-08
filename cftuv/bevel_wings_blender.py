@@ -4,8 +4,8 @@
   подтверждение и кадры живой ширины) проходит через `map_mesh_wings` из `envelope_production_mesh._map_hotspot`: превью и точный кадр
   отображаются одной функцией от одних чисел (UV копии и ядра, позиции, вершины углов, начала, домен и владелец граней), как отображение Hotspot;
   швы меша там же - рёбра, где UV крыльев двух граней расходится (`bevel_wings.seam_pairs`: границы островов сегментов и швы ядра в юбках).
-* Крылья строятся только под Straight strips: Uniform trim строит `u` веера иначе (BEVEL_WINGS_OFF_UNDER_UNIFORM) - меш Both строится, UV
-  остаются законом ядра, исход назван. Под Hotspot крылья строятся ВСЕГДА (BEVEL_FACES_BOTH_HOTSPOT_V1: Hotspot - последняя стадия UV меша):
+* Крылья строятся под Straight strips, единственным законом UV продукта (UNIFORM_UV_CUT_V1). Под Hotspot крылья строятся ВСЕГДА
+  (BEVEL_FACES_BOTH_HOTSPOT_V1: Hotspot - последняя стадия UV меша):
   сначала UV крыльев и швы, затем `hotspot_blender.map_mesh_uvs` кладёт каждый сегмент в его метку; сегмент грани - атрибут
   `cftuv_bevel_segment` (остров Hotspot).
 """
@@ -16,23 +16,18 @@ import numpy as np
 
 from .bevel_faces import BOTH
 from .bevel_wings import COUNTER_SEAMS, MESH_PROPERTY, SEGMENT_ATTRIBUTE, WingsRecordV3, seam_pairs, wing_uvs, wings_from_json, wings_to_json
-from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
 
-BEVEL_WINGS_OFF_UNDER_UNIFORM = "BEVEL_WINGS_OFF_UNDER_UNIFORM"
 BEVEL_WINGS_RECORD_INVALID = "BEVEL_WINGS_RECORD_INVALID"
 #: Числа последнего отображения по `session_uid` меша (строки консоли кнопки и тесты).
 LAST_COUNTERS: dict = {}
 LAST_COUNTERS_SIZE = 8
 
 
-def press_record(face_build, copy_patch, uv_policy_id: str) -> tuple:
-    """`(запись крыльев JSON | None, исход отказа крыльев | "")` нажатия по граням: запись есть у Both с копией под Straight strips, с Hotspot и
-    без (Uniform trim под Hotspot кнопка отказывает раньше: HOTSPOT_UV_POLICY_UNSUPPORTED)."""
+def press_record(face_build, copy_patch) -> tuple:
+    """`(запись крыльев JSON | None, исход отказа крыльев | "")` нажатия по граням: запись есть у Both с копией, с Hotspot и без."""
 
     if face_build is None or face_build.plan.side != BOTH or copy_patch is None:
         return None, ""
-    if uv_policy_id != ENVELOPE_UV_POLICY_DIRECT_STRIP:
-        return None, BEVEL_WINGS_OFF_UNDER_UNIFORM
     return wings_to_json(WingsRecordV3(int(copy_patch))), ""
 
 
@@ -134,7 +129,6 @@ def counter_lines(object_name) -> list:
 
 
 __all__ = (
-    "BEVEL_WINGS_OFF_UNDER_UNIFORM",
     "BEVEL_WINGS_RECORD_INVALID",
     "LAST_COUNTERS",
     "counter_lines",

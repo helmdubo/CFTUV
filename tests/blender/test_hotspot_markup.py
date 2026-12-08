@@ -7,7 +7,8 @@
    ширину; меш и UV ядра в остальном те же (число петель, порядок);
 3. `corner` - шов на средней линии, крылья двух доменов - на верхней и нижней половинах, на КАЖДОЙ общей вершине шва крылья сходятся (допуск
    `MEET_TOLERANCE` в UV float32), `Swap wings` меняет половины;
-4. отказы до прогона по именам: Uniform trim (`HOTSPOT_UV_POLICY_UNSUPPORTED`), нет метки (`HOTSPOT_MARK_NOT_FOUND`), непринятая разметка
+4. отказы до прогона по именам: неизвестный сохранённый режим UV (`HOTSPOT_UV_POLICY_UNSUPPORTED`; вырезанный Uniform trim - Straight strips,
+   UNIFORM_UV_CUT_V1), нет метки (`HOTSPOT_MARK_NOT_FOUND`), непринятая разметка
    (`HOTSPOT_MARKUP_REFUSED`), нет ссылки материала (`MARKUP_NOT_LINKED`); меш при отказе не тронут;
 5. ЖИВАЯ ШИРИНА: кадр модели и точный кадр той же ширины отображаются одной функцией; разрыв UV атласа напечатан и ограничен; узлы GPU
    affine drag под Hotspot не включаются (их формула двигает UV ядра, а в меше UV атласа);
@@ -187,7 +188,15 @@ def _check_refusals():
 
     before = _digest()
     mesh_settings = bpy.context.scene.hotspotuv_decal_mesh
-    mesh_settings.uv_policy_id = "UV_UNIFORM_TRIM_FAN_V1"
+    from cftuv.envelope_request_policy import UV_MODE_RETIRED_UNIFORM, stored_uv_policy
+    from cftuv.hotspot_blender import resolve_press
+
+    # UNIFORM_UV_CUT_V1: the stored number of the cut item (1) reads '' in Blender and is Straight strips with the named outcome, not a refusal;
+    # a stored number of no item at all stays a refusal by name
+    mesh_settings["uv_policy_id"] = 1
+    assert mesh_settings.uv_policy_id == "" and stored_uv_policy(mesh_settings) == ("UV_DIRECT_STRIP_V1", UV_MODE_RETIRED_UNIFORM)
+    assert resolve_press(bpy.context.scene)[1] != "HOTSPOT_UV_POLICY_UNSUPPORTED"
+    mesh_settings["uv_policy_id"] = 7
     assert "HOTSPOT_UV_POLICY_UNSUPPORTED" in _press("CANCELLED")
     mesh_settings.uv_policy_id = "UV_DIRECT_STRIP_V1"
     _hotspot(True, 7)

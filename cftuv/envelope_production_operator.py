@@ -308,7 +308,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             return {"CANCELLED"}
         spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
-            # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (Uniform, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
+            # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (непрочитанный режим UV, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
             hotspot, refusal, detail = press_record(context.scene)
             if refusal:
                 mesh_settings.status = f"Failed: {refusal}"
@@ -459,6 +459,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         mesh_settings.status = receipt_status_text(receipt) + ("" if face_build is None else f" | {plan_summary(face_build.plan)}")
         if both:  # BEVEL_FACES_BOTH_V3: копия и внешняя часть, отказ внешней части по имени, деления рёбер рельса, вершины рельса без пары, крылья не строятся - всё названо
             mesh_settings.status += _both_status(face_build, arrays, receipt, wings_off, split)
+        retired = _retired_uv_mode(mesh_settings)
         mesh_settings.timing = (
             f"{production_timing_text(run)} | "
             f"{receipt.faces} faces, {receipt.vertices} vertices"
@@ -467,7 +468,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             print(line, flush=True)
         unresolved = face_build is not None and face_build.plan.split is not None and face_build.plan.split.unresolved
         self.report(
-            {"WARNING" if unresolved else receipt_report_level(receipt)},
+            {"WARNING" if unresolved or retired else receipt_report_level(receipt)},
             f"Decal mesh: {mesh_settings.status}",
         )
         return {"FINISHED"}
@@ -476,7 +477,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         """Пакет анализа (из кэша сессии по ревизии) и прогон продуктового пути одного нажатия: `(пакет, рёбра-источники, прогон)`."""
 
         from .envelope_production_export import run_production
-        from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
+        from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget, stored_uv_policy
 
         settings = context.scene.hotspotuv_settings
         mesh_settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
@@ -490,7 +491,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             source_object_key=keys[0],
             source_data_key=keys[1],
             density=settings.envelope_debug_fan_density,
-            uv_policy_id=getattr(mesh_settings, "uv_policy_id", ENVELOPE_UV_POLICY_DIRECT_STRIP),
+            uv_policy_id=stored_uv_policy(mesh_settings)[0],  # UNIFORM_UV_CUT_V1: вырезанный режим сцены - Straight strips, исход назван после прогона
             developable_stretch_budget=envelope_stretch_budget(settings.envelope_debug_max_stretch),
             silhouette_uv_slide=envelope_dissolve_uv_slide(settings.envelope_debug_dissolve_uv_tolerance),
             workers=settings.envelope_debug_workers,
@@ -502,12 +503,25 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         return bundle, selected, run
 
 
+def _retired_uv_mode(mesh_settings) -> str:
+    """UNIFORM_UV_CUT_V1: исход `UV_MODE_RETIRED:UNIFORM`, если сцена хранит вырезанный режим UV (прогон уже шёл как Straight strips), иначе пусто;
+    исход назван в сохраняемой строке статуса, строкой консоли и уровнем отчёта WARNING - режим не меняется молча."""
+
+    from .envelope_request_policy import stored_uv_policy
+
+    retired = stored_uv_policy(mesh_settings)[1]
+    if retired:
+        mesh_settings.status += f" | {retired}"
+        print(f"[CFTUV][DecalMesh] {retired}: the scene stores the cut UV layout 'Uniform trim'; built as Straight strips (UNIFORM_UV_CUT_V1)", flush=True)
+    return retired
+
+
 def _note_both(face_build, bundle, run, mesh_settings) -> tuple:
     """BEVEL_FACES_BOTH_V2: копия граней бевела - домен сборки меша этого нажатия (номер патча за пакетом), до первых массивов; `(запись крыльев, исход отказа крыльев)`."""
 
     copy_patch = 1 + max((int(patch) for patch in bundle.patch_graph.nodes), default=-1)
     note_copy(copy_result(face_build.copy, copy_patch, bundle.source_revision), (result.domain_id for result in run.results))
-    return wings_press_record(face_build, copy_patch, getattr(mesh_settings, "uv_policy_id", ENVELOPE_UV_POLICY_DIRECT_STRIP))
+    return wings_press_record(face_build, copy_patch)
 
 
 def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str:

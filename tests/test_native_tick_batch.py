@@ -68,7 +68,7 @@ class _Handle:
         self.calls = 0
         self.batched = 0
 
-    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset, uv_context):
+    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset):
         self.calls += 1
         if self.declined:
             return None, self.declined
@@ -119,10 +119,10 @@ class _Module:
         self.opened.append(("single", wire))
         return self._handle_of(wire)
 
-    def tick_policy_decline_v1(self, uv_policy_id, topology_law, decal_offset, uv_context):
-        return "UNSUPPORTED:UV_CONTEXT" if uv_context else ""
+    def tick_policy_decline_v1(self, uv_policy_id, topology_law, decal_offset):
+        return "" if uv_policy_id == LAWS[0] else f"UNSUPPORTED:{uv_policy_id}"
 
-    def tick_batch_v1(self, entries, alpha_text, uv_policy_id, topology_law, decal_offset, uv_context, threads, cancel):
+    def tick_batch_v1(self, entries, alpha_text, uv_policy_id, topology_law, decal_offset, threads, cancel):
         self.calls.append((list(entries), alpha_text, threads))
         if self.raises is not None:
             raise self.raises
@@ -139,7 +139,7 @@ class _Module:
                 self.opened.append(("batch", entry))
             handle.batched += 1
             handle.calls -= 1  # a batch tick is not a single tick
-            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset, uv_context)
+            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset)
             kept = handle.declined if data is None else ""
             answers.append((handle if isinstance(entry, bytes) and not kept else None, data, reason, kept))
         return answers
@@ -187,7 +187,7 @@ def _frame(monkeypatch, module, *, threads="3"):
     monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
     monkeypatch.setenv(shim.TICK_THREADS_ENV, threads)
     return SimpleNamespace(
-        lean=True, controller=EnvelopeDebugSessionController(), alpha_text="0.25", uv_policy_id=LAWS[0], uv_context=None,
+        lean=True, controller=EnvelopeDebugSessionController(), alpha_text="0.25", uv_policy_id=LAWS[0],
         decal_offset="", topology_law=LAWS[1], backend="NATIVE", skeleton_backend=None, embedding_backend=None,
         density_backend=None, profile=_Profile(), revision="rev-1", request_id="request", cancel=None, tick_frame={}, served={},
         skipped=frozenset(), scan_records={},
@@ -333,29 +333,29 @@ def test_an_extension_without_the_batch_ticks_the_frame_one_domain_at_a_time(mon
 
 
 def test_a_policy_the_tick_does_not_port_opens_nothing_and_keeps_nothing(monkeypatch):
-    """M4: the Uniform trim context (and any policy off the wire) is a decline of the run, asked before any handle is opened."""
+    """M4: a policy off the wire is a decline of the run, asked before any handle is opened."""
 
     from cftuv import envelope_production_export as export
 
     handles, ready = _domains()
     module = _Module(handles)
     run = _frame(monkeypatch, module)
-    run.uv_context = object()
+    run.uv_policy_id = "UV_ANOTHER_LAW_V1"
     done, _ = export._dispatch(run, ready, [], None)
     assert not module.calls and not module.opened and all(handle.calls == 0 for handle in handles.values())
     assert all(done[domain].detail == "reference" for domain in ("d1", "d2", "d3", "d4"))
     assert run.profile.counters == {
-        "TICK_DOMAIN_DECLINED_UNSUPPORTED_UV_CONTEXT": 2,
+        "TICK_DOMAIN_DECLINED_UNSUPPORTED_UV_ANOTHER_LAW_V1": 2,
         "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
     }
     assert ready[0].prepared.tick.declined == "" and ready[0].prepared.wire == b"w1"  # not kept: the domain is still the tick's
-    run.uv_context, run.profile = None, _Profile()
+    run.uv_policy_id, run.profile = LAWS[0], _Profile()
     done, _ = export._dispatch(run, ready, [], None)
     assert module.calls[0][0] == [b"w1", b"w2"] and done["d1"].detail == "native"
     # the single tick asks the policy before it opens too
     side = shim.DomainTickV1(b"w1")
-    assert side.tick(1, "d1", "0.25", uv_policy_id=LAWS[0], topology_law=LAWS[1], uv_context=object()) == (None, "UNSUPPORTED:UV_CONTEXT")
+    assert side.tick(1, "d1", "0.25", uv_policy_id="UV_ANOTHER_LAW_V1", topology_law=LAWS[1]) == (None, "UNSUPPORTED:UV_ANOTHER_LAW_V1")
     assert side.handle is None and side.declined == "" and module.opened == [("batch", b"w1"), ("batch", b"w2")]
 
 
@@ -524,7 +524,7 @@ def test_an_answer_of_the_batch_that_does_not_parse_fails_the_whole_call(monkeyp
     for row in (("too", "short"), (None, None, 5, ""), (None, "not bytes", "", ""), 7):
         handles, ready = _domains()
         module = _Module(handles)
-        module.tick_batch_v1 = lambda entries, *args, _row=row: [_row] * len(entries)
+        module.tick_batch_v1 = lambda entries, *args, _row=row, **kwargs: [_row] * len(entries)
         run = _frame(monkeypatch, module)
         done, _ = export._dispatch(run, ready, [], None)
         assert done["d1"].detail == "native" and ready[0].prepared.tick.declined == ""
@@ -599,7 +599,7 @@ def test_a_real_frame_answers_the_same_at_one_and_many_threads_from_a_wire_and_a
 
     def drag(threads, entries=None):
         entries = entries or [native.tick_domain_open_v1(wire) for wire in wires]
-        return [_plain(native.tick_batch_v1(entries, alpha, *LAWS, offset, False, threads)) for alpha, offset in frames]
+        return [_plain(native.tick_batch_v1(entries, alpha, *LAWS, offset, threads)) for alpha, offset in frames]
 
     serial = drag(1)
     assert drag(4) == serial and drag(12) == serial
@@ -608,18 +608,18 @@ def test_a_real_frame_answers_the_same_at_one_and_many_threads_from_a_wire_and_a
     for alpha, offset in frames:
         row = []
         for handle in handles:
-            data, reason = handle.tick(alpha, *LAWS, offset, False)
+            data, reason = handle.tick(alpha, *LAWS, offset)
             row.append((data, reason, handle.declined if data is None else ""))
         single.append(row)
     assert serial == single
     assert serial[0][-1][1].startswith("INPUT:PREPARED_WIRE_") and serial[0][-1][2] == serial[0][-1][1]
     # L1 + M4: the wires opened by the batch answer as opened handles; a handle comes back only while the domain is the tick's
-    from_wires = native.tick_batch_v1(list(wires), "0.25", *LAWS, "", False, 4)
+    from_wires = native.tick_batch_v1(list(wires), "0.25", *LAWS, "", 4)
     assert _plain(from_wires) == serial[0] and all((opened is None) == bool(kept) for opened, _data, _reason, kept in from_wires)
     with pytest.raises(ValueError):
-        native.tick_batch_v1(handles, "0.25", *LAWS, "", False, 0)
+        native.tick_batch_v1(handles, "0.25", *LAWS, "", 0)
     with pytest.raises(TypeError):
-        native.tick_batch_v1([object()], "0.25", *LAWS, "", False, 1)
+        native.tick_batch_v1([object()], "0.25", *LAWS, "", 1)
 
 
 def test_a_real_cancel_flag_stops_the_batch_and_touches_no_handle():
@@ -632,12 +632,13 @@ def test_a_real_cancel_flag_stops_the_batch_and_touches_no_handle():
     order.set()
     assert flag.is_set()
     handles = [native.tick_domain_open_v1(_wire()) for _ in range(3)]
-    answers = native.tick_batch_v1([*handles, _wire()], "0.25", *LAWS, "", False, 4, flag)
+    answers = native.tick_batch_v1([*handles, _wire()], "0.25", *LAWS, "", 4, flag)
     assert answers == [(None, None, "RUN:CANCELLED", "")] * 4
     assert all(handle.stats() == (0, 0, 0) and handle.declined == "" for handle in handles)
-    assert native.tick_policy_decline_v1(*LAWS, "", True) == "UNSUPPORTED:UV_CONTEXT"
-    assert native.tick_policy_decline_v1("UV_UNIFORM_TRIM_FAN_V1", LAWS[1]) == "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1"
+    assert native.tick_policy_decline_v1("UV_ANOTHER_LAW_V1", LAWS[1]) == "UNSUPPORTED:UV_ANOTHER_LAW_V1"
     assert native.tick_policy_decline_v1(*LAWS) == ""
+    with pytest.raises(TypeError):  # UNIFORM_UV_CUT_V1: the run has no UV context any more
+        native.tick_policy_decline_v1(*LAWS, "", True)
 
 
 def test_a_real_batch_that_raises_after_ticking_leaves_the_host_consistent(monkeypatch):
@@ -655,8 +656,8 @@ def test_a_real_batch_that_raises_after_ticking_leaves_the_host_consistent(monke
         tick_policy_decline_v1 = staticmethod(native.tick_policy_decline_v1)
 
         @staticmethod
-        def tick_batch_v1(*args):
-            native.tick_batch_v1(*args)
+        def tick_batch_v1(*args, **kwargs):
+            native.tick_batch_v1(*args, **kwargs)
             raise MemoryError("after the batch")
 
     ready = [_item(f"d{index}", _lazy(_wire())) for index in range(1, 5)]

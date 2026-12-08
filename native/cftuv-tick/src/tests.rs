@@ -94,7 +94,7 @@ fn the_view_flag_follows_the_outcome_as_the_python_encoder_writes_it() {
 
 #[test]
 fn a_decline_names_its_kind() {
-    assert_eq!(Decline::Unsupported("UV_UNIFORM_TRIM_FAN_V1".into()).reason(), "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1");
+    assert_eq!(Decline::Unsupported("ENVELOPE_DEBUG_NO_UV_V1".into()).reason(), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
 }
 
 #[test]

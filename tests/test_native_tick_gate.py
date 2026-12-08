@@ -150,7 +150,7 @@ def test_another_outcome_fails_and_a_resource_refusal_only_with_leave(tmp_path):
 
 
 def test_a_native_side_whose_tick_declined_every_width_fails(tmp_path, capsys):
-    reason = "DECLINED:UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1"
+    reason = "DECLINED:UNSUPPORTED:UV_ANOTHER_LAW_V1"
     a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend=reason), _width("x1.005", backend=reason)], mode="native")
 
     assert gate.compare([a, b]) == 1

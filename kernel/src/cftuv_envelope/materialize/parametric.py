@@ -82,7 +82,6 @@ PARAM_CONTOURS_UNAVAILABLE = "PARAM_CONTOURS_UNAVAILABLE"
 PARAM_WINDOW_NOT_CERTIFIED = "PARAM_WINDOW_NOT_CERTIFIED"
 PARAM_LIFT_UNSUPPORTED = "PARAM_LIFT_UNSUPPORTED"
 PARAM_FACT_UNRESOLVED = "PARAM_FACT_UNRESOLVED"
-PARAM_UV_SOURCE_LOCUS_CLIPPED_NONAFFINE = "PARAM_UV_SOURCE_LOCUS_CLIPPED_NONAFFINE"
 
 MARKERS = (
     PARAM_DEVELOPABLE_OFFSET,
@@ -98,7 +97,6 @@ MARKERS = (
     PARAM_WINDOW_NOT_CERTIFIED,
     PARAM_LIFT_UNSUPPORTED,
     PARAM_FACT_UNRESOLVED,
-    PARAM_UV_SOURCE_LOCUS_CLIPPED_NONAFFINE,
 )
 
 _ZERO = SqrtSumV1.zero()
@@ -836,13 +834,11 @@ class ParametricInputsV1:
     lifted_names: dict
     uv_numerators: dict | None = None
     uv_forms: dict | None = None
-    #: Числители UV вершин источника - станции цепи, а не карта положения (`uv_straighten`): сдвинутая резкой вершина `src:` не двигает их фазу.
-    uv_anchored: bool = False
     #: Допуск глубины хорды запроса (CHORD_BUDGET_FROM_OFFSET_V1): боковые резки режут под ним; `None` - опорный.
     chord: Fraction | None = None
 
 
-def capture_inputs(stage, points, facts, scalars, cut, lifted_names, *, uv_numerators=None, uv_forms=None, uv_anchored=False) -> ParametricInputsV1:
+def capture_inputs(stage, points, facts, scalars, cut, lifted_names, *, uv_numerators=None, uv_forms=None) -> ParametricInputsV1:
     """`ParametricInputsV1` из объектов сборки (`domain._assemble`): ссылки, ничего не считается.
 
     `stage` - `(подъём, слитые грани, контуры до резки, многоугольники до резки, раскладка, таблица станций, перекладины)`; `points`, `facts` - `(до резки, после)`;
@@ -873,7 +869,6 @@ def capture_inputs(stage, points, facts, scalars, cut, lifted_names, *, uv_numer
         lifted_names=lifted_names,
         uv_numerators=uv_numerators,
         uv_forms=uv_forms,
-        uv_anchored=uv_anchored,
         chord=rest[0] if rest else None,
     )
 
@@ -906,8 +901,6 @@ def certificate_of(inputs: ParametricInputsV1, batch, interval, request: Paramet
 
 
 def _certificate(inputs, batch, interval, request, prepared, coverage, developable: bool = False, source: _SlopeSource | None = None) -> ParametricCertificateV1:
-    if _uniform_source_clip_nonaffine(inputs):
-        raise ParametricRefusal(PARAM_UV_SOURCE_LOCUS_CLIPPED_NONAFFINE)
     source = _SlopeSource(None) if source is None else source
     budget = unlimited_reference_budget(stage="PARAMETRIC", domain_id="")
     # Точки до резки: наклоны покрытия по ключу вершины (`key_slopes_of`, MATERIALIZE_CERTIFICATE_NATIVE_V1); факты до резки: формулы граней (из памяти наклонов, PARAMETRIC_SLOPE_MEMO_V1).
@@ -917,15 +910,6 @@ def _certificate(inputs, batch, interval, request, prepared, coverage, developab
     # port does not carry are the oracle `_certificate_tail` by name; the native road keeps `source` as the oracle's positions loop does (CERTIFICATE_FLAT_NATIVE_V1,
     # CERTIFICATE_SURFACE_MEMO_V1)
     return backend.certificate_core_compute(_certificate_tail, inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable)
-
-
-def _uniform_source_clip_nonaffine(inputs):
-    """Сдвинутый src и новые узлы хорды могут дать 1/alpha; точный пересчёт ширины остаётся владельцем."""
-
-    if inputs.uv_numerators is None or inputs.uv_anchored or inputs.cut is None or not inputs.cut.points:
-        return False
-    return any(key.startswith("src:") and pair[1].is_zero and inputs.points_before.get(key) != inputs.points_after.get(key)
-               for (_region, key), pair in inputs.facts_before.items())
 
 
 def _certificate_tail(inputs, batch, interval, request, key_slope, fact_slope, fact_floats, source, developable: bool) -> ParametricCertificateV1:
@@ -1051,13 +1035,29 @@ def _certificate_tail(inputs, batch, interval, request, key_slope, fact_slope, f
 def _uniform_loop_slopes(inputs, batch, key_slope, fact_slope, clip_points, clip_facts):
     if inputs.uv_forms is None:
         return None
-    from .uv_uniform import UniformUvRefusal, uniform_uv_slopes
-
     slots = tuple(dict.fromkeys((int(face.semantic_region_id.value.split(":")[1]), fact.vert_key.value) for face in batch.faces for fact in face.uv_facts))
-    try:
-        return uniform_uv_slopes(slots, inputs.uv_forms, key_slope, fact_slope, clip_points, clip_facts)
-    except UniformUvRefusal as refusal:
-        raise ParametricRefusal(PARAM_FACT_UNRESOLVED, str(refusal)) from refusal
+    return uniform_uv_slopes(slots, inputs.uv_forms, key_slope, fact_slope, clip_points, clip_facts)
+
+
+def uniform_uv_slopes(slots, forms, key_slope, fact_slope, clip_points, clip_facts):
+    """UV-наклоны ПОСЛЕ физической резки по формам числителя `K + Tx*x + Ty*y + B*r` (`uv_straighten`): новая форма никогда не перезаписывается старыми
+    clip s-наклонами. Отказ - `PARAM_FACT_UNRESOLVED` с именем причины (`UV_UNIFORM_SLOPE_*`, имена закреплены портом сертификата)."""
+
+    physical = {**fact_slope, **clip_facts}
+    result = {}
+    for slot in slots:
+        label = f"region:{slot[0]}/{slot[1]}"
+        if slot not in forms:
+            raise ParametricRefusal(PARAM_FACT_UNRESOLVED, f"UV_UNIFORM_SLOPE_FORM_MISSING: {label}")
+        if slot not in physical:
+            raise ParametricRefusal(PARAM_FACT_UNRESOLVED, f"UV_UNIFORM_PHYSICAL_SLOPE_MISSING: {label}")
+        x1, y1 = clip_points.get(slot[1], key_slope.get(slot[1])) or _ZERO_PAIR
+        r1 = physical[slot][1]
+        values = tuple(tx*x1 + ty*y1 + b*r1 for _k, tx, ty, b in forms[slot])
+        if not values or any(value != values[0] for value in values[1:]):
+            raise ParametricRefusal(PARAM_FACT_UNRESOLVED, f"UV_UNIFORM_SLOPE_OWNER_CONFLICT: {label}")
+        result[slot] = values[0], r1
+    return result
 
 
 def _moving_surface_facts(inputs, vertices, point_slope, plane, triangles, developable: bool):

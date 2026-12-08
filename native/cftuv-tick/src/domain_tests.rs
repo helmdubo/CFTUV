@@ -97,7 +97,7 @@ fn domain() -> PreparedDomainV1 {
 }
 
 fn policy() -> TickPolicy {
-    TickPolicy { uv_policy_id: UV_DIRECT_STRIP.into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: String::new(), uv_context: false }
+    TickPolicy { uv_policy_id: UV_DIRECT_STRIP.into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: String::new() }
 }
 
 fn declined(value: PreparedDomainV1) -> String {
@@ -239,12 +239,10 @@ fn a_face_without_a_support_line_is_declined_as_a_fact_of_the_partition() {
 fn a_policy_off_the_wire_is_declined_by_its_name_before_any_work() {
     let prepared = PreparedDomain::checked(domain()).unwrap();
     let mut memo = DomainMemo::new();
-    let uniform = TickPolicy { uv_policy_id: "UV_UNIFORM_TRIM_FAN_V1".into(), ..policy() };
-    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &uniform).unwrap_err().reason(), "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1");
+    let other = TickPolicy { uv_policy_id: "UV_ANOTHER_LAW_V1".into(), ..policy() };
+    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &other).unwrap_err().reason(), "UNSUPPORTED:UV_ANOTHER_LAW_V1");
     let debug = TickPolicy { uv_policy_id: "ENVELOPE_DEBUG_NO_UV_V1".into(), ..policy() };
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &debug).unwrap_err().reason(), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
-    let context = TickPolicy { uv_context: true, ..policy() };
-    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &context).unwrap_err().reason(), "UNSUPPORTED:UV_CONTEXT");
     // an offset the tick does not read is a decline of the run: that call only, before any work
     let offset = TickPolicy { decal_offset: "two cm".into(), ..policy() };
     let decline = tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err();

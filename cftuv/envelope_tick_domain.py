@@ -7,8 +7,8 @@ TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в т
 
 ОТКАЗ ЛИПКИЙ. Отказ тика (`DECLINED:<вид>:<причина>`) отдаёт эталону ВЕСЬ домен, и тиковая сторона домена (`DomainTickV1`) его помнит: следующие
 ширины того же домена считает эталон без захода в Rust. Отказ после ширины, на которую тик ответил, - ОДНОСТОРОННИЙ переход домена к эталону
-(`AT_WIDTH:<причина>`, его называет расширение); обратного перехода нет. Закон прогона, которого тик не переносит (`UV_UNIFORM_TRIM_FAN_V1`,
-отладочный без UV, контекст UV), и ширина либо смещение, которые тик не читает (`RUN:`), отказываются на этом вызове по имени и не запоминаются:
+(`AT_WIDTH:<причина>`, его называет расширение); обратного перехода нет. Закон прогона, которого тик не переносит (отладочный без UV,
+`UNSUPPORTED:<политика>`), и ширина либо смещение, которые тик не читает (`RUN:`), отказываются на этом вызове по имени и не запоминаются:
 они свойство прогона, а не домена. Провода нет либо нет расширения, паника либо исключение расширения (`TICK_DOMAIN_PANIC`, `TICK_DOMAIN_RAISED`;
 `KeyboardInterrupt` и `SystemExit` идут дальше), ответ, который не читается, - тоже названные липкие отказы.
 
@@ -119,8 +119,8 @@ def _count(profile, name: str, value: int = 1) -> None:
         profile.add_counter(name, value)
 
 
-def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, uv_context: bool, profile=None) -> str:
-    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:UV_CONTEXT`), ДО открытия любой ручки (THREAD-1a2, M4);
+def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, profile=None) -> str:
+    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`), ДО открытия любой ручки (THREAD-1a2, M4);
     пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после открытия); вопрос,
     который поднял исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 
@@ -129,7 +129,7 @@ def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, uv_c
     if check is None:
         return ""
     try:
-        return check(uv_policy_id, topology_law, decal_offset or "", bool(uv_context))
+        return check(uv_policy_id, topology_law, decal_offset or "")
     except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
         _count(profile, COUNTER_POLICY_RAISED)
         return ""
@@ -218,19 +218,18 @@ class DomainTickV1:
             if self.handle is None and not self.declined:
                 self.handle = handle
 
-    def tick(self, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str, decal_offset: str = "", uv_context=None,
-             profile=None):
+    def tick(self, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str, decal_offset: str = "", profile=None):
         """`(lean-результат нативного тика, "")` либо `(None, причина)` - тогда домен считает эталон."""
 
         if not self.declined and self.handle is None and self.wire is not None:
-            refused = policy_decline(uv_policy_id, topology_law, decal_offset, uv_context is not None, profile)
+            refused = policy_decline(uv_policy_id, topology_law, decal_offset, profile)
             if refused:
                 return None, refused  # M4: закон прогона отказан до открытия - ручка не открывается, отказ не запоминается
         handle = self._open()
         if handle is None:
             return None, self.declined
         try:
-            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset or "", uv_context is not None)
+            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset or "")
             declined = handle.declined if data is None else ""
         except _PROPAGATED:
             raise
@@ -280,13 +279,12 @@ class DomainTickV1:
 
 
 def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
-           decal_offset: str = "", uv_context=None, profile=None) -> tuple:
+           decal_offset: str = "", profile=None) -> tuple:
     """Lean-тик домена: `(ответ нативного тика, NATIVE)` либо `(ответ эталона reference(), DECLINED:<причина>)`; один счётчик на тик - в `profile`."""
 
     kept = bool(holder.declined)
     result, reason = holder.tick(
-        patch_id, domain_id, alpha_text, uv_policy_id=uv_policy_id, topology_law=topology_law, decal_offset=decal_offset, uv_context=uv_context,
-        profile=profile,
+        patch_id, domain_id, alpha_text, uv_policy_id=uv_policy_id, topology_law=topology_law, decal_offset=decal_offset, profile=profile,
     )
     if profile is not None:
         profile.add_counter(COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason), 1)
@@ -356,7 +354,7 @@ def parent_tick(run, item, reference):
         return reference()
     result = ticked(
         side, reference, item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
-        decal_offset=run.decal_offset, uv_context=run.uv_context, profile=run.profile,
+        decal_offset=run.decal_offset, profile=run.profile,
     )[0]
     _release_wire(item.prepared, side)
     return result
@@ -463,7 +461,7 @@ def tick_frame(run, ready) -> list:
             _decided(run, item, side, None, side.declined, False)
             continue
         if refused is None:
-            refused = policy_decline(run.uv_policy_id, run.topology_law, run.decal_offset, run.uv_context is not None, run.profile)
+            refused = policy_decline(run.uv_policy_id, run.topology_law, run.decal_offset, run.profile)
         if refused:  # the run's policy: a decline of the run, nothing opened, nothing kept
             _decided(run, item, side, None, refused, False)
             continue
@@ -531,9 +529,10 @@ def _batch_answers(module, run, batch, threads):
 
     token = _linked_token(module, run)
     try:
+        # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный `uv_context` перед ними)
         answers = module.tick_batch_v1(
-            [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "",
-            run.uv_context is not None, threads, token,
+            [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "", threads=threads,
+            cancel=token,
         )
         rows = [_answer_of(row) for row in answers]
         return rows if len(rows) == len(batch) else None
@@ -578,7 +577,7 @@ def _single_ticks(run, batch) -> None:
         _count(run.profile, COUNTER_BATCH_SINGLE)
         result, reason = side.tick(
             item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
-            decal_offset=run.decal_offset, uv_context=run.uv_context, profile=run.profile,
+            decal_offset=run.decal_offset, profile=run.profile,
         )
         _decided(run, item, side, result, reason, False)
 

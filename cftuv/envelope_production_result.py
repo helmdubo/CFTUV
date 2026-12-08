@@ -162,7 +162,6 @@ class ProductionInputV1:
     key: str = ""
     #: `WIDTH_REFRESH_LEAN_V1`: воркер не пакует батч, а присылает вид домена (`lean_result`). Не для `carried`; с `relabel` домен переносится до вида (CONTENT_LEAN_RELABEL_V1).
     lean: bool = False
-    uv_context: object | None = field(default=None, kw_only=True)
     decal_offset: str = field(default="", kw_only=True)  # CHORD_BUDGET_FROM_OFFSET_V1: `decal_offset_text` прогона, пусто - опорное
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +175,6 @@ class ColdProductionInputV1:
     uv_policy_id: str = PRODUCTION_UV_POLICY
     topology_law: str = PRODUCTION_TOPOLOGY_LAW
     snapshot_byte_check: object | None = None  # `SnapshotByteCheckPlanV1` нажатия (`None` - проверка байтов на каждом домене); воркер кладёт его в экспорт топологии задачи
-    uv_context: object | None = field(default=None, kw_only=True)
     decal_offset: str = field(default="", kw_only=True)  # CHORD_BUDGET_FROM_OFFSET_V1, как у `ProductionInputV1`
 
 #: Поля результата, которых у ОТЛОЖЕННОГО результата нет в `__dict__` до первого чтения: они лежат в `heavy` (`batch` и нормали

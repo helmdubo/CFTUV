@@ -26,7 +26,7 @@ pub fn uv_coordinate(value: &SqrtSum, inverse_alpha: &Rat) -> Option<f64> {
     found.is_finite().then_some(found)
 }
 
-/// UV_UNIFORM_TRIM_FAN_V1: derivative of K + Tx*x + Ty*y + B*r after physical clip slopes have been overlaid.
+/// The UV forms of UV_DIRECT_STRIP_V1 (`uv_straighten`): derivative of K + Tx*x + Ty*y + B*r after physical clip slopes have been overlaid.
 pub fn uniform_numerator_slope(form: &[SqrtSum; 4], point: &(SqrtSum, SqrtSum), transverse: &SqrtSum, products: &mut ProductMemo) -> SqrtSum {
     form[1].mul(&point.0, products).add(&form[2].mul(&point.1, products)).add(&form[3].mul(transverse, products))
 }

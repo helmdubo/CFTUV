@@ -5,7 +5,7 @@
 //! STICKY. A wire that does not open, a panic of the tick (`INTERNAL:TICK_DOMAIN_PANIC`) and every decline of `tick_domain` that
 //! `Decline::sticky` names are kept on the handle: every later tick answers the same name without work, so a domain declined once stays on the
 //! reference for the whole drag. A decline after the domain was answered is `AT_WIDTH:<reason>`, the one-way transition to the reference. A law or
-//! an input of the run (`UV_UNIFORM_TRIM_FAN_V1`, an unreadable width or offset: `UNSUPPORTED:` of the policy, `RUN:`) is declined per call
+//! an input of the run (`ENVELOPE_DEBUG_NO_UV_V1`, an unreadable width or offset: `UNSUPPORTED:` of the policy, `RUN:`) is declined per call
 //! and not kept: it depends on the run, not on the domain.
 
 use std::any::Any;
@@ -127,7 +127,7 @@ impl TickDomain {
     }
 
     /// One tick: `(TICK_BUFFERS_V1 bytes, "")` or `(None, decline)`.
-    #[pyo3(signature = (alpha_text, uv_policy_id, topology_law, decal_offset = "", uv_context = false))]
+    #[pyo3(signature = (alpha_text, uv_policy_id, topology_law, decal_offset = ""))]
     fn tick<'py>(
         &self,
         py: Python<'py>,
@@ -135,13 +135,11 @@ impl TickDomain {
         uv_policy_id: &str,
         topology_law: &str,
         decal_offset: &str,
-        uv_context: bool,
     ) -> (Option<Bound<'py, PyBytes>>, String) {
         let policy = TickPolicy {
             uv_policy_id: uv_policy_id.to_owned(),
             topology_law: topology_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
-            uv_context,
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {

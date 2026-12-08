@@ -21,7 +21,8 @@ from cftuv.envelope_request_policy import (  # noqa: E402
     ENVELOPE_UV_POLICIES,
     ENVELOPE_UV_POLICY_DEBUG_NO_UV,
     ENVELOPE_UV_POLICY_DIRECT_STRIP,
-    ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN,
+    RETIRED_UV_POLICY_UNIFORM_TRIM_FAN,
+    UV_MODE_RETIRED_UNIFORM,
     build_envelope_request_contract,
     envelope_angular_policy,
     envelope_decal_request_id_value,
@@ -29,6 +30,7 @@ from cftuv.envelope_request_policy import (  # noqa: E402
     envelope_request_policy_signature,
     envelope_silhouette_uv_slide,
     envelope_stretch_budget,
+    stored_uv_policy,
 )
 
 
@@ -52,7 +54,7 @@ def test_the_host_registry_names_exactly_the_laws_the_kernel_can_materialize():
     from cftuv_envelope.materialize.uv_law import SUPPORTED_UV_POLICIES
 
     product_ids = {item[0] for item in ENVELOPE_PRODUCT_UV_POLICY_ITEMS}
-    assert product_ids == {ENVELOPE_UV_POLICY_DIRECT_STRIP, ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN}
+    assert product_ids == {ENVELOPE_UV_POLICY_DIRECT_STRIP}  # UNIFORM_UV_CUT_V1
     assert set(ENVELOPE_UV_POLICIES) == product_ids | {ENVELOPE_UV_POLICY_DEBUG_NO_UV}
     assert {item.value for item in SUPPORTED_UV_POLICIES} == product_ids
     assert ENVELOPE_UV_POLICY_DEBUG_NO_UV not in {
@@ -60,8 +62,8 @@ def test_the_host_registry_names_exactly_the_laws_the_kernel_can_materialize():
     }
 
 
-@pytest.mark.parametrize("uv_policy_id", (ENVELOPE_UV_POLICY_DIRECT_STRIP, ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN))
-def test_the_debug_request_keeps_its_policy_and_the_product_one_is_selectable(uv_policy_id):
+def test_the_debug_request_keeps_its_policy_and_the_product_one_is_selectable():
+    uv_policy_id = ENVELOPE_UV_POLICY_DIRECT_STRIP
     assert _request().uv_policy_id.value == "ENVELOPE_DEBUG_NO_UV_V1"
     chosen = _request(uv_policy_id=uv_policy_id)
     assert chosen.uv_policy_id.value == uv_policy_id
@@ -76,6 +78,33 @@ def test_the_debug_request_keeps_its_policy_and_the_product_one_is_selectable(uv
 def test_an_unknown_uv_policy_is_an_error_and_not_a_silent_substitution():
     with pytest.raises(ValueError, match="unknown UV policy"):
         _request(uv_policy_id="SOMETHING_ELSE")
+    # UNIFORM_UV_CUT_V1: the cut law is not a request law any more; only a stored scene setting is mapped (`stored_uv_policy`), by name
+    with pytest.raises(ValueError, match="unknown UV policy"):
+        _request(uv_policy_id=RETIRED_UV_POLICY_UNIFORM_TRIM_FAN)
+
+
+class _StoredSettings(SimpleNamespace):
+    """Blender's settings group: the enum reads the stored number of a removed item as '', `get` returns the raw stored number."""
+
+    def get(self, name, default=None):
+        return self.raw.get(name, default)
+
+
+@pytest.mark.parametrize(("settings", "expected"), (
+    (SimpleNamespace(), (ENVELOPE_UV_POLICY_DIRECT_STRIP, "")),
+    (SimpleNamespace(uv_policy_id=ENVELOPE_UV_POLICY_DIRECT_STRIP), (ENVELOPE_UV_POLICY_DIRECT_STRIP, "")),
+    (_StoredSettings(uv_policy_id=ENVELOPE_UV_POLICY_DIRECT_STRIP, raw={}), (ENVELOPE_UV_POLICY_DIRECT_STRIP, "")),
+    (_StoredSettings(uv_policy_id="", raw={"uv_policy_id": 1}), (ENVELOPE_UV_POLICY_DIRECT_STRIP, UV_MODE_RETIRED_UNIFORM)),
+    (SimpleNamespace(uv_policy_id=RETIRED_UV_POLICY_UNIFORM_TRIM_FAN), (ENVELOPE_UV_POLICY_DIRECT_STRIP, UV_MODE_RETIRED_UNIFORM)),
+    (_StoredSettings(uv_policy_id="", raw={"uv_policy_id": 7}), ("", "")),
+    (SimpleNamespace(uv_policy_id="SOMETHING_ELSE"), ("SOMETHING_ELSE", "")),
+), ids=("old-scene", "direct", "direct-stored", "retired-stored-number", "retired-name", "unknown-number", "unknown-name"))
+def test_a_stored_uniform_scene_reads_as_direct_with_the_named_outcome_and_nothing_else_is_substituted(settings, expected):
+    """UNIFORM_UV_CUT_V1: the stored number of the cut item (1) or its name is Straight strips with `UV_MODE_RETIRED:UNIFORM`;
+    any other unknown value stays as it is, so the request names it (`unknown UV policy`) instead of a silent substitution."""
+
+    assert stored_uv_policy(settings) == expected
+    assert UV_MODE_RETIRED_UNIFORM == "UV_MODE_RETIRED:UNIFORM"
 
 
 def _production_operator_tree():
@@ -96,12 +125,12 @@ def test_the_product_uv_choice_defaults_to_direct_and_only_changes_the_next_buil
     })
 
     assert definition["default"] == PRODUCTION_UV_POLICY == ENVELOPE_UV_POLICY_DIRECT_STRIP
-    assert [item[0] for item in definition["items"]] == [ENVELOPE_UV_POLICY_DIRECT_STRIP, ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN]
+    assert [item[0] for item in definition["items"]] == [ENVELOPE_UV_POLICY_DIRECT_STRIP]  # UNIFORM_UV_CUT_V1
     assert "update" not in definition  # Смена выбора не переписывает уже построенный меш или запись живой ширины.
     assert "next Build Decal Mesh" in definition["description"]
 
 
-@pytest.mark.parametrize("saved_policy", (None, ENVELOPE_UV_POLICY_DIRECT_STRIP, ENVELOPE_UV_POLICY_UNIFORM_TRIM_FAN), ids=("old-scene", "direct", "uniform-trim"))
+@pytest.mark.parametrize("saved_policy", (None, ENVELOPE_UV_POLICY_DIRECT_STRIP, RETIRED_UV_POLICY_UNIFORM_TRIM_FAN), ids=("old-scene", "direct", "retired-uniform-trim"))
 def test_the_button_explicitly_orders_the_selected_uv_law_and_old_settings_keep_direct(monkeypatch, saved_policy):
     from cftuv import envelope_production_export
 
@@ -145,8 +174,41 @@ def test_the_button_explicitly_orders_the_selected_uv_law_and_old_settings_keep_
     )
 
     assert result == {"CANCELLED"} and mesh_settings.status == "Decal mesh failed: RuntimeError"
-    assert captured["uv_policy_id"] == (ENVELOPE_UV_POLICY_DIRECT_STRIP if saved_policy is None else saved_policy)
+    # UNIFORM_UV_CUT_V1: a scene that stores the cut Uniform trim is ordered as Straight strips
+    assert captured["uv_policy_id"] == (ENVELOPE_UV_POLICY_DIRECT_STRIP if saved_policy in (None, RETIRED_UV_POLICY_UNIFORM_TRIM_FAN) else saved_policy)
     assert captured["kernel_backend"] == "PYTHON" and captured["defer_byte_check"] is True
+
+
+@pytest.mark.parametrize("stored", ("name", "number", "direct"))
+def test_a_retired_uniform_scene_is_named_in_the_status_the_console_and_the_report_level(capsys, stored):
+    """UNIFORM_UV_CUT_V1, rule 4: the built mesh of a scene that stores the cut Uniform trim names `UV_MODE_RETIRED:UNIFORM` in the saved
+    status line and the console, and the button reports WARNING; a DIRECT scene gets neither."""
+
+    tree = _production_operator_tree()
+    helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_retired_uv_mode")
+    namespace = {"__package__": "cftuv"}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), "retired_uv_mode", "exec"), namespace)
+    if stored == "name":
+        mesh_settings = SimpleNamespace(uv_policy_id=RETIRED_UV_POLICY_UNIFORM_TRIM_FAN, status="Decal mesh: 3 faces")
+    elif stored == "number":
+        mesh_settings = _StoredSettings(uv_policy_id="", raw={"uv_policy_id": 1}, status="Decal mesh: 3 faces")
+    else:
+        mesh_settings = SimpleNamespace(uv_policy_id=ENVELOPE_UV_POLICY_DIRECT_STRIP, status="Decal mesh: 3 faces")
+
+    retired = namespace["_retired_uv_mode"](mesh_settings)
+
+    console = capsys.readouterr().out
+    if stored == "direct":
+        assert retired == "" and mesh_settings.status == "Decal mesh: 3 faces" and console == ""
+    else:
+        assert retired == UV_MODE_RETIRED_UNIFORM
+        assert mesh_settings.status == f"Decal mesh: 3 faces | {UV_MODE_RETIRED_UNIFORM}"
+        assert UV_MODE_RETIRED_UNIFORM in console and "UNIFORM_UV_CUT_V1" in console
+    # the button calls it after the status line is final and raises the report level by its answer
+    build = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_build_and_write")
+    source = ast.unparse(build)
+    assert source.count("retired = _retired_uv_mode(mesh_settings)") == 1
+    assert "'WARNING' if unresolved or retired else" in source
 
 
 # --------------------------------------------------------------------------

@@ -208,7 +208,7 @@ pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, th
 /// appears twice is ticked twice, in order, on one thread. `cancel` (a `TickCancelV1`) stops the entries that have not started. `threads`
 /// outside `1..=256` and a pool that does not start are a `ValueError` of the call (nothing was ticked); an entry of another type is a `TypeError`.
 #[pyfunction]
-#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, decal_offset = "", uv_context = false, threads = 1, cancel = None))]
+#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, decal_offset = "", threads = 1, cancel = None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_batch_v1<'py>(
     py: Python<'py>,
@@ -217,7 +217,6 @@ pub fn tick_batch_v1<'py>(
     uv_policy_id: &str,
     topology_law: &str,
     decal_offset: &str,
-    uv_context: bool,
     threads: usize,
     cancel: Option<Bound<'py, TickCancelV1>>,
 ) -> PyResult<Vec<(Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyBytes>>, String, String)>> {
@@ -225,7 +224,6 @@ pub fn tick_batch_v1<'py>(
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
-        uv_context,
     };
     let mut slots = Vec::with_capacity(entries.len());
     for entry in &entries {
@@ -248,16 +246,15 @@ pub fn tick_batch_v1<'py>(
         .collect()
 }
 
-/// The decline of a run's policy the tick does not port (`UNSUPPORTED:<policy>`, `UNSUPPORTED:UV_CONTEXT`), `""` when the tick reads it: the
+/// The decline of a run's policy the tick does not port (`UNSUPPORTED:<policy>`), `""` when the tick reads it: the
 /// same decline every handle answers, asked ONCE before the host opens anything (M4). A decline of the run, never kept.
 #[pyfunction]
-#[pyo3(signature = (uv_policy_id, topology_law, decal_offset = "", uv_context = false))]
-pub fn tick_policy_decline_v1(uv_policy_id: &str, topology_law: &str, decal_offset: &str, uv_context: bool) -> String {
+#[pyo3(signature = (uv_policy_id, topology_law, decal_offset = ""))]
+pub fn tick_policy_decline_v1(uv_policy_id: &str, topology_law: &str, decal_offset: &str) -> String {
     let policy = TickPolicy {
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
-        uv_context,
     };
     policy.unsupported().map(|decline| decline.reason()).unwrap_or_default()
 }

@@ -90,7 +90,7 @@ def _no_wall_split_in_the_composite_path(monkeypatch, request):
 
     name = request.node.name
     if "wall_split" in name:
-        # Деление ребра - закон Uniform trim и откат закона среднего уровня: здесь без среднего.
+        # Деление ребра - закон без среднего уровня (`WELD_LAW`, закон без UV) и откат закона среднего уровня: здесь без среднего.
         monkeypatch.setattr(production_mesh, "weld_law_of", lambda results: weld_module.WELD_LAW)
     elif "mean_level" not in name:
         law = (*weld_module.WELD_LAW[:5], 0.0, 0.0)

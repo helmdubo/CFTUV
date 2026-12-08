@@ -1,6 +1,6 @@
-"""UV-законы материализатора: политика `UV_DIRECT_STRIP_V1` (режим Straight strips) и `UV_UNIFORM_TRIM_FAN_V1`.
+"""UV-закон материализатора: политика `UV_DIRECT_STRIP_V1` (режим Straight strips; Uniform trim вырезан, UNIFORM_UV_CUT_V1).
 
-Одно правило перевода, общее для обоих: `u = U / alpha`, `v = r / alpha`, где `U` - числитель закона, `r` - время прихода (расстояние) от несущей прямой источника, `alpha` - эффективная ширина полосы запроса.
+Правило перевода: `u = U / alpha`, `v = r / alpha`, где `U` - числитель закона, `r` - время прихода (расстояние) от несущей прямой источника, `alpha` - эффективная ширина полосы запроса.
 
 Числитель `U` Straight strips считает `uv_straighten` (закон `STRAIGHTEN_RUNGS_V1`, решение владельца 2026-11-05): одна pChain - прямой прямоугольный остров, как Straighten в Maya. Следствия, которые проверяются тестом, а не принимаются на слово:
 
@@ -23,11 +23,10 @@ from ..numeric import UvPoint2V1
 from .lift import sqrt_sum_binary64
 
 UV_DIRECT_STRIP_V1 = PolicyId("UV_DIRECT_STRIP_V1")
-UV_UNIFORM_TRIM_FAN_V1 = PolicyId("UV_UNIFORM_TRIM_FAN_V1")
 
 #: Законы, которые материализатор умеет. Всё остальное — именованный отказ
 #: `UV_POLICY_UNSUPPORTED`, а не молчаливый запасной закон.
-SUPPORTED_UV_POLICIES = frozenset({UV_DIRECT_STRIP_V1, UV_UNIFORM_TRIM_FAN_V1})
+SUPPORTED_UV_POLICIES = frozenset({UV_DIRECT_STRIP_V1})
 
 
 def uv_direct_strip_v1(

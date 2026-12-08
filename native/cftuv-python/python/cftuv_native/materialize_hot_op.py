@@ -101,12 +101,13 @@ SHAPE_FUNCTIONS = (
     ("materialize/parametric.py", "_triangle_slope", "b716bdf428dbecde5ad2376c17d052efd203365cd20b762673700378740bd8b2"),
     ("materialize/parametric.py", "_normal_rate", "ba44f5b556330e205d8da962f44ce30d3e02ae15197c547c85d1e09856ff8bce"),
     ("materialize/parametric.py", "_fact_floats", "24a2acd1582f5663c1251b0ce02cfb60f924761a4893b476a1777cb1eda71b80"),
-    ("materialize/parametric.py", "_uniform_loop_slopes", "51931bb764b62bc795338ab68a19c37ed5aeaac95619d627573111dbf97e670c"),
+    ("materialize/parametric.py", "_uniform_loop_slopes", "c58d3e2c25aefb207d397029607cae3b1d97a7e01b4115718f597d6b5497475e"),
     # `certificate.rs::flat` (CERTIFICATE_FLAT_NATIVE_V1): the slope of a position lifted onto the exact plane of a flat domain (`lift.py` is pinned whole)
     ("materialize/parametric.py", "_plane_slope", "e3215dfbfc726d69ca612b2b6d5f2b9cc94ee0c0384657288206c62167195f41"),
     # `materialize_w1_op._replay_positions`: the hits, misses and positions memory of the slope source the native certificate keeps as the oracle's loop would
     ("materialize/parametric.py", "_SlopeSource.position", "cf8fd095a278c9ac4928e83ea7ed0f2e81c3c4f33936107b920248651c9583fb"),
-    ("materialize/uv_uniform.py", "uniform_uv_slopes", "8cfac2f7d5a0a33a74bc98337b41b7618b6858fc0736fb8fa3fd2c51926e64c0"),
+    # UNIFORM_UV_CUT_V1: the slope law of the UV forms of DIRECT moved from the deleted Uniform trim module to its one caller
+    ("materialize/parametric.py", "uniform_uv_slopes", "225bb66187a4500aad5b2264d199eecc0a9a9c1f40b83e57e94970b595d6cad2"),
     # `memo_key.rs` (CLIP_MEMO_KEY_NATIVE_V1): the canonical record of the arguments of the clip stage and its sha256
     ("materialize/clip_memo.py", "_encode", "8ab812bfb1310e667330da98d4d75e9612e0079f9f2d1c2a371449678de24f10"),
     ("materialize/clip_memo.py", "clip_key", "68968e37a3ab1a01abce2894d9f669362625b849ab00ba8fa4d7e0b8dfc7c225"),
@@ -133,10 +134,9 @@ SHAPE_FUNCTIONS = (
 #: `backend._attempt` - the one W1 call each stage notes - and `uv_straighten._native_straight`; `apply_silhouette` and `assemble_batch` are in files the operation
 #: pins whole). The digest is `pin.mirrored_digest` (MIRRORED_READS_V1), checked by `tail_verdict`.
 TAIL_FUNCTIONS = (
-    ("materialize/domain.py", "_staged_tail", "ff270ed2ea834d6c5b13a9ffb95a97bda3b7c03a01f3180a7fa6fb24f5ffb712"),
+    ("materialize/domain.py", "_staged_tail", "c85236f909f70e91cc1c8a48bfc7bc5b4baf1d875cb554f4c537bf4f940bee4a"),
     ("materialize/domain.py", "_shaped", "c625ba41fe411584b728016b41d8bc31a32fd0db08b036a1bb9372b2727b7233"),
     ("materialize/domain.py", "_silhouette_input", "d2468711c6ff6b8e5659457e24bf7f4764ef4c4f3dddcc874c81d5ee4f5f3d1b"),
-    ("materialize/domain.py", "_uniform_mapping", "518c47c071a45a7c4a0ea843c3dcda06a65d67f2ae0e0158045d29d7ab7c224c"),
     ("materialize/domain.py", "_uniform_shaped", "bbd2b31bde6e1d775a2ce7da00e17c4bceb184e7d7b949c856373ff56ff4e2db"),
     ("materialize/uv_straighten.py", "map_straight_uv", "6c773c1e0fa257e087b107281877df3cc68bd64d9db5d42171fc78d80b2500d2"),
     ("materialize/uv_straighten.py", "_native_straight", "f5a8192840aeb9ff767f79f4e1a1486387da81cb1138b012a334618eb57d7b9e"),

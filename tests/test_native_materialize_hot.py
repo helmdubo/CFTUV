@@ -34,7 +34,7 @@ APPROVED = {
     "materialize/silhouette.py": "00afa4e738705e849faac175c9a4bee07465125f895a5d2b826b0cd975591c62",
     "materialize/assemble.py": "1482868265b88ac0e7873e432b6cdf11a65a83d22835cc631fdc2125c0355424",
     "materialize/source_lift.py": "2ebb0e8e7f8690cd6f37887129d4efae6c50f59c61f83b237b7a6373bd30698f",
-    "materialize/uv_law.py": "087abfe35056b6179f40b49cb9c3da4715e8cbfe7f1fd8292983fd502fca38bc",
+    "materialize/uv_law.py": "2174047191e037279ee1f1812d934627d64c4219447e38517f5f4a0cdb8a5011",
     "materialize/uv_unfold.py": "81e6b85522ccd1e602c6e3af533adb30f397d81f46fa7464db916a603e469157",
     "materialize/lift.py": "ed91b42e5d6149d30469501922f8d7abfa65168d98043eccb3bdd2a87a78412b",
     "materialize/tessellate.py": "f31338338e71822bcf5c0619f8cb4dabdbe7b636bdaecba03b00414cf9493c56",
@@ -739,52 +739,6 @@ def test_assemble_reads_a_cut_pair_in_either_order(seed, approved):
             if outcome == "answered":
                 changed += assemble_batch(**_assemble_kwargs(row, chains=None)).interface_chains != assemble_batch(**arguments).interface_chains
     assert changed >= 1
-
-
-@needs_native
-@pytest.mark.parametrize("name", ("building_002_point_contact_v1", "building_002_full_selection_v1"))
-def test_uniform_materialization_uses_native_uv_numerators_and_keeps_physical_station_records(name, approved, monkeypatch):
-    sys.path.insert(0, str(ROOT / "kernel/tests"))
-    import materialize_factories as factories
-    from cftuv_envelope import backend
-    from cftuv_envelope.contracts.geometry_batch import DecalTopologyLawV1
-    from cftuv_envelope.materialize import domain
-    from cftuv_envelope.materialize.admit import materialization_request
-    from cftuv_envelope.materialize.uv_phase import compile_uniform_uv_context
-
-    answered = []
-    def silhouette(oracle, source, budget):
-        frozen = getattr(source, "freeze_geometry", False)
-        assert (source.uv_numerators is not None) == frozen
-        saved = {}
-        def expected(*args):
-            saved["result"] = oracle(*args)
-            return saved["result"]
-        assert same("uniform silhouette " + name, expected, cftuv_native.apply_silhouette, budget, source, budget) == "answered"
-        answered.append("sample" if frozen else "physical")
-        return saved["result"]
-
-    def assemble(oracle, **arguments):
-        assert arguments["uv_numerators"] != arguments["facts"]
-        saved = {}
-        def expected():
-            saved["result"] = oracle(**arguments)
-            return saved["result"]
-        assert same("uniform assemble " + name, expected, lambda: cftuv_native.assemble_batch(**arguments), None) == "answered"
-        answered.append("assemble")
-        # Цепи без переданного результата silhouette также читают именно новую UV-непрерывность.
-        assert _assembled("uniform contour chains " + name, **{**arguments, "chains": None}) == "answered"
-        return saved["result"]
-
-    monkeypatch.setattr(backend, "silhouette_compute", silhouette)
-    monkeypatch.setattr(backend, "assemble_compute", assemble)
-    with backend.use_backend("PYTHON", materialize_backend="PYTHON"):
-        prepared, coverage, _request = factories.field_domain(name)
-        context = compile_uniform_uv_context((prepared,))
-        result = domain.materialize_domain(prepared, coverage, request=materialization_request(prepared, uv_policy_id="UV_UNIFORM_TRIM_FAN_V1"),
-                                           decal_topology_law=DecalTopologyLawV1.SILHOUETTE_TOPOLOGY_V1, uv_context=context)
-    assert result.is_materialized, result.detail
-    assert answered == ["physical", "sample", "assemble"]
 
 
 @needs_native

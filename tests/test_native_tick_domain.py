@@ -6,7 +6,7 @@ What is executable here:
 * a decline after an answered width is the named ONE-WAY transition (`AT_WIDTH:<reason>`); a decline of the run (`RUN:`, the width or the offset
   the tick does not read) is not kept; a panic or an exception of the extension is a named sticky decline, an interrupt is not caught;
 * every tick is counted by its name (`TICK_DOMAIN_ANSWERED`, `TICK_DOMAIN_DECLINED_<reason>`, `TICK_DOMAIN_REFERENCE_STICKY`);
-* a policy off the wire (`UV_UNIFORM_TRIM_FAN_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
+* a policy off the wire (`UV_ANOTHER_LAW_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
 * a native answer is the lean result decoded from TICK_BUFFERS_V1, answered with the backend `NATIVE`;
 * the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation; the domain's tick side is the
   domain's, not the handle's: the real session controller develops the handle (`.live`) and the side follows the live object, so a native domain
@@ -57,7 +57,7 @@ class _Handle:
         self.declined = ""
         self.calls = 0
 
-    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset, uv_context):
+    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset):
         self.calls += 1
         if self.declined:
             return None, self.declined
@@ -215,7 +215,7 @@ def _parent_run(monkeypatch, handles, controller=None):
     monkeypatch.setattr(export, "produce_domain", lambda *args, **kwargs: _result())
     return SimpleNamespace(
         lean=True, controller=controller or EnvelopeDebugSessionController(), alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1",
-        uv_context=None, decal_offset="", topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None,
+        decal_offset="", topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None,
         embedding_backend=None, density_backend=None, profile=_Profile(), revision="rev-1", request_id="request",
     )
 
@@ -285,7 +285,7 @@ def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkey
     profile = _Profile()
     controller = SimpleNamespace(live_preparation=lambda lazy: "live")
     run = SimpleNamespace(
-        lean=True, controller=controller, alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", uv_context=None, decal_offset="",
+        lean=True, controller=controller, alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", decal_offset="",
         topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None,
         profile=profile, revision="rev-2", request_id="request",  # the reference of a relabelled domain carries its `RelabelV1`
     )
@@ -366,8 +366,8 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
         return produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
 
     # a policy off the wire is named and not kept: the domain is still the tick's afterwards, and nothing was opened for it (THREAD-1a2, M4)
-    _, backend = _tick(holder, lambda: reference(WIDTHS[0]), WIDTHS[0], uv_policy_id="UV_UNIFORM_TRIM_FAN_V1")
-    assert backend == shim.DECLINED + "UNSUPPORTED:UV_UNIFORM_TRIM_FAN_V1"
+    _, backend = _tick(holder, lambda: reference(WIDTHS[0]), WIDTHS[0], uv_policy_id="UV_ANOTHER_LAW_V1")
+    assert backend == shim.DECLINED + "UNSUPPORTED:UV_ANOTHER_LAW_V1"
     assert holder.declined == "" and holder.handle is None and holder.wire is not None
     tokens = []
     for width in WIDTHS:
@@ -378,7 +378,7 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
         tokens.append(_token(result))
     assert holder.declined == NOT_PORTED and holder.handle is None and holder.wire is None  # M4: the kept decline released the handle and the wire
     probe = native.tick_domain_open_v1(wire_of(prepared))
-    assert probe.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "", False) == (None, NOT_PORTED)
+    assert probe.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "") == (None, NOT_PORTED)
     assert probe.stats() == (1, 1, 0)  # one tick reached Rust, the program replayed once, no native answer yet
     assert tokens[0] == tokens[-1] and tokens[0] is not None
     assert isinstance(native.tick_domain_open_v1(b"not a wire").declined, str)

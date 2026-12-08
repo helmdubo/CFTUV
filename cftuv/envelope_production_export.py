@@ -174,7 +174,6 @@ from .envelope_scan_memo import remember_inputs
 from .envelope_tick_domain import frame_settled, parent_tick, tick_frame
 from .envelope_stretch_lines import developable_stretch_lines  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_request_policy import ENVELOPE_UV_POLICIES
-from .envelope_uniform_context import with_uniform_context
 from .surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY  # noqa: F401 - переэкспорт: тесты подменяют закон подъёма на этом модуле
 
 
@@ -227,7 +226,6 @@ def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
         prepared,
         run.alpha_text,
         uv_policy_id=run.uv_policy_id,
-        uv_context=run.uv_context,
         decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         backend=run.backend,
@@ -434,7 +432,6 @@ def _produced_by_parent(run: _RunInputsV1, item: _DomainEntryV1) -> ProductionDo
             prepared,
             run.alpha_text,
             uv_policy_id=run.uv_policy_id,
-            uv_context=run.uv_context,
             decal_offset=run.decal_offset,
             topology_law=run.topology_law,
             lean=lean_ready(run, item),
@@ -477,7 +474,7 @@ def _production_input(run: _RunInputsV1, entry: _DomainEntryV1, blob: bytes) -> 
     # Память подготовок воркера держит подготовки, а не результаты на перенос: у `carried` пикл едет всегда.
     key = "" if entry.carried is not None else run.controller.preparation_blobs.key_of(entry.prepared)
     return ProductionInputV1(
-        blob, run.uv_policy_id, run.topology_law, relabel, entry.carried is not None, key, lean_ready(run, entry), uv_context=run.uv_context,
+        blob, run.uv_policy_id, run.topology_law, relabel, entry.carried is not None, key, lean_ready(run, entry),
         decal_offset=run.decal_offset,
     )
 
@@ -513,7 +510,7 @@ def _worker_tasks(run: _RunInputsV1, ready, shipped, cold):
 
 
 def cold_laws(run) -> ColdProductionInputV1:
-    return ColdProductionInputV1(run.uv_policy_id, run.topology_law, run.topology_export.snapshot_byte_check, uv_context=run.uv_context, decal_offset=run.decal_offset)
+    return ColdProductionInputV1(run.uv_policy_id, run.topology_law, run.topology_export.snapshot_byte_check, decal_offset=run.decal_offset)
 
 
 def _dispatch(run: _RunInputsV1, ready, cold, domain_pool):
@@ -661,7 +658,6 @@ class ProductionRunV1:
     embedding_backend: str | None = None
     density_backend: str | None = field(default=None, kw_only=True)
     uv_policy_id: str = field(default=PRODUCTION_UV_POLICY, kw_only=True)
-    uv_context: object | None = field(default=None, kw_only=True)
     #: CHORD_BUDGET_FROM_OFFSET_V1: текст смещения декали прогона (`decal_offset_text`), пусто - опорное.
     decal_offset: str = field(default="", kw_only=True)
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
@@ -849,7 +845,6 @@ def run_production(
     density,
     workers: int = 0,
     uv_policy_id: str = PRODUCTION_UV_POLICY,
-    uv_context=None,
     topology_law: str = PRODUCTION_TOPOLOGY_LAW,
     domain_pool=_FROM_SETTINGS,
     developable_stretch_budget=None,
@@ -947,10 +942,8 @@ def run_production(
         lean=lean,
         served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
         skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check,
-        uv_context=uv_context,
         decal_offset=offset_text,
     )
-    run = with_uniform_context(run, pool, prepass=_scan_and_dispatch)
     entries, done, refused = _scan_and_dispatch(run, pool)
     cold = any(item.is_cold for item in entries)
     results = retry_snap_lottery(run, entries, _domain_results(entries, done, refused), pool, scan=_scan, dispatch=_dispatch, collect=_domain_results)
@@ -1010,7 +1003,6 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         embedding_backend=run.embedding_backend,
         density_backend=run.density_backend,
         uv_policy_id=run.uv_policy_id,
-        uv_context=run.uv_context,
         decal_offset=run.decal_offset,
         refresh=REFRESH_INCREMENTAL if rebased or omitted else (REFRESH_LEAN if run.lean else REFRESH_COMMIT),
     )

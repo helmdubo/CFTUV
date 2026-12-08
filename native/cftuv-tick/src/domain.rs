@@ -61,8 +61,6 @@ pub struct TickPolicy {
     pub topology_law: String,
     /// CHORD_BUDGET_FROM_OFFSET_V1: the decal offset as decimal text, empty for the reference offset.
     pub decal_offset: String,
-    /// The run carries a UV context (`uv_context`, Uniform trim only).
-    pub uv_context: bool,
 }
 
 impl TickPolicy {
@@ -70,9 +68,6 @@ impl TickPolicy {
     pub fn unsupported(&self) -> Option<Decline> {
         if self.uv_policy_id != UV_DIRECT_STRIP {
             return Some(Decline::Unsupported(self.uv_policy_id.clone()));
-        }
-        if self.uv_context {
-            return Some(Decline::Unsupported("UV_CONTEXT".to_owned()));
         }
         None
     }

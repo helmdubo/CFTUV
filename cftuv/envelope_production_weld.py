@@ -106,7 +106,7 @@ MITER_RESIDUAL_EPSILON = 1e-9
 WALL_DIRECTION_SINE = 1e-2
 #: Закон сварки, который хост передаёт ядру (`cftuv_envelope.mesh_weld`) и порту: допуски — решения адаптера, не ядра.
 WELD_LAW = (MITER_LIMIT, MITER_PIVOT_EPSILON, MITER_RESIDUAL_EPSILON, WALL_DIRECTION_SINE, WALL_NODE_WELD_TOLERANCE, 1.0, 0.0)
-#: Тот же закон и `WALL_NODE_MEAN_LEVEL_V1`: у «Straight strips» (`weld_law_of` в `envelope_production_mesh`). Uniform trim остаётся на `WELD_LAW`: его ответ не меняется.
+#: Тот же закон и `WALL_NODE_MEAN_LEVEL_V1`: у «Straight strips» (`weld_law_of` в `envelope_production_mesh`); закон без UV остаётся на `WELD_LAW`.
 WELD_LAW_MEAN_LEVEL = (*WELD_LAW[:6], 1.0)
 
 
