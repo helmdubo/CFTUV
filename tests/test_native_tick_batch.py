@@ -1,7 +1,11 @@
-"""TICK_BATCH_THREADS_V1 (THREAD-1a, review fixes THREAD-1a2): the drag tick of every domain of a frame as ONE call of the extension, on threads.
+"""TICK_BATCH_THREADS_V1 (THREAD-1a, review fixes THREAD-1a2, THREAD-1a3): the drag tick of every domain of a frame as ONE call of the extension.
 
 What is executable here:
-* the switch first: without `CFTUV_TICK_DOMAIN=1` (and on a run that is not lean) the frame is untouched and nothing of the run is read;
+* the switch first: without `CFTUV_TICK_DOMAIN=1` the frame is untouched and nothing of the run is read; on a run that is not lean only
+  `run.lean` is read;
+* THREAD-1a3: an answer or decline of a handle the side did not adopt (two overlapping batches) never touches the side (N1); single ticks in
+  place of the batch stop between domains on a cancel (N2); a plain `threading.Event` as the run's cancel is named (N3); an answer of the
+  batch that does not parse fails the whole call (N4); a policy question that raises is named (N5);
 * under the switch the lean frame (`_dispatch`) ticks every domain whose tick side is live in ONE `tick_batch_v1` call, with the thread count of
   `CFTUV_TICK_THREADS`; a wire is opened by the batch (L1); the answered domains never reach the pool, the others keep the existing path;
 * every lean domain of the frame is counted ONCE by name, whoever computes it afterwards: the parent takes (and consumes) the frame's decision; the
@@ -95,16 +99,25 @@ class _Module:
     TICK_BATCH_SCHEMA = 2
     TickCancelV1 = _Flag
 
-    def __init__(self, handles: dict, raises=None) -> None:
+    def __init__(self, handles: dict, raises=None, fresh=False) -> None:
         self.handles = handles
         self.raises = raises
         self.calls: list = []
         self.opened: list = []
         self.on_entry = None
+        #: `fresh`: every open of a wire makes a NEW handle (as the extension does), answering as `handles[wire]`; they are kept in `made`
+        self.fresh = fresh
+        self.made: list = []
+
+    def _handle_of(self, wire):
+        if not self.fresh:
+            return self.handles[wire]
+        self.made.append(_Handle(self.handles[wire].answer))
+        return self.made[-1]
 
     def tick_domain_open_v1(self, wire):
         self.opened.append(("single", wire))
-        return self.handles[wire]
+        return self._handle_of(wire)
 
     def tick_policy_decline_v1(self, uv_policy_id, topology_law, decal_offset, uv_context):
         return "UNSUPPORTED:UV_CONTEXT" if uv_context else ""
@@ -122,7 +135,7 @@ class _Module:
                 continue
             handle = entry
             if isinstance(entry, bytes):
-                handle = self.handles[entry]
+                handle = self._handle_of(entry)
                 self.opened.append(("batch", entry))
             handle.batched += 1
             handle.calls -= 1  # a batch tick is not a single tick
@@ -210,9 +223,9 @@ def test_without_the_switch_the_frame_is_untouched_and_nothing_is_read(monkeypat
     monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
     monkeypatch.setattr(shim, "_module", pytest.fail)
     ready = [object(), object()]
-    assert shim.tick_frame(object(), ready) is ready
+    assert shim.tick_frame(object(), ready) is ready  # an object without attributes: nothing of the run is read
     monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
-    run = SimpleNamespace(lean=False, cancel=None)
+    run = SimpleNamespace(lean=False)  # under the switch a run that is not lean is read for `lean` only
     assert shim.tick_frame(run, ready) is ready
 
 
@@ -392,8 +405,10 @@ def test_a_tick_side_opens_once_and_a_decline_of_a_run_never_erases_its_decline(
     assert opened == [b"w"] and len(handles) == 6 and all(handle is side.handle for handle in handles)
 
     side.keep(shim.RELABEL_NEEDED)
-    assert side.settle(None, "RUN:ALPHA: 0 is not positive", "", 3, "d") == (None, "RUN:ALPHA: 0 is not positive")
-    assert side.settle(None, NOT_PORTED, NOT_PORTED, 3, "d") == (None, NOT_PORTED)
+    late = handles[0]  # the handle the side held before its decline
+    assert side.settle(None, "RUN:ALPHA: 0 is not positive", "", 3, "d", late) == (None, "RUN:ALPHA: 0 is not positive")
+    assert side.settle(None, NOT_PORTED, NOT_PORTED, 3, "d", late) == (None, shim.STALE_ANSWER)
+    assert side.settle(_answer(), "", "", 3, "d", late) == (None, shim.STALE_ANSWER) and side.answered == 0
     side.adopt(_Handle((_answer(), "")))
     assert (side.declined, side.handle, side.wire) == (shim.RELABEL_NEEDED, None, None)
 
@@ -406,6 +421,136 @@ def test_a_run_without_a_profile_is_ticked(monkeypatch):
     run.profile = None
     left = shim.tick_frame(run, ready)
     assert [item.domain_id for item in left] == ["d2", "d3", "d4"] and run.tick_frame["d1"][1].detail == "native"
+
+
+STALE = shim.counter_of(shim.STALE_ANSWER)
+
+
+def test_an_answer_of_a_handle_the_side_did_not_adopt_never_touches_the_side(monkeypatch):
+    """N1: two batches overlap at the same sides, each opening its own handle from the wire. The side keeps what it adopted first (the handle of
+    the batch that settled first, or its decline); the other batch's answer and decline touch nothing, are not counted as answers, and are named
+    `RUN:TICK_SIDE_STALE_ANSWER` in the run that asked (those domains take the existing path in that run)."""
+
+    handles, ready = _domains()
+    module = _Module(handles, fresh=True)
+    first, second = _frame(monkeypatch, module), _frame(monkeypatch, module)
+
+    def overlap(index):
+        if index == 0:  # the second batch runs whole while the first is between its call and its first entry
+            module.on_entry = None
+            assert [item.domain_id for item in shim.tick_frame(second, ready)] == ["d2", "d3", "d4"]
+
+    module.on_entry = overlap
+    assert shim.tick_frame(first, ready) is ready  # nothing of the first batch was answered for the frame
+    d1, d2 = ready[0].prepared.tick, ready[1].prepared.tick
+    assert module.opened == [("batch", b"w1"), ("batch", b"w2")] * 2 and len(module.made) == 4
+    assert (d1.handle, d1.answered, d1.declined) == (module.made[0], 1, "")  # the second batch's handle, its one answer
+    assert (d2.handle, d2.declined) == (None, NOT_PORTED)
+    assert second.profile.counters == {
+        shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
+        shim.COUNTER_STICKY: 1, shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
+    }
+    assert first.profile.counters == {
+        STALE: 2, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
+        shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
+    }
+    assert first.tick_frame["d1"][1] is None and first.tick_frame["d2"][1] is None
+
+    # the side's own rule, one call at a time: only the adopted handle's answer counts; a dropped wire's decline counts only on a side with none
+    side = shim.DomainTickV1(b"w")
+    mine, other = _Handle((_answer(), "")), _Handle((_answer(), ""))
+    side.adopt(mine)
+    assert side.settle(_answer(), "", "", 3, "d", other) == (None, shim.STALE_ANSWER)
+    assert side.settle(None, NOT_PORTED, NOT_PORTED, 3, "d", other) == (None, shim.STALE_ANSWER)
+    assert side.settle(None, NOT_PORTED, NOT_PORTED, 3, "d", None) == (None, shim.STALE_ANSWER)
+    assert (side.handle, side.declined, side.answered) == (mine, "", 0)
+    assert side.settle(_answer(), "", "", 3, "d", mine)[1] == "" and side.answered == 1
+    fresh = shim.DomainTickV1(b"w")
+    assert fresh.settle(None, NOT_PORTED, NOT_PORTED, 3, "d", None) == (None, NOT_PORTED) and fresh.declined == NOT_PORTED
+
+
+def test_single_ticks_in_place_of_the_batch_stop_between_domains_as_the_batch_does(monkeypatch):
+    """N2: the frame answered one domain at a time (no batch in the extension, or a batch call that failed whole) stops at the cancel between two
+    domains: the rest answer `RUN:CANCELLED` (nothing opened, nothing kept, counted in the run that asked) and the frame raises."""
+
+    from cftuv import envelope_production_export as export
+    from cftuv.envelope_alpha_preview import CancelOrderV1
+    from cftuv.envelope_production_result import ProductionCancelled
+
+    for schema, raises in ((1, None), (2, ValueError("TICK_BATCH_POOL_UNAVAILABLE: no thread"))):
+        handles, ready = _domains()
+        module = _Module(handles, raises=raises)
+        module.TICK_BATCH_SCHEMA = schema
+        run = _frame(monkeypatch, module)
+        run.cancel = CancelOrderV1()
+        first = handles[b"w1"]
+
+        def tick_then_stop(*args, _tick=first.tick, _order=run.cancel):
+            _order.set()  # the main thread supersedes the frame while the first domain is ticked
+            return _tick(*args)
+
+        first.tick = tick_then_stop
+        with pytest.raises(ProductionCancelled):
+            export._dispatch(run, ready, [], None)
+        assert first.calls == 1 and handles[b"w2"].calls == 0 and module.opened == [("single", b"w1")]
+        assert ready[1].prepared.tick.declined == "" and ready[1].prepared.wire == b"w2"  # the cancelled domain is still the tick's
+        counters = run.profile.counters
+        assert counters[shim.COUNTER_BATCH_SINGLE] == 1 and counters["TICK_DOMAIN_DECLINED_RUN_CANCELLED"] == 1
+        assert counters[shim.COUNTER_ANSWERED] == 1 and run.tick_frame == {}
+
+
+def test_a_plain_event_as_the_runs_cancel_is_named_and_changes_nothing(monkeypatch):
+    """N3: a plain `threading.Event` cannot set the batch's flag mid-call (only `CancelOrderV1` links it): named once per batch call, the frame
+    is ticked as before; the order that links its flag is not named."""
+
+    from cftuv import envelope_production_export as export
+    from cftuv.envelope_alpha_preview import CancelOrderV1
+
+    for cancel, named in ((threading.Event(), {shim.COUNTER_CANCEL_UNLINKED: 1}), (CancelOrderV1(), {})):
+        handles, ready = _domains()
+        run = _frame(monkeypatch, _Module(handles))
+        run.cancel = cancel
+        done, _ = export._dispatch(run, ready, [], None)
+        assert done["d1"].detail == "native" and done["d2"].detail == "reference"
+        assert run.profile.counters == {**FIRST_FRAME, **named}
+
+
+def test_an_answer_of_the_batch_that_does_not_parse_fails_the_whole_call(monkeypatch):
+    """N4: the rows of the answer are read under the same guard as the call: a row that is not `(handle|None, bytes|None, str, str)` is the call's
+    failure (`TICK_BATCH_RAISED`, the frame by single ticks), never a domain's decline."""
+
+    from cftuv import envelope_production_export as export
+
+    for row in (("too", "short"), (None, None, 5, ""), (None, "not bytes", "", ""), 7):
+        handles, ready = _domains()
+        module = _Module(handles)
+        module.tick_batch_v1 = lambda entries, *args, _row=row: [_row] * len(entries)
+        run = _frame(monkeypatch, module)
+        done, _ = export._dispatch(run, ready, [], None)
+        assert done["d1"].detail == "native" and ready[0].prepared.tick.declined == ""
+        assert ready[1].prepared.tick.declined == NOT_PORTED  # the domain's own decline, from its single tick
+        assert run.profile.counters == {**FIRST_FRAME, shim.COUNTER_BATCH_RAISED: 1, shim.COUNTER_BATCH_SINGLE: 2}
+
+
+def test_a_policy_question_that_raises_is_named_and_the_handle_decides(monkeypatch):
+    """N5: the question asked before opening is a filter; when it raises, the handle decides after its open, as without the question, and the
+    raise is named (`TICK_POLICY_DECLINE_RAISED`, once per frame)."""
+
+    from cftuv import envelope_production_export as export
+
+    def raising(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_policy_decline_v1=raising))
+    profile = _Profile()
+    assert shim.policy_decline(*LAWS, "", False, profile) == "" and shim.policy_decline(*LAWS, "", False) == ""
+    assert profile.counters == {shim.COUNTER_POLICY_RAISED: 1}
+    handles, ready = _domains()
+    module = _Module(handles)
+    module.tick_policy_decline_v1 = raising
+    run = _frame(monkeypatch, module)
+    done, _ = export._dispatch(run, ready, [], None)
+    assert done["d1"].detail == "native" and run.profile.counters == {**FIRST_FRAME, shim.COUNTER_POLICY_RAISED: 1}
 
 
 def test_the_thread_count_reads_the_environment_and_names_what_it_cannot_read(monkeypatch):
