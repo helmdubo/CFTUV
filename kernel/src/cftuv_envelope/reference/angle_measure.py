@@ -30,7 +30,7 @@ import math
 from decimal import Decimal
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 from mpmath import iv, libmp
 
 from ..numeric import CertifiedDecimalIntervalV1, IntervalEndpointKind

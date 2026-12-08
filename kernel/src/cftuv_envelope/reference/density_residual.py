@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-import sympy as sp
+from .._lazy_sympy import sp
 from mpmath import iv
 
 from .._density_policy import DensityIntervalEnclosureUnsupported, density_interval_enclosure

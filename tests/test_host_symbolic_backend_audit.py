@@ -11,9 +11,10 @@ HOST_SYMPY_AUDIT = {
         "A_LATER",
         "float(sympify(srepr)) при рисовании отладочных точек: холодный путь рендера, читается родным мостом",
     ),
-    "envelope_export_input.py": (
-        "HOST_WARMUP",
-        "прогрев ленивой подгрузки sympy в родителе (sympy.Symbol('warm') + 1): ~0.35 с на процесс, "
+    "envelope_pool_worker_start.py": (
+        "WORKER_WARMUP",
+        "прогрев SymPy воркера пула до «готов» (`warm_worker_sympy`, SYMPY_WORKER_WARM_V1): импорт ~0.6 с и ленивая подгрузка "
+        "первого сложения (sympy.Symbol('warm') + 1) ~0.35 с; родитель пула SymPy не импортирует (SYMPY_LAZY_IMPORT_V1), "
         "пока в ядре остаётся класс (б)",
     ),
     "envelope_request_export.py": (

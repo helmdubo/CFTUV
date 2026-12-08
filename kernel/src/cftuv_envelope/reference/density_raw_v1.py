@@ -6,7 +6,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-from sympy import Rational
+from .._lazy_sympy import sp
 
 from .._annulus_cut import chart_cycle
 from ..contracts.analysis import (
@@ -37,7 +37,7 @@ def _q(value) -> Fraction:
         return Fraction(str(value))
     if isinstance(value, (ExactRationalV1, ExactRatioV1)):
         return Fraction(value.numerator, value.denominator)
-    if isinstance(value, Rational):
+    if isinstance(value, sp.Rational):
         return Fraction(int(value.p), int(value.q))
     raise RawDensityExtractionErrorV1("raw numeric fact is not a rational carrier atom")
 

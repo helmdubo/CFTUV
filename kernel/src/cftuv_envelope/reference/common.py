@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import (
     AnalysisSnapshotV1,

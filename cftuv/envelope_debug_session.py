@@ -508,7 +508,7 @@ class EnvelopeDebugSessionController:
         if known is None or known[0] is not snapshot:
             from .envelope_request_export import _load_kernel
 
-            kernel, _ = _load_kernel()
+            kernel, _ = _load_kernel(sympy_module=False)
             known = self._remember_snapshot_issues(
                 key, snapshot, tuple(kernel.validate_analysis_snapshot(snapshot, developable_stretch_budget=budget))
             )

@@ -15,7 +15,7 @@ from functools import lru_cache
 import re
 from typing import Iterable
 
-import sympy as sp
+from .._lazy_sympy import sp
 from mpmath import iv
 
 from .._cpython311 import sorted_as_cpython311

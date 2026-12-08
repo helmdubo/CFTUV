@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import isqrt
 
-import sympy as sp
+from ._lazy_sympy import sp
 
 from ._authoring_intent import AUTHOR_ANGULAR_ERROR, DECAL_DETAIL
 from .contracts.metric import (

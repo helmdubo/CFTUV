@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import (
     AnalysisSnapshotV1,

@@ -8,7 +8,7 @@ unsupported until that law is separately accepted.
 
 from __future__ import annotations
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.envelopes import JunctionEnvelopeSpec
 from ..numeric import LocalLengthV1

@@ -46,9 +46,9 @@ SHAPE_FUNCTIONS = (
     ("contracts/metric.py", "ExactSourcePlaneCertificateV1.__post_init__", "042b8a92141f012be512cce01062a0e4b0bf680b6c6c94c2a6ee7dfb15dcc59f"),
     ("contracts/metric.py", "GridSnappingLawV1.snaps_source", "556571f72d672ac9d2df3f092127579e62326d7b81d790e971115528cfb65750"),
     ("ids.py", "OpaqueId.__post_init__", "e0f93f57af960b5533329678d2d2b0c2009e19689bd50ab4c013fe911c823bc3"),
-    ("reference/angle_measure.py", "angular_fraction_of_pi", "581bacc7d5bb19f0d8a3823c63ba04c30c0ff283aa8d7147752f38be7ffd7e22"),
-    ("reference/angle_measure.py", "rational_intervals_over_pi", "d32c18dcfc4721310f66a664f6b06596046e72c7125174978353eb32e2654087"),
-    ("reference/angle_measure.py", "_rational_interval", "38768d5efb203f1c2b10e0e95726ac14b01550d04e4ce82157fe0345dad8343c"),
+    ("reference/angle_measure.py", "angular_fraction_of_pi", "77e239b7fd5d9b22664e000b693a451c9ddb4ebcaa392bb4d620dc8b66819467"),
+    ("reference/angle_measure.py", "rational_intervals_over_pi", "4276a8ba9bb2bf7225927d8efefc6b024d24825b00a44cd02ff37ea423db2085"),
+    ("reference/angle_measure.py", "_rational_interval", "d9e306abf5a75154293a0f40b23eaec833e8689077084aead9138c4954fb4800"),
     ("reference/angle_measure.py", "_scaled", "1ad095751f2a0ef506e452d5a02c7f435afb00af3a214d9f5b7039499bf94202"),
 )
 

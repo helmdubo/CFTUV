@@ -90,7 +90,7 @@ def _density_support_line(context, normal, point):
 # вдоль ковектора нормали, поэтому `s = 1` тождественно. Константа объявлена
 # затем, чтобы второй путь (`wavefront/conveyor.py`) брал её отсюда, а не
 # вписывал единицу у себя: вписанная единица — это гипотеза о чужом законе.
-STRIP_FRONT_NORMAL_SPEED = ExactScalar.from_value(1)
+STRIP_FRONT_NORMAL_SPEED = ExactScalar("Integer(1)")  # `ExactScalar.from_value(1)` своей строкой: загрузка модуля не импортирует SymPy (SYMPY_LAZY_IMPORT_V1)
 
 
 def strip_front_support_line(context: GeometryContext, source):
@@ -122,7 +122,7 @@ def strip_front_support_line(context: GeometryContext, source):
 # `LINEAR_REFLEX_EQUAL_V1` (`AngularEnvelopeSpec.all_support_normal_speed`), а
 # не умолчание записи, и объявлена она затем же, зачем `STRIP_FRONT_NORMAL_SPEED`:
 # второй путь обязан взять её отсюда, а не вписать единицу у себя.
-ANGULAR_PROFILE_NORMAL_SPEED = ExactScalar.from_value(1)
+ANGULAR_PROFILE_NORMAL_SPEED = ExactScalar("Integer(1)")  # то же, что `ExactScalar.from_value(1)` (SYMPY_LAZY_IMPORT_V1)
 
 
 def angular_hidden_support_lines(

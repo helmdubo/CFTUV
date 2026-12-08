@@ -3,7 +3,7 @@
 import json
 from fractions import Fraction
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 from ..contracts.analysis import TurnOrientation
 from .density_vectors import _density_runtime_vector

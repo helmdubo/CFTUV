@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import isqrt
 
-import sympy as sp
+from .._lazy_sympy import sp
 
 
 class _ExactWindowUnsupported(ValueError):
