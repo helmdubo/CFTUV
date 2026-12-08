@@ -1159,15 +1159,14 @@ def domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id):
     (`domain_view.rs`; the host's Python is the oracle, its digest is pinned by the host: `tests/test_native_domain_view.py`). A view the oracle would refuse to the writer or
     the encoder would not repeat, and an input the port does not read like Python, is `NativePortUnsupported` with the reason, before anything changed."""
 
-    import hashlib
-
-    # BATCH_HANDLE_NATIVE_V1: a batch of native rows with the mesh its tail captured is read from the handle (no record built); any other batch from its records
+    # BATCH_HANDLE_NATIVE_V1: a batch of native rows with the mesh its tail captured is read from the handle (no record built); any other batch from its records.
+    # TICK-1: the view and its structure token (BLAKE2b) are the pyo3-free core `cftuv_tick::view`; the shim no longer hands `hashlib.blake2b` in.
     handle = lazy_batch.handle_of(batch) if BATCH_HANDLE_SCHEMA == 1 else None
     resident = materialized_buffer_operand(batch)
     if handle is not None and resident is not None:
-        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, resident, handle)
+        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, resident, handle)
     else:
-        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, hashlib.blake2b, resident)
+        found = _core.domain_view_bytes(batch, normal, vertex_normals, source_normal, patch_id, resident)
     if isinstance(found, str):
         raise NativePortUnsupported(f"domain_view_bytes: {found}")
     return found
