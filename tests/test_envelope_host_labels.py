@@ -280,6 +280,84 @@ def test_every_host_id_prefix_names_its_unrecorded_token():
         mapper(text)
 
 
+def test_a_map_bounds_its_memory_of_strings_and_every_clear_is_named(monkeypatch):
+    """Карта живёт, пока домен тянут, а текст, зависящий от ширины, копился бы в её памяти тик за тиком: память карты ограничена (`LABEL_MAP_MEMO_LIMIT`),
+    переполнение её очищает, и это названо (`LABEL_MAP_MEMO_CLEARED`, RELABEL_FALLBACKS_NAMED_V1); ответ тот же. Очистка памяти записей - тоже (`LABELING_MEMORY_CLEARED`)."""
+
+    from cftuv import envelope_host_labels as labels
+
+    monkeypatch.setattr(labels, "LABEL_MAP_MEMO_LIMIT", 3)
+    monkeypatch.setattr(labels, "RELABEL_FALLBACKS", {})
+    for name in ("_BYTES_OF", "_OF_BYTES", "_DOMAINS"):
+        monkeypatch.setattr(labels, name, {})
+    monkeypatch.setattr(labels, "LABELING_BYTES_LIMIT", 2)
+    labeling = DomainLabelingV1("R", "Q", 0, (HostTokenV1("patch-domain", "R", (0,), "a" * 24),))
+    _moved, mapper = relabeled(labeling, "R2", "Q2", 0)
+    texts = [f"host-patch:R:0 at width {number}" for number in range(7)]
+
+    assert [mapper(text) for text in texts] == [text.replace("R:0", "R2:0") for text in texts]
+    assert len(mapper._memo) <= 3 and labels.RELABEL_FALLBACKS == {labels.LABEL_MAP_MEMO_CLEARED: 2}
+    for patch in range(3):
+        labels.labeling_bytes(DomainLabelingV1("R", "Q", patch, labeling.tokens))
+    assert len(labels._BYTES_OF) == 1 and labels.RELABEL_FALLBACKS[labels.LABELING_MEMORY_CLEARED] == 1
+
+
+def _packed(strings) -> bytes:
+    """Кортеж строк буфером порта (`COMMIT_BATCH_PACK_V1`: тег, длина varint, байты UTF-8); эталон формата читает его обратно."""
+
+    from cftuv.envelope_batch_pack import MAGIC, reference_unpack
+
+    def varint(number):
+        out = bytearray()
+        while True:
+            byte, number = number & 0x7F, number >> 7
+            out.append(byte | (0x80 if number else 0))
+            if not number:
+                return bytes(out)
+
+    body = bytearray(MAGIC) + varint(0) + bytes([7]) + varint(len(strings))
+    for text in strings:
+        data = text.encode("utf-8")
+        body += bytes([5]) + varint(len(data)) + data
+    assert reference_unpack(bytes(body)) == tuple(strings)
+    return bytes(body)
+
+
+def test_the_bytes_proof_finds_every_string_the_move_would_refuse():
+    """THAW_PROOF_V1: `refusal_in_packed` - доказательство: строка, на которой `_reject_unrecorded` отказал бы, в упакованном графе всегда названа (случайные
+    строки из частей идентичностей хоста, записанных и чужих токенов, длинных hex, переводов строк и не-ASCII; длины строк задевают байты varint). Чистый граф доказан."""
+
+    import random
+
+    from cftuv.envelope_batch_pack import graph_strings_from
+
+    mine, foreign = "a" * 24, "b" * 24
+    _moved, mapper = relabeled(DomainLabelingV1("R", "Q", 0, (HostTokenV1("patch-domain", "R", (0,), mine),)), "R2", "Q2", 0)
+    parts = (
+        "host-v0:", "host-", "chain-source:", "decal-request:", "patch-domain:", "vertex:", "v0:", ":", ":", "-", "x", "h", "\n", "é", "ё",
+        mine, foreign, "c" * 23, "d" * 25, "e" * 64, "host-source:" + "9" * 64 + ":name", "0123456789",
+    )
+    draw = random.Random(20261208)
+    refused = proven = 0
+    for _ in range(3000):
+        strings = ["".join(draw.choice(parts) for _ in range(draw.randint(1, 9))) + "z" * draw.choice((0, 0, 40, 100)) for _ in range(draw.randint(1, 4))]
+        bad = []
+        for text in strings:
+            try:
+                mapper._reject_unrecorded(text)
+            except RelabelIncomplete:
+                bad.append(text)
+        found = mapper.refusal_in_packed(_packed(strings), graph_strings_from)
+        assert found or not bad, bad
+        refused += bool(bad)
+        proven += not bad and not found
+    assert refused > 100 and proven > 300  # обе стороны проверены, и доказательство не сводится к «всегда нет»
+    clean = ("host-v0:patch-domain:" + mine, "host-v0:decal-request:" + foreign, "chain-source:host-patch:R:0:" + mine, "host-vertex:host-source:" + "9" * 64 + ":name:3")
+    assert mapper.refusal_in_packed(_packed(clean), graph_strings_from) == ""
+    for text in ("host-v0:chain-use:" + foreign, "host-anything-new:" + foreign, "chain-source:host-patch:R:0:" + foreign):
+        assert foreign in mapper.refusal_in_packed(_packed((*clean, text)), graph_strings_from)
+
+
 def test_a_patch_token_that_does_not_start_with_the_patch_of_the_domain_is_refused():
     labeling = DomainLabelingV1("R", "Q", 2, (HostTokenV1("chain-use", "R", (9, 0, 0, ()), "a" * 24),))
 

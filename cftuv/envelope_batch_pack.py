@@ -173,6 +173,29 @@ def reference_unpack(data: bytes):
     return found
 
 
+def graph_strings_from(data: bytes, prefix: bytes) -> list:
+    """Каждая строка графа в буфере порта (`MAGIC`), текст которой начинается с `prefix`, и, возможно, лишние (THAW_PROOF_V1): строка графа лежит тегом `_T_STR`,
+    длиной (varint) и байтами UTF-8, поэтому у каждого вхождения `prefix` пробуются длины от одного до пяти байт перед ним; лишняя - не строка графа, но не пропуск."""
+
+    if not data.startswith(MAGIC):
+        raise ValueError("COMMIT_BATCH_PACK_V1: not a COMMIT_BATCH_PACK_V1 buffer")
+    found = []
+    at = data.find(prefix, len(MAGIC))
+    while at != -1:
+        for size in range(1, 6):
+            head = at - size
+            if head - 1 < len(MAGIC) or data[head - 1] != _T_STR or data[at - 1] & 0x80 or any(byte < 0x80 for byte in data[head : at - 1]):
+                continue
+            length = sum((byte & 0x7F) << (7 * index) for index, byte in enumerate(data[head:at]))
+            if at + length <= len(data):
+                try:
+                    found.append(data[at : at + length].decode("utf-8"))
+                except UnicodeDecodeError:
+                    pass
+        at = data.find(prefix, at + 1)
+    return found
+
+
 __all__ = (
     "BATCH_PACK_ENVIRONMENT",
     "BATCH_PACK_NATIVE",
@@ -181,6 +204,7 @@ __all__ = (
     "FALLBACKS",
     "MAGIC",
     "batch_pack_order",
+    "graph_strings_from",
     "pack",
     "reference_unpack",
     "unpack",

@@ -60,6 +60,7 @@ from .envelope_host_labels import (
     DomainLabelingV1,
     LabelMapV1,
     RelabelIncomplete,
+    note_relabel_fallback,
     relabeled,
     size_labelings_for,
 )
@@ -74,19 +75,39 @@ CONTENT_STORE_RESULT_LIMIT = 512
 CERTIFICATE_RELABEL_REFUSED = "CONTENT_RELABEL_CERTIFICATE_REFUSED"
 #: Счётчик домена, перенесённого на lean-тике полным обходом результата (`relabel_result`), а не проекцией батча (`_lean_moved`): ответ тот же, путь медленнее.
 LEAN_RELABEL_FULL_WALK = "CONTENT_LEAN_RELABEL_FULL_WALK"
-#: Сколько карт переноса (`relabeled`: запись, ревизия, id запроса, патч) помнит процесс: карта и её память строк служат каждому шагу ширины домена - ПОЛ;
-#: переполнение очищает память целиком. RELABEL_MEMORIES_BY_STORE_V1: сверх пола предел идёт за доменами, которые процесс переносит (`size_relabel_memories`),
-#: `max(пол, ceil(1.5 * доменов))`, как таблицы W1 (CACHE_LIMITS_BY_SCENE_V1): в родителе домены - наибольший прогон хранилища по содержимому (`size_for`), в воркере -
-#: подготовки его памяти (`envelope_worker_store`). Воркер с подготовками больше чем на 170 доменов (мало воркеров на большой сцене) очищал бы карты на каждом тике.
+#: RELABEL_FALLBACKS_NAMED_V1 - медленные пути переноса по имени, счётом процесса (`note_relabel_fallback`; не счётчики домена: путь зависит от памяти воркера, а не от
+#: ответа). Lean-перенос шёл точной проекцией (`_projected`), а не склейкой: склейка для подписи структуры ещё не выучена (первый шаг после правки), отказана для неё
+#: либо не сошлась (нет вида порта, токена вида или переписывание не вышло).
+LEAN_SPLICE_UNLEARNED = "CONTENT_LEAN_SPLICE_UNLEARNED"
+LEAN_SPLICE_REFUSED = "CONTENT_LEAN_SPLICE_REFUSED"
+LEAN_SPLICE_MISSED = "CONTENT_LEAN_SPLICE_MISSED"
+#: THAW_PROOF_V1: байты упакованного батча не доказали, что перенос при первом чтении не откажет, и это проверил точный обход (`_thaw_proven`); обход нашёл строку,
+#: которую не перенести (домен уходит без переноса, родитель называет отказ и считает его заново).
+THAW_PROOF_FULL_WALK = "CONTENT_THAW_PROOF_FULL_WALK"
+THAW_PROOF_REFUSED = "CONTENT_THAW_PROOF_REFUSED"
+#: Вытеснение карты устаревшей ревизии и давней по обращению, запись, которая не хешируется (карта без памяти), очистка выученных склеек карты.
+RELABEL_MAP_STALE_EVICTED = "RELABEL_MAP_STALE_EVICTED"
+RELABEL_MAP_LRU_EVICTED = "RELABEL_MAP_LRU_EVICTED"
+RELABEL_MAP_UNHASHABLE = "RELABEL_MAP_UNHASHABLE"
+LEAN_SPLICE_MEMORY_CLEARED = "CONTENT_LEAN_SPLICE_MEMORY_CLEARED"
+#: Сколько карт переноса (`relabeled`: запись, ревизия, id запроса, патч) помнит процесс: карта и её память строк служат каждому шагу ширины домена - ПОЛ.
+#: RELABEL_MEMORIES_BY_STORE_V1: сверх пола предел идёт за доменами, которые процесс переносит (`size_relabel_memories`), `max(пол, 2 * доменов)`: в родителе домены -
+#: наибольший прогон хранилища по содержимому (`size_for`), в воркере - подготовки его памяти (`envelope_worker_store`); две ревизии (до правки и после) помещаются целиком.
+#: Полная память отдаёт сперва карты устаревших ревизий (не из `RECENT_REVISIONS` последних по обращению: прогон переносит на свою ревизию, а чтение батча, перенесённого
+#: прежним прогоном, - на его), затем давние по обращению (`_kept`), и каждое вытеснение названо; очистки целиком нет (она стирала карты текущего тика).
 RELABEL_MAP_LIMIT = 256
+RELABEL_MAPS_PER_DOMAIN = 2
+RECENT_REVISIONS = 4
 #: CONTENT_LEAN_SPLICE_V1: сколько выученных склеек (подпись структуры и токен вида, `_learned`) помнит одна карта: структура домена на шагах ширины меняется редко.
 SPLICE_LIMIT = 64
 _MISSING = object()
 _REFUSED = object()
-_MAPS: dict = {}
-_HELD: dict = {}
+_MAPS: OrderedDict = OrderedDict()
+_HELD: OrderedDict = OrderedDict()
 _MAPS_LOCK = threading.Lock()
 _MEMORY_DOMAINS: dict = {}
+_SWEPT: dict = {}
+_REVISIONS: OrderedDict = OrderedDict()
 
 
 def size_relabel_memories(domains: int, source: str) -> None:
@@ -98,9 +119,39 @@ def size_relabel_memories(domains: int, source: str) -> None:
 
 
 def relabel_map_limit() -> int:
-    """`max(RELABEL_MAP_LIMIT, ceil(1.5 * доменов наибольшего источника процесса))`."""
+    """`max(RELABEL_MAP_LIMIT, RELABEL_MAPS_PER_DOMAIN * доменов наибольшего источника процесса)`."""
 
-    return max(RELABEL_MAP_LIMIT, -(-3 * max(_MEMORY_DOMAINS.values(), default=0) // 2))
+    return max(RELABEL_MAP_LIMIT, RELABEL_MAPS_PER_DOMAIN * max(_MEMORY_DOMAINS.values(), default=0))
+
+
+def _used(revision: str) -> None:
+    """Под замком: ревизия цели переноса - последняя по обращению (`RECENT_REVISIONS` последних - не устаревшие)."""
+
+    _REVISIONS[revision] = None
+    _REVISIONS.move_to_end(revision)
+    if len(_REVISIONS) > RECENT_REVISIONS:
+        _REVISIONS.popitem(last=False)
+
+
+def _kept(memory: OrderedDict, key, value, revision_of) -> None:
+    """Под замком: `memory[key] = value`, последним по обращению. Полная память отдаёт сперва записи устаревших ревизий (`revision_of(ключ, значение)` не из последних
+    по обращению; один просмотр на набор последних), затем давние по обращению; каждое вытеснение названо (`RELABEL_MAP_STALE_EVICTED`, `RELABEL_MAP_LRU_EVICTED`)."""
+
+    if key in memory:
+        memory.move_to_end(key)
+    else:
+        limit = relabel_map_limit()
+        recent = frozenset(_REVISIONS)
+        if len(memory) >= limit and _SWEPT.get(id(memory)) != recent:
+            _SWEPT[id(memory)] = recent
+            stale = [item for item, held in memory.items() if revision_of(item, held) not in recent]
+            for item in stale:
+                del memory[item]
+            note_relabel_fallback(RELABEL_MAP_STALE_EVICTED, len(stale))
+        while len(memory) >= limit:
+            memory.popitem(last=False)
+            note_relabel_fallback(RELABEL_MAP_LRU_EVICTED)
+    memory[key] = value
 
 
 class ContentRelabelFailed(ValueError):
@@ -407,7 +458,9 @@ def deferred_carried(result, relabel: RelabelV1):
     Это `deferred_result(carried_to_run(результат, digests=False))`, в котором всё, что читает родитель, перенесено сразу (вид, подпись структуры,
     сертификат, поля - lean-переносом `lean_carried`), а батч и нормали вершин упакованы ПРЕЖНИМИ (`_MovedHeavy`) и переносятся при первом чтении (`_thaw`
     результата: распаковка зовёт `_moved_heavy`). COMMIT батч не читает: обход графа записей (3 мс на домен `cover.008`) идёт только у того, кто его читает
-    (перенос на следующую ревизию, отчёт); строка, которую тогда не перенести, - `ContentRelabelFailed` по имени, а перенос называет его, как всегда.
+    (перенос на следующую ревизию, отчёт). THAW_PROOF_V1: что перенос при чтении не откажет, доказано ЗДЕСЬ (`_thaw_proven`), до того как результат станет ответом:
+    иначе отказ всплыл бы у читателя батча позже, мимо названного пересчёта. Строка, которую не перенести, - результат без переноса, и родитель называет отказ
+    (`PRODUCTION_CONTENT_RELABEL_FAILED`) и считает домен заново. Lean-результат хранилище не принимает (`register_result`), поэтому его батч не читает никто, и доказательство ему не нужно.
     Lean-перенос, которого не вышло, - то, что дал `lean_carried` (полный перенос, счётчик `LEAN_RELABEL_FULL_WALK`, либо результат без переноса).
     """
 
@@ -422,11 +475,32 @@ def deferred_carried(result, relabel: RelabelV1):
     labeling = result.labels if result.labels is not None else relabel.base
     state = dict(moved.__dict__)
     inner = pack((result.batch, result.vertex_normals))
+    if not _thaw_proven(inner, (result.batch, result.vertex_normals), labeling, relabel):
+        return result
     heavy = _MovedHeavy(inner, labeling, relabel.revision_to, relabel.request_to, int(relabel.patch_to))
     state.update(lean=False, heavy=zlib.compress(pickle.dumps(heavy, protocol=PICKLE_PROTOCOL), HEAVY_COMPRESSION_LEVEL))
     copy = object.__new__(type(result))
     copy.__dict__.update(state)
     return copy
+
+
+def _thaw_proven(inner: bytes, graph, labeling, relabel: RelabelV1) -> bool:
+    """THAW_PROOF_V1: перенос графа при первом чтении (`_moved_heavy`) не откажет. Доказывают байты `inner` (`LabelMapV1.refusal_in_packed`; запись идентичностей
+    внутри графа обход не переносит, и её имя в байтах - не доказательство), а без доказательства - точный обход `graph` (тот самый граф, что распакует чтение:
+    COMMIT_BATCH_PACK_V1), и это названо (`THAW_PROOF_FULL_WALK`); строка, которую не перенести, - `False` и `THAW_PROOF_REFUSED`."""
+
+    from .envelope_batch_pack import MAGIC, graph_strings_from
+
+    _labels, move, _splices = _relabeled_once(labeling, relabel.revision_to, relabel.request_to, int(relabel.patch_to))
+    if inner.startswith(MAGIC) and b"DomainLabelingV1" not in inner and not move.refusal_in_packed(inner, graph_strings_from):
+        return True
+    note_relabel_fallback(THAW_PROOF_FULL_WALK)
+    try:
+        _MovingPickler(io.BytesIO(), move).dump(graph)
+    except RelabelIncomplete:
+        note_relabel_fallback(THAW_PROOF_REFUSED)
+        return False
+    return True
 
 
 class _MovedHeavy:
@@ -465,24 +539,32 @@ def _relabeled_once(labeling, revision_to: str, request_to: str, patch_to: int):
     target = (revision_to, request_to, int(patch_to))
     held = _HELD.get(id(labeling))
     if held is not None and held[0] is labeling and held[1] == target:
+        with _MAPS_LOCK:
+            _used(revision_to)
+            if id(labeling) in _HELD:
+                _HELD.move_to_end(id(labeling))
         return held[2]
     key = (labeling, *target)
     try:
         found = _MAPS.get(key)
     except TypeError:  # часть записи не хешируется: без памяти, ответ тот же
+        note_relabel_fallback(RELABEL_MAP_UNHASHABLE)
         return (*relabeled(labeling, revision_to, request_to, patch_to), {})
     if found is None:
         found = (*relabeled(labeling, revision_to, request_to, patch_to), {})
-        with _MAPS_LOCK:
-            if len(_MAPS) >= relabel_map_limit():
-                _MAPS.clear()
-                _HELD.clear()
-            _MAPS[key] = found
     with _MAPS_LOCK:
-        if len(_HELD) >= relabel_map_limit():
-            _HELD.clear()
-        _HELD[id(labeling)] = (labeling, target, found)  # объект держится памятью: его `id` не достанется другому
+        _used(revision_to)
+        _kept(_MAPS, key, found, _key_revision)
+        _kept(_HELD, id(labeling), (labeling, target, found), _held_revision)  # объект держится памятью: его `id` не достанется другому
     return found
+
+
+def _key_revision(key, _found) -> str:
+    return key[1]
+
+
+def _held_revision(_key, held) -> str:
+    return held[1][0]
 
 
 #: Неизменяемые значения без строк: обход `_rewritten` вернул бы равное значение того же типа.
@@ -713,7 +795,10 @@ def _lean_moved(result, labeling, relabel: RelabelV1):
     try:
         new_labeling, move, splices = _relabeled_once(labeling, relabel.revision_to, relabel.request_to, patch_to)
         moved = _moved_state(state, move)
-        found = _spliced(result, move, splices, patch_to) or _projected(result, batch, move, splices, patch_to, moved)
+        found = _spliced(result, move, splices, patch_to)
+        if type(found) is str:  # склейки нет: точная проекция, и почему - названо (RELABEL_FALLBACKS_NAMED_V1)
+            note_relabel_fallback(found)
+            found = _projected(result, batch, move, splices, patch_to, moved)
     except RelabelIncomplete as exc:
         raise ContentRelabelFailed(str(exc)) from exc
     if found is None:
@@ -739,21 +824,23 @@ def _lean_moved(result, labeling, relabel: RelabelV1):
 
 
 def _spliced(result, move, splices: dict, patch_to: int):
-    """`(байты вида, подпись структуры, прежние ключи вершин)` lean-переноса склейкой (CONTENT_LEAN_SPLICE_V1) либо `None`: не выучено, вида порта нет, склейка не подошла."""
+    """`(байты вида, подпись структуры, прежние ключи вершин)` lean-переноса склейкой (CONTENT_LEAN_SPLICE_V1) либо имя, почему её нет: не выучена
+    (`LEAN_SPLICE_UNLEARNED`), отказана для подписи структуры (`LEAN_SPLICE_REFUSED`), не сошлась - нет вида порта, токена вида или переписывание не вышло (`LEAN_SPLICE_MISSED`)."""
 
     from .envelope_view_bytes import native_view_bytes, relabeled_view_bytes, view_token
 
     structure = result.__dict__.get("structure_digest")
     learned = splices.get(("structure", structure)) if structure else None
     if learned is None or learned is _REFUSED:
-        return None
+        return LEAN_SPLICE_UNLEARNED if learned is None else LEAN_SPLICE_REFUSED
     data = native_view_bytes(result)
     token = None if data is None else splices.get(("token", view_token(data)))
     spliced = None if token is None else relabeled_view_bytes(data, move, patch_to, token, splices)
     if len(splices) > SPLICE_LIMIT:
         with _MAPS_LOCK:
             splices.clear()
-    return None if spliced is None else (spliced, *learned)
+        note_relabel_fallback(LEAN_SPLICE_MEMORY_CLEARED)
+    return LEAN_SPLICE_MISSED if spliced is None else (spliced, *learned)
 
 
 def _projected(result, batch, move, splices: dict, patch_to: int, moved: dict):
@@ -796,6 +883,7 @@ def _learned(result, move, splices: dict, patch_to: int, keys: list, structure: 
     with _MAPS_LOCK:
         if len(splices) >= SPLICE_LIMIT:
             splices.clear()
+            note_relabel_fallback(LEAN_SPLICE_MEMORY_CLEARED)
         splices[("structure", before)] = (structure, tuple(keys)) if good else _REFUSED
         if good:
             splices[("token", view_token(native))] = token

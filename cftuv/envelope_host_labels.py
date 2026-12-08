@@ -70,8 +70,28 @@ _TOKEN_IN_ID = re.compile(r"host-v0:([a-z][a-z0-9-]*):([0-9a-f]{24})")
 _DIRECT_HOST_TOKEN = re.compile(r"host-(?!v0:)([a-z][a-z0-9-]*):([0-9a-f]{24})(?![0-9a-f])")
 _BARE_TOKEN = re.compile(r"(?<![0-9a-f])[0-9a-f]{24}(?![0-9a-f])")
 _CHAIN_SOURCE_TAIL = re.compile(r"^chain-source:.*:([0-9a-f]{24})$")
+#: THAW_PROOF_V1: те же три правила `_reject_unrecorded` на байтах упакованного графа - на КАЖДОМ вхождении префикса (он сам с собой не перекрывается, а остаток
+#: читает опережающая проверка), шире строковых (вид из любых `[a-z0-9-]`, `host-v0:` и для прямого правила): строка графа - её байты UTF-8 подряд, за ними байт тега
+#: (меньше 14, не hex) либо конец, поэтому каждый отказ строки - совпадение здесь.
+_TOKEN_IN_PACKED = re.compile(rb"host-v0:(?=([a-z0-9-]*):([0-9a-f]{24}))")
+_DIRECT_IN_PACKED = re.compile(rb"host-(?=[a-z0-9-]*:([0-9a-f]{24})(?![0-9a-f]))")
 
 _state = threading.local()
+
+#: RELABEL_FALLBACKS_NAMED_V1: `{имя: число}` медленных путей и очисток памяти переноса за процесс; первое по имени печатается (`note_relabel_fallback`).
+RELABEL_FALLBACKS: dict = {}
+LABEL_MAP_MEMO_CLEARED = "LABEL_MAP_MEMO_CLEARED"
+LABELING_MEMORY_CLEARED = "LABELING_MEMORY_CLEARED"
+
+
+def note_relabel_fallback(name: str, count: int = 1) -> None:
+    """Медленный путь или очистка памяти переноса - по имени: число за процесс, первое по имени - строкой в консоли (воркер пула не делится памятью с родителем)."""
+
+    if count <= 0:
+        return
+    if name not in RELABEL_FALLBACKS:
+        print(f"[CFTUV][Production] RELABEL MEMORY: {name}")
+    RELABEL_FALLBACKS[name] = RELABEL_FALLBACKS.get(name, 0) + count
 
 
 class RelabelIncomplete(ValueError):
@@ -155,6 +175,7 @@ def labeling_bytes(labeling: DomainLabelingV1) -> bytes:
     with _BYTES_LOCK:
         if len(_BYTES_OF) >= labeling_limit():
             _BYTES_OF.clear()
+            note_relabel_fallback(LABELING_MEMORY_CLEARED)
         _BYTES_OF[id(labeling)] = (labeling, data)
     return data
 
@@ -171,6 +192,7 @@ def _labeling_of_bytes(data: bytes) -> DomainLabelingV1:
             for memo in (_OF_BYTES, _BYTES_OF):
                 if len(memo) >= limit:
                     memo.clear()
+                    note_relabel_fallback(LABELING_MEMORY_CLEARED)
             _OF_BYTES[data] = found
             _BYTES_OF[id(found)] = (found, data)  # отправка той же записи дальше - те же байты, без пикла
     return found
@@ -227,6 +249,10 @@ def record_host_tokens():
         _state.sink = previous
 
 
+#: Сколько строк помнит одна карта (`LabelMapV1._memo`): переполнение очищает её память, и это названо (`LABEL_MAP_MEMO_CLEARED`). Строк домена `cover.008` - тысячи.
+LABEL_MAP_MEMO_LIMIT = 1 << 16
+
+
 class LabelMapV1:
     """Переименование строки: ревизия буквально, токены по таблице, остаток — отказ."""
 
@@ -265,7 +291,8 @@ class LabelMapV1:
         self._memo: dict[str, str] = {}
 
     def __call__(self, value: str) -> str:
-        known = self._memo.get(value)
+        memo = self._memo
+        known = memo.get(value)
         if known is not None:
             return known
         self._reject_unrecorded(value)
@@ -273,7 +300,10 @@ class LabelMapV1:
         tokens = self.tokens
         if tokens:
             moved = _BARE_TOKEN.sub(lambda match: tokens.get(match.group(), match.group()), moved)
-        self._memo[value] = moved
+        if len(memo) >= LABEL_MAP_MEMO_LIMIT:  # карта живёт, пока домен тянут: текст, зависящий от ширины, иначе копился бы в ней тик за тиком
+            memo.clear()
+            note_relabel_fallback(LABEL_MAP_MEMO_CLEARED)
+        memo[value] = moved
         return moved
 
     def moved_all(self, values: tuple) -> tuple:
@@ -291,6 +321,24 @@ class LabelMapV1:
         if self.patch_literal is not None:
             value = self.patch_literal[0].sub(self.patch_literal[1], value)
         return value
+
+    def refusal_in_packed(self, data: bytes, strings_from) -> str:
+        """THAW_PROOF_V1: `""`, если НИ ОДНА строка упакованного графа (`envelope_batch_pack`: строка - её байты UTF-8 подряд, за ними тег либо конец) не даёт
+        `_reject_unrecorded` отказа; иначе токен, который может его дать. Три правила - на байтах (`_TOKEN_IN_PACKED`, `_DIRECT_IN_PACKED`, шире строковых), хвост
+        `chain-source:` - на строках, которые с него начинаются (`strings_from(data, префикс)` - каждая такая строка графа, возможно и лишние): ответ `""` - доказательство."""
+
+        tokens = self.tokens
+        for kind, token in set(_TOKEN_IN_PACKED.findall(data)):
+            if kind.decode() not in REQUEST_SCOPED_KINDS and token.decode() not in tokens:
+                return typed_id(kind.decode(), token.decode())
+        for token in set(_DIRECT_IN_PACKED.findall(data)):
+            if token.decode() not in tokens:
+                return f"host-*:{token.decode()}"
+        for text in strings_from(data, b"chain-source:"):
+            tail = _CHAIN_SOURCE_TAIL.match(text)
+            if tail is not None and tail.group(1) not in tokens:
+                return f"chain-source:*:{tail.group(1)}"
+        return ""
 
     def _reject_unrecorded(self, value: str) -> None:
         """Токен хоста в исходной строке, которого нет в записи, не переименовывается молча."""
@@ -352,10 +400,15 @@ def relabeled(
 __all__ = (
     "DomainLabelingV1",
     "HostTokenV1",
+    "LABELING_MEMORY_CLEARED",
+    "LABEL_MAP_MEMO_CLEARED",
+    "LABEL_MAP_MEMO_LIMIT",
     "LabelMapV1",
     "PATCH_SCOPED_KINDS",
+    "RELABEL_FALLBACKS",
     "REQUEST_SCOPED_KINDS",
     "RelabelIncomplete",
+    "note_relabel_fallback",
     "record_host_tokens",
     "relabeled",
     "stable_token",

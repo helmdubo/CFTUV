@@ -533,6 +533,39 @@ def test_a_result_that_cannot_be_moved_is_named_and_its_domain_is_computed_anew(
     _same_answer(run, _cold(edited))
 
 
+def test_a_deferred_move_whose_batch_cannot_be_moved_is_named_counted_and_computed_anew(pool, row, monkeypatch, capsys):
+    """THAW_PROOF_V1 (находка ревью): чужой токен в поле батча, которого не читают вид и подпись структуры (`schema_version`), у домена на подготовке из хранилища.
+    COMMIT воркера (`deferred_carried`) не отдаёт результат, чьё первое чтение откажет потом: перенос назван (`PRODUCTION_CONTENT_RELABEL_FAILED`), посчитан, домен
+    посчитан заново, и ответ - ответ холодного прогона."""
+
+    import dataclasses
+
+    from cftuv import envelope_production_task as task_module
+
+    controller = EnvelopeDebugSessionController()
+    _press(row, controller)
+    edited = moved_vertex(row, LAST_CORNER, LIFT)
+    _press(edited, controller)
+    carried = task_module.deferred_carried
+    planted = []
+
+    def with_foreign_token(produced, relabel):
+        batch = produced.batch.plain() if hasattr(produced.batch, "plain") else produced.batch
+        planted.append(produced.patch_id)
+        foreign = "host-vertex:" + relabel.base.revision + ":host-v0:patch:" + "f" * 24
+        return carried(produced.with_changes(batch=dataclasses.replace(batch, schema_version=foreign)), relabel)
+
+    monkeypatch.setattr(task_module, "deferred_carried", with_foreign_token)
+    capsys.readouterr()
+
+    wider = _press(edited, controller, alpha=0.4)
+
+    assert len(planted) == ROW - 1 and _numbers(wider)["CONTENT_RELABEL_FAILED"] == ROW - 1
+    assert production.PRODUCTION_CONTENT_RELABEL_FAILED in capsys.readouterr().out
+    assert all(item.is_materialized and item.batch.schema_version != "host-vertex" for item in wider.results)
+    _same_answer(wider, _cold(edited, alpha=0.4))
+
+
 def _with_cut_record(result):
     import dataclasses
 

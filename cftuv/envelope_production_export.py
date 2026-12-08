@@ -373,6 +373,8 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
     # у него нет батча, и ответом, который отдают другому нажатию, он быть не вправе. Зафиксированный ответ даёт прогон полным путём (COMMIT).
     # CONTENT_LEAN_RELABEL_V1: lean-домен на подготовке из хранилища перенесён на прогон ещё до вида (`produce_domain(relabel=...)`), учёт переноса ниже - тот же.
     lean = result.lean
+    if lean and item.reuse and result.labels is None:  # lean только перенесённый (`lean_carried`): без записи домен шёл бы полным путём
+        raise LeanResultError("a lean result on a stored preparation has no record of its host identities")
     if lean and not (item.reuse and result.labels is not None):
         return None, result
     if item.carried is not None:

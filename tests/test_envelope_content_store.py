@@ -42,11 +42,16 @@ EDGES = frozenset(range(ROW))
 def _fresh_maps(monkeypatch):
     """Карты переноса, выученные склейки (CONTENT_LEAN_SPLICE_V1) и пределы памяти по доменам процесса (RELABEL_MEMORIES_BY_STORE_V1) - память процесса: каждый тест начинает без них."""
 
+    from collections import OrderedDict
+
     from cftuv import envelope_host_labels
 
-    for name in ("_MAPS", "_HELD", "_MEMORY_DOMAINS"):
+    for name in ("_MAPS", "_HELD", "_REVISIONS"):
+        monkeypatch.setattr(store_module, name, OrderedDict())
+    for name in ("_MEMORY_DOMAINS", "_SWEPT"):
         monkeypatch.setattr(store_module, name, {})
     monkeypatch.setattr(envelope_host_labels, "_DOMAINS", {})
+    monkeypatch.setattr(envelope_host_labels, "RELABEL_FALLBACKS", {})
 
 
 def _moved_scene(lifted=0.0, shift=3):
@@ -177,25 +182,105 @@ def test_a_moved_certificate_is_the_certificate_of_a_cold_run_at_the_target_and_
 def test_a_moved_certificate_carries_the_moved_view_to_the_exact_moved_answer_at_another_width():
     """Сдвиг перенесённого результата его сертификатом (`rebase_result`) равен точному счёту на другой ширине, перенесённому тем же переносом: числа стоят у своих вершин."""
 
+    _assert_rebased_to_the_exact_answer(2)
+
+
+def _assert_rebased_to_the_exact_answer(patch):
     from cftuv.envelope_production_view import build_domain_view
     from cftuv.envelope_width_rebase import rebase_result
 
     source, target, shift = _moved_scene()
-    _cold, _prepared, revision_to, request_to = cold_domain(target, 2 + shift, EDGES)
-    relabel = RelabelV1(revision_to, request_to, 2 + shift)
-    moved = carried_to_run(cold_domain(source, 2, EDGES)[0], relabel)
+    cold, _prepared, revision_to, request_to = cold_domain(target, patch + shift, EDGES)
+    relabel = RelabelV1(revision_to, request_to, patch + shift)
+    moved = carried_to_run(cold_domain(source, patch, EDGES)[0], relabel)
     interval = moved.alpha_interval
     wider = 0.25 * 1.02 if interval.high is None else (0.25 + float(interval.high)) / 2
     assert interval.status == "CERTIFIED" and wider > 0.25
 
     rebased, reason = rebase_result(moved, str(wider))
-    exact = build_domain_view(carried_to_run(cold_domain(source, 2, EDGES, alpha=wider)[0], relabel))
+    exact = build_domain_view(carried_to_run(cold_domain(source, patch, EDGES, alpha=wider)[0], relabel))
 
     assert reason == "" and rebased.view.faces == exact.faces and rebased.view.vertices.refs == exact.vertices.refs
     gap = max(abs(a - b) for one, two in zip(rebased.view.vertices.positions, exact.vertices.positions) for a, b in zip(one, two))
     uv_gap = max(abs(a - b) for one, two in zip(rebased.view.uvs, exact.uvs) for a, b in zip(one, two))
     assert gap <= 1e-9 and uv_gap <= 1e-9
     assert any(abs(a - b) > 1e-6 for one, two in zip(build_domain_view(moved).vertices.positions, exact.vertices.positions) for a, b in zip(one, two))  # ширина сдвинула вершины: проверка не пуста
+    cold_rebased = sorted(rebase_result(cold, str(wider))[0].view.vertices.positions)  # и сдвигу холодного прогона на цели
+    assert len(cold_rebased) == len(rebased.view.vertices.positions)
+    assert all(abs(a - b) <= 1e-9 for one, two in zip(cold_rebased, sorted(rebased.view.vertices.positions)) for a, b in zip(one, two))
+
+
+@pytest.fixture
+def reordering_vertex_ids(monkeypatch):
+    """Идентичности вершин хоста с записанным токеном перед номером (`host-vertex:<ревизия>:<токен>:<n>`): перенос переименовывает токен, и новые ключи вершин идут
+    в ДРУГОМ порядке. У `host-vertex:<ревизия>:<n>` перенос порядка ключей не меняет (ревизия у всех ключей домена одна), и перестановка сертификата не исполнялась бы."""
+
+    from cftuv import envelope_request_export
+    from cftuv.envelope_host_labels import stable_token
+
+    original = envelope_request_export._source_ids
+
+    def hashed(kernel, revision, bundle):
+        vertex_ids, *rest = original(kernel, revision, bundle)
+        return ({number: kernel.SourceVertexId(f"host-vertex:{revision}:{stable_token('vertex-order', revision, number)}:{number}") for number in vertex_ids}, *rest)
+
+    monkeypatch.setattr(envelope_request_export, "_source_ids", hashed)
+
+
+@pytest.mark.parametrize("exact", (False, True), ids=("float", "exact"))
+def test_a_move_that_reorders_the_vertex_keys_carries_every_field_of_the_certificate_of_a_cold_run(exact, reordering_vertex_ids, monkeypatch):
+    """CONTENT_RELABEL_KEEPS_CERTIFICATE_V1 на переносе, который ПЕРЕСТАВЛЯЕТ ключи вершин (`relabeled_certificate` переставляет числа, `_permuted`).
+
+    С холодным прогоном на цели сравнивается всё, что есть число в мире: наклоны позиций, пределы и начала дуг КАЖДОЙ вершины (поэлементно, в порядке новых ключей),
+    наклоны петель UV по месту грани и вершины, интервал, вид. Решётку карты домена (масштаб, начало, кольца граней - то, в чём записаны точные поля) ядро выбирает
+    по порядку идентичностей, и холодный прогон при другом их порядке выбирает другую: это метка вычисления, как порядок граней (`content_equivalence`), поэтому
+    точные поля (`parametric_exact`) сравниваются с сертификатом ИСТОЧНИКА по имени вершины - каждое число стоит у своей вершины, кольца `loop_ids` переименованы и
+    начинаются с наименьшего нового ключа. Сдвиг сертификатом на другую ширину (`rebase_result`) - точный ответ на ней."""
+
+    from cftuv_envelope import domain_preparation
+
+    from cftuv.envelope_content_store import _relabeled_once, _ring
+
+    if exact:
+        step = domain_preparation.production_step
+        monkeypatch.setattr(domain_preparation, "production_step", lambda prepared, alpha_text, **options: step(prepared, alpha_text, **options, parametric_exact=True))
+    reordered = []
+    for patch in range(ROW):
+        before, cold, relabel = _pair(patch)
+        keys = sorted(item.vert_key.value for item in before.batch.vertices)
+        move = _relabeled_once(before.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)[1]
+        if [move(key) for key in keys] != sorted(map(move, keys)):
+            reordered.append(patch)
+
+        moved = carried_to_run(before, relabel)
+        one, fresh, source = moved.parametric, cold.parametric, before.parametric
+        new_keys = sorted(item.vert_key.value for item in moved.batch.vertices)
+
+        assert one.vertex_count and not one.markers and (one.exact is not None) == exact == (fresh.exact is not None)
+        shape = ("law", "alpha", "markers", "approximate", "vertex_count", "loop_count", "approximate_rate")
+        assert [getattr(one, name) for name in shape] == [getattr(fresh, name) for name in shape]
+        for name in ("position_slopes", "vertex_limit_widths", "vertex_floor_widths"):
+            assert list(getattr(one, name)) == list(getattr(fresh, name)), name
+        assert new_keys == sorted(item.vert_key.value for item in cold.batch.vertices) == sorted(map(move, keys))
+        assert _vertex_rows(moved) == _vertex_rows(cold)
+        # Интервал - интервал источника (та же геометрия); его float-концы ядро округляет в своей решётке (здесь до 4e-15 у концов 0 и 2).
+        interval, fresh_interval = moved.alpha_interval, cold.alpha_interval
+        assert interval == before.alpha_interval and interval.status == fresh_interval.status
+        assert abs(interval.high - fresh_interval.high) <= 1e-12 and abs(interval.low - fresh_interval.low) <= 1e-12
+        # Петли UV - float-наклоны ядра: холодный прогон при другом порядке идентичностей округляет их иначе (до 1e-15).
+        loops, cold_loops = _loop_rows(moved), _loop_rows(cold)
+        assert loops.keys() == cold_loops.keys()
+        assert all(abs(a - b) <= 1e-12 for key in loops for first, second in zip(loops[key], cold_loops[key]) for a, b in zip(first, second))
+        rows = lambda certificate, names: {name: (tuple(certificate.position_slopes[3 * at : 3 * at + 3]), certificate.vertex_limit_widths[at], certificate.vertex_floor_widths[at]) for at, name in enumerate(names)}  # noqa: E731
+        assert rows(one, new_keys) == {move(name): row for name, row in rows(source, keys).items()}
+        if exact:
+            assert one.scale == source.scale and one.exact.vertex_keys == tuple(new_keys) and source.exact.vertex_keys == tuple(keys)
+            for name in ("points0", "point_slopes", "positions0", "position_slopes"):
+                assert dict(zip(new_keys, getattr(one.exact, name))) == {move(key): value for key, value in zip(keys, getattr(source.exact, name))}, name
+            assert one.exact.loop_ids == tuple((_ring(map(move, ring)), move(key)) for ring, key in source.exact.loop_ids)
+            assert (one.exact.loops0, one.exact.loop_slopes, one.exact.scale) == (source.exact.loops0, source.exact.loop_slopes, source.exact.scale)
+    assert len(reordered) >= 2, reordered  # перенос переставил ключи: перестановка исполнялась
+    _assert_rebased_to_the_exact_answer(reordered[0])
 
 
 def test_a_certificate_that_does_not_fit_the_batch_is_refused_by_name_and_an_identity_move_keeps_the_object():
@@ -246,21 +331,32 @@ def _fields_of(value):
     return dataclasses.astuple(value) if dataclasses.is_dataclass(value) and not isinstance(value, type) else value
 
 
+def _paths(call):
+    """`(ответ call(), медленные пути переноса, названные за вызов)` (RELABEL_FALLBACKS_NAMED_V1: счёт процесса по имени)."""
+
+    from cftuv import envelope_host_labels
+
+    envelope_host_labels.RELABEL_FALLBACKS.clear()
+    found = call()
+    return found, dict(envelope_host_labels.RELABEL_FALLBACKS)
+
+
 @pytest.mark.parametrize("patch, lifted", [*((patch, 0.0) for patch in range(ROW)), (ROW - 1, 1.0)])
 def test_a_lean_move_is_the_lean_result_of_the_full_move_without_walking_the_batch(patch, lifted, monkeypatch):
     """Вид (байты), подпись структуры, сертификат, нормали и каждое другое поле - те же, что у lean-результата полного переноса; батч не обходится."""
 
-    from cftuv.envelope_content_store import lean_carried
+    from cftuv.envelope_content_store import LEAN_SPLICE_UNLEARNED, lean_carried
 
     walked, fresh, relabel = _walked_and_fresh(patch, lifted)
     monkeypatch.setattr(store_module, "relabel_result", _refused)
 
-    moved, lean = lean_carried(fresh, relabel)
+    (moved, lean), paths = _paths(lambda: lean_carried(fresh, relabel))
 
     assert lean and moved.lean and walked.lean
     assert moved.__dict__.keys() == walked.__dict__.keys()
     for name, value in walked.__dict__.items():
         assert _fields_of(moved.__dict__[name]) == _fields_of(value), name
+    assert paths == {LEAN_SPLICE_UNLEARNED: 1}  # первый шаг карты: склейка ещё не выучена, точная проекция, и это названо
     assert moved.view_bytes and moved.view == walked.view and moved.structure_digest == walked.structure_digest != fresh.structure_digest
     assert moved.labels.revision == relabel.revision_to and moved.patch_id == relabel.patch_to
 
@@ -323,13 +419,13 @@ def test_a_learned_splice_moves_a_later_width_without_the_projection_and_equals_
         pytest.skip("the native view bytes (VIEW_BYTES_NATIVE_V1) are not available: the splice has nothing to splice")
     assert first.structure_digest == second.structure_digest and first.view_bytes is None
     walked = lean_result(carried_to_run(second, relabel, digests=False))
-    taught, lean = lean_carried(first, relabel)
-    assert lean and taught.lean
+    (taught, lean), paths = _paths(lambda: lean_carried(first, relabel))
+    assert lean and taught.lean and paths == {store_module.LEAN_SPLICE_UNLEARNED: 1}
     monkeypatch.setattr(store_module, "_projection", _refused)
 
-    moved, lean = lean_carried(second, relabel)
+    (moved, lean), paths = _paths(lambda: lean_carried(second, relabel))
 
-    assert lean and moved.lean
+    assert lean and moved.lean and paths == {}  # склейка: медленного пути нет, и называть нечего
     _assert_same_fields(moved, walked)
     assert moved.view == walked.view and moved.view_bytes != taught.view_bytes
 
@@ -347,9 +443,9 @@ def test_a_splice_that_does_not_match_the_exact_move_is_refused_for_the_structur
     original = store_module._projection
     monkeypatch.setattr(store_module, "_projection", lambda batch, move: projections.append(1) or original(batch, move))
 
-    moved, lean = lean_carried(second, relabel)
+    (moved, lean), paths = _paths(lambda: lean_carried(second, relabel))
 
-    assert lean and projections == [1]
+    assert lean and projections == [1] and paths == {store_module.LEAN_SPLICE_REFUSED: 1}
     _assert_same_fields(moved, walked)
     assert all(value is store_module._REFUSED for key, value in next(iter(store_module._MAPS.values()))[2].items() if key[0] == "structure")
 
@@ -368,12 +464,16 @@ def test_a_deferred_carried_result_is_the_deferred_full_move_and_moves_its_batch
     walked = deferred_result(carried_to_run(fresh, relabel, digests=False))
     monkeypatch.setattr(store_module, "relabel_result", _refused)
 
-    moved = deferred_carried(fresh, relabel)
+    moved, paths = _paths(lambda: deferred_carried(fresh, relabel))
 
     assert moved.__dict__.keys() == walked.__dict__.keys() and not moved.lean and moved.is_materialized
     for name, value in walked.__dict__.items():
         if name != "heavy":
             assert _fields_of(moved.__dict__[name]) == _fields_of(value), name
+    from cftuv.envelope_batch_pack import pack
+
+    walk = {} if pack((fresh.batch, fresh.vertex_normals)).startswith(b"CGP1") else {store_module.THAW_PROOF_FULL_WALK: 1}  # без порта батч - пикл, его доказывает обход
+    assert paths == {store_module.LEAN_SPLICE_UNLEARNED: 1, **walk}  # байты доказали чтение (THAW_PROOF_V1): точного обхода не было
     assert pickle.loads(zlib.decompress(moved.heavy)) is not None  # the batch moves at the first read
     monkeypatch.undo()
     read, full = moved.materialized(), walked.materialized()
@@ -391,6 +491,56 @@ def test_a_batch_that_cannot_be_moved_at_its_first_read_is_refused_by_name():
     foreign = dataclasses.replace(fresh.batch.plain() if hasattr(fresh.batch, "plain") else fresh.batch, schema_version="host-vertex:" + fresh.labels.revision + ":host-v0:patch:" + "f" * 24)
     with pytest.raises(ContentRelabelFailed, match="first read"):
         _moved_heavy(pack((foreign, fresh.vertex_normals)), fresh.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)
+
+
+@pytest.mark.parametrize(
+    "planted",
+    ("host-vertex:{revision}:host-v0:patch:" + "f" * 24, "host-debug-diagnostic:" + "f" * 24, "chain-source:host-patch:x:1:" + "f" * 24),
+    ids=("typed", "direct", "chain-source"),
+)
+def test_a_deferred_move_whose_first_read_would_refuse_is_not_handed_out(planted, monkeypatch):
+    """THAW_PROOF_V1: чужой токен в поле батча, которого не читают ни вид, ни подпись структуры (`schema_version`), ловится до того, как результат станет ответом.
+    COMMIT не отдаёт результат, чьё первое чтение откажет позже мимо названного пересчёта: домен уходит без переноса, отказ назван (`THAW_PROOF_REFUSED`), а перенос
+    родителя называет его (`ContentRelabelFailed` -> `PRODUCTION_CONTENT_RELABEL_FAILED`) и считает домен заново. Без порта (батч пиклом) то же доказывает точный обход."""
+
+    from cftuv.envelope_batch_pack import graph_strings_from, pack
+    from cftuv.envelope_content_store import THAW_PROOF_REFUSED, _relabeled_once, deferred_carried
+
+    (fresh,), relabel = _at_widths(1, "0.25")
+    batch = fresh.batch.plain() if hasattr(fresh.batch, "plain") else fresh.batch
+    bad = fresh.with_changes(batch=dataclasses.replace(batch, schema_version=planted.format(revision=fresh.labels.revision)))
+    _labels, move, _splices = _relabeled_once(fresh.labels, relabel.revision_to, relabel.request_to, relabel.patch_to)
+    inner = pack((bad.batch, bad.vertex_normals))
+    if inner.startswith(b"CGP1"):
+        assert "f" * 24 in move.refusal_in_packed(inner, graph_strings_from)
+        assert move.refusal_in_packed(pack((batch, fresh.vertex_normals)), graph_strings_from) == ""
+
+    moved, paths = _paths(lambda: deferred_carried(bad, relabel))
+
+    assert moved is bad and moved.labels.revision != relabel.revision_to
+    assert paths == {store_module.LEAN_SPLICE_UNLEARNED: 1, store_module.THAW_PROOF_FULL_WALK: 1, THAW_PROOF_REFUSED: 1}  # байты не доказали, обход нашёл строку
+    with pytest.raises(ContentRelabelFailed):
+        carried_to_run(moved, relabel, digests=False)
+
+
+def test_a_deferred_move_the_bytes_do_not_prove_is_proven_by_the_exact_walk_and_named(monkeypatch):
+    """THAW_PROOF_V1: доказательство байтов консервативно; без него перенос проверяет точный обход, ответ тот же, а домен называет путь (`THAW_PROOF_FULL_WALK`)."""
+
+    from cftuv.envelope_content_store import THAW_PROOF_FULL_WALK, deferred_carried
+    from cftuv.envelope_host_labels import LabelMapV1
+
+    from cftuv.envelope_batch_pack import pack
+
+    (fresh,), relabel = _at_widths(2, "0.25")
+    if not pack((fresh.batch, fresh.vertex_normals)).startswith(b"CGP1"):
+        pytest.skip("without the port the batch is pickled, and every deferred move is proven by the exact walk")
+    proven, by_bytes = _paths(lambda: deferred_carried(fresh, relabel))
+    monkeypatch.setattr(LabelMapV1, "refusal_in_packed", lambda self, data, strings_from: "unproven")
+
+    walked, by_walk = _paths(lambda: deferred_carried(fresh, relabel))
+
+    assert THAW_PROOF_FULL_WALK not in by_bytes and by_walk[THAW_PROOF_FULL_WALK] == 1
+    assert walked.materialized().batch == proven.materialized().batch
 
 
 def test_the_fields_are_moved_one_by_one_as_the_whole_walk_moves_them_and_a_foreign_str_is_refused():
@@ -508,32 +658,44 @@ def test_a_labeling_read_from_its_bytes_is_the_same_record_and_the_labeling_memo
     assert len(labels_module._BYTES_OF) == len(many) + 2
 
 
-def test_the_relabel_maps_follow_the_domains_the_process_relabels():
-    """RELABEL_MEMORIES_BY_STORE_V1: карт переноса процесс держит `max(256, ceil(1.5 * доменов))` - в родителе за хранилищем по содержимому, в воркере за его
-    памятью подготовок, по наибольшему источнику. На полу память очищается целиком на 257-й карте; по закону карты всех доменов остаются."""
+def test_the_relabel_maps_follow_the_domains_the_process_relabels_and_give_up_stale_revisions_first():
+    """RELABEL_MEMORIES_BY_STORE_V1: карт переноса процесс держит `max(256, 2 * доменов)` - в родителе за хранилищем по содержимому, в воркере за его памятью
+    подготовок, по наибольшему источнику. Полная память не очищается целиком: уходят сперва карты устаревших ревизий, затем давние по обращению, и каждое
+    вытеснение названо (RELABEL_FALLBACKS_NAMED_V1)."""
 
     from cftuv import envelope_host_labels as labels_module
-    from cftuv.envelope_content_store import _relabeled_once, relabel_map_limit, size_relabel_memories
+    from cftuv.envelope_content_store import RELABEL_MAP_LRU_EVICTED, RELABEL_MAP_STALE_EVICTED, _relabeled_once, relabel_map_limit, size_relabel_memories
 
     before, _cold, relabel = _pair(1)
     labeling = before.materialized(with_digest=False).labels
-    floor = store_module.RELABEL_MAP_LIMIT
-    count = floor + 20
+    floor, request = store_module.RELABEL_MAP_LIMIT, relabel.request_to
+    counted = labels_module.RELABEL_FALLBACKS
 
-    def fill():
+    def fill(count, revision):
         store_module._MAPS.clear()
-        store_module._HELD.clear()
         for patch in range(count):
-            _relabeled_once(labeling, relabel.revision_to, relabel.request_to, patch)
+            _relabeled_once(labeling, revision, request, patch)
         return len(store_module._MAPS)
 
-    assert relabel_map_limit() == floor and fill() == count - floor
+    assert relabel_map_limit() == floor and fill(floor + 20, "rev-0") == floor
+    assert counted == {RELABEL_MAP_LRU_EVICTED: 20} and (labeling, "rev-0", request, 19) not in store_module._MAPS and (labeling, "rev-0", request, 20) in store_module._MAPS
+    _relabeled_once(labeling, "rev-0", request, 20)  # обращение: карта - последняя, давней по обращению уходит другая
+    _relabeled_once(labeling, "rev-0", request, floor + 20)
+    assert (labeling, "rev-0", request, 20) in store_module._MAPS and (labeling, "rev-0", request, 21) not in store_module._MAPS
+    counted.clear()
+    for number in range(1, store_module.RECENT_REVISIONS + 1):  # правки: новые ревизии; прежняя устаревает, когда последних по обращению уже RECENT_REVISIONS других
+        _relabeled_once(labeling, f"rev-{number}", request, 0)
+    recent = store_module.RECENT_REVISIONS
+    assert {key[1] for key in store_module._MAPS} == {f"rev-{number}" for number in range(1, recent + 1)}
+    assert counted == {RELABEL_MAP_LRU_EVICTED: recent - 1, RELABEL_MAP_STALE_EVICTED: floor - (recent - 1)}
     size_relabel_memories(200, "worker")
-    assert relabel_map_limit() == 300 and labels_module.labeling_limit() == labels_module.LABELING_BYTES_LIMIT and fill() == count
+    assert relabel_map_limit() == 400 and labels_module.labeling_limit() == labels_module.LABELING_BYTES_LIMIT
+    counted.clear()
+    assert fill(floor + 20, "rev-9") == floor + 20 and RELABEL_MAP_LRU_EVICTED not in counted
     ContentStoreV1().size_for(1051)
-    assert relabel_map_limit() == 1577 and labels_module.labeling_limit() == labels_module.LABELINGS_PER_DOMAIN * 1051
+    assert relabel_map_limit() == 2 * 1051 and labels_module.labeling_limit() == labels_module.LABELINGS_PER_DOMAIN * 1051
     size_relabel_memories(5, "worker")
-    assert relabel_map_limit() == 1577
+    assert relabel_map_limit() == 2 * 1051
 
 
 def _encoded(names, refs, revision, patch_id, move=None):
@@ -614,7 +776,7 @@ def test_every_field_of_a_result_is_classified_for_the_move():
         "step_path",
         # Запись бэкенда ядра (`BackendRecordV1`): числа и имена исходов, идентичностей хоста в них нет.
         "backend_record",
-        # Метка класса обновления (WIDTH_REFRESH_LEAN_V1): lean-результат хранилище не принимает (`LeanResultError`), переносить на ревизию нечего.
+        # Метка класса обновления (WIDTH_REFRESH_LEAN_V1): флаг без идентичностей. Lean-результат получают переносом (`lean_carried`, CONTENT_LEAN_RELABEL_V1), а хранилище его не принимает (`LeanResultError`).
         "lean",
         # Ширина, на которой заморожены нормали смещения сдвинутой копии (WIDTH_REFRESH_INCREMENTAL_V1): число, ключей в нём нет; у настоящего результата 0.0, а сдвинутая копия lean и хранилищем не принимается.
         "normals_alpha",
