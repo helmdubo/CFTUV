@@ -2,15 +2,18 @@
 //!
 //! This crate is pyo3-free. The answer of a tick is `DomainTickBuffers`: what the lean result of the product path
 //! (`produce_domain(lean=True)`) carries to the host, written as TICK_BUFFERS_V1 bytes (`buffers`), the same bytes the
-//! Python encoder (`cftuv/envelope_tick_buffers.py`) writes for the reference. The acceptance of the tick is the
-//! equality of those bytes (SHA-256 per domain) and of the outcome name, not mirrors of single stages.
+//! Python encoder (`cftuv/envelope_tick_buffers.py`) writes for the reference. The acceptance of the tick is the product
+//! projection (NATIVE_PATH_PRODUCT_CONTRACT_V1: the outcome name, the view by SEMANTIC_DECAL_EQUIVALENCE_V1, sound drag
+//! certificates; `tools/native_tick_gate.py`), not mirrors of single stages. The input is the prepared wire (`domain`).
 
 pub mod blake2b;
 pub mod buffers;
 pub mod checks;
+pub mod domain;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};
+pub use domain::{tick_domain, DomainMemo, PreparedDomain, TickPolicy};
 
 /// What a core stage (`view`, `checks`, `buffers`) answers: the value, or the text of why the oracle must answer instead. A tick turns the text
 /// into `Decline::Input` / `Decline::Internal`; the pyo3 readers hand it to Python as the decline string.
@@ -45,3 +48,5 @@ impl Decline {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod domain_tests;

@@ -48,6 +48,7 @@ mod preview_model;
 mod splice;
 mod straight_uv;
 mod shaped_tail;
+mod tick_domain;
 mod fact_slopes;
 mod unfold;
 mod view;
@@ -1301,6 +1302,11 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_encode_v1, module)?)?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_v1, module)?)?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_all_v1, module)?)?;
+    // TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (cftuv-tick); a decline hands the domain to the reference
+    module.add("TICK_DOMAIN_SCHEMA", tick_domain::TICK_DOMAIN_SCHEMA)?;
+    module.add_class::<tick_domain::TickDomain>()?;
+    module.add_function(wrap_pyfunction!(tick_domain::tick_domain_open_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_domain::tick_domain_known_values, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;

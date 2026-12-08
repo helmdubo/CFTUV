@@ -7,4 +7,6 @@ publish.workspace = true
 
 [dependencies]
 cftuv-canon = { path = "../cftuv-canon" }
+cftuv-core = { path = "../cftuv-core" }
+cftuv-prepared = { path = "../cftuv-prepared" }
 sha2 = { version = "0.10", default-features = false }

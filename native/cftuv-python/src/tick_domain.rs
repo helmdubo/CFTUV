@@ -1,0 +1,124 @@
+//! The pyo3 entry of the domain tick (TICK_DOMAIN_NATIVE_V1): one handle per prepared domain, opened from its wire (PREPARED_DOMAIN_WIRE_V1),
+//! each tick ONE crossing under `py.detach` (`cftuv_tick::tick_domain`). The answer is TICK_BUFFERS_V1 bytes, or the name of the decline that
+//! hands the whole domain to the Python reference (`TICK_DOMAIN_DECLINED:<reason>` in the host's ledger, `cftuv/envelope_tick_domain.py`).
+//!
+//! STICKY. A wire that does not open, and any decline of `tick_domain`, is kept on the handle: every later tick answers the same name without
+//! work, so a domain declined once stays on the reference for the whole drag and its backend never flips. A policy the tick does not port
+//! (`UV_UNIFORM_TRIM_FAN_V1`, ...) is declined per call and not kept: it depends on the run, not on the domain.
+
+use std::sync::Mutex;
+
+use cftuv_tick::domain::{BUDGET_MODES, CHART_ORIENTATIONS, FACE_OUTCOMES, UV_DIRECT_STRIP};
+use cftuv_tick::{tick_domain, DomainMemo, PreparedDomain, TickPolicy};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+
+/// The version of this entry (`tick_domain_open_v1`, `TickDomain.tick`); the host shim checks it.
+pub const TICK_DOMAIN_SCHEMA: u32 = 1;
+
+struct State {
+    prepared: Option<PreparedDomain>,
+    memo: DomainMemo,
+    declined: Option<String>,
+    native: u64,
+}
+
+/// A prepared domain the tick answers, with what its ticks keep between widths.
+#[pyclass(frozen, module = "cftuv_native._core")]
+pub struct TickDomain {
+    state: Mutex<State>,
+}
+
+const POISONED: &str = "INTERNAL:the tick state was poisoned by a panic";
+
+/// Opens the handle of one domain from its wire: decoded and checked with no Python object. A wire the tick cannot read gives a handle that is
+/// declined from the start (`TickDomain.declined`), not an exception.
+#[pyfunction]
+pub fn tick_domain_open_v1(py: Python<'_>, wire: &[u8]) -> TickDomain {
+    let opened = py.detach(|| PreparedDomain::from_wire(wire));
+    let (prepared, declined) = match opened {
+        Ok(prepared) => (Some(prepared), None),
+        Err(decline) => (None, Some(decline.reason())),
+    };
+    TickDomain { state: Mutex::new(State { prepared, memo: DomainMemo::new(), declined, native: 0 }) }
+}
+
+/// The names the tick reads off the wire as the kernel's enums spell them (the host test compares them with the Python enums).
+#[pyfunction]
+pub fn tick_domain_known_values(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let found = PyDict::new(py);
+    found.set_item("FACE_OUTCOMES", FACE_OUTCOMES.to_vec())?;
+    found.set_item("CHART_ORIENTATIONS", CHART_ORIENTATIONS.to_vec())?;
+    found.set_item("BUDGET_MODES", BUDGET_MODES.to_vec())?;
+    found.set_item("UV_POLICY", UV_DIRECT_STRIP)?;
+    Ok(found)
+}
+
+#[pymethods]
+impl TickDomain {
+    /// The kept decline (`<KIND>:<text>`), or `None` while the domain is still the tick's.
+    #[getter]
+    fn declined(&self) -> String {
+        match self.state.lock() {
+            Ok(state) => state.declined.clone().unwrap_or_default(),
+            Err(_) => POISONED.to_owned(),
+        }
+    }
+
+    /// `(ticks asked, program replays, native answers)`.
+    fn stats(&self) -> (u64, u32, u64) {
+        match self.state.lock() {
+            Ok(state) => (state.memo.ticks(), state.memo.replays(), state.native),
+            Err(_) => (0, 0, 0),
+        }
+    }
+
+    /// One tick: `(TICK_BUFFERS_V1 bytes, "")` or `(None, decline)`.
+    #[pyo3(signature = (alpha_text, uv_policy_id, topology_law, decal_offset = "", uv_context = false))]
+    fn tick<'py>(
+        &self,
+        py: Python<'py>,
+        alpha_text: &str,
+        uv_policy_id: &str,
+        topology_law: &str,
+        decal_offset: &str,
+        uv_context: bool,
+    ) -> (Option<Bound<'py, PyBytes>>, String) {
+        let policy = TickPolicy {
+            uv_policy_id: uv_policy_id.to_owned(),
+            topology_law: topology_law.to_owned(),
+            decal_offset: decal_offset.to_owned(),
+            uv_context,
+        };
+        let answer = py.detach(|| {
+            let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
+            if let Some(reason) = &state.declined {
+                return Err(reason.clone());
+            }
+            if let Some(decline) = policy.unsupported() {
+                return Err(decline.reason());
+            }
+            let State { prepared, memo, declined, native } = &mut *state;
+            let Some(prepared) = prepared.as_ref() else {
+                return Err("INTERNAL:an open handle without its prepared domain".to_owned());
+            };
+            let bytes = tick_domain(prepared, memo, alpha_text, &policy)
+                .map_err(|decline| decline.reason())
+                .and_then(|buffers| buffers.to_bytes().map_err(|why| format!("INTERNAL:{why}")));
+            match bytes {
+                Ok(bytes) => {
+                    *native += 1;
+                    Ok(bytes)
+                }
+                Err(reason) => {
+                    *declined = Some(reason.clone());
+                    Err(reason)
+                }
+            }
+        });
+        match answer {
+            Ok(bytes) => (Some(PyBytes::new(py, &bytes)), String::new()),
+            Err(reason) => (None, reason),
+        }
+    }
+}
