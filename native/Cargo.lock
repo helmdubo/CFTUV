@@ -146,6 +146,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cftuv-prepared"
+version = "0.1.0"
+dependencies = [
+ "cftuv-core",
+ "cftuv-domain-topology",
+ "lz4_flex",
+ "twox-hash",
+]
+
+[[package]]
 name = "cftuv-python"
 version = "0.1.0"
 dependencies = [
@@ -159,6 +169,7 @@ dependencies = [
  "cftuv-embedding",
  "cftuv-frame",
  "cftuv-mesh",
+ "cftuv-prepared",
  "cftuv-radical",
  "cftuv-silhouette",
  "cftuv-skeleton",

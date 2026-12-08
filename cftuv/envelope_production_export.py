@@ -299,7 +299,7 @@ def _adopt_cold(run: _RunInputsV1, entry: _DomainEntryV1, reply, placement):
         prepared = reply.prepared
         if prepared is None and reply.prepared_blob is not None:
             # Подготовка пришла пиклом воркера: родитель держит пикл и факты, а живой объект разворачивает там, где он нужен (`live_preparation`).
-            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts)
+            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts, reply.prepared_wire)
         # Домен, чей скелет нативное ядро отказало по имени, приходит отказом без подготовки: в кэш сессии кладут то, что есть.
         if prepared is not None:
             cached = run.controller.get_conveyor_item(
@@ -596,8 +596,11 @@ def settle_dispatch(run: _RunInputsV1, ready, cold, domain_pool, tasks, pooled, 
         else:
             done[item.domain_id] = result
     if domain_pool is not None:
+        from .envelope_prepared_wire import record_wire_outcomes  # исход провода PREPARED_DOMAIN_WIRE_V1 каждого холодного ответа - счётчик нажатия по имени
+
         _record_pool_counters(run.profile, pooled, failure, dispatched, fallbacks, dispatched, accumulate=True)  # POOL_COUNTERS_PER_PRESS_V1
         _record_transfer_counters(run.profile, getattr(pooled, "stats", None))
+        record_wire_outcomes(run.profile, () if pooled is None or failure else (pooled.results.get(task.task_id) for task in tasks))
     _record_cold_inputs(run, cold)
     return done, refused
 

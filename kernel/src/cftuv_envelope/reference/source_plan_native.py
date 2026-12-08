@@ -85,6 +85,16 @@ def _values(ids):
     return [item.value for item in ids]
 
 
+def _sorted_values(ids):
+    """The values of an id SET in canonical order: the facts are the same bytes under any `PYTHONHASHSEED` (PREPARED_DOMAIN_WIRE_V1 stores them)."""
+
+    return sorted(item.value for item in ids)
+
+
+def _id(row):
+    return row["id"]
+
+
 def _junction(relation):
     topology = relation.route_topology
     if isinstance(topology, TJunctionRouteTopologyV1):
@@ -104,7 +114,7 @@ def _junction(relation):
         "kind": relation.relation_kind.value,
         "anchor": anchor.value if anchor is not None else None,
         "route_kind": kind,
-        "route_pairs": [pair.route_pairing_id.value for pair in pairs],
+        "route_pairs": sorted(pair.route_pairing_id.value for pair in pairs),
         "uses": _values(relation.incident_chain_use_ids),
     }
 
@@ -133,13 +143,13 @@ def compile_domain_sources(snapshot, request, domain):
         "max_subturn": request.max_subturn_value_id.value,
         "request": request.decal_request_id.value,
         "domain": None if domain is None else domain.value,
-        "selected": _values(request.selected_chain_use_ids),
+        "selected": _sorted_values(request.selected_chain_use_ids),
         "domains": {
             d.patch_domain_id.value: {
                 "owner": d.owner_patch_id.value,
-                "sectors": [
+                "sectors": sorted(
                     [s.chain_use_id.value, s.owner_sector_id.value] for s in d.sectors
-                ],
+                ),
             }
             for d in snapshot.patch_domains
         },
@@ -156,20 +166,23 @@ def compile_domain_sources(snapshot, request, domain):
             c.physical_chain_id.value: {
                 "vertices": _values(c.ordered_source_vertex_ids),
                 "edges": _values(c.ordered_physical_edge_ids),
-                "lineage": _values(c.source_lineage),
+                "lineage": _sorted_values(c.source_lineage),
                 "closed": c.is_closed,
             }
             for c in snapshot.physical_chains
         },
-        "corners": [
-            {
-                "id": c.corner_relation_id.value,
-                "vertex": c.source_vertex_id.value,
-                "sector": c.owner_sector_id.value,
-                "angle": _angle_wire(angles.get(c.reflex_angle_certificate_id)),
-            }
-            for c in snapshot.corner_relations
-        ],
+        "corners": sorted(
+            (
+                {
+                    "id": c.corner_relation_id.value,
+                    "vertex": c.source_vertex_id.value,
+                    "sector": c.owner_sector_id.value,
+                    "angle": _angle_wire(angles.get(c.reflex_angle_certificate_id)),
+                }
+                for c in snapshot.corner_relations
+            ),
+            key=_id,
+        ),
         "angular_sectors": {
             s.owner_sector_id.value: {
                 "domain": s.patch_domain_id.value,
@@ -177,19 +190,24 @@ def compile_domain_sources(snapshot, request, domain):
             }
             for s in snapshot.angular_owner_sectors
         },
-        "junctions": [_junction(relation) for relation in snapshot.junction_relations],
-        "terminals": [
-            {
-                "id": t.terminal_relation_id.value,
-                "domain": t.patch_domain_id.value,
-                "use_id": t.chain_use_id.value,
-                "vertex": t.source_vertex_id.value,
-            }
-            for t in snapshot.terminal_relations
-        ],
+        "junctions": sorted((_junction(relation) for relation in snapshot.junction_relations), key=_id),
+        "terminals": sorted(
+            (
+                {
+                    "id": t.terminal_relation_id.value,
+                    "domain": t.patch_domain_id.value,
+                    "use_id": t.chain_use_id.value,
+                    "vertex": t.source_vertex_id.value,
+                }
+                for t in snapshot.terminal_relations
+            ),
+            key=_id,
+        ),
     }
+    # The snapshot's collections are sets: their lists are sorted above and the keys of every object here, so the request is the same bytes
+    # under any `PYTHONHASHSEED` (the wire of a prepared domain carries it: PREPARED_DOMAIN_WIRE_V1).
     return json.loads(
-        domain_plan_compute(json.dumps(facts, separators=(",", ":")).encode("utf-8"))
+        domain_plan_compute(json.dumps(facts, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     )
 
 

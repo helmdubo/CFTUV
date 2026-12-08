@@ -206,6 +206,9 @@ impl Writer {
 // reading
 // --------------------------------------------------------------------------
 
+/// The most items a decoder reserves ahead of reading them.
+const RESERVE_AHEAD: usize = 64;
+
 #[derive(Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
@@ -220,6 +223,11 @@ impl<'a> Reader<'a> {
 
     pub fn is_finished(&self) -> bool {
         self.position == self.bytes.len()
+    }
+
+    /// The bytes not read yet.
+    pub fn remaining(&self) -> usize {
+        self.bytes.len() - self.position
     }
 
     pub fn finish(&self) -> Result<(), DecodeError> {
@@ -312,7 +320,8 @@ impl<'a> Reader<'a> {
         if count > (self.bytes.len() - self.position) as u64 {
             return Err(DecodeError::Truncated);
         }
-        let mut terms = Vec::with_capacity(count as usize);
+        // a count is a claim, the terms read are the proof: reserve a little, grow with what decodes (a count that lies must not allocate count * size_of)
+        let mut terms = Vec::with_capacity((count as usize).min(RESERVE_AHEAD));
         for _ in 0..count {
             let radicand = self.get_ubig()?;
             let coef = self.get_coef()?;
@@ -345,7 +354,7 @@ impl<'a> Reader<'a> {
                 if count > (self.bytes.len() - self.position) as u64 {
                     return Err(DecodeError::Truncated);
                 }
-                let mut items = Vec::with_capacity(count as usize);
+                let mut items = Vec::with_capacity((count as usize).min(RESERVE_AHEAD));
                 for _ in 0..count {
                     items.push(self.get_value_at(depth + 1)?);
                 }
@@ -469,6 +478,15 @@ mod tests {
         assert!(matches!(Reader::new(&bytes, true).get_value(), Err(DecodeError::NonCanonicalSum(_))));
         // a list count far beyond the buffer must not allocate
         assert_eq!(Reader::new(&[TAG_LIST, 0xff, 0xff, 0xff, 0x7f], true).get_value(), Err(DecodeError::Truncated));
+        // nor may counts that fit the buffer and lie: only the items read are reserved for (a negative radicand, an unknown tag)
+        for (tag, fill, refusal) in [(TAG_SUM, 0x09, DecodeError::NegativeRadicand), (TAG_LIST, 0xff, DecodeError::BadTag(0xff))] {
+            let mut writer = Writer::new();
+            writer.put_u8(tag);
+            writer.put_uint(1 << 22);
+            let mut bytes = writer.into_bytes();
+            bytes.resize(bytes.len() + (1 << 22), fill);
+            assert_eq!(Reader::new(&bytes, true).get_value(), Err(refusal));
+        }
         // nesting depth is bounded
         let mut deep = vec![];
         for _ in 0..80 {
