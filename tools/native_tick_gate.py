@@ -1,19 +1,26 @@
-"""Сверка тика домена (TICK_DOMAIN_NATIVE_V1): sha256 байтов тика (`cftuv.envelope_tick_buffers`) и имя исхода у КАЖДОГО домена корпуса на нескольких ширинах.
+"""Сверка тика домена (TICK_DOMAIN_NATIVE_V1) по ПРОЕКЦИИ ПРОДУКТА (NATIVE_PATH_PRODUCT_CONTRACT_V1): у КАЖДОГО домена корпуса на нескольких ширинах.
 
 Каждый домен корпуса готовится один раз (как держит подготовку воркер), затем считается lean-тиком (`produce_domain(lean=True)`) на ширинах подряд:
-холодная ширина задачи, x1.005, x1.01, x0.99 и три ширины из зерна домена. Порядок один и тот же, поэтому память шага (сертификаты, шаблоны,
-попытки записи) у прогона та же: вторая ширина проверяет состояние памяти шага, а не только холодный счёт.
+холодная ширина задачи, x1.005, x1.01, x0.99 и три ширины из зерна домена. Порядок один и тот же, поэтому память шага у прогона та же: вторая ширина
+проверяет состояние памяти шага, а не только холодный счёт.
 
-`--mode reference` - эталон: lean-результат питона кодирует `encode_tick_buffers`. `--mode native` зарезервирован за нативным тиком
-(TICK_DOMAIN_NATIVE_V1) и пока отказывает по имени: тика в этом дереве ещё нет, а прогон, который молча считает эталон, выдал бы себя за сверку.
-Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса). Ответ - JSON-строка на домен (`--out`).
+ЧТО СВЕРЯЕТСЯ (проекция продукта, схема `tick-gate.v2`). На ширину: имя исхода; кто ответил (`REFERENCE`, `NATIVE` или `DECLINED:<причина>` - отказ тика
+по имени, домен считал эталон); вид домена (VIEW_BYTES_V1: формат точно, содержимое - SEMANTIC_DECAL_EQUIVALENCE_V1 плюс нормали смещения на общих
+вершинах); заверенный интервал шага (`alpha_interval`) и аффинный сертификат перетаскивания (`parametric`) - ЗДРАВЫЕ: равные эталону, уже (только под
+именем решения `--narrower-named`) либо шире (ошибка). Свободны (контракт): деталь и диагностики, служебные счётчики, путь и метки памяти шага,
+триангуляция внутри регионов, порядок вершин и граней. Байты вида и сертификата лежат рядом с прогоном (`<out>.side.zip`) и разбираются, только когда
+их sha256 расходятся.
 
-`compare` сверяет два файла: равенство байтов и исходов по каждой ширине, счёт исходов и текстов UNSUPPORTED по сторонам. Провал (код 1): любое
-расхождение, любая ширина UNSUPPORTED (байты не закодированы - равенство двух таких строк ничего не доказывает), ноль ширин MATERIALIZED, файл с
-несколькими колёсами или режимами, а с `--cross-wheel` - одно и то же колесо по обе стороны. Меньше двух путей - код 2 с подсказкой.
+`--mode reference` - эталон питона. `--mode native` зарезервирован за нативным тиком и пока отказывает по имени (тика в этом дереве ещё нет: прогон,
+который молча считает эталон, выдал бы себя за сверку). Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса).
+
+`compare ЭТАЛОН КАНДИДАТ` - провал (код 1): другое имя исхода (отказ по ресурсу против материализации - RESOURCE_POLICY, провал без
+`--allow-resource`), GEOMETRY_ERROR и NOT_VERIFIABLE вида, интервал или сертификат шире эталона, уже без имени, другой закон или наклоны, ноль ширин
+MATERIALIZED, сторона-натив, у которой тик отказал на ВСЕХ ширинах, файл с несколькими колёсами или режимами либо без личности, а с `--cross-wheel` -
+одно колесо по обе стороны. Отказы тика печатаются отдельно. Меньше двух путей - код 2.
 
     python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K]
-    python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel]
+    python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel] [--allow-resource] [--narrower-named DECISION]
 """
 
 from __future__ import annotations
@@ -21,19 +28,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
+import zipfile
 from collections import Counter
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCHEMA = "tick-gate.v2"
 #: Множители ширины тика после холодной ширины: шаг внутрь интервала, шаг дальше, шаг вниз; потом три ширины из зерна домена.
 TICK_FACTORS = ("1.005", "1.01", "0.99")
 SEEDED_WIDTHS = 3
 #: Личность прогона без колеса: эталон питона без `cftuv_native`.
 NO_WHEEL = "NO_WHEEL"
-UNSUPPORTED = "UNSUPPORTED:"
+MATERIALIZED = "MATERIALIZED"
+REFERENCE = "REFERENCE"
+NATIVE = "NATIVE"
+DECLINED = "DECLINED:"
+#: Вердикты интервала и сертификата кандидата против эталона.
+EQUAL, NARROWER, WIDER, DIFFERS, UNVERIFIED = "EQUAL", "NARROWER", "WIDER", "DIFFERS", "UNVERIFIED"
 
 
 def wheel_identity() -> str:
@@ -68,13 +84,80 @@ def _laws(task) -> dict:
     return {name: getattr(cold, name) for name in ("uv_policy_id", "uv_context", "topology_law") if getattr(cold, name, None) is not None}
 
 
-def run_domain(task, inputs, mode: str, wheel: str) -> dict:
-    """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [[метка, исход, sha256, путь шага] ...]}`."""
+# --------------------------------------------------------------------------
+# The projection of one answer
+# --------------------------------------------------------------------------
+
+
+def _hex(value) -> str | None:
+    return None if value is None else float(value).hex()
+
+
+def interval_of(result) -> list | None:
+    """`[статус, low, high]` заверенного интервала шага (binary64 hex; `high` - `None`, когда интервал не ограничен сверху)."""
+
+    interval = getattr(result, "alpha_interval", None)
+    if interval is None:
+        return None
+    return [str(interval.status), _hex(interval.low), _hex(interval.high)]
+
+
+def certificate_of(result) -> dict | None:
+    """Что перетаскивание читает из аффинного сертификата: закон, ширина, масштаб, маркеры, приближённые части, наклоны и границы вершин (binary64 hex)."""
+
+    certificate = getattr(result, "parametric", None)
+    if certificate is None:
+        return None
+    alpha = Fraction(certificate.alpha)
+    return {
+        "law": str(certificate.law), "alpha": f"{alpha.numerator}/{alpha.denominator}", "scale": str(certificate.scale),
+        "markers": [str(item) for item in certificate.markers], "approximate": sorted(str(item) for item in certificate.approximate),
+        "slopes": [float(value).hex() for value in certificate.position_slopes], "loop_slopes": [float(value).hex() for value in certificate.loop_slopes],
+        "limits": [float(value).hex() for value in certificate.vertex_limit_widths], "floors": [float(value).hex() for value in certificate.vertex_floor_widths],
+    }
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def backend_of(result, mode: str) -> str:
+    """Кто ответил на ширину: эталон, нативный тик или отказ тика по имени (`tick_backend` шима; без него - эталон)."""
+
+    found = getattr(result, "tick_backend", None)
+    return str(found) if found else REFERENCE if mode == "reference" else NATIVE
+
+
+def project(result, mode: str, side: dict, key: str) -> dict:
+    """Проекция ответа одной ширины: поля записи; байты вида и сертификат - в `side` под `key` (их читает `compare` при расхождении sha256)."""
+
+    from cftuv.envelope_view_bytes import decode_view
+
+    record = {"outcome": str(result.outcome), "backend": backend_of(result, mode), "view": None, "token": None, "interval": interval_of(result), "cert": None}
+    view = result.__dict__.get("view_bytes")
+    if view is not None:
+        view = bytes(view)
+        record["view"] = _digest(view)
+        record["token"] = decode_view(view).token
+        side[f"{key}/view"] = view
+    certificate = certificate_of(result)
+    if certificate is not None:
+        data = _canonical(certificate)
+        record["cert"] = _digest(data)
+        side[f"{key}/cert"] = data
+    return record
+
+
+def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> dict:
+    """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [{метка, исход, ответил, вид, токен, интервал, сертификат} ...]}`."""
 
     from cftuv import envelope_production_task as task_module
-    from cftuv.envelope_tick_buffers import TickBuffersUnsupported, encode_tick_buffers, tick_buffers_digest
 
-    record = {"domain": task.domain_id, "mode": mode, "wheel": wheel, "widths": []}
+    record = {"schema": SCHEMA, "domain": task.domain_id, "mode": mode, "wheel": wheel, "widths": []}
     try:
         prepared, _ = task_module.prepare_for_production_recorded(
             inputs.snapshot, inputs.request, backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None, checker=inputs.checker,
@@ -82,16 +165,13 @@ def run_domain(task, inputs, mode: str, wheel: str) -> dict:
     except Exception as exc:  # noqa: BLE001 - подготовка отказала: домена у тика нет
         record["prepare"] = f"{type(exc).__name__}: {getattr(exc, 'outcome', '')}"
         return record
-    for label, alpha in widths_of(task.alpha_text, task.domain_id):
+    for index, (label, alpha) in enumerate(widths_of(task.alpha_text, task.domain_id)):
         result = task_module.produce_domain(
             task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
             density_backend=None, **_laws(task),
         )
-        try:
-            digest = tick_buffers_digest(encode_tick_buffers(result))
-        except TickBuffersUnsupported as exc:
-            digest = f"UNSUPPORTED:{exc}"
-        record["widths"].append([label, result.outcome, digest, result.step_path])
+        # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
+        record["widths"].append({"label": label, **project(result, mode, side, f"{number}/{index}")})
     return record
 
 
@@ -117,16 +197,28 @@ def run(argv) -> int:
         tasks = tasks[: args.limit]
     wheel = wheel_identity()
     started = time.perf_counter()
-    with open(args.out, "w", encoding="utf-8") as out:
-        for task in tasks:
+    with open(args.out, "w", encoding="utf-8") as out, zipfile.ZipFile(side_path(args.out), "w", zipfile.ZIP_DEFLATED) as archive:
+        for number, task in enumerate(tasks):
             with entered_backend("NATIVE", None, None, density_backend=None):
                 inputs = task_inputs(task)
             if getattr(inputs, "snapshot", None) is None or getattr(inputs, "request", None) is None:
-                out.write(json.dumps({"domain": task.domain_id, "mode": args.mode, "wheel": wheel, "skipped": True}) + "\n")
+                out.write(json.dumps({"schema": SCHEMA, "domain": task.domain_id, "mode": args.mode, "wheel": wheel, "skipped": True}) + "\n")
                 continue
-            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel)) + "\n")
+            side: dict = {}
+            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side)) + "\n")
+            for name, data in side.items():
+                archive.writestr(name, data)
     print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "seconds": round(time.perf_counter() - started, 1)}))
     return 0
+
+
+def side_path(path: str) -> str:
+    return f"{path}.side.zip"
+
+
+# --------------------------------------------------------------------------
+# Compare
+# --------------------------------------------------------------------------
 
 
 def _records(path: str) -> dict:
@@ -137,77 +229,200 @@ def _records(path: str) -> dict:
 
 
 def _identity(records: dict, path: str) -> tuple[str, str]:
-    """`(колесо, режим)` файла: одно на все записи, иначе файл не сверяется."""
+    """`(колесо, режим)` файла: одно на все записи, иначе файл не сверяется; запись не этой схемы - тоже."""
 
+    if any(record.get("schema") != SCHEMA for record in records.values()):
+        raise SystemExit(f"native_tick_gate compare: {path} is not a {SCHEMA} run (written by another gate version): run it again")
     found = {(record.get("wheel"), record.get("mode")) for record in records.values()}
     if len(found) != 1:
         raise SystemExit(f"native_tick_gate compare: {path} mixes wheels or modes {sorted(map(str, found))}")
     wheel, mode = found.pop()
     if wheel is None or mode is None:
-        raise SystemExit(f"native_tick_gate compare: {path} has no wheel identity (written before the gate recorded it): run it again")
+        raise SystemExit(f"native_tick_gate compare: {path} has no wheel identity: run it again")
     return wheel, mode
 
 
-def _tally(records: dict) -> dict:
-    """Счёт стороны: ширины по исходам, тексты UNSUPPORTED, отказы подготовки, пропуски."""
+def _exact(text: str | None) -> Fraction | None:
+    return None if text is None else Fraction(float.fromhex(text))
 
-    outcomes, unsupported = Counter(), Counter()
-    prepare = skipped = 0
-    for record in records.values():
-        skipped += bool(record.get("skipped"))
-        prepare += "prepare" in record
-        for _label, outcome, digest, _path in record.get("widths", ()):
-            outcomes[outcome] += 1
-            if digest.startswith(UNSUPPORTED):
-                unsupported[digest[len(UNSUPPORTED):]] += 1
-    return {"outcomes": dict(sorted(outcomes.items())), "unsupported": dict(sorted(unsupported.items())), "prepare_refused": prepare, "skipped": skipped}
+
+def interval_verdict(reference: list | None, candidate: list | None) -> str:
+    """Заверенный интервал кандидата против эталона: EQUAL, NARROWER (кандидат обещает меньше - здраво), WIDER (обещает больше - ошибка), DIFFERS."""
+
+    if reference == candidate:
+        return EQUAL
+    if reference is None or candidate is None:
+        return NARROWER if candidate is None else WIDER
+    if reference[0] != candidate[0]:
+        return DIFFERS
+    low_a, low_b = _exact(reference[1]), _exact(candidate[1])
+    high_a, high_b = _exact(reference[2]), _exact(candidate[2])
+    if low_a is None or low_b is None:
+        return DIFFERS
+    # `high` None: not bounded above. The candidate is sound when its interval lies inside the reference's.
+    below_high = high_a is None or (high_b is not None and high_b <= high_a)
+    return NARROWER if low_b >= low_a and below_high else WIDER
+
+
+def certificate_verdict(reference: dict, candidate: dict, same_view: bool) -> tuple[str, str]:
+    """Сертификат кандидата против эталона: закон, ширина, масштаб, маркеры и приближённые части - равны; наклоны - равны (вершины в порядке вида: без
+    равных байтов вида их не сопоставить - UNVERIFIED); границы вершин: выше предела или ниже пола эталона - WIDER, внутри - NARROWER."""
+
+    for name in ("law", "alpha", "scale", "markers", "approximate"):
+        if reference[name] != candidate[name]:
+            return DIFFERS, f"{name} differs"
+    if (reference["slopes"], reference["loop_slopes"]) != (candidate["slopes"], candidate["loop_slopes"]):
+        return (DIFFERS, "the slopes differ") if same_view else (UNVERIFIED, "the slopes differ on views that are not byte-equal (no vertex map)")
+    if len(reference["limits"]) != len(candidate["limits"]) or len(reference["floors"]) != len(candidate["floors"]):
+        return UNVERIFIED, "the vertex bounds have other lengths"
+    verdict = EQUAL
+    for name, wider in (("limits", lambda a, b: b > a), ("floors", lambda a, b: b < a)):
+        for a, b in zip(reference[name], candidate[name]):
+            a, b = float.fromhex(a), float.fromhex(b)
+            if a == b:
+                continue
+            if wider(a, b):
+                return WIDER, f"a vertex {name[:-1]} is wider than the reference"
+            verdict = NARROWER
+    return verdict, ""
+
+
+def _press(view) -> dict:
+    from tools.semantic_decal_equivalence import SCHEMA as DECAL_SCHEMA, view_record
+
+    return {"schema": DECAL_SCHEMA, "domains": {"0": {"outcome": MATERIALIZED, "detail": "", "diagnostics": [], "view": view_record(view)}}, "mesh": None}
+
+
+def view_verdict(reference: bytes, candidate: bytes) -> tuple[str, str]:
+    """Вид кандидата против эталона: формат VIEW_BYTES_V1 точно; содержимое - SEMANTIC_DECAL_EQUIVALENCE_V1; нормали смещения - равны на общих вершинах."""
+
+    from cftuv.envelope_view_bytes import ViewBytesUnsupported, decode_view
+    from tools.semantic_decal_equivalence import GEOMETRY_ERROR, compare_press_records
+
+    try:
+        view_a, view_b = decode_view(reference), decode_view(candidate)
+    except (ViewBytesUnsupported, ValueError, IndexError) as exc:
+        return GEOMETRY_ERROR, f"not VIEW_BYTES_V1: {exc}"
+    report = compare_press_records(_press(view_a), _press(view_b))
+    if report.verdict != "EQUAL" and report.verdict != "EQUIVALENT":
+        return report.verdict, "; ".join(item.line() for item in report.findings[:3])
+    if view_a.vertices is not None and view_b.vertices is not None:
+        normals_a = dict(zip(view_a.vertices.positions, view_a.vertices.normals))
+        normals_b = dict(zip(view_b.vertices.positions, view_b.vertices.normals))
+        moved = [point for point in normals_a.keys() & normals_b.keys() if normals_a[point] != normals_b[point]]
+        if moved:
+            return GEOMETRY_ERROR, f"the offset normal differs at {len(moved)} shared vertices"
+    return report.verdict, ""
+
+
+class _Side:
+    def __init__(self, path: str) -> None:
+        self.path = side_path(path)
+        self.archive = None
+
+    def read(self, name: str) -> bytes:
+        if self.archive is None:
+            self.archive = zipfile.ZipFile(self.path)
+        return self.archive.read(name)
+
+
+def _decision_named(name: str) -> bool:
+    text = (ROOT / "DECISIONS.md").read_text(encoding="utf-8")
+    return re.search(rf"— {re.escape(name)}\b", text) is not None
 
 
 def compare(argv) -> int:
-    """Сверка двух прогонов: домены, ширины, равные байты и исходы, счёт по сторонам; расхождения перечислены (первые 20). Код 1 - провал."""
+    """Сверка двух прогонов по проекции продукта; счёт по сторонам и вердиктам, расхождения перечислены (первые 20). Код 1 - провал."""
 
     parser = argparse.ArgumentParser(prog="native_tick_gate compare")
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--cross-wheel", action="store_true", help="the two runs must come from two different wheels")
+    parser.add_argument("--allow-resource", action="store_true", help="a resource refusal against a materialization is RESOURCE_POLICY, not a failure")
+    parser.add_argument("--narrower-named", default="", help="the DECISIONS.md line that allows a narrower certificate or interval")
     args = parser.parse_args(argv)
     if len(args.paths) != 2:
         print("native_tick_gate compare: give exactly two run files (reference first), e.g. compare ref.jsonl other.jsonl [--cross-wheel]", file=sys.stderr)
         return 2
+    if args.narrower_named and not _decision_named(args.narrower_named):
+        print(f"native_tick_gate compare: --narrower-named {args.narrower_named} is not a DECISIONS.md line", file=sys.stderr)
+        return 2
+    from tools.semantic_decal_equivalence import resource_policy
+
     first, second = (_records(path) for path in args.paths)
     identities = [_identity(records, path) for records, path in zip((first, second), args.paths)]
     if args.cross_wheel and identities[0][0] == identities[1][0]:
         raise SystemExit(f"native_tick_gate compare: --cross-wheel, but both runs come from the wheel {identities[0][0]}")
-    widths = same = 0
+    sides = [_Side(path) for path in args.paths]
+    tallies = [Counter(), Counter()]
+    backends = [Counter(), Counter()]
+    verdicts = Counter()
     differing = []
-    for domain in sorted(set(first) | set(second)):
-        a, b = first.get(domain), second.get(domain)
+    widths = 0
+    for key in sorted(set(first) | set(second)):
+        a, b = first.get(key), second.get(key)
         if a is None or b is None:
-            differing.append((domain, "MISSING", a is None, b is None))
+            differing.append((key, "MISSING", a is None, b is None))
             continue
-        if a.get("prepare") != b.get("prepare") or len(a.get("widths", ())) != len(b.get("widths", ())):
-            differing.append((domain, "PREPARE", a.get("prepare"), b.get("prepare")))
+        if a.get("prepare") != b.get("prepare") or [w["label"] for w in a.get("widths", ())] != [w["label"] for w in b.get("widths", ())]:
+            differing.append((key, "PREPARE", a.get("prepare"), b.get("prepare")))
             continue
-        for (label, outcome_a, digest_a, _path_a), (_label, outcome_b, digest_b, _path_b) in zip(a.get("widths", ()), b.get("widths", ())):
+        for index, (wa, wb) in enumerate(zip(a.get("widths", ()), b.get("widths", ()))):
             widths += 1
-            if outcome_a == outcome_b and digest_a == digest_b:
-                same += 1
-            else:
-                differing.append((domain, label, outcome_a, outcome_b, digest_a[:16], digest_b[:16]))
-    tallies = [_tally(first), _tally(second)]
-    print(json.dumps({
-        "domains": len(set(first) | set(second)), "widths": widths, "same": same, "differing": len(differing),
-        "sides": [{"wheel": wheel, "mode": mode, **tally} for (wheel, mode), tally in zip(identities, tallies)],
-    }))
+            for tally, count, item in ((tallies[0], backends[0], wa), (tallies[1], backends[1], wb)):
+                tally[item["outcome"]] += 1
+                count[item["backend"]] += 1
+            where = (key[0], key[1], wa["label"])
+            found = []
+            if wa["outcome"] != wb["outcome"]:
+                materialized = MATERIALIZED in (wa["outcome"], wb["outcome"])
+                other = wb["outcome"] if wa["outcome"] == MATERIALIZED else wa["outcome"]
+                found.append(("RESOURCE_POLICY" if materialized and resource_policy(other) else "OUTCOME", f"{wa['outcome']} != {wb['outcome']}"))
+            elif wa["outcome"] == MATERIALIZED:
+                same_view = wa["view"] == wb["view"]
+                if same_view:
+                    verdicts["view EQUAL"] += 1
+                else:
+                    verdict, why = view_verdict(sides[0].read(f"{key[0]}/{index}/view"), sides[1].read(f"{key[0]}/{index}/view"))
+                    verdicts[f"view {verdict}"] += 1
+                    if verdict not in ("EQUAL", "EQUIVALENT"):
+                        found.append((f"VIEW_{verdict}", why))
+                interval = interval_verdict(wa["interval"], wb["interval"])
+                verdicts[f"interval {interval}"] += 1
+                if interval != EQUAL and not (interval == NARROWER and args.narrower_named):
+                    found.append((f"INTERVAL_{interval}", f"{wa['interval']} -> {wb['interval']}"))
+                if wa["cert"] != wb["cert"]:
+                    if wa["cert"] is None or wb["cert"] is None:
+                        certificate, why = (NARROWER, "no certificate") if wb["cert"] is None else (WIDER, "a certificate the reference has not")
+                    else:
+                        cert_a = json.loads(sides[0].read(f"{key[0]}/{index}/cert"))
+                        cert_b = json.loads(sides[1].read(f"{key[0]}/{index}/cert"))
+                        certificate, why = certificate_verdict(cert_a, cert_b, same_view)
+                    verdicts[f"certificate {certificate}"] += 1
+                    if certificate != EQUAL and not (certificate == NARROWER and args.narrower_named):
+                        found.append((f"CERTIFICATE_{certificate}", why))
+                else:
+                    verdicts["certificate EQUAL"] += 1
+            if found and not all(kind == "RESOURCE_POLICY" and args.allow_resource for kind, _ in found):
+                differing.append((*where, *found[0]))
+    summary = {
+        "domains": len(set(first) | set(second)), "widths": widths, "differing": len(differing), "verdicts": dict(sorted(verdicts.items())),
+        "sides": [{"wheel": wheel, "mode": mode, "outcomes": dict(sorted(tally.items())), "backends": dict(sorted(count.items()))}
+                  for (wheel, mode), tally, count in zip(identities, tallies, backends)],
+    }
+    print(json.dumps(summary))
     for item in differing[:20]:
         print("DIFF", json.dumps(item))
+    declines = {name: count for name, count in backends[1].items() if name.startswith(DECLINED)}
+    if declines:
+        print("TICK_DECLINES", json.dumps(dict(sorted(declines.items()))))
     failures = []
     if differing:
         failures.append(f"{len(differing)} differing")
     for side, tally in zip(("first", "second"), tallies):
-        if tally["unsupported"]:
-            failures.append(f"{side}: {sum(tally['unsupported'].values())} widths UNSUPPORTED (not encoded, equality proves nothing)")
-        if not tally["outcomes"].get("MATERIALIZED"):
+        if not tally.get(MATERIALIZED):
             failures.append(f"{side}: no MATERIALIZED width")
+    if identities[1][1] == "native" and not backends[1].get(NATIVE):
+        failures.append("second: the native tick answered no width (every width declined)")
     for failure in failures:
         print("FAIL", failure)
     return 1 if failures else 0
