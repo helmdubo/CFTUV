@@ -143,7 +143,9 @@ pub fn instance_names(program: &ReplayedProgram, specs: &[AlphaSpec], alpha: &Ra
     };
     match program.domain.resolve_alphas(supports, specs, alpha, &exact_scalar_text(alpha)) {
         Resolution::Names { names, .. } => Ok(names),
-        Resolution::Defer(why) => Err(unsupported(format!("RESOLVE_ALPHAS:DEFER: {why:.120}"))),
+        // the resolver defers by the width (only contacts with a non-positive side reach its checks, `alphas.rs`): the domain leaves the tick
+        // at this width, a named one-way transition (`Decline::AtWidth`), never a fact of the wire
+        Resolution::Defer(why) => Err(Decline::AtWidth(unsupported(format!("RESOLVE_ALPHAS:DEFER: {why:.120}")).reason())),
     }
 }
 

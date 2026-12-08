@@ -17,11 +17,13 @@
 
 `compare ЭТАЛОН КАНДИДАТ` - провал (код 1): другое имя исхода (отказ по ресурсу против материализации - RESOURCE_POLICY, провал без
 `--allow-resource`), GEOMETRY_ERROR и NOT_VERIFIABLE вида, интервал или сертификат шире эталона, уже без имени, другой закон или наклоны, ноль ширин
-MATERIALIZED, сторона-натив, у которой тик отказал на ВСЕХ ширинах, домен второй стороны, сменивший путь между ширинами (отказ липкий), файл с
-несколькими колёсами или режимами либо без личности, а с `--cross-wheel` -
-одно колесо по обе стороны. Отказы тика печатаются отдельно. Меньше двух путей - код 2.
+MATERIALIZED, сторона-натив, у которой тик отказал на ВСЕХ ширинах, домен второй стороны, сменивший путь между ширинами не по закону
+(`backend_path`: возврат к тику после эталона либо уход от тика без имени `AT_WIDTH:`), файл с несколькими колёсами, режимами или смещениями
+либо без личности, два файла с разными смещениями, а с `--cross-wheel` - одно колесо по обе стороны. Отказы тика и законные переходы тика к
+эталону (`TICK_TRANSITIONS_AT_WIDTH`, по причине) печатаются отдельно. Меньше двух путей - код 2. `--decal-offset` - смещение декали прогона
+(десятичное либо `p/q`, текстом хоста `decal_offset_text`), одно на эталон и тик; в записи - поле `offset`.
 
-    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K]
+    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K] [--decal-offset 1/200]
     python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel] [--allow-resource] [--narrower-named DECISION]
 """
 
@@ -161,12 +163,14 @@ def _tick_holder(prepared):
         return holder
 
 
-def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> dict:
-    """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [{метка, исход, ответил, вид, токен, интервал, сертификат} ...]}`."""
+def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "") -> dict:
+    """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [{метка, исход, ответил, вид, токен, интервал, сертификат} ...]}`.
+
+    `offset` - смещение декали прогона текстом хоста (`decal_offset_text`, `p/q`; пусто - опорное), одно на эталон и тик."""
 
     from cftuv import envelope_production_task as task_module
 
-    record = {"schema": SCHEMA, "domain": task.domain_id, "mode": mode, "wheel": wheel, "widths": []}
+    record = {"schema": SCHEMA, "domain": task.domain_id, "mode": mode, "wheel": wheel, "offset": offset, "widths": []}
     try:
         prepared, _ = task_module.prepare_for_production_recorded(
             inputs.snapshot, inputs.request, backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None, checker=inputs.checker,
@@ -181,7 +185,7 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> 
         def reference(alpha=alpha):
             return task_module.produce_domain(
                 task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
-                density_backend=None, **laws,
+                density_backend=None, decal_offset=offset, **laws,
             )
 
         if holder is None:
@@ -192,7 +196,7 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> 
 
             result, backend = ticked(
                 holder, reference, task.patch_id, task.domain_id, alpha, uv_policy_id=laws.get("uv_policy_id", PRODUCTION_UV_POLICY),
-                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), uv_context=laws.get("uv_context"),
+                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), uv_context=laws.get("uv_context"), decal_offset=offset,
             )
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
         record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}")})
@@ -206,8 +210,12 @@ def run(argv) -> int:
     parser.add_argument("--mode", choices=("reference", "native"), default="reference")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start", type=int, default=0)
+    parser.add_argument("--decal-offset", default="", help="the decal offset in metres (decimal or p/q; empty: the reference offset)")
     args = parser.parse_args(argv)
     sys.path[:0] = [str(ROOT / "kernel" / "src"), str(ROOT)]
+    from cftuv.envelope_content_key import decal_offset_text
+
+    offset = decal_offset_text(args.decal_offset)  # the host's text: `p/q`, empty for the reference offset; outside the law it raises
     if args.mode == "native":
         from cftuv.envelope_tick_domain import tick_available
 
@@ -229,13 +237,14 @@ def run(argv) -> int:
             with entered_backend("NATIVE", None, None, density_backend=None):
                 inputs = task_inputs(task)
             if getattr(inputs, "snapshot", None) is None or getattr(inputs, "request", None) is None:
-                out.write(json.dumps({"schema": SCHEMA, "domain": task.domain_id, "mode": args.mode, "wheel": wheel, "skipped": True}) + "\n")
+                skipped = {"schema": SCHEMA, "domain": task.domain_id, "mode": args.mode, "wheel": wheel, "offset": offset, "skipped": True}
+                out.write(json.dumps(skipped) + "\n")
                 continue
             side: dict = {}
-            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side)) + "\n")
+            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side, offset)) + "\n")
             for name, data in side.items():
                 archive.writestr(name, data)
-    print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "seconds": round(time.perf_counter() - started, 1)}))
+    print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "offset": offset, "seconds": round(time.perf_counter() - started, 1)}))
     return 0
 
 
@@ -255,18 +264,38 @@ def _records(path: str) -> dict:
         return {(number, record["domain"]): record for number, record in enumerate(map(json.loads, lines))}
 
 
-def _identity(records: dict, path: str) -> tuple[str, str]:
-    """`(колесо, режим)` файла: одно на все записи, иначе файл не сверяется; запись не этой схемы - тоже."""
+def _identity(records: dict, path: str) -> tuple[str, str, str]:
+    """`(колесо, режим, смещение)` файла: одно на все записи, иначе файл не сверяется; запись не этой схемы - тоже (без смещения - опорное)."""
 
     if any(record.get("schema") != SCHEMA for record in records.values()):
         raise SystemExit(f"native_tick_gate compare: {path} is not a {SCHEMA} run (written by another gate version): run it again")
-    found = {(record.get("wheel"), record.get("mode")) for record in records.values()}
+    found = {(record.get("wheel"), record.get("mode"), record.get("offset", "")) for record in records.values()}
     if len(found) != 1:
-        raise SystemExit(f"native_tick_gate compare: {path} mixes wheels or modes {sorted(map(str, found))}")
-    wheel, mode = found.pop()
+        raise SystemExit(f"native_tick_gate compare: {path} mixes wheels, modes or offsets {sorted(map(str, found))}")
+    wheel, mode, offset = found.pop()
     if wheel is None or mode is None:
         raise SystemExit(f"native_tick_gate compare: {path} has no wheel identity: run it again")
-    return wheel, mode
+    return wheel, mode, offset
+
+
+#: Путь домена по ширинам: законный переход тика к эталону (TICK_DOMAIN_NATIVE_V1) и перескок, которого не бывает.
+TRANSITION, FLIPPED = "TRANSITION", "FLIPPED"
+AT_WIDTH = "AT_WIDTH:"
+RUN_DECLINE = "RUN:"
+
+
+def backend_path(backends) -> str:
+    """Путь домена второй стороны по ширинам (отказы закона прогона `RUN:` - вне пути): `""` - один путь; TRANSITION - тик ответил, затем
+    ОДНОСТОРОННИЙ названный переход к эталону (`DECLINED:AT_WIDTH:<причина>` и дальше только эталон); FLIPPED - всё остальное: возврат к тику
+    после эталона либо уход от тика без имени перехода."""
+
+    path = [item for item in backends if not item.startswith(DECLINED + RUN_DECLINE)]
+    left = next((index for index, item in enumerate(path) if item != NATIVE), None)
+    if left is None or left == 0 and NATIVE not in path:
+        return ""
+    if left == 0 or NATIVE in path[left:] or not path[left].startswith(DECLINED + AT_WIDTH):
+        return FLIPPED
+    return TRANSITION
 
 
 def _exact(text: str | None) -> Fraction | None:
@@ -379,12 +408,15 @@ def compare(argv) -> int:
     identities = [_identity(records, path) for records, path in zip((first, second), args.paths)]
     if args.cross_wheel and identities[0][0] == identities[1][0]:
         raise SystemExit(f"native_tick_gate compare: --cross-wheel, but both runs come from the wheel {identities[0][0]}")
+    if identities[0][2] != identities[1][2]:
+        raise SystemExit(f"native_tick_gate compare: the runs have other decal offsets {identities[0][2]!r} and {identities[1][2]!r}")
     sides = [_Side(path) for path in args.paths]
     tallies = [Counter(), Counter()]
     backends = [Counter(), Counter()]
     verdicts = Counter()
     differing = []
-    flipped = []  # домены второй стороны, у которых тик ответил на одних ширинах и отказал на других (отказ липкий: этого не бывает)
+    flipped = []  # домены второй стороны, сменившие путь не по закону (`backend_path`): возврат к тику либо уход от него без имени перехода
+    transitions = Counter()  # законные переходы тика к эталону по причине (`DECLINED:AT_WIDTH:...`)
     widths = 0
     for key in sorted(set(first) | set(second)):
         a, b = first.get(key), second.get(key)
@@ -432,12 +464,17 @@ def compare(argv) -> int:
                     verdicts["certificate EQUAL"] += 1
             if found and not all(kind == "RESOURCE_POLICY" and args.allow_resource for kind, _ in found):
                 differing.append((*where, *found[0]))
-        if len({width["backend"] == NATIVE for width in b.get("widths", ())}) > 1:
+        path = [width["backend"] for width in b.get("widths", ())]
+        verdict = backend_path(path)
+        if verdict == FLIPPED:
             flipped.append(key)
+        elif verdict == TRANSITION:
+            transitions[next(item for item in path if item.startswith(DECLINED + AT_WIDTH)).split(": ", 1)[0]] += 1
     summary = {
         "domains": len(set(first) | set(second)), "widths": widths, "differing": len(differing), "verdicts": dict(sorted(verdicts.items())),
+        "offset": identities[0][2],
         "sides": [{"wheel": wheel, "mode": mode, "outcomes": dict(sorted(tally.items())), "backends": dict(sorted(count.items()))}
-                  for (wheel, mode), tally, count in zip(identities, tallies, backends)],
+                  for (wheel, mode, _offset), tally, count in zip(identities, tallies, backends)],
     }
     print(json.dumps(summary))
     for item in differing[:20]:
@@ -445,6 +482,8 @@ def compare(argv) -> int:
     declines = {name: count for name, count in backends[1].items() if name.startswith(DECLINED)}
     if declines:
         print("TICK_DECLINES", json.dumps(dict(sorted(declines.items()))))
+    if transitions:
+        print("TICK_TRANSITIONS_AT_WIDTH", json.dumps(dict(sorted(transitions.items()))))
     failures = []
     if differing:
         failures.append(f"{len(differing)} differing")

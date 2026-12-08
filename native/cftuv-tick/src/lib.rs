@@ -15,6 +15,7 @@ pub mod domain;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};
+pub use domain::{COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 pub use domain::{tick_domain, DomainMemo, PreparedDomain, TickPolicy};
 
 /// What a core stage (`view`, `checks`, `buffers`) answers: the value, or the text of why the oracle must answer instead. A tick turns the text
@@ -27,6 +28,11 @@ pub(crate) fn declined<T>(reason: impl Into<String>) -> Declined<T> {
 
 /// Why a tick hands the WHOLE domain back to the Python reference (`TICK_DOMAIN_DECLINED:<reason>`): nothing of the
 /// domain is kept, the reference reruns it from a reset memory.
+///
+/// Scope (TICK_DOMAIN_NATIVE_V1, after the review of B2 + B3a): `Unsupported`, `Input` and `Internal` are facts of the DOMAIN (its wire) and are
+/// kept by the handle (sticky); `AtWidth` is a decline that depends on the width, kept too, but named as the ONE-WAY transition of a domain from
+/// the tick to the reference (a domain never comes back to the tick); `Run` is a law or an input of the RUN (the width text, the offset text): it
+/// is declined on that call only and never kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decline {
     /// A law or a feature the tick does not port (`UV_UNIFORM_TRIM_FAN_V1`, ...).
@@ -35,7 +41,14 @@ pub enum Decline {
     Input(String),
     /// A defect of the port (a state the reference never reaches).
     Internal(String),
+    /// A decline that depends on the width (the reason of the inner decline): the domain leaves the tick for good at this width.
+    AtWidth(String),
+    /// A law or an input of the run that the tick does not read (the width, the offset): this call only.
+    Run(String),
 }
+
+/// The prefix of a decline that depends on the width (`Decline::AtWidth`).
+pub const AT_WIDTH: &str = "AT_WIDTH:";
 
 impl Decline {
     /// The reason as the ledger names it: `<KIND>:<text>`.
@@ -44,6 +57,21 @@ impl Decline {
             Decline::Unsupported(text) => format!("UNSUPPORTED:{text}"),
             Decline::Input(text) => format!("INPUT:{text}"),
             Decline::Internal(text) => format!("INTERNAL:{text}"),
+            Decline::AtWidth(reason) => format!("{AT_WIDTH}{reason}"),
+            Decline::Run(text) => format!("RUN:{text}"),
+        }
+    }
+
+    /// The handle keeps this decline (every decline but one of the run).
+    pub fn sticky(&self) -> bool {
+        !matches!(self, Decline::Run(_))
+    }
+
+    /// The same decline, named as the transition at a width (`AT_WIDTH:<reason>`); a decline of the run stays what it is.
+    pub fn at_width(self) -> Decline {
+        match self {
+            Decline::AtWidth(_) | Decline::Run(_) => self,
+            other => Decline::AtWidth(other.reason()),
         }
     }
 }

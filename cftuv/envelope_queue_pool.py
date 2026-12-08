@@ -102,7 +102,7 @@ class PreparationBlobsV1:
     """
 
     def __init__(self) -> None:
-        #: По тождеству объекта: `[объект, пикл, ключ пикла в памяти воркера либо None, пока не считали]`.
+        #: По тождеству объекта: `[объект, пикл, ключ пикла в памяти воркера либо None, пока не считали, тиковая сторона либо None]`.
         self._items: dict[int, list] = {}
 
     def __len__(self) -> int:
@@ -113,20 +113,34 @@ class PreparationBlobsV1:
         item = self._items.get(id(prepared))
         if item is None or item[0] is not prepared:
             if type(prepared) is LazyPreparationV1:
-                item = [prepared, prepared.blob, prepared.key or None]  # пикл у ручки уже есть: перепикливать нечего
+                item = [prepared, prepared.blob, prepared.key or None, None]  # пикл у ручки уже есть: перепикливать нечего
             else:
-                item = [prepared, slots_dumps(prepared), None]  # SLOTS_DATACLASS_PICKLE_V1: тот же пикл, что снимает воркер
+                item = [prepared, slots_dumps(prepared), None, None]  # SLOTS_DATACLASS_PICKLE_V1: тот же пикл, что снимает воркер
             self._items[id(prepared)] = item
         return item
 
     def blob_of(self, prepared) -> bytes:
         return self._item_of(prepared)[1]
 
-    def adopt(self, prepared, blob: bytes, key: str) -> None:
-        """Пикл подготовки, который снял воркер и из которого получена `prepared` (ручка либо развёрнутый объект): перепикливать её родителю незачем."""
+    def adopt(self, prepared, blob: bytes, key: str, tick=None) -> None:
+        """Пикл подготовки, который снял воркер и из которого получена `prepared` (ручка либо развёрнутый объект): перепикливать её родителю незачем.
+
+        `tick` - тиковая сторона домена (TICK_DOMAIN_NATIVE_V1, `envelope_tick_domain.DomainTickV1`), которую ручка отдаёт живому объекту при
+        развороте; без неё запись того же объекта свою сторону сохраняет.
+        """
 
         prepared = canonical(prepared)
-        self._items[id(prepared)] = [prepared, blob, key or None]
+        known = self._items.get(id(prepared))
+        if tick is None and known is not None and known[0] is prepared:
+            tick = known[3]
+        self._items[id(prepared)] = [prepared, blob, key or None, tick]
+
+    def tick_of(self, prepared):
+        """Тиковая сторона живой подготовки, которую ей отдала ручка при развороте; `None` - не было (записи не заводит, пикл не снимает)."""
+
+        prepared = canonical(prepared)
+        item = self._items.get(id(prepared))
+        return item[3] if item is not None and item[0] is prepared else None
 
     def key_of(self, prepared) -> str:
         """Ключ пикла этой подготовки в памяти воркеров (хеш байтов и кода, считается один раз); пусто - без памяти."""
@@ -152,8 +166,8 @@ class PreparationBlobsV1:
     def retain(self, keep) -> None:
         """Оставляет пиклы подготовок, для которых `keep(подготовка)` истинно: остальные никто не держит."""
 
-        for key, (prepared, _blob, _key) in list(self._items.items()):
-            if not keep(prepared):
+        for key, item in list(self._items.items()):
+            if not keep(item[0]):
                 del self._items[key]
 
 

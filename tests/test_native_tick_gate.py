@@ -58,8 +58,10 @@ def _width(label="cold", outcome="MATERIALIZED", view=None, interval=INTERVAL, c
     }
 
 
-def _write(path: Path, wheel: str, widths, *, mode="reference", schema=gate.SCHEMA, extra=()) -> str:
+def _write(path: Path, wheel: str, widths, *, mode="reference", schema=gate.SCHEMA, extra=(), offset=None) -> str:
     records = [{"schema": schema, "domain": "patch:1/domain:0", "mode": mode, "wheel": wheel, "widths": []}, *extra]
+    if offset is not None:
+        records[0]["offset"] = offset
     with zipfile.ZipFile(gate.side_path(str(path)), "w") as archive:
         for index, width in enumerate(widths):
             entry = {key: width[key] for key in ("label", "outcome", "backend", "interval")}
@@ -198,6 +200,42 @@ def test_a_domain_that_changes_its_backend_between_widths_fails(tmp_path, capsys
     assert gate.compare([a, b]) == 1
     assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
     a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE")], mode="native")
+    assert gate.compare([a, b]) == 0
+
+
+def test_a_named_transition_at_a_width_is_one_way_and_reported(tmp_path, capsys):
+    """TICK_DOMAIN_NATIVE_V1: a decline that depends on the width leaves the tick for good, named `AT_WIDTH:`; it is reported, not a flip."""
+
+    moved = "DECLINED:AT_WIDTH:UNSUPPORTED:RESOLVE_ALPHAS:DEFER: a contact with a non-positive side"
+    labels = ("cold", "x1.005", "x1.01")
+    reference = [_width(label) for label in labels]
+    a, b = _pair(tmp_path, reference, [_width("cold", backend="NATIVE"), _width("x1.005", backend=moved), _width("x1.01", backend=moved)], mode="native")
+    assert gate.compare([a, b]) == 0
+    out = capsys.readouterr().out
+    assert "TICK_TRANSITIONS_AT_WIDTH" in out and "TICK_BACKEND_FLIPPED" not in out
+    assert '"DECLINED:AT_WIDTH:UNSUPPORTED:RESOLVE_ALPHAS:DEFER": 1' in out
+    for path in ([moved, "NATIVE", "NATIVE"], ["NATIVE", moved, "NATIVE"], ["NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:MATERIALIZE", moved]):
+        a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, path)], mode="native")
+        assert gate.compare([a, b]) == 1, path
+        assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
+
+
+def test_the_path_of_a_domain_across_widths():
+    native, sticky, run = "NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:MATERIALIZE", "DECLINED:RUN:ALPHA: 0 is not positive"
+    moved = "DECLINED:AT_WIDTH:UNSUPPORTED:NOT_PORTED:MATERIALIZE"
+    assert gate.backend_path([]) == gate.backend_path([native, native]) == gate.backend_path([sticky, sticky]) == ""
+    assert gate.backend_path([native, run, native]) == gate.backend_path([run, sticky]) == ""  # a decline of the run is off the path
+    assert gate.backend_path([native, moved, moved]) == gate.backend_path([native, run, moved]) == gate.TRANSITION
+    for path in ([sticky, native], [native, sticky], [native, moved, native], [moved, native]):
+        assert gate.backend_path(path) == gate.FLIPPED, path
+
+
+def test_runs_of_other_decal_offsets_are_not_compared(tmp_path):
+    a = _write(tmp_path / "a.jsonl", "wheel-a", [_width()], offset="1/200")
+    b = _write(tmp_path / "b.jsonl", "wheel-b", [_width()])
+    with pytest.raises(SystemExit, match="other decal offsets"):
+        gate.compare([a, b])
+    b = _write(tmp_path / "b.jsonl", "wheel-b", [_width()], offset="1/200")
     assert gate.compare([a, b]) == 0
 
 

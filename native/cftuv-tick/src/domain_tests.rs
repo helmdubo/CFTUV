@@ -7,8 +7,8 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, NOT_PORTED, UV_DIRECT_STRIP};
-use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy};
+use crate::domain::{alpha_of, offset_of, NOT_PORTED, UV_DIRECT_STRIP};
+use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
     Rat::new(IBig::from(numerator), IBig::from(denominator)).unwrap()
@@ -245,9 +245,160 @@ fn a_policy_off_the_wire_is_declined_by_its_name_before_any_work() {
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &debug).unwrap_err().reason(), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
     let context = TickPolicy { uv_context: true, ..policy() };
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &context).unwrap_err().reason(), "UNSUPPORTED:UV_CONTEXT");
+    // an offset the tick does not read is a decline of the run: that call only, before any work
+    let offset = TickPolicy { decal_offset: "two cm".into(), ..policy() };
+    let decline = tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err();
+    assert!(decline.reason().starts_with("RUN:DECAL_OFFSET"), "{}", decline.reason());
+    assert!(!decline.sticky());
+    // (the policy's own decline is answered per call by the handle before the tick, `cftuv-python/src/tick_domain.rs`)
     assert_eq!(memo.replays(), 0);
-    let offset = TickPolicy { decal_offset: "-0.02".into(), ..policy() };
-    assert!(tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err().reason().starts_with("INPUT:DECAL_OFFSET"));
+}
+
+#[test]
+fn the_offset_is_read_as_the_host_writes_it() {
+    // `decal_offset_text`: `p/q`, the reference offset as the empty text; `Fraction(text)` reads a decimal too
+    assert_eq!(offset_of("").unwrap(), None);
+    assert_eq!(offset_of("1/200").unwrap(), Some(rat(1, 200)));
+    assert_eq!(offset_of("2/400").unwrap(), Some(rat(1, 200)));
+    assert_eq!(offset_of("-1/50").unwrap(), Some(rat(-1, 50)));
+    assert_eq!(offset_of("0.005").unwrap(), Some(rat(1, 200)));
+    assert_eq!(offset_of(" 1/200 ").unwrap(), Some(rat(1, 200)));
+    for text in ["1/0", "1/-2", "1 / 2", "a/b", "1/", "/2", "1/2/3", "nan", "1/2.5"] {
+        let decline = offset_of(text).unwrap_err();
+        assert!(decline.reason().starts_with("RUN:DECAL_OFFSET") && !decline.sticky(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_width_the_tick_does_not_read_is_a_decline_of_the_run_and_the_domain_stays_the_ticks() {
+    let prepared = sources_only();
+    let mut memo = DomainMemo::new();
+    for text in ["0", "0.0", "-0.25", "a quarter"] {
+        let decline = tick_domain(&prepared, &mut memo, text, &policy()).unwrap_err();
+        assert!(decline.reason().starts_with("RUN:ALPHA") && !decline.sticky(), "{text:?}: {}", decline.reason());
+    }
+    assert_eq!((memo.replays(), memo.answered()), (0, 0));
+    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED.into()));
+}
+
+#[test]
+fn an_offset_outside_the_law_is_the_domains_outcome_after_an_exact_coverage() {
+    let prepared = sources_only();
+    for (text, shown) in [("-1/50", "-1/50"), ("3/4", "3/4"), ("0", "0/1")] {
+        let offset = TickPolicy { decal_offset: text.into(), ..policy() };
+        let buffers = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &offset).unwrap();
+        assert_eq!(buffers.outcome, DECAL_OFFSET_OUT_OF_RANGE);
+        assert_eq!(buffers.detail, format!("decal_offset {shown} m outside (0, 1/2] m"));
+        assert!(buffers.to_bytes().is_ok());
+    }
+    // a lawful offset goes on to the part not ported
+    for text in ["1/200", "1/2", "0.02", ""] {
+        let offset = TickPolicy { decal_offset: text.into(), ..policy() };
+        let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &offset).unwrap_err();
+        assert_eq!(decline, Decline::Unsupported(NOT_PORTED.into()), "{text:?}");
+    }
+}
+
+fn exhaustible(cap: u64) -> PreparedDomain {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
+        face.line.as_mut().unwrap().q = rat(6, 1);
+    }
+    value.identity.budget.as_mut().unwrap().cap = Some(cap);
+    PreparedDomain::checked(value).unwrap()
+}
+
+#[test]
+fn a_coverage_that_is_not_exact_is_answered_by_the_name_the_reference_gives_it() {
+    // `admit_domain`: the exhausted coverage is the domain's outcome COVERAGE_IS_NOT_EXACT at this width, the coverage outcome in its detail
+    let buffers = tick_domain(&exhaustible(15), &mut DomainMemo::new(), "0.125", &policy()).unwrap();
+    assert_eq!(buffers.outcome, COVERAGE_IS_NOT_EXACT);
+    assert_eq!(buffers.detail, "coverage:EXACT_CANONICALIZATION_WORK_BUDGET_EXHAUSTED");
+    assert!(buffers.to_bytes().is_ok());
+}
+
+#[test]
+fn a_decline_after_an_answered_tick_is_the_one_way_transition_at_that_width() {
+    // (the synthetic partition pays the same at every width, so the answered tick here is the offset's refusal; the rule reads only that
+    // the domain was answered before)
+    let prepared = sources_only();
+    let mut memo = DomainMemo::new();
+    let outside = TickPolicy { decal_offset: "3/4".into(), ..policy() };
+    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &outside).unwrap().outcome, DECAL_OFFSET_OUT_OF_RANGE);
+    assert_eq!(memo.answered(), 1);
+    // a decline of the run stays the run's
+    let decline = tick_domain(&prepared, &mut memo, "0", &policy()).unwrap_err();
+    assert!(decline.reason().starts_with("RUN:ALPHA") && !decline.sticky());
+    // on a cold memo this tick is the part not ported; after an answered tick it is the transition, named, kept
+    let cold = tick_domain(&prepared, &mut DomainMemo::new(), "0.3", &policy()).unwrap_err();
+    assert_eq!(cold, Decline::Unsupported(NOT_PORTED.into()));
+    let decline = tick_domain(&prepared, &mut memo, "0.3", &policy()).unwrap_err();
+    assert_eq!(decline, Decline::AtWidth(Decline::Unsupported(NOT_PORTED.into()).reason()));
+    assert_eq!(decline.reason(), format!("{AT_WIDTH}UNSUPPORTED:{NOT_PORTED}"));
+    assert!(decline.sticky());
+    // the transition of a transition, and of a run's decline, is itself
+    assert_eq!(decline.clone().at_width(), decline);
+    assert_eq!(Decline::Run("ALPHA".into()).at_width(), Decline::Run("ALPHA".into()));
+}
+
+fn shown(coverage: &crate::coverage::DomainCoverage) -> (String, String, Vec<String>, Option<[u64; 6]>) {
+    (coverage.outcome.to_owned(), coverage.detail.clone(), texts(coverage), coverage.budget.as_ref().map(|budget| budget.articles()))
+}
+
+/// RUST_DOMAIN_WORK_BUDGET_V1 at the tick: what the memo keeps between widths is a pure cache, so a width answers the same outcome, the same
+/// faces and the same budget articles after any history of widths (warm) as on a memo that never saw another width (cold).
+#[test]
+fn a_width_answers_the_same_outcome_and_articles_warm_and_cold() {
+    let widths = ["0.25", "0.3", "0.27", "0.125", "0.25", "100", "0.3"];
+    for cap in [1 << 23, 15, 400] {
+        let prepared = exhaustible(cap);
+        let mut warm = DomainMemo::new();
+        for width in widths {
+            let alpha = alpha_of(width).unwrap();
+            let hot = shown(&warm.coverage_at(&prepared, &alpha).unwrap());
+            let cold = shown(&DomainMemo::new().coverage_at(&prepared, &alpha).unwrap());
+            assert_eq!(hot, cold, "cap {cap} width {width}");
+            let ticked = |memo: &mut DomainMemo| match tick_domain(&prepared, memo, width, &policy()) {
+                Ok(buffers) => (buffers.outcome, buffers.detail),
+                Err(decline) => ("DECLINED".to_owned(), decline.reason().trim_start_matches(AT_WIDTH).to_owned()),
+            };
+            assert_eq!(ticked(&mut warm), ticked(&mut DomainMemo::new()), "cap {cap} width {width}");
+        }
+    }
+}
+
+#[test]
+fn the_wire_fields_the_coverage_reads_are_checked_by_name() {
+    let mut value = domain();
+    value.identity.budget.as_mut().unwrap().cap = Some(14);
+    assert!(declined(value).starts_with("INPUT:BUDGET_SPENT: the PREPARE budget spent 15 of the cap 14"));
+    let mut value = domain();
+    value.frame.lattice_scale = Some(rat(0, 1));
+    assert!(declined(value).starts_with("INPUT:LATTICE_SCALE: 0/1 is not positive"));
+    let mut value = domain();
+    value.frame.lattice_scale = Some(rat(-3, 2));
+    assert!(declined(value).starts_with("INPUT:LATTICE_SCALE: -3/2 is not positive"));
+    let usage = |id: &str| ChainUse {
+        use_id: id.into(),
+        chain_id: "chain".into(),
+        owner_patch_id: "patch".into(),
+        patch_domain_id: "patch-domain".into(),
+        loop_id: None,
+        orientation: "A_START_TO_END".into(),
+    };
+    let mut value = domain();
+    value.snapshot.uses = vec![usage("b"), usage("a")];
+    assert!(declined(value).starts_with("INPUT:SNAPSHOT_USES_ORDER"));
+    let mut value = domain();
+    value.snapshot.uses = vec![usage("a"), usage("a")];
+    assert!(declined(value).starts_with("INPUT:SNAPSHOT_USES_ORDER"));
+    let chain = |id: &str| Chain { chain_id: id.into(), closed: false, vertices: vec![], edges: vec![] };
+    let mut value = domain();
+    value.snapshot.chains = vec![chain("b"), chain("a")];
+    assert!(declined(value).starts_with("INPUT:SNAPSHOT_CHAINS_ORDER"));
 }
 
 #[test]

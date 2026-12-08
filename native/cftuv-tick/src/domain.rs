@@ -8,9 +8,13 @@
 //! RUST_DOMAIN_WORK_BUDGET_V1: every tick starts from a fresh copy of the wire's PREPARE budget ([`PreparedDomain::fresh_budget`]); nothing a
 //! tick spends is carried to the next one.
 //!
-//! Ported: the coverage at the width (`coverage`, slice B3a). Not ported yet: the materialization and the certificate. A tick that reaches
-//! them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python reference, and the decline does not depend on the width, so
-//! the backend of a domain never flips during a drag.
+//! Ported: the coverage at the width (`coverage`, slice B3a) and the first checks of `admit_domain` (a coverage that is not EXACT, an exhausted
+//! budget among them, and an offset outside the law are the domain's named outcomes). Not ported yet: the materialization and the certificate.
+//! A tick that reaches them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python reference.
+//!
+//! Scope of a decline ([`Decline`]): a fact of the wire is kept; a decline that depends on the width is kept as the ONE-WAY transition of the
+//! domain to the reference (`AT_WIDTH:`, and every decline after a width the tick answered is that transition); a width or an offset the tick
+//! does not read is a decline of the run, that call only.
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
@@ -24,6 +28,12 @@ use crate::Decline;
 pub const UV_DIRECT_STRIP: &str = "UV_DIRECT_STRIP_V1";
 /// The decline of a tick that reaches the part of the value model not ported yet.
 pub const NOT_PORTED: &str = "NOT_PORTED:MATERIALIZE";
+/// `MaterializationOutcome` values the tick answers today (`admit_domain`): a coverage that is not EXACT (its outcome in the detail, as
+/// `coverage:<outcome>`), and an offset outside the law.
+pub const COVERAGE_IS_NOT_EXACT: &str = "COVERAGE_IS_NOT_EXACT";
+pub const DECAL_OFFSET_OUT_OF_RANGE: &str = "DECAL_OFFSET_OUT_OF_RANGE";
+/// `MAX_DECAL_OFFSET` (`contracts/metric.py`): a lawful offset is in `(0, 1/2]` metres.
+pub const MAX_DECAL_OFFSET: (u32, u32) = (1, 2);
 /// `FaceOutcome` values (`wavefront/faces.py`): the partition outcome the coverage reads (`Partition::is_exact`).
 pub const FACE_OUTCOMES: [&str; 10] = [
     "EXACT",
@@ -93,10 +103,27 @@ impl PreparedDomain {
             return Err(input(format!("ORDERS: {} stage orders, not {ORDERS}", identity.orders.len())));
         }
         if let Some(budget) = &identity.budget {
-            budget_of(budget)?;
+            let fresh = budget_of(budget)?;
+            if let Some(cap) = fresh.cap {
+                if fresh.spent() > cap {
+                    return Err(input(format!("BUDGET_SPENT: the PREPARE budget spent {} of the cap {cap}", fresh.spent())));
+                }
+            }
         }
         if !CHART_ORIENTATIONS.contains(&wire.frame.chart_orientation.as_str()) {
             return Err(input(format!("CHART_ORIENTATION: {:.60}", wire.frame.chart_orientation)));
+        }
+        if let Some(scale) = &wire.frame.lattice_scale {
+            if scale.signum() <= 0 {
+                return Err(input(format!("LATTICE_SCALE: {}/{} is not positive", scale.numerator(), scale.denominator())));
+            }
+        }
+        // the coverage finds uses and chains by binary search: the wire writes them sorted by id, strictly (ids are unique)
+        if !wire.snapshot.uses.windows(2).all(|pair| pair[0].use_id < pair[1].use_id) {
+            return Err(input("SNAPSHOT_USES_ORDER: the chain uses are not sorted by id"));
+        }
+        if !wire.snapshot.chains.windows(2).all(|pair| pair[0].chain_id < pair[1].chain_id) {
+            return Err(input("SNAPSHOT_CHAINS_ORDER: the physical chains are not sorted by id"));
         }
         for region in &wire.regions {
             let Some(partition) = &region.partition else { continue };
@@ -149,6 +176,8 @@ pub struct DomainMemo {
     coverage: CoverageMemo,
     replays: u32,
     ticks: u64,
+    /// Widths the tick answered: a domain decline after one of them is the transition at a width (`Decline::AtWidth`).
+    answered: u64,
 }
 
 impl DomainMemo {
@@ -187,15 +216,57 @@ impl DomainMemo {
     pub fn ticks(&self) -> u64 {
         self.ticks
     }
+
+    /// Widths the tick answered.
+    pub fn answered(&self) -> u64 {
+        self.answered
+    }
 }
 
-/// The width of a tick: the decimal text of the run (`requested_alpha_fraction`), exact; positive.
+/// The width of a tick: the decimal text of the run (`requested_alpha_fraction`), exact; positive. A width the tick does not read is a decline
+/// of the RUN (`Decline::Run`): that call only, the domain stays the tick's.
 pub fn alpha_of(text: &str) -> Result<Rat, Decline> {
-    let parsed = decimal(text).ok_or_else(|| input(format!("ALPHA: {text:.40} is not a decimal number")))?;
+    let parsed = decimal(text).ok_or_else(|| Decline::Run(format!("ALPHA: {text:.40} is not a decimal number")))?;
     if parsed.signum() <= 0 {
-        return Err(input(format!("ALPHA: {text:.40} is not positive")));
+        return Err(Decline::Run(format!("ALPHA: {text:.40} is not positive")));
     }
     Ok(parsed)
+}
+
+/// The decal offset of the run (CHORD_BUDGET_FROM_OFFSET_V1) as `Fraction(text)` reads the host's text: `p/q` (`decal_offset_text`, the
+/// host's form) or a decimal; `None` for the reference offset (empty text). A text the tick does not read is a decline of the RUN.
+pub fn offset_of(text: &str) -> Result<Option<Rat>, Decline> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let unread = || Decline::Run(format!("DECAL_OFFSET: {text:.40} is not a rational number"));
+    let trimmed = text.trim();
+    let Some((numerator, denominator)) = trimmed.split_once('/') else {
+        return decimal(trimmed).map(Some).ok_or_else(unread);
+    };
+    // `Fraction`'s form: whitespace around the whole text only, a signed numerator, an unsigned denominator
+    let integer = |part: &str, signed: bool| -> Option<cftuv_core::num::IBig> {
+        let (negative, digits) = match part.as_bytes().first() {
+            Some(b'-') if signed => (true, &part[1..]),
+            Some(b'+') if signed => (false, &part[1..]),
+            _ => (false, part),
+        };
+        if digits.is_empty() || digits.len() > 128 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let magnitude = cftuv_core::num::UBig::from_str_radix(digits, 10).ok()?;
+        Some(cftuv_core::num::from_sign_magnitude(negative, magnitude))
+    };
+    let (Some(numerator), Some(denominator)) = (integer(numerator, true), integer(denominator, false)) else {
+        return Err(unread());
+    };
+    Rat::new(numerator, denominator).map(Some).map_err(|_| unread())
+}
+
+/// `decal_offset_is_lawful`: `0 < offset <= 1/2` metres.
+fn offset_is_lawful(offset: &Rat) -> bool {
+    let (numerator, denominator) = MAX_DECAL_OFFSET;
+    offset.signum() > 0 && *offset <= Rat::reduced(numerator.into(), denominator.into())
 }
 
 /// `[+-]digits[.digits][(e|E)[+-]digits]` (or `.digits`) as an exact fraction: `0.1` is 1/10, not the binary64 ratio.
@@ -255,10 +326,38 @@ pub fn tick_domain(
     if let Some(decline) = policy.unsupported() {
         return Err(decline);
     }
-    let alpha = alpha_of(alpha_text)?;
-    if !policy.decal_offset.is_empty() {
-        alpha_of(&policy.decal_offset).map_err(|_| input(format!("DECAL_OFFSET: {:.40}", policy.decal_offset)))?;
+    let answer = answer_at(prepared, memo, alpha_text, policy);
+    match answer {
+        Ok(buffers) => {
+            memo.answered += 1;
+            Ok(buffers)
+        }
+        // a domain the tick answered at an earlier width leaves it at this one: the one-way transition, named (TICK_DOMAIN_DECLINED_AT_WIDTH)
+        Err(decline) if memo.answered > 0 => Err(decline.at_width()),
+        Err(decline) => Err(decline),
     }
-    let _coverage = memo.coverage_at(prepared, &alpha)?;
+}
+
+/// The lean product path of the reference up to the part not ported: coverage, then `admit_domain` in its order (the coverage outcome, the
+/// offset), then the decline [`NOT_PORTED`].
+fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
+    let alpha = alpha_of(alpha_text)?;
+    let offset = offset_of(&policy.decal_offset)?;
+    let coverage = memo.coverage_at(prepared, &alpha)?;
+    if coverage.outcome != crate::coverage::CONVEYOR_EXACT {
+        // `admit_domain`: a coverage that is not EXACT (an exhausted budget among them) is the domain's named outcome at this width
+        return Ok(refusal(COVERAGE_IS_NOT_EXACT, format!("coverage:{}", coverage.outcome)));
+    }
+    if let Some(offset) = offset.filter(|offset| !offset_is_lawful(offset)) {
+        return Ok(refusal(
+            DECAL_OFFSET_OUT_OF_RANGE,
+            format!("decal_offset {}/{} m outside (0, 1/2] m", offset.numerator(), offset.denominator()),
+        ));
+    }
     Err(Decline::Unsupported(NOT_PORTED.to_owned()))
+}
+
+/// The answer of a refused domain (`_refusal`: the outcome and its detail, nothing else).
+fn refusal(outcome: &str, detail: String) -> DomainTickBuffers {
+    DomainTickBuffers { outcome: outcome.to_owned(), detail, ..DomainTickBuffers::default() }
 }

@@ -1079,9 +1079,14 @@ class EnvelopeDebugSessionController:
                 if cache_key is not None and self._conveyor_preparation_cache.get(cache_key) is item:
                     self._conveyor_preparation_cache[cache_key] = live
                 self._content_store.replace_preparation(item, live)
-                if self._preparation_blobs is not None:
-                    self._preparation_blobs.adopt(live, item.blob, item.key)
-                    self._preparation_blobs.discard(item)
+                if item.tick is None and item.wire is not None:  # TICK_DOMAIN_NATIVE_V1: the domain's tick side outlives the handle
+                    from .envelope_tick_domain import DomainTickV1
+
+                    item.tick = DomainTickV1(item.wire)
+                blobs = self.preparation_blobs if item.tick is not None else self._preparation_blobs
+                if blobs is not None:
+                    blobs.adopt(live, item.blob, item.key, item.tick)
+                    blobs.discard(item)
                 item.live = live
                 self._lazy_unpickled[0] += 1
                 self._lazy_unpickled[1] += time.thread_time() - cpu

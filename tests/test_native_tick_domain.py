@@ -2,10 +2,16 @@
 
 What is executable here:
 * a decline is STICKY: the first decline hands the whole domain to the reference, and the later widths of the domain do not reach Rust again, so a
-  domain never changes its backend during a drag and the structure token of its view never flips (it is the reference's token at every width);
+  domain never comes back to the tick during a drag and the structure token of its view never flips (it is the reference's token at every width);
+* a decline after an answered width is the named ONE-WAY transition (`AT_WIDTH:<reason>`); a decline of the run (`RUN:`, the width or the offset
+  the tick does not read) is not kept; a panic or an exception of the extension is a named sticky decline, an interrupt is not caught;
+* every tick is counted by its name (`TICK_DOMAIN_ANSWERED`, `TICK_DOMAIN_DECLINED_<reason>`, `TICK_DOMAIN_REFERENCE_STICKY`);
 * a policy off the wire (`UV_UNIFORM_TRIM_FAN_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
 * a native answer is the lean result decoded from TICK_BUFFERS_V1, answered with the backend `NATIVE`;
-* the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation, and counts the backends by name;
+* the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation; the domain's tick side is the
+  domain's, not the handle's: the real session controller develops the handle (`.live`) and the side follows the live object, so a native domain
+  never goes to the reference silently;
+* the host's offset text (`p/q`) is read, and an offset outside the law is answered natively as the reference names it;
 * a relabelled lean domain (`item.labeling`, CONTENT_LEAN_RELABEL_V1) is declined by name (`RELABEL_NEEDED`, sticky): the native answer carries
   the wire's host identities and is never returned unmoved;
 * the names the tick reads off the wire are spelled as the kernel's enums spell them;
@@ -43,7 +49,8 @@ class _Profile:
 
 
 class _Handle:
-    """A stand-in of `cftuv_native.TickDomain`: answers `answers` in turn, keeps a decline as the extension does."""
+    """A stand-in of `cftuv_native.TickDomain`: answers `answers` in turn (an exception is raised), keeps a decline as the extension does
+    (every decline but one of the run, `RUN:`)."""
 
     def __init__(self, answers) -> None:
         self.answers = list(answers)
@@ -54,10 +61,17 @@ class _Handle:
         self.calls += 1
         if self.declined:
             return None, self.declined
-        data, reason = self.answers.pop(0)
-        if data is None:
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        data, reason = answer
+        if data is None and not reason.startswith("RUN:"):
             self.declined = reason
         return data, reason
+
+
+class _Panic(BaseException):
+    """What pyo3 raises for a Rust panic (`pyo3_runtime.PanicException` derives from `BaseException`)."""
 
 
 def _holder(handle) -> shim.DomainTickV1:
@@ -72,8 +86,16 @@ def _result(outcome="COVERAGE_IS_NOT_EXACT"):
     return ProductionDomainResultV1(patch_id=3, domain_id="d", outcome=outcome, batch=None, detail="reference")
 
 
-def _tick(holder, reference, width="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", profile=None):
-    return shim.ticked(holder, reference, 3, "d", width, uv_policy_id=uv_policy_id, topology_law="SILHOUETTE_TOPOLOGY_V1", profile=profile)
+def _answer(outcome="COVERAGE_IS_NOT_EXACT") -> bytes:
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+
+    return encode_tick_buffers(_result(outcome))
+
+
+def _tick(holder, reference, width="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", profile=None, decal_offset=""):
+    return shim.ticked(
+        holder, reference, 3, "d", width, uv_policy_id=uv_policy_id, topology_law="SILHOUETTE_TOPOLOGY_V1", decal_offset=decal_offset, profile=profile,
+    )
 
 
 def test_a_decline_is_sticky_and_the_reference_answers_every_later_width():
@@ -88,13 +110,14 @@ def test_a_decline_is_sticky_and_the_reference_answers_every_later_width():
 
     assert asked == list(WIDTHS)
     assert handle.calls == 1  # the later widths never reach Rust
-    assert profile.counters == {shim.COUNTER_DECLINED + "UNSUPPORTED": len(WIDTHS)}
+    # every tick is counted by its name: the decline of the call once, then the kept decline
+    assert profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: len(WIDTHS) - 1}
+    assert shim.counter_of(NOT_PORTED) == "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE"
+    assert shim.counter_of("INPUT:PREPARED_WIRE_PROGRAM_REFUSED: bind_geometry: 3 faces") == "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_PROGRAM_REFUSED"
 
 
 def test_a_native_answer_is_the_decoded_lean_result_tagged_native():
-    from cftuv.envelope_tick_buffers import encode_tick_buffers
-
-    data = encode_tick_buffers(_result())
+    data = _answer()
     handle = _Handle([(data, ""), (data, "")])
     holder = _holder(handle)
     profile = _Profile()
@@ -103,11 +126,12 @@ def test_a_native_answer_is_the_decoded_lean_result_tagged_native():
         result, backend = _tick(holder, lambda: pytest.fail("the reference ran for a native answer"), width, profile=profile)
         assert (backend, result.outcome, result.detail) == (shim.NATIVE, "COVERAGE_IS_NOT_EXACT", "reference")
 
-    assert profile.counters == {shim.COUNTER_NATIVE: 2}
+    assert profile.counters == {shim.COUNTER_ANSWERED: 2} and holder.answered == 2
     handle.answers.append((b"CFTK not the bytes", ""))
-    assert _tick(holder, _result)[1] == shim.DECLINED + shim.UNREADABLE
-    assert _tick(holder, _result)[1] == shim.DECLINED + shim.UNREADABLE  # an unreadable answer is kept too
+    assert _tick(holder, _result, profile=profile)[1] == shim.DECLINED + shim.UNREADABLE
+    assert _tick(holder, _result, profile=profile)[1] == shim.DECLINED + shim.UNREADABLE  # an unreadable answer is kept too
     assert handle.calls == 3
+    assert profile.counters == {shim.COUNTER_ANSWERED: 2, "TICK_DOMAIN_DECLINED_INTERNAL_TICK_BUFFERS_UNREADABLE": 1, shim.COUNTER_STICKY: 1}
 
 
 def test_no_wire_and_no_extension_are_named(monkeypatch):
@@ -116,35 +140,137 @@ def test_no_wire_and_no_extension_are_named(monkeypatch):
     assert _tick(shim.DomainTickV1(b"wire"), _result)[1] == shim.DECLINED + shim.NO_EXTENSION
 
 
-def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkeypatch):
-    from cftuv import envelope_production_export as export
+def test_a_decline_of_the_run_is_not_kept_and_the_domain_stays_the_ticks():
+    handle = _Handle([(None, "RUN:ALPHA: 0 is not positive"), (None, "RUN:DECAL_OFFSET: two cm is not a rational number"), (_answer(), "")])
+    holder = _holder(handle)
+    profile = _Profile()
+
+    assert _tick(holder, _result, "0", profile=profile)[1] == shim.DECLINED + "RUN:ALPHA: 0 is not positive"
+    assert _tick(holder, _result, decal_offset="two cm", profile=profile)[1].startswith(shim.DECLINED + "RUN:DECAL_OFFSET")
+    assert holder.declined == ""
+    assert _tick(holder, _result, profile=profile)[1] == shim.NATIVE
+    assert profile.counters == {"TICK_DOMAIN_DECLINED_RUN_ALPHA": 1, "TICK_DOMAIN_DECLINED_RUN_DECAL_OFFSET": 1, shim.COUNTER_ANSWERED: 1}
+
+
+def test_a_decline_at_a_width_is_the_named_one_way_transition_to_the_reference():
+    moved = "AT_WIDTH:UNSUPPORTED:RESOLVE_ALPHAS:DEFER: a contact with a non-positive side"
+    handle = _Handle([(_answer(), ""), (None, moved)])
+    holder = _holder(handle)
+    profile = _Profile()
+
+    backends = [_tick(holder, _result, width, profile=profile)[1] for width in WIDTHS]
+
+    assert backends == [shim.NATIVE, *[shim.DECLINED + moved] * 3] and holder.declined == moved and holder.answered == 1
+    assert handle.calls == 2
+    assert profile.counters == {shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_AT_WIDTH_UNSUPPORTED_RESOLVE_ALPHAS_DEFER": 1, shim.COUNTER_STICKY: 2}
+
+
+def test_a_panic_of_the_extension_is_a_named_sticky_decline_and_an_interrupt_is_not(monkeypatch):
+    profile = _Profile()
+    handle = _Handle([(_answer(), ""), _Panic("index out of bounds")])
+    holder = _holder(handle)
+    assert _tick(holder, _result, profile=profile)[1] == shim.NATIVE
+    backend = _tick(holder, _result, profile=profile)[1]
+    assert backend == shim.DECLINED + shim.PANIC + ": _Panic: index out of bounds" and holder.declined == backend[len(shim.DECLINED):]
+    assert _tick(holder, _result, profile=profile)[1] == backend and handle.calls == 2
+    assert profile.counters == {shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_INTERNAL_TICK_DOMAIN_PANIC": 1, shim.COUNTER_STICKY: 1}
+
+    holder = _holder(_Handle([TypeError("tick() takes 5 arguments")]))
+    assert _tick(holder, _result)[1].startswith(shim.DECLINED + shim.RAISED + ": TypeError")
+
+    def opened(wire):
+        raise _Panic("the wire decoder panicked")
+
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_domain_open_v1=opened))
+    holder = shim.DomainTickV1(b"wire")
+    assert _tick(holder, _result)[1].startswith(shim.DECLINED + shim.PANIC) and holder.handle is None
+
+    for stop in (KeyboardInterrupt(), SystemExit(3)):
+        holder = _holder(_Handle([stop]))
+        with pytest.raises(type(stop)):
+            _tick(holder, _result)
+        assert holder.declined == ""
+
+
+class _Prep:
+    """A picklable preparation for the real session controller (`live_preparation` unpickles the handle's blob)."""
+
+
+def _lazy():
+    import pickle
+
     from cftuv.envelope_lazy_preparation import LazyPreparationV1
 
-    handle = _Handle([(None, NOT_PORTED)])
-    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_domain_open_v1=lambda wire: handle))
-    unpickled = []
-    profile = _Profile()
-    controller = SimpleNamespace(live_preparation=lambda lazy: unpickled.append(lazy) or "live")
-    run = SimpleNamespace(
-        lean=True, controller=controller, alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", uv_context=None, decal_offset="",
-        topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None,
-        profile=profile,
-    )
-    lazy = LazyPreparationV1(b"blob", "key", None, b"wire")
-    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=lazy, carried=None, reuse="")
+    return LazyPreparationV1(pickle.dumps(_Prep(), protocol=5), "key", None, b"wire")
+
+
+def _parent_run(monkeypatch, handles, controller=None):
+    """The parent's run over the REAL session controller (it develops a handle and swaps it for the live object, `.live`)."""
+
+    from cftuv import envelope_production_export as export
+    from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+
+    opened = iter(handles)
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_domain_open_v1=lambda wire: next(opened)))
     monkeypatch.setattr(export, "produce_domain", lambda *args, **kwargs: _result())
+    return SimpleNamespace(
+        lean=True, controller=controller or EnvelopeDebugSessionController(), alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1",
+        uv_context=None, decal_offset="", topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None,
+        embedding_backend=None, density_backend=None, profile=_Profile(), revision="rev-1", request_id="request",
+    )
+
+
+def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkeypatch):
+    from cftuv import envelope_production_export as export
+
+    handle = _Handle([(None, NOT_PORTED)])
+    run = _parent_run(monkeypatch, [handle])
+    lazy = _lazy()
+    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=lazy, carried=None, reuse="")
 
     monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
     assert export._produced_by_parent(run, item).detail == "reference"
-    assert lazy.tick is None and handle.calls == 0 and not profile.counters
+    assert lazy.tick is not None and lazy.tick.handle is None and handle.calls == 0 and not run.profile.counters  # the unpickle gave it a side
+    assert lazy.live is not None and run.controller.lazy_unpickled[0] == 1
+
     monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
+    lazy = _lazy()
+    item.prepared = lazy
     for _ in range(3):
         assert export._produced_by_parent(run, item).detail == "reference"
-    assert handle.calls == 1 and len(unpickled) == 4 and lazy.tick.declined == NOT_PORTED
-    assert profile.counters == {shim.COUNTER_DECLINED + "UNSUPPORTED": 3}
+    # the first decline developed the handle (`.live`): the later widths are still the domain's kept decline, counted, and never reach Rust
+    assert handle.calls == 1 and lazy.live is not None and lazy.tick.declined == NOT_PORTED
+    item.prepared = lazy.live  # the next run finds the live object in the session tables
+    assert export._produced_by_parent(run, item).detail == "reference" and handle.calls == 1
+    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: 3}
     run.lean = False
     export._produced_by_parent(run, item)
-    assert profile.counters == {shim.COUNTER_DECLINED + "UNSUPPORTED": 3}
+    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: 3}
+
+
+def test_a_domain_the_tick_answers_stays_native_after_the_session_develops_its_preparation(monkeypatch):
+    """The review of B2 + B3a: the developed handle (`.live`) silently sent a native domain to the reference. The tick side follows the live object."""
+
+    from cftuv import envelope_production_export as export
+
+    handle = _Handle([(_answer("EXACT"), "")] * 3)
+    run = _parent_run(monkeypatch, [handle])
+    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
+    lazy = _lazy()
+    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=lazy, carried=None, reuse="")
+
+    assert export._produced_by_parent(run, item).outcome == "EXACT" and lazy.live is None
+    live = run.controller.live_preparation(lazy)  # anything of the session may develop the handle (a coverage view, the facts)
+    assert lazy.live is live and run.controller.preparation_blobs.tick_of(live) is lazy.tick
+    assert export._produced_by_parent(run, item).outcome == "EXACT"
+    item.prepared = live
+    assert export._produced_by_parent(run, item).outcome == "EXACT"
+    assert handle.calls == 3 and run.profile.counters == {shim.COUNTER_ANSWERED: 3}
+
+    # a preparation that was never a handle has no wire: named, and its later widths are named the same
+    item.prepared = _Prep()
+    assert export._produced_by_parent(run, item).detail == "reference"
+    assert run.profile.counters["TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING"] == 1
 
 
 def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkeypatch):
@@ -161,7 +287,7 @@ def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkey
     run = SimpleNamespace(
         lean=True, controller=controller, alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", uv_context=None, decal_offset="",
         topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None,
-        profile=profile,
+        profile=profile, revision="rev-2", request_id="request",  # the reference of a relabelled domain carries its `RelabelV1`
     )
     monkeypatch.setattr(export, "produce_domain", lambda *args, **kwargs: _result())
     labeling = SimpleNamespace(domain_id=lambda: "moved")
@@ -182,7 +308,7 @@ def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkey
     item.labeling = None
     assert export._produced_by_parent(run, item).detail == "reference"
     assert handle.calls == 1 and warm.tick.declined == shim.RELABEL_NEEDED
-    assert profile.counters == {shim.COUNTER_NATIVE: 1, shim.COUNTER_DECLINED + "UNSUPPORTED": 4}
+    assert profile.counters == {shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 2, shim.COUNTER_STICKY: 2}
 
 
 # ---- the real extension ------------------------------------------------------------------------------------------
@@ -255,6 +381,35 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
     assert tokens[0] == tokens[-1] and tokens[0] is not None
     assert isinstance(native.tick_domain_open_v1(b"not a wire").declined, str)
     assert native.tick_domain_open_v1(b"not a wire").declined.startswith("INPUT:PREPARED_WIRE_")
+    assert holder.handle.coverage_v1(WIDTHS[0]) == (None, NOT_PORTED)  # the test seam answers the kept decline too
+
+
+def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept():
+    _native()
+    from cftuv.envelope_prepared_wire import wire_of
+    from cftuv.envelope_production_task import produce_domain
+
+    prepared = _prepared()
+    domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    holder = shim.DomainTickV1(wire_of(prepared))
+
+    def reference(width, offset):
+        return produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE", decal_offset=offset)
+
+    # a width or an offset the tick does not read: that call only
+    assert _tick(holder, _result, "0")[1].startswith(shim.DECLINED + "RUN:ALPHA")
+    assert _tick(holder, _result, decal_offset="two cm")[1].startswith(shim.DECLINED + "RUN:DECAL_OFFSET")
+    assert holder.declined == "" and holder.handle.stats() == (2, 0, 0)
+    # an offset outside the law is the domain's own outcome, answered by the tick as the reference names it
+    result, backend = _tick(holder, pytest.fail, "0.25", decal_offset="3/4")
+    alone = reference("0.25", "3/4")
+    assert backend == shim.NATIVE and (result.outcome, result.detail) == (alone.outcome, alone.detail) == (
+        "DECAL_OFFSET_OUT_OF_RANGE", "decal_offset 3/4 m outside (0, 1/2] m")
+    # the host's `p/q` offset is read: lawful, it goes on to the part not ported; after an answered tick that is the transition, named
+    result, backend = _tick(holder, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")
+    assert backend == shim.DECLINED + shim.AT_WIDTH + NOT_PORTED and result.outcome == reference("0.3", "1/200").outcome
+    fresh = shim.DomainTickV1(wire_of(prepared))
+    assert _tick(fresh, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")[1] == shim.DECLINED + NOT_PORTED
 
 
 # ---- slice B3a: the coverage at the width ------------------------------------------------------------------------

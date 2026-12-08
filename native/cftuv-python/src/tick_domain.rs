@@ -2,19 +2,30 @@
 //! each tick ONE crossing under `py.detach` (`cftuv_tick::tick_domain`). The answer is TICK_BUFFERS_V1 bytes, or the name of the decline that
 //! hands the whole domain to the Python reference (`TICK_DOMAIN_DECLINED:<reason>` in the host's ledger, `cftuv/envelope_tick_domain.py`).
 //!
-//! STICKY. A wire that does not open, and any decline of `tick_domain`, is kept on the handle: every later tick answers the same name without
-//! work, so a domain declined once stays on the reference for the whole drag and its backend never flips. A policy the tick does not port
-//! (`UV_UNIFORM_TRIM_FAN_V1`, ...) is declined per call and not kept: it depends on the run, not on the domain.
+//! STICKY. A wire that does not open, a panic of the tick (`INTERNAL:TICK_DOMAIN_PANIC`) and every decline of `tick_domain` that
+//! `Decline::sticky` names are kept on the handle: every later tick answers the same name without work, so a domain declined once stays on the
+//! reference for the whole drag. A decline after the domain was answered is `AT_WIDTH:<reason>`, the one-way transition to the reference. A law or
+//! an input of the run (`UV_UNIFORM_TRIM_FAN_V1`, an unreadable width or offset: `UNSUPPORTED:` of the policy, `RUN:`) is declined per call
+//! and not kept: it depends on the run, not on the domain.
 
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use cftuv_tick::domain::{BUDGET_MODES, CHART_ORIENTATIONS, FACE_OUTCOMES, UV_DIRECT_STRIP};
-use cftuv_tick::{tick_domain, DomainMemo, PreparedDomain, TickPolicy};
+use cftuv_tick::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 /// The version of this entry (`tick_domain_open_v1`, `TickDomain.tick`); the host shim checks it.
 pub const TICK_DOMAIN_SCHEMA: u32 = 1;
+/// The name of a panic of the tick: an `INTERNAL` decline of the domain, kept.
+const PANIC: &str = "TICK_DOMAIN_PANIC";
+
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    let text = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned());
+    text.unwrap_or_else(|| "a panic without a message".to_owned()).chars().take(200).collect()
+}
 
 struct State {
     prepared: Option<PreparedDomain>,
@@ -109,14 +120,19 @@ impl TickDomain {
         }
     }
 
-    /// TEST SEAM of the coverage at the width (slice B3a): `(rows, "")` or `(None, decline)`, the domain's memo used, nothing kept on the
-    /// handle. `rows` is `(outcome, detail, regions)`, a region `(region id, outcome, detail, doubled area, polygon doubled area, faces)`, a face
-    /// `(owner, spec id, instance id | None, doubled area, ((x, y), ...))`; every exact sum is `cftuv_tick::coverage::sum_text`.
+    /// TEST SEAM of the coverage at the width (slice B3a; the product never calls it): `(rows, "")` or `(None, decline)`. A declined handle
+    /// answers its decline, as `tick` does. It reads the domain's memo, whose coverage part is a pure cache (the partitions in the native form and
+    /// the product memory), and keeps nothing on the handle: no decline, no count of ticks or answers. `rows` is `(outcome, detail, regions)`, a
+    /// region `(region id, outcome, detail, doubled area, polygon doubled area, faces)`, a face `(owner, spec id, instance id | None, doubled area,
+    /// ((x, y), ...))`; every exact sum is `cftuv_tick::coverage::sum_text`.
     #[allow(clippy::type_complexity)]
     fn coverage_v1(&self, py: Python<'_>, alpha_text: &str) -> (Option<CoverageRows>, String) {
         let answer = py.detach(|| {
             let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
             let State { prepared, memo, declined, .. } = &mut *state;
+            if let Some(reason) = declined.as_ref() {
+                return Err(reason.clone());
+            }
             let Some(prepared) = prepared.as_ref() else {
                 return Err(state_declined(declined));
             };
@@ -159,16 +175,23 @@ impl TickDomain {
             let Some(prepared) = prepared.as_ref() else {
                 return Err("INTERNAL:an open handle without its prepared domain".to_owned());
             };
-            let bytes = tick_domain(prepared, memo, alpha_text, &policy)
-                .map_err(|decline| decline.reason())
-                .and_then(|buffers| buffers.to_bytes().map_err(|why| format!("INTERNAL:{why}")));
+            // a panic of the port is a named, kept decline of the domain (TICK_DOMAIN_PANIC), never an abort of the run; the memo it may
+            // have left half-written is never read again, the decline keeps the domain on the reference
+            let ticked = catch_unwind(AssertUnwindSafe(|| tick_domain(prepared, memo, alpha_text, &policy)));
+            let bytes = match ticked {
+                Ok(answer) => answer.and_then(|buffers| buffers.to_bytes().map_err(Decline::Internal)),
+                Err(panic) => Err(Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref())))),
+            };
             match bytes {
                 Ok(bytes) => {
                     *native += 1;
                     Ok(bytes)
                 }
-                Err(reason) => {
-                    *declined = Some(reason.clone());
+                Err(decline) => {
+                    let reason = decline.reason();
+                    if decline.sticky() {
+                        *declined = Some(reason.clone());
+                    }
                     Err(reason)
                 }
             }

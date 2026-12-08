@@ -2077,6 +2077,34 @@ def test_the_prepared_wire_crate_is_plain_data_with_named_refusals():
     assert len(variants) == len(set(re.findall(r"Refusal::([A-Z][A-Za-z]+)(?:\(.*?\))? => \"PREPARED_WIRE_", container))), "every refusal has its name"
 
 
+def test_the_tick_crate_links_no_python_and_names_every_decline_scope():
+    """`native/cftuv-tick` is the domain tick (TICK_DOMAIN_NATIVE_V1): one domain's width as ONE Rust call with no Python object and no GIL inside (THREAD-1
+    runs it on Rust threads). So the crate and everything it links are free of pyo3 (read from `Cargo.lock`), it does no I/O and no unsafe; and the scope of
+    every decline is a named variant (`Decline`): kept for the domain, the one-way transition at a width, or the run's call only - nothing else."""
+
+    import re
+
+    crate = REPO_ROOT / "native" / "cftuv-tick"
+    graph = {}
+    for block in (REPO_ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8").split("[[package]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE).group(1)
+        listed = re.search(r"^dependencies = \[(.*?)\]", block, re.MULTILINE | re.DOTALL)
+        graph.setdefault(name, set()).update(item.split()[0] for item in re.findall(r'"([^"]+)"', listed.group(1) if listed else ""))
+    linked, frontier = set(), ["cftuv-tick"]
+    while frontier:
+        for item in graph[frontier.pop()] - linked:
+            linked.add(item)
+            frontier.append(item)
+    assert "cftuv-prepared" in linked and not {item for item in linked if item.startswith("pyo3") or item == "cftuv-python"}, "the tick links no Python"
+    for source in sorted((crate / "src").glob("*.rs")):
+        text = re.sub(r"//[^\n]*", "", source.read_text(encoding="utf-8"))
+        assert not re.search(r"pyo3|\bunsafe\b|std::(fs|env|process|net)\b", text), f"{source.name}: the tick is pure"
+    lib = re.sub(r"//[^\n]*", "", (crate / "src" / "lib.rs").read_text(encoding="utf-8"))
+    variants = re.findall(r"^\s*([A-Z][A-Za-z]+)\(String\),", re.search(r"pub enum Decline \{(.*?)\}", lib, re.DOTALL).group(1), re.MULTILINE)
+    assert variants == ["Unsupported", "Input", "Internal", "AtWidth", "Run"], variants
+    assert re.search(r"fn sticky\(&self\) -> bool \{\s*!matches!\(self, Decline::Run\(_\)\)\s*\}", lib), "only a decline of the run is not kept"
+
+
 # --------------------------------------------------------------------------
 # 11. Цена вычисления домена - функция его входа: бюджет подготовки не меняется покрытием
 # --------------------------------------------------------------------------
