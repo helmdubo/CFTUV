@@ -1,0 +1,612 @@
+//! MATERIALIZE_FACTS (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1): what the materializer reads of the preparation before the width enters, as an
+//! optional section with its own schema number ([`MATERIALIZE_SCHEMA`]).
+//!
+//! * [`Admission`]: the planarity certificate of the frame as `admit_domain` reads it: the kind and every value of its judges as exact
+//!   rationals (the stretch record of a developable chart, the width-distortion record of a near-planar one), so the tick judges and names
+//!   the refusal itself; the band and the threshold are the judge's, derived from the budget, and are not on the wire.
+//! * [`Stations`]: the chain station table (`chain_station_table`, alpha-independent: the reference keeps it in the plan memo, priced) and
+//!   `source_chain_by_span`, as data in the order of their dicts, with the price the reference recorded at its miss (RUST_DOMAIN_WORK_BUDGET_V1:
+//!   the six articles on cold memory and the nested priced values, none for the table) so the tick charges it as a priced memo hit.
+//!
+//! An older wire has no such section: its consumer names that (`PREPARED_WIRE_SCHEMA`). Unlike the other sections, this one is validated when
+//! it is read: every reference inside it (the run of an edge, of a join, of a flow and of a frame) is to a run of the table, the names of
+//! the planarity kinds are known, and the price fits a `u64`; a violation is `PREPARED_WIRE_SECTION_MALFORMED` naming the field.
+
+use std::collections::HashSet;
+
+use cftuv_core::rat::Rat;
+use cftuv_core::sqrt_sum::SqrtSum;
+
+use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
+use crate::EdgeKey;
+
+/// The schema of the section this reader knows.
+pub const MATERIALIZE_SCHEMA: u64 = 1;
+
+/// `PlanarityKind` names (`materialize/admit.py`).
+pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterializeFacts {
+    pub admission: Admission,
+    /// `None`: the worker had no table to write (the domain was refused before its stations); the tick names it if it needs one.
+    pub stations: Option<Stations>,
+}
+
+/// What `admit_domain` reads of the frame past the coverage and the offset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Admission {
+    /// `isinstance(context.frame, RationalAffinePlanarMetricV2)` (else `DOMAIN_IS_NOT_PLANAR_ADMITTED` with the frame's class name).
+    pub planar_metric: bool,
+    /// `type(frame.planarity_certificate).__name__`.
+    pub certificate: String,
+    /// The `PlanarityKind` the kernel's own checks give the certificate, `None` when none (`DOMAIN_IS_NOT_PLANAR_ADMITTED`).
+    pub planarity: Option<String>,
+    /// `certificate.stretch` of a developable chart.
+    pub stretch: Option<Stretch>,
+    /// `certificate.chart_boundary_overlap_count` of a developable chart.
+    pub boundary_overlaps: u64,
+    /// `certificate.width_distortion` of a near-planar frame (`None`: the certificate carries none).
+    pub width: Option<Width>,
+}
+
+/// `DevelopableStretchCertificateV1`: the judge derives the band from the budget (`band_bounds`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stretch {
+    pub law: String,
+    pub budget: Rat,
+    pub measured: u64,
+    pub outside: u64,
+    pub first_outside: Option<String>,
+    pub worst: Option<String>,
+    pub worst_band_squared_upper: Rat,
+    pub degenerate: u64,
+    pub flipped: u64,
+    pub first_flipped: Option<String>,
+}
+
+/// `NearPlanarWidthDistortionCertificateV1`: the judge derives the threshold from the budget (`width_distortion_threshold`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Width {
+    pub law: String,
+    pub budget: Rat,
+    pub min_cos_squared: Rat,
+    pub measured: u64,
+    /// `(triangle, face)` of the worst triangle.
+    pub worst: Option<(String, String)>,
+    pub degenerate: u64,
+    pub first_degenerate: Option<String>,
+    pub folded: u64,
+    /// `(triangle, face)` of the first folded triangle.
+    pub first_folded: Option<(String, String)>,
+}
+
+/// A lattice node `(x, y)`.
+pub type Node = (i64, i64);
+
+/// The chain station table, the span map and the price of both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stations {
+    /// The six articles (`spent_by_article` order) the reference spent computing the table on cold memory.
+    pub price: [u64; 6],
+    /// The nested priced values the price includes (empty for the table).
+    pub nested: Vec<String>,
+    pub table: StationTable,
+    /// `source_chain_by_span`: region -> (undirected lattice span -> physical chain id), in dict order.
+    pub spans: Vec<(String, Vec<(EdgeKey, String)>)>,
+}
+
+/// `StationRunV1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationRun {
+    pub run_id: String,
+    pub chain_id: String,
+    pub chain_use_id: String,
+    pub run_index: i64,
+    pub origin: Node,
+    pub direction: Node,
+    pub s_origin: SqrtSum,
+    pub inverse_length: SqrtSum,
+    pub covector: (Rat, Rat),
+    pub physical_edge_ids: Vec<String>,
+    pub lineage_ids: Vec<String>,
+}
+
+/// `StationEdgeV1`, keyed by `(region, (x0, y0, x1, y1))`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationEdge {
+    pub region_id: String,
+    pub key: [i64; 4],
+    pub run_id: String,
+    pub chain_id: String,
+    pub chain_use_id: String,
+    pub physical_edge_id: String,
+    pub start: Node,
+    pub end: Node,
+    pub start_vertex_id: Option<String>,
+    pub end_vertex_id: Option<String>,
+    pub along_chain_use: bool,
+}
+
+/// `StationCornerV1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationCorner {
+    pub region_id: String,
+    pub node: Node,
+    pub vertex_id: Option<String>,
+    pub incoming: [i64; 4],
+    pub outgoing: [i64; 4],
+}
+
+/// `ChainStationTableV1`, every dict as its items in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationTable {
+    pub scale: i64,
+    pub gram: [Rat; 3],
+    pub runs: Vec<StationRun>,
+    pub edges: Vec<StationEdge>,
+    /// `(region, node) -> corners`.
+    pub corners: Vec<((String, Node), Vec<StationCorner>)>,
+    /// `(region, node) -> vertex id or None`.
+    pub node_vertex_ids: Vec<((String, Node), Option<String>)>,
+    /// Sorted.
+    pub unnamed_chain_ids: Vec<String>,
+    /// Sorted.
+    pub restart_chain_ids: Vec<String>,
+    pub counters: Vec<(String, i64)>,
+    pub skips: Vec<(String, String)>,
+    pub flow_of_run: Vec<(String, String)>,
+    pub joins: Vec<((String, String), SqrtSum)>,
+    pub frame_of_run: Vec<(String, String)>,
+    /// `(flow key, closing use, opening use, chain of the opener)`.
+    pub cuts: Vec<[String; 4]>,
+    /// `(vertex, use before, use after, kind)`.
+    pub same_chain_joins: Vec<[String; 4]>,
+    /// `(vertex, use before, use after)`.
+    pub plan_joins: Vec<[String; 3]>,
+    pub fold_miters: Vec<String>,
+    pub density_zero_miters: Vec<String>,
+}
+
+// ---- writer -----------------------------------------------------------------------------------------------------
+
+fn node(out: &mut RowWriter, value: &Node) {
+    out.i64(value.0);
+    out.i64(value.1);
+}
+
+fn quad(out: &mut RowWriter, value: &[i64; 4]) {
+    for item in value {
+        out.i64(*item);
+    }
+}
+
+fn opt_pair(out: &mut RowWriter, value: &Option<(String, String)>) {
+    out.bool(value.is_some());
+    if let Some((first, second)) = value {
+        out.str(first);
+        out.str(second);
+    }
+}
+
+fn texts<const N: usize>(out: &mut RowWriter, rows: &[[String; N]]) {
+    out.count(rows.len());
+    for row in rows {
+        for item in row {
+            out.str(item);
+        }
+    }
+}
+
+fn pairs(out: &mut RowWriter, rows: &[(String, String)]) {
+    out.count(rows.len());
+    for (first, second) in rows {
+        out.str(first);
+        out.str(second);
+    }
+}
+
+fn admission(out: &mut RowWriter, value: &Admission) {
+    out.bool(value.planar_metric);
+    out.str(&value.certificate);
+    out.opt_str(value.planarity.as_deref());
+    out.bool(value.stretch.is_some());
+    if let Some(item) = &value.stretch {
+        out.str(&item.law);
+        out.rat(&item.budget);
+        out.uint(item.measured);
+        out.uint(item.outside);
+        out.opt_str(item.first_outside.as_deref());
+        out.opt_str(item.worst.as_deref());
+        out.rat(&item.worst_band_squared_upper);
+        out.uint(item.degenerate);
+        out.uint(item.flipped);
+        out.opt_str(item.first_flipped.as_deref());
+    }
+    out.uint(value.boundary_overlaps);
+    out.bool(value.width.is_some());
+    if let Some(item) = &value.width {
+        out.str(&item.law);
+        out.rat(&item.budget);
+        out.rat(&item.min_cos_squared);
+        out.uint(item.measured);
+        opt_pair(out, &item.worst);
+        out.uint(item.degenerate);
+        out.opt_str(item.first_degenerate.as_deref());
+        out.uint(item.folded);
+        opt_pair(out, &item.first_folded);
+    }
+}
+
+fn table(out: &mut RowWriter, value: &StationTable) {
+    out.i64(value.scale);
+    for rat in &value.gram {
+        out.rat(rat);
+    }
+    out.count(value.runs.len());
+    for run in &value.runs {
+        for text in [&run.run_id, &run.chain_id, &run.chain_use_id] {
+            out.str(text);
+        }
+        out.i64(run.run_index);
+        node(out, &run.origin);
+        node(out, &run.direction);
+        out.sum(&run.s_origin);
+        out.sum(&run.inverse_length);
+        out.rat(&run.covector.0);
+        out.rat(&run.covector.1);
+        out.strs(&run.physical_edge_ids);
+        out.strs(&run.lineage_ids);
+    }
+    out.count(value.edges.len());
+    for edge in &value.edges {
+        out.str(&edge.region_id);
+        quad(out, &edge.key);
+        for text in [&edge.run_id, &edge.chain_id, &edge.chain_use_id, &edge.physical_edge_id] {
+            out.str(text);
+        }
+        node(out, &edge.start);
+        node(out, &edge.end);
+        out.opt_str(edge.start_vertex_id.as_deref());
+        out.opt_str(edge.end_vertex_id.as_deref());
+        out.bool(edge.along_chain_use);
+    }
+    out.count(value.corners.len());
+    for ((region, at), corners) in &value.corners {
+        out.str(region);
+        node(out, at);
+        out.count(corners.len());
+        for corner in corners {
+            out.str(&corner.region_id);
+            node(out, &corner.node);
+            out.opt_str(corner.vertex_id.as_deref());
+            quad(out, &corner.incoming);
+            quad(out, &corner.outgoing);
+        }
+    }
+    out.count(value.node_vertex_ids.len());
+    for ((region, at), vertex) in &value.node_vertex_ids {
+        out.str(region);
+        node(out, at);
+        out.opt_str(vertex.as_deref());
+    }
+    out.strs(&value.unnamed_chain_ids);
+    out.strs(&value.restart_chain_ids);
+    out.count(value.counters.len());
+    for (name, count) in &value.counters {
+        out.str(name);
+        out.i64(*count);
+    }
+    pairs(out, &value.skips);
+    pairs(out, &value.flow_of_run);
+    out.count(value.joins.len());
+    for ((first, second), station) in &value.joins {
+        out.str(first);
+        out.str(second);
+        out.sum(station);
+    }
+    pairs(out, &value.frame_of_run);
+    texts(out, &value.cuts);
+    texts(out, &value.same_chain_joins);
+    texts(out, &value.plan_joins);
+    out.strs(&value.fold_miters);
+    out.strs(&value.density_zero_miters);
+}
+
+pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
+    let mut out = RowWriter::default();
+    out.uint(MATERIALIZE_SCHEMA);
+    admission(&mut out, &value.admission);
+    out.bool(value.stations.is_some());
+    if let Some(stations) = &value.stations {
+        for article in stations.price {
+            out.uint(article);
+        }
+        out.strs(&stations.nested);
+        table(&mut out, &stations.table);
+        out.count(stations.spans.len());
+        for (region, spans) in &stations.spans {
+            out.str(region);
+            out.count(spans.len());
+            for (span, chain) in spans {
+                out.key(span);
+                out.str(chain);
+            }
+        }
+    }
+    out.finish()
+}
+
+// ---- reader -----------------------------------------------------------------------------------------------------
+
+fn many<T>(input: &mut RowReader<'_>, mut item: impl FnMut(&mut RowReader<'_>) -> Read<T>) -> Read<Vec<T>> {
+    let count = input.count()?;
+    let mut out = Vec::with_capacity(count.min(RESERVE_AHEAD));
+    for _ in 0..count {
+        out.push(item(input)?);
+    }
+    Ok(out)
+}
+
+fn read_node(input: &mut RowReader<'_>) -> Read<Node> {
+    Ok((input.i64()?, input.i64()?))
+}
+
+fn read_quad(input: &mut RowReader<'_>) -> Read<[i64; 4]> {
+    Ok([input.i64()?, input.i64()?, input.i64()?, input.i64()?])
+}
+
+fn read_opt_pair(input: &mut RowReader<'_>) -> Read<Option<(String, String)>> {
+    Ok(if input.bool()? { Some((input.str()?, input.str()?)) } else { None })
+}
+
+fn read_texts<const N: usize>(input: &mut RowReader<'_>) -> Read<Vec<[String; N]>> {
+    many(input, |input| {
+        let mut row: [String; N] = std::array::from_fn(|_| String::new());
+        for item in &mut row {
+            *item = input.str()?;
+        }
+        Ok(row)
+    })
+}
+
+fn read_pairs(input: &mut RowReader<'_>) -> Read<Vec<(String, String)>> {
+    many(input, |input| Ok((input.str()?, input.str()?)))
+}
+
+fn read_admission(input: &mut RowReader<'_>) -> Read<Admission> {
+    let planar_metric = input.bool()?;
+    let certificate = input.str()?;
+    let planarity = input.opt_str()?;
+    let stretch = if input.bool()? {
+        Some(Stretch {
+            law: input.str()?,
+            budget: input.rat()?,
+            measured: input.uint()?,
+            outside: input.uint()?,
+            first_outside: input.opt_str()?,
+            worst: input.opt_str()?,
+            worst_band_squared_upper: input.rat()?,
+            degenerate: input.uint()?,
+            flipped: input.uint()?,
+            first_flipped: input.opt_str()?,
+        })
+    } else {
+        None
+    };
+    let boundary_overlaps = input.uint()?;
+    let width = if input.bool()? {
+        Some(Width {
+            law: input.str()?,
+            budget: input.rat()?,
+            min_cos_squared: input.rat()?,
+            measured: input.uint()?,
+            worst: read_opt_pair(input)?,
+            degenerate: input.uint()?,
+            first_degenerate: input.opt_str()?,
+            folded: input.uint()?,
+            first_folded: read_opt_pair(input)?,
+        })
+    } else {
+        None
+    };
+    Ok(Admission { planar_metric, certificate, planarity, stretch, boundary_overlaps, width })
+}
+
+/// The planarity kind is known, the judge records are those of the kind, and no judge budget is negative.
+fn check_admission(admission: &Admission) -> Read<()> {
+    if let Some(kind) = &admission.planarity {
+        if !PLANARITY_KINDS.contains(&kind.as_str()) {
+            return Err(format!("admission planarity {kind:.60} is not a PlanarityKind"));
+        }
+    }
+    // the judges divide by `1 + budget` (`band_bounds`, `width_distortion_threshold`): a budget is never negative
+    let negative = |budget: &Rat| budget.signum() < 0;
+    if admission.stretch.as_ref().is_some_and(|item| negative(&item.budget)) || admission.width.as_ref().is_some_and(|item| negative(&item.budget)) {
+        return Err("admission: a negative judge budget".to_owned());
+    }
+    match admission.planarity.as_deref() {
+        Some("DEVELOPABLE_UNFOLDED") if admission.stretch.is_none() => Err("admission: a developable chart without its stretch record".to_owned()),
+        Some(kind) if kind != "DEVELOPABLE_UNFOLDED" && (admission.stretch.is_some() || admission.boundary_overlaps != 0) => {
+            Err(format!("admission: a stretch record on a {kind} frame"))
+        }
+        Some(kind) if kind != "NEAR_PLANAR" && admission.width.is_some() => Err(format!("admission: a width-distortion record on a {kind} frame")),
+        None if admission.stretch.is_some() || admission.width.is_some() || admission.boundary_overlaps != 0 => {
+            Err("admission: judge records without a planarity kind".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn read_table(input: &mut RowReader<'_>) -> Read<StationTable> {
+    let scale = input.i64()?;
+    let gram = [input.rat()?, input.rat()?, input.rat()?];
+    let runs = many(input, |input| {
+        Ok(StationRun {
+            run_id: input.str()?,
+            chain_id: input.str()?,
+            chain_use_id: input.str()?,
+            run_index: input.i64()?,
+            origin: read_node(input)?,
+            direction: read_node(input)?,
+            s_origin: input.sum()?,
+            inverse_length: input.sum()?,
+            covector: (input.rat()?, input.rat()?),
+            physical_edge_ids: input.strs()?,
+            lineage_ids: input.strs()?,
+        })
+    })?;
+    let edges = many(input, |input| {
+        Ok(StationEdge {
+            region_id: input.str()?,
+            key: read_quad(input)?,
+            run_id: input.str()?,
+            chain_id: input.str()?,
+            chain_use_id: input.str()?,
+            physical_edge_id: input.str()?,
+            start: read_node(input)?,
+            end: read_node(input)?,
+            start_vertex_id: input.opt_str()?,
+            end_vertex_id: input.opt_str()?,
+            along_chain_use: input.bool()?,
+        })
+    })?;
+    let corners = many(input, |input| {
+        let key = (input.str()?, read_node(input)?);
+        let items = many(input, |input| {
+            Ok(StationCorner {
+                region_id: input.str()?,
+                node: read_node(input)?,
+                vertex_id: input.opt_str()?,
+                incoming: read_quad(input)?,
+                outgoing: read_quad(input)?,
+            })
+        })?;
+        Ok((key, items))
+    })?;
+    let node_vertex_ids = many(input, |input| Ok(((input.str()?, read_node(input)?), input.opt_str()?)))?;
+    let unnamed_chain_ids = input.strs()?;
+    let restart_chain_ids = input.strs()?;
+    let counters = many(input, |input| Ok((input.str()?, input.i64()?)))?;
+    let skips = read_pairs(input)?;
+    let flow_of_run = read_pairs(input)?;
+    let joins = many(input, |input| Ok(((input.str()?, input.str()?), input.sum()?)))?;
+    let frame_of_run = read_pairs(input)?;
+    Ok(StationTable {
+        scale,
+        gram,
+        runs,
+        edges,
+        corners,
+        node_vertex_ids,
+        unnamed_chain_ids,
+        restart_chain_ids,
+        counters,
+        skips,
+        flow_of_run,
+        joins,
+        frame_of_run,
+        cuts: read_texts(input)?,
+        same_chain_joins: read_texts(input)?,
+        plan_joins: read_texts(input)?,
+        fold_miters: input.strs()?,
+        density_zero_miters: input.strs()?,
+    })
+}
+
+/// The references inside the table: every run id is unique, and every edge, join, flow and frame names a run of the table; the dict keys
+/// are unique as the dicts they come from.
+fn check_table(table: &StationTable) -> Read<()> {
+    let mut runs = HashSet::with_capacity(table.runs.len());
+    for run in &table.runs {
+        if !runs.insert(run.run_id.as_str()) {
+            return Err(format!("stations: the run {:.80} twice", run.run_id));
+        }
+    }
+    let known = |run: &str, what: &str| -> Read<()> {
+        if runs.contains(run) {
+            Ok(())
+        } else {
+            Err(format!("stations: {what} names the run {run:.80}, which the table does not hold"))
+        }
+    };
+    let mut edge_keys = HashSet::with_capacity(table.edges.len());
+    for edge in &table.edges {
+        known(&edge.run_id, "an edge")?;
+        if !edge_keys.insert((edge.region_id.as_str(), edge.key)) {
+            return Err(format!("stations: the edge {:?} of {:.80} twice", edge.key, edge.region_id));
+        }
+    }
+    for ((first, second), _) in &table.joins {
+        known(first, "a join")?;
+        known(second, "a join")?;
+    }
+    for (run, _) in &table.flow_of_run {
+        known(run, "a flow")?;
+    }
+    for (run, _) in &table.frame_of_run {
+        known(run, "a frame")?;
+    }
+    let unique = |keys: &mut dyn Iterator<Item = (&str, Node)>, what: &str| -> Read<()> {
+        let mut seen = HashSet::new();
+        for key in keys {
+            if !seen.insert(key) {
+                return Err(format!("stations: the {what} key ({:.80}, {:?}) twice", key.0, key.1));
+            }
+        }
+        Ok(())
+    };
+    unique(&mut table.corners.iter().map(|((region, at), _)| (region.as_str(), *at)), "corner")?;
+    unique(&mut table.node_vertex_ids.iter().map(|((region, at), _)| (region.as_str(), *at)), "node")?;
+    if table.scale <= 0 {
+        return Err(format!("stations: the scale {} is not positive", table.scale));
+    }
+    Ok(())
+}
+
+/// The price fits a `u64`, the table holds ([`check_table`]), and the span map names every region once.
+fn check_stations(stations: &Stations) -> Read<()> {
+    if stations.price.iter().try_fold(0u64, |sum, item| sum.checked_add(*item)).is_none() {
+        return Err("stations: the price does not fit a u64".to_owned());
+    }
+    check_table(&stations.table)?;
+    let mut regions = HashSet::with_capacity(stations.spans.len());
+    for (region, _) in &stations.spans {
+        if !regions.insert(region.as_str()) {
+            return Err(format!("stations: the span map of {region:.80} twice"));
+        }
+    }
+    Ok(())
+}
+
+/// Everything the reader validates. The encoder refuses the same facts (`PREPARED_WIRE_SECTION_MALFORMED`), so a worker never writes a wire
+/// its reader would refuse.
+pub(crate) fn check(facts: &MaterializeFacts) -> Read<()> {
+    check_admission(&facts.admission)?;
+    facts.stations.as_ref().map_or(Ok(()), check_stations)
+}
+
+pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
+    let mut input = RowReader::new(bytes)?;
+    let schema = input.uint()?;
+    if schema != MATERIALIZE_SCHEMA {
+        return Err(format!("schema {schema}, this reader knows {MATERIALIZE_SCHEMA}"));
+    }
+    let admission = read_admission(&mut input)?;
+    let stations = if input.bool()? {
+        let mut price = [0u64; 6];
+        for article in &mut price {
+            *article = input.uint()?;
+        }
+        let nested = input.strs()?;
+        let table = read_table(&mut input)?;
+        let spans = many(&mut input, |input| Ok((input.str()?, many(input, |input| Ok((input.key()?, input.str()?)))?)))?;
+        Some(Stations { price, nested, table, spans })
+    } else {
+        None
+    };
+    input.finish()?;
+    let facts = MaterializeFacts { admission, stations };
+    check(&facts)?;
+    Ok(facts)
+}

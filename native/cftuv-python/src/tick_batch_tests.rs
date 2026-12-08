@@ -90,8 +90,44 @@ fn wire(faces: i64, q: i64, cap: u64) -> Vec<u8> {
         plan: PlanFacts { laws: vec![], strips: vec![], free_vertices: vec![], inert_face_pairs: vec![], shell_counters: vec![], shell_lines: vec![] },
         snapshot: SnapshotFacts::default(),
         recovery: None,
+        materialize: Some(planar_facts()),
     };
     encode(&value).unwrap()
+}
+
+/// The MATERIALIZE facts of a planar frame: admitted, an empty station table whose recorded price is two radicals.
+fn planar_facts() -> MaterializeFacts {
+    let table = StationTable {
+        scale: 1024,
+        gram: [rat(1, 1), rat(0, 1), rat(1, 1)],
+        runs: vec![],
+        edges: vec![],
+        corners: vec![],
+        node_vertex_ids: vec![],
+        unnamed_chain_ids: vec![],
+        restart_chain_ids: vec![],
+        counters: vec![],
+        skips: vec![],
+        flow_of_run: vec![],
+        joins: vec![],
+        frame_of_run: vec![],
+        cuts: vec![],
+        same_chain_joins: vec![],
+        plan_joins: vec![],
+        fold_miters: vec![],
+        density_zero_miters: vec![],
+    };
+    MaterializeFacts {
+        admission: Admission {
+            planar_metric: true,
+            certificate: "ExactSourcePlaneCertificateV1".into(),
+            planarity: Some("PLANAR_EXACT".into()),
+            stretch: None,
+            boundary_overlaps: 0,
+            width: None,
+        },
+        stations: Some(Stations { price: [0, 0, 0, 0, 2, 0], nested: vec![], table, spans: vec![] }),
+    }
 }
 
 /// The wires of a frame of 40 domains: answered natively at every width (an exhausted coverage, COVERAGE_IS_NOT_EXACT), declined by the part

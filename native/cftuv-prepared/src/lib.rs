@@ -11,10 +11,12 @@
 //! * [`PlanFacts`]: the request laws and the compiled plan facts the tick reads (strip specs, FREE station vertices, inert face pairs,
 //!   Density shell facts);
 //! * [`SnapshotFacts`]: the snapshot facts the tick reads (vertices with host positions, edges, source faces, chains, uses, loops);
-//! * [`Recovery`] (optional): the canonical snapshot and request bytes, the recipe the Python reference re-prepares from.
+//! * [`Recovery`] (optional): the canonical snapshot and request bytes, the recipe the Python reference re-prepares from;
+//! * [`MaterializeFacts`] (optional, PREPARED_DOMAIN_WIRE_MATERIALIZE_V1): the planarity certificate facts `admit_domain` judges and the
+//!   priced chain station table, the alpha-independent part of the materializer the tick reads; an older wire has none.
 //!
-//! Not on the wire: the skeleton, the bridge report, and the plan memo (step certificates, coverage templates, priced station entries,
-//! the clip memo): those are caches of pure functions of this data and the width, rebuilt by the first tick. The PREPARE work budget IS on
+//! Not on the wire: the skeleton, the bridge report, and the rest of the plan memo (step certificates, coverage templates, the clip memo):
+//! those are caches of pure functions of this data and the width, rebuilt by the first tick. The priced station entry rides in MATERIALIZE. The PREPARE work budget IS on
 //! the wire ([`Identity::budget`]): coverage forks it.
 //!
 //! A wire that is truncated, of another version, missing a required section, corrupt or malformed is a named [`Refusal`], never a partial
@@ -27,6 +29,7 @@
 //! outcome and enum strings and the ids are read as written; their consumer checks them (and names what it refuses).
 
 mod container;
+mod materialize;
 mod program;
 mod rows;
 mod sections;
@@ -34,6 +37,9 @@ mod sections;
 mod tests;
 
 pub use container::{decode, encode, Refusal, SectionTag, MAGIC, VERSION};
+pub use materialize::{
+    Admission, MaterializeFacts, Node, StationCorner, StationEdge, StationRun, StationTable, Stations, Stretch, Width, MATERIALIZE_SCHEMA, PLANARITY_KINDS,
+};
 pub use program::{ProgramRefusal, ReplayedProgram};
 
 use cftuv_core::codec::Value;
@@ -51,6 +57,8 @@ pub struct PreparedDomainV1 {
     pub plan: PlanFacts,
     pub snapshot: SnapshotFacts,
     pub recovery: Option<Recovery>,
+    /// The MATERIALIZE section (`None` on an older wire).
+    pub materialize: Option<MaterializeFacts>,
 }
 
 /// The execution key `(DecalRequestId, PatchDomainId)` and what the preparation was built under.

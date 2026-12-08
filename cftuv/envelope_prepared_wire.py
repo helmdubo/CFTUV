@@ -7,6 +7,9 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема 2): факты сертификата плоскости, которые судит
+`admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
+платит за таблицу сам. Провод старой схемы тик называет (`INPUT:PREPARED_WIRE_SCHEMA`).
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
 запасным путём. Причина едет в ответе воркера (`DomainTaskResultV1.prepared_wire_outcome`), и родитель считает исходы нажатия по имени
@@ -26,7 +29,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 1
+WIRE_SCHEMA = 2
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -230,12 +233,146 @@ def snapshot_row(snapshot) -> tuple:
     )
 
 
+def _named(item):
+    return None if item is None else item.value
+
+
+def _stretch_row(stretch) -> tuple:
+    """`DevelopableStretchCertificateV1`: всё, что читают `stretch_violations` и `stretch_refusal_text`."""
+
+    return (
+        stretch.law.value, _q(stretch.stretch_budget), stretch.triangles_measured, stretch.triangles_outside_budget,
+        _named(stretch.first_outside_triangle_id), _named(stretch.worst_triangle_id), _q(stretch.worst_band_squared_upper),
+        stretch.chart_degenerate_triangle_count, stretch.chart_flipped_triangle_count, _named(stretch.first_flipped_triangle_id),
+    )
+
+
+def _triangle_pair(triangle, face, what: str):
+    """`(треугольник, грань)` текста отказа ширины: треугольник без грани текст не напишет (эталон упал бы на нём) - названная причина."""
+
+    if triangle is None:
+        return None
+    if face is None:
+        raise WireRefused("PREPARED_WIRE_ADMISSION_UNSUPPORTED", f"{what} {triangle.value} without its face")
+    return (triangle.value, face.value)
+
+
+def _width_row(width) -> tuple:
+    """`NearPlanarWidthDistortionCertificateV1`: всё, что читают `width_distortion_violations` и `width_distortion_refusal_text`."""
+
+    return (
+        width.law.value, _q(width.width_budget), _q(width.min_cos_squared), width.triangles_measured,
+        _triangle_pair(width.worst_triangle_id, width.worst_face_id, "the worst triangle"), width.degenerate_triangle_count,
+        _named(width.first_degenerate_triangle_id), width.folded_triangle_count,
+        _triangle_pair(width.first_folded_triangle_id, width.first_folded_face_id, "the first folded triangle"),
+    )
+
+
+def admission_row(prepared) -> tuple:
+    """`(planar_metric, certificate, planarity, stretch, boundary_overlaps, width)`: то, что `admit_domain` судит после смещения, - метрика
+    `RationalAffinePlanarMetricV2`, вид сертификата плоскости и записи его судей (растяжение и перекрытия развёртки, искажение ширины near-planar)."""
+
+    from cftuv_envelope.contracts.metric import (
+        ExactSourcePlaneCertificateV1,
+        NearPlanarProjectionCertificateV1,
+        RationalAffinePlanarMetricV2,
+        is_unfolded_certificate,
+    )
+
+    frame = prepared.context.frame
+    certificate = getattr(frame, "planarity_certificate", None)
+    if not isinstance(frame, RationalAffinePlanarMetricV2):
+        return (False, type(certificate).__name__, None, None, 0, None)
+    if isinstance(certificate, ExactSourcePlaneCertificateV1):
+        return (True, type(certificate).__name__, "PLANAR_EXACT", None, 0, None)
+    if isinstance(certificate, NearPlanarProjectionCertificateV1):
+        width = certificate.width_distortion
+        return (True, type(certificate).__name__, "NEAR_PLANAR", None, 0, None if width is None else _width_row(width))
+    if is_unfolded_certificate(certificate):
+        return (
+            True, type(certificate).__name__, "DEVELOPABLE_UNFOLDED", _stretch_row(certificate.stretch), certificate.chart_boundary_overlap_count, None,
+        )
+    return (True, type(certificate).__name__, None, None, 0, None)
+
+
+def _stations_counted(prepared):
+    """`(таблица, карта отрезков, цена)` первого круга `_stations_of`, посчитанные здесь так, как их считает материализация: эталоном на ХОЛОДНОЙ
+    памяти канонизации (память вызывающего возвращается) под неограниченным бюджетом, цена - разность статей."""
+
+    from cftuv_envelope import backend
+    from cftuv_envelope.exact_sqrt_sum import isolated_factorization_memory, unlimited_reference_budget
+    from cftuv_envelope.materialize.stations import chain_station_table, shared_region_loops, source_chain_by_span
+
+    budget = unlimited_reference_budget(stage="MATERIALIZE", domain_id=prepared.compilation.plan_key.patch_domain_id.value)
+    with backend.use_backend("PYTHON"), isolated_factorization_memory(), shared_region_loops(prepared):
+        before = budget.spent_by_article()
+        table = chain_station_table(prepared, budget)
+        spans = source_chain_by_span(prepared)
+        spent = tuple(after - was for after, was in zip(budget.spent_by_article(), before))
+    return table, spans, spent
+
+
+def _stations_entry(prepared):
+    """`(таблица, карта отрезков, цена)`: запись памяти `("stations",)` (материализация уже прошла), иначе тот же счёт здесь."""
+
+    from cftuv_envelope.materialize.memo import memo_of
+
+    memo = memo_of(prepared)
+    found = None if memo is None else memo.fetch(("stations",))
+    if found is not None:
+        (table, spans), spent, _memory = found
+        return table, spans, tuple(spent)
+    return _stations_counted(prepared)
+
+
+def _station_rows(table) -> tuple:
+    """`ChainStationTableV1` строкой провода: словари - парами в их порядке, множества - отсортированными."""
+
+    runs = []
+    for run_id, run in table.runs.items():
+        if run_id != run.run_id:
+            raise WireRefused("PREPARED_WIRE_STATIONS_UNSUPPORTED", f"run {run.run_id} under the key {run_id}")
+        runs.append((
+            run.run_id, run.chain_id, run.chain_use_id, run.run_index, tuple(run.origin), tuple(run.direction), run.s_origin, run.inverse_length,
+            tuple(run.covector), tuple(run.physical_edge_ids), tuple(run.lineage_ids),
+        ))
+    edges = tuple(
+        (region, tuple(key), edge.run_id, edge.chain_id, edge.chain_use_id, edge.physical_edge_id, tuple(edge.start), tuple(edge.end),
+         edge.start_vertex_id, edge.end_vertex_id, bool(edge.along_chain_use))
+        for (region, key), edge in table.edges.items()
+    )
+    corners = tuple(
+        ((region, tuple(node)), tuple((item.region_id, tuple(item.node), item.vertex_id, tuple(item.incoming), tuple(item.outgoing)) for item in found))
+        for (region, node), found in table.corners.items()
+    )
+    return (
+        table.scale, tuple(table.gram), tuple(runs), edges, corners,
+        tuple(((region, tuple(node)), vertex) for (region, node), vertex in table.node_vertex_ids.items()),
+        tuple(sorted(table.unnamed_chain_ids)), tuple(sorted(table.restart_chain_ids)), tuple(table.counters), tuple(table.skips),
+        tuple(table.flow_of_run.items()), tuple((tuple(runs_of), station) for runs_of, station in table.joins.items()), tuple(table.frame_of_run.items()),
+        tuple(table.cuts), tuple(table.same_chain_joins), tuple(table.plan_joins), tuple(table.fold_miters), tuple(table.density_zero_miters),
+    )
+
+
+def materialize_row(prepared) -> tuple:
+    """`(admission, stations)`: факты допуска (`admission_row`) и таблица станций цепей с ценой промаха `(price, nested, table, spans)`
+    (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
+
+    table, spans, spent = _stations_entry(prepared)
+    # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
+    spans_row = tuple(
+        (region, tuple(((*start, *end), chain) for (start, end), chain in by_span.items())) for region, by_span in spans.items()
+    )
+    return admission_row(prepared), (spent, (), _station_rows(table), spans_row)
+
+
 def prepared_rows(prepared, *, recovery: bool = False) -> tuple:
-    """`(identity, budget, regions, frame, plan, snapshot, recovery)`: строки провода живой подготовки, в форме `PreparedWire.rows`."""
+    """`(identity, budget, regions, frame, plan, snapshot, recovery, materialize)`: строки провода живой подготовки, в форме `PreparedWire.rows`."""
 
     return (
         identity_row(prepared), budget_row(prepared.work_budget), tuple(region_row(item) for item in prepared.regions), frame_row(prepared),
         plan_row(prepared), snapshot_row(prepared.context.snapshot), tuple(prepared.partition_binding.recovery_inputs()) if recovery else None,
+        materialize_row(prepared),
     )
 
 
@@ -369,7 +506,7 @@ def _rebuilt(handle, rows, snapshot, request, options):
 
     from .envelope_native_preparation import NativeProductionPreparationV1, _identity
 
-    _identity_row, budget, regions, _frame, _plan, _snapshot, _recovery = rows
+    _identity_row, budget, regions, _frame, _plan, _snapshot, _recovery, _materialize = rows
     owner, supports = handle.program()
     with building(direct_regions=True):
         inputs, refusal = conveyor._prepare_inputs(snapshot, request, None, conveyor._Clock())
@@ -425,7 +562,9 @@ __all__ = (
     "WIRE_SCHEMA",
     "WIRE_WRITTEN",
     "WireRefused",
+    "admission_row",
     "cold_preparation_fields",
+    "materialize_row",
     "prepared_rows",
     "rebuild_at_edge",
     "record_wire_outcomes",

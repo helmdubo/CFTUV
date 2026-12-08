@@ -219,6 +219,9 @@ PreparedWire = getattr(_core, "PreparedWire", None)
 prepared_wire_encode_v1 = getattr(_core, "prepared_wire_encode_v1", None)
 prepared_wire_decode_v1 = getattr(_core, "prepared_wire_decode_v1", None)
 prepared_wire_decode_all_v1 = getattr(_core, "prepared_wire_decode_all_v1", None)
+# PREPARED_DOMAIN_WIRE_MATERIALIZE_V1: the tick's admission judges over an admission row and the names they read (test seams; the product never calls them)
+tick_admit_v1 = getattr(_core, "tick_admit_v1", None)
+tick_admit_known_values = getattr(_core, "tick_admit_known_values", None)
 # TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (`cftuv-tick`, host shim `envelope_tick_domain`); an older wheel answers 0 and the
 # reference ticks every domain.
 TICK_DOMAIN_SCHEMA = getattr(_core, "TICK_DOMAIN_SCHEMA", 0)

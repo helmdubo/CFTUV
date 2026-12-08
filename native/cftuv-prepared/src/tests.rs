@@ -152,6 +152,7 @@ pub(crate) fn sample(recovery: bool) -> PreparedDomainV1 {
             loops: vec![BoundaryLoop { loop_id: id("loop"), patch_domain_id: id("patch-domain"), kind: "OUTER".into(), uses: vec![id("use")] }],
         },
         recovery: recovery.then(|| Recovery { snapshot: br#"{"snapshot":true}"#.repeat(200), request: b"{}".to_vec() }),
+        materialize: Some(materialize_sample()),
     }
 }
 
@@ -314,9 +315,15 @@ fn a_missing_required_section_is_named_and_a_missing_recovery_is_not_needed() {
     let sections = split(&encode(&sample(true)).unwrap());
     for tag in SectionTag::ALL {
         let kept: Vec<_> = sections.iter().filter(|item| item.0 != tag as u16).cloned().collect();
+        let mut expected = sample(true);
+        match tag {
+            SectionTag::Recovery => expected.recovery = None,
+            SectionTag::Materialize => expected.materialize = None,
+            _ => {}
+        }
         match decode(&join(&kept)) {
             Err(refusal) => assert!(tag.required() && refusal == Refusal::SectionMissing(tag), "{tag:?}: {refusal}"),
-            Ok(value) => assert!(!tag.required() && value == sample(false), "{tag:?}"),
+            Ok(value) => assert!(!tag.required() && value == expected, "{tag:?}"),
         }
     }
 }
@@ -541,4 +548,168 @@ fn a_program_whose_sources_were_refused_is_a_named_replay_refusal() {
     program.operand = TopologyOperand::Sources;
     let replayed = program.replay().expect("sources-bound topology always binds");
     assert_ne!(replayed.domain.topology_status().0, "EXACT");
+}
+
+// ---- MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1) ---------------------------------------------------------------------------------
+
+fn materialize_sample() -> MaterializeFacts {
+    let text = |value: &str| value.to_owned();
+    let run = |id: &str, index: i64| StationRun {
+        run_id: text(id),
+        chain_id: text("chain"),
+        chain_use_id: text("use"),
+        run_index: index,
+        origin: (index, -2),
+        direction: (1, 0),
+        s_origin: if index == 0 { sum(&[]) } else { sum(&[(1, index, 1)]) },
+        inverse_length: sum(&[(2, 1, 2)]),
+        covector: (rat(1, 1), rat(-1, 3)),
+        physical_edge_ids: vec![text("e0"), text("e1")],
+        lineage_ids: vec![],
+    };
+    let edge = |key: [i64; 4], run: &str| StationEdge {
+        region_id: text("region"),
+        key,
+        run_id: text(run),
+        chain_id: text("chain"),
+        chain_use_id: text("use"),
+        physical_edge_id: text("e0"),
+        start: (key[0], key[1]),
+        end: (key[2], key[3]),
+        start_vertex_id: Some(text("v0")),
+        end_vertex_id: None,
+        along_chain_use: key[0] < key[2],
+    };
+    let corner = StationCorner { region_id: text("region"), node: (1, 0), vertex_id: Some(text("v1")), incoming: [0, 0, 1, 0], outgoing: [1, 0, 1, 1] };
+    MaterializeFacts {
+        admission: Admission {
+            planar_metric: true,
+            certificate: text("DevelopableUnfoldCertificateV1"),
+            planarity: Some(text("DEVELOPABLE_UNFOLDED")),
+            stretch: Some(Stretch {
+                law: text("EXACT_GRAM_SINGULAR_VALUE_BAND_V1"),
+                budget: rat(1, 10),
+                measured: 40,
+                outside: 0,
+                first_outside: None,
+                worst: Some(text("tri:3")),
+                worst_band_squared_upper: rat(121, 100),
+                degenerate: 1,
+                flipped: 0,
+                first_flipped: None,
+            }),
+            boundary_overlaps: 0,
+            width: None,
+        },
+        stations: Some(Stations {
+            price: [11, 0, 3, 0, 1 << 33, 2],
+            nested: vec![],
+            table: StationTable {
+                scale: 32768,
+                gram: [rat(1, 1), rat(0, 1), rat(4, 1)],
+                runs: vec![run("run:0", 0), run("run:1", 1)],
+                edges: vec![edge([0, 0, 1, 0], "run:0"), edge([1, 0, 1, 1], "run:1")],
+                corners: vec![((text("region"), (1, 0)), vec![corner.clone(), corner])],
+                node_vertex_ids: vec![((text("region"), (0, 0)), Some(text("v0"))), ((text("region"), (1, 1)), None)],
+                unnamed_chain_ids: vec![text("chain:x")],
+                restart_chain_ids: vec![],
+                counters: vec![(text("STATION_RUNS"), 2), (text("STATION_SKIPS"), -1)],
+                skips: vec![(text("loop"), text("EDGE_OUTSIDE_LOOP"))],
+                flow_of_run: vec![(text("run:0"), text("flow:a")), (text("run:1"), text("flow:a"))],
+                joins: vec![((text("run:0"), text("run:1")), sum(&[(1, 1, 1), (2, 1, 2)]))],
+                frame_of_run: vec![(text("run:1"), text("flow:a@opening"))],
+                cuts: vec![[text("flow:a"), text("use"), text("use"), text("chain")]],
+                same_chain_joins: vec![[text("v1"), text("use"), text("use:2"), text("CONVEX")]],
+                plan_joins: vec![[text("v2"), text("use"), text("use:2")]],
+                fold_miters: vec![text("v3")],
+                density_zero_miters: vec![],
+            },
+            spans: vec![(text("region"), vec![(vec![0, 0, 1, 0], text("chain")), (vec![1, 0, 1, 1], text("chain"))])],
+        }),
+    }
+}
+
+/// The sample wire with the MATERIALIZE section of `facts`, written past the encoder's own check (which refuses the same facts).
+fn with_materialize(facts: &MaterializeFacts) -> Vec<u8> {
+    let mut value = sample(false);
+    value.materialize = Some(facts.clone());
+    let refused = encode(&value).unwrap_err();
+    assert!(matches!(refused, Refusal::SectionMalformed(SectionTag::Materialize, _)), "{refused}");
+    with_section(SectionTag::Materialize, &crate::materialize::materialize(facts), false)
+}
+
+#[test]
+fn materialize_facts_round_trip_and_an_older_wire_has_none() {
+    let mut value = sample(false);
+    assert_eq!(decode(&encode(&value).unwrap()).unwrap(), value);
+    // the near-planar record, no stations
+    let facts = value.materialize.as_mut().unwrap();
+    facts.stations = None;
+    facts.admission = Admission {
+        planar_metric: true,
+        certificate: "NearPlanarProjectionCertificateV1".into(),
+        planarity: Some("NEAR_PLANAR".into()),
+        stretch: None,
+        boundary_overlaps: 0,
+        width: Some(Width {
+            law: "INTRINSIC_WIDTH_RELATIVE_V1".into(),
+            budget: rat(1, 20),
+            min_cos_squared: rat(99, 100),
+            measured: 3,
+            worst: Some(("tri".into(), "face".into())),
+            degenerate: 0,
+            first_degenerate: None,
+            folded: 1,
+            first_folded: Some(("tri:2".into(), "face:2".into())),
+        }),
+    };
+    assert_eq!(decode(&encode(&value).unwrap()).unwrap(), value);
+    // a wire of an older writer: no MATERIALIZE section, nothing else differs
+    let older = split(&encode(&sample(false)).unwrap()).into_iter().filter(|item| item.0 != SectionTag::Materialize as u16).collect::<Vec<_>>();
+    let back = decode(&join(&older)).unwrap();
+    assert_eq!(back.materialize, None);
+    assert_eq!(PreparedDomainV1 { materialize: Some(materialize_sample()), ..back }, sample(false));
+}
+
+#[test]
+fn materialize_facts_are_validated_when_read() {
+    let refused = |facts: MaterializeFacts, expected: &str| {
+        let why = malformed_in(&with_materialize(&facts), SectionTag::Materialize);
+        assert!(why.contains(expected), "{expected}: {why}");
+    };
+    let mut facts = materialize_sample();
+    facts.admission.planarity = Some("CURVED".into());
+    refused(facts, "is not a PlanarityKind");
+    let mut facts = materialize_sample();
+    facts.admission.stretch = None;
+    refused(facts, "without its stretch record");
+    let mut facts = materialize_sample();
+    facts.admission.planarity = Some("PLANAR_EXACT".into());
+    refused(facts, "a stretch record on a PLANAR_EXACT frame");
+    let mut facts = materialize_sample();
+    facts.admission.planarity = None;
+    refused(facts, "judge records without a planarity kind");
+    let mut facts = materialize_sample();
+    facts.admission.stretch.as_mut().unwrap().budget = rat(-1, 1);
+    refused(facts, "negative judge budget");
+    let stations = |change: &dyn Fn(&mut Stations), expected: &str| {
+        let mut facts = materialize_sample();
+        change(facts.stations.as_mut().unwrap());
+        refused(facts, expected);
+    };
+    stations(&|item| item.table.edges[1].run_id = "run:9".into(), "an edge names the run run:9");
+    stations(&|item| item.table.runs[1].run_id = "run:0".into(), "the run run:0 twice");
+    stations(&|item| item.table.joins[0].0 .1 = "run:9".into(), "a join names the run run:9");
+    stations(&|item| item.table.flow_of_run[0].0 = "run:9".into(), "a flow names the run run:9");
+    stations(&|item| item.table.frame_of_run[0].0 = "run:9".into(), "a frame names the run run:9");
+    stations(&|item| item.table.edges[1].key = [0, 0, 1, 0], "twice");
+    stations(&|item| item.table.node_vertex_ids[1].0 = item.table.node_vertex_ids[0].0.clone(), "the node key");
+    stations(&|item| item.table.scale = 0, "the scale 0 is not positive");
+    stations(&|item| item.price = [u64::MAX, 1, 0, 0, 0, 0], "the price does not fit a u64");
+    stations(&|item| item.spans.push(item.spans[0].clone()), "the span map of region twice");
+    // another schema of the section
+    let mut rows = crate::rows::RowWriter::default();
+    rows.uint(MATERIALIZE_SCHEMA + 1);
+    let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
+    assert!(why.contains("schema 2, this reader knows 1"), "{why}");
 }

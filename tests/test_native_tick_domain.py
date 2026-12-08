@@ -346,11 +346,17 @@ def test_the_names_the_tick_reads_are_the_kernel_enums():
     from cftuv_envelope.exact_sqrt_sum import ExactWorkBudgetModeV1
     from cftuv_envelope.wavefront.faces import FaceOutcome
 
+    from cftuv.surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
+    from cftuv_envelope.materialize.admit import PlanarityKind
+
     known = native.tick_domain_known_values()
     assert known["FACE_OUTCOMES"] == [item.value for item in FaceOutcome]
     assert known["CHART_ORIENTATIONS"] == [item.value for item in AffineChartOrientationV1]
     assert known["BUDGET_MODES"] == [item.name for item in ExactWorkBudgetModeV1]
     assert known["UV_POLICY"] == ENVELOPE_UV_POLICY_DIRECT_STRIP
+    admission = native.tick_admit_known_values()
+    assert admission["PLANARITY_KINDS"] == [item.value for item in PlanarityKind]
+    assert admission["LIFT_LAW"] == HOST_NEAR_PLANAR_LIFT_POLICY.value  # the law the tick judges a near-planar frame under is the product's
 
 
 def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_every_width():
@@ -467,6 +473,164 @@ def test_the_coverage_at_the_width_is_the_references_on_a_real_wire():
         assert native_rows(rows) == coverage_rows(reference_coverage(prepared, width)), width
     assert handle.stats()[1] == 1  # the program replayed once for every width
     assert handle.declined == ""  # the seam keeps nothing on the handle
+
+
+# ---- slice B3w: the MATERIALIZE section (admission facts, the station table and its price) -----------------------------
+
+
+def _record(cls, **values):
+    """A frozen certificate record with only the fields the judges read (the rest of the record never reaches them)."""
+
+    item = object.__new__(cls)
+    for name, value in values.items():
+        object.__setattr__(item, name, value)
+    return item
+
+
+def _frames():
+    """Frames whose admission covers every branch past the offset: each kind of certificate, each judge's refusal and the texts' numbers
+    (a period that does not terminate, a value past 2^53, the threshold's tie of `<` and `>=`)."""
+
+    from cftuv_envelope.contracts.metric import (
+        DevelopableStretchCertificateV1,
+        DevelopableStretchLawV1,
+        DevelopableUnfoldCertificateV1,
+        ExactRationalV1,
+        ExactSourcePlaneCertificateV1,
+        NearPlanarProjectionCertificateV1,
+        NearPlanarWidthDistortionCertificateV1,
+        NearPlanarWidthDistortionLawV1,
+        RationalAffinePlanarMetricV2,
+    )
+    from cftuv_envelope.ids import SourceFaceId, SurfaceTriangleId
+
+    def q(numerator, denominator=1):
+        return ExactRationalV1(numerator, denominator)
+
+    def stretch(**changes):
+        values = dict(
+            law=next(iter(DevelopableStretchLawV1)), stretch_budget=q(1, 10), triangles_measured=12, triangles_outside_budget=0,
+            first_outside_triangle_id=None, worst_triangle_id=SurfaceTriangleId("tri:a"), worst_band_squared_upper=q(6, 5),
+            chart_degenerate_triangle_count=0, chart_flipped_triangle_count=0, first_flipped_triangle_id=None,
+        )
+        values.update(changes)
+        return _record(DevelopableStretchCertificateV1, **values)
+
+    def width(**changes):
+        values = dict(
+            law=next(iter(NearPlanarWidthDistortionLawV1)), width_budget=q(1, 20), min_cos_squared=q(99, 100),
+            worst_triangle_id=SurfaceTriangleId("tri:b"), worst_face_id=SourceFaceId("face:7"), triangles_measured=4, degenerate_triangle_count=0,
+            first_degenerate_triangle_id=None, folded_triangle_count=0, first_folded_triangle_id=None, first_folded_face_id=None,
+        )
+        values.update(changes)
+        return _record(NearPlanarWidthDistortionCertificateV1, **values)
+
+    def unfolded(record, overlaps=0):
+        return _record(DevelopableUnfoldCertificateV1, stretch=record, chart_boundary_overlap_count=overlaps)
+
+    def near(record):
+        return _record(NearPlanarProjectionCertificateV1, width_distortion=record)
+
+    certificates = [
+        _record(ExactSourcePlaneCertificateV1),
+        object(),
+        unfolded(stretch()),
+        unfolded(stretch(), overlaps=2),
+        unfolded(stretch(triangles_outside_budget=3, first_outside_triangle_id=SurfaceTriangleId("tri:c"), chart_flipped_triangle_count=1,
+                         stretch_budget=q(1, 3), worst_band_squared_upper=q(10**30 + 1, 3 * 10**29))),
+        unfolded(stretch(chart_flipped_triangle_count=2, first_flipped_triangle_id=SurfaceTriangleId("tri:f"), chart_degenerate_triangle_count=1,
+                         worst_triangle_id=None)),
+        near(None),
+        near(width()),
+        near(width(min_cos_squared=q(9, 10))),
+        near(width(min_cos_squared=q(400, 441), width_budget=q(1, 20))),  # exactly the threshold: admitted, the text would say `>=`
+        near(width(degenerate_triangle_count=1, first_degenerate_triangle_id=SurfaceTriangleId("tri:d"), folded_triangle_count=1,
+                   first_folded_triangle_id=SurfaceTriangleId("tri:e"), first_folded_face_id=SourceFaceId("face:9"))),
+        near(width(folded_triangle_count=1, first_folded_triangle_id=SurfaceTriangleId("tri:e"), first_folded_face_id=SourceFaceId("face:9"),
+                   triangles_measured=0, worst_triangle_id=None, worst_face_id=None, min_cos_squared=q(1, 7))),
+    ]
+    frames = [_record(RationalAffinePlanarMetricV2, planarity_certificate=item) for item in certificates]
+    frames.append(SimpleNamespace(planarity_certificate=certificates[0]))  # not the planar metric: named by the frame's type
+    return frames
+
+
+def test_the_admission_on_the_wire_is_judged_as_admit_domain_judges_it(monkeypatch):
+    """`admit_domain` past the offset under the product's lift law, against the tick's judges over `admission_row`: the same outcome, the
+    same detail byte for byte, the same planarity kind and effective lift law (the corpora carry no admission refusal, so the frames here are
+    synthetic records)."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import admission_row
+    from cftuv.surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
+    from cftuv_envelope.contracts.metric import NearPlanarLiftLawV1
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+    from cftuv_envelope.materialize import admit as admit_module
+    from cftuv_envelope.materialize.uv_law import SUPPORTED_UV_POLICIES
+
+    monkeypatch.setattr(admit_module, "request_mismatch", lambda prepared, coverage, request: "")
+    exact = SimpleNamespace(value="EXACT")
+    request = SimpleNamespace(decal_offset=None, uv_policy_id=next(iter(SUPPORTED_UV_POLICIES)))
+    law = NearPlanarLiftLawV1(HOST_NEAR_PLANAR_LIFT_POLICY.value)
+    seen = set()
+    for frame in _frames():
+        prepared = SimpleNamespace(outcome=exact, context=SimpleNamespace(frame=frame))
+        reference = admit_module.admit_domain(prepared, SimpleNamespace(outcome=exact), request, law)
+        outcome, detail, planarity, lift_law = native.tick_admit_v1(type(frame).__name__, admission_row(prepared), Fraction, SqrtSumV1)
+        if reference.outcome is None:
+            assert (outcome, detail, planarity, lift_law) == ("", "", reference.planarity.value, reference.lift_law.value)
+        else:
+            assert (outcome, detail, planarity, lift_law) == (reference.outcome.value, reference.detail, "", "")
+        seen.add(outcome or planarity)
+    assert seen == {
+        "PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED", "DOMAIN_IS_NOT_PLANAR_ADMITTED", "DEVELOPABLE_CHART_SELF_OVERLAP",
+        "DEVELOPABLE_STRETCH_BUDGET_EXCEEDED", "DEVELOPABLE_CHART_TRIANGLE_FLIPPED", "SURFACE_LIFT_UNAVAILABLE",
+        "NEAR_PLANAR_WIDTH_DISTORTION_BUDGET_EXCEEDED", "NEAR_PLANAR_OWNER_TRIANGLE_DEGENERATE", "NEAR_PLANAR_SOURCE_TRIANGLE_FOLDED",
+    }
+
+
+def test_a_width_record_the_text_cannot_name_writes_no_wire():
+    from cftuv.envelope_prepared_wire import WireRefused, admission_row
+
+    frame = _frames()[7]
+    object.__setattr__(frame.planarity_certificate.width_distortion, "worst_face_id", None)
+    with pytest.raises(WireRefused) as refused:
+        admission_row(SimpleNamespace(context=SimpleNamespace(frame=frame)))
+    assert refused.value.name == "PREPARED_WIRE_ADMISSION_UNSUPPORTED"
+
+
+def test_a_wire_without_the_materialize_section_is_declined_by_its_schema():
+    """An older writer (no MATERIALIZE section) is a named, kept decline at open, not a guess."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, prepared_rows
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    rows = prepared_rows(prepared)[:7] + (None,)
+    older = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
+    assert native.tick_domain_open_v1(older).declined.startswith("INPUT:PREPARED_WIRE_SCHEMA: ")
+
+
+def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():
+    """The station table and its price written before any materialization (counted by the writer on a cold memory) equal the priced memo
+    entry the first materialization records: the tick charges the price the reference would replay."""
+
+    _native()
+    from cftuv.envelope_prepared_wire import _stations_counted, _station_rows, materialize_row
+    from cftuv.envelope_production_task import produce_domain
+
+    prepared = _prepared()
+    counted = materialize_row(prepared)
+    table, spans, spent = _stations_counted(prepared)
+    assert sum(spent) > 0 and counted[1][0] == spent and counted[1][1] == ()
+    assert produce_domain(0, prepared.compilation.plan_key.patch_domain_id.value, prepared, "0.25", backend="NATIVE").outcome == "MATERIALIZED"
+    remembered = materialize_row(prepared)  # now the memo's entry
+    assert remembered == counted
+    assert _station_rows(table) == counted[1][2]
 
 
 def test_a_reach_limited_band_chart_writes_no_wire():

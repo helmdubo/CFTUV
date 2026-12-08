@@ -35,6 +35,7 @@ mod memlog;
 mod memo_key;
 mod mesh_assembly;
 mod prepared_wire;
+mod tick_admit;
 mod pyobj;
 mod radical_v2;
 mod refusal;
@@ -1297,12 +1298,16 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;
     module.add_function(wrap_pyfunction!(cold_reply::unpack_cold_reply_v1, module)?)?;
-    // PREPARED_DOMAIN_WIRE_V1: the worker encodes one prepared domain (`cftuv-prepared`), Rust decodes it with no Python object
-    module.add("PREPARED_WIRE_SCHEMA", 1)?;
+    // PREPARED_DOMAIN_WIRE_V1: the worker encodes one prepared domain (`cftuv-prepared`), Rust decodes it with no Python object; schema 2 writes the
+    // MATERIALIZE section (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), and a host of another schema finds no wire module (`PREPARED_WIRE_NATIVE_UNAVAILABLE`)
+    module.add("PREPARED_WIRE_SCHEMA", 2)?;
     module.add_class::<prepared_wire::PreparedWire>()?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_encode_v1, module)?)?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_v1, module)?)?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_all_v1, module)?)?;
+    // the admission judges over a MATERIALIZE admission row and the names they read (test seams of PREPARED_DOMAIN_WIRE_MATERIALIZE_V1)
+    module.add_function(wrap_pyfunction!(tick_admit::tick_admit_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_admit::tick_admit_known_values, module)?)?;
     // TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (cftuv-tick); a decline hands the domain to the reference
     module.add("TICK_DOMAIN_SCHEMA", tick_domain::TICK_DOMAIN_SCHEMA)?;
     module.add_class::<tick_domain::TickDomain>()?;

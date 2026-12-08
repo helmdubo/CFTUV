@@ -36,7 +36,7 @@ const LZ4_MAX_RATIO: usize = 255;
 /// Sections at least this long are compressed when that saves at least an eighth.
 const COMPRESS_FROM: usize = 1024;
 
-/// The sections of version 1.
+/// The sections of version 1 (MATERIALIZE is an optional later addition: an older reader skips it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionTag {
     Identity = 1,
@@ -46,10 +46,11 @@ pub enum SectionTag {
     PlanFacts = 5,
     SnapshotFacts = 6,
     Recovery = 7,
+    Materialize = 8,
 }
 
 impl SectionTag {
-    pub const ALL: [SectionTag; 7] = [
+    pub const ALL: [SectionTag; 8] = [
         SectionTag::Identity,
         SectionTag::CoverageProgram,
         SectionTag::Regions,
@@ -57,6 +58,7 @@ impl SectionTag {
         SectionTag::PlanFacts,
         SectionTag::SnapshotFacts,
         SectionTag::Recovery,
+        SectionTag::Materialize,
     ];
 
     pub fn from_u16(tag: u16) -> Option<SectionTag> {
@@ -72,11 +74,12 @@ impl SectionTag {
             SectionTag::PlanFacts => "PLAN_FACTS",
             SectionTag::SnapshotFacts => "SNAPSHOT_FACTS",
             SectionTag::Recovery => "RECOVERY",
+            SectionTag::Materialize => "MATERIALIZE",
         }
     }
 
     pub fn required(self) -> bool {
-        self != SectionTag::Recovery
+        !matches!(self, SectionTag::Recovery | SectionTag::Materialize)
     }
 }
 
@@ -159,8 +162,12 @@ fn put_section(out: &mut Vec<u8>, table: &mut XxHash64, tag: SectionTag, raw: &[
     Ok(())
 }
 
-/// The wire of a prepared domain. Deterministic: the same value gives the same bytes.
+/// The wire of a prepared domain. Deterministic: the same value gives the same bytes. MATERIALIZE facts its reader would refuse are refused
+/// here, by the same name (`PREPARED_WIRE_SECTION_MALFORMED`).
 pub fn encode(prepared: &PreparedDomainV1) -> Result<Vec<u8>, Refusal> {
+    if let Some(facts) = &prepared.materialize {
+        crate::materialize::check(facts).map_err(|why| Refusal::SectionMalformed(SectionTag::Materialize, why))?;
+    }
     let mut payloads = vec![
         (SectionTag::Identity, sections::identity(&prepared.identity)),
         (SectionTag::CoverageProgram, sections::program(&prepared.program)),
@@ -171,6 +178,9 @@ pub fn encode(prepared: &PreparedDomainV1) -> Result<Vec<u8>, Refusal> {
     ];
     if let Some(recovery) = &prepared.recovery {
         payloads.push((SectionTag::Recovery, sections::recovery(recovery)));
+    }
+    if let Some(facts) = &prepared.materialize {
+        payloads.push((SectionTag::Materialize, crate::materialize::materialize(facts)));
     }
     let mut out = Vec::with_capacity(HEADER + payloads.iter().map(|(_, raw)| SECTION_HEADER + raw.len()).sum::<usize>());
     out.extend_from_slice(&MAGIC);
@@ -282,7 +292,7 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         return Err(Refusal::TrailingBytes(bytes.len() - cursor.at));
     }
     // Second pass: the sections the table vouches for (flags, tags, duplicates) and the total raw cap, all before the first decompression.
-    let mut vouched: [Option<(u16, &[u8], u32, u64)>; 7] = Default::default();
+    let mut vouched: [Option<(u16, &[u8], u32, u64)>; 8] = Default::default();
     let mut total_raw = 0u64;
     for (tag, flags, stored, raw_length, checksum) in walked {
         if flags & !KNOWN_FLAGS != 0 {
@@ -308,7 +318,7 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         return Err(Refusal::TooLarge("the raw sections together"));
     }
     // Third pass: each section decompressed (within its own cap) and checked against its checksum, in tag order.
-    let mut found: [Option<Vec<u8>>; 7] = Default::default();
+    let mut found: [Option<Vec<u8>>; 8] = Default::default();
     for known in SectionTag::ALL {
         if let Some((flags, stored, raw_length, checksum)) = vouched[known as usize - 1] {
             found[known as usize - 1] = Some(raw_payload(known, flags, stored, raw_length, checksum)?);
@@ -322,6 +332,7 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
     let plan = take(SectionTag::PlanFacts)?;
     let snapshot = take(SectionTag::SnapshotFacts)?;
     let recovery = take(SectionTag::Recovery).ok();
+    let materialize = take(SectionTag::Materialize).ok();
     let malformed = |tag: SectionTag| move |why: String| Refusal::SectionMalformed(tag, why);
     Ok(PreparedDomainV1 {
         identity: sections::read_identity(&identity).map_err(malformed(SectionTag::Identity))?,
@@ -331,5 +342,8 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         plan: sections::read_plan(&plan).map_err(malformed(SectionTag::PlanFacts))?,
         snapshot: sections::read_snapshot(&snapshot).map_err(malformed(SectionTag::SnapshotFacts))?,
         recovery: recovery.map(|raw| sections::read_recovery(&raw).map_err(malformed(SectionTag::Recovery))).transpose()?,
+        materialize: materialize
+            .map(|raw| crate::materialize::read_materialize(&raw).map_err(malformed(SectionTag::Materialize)))
+            .transpose()?,
     })
 }

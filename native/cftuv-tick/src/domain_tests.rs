@@ -93,6 +93,46 @@ fn domain() -> PreparedDomainV1 {
         plan: PlanFacts { laws: vec![], strips: vec![], free_vertices: vec![], inert_face_pairs: vec![], shell_counters: vec![], shell_lines: vec![] },
         snapshot: SnapshotFacts::default(),
         recovery: None,
+        materialize: Some(planar_facts()),
+    }
+}
+
+/// The MATERIALIZE section of an exactly planar frame, its station table empty and priced at `[0, 0, 0, 0, 2, 0]`.
+fn planar_facts() -> MaterializeFacts {
+    MaterializeFacts {
+        admission: Admission {
+            planar_metric: true,
+            certificate: "ExactSourcePlaneCertificateV1".into(),
+            planarity: Some("PLANAR_EXACT".into()),
+            stretch: None,
+            boundary_overlaps: 0,
+            width: None,
+        },
+        stations: Some(Stations {
+            price: [0, 0, 0, 0, 2, 0],
+            nested: vec![],
+            table: StationTable {
+                scale: 1024,
+                gram: [rat(1, 1), rat(0, 1), rat(1, 1)],
+                runs: vec![],
+                edges: vec![],
+                corners: vec![],
+                node_vertex_ids: vec![],
+                unnamed_chain_ids: vec![],
+                restart_chain_ids: vec![],
+                counters: vec![],
+                skips: vec![],
+                flow_of_run: vec![],
+                joins: vec![],
+                frame_of_run: vec![],
+                cuts: vec![],
+                same_chain_joins: vec![],
+                plan_joins: vec![],
+                fold_miters: vec![],
+                density_zero_miters: vec![],
+            },
+            spans: vec![],
+        }),
     }
 }
 
@@ -418,4 +458,130 @@ fn the_prepared_domain_is_shared_and_the_memo_moves_across_threads() {
     fn moved<T: Send>() {}
     shared::<PreparedDomain>();
     moved::<DomainMemo>();
+}
+
+// ---- slice B3w: admit_domain over the MATERIALIZE section, the station table priced -------------------------------------------------
+
+/// `sources_only` with the MATERIALIZE section changed by `change`.
+fn with_facts(change: impl FnOnce(&mut MaterializeFacts)) -> PreparedDomain {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    change(value.materialize.as_mut().unwrap());
+    PreparedDomain::checked(value).unwrap()
+}
+
+fn answered(prepared: &PreparedDomain) -> (String, String) {
+    let buffers = tick_domain(prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap();
+    assert!(buffers.to_bytes().is_ok());
+    (buffers.outcome, buffers.detail)
+}
+
+#[test]
+fn a_wire_of_an_older_writer_is_declined_by_its_schema_when_opened() {
+    let mut value = domain();
+    value.materialize = None;
+    let decline = declined(value);
+    assert!(decline.starts_with("INPUT:PREPARED_WIRE_SCHEMA: the wire carries no MATERIALIZE section"), "{decline}");
+}
+
+#[test]
+fn the_planar_metric_and_its_certificate_are_judged_as_admit_domain_judges_them() {
+    let frame = with_facts(|facts| facts.admission.planar_metric = false);
+    assert_eq!(answered(&frame), ("DOMAIN_IS_NOT_PLANAR_ADMITTED".into(), "RationalAffinePlanarMetricV2".into()));
+    let unknown = with_facts(|facts| {
+        facts.admission.planarity = None;
+        facts.admission.certificate = "CurvedCertificateV9".into();
+    });
+    assert_eq!(answered(&unknown), ("DOMAIN_IS_NOT_PLANAR_ADMITTED".into(), "CurvedCertificateV9".into()));
+    let near = with_facts(|facts| facts.admission.planarity = Some("NEAR_PLANAR".into()));
+    assert_eq!(answered(&near).0, "SURFACE_LIFT_UNAVAILABLE");
+    let overlapping = with_facts(|facts| {
+        facts.admission.planarity = Some("DEVELOPABLE_UNFOLDED".into());
+        facts.admission.boundary_overlaps = 1;
+        facts.admission.stretch = Some(Stretch {
+            law: "EXACT_GRAM_SINGULAR_VALUE_BAND_V1".into(),
+            budget: rat(1, 10),
+            measured: 1,
+            outside: 0,
+            first_outside: None,
+            worst: None,
+            worst_band_squared_upper: rat(1, 1),
+            degenerate: 0,
+            flipped: 0,
+            first_flipped: None,
+        });
+    });
+    assert_eq!(answered(&overlapping), ("DEVELOPABLE_CHART_SELF_OVERLAP".into(), "1 boundary edge pairs of the unfolded chart meet or overlap".into()));
+    // a coverage that is not EXACT is judged first, as `admit_domain` orders it
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().admission.planar_metric = false;
+    for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
+        face.line.as_mut().unwrap().q = rat(6, 1);
+    }
+    value.identity.budget.as_mut().unwrap().cap = Some(15);
+    let first = tick_domain(&PreparedDomain::checked(value).unwrap(), &mut DomainMemo::new(), "0.125", &policy()).unwrap();
+    assert_eq!(first.outcome, COVERAGE_IS_NOT_EXACT);
+}
+
+#[test]
+fn an_admitted_domain_without_its_station_table_is_declined_by_name() {
+    let prepared = with_facts(|facts| facts.stations = None);
+    let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
+    assert!(decline.reason().starts_with("INPUT:STATIONS_MISSING"), "{}", decline.reason());
+    // a refused domain never needs it
+    let refused = with_facts(|facts| {
+        facts.stations = None;
+        facts.admission.planar_metric = false;
+    });
+    assert_eq!(answered(&refused).0, "DOMAIN_IS_NOT_PLANAR_ADMITTED");
+}
+
+/// RUST_DOMAIN_WORK_BUDGET_V1: the station table read off the wire pays its recorded price on the tick's budget after the coverage, and a
+/// price that does not fit is the materialization's exhaustion, named, with no recomputation.
+#[test]
+fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
+    let spent = |prepared: &PreparedDomain| memo_spent(prepared);
+    let roomy = with_facts(|_| {});
+    let after_coverage = spent(&roomy);
+    assert_eq!(tick_domain(&roomy, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED.into()));
+    // the cap fits the coverage and one article short of the table's price
+    let short = |cap: u64| {
+        let mut value = domain();
+        value.program.geometry = None;
+        value.program.operand = TopologyOperand::Sources;
+        value.frame.lattice_scale = None;
+        value.identity.budget.as_mut().unwrap().cap = Some(cap);
+        PreparedDomain::checked(value).unwrap()
+    };
+    let (outcome, detail) = answered(&short(after_coverage + 1));
+    assert_eq!(outcome, "EXACT_WORK_BUDGET_EXHAUSTED");
+    assert!(detail.starts_with("RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of MATERIALIZE"), "{detail}");
+    assert!(detail.contains("cannot pay the recorded price 2 of the chain station table"), "{detail}");
+    let fits = tick_domain(&short(after_coverage + 2), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
+    assert_eq!(fits, Decline::Unsupported(NOT_PORTED.into()));
+    // a price with nested priced values is not ported yet: named
+    let nested = with_facts(|facts| facts.stations.as_mut().unwrap().nested = vec!["inner".into()]);
+    let decline = tick_domain(&nested, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
+    assert!(decline.reason().starts_with("UNSUPPORTED:PRICED_NESTED"), "{}", decline.reason());
+}
+
+/// The budget after the coverage at 0.25 (what the station table is charged on).
+fn memo_spent(prepared: &PreparedDomain) -> u64 {
+    DomainMemo::new().coverage_at(prepared, &rat(1, 4)).unwrap().budget.unwrap().spent()
+}
+
+#[test]
+fn a_priced_value_is_paid_once_per_tick() {
+    let mut budget = cftuv_canon::budget::WorkBudget::bounded(10);
+    let mut paid = crate::domain::Paid::default();
+    assert!(paid.charge(&mut budget, "stations", [1, 2, 0, 0, 0, 0], &[]).unwrap());
+    assert!(paid.charge(&mut budget, "stations", [1, 2, 0, 0, 0, 0], &[]).unwrap());
+    assert_eq!((budget.spent(), paid.ids()), (3, &["stations".to_owned()][..]));
+    assert!(!paid.charge(&mut budget, "other", [8, 0, 0, 0, 0, 0], &[]).unwrap());
+    assert_eq!(budget.spent(), 3, "a price that does not fit pays nothing");
 }

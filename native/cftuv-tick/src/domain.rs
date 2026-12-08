@@ -8,9 +8,11 @@
 //! RUST_DOMAIN_WORK_BUDGET_V1: every tick starts from a fresh copy of the wire's PREPARE budget ([`PreparedDomain::fresh_budget`]); nothing a
 //! tick spends is carried to the next one.
 //!
-//! Ported: the coverage at the width (`coverage`, slice B3a) and the first checks of `admit_domain` (a coverage that is not EXACT, an exhausted
-//! budget among them, and an offset outside the law are the domain's named outcomes). Not ported yet: the materialization and the certificate.
-//! A tick that reaches them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python reference.
+//! Ported: the coverage at the width (`coverage`, slice B3a); `admit_domain` whole (a coverage that is not EXACT, an exhausted budget among
+//! them, an offset outside the law, and the planar metric with the judges of its certificate, `admit`, over the MATERIALIZE section of the
+//! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]). Not ported yet: the rest of the
+//! materialization and the certificate. A tick that reaches them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python
+//! reference. A wire without the MATERIALIZE section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
 //! Scope of a decline ([`Decline`]): a fact of the wire is kept; a decline that depends on the width is kept as the ONE-WAY transition of the
 //! domain to the reference (`AT_WIDTH:`, and every decline after a width the tick answered is that transition); a width or an offset the tick
@@ -18,10 +20,11 @@
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
-use cftuv_prepared::{decode, PreparedDomainV1, ProgramRefusal, ReplayedProgram};
+use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram};
 
+use crate::admit::{admit, Verdict};
 use crate::buffers::DomainTickBuffers;
-use crate::coverage::{domain_coverage, CoverageMemo, DomainCoverage};
+use crate::coverage::{domain_coverage, CoverageMemo, DomainCoverage, BUDGET_LAW};
 use crate::Decline;
 
 /// The UV policy the tick ports (`UV_DIRECT_STRIP_V1`, the product default). Every other policy is declined by its own name.
@@ -32,6 +35,12 @@ pub const NOT_PORTED: &str = "NOT_PORTED:MATERIALIZE";
 /// `coverage:<outcome>`), and an offset outside the law.
 pub const COVERAGE_IS_NOT_EXACT: &str = "COVERAGE_IS_NOT_EXACT";
 pub const DECAL_OFFSET_OUT_OF_RANGE: &str = "DECAL_OFFSET_OUT_OF_RANGE";
+/// `MaterializationOutcome.EXACT_WORK_BUDGET_EXHAUSTED`: the materialization's budget cannot pay (the detail names RUST_DOMAIN_WORK_BUDGET_V1).
+pub const EXACT_WORK_BUDGET_EXHAUSTED: &str = "EXACT_WORK_BUDGET_EXHAUSTED";
+/// The decline of a wire without the MATERIALIZE section (written before PREPARED_DOMAIN_WIRE_MATERIALIZE_V1).
+pub const WIRE_SCHEMA: &str = "PREPARED_WIRE_SCHEMA";
+/// The priced memo key of the chain station table (`memo.priced(("stations",), ...)`).
+pub const STATIONS_PRICED: &str = "stations";
 /// `MAX_DECAL_OFFSET` (`contracts/metric.py`): a lawful offset is in `(0, 1/2]` metres.
 pub const MAX_DECAL_OFFSET: (u32, u32) = (1, 2);
 /// `FaceOutcome` values (`wavefront/faces.py`): the partition outcome the coverage reads (`Partition::is_exact`).
@@ -93,6 +102,9 @@ impl PreparedDomain {
 
     /// Checks a decoded wire (the consumed fields only; `decode` has checked the structure).
     pub fn checked(wire: PreparedDomainV1) -> Result<PreparedDomain, Decline> {
+        if wire.materialize.is_none() {
+            return Err(input(format!("{WIRE_SCHEMA}: the wire carries no MATERIALIZE section (an older writer)")));
+        }
         let identity = &wire.identity;
         if identity.orders.len() != ORDERS {
             return Err(input(format!("ORDERS: {} stage orders, not {ORDERS}", identity.orders.len())));
@@ -143,6 +155,11 @@ impl PreparedDomain {
         &self.wire
     }
 
+    /// The MATERIALIZE section (`checked` has proven it is there).
+    pub fn materialize(&self) -> Result<&MaterializeFacts, Decline> {
+        self.wire.materialize.as_ref().ok_or_else(|| Decline::Internal("a checked wire without its MATERIALIZE section".to_owned()))
+    }
+
     /// RUST_DOMAIN_WORK_BUDGET_V1: the budget a tick starts from, a fresh copy of the wire's PREPARE budget (mode, cap, the six articles);
     /// `None` when the preparation ran without one (the reference's coverage then has none either).
     pub fn fresh_budget(&self) -> Option<WorkBudget> {
@@ -162,6 +179,37 @@ fn budget_of(budget: &cftuv_prepared::WorkBudget) -> Result<WorkBudget, Decline>
         .map_err(|why| input(format!("BUDGET: {why:?}")))?;
     fresh.set_articles(budget.spent);
     Ok(fresh)
+}
+
+/// RUST_DOMAIN_WORK_BUDGET_V1, the per-tick paid set: a priced value read as a memo hit (off the wire) pays the price recorded at its miss on
+/// cold memory, once per tick, together with its nested priced values not yet paid in this tick. A price that does not fit is the
+/// exhaustion, with no recomputation. Fresh for every tick, so what a tick pays does not depend on the ticks before it.
+#[derive(Debug, Default)]
+pub struct Paid {
+    ids: Vec<String>,
+}
+
+impl Paid {
+    /// Pays the recorded `price` of the value `id` on `budget`, unless this tick has paid it: `Ok(false)` when it does not fit (nothing is
+    /// paid then). Nested priced values are not ported yet: a price that names some is declined by name.
+    pub fn charge(&mut self, budget: &mut WorkBudget, id: &str, price: [u64; 6], nested: &[String]) -> Result<bool, Decline> {
+        if self.ids.iter().any(|paid| paid == id) {
+            return Ok(true);
+        }
+        if !nested.is_empty() {
+            return Err(Decline::Unsupported(format!("PRICED_NESTED: the price of {id} includes {} nested priced values", nested.len())));
+        }
+        if !budget.replay(price) {
+            return Ok(false);
+        }
+        self.ids.push(id.to_owned());
+        Ok(true)
+    }
+
+    /// The ids this tick has paid, in order.
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
 }
 
 /// What the ticks of one domain keep between widths. One per domain (THREAD-1 owns one per domain, so it needs no lock).
@@ -334,7 +382,8 @@ pub fn tick_domain(
 }
 
 /// The lean product path of the reference up to the part not ported: coverage, then `admit_domain` in its order (the coverage outcome, the
-/// offset), then the decline [`NOT_PORTED`].
+/// offset, the planar metric and the judges of its certificate), then the chain station table charged on the tick's budget, then the
+/// decline [`NOT_PORTED`].
 fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
     let alpha = alpha_of(alpha_text)?;
     let offset = offset_of(&policy.decal_offset)?;
@@ -348,6 +397,32 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
             DECAL_OFFSET_OUT_OF_RANGE,
             format!("decal_offset {}/{} m outside (0, 1/2] m", offset.numerator(), offset.denominator()),
         ));
+    }
+    let facts = prepared.materialize()?;
+    let _admitted = match admit(&prepared.wire.frame.kind, &facts.admission)? {
+        Verdict::Refused(outcome, detail) => return Ok(refusal(outcome, detail)),
+        Verdict::Admitted(admitted) => admitted,
+    };
+    let Some(stations) = &facts.stations else {
+        return Err(input("STATIONS_MISSING: the wire carries no chain station table for an admitted domain"));
+    };
+    // RUST_DOMAIN_WORK_BUDGET_V1: one budget per tick, the coverage's continued; the table is a priced memo hit
+    let mut paid = Paid::default();
+    if let Some(mut budget) = coverage.budget {
+        budget.stage = "MATERIALIZE".to_owned();
+        if !paid.charge(&mut budget, STATIONS_PRICED, stations.price, &stations.nested)? {
+            let price = stations.price.iter().fold(0u64, |total, article| total.saturating_add(*article));
+            let cap = budget.cap.map_or_else(|| "no cap".to_owned(), |cap| cap.to_string());
+            return Ok(refusal(
+                EXACT_WORK_BUDGET_EXHAUSTED,
+                format!(
+                    "{BUDGET_LAW}: the exact work budget of {} ({}) cannot pay the recorded price {price} of the chain station table ({} of {cap})",
+                    budget.stage,
+                    budget.domain_id,
+                    budget.spent(),
+                ),
+            ));
+        }
     }
     Err(Decline::Unsupported(NOT_PORTED.to_owned()))
 }

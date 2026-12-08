@@ -164,7 +164,7 @@ def main(argv=None) -> int:
 
     module = _module()
     if module is None:
-        print("PREPARED_WIRE_NATIVE_UNAVAILABLE: the installed extension has no PREPARED_WIRE_SCHEMA 1", file=sys.stderr)
+        print("PREPARED_WIRE_NATIVE_UNAVAILABLE: the installed extension has no PREPARED_WIRE_SCHEMA 2", file=sys.stderr)
         return 2
     path = Path(args.corpus)
     files = sorted(path.glob("*" + corpus.TASK_SUFFIX)) if path.is_dir() else [path]
