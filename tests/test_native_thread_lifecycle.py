@@ -26,12 +26,12 @@ SCRIPT = textwrap.dedent(
     from importlib import import_module
 
     def first_load():
-        import_module("cftuv_native._core").pack_cold_reply_v1(b"first" * 64)
+        import_module("cftuv_native").pack_cold_reply_v1(b"first" * 64)
 
     loader = threading.Thread(target=first_load)
     loader.start()
     loader.join()
-    core = import_module("cftuv_native._core")
+    core = import_module("cftuv_native")  # the shim, already loaded by the thread above: this only binds it
     payloads = [os.urandom(size) for size in (64, 1000, 17000, 300000)]
     kept, lock = [], threading.Lock()
 
