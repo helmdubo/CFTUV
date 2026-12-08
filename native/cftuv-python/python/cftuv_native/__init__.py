@@ -212,6 +212,13 @@ EVALUATION_GEOMETRY_SCHEMA = getattr(_core, "EVALUATION_GEOMETRY_SCHEMA", 0)
 DENSITY_CORNER_SCHEMA = getattr(_core, "DENSITY_CORNER_SCHEMA", 0)
 pack_cold_reply_v1 = getattr(_core, "pack_cold_reply_v1", None)
 unpack_cold_reply_v1 = getattr(_core, "unpack_cold_reply_v1", None)
+# PREPARED_DOMAIN_WIRE_V1: the prepared domain as a `cftuv-prepared` wire Rust reads with no Python object (`envelope_prepared_wire`); an older wheel answers 0
+# and the parent keeps the pickle only.
+PREPARED_WIRE_SCHEMA = getattr(_core, "PREPARED_WIRE_SCHEMA", 0)
+PreparedWire = getattr(_core, "PreparedWire", None)
+prepared_wire_encode_v1 = getattr(_core, "prepared_wire_encode_v1", None)
+prepared_wire_decode_v1 = getattr(_core, "prepared_wire_decode_v1", None)
+prepared_wire_decode_all_v1 = getattr(_core, "prepared_wire_decode_all_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)

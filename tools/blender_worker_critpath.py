@@ -131,6 +131,13 @@ def _crit_install():
             _crit_stage(result_module, name, "placed")
     if hasattr(task_module, "_placed"):
         _crit_stage(task_module, "_placed", "placed_task")
+    try:  # PREPARED_DOMAIN_WIRE_V1 (a tree without it has no module): the worker's wire fields, the encode, and the supports it may prepare
+        wire_module = importlib.import_module(spec["package"] + ".envelope_prepared_wire")
+        for name, label in (("cold_preparation_fields", "cold_wire_fields"), ("wire_of", "wire_of"), ("_supports", "wire_supports")):
+            if hasattr(wire_module, name):
+                _crit_stage(wire_module, name, label)
+    except ImportError:
+        pass
     try:
         export_input = importlib.import_module(spec["package"] + ".envelope_export_input")
         if hasattr(export_input, "task_inputs"):

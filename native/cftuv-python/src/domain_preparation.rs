@@ -20,10 +20,29 @@ pub(crate) fn check_process(pid: u32) -> PyResult<()> {
     Ok(())
 }
 
+/// PREPARED_DOMAIN_WIRE_V1: the facts a resident handle was built from, in the order the kernel passed them (`prepare_domain_sources_v1`,
+/// `bind_geometry`, `prepare_supports`, `bind_topology`): the prepared wire carries them, and Rust replays the same program from them.
+#[derive(Clone)]
+pub(crate) struct ProgramFacts {
+    pub sources: Arc<[u8]>,
+    pub geometry: Option<Arc<[u8]>>,
+    pub supports: Option<Arc<[u8]>>,
+    pub topology: Option<(Arc<[u8]>, cftuv_prepared::TopologyOperand)>,
+}
+
+impl ProgramFacts {
+    fn with(&self, edit: impl FnOnce(&mut ProgramFacts)) -> ProgramFacts {
+        let mut next = self.clone();
+        edit(&mut next);
+        next
+    }
+}
+
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedSources {
     graph: Arc<SourcePreparation>,
     pid: u32,
+    facts: ProgramFacts,
 }
 
 #[pyfunction]
@@ -32,6 +51,7 @@ pub fn prepare_domain_sources_v1(py: Python<'_>, facts: &[u8]) -> OwnedSources {
     OwnedSources {
         graph,
         pid: std::process::id(),
+        facts: ProgramFacts { sources: Arc::from(facts), geometry: None, supports: None, topology: None },
     }
 }
 
@@ -154,6 +174,7 @@ impl OwnedSources {
         Ok(OwnedGeometry {
             binding: Arc::new(binding),
             pid: self.pid,
+            facts: self.facts.with(|next| next.geometry = Some(Arc::from(facts))),
         })
     }
 
@@ -164,6 +185,7 @@ impl OwnedSources {
             domain: Arc::new(domain),
             faces: Default::default(),
             pid: self.pid,
+            facts: self.facts.with(|next| next.topology = Some((Arc::from(facts), cftuv_prepared::TopologyOperand::Sources))),
         })
     }
 }
@@ -172,6 +194,7 @@ impl OwnedSources {
 pub struct OwnedGeometry {
     binding: Arc<BoundGeometry>,
     pid: u32,
+    facts: ProgramFacts,
 }
 
 #[pymethods]
@@ -184,6 +207,7 @@ impl OwnedGeometry {
         Ok(OwnedSupports {
             prepared,
             pid: self.pid,
+            facts: self.facts.with(|next| next.supports = Some(Arc::from(facts))),
         })
     }
 
@@ -203,14 +227,16 @@ impl OwnedGeometry {
             domain: Arc::new(domain),
             faces: Default::default(),
             pid: self.pid,
+            facts: self.facts.with(|next| next.topology = Some((Arc::from(facts), cftuv_prepared::TopologyOperand::Geometry))),
         })
     }
 }
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedSupports {
-    prepared: PreparedSupports,
-    pid: u32,
+    pub(crate) prepared: PreparedSupports,
+    pub(crate) pid: u32,
+    pub(crate) facts: ProgramFacts,
 }
 
 /// Both exact raw geometries and their noise coordinates remain in Rust until the batch call.
@@ -382,6 +408,7 @@ impl OwnedSupports {
             domain: Arc::new(domain),
             faces: Default::default(),
             pid: self.pid,
+            facts: self.facts.with(|next| next.topology = Some((Arc::from(facts), cftuv_prepared::TopologyOperand::Supports))),
         })
     }
     pub fn segments<'py>(
@@ -485,8 +512,9 @@ impl OwnedAngularFan {
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct OwnedDomain {
     pub(crate) faces: crate::region_faces::DomainFaces,
-    domain: Arc<DomainPreparation>,
-    pid: u32,
+    pub(crate) domain: Arc<DomainPreparation>,
+    pub(crate) pid: u32,
+    pub(crate) facts: ProgramFacts,
 }
 
 impl OwnedDomain {

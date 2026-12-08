@@ -22,6 +22,7 @@ cftuv-domain-topology = { path = "../cftuv-domain-topology" }
 cftuv-embedding = { path = "../cftuv-embedding" }
 cftuv-frame = { path = "../cftuv-frame" }
 cftuv-mesh = { path = "../cftuv-mesh" }
+cftuv-prepared = { path = "../cftuv-prepared" }
 cftuv-canon = { path = "../cftuv-canon" }
 cftuv-radical = { path = "../cftuv-radical" }
 cftuv-silhouette = { path = "../cftuv-silhouette" }

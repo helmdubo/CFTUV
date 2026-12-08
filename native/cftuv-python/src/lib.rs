@@ -34,6 +34,7 @@ mod materialize_w1;
 mod memlog;
 mod memo_key;
 mod mesh_assembly;
+mod prepared_wire;
 mod pyobj;
 mod radical_v2;
 mod refusal;
@@ -1294,6 +1295,12 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     pyobj::init_process_mode()?;
     module.add_function(wrap_pyfunction!(cold_reply::pack_cold_reply_v1, module)?)?;
     module.add_function(wrap_pyfunction!(cold_reply::unpack_cold_reply_v1, module)?)?;
+    // PREPARED_DOMAIN_WIRE_V1: the worker encodes one prepared domain (`cftuv-prepared`), Rust decodes it with no Python object
+    module.add("PREPARED_WIRE_SCHEMA", 1)?;
+    module.add_class::<prepared_wire::PreparedWire>()?;
+    module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_encode_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_decode_all_v1, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;
