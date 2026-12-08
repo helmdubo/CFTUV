@@ -217,10 +217,10 @@ def run(argv) -> int:
 
     offset = decal_offset_text(args.decal_offset)  # the host's text: `p/q`, empty for the reference offset; outside the law it raises
     if args.mode == "native":
-        from cftuv.envelope_tick_domain import tick_available
+        from cftuv.envelope_tick_domain import TICK_DOMAIN_SCHEMA, tick_available
 
         if not tick_available():
-            print("native_tick_gate: --mode native needs a wheel with the native tick (TICK_DOMAIN_SCHEMA 1)", file=sys.stderr)
+            print(f"native_tick_gate: --mode native needs a wheel with the native tick (TICK_DOMAIN_SCHEMA {TICK_DOMAIN_SCHEMA})", file=sys.stderr)
             return 2
     from cftuv.envelope_export_input import task_inputs
     from cftuv.envelope_kernel_backend import entered_backend

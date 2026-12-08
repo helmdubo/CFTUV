@@ -27,7 +27,8 @@ pub const NEAR_PLANAR_SOURCE_TRIANGLE_FOLDED: &str = "NEAR_PLANAR_SOURCE_TRIANGL
 pub const CERTIFIED_PLANE: &str = "CERTIFIED_PLANE_V1";
 pub const SOURCE_FACES_CLIPPED: &str = "SOURCE_FACES_CLIPPED_V1";
 /// The lift law the product asks for (`HOST_NEAR_PLANAR_LIFT_POLICY`, `cftuv/surface_ir.py`; a host test holds the two equal). It lies on
-/// the surface and clips by faces, so a developable chart keeps it and a near-planar frame needs its width-distortion record.
+/// the surface and clips by faces, so a developable chart keeps it and a near-planar frame needs its width-distortion record. The run passes
+/// its law (`TickPolicy::lift_law`) and any other is declined by name before a handle opens (`TickPolicy::unsupported`).
 pub const PRODUCT_LIFT_LAW: &str = SOURCE_FACES_CLIPPED;
 
 /// A domain the judges admit: its planarity kind and the EFFECTIVE lift law (`AdmissionV1.lift_law`).
@@ -133,19 +134,21 @@ fn shown(value: &Rat) -> Result<f64, Decline> {
 }
 
 /// CPython's `format(value, f".{precision}e")` (C `%e`): the correctly rounded mantissa, then `e`, the exponent's sign and at least two
-/// digits; `inf`, `-inf` and `nan` as CPython writes them.
-pub fn py_exp(value: f64, precision: usize) -> String {
+/// digits; `inf`, `-inf` and `nan` as CPython writes them. Rust's `{:e}` form that does not split as `<mantissa>e<exponent>` is a defect of
+/// the port, named (`Internal`), never a guessed text.
+pub fn py_exp(value: f64, precision: usize) -> Result<String, Decline> {
     if value.is_nan() {
-        return "nan".to_owned();
+        return Ok("nan".to_owned());
     }
     if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
+        return Ok(if value > 0.0 { "inf" } else { "-inf" }.to_owned());
     }
     let rust = format!("{value:.precision$e}");
-    let (mantissa, exponent) = rust.split_once('e').unwrap_or((&rust, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let unread = || Decline::Internal(format!("PY_EXP: the form {rust:.40} of {value} does not read as <mantissa>e<exponent>"));
+    let (mantissa, exponent) = rust.split_once('e').ok_or_else(unread)?;
+    let exponent: i32 = exponent.parse().map_err(|_| unread())?;
     let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
+    Ok(format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs()))
 }
 
 fn named(id: &Option<String>) -> &str {
@@ -158,10 +161,10 @@ fn stretch_refusal_text(stretch: &Stretch) -> Result<String, Decline> {
     Ok(format!(
         "developable stretch: worst_band_squared<={} allowed=[{}, {}] (stretch_budget={}, law={}, triangles_measured={}, worst_triangle={}); \
          outside_budget={} (first={}); chart_degenerate={}; chart_flipped={} (first={}); worst_vertex=none",
-        py_exp(shown(&stretch.worst_band_squared_upper)?, 9),
-        py_exp(shown(&low)?, 9),
-        py_exp(shown(&high)?, 9),
-        py_exp(shown(&stretch.budget)?, 6),
+        py_exp(shown(&stretch.worst_band_squared_upper)?, 9)?,
+        py_exp(shown(&low)?, 9)?,
+        py_exp(shown(&high)?, 9)?,
+        py_exp(shown(&stretch.budget)?, 6)?,
         stretch.law,
         stretch.measured,
         named(&stretch.worst),
@@ -186,10 +189,10 @@ fn width_refusal_text(width: &Width) -> Result<String, Decline> {
     Ok(format!(
         "near-planar width distortion: min_cos_squared={} {} threshold={} (width_budget={}, law={}, triangles_measured={}, worst_triangle={}); \
          degenerate_triangles={} (first={}); folded_triangles={} (first={})",
-        py_exp(shown(&width.min_cos_squared)?, 9),
+        py_exp(shown(&width.min_cos_squared)?, 9)?,
         if width.min_cos_squared < threshold { "<" } else { ">=" },
-        py_exp(shown(&threshold)?, 9),
-        py_exp(shown(&width.budget)?, 6),
+        py_exp(shown(&threshold)?, 9)?,
+        py_exp(shown(&width.budget)?, 6)?,
         width.law,
         width.measured,
         triangle_of(&width.worst),
@@ -250,13 +253,13 @@ mod tests {
 
     #[test]
     fn py_exp_is_the_c_e_form() {
-        assert_eq!(py_exp(1.0, 9), "1.000000000e+00");
-        assert_eq!(py_exp(0.000123456789012, 6), "1.234568e-04");
-        assert_eq!(py_exp(-2.5e300, 6), "-2.500000e+300");
-        assert_eq!(py_exp(0.0, 6), "0.000000e+00");
-        assert_eq!(py_exp(f64::INFINITY, 6), "inf");
+        assert_eq!(py_exp(1.0, 9).unwrap(), "1.000000000e+00");
+        assert_eq!(py_exp(0.000123456789012, 6).unwrap(), "1.234568e-04");
+        assert_eq!(py_exp(-2.5e300, 6).unwrap(), "-2.500000e+300");
+        assert_eq!(py_exp(0.0, 6).unwrap(), "0.000000e+00");
+        assert_eq!(py_exp(f64::INFINITY, 6).unwrap(), "inf");
         // ties of the shortest decimal are not ties of the exact binary value: 0.125 is exact, so half-even applies
-        assert_eq!(py_exp(0.125, 1), "1.2e-01");
+        assert_eq!(py_exp(0.125, 1).unwrap(), "1.2e-01");
     }
 
     #[test]

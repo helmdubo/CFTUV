@@ -190,21 +190,21 @@ impl<'py> Keys<'py> {
         let Ok(name) = std::str::from_utf8(bytes) else {
             return unsupported("a vertex key is not valid UTF-8");
         };
-        if let Some(found) = self.table.find(name) {
-            return Ok(found);
+        // one lookup for a key the table has; the owned name and the object are kept only for a new one
+        let (key, fresh) = self.table.intern(name)?;
+        if fresh {
+            self.objects.push(object.clone());
         }
-        let next = self.table.key(name);
-        self.objects.push(object.clone());
-        Ok(next)
+        Ok(key)
     }
 
     pub(crate) fn len(&self) -> usize {
         self.table.len()
     }
 
-    /// The UTF-8 bytes of the name of `key`.
-    pub(crate) fn bytes(&self, key: Key) -> &[u8] {
-        self.table.name(key).as_bytes()
+    /// The UTF-8 bytes of the name of `key` (a key the table never gave is an `Internal` decline).
+    pub(crate) fn bytes(&self, key: Key) -> Read<&[u8]> {
+        Ok(self.table.name(key)?.as_bytes())
     }
 
     /// The rank of each key's name in Python's `str` order (the byte order of UTF-8).

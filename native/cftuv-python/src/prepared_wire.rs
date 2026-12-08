@@ -307,8 +307,26 @@ fn pair_texts(obj: &Obj<'_>, what: &str) -> PyResult<(String, String)> {
     Ok((text(&first)?, text(&second)?))
 }
 
-fn pairs_of(obj: &Obj<'_>, what: &str) -> PyResult<Vec<(String, String)>> {
-    items(obj)?.iter().map(|row| pair_texts(row, what)).collect()
+/// An id of the station table (`wire::Name`).
+fn name(obj: &Obj<'_>) -> PyResult<wire::Name> {
+    text(obj).map(wire::Name::from)
+}
+
+fn names(obj: &Obj<'_>) -> PyResult<Vec<wire::Name>> {
+    items(obj)?.iter().map(name).collect()
+}
+
+fn opt_name(obj: &Obj<'_>) -> PyResult<Option<wire::Name>> {
+    optional(obj, name)
+}
+
+fn name_pair(obj: &Obj<'_>, what: &str) -> PyResult<(wire::Name, wire::Name)> {
+    let [first, second] = fields(obj, what)?;
+    Ok((name(&first)?, name(&second)?))
+}
+
+fn pairs_of(obj: &Obj<'_>, what: &str) -> PyResult<Vec<(wire::Name, wire::Name)>> {
+    items(obj)?.iter().map(|row| name_pair(row, what)).collect()
 }
 
 fn quad(obj: &Obj<'_>, what: &str) -> PyResult<[i64; 4]> {
@@ -316,23 +334,20 @@ fn quad(obj: &Obj<'_>, what: &str) -> PyResult<[i64; 4]> {
     Ok([a.extract()?, b.extract()?, c.extract()?, d.extract()?])
 }
 
-fn text_rows<const N: usize>(obj: &Obj<'_>, what: &str) -> PyResult<Vec<[String; N]>> {
+fn text_rows<const N: usize>(obj: &Obj<'_>, what: &str) -> PyResult<Vec<[wire::Name; N]>> {
     items(obj)?
         .iter()
         .map(|row| {
             let found: [Obj<'_>; N] = fields(row, what)?;
-            let mut out: [String; N] = std::array::from_fn(|_| String::new());
-            for (slot, item) in out.iter_mut().zip(found.iter()) {
-                *slot = text(item)?;
-            }
-            Ok(out)
+            let out = found.iter().map(name).collect::<PyResult<Vec<_>>>()?;
+            out.try_into().map_err(|_| refused(format!("{what}: {N} names")))
         })
         .collect()
 }
 
-fn region_node(obj: &Obj<'_>, what: &str) -> PyResult<(String, wire::Node)> {
+fn region_node(obj: &Obj<'_>, what: &str) -> PyResult<(wire::Name, wire::Node)> {
     let [region, node] = fields(obj, what)?;
-    Ok((text(&region)?, lattice_point(&node)?))
+    Ok((name(&region)?, lattice_point(&node)?))
 }
 
 /// `(planar_metric, certificate, planarity, stretch, boundary_overlaps, width)` (`envelope_prepared_wire.admission_row`).
@@ -386,17 +401,17 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
             let [run_id, chain_id, use_id, index, origin, direction, s_origin, inverse, covector, edges, lineage] = fields(row, "station run")?;
             let [a, b] = rats::<2>(pool, &covector, "covector")?;
             Ok(wire::StationRun {
-                run_id: text(&run_id)?,
-                chain_id: text(&chain_id)?,
-                chain_use_id: text(&use_id)?,
+                run_id: name(&run_id)?,
+                chain_id: name(&chain_id)?,
+                chain_use_id: name(&use_id)?,
                 run_index: index.extract()?,
                 origin: lattice_point(&origin)?,
                 direction: lattice_point(&direction)?,
                 s_origin: pyobj::sqrt_sum_from_py(pool, &s_origin)?,
                 inverse_length: pyobj::sqrt_sum_from_py(pool, &inverse)?,
                 covector: (a, b),
-                physical_edge_ids: texts(&edges)?,
-                lineage_ids: texts(&lineage)?,
+                physical_edge_ids: names(&edges)?,
+                lineage_ids: names(&lineage)?,
             })
         })
         .collect::<PyResult<_>>()?;
@@ -405,16 +420,16 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
         .map(|row| {
             let [region, key, run_id, chain_id, use_id, edge_id, start, end, start_vertex, end_vertex, along] = fields(row, "station edge")?;
             Ok(wire::StationEdge {
-                region_id: text(&region)?,
+                region_id: name(&region)?,
                 key: quad(&key, "station edge key")?,
-                run_id: text(&run_id)?,
-                chain_id: text(&chain_id)?,
-                chain_use_id: text(&use_id)?,
-                physical_edge_id: text(&edge_id)?,
+                run_id: name(&run_id)?,
+                chain_id: name(&chain_id)?,
+                chain_use_id: name(&use_id)?,
+                physical_edge_id: name(&edge_id)?,
                 start: lattice_point(&start)?,
                 end: lattice_point(&end)?,
-                start_vertex_id: opt_text(&start_vertex)?,
-                end_vertex_id: opt_text(&end_vertex)?,
+                start_vertex_id: opt_name(&start_vertex)?,
+                end_vertex_id: opt_name(&end_vertex)?,
                 along_chain_use: along.extract()?,
             })
         })
@@ -428,9 +443,9 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
                 .map(|corner| {
                     let [region, node, vertex, incoming, outgoing] = fields(corner, "station corner")?;
                     Ok(wire::StationCorner {
-                        region_id: text(&region)?,
+                        region_id: name(&region)?,
                         node: lattice_point(&node)?,
-                        vertex_id: opt_text(&vertex)?,
+                        vertex_id: opt_name(&vertex)?,
                         incoming: quad(&incoming, "incoming edge")?,
                         outgoing: quad(&outgoing, "outgoing edge")?,
                     })
@@ -443,21 +458,21 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
         .iter()
         .map(|row| {
             let [at, vertex] = fields(row, "node vertex")?;
-            Ok((region_node(&at, "node key")?, opt_text(&vertex)?))
+            Ok((region_node(&at, "node key")?, opt_name(&vertex)?))
         })
         .collect::<PyResult<_>>()?;
     let counters = items(&counters)?
         .iter()
         .map(|row| {
-            let [name, count] = fields(row, "station counter")?;
-            Ok((text(&name)?, count.extract()?))
+            let [counter, count] = fields(row, "station counter")?;
+            Ok((name(&counter)?, count.extract()?))
         })
         .collect::<PyResult<_>>()?;
     let joins = items(&joins)?
         .iter()
         .map(|row| {
             let [runs, station] = fields(row, "station join")?;
-            Ok((pair_texts(&runs, "join runs")?, pyobj::sqrt_sum_from_py(pool, &station)?))
+            Ok((name_pair(&runs, "join runs")?, pyobj::sqrt_sum_from_py(pool, &station)?))
         })
         .collect::<PyResult<_>>()?;
     Ok(wire::StationTable {
@@ -467,8 +482,8 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
         edges,
         corners,
         node_vertex_ids: nodes,
-        unnamed_chain_ids: texts(&unnamed)?,
-        restart_chain_ids: texts(&restart)?,
+        unnamed_chain_ids: names(&unnamed)?,
+        restart_chain_ids: names(&restart)?,
         counters,
         skips: pairs_of(&skips, "station skip")?,
         flow_of_run: pairs_of(&flows, "flow of run")?,
@@ -477,15 +492,20 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
         cuts: text_rows(&cuts, "flow cut")?,
         same_chain_joins: text_rows(&same_chain, "same-chain join")?,
         plan_joins: text_rows(&plan_joins, "plan join")?,
-        fold_miters: texts(&fold)?,
-        density_zero_miters: texts(&density_zero)?,
+        fold_miters: names(&fold)?,
+        density_zero_miters: names(&density_zero)?,
     })
 }
 
-/// `(admission, stations)`, the stations `(price, nested, table, spans)` or `None` (`envelope_prepared_wire.materialize_row`).
+/// `(admission, stations)`, the stations `(price, nested, table, spans)` (`envelope_prepared_wire.materialize_row`): every section carries
+/// its table (MATERIALIZE schema 2), so `None` is refused by name.
 fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFacts> {
     let [admission, stations] = fields(obj, "materialize facts")?;
-    let stations = optional(&stations, |row| {
+    if stations.is_none() {
+        return Err(refused("stations: the MATERIALIZE facts carry no station table"));
+    }
+    let stations = {
+        let row = &stations;
         let [price, nested, table, spans] = fields(row, "stations")?;
         let price: Vec<u64> = items(&price)?.iter().map(|item| item.extract()).collect::<PyResult<_>>()?;
         let price: [u64; 6] = price.try_into().map_err(|_| refused("stations: six price articles"))?;
@@ -497,14 +517,14 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
                     .iter()
                     .map(|pair| {
                         let [span, chain] = fields(pair, "span")?;
-                        Ok((key(&span)?, text(&chain)?))
+                        Ok((quad(&span, "span")?, name(&chain)?))
                     })
                     .collect::<PyResult<_>>()?;
-                Ok((text(&region)?, by_span))
+                Ok((name(&region)?, by_span))
             })
             .collect::<PyResult<_>>()?;
-        Ok(wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans })
-    })?;
+        wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans }
+    };
     Ok(wire::MaterializeFacts { admission: read_admission(pool, &admission)?, stations })
 }
 /// The coverage program of a resident owner, with the support facts of `supports` when the owner itself was not bound from them.
@@ -593,8 +613,8 @@ fn tuple<'py>(py: Python<'py>, items: impl IntoIterator<Item = Obj<'py>>) -> PyR
     Ok(PyTuple::new(py, items.into_iter().collect::<Vec<_>>())?.into_any())
 }
 
-fn strings<'py>(py: Python<'py>, texts: &[String]) -> PyResult<Obj<'py>> {
-    tuple(py, texts.iter().map(|item| string(py, item)))
+fn strings<'py, S: AsRef<str>>(py: Python<'py>, texts: &[S]) -> PyResult<Obj<'py>> {
+    tuple(py, texts.iter().map(|item| string(py, item.as_ref())))
 }
 
 fn int<'py>(py: Python<'py>, value: i64) -> Obj<'py> {
@@ -776,7 +796,7 @@ fn snapshot_row<'py>(py: Python<'py>, facts: &wire::SnapshotFacts) -> PyResult<O
     tuple(py, [tuple(py, vertices)?, tuple(py, edges)?, tuple(py, faces)?, tuple(py, chains)?, tuple(py, uses)?, tuple(py, loops)?])
 }
 
-fn opt_string<'py>(py: Python<'py>, value: &Option<String>) -> Obj<'py> {
+fn opt_string<'py, S: std::ops::Deref<Target = str>>(py: Python<'py>, value: &Option<S>) -> Obj<'py> {
     value.as_deref().map_or_else(|| none(py), |item| string(py, item))
 }
 
@@ -788,11 +808,11 @@ fn opt_pair<'py>(py: Python<'py>, value: &Option<(String, String)>) -> PyResult<
     value.as_ref().map_or_else(|| Ok(none(py)), |(first, second)| pair_row(py, first, second))
 }
 
-fn pairs_row<'py>(py: Python<'py>, rows: &[(String, String)]) -> PyResult<Obj<'py>> {
+fn pairs_row<'py>(py: Python<'py>, rows: &[(wire::Name, wire::Name)]) -> PyResult<Obj<'py>> {
     tuple(py, rows.iter().map(|(first, second)| pair_row(py, first, second)).collect::<PyResult<Vec<_>>>()?)
 }
 
-fn text_rows_row<'py, const N: usize>(py: Python<'py>, rows: &[[String; N]]) -> PyResult<Obj<'py>> {
+fn text_rows_row<'py, const N: usize>(py: Python<'py>, rows: &[[wire::Name; N]]) -> PyResult<Obj<'py>> {
     tuple(py, rows.iter().map(|row| strings(py, row)).collect::<PyResult<Vec<_>>>()?)
 }
 
@@ -895,7 +915,7 @@ fn station_table_row<'py>(py: Python<'py>, pool: &Pool, table: &wire::StationTab
             )
         })
         .collect::<PyResult<Vec<_>>>()?;
-    let at = |(region, node): &(String, wire::Node)| tuple(py, [string(py, region), node_row(py, node)?]);
+    let at = |(region, node): &(wire::Name, wire::Node)| tuple(py, [string(py, region), node_row(py, node)?]);
     let corners = table
         .corners
         .iter()
@@ -951,28 +971,24 @@ fn station_table_row<'py>(py: Python<'py>, pool: &Pool, table: &wire::StationTab
 }
 
 fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeFacts) -> PyResult<Obj<'py>> {
-    let stations = match &facts.stations {
-        Some(stations) => {
-            let spans = stations
-                .spans
-                .iter()
-                .map(|(region, by_span)| {
-                    let by_span = by_span.iter().map(|(span, chain)| tuple(py, [edge_key(py, span)?, string(py, chain)])).collect::<PyResult<Vec<_>>>()?;
-                    tuple(py, [string(py, region), tuple(py, by_span)?])
-                })
-                .collect::<PyResult<Vec<_>>>()?;
-            tuple(
-                py,
-                [
-                    tuple(py, stations.price.iter().map(|article| uint(py, *article)))?,
-                    strings(py, &stations.nested)?,
-                    station_table_row(py, pool, &stations.table)?,
-                    tuple(py, spans)?,
-                ],
-            )?
-        }
-        None => none(py),
-    };
+    let stations = &facts.stations;
+    let spans = stations
+        .spans
+        .iter()
+        .map(|(region, by_span)| {
+            let by_span = by_span.iter().map(|(span, chain)| tuple(py, [edge_key(py, span)?, string(py, chain)])).collect::<PyResult<Vec<_>>>()?;
+            tuple(py, [string(py, region), tuple(py, by_span)?])
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let stations = tuple(
+        py,
+        [
+            tuple(py, stations.price.iter().map(|article| uint(py, *article)))?,
+            strings(py, &stations.nested)?,
+            station_table_row(py, pool, &stations.table)?,
+            tuple(py, spans)?,
+        ],
+    )?;
     tuple(py, [admission_row(py, pool, &facts.admission)?, stations])
 }
 fn program_facts(program: &wire::CoverageProgram) -> ProgramFacts {

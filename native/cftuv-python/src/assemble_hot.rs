@@ -547,7 +547,7 @@ pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_, '_>, chains: Chains<'
         let mut rows = Vec::with_capacity(input.positions.len());
         for (at, (key, point)) in input.positions.iter().enumerate() {
             let text = text_at(&texts, *key)?.to_string();
-            let reference = located(keys.bytes(*key), mark)?;
+            let reference = located(keys.bytes(*key)?, mark)?;
             let x = point.getattr("x")?;
             let first: f64 = x.extract()?;
             let y = point.getattr("y")?;
@@ -576,7 +576,7 @@ pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_, '_>, chains: Chains<'
         if blank(text_at(&texts, *key)?) {
             return blank_id(VERTEX_KEY);
         }
-        let location = located(keys.bytes(*key), mark)?;
+        let location = located(keys.bytes(*key)?, mark)?;
         vertices.push(VertexRow { key: *key, location, position: position.clone().unbind(), xyz: exact[at], members });
     }
 

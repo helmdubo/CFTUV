@@ -17,8 +17,9 @@ use cftuv_tick::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-/// The version of this entry (`tick_domain_open_v1`, `TickDomain.tick`); the host shim checks it.
-pub const TICK_DOMAIN_SCHEMA: u32 = 1;
+/// The version of this entry (`tick_domain_open_v1`, `TickDomain.tick`); the host shim checks it. 2: the run passes its near-planar lift law
+/// (`lift_law`, after `topology_law`).
+pub const TICK_DOMAIN_SCHEMA: u32 = 2;
 /// The name of a panic of the tick: an `INTERNAL` decline of the domain, kept.
 pub(crate) const PANIC: &str = "TICK_DOMAIN_PANIC";
 
@@ -126,19 +127,22 @@ impl TickDomain {
         }
     }
 
-    /// One tick: `(TICK_BUFFERS_V1 bytes, "")` or `(None, decline)`.
-    #[pyo3(signature = (alpha_text, uv_policy_id, topology_law, decal_offset = ""))]
+    /// One tick: `(TICK_BUFFERS_V1 bytes, "")` or `(None, decline)`. `lift_law` is the run's `NearPlanarLiftLawV1` (the host's
+    /// `HOST_NEAR_PLANAR_LIFT_POLICY`): another than the ported one is declined per call, by name.
+    #[pyo3(signature = (alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = ""))]
     fn tick<'py>(
         &self,
         py: Python<'py>,
         alpha_text: &str,
         uv_policy_id: &str,
         topology_law: &str,
+        lift_law: &str,
         decal_offset: &str,
     ) -> (Option<Bound<'py, PyBytes>>, String) {
         let policy = TickPolicy {
             uv_policy_id: uv_policy_id.to_owned(),
             topology_law: topology_law.to_owned(),
+            lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));

@@ -84,8 +84,9 @@ pub fn silhouette_input(keys: &KeyTable, mark: &str, rows: SilhouetteRows) -> Re
     for (key, value) in rows.points {
         points[within(key)?] = Some(value);
     }
-    for (_, key) in rows.facts.keys().chain(rows.uv_facts.iter().flat_map(|table| table.keys())) {
-        within(*key)?;
+    // a fact table is a map: its keys are checked by the largest, so the decline names the same key whatever the order of the map
+    if let Some(largest) = rows.facts.keys().chain(rows.uv_facts.iter().flat_map(|table| table.keys())).map(|(_, key)| *key).max() {
+        within(largest)?;
     }
     let mut free = vec![false; count];
     for key in &rows.free {
@@ -163,7 +164,7 @@ pub fn source_lift_input<E: From<Decline>>(
     let mut node = vec![false; count];
     let mut hosts = vec![None; count];
     for index in 0..count {
-        let name = keys.name(index as Key);
+        let name = keys.name(index as Key)?;
         node[index] = name.starts_with("node:");
         let Some(vertex) = name.strip_prefix("src:") else { continue };
         source[index] = true;
@@ -186,9 +187,9 @@ mod tests {
     }
 
     fn rows(table: &mut KeyTable) -> SilhouetteRows {
-        let a = table.key("src:b#m");
-        let b = table.key("node:a");
-        let c = table.key("src:a");
+        let a = table.key("src:b#m").unwrap();
+        let b = table.key("node:a").unwrap();
+        let c = table.key("src:a").unwrap();
         SilhouetteRows {
             polygons: vec![vec![vec![a, b, c]]],
             cycles: vec![vec![a, b, c]],
@@ -235,15 +236,21 @@ mod tests {
         let mut zero = rows(&mut table);
         zero.lattice_alpha = rat(0, 1);
         assert_eq!(silhouette_input(&table, "", zero).err(), Some(Decline::Input("lattice_alpha is zero".into())));
+        // facts outside the table: the largest key is named, whatever the order of the map
+        for order in [[5, 9, 7], [9, 7, 5], [7, 5, 9]] {
+            let mut outside = rows(&mut table);
+            outside.facts = order.iter().enumerate().map(|(region, key)| ((region as u32, *key), point(0, 0))).collect();
+            assert_eq!(silhouette_input(&table, "", outside).err(), Some(Decline::Input("the key 9 is not in the table of 3 keys".into())));
+        }
     }
 
     #[test]
     fn the_source_lift_input_reads_hosts_by_vertex_name() {
         let mut table = KeyTable::new();
-        let a = table.key("src:7#m");
-        let b = table.key("node:1");
-        let c = table.key("src:8");
-        let d = table.key("clip:x");
+        let a = table.key("src:7#m").unwrap();
+        let b = table.key("node:1").unwrap();
+        let c = table.key("src:8").unwrap();
+        let d = table.key("clip:x").unwrap();
         let lifted = SourceLiftRows { positions: vec![[0.0; 3]; 3], triangles: vec![vec![a, b, c]], polygons: vec![vec![vec![c, b, a]]], step: None };
         let mut asked = Vec::new();
         let (input, polygons) = source_lift_input::<Decline>(&table, "#m", lifted.clone(), |index, name| {

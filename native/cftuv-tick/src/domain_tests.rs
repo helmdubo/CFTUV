@@ -108,7 +108,7 @@ fn planar_facts() -> MaterializeFacts {
             boundary_overlaps: 0,
             width: None,
         },
-        stations: Some(Stations {
+        stations: Stations {
             price: [0, 0, 0, 0, 2, 0],
             nested: vec![],
             table: StationTable {
@@ -132,12 +132,17 @@ fn planar_facts() -> MaterializeFacts {
                 density_zero_miters: vec![],
             },
             spans: vec![],
-        }),
+        },
     }
 }
 
 fn policy() -> TickPolicy {
-    TickPolicy { uv_policy_id: UV_DIRECT_STRIP.into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: String::new() }
+    TickPolicy {
+        uv_policy_id: UV_DIRECT_STRIP.into(),
+        topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
+        lift_law: crate::admit::PRODUCT_LIFT_LAW.into(),
+        decal_offset: String::new(),
+    }
 }
 
 fn declined(value: PreparedDomainV1) -> String {
@@ -217,6 +222,7 @@ fn sources_only() -> PreparedDomain {
     value.program.geometry = None;
     value.program.operand = TopologyOperand::Sources;
     value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().stations.table.scale = 1;
     PreparedDomain::checked(value).unwrap()
 }
 
@@ -253,6 +259,7 @@ fn an_exhausted_budget_is_a_named_coverage_outcome() {
     value.program.geometry = None;
     value.program.operand = TopologyOperand::Sources;
     value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().stations.table.scale = 1;
     for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
         face.line.as_mut().unwrap().q = rat(6, 1);
     }
@@ -283,6 +290,16 @@ fn a_policy_off_the_wire_is_declined_by_its_name_before_any_work() {
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &other).unwrap_err().reason(), "UNSUPPORTED:UV_ANOTHER_LAW_V1");
     let debug = TickPolicy { uv_policy_id: "ENVELOPE_DEBUG_NO_UV_V1".into(), ..policy() };
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &debug).unwrap_err().reason(), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
+    // the near-planar lift law of the run: only the product's (`HOST_NEAR_PLANAR_LIFT_POLICY`) is ported, any other is named
+    for law in ["CERTIFIED_PLANE_V1", ""] {
+        let lift = TickPolicy { lift_law: law.into(), ..policy() };
+        let decline = tick_domain(&prepared, &mut memo, "0.25", &lift).unwrap_err();
+        assert_eq!(decline.reason(), format!("UNSUPPORTED:LIFT_LAW:{law}"));
+        assert!(decline.sticky());
+    }
+    // the UV policy is named first
+    let both = TickPolicy { lift_law: "CERTIFIED_PLANE_V1".into(), ..other };
+    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &both).unwrap_err().reason(), "UNSUPPORTED:UV_ANOTHER_LAW_V1");
     // an offset the tick does not read is a decline of the run: that call only, before any work
     let offset = TickPolicy { decal_offset: "two cm".into(), ..policy() };
     let decline = tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err();
@@ -342,6 +359,7 @@ fn exhaustible(cap: u64) -> PreparedDomain {
     value.program.geometry = None;
     value.program.operand = TopologyOperand::Sources;
     value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().stations.table.scale = 1;
     for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
         face.line.as_mut().unwrap().q = rat(6, 1);
     }
@@ -463,11 +481,18 @@ fn the_prepared_domain_is_shared_and_the_memo_moves_across_threads() {
 // ---- slice B3w: admit_domain over the MATERIALIZE section, the station table priced -------------------------------------------------
 
 /// `sources_only` with the MATERIALIZE section changed by `change`.
-fn with_facts(change: impl FnOnce(&mut MaterializeFacts)) -> PreparedDomain {
+/// The domain bound from its sources, without a lattice (the station table's scale is then one).
+fn sources_bound() -> PreparedDomainV1 {
     let mut value = domain();
     value.program.geometry = None;
     value.program.operand = TopologyOperand::Sources;
     value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().stations.table.scale = 1;
+    value
+}
+
+fn with_facts(change: impl FnOnce(&mut MaterializeFacts)) -> PreparedDomain {
+    let mut value = sources_bound();
     change(value.materialize.as_mut().unwrap());
     PreparedDomain::checked(value).unwrap()
 }
@@ -488,8 +513,11 @@ fn a_wire_of_an_older_writer_is_declined_by_its_schema_when_opened() {
 
 #[test]
 fn the_planar_metric_and_its_certificate_are_judged_as_admit_domain_judges_them() {
-    let frame = with_facts(|facts| facts.admission.planar_metric = false);
-    assert_eq!(answered(&frame), ("DOMAIN_IS_NOT_PLANAR_ADMITTED".into(), "RationalAffinePlanarMetricV2".into()));
+    // a frame of another class (its metric is the wire's `RationalAffinePlanarMetricV2`): named by its class
+    let mut value = sources_bound();
+    value.frame.kind = "DevelopableBandFrameV1".into();
+    value.materialize.as_mut().unwrap().admission.planar_metric = false;
+    assert_eq!(answered(&PreparedDomain::checked(value).unwrap()), ("DOMAIN_IS_NOT_PLANAR_ADMITTED".into(), "DevelopableBandFrameV1".into()));
     let unknown = with_facts(|facts| {
         facts.admission.planarity = None;
         facts.admission.certificate = "CurvedCertificateV9".into();
@@ -519,6 +547,8 @@ fn the_planar_metric_and_its_certificate_are_judged_as_admit_domain_judges_them(
     value.program.geometry = None;
     value.program.operand = TopologyOperand::Sources;
     value.frame.lattice_scale = None;
+    value.materialize.as_mut().unwrap().stations.table.scale = 1;
+    value.frame.kind = "DevelopableBandFrameV1".into();
     value.materialize.as_mut().unwrap().admission.planar_metric = false;
     for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
         face.line.as_mut().unwrap().q = rat(6, 1);
@@ -528,21 +558,9 @@ fn the_planar_metric_and_its_certificate_are_judged_as_admit_domain_judges_them(
     assert_eq!(first.outcome, COVERAGE_IS_NOT_EXACT);
 }
 
-#[test]
-fn an_admitted_domain_without_its_station_table_is_declined_by_name() {
-    let prepared = with_facts(|facts| facts.stations = None);
-    let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
-    assert!(decline.reason().starts_with("INPUT:STATIONS_MISSING"), "{}", decline.reason());
-    // a refused domain never needs it
-    let refused = with_facts(|facts| {
-        facts.stations = None;
-        facts.admission.planar_metric = false;
-    });
-    assert_eq!(answered(&refused).0, "DOMAIN_IS_NOT_PLANAR_ADMITTED");
-}
-
-/// RUST_DOMAIN_WORK_BUDGET_V1: the station table read off the wire pays its recorded price on the tick's budget after the coverage, and a
-/// price that does not fit is the materialization's exhaustion, named, with no recomputation.
+/// RUST_DOMAIN_WORK_BUDGET_V1: the station table read off the wire pays its recorded price on the tick's budget after the coverage; a price
+/// that does not fit is declined at the width (STATIONS_PRICE_UNPAID_DECLINED_V1): the reference recomputes the table then (`memo.priced`
+/// takes the hit as a miss), which the tick does not port yet, so the reference answers.
 #[test]
 fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
     let spent = |prepared: &PreparedDomain| memo_spent(prepared);
@@ -555,17 +573,20 @@ fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
         value.program.geometry = None;
         value.program.operand = TopologyOperand::Sources;
         value.frame.lattice_scale = None;
+        value.materialize.as_mut().unwrap().stations.table.scale = 1;
         value.identity.budget.as_mut().unwrap().cap = Some(cap);
         PreparedDomain::checked(value).unwrap()
     };
-    let (outcome, detail) = answered(&short(after_coverage + 1));
-    assert_eq!(outcome, "EXACT_WORK_BUDGET_EXHAUSTED");
-    assert!(detail.starts_with("RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of MATERIALIZE"), "{detail}");
-    assert!(detail.contains("cannot pay the recorded price 2 of the chain station table"), "{detail}");
+    let unpaid = tick_domain(&short(after_coverage + 1), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
+    assert!(matches!(unpaid, Decline::AtWidth(_)), "{unpaid:?}");
+    let reason = unpaid.reason();
+    assert!(reason.starts_with("AT_WIDTH:UNSUPPORTED:STATIONS_PRICE_UNPAID: RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of MATERIALIZE"), "{reason}");
+    assert!(reason.contains("cannot pay the recorded price 2 of the chain station table"), "{reason}");
+    assert!(unpaid.sticky());
     let fits = tick_domain(&short(after_coverage + 2), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
     assert_eq!(fits, Decline::Unsupported(NOT_PORTED.into()));
     // a price with nested priced values is not ported yet: named
-    let nested = with_facts(|facts| facts.stations.as_mut().unwrap().nested = vec!["inner".into()]);
+    let nested = with_facts(|facts| facts.stations.nested = vec!["inner".into()]);
     let decline = tick_domain(&nested, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
     assert!(decline.reason().starts_with("UNSUPPORTED:PRICED_NESTED"), "{}", decline.reason());
 }
@@ -584,4 +605,91 @@ fn a_priced_value_is_paid_once_per_tick() {
     assert_eq!((budget.spent(), paid.ids()), (3, &["stations".to_owned()][..]));
     assert!(!paid.charge(&mut budget, "other", [8, 0, 0, 0, 0, 0], &[]).unwrap());
     assert_eq!(budget.spent(), 3, "a price that does not fit pays nothing");
+}
+
+/// M3: what the station table repeats of other sections is the same there: the frame's scale and gram, the frame's class as the admission's
+/// planar metric, and every region, chain and use it names; a violation is a named `INPUT:` when the wire is opened.
+#[test]
+fn the_station_table_agrees_with_the_sections_it_repeats() {
+    let refused = |change: &dyn Fn(&mut PreparedDomainV1), expected: &str| {
+        let mut value = domain();
+        value.snapshot.chains = vec![chain("chain:a")];
+        value.snapshot.uses = vec![chain_use("use:a", "chain:a")];
+        let region = value.regions[0].region_id.clone();
+        value.materialize.as_mut().unwrap().stations.table.edges = vec![station_edge(&region, "chain:a", "use:a")];
+        value.materialize.as_mut().unwrap().stations.table.runs = vec![station_run("chain:a", "use:a")];
+        assert_eq!(declined(value.clone()), "ACCEPTED", "the base agrees");
+        change(&mut value);
+        let why = declined(value);
+        assert!(why.starts_with(expected), "{expected}: {why}");
+    };
+    refused(&|value| station_table(value).scale = 512, "INPUT:STATIONS_SCALE: the table's scale 512 is not the frame's 1024/1");
+    refused(&|value| value.frame.lattice_scale = None, "INPUT:STATIONS_SCALE: the table's scale 1024 is not the frame's 1/1");
+    refused(&|value| value.frame.gram[3] = rat(2, 1), "INPUT:STATIONS_GRAM");
+    refused(&|value| value.frame.kind = "DevelopableBandFrameV1".into(), "INPUT:ADMISSION_PLANAR_METRIC: true for a frame of the class DevelopableBandFrameV1");
+    refused(&|value| station_table(value).edges[0].region_id = "host-v0:other:00000000".into(), "INPUT:STATIONS_REGION: the table names the region host-v0:other");
+    refused(
+        &|value| value.materialize.as_mut().unwrap().stations.spans = vec![("elsewhere".into(), vec![])],
+        "INPUT:STATIONS_REGION: the table names the region elsewhere",
+    );
+    refused(&|value| value.snapshot.chains = vec![chain("chain:b")], "INPUT:STATIONS_CHAIN: the table names the chain chain:a");
+    refused(
+        &|value| value.snapshot.uses = vec![chain_use("use:b", "chain:a")],
+        "INPUT:STATIONS_USE: the table names the chain use use:a",
+    );
+    refused(
+        &|value| station_table(value).plan_joins = vec![["v".into(), "use:a".into(), "use:z".into()]],
+        "INPUT:STATIONS_USE: the table names the chain use use:z",
+    );
+}
+
+fn station_table(value: &mut PreparedDomainV1) -> &mut StationTable {
+    &mut value.materialize.as_mut().unwrap().stations.table
+}
+
+fn chain(id: &str) -> Chain {
+    Chain { chain_id: id.into(), closed: false, vertices: vec![], edges: vec![] }
+}
+
+fn chain_use(id: &str, chain: &str) -> ChainUse {
+    ChainUse {
+        use_id: id.into(),
+        chain_id: chain.into(),
+        owner_patch_id: String::new(),
+        patch_domain_id: String::new(),
+        loop_id: None,
+        orientation: "A_START_TO_END".into(),
+    }
+}
+
+fn station_run(chain: &str, use_id: &str) -> StationRun {
+    StationRun {
+        run_id: format!("{use_id}#run0").into(),
+        chain_id: chain.into(),
+        chain_use_id: use_id.into(),
+        run_index: 0,
+        origin: (0, 0),
+        direction: (1, 0),
+        s_origin: sum(0),
+        inverse_length: sum(1),
+        covector: (rat(1, 1), rat(0, 1)),
+        physical_edge_ids: vec!["e0".into()],
+        lineage_ids: vec![],
+    }
+}
+
+fn station_edge(region: &str, chain: &str, use_id: &str) -> StationEdge {
+    StationEdge {
+        region_id: region.into(),
+        key: [0, 0, 1, 0],
+        run_id: format!("{use_id}#run0").into(),
+        chain_id: chain.into(),
+        chain_use_id: use_id.into(),
+        physical_edge_id: "e0".into(),
+        start: (0, 0),
+        end: (1, 0),
+        start_vertex_id: None,
+        end_vertex_id: None,
+        along_chain_use: true,
+    }
 }

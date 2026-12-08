@@ -9,6 +9,7 @@
 //! ```
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cftuv_core::codec::{Reader, Value, Writer};
 use cftuv_core::num::IBig;
@@ -77,10 +78,10 @@ impl RowWriter {
         }
     }
 
-    pub fn strs(&mut self, values: &[String]) {
+    pub fn strs<S: AsRef<str>>(&mut self, values: &[S]) {
         self.count(values.len());
         for value in values {
-            self.str(value);
+            self.str(value.as_ref());
         }
     }
 
@@ -124,7 +125,8 @@ impl RowWriter {
 
 pub(crate) struct RowReader<'a> {
     body: Reader<'a>,
-    table: Vec<String>,
+    /// Shared: a name the rows repeat is one allocation however often it is read ([`RowReader::name`]).
+    table: Vec<Arc<str>>,
     text_left: usize,
 }
 
@@ -151,7 +153,7 @@ impl<'a> RowReader<'a> {
         for _ in 0..count {
             let length = named(body.get_uint(), "string table")?;
             let raw = named(body.take(usize::try_from(length).map_err(|_| "string table: length".to_string())?), "string table")?;
-            table.push(named(std::str::from_utf8(raw), "string table")?.to_string());
+            table.push(Arc::from(named(std::str::from_utf8(raw), "string table")?));
         }
         Ok(RowReader { body, table, text_left: MAX_TEXT_OUT })
     }
@@ -160,7 +162,31 @@ impl<'a> RowReader<'a> {
     fn text(&mut self, index: u64) -> Read<String> {
         let text = self.table.get(usize::try_from(index).unwrap_or(usize::MAX)).ok_or_else(|| format!("string index {index} outside the table"))?;
         self.text_left = self.text_left.checked_sub(text.len()).ok_or_else(|| format!("the strings of the rows expand past {MAX_TEXT_OUT} bytes"))?;
-        Ok(text.clone())
+        Ok(text.to_string())
+    }
+
+    /// The string at `index` of the table, shared rather than copied: a fixed cost per reference, so it is not counted against
+    /// [`MAX_TEXT_OUT`] (every reference is at least one byte of the payload).
+    fn shared(&self, index: u64) -> Read<Arc<str>> {
+        self.table.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned().ok_or_else(|| format!("string index {index} outside the table"))
+    }
+
+    /// A name (an id the rows repeat), shared with every other read of it.
+    pub fn name(&mut self) -> Read<Arc<str>> {
+        let index = self.uint()?;
+        self.shared(index)
+    }
+
+    pub fn opt_name(&mut self) -> Read<Option<Arc<str>>> {
+        match self.uint()? {
+            0 => Ok(None),
+            index => self.shared(index - 1).map(Some),
+        }
+    }
+
+    pub fn names(&mut self) -> Read<Vec<Arc<str>>> {
+        let count = self.count()?;
+        (0..count).map(|_| self.name()).collect()
     }
 
     pub fn uint(&mut self) -> Read<u64> {
@@ -237,6 +263,13 @@ impl<'a> RowReader<'a> {
     pub fn key(&mut self) -> Read<Vec<i64>> {
         let count = self.count()?;
         (0..count).map(|_| self.i64()).collect()
+    }
+
+    /// A key of exactly four integers (a lattice span `(x0, y0, x1, y1)`): any other length is refused.
+    pub fn quad_key(&mut self) -> Read<[i64; 4]> {
+        let found = self.key()?;
+        let length = found.len();
+        found.try_into().map_err(|_| format!("a key of {length} integers, not 4"))
     }
 
     pub fn finish(self) -> Read<()> {
