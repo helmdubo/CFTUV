@@ -6,6 +6,8 @@ What is executable here:
 * a policy off the wire (`UV_UNIFORM_TRIM_FAN_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
 * a native answer is the lean result decoded from TICK_BUFFERS_V1, answered with the backend `NATIVE`;
 * the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation, and counts the backends by name;
+* a relabelled lean domain (`item.labeling`, CONTENT_LEAN_RELABEL_V1) is declined by name (`RELABEL_NEEDED`, sticky): the native answer carries
+  the wire's host identities and is never returned unmoved;
 * the names the tick reads off the wire are spelled as the kernel's enums spell them;
 * slice B3a: the tick's coverage at the width (`TickDomain.coverage_v1`) is the reference's `conveyor_coverage` (outcome, strip instance
   names, contours and areas as exact texts), and a reach-limited band chart writes no wire.
@@ -143,6 +145,44 @@ def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkey
     run.lean = False
     export._produced_by_parent(run, item)
     assert profile.counters == {shim.COUNTER_DECLINED + "UNSUPPORTED": 3}
+
+
+def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkeypatch):
+    from cftuv import envelope_production_export as export
+    from cftuv.envelope_lazy_preparation import LazyPreparationV1
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+
+    data = encode_tick_buffers(_result("EXACT"))
+    handle = _Handle([(data, "")] * 4)
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_domain_open_v1=lambda wire: handle))
+    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
+    profile = _Profile()
+    controller = SimpleNamespace(live_preparation=lambda lazy: "live")
+    run = SimpleNamespace(
+        lean=True, controller=controller, alpha_text="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", uv_context=None, decal_offset="",
+        topology_law="SILHOUETTE_TOPOLOGY_V1", backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None,
+        profile=profile,
+    )
+    monkeypatch.setattr(export, "produce_domain", lambda *args, **kwargs: _result())
+    labeling = SimpleNamespace(domain_id=lambda: "moved")
+
+    # cold: the labelled domain never opens the native tick
+    cold = LazyPreparationV1(b"blob", "key", None, b"wire")
+    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=labeling, prepared=cold, carried=None, reuse="")
+    for _ in range(2):
+        assert export._produced_by_parent(run, item).detail == "reference"
+    assert handle.calls == 0 and cold.tick.declined == shim.RELABEL_NEEDED and cold.tick.handle is None
+
+    # warm: a tick that answered for the wire's identities stops answering once the domain is relabelled, and stays with the reference
+    warm = LazyPreparationV1(b"blob", "key", None, b"wire")
+    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=warm, carried=None, reuse="")
+    assert export._produced_by_parent(run, item).outcome == "EXACT" and handle.calls == 1
+    item.labeling = labeling
+    assert export._produced_by_parent(run, item).detail == "reference"
+    item.labeling = None
+    assert export._produced_by_parent(run, item).detail == "reference"
+    assert handle.calls == 1 and warm.tick.declined == shim.RELABEL_NEEDED
+    assert profile.counters == {shim.COUNTER_NATIVE: 1, shim.COUNTER_DECLINED + "UNSUPPORTED": 4}
 
 
 # ---- the real extension ------------------------------------------------------------------------------------------

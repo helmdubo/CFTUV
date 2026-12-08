@@ -30,6 +30,9 @@ NO_WIRE = "INPUT:PREPARED_WIRE_MISSING"
 NO_EXTENSION = "INPUT:TICK_DOMAIN_NATIVE_UNAVAILABLE"
 #: Ответ тика, который не читается как TICK_BUFFERS_V1 (`TickBuffersUnsupported`): дефект порта, домен уходит эталону.
 UNREADABLE = "INTERNAL:TICK_BUFFERS_UNREADABLE"
+#: Домен с переразметкой (`item.labeling`, CONTENT_LEAN_RELABEL_V1): ответ тика несёт идентичности хоста провода, а перенос на новые
+#: (`RelabelV1`) у шима не написан - домен до конца сеанса подготовки у эталона, отказ липкий и от ширины не зависит.
+RELABEL_NEEDED = "UNSUPPORTED:RELABEL_NEEDED"
 #: Счётчики прогона: ответы тика и отказы по виду (`TICK_DOMAIN_DECLINED_INPUT`, `..._UNSUPPORTED`, `..._INTERNAL`).
 COUNTER_NATIVE = "TICK_DOMAIN_NATIVE"
 COUNTER_DECLINED = "TICK_DOMAIN_DECLINED_"
@@ -113,7 +116,11 @@ def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha
 
 
 def parent_tick(run, item, reference):
-    """Домен, который считает родитель: lean-тик по проводу подготовки (без её разворота) под `CFTUV_TICK_DOMAIN=1`, иначе и при отказе - `reference()`."""
+    """Домен, который считает родитель: lean-тик по проводу подготовки (без её разворота) под `CFTUV_TICK_DOMAIN=1`, иначе и при отказе - `reference()`.
+
+    Шим живёт только здесь, в родителе. Воркер переносит домены из хранилища сам (`envelope_content_store._lean_moved`, склейка) и шима не
+    зовёт; если шим когда-нибудь пойдёт в воркер, правило `RELABEL_NEEDED` идёт вместе с ним.
+    """
 
     from .envelope_lazy_preparation import LazyPreparationV1
     from .envelope_production_scan import lean_ready
@@ -124,9 +131,10 @@ def parent_tick(run, item, reference):
         return reference()
     if holder.tick is None:
         holder.tick = DomainTickV1(holder.wire)
-    domain_id = item.labeling.domain_id() if item.labeling is not None else item.domain_id
+    if item.labeling is not None and not holder.tick.declined:
+        holder.tick.declined = RELABEL_NEEDED  # a native answer would keep the wire's host identities: never unmoved, sticky like any decline
     return ticked(
-        holder.tick, reference, item.patch_id, domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
+        holder.tick, reference, item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
         decal_offset=run.decal_offset, uv_context=run.uv_context, profile=run.profile,
     )[0]
 
@@ -139,6 +147,7 @@ __all__ = (
     "NATIVE",
     "NO_EXTENSION",
     "NO_WIRE",
+    "RELABEL_NEEDED",
     "TICK_DOMAIN_ENV",
     "TICK_DOMAIN_SCHEMA",
     "UNREADABLE",
