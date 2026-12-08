@@ -6,6 +6,7 @@ use cftuv_core::rat::{Coef, Rat};
 use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
+use crate::coverage::sum_text;
 use crate::domain::{alpha_of, NOT_PORTED, UV_DIRECT_STRIP};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy};
 
@@ -18,6 +19,7 @@ fn sum(numerator: i64) -> SqrtSum {
     SqrtSum::from_terms(terms).unwrap()
 }
 
+/// The triangle `(i, 0), (i + 1, 0), (i + 1, 1)` grown from its bottom edge: the front `y = t * sqrt(q)`.
 fn face(index: i64) -> Face {
     Face {
         owner: vec![index, 0, index + 1, 0],
@@ -25,7 +27,7 @@ fn face(index: i64) -> Face {
         source_end: (index + 1, 0),
         points: vec![(sum(index), sum(0)), (sum(index + 1), sum(0)), (sum(index + 1), sum(1))],
         doubled_area: sum(1),
-        line: None,
+        line: Some(Line { a: rat(0, 1), b: rat(1, 1), c: rat(0, 1), q: rat(1, 1) }),
     }
 }
 
@@ -168,6 +170,69 @@ fn a_domain_the_tick_cannot_answer_is_declined_by_the_same_name_at_every_width()
         assert_eq!(decline, Decline::Unsupported(NOT_PORTED.into()), "{width}");
     }
     assert_eq!(memo.replays(), 1);
+}
+
+fn sources_only() -> PreparedDomain {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    PreparedDomain::checked(value).unwrap()
+}
+
+fn texts(coverage: &crate::coverage::DomainCoverage) -> Vec<String> {
+    coverage.regions.iter().flat_map(|region| region.faces.iter().map(|face| sum_text(&face.doubled_area))).collect()
+}
+
+#[test]
+fn the_coverage_at_the_width_clips_every_face_by_its_front_in_lattice_units() {
+    let prepared = sources_only();
+    let mut memo = DomainMemo::new();
+    // the front y = 1/2 keeps (i, 0), (i + 1, 0), (i + 1, 1/2), (i + 1/2, 1/2): doubled area 3/4 of each unit triangle
+    let half = memo.coverage_at(&prepared, &rat(1, 2)).unwrap();
+    assert_eq!((half.outcome, half.regions.len()), ("EXACT", 1));
+    assert_eq!(texts(&half), ["1:3/4", "1:3/4"]);
+    assert_eq!(sum_text(&half.doubled_area), "1:3/2");
+    let face = &half.regions[0].faces[0];
+    assert_eq!((face.points.len(), face.spec_id.as_str(), face.instance_id.as_deref()), (4, "host-v0:spec:00000000", None));
+    // past the apex every face is whole (its original contour and area)
+    let whole = memo.coverage_at(&prepared, &rat(2, 1)).unwrap();
+    assert_eq!(texts(&whole), ["1:1/1", "1:1/1"]);
+    assert_eq!(whole.regions[0].faces[1].points, domain().regions[0].partition.as_ref().unwrap().faces[1].points);
+    // the lattice scale multiplies the width: 1/2048 m at scale 1024 is the same front
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    let scaled = PreparedDomain::checked(value).unwrap();
+    assert_eq!(texts(&DomainMemo::new().coverage_at(&scaled, &rat(1, 2048)).unwrap()), ["1:3/4", "1:3/4"]);
+}
+
+#[test]
+fn an_exhausted_budget_is_a_named_coverage_outcome() {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    for face in &mut value.regions[0].partition.as_mut().unwrap().faces {
+        face.line.as_mut().unwrap().q = rat(6, 1);
+    }
+    // the PREPARE budget already spent its cap: the first article the coverage pays crosses it
+    value.identity.budget.as_mut().unwrap().cap = Some(15);
+    let coverage = DomainMemo::new().coverage_at(&PreparedDomain::checked(value).unwrap(), &rat(1, 8)).unwrap();
+    assert_eq!(coverage.outcome, "EXACT_CANONICALIZATION_WORK_BUDGET_EXHAUSTED");
+    assert!(coverage.detail.starts_with("RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of COVERAGE"), "{}", coverage.detail);
+    assert!(coverage.regions.is_empty());
+}
+
+#[test]
+fn a_face_without_a_support_line_is_declined_as_a_fact_of_the_partition() {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.regions[0].partition.as_mut().unwrap().faces[1].line = None;
+    let prepared = PreparedDomain::checked(value).unwrap();
+    let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err().reason();
+    assert!(decline.starts_with("INPUT:FACE_WITHOUT_LINE: face 1"), "{decline}");
 }
 
 #[test]

@@ -238,6 +238,7 @@ version = "0.1.0"
 dependencies = [
  "cftuv-canon",
  "cftuv-core",
+ "cftuv-domain-topology",
  "cftuv-prepared",
  "sha2",
 ]

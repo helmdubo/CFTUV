@@ -31,6 +31,42 @@ pub struct TickDomain {
 
 const POISONED: &str = "INTERNAL:the tick state was poisoned by a panic";
 
+type FaceRow = (Vec<i64>, String, Option<String>, String, Vec<(String, String)>);
+type RegionRow = (String, String, String, String, String, Vec<FaceRow>);
+type CoverageRows = (String, String, Vec<RegionRow>);
+
+fn state_declined(declined: &Option<String>) -> String {
+    declined.clone().unwrap_or_else(|| "INTERNAL:an open handle without its prepared domain".to_owned())
+}
+
+fn coverage_rows(prepared: &PreparedDomain, coverage: &cftuv_tick::coverage::DomainCoverage) -> CoverageRows {
+    use cftuv_tick::coverage::sum_text;
+    let regions = coverage
+        .regions
+        .iter()
+        .map(|region| {
+            let faces = region
+                .faces
+                .iter()
+                .map(|face| {
+                    let points = face.points.iter().map(|(x, y)| (sum_text(x), sum_text(y))).collect();
+                    (face.owner.clone(), face.spec_id.clone(), face.instance_id.clone(), sum_text(&face.doubled_area), points)
+                })
+                .collect();
+            let region_id = prepared.wire().regions[region.region].region_id.clone();
+            (
+                region_id,
+                region.outcome.to_owned(),
+                region.detail.clone(),
+                sum_text(&region.doubled_area),
+                region.polygon_doubled_area.to_string(),
+                faces,
+            )
+        })
+        .collect();
+    (coverage.outcome.to_owned(), coverage.detail.clone(), regions)
+}
+
 /// Opens the handle of one domain from its wire: decoded and checked with no Python object. A wire the tick cannot read gives a handle that is
 /// declined from the start (`TickDomain.declined`), not an exception.
 #[pyfunction]
@@ -70,6 +106,27 @@ impl TickDomain {
         match self.state.lock() {
             Ok(state) => (state.memo.ticks(), state.memo.replays(), state.native),
             Err(_) => (0, 0, 0),
+        }
+    }
+
+    /// TEST SEAM of the coverage at the width (slice B3a): `(rows, "")` or `(None, decline)`, the domain's memo used, nothing kept on the
+    /// handle. `rows` is `(outcome, detail, regions)`, a region `(region id, outcome, detail, doubled area, polygon doubled area, faces)`, a face
+    /// `(owner, spec id, instance id | None, doubled area, ((x, y), ...))`; every exact sum is `cftuv_tick::coverage::sum_text`.
+    #[allow(clippy::type_complexity)]
+    fn coverage_v1(&self, py: Python<'_>, alpha_text: &str) -> (Option<CoverageRows>, String) {
+        let answer = py.detach(|| {
+            let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
+            let State { prepared, memo, declined, .. } = &mut *state;
+            let Some(prepared) = prepared.as_ref() else {
+                return Err(state_declined(declined));
+            };
+            let alpha = cftuv_tick::domain::alpha_of(alpha_text).map_err(|decline| decline.reason())?;
+            let coverage = memo.coverage_at(prepared, &alpha).map_err(|decline| decline.reason())?;
+            Ok(coverage_rows(prepared, &coverage))
+        });
+        match answer {
+            Ok(rows) => (Some(rows), String::new()),
+            Err(reason) => (None, reason),
         }
     }
 

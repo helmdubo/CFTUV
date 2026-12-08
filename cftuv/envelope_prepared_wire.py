@@ -143,11 +143,15 @@ def region_row(region) -> tuple:
 
 
 def frame_row(prepared) -> tuple:
-    from cftuv_envelope.contracts.metric import RationalAffinePlanarMetricV2
+    from cftuv_envelope.contracts.metric import DevelopableBandChartCertificateV1, RationalAffinePlanarMetricV2, band_is_reach_limited
     from cftuv_envelope.materialize.domain import _source_normal
     from cftuv_envelope.materialize.lift import plane_normal_binary64
 
     frame = prepared.context.frame
+    certificate = getattr(frame, "planarity_certificate", None)
+    if type(certificate) is DevelopableBandChartCertificateV1 and band_is_reach_limited(certificate):
+        # стена досягаемости полосы (`conveyor._coverage_refusal`) проводом не едет: тик домена прочесть её не может, домен считает эталон
+        raise WireRefused("PREPARED_WIRE_REACH_LIMITED", type(certificate).__name__)
     metric = getattr(frame, "metric", frame)
     if type(metric) is not RationalAffinePlanarMetricV2:
         raise WireRefused("PREPARED_WIRE_FRAME_UNSUPPORTED", type(frame).__name__)

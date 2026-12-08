@@ -8,15 +8,16 @@
 //! RUST_DOMAIN_WORK_BUDGET_V1: every tick starts from a fresh copy of the wire's PREPARE budget ([`PreparedDomain::fresh_budget`]); nothing a
 //! tick spends is carried to the next one.
 //!
-//! Not ported yet: the value model (coverage at the width, materialization, the certificate). A tick that reaches it declines by name
-//! ([`NOT_PORTED`]): the whole domain stays on the Python reference, and the decline does not depend on the width, so the backend of a domain
-//! never flips during a drag.
+//! Ported: the coverage at the width (`coverage`, slice B3a). Not ported yet: the materialization and the certificate. A tick that reaches
+//! them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python reference, and the decline does not depend on the width, so
+//! the backend of a domain never flips during a drag.
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
 use cftuv_prepared::{decode, PreparedDomainV1, ProgramRefusal, ReplayedProgram};
 
 use crate::buffers::DomainTickBuffers;
+use crate::coverage::{domain_coverage, CoverageMemo, DomainCoverage};
 use crate::Decline;
 
 /// The UV policy the tick ports (`UV_DIRECT_STRIP_V1`, the product default). Every other policy is declined by its own name.
@@ -145,6 +146,7 @@ fn budget_of(budget: &cftuv_prepared::WorkBudget) -> Result<WorkBudget, Decline>
 #[derive(Default)]
 pub struct DomainMemo {
     program: Option<Result<ReplayedProgram, ProgramRefusal>>,
+    coverage: CoverageMemo,
     replays: u32,
     ticks: u64,
 }
@@ -165,6 +167,15 @@ impl DomainMemo {
             Some(Err(refusal)) => Err(input(refusal.to_string())),
             None => Err(Decline::Internal("the program memo is empty after its replay".to_owned())),
         }
+    }
+
+    /// The coverage of the domain at `alpha` (metres) on a fresh budget of the tick ([`PreparedDomain::fresh_budget`]).
+    pub fn coverage_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<DomainCoverage, Decline> {
+        self.program(prepared)?;
+        let Some(Ok(program)) = self.program.as_ref() else {
+            return Err(Decline::Internal("the program memo is empty after its replay".to_owned()));
+        };
+        domain_coverage(prepared, program, &mut self.coverage, alpha, prepared.fresh_budget())
     }
 
     /// How many times the program was replayed (one per domain).
@@ -244,11 +255,10 @@ pub fn tick_domain(
     if let Some(decline) = policy.unsupported() {
         return Err(decline);
     }
-    let _alpha = alpha_of(alpha_text)?;
+    let alpha = alpha_of(alpha_text)?;
     if !policy.decal_offset.is_empty() {
         alpha_of(&policy.decal_offset).map_err(|_| input(format!("DECAL_OFFSET: {:.40}", policy.decal_offset)))?;
     }
-    let _program = memo.program(prepared)?;
-    let _budget = prepared.fresh_budget();
+    let _coverage = memo.coverage_at(prepared, &alpha)?;
     Err(Decline::Unsupported(NOT_PORTED.to_owned()))
 }

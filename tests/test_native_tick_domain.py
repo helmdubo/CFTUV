@@ -6,7 +6,9 @@ What is executable here:
 * a policy off the wire (`UV_UNIFORM_TRIM_FAN_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
 * a native answer is the lean result decoded from TICK_BUFFERS_V1, answered with the backend `NATIVE`;
 * the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation, and counts the backends by name;
-* the names the tick reads off the wire are spelled as the kernel's enums spell them.
+* the names the tick reads off the wire are spelled as the kernel's enums spell them;
+* slice B3a: the tick's coverage at the width (`TickDomain.coverage_v1`) is the reference's `conveyor_coverage` (outcome, strip instance
+  names, contours and areas as exact texts), and a reach-limited band chart writes no wire.
 Synthetic kernel fixtures only.
 """
 
@@ -213,3 +215,70 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
     assert tokens[0] == tokens[-1] and tokens[0] is not None
     assert isinstance(native.tick_domain_open_v1(b"not a wire").declined, str)
     assert native.tick_domain_open_v1(b"not a wire").declined.startswith("INPUT:PREPARED_WIRE_")
+
+
+# ---- slice B3a: the coverage at the width ------------------------------------------------------------------------
+
+
+def _sum_text(value) -> str:
+    """`cftuv_tick::coverage::sum_text` of a `SqrtSumV1`."""
+
+    return " ".join(f"{radicand}:{coef.numerator}/{coef.denominator}" for radicand, coef in value.terms)
+
+
+def coverage_rows(coverage) -> tuple:
+    """The reference's `ConveyorCoverageV1` as `(outcome, regions)`, a region `(id, outcome, area, polygon area, faces)` in the texts of
+    `TickDomain.coverage_v1` (the details are free)."""
+
+    regions = []
+    for region in coverage.regions:
+        faces = [
+            (list(face.owner), face.envelope_spec_id, face.envelope_instance_id, _sum_text(face.doubled_area),
+             [(_sum_text(x), _sum_text(y)) for x, y in contour.points])
+            for face, contour in zip(region.faces, region.contours, strict=True)
+        ]
+        regions.append((region.region_id, region.outcome.value, _sum_text(region.doubled_area), str(region.polygon_doubled_area), faces))
+    return coverage.outcome.value, regions
+
+
+def native_rows(rows) -> tuple:
+    outcome, _detail, regions = rows
+    return outcome, [(region_id, region_outcome, area, polygon, [(list(face[0]), *face[1:4], list(face[4])) for face in faces])
+                     for region_id, region_outcome, _region_detail, area, polygon, faces in regions]
+
+
+def reference_coverage(prepared, alpha_text: str):
+    from cftuv.envelope_kernel_backend import entered_backend
+    from cftuv_envelope.backend import reset_exact_memory
+    from cftuv_envelope.domain_preparation import evaluating
+    from cftuv_envelope.wavefront.conveyor import conveyor_coverage
+
+    with entered_backend("NATIVE", None, None, density_backend=None), evaluating(prepared):
+        reset_exact_memory()
+        return conveyor_coverage(prepared, alpha_text)
+
+
+def test_the_coverage_at_the_width_is_the_references_on_a_real_wire():
+    _native()
+    from cftuv.envelope_prepared_wire import wire_of
+
+    prepared = _prepared()
+    handle = shim._module().tick_domain_open_v1(wire_of(prepared))
+    for width in ("0.25", "0.01", "0.3", "0.07", "2.5"):
+        rows, reason = handle.coverage_v1(width)
+        assert reason == "", reason
+        assert native_rows(rows) == coverage_rows(reference_coverage(prepared, width)), width
+    assert handle.stats()[1] == 1  # the program replayed once for every width
+    assert handle.declined == ""  # the seam keeps nothing on the handle
+
+
+def test_a_reach_limited_band_chart_writes_no_wire():
+    from cftuv.envelope_prepared_wire import WireRefused, frame_row
+    from cftuv_envelope.contracts.metric import DevelopableBandChartCertificateV1
+
+    certificate = object.__new__(DevelopableBandChartCertificateV1)
+    object.__setattr__(certificate, "excluded_triangle_count", 3)
+    prepared = SimpleNamespace(context=SimpleNamespace(frame=SimpleNamespace(planarity_certificate=certificate)))
+    with pytest.raises(WireRefused) as refused:
+        frame_row(prepared)
+    assert refused.value.name == "PREPARED_WIRE_REACH_LIMITED"
