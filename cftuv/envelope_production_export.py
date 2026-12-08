@@ -600,7 +600,7 @@ def settle_dispatch(run: _RunInputsV1, ready, cold, domain_pool, tasks, pooled, 
 
         _record_pool_counters(run.profile, pooled, failure, dispatched, fallbacks, dispatched, accumulate=True)  # POOL_COUNTERS_PER_PRESS_V1
         _record_transfer_counters(run.profile, getattr(pooled, "stats", None))
-        record_wire_outcomes(run.profile, () if pooled is None or failure else pooled.results.values())
+        record_wire_outcomes(run.profile, () if pooled is None or failure else (pooled.results.get(task.task_id) for task in tasks))
     _record_cold_inputs(run, cold)
     return done, refused
 
