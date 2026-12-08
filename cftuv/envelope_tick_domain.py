@@ -1,0 +1,149 @@
+"""TICK_DOMAIN_NATIVE_V1: шим тика домена - lean-тик одной ширины ОДНИМ вызовом Rust по проводу подготовки, иначе весь домен считает эталон.
+
+ЗАЧЕМ. Тик домена на перетаскивании (`produce_domain(lean=True)`) - это ~22 перехода Python-Rust и ~2 с склейки под GIL на `cover.008`. Нативный
+тик (`cftuv_native.tick_domain_open_v1`, крейт `cftuv-tick`) читает провод подготовки (PREPARED_DOMAIN_WIRE_V1) без Python и отвечает байтами
+TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в тот же lean-результат. Приёмка - проекция продукта (NATIVE_PATH_PRODUCT_CONTRACT_V1,
+`tools/native_tick_gate.py`), а не равенство байтов эталону.
+
+ОТКАЗ ЛИПКИЙ. Отказ тика (`DECLINED:<вид>:<причина>`) отдаёт эталону ВЕСЬ домен, и ручка домена (`DomainTickV1`) его помнит: следующие ширины
+того же домена считает эталон без захода в Rust, поэтому домен не перескакивает между путями посреди перетаскивания и подпись его структуры не
+мигает. Закон, которого тик не переносит (`UV_UNIFORM_TRIM_FAN_V1`, отладочный без UV, контекст UV), отказывается на каждом вызове по имени и не
+запоминается: он свойство прогона, а не домена. Провода нет (воркер его не написал) либо нет расширения - тоже названный отказ.
+
+ВКЛЮЧЕНИЕ. Продукт по умолчанию считает эталоном (`CFTUV_TICK_DOMAIN` не `1`): путь включится по умолчанию, когда ворота на обоих корпусах
+дадут ноль отказов. Кто ответил (`NATIVE` либо `DECLINED:<причина>`) шим возвращает рядом с результатом (`ticked`), прогон считает это счётчиками
+`TICK_DOMAIN_*`; сам результат - тот же тип, что у эталона.
+"""
+
+from __future__ import annotations
+
+import os
+
+#: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим.
+TICK_DOMAIN_SCHEMA = 1
+#: Переменная окружения процесса: `1` - lean-тик домена с проводом идёт через нативный тик.
+TICK_DOMAIN_ENV = "CFTUV_TICK_DOMAIN"
+NATIVE = "NATIVE"
+DECLINED = "DECLINED:"
+#: Причины отказа, которые называет шим (остальные называет расширение: `INPUT:PREPARED_WIRE_*`, `UNSUPPORTED:*`, `INTERNAL:*`).
+NO_WIRE = "INPUT:PREPARED_WIRE_MISSING"
+NO_EXTENSION = "INPUT:TICK_DOMAIN_NATIVE_UNAVAILABLE"
+#: Ответ тика, который не читается как TICK_BUFFERS_V1 (`TickBuffersUnsupported`): дефект порта, домен уходит эталону.
+UNREADABLE = "INTERNAL:TICK_BUFFERS_UNREADABLE"
+#: Счётчики прогона: ответы тика и отказы по виду (`TICK_DOMAIN_DECLINED_INPUT`, `..._UNSUPPORTED`, `..._INTERNAL`).
+COUNTER_NATIVE = "TICK_DOMAIN_NATIVE"
+COUNTER_DECLINED = "TICK_DOMAIN_DECLINED_"
+
+
+def tick_enabled() -> bool:
+    """Нативный тик домена включён в этом процессе (`CFTUV_TICK_DOMAIN=1`)."""
+
+    return os.environ.get(TICK_DOMAIN_ENV, "") == "1"
+
+
+def _module():
+    from cftuv_envelope.backend import _native
+
+    module, _ = _native()
+    return module if getattr(module, "TICK_DOMAIN_SCHEMA", None) == TICK_DOMAIN_SCHEMA else None
+
+
+def tick_available() -> bool:
+    """Установленное расширение несёт нативный тик этой версии."""
+
+    return _module() is not None
+
+
+class DomainTickV1:
+    """Тиковая сторона ОДНОЙ подготовки: провод, нативная ручка (открывается на первом тике) и запомненный отказ."""
+
+    __slots__ = ("wire", "handle", "declined")
+
+    def __init__(self, wire: bytes | None) -> None:
+        self.wire = wire
+        self.handle = None
+        #: Запомненный отказ (`<вид>:<причина>`); пусто, пока домен у тика.
+        self.declined = ""
+
+    def _open(self):
+        if self.handle is None and not self.declined:
+            module = None if self.wire is None else _module()
+            if self.wire is None:
+                self.declined = NO_WIRE
+            elif module is None:
+                self.declined = NO_EXTENSION
+            else:
+                self.handle = module.tick_domain_open_v1(self.wire)
+                self.declined = self.handle.declined
+        return None if self.declined else self.handle
+
+    def tick(self, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str, decal_offset: str = "", uv_context=None):
+        """`(lean-результат нативного тика, "")` либо `(None, причина)` - тогда домен считает эталон."""
+
+        from .envelope_tick_buffers import TickBuffersUnsupported, decode_tick_buffers
+
+        handle = self._open()
+        if handle is None:
+            return None, self.declined
+        data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset or "", uv_context is not None)
+        if data is None:
+            self.declined = handle.declined  # пусто у отказа закона прогона: он не запоминается
+            return None, reason
+        try:
+            return decode_tick_buffers(data, patch_id, domain_id), ""
+        except TickBuffersUnsupported:
+            self.declined = UNREADABLE
+            return None, UNREADABLE
+
+
+def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
+           decal_offset: str = "", uv_context=None, profile=None) -> tuple:
+    """Lean-тик домена: `(ответ нативного тика, NATIVE)` либо `(ответ эталона reference(), DECLINED:<причина>)`; счётчики - в `profile`."""
+
+    result, reason = holder.tick(
+        patch_id, domain_id, alpha_text, uv_policy_id=uv_policy_id, topology_law=topology_law, decal_offset=decal_offset, uv_context=uv_context,
+    )
+    if result is not None:
+        if profile is not None:
+            profile.add_counter(COUNTER_NATIVE, 1)
+        return result, NATIVE
+    if profile is not None:
+        profile.add_counter(COUNTER_DECLINED + reason.split(":", 1)[0], 1)
+    return reference(), DECLINED + reason
+
+
+def parent_tick(run, item, reference):
+    """Домен, который считает родитель: lean-тик по проводу подготовки (без её разворота) под `CFTUV_TICK_DOMAIN=1`, иначе и при отказе - `reference()`."""
+
+    from .envelope_lazy_preparation import LazyPreparationV1
+    from .envelope_production_scan import lean_ready
+
+    holder = item.prepared
+    # the switch first: without it the parent's path is the reference's, untouched (nothing of the run is read)
+    if not (tick_enabled() and type(holder) is LazyPreparationV1 and holder.live is None and lean_ready(run, item)):
+        return reference()
+    if holder.tick is None:
+        holder.tick = DomainTickV1(holder.wire)
+    domain_id = item.labeling.domain_id() if item.labeling is not None else item.domain_id
+    return ticked(
+        holder.tick, reference, item.patch_id, domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
+        decal_offset=run.decal_offset, uv_context=run.uv_context, profile=run.profile,
+    )[0]
+
+
+__all__ = (
+    "COUNTER_DECLINED",
+    "COUNTER_NATIVE",
+    "DECLINED",
+    "DomainTickV1",
+    "NATIVE",
+    "NO_EXTENSION",
+    "NO_WIRE",
+    "TICK_DOMAIN_ENV",
+    "TICK_DOMAIN_SCHEMA",
+    "UNREADABLE",
+    "parent_tick",
+    "tick_available",
+    "tick_enabled",
+    "ticked",
+)

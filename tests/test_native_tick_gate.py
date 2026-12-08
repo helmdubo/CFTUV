@@ -154,7 +154,7 @@ def test_a_native_side_whose_tick_declined_every_width_fails(tmp_path, capsys):
     assert gate.compare([a, b]) == 1
     out = capsys.readouterr().out
     assert "TICK_DECLINES" in out and "every width declined" in out
-    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend=reason), _width("x1.005", backend="NATIVE")], mode="native")
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE")], mode="native")
     assert gate.compare([a, b]) == 0
 
 
@@ -184,8 +184,21 @@ def test_fewer_than_two_paths_is_a_usage_error(tmp_path):
     assert gate.compare([_write(tmp_path / "a.jsonl", "wheel-a", [_width()])]) == 2
 
 
-def test_native_mode_is_refused_until_the_tick_exists(tmp_path):
+def test_native_mode_needs_a_wheel_with_the_tick(tmp_path, monkeypatch):
+    from cftuv import envelope_tick_domain as shim
+
+    monkeypatch.setattr(shim, "tick_available", lambda: False)
     assert gate.run(["tasks.xz", "--out", str(tmp_path / "x.jsonl"), "--mode", "native"]) == 2
+
+
+def test_a_domain_that_changes_its_backend_between_widths_fails(tmp_path, capsys):
+    reason = "DECLINED:INTERNAL:a defect"
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend=reason)], mode="native")
+
+    assert gate.compare([a, b]) == 1
+    assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
+    a, b = _pair(tmp_path, [_width(), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE")], mode="native")
+    assert gate.compare([a, b]) == 0
 
 
 def test_interval_soundness_cases():

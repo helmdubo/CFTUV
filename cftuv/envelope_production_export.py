@@ -171,6 +171,7 @@ from .envelope_production_stream import plan as plan_streamed
 from .envelope_byte_check_background import PendingByteCheckV1, deferred_domains, launch as launch_byte_check
 from .envelope_snapshot_byte_check import finish_press, resolve_plan
 from .envelope_scan_memo import remember_inputs
+from .envelope_tick_domain import parent_tick
 from .envelope_stretch_lines import developable_stretch_lines  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_request_policy import ENVELOPE_UV_POLICIES
 from .envelope_uniform_context import with_uniform_context
@@ -415,25 +416,29 @@ def _produced_by_parent(run: _RunInputsV1, item: _DomainEntryV1) -> ProductionDo
     """Домен на готовой подготовке, который считает родитель: ручку подготовки он разворачивает здесь, и пикл, который не читается, - названный отказ домена."""
 
     started = time.perf_counter()
-    try:
-        prepared = run.controller.live_preparation(item.prepared)
-    except Exception as exc:  # noqa: BLE001 - исход и причина сохраняются, как у остальных исключений домена
-        return _raised(exc, item.patch_id, item.domain_id, time.perf_counter() - started)
-    return produce_domain(
-        item.patch_id,
-        item.labeling.domain_id() if item.labeling is not None else item.domain_id,
-        prepared,
-        run.alpha_text,
-        uv_policy_id=run.uv_policy_id,
-        uv_context=run.uv_context,
-        decal_offset=run.decal_offset,
-        topology_law=run.topology_law,
-        lean=lean_ready(run, item),
-        backend=run.backend,
-        skeleton_backend=run.skeleton_backend,
-        embedding_backend=run.embedding_backend,
-        density_backend=run.density_backend,
-    )
+
+    def reference():
+        try:
+            prepared = run.controller.live_preparation(item.prepared)
+        except Exception as exc:  # noqa: BLE001 - исход и причина сохраняются, как у остальных исключений домена
+            return _raised(exc, item.patch_id, item.domain_id, time.perf_counter() - started)
+        return produce_domain(
+            item.patch_id,
+            item.labeling.domain_id() if item.labeling is not None else item.domain_id,
+            prepared,
+            run.alpha_text,
+            uv_policy_id=run.uv_policy_id,
+            uv_context=run.uv_context,
+            decal_offset=run.decal_offset,
+            topology_law=run.topology_law,
+            lean=lean_ready(run, item),
+            backend=run.backend,
+            skeleton_backend=run.skeleton_backend,
+            embedding_backend=run.embedding_backend,
+            density_backend=run.density_backend,
+        )
+
+    return parent_tick(run, item, reference)  # TICK_DOMAIN_NATIVE_V1: lean-тик по проводу без разворота подготовки, отказ - эталону
 
 
 def _complete_ready(run: _RunInputsV1, ready, done, refused, placement) -> None:

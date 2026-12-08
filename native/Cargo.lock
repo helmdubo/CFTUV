@@ -237,6 +237,8 @@ name = "cftuv-tick"
 version = "0.1.0"
 dependencies = [
  "cftuv-canon",
+ "cftuv-core",
+ "cftuv-prepared",
  "sha2",
 ]
 

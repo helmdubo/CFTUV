@@ -11,12 +11,14 @@
 триангуляция внутри регионов, порядок вершин и граней. Байты вида и сертификата лежат рядом с прогоном (`<out>.side.zip`) и разбираются, только когда
 их sha256 расходятся.
 
-`--mode reference` - эталон питона. `--mode native` зарезервирован за нативным тиком и пока отказывает по имени (тика в этом дереве ещё нет: прогон,
-который молча считает эталон, выдал бы себя за сверку). Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса).
+`--mode reference` - эталон питона. `--mode native` - тот же тик через шим нативного тика (`cftuv/envelope_tick_domain.py`) по проводу, который
+написал бы воркер (`wire_of`): отказ тика - ответ эталона с названной причиной; колесо без тика - код 2 (прогон, который молча считает эталон, выдал бы
+себя за сверку). Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса).
 
 `compare ЭТАЛОН КАНДИДАТ` - провал (код 1): другое имя исхода (отказ по ресурсу против материализации - RESOURCE_POLICY, провал без
 `--allow-resource`), GEOMETRY_ERROR и NOT_VERIFIABLE вида, интервал или сертификат шире эталона, уже без имени, другой закон или наклоны, ноль ширин
-MATERIALIZED, сторона-натив, у которой тик отказал на ВСЕХ ширинах, файл с несколькими колёсами или режимами либо без личности, а с `--cross-wheel` -
+MATERIALIZED, сторона-натив, у которой тик отказал на ВСЕХ ширинах, домен второй стороны, сменивший путь между ширинами (отказ липкий), файл с
+несколькими колёсами или режимами либо без личности, а с `--cross-wheel` -
 одно колесо по обе стороны. Отказы тика печатаются отдельно. Меньше двух путей - код 2.
 
     python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K]
@@ -125,19 +127,12 @@ def _canonical(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def backend_of(result, mode: str) -> str:
-    """Кто ответил на ширину: эталон, нативный тик или отказ тика по имени (`tick_backend` шима; без него - эталон)."""
-
-    found = getattr(result, "tick_backend", None)
-    return str(found) if found else REFERENCE if mode == "reference" else NATIVE
-
-
-def project(result, mode: str, side: dict, key: str) -> dict:
-    """Проекция ответа одной ширины: поля записи; байты вида и сертификат - в `side` под `key` (их читает `compare` при расхождении sha256)."""
+def project(result, backend: str, side: dict, key: str) -> dict:
+    """Проекция ответа одной ширины (`backend` - кто ответил: `REFERENCE`, `NATIVE` либо `DECLINED:<причина>` шима): поля записи; байты вида и сертификат - в `side` под `key` (их читает `compare` при расхождении sha256)."""
 
     from cftuv.envelope_view_bytes import decode_view
 
-    record = {"outcome": str(result.outcome), "backend": backend_of(result, mode), "view": None, "token": None, "interval": interval_of(result), "cert": None}
+    record = {"outcome": str(result.outcome), "backend": backend, "view": None, "token": None, "interval": interval_of(result), "cert": None}
     view = result.__dict__.get("view_bytes")
     if view is not None:
         view = bytes(view)
@@ -150,6 +145,20 @@ def project(result, mode: str, side: dict, key: str) -> dict:
         record["cert"] = _digest(data)
         side[f"{key}/cert"] = data
     return record
+
+
+def _tick_holder(prepared):
+    """Тиковая сторона подготовки для `--mode native`: провод, который написал бы воркер (`wire_of`); провода нет - отказ с именем причины."""
+
+    from cftuv.envelope_prepared_wire import WireRefused, wire_of
+    from cftuv.envelope_tick_domain import DomainTickV1
+
+    try:
+        return DomainTickV1(wire_of(prepared))
+    except WireRefused as refusal:
+        holder = DomainTickV1(None)
+        holder.declined = f"INPUT:{refusal.name}"
+        return holder
 
 
 def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> dict:
@@ -165,13 +174,28 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict) -> 
     except Exception as exc:  # noqa: BLE001 - подготовка отказала: домена у тика нет
         record["prepare"] = f"{type(exc).__name__}: {getattr(exc, 'outcome', '')}"
         return record
+    holder = _tick_holder(prepared) if mode == "native" else None
+    laws = _laws(task)
     for index, (label, alpha) in enumerate(widths_of(task.alpha_text, task.domain_id)):
-        result = task_module.produce_domain(
-            task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
-            density_backend=None, **_laws(task),
-        )
+
+        def reference(alpha=alpha):
+            return task_module.produce_domain(
+                task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
+                density_backend=None, **laws,
+            )
+
+        if holder is None:
+            result, backend = reference(), REFERENCE
+        else:
+            from cftuv.envelope_production_result import PRODUCTION_TOPOLOGY_LAW, PRODUCTION_UV_POLICY
+            from cftuv.envelope_tick_domain import ticked
+
+            result, backend = ticked(
+                holder, reference, task.patch_id, task.domain_id, alpha, uv_policy_id=laws.get("uv_policy_id", PRODUCTION_UV_POLICY),
+                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), uv_context=laws.get("uv_context"),
+            )
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
-        record["widths"].append({"label": label, **project(result, mode, side, f"{number}/{index}")})
+        record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}")})
     return record
 
 
@@ -183,10 +207,13 @@ def run(argv) -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start", type=int, default=0)
     args = parser.parse_args(argv)
-    if args.mode == "native":
-        print("native_tick_gate: --mode native needs the native tick (TICK_DOMAIN_NATIVE_V1), which this tree does not have yet", file=sys.stderr)
-        return 2
     sys.path[:0] = [str(ROOT / "kernel" / "src"), str(ROOT)]
+    if args.mode == "native":
+        from cftuv.envelope_tick_domain import tick_available
+
+        if not tick_available():
+            print("native_tick_gate: --mode native needs a wheel with the native tick (TICK_DOMAIN_SCHEMA 1)", file=sys.stderr)
+            return 2
     from cftuv.envelope_export_input import task_inputs
     from cftuv.envelope_kernel_backend import entered_backend
 
@@ -357,6 +384,7 @@ def compare(argv) -> int:
     backends = [Counter(), Counter()]
     verdicts = Counter()
     differing = []
+    flipped = []  # домены второй стороны, у которых тик ответил на одних ширинах и отказал на других (отказ липкий: этого не бывает)
     widths = 0
     for key in sorted(set(first) | set(second)):
         a, b = first.get(key), second.get(key)
@@ -404,6 +432,8 @@ def compare(argv) -> int:
                     verdicts["certificate EQUAL"] += 1
             if found and not all(kind == "RESOURCE_POLICY" and args.allow_resource for kind, _ in found):
                 differing.append((*where, *found[0]))
+        if len({width["backend"] == NATIVE for width in b.get("widths", ())}) > 1:
+            flipped.append(key)
     summary = {
         "domains": len(set(first) | set(second)), "widths": widths, "differing": len(differing), "verdicts": dict(sorted(verdicts.items())),
         "sides": [{"wheel": wheel, "mode": mode, "outcomes": dict(sorted(tally.items())), "backends": dict(sorted(count.items()))}
@@ -423,6 +453,9 @@ def compare(argv) -> int:
             failures.append(f"{side}: no MATERIALIZED width")
     if identities[1][1] == "native" and not backends[1].get(NATIVE):
         failures.append("second: the native tick answered no width (every width declined)")
+    if flipped:
+        print("TICK_BACKEND_FLIPPED", json.dumps([list(key) for key in flipped[:20]]))
+        failures.append(f"second: {len(flipped)} domains changed their backend between widths")
     for failure in failures:
         print("FAIL", failure)
     return 1 if failures else 0
