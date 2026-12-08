@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use cftuv_canon::fxhash::FxBuild;
 
+use crate::Decline;
+
 /// A vertex key (`cftuv_silhouette::silhouette::Key`).
 pub type Key = cftuv_silhouette::silhouette::Key;
 
@@ -25,17 +27,23 @@ impl KeyTable {
         KeyTable::default()
     }
 
-    /// The key of `name`, appended when first seen.
-    pub fn key(&mut self, name: &str) -> Key {
+    /// The key of `name` and whether it was appended (first seen): one lookup when the table has it, and the one allocation of the owned
+    /// name when it does not. A table past `Key::MAX` keys is a named decline, not a panic.
+    pub fn intern(&mut self, name: &str) -> Result<(Key, bool), Decline> {
         if let Some(found) = self.index.get(name) {
-            return *found;
+            return Ok((*found, false));
         }
-        let next = Key::try_from(self.names.len()).unwrap_or_else(|_| panic!("more than {} vertex keys", Key::MAX));
+        let next = Key::try_from(self.names.len()).map_err(|_| Decline::Unsupported(format!("VERTEX_KEYS: more than {} vertex keys", Key::MAX)))?;
         let owned: Arc<str> = Arc::from(name);
         self.index.insert(Arc::clone(&owned), next);
         self.names.push(owned);
         self.ranks = None;
-        next
+        Ok((next, true))
+    }
+
+    /// The key of `name`, appended when first seen.
+    pub fn key(&mut self, name: &str) -> Result<Key, Decline> {
+        self.intern(name).map(|(key, _)| key)
     }
 
     /// The key of `name` if the table has it.
@@ -43,8 +51,9 @@ impl KeyTable {
         self.index.get(name).copied()
     }
 
-    pub fn name(&self, key: Key) -> &str {
-        &self.names[key as usize]
+    /// The name of `key`; a key the table never gave is a defect of the port, named.
+    pub fn name(&self, key: Key) -> Result<&str, Decline> {
+        self.names.get(key as usize).map(|name| &**name).ok_or_else(|| Decline::Internal(format!("the vertex key {key} is not in the table of {}", self.names.len())))
     }
 
     pub fn len(&self) -> usize {
@@ -62,10 +71,11 @@ impl KeyTable {
 
     /// `rank[k]`: the place of the name of `k` among all names in Python's `str` order (the byte order of UTF-8), kept until the next append.
     pub fn ranked(&mut self) -> &[u32] {
-        if self.ranks.is_none() {
-            self.ranks = Some(self.ranks());
-        }
-        self.ranks.as_deref().unwrap_or(&[])
+        let ranks = match self.ranks.take() {
+            Some(ranks) => ranks,
+            None => self.ranks(),
+        };
+        self.ranks.insert(ranks)
     }
 
     /// `rank[k]` computed afresh (no cache).
@@ -101,25 +111,27 @@ mod tests {
     #[test]
     fn keys_are_numbered_by_first_sight_and_interned() {
         let mut table = KeyTable::new();
-        assert_eq!(table.key("src:b"), 0);
-        assert_eq!(table.key("node:a"), 1);
-        assert_eq!(table.key("src:b"), 0);
-        assert_eq!(table.len(), 2);
-        assert_eq!(table.name(1), "node:a");
+        assert_eq!(table.key("src:b"), Ok(0));
+        assert_eq!(table.key("node:a"), Ok(1));
+        assert_eq!(table.intern("src:b"), Ok((0, false)));
+        assert_eq!(table.intern("clip:y"), Ok((2, true)));
+        assert_eq!(table.len(), 3);
+        assert_eq!(table.name(1), Ok("node:a"));
+        assert!(matches!(table.name(3), Err(crate::Decline::Internal(_))));
         assert_eq!(table.find("node:a"), Some(1));
         assert_eq!(table.find("clip:x"), None);
-        assert_eq!(table.names().collect::<Vec<_>>(), ["src:b", "node:a"]);
+        assert_eq!(table.names().collect::<Vec<_>>(), ["src:b", "node:a", "clip:y"]);
     }
 
     #[test]
     fn the_rank_is_the_utf8_byte_order_and_follows_appends() {
         let mut table = KeyTable::new();
         for name in ["src:b", "src:a", "Z", "\u{e9}", "src:ab"] {
-            table.key(name);
+            table.key(name).unwrap();
         }
         // UTF-8 byte order = Python `str` order: "Z" < "src:a" < "src:ab" < "src:b" < "é"
         assert_eq!(table.ranked(), [3, 1, 0, 4, 2]);
-        table.key("a");
+        table.key("a").unwrap();
         assert_eq!(table.ranked(), [4, 2, 0, 5, 3, 1]);
         assert_eq!(table.ranks(), table.ranked().to_vec());
     }
@@ -128,7 +140,7 @@ mod tests {
     fn places_drop_the_mark_at_the_end_only() {
         let mut table = KeyTable::new();
         for name in ["src:1", "src:1#m", "src:#m2", "node:3#m"] {
-            table.key(name);
+            table.key(name).unwrap();
         }
         assert_eq!(table.places("#m"), [0, 0, 1, 2]);
         assert_eq!(table.places(""), [0, 1, 2, 3]);

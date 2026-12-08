@@ -10,7 +10,8 @@
 //!
 //! Ported: the coverage at the width (`coverage`, slice B3a); `admit_domain` whole (a coverage that is not EXACT, an exhausted budget among
 //! them, an offset outside the law, and the planar metric with the judges of its certificate, `admit`, over the MATERIALIZE section of the
-//! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]). Not ported yet: the rest of the
+//! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]; a price that does not fit is
+//! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then). Not ported yet: the rest of the
 //! materialization and the certificate. A tick that reaches them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python
 //! reference. A wire without the MATERIALIZE section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
@@ -22,7 +23,7 @@ use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
 use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram};
 
-use crate::admit::{admit, Verdict};
+use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
 use crate::coverage::{domain_coverage, CoverageMemo, DomainCoverage, BUDGET_LAW};
 use crate::Decline;
@@ -35,12 +36,13 @@ pub const NOT_PORTED: &str = "NOT_PORTED:MATERIALIZE";
 /// `coverage:<outcome>`), and an offset outside the law.
 pub const COVERAGE_IS_NOT_EXACT: &str = "COVERAGE_IS_NOT_EXACT";
 pub const DECAL_OFFSET_OUT_OF_RANGE: &str = "DECAL_OFFSET_OUT_OF_RANGE";
-/// `MaterializationOutcome.EXACT_WORK_BUDGET_EXHAUSTED`: the materialization's budget cannot pay (the detail names RUST_DOMAIN_WORK_BUDGET_V1).
-pub const EXACT_WORK_BUDGET_EXHAUSTED: &str = "EXACT_WORK_BUDGET_EXHAUSTED";
 /// The decline of a wire without the MATERIALIZE section (written before PREPARED_DOMAIN_WIRE_MATERIALIZE_V1).
 pub const WIRE_SCHEMA: &str = "PREPARED_WIRE_SCHEMA";
 /// The priced memo key of the chain station table (`memo.priced(("stations",), ...)`).
 pub const STATIONS_PRICED: &str = "stations";
+/// The decline of a width whose budget cannot pay the recorded price of the station table (STATIONS_PRICE_UNPAID_DECLINED_V1): the reference
+/// recomputes the table then (`memo.priced`), the tick does not yet. It depends on the width (the coverage spends first): `AT_WIDTH:`.
+pub const STATIONS_PRICE_UNPAID: &str = "STATIONS_PRICE_UNPAID";
 /// `MAX_DECAL_OFFSET` (`contracts/metric.py`): a lawful offset is in `(0, 1/2]` metres.
 pub const MAX_DECAL_OFFSET: (u32, u32) = (1, 2);
 /// `FaceOutcome` values (`wavefront/faces.py`): the partition outcome the coverage reads (`Partition::is_exact`).
@@ -56,6 +58,8 @@ pub const FACE_OUTCOMES: [&str; 10] = [
     "FACE_AREA_DOES_NOT_REPRODUCE_POLYGON",
     "FACE_IS_NOT_POSITIVE",
 ];
+/// The frame class `admit_domain` admits (`isinstance(frame, RationalAffinePlanarMetricV2)`; the class has no subclass).
+pub const PLANAR_METRIC: &str = "RationalAffinePlanarMetricV2";
 /// `AffineChartOrientationV1` values (`contracts/metric.py`): the chirality the assembly reads.
 pub const CHART_ORIENTATIONS: [&str; 2] = ["COORDINATE_CCW_MATCHES_OWNER_PATCH", "COORDINATE_CW_MATCHES_OWNER_PATCH"];
 /// `ExactWorkBudgetModeV1` names (`exact_sqrt_sum.py`).
@@ -68,15 +72,24 @@ pub const ORDERS: usize = 4;
 pub struct TickPolicy {
     pub uv_policy_id: String,
     pub topology_law: String,
+    /// `NearPlanarLiftLawV1` of the run (the host's `HOST_NEAR_PLANAR_LIFT_POLICY`): the tick ports [`PRODUCT_LIFT_LAW`] only.
+    pub lift_law: String,
     /// CHORD_BUDGET_FROM_OFFSET_V1: the decal offset as decimal text, empty for the reference offset.
     pub decal_offset: String,
 }
 
+/// The decline of a run whose near-planar lift law the tick does not port (`LIFT_LAW:<law>`).
+pub const LIFT_LAW: &str = "LIFT_LAW";
+
 impl TickPolicy {
-    /// The policy the tick does not port, by name (the same for every width, so the domain stays on the reference for the whole drag).
+    /// The policy the tick does not port, by name (the same for every width, so the domain stays on the reference for the whole drag): the
+    /// UV policy, then the lift law.
     pub fn unsupported(&self) -> Option<Decline> {
         if self.uv_policy_id != UV_DIRECT_STRIP {
             return Some(Decline::Unsupported(self.uv_policy_id.clone()));
+        }
+        if self.lift_law != PRODUCT_LIFT_LAW {
+            return Some(Decline::Unsupported(format!("{LIFT_LAW}:{:.60}", self.lift_law)));
         }
         None
     }
@@ -148,6 +161,7 @@ impl PreparedDomain {
                 }
             }
         }
+        check_repeated_facts(&wire)?;
         Ok(PreparedDomain { wire })
     }
 
@@ -169,6 +183,46 @@ impl PreparedDomain {
     }
 }
 
+/// What the MATERIALIZE section repeats of the other sections is the same there (the section's own reader checks the section alone): the
+/// admission's planar metric is the frame's class, the station table's scale and gram are the frame's, and every region, chain and use the
+/// table names is one of the wire. `checked` has proven the uses and chains sorted by id.
+fn check_repeated_facts(wire: &PreparedDomainV1) -> Result<(), Decline> {
+    let Some(facts) = &wire.materialize else { return Ok(()) };
+    let frame = &wire.frame;
+    if facts.admission.planar_metric != (frame.kind == PLANAR_METRIC) {
+        return Err(input(format!("ADMISSION_PLANAR_METRIC: {} for a frame of the class {:.60}", facts.admission.planar_metric, frame.kind)));
+    }
+    let table = &facts.stations.table;
+    // `chain_station_table`: the lattice's scale, one without a lattice
+    let scale = frame.lattice_scale.clone().unwrap_or_else(Rat::one);
+    if Rat::from_i64(table.scale) != scale {
+        return Err(input(format!(
+            "STATIONS_SCALE: the table's scale {} is not the frame's {}/{}",
+            table.scale,
+            scale.numerator(),
+            scale.denominator()
+        )));
+    }
+    let [g00, g01, _, g11] = &frame.gram;
+    if table.gram[0] != *g00 || table.gram[1] != *g01 || table.gram[2] != *g11 {
+        return Err(input("STATIONS_GRAM: the table's gram is not the frame's"));
+    }
+    let regions: std::collections::HashSet<&str> = wire.regions.iter().map(|region| region.region_id.as_str()).collect();
+    let spans = facts.stations.spans.iter().map(|(region, _)| region);
+    if let Some(region) = table.region_ids().chain(spans).find(|region| !regions.contains(&***region)) {
+        return Err(input(format!("STATIONS_REGION: the table names the region {region:.80}, which the wire does not hold")));
+    }
+    let chains = &wire.snapshot.chains;
+    if let Some(chain) = table.chain_ids().find(|id| chains.binary_search_by(|chain| chain.chain_id.as_str().cmp(id)).is_err()) {
+        return Err(input(format!("STATIONS_CHAIN: the table names the chain {chain:.80}, which the snapshot does not hold")));
+    }
+    let uses = &wire.snapshot.uses;
+    if let Some(found) = table.use_ids().find(|id| uses.binary_search_by(|item| item.use_id.as_str().cmp(id)).is_err()) {
+        return Err(input(format!("STATIONS_USE: the table names the chain use {found:.80}, which the snapshot does not hold")));
+    }
+    Ok(())
+}
+
 fn budget_of(budget: &cftuv_prepared::WorkBudget) -> Result<WorkBudget, Decline> {
     let mode = match budget.mode.as_str() {
         "BOUNDED" => BudgetMode::Bounded,
@@ -182,8 +236,9 @@ fn budget_of(budget: &cftuv_prepared::WorkBudget) -> Result<WorkBudget, Decline>
 }
 
 /// RUST_DOMAIN_WORK_BUDGET_V1, the per-tick paid set: a priced value read as a memo hit (off the wire) pays the price recorded at its miss on
-/// cold memory, once per tick, together with its nested priced values not yet paid in this tick. A price that does not fit is the
-/// exhaustion, with no recomputation. Fresh for every tick, so what a tick pays does not depend on the ticks before it.
+/// cold memory, once per tick, together with its nested priced values not yet paid in this tick. A price that does not fit pays nothing:
+/// the reference then recomputes the value on the budget (the miss path of `memo.priced`), which the tick does not port yet
+/// ([`STATIONS_PRICE_UNPAID`]). Fresh for every tick, so what a tick pays does not depend on the ticks before it.
 #[derive(Debug, Default)]
 pub struct Paid {
     ids: Vec<String>,
@@ -403,25 +458,24 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         Verdict::Refused(outcome, detail) => return Ok(refusal(outcome, detail)),
         Verdict::Admitted(admitted) => admitted,
     };
-    let Some(stations) = &facts.stations else {
-        return Err(input("STATIONS_MISSING: the wire carries no chain station table for an admitted domain"));
-    };
+    let stations = &facts.stations;
     // RUST_DOMAIN_WORK_BUDGET_V1: one budget per tick, the coverage's continued; the table is a priced memo hit
     let mut paid = Paid::default();
     if let Some(mut budget) = coverage.budget {
         budget.stage = "MATERIALIZE".to_owned();
         if !paid.charge(&mut budget, STATIONS_PRICED, stations.price, &stations.nested)? {
+            // STATIONS_PRICE_UNPAID_DECLINED_V1: the reference's `memo.priced` takes a hit whose price does not fit as a miss and recomputes
+            // the table on the same budget; the tick does not recompute it yet, so the reference answers this width, named
             let price = stations.price.iter().fold(0u64, |total, article| total.saturating_add(*article));
             let cap = budget.cap.map_or_else(|| "no cap".to_owned(), |cap| cap.to_string());
-            return Ok(refusal(
-                EXACT_WORK_BUDGET_EXHAUSTED,
-                format!(
-                    "{BUDGET_LAW}: the exact work budget of {} ({}) cannot pay the recorded price {price} of the chain station table ({} of {cap})",
-                    budget.stage,
-                    budget.domain_id,
-                    budget.spent(),
-                ),
-            ));
+            return Err(Decline::Unsupported(format!(
+                "{STATIONS_PRICE_UNPAID}: {BUDGET_LAW}: the exact work budget of {} ({}) cannot pay the recorded price {price} of the chain station \
+                 table ({} of {cap})",
+                budget.stage,
+                budget.domain_id,
+                budget.spent(),
+            ))
+            .at_width());
         }
     }
     Err(Decline::Unsupported(NOT_PORTED.to_owned()))

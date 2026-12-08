@@ -11,7 +11,9 @@
 5. кэш корпусов и шарды дифференциала: корпус восстанавливается только по точному ключу из файлов (без `restore-keys`) и пишется заново только при промахе; шарды матрицы — ровно файлы `tests/test_native_*.py`, каждый
    на каждой ножке Python x слоты (то же покрытие, что до шардирования);
 6. хост-набор с колесом (HOST_WITH_WHEEL_CI_V1): выход `host_wheel` задачи `changes` (нативный коммит и правка хоста), задача `host-with-wheel` (колесо этого дерева, Python 3.11,
-   не строго), её шарды — ровно `tests/test_*.py` без `test_native_*.py` и `blender/`, и её место в вердикте `native-gate`.
+   не строго), её шарды — ровно `tests/test_*.py` без `test_native_*.py` и `blender/`, и её место в вердикте `native-gate`;
+7. фильтр путей `host-suite.yml` (HOST_SUITE_READS_ROOT_FILES_V1): каждый файл корня репозитория, который хост-тест или инструмент читает как файл репо
+   (`ROOT / "DECISIONS.md"`), стоит в путях `push` и `pull_request` - иначе правка одного этого файла хост-набор не запускает.
 """
 
 from __future__ import annotations
@@ -867,3 +869,78 @@ def test_all_density_test_files_have_explicit_estimates_and_reach_every_matrix_l
     for _python in matrix['python']:
         for _slots in matrix['slots']:
             assert all(sum(name in group for group in groups) == 1 for name in density)
+
+
+# --------------------------------------------------------------------------
+# 7. фильтр путей host-suite.yml
+# --------------------------------------------------------------------------
+
+HOST_WORKFLOW = ROOT / ".github" / "workflows" / "host-suite.yml"
+
+
+def _host_workflow_paths() -> dict:
+    """The `paths:` lists under `on.push` and `on.pull_request` of `host-suite.yml`, read as text: the host suite installs no YAML reader, and a
+    check that skips there would not hold the filter of the very workflow it guards."""
+
+    found, in_on, event, in_paths = {}, False, None, False
+    for line in HOST_WORKFLOW.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_on, event, in_paths = text == "on:", None, False
+        elif in_on and indent == 2:
+            event, in_paths = text.rstrip(":"), False
+            found.setdefault(event, [])
+        elif in_on and event is not None and indent == 4:
+            in_paths = text == "paths:"
+        elif in_on and in_paths and text.startswith("- "):
+            found[event].append(text[2:].strip().strip("\"'"))
+    return found
+
+
+def _root_files_read_by_host_tests() -> dict:
+    """Root files of the repo that a host test or a tool (the tests import tools) reads as a repo file: `<root> / "NAME"` or `<root>.joinpath("NAME")`
+    where `<root>` is a module-level name bound to `Path(__file__)...parents[1]` and NAME is a file at the root. Name -> the reading files."""
+
+    root_files = {path.name for path in ROOT.iterdir() if path.is_file()}
+    sources = [path for path in sorted((ROOT / "tests").rglob("*.py")) if "blender" not in path.relative_to(ROOT / "tests").parts]
+    found: dict = {}
+    for path in sources + sorted(TOOLS.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        aliases = {
+            node.targets[0].id
+            for node in tree.body
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+            and "__file__" in ast.unparse(node.value) and "parents[1]" in ast.unparse(node.value)
+        }
+        for node in ast.walk(tree):
+            name = None
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.left, ast.Name) and node.left.id in aliases:
+                name = node.right.value if isinstance(node.right, ast.Constant) else None
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath" and node.args:
+                if isinstance(node.func.value, ast.Name) and node.func.value.id in aliases and isinstance(node.args[0], ast.Constant):
+                    name = node.args[0].value
+            if isinstance(name, str) and name in root_files:
+                found.setdefault(name, set()).add(path.relative_to(ROOT).as_posix())
+    return found
+
+
+def test_every_root_file_a_host_test_reads_is_in_the_host_workflow_paths():
+    """HOST_SUITE_READS_ROOT_FILES_V1: on adda187c a DECISIONS.md-only push ran Native and not the host suite, though the host suite reads that file
+    (`tools/native_tick_gate.py` names decisions from it, `tests/test_native_tick_gate.py` runs that); a root file outside the filter is a red the
+    push never sees."""
+
+    paths = _host_workflow_paths()
+    assert set(paths) == {"push", "pull_request"} and paths["push"] == paths["pull_request"], f"host-suite.yml: push and pull_request filter the same paths: {paths}"
+    read = _root_files_read_by_host_tests()
+    assert {"DECISIONS.md", "AGENTS.md"} <= set(read), f"the scan lost a root file the host suite is known to read: {sorted(read)}"
+    patterns = [changes._regex(pattern) for pattern in paths["push"]]
+    missing = {name: sorted(where) for name, where in read.items() if not any(pattern.fullmatch(name) for pattern in patterns)}
+    assert not missing, f"host-suite.yml does not run on a push of these root files its tests read: {missing}"
+
+
+def test_the_host_workflow_path_reader_sees_the_lists_it_guards():
+    paths = _host_workflow_paths()["push"]
+    assert {"cftuv/**", "tests/**", "tools/**", "pytest.ini", ".github/workflows/host-suite.yml"} <= set(paths)

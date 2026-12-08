@@ -8,9 +8,10 @@ TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в т
 ОТКАЗ ЛИПКИЙ. Отказ тика (`DECLINED:<вид>:<причина>`) отдаёт эталону ВЕСЬ домен, и тиковая сторона домена (`DomainTickV1`) его помнит: следующие
 ширины того же домена считает эталон без захода в Rust. Отказ после ширины, на которую тик ответил, - ОДНОСТОРОННИЙ переход домена к эталону
 (`AT_WIDTH:<причина>`, его называет расширение); обратного перехода нет. Закон прогона, которого тик не переносит (отладочный без UV,
-`UNSUPPORTED:<политика>`), и ширина либо смещение, которые тик не читает (`RUN:`), отказываются на этом вызове по имени и не запоминаются:
-они свойство прогона, а не домена. Провода нет либо нет расширения, паника либо исключение расширения (`TICK_DOMAIN_PANIC`, `TICK_DOMAIN_RAISED`;
-`KeyboardInterrupt` и `SystemExit` идут дальше), ответ, который не читается, - тоже названные липкие отказы.
+`UNSUPPORTED:<политика>`; закон подъёма near-planar не продукта, `UNSUPPORTED:LIFT_LAW:<закон>`, `lift_law`), и ширина либо смещение,
+которые тик не читает (`RUN:`), отказываются на этом вызове по имени и не запоминаются: они свойство прогона, а не домена. Провода нет
+либо нет расширения, паника либо исключение расширения (`TICK_DOMAIN_PANIC`, `TICK_DOMAIN_RAISED`; `KeyboardInterrupt` и `SystemExit` идут
+дальше), ответ, который не читается, - тоже названные липкие отказы.
 
 СОСТОЯНИЕ ДОМЕНА, НЕ РУЧКИ. Тиковая сторона живёт столько же, сколько подготовка в сессии, и не зависит от разворота ручки: ручка
 (`LazyPreparationV1.tick`) отдаёт её живому объекту при развороте (`live_preparation` кладёт её в `PreparationBlobsV1` рядом с пиклом), поэтому
@@ -50,8 +51,9 @@ import re
 import threading
 import time
 
-#: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим.
-TICK_DOMAIN_SCHEMA = 1
+#: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим: 2 - прогон передаёт закон подъёма near-planar
+#: (`lift_law` после `topology_law`).
+TICK_DOMAIN_SCHEMA = 2
 #: Переменная окружения процесса: `1` - lean-тик домена с проводом идёт через нативный тик.
 TICK_DOMAIN_ENV = "CFTUV_TICK_DOMAIN"
 NATIVE = "NATIVE"
@@ -119,17 +121,27 @@ def _count(profile, name: str, value: int = 1) -> None:
         profile.add_counter(name, value)
 
 
+def lift_law() -> str:
+    """Закон подъёма near-planar прогона (`NearPlanarLiftLawV1`), как его читает эталон воркера: `HOST_NEAR_PLANAR_LIFT_POLICY` модуля задачи в
+    момент вызова (тесты подменяют его там). Тик переносит один закон; иной - отказ прогона по имени (`UNSUPPORTED:LIFT_LAW:<закон>`,
+    LIFT_LAW_IN_TICK_POLICY_V1)."""
+
+    from . import envelope_production_task
+
+    return envelope_production_task.HOST_NEAR_PLANAR_LIFT_POLICY.value
+
+
 def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, profile=None) -> str:
-    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`), ДО открытия любой ручки (THREAD-1a2, M4);
-    пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после открытия); вопрос,
-    который поднял исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
+    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:LIFT_LAW:<закон>`), ДО открытия любой ручки
+    (THREAD-1a2, M4); пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после
+    открытия); вопрос, который поднял исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 
     module = _module()
     check = None if module is None else getattr(module, "tick_policy_decline_v1", None)
     if check is None:
         return ""
     try:
-        return check(uv_policy_id, topology_law, decal_offset or "")
+        return check(uv_policy_id, topology_law, lift_law(), decal_offset or "")
     except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
         _count(profile, COUNTER_POLICY_RAISED)
         return ""
@@ -229,7 +241,7 @@ class DomainTickV1:
         if handle is None:
             return None, self.declined
         try:
-            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset or "")
+            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, lift_law(), decal_offset or "")
             declined = handle.declined if data is None else ""
         except _PROPAGATED:
             raise
@@ -553,7 +565,8 @@ def _batch_answers(module, run, batch, threads):
     try:
         # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный параметр контекста UV перед ними: прежнее расширение отвечает так же)
         answers = module.tick_batch_v1(
-            [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, run.decal_offset or "", threads=threads,
+            [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "",
+            threads=threads,
             cancel=token,
         )
         rows = [_answer_of(row) for row in answers]
@@ -651,6 +664,7 @@ __all__ = (
     "counter_of",
     "frame_settled",
     "keep_tick_answer",
+    "lift_law",
     "parent_tick",
     "physical_cores",
     "policy_decline",

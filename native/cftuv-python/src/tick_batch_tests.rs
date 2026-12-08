@@ -97,8 +97,9 @@ fn wire(faces: i64, q: i64, cap: u64) -> Vec<u8> {
 
 /// The MATERIALIZE facts of a planar frame: admitted, an empty station table whose recorded price is two radicals.
 fn planar_facts() -> MaterializeFacts {
+    // the frame has no lattice: the table's scale is one (`chain_station_table`)
     let table = StationTable {
-        scale: 1024,
+        scale: 1,
         gram: [rat(1, 1), rat(0, 1), rat(1, 1)],
         runs: vec![],
         edges: vec![],
@@ -126,7 +127,7 @@ fn planar_facts() -> MaterializeFacts {
             boundary_overlaps: 0,
             width: None,
         },
-        stations: Some(Stations { price: [0, 0, 0, 0, 2, 0], nested: vec![], table, spans: vec![] }),
+        stations: Stations { price: [0, 0, 0, 0, 2, 0], nested: vec![], table, spans: vec![] },
     }
 }
 
@@ -143,7 +144,12 @@ fn wires() -> Vec<Vec<u8>> {
 }
 
 fn policy(offset: &str) -> TickPolicy {
-    TickPolicy { uv_policy_id: "UV_DIRECT_STRIP_V1".into(), topology_law: "SILHOUETTE_TOPOLOGY_V1".into(), decal_offset: offset.into() }
+    TickPolicy {
+        uv_policy_id: "UV_DIRECT_STRIP_V1".into(),
+        topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
+        lift_law: "SOURCE_FACES_CLIPPED_V1".into(),
+        decal_offset: offset.into(),
+    }
 }
 
 /// An answer without the handle it may carry: `(bytes, decline, kept decline)`.
@@ -339,8 +345,16 @@ fn the_thread_count_is_checked() {
 
 #[test]
 fn the_policy_the_tick_does_not_port_is_named_before_anything_is_opened() {
-    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", ""), "");
-    assert_eq!(super::tick_policy_decline_v1("ENVELOPE_DEBUG_NO_UV_V1", "SILHOUETTE_TOPOLOGY_V1", ""), "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1");
+    let lift = cftuv_tick::admit::PRODUCT_LIFT_LAW;
+    assert_eq!(super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", lift, ""), "");
+    assert_eq!(
+        super::tick_policy_decline_v1("ENVELOPE_DEBUG_NO_UV_V1", "SILHOUETTE_TOPOLOGY_V1", lift, ""),
+        "UNSUPPORTED:ENVELOPE_DEBUG_NO_UV_V1"
+    );
+    assert_eq!(
+        super::tick_policy_decline_v1("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "CERTIFIED_PLANE_V1", ""),
+        "UNSUPPORTED:LIFT_LAW:CERTIFIED_PLANE_V1"
+    );
 }
 
 #[test]

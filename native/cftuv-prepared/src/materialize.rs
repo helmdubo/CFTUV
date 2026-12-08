@@ -1,36 +1,54 @@
-//! MATERIALIZE_FACTS (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1): what the materializer reads of the preparation before the width enters, as an
-//! optional section with its own schema number ([`MATERIALIZE_SCHEMA`]).
+//! MATERIALIZE_FACTS (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1): what the materializer reads of the preparation before the width enters, as a
+//! section with its own schema number ([`MATERIALIZE_SCHEMA`]). A wire may lack the section (an older writer: its consumer names that,
+//! `PREPARED_WIRE_SCHEMA`); a section of a schema this reader does not know refuses the whole wire, as any malformed section does.
 //!
 //! * [`Admission`]: the planarity certificate of the frame as `admit_domain` reads it: the kind and every value of its judges as exact
 //!   rationals (the stretch record of a developable chart, the width-distortion record of a near-planar one), so the tick judges and names
 //!   the refusal itself; the band and the threshold are the judge's, derived from the budget, and are not on the wire.
 //! * [`Stations`]: the chain station table (`chain_station_table`, alpha-independent: the reference keeps it in the plan memo, priced) and
 //!   `source_chain_by_span`, as data in the order of their dicts, with the price the reference recorded at its miss (RUST_DOMAIN_WORK_BUDGET_V1:
-//!   the six articles on cold memory and the nested priced values, none for the table) so the tick charges it as a priced memo hit.
+//!   the six articles on cold memory and the nested priced values, none for the table) so the tick charges it as a priced memo hit. Every
+//!   section carries it (schema 2): a worker that cannot compute it writes no wire (`PREPARED_WIRE_FAILED`), so an admitted domain never
+//!   meets a wire without its table.
 //!
-//! An older wire has no such section: its consumer names that (`PREPARED_WIRE_SCHEMA`). Unlike the other sections, this one is validated when
-//! it is read: every reference inside it (the run of an edge, of a join, of a flow and of a frame) is to a run of the table, the names of
-//! the planarity kinds are known, and the price fits a `u64`; a violation is `PREPARED_WIRE_SECTION_MALFORMED` naming the field.
+//! The ids of the table (run, chain, use, region, vertex, edge) are [`Name`]s: one shared allocation per distinct id however often the rows
+//! repeat it (STATION_NAMES_SHARED_V1).
+//!
+//! Unlike the other sections, this one is validated when it is read ([`check`], which the encoder runs too, so a worker never writes a
+//! section its reader would refuse): every reference inside it (the run of an edge, of a join, of a flow and of a frame) is to a run of the
+//! table, every dict key is unique as in the dict it comes from, the redundant fields agree (an edge's key with its ends, a corner with its
+//! dict key and its two loop edges, a run's covector and inverse length with its direction and the gram), the gram is positive definite, the
+//! names of the planarity kinds are known, and the price fits a `u64`; a violation is `PREPARED_WIRE_SECTION_MALFORMED` naming the field.
+//! What the table shares with other sections (the scale and the gram of the frame, the region, chain and use ids) is checked by its
+//! consumer, which reads both (`cftuv-tick`'s `PreparedDomain::checked`).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
-use crate::EdgeKey;
 
-/// The schema of the section this reader knows.
-pub const MATERIALIZE_SCHEMA: u64 = 1;
+/// The schema of the section this reader knows: 2 carries the station table always (1 marked it optional).
+pub const MATERIALIZE_SCHEMA: u64 = 2;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
 
+/// The kinds of a same-chain join (`CORNER_JOIN_SAME_PCHAIN_V1`, `stations.py`).
+pub const SAME_CHAIN_JOIN_KINDS: [&str; 2] = ["COLLINEAR", "CONVEX"];
+
+/// The prefix of a flow key (`flow:<the use that opens the flow>`).
+pub const FLOW_KEY_PREFIX: &str = "flow:";
+
+/// An id of the station table, shared by every row that names it.
+pub type Name = Arc<str>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterializeFacts {
     pub admission: Admission,
-    /// `None`: the worker had no table to write (the domain was refused before its stations); the tick names it if it needs one.
-    pub stations: Option<Stations>,
+    pub stations: Stations,
 }
 
 /// What `admit_domain` reads of the frame past the coverage and the offset.
@@ -92,48 +110,49 @@ pub struct Stations {
     /// The nested priced values the price includes (empty for the table).
     pub nested: Vec<String>,
     pub table: StationTable,
-    /// `source_chain_by_span`: region -> (undirected lattice span -> physical chain id), in dict order.
-    pub spans: Vec<(String, Vec<(EdgeKey, String)>)>,
+    /// `source_chain_by_span`: region -> (undirected lattice span `(x0, y0, x1, y1)` -> physical chain id), in dict order.
+    pub spans: Vec<(Name, Vec<([i64; 4], Name)>)>,
 }
 
 /// `StationRunV1`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationRun {
-    pub run_id: String,
-    pub chain_id: String,
-    pub chain_use_id: String,
+    pub run_id: Name,
+    pub chain_id: Name,
+    pub chain_use_id: Name,
     pub run_index: i64,
     pub origin: Node,
     pub direction: Node,
     pub s_origin: SqrtSum,
     pub inverse_length: SqrtSum,
     pub covector: (Rat, Rat),
-    pub physical_edge_ids: Vec<String>,
-    pub lineage_ids: Vec<String>,
+    pub physical_edge_ids: Vec<Name>,
+    pub lineage_ids: Vec<Name>,
 }
 
-/// `StationEdgeV1`, keyed by `(region, (x0, y0, x1, y1))`.
+/// `StationEdgeV1`, keyed by `(region, (x0, y0, x1, y1))`: the key is the edge's ends in the direction of the loop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationEdge {
-    pub region_id: String,
+    pub region_id: Name,
     pub key: [i64; 4],
-    pub run_id: String,
-    pub chain_id: String,
-    pub chain_use_id: String,
-    pub physical_edge_id: String,
+    pub run_id: Name,
+    pub chain_id: Name,
+    pub chain_use_id: Name,
+    pub physical_edge_id: Name,
     pub start: Node,
     pub end: Node,
-    pub start_vertex_id: Option<String>,
-    pub end_vertex_id: Option<String>,
+    pub start_vertex_id: Option<Name>,
+    pub end_vertex_id: Option<Name>,
     pub along_chain_use: bool,
 }
 
-/// `StationCornerV1`.
+/// `StationCornerV1`: the keys of the loop edges into and out of the node (an edge of a wall names no `ChainUse` and has no row in
+/// [`StationTable::edges`], so these are loop edges, not necessarily edges of the table).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationCorner {
-    pub region_id: String,
+    pub region_id: Name,
     pub node: Node,
-    pub vertex_id: Option<String>,
+    pub vertex_id: Option<Name>,
     pub incoming: [i64; 4],
     pub outgoing: [i64; 4],
 }
@@ -142,30 +161,58 @@ pub struct StationCorner {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationTable {
     pub scale: i64,
+    /// `(g00, g01, g11)` of the frame's gram.
     pub gram: [Rat; 3],
     pub runs: Vec<StationRun>,
     pub edges: Vec<StationEdge>,
     /// `(region, node) -> corners`.
-    pub corners: Vec<((String, Node), Vec<StationCorner>)>,
+    pub corners: Vec<((Name, Node), Vec<StationCorner>)>,
     /// `(region, node) -> vertex id or None`.
-    pub node_vertex_ids: Vec<((String, Node), Option<String>)>,
+    pub node_vertex_ids: Vec<((Name, Node), Option<Name>)>,
     /// Sorted.
-    pub unnamed_chain_ids: Vec<String>,
+    pub unnamed_chain_ids: Vec<Name>,
     /// Sorted.
-    pub restart_chain_ids: Vec<String>,
-    pub counters: Vec<(String, i64)>,
-    pub skips: Vec<(String, String)>,
-    pub flow_of_run: Vec<(String, String)>,
-    pub joins: Vec<((String, String), SqrtSum)>,
-    pub frame_of_run: Vec<(String, String)>,
+    pub restart_chain_ids: Vec<Name>,
+    pub counters: Vec<(Name, i64)>,
+    pub skips: Vec<(Name, Name)>,
+    pub flow_of_run: Vec<(Name, Name)>,
+    pub joins: Vec<((Name, Name), SqrtSum)>,
+    pub frame_of_run: Vec<(Name, Name)>,
     /// `(flow key, closing use, opening use, chain of the opener)`.
-    pub cuts: Vec<[String; 4]>,
+    pub cuts: Vec<[Name; 4]>,
     /// `(vertex, use before, use after, kind)`.
-    pub same_chain_joins: Vec<[String; 4]>,
+    pub same_chain_joins: Vec<[Name; 4]>,
     /// `(vertex, use before, use after)`.
-    pub plan_joins: Vec<[String; 3]>,
-    pub fold_miters: Vec<String>,
-    pub density_zero_miters: Vec<String>,
+    pub plan_joins: Vec<[Name; 3]>,
+    pub fold_miters: Vec<Name>,
+    pub density_zero_miters: Vec<Name>,
+}
+
+impl StationTable {
+    /// Every `(region, ...)` the table names: of its edges, corners and nodes.
+    pub fn region_ids(&self) -> impl Iterator<Item = &Name> {
+        let edges = self.edges.iter().map(|edge| &edge.region_id);
+        let corners = self.corners.iter().map(|((region, _), _)| region);
+        let nodes = self.node_vertex_ids.iter().map(|((region, _), _)| region);
+        edges.chain(corners).chain(nodes)
+    }
+
+    /// Every physical chain the table names: of its runs and edges and the opener of every cut.
+    pub fn chain_ids(&self) -> impl Iterator<Item = &Name> {
+        let runs = self.runs.iter().map(|run| &run.chain_id);
+        let edges = self.edges.iter().map(|edge| &edge.chain_id);
+        runs.chain(edges).chain(self.cuts.iter().map(|cut| &cut[3]))
+    }
+
+    /// Every chain use the table names: of its runs and edges, both uses of every cut and of every join.
+    pub fn use_ids(&self) -> impl Iterator<Item = &Name> {
+        let runs = self.runs.iter().map(|run| &run.chain_use_id);
+        let edges = self.edges.iter().map(|edge| &edge.chain_use_id);
+        let cuts = self.cuts.iter().flat_map(|cut| &cut[1..3]);
+        let same_chain = self.same_chain_joins.iter().flat_map(|join| &join[1..3]);
+        let plan = self.plan_joins.iter().flat_map(|join| &join[1..3]);
+        runs.chain(edges).chain(cuts).chain(same_chain).chain(plan)
+    }
 }
 
 // ---- writer -----------------------------------------------------------------------------------------------------
@@ -189,7 +236,7 @@ fn opt_pair(out: &mut RowWriter, value: &Option<(String, String)>) {
     }
 }
 
-fn texts<const N: usize>(out: &mut RowWriter, rows: &[[String; N]]) {
+fn texts<const N: usize>(out: &mut RowWriter, rows: &[[Name; N]]) {
     out.count(rows.len());
     for row in rows {
         for item in row {
@@ -198,7 +245,7 @@ fn texts<const N: usize>(out: &mut RowWriter, rows: &[[String; N]]) {
     }
 }
 
-fn pairs(out: &mut RowWriter, rows: &[(String, String)]) {
+fn pairs(out: &mut RowWriter, rows: &[(Name, Name)]) {
     out.count(rows.len());
     for (first, second) in rows {
         out.str(first);
@@ -317,21 +364,19 @@ pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
     let mut out = RowWriter::default();
     out.uint(MATERIALIZE_SCHEMA);
     admission(&mut out, &value.admission);
-    out.bool(value.stations.is_some());
-    if let Some(stations) = &value.stations {
-        for article in stations.price {
-            out.uint(article);
-        }
-        out.strs(&stations.nested);
-        table(&mut out, &stations.table);
-        out.count(stations.spans.len());
-        for (region, spans) in &stations.spans {
-            out.str(region);
-            out.count(spans.len());
-            for (span, chain) in spans {
-                out.key(span);
-                out.str(chain);
-            }
+    let stations = &value.stations;
+    for article in stations.price {
+        out.uint(article);
+    }
+    out.strs(&stations.nested);
+    table(&mut out, &stations.table);
+    out.count(stations.spans.len());
+    for (region, spans) in &stations.spans {
+        out.str(region);
+        out.count(spans.len());
+        for (span, chain) in spans {
+            out.key(span);
+            out.str(chain);
         }
     }
     out.finish()
@@ -360,18 +405,15 @@ fn read_opt_pair(input: &mut RowReader<'_>) -> Read<Option<(String, String)>> {
     Ok(if input.bool()? { Some((input.str()?, input.str()?)) } else { None })
 }
 
-fn read_texts<const N: usize>(input: &mut RowReader<'_>) -> Read<Vec<[String; N]>> {
+fn read_texts<const N: usize>(input: &mut RowReader<'_>) -> Read<Vec<[Name; N]>> {
     many(input, |input| {
-        let mut row: [String; N] = std::array::from_fn(|_| String::new());
-        for item in &mut row {
-            *item = input.str()?;
-        }
-        Ok(row)
+        let row: Vec<Name> = (0..N).map(|_| input.name()).collect::<Read<_>>()?;
+        row.try_into().map_err(|_| format!("a row of {N} names"))
     })
 }
 
-fn read_pairs(input: &mut RowReader<'_>) -> Read<Vec<(String, String)>> {
-    many(input, |input| Ok((input.str()?, input.str()?)))
+fn read_pairs(input: &mut RowReader<'_>) -> Read<Vec<(Name, Name)>> {
+    many(input, |input| Ok((input.name()?, input.name()?)))
 }
 
 fn read_admission(input: &mut RowReader<'_>) -> Read<Admission> {
@@ -443,54 +485,54 @@ fn read_table(input: &mut RowReader<'_>) -> Read<StationTable> {
     let gram = [input.rat()?, input.rat()?, input.rat()?];
     let runs = many(input, |input| {
         Ok(StationRun {
-            run_id: input.str()?,
-            chain_id: input.str()?,
-            chain_use_id: input.str()?,
+            run_id: input.name()?,
+            chain_id: input.name()?,
+            chain_use_id: input.name()?,
             run_index: input.i64()?,
             origin: read_node(input)?,
             direction: read_node(input)?,
             s_origin: input.sum()?,
             inverse_length: input.sum()?,
             covector: (input.rat()?, input.rat()?),
-            physical_edge_ids: input.strs()?,
-            lineage_ids: input.strs()?,
+            physical_edge_ids: input.names()?,
+            lineage_ids: input.names()?,
         })
     })?;
     let edges = many(input, |input| {
         Ok(StationEdge {
-            region_id: input.str()?,
+            region_id: input.name()?,
             key: read_quad(input)?,
-            run_id: input.str()?,
-            chain_id: input.str()?,
-            chain_use_id: input.str()?,
-            physical_edge_id: input.str()?,
+            run_id: input.name()?,
+            chain_id: input.name()?,
+            chain_use_id: input.name()?,
+            physical_edge_id: input.name()?,
             start: read_node(input)?,
             end: read_node(input)?,
-            start_vertex_id: input.opt_str()?,
-            end_vertex_id: input.opt_str()?,
+            start_vertex_id: input.opt_name()?,
+            end_vertex_id: input.opt_name()?,
             along_chain_use: input.bool()?,
         })
     })?;
     let corners = many(input, |input| {
-        let key = (input.str()?, read_node(input)?);
+        let key = (input.name()?, read_node(input)?);
         let items = many(input, |input| {
             Ok(StationCorner {
-                region_id: input.str()?,
+                region_id: input.name()?,
                 node: read_node(input)?,
-                vertex_id: input.opt_str()?,
+                vertex_id: input.opt_name()?,
                 incoming: read_quad(input)?,
                 outgoing: read_quad(input)?,
             })
         })?;
         Ok((key, items))
     })?;
-    let node_vertex_ids = many(input, |input| Ok(((input.str()?, read_node(input)?), input.opt_str()?)))?;
-    let unnamed_chain_ids = input.strs()?;
-    let restart_chain_ids = input.strs()?;
-    let counters = many(input, |input| Ok((input.str()?, input.i64()?)))?;
+    let node_vertex_ids = many(input, |input| Ok(((input.name()?, read_node(input)?), input.opt_name()?)))?;
+    let unnamed_chain_ids = input.names()?;
+    let restart_chain_ids = input.names()?;
+    let counters = many(input, |input| Ok((input.name()?, input.i64()?)))?;
     let skips = read_pairs(input)?;
     let flow_of_run = read_pairs(input)?;
-    let joins = many(input, |input| Ok(((input.str()?, input.str()?), input.sum()?)))?;
+    let joins = many(input, |input| Ok(((input.name()?, input.name()?), input.sum()?)))?;
     let frame_of_run = read_pairs(input)?;
     Ok(StationTable {
         scale,
@@ -509,20 +551,90 @@ fn read_table(input: &mut RowReader<'_>) -> Read<StationTable> {
         cuts: read_texts(input)?,
         same_chain_joins: read_texts(input)?,
         plan_joins: read_texts(input)?,
-        fold_miters: input.strs()?,
-        density_zero_miters: input.strs()?,
+        fold_miters: input.names()?,
+        density_zero_miters: input.names()?,
     })
 }
 
-/// The references inside the table: every run id is unique, and every edge, join, flow and frame names a run of the table; the dict keys
-/// are unique as the dicts they come from.
-fn check_table(table: &StationTable) -> Read<()> {
-    let mut runs = HashSet::with_capacity(table.runs.len());
-    for run in &table.runs {
-        if !runs.insert(run.run_id.as_str()) {
-            return Err(format!("stations: the run {:.80} twice", run.run_id));
+/// Every key of `keys` once (`what` names the dict in the refusal).
+fn unique<K: std::hash::Hash + Eq + std::fmt::Debug>(keys: impl Iterator<Item = K>, what: &str) -> Read<()> {
+    let mut seen = HashSet::new();
+    for key in keys {
+        if let Some(twice) = seen.replace(key) {
+            return Err(format!("stations: the {what} key {:.120} twice", format!("{twice:?}")));
         }
     }
+    Ok(())
+}
+
+/// Strictly increasing (a sorted set).
+fn sorted_set(items: &[Name], what: &str) -> Read<()> {
+    match items.windows(2).find(|pair| pair[0] >= pair[1]) {
+        Some(pair) => Err(format!("stations: the {what} are not a sorted set at {:.80}", pair[1])),
+        None => Ok(()),
+    }
+}
+
+fn ends(node: &Node, other: &Node) -> [i64; 4] {
+    [node.0, node.1, other.0, other.1]
+}
+
+/// `G * direction` (`gram` is `(g00, g01, g11)`).
+fn covector_of(gram: &[Rat; 3], direction: &Node) -> (Rat, Rat) {
+    let (x, y) = (Rat::from_i64(direction.0), Rat::from_i64(direction.1));
+    (gram[0].mul(&x).add(&gram[1].mul(&y)), gram[1].mul(&x).add(&gram[2].mul(&y)))
+}
+
+/// The runs: unique ids, the redundant covector and inverse length agree with the direction (`covector = G d`; the inverse length is zero
+/// exactly when the direction is, as the reference sets it for an edge of zero length).
+fn check_runs(table: &StationTable) -> Read<HashSet<&str>> {
+    let mut runs = HashSet::with_capacity(table.runs.len());
+    for run in &table.runs {
+        if !runs.insert(&*run.run_id) {
+            return Err(format!("stations: the run {:.80} twice", run.run_id));
+        }
+        if run.covector != covector_of(&table.gram, &run.direction) {
+            return Err(format!("stations: the covector of the run {:.80} is not the gram times its direction", run.run_id));
+        }
+        if (run.direction == (0, 0)) != run.inverse_length.is_zero() {
+            return Err(format!("stations: the inverse length of the run {:.80} does not match its direction {:?}", run.run_id, run.direction));
+        }
+    }
+    Ok(runs)
+}
+
+/// The edges and corners: an edge's key is its two ends, a corner sits under its own `(region, node)` between a loop edge that ends at the
+/// node and one that starts there.
+fn check_loops(table: &StationTable) -> Read<()> {
+    for edge in &table.edges {
+        if edge.key != ends(&edge.start, &edge.end) {
+            return Err(format!("stations: the edge {:?} of {:.80} runs from {:?} to {:?}", edge.key, edge.region_id, edge.start, edge.end));
+        }
+    }
+    for ((region, at), corners) in &table.corners {
+        for corner in corners {
+            if corner.region_id != *region || corner.node != *at {
+                return Err(format!("stations: a corner of ({:.80}, {:?}) under the key ({:.80}, {at:?})", corner.region_id, corner.node, region));
+            }
+            if corner.incoming[2..] != [at.0, at.1] || corner.outgoing[..2] != [at.0, at.1] {
+                return Err(format!("stations: the corner ({region:.80}, {at:?}) is not between {:?} and {:?}", corner.incoming, corner.outgoing));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The references inside the table: every run id is unique, every edge, join, flow and frame names a run of the table, the dict keys are
+/// unique as the dicts they come from, the redundant fields agree, and the gram is positive definite.
+fn check_table(table: &StationTable) -> Read<()> {
+    if table.scale <= 0 {
+        return Err(format!("stations: the scale {} is not positive", table.scale));
+    }
+    let [g00, g01, g11] = &table.gram;
+    if g00.signum() <= 0 || g00.mul(g11).sub(&g01.mul(g01)).signum() <= 0 {
+        return Err("stations: the gram is not positive definite".to_owned());
+    }
+    let runs = check_runs(table)?;
     let known = |run: &str, what: &str| -> Read<()> {
         if runs.contains(run) {
             Ok(())
@@ -530,12 +642,8 @@ fn check_table(table: &StationTable) -> Read<()> {
             Err(format!("stations: {what} names the run {run:.80}, which the table does not hold"))
         }
     };
-    let mut edge_keys = HashSet::with_capacity(table.edges.len());
     for edge in &table.edges {
         known(&edge.run_id, "an edge")?;
-        if !edge_keys.insert((edge.region_id.as_str(), edge.key)) {
-            return Err(format!("stations: the edge {:?} of {:.80} twice", edge.key, edge.region_id));
-        }
     }
     for ((first, second), _) in &table.joins {
         known(first, "a join")?;
@@ -547,34 +655,44 @@ fn check_table(table: &StationTable) -> Read<()> {
     for (run, _) in &table.frame_of_run {
         known(run, "a frame")?;
     }
-    let unique = |keys: &mut dyn Iterator<Item = (&str, Node)>, what: &str| -> Read<()> {
-        let mut seen = HashSet::new();
-        for key in keys {
-            if !seen.insert(key) {
-                return Err(format!("stations: the {what} key ({:.80}, {:?}) twice", key.0, key.1));
-            }
+    unique(table.edges.iter().map(|edge| (&*edge.region_id, edge.key)), "edge")?;
+    unique(table.corners.iter().map(|((region, at), _)| (&**region, *at)), "corner")?;
+    unique(table.node_vertex_ids.iter().map(|((region, at), _)| (&**region, *at)), "node")?;
+    unique(table.counters.iter().map(|(name, _)| &**name), "counter")?;
+    unique(table.flow_of_run.iter().map(|(run, _)| &**run), "flow")?;
+    unique(table.joins.iter().map(|((first, second), _)| (&**first, &**second)), "join")?;
+    unique(table.frame_of_run.iter().map(|(run, _)| &**run), "frame")?;
+    sorted_set(&table.unnamed_chain_ids, "unnamed chains")?;
+    sorted_set(&table.restart_chain_ids, "restarted chains")?;
+    check_loops(table)?;
+    for cut in &table.cuts {
+        if cut[0].strip_prefix(FLOW_KEY_PREFIX) != Some(&*cut[2]) {
+            return Err(format!("stations: the cut of the flow {:.80} is not opened by {:.80}", cut[0], cut[2]));
         }
-        Ok(())
-    };
-    unique(&mut table.corners.iter().map(|((region, at), _)| (region.as_str(), *at)), "corner")?;
-    unique(&mut table.node_vertex_ids.iter().map(|((region, at), _)| (region.as_str(), *at)), "node")?;
-    if table.scale <= 0 {
-        return Err(format!("stations: the scale {} is not positive", table.scale));
+    }
+    if let Some(join) = table.same_chain_joins.iter().find(|join| !SAME_CHAIN_JOIN_KINDS.contains(&&*join[3])) {
+        return Err(format!("stations: a same-chain join of the kind {:.40}", join[3]));
     }
     Ok(())
 }
 
-/// The price fits a `u64`, the table holds ([`check_table`]), and the span map names every region once.
+/// The price fits a `u64`, its nested values are named once each, the table holds ([`check_table`]), and the span map names every region
+/// once and every span of a region once.
 fn check_stations(stations: &Stations) -> Read<()> {
     if stations.price.iter().try_fold(0u64, |sum, item| sum.checked_add(*item)).is_none() {
         return Err("stations: the price does not fit a u64".to_owned());
     }
+    if stations.nested.iter().any(|name| name.is_empty() || name == "stations") {
+        return Err("stations: a nested priced value without a name or named as the table".to_owned());
+    }
+    unique(stations.nested.iter(), "nested priced value")?;
     check_table(&stations.table)?;
     let mut regions = HashSet::with_capacity(stations.spans.len());
-    for (region, _) in &stations.spans {
-        if !regions.insert(region.as_str()) {
+    for (region, spans) in &stations.spans {
+        if !regions.insert(&**region) {
             return Err(format!("stations: the span map of {region:.80} twice"));
         }
+        unique(spans.iter().map(|(span, _)| *span), "span")?;
     }
     Ok(())
 }
@@ -583,7 +701,7 @@ fn check_stations(stations: &Stations) -> Read<()> {
 /// its reader would refuse.
 pub(crate) fn check(facts: &MaterializeFacts) -> Read<()> {
     check_admission(&facts.admission)?;
-    facts.stations.as_ref().map_or(Ok(()), check_stations)
+    check_stations(&facts.stations)
 }
 
 pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
@@ -593,20 +711,15 @@ pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
         return Err(format!("schema {schema}, this reader knows {MATERIALIZE_SCHEMA}"));
     }
     let admission = read_admission(&mut input)?;
-    let stations = if input.bool()? {
-        let mut price = [0u64; 6];
-        for article in &mut price {
-            *article = input.uint()?;
-        }
-        let nested = input.strs()?;
-        let table = read_table(&mut input)?;
-        let spans = many(&mut input, |input| Ok((input.str()?, many(input, |input| Ok((input.key()?, input.str()?)))?)))?;
-        Some(Stations { price, nested, table, spans })
-    } else {
-        None
-    };
+    let mut price = [0u64; 6];
+    for article in &mut price {
+        *article = input.uint()?;
+    }
+    let nested = input.strs()?;
+    let table = read_table(&mut input)?;
+    let spans = many(&mut input, |input| Ok((input.name()?, many(input, |input| Ok((input.quad_key()?, input.name()?)))?)))?;
     input.finish()?;
-    let facts = MaterializeFacts { admission, stations };
+    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans } };
     check(&facts)?;
     Ok(facts)
 }

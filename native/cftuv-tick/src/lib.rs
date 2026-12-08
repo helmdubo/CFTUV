@@ -20,7 +20,7 @@ pub mod straight_uv;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};
-pub use domain::{COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE, EXACT_WORK_BUDGET_EXHAUSTED};
+pub use domain::{COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE, STATIONS_PRICE_UNPAID};
 pub use domain::{tick_domain, DomainMemo, PreparedDomain, TickPolicy};
 
 /// What a core stage (`view`, `checks`, `buffers`) answers: the value, or the text of why the oracle must answer instead. A tick turns the text

@@ -42,6 +42,9 @@ from cftuv import envelope_tick_domain as shim  # noqa: E402
 FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
 NOT_PORTED = "UNSUPPORTED:NOT_PORTED:MATERIALIZE"
 LAWS = ("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1")
+#: The product's near-planar lift law (`HOST_NEAR_PLANAR_LIFT_POLICY`), and the laws in the order the extension's entries take them.
+LIFT = "SOURCE_FACES_CLIPPED_V1"
+ENTRY_LAWS = (*LAWS, LIFT)
 
 
 class _Profile:
@@ -68,8 +71,9 @@ class _Handle:
         self.calls = 0
         self.batched = 0
 
-    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset):
+    def tick(self, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset):
         self.calls += 1
+        self.lift_law = lift_law
         if self.declined:
             return None, self.declined
         data, reason = self.answer
@@ -95,7 +99,7 @@ class _Module:
     """The extension: opens a handle per wire, and ticks a frame as the real batch does (the single tick of each entry, in order; a wire is opened
     in the batch and its handle comes back while the domain is the tick's; an entry after the cancel flag answers `RUN:CANCELLED`)."""
 
-    TICK_DOMAIN_SCHEMA = 1
+    TICK_DOMAIN_SCHEMA = shim.TICK_DOMAIN_SCHEMA
     TICK_BATCH_SCHEMA = 2
     TickCancelV1 = _Flag
 
@@ -119,10 +123,12 @@ class _Module:
         self.opened.append(("single", wire))
         return self._handle_of(wire)
 
-    def tick_policy_decline_v1(self, uv_policy_id, topology_law, decal_offset):
-        return "" if uv_policy_id == LAWS[0] else f"UNSUPPORTED:{uv_policy_id}"
+    def tick_policy_decline_v1(self, uv_policy_id, topology_law, lift_law, decal_offset):
+        if uv_policy_id != LAWS[0]:
+            return f"UNSUPPORTED:{uv_policy_id}"
+        return "" if lift_law == LIFT else f"UNSUPPORTED:LIFT_LAW:{lift_law}"
 
-    def tick_batch_v1(self, entries, alpha_text, uv_policy_id, topology_law, decal_offset, threads, cancel):
+    def tick_batch_v1(self, entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset, threads, cancel):
         self.calls.append((list(entries), alpha_text, threads))
         if self.raises is not None:
             raise self.raises
@@ -139,7 +145,7 @@ class _Module:
                 self.opened.append(("batch", entry))
             handle.batched += 1
             handle.calls -= 1  # a batch tick is not a single tick
-            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, decal_offset)
+            data, reason = handle.tick(alpha_text, uv_policy_id, topology_law, lift_law, decal_offset)
             kept = handle.declined if data is None else ""
             answers.append((handle if isinstance(entry, bytes) and not kept else None, data, reason, kept))
         return answers
@@ -357,6 +363,29 @@ def test_a_policy_the_tick_does_not_port_opens_nothing_and_keeps_nothing(monkeyp
     side = shim.DomainTickV1(b"w1")
     assert side.tick(1, "d1", "0.25", uv_policy_id="UV_ANOTHER_LAW_V1", topology_law=LAWS[1]) == (None, "UNSUPPORTED:UV_ANOTHER_LAW_V1")
     assert side.handle is None and side.declined == "" and module.opened == [("batch", b"w1"), ("batch", b"w2")]
+
+
+def test_the_run_passes_the_product_lift_law_and_another_is_declined_before_any_open(monkeypatch):
+    """LIFT_LAW_IN_TICK_POLICY_V1 (M2): the shim passes the lift law the worker's reference reads (`envelope_production_task.
+    HOST_NEAR_PLANAR_LIFT_POLICY`, at the call); another law is the run's decline by name before any handle opens, never kept."""
+
+    from cftuv import envelope_production_export as export
+    from cftuv import envelope_production_task as task
+    from cftuv.surface_ir import HostNearPlanarLiftPolicy
+
+    assert shim.lift_law() == LIFT == task.HOST_NEAR_PLANAR_LIFT_POLICY.value
+    handles, ready = _domains()
+    module = _Module(handles)
+    run = _frame(monkeypatch, module)
+    done, _ = export._dispatch(run, ready, [], None)
+    assert done["d1"].detail == "native" and handles[b"w1"].lift_law == LIFT
+    other = next(item for item in HostNearPlanarLiftPolicy if item.value != LIFT)
+    monkeypatch.setattr(task, "HOST_NEAR_PLANAR_LIFT_POLICY", other)
+    assert shim.lift_law() == other.value
+    assert shim.policy_decline(*LAWS, "") == f"UNSUPPORTED:LIFT_LAW:{other.value}"
+    side = shim.DomainTickV1(b"w3")
+    assert side.tick(1, "d3", "0.25", uv_policy_id=LAWS[0], topology_law=LAWS[1]) == (None, f"UNSUPPORTED:LIFT_LAW:{other.value}")
+    assert side.handle is None and side.declined == "" and ("single", b"w3") not in module.opened
 
 
 def test_a_cancelled_run_stops_the_entries_not_started_touches_nothing_of_them_and_raises(monkeypatch):
@@ -599,7 +628,7 @@ def test_a_real_frame_answers_the_same_at_one_and_many_threads_from_a_wire_and_a
 
     def drag(threads, entries=None):
         entries = entries or [native.tick_domain_open_v1(wire) for wire in wires]
-        return [_plain(native.tick_batch_v1(entries, alpha, *LAWS, offset, threads)) for alpha, offset in frames]
+        return [_plain(native.tick_batch_v1(entries, alpha, *ENTRY_LAWS, offset, threads)) for alpha, offset in frames]
 
     serial = drag(1)
     assert drag(4) == serial and drag(12) == serial
@@ -608,18 +637,18 @@ def test_a_real_frame_answers_the_same_at_one_and_many_threads_from_a_wire_and_a
     for alpha, offset in frames:
         row = []
         for handle in handles:
-            data, reason = handle.tick(alpha, *LAWS, offset)
+            data, reason = handle.tick(alpha, *ENTRY_LAWS, offset)
             row.append((data, reason, handle.declined if data is None else ""))
         single.append(row)
     assert serial == single
     assert serial[0][-1][1].startswith("INPUT:PREPARED_WIRE_") and serial[0][-1][2] == serial[0][-1][1]
     # L1 + M4: the wires opened by the batch answer as opened handles; a handle comes back only while the domain is the tick's
-    from_wires = native.tick_batch_v1(list(wires), "0.25", *LAWS, "", 4)
+    from_wires = native.tick_batch_v1(list(wires), "0.25", *ENTRY_LAWS, "", 4)
     assert _plain(from_wires) == serial[0] and all((opened is None) == bool(kept) for opened, _data, _reason, kept in from_wires)
     with pytest.raises(ValueError):
-        native.tick_batch_v1(handles, "0.25", *LAWS, "", 0)
+        native.tick_batch_v1(handles, "0.25", *ENTRY_LAWS, "", 0)
     with pytest.raises(TypeError):
-        native.tick_batch_v1([object()], "0.25", *LAWS, "", 1)
+        native.tick_batch_v1([object()], "0.25", *ENTRY_LAWS, "", 1)
 
 
 def test_a_real_cancel_flag_stops_the_batch_and_touches_no_handle():
@@ -632,13 +661,15 @@ def test_a_real_cancel_flag_stops_the_batch_and_touches_no_handle():
     order.set()
     assert flag.is_set()
     handles = [native.tick_domain_open_v1(_wire()) for _ in range(3)]
-    answers = native.tick_batch_v1([*handles, _wire()], "0.25", *LAWS, "", 4, flag)
+    answers = native.tick_batch_v1([*handles, _wire()], "0.25", *ENTRY_LAWS, "", 4, flag)
     assert answers == [(None, None, "RUN:CANCELLED", "")] * 4
     assert all(handle.stats() == (0, 0, 0) and handle.declined == "" for handle in handles)
-    assert native.tick_policy_decline_v1("UV_ANOTHER_LAW_V1", LAWS[1]) == "UNSUPPORTED:UV_ANOTHER_LAW_V1"
-    assert native.tick_policy_decline_v1(*LAWS) == ""
+    assert native.tick_policy_decline_v1("UV_ANOTHER_LAW_V1", LAWS[1], LIFT) == "UNSUPPORTED:UV_ANOTHER_LAW_V1"
+    assert native.tick_policy_decline_v1(*LAWS, "CERTIFIED_PLANE_V1") == "UNSUPPORTED:LIFT_LAW:CERTIFIED_PLANE_V1"
+    assert native.tick_policy_decline_v1("UV_ANOTHER_LAW_V1", LAWS[1], "CERTIFIED_PLANE_V1") == "UNSUPPORTED:UV_ANOTHER_LAW_V1"
+    assert native.tick_policy_decline_v1(*ENTRY_LAWS) == ""
     with pytest.raises(TypeError):  # UNIFORM_UV_CUT_V1: the run has no UV context any more
-        native.tick_policy_decline_v1(*LAWS, "", True)
+        native.tick_policy_decline_v1(*ENTRY_LAWS, "", True)
 
 
 def test_a_real_batch_that_raises_after_ticking_leaves_the_host_consistent(monkeypatch):

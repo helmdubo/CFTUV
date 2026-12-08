@@ -57,7 +57,7 @@ class _Handle:
         self.declined = ""
         self.calls = 0
 
-    def tick(self, alpha_text, uv_policy_id, topology_law, decal_offset):
+    def tick(self, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset):
         self.calls += 1
         if self.declined:
             return None, self.declined
@@ -318,7 +318,7 @@ def _native():
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
     if getattr(native, "TICK_DOMAIN_SCHEMA", 0) != shim.TICK_DOMAIN_SCHEMA:
-        pytest.skip("requires the native domain tick (TICK_DOMAIN_SCHEMA 1)")
+        pytest.skip(f"requires the native domain tick (TICK_DOMAIN_SCHEMA {shim.TICK_DOMAIN_SCHEMA})")
     return native
 
 
@@ -384,7 +384,7 @@ def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_
         tokens.append(_token(result))
     assert holder.declined == NOT_PORTED and holder.handle is None and holder.wire is None  # M4: the kept decline released the handle and the wire
     probe = native.tick_domain_open_v1(wire_of(prepared))
-    assert probe.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "") == (None, NOT_PORTED)
+    assert probe.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", shim.lift_law(), "") == (None, NOT_PORTED)
     assert probe.stats() == (1, 1, 0)  # one tick reached Rust, the program replayed once, no native answer yet
     assert tokens[0] == tokens[-1] and tokens[0] is not None
     assert isinstance(native.tick_domain_open_v1(b"not a wire").declined, str)
@@ -613,6 +613,22 @@ def test_a_wire_without_the_materialize_section_is_declined_by_its_schema():
     rows = prepared_rows(prepared)[:7] + (None,)
     older = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
     assert native.tick_domain_open_v1(older).declined.startswith("INPUT:PREPARED_WIRE_SCHEMA: ")
+
+
+def test_a_materialize_section_without_its_station_table_is_not_written():
+    """MATERIALIZE schema 2 (M4): every section carries the station table; facts without it are the encoder's named refusal, so the worker
+    writes no wire (`PREPARED_WIRE_*`) and an admitted domain never meets a wire without its table."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, admission_row, prepared_rows
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None),)
+    with pytest.raises(ValueError, match="PREPARED_WIRE_ENCODE_REFUSED: stations: the MATERIALIZE facts carry no station table"):
+        native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
 
 
 def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():
