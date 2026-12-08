@@ -29,6 +29,8 @@ on:
       - "kernel/src/**"
       - "pytest.ini"
       - "AGENTS.md"
+      - "DECISIONS.md"
+      - ".gitattributes"
       - ".github/workflows/host-suite.yml"
   pull_request:
     paths:
@@ -38,6 +40,8 @@ on:
       - "kernel/src/**"
       - "pytest.ini"
       - "AGENTS.md"
+      - "DECISIONS.md"
+      - ".gitattributes"
       - ".github/workflows/host-suite.yml"
 
 # TEST_TIERS_V1: CI runs the STRICT test tier (kernel/tests/conftest.py); pinned here, not left to `CI` alone (tests/test_architecture.py).
