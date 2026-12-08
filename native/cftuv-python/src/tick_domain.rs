@@ -20,9 +20,9 @@ use pyo3::types::{PyBytes, PyDict};
 /// The version of this entry (`tick_domain_open_v1`, `TickDomain.tick`); the host shim checks it.
 pub const TICK_DOMAIN_SCHEMA: u32 = 1;
 /// The name of a panic of the tick: an `INTERNAL` decline of the domain, kept.
-const PANIC: &str = "TICK_DOMAIN_PANIC";
+pub(crate) const PANIC: &str = "TICK_DOMAIN_PANIC";
 
-fn panic_text(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
     let text = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned());
     text.unwrap_or_else(|| "a panic without a message".to_owned()).chars().take(200).collect()
 }
@@ -44,7 +44,7 @@ const POISONED: &str = "INTERNAL:the tick state was poisoned by a panic";
 
 type FaceRow = (Vec<i64>, String, Option<String>, String, Vec<(String, String)>);
 type RegionRow = (String, String, String, String, String, Vec<FaceRow>);
-type CoverageRows = (String, String, Vec<RegionRow>);
+pub(crate) type CoverageRows = (String, String, Vec<RegionRow>);
 
 fn state_declined(declined: &Option<String>) -> String {
     declined.clone().unwrap_or_else(|| "INTERNAL:an open handle without its prepared domain".to_owned())
@@ -82,12 +82,7 @@ fn coverage_rows(prepared: &PreparedDomain, coverage: &cftuv_tick::coverage::Dom
 /// declined from the start (`TickDomain.declined`), not an exception.
 #[pyfunction]
 pub fn tick_domain_open_v1(py: Python<'_>, wire: &[u8]) -> TickDomain {
-    let opened = py.detach(|| PreparedDomain::from_wire(wire));
-    let (prepared, declined) = match opened {
-        Ok(prepared) => (Some(prepared), None),
-        Err(decline) => (None, Some(decline.reason())),
-    };
-    TickDomain { state: Mutex::new(State { prepared, memo: DomainMemo::new(), declined, native: 0 }) }
+    py.detach(|| TickDomain::open_detached(wire))
 }
 
 /// The names the tick reads off the wire as the kernel's enums spell them (the host test compares them with the Python enums).
@@ -127,19 +122,7 @@ impl TickDomain {
     /// ((x, y), ...))`; every exact sum is `cftuv_tick::coverage::sum_text`.
     #[allow(clippy::type_complexity)]
     fn coverage_v1(&self, py: Python<'_>, alpha_text: &str) -> (Option<CoverageRows>, String) {
-        let answer = py.detach(|| {
-            let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
-            let State { prepared, memo, declined, .. } = &mut *state;
-            if let Some(reason) = declined.as_ref() {
-                return Err(reason.clone());
-            }
-            let Some(prepared) = prepared.as_ref() else {
-                return Err(state_declined(declined));
-            };
-            let alpha = cftuv_tick::domain::alpha_of(alpha_text).map_err(|decline| decline.reason())?;
-            let coverage = memo.coverage_at(prepared, &alpha).map_err(|decline| decline.reason())?;
-            Ok(coverage_rows(prepared, &coverage))
-        });
+        let answer = py.detach(|| self.coverage_detached(alpha_text));
         match answer {
             Ok(rows) => (Some(rows), String::new()),
             Err(reason) => (None, reason),
@@ -163,42 +146,75 @@ impl TickDomain {
             decal_offset: decal_offset.to_owned(),
             uv_context,
         };
-        let answer = py.detach(|| {
-            let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
-            if let Some(reason) = &state.declined {
-                return Err(reason.clone());
-            }
-            if let Some(decline) = policy.unsupported() {
-                return Err(decline.reason());
-            }
-            let State { prepared, memo, declined, native } = &mut *state;
-            let Some(prepared) = prepared.as_ref() else {
-                return Err("INTERNAL:an open handle without its prepared domain".to_owned());
-            };
-            // a panic of the port is a named, kept decline of the domain (TICK_DOMAIN_PANIC), never an abort of the run; the memo it may
-            // have left half-written is never read again, the decline keeps the domain on the reference
-            let ticked = catch_unwind(AssertUnwindSafe(|| tick_domain(prepared, memo, alpha_text, &policy)));
-            let bytes = match ticked {
-                Ok(answer) => answer.and_then(|buffers| buffers.to_bytes().map_err(Decline::Internal)),
-                Err(panic) => Err(Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref())))),
-            };
-            match bytes {
-                Ok(bytes) => {
-                    *native += 1;
-                    Ok(bytes)
-                }
-                Err(decline) => {
-                    let reason = decline.reason();
-                    if decline.sticky() {
-                        *declined = Some(reason.clone());
-                    }
-                    Err(reason)
-                }
-            }
-        });
+        let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {
             Ok(bytes) => (Some(PyBytes::new(py, &bytes)), String::new()),
             Err(reason) => (None, reason),
+        }
+    }
+}
+
+/// The bodies of `tick` and `coverage_v1` without the GIL: the single call runs them under its own `py.detach`, the batch of a frame
+/// (`tick_batch.rs`, TICK_BATCH_THREADS_V1) on its pool, so the two forms keep ONE set of stickiness rules.
+impl TickDomain {
+    pub(crate) fn open_detached(wire: &[u8]) -> TickDomain {
+        let (prepared, declined) = match PreparedDomain::from_wire(wire) {
+            Ok(prepared) => (Some(prepared), None),
+            Err(decline) => (None, Some(decline.reason())),
+        };
+        TickDomain { state: Mutex::new(State { prepared, memo: DomainMemo::new(), declined, native: 0 }) }
+    }
+
+    /// The kept decline as the `declined` getter answers it (empty while the domain is the tick's).
+    pub(crate) fn kept_decline(&self) -> String {
+        self.declined()
+    }
+
+    pub(crate) fn coverage_detached(&self, alpha_text: &str) -> Result<CoverageRows, String> {
+        let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
+        let State { prepared, memo, declined, .. } = &mut *state;
+        if let Some(reason) = declined.as_ref() {
+            return Err(reason.clone());
+        }
+        let Some(prepared) = prepared.as_ref() else {
+            return Err(state_declined(declined));
+        };
+        let alpha = cftuv_tick::domain::alpha_of(alpha_text).map_err(|decline| decline.reason())?;
+        let coverage = memo.coverage_at(prepared, &alpha).map_err(|decline| decline.reason())?;
+        Ok(coverage_rows(prepared, &coverage))
+    }
+
+    pub(crate) fn tick_detached(&self, alpha_text: &str, policy: &TickPolicy) -> Result<Vec<u8>, String> {
+        let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
+        if let Some(reason) = &state.declined {
+            return Err(reason.clone());
+        }
+        if let Some(decline) = policy.unsupported() {
+            return Err(decline.reason());
+        }
+        let State { prepared, memo, declined, native } = &mut *state;
+        let Some(prepared) = prepared.as_ref() else {
+            return Err("INTERNAL:an open handle without its prepared domain".to_owned());
+        };
+        // a panic of the port is a named, kept decline of the domain (TICK_DOMAIN_PANIC), never an abort of the run; the memo it may
+        // have left half-written is never read again, the decline keeps the domain on the reference
+        let ticked = catch_unwind(AssertUnwindSafe(|| tick_domain(prepared, memo, alpha_text, policy)));
+        let bytes = match ticked {
+            Ok(answer) => answer.and_then(|buffers| buffers.to_bytes().map_err(Decline::Internal)),
+            Err(panic) => Err(Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref())))),
+        };
+        match bytes {
+            Ok(bytes) => {
+                *native += 1;
+                Ok(bytes)
+            }
+            Err(decline) => {
+                let reason = decline.reason();
+                if decline.sticky() {
+                    *declined = Some(reason.clone());
+                }
+                Err(reason)
+            }
         }
     }
 }

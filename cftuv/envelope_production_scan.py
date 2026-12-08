@@ -140,6 +140,8 @@ class _RunInputsV1:
     uv_context: object | None = field(default=None, kw_only=True)
     #: CHORD_BUDGET_FROM_OFFSET_V1: текст смещения декали (`decal_offset_text`; пусто - опорное). Входит в ключ и слот результата, не в ключ подготовки и содержимого.
     decal_offset: str = field(default="", kw_only=True)
+    #: TICK_BATCH_THREADS_V1: `{домен: (подготовка, lean-результат тика | None - эталон)}` - решения пакетного тика кадра (`tick_frame`); `parent_tick` берёт их, не тикая второй раз.
+    tick_frame: dict = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self)
