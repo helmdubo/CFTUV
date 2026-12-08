@@ -17,9 +17,10 @@ other's, and every difference is classified:
                        is not EQUIVALENT). The provenance the record covers is the view's `semantic_location_ref` of every vertex with its positions and
                        loop UVs, not every provenance field of the geometry batch.
   REPRESENTATION_ONLY  the product is the same: vertex / face order, corner rotation, ids (owner labels by a consistent bijection; the kernel node labels of a
-                       view, `location:node:N`, by a bijection of the same positions and UVs), the representation of one exact value (int, Fraction,
-                       binary64 of the same rational; 0.1 and 1/10 are two values), diagnostic text, service counters,
-                       the triangulation inside a region.
+                       view, `location:node:N`, by a bijection of the same positions and UVs - ONLY when the caller says a side was carried to another
+                       revision, `node_bijection` / `--node-bijection`, NODE_LABEL_BIJECTION_GATED_V1; by default a renumbered node is a GEOMETRY_ERROR, the
+                       kernel's ordering nondeterminism stays visible), the representation of one exact value (int, Fraction, binary64 of the same rational;
+                       0.1 and 1/10 are two values), diagnostic text, service counters, the triangulation inside a region.
 
 HOW. Numbers are compared exactly (`Fraction`). A face is its corners `(x, y, z, u, v)`; a REGION is a UV-continuous set of faces of one domain and one
 owner (faces sharing an edge by vertex index with the same UV on both loops). Its boundary is the signed 1-chain of its directed corner edges in R^5,
@@ -169,6 +170,8 @@ class Finding:
 class Report:
     findings: list = field(default_factory=list)
     compared: Counter = field(default_factory=Counter)
+    #: The places (`where`, one per domain view) whose kernel node labels were matched by a bijection (`node_bijection`): counted in the verdict line.
+    renumbered: set = field(default_factory=set)
 
     def add(self, kind: str, where: str, what: str) -> None:
         self.findings.append(Finding(kind, where, what))
@@ -193,8 +196,16 @@ class Report:
             return NOT_VERIFIABLE
         return "EQUIVALENT" if self.findings else "EQUAL"
 
+    def line(self) -> str:
+        """The verdict line: the verdict, the findings by class and the domains whose node labels were matched by a bijection."""
+
+        return f"SEMANTIC_{self.verdict} {self.counts} renumbered_domains={len(self.renumbered)} compared={dict(self.compared)}"
+
     def as_record(self) -> dict:
-        return {"contract": CONTRACT, "verdict": self.verdict, "counts": self.counts, "compared": dict(self.compared), "findings": [item.line() for item in self.findings]}
+        return {
+            "contract": CONTRACT, "verdict": self.verdict, "counts": self.counts, "renumbered_domains": len(self.renumbered), "compared": dict(self.compared),
+            "findings": [item.line() for item in self.findings],
+        }
 
 
 # --------------------------------------------------------------------------
@@ -640,14 +651,15 @@ def _compare_regions(first: Surface, second: Surface, where: str, report: Report
         images[(domain, value)].add(owner)
     merged = {key: sorted(found, key=str) for key, found in images.items() if len(found) > 1}
     if merged:
-        report.add(GEOMETRY_ERROR, where, f"owners of A merged into one owner of B: {dict(list(merged.items())[:6])}")
+        report.add(GEOMETRY_ERROR, where, f"owners of A merged into one owner of B, {len(merged)} in all: {dict(list(merged.items())[:6])}")
     relabelled = {key: value for key, value in owners.items() if key[1] != value}
     if relabelled and not merged:
-        report.add(REPRESENTATION_ONLY, where, f"owner labels relabelled by a bijection: {dict(list(relabelled.items())[:6])}")
+        report.add(REPRESENTATION_ONLY, where, f"owner labels relabelled by a bijection, {len(relabelled)} pairs in all: {dict(list(relabelled.items())[:6])}")
 
 
-def compare_surfaces(first: Surface, second: Surface, where: str, report: Report) -> None:
-    """Every product difference between two surfaces of one domain (a view) or of the whole mesh, classified into `report`."""
+def compare_surfaces(first: Surface, second: Surface, where: str, report: Report, node_bijection: bool = False) -> None:
+    """Every product difference between two surfaces of one domain (a view) or of the whole mesh, classified into `report`. `node_bijection`: a side was
+    carried to another revision (the content store), its kernel node labels may be one bijection of the other's (NODE_LABEL_BIJECTION_GATED_V1)."""
 
     report.compared["surfaces"] += 1
     first, second = on_common_scale(first, second)
@@ -670,9 +682,10 @@ def compare_surfaces(first: Surface, second: Surface, where: str, report: Report
         refs_a, refs_b = _provenance(first), _provenance(second)
         report.compared["semantic vertices"] += len(refs_a)
         differing = sorted(ref for ref in set(refs_a) | set(refs_b) if refs_a.get(ref) != refs_b.get(ref))
-        renumbered = _renumbered_nodes(differing, refs_a, refs_b)
+        renumbered = _renumbered_nodes(differing, refs_a, refs_b) if node_bijection else {}
         if renumbered:
-            report.add(REPRESENTATION_ONLY, where, f"kernel node labels renumbered by a bijection (the same positions and UVs): {dict(list(renumbered.items())[:6])}")
+            report.renumbered.add(where)
+            report.add(REPRESENTATION_ONLY, where, f"kernel node labels renumbered by a bijection (the same positions and UVs), {len(renumbered)} pairs in all: {dict(list(renumbered.items())[:6])}")
         for ref in differing:
             if ref in renumbered or ref in renumbered.values():
                 continue
@@ -683,7 +696,8 @@ def compare_surfaces(first: Surface, second: Surface, where: str, report: Report
 
 #: A kernel node label of a view (`location:node:N`): the kernel numbers the nodes of a domain by their sorted names, and the names are hashes of the host
 #: identities, that is of the source revision. A result computed at one revision and relabelled to another (the content store) keeps the numbers of its
-#: first computation; a host identity (`host-vertex:...`, a corner) is never renumbered and is compared by name.
+#: first computation; a host identity (`host-vertex:...`, a corner) is never renumbered and is compared by name. Where nothing was carried (native against
+#: the reference, one revision) a renumbering is the kernel's ordering nondeterminism: the bijection applies only on the caller's word (`node_bijection`).
 _NODE_REF = re.compile(r"location:node:\d+")
 
 
@@ -710,7 +724,7 @@ def _representation_reason(first: dict, second: dict) -> str:
     return "the representation of one exact value only (int / Fraction / binary64 spelling of the same rational)" if numbers else "order, ids or triangulation only"
 
 
-def _compare_surface_records(first: dict, second: dict, build, where: str, report: Report) -> None:
+def _compare_surface_records(first: dict, second: dict, build, where: str, report: Report, node_bijection: bool = False) -> None:
     if first == second:
         report.compared["identical surfaces"] += 1
         return
@@ -720,7 +734,7 @@ def _compare_surface_records(first: dict, second: dict, build, where: str, repor
         report.add(GEOMETRY_ERROR, where, f"the record cannot be read as a surface: {error}")
         return
     before = len(report.of(GEOMETRY_ERROR))
-    compare_surfaces(surface_a, surface_b, where, report)
+    compare_surfaces(surface_a, surface_b, where, report, node_bijection)
     if len(report.of(GEOMETRY_ERROR)) == before:
         report.add(REPRESENTATION_ONLY, where, _representation_reason(first, second))
 
@@ -742,7 +756,7 @@ def is_resource_refusal(outcome: str, detail: str = "") -> bool:
     return resource_policy(outcome) is not None
 
 
-def _compare_domain(patch: str, a: dict, b: dict, report: Report) -> bool:
+def _compare_domain(patch: str, a: dict, b: dict, report: Report, node_bijection: bool = False) -> bool:
     """Compares one domain into `report`; `True` when it is "materialized on one side, a resource refusal on the other" (RESOURCE_POLICY): the mesh
     faces it has on one side only are that finding's consequence (`compare_press_records`)."""
 
@@ -776,7 +790,7 @@ def _compare_domain(patch: str, a: dict, b: dict, report: Report) -> bool:
         elif failure_a != failure_b:
             report.add(REPRESENTATION_ONLY, where, "the writer's detail text differs")
         return False
-    _compare_surface_records(view_a, view_b, surface_of_view, where, report)
+    _compare_surface_records(view_a, view_b, surface_of_view, where, report, node_bijection)
     return False
 
 
@@ -796,8 +810,9 @@ def without_domains(mesh: dict, domains: set) -> dict:
     }
 
 
-def compare_press_records(first: dict, second: dict) -> Report:
-    """Two press records (`press_record`) of one case: every difference, classified."""
+def compare_press_records(first: dict, second: dict, node_bijection: bool = False) -> Report:
+    """Two press records (`press_record`) of one case: every difference, classified. `node_bijection`: a side carried results to another revision, its
+    kernel node labels may be a bijection of the other's (NODE_LABEL_BIJECTION_GATED_V1; strict by default)."""
 
     report = Report()
     for name, record in (("A", first), ("B", second)):
@@ -807,7 +822,7 @@ def compare_press_records(first: dict, second: dict) -> Report:
     domains_a, domains_b = first["domains"], second["domains"]
     for patch in sorted(set(domains_a) ^ set(domains_b), key=lambda item: (len(item), item)):
         report.add(GEOMETRY_ERROR, f"domain {patch}", f"present only in {'A' if patch in domains_a else 'B'}")
-    refused = {patch for patch in sorted(set(domains_a) & set(domains_b), key=lambda item: (len(item), item)) if _compare_domain(patch, domains_a[patch], domains_b[patch], report)}
+    refused = {patch for patch in sorted(set(domains_a) & set(domains_b), key=lambda item: (len(item), item)) if _compare_domain(patch, domains_a[patch], domains_b[patch], report, node_bijection)}
     mesh_a, mesh_b = first.get("mesh"), second.get("mesh")
     if (mesh_a is None) != (mesh_b is None):
         report.add(GEOMETRY_ERROR, "mesh", f"the mesh is present only in {'A' if mesh_b is None else 'B'}")
@@ -823,18 +838,19 @@ def compare_press_records(first: dict, second: dict) -> Report:
     return report
 
 
-def compare_determinism(records: dict) -> Report:
+def compare_determinism(records: dict, node_bijection: bool = False) -> Report:
     """Records of one case under different threads / task orders / histories (`{label: record}`): the answer must not depend on them, so every
     difference that is not REPRESENTATION_ONLY - a budget refusal included - is a GEOMETRY_ERROR of determinism."""
 
     report = Report()
     labels = list(records)
     for label in labels[1:]:
-        found = compare_press_records(records[labels[0]], records[label])
+        found = compare_press_records(records[labels[0]], records[label], node_bijection)
         for item in found.findings:
             kind = REPRESENTATION_ONLY if item.kind == REPRESENTATION_ONLY else GEOMETRY_ERROR
             report.add(kind, f"determinism {labels[0]} vs {label}, {item.where}", item.what)
         report.compared.update(found.compared)
+        report.renumbered.update(f"{label}, {where}" for where in sorted(found.renumbered))
     return report
 
 
@@ -844,16 +860,20 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("second")
     parser.add_argument("--json", default="", help="write the report here")
     parser.add_argument("--fail-on-resource", action="store_true", help="exit 1 on RESOURCE_POLICY too")
+    parser.add_argument(
+        "--node-bijection", action="store_true",
+        help="a side carried results to another revision (the content store): its kernel node labels may be a bijection of the other's (default: strict)",
+    )
     options = parser.parse_args(argv)
     try:
         records = [json.loads(open(path, encoding="utf-8").read()) for path in (options.first, options.second)]
     except (OSError, ValueError) as error:
         print(f"SEMANTIC_UNREADABLE {error}")
         return 2
-    report = compare_press_records(*records)
+    report = compare_press_records(*records, node_bijection=options.node_bijection)
     for item in report.findings[:40]:
         print(item.line())
-    print(f"SEMANTIC_{report.verdict} {report.counts} compared={dict(report.compared)}")
+    print(report.line())
     if options.json:
         with open(options.json, "w", encoding="utf-8") as handle:
             json.dump(report.as_record(), handle, indent=1)

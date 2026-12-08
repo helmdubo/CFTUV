@@ -46,7 +46,9 @@ SEMANTIC MODE (`--compare semantic`, SEMANTIC_DECAL_EQUIVALENCE_V1)  every press
   (and, with `--fail-on-resource`, a RESOURCE_POLICY) finding is a difference, REPRESENTATION_ONLY findings and every byte difference of the same runs are notes. With
   several `--workers` the records of each tree are also compared across the worker counts (determinism: no difference but representation). Verdict `EQUIVALENT`;
   a materialized domain whose view one side lacks (PROVENANCE_UNCHECKED: the mesh compared, `semantic_location_ref` not) makes the case `NOT_VERIFIABLE` and the run
-  ends `TREE_AB_NOT_VERIFIABLE` (exit 3), never `TREE_AB_EQUIVALENT`.
+  ends `TREE_AB_NOT_VERIFIABLE` (exit 3), never `TREE_AB_EQUIVALENT`. From the first press in which either side relabelled a stored result to another revision
+  (`PRODUCTION_CONTENT_RELABELED`) on, kernel node labels may be a bijection (`node_bijection`, NODE_LABEL_BIJECTION_GATED_V1); before it the comparator is
+  strict, and the last line counts the domains so matched (`renumbered_domains=N`).
 
 TIMING (`--timing --reps N`)  alternating base/branch, order flipped every repetition; before each run the tool waits while a FOREIGN blender.exe is busy (it never stops one) and re-runs a
   repetition during which one was; every Blender it starts is recorded in <work-dir>/pids.log and nothing else is ever stopped. Medians, minima and the change are in the table.
@@ -286,6 +288,8 @@ class Comparison:
     classes: dict = field(default_factory=dict)
     #: `--compare semantic`: findings whose provenance could not be checked (PROVENANCE_UNCHECKED): not a difference, and not a full EQUIVALENT either.
     unverified: list = field(default_factory=list)
+    #: `--compare semantic`: the domains (over the presses) whose kernel node labels were matched by a bijection after a relabel (NODE_LABEL_BIJECTION_GATED_V1).
+    renumbered: int = 0
 
     @property
     def identical(self) -> bool:
@@ -570,6 +574,23 @@ def read_semantic_record(path: str) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+#: The run counter of the domains a press relabelled from the content store to its own revision (`envelope_production_result`).
+RELABELED_COUNTER = "PRODUCTION_CONTENT_RELABELED"
+
+
+def carried_presses(reports: list) -> set:
+    """NODE_LABEL_BIJECTION_GATED_V1: the presses from the first one in which ANY of `reports` relabelled a stored result on (a relabelled result keeps the
+    kernel node labels of its first computation, and a later press may serve it). Before it nothing was carried: a node renumbering there is the kernel's
+    ordering nondeterminism and stays a GEOMETRY_ERROR."""
+
+    carried, out = False, set()
+    for label in (reports[0].get("presses") or {}) if reports else ():
+        carried = carried or any((((report.get("presses") or {}).get(label) or {}).get("profile_counters") or {}).get(RELABELED_COUNTER, 0) for report in reports)
+        if carried:
+            out.add(label)
+    return out
+
+
 def compare_runs_semantic(base: dict, branch: dict, allowed: tuple = (), compare_keys: bool = True, read=read_semantic_record, own_natives: bool = False, fail_on_resource: bool = False) -> Comparison:
     """`--compare semantic`: every press's semantic records (`press_record`) compared under the product contract. GEOMETRY_ERROR (and, with
     `fail_on_resource`, RESOURCE_POLICY) findings are differences; REPRESENTATION_ONLY findings and every byte difference of the same runs are notes."""
@@ -581,18 +602,20 @@ def compare_runs_semantic(base: dict, branch: dict, allowed: tuple = (), compare
     if hard:
         out.differences.extend(hard)
         return out
+    carried = carried_presses([base, branch])
     for label in base["presses"]:
         paths = [report["presses"][label].get("semantic_record") for report in (base, branch)]
         if not all(paths):
             out.differences.append(f"[{label}] {library.GEOMETRY_ERROR} semantic record missing (base {paths[0]}, branch {paths[1]}): run the trees with --compare semantic")
             continue
-        found = library.compare_press_records(read(paths[0]), read(paths[1]))
+        found = library.compare_press_records(read(paths[0]), read(paths[1]), node_bijection=label in carried)
         for item in found.findings:
             out.classes[item.kind] += 1
             failing = item.kind == library.GEOMETRY_ERROR or (fail_on_resource and item.kind == library.RESOURCE_POLICY)
             unchecked = item.kind == library.PROVENANCE_UNCHECKED
             (out.differences if failing else out.unverified if unchecked else out.notes).append(f"[{label}] {item.line()}")
-        out.presses.setdefault(label, {})["semantic"] = {"verdict": found.verdict, "counts": found.counts, "compared": dict(found.compared)}
+        out.renumbered += len(found.renumbered)
+        out.presses.setdefault(label, {})["semantic"] = {"verdict": found.verdict, "counts": found.counts, "renumbered_domains": len(found.renumbered), "compared": dict(found.compared)}
     out.notes.extend(f"{library.REPRESENTATION_ONLY} (bytes) {line}" for line in in_bytes.differences)
     out.classes[library.REPRESENTATION_ONLY] += len(in_bytes.differences)
     out.notes.extend(in_bytes.notes)
@@ -604,6 +627,7 @@ def semantic_determinism(case: str, reports: dict, read=read_semantic_record) ->
 
     library = semantic_library()
     counts = sorted(reports)
+    carried = carried_presses([reports[workers] for workers in counts])
     out = []
     for label in (reports[counts[0]].get("presses") or {}):
         records = {}
@@ -612,7 +636,7 @@ def semantic_determinism(case: str, reports: dict, read=read_semantic_record) ->
             if path:
                 records[f"{case}/w{workers}"] = read(path)
         if len(records) > 1:
-            out.append((label, library.compare_determinism(records)))
+            out.append((label, library.compare_determinism(records, node_bijection=label in carried)))
     return out
 
 
@@ -678,11 +702,13 @@ def final_verdict(results: list, determinism: list, semantic: bool) -> tuple:
 
     differing = sum(1 for item in results if item["verdict"] not in PASSING_VERDICTS + (NOT_VERIFIABLE,)) + sum(1 for item in determinism if item["differences"])
     unverifiable = sum(1 for item in results if item["verdict"] == NOT_VERIFIABLE)
+    # NODE_LABEL_BIJECTION_GATED_V1: the domains whose kernel node labels were matched by a bijection after a relabel, in the last line of a semantic run
+    renumbered = f" renumbered_domains={sum(item.get('renumbered_domains', 0) for item in [*results, *determinism])}" if semantic else ""
     if differing:
-        return f"TREE_AB_DIFFERENT cases={len(results)} differing={differing}", EXIT_DIFFERENT
+        return f"TREE_AB_DIFFERENT cases={len(results)} differing={differing}{renumbered}", EXIT_DIFFERENT
     if unverifiable:
-        return f"TREE_AB_NOT_VERIFIABLE cases={len(results)} unverifiable={unverifiable} (mesh equal, provenance unchecked)", EXIT_NOT_VERIFIABLE
-    return f"TREE_AB_{'EQUIVALENT' if semantic else 'IDENTICAL'} cases={len(results)} differing=0", EXIT_IDENTICAL
+        return f"TREE_AB_NOT_VERIFIABLE cases={len(results)} unverifiable={unverifiable}{renumbered} (mesh equal, provenance unchecked)", EXIT_NOT_VERIFIABLE
+    return f"TREE_AB_{'EQUIVALENT' if semantic else 'IDENTICAL'} cases={len(results)} differing=0{renumbered}", EXIT_IDENTICAL
 
 
 def summary_row(case: str, workers: int, comparison: Comparison, timing: dict | None = None) -> dict:
@@ -1015,7 +1041,7 @@ def _drive(options, cases, workers_list, scenes, blender, work_dir, trees, envir
             rows.append(summary_row(case.name, workers, comparison, timing))
             results.append({"case": case.name, "workers": workers, "verdict": verdict_of(comparison), "differences": comparison.differences, "notes": comparison.notes,
                             "domains_compared": comparison.domains_compared, "presses": comparison.presses, "timing": timing, "seconds": seconds,
-                            "reports": {label: report for label, report in reports.items()}})
+                            "renumbered_domains": comparison.renumbered, "reports": {label: report for label, report in reports.items()}})
             for line in comparison.differences[:12]:
                 log("  DIFFERENT " + line)
             for line in comparison.notes[:6]:
@@ -1024,8 +1050,8 @@ def _drive(options, cases, workers_list, scenes, blender, work_dir, trees, envir
             for label in trees:
                 for press, found in semantic_determinism(case.name, {workers: reports[label] for workers, reports in by_workers.items() if label in reports}):
                     failing = [item.line() for item in found.findings if item.kind != "REPRESENTATION_ONLY"]
-                    determinism.append({"case": case.name, "tree": label, "press": press, "verdict": found.verdict, "differences": failing, "counts": found.counts})
-                    log(f"  determinism {case.name} {label} {press} over workers {sorted(by_workers)}: {found.verdict} {found.counts}")
+                    determinism.append({"case": case.name, "tree": label, "press": press, "verdict": found.verdict, "differences": failing, "counts": found.counts, "renumbered_domains": len(found.renumbered)})
+                    log(f"  determinism {case.name} {label} {press} over workers {sorted(by_workers)}: {found.verdict} {found.counts} renumbered_domains={len(found.renumbered)}")
                     for line in failing[:6]:
                         log("  DIFFERENT " + line)
     after = scene_digests(scenes)
