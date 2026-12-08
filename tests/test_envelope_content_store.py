@@ -436,6 +436,8 @@ def test_a_splice_that_does_not_match_the_exact_move_is_refused_for_the_structur
     from cftuv.envelope_production_result import lean_result
 
     (first, second), relabel = _at_widths(2, "0.25", "0.2501")
+    if view_module.native_view_bytes(first) is None:
+        pytest.skip("the native view bytes (VIEW_BYTES_NATIVE_V1) are not available: no splice is learned, none is refused")
     walked = lean_result(carried_to_run(second, relabel, digests=False))
     monkeypatch.setattr(view_module, "relabeled_view_bytes", lambda *args: b"not the exact view")
     lean_carried(first, relabel)
