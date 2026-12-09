@@ -302,6 +302,38 @@ def test_the_lean_arrays_keep_the_geometry_counters_the_reports_do_not_touch(row
     assert {name: value for name, value in reference.items() if name in lean_arrays} == lean_arrays
 
 
+@pytest.mark.parametrize("backend", ["NATIVE", "PYTHON"])
+def test_the_lean_arrays_skip_the_domain_warnings_that_only_the_receipt_of_a_committed_write_reads(row, monkeypatch, backend):
+    """LEAN_DOMAIN_WARNINGS_SKIPPED_V1: the soft findings of the domains (~13 ms of the lean tail on `cover008`) are not looked for without
+    reports; the geometry is the same. Pinned why that is safe: the warnings of mesh arrays are read by the receipt alone (`_receipt`,
+    `_blank_arrays`), every writer that makes a receipt refuses lean arrays first (`_require_reports`), and no other module reads them."""
+
+    import ast
+    from pathlib import Path
+
+    from cftuv import envelope_production_mesh as mesh
+    from cftuv.envelope_mesh_assembly import MESH_ASSEMBLY_ENVIRONMENT
+
+    _full, lean, _controller = _both(row, pooled=False)
+    calls = []
+    monkeypatch.setattr(mesh, "_domain_warnings", lambda result: calls.append(result.patch_id) or [(result.patch_id, "SYNTHETIC_FINDING", "")])
+    monkeypatch.setenv(MESH_ASSEMBLY_ENVIRONMENT, backend)
+    lean_arrays = build_mesh_arrays(lean.results, OFFSET, reports=False)
+    assert calls == [] and all(item[1] != "SYNTHETIC_FINDING" for item in lean_arrays.warnings)
+    reported = build_mesh_arrays(lean.results, OFFSET)
+    assert calls == list(reported.domains) and [item[0] for item in reported.warnings if item[1] == "SYNTHETIC_FINDING"] == calls != []
+    assert [repr(getattr(lean_arrays, name)) for name in GEOMETRY] == [repr(getattr(reported, name)) for name in GEOMETRY]
+
+    source = Path(mesh.__file__)
+    functions = [node for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))) if isinstance(node, ast.FunctionDef)]
+    readers = {node.name for node in functions for item in ast.walk(node) if isinstance(item, ast.Attribute) and item.attr == "warnings" and ast.unparse(item.value) == "arrays"}
+    assert readers == {"_receipt", "_blank_arrays"}
+    writers = [node for node in functions if node.name not in readers and any(isinstance(item, ast.Call) and ast.unparse(item.func) in readers for item in ast.walk(node))]
+    assert {node.name for node in writers} == {"write_decal_object", "rewrite_decal_mesh"}
+    assert all("_require_reports(arrays)" in ast.unparse(node) for node in writers)
+    assert [path.name for path in source.parent.glob("*.py") if path != source and "arrays.warnings" in path.read_text(encoding="utf-8")] == []
+
+
 # --------------------------------------------------------------------------
 # 2. Что пропущено и что осталось
 # --------------------------------------------------------------------------

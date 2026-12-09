@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, fields, replace
 
 from .envelope_batch_pack import pack as pack_batch, unpack as unpack_batch
 from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
-from .envelope_view_bytes import cached_view, put_view
+from .envelope_view_bytes import TICK_ANSWER_FIELD, cached_view, put_view
 from .surface_ir import HOST_DECAL_TOPOLOGY_POLICY, HostDecalTopologyPolicy
 
 #: Закон UV продукта. Реестр законов — `envelope_request_policy`.
@@ -183,8 +183,8 @@ class ColdProductionInputV1:
 _LAZY_FIELDS = frozenset({"batch", "vertex_normals", "content_digest"})
 #: Поля, от которых зависит вид домена (`view`): их смена делает присланный вид чужим.
 _VIEW_INPUT_FIELDS = frozenset({"patch_id", "normal", "source_normal"})
-#: Присланный вид: байты либо ответ тика, вид в котором - вид результата (TICK_ANSWERS_KEPT_V1, `envelope_tick_domain.TICK_ANSWER_FIELD`).
-_SENT_VIEW = ("view_bytes", "tick_answer")
+#: Присланный вид (байты либо ответ тика, TICK_ANSWERS_KEPT_V1) и производное от него: разобранный вид и части вида составного образца.
+_SENT_VIEW, _DERIVED_VIEW = ("view_bytes", TICK_ANSWER_FIELD), ("view", "view_parts")
 PICKLE_PROTOCOL = 5
 #: Пикл батча сжимается zlib (уровень 1): он повторяет одни и те же строки ключей, и на `building` 2.35 МБ идут как 0.53 МБ за 17 мс на все
 #: домены (разжатие - 5 мс). Это байты трубы и память кэшей результатов, а не секунды критического пути.
@@ -331,10 +331,10 @@ class ProductionDomainResultV1:
             # Развёрнутое лежит и в `heavy`: дважды его не пикляют (отложенность переживает пересылку).
             state.pop("batch", None)
             state.pop("vertex_normals", None)
-        if (kept := state.pop("tick_answer", None)) is not None and state.get("view_bytes") is None:  # TICK_ANSWERS_KEPT_V1: ответ живёт в Rust процесса
+        if (kept := state.pop(TICK_ANSWER_FIELD, None)) is not None and state.get("view_bytes") is None:  # TICK_ANSWERS_KEPT_V1: ответ живёт в Rust процесса
             state["view_bytes"] = kept.view_bytes()  # пикл несёт байты его вида
         if state.get("view_bytes") is not None:
-            state.pop("view", None)  # VIEW_BYTES_V1: разобранный вид - производное байтов, пикл несёт байты
+            state.pop("view", None), state.pop("view_parts", None)  # VIEW_BYTES_V1: производное байтов, пикл несёт байты
         return state
 
     def materialized(self, with_digest: bool = True) -> "ProductionDomainResultV1":
@@ -371,7 +371,7 @@ class ProductionDomainResultV1:
         state = dict(self.__dict__)
         state.update(changes)
         if _VIEW_INPUT_FIELDS & changes.keys():
-            for name in ("view", *_SENT_VIEW):
+            for name in (*_DERIVED_VIEW, *_SENT_VIEW):
                 state.pop(name, None)
         copy = object.__new__(type(self))
         copy.__dict__.update(state)
@@ -425,7 +425,7 @@ def rebased_result(result: ProductionDomainResultV1, *, view, certificate) -> Pr
     """
 
     state = dict(result.__dict__)
-    for name in (*_LAZY_FIELDS, "heavy", *_SENT_VIEW):  # присланный вид (байты, ответ тика) - вид ПРЕЖНЕЙ ширины: у копии разобранный вид новой
+    for name in (*_LAZY_FIELDS, "heavy", *_SENT_VIEW, *_DERIVED_VIEW):  # присланный вид и его производные - ПРЕЖНЕЙ ширины: у копии свой вид новой
         state.pop(name, None)
     frozen_at = float(getattr(result, "normals_alpha", 0.0) or result.parametric.alpha)
     state.update(view=view, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", station_memo="", step_path="REBASED", normals_alpha=frozen_at)

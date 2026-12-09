@@ -14,8 +14,9 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use crate::frame_mesh::{view_of, Entry};
+use crate::frame_mesh::{frame_of, Entry};
 use crate::mesh_assembly::{bytes_of, cross_seams, declined, exact_float, floats, items, parse_view, weld, weld_domains, Decline, Law, ParsedView, Uv};
+use crate::tick_frame::check_group;
 
 /// The slopes of one served domain's certificate: `position_slopes`, `loop_slopes` (float64 little-endian) and the width they were taken at.
 struct Rebase<'a> {
@@ -64,14 +65,22 @@ fn rebase(view: &mut ParsedView<'_>, rebase: &Rebase<'_>, alpha: f64) -> Result<
 
 /// The views and their rebases: `None` - the view as it is, `(position slopes, loop slopes, certificate alpha)` - moved to the tick. A view is
 /// VIEW_BYTES_V1 or a kept tick answer (TICK_ANSWERS_KEPT_V1, its view read in place), whose width must be the one the view is taken at: the
-/// certificate's for a moved view, the tick's for one as it is (a stale answer is a named decline, never spliced).
+/// certificate's for a moved view, the tick's for one as it is; its laws the frame's (`frame`, required with kept answers), the recomputed ones
+/// of one frame (`tick_frame::check_group`: a stale answer is a named decline, never spliced). Raw tick bytes carry no tag: `UNTAGGED`.
 #[allow(clippy::type_complexity)]
-fn read_group<'py>(views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> Result<(Vec<Entry<'py>>, Vec<Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, f64)>>, f64), Decline> {
+fn read_group<'py>(
+    views: &Bound<'py, PyAny>,
+    rebases: &Bound<'py, PyAny>,
+    alpha: &Bound<'py, PyAny>,
+    frame: Option<&Bound<'py, PyAny>>,
+) -> Result<(Vec<Entry<'py>>, Vec<Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, f64)>>, f64), Decline> {
+    let expected = frame_of(frame)?;
+    // the splice is always a frame's: raw tick bytes carry no tag and are declined with or without a frame (`UNTAGGED`)
     let data = items(views, "views")?
         .into_iter()
-        .map(|item| match item.cast::<PyBytes>() {
-            Ok(bytes) => Ok(Entry::Bytes(bytes.clone())),
-            Err(_) => Entry::read(item).map_err(|_| "a view is neither bytes nor a kept tick answer (it travels as an object)".to_string()),
+        .map(|item| {
+            let bytes = item.cast::<PyBytes>().is_ok();
+            Entry::read(item, true).map_err(|reason| if bytes { reason } else { "a view is neither bytes nor a kept tick answer (it travels as an object)".to_string() })
         })
         .collect::<Result<Vec<_>, Decline>>()?;
     let mut moves = Vec::with_capacity(data.len());
@@ -94,22 +103,18 @@ fn read_group<'py>(views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha
     if alpha <= 0.0 {
         return Err("the alpha of the tick is not positive".to_string());
     }
-    for (entry, step) in data.iter().zip(&moves) {
-        if let Some(kept) = entry.kept() {
-            let width = step.as_ref().map_or(alpha, |(_, _, at)| *at);
-            if kept.tag.alpha()?.to_bits() != width.to_bits() {
-                return Err(format!("TICK_ANSWER_STALE: a tick answer of the width {:?} where the view is taken at {width:?}", kept.tag.alpha_text));
-            }
-        }
-    }
+    let kept = data.iter().zip(&moves).filter_map(|(entry, step)| {
+        entry.kept().map(|kept| (kept.tag.as_ref(), step.as_ref().map_or(alpha, |(_, _, at)| *at), step.is_none()))
+    });
+    check_group(kept, expected.as_ref(), alpha)?;
     Ok((data, moves, alpha))
 }
 
 /// The parsed views of the group at the width of the tick (a tick answer's view read in place).
 fn moved_views<'a>(slices: &[&'a [u8]], moves: &[Option<(&'a [u8], &'a [u8], f64)>], alpha: f64) -> Result<Vec<ParsedView<'a>>, Decline> {
     let mut parsed = Vec::with_capacity(slices.len());
-    for (bytes, step) in slices.iter().zip(moves) {
-        let mut view = parse_view(view_of(bytes)?)?;
+    for (view, step) in slices.iter().zip(moves) {
+        let mut view = parse_view(view)?;
         if let Some((positions, loops, at)) = step {
             rebase(&mut view, &Rebase { positions, loops, alpha: *at }, alpha)?;
         }
@@ -118,28 +123,42 @@ fn moved_views<'a>(slices: &[&'a [u8]], moves: &[Option<(&'a [u8], &'a [u8], f64
     Ok(parsed)
 }
 
+/// The views of the group read in place (a kept answer's as it was located where it was kept) and the slopes of their rebases.
 #[allow(clippy::type_complexity)]
-fn borrowed<'a>(data: &'a [Entry<'_>], moves: &'a [Option<(Bound<'_, PyBytes>, Bound<'_, PyBytes>, f64)>]) -> (Vec<&'a [u8]>, Vec<Option<(&'a [u8], &'a [u8], f64)>>) {
-    (
-        data.iter().map(Entry::bytes).collect(),
+fn borrowed<'a>(data: &'a [Entry<'_>], moves: &'a [Option<(Bound<'_, PyBytes>, Bound<'_, PyBytes>, f64)>]) -> Result<(Vec<&'a [u8]>, Vec<Option<(&'a [u8], &'a [u8], f64)>>), Decline> {
+    Ok((
+        data.iter().map(Entry::view).collect::<Result<Vec<_>, Decline>>()?,
         moves.iter().map(|step| step.as_ref().map(|(positions, loops, at)| (positions.as_bytes(), loops.as_bytes(), *at))).collect(),
-    )
+    ))
 }
 
 /// `(positions f64x3, index u32 (the local vertices of every domain in turn), vertex counts, partners, pairs of `WALL_NODE_MEAN_LEVEL_V1`)` of the weld of the group, or the text of a decline.
+/// `frame` - the frame's `(width text, uv policy, topology law, lift law, decal offset)`, required with kept answers (`tick_frame::check_group`).
 #[pyfunction]
-pub fn mesh_splice_weld<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>, offset: &Bound<'py, PyAny>, law: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+#[pyo3(signature = (views, rebases, alpha, offset, law, frame=None))]
+pub fn mesh_splice_weld<'py>(
+    py: Python<'py>,
+    views: &Bound<'py, PyAny>,
+    rebases: &Bound<'py, PyAny>,
+    alpha: &Bound<'py, PyAny>,
+    offset: &Bound<'py, PyAny>,
+    law: &Bound<'py, PyAny>,
+    frame: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
     let read = || -> Result<_, Decline> {
         let numbers = floats(law, 7, "the weld law")?;
         let law = Law { limit: numbers[0], pivot: numbers[1], residual: numbers[2], sine: numbers[3], node: numbers[4], split: numbers[5] != 0.0, mean: numbers[6] != 0.0 };
-        let (data, moves, alpha) = read_group(views, rebases, alpha)?;
+        let (data, moves, alpha) = read_group(views, rebases, alpha, frame.as_ref())?;
         Ok((data, moves, alpha, exact_float(offset, "the offset")?, law))
     };
     let (data, moves, alpha, offset, law) = match read() {
         Ok(found) => found,
         Err(reason) => return declined(py, reason),
     };
-    let (slices, steps) = borrowed(&data, &moves);
+    let (slices, steps) = match borrowed(&data, &moves) {
+        Ok(found) => found,
+        Err(reason) => return declined(py, reason),
+    };
     let computed = py.detach(|| -> Result<_, Decline> {
         let parsed = moved_views(&slices, &steps, alpha)?;
         let answer = weld(&weld_domains(&parsed), offset, &law);
@@ -207,8 +226,10 @@ fn rebuild(parsed: &[ParsedView<'_>], mappings: &[Vec<i64>], patch_ids: &[i64]) 
     Ok(found)
 }
 
-/// `(face counts, face sizes i64, corners i64, view owners i64, view seams i64x2, fold seams i64x2)` of the rebuilt domains, or the text of a decline.
+/// `(face counts, face sizes i64, corners i64, view owners i64, view seams i64x2, fold seams i64x2)` of the rebuilt domains, or the text of a decline;
+/// `frame` as `mesh_splice_weld`'s.
 #[pyfunction]
+#[pyo3(signature = (views, rebases, alpha, mappings, patch_ids, frame=None))]
 pub fn mesh_splice_rebuilt<'py>(
     py: Python<'py>,
     views: &Bound<'py, PyAny>,
@@ -216,9 +237,10 @@ pub fn mesh_splice_rebuilt<'py>(
     alpha: &Bound<'py, PyAny>,
     mappings: &Bound<'py, PyAny>,
     patch_ids: &Bound<'py, PyAny>,
+    frame: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let read = || -> Result<_, Decline> {
-        let (data, moves, alpha) = read_group(views, rebases, alpha)?;
+        let (data, moves, alpha) = read_group(views, rebases, alpha, frame.as_ref())?;
         let mut maps = Vec::with_capacity(data.len());
         for item in items(mappings, "mappings")? {
             let bytes = item.cast_into::<PyBytes>().map_err(|_| "a mapping is not bytes".to_string())?;
@@ -248,7 +270,10 @@ pub fn mesh_splice_rebuilt<'py>(
         Ok(found) => found,
         Err(reason) => return declined(py, reason),
     };
-    let (slices, steps) = borrowed(&data, &moves);
+    let (slices, steps) = match borrowed(&data, &moves) {
+        Ok(found) => found,
+        Err(reason) => return declined(py, reason),
+    };
     let computed = py.detach(|| -> Result<Rebuilt, Decline> { rebuild(&moved_views(&slices, &steps, alpha)?, &maps, &ids) });
     let found = match computed {
         Ok(found) => found,

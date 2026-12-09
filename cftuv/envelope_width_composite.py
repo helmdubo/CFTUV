@@ -39,7 +39,7 @@ from .envelope_production_result import PLACEMENT_REBASED
 from .envelope_mesh_assembly import cross_domain_seams
 from .envelope_production_weld import WELD_LAW, WELD_LOCATION_PREFIX, weld_vertices
 from .envelope_width_preview_model import MeshImageV1, PreviewSampleV1, domain_sample_of, layout_digest_of, positions_and_uvs, relocated_domain, with_mean_slopes
-from .envelope_tick_domain import view_data
+from .envelope_tick_domain import TICK_ANSWER_STALE, stale_results, view_data
 from .envelope_view_bytes import view_parts
 from .envelope_width_rebase import certificate_usable, rebased_view, view_of
 
@@ -48,6 +48,8 @@ COMPOSITE_LAYOUT_CHANGED = "INCREMENTAL_COMPOSITE_LAYOUT_CHANGED"
 COMPOSITE_HELD_NOT_RECOMPUTED = "INCREMENTAL_COMPOSITE_HELD_NOT_RECOMPUTED"
 COMPOSITE_WELD_CHANGED = "INCREMENTAL_COMPOSITE_WELD_CHANGED"
 COMPOSITE_NO_VIEW = "INCREMENTAL_COMPOSITE_NO_VIEW"
+#: The operation a stale kept tick answer is refused under (`envelope_tick_domain.STALE_ANSWERS`) before the composite reads a view.
+COMPOSE_OPERATION = "compose_sample"
 #: Посчитанный домен группы либо его сосед по стене несёт деление ребра (закон `WALL_EDGE_SPLIT_V1`): петель этих граней нет в виде домена, такт собирается путём этапа A (`build_mesh_arrays`).
 COMPOSITE_WALL_SPLIT = "INCREMENTAL_COMPOSITE_WALL_SPLIT"
 #: COMPOSITE_SPLICE_V1: группа не устоялась за `SPLICE_ROUNDS` расширений (сварка всё ещё находит домены вне принимаемых, чьи узлы стены считаются от них).
@@ -247,15 +249,17 @@ def _python_views(displayed: PreviewSampleV1, fresh: dict, ordered, views: dict,
     return ""
 
 
-def _group_weld(displayed: PreviewSampleV1, fresh: dict, ordered: list, views: dict, *, alpha: float, offset: float):
+def _group_weld(displayed: PreviewSampleV1, fresh: dict, ordered: list, views: dict, *, alpha: float, offset: float, frame: tuple | None = None):
     """`(сварка группы, входы порта | None)` либо имя причины: COMPOSITE_SPLICE_NATIVE_V1 - нативно из байтов видов (`envelope_composite_native`), откат - путь питона (виды ложатся в `views`), ответ один."""
 
     if composite_native.native_ordered():
-        inputs = composite_native.group_inputs(displayed, fresh, ordered)
+        inputs = composite_native.group_inputs(displayed, fresh, ordered, frame=frame)
         if isinstance(inputs, str):
             return inputs
         if inputs is not None:
             weld = composite_native.group_weld(inputs, ordered, alpha, offset, displayed.weld_law or WELD_LAW)
+            if weld == TICK_ANSWER_STALE:  # M1: a stale answer refuses the composite by name, the Python path never takes its view
+                return weld
             if weld is not None:
                 return weld, inputs
     reason = _python_views(displayed, fresh, ordered, views, alpha=alpha)
@@ -264,10 +268,10 @@ def _group_weld(displayed: PreviewSampleV1, fresh: dict, ordered: list, views: d
     return weld_vertices([views[number].vertices for number in ordered], offset, displayed.weld_law or WELD_LAW), None
 
 
-def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: list, positions: np.ndarray, *, alpha: float, offset: float) -> int | str:
+def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: list, positions: np.ndarray, *, alpha: float, offset: float, frame=None) -> int | str:
     """Позиции вершин принимаемых доменов из сварки группы - в `positions` (нумерация меша на экране); число принятых вершин либо имя причины (сварка легла иначе, чем меш на экране)."""
 
-    welded = _group_weld(displayed, fresh, ordered, {}, alpha=alpha, offset=offset)
+    welded = _group_weld(displayed, fresh, ordered, {}, alpha=alpha, offset=offset, frame=frame)
     if isinstance(welded, str):
         return welded
     weld = welded[0]
@@ -371,7 +375,7 @@ def _reference_all(displayed: PreviewSampleV1, fresh: dict, changed: set) -> dic
     return found
 
 
-def _splice_group(displayed: PreviewSampleV1, fresh: dict, changed: set, owner, flat, *, alpha: float, offset: float):
+def _splice_group(displayed: PreviewSampleV1, fresh: dict, changed: set, owner, flat, *, alpha: float, offset: float, frame=None):
     """`(принимаемые домены, группа по порядку образца, виды группы на ширине такта, сварка группы)` либо имя причины.
 
     Принимаемые - посчитанные и те, чьи узлы стены считаются от них; группа - они, домены с общими вершинами меша (прежние классы сварки), соседи по стене и по ссылкам НОВЫХ видов.
@@ -401,7 +405,7 @@ def _splice_group(displayed: PreviewSampleV1, fresh: dict, changed: set, owner, 
                 if ref is not None and ref.startswith(WELD_LOCATION_PREFIX):
                     group.update(refs_all.get(ref, ()))
         ordered = sorted(group)
-        welded = _group_weld(displayed, fresh, ordered, views, alpha=alpha, offset=offset)
+        welded = _group_weld(displayed, fresh, ordered, views, alpha=alpha, offset=offset, frame=frame)
         if isinstance(welded, str):
             return welded
         weld, inputs = welded
@@ -589,7 +593,7 @@ def _splice_seams(displayed: PreviewSampleV1, seam_parts: list, folds, old_to_ne
     return np.stack([keys // width, keys % width], axis=1).astype(np.int32)
 
 
-def _splice(displayed: PreviewSampleV1, fresh: dict, changed: set, positions, *, alpha: float, offset: float, started: float, reason: str, uvs) -> CompositeV1 | str:
+def _splice(displayed: PreviewSampleV1, fresh: dict, changed: set, positions, *, alpha: float, offset: float, started: float, reason: str, uvs, frame=None) -> CompositeV1 | str:
     """COMPOSITE_SPLICE_V1: образец тика, когда раскладка группы сменилась (другая структура посчитанного домена либо сварка группы легла иначе), либо имя причины.
 
     Перекладывается только группа: сварка группы (`weld_vertices` над её видами на ширине такта, как в пути этапа A) даёт классы её вершин, нумерация меша - та же, что у `build_mesh_arrays`
@@ -600,7 +604,7 @@ def _splice(displayed: PreviewSampleV1, fresh: dict, changed: set, positions, *,
     if tables is None:
         return COMPOSITE_SPLICE_LAYOUT_UNREADABLE
     offsets, flat, owner, multiplicity, _first, _last = tables
-    chosen = _splice_group(displayed, fresh, changed, owner, flat, alpha=alpha, offset=offset)
+    chosen = _splice_group(displayed, fresh, changed, owner, flat, alpha=alpha, offset=offset, frame=frame)
     if isinstance(chosen, str):
         return chosen
     taken, ordered, views, weld, inputs = chosen
@@ -704,15 +708,22 @@ def _splice_rows(displayed: PreviewSampleV1, fresh: dict, changed: set, taken: s
     return with_mean_slopes(tuple(rows), means), origins
 
 
-def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, offset: float, splice: bool = False) -> CompositeV1 | str:
+def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, offset: float, splice: bool = False, frame: tuple | None = None) -> CompositeV1 | str:
     """Образец тика на ширине `alpha` либо ИМЯ причины, по которой составить его не вышло (тик собирается путём этапа A).
 
     `results` - результаты доменов, которые тик посчитал (lean-результаты подмножества); `model` - модель образца на экране; `offset` - смещение декали, с которым сварены позиции образца.
     `splice` (COMPOSITE_SPLICE_V1, потоковый такт живого меша): другая локальная структура посчитанного домена и разошедшаяся сварка группы - не откат, а перекладка раскладки группы (`_splice`).
+    `frame` - ширина и законы кадра (`envelope_tick_domain.frame_laws`): хранимый ответ тика не того кадра (посчитанный) либо не той ширины, что его
+    сертификат (обслуженный) - `TICK_ANSWER_STALE` до чтения любого вида (TICK_ANSWER_STALE_NAMED_V1): такт идёт путём этапа A, где этот ответ
+    отказывает кадр по имени, а не собирается.
     """
 
     started = time.perf_counter()
     alpha = float(alpha)
+    if stale_results(results, frame, COMPOSE_OPERATION) or stale_results(
+        [origin for origin in (displayed.origins or {}).values() if certificate_usable(origin)], frame, COMPOSE_OPERATION, lambda origin: origin.parametric.alpha
+    ):
+        return TICK_ANSWER_STALE
     for result in results:
         number = _patch_index(displayed).get(int(result.patch_id))
         row = None if number is None else displayed.domains[number]
@@ -726,7 +737,7 @@ def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, 
     if any(int(number) not in fresh for number in np.flatnonzero(~live)):
         return COMPOSITE_HELD_NOT_RECOMPUTED
     if changed:
-        return _splice(displayed, fresh, changed, positions, alpha=alpha, offset=offset, started=started, reason=COMPOSITE_LAYOUT_CHANGED, uvs=uvs)
+        return _splice(displayed, fresh, changed, positions, alpha=alpha, offset=offset, started=started, reason=COMPOSITE_LAYOUT_CHANGED, uvs=uvs, frame=frame)
     if positions is displayed.positions:
         positions, uvs = positions.copy(), uvs.copy()
     for number, (_result, view) in fresh.items():
@@ -738,16 +749,16 @@ def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, 
         if isinstance(chosen, str):
             return chosen
         taken, ordered = chosen
-        adopted = _weld_into(displayed, fresh, taken, ordered, positions, alpha=alpha, offset=offset)
+        adopted = _weld_into(displayed, fresh, taken, ordered, positions, alpha=alpha, offset=offset, frame=frame)
         if isinstance(adopted, str):
             if splice and adopted == COMPOSITE_WELD_CHANGED:
-                return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=adopted, uvs=uvs)
+                return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=adopted, uvs=uvs, frame=frame)
             return adopted
         group_size = len(ordered)
     rows = _rows_after(displayed, fresh, str(alpha))
     if isinstance(rows, str):
         if splice and rows == COMPOSITE_LAYOUT_CHANGED:
-            return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=rows, uvs=uvs)
+            return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=rows, uvs=uvs, frame=frame)
         return rows
     domains, origins, image = rows
     sample = replace(displayed, alpha_text=str(alpha), alpha=alpha, positions=positions, uvs=uvs, domains=with_mean_slopes(tuple(domains), displayed.wall_means), arrays_digest="", image=image, origins=origins)

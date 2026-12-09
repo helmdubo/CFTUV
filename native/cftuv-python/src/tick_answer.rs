@@ -6,8 +6,8 @@
 //! fraction with a positive denominator, a tail). Nothing is copied: texts are `&str`, the slopes stay binary64 bytes (`Reals`), the view is the
 //! VIEW_BYTES_V1 slice itself. The round trip in `tick_answer_tests.rs` pins this reader to the writer; a format change there breaks it by name.
 //!
-//! The frame entry reads the view; a kept answer (`tick_frame::TickAnswerV1::fields`, TICK_ANSWERS_KEPT_V1) reads every field for the host's
-//! lean result.
+//! The frame entry reads the view; a kept answer (`tick_frame::TickAnswerV1`, TICK_ANSWERS_KEPT_V1) is read once where it is kept (the view
+//! located and its header checked) and its head once more by `take_fields` for the host's lean result (`read_tick_head`).
 
 use crate::mesh_assembly::Decline;
 
@@ -158,6 +158,16 @@ impl<'a> Cursor<'a> {
 
 /// The tick answer of TICK_BUFFERS_V1 bytes, or the named reason they do not read as such.
 pub(crate) fn read_tick_buffers(data: &[u8]) -> Result<TickAnswer<'_>, Decline> {
+    read(data, true)
+}
+
+/// The head of a kept answer (TICK_ANSWERS_KEPT_V1): TICK_BUFFERS_V1 bytes cut before the view section (its length prefix and the view), which
+/// the kept answer holds apart; everything but the view reads as `read_tick_buffers` reads it, and `view` is `None`.
+pub(crate) fn read_tick_head(head: &[u8]) -> Result<TickAnswer<'_>, Decline> {
+    read(head, false)
+}
+
+fn read(data: &[u8], with_view: bool) -> Result<TickAnswer<'_>, Decline> {
     if data.len() < HEAD {
         return Err(format!("{} bytes are shorter than the TICK_BUFFERS_V1 header", data.len()));
     }
@@ -221,7 +231,7 @@ pub(crate) fn read_tick_buffers(data: &[u8]) -> Result<TickAnswer<'_>, Decline> 
     } else {
         None
     };
-    let view = if flags & MATERIALIZED != 0 {
+    let view = if flags & MATERIALIZED != 0 && with_view {
         let size = read.count()?;
         Some(read.take(size)?)
     } else {

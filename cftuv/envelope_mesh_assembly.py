@@ -48,6 +48,27 @@ def native_answer(operation: str, *arguments):
     return answer
 
 
+def native_answer_or_stale(operation: str, *arguments) -> tuple:
+    """`(ответ порта | None, отказ)`: как `native_answer`, но отказ порта `TICK_ANSWER_STALE` (хранимый ответ тика не того кадра,
+    TICK_ANSWER_STALE_NAMED_V1) - НЕ откат: в `FALLBACKS` он не пишется, а возвращается вызывающему, который отказывает кадр по имени и ни одним
+    другим путём этот ответ не собирает. Пусто - отказа нет (ответ либо названный откат)."""
+
+    if mesh_assembly_backend() != MESH_ASSEMBLY_NATIVE:
+        return None, ""
+    from cftuv_envelope.backend import mesh_assembly_compute
+
+    from .envelope_tick_domain import TICK_ANSWER_STALE
+
+    answer, fallbacks = mesh_assembly_compute(operation, *arguments)
+    stale = ""
+    for key, (count, detail) in fallbacks.items():
+        if TICK_ANSWER_STALE in detail:
+            stale = detail
+        else:
+            record_fallback(key, count, detail)
+    return answer, stale
+
+
 def record_fallback(key: tuple, count: int, detail: str) -> None:
     """Откат `(исход, операция)` в `FALLBACKS`; первый на причину напечатан."""
 
@@ -127,6 +148,7 @@ __all__ = (
     "mesh_assembly_backend",
     "mesh_reports",
     "native_answer",
+    "native_answer_or_stale",
     "off_plane_after_offset",
     "record_fallback",
     "report_counters",

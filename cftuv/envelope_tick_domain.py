@@ -42,11 +42,13 @@ THREAD-1a3. Ответ (и отказ) ручки, которую сторона
 доменами, как пакет (`RUN:CANCELLED`). Ответ пакета, который не разбирается, - отказ вызова целиком (`TICK_BATCH_RAISED`). Заказ остановки без
 связи с флагом (простой `threading.Event`) и вопрос о законе прогона, который поднял исключение, названы счётчиками.
 
-ОТВЕТЫ КАДРА В RUST (TICK_ANSWERS_KEPT_V1, THREAD-1b 1b-2). Пакет кадра получает кадр (`TickFrameV1`: номер, ширина и законы прогона; живёт один
-вызов пакета, его метку несут ответы) и отвечает хранимыми ответами (`TickAnswerV1`: байты тика перенесены, не скопированы). Результат домена -
-тонкий (`thin_result`): поля читает Rust одним вызовом, вида байтами нет, вид в ответе читают на месте сборка кадра и перекладка составного
-образца, проверяя метку (ответ другой ширины - отказ по имени); `decode_tick_buffers` на пути кадра не зовётся. Одиночный тик (откат пакета,
-ворота `tools/native_tick_gate.py`) по-прежнему отвечает байтами и разбирается питоном. Каждый тонкий результат держит только СВОЙ ответ.
+ОТВЕТЫ КАДРА В RUST (TICK_ANSWERS_KEPT_V1, THREAD-1b 1b-2). Пакет кадра получает кадр (`TickFrameV1`: только номер прогона; ширину и законы метки
+ответа пакет берёт из СВОИХ аргументов, TICK_ANSWER_STALE_NAMED_V1) и отвечает хранимыми ответами (`TickAnswerV1`: байты тика перенесены, не
+скопированы, вид отделён от головы там, где ответ сохранён). Результат домена - тонкий (`thin_result`): поля читает Rust одним вызовом из головы и
+отпускает её, вида байтами нет, вид в ответе читают на месте сборка кадра и перекладка составного образца, сверяя метку с кадром (`frame_laws`).
+Ответ другой ширины, других законов либо другого кадра - `TICK_ANSWER_STALE`: кадр с ним отказан по имени (`TickAnswerStale`, журнал
+`STALE_ANSWERS`), такой ответ никогда не собирается и не уходит в откат. `decode_tick_buffers` на пути кадра не зовётся. Одиночный тик (откат
+пакета, ворота `tools/native_tick_gate.py`) по-прежнему отвечает байтами и разбирается питоном. Каждый тонкий результат держит только СВОЙ ответ.
 """
 
 from __future__ import annotations
@@ -58,6 +60,8 @@ from array import array
 import re
 import threading
 import time
+
+from .envelope_view_bytes import TICK_ANSWER_FIELD
 
 #: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим: 2 - прогон передаёт закон подъёма near-planar
 #: (`lift_law` после `topology_law`).
@@ -303,23 +307,79 @@ class DomainTickV1:
 
 # ---- TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): the frame's tick answers stay in Rust ---------------------------------------------------------
 
-#: Поле lean-результата, на который ответил пакет кадра: ответ тика, который держит Rust (`cftuv_native.TickAnswerV1`: байты TICK_BUFFERS_V1 и
-#: метка кадра - ширина и законы прогона). Вида байтами у такого результата нет: вид читает Rust на месте (`frame_mesh`, перекладка составного
-#: образца), питону - копия по требованию (`view_data`). Путь, который снимает либо заменяет вид (смена входа вида, сдвиг сертификатом), снимает
-#: и это поле (`ProductionDomainResultV1.with_changes`, `rebased_result`); пикл несёт вместо него байты вида.
-TICK_ANSWER_FIELD = "tick_answer"
 #: Версия хранимых ответов (`TICK_FRAME_SCHEMA` модуля `cftuv_native`), под которую написан шим; иное - пакет отвечает байтами, как прежде.
-TICK_FRAME_SCHEMA = 1
-#: Счётчик кадра: ответы тика, оставленные в Rust (по одному на отвеченный домен пакета с кадром).
+#: 2: кадр - только номер прогона, метка ответа - аргументы пакета, голова ответа отпускается после чтения полей (TICK_ANSWER_STALE_NAMED_V1).
+TICK_FRAME_SCHEMA = 2
+#: Счётчик кадра: ответы тика, оставленные в Rust (по одному на домен, на который тик ответил и чей тонкий результат принят).
 COUNTER_KEPT = "TICK_FRAME_KEPT_ANSWERS"
-_FRAME_IDS = itertools.count(1)
+#: Имя отказа: хранимый ответ тика не той ширины, не тех законов либо не того кадра, что сборка, в которую он пришёл (TICK_ANSWER_STALE_NAMED_V1).
+TICK_ANSWER_STALE = "TICK_ANSWER_STALE"
+#: `{операция: [число, текст первого]}` - ответы, которые сборка отказала как чужие (свой журнал, не откат сборки: такой ответ не собирается никак).
+STALE_ANSWERS: dict = {}
+
+
+class TickAnswerStale(ValueError):
+    """Кадр отказан по имени: в его сборку пришёл хранимый ответ тика другой ширины, других законов либо другого кадра (`TICK_ANSWER_STALE`)."""
+
+
+def record_stale(operation: str, detail: str) -> str:
+    """Отказ `TICK_ANSWER_STALE` сборки `operation` в журнал `STALE_ANSWERS` (первый на операцию напечатан); возвращает `detail`."""
+
+    slot = STALE_ANSWERS.get(operation)
+    if slot is None:
+        STALE_ANSWERS[operation] = [1, detail]
+        print(f"[CFTUV][Production] {TICK_ANSWER_STALE}: {operation} refused ({detail})")
+    else:
+        slot[0] += 1
+    return detail
+
+
+def frame_laws(alpha_text: str, uv_policy_id: str, topology_law: str, decal_offset: str = "") -> tuple:
+    """`(текст ширины, политика UV, закон топологии, закон подъёма, смещение декали)` кадра - то, чем помечен каждый его хранимый ответ
+    (`TickAnswerV1.laws`; смещение - текст `decal_offset_text`)."""
+
+    return (str(alpha_text), str(uv_policy_id), str(topology_law), lift_law(), decal_offset or "")
+
+
+def stale_reason(answer, frame, width: float | None = None) -> str:
+    """Пусто либо `TICK_ANSWER_STALE: ...`: хранимый ответ не того кадра `frame` (`frame_laws`; `None` - кадр не назван, ответ сверить не с чем)
+    по законам либо по ширине (`width` - ширина, на которой взят вид, если она не ширина кадра: у сдвигаемого вида - ширина его сертификата)."""
+
+    if frame is None:
+        return f"{TICK_ANSWER_STALE}: a kept tick answer read where the frame does not state its width and laws"
+    laws = answer.laws
+    if laws[1:] != tuple(frame[1:]):
+        return f"{TICK_ANSWER_STALE}: a tick answer of the laws {laws} in a frame of {tuple(frame)}"
+    expected = float(frame[0]) if width is None else float(width)
+    if float(laws[0]) != expected:
+        return f"{TICK_ANSWER_STALE}: a tick answer of the width {laws[0]!r} where the view is taken at {expected!r}"
+    return ""
+
+
+def stale_results(results, frame, operation: str, width_of=None) -> str:
+    """Первая причина `TICK_ANSWER_STALE` среди хранимых ответов материализованных `results` (записана в журнал под `operation`) либо пусто;
+    `width_of(result)` - ширина вида результата, если она не ширина кадра (вид, сдвигаемый сертификатом: ответ прежнего кадра). Посчитанные этим
+    кадром (`width_of` нет) - ответы одного номера кадра."""
+
+    frames = set()
+    for result in results:
+        answer = tick_entry(result) if result.is_materialized else None
+        if answer is None:
+            continue
+        reason = stale_reason(answer, frame, None if width_of is None else width_of(result))
+        if reason:
+            return record_stale(operation, reason)
+        frames.add(answer.frame_id)
+    if width_of is None and len(frames) > 1:
+        return record_stale(operation, f"{TICK_ANSWER_STALE}: tick answers of {len(frames)} frames in one assembly")
+    return ""
 
 
 def thin_result(answer, patch_id: int, domain_id: str):
-    """Lean-результат домена из хранимого ответа тика БЕЗ разбора байтов питоном: поля читает Rust одним вызовом (`answer.fields()`), наклоны
-    сертификата приходят байтами float64 и кладутся в `array("d")` копией памяти; вид остаётся в ответе (`TICK_ANSWER_FIELD`).
-    Те же значения полей, что `decode_tick_buffers` даёт из тех же байтов (`tests/test_native_tick_answers_kept.py`). Байты, которые не
-    читаются, - `ValueError` с причиной (как `TickBuffersUnsupported`)."""
+    """Lean-результат домена из хранимого ответа тика БЕЗ разбора байтов питоном: поля читает Rust одним вызовом из головы ответа и отпускает
+    её (`answer.take_fields()`: наклоны сертификата не лежат дважды - в ответе и в `array("d")`, M6), наклоны приходят байтами float64 и
+    кладутся в `array("d")` копией памяти; вид остаётся в ответе (`TICK_ANSWER_FIELD`). Те же значения полей, что `decode_tick_buffers` даёт из
+    тех же байтов (`tests/test_native_tick_answers_kept.py`). Байты, которые не читаются, - `ValueError` с причиной (как `TickBuffersUnsupported`)."""
 
     from fractions import Fraction
 
@@ -328,7 +388,7 @@ def thin_result(answer, patch_id: int, domain_id: str):
 
     from .envelope_production_result import ProductionDomainResultV1
 
-    texts, normal, source_normal, counters, diagnostics, interval, certificate = answer.fields()
+    texts, normal, source_normal, counters, diagnostics, interval, certificate = answer.take_fields()
     outcome, detail, step_path, clip_memo, chart_orientation, offset_normal_law, offset_normals_digest, topology_law, structure_digest, uv_policy_id = texts
     if interval is not None:
         interval = AlphaIntervalV1(*interval)
@@ -377,11 +437,18 @@ def view_entry(result):
     return data if data is not None else state.get(TICK_ANSWER_FIELD)
 
 
-def view_data(result):
-    """Байты вида для путей питона: свои либо КОПИЯ вида хранимого ответа тика; `None` - вида нет."""
+def view_data(result, frame=None, width: float | None = None):
+    """Байты вида для путей питона: свои либо КОПИЯ вида хранимого ответа тика; `None` - вида нет. С кадром (`frame`, `frame_laws`; `width` -
+    ширина вида, если не кадра) хранимый ответ сверяется с ним: чужой - `TickAnswerStale`, его вид не отдаётся (никакой откат его не соберёт).
+    Без кадра - вид самого результата (ширина ответа сверена с его интервалом там, где ответ сохранён)."""
 
     entry = view_entry(result)
-    return entry.view_bytes() if _kept(entry) else entry
+    if not _kept(entry):
+        return entry
+    reason = "" if frame is None else stale_reason(entry, frame, width)
+    if reason:
+        raise TickAnswerStale(reason)
+    return entry.view_bytes()
 
 
 def tick_entry(result):
@@ -392,11 +459,12 @@ def tick_entry(result):
 
 
 def _frame_of(module, run):
-    """Кадр ответов пакета (TICK_ANSWERS_KEPT_V1): метка - номер кадра, ширина и законы прогона; `None` - расширение отвечает байтами."""
+    """Кадр ответов пакета (TICK_ANSWERS_KEPT_V1): номер прогона (`run.frame_id`: повтор лотереи привязки - тот же прогон, тот же номер); ширину и
+    законы метки пакет берёт из своих аргументов (M3). `None` - расширение отвечает байтами."""
 
     if getattr(module, "TICK_FRAME_SCHEMA", 0) != TICK_FRAME_SCHEMA or getattr(module, "TickFrameV1", None) is None:
         return None
-    return module.TickFrameV1(next(_FRAME_IDS), run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "")
+    return module.TickFrameV1(run.frame_id)
 
 
 def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
@@ -619,16 +687,18 @@ def _tick_batch(run, batch) -> None:
             _count(profile, COUNTER_BATCH_RAISED)
             _single_ticks(run, batch)
             return
-        kept_answers = 0 if frame is None else sum(1 for row in answers if row[1] is not None)
-        if kept_answers:
-            _count(profile, COUNTER_KEPT, kept_answers)
+        kept_answers = 0
         for (item, side, entry), (opened, data, reason, kept) in zip(batch, answers):
             if opened is not None:
                 side.adopt(opened)
             # the handle that answered: the one the batch opened, the entry's own, or none (a wire the batch opened and dropped on a kept decline)
             source = opened if opened is not None else None if isinstance(entry, _WIRES) else entry
             result, reason = side.settle(data, reason, kept, item.patch_id, item.domain_id, source)
+            # counted once settled: an answer that did not read, and a refusal (its result keeps no answer), are not kept
+            kept_answers += frame is not None and result is not None and tick_entry(result) is not None
             _decided(run, item, side, result, reason, False)
+        if kept_answers:
+            _count(profile, COUNTER_KEPT, kept_answers)
     finally:
         if profile is not None:
             profile.add_timing(BATCH_WALL, time.perf_counter() - started)
@@ -750,7 +820,10 @@ __all__ = (
     "RAISED",
     "RELABEL_NEEDED",
     "STALE_ANSWER",
+    "STALE_ANSWERS",
     "TICK_ANSWER_FIELD",
+    "TICK_ANSWER_STALE",
+    "TickAnswerStale",
     "TICK_BATCH_SCHEMA",
     "TICK_DOMAIN_ENV",
     "TICK_DOMAIN_SCHEMA",
@@ -759,12 +832,16 @@ __all__ = (
     "TICK_THREADS_ENV",
     "UNREADABLE",
     "counter_of",
+    "frame_laws",
     "frame_settled",
     "lift_law",
     "parent_tick",
     "physical_cores",
     "policy_decline",
+    "record_stale",
     "side_of",
+    "stale_reason",
+    "stale_results",
     "tick_available",
     "tick_enabled",
     "tick_entry",

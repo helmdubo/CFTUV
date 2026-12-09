@@ -91,11 +91,13 @@ from .envelope_mesh_assembly import (
     mesh_assembly_backend,
     mesh_reports,
     native_answer,
+    native_answer_or_stale,
     record_fallback,
     report_counters,
 )
+from .envelope_content_key import decal_offset_text
 from .envelope_view_bytes import view_bytes_failed
-from .envelope_tick_domain import tick_enabled, tick_entry, view_data, view_entry
+from .envelope_tick_domain import TickAnswerStale, record_stale, stale_results, tick_enabled, tick_entry, view_data, view_entry
 from .envelope_production_view import (
     OUTCOME_EMPTY_BATCH,
     OUTCOME_NON_FINITE,
@@ -166,7 +168,8 @@ class MeshArraysV1:
     domains: tuple
     #: `(patch_id, domain_id, исход, деталь)` каждого домена, которого в мешe нет.
     skipped: tuple
-    #: `(patch_id | None, исход, деталь)` мягких находок, домен при этом записан.
+    #: `(patch_id | None, исход, деталь)` мягких находок, домен при этом записан. Их читает только квитанция записи (`_receipt`), а она требует
+    #: полных массивов (`_require_reports`): у lean-массивов находок доменов нет (LEAN_DOMAIN_WARNINGS_SKIPPED_V1), находки сварки - есть.
     warnings: tuple
     source_revision: str
     digest: str
@@ -419,7 +422,7 @@ def _domain_warnings(result) -> list:
     return found
 
 
-def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True, alpha_text: str | None = None) -> MeshArraysV1:
+def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True, frame: tuple | None = None) -> MeshArraysV1:
     """Массивы меша по результатам домена. Не-MATERIALIZED домены — в `skipped`.
 
     Домены идут по номеру патча, вершины внутри домена — по ключу батча:
@@ -432,14 +435,20 @@ def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: b
     и обход рёбер. Ни одно из четырёх не читается дальше при построении `positions`, `faces`, `uvs`, `face_domain`, `face_owner` и `seams` (они
     определены ДО них, а отчёты читают их и пишут в свои поля), поэтому эти шесть массивов побитово те же (`tests/test_envelope_refresh_lean.py`).
 
-    `alpha_text` - ширина кадра (TICK_ANSWERS_KEPT_V1): хранимый ответ тика другой ширины в сборку кадра не ложится (отказ по имени, `frame_mesh`).
+    `frame` - ширина и законы кадра (`envelope_tick_domain.frame_laws`; смещение сверяется с тем, что эта сборка применяет): хранимый ответ тика
+    другой ширины, других законов либо другого кадра в сборку не ложится НИКАКИМ путём - кадр отказан по имени (`TickAnswerStale`,
+    TICK_ANSWER_STALE_NAMED_V1); хранимые ответы без кадра - тоже.
     """
 
     ordered = sorted(results, key=lambda item: (item.patch_id, item.domain_id))
     copy = copy_for(ordered)  # BEVEL_FACES_BOTH_V2: копия граней бевела нажатия Both - домен сборки после доменов ядра (номер патча за пакетом)
     if copy is not None:
         ordered.append(copy)
-    found = _native_mesh_arrays(ordered, offset, reports, digest, alpha_text)
+    if frame is not None:  # the decal offset the frame's answers must carry is the one this assembly applies (M4)
+        frame = (*frame[:4], decal_offset_text(offset))
+    found = _native_mesh_arrays(ordered, offset, reports, digest, frame)
+    if found is None and (stale := stale_results(ordered, frame, REFERENCE_OPERATION)):
+        raise TickAnswerStale(stale)
     arrays = _reference_mesh_arrays(ordered, offset, reports, digest) if found is None else found
     object.__setattr__(arrays, "bevel_copy", copy)
     if copy is not None:
@@ -459,7 +468,7 @@ MESH_ASSEMBLE_OPERATION = "mesh_assemble"
 OUTCOME_VIEW_NOT_BYTES = "NATIVE_PORT_UNSUPPORTED"
 
 
-def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = True, alpha_text: str | None = None):
+def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = True, frame: tuple | None = None):
     """Массивы меша нативной сборкой из байтов видов (`cftuv_native.mesh_assemble`) либо `None`: заказан эталон, у домена вид объектом, а не байтами (откат назван), или порт отказал по имени.
 
     Отбор доменов, предупреждения доменов, закон топологии и ревизия — те же, что у эталона (`_reference_mesh_arrays`), и в том же порядке; вид-отказ узнаётся по флагу заголовка и разбирается
@@ -485,16 +494,20 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
             continue
         pending.append(result)
         domains.append(result.patch_id)
-        warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
-    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, alpha_text) if tick_enabled() else (None, "", 0)
+    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, frame) if tick_enabled() else (None, "", 0)
     if answer is None:
+        if stale := stale_results(pending, frame, MESH_ASSEMBLE_OPERATION):  # M1: a stale answer is never rerouted to the views' assembly
+            raise TickAnswerStale(stale)
         answer, assembly, ticked = native_answer(
-            MESH_ASSEMBLE_OPERATION, [view_data(result) for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending),
-            bool(reports), bool(digest), True,
+            MESH_ASSEMBLE_OPERATION, [view_data(result, frame) for result in pending], [result.patch_id for result in pending], float(offset),
+            weld_law_of(pending), bool(reports), bool(digest), True,
         ), MESH_ASSEMBLE_OPERATION, 0
     if answer is None:
         return None
+    if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: only the receipt of a committed write reads them (~13 ms of the lean tail on `cover008`); once per domain, after the port answered (a decline falls to the reference, which looks for them itself)
+        for result in pending:
+            warnings.extend(_domain_warnings(result))
     (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced, write_buffers) = answer
     buffers = MeshBuffersV1(positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, write_buffers)
     weld = weld_of_answer((None, None, *numbers))
@@ -532,17 +545,33 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
 FRAME_MESH_OPERATION = "frame_mesh"
 
 
-def _frame_answer(pending, offset: float, reports: bool, digest: bool, alpha_text: str | None = None) -> tuple:
-    """`(ответ, операция, домены тика)` сборки кадра под `CFTUV_TICK_DOMAIN=1`: домен, на который ответил пакет кадра, идёт хранимым ответом тика
-    (TICK_ANSWERS_KEPT_V1: вид в нём читает Rust на месте, метку ответа сверяет с `alpha_text`), остальные - байтами вида; `(None, "", 0)` - откат
-    назван, кадр собирает `mesh_assemble` по байтам видов (ответ тот же: сборка общая)."""
+#: The version of the frame entry this host is written against (`cftuv_native.FRAME_MESH_SCHEMA`): 3 - the frame's laws check the kept answers.
+FRAME_MESH_SCHEMA = 3
+OUTCOME_FRAME_SCHEMA = "NATIVE_PORT_UNSUPPORTED"
+#: The operations a stale answer is refused under (`envelope_tick_domain.STALE_ANSWERS`) besides the two native ones: the reference's assembly.
+REFERENCE_OPERATION = "build_mesh_arrays"
 
+
+def _frame_answer(pending, offset: float, reports: bool, digest: bool, frame: tuple | None = None) -> tuple:
+    """`(ответ, операция, домены тика)` сборки кадра под `CFTUV_TICK_DOMAIN=1`: домен, на который ответил пакет кадра, идёт хранимым ответом тика
+    (TICK_ANSWERS_KEPT_V1: вид в нём читает Rust на месте, метку ответа сверяет с кадром `frame`), остальные - байтами вида; `(None, "", 0)` - откат
+    назван, кадр собирает `mesh_assemble` по байтам видов (ответ тот же: сборка общая). Отказ `TICK_ANSWER_STALE` - не откат: кадр отказан по
+    имени (`TickAnswerStale`), чужой ответ не собирает никто. Расширение другой версии входа (M5) - названный откат, а не `TypeError`."""
+
+    from cftuv_envelope.backend import _native
+
+    module, _ = _native()
+    if module is not None and getattr(module, "FRAME_MESH_SCHEMA", 0) != FRAME_MESH_SCHEMA:
+        record_fallback((OUTCOME_FRAME_SCHEMA, FRAME_MESH_OPERATION), 1, f"the wheel's frame entry is not FRAME_MESH_SCHEMA {FRAME_MESH_SCHEMA}")
+        return None, "", 0
     entries = [view_entry(result) for result in pending]
     ticked = sum(1 for result in pending if tick_entry(result) is not None)
-    answer = native_answer(
+    answer, stale = native_answer_or_stale(
         FRAME_MESH_OPERATION, entries, [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports), bool(digest), True,
-        alpha_text,
+        frame,
     )
+    if stale:
+        raise TickAnswerStale(record_stale(FRAME_MESH_OPERATION, stale))
     return (None, "", 0) if answer is None else (answer, FRAME_MESH_OPERATION, ticked)
 
 
@@ -603,7 +632,8 @@ def _reference_mesh_arrays(ordered, offset: float, reports: bool, with_digest: b
             continue
         entries.append((result, view))
         domains.append(result.patch_id)
-        warnings.extend(_domain_warnings(result))
+        if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: as the native assembly
+            warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
         revision = revision or view.source_revision
     law = weld_law_of([result for result, _view in entries])

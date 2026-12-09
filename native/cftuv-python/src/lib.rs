@@ -68,8 +68,66 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
+#[cfg(not(test))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// The tests' allocator: mimalloc, counting the bytes each thread holds (what a kept answer holds is measured, not assumed: `tick_frame_tests`).
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL: counting::Counting = counting::Counting;
+
+#[cfg(test)]
+pub(crate) mod counting {
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn add(delta: isize) {
+        let _ = LIVE.try_with(|live| live.set(live.get() + delta));
+    }
+
+    /// The bytes this thread allocated and has not freed (requested sizes).
+    pub(crate) fn live() -> isize {
+        LIVE.with(Cell::get)
+    }
+
+    pub(crate) struct Counting;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let found = unsafe { mimalloc::MiMalloc.alloc(layout) };
+            if !found.is_null() {
+                add(layout.size() as isize);
+            }
+            found
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let found = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
+            if !found.is_null() {
+                add(layout.size() as isize);
+            }
+            found
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) };
+            add(-(layout.size() as isize));
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let found = unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) };
+            if !found.is_null() {
+                add(new_size as isize - layout.size() as isize);
+            }
+            found
+        }
+    }
+}
 
 #[pyfunction]
 fn version() -> &'static str {

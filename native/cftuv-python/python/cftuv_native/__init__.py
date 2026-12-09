@@ -689,34 +689,36 @@ def mesh_assemble(views, patch_ids, offset, law, reports, digest=True, blender_b
 FRAME_MESH_SCHEMA = getattr(_core, "FRAME_MESH_SCHEMA", 0)
 
 
-def frame_mesh(entries, patch_ids, offset, law, reports, digest=True, blender_buffers=False, alpha_text=None):
+def frame_mesh(entries, patch_ids, offset, law, reports, digest=True, blender_buffers=False, frame=None):
     """FRAME_MESH_V1: the buffers of `mesh_assemble` for a lean drag frame in one call, an entry per materialized domain: the tick answer of a
-    domain the native tick answered - kept in Rust (`TickAnswerV1`) or its TICK_BUFFERS_V1 bytes - with its view read in place, never decoded in
-    Python, or the VIEW_BYTES_V1 of a domain the pool or the reference answered; the same tuple as `mesh_assemble` over the same views. Kept
-    answers of another width than `alpha_text`, or of two runs, decline by name (TICK_ANSWERS_KEPT_V1). `NATIVE_REFUSALS` as `mesh_off_plane`
-    (an older wheel: no `frame_mesh_v1`)."""
+    domain the native tick answered, kept in Rust (`TickAnswerV1`), with its view read in place, never decoded in Python, or the VIEW_BYTES_V1 of
+    a domain the pool or the reference answered; the same tuple as `mesh_assemble` over the same views. `frame` - the frame's `(width text, uv
+    policy, topology law, lift law, decal offset)`: kept answers without it, of another width or laws, or of two frames decline by name
+    (`TICK_ANSWER_STALE`, TICK_ANSWER_STALE_NAMED_V1); with it raw tick bytes decline (`TICK_ANSWER_UNTAGGED`). `NATIVE_REFUSALS` as
+    `mesh_off_plane` (an older wheel: no `frame_mesh_v1`)."""
 
     pin.require("mesh_assembly")
     entry = getattr(_core, "frame_mesh_v1", None)
     if entry is None:
         raise NativePortUnsupported("frame_mesh: this wheel predates FRAME_MESH_V1")
-    return _mesh_answer(entry(entries, patch_ids, offset, law, reports, digest, blender_buffers, alpha_text))
+    return _mesh_answer(entry(entries, patch_ids, offset, law, reports, digest, blender_buffers, frame))
 
 
-def mesh_splice_weld(views, rebases, alpha, offset, law):
+def mesh_splice_weld(views, rebases, alpha, offset, law, frame=None):
     """COMPOSITE_SPLICE_NATIVE_V1: `weld_vertices` over the VIEW_BYTES_V1 of a composite group at the width of the tick (a rebase `(position slopes, loop slopes,
-    certificate alpha)` moves a served view first, `None` keeps it): `(positions f64x3, index u32, vertex counts, partners)`; `NATIVE_REFUSALS` as `mesh_off_plane`."""
+    certificate alpha)` moves a served view first, `None` keeps it): `(positions f64x3, index u32, vertex counts, partners)`; `frame` as `frame_mesh`'s, required
+    with kept answers; `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     pin.require("mesh_assembly")
-    return _mesh_answer(_core.mesh_splice_weld(views, rebases, alpha, offset, law))
+    return _mesh_answer(_core.mesh_splice_weld(views, rebases, alpha, offset, law, frame))
 
 
-def mesh_splice_rebuilt(views, rebases, alpha, mappings, patch_ids):
+def mesh_splice_rebuilt(views, rebases, alpha, mappings, patch_ids, frame=None):
     """COMPOSITE_SPLICE_NATIVE_V1: the faces, owners, view seams and fold seams of the rebuilt views of a composite splice in the new numbering (`mappings`:
-    int64 bytes per view); `NATIVE_REFUSALS` as `mesh_off_plane`."""
+    int64 bytes per view); `frame` as `mesh_splice_weld`'s; `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     pin.require("mesh_assembly")
-    return _mesh_answer(_core.mesh_splice_rebuilt(views, rebases, alpha, mappings, patch_ids))
+    return _mesh_answer(_core.mesh_splice_rebuilt(views, rebases, alpha, mappings, patch_ids, frame))
 
 
 def preview_model_build(domains, vertex_count, uvs, alpha0, offset, trust, names, law):

@@ -896,8 +896,6 @@ def _apply_lean(controller, request, job, live) -> None:
 
     import bpy
 
-    from .envelope_production_export import production_timing_text
-
     import time
 
     applying = time.perf_counter()
@@ -920,7 +918,12 @@ def _apply_lean(controller, request, job, live) -> None:
             if incremental
             else f"{REFRESH_LEAN}: exact geometry at width {float(request.alpha):.4g} (the commit follows on confirm)"
         )
-        mesh_settings.timing = f"{production_timing_text(live.run)} | live width {float(request.alpha):.4g}"
+        timing = live.timing
+        if not timing:  # a live run built off the worker (a tool, a test): the line is built here
+            from .envelope_production_export import production_timing_text
+
+            timing = production_timing_text(live.run)
+        mesh_settings.timing = f"{timing} | live width {float(request.alpha):.4g}"
     set_preview(controller, None)  # точный кадр на ширине курсора: линии превью этой ширины не нужны
     if request.payload.stream and log is not None:
         # LIVE_DRAG_STREAM_V1: точный такт ближайшей ширины лёг, а курсор ушёл дальше - меш сдвинут к курсору кадром модели НОВОГО образца (линии - только где модель не двигает).
