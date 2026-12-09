@@ -46,6 +46,7 @@ mod skeleton;
 mod skeleton_seams;
 mod snapshot_check;
 mod domain_view;
+mod preview_deviation;
 mod preview_model;
 mod splice;
 mod straight_uv;
@@ -1429,6 +1430,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(splice::mesh_splice_weld, module)?)?;
     module.add_function(wrap_pyfunction!(splice::mesh_splice_rebuilt, module)?)?;
     module.add_function(wrap_pyfunction!(preview_model::preview_model_build, module)?)?;
+    module.add_function(wrap_pyfunction!(preview_deviation::preview_deviation_errors, module)?)?;
     module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
     // BATCH_HANDLE_NATIVE_V1: Session.hot_shaped_tail(..., handle) answers a BatchHandle; batch_checks, domain_view_bytes and the certificate's arrays read its rows
     module.add("BATCH_HANDLE_SCHEMA", 1)?;
