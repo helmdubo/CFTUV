@@ -38,6 +38,7 @@ from cftuv import envelope_tick_domain as shim  # noqa: E402
 FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
 WIDTHS = ("0.25", "0.3", "0.27", "0.25")
 NOT_PORTED = "UNSUPPORTED:NOT_PORTED:MATERIALIZE"
+CHORD_OFFSET = "UNSUPPORTED:NOT_PORTED:CHORD_OFFSET"  # MATERIALIZE_SUB_SLICES_V1: an offset off the reference chord
 
 
 class _Profile:
@@ -413,11 +414,12 @@ def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept
     alone = reference("0.25", "3/4")
     assert backend == shim.NATIVE and (result.outcome, result.detail) == (alone.outcome, alone.detail) == (
         "DECAL_OFFSET_OUT_OF_RANGE", "decal_offset 3/4 m outside (0, 1/2] m")
-    # the host's `p/q` offset is read: lawful, it goes on to the part not ported; after an answered tick that is the transition, named
+    # the host's `p/q` offset is read: lawful, it goes on to the part not ported (the chord off the reference offset); after an answered tick that is
+    # the transition, named
     result, backend = _tick(holder, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")
-    assert backend == shim.DECLINED + shim.AT_WIDTH + NOT_PORTED and result.outcome == reference("0.3", "1/200").outcome
+    assert backend == shim.DECLINED + shim.AT_WIDTH + CHORD_OFFSET and result.outcome == reference("0.3", "1/200").outcome
     fresh = shim.DomainTickV1(wire_of(prepared))
-    assert _tick(fresh, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")[1] == shim.DECLINED + NOT_PORTED
+    assert _tick(fresh, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")[1] == shim.DECLINED + CHORD_OFFSET
 
 
 # ---- slice B3a: the coverage at the width ------------------------------------------------------------------------
