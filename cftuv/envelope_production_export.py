@@ -660,6 +660,8 @@ class ProductionRunV1:
     uv_policy_id: str = field(default=PRODUCTION_UV_POLICY, kw_only=True)
     #: CHORD_BUDGET_FROM_OFFSET_V1: текст смещения декали прогона (`decal_offset_text`), пусто - опорное.
     decal_offset: str = field(default="", kw_only=True)
+    #: Закон топологии прогона: с политикой UV и смещением - законы кадра, которыми помечены хранимые ответы тика (TICK_ANSWER_STALE_NAMED_V1).
+    topology_law: str = field(default=PRODUCTION_TOPOLOGY_LAW, kw_only=True)
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
     refresh: str = REFRESH_COMMIT
 
@@ -1004,6 +1006,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         density_backend=run.density_backend,
         uv_policy_id=run.uv_policy_id,
         decal_offset=run.decal_offset,
+        topology_law=run.topology_law,
         refresh=REFRESH_INCREMENTAL if rebased or omitted else (REFRESH_LEAN if run.lean else REFRESH_COMMIT),
     )
 

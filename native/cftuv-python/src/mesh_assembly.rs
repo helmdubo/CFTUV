@@ -1213,11 +1213,17 @@ fn rows(starts: &[u32], flat: &[u32], bound: usize, what: &str) -> Result<Vec<Ve
     Ok(found)
 }
 
-/// One VIEW_BYTES_V1 parsed as `decode_view` reads it; `Err` declines.
-pub fn parse_view(data: &[u8]) -> Result<ParsedView<'_>, Decline> {
+/// The header of VIEW_BYTES_V1 (its size, magic and version), or the decline.
+pub(crate) fn check_view_header(data: &[u8]) -> Result<(), Decline> {
     if data.len() < VIEW_HEADER_BYTES || &data[0..4] != VIEW_MAGIC || u16::from_le_bytes([data[4], data[5]]) != VIEW_VERSION {
         return Err("not VIEW_BYTES_V1 bytes".to_string());
     }
+    Ok(())
+}
+
+/// One VIEW_BYTES_V1 parsed as `decode_view` reads it; `Err` declines.
+pub fn parse_view(data: &[u8]) -> Result<ParsedView<'_>, Decline> {
+    check_view_header(data)?;
     if u16::from_le_bytes([data[6], data[7]]) & VIEW_FAILED != 0 {
         return Err("a failed view reached the assembly".to_string());
     }

@@ -31,7 +31,7 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::tick_domain::{panic_text, CoverageRows, TickDomain, PANIC};
-use crate::tick_frame::{TickAnswerV1, TickFrameV1};
+use crate::tick_frame::{FrameLaws, FrameTag, TickAnswerV1, TickFrameV1};
 
 /// The version of the batch entries (`tick_batch_v1`, `tick_coverage_batch_v1`, `tick_policy_decline_v1`, `TickCancelV1`); the host shim checks it.
 /// 2: wire entries opened in the batch, the opened handle in the answer, the cancel flag, the policy asked before opening (THREAD-1a2).
@@ -166,6 +166,8 @@ pub(crate) enum Slot<'a> {
 pub(crate) struct Ticked {
     pub(crate) opened: Option<TickDomain>,
     pub(crate) bytes: Option<Vec<u8>>,
+    /// The bytes kept where they were ticked (`tick_all_kept` with a frame's tag): `bytes` is then `None`.
+    pub(crate) answer: Option<TickAnswerV1>,
     pub(crate) reason: String,
     pub(crate) kept: String,
 }
@@ -180,15 +182,36 @@ fn ticked(handle: &TickDomain, alpha_text: &str, policy: &TickPolicy) -> Ticked 
 /// The tick of every entry at one width and one policy: a wire is opened here, then `TickDomain::tick_detached` per entry and the decline the
 /// handle keeps. `cancel` set: the entries not started yet answer `RUN:CANCELLED` and touch nothing.
 pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, threads: usize, cancel: Option<&TickCancelV1>) -> Result<Vec<Ticked>, String> {
+    tick_all_kept(slots, alpha_text, policy, threads, cancel, None)
+}
+
+/// `tick_all`; with a frame's `tag` every answer's bytes are moved into a `TickAnswerV1` where they were ticked (on the batch's threads: read
+/// once, the view located and split from the head, TICK_ANSWER_STALE_NAMED_V1).
+pub(crate) fn tick_all_kept(
+    slots: &[Slot],
+    alpha_text: &str,
+    policy: &TickPolicy,
+    threads: usize,
+    cancel: Option<&TickCancelV1>,
+    tag: Option<&Arc<FrameTag>>,
+) -> Result<Vec<Ticked>, String> {
     let key = |slot: &Slot| match slot {
         Slot::Handle(handle) => (0u8, *handle as *const TickDomain as usize),
         Slot::Wire(wire) => (1u8, wire.as_ptr() as usize),
     };
+    let keep = |mut answer: Ticked| {
+        if let Some(tag) = tag {
+            if let Some(bytes) = answer.bytes.take() {
+                answer.answer = Some(TickAnswerV1::kept(bytes, Arc::clone(tag)));
+            }
+        }
+        answer
+    };
     let answers = run_grouped(threads, slots, key, || cancel.is_some_and(TickCancelV1::is_set), |slot| match slot {
-        Slot::Handle(handle) => ticked(handle, alpha_text, policy),
+        Slot::Handle(handle) => keep(ticked(handle, alpha_text, policy)),
         Slot::Wire(wire) => {
             let handle = TickDomain::open_detached(wire);
-            let answer = ticked(&handle, alpha_text, policy);
+            let answer = keep(ticked(&handle, alpha_text, policy));
             // a kept decline: the domain is the reference's for good, its handle is dropped here and never held by the host (M4)
             Ticked { opened: answer.kept.is_empty().then_some(handle), ..answer }
         }
@@ -209,7 +232,7 @@ pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, th
 /// appears twice is ticked twice, in order, on one thread. `cancel` (a `TickCancelV1`) stops the entries that have not started. `threads`
 /// outside `1..=256` and a pool that does not start are a `ValueError` of the call (nothing was ticked); an entry of another type is a `TypeError`.
 /// An answer is the TICK_BUFFERS_V1 `bytes`, or with `frame` (a `TickFrameV1`, TICK_ANSWERS_KEPT_V1) a `TickAnswerV1` that keeps them in Rust
-/// under the frame's tag (moved, not copied).
+/// (moved, not copied into Python) under the frame's id and THIS call's width and laws (TICK_ANSWER_STALE_NAMED_V1).
 #[pyfunction]
 #[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None, frame = None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -242,16 +265,26 @@ pub fn tick_batch_v1<'py>(
         }
     }
     let flag = cancel.as_ref().map(|cancel| cancel.get());
-    let answers = py.detach(|| tick_all(&slots, alpha_text, &policy, threads, flag)).map_err(PyValueError::new_err)?;
-    let tag = frame.as_ref().map(|frame| Arc::clone(&frame.get().tag));
+    // M3: the tag is what THIS call ticks under - its own width and laws; the frame gives only its id
+    let tag = frame.as_ref().map(|frame| {
+        let laws = FrameLaws {
+            alpha_text: alpha_text.to_owned(),
+            uv_policy_id: policy.uv_policy_id.clone(),
+            topology_law: policy.topology_law.clone(),
+            lift_law: policy.lift_law.clone(),
+            decal_offset: policy.decal_offset.clone(),
+        };
+        Arc::new(FrameTag { id: frame.get().id, laws })
+    });
+    let answers = py.detach(|| tick_all_kept(&slots, alpha_text, &policy, threads, flag, tag.as_ref())).map_err(PyValueError::new_err)?;
     answers
         .into_iter()
         .map(|answer| {
             let opened = answer.opened.map(|handle| Bound::new(py, handle)).transpose()?;
-            let data = match (answer.bytes, &tag) {
-                (Some(data), Some(tag)) => Some(Bound::new(py, TickAnswerV1 { data, tag: Arc::clone(tag) })?.into_any()),
-                (Some(data), None) => Some(PyBytes::new(py, &data).into_any()),
-                (None, _) => None,
+            let data = match (answer.answer, answer.bytes) {
+                (Some(kept), _) => Some(Bound::new(py, kept)?.into_any()),
+                (None, Some(data)) => Some(PyBytes::new(py, &data).into_any()),
+                (None, None) => None,
             };
             Ok((opened, data, answer.reason, answer.kept))
         })

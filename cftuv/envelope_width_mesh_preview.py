@@ -424,11 +424,15 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
     (`deviation`) ничего не судила бы; она не идёт, журнал доверия остаётся прежним, а образец хранит прежние результаты обслуженных доменов. Сверку делает полный lean-такт.
     """
 
+    from .envelope_content_key import decal_offset_text
     from .envelope_production_mesh import build_mesh_arrays
+    from .envelope_tick_domain import frame_laws
 
     incremental = plan is not None and plan.incremental
+    # TICK_ANSWER_STALE_NAMED_V1: the width, the laws and the applied offset the frame's kept tick answers must carry (a stale one refuses the tick by name)
+    frame = frame_laws(str(float(alpha)), run.uv_policy_id, run.topology_law, decal_offset_text(offset))
     if incremental:
-        composite = compose_sample(displayed, previous, run.results, alpha=alpha, offset=offset, splice=plan.splice)
+        composite = compose_sample(displayed, previous, run.results, alpha=alpha, offset=offset, splice=plan.splice, frame=frame)
         if not isinstance(composite, str):
             # Образец сложен из образца на экране (обслуженные двигает модель, посчитанные ложатся поверх; COMPOSITE_SPLICE_V1 - раскладка группы переложена): массивов меша у такта нет, их держит образец.
             done = replace(plan, composite=True, spliced=composite.spliced, seconds=plan.seconds + composite.seconds)
@@ -436,7 +440,7 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
         plan = replace(plan, fallback=composite)  # составить не вышло: путь этапа A (результаты ВСЕХ доменов: сдвинутые обслуженные и посчитанные), причина названа
         run = replace(run, results=(*run.results, *rebase_served(plan, displayed, alpha).values()))
     # MESH_DIGEST_OFF_CONFIRM_V1: дайджест массивов (sha256 JSON всех чисел меша, ~25 мс на `cover.008`) живой ширине не нужен: его не читает ни запись, ни модель, ни квитанция.
-    arrays = build_mesh_arrays(run.results, offset, reports=not lean, digest=False, alpha_text=str(float(alpha)))  # TICK_ANSWERS_KEPT_V1: the frame's width
+    arrays = build_mesh_arrays(run.results, offset, reports=not lean, digest=False, frame=frame)
     sample = build_sample(run.results, arrays, key, alpha, _composite_origins(displayed, run.results, plan) if incremental else None)
     check = None
     events: tuple = ()

@@ -196,7 +196,7 @@ def _frame(monkeypatch, module, *, threads="3"):
         lean=True, controller=EnvelopeDebugSessionController(), alpha_text="0.25", uv_policy_id=LAWS[0],
         decal_offset="", topology_law=LAWS[1], backend="NATIVE", skeleton_backend=None, embedding_backend=None,
         density_backend=None, profile=_Profile(), revision="rev-1", request_id="request", cancel=None, tick_frame={}, served={},
-        skipped=frozenset(), scan_records={},
+        skipped=frozenset(), scan_records={}, frame_id=5,
     )
 
 

@@ -28,6 +28,9 @@ _FAILED = 1
 #: magic, версия, флаги, patch_id, V, F, углы, L (пары UV), S, W, вершины стен, C, ключи цепей, T (строки), байты строк, ревизия, исход, деталь, токен структуры
 _HEADER = struct.Struct("<4sHHq14I20s")
 _TOKEN_BYTES = 20
+#: Поле результата с хранимым ответом тика (TICK_ANSWERS_KEPT_V1, `envelope_tick_domain`): вид результата - вид в этом ответе. Живёт здесь, в самом
+#: нижнем модуле вида: его читают и разбор вида (`cached_view`), и результат (`envelope_production_result`), и шим тика.
+TICK_ANSWER_FIELD = "tick_answer"
 
 
 class ViewBytesUnsupported(ValueError):
@@ -204,13 +207,19 @@ def native_view_bytes(result) -> bytes | None:
     )
 
 
-def cached_view(result):
-    """`view` результата с видом байтами: разобран при первом чтении и запомнен на результате (второе чтение не разбирает); `None` - байтов нет."""
+def cached_view(result, frame=None, width: float | None = None):
+    """`view` результата с видом байтами: разобран при первом чтении и запомнен на результате (второе чтение не разбирает); `None` - байтов нет.
+
+    Вид хранимого ответа тика (TICK_ANSWERS_KEPT_V1) копируется из Rust для этого чтения; с кадром (`frame`, `width` - как у
+    `envelope_tick_domain.view_data`) ответ другой ширины либо законов - `TickAnswerStale`, вид не разбирается и не запоминается."""
 
     data = result.__dict__.get("view_bytes")
     if data is None:
-        kept = result.__dict__.get("tick_answer")  # TICK_ANSWERS_KEPT_V1: the view of a kept tick answer, copied out of Rust for this read
-        data = None if kept is None else kept.view_bytes()
+        if result.__dict__.get(TICK_ANSWER_FIELD) is None:
+            return None
+        from .envelope_tick_domain import view_data
+
+        data = view_data(result, frame, width)
         if data is None:
             return None
     view = decode_view(data)
@@ -375,5 +384,5 @@ def _moved_section(section: bytes, chain_names: bytes, strings: int, move) -> by
 
 
 __all__ = (
-    "VIEW_BYTES_VERSION", "ViewBytesUnsupported", "cached_view", "decode_view", "encode_view", "put_view", "relabeled_view_bytes", "view_bytes_failed", "view_parts", "view_token",
+    "TICK_ANSWER_FIELD", "VIEW_BYTES_VERSION", "ViewBytesUnsupported", "cached_view", "decode_view", "encode_view", "put_view", "relabeled_view_bytes", "view_bytes_failed", "view_parts", "view_token",
 )

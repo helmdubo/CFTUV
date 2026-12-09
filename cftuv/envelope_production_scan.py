@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field, replace
 
 from .envelope_chart_band import tightening_is_current_facts
@@ -30,6 +31,8 @@ from .envelope_production_result import (
 from .envelope_scan_memo import remember_inputs
 from .envelope_topology_export import metric_law_key
 from .surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
+
+_RUN_FRAME_IDS = itertools.count(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +143,8 @@ class _RunInputsV1:
     decal_offset: str = field(default="", kw_only=True)
     #: TICK_BATCH_THREADS_V1: `{домен: (подготовка, lean-результат тика | None - эталон)}` - решения пакетного тика кадра (`tick_frame`); `parent_tick` берёт их, не тикая второй раз.
     tick_frame: dict = field(default_factory=dict, kw_only=True)
+    #: TICK_ANSWER_STALE_NAMED_V1: номер прогона в метке его хранимых ответов тика (`TickFrameV1`); повтор лотереи (`replace`) - тот же прогон, тот же номер.
+    frame_id: int = field(default_factory=lambda: next(_RUN_FRAME_IDS), kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self)
