@@ -200,8 +200,10 @@ def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
     _check_cancel(run)
     snapshot, request = inputs
     started = time.perf_counter()
+    built = []
     with entered_backend(run.backend, run.skeleton_backend, run.embedding_backend, density_backend=run.density_backend) as ledger:
         def build():
+            built.append(True)
             return prepare_for_production_recorded(
                 snapshot, request, backend=run.backend, skeleton_backend=run.skeleton_backend,
                 embedding_backend=run.embedding_backend, borrowed_ledger=ledger,
@@ -233,6 +235,10 @@ def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
         embedding_backend=run.embedding_backend,
         density_backend=run.density_backend,
     )
+    if built:  # PARENT_PREPARED_WIRE_V1: как воркер, после первого расчёта подготовки, провод тем же писателем
+        from .envelope_tick_domain import attach_parent_wire
+
+        attach_parent_wire(run, prepared)
     return _placed(with_preparation_record(produced, ledger_record(ledger)), placement)
 
 

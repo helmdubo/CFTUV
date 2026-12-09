@@ -117,6 +117,8 @@ class PreparationBlobsV1:
             else:
                 item = [prepared, slots_dumps(prepared), None, None]  # SLOTS_DATACLASS_PICKLE_V1: тот же пикл, что снимает воркер
             self._items[id(prepared)] = item
+        elif item[1] is None:
+            item[1] = slots_dumps(prepared)  # запись завела тиковая сторона (`adopt_tick`): пикл снимается при первой отправке, как у любой
         return item
 
     def blob_of(self, prepared) -> bytes:
@@ -134,6 +136,17 @@ class PreparationBlobsV1:
         if tick is None and known is not None and known[0] is prepared:
             tick = known[3]
         self._items[id(prepared)] = [prepared, blob, key or None, tick]
+
+    def adopt_tick(self, prepared, tick) -> None:
+        """PARENT_PREPARED_WIRE_V1: тиковая сторона подготовки, которую посчитал родитель (`envelope_tick_domain.parent_side_of`). Пикл записи не снимается
+        (его снимет первая отправка воркеру, `_item_of`); запись, у которой пикл уже есть, его сохраняет."""
+
+        prepared = canonical(prepared)
+        known = self._items.get(id(prepared))
+        if known is not None and known[0] is prepared:
+            known[3] = tick
+        else:
+            self._items[id(prepared)] = [prepared, None, None, tick]
 
     def tick_of(self, prepared):
         """Тиковая сторона живой подготовки, которую ей отдала ручка при развороте; `None` - не было (записи не заводит, пикл не снимает)."""

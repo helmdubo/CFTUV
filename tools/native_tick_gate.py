@@ -25,7 +25,7 @@ MATERIALIZED, сторона-натив, у которой тик отказал
 эталону (`TICK_TRANSITIONS_AT_WIDTH`, по причине) печатаются отдельно. Меньше двух путей - код 2. `--decal-offset` - смещение декали прогона
 (десятичное либо `p/q`, текстом хоста `decal_offset_text`), одно на эталон и тик; в записи - поле `offset`.
 
-    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K] [--decal-offset 1/200] [--no-drag]
+    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K] [--decal-offset 1/200] [--no-drag] [--offset-history]
     python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel] [--allow-resource] [--narrower-named DECISION]
 """
 
@@ -129,12 +129,31 @@ def fresh_widths(arrival: str, alpha_text: str) -> list[tuple[str, str]]:
     return [(f"{FRESH}arrive{index}", arrival) for index in range(1, DRAG_ARRIVAL_TICKS + 1)] + [(f"{FRESH}normal", alpha_text)]
 
 
-def history_segments(widths: list) -> list[list]:
-    """Ширины домена по историям: ширины прогона, затем ширины на свежей памяти (`FRESH`)."""
+#: TICK_GATE_OFFSET_HISTORY_V1 (`--offset-history`): ОДНА подготовка и ОДНА сторона тика на свежей памяти, у которых смещение декали меняется вдоль
+#: истории вместе с шириной (шлюз держит одно смещение на прогон: слоты, зависящие от смещения запроса - планы станций хорды, подъём на смещении, суд
+#: противостояния, - иначе не видели бы смену смещения). Шаги: `(смещение текстом хоста до нормализации, множитель ширины)`: опорное, дальние и
+#: ближние смещения, оба склона переключения суда противостояния (0.0071 / 0.0072), верхний предел закона (0.5) и возврат. Метка шага - `MIX`.
+OFFSET_HISTORY = (
+    ("", "1"), ("0.005", "1.01"), ("", "1"), ("0.0125", "0.9"), ("0.005", "0.9"), ("0.0001", "1.2"), ("0.0072", "1"), ("0.0071", "1"),
+    ("0.03", "0.7"), ("0.0003", "1.3"), ("", "1.3"), ("0.0071", "1.001"), ("0.0072", "1.001"), ("0.019999", "1"), ("0.5", "0.8"), ("0.0001", "1"),
+)
+MIX = "mix:"
 
-    runs = [item for item in widths if not item["label"].startswith(FRESH)]
+
+def offset_history_widths(alpha_text: str) -> list[tuple[str, str, str]]:
+    """`(метка, ширина, смещение)` истории со сменой смещения (TICK_GATE_OFFSET_HISTORY_V1); смещение - десятичный текст, пустой - опорное."""
+
+    base = Decimal(alpha_text)
+    return [(f"{MIX}{index}", str(base * Decimal(factor)), offset) for index, (offset, factor) in enumerate(OFFSET_HISTORY)]
+
+
+def history_segments(widths: list) -> list[list]:
+    """Ширины домена по историям: ширины прогона, затем ширины на свежей памяти (`FRESH`), затем история со сменой смещения (`MIX`)."""
+
+    runs = [item for item in widths if not item["label"].startswith((FRESH, MIX))]
     fresh = [item for item in widths if item["label"].startswith(FRESH)]
-    return [segment for segment in (runs, fresh) if segment]
+    mixed = [item for item in widths if item["label"].startswith(MIX)]
+    return [segment for segment in (runs, fresh, mixed) if segment]
 
 
 def _laws(task) -> dict:
@@ -359,11 +378,12 @@ def _fresh_memo(prepared) -> None:
         memo.parametric = None
 
 
-def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "", drag: bool = True) -> dict:
+def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "", drag: bool = True, mixed: bool = False) -> dict:
     """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [{метка, исход, ответил, вид, токен, интервал, сертификат} ...]}`.
 
     `offset` - смещение декали прогона текстом хоста (`decal_offset_text`, `p/q`; пусто - опорное), одно на эталон и тик. `drag` - и история
-    перетаскивания (TICK_GATE_DRAG_HISTORY_V1): `drag_widths` на памяти прогона, затем `fresh_widths` на свежей."""
+    перетаскивания (TICK_GATE_DRAG_HISTORY_V1): `drag_widths` на памяти прогона, затем `fresh_widths` на свежей. `mixed` - и история со сменой
+    смещения (TICK_GATE_OFFSET_HISTORY_V1, `offset_history_widths`) на свежей памяти и свежей стороне тика; смещение шага - в его записи."""
 
     from cftuv import envelope_production_task as task_module
 
@@ -378,11 +398,11 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
     holder = _tick_holder(prepared) if mode == "native" else None
     laws = _laws(task)
 
-    def tick(index, label, alpha):
+    def tick(index, label, alpha, at=offset):
         def reference():
             return task_module.produce_domain(
                 task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
-                density_backend=None, decal_offset=offset, **laws,
+                density_backend=None, decal_offset=at, **laws,
             )
 
         raw = None
@@ -395,11 +415,11 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
             holder.raw = None
             result, backend = ticked(
                 holder, reference, task.patch_id, task.domain_id, alpha, uv_policy_id=laws.get("uv_policy_id", PRODUCTION_UV_POLICY),
-                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), decal_offset=offset,
+                topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), decal_offset=at,
             )
             raw = holder.raw if backend == NATIVE else None
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
-        record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}", raw)})
+        record["widths"].append({"label": label, **({"offset": at} if at != offset else {}), **project(result, backend, side, f"{number}/{index}", raw)})
         return result
 
     found = widths_of(task.alpha_text, task.domain_id, drag)
@@ -413,6 +433,13 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
         holder = _tick_holder(prepared) if mode == "native" else None
         for index, (label, alpha) in enumerate(fresh_widths(arrival, task.alpha_text), start=len(found)):
             tick(index, label, alpha)
+    if mixed:
+        from cftuv.envelope_content_key import decal_offset_text
+
+        _fresh_memo(prepared)
+        holder = _tick_holder(prepared) if mode == "native" else None
+        for index, (label, alpha, moved) in enumerate(offset_history_widths(task.alpha_text), start=len(record["widths"])):
+            tick(index, label, alpha, decal_offset_text(moved))
     return record
 
 
@@ -425,6 +452,7 @@ def run(argv) -> int:
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--decal-offset", default="", help="the decal offset in metres (decimal or p/q; empty: the reference offset)")
     parser.add_argument("--no-drag", action="store_true", help="without the drag history (TICK_GATE_DRAG_HISTORY_V1)")
+    parser.add_argument("--offset-history", action="store_true", help="and one history on fresh memory whose decal offset moves with the width (TICK_GATE_OFFSET_HISTORY_V1)")
     args = parser.parse_args(argv)
     sys.path[:0] = [str(ROOT / "kernel" / "src"), str(ROOT)]
     from cftuv.envelope_content_key import decal_offset_text
@@ -455,7 +483,7 @@ def run(argv) -> int:
                 out.write(json.dumps(skipped) + "\n")
                 continue
             side: dict = {}
-            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side, offset, not args.no_drag)) + "\n")
+            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side, offset, not args.no_drag, args.offset_history)) + "\n")
             for name, data in side.items():
                 archive.writestr(name, data)
     print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "offset": offset, "seconds": round(time.perf_counter() - started, 1)}))

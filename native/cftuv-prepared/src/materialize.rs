@@ -1072,27 +1072,38 @@ fn check_stations(stations: &Stations) -> Read<()> {
     check_memory(&stations.memory)
 }
 
-/// Primes strictly ascending and at least 2 (`what` names the list in the refusal).
-fn ascending_primes(primes: &[UBig], what: &str) -> Read<()> {
+/// Primes strictly ascending, at least 2 and each one prime (`what` names the list in the refusal). The proof is the canon's own
+/// `is_prime` (PRIMALITY_BPSW_V1, deterministic) under an unlimited budget, run once per distinct value (`known` holds the ones it already
+/// passed): a memory that names a composite as a prime would send a later squarefree split to a different canonical form.
+fn ascending_primes(primes: &[UBig], what: &str, known: &mut HashSet<UBig>) -> Read<()> {
     if primes.first().is_some_and(|prime| *prime < UBig::from(2u8)) || primes.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(format!("stations: the memory's {what} are not primes ascending"));
+    }
+    for prime in primes {
+        if known.contains(prime) {
+            continue;
+        }
+        if !cftuv_canon::factor::is_prime(prime, &mut cftuv_canon::WorkBudget::unlimited()).unwrap_or(false) {
+            return Err(format!("stations: the memory's {what} name {prime}, which is not a prime"));
+        }
+        known.insert(prime.clone());
     }
     Ok(())
 }
 
 /// What the memory replays must be what the count could have written: every key once per table and at least 2 (the tables never hold 0
 /// or 1), a factorization by ascending primes with positive powers whose product is its key, a squarefree split `outside^2 * inside` equal to
-/// its key, a support of ascending primes that divide its key and leave nothing of it, and the proven primes ascending. Primality itself is
-/// not proven here: an entry that factors its key wrong could only come from a corrupt writer, and the product checks refuse every such entry
-/// but one that names a composite as a prime.
+/// its key, a support of ascending primes that divide its key and leave nothing of it, and the proven primes ascending. Every prime the
+/// memory names (in a factorization, a support or the proven list) is proven prime by [`ascending_primes`].
 fn check_memory(memory: &StationsMemory) -> Read<()> {
+    let mut known = HashSet::new();
     let two = UBig::from(2u8);
     let small = |key: &UBig, what: &str| if *key < two { Err(format!("stations: the memory's {what} key {key} is below 2")) } else { Ok(()) };
     unique(memory.factorizations.iter().map(|(key, _)| key), "memory factorization")?;
     for (key, pairs) in &memory.factorizations {
         small(key, "factorization")?;
         let primes: Vec<UBig> = pairs.iter().map(|(prime, _)| prime.clone()).collect();
-        ascending_primes(&primes, "factorization primes")?;
+        ascending_primes(&primes, "factorization primes", &mut known)?;
         let product = pairs.iter().try_fold(UBig::ONE, |total, (prime, power)| match usize::try_from(*power) {
             Ok(power) if power > 0 => Ok(total * prime.pow(power)),
             _ => Err(format!("stations: the memory's factorization of {key} has the power {power}")),
@@ -1111,7 +1122,7 @@ fn check_memory(memory: &StationsMemory) -> Read<()> {
     unique(memory.supports.iter().map(|(key, _)| key), "memory support")?;
     for (key, primes) in &memory.supports {
         small(key, "support")?;
-        ascending_primes(primes, "support primes")?;
+        ascending_primes(primes, "support primes", &mut known)?;
         // every prime divides the key, and dividing them all out leaves nothing
         let mut remainder = key.clone();
         for prime in primes {
@@ -1126,7 +1137,7 @@ fn check_memory(memory: &StationsMemory) -> Read<()> {
             return Err(format!("stations: the memory's support of {key} is not the set of its prime divisors"));
         }
     }
-    ascending_primes(&memory.primes, "proven primes")
+    ascending_primes(&memory.primes, "proven primes", &mut known)
 }
 
 /// A window step is positive; a snap note is a text.

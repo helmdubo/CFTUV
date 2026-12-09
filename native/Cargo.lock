@@ -149,6 +149,7 @@ dependencies = [
 name = "cftuv-prepared"
 version = "0.1.0"
 dependencies = [
+ "cftuv-canon",
  "cftuv-core",
  "cftuv-domain-topology",
  "lz4_flex",

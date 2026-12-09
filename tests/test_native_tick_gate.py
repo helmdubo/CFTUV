@@ -11,6 +11,7 @@ import json
 import struct
 import sys
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -289,6 +290,30 @@ def test_the_drag_history_revisits_widths_and_starts_a_fresh_history_on_an_arriv
     sticky = "DECLINED:UNSUPPORTED:NOT_PORTED:SURFACE_LIFT"
     widths = [{"label": "cold", "backend": sticky}, {"label": "d:again", "backend": sticky}, {"label": "fresh:arrive1", "backend": "NATIVE"}]
     assert [[item["backend"] for item in segment] for segment in gate.history_segments(widths)] == [[sticky, sticky], ["NATIVE"]]
+
+
+def test_the_offset_history_moves_the_offset_with_the_width_on_a_fresh_history_of_its_own(tmp_path, capsys):
+    """TICK_GATE_OFFSET_HISTORY_V1: the gate holds one offset per run, so the slots that read the request's offset never saw it move. The history
+    changes the offset along with the width on one preparation and one tick side; it returns to the reference offset, reaches both sides of the
+    opposition judge's switch and the law's upper limit, and is a path of its own (like the fresh history)."""
+
+    steps = gate.offset_history_widths("0.25")
+    assert [label for label, _, _ in steps] == [f"mix:{index}" for index in range(len(gate.OFFSET_HISTORY))]
+    offsets = [offset for _, _, offset in steps]
+    assert offsets[0] == "" and {"0.0071", "0.0072", "0.5", "0.0001"} <= set(offsets) and len(set(offsets)) > 8
+    assert all(Fraction(offset) <= Fraction(1, 2) for offset in offsets if offset)  # lawful: the run never declines on the offset
+    assert steps[1][1] == "0.2525" and len({width for _, width, _ in steps}) > 4  # the width moves too
+    sticky = "DECLINED:UNSUPPORTED:NOT_PORTED:CERTIFICATE"
+    widths = [{"label": "cold", "backend": sticky}, {"label": "fresh:arrive1", "backend": "NATIVE"}, {"label": "mix:0", "backend": "NATIVE"},
+              {"label": "mix:1", "backend": "NATIVE"}]
+    assert [[item["label"] for item in segment] for segment in gate.history_segments(widths)] == [["cold"], ["fresh:arrive1"], ["mix:0", "mix:1"]]
+    labels = ("cold", "fresh:arrive1", "mix:0", "mix:1")
+    reference = [_width(label) for label in labels]
+    a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, (sticky, "NATIVE", "NATIVE", "NATIVE"))], mode="native")
+    assert gate.compare([a, b]) == 0
+    a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, (sticky, "NATIVE", "NATIVE", sticky))], mode="native")
+    assert gate.compare([a, b]) == 1  # a domain that leaves the tick inside the offset history, unnamed, fails as it does anywhere
+    assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
 
 
 def test_a_fresh_history_is_its_own_path_of_the_domain(tmp_path, capsys):

@@ -217,7 +217,7 @@ def _domains():
 FIRST_FRAME = {
     shim.COUNTER_ANSWERED: 1,
     "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1,
-    "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
+    "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
     "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
     shim.COUNTER_BATCH_CALLS: 1,
     shim.COUNTER_BATCH_DOMAINS: 2,
@@ -268,7 +268,7 @@ def test_a_frame_ticks_every_live_domain_in_one_call_and_counts_each_domain_once
     assert run.profile.counters == {
         shim.COUNTER_ANSWERED: 1,
         shim.COUNTER_STICKY: 2,  # d2 (the tick's decline) and d4 (the relabel)
-        "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,  # a preparation that never was a handle is named at every width, as before
+        "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,  # a preparation that never was a handle is named at every width, as before
         shim.COUNTER_BATCH_CALLS: 1,
         shim.COUNTER_BATCH_DOMAINS: 1,
         shim.COUNTER_BATCH_THREADS: 3,
@@ -352,7 +352,7 @@ def test_a_policy_the_tick_does_not_port_opens_nothing_and_keeps_nothing(monkeyp
     assert all(done[domain].detail == "reference" for domain in ("d1", "d2", "d3", "d4"))
     assert run.profile.counters == {
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_UV_ANOTHER_LAW_V1": 2,
-        "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
+        "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
     }
     assert ready[0].prepared.tick.declined == "" and ready[0].prepared.wire == b"w1"  # not kept: the domain is still the tick's
@@ -476,11 +476,11 @@ def test_an_answer_of_a_handle_the_side_did_not_adopt_never_touches_the_side(mon
     assert (d1.handle, d1.answered, d1.declined) == (module.made[0], 1, "")  # the second batch's handle, its one answer
     assert (d2.handle, d2.declined) == (None, NOT_PORTED)
     assert second.profile.counters == {
-        shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
+        shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
         shim.COUNTER_STICKY: 1, shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
     }
     assert first.profile.counters == {
-        STALE: 2, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
+        STALE: 2, "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
         shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
     }
     assert first.tick_frame["d1"][1] is None and first.tick_frame["d2"][1] is None
