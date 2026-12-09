@@ -695,3 +695,16 @@ def test_a_preparation_of_the_debug_button_is_not_stored(pool, row):
     # Подготовки кнопки отладки без записи токенов хоста: результат на них честно посчитан, но переносить его нечем.
     assert not run.cold and len(controller.content_store) == 0
     assert run.counter(production.PRODUCTION_PREPARATION_REUSED) == ROW
+
+
+def test_the_summary_normal_sums_as_cpython_311():
+    """SUMMARY_NORMAL_LEFT_FOLD_V1: суммы нормали результата - левая свёртка CPython 3.11 (Blender) на любом интерпретаторе.
+
+    `1e16 + 1 - 1e16` слева направо - ноль; компенсированный `sum` 3.12+ дал бы 1 и нормаль `(1, 0, 1) / sqrt(2)`.
+    """
+
+    from cftuv.envelope_production_task import _summary_normal
+
+    normal = _summary_normal((("a", (1e16, 0.0, 1.0)), ("b", (1.0, 0.0, 0.0)), ("c", (-1e16, 0.0, 0.0))))
+    assert (normal.x, normal.y, normal.z) == (0.0, 0.0, 1.0)
+    assert _summary_normal(()) is None and _summary_normal((("a", (0.0, 0.0, 0.0)),)) is None

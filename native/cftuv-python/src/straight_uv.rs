@@ -15,7 +15,7 @@ use pyo3::types::{PyDict, PyInt, PyTuple};
 use cftuv_canon::fxhash::FxBuild;
 use cftuv_core::sqrt_sum::SqrtSum;
 use cftuv_silhouette::silhouette::Key;
-use cftuv_tick::straight_uv::{self as core, Exact, Form, Frame, Knobs, Resident, RunRow, Scale, Slot, Straight, StraightTables};
+use cftuv_tick::straight_uv::{self as core, Exact, Form, Frame, Knobs, Resident, RunRow, Scale, Slot, Straight, StraightTables, UvCounters};
 
 use crate::materialize_hot::{carried, exact_dict, position_of, sequence, small_int, unsupported, Classes, Fail, Host, Keys, Read};
 use crate::pyobj::{fresh_sqrt_sum_to_py, ibig_from_int, rat_from_number, sqrt_sum_from_py, Pool};
@@ -308,9 +308,9 @@ pub(crate) fn counter_names<'py>(names: &Bound<'py, PyAny>) -> Read<Vec<Bound<'p
 }
 
 /// The counters of `map_straight_uv`: the unfold's, the interpolated and outside counts when not zero, the three measures.
-pub(crate) fn straight_counters<'py>(py: Python<'py>, found: &Straight, names: &[Bound<'py, PyAny>]) -> Read<Bound<'py, PyTuple>> {
+pub(crate) fn straight_counters<'py>(py: Python<'py>, found: &UvCounters, names: &[Bound<'py, PyAny>]) -> Read<Bound<'py, PyTuple>> {
     let mut counters: Vec<Bound<'py, PyAny>> = Vec::new();
-    for (name, value) in &found.unfold_counters {
+    for (name, value) in &found.unfold {
         counters.push((*name, *value).into_pyobject(py)?.into_any());
     }
     for (name, value) in [(&names[0], found.interpolated), (&names[1], found.outside)] {
@@ -350,6 +350,6 @@ fn straight<'py>(py: Python<'py>, classes: &Classes, args: &StraightArgs<'_, 'py
     let mut tables = PyTables::new(py, classes, &keys, source, position_table, &frame.runs);
     let found = core::straight(&mut tables, &knobs, &frame.frame(), &canonical, &emitted, &scale)?;
     let (values, forms) = straight_dicts(&tables, &found, args.zero)?;
-    let counters = straight_counters(py, &found, &names)?;
+    let counters = straight_counters(py, &found.counters(), &names)?;
     Ok(PyTuple::new(py, [values.into_any(), forms.into_any(), counters.into_any()])?)
 }

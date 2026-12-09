@@ -93,29 +93,8 @@ fn qualname(kind: &Bound<'_, PyType>) -> PyResult<String> {
     Ok(kind.qualname()?.to_str()?.to_string())
 }
 
-/// `float.hex()` of CPython (`float_hex`): `nan`, `inf`, `-inf`, a signed zero `0x0.0p+0`, a subnormal `0x0.<13 hex>p-1022`, a normal `0x1.<13 hex>p<exp>`.
-pub fn float_hex(out: &mut String, value: f64) {
-    if value.is_nan() {
-        out.push_str("nan");
-        return;
-    }
-    if value.is_infinite() {
-        out.push_str(if value > 0.0 { "inf" } else { "-inf" });
-        return;
-    }
-    let bits = value.to_bits();
-    if bits >> 63 == 1 {
-        out.push('-');
-    }
-    let exponent = ((bits >> 52) & 0x7ff) as i64;
-    let mantissa = bits & ((1u64 << 52) - 1);
-    if exponent == 0 && mantissa == 0 {
-        out.push_str("0x0.0p+0");
-        return;
-    }
-    let (lead, power) = if exponent == 0 { (0, -1022) } else { (1, exponent - 1023) };
-    let _ = write!(out, "0x{lead}.{mantissa:013x}p{power:+}");
-}
+/// `float.hex()` of CPython: the tick's (`offset_normals_digest` writes it too).
+pub use cftuv_tick::materialized::float_hex;
 
 /// The decimal text of a Python `int`: `i64` written here, a larger one by `str`.
 fn put_int(out: &mut String, value: &Bound<'_, PyAny>) -> Walk<()> {

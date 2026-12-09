@@ -4,6 +4,10 @@
 //! points of the pass are the ones the unfold reads, its exact UV numerators are the ones the frozen pass and the assembly read, and the faces, contours,
 //! positions and facts the pass leaves (`SilhouetteV1`) are never built as Python objects.
 //!
+//! SHAPED_TAIL_CORE_V1 (TICK-1 B3f): the tail itself is the pyo3-free core `cftuv_tick::shaped::tail`; this file reads the shim's arguments, hands the core
+//! the session's memory and the call's budget, the tables of the UV law the pass does not hold (the lattice positions and the runs, read from the reference's
+//! objects, [`PyTail`]) and the lifted positions, and builds the payload from the core's rows.
+//!
 //! The answer is `(payload or None, status, detail, counts, articles of the pass, articles of the frozen pass, (kind of the pass, kind of the frozen pass),
 //! changed tables, nanoseconds)`. The payload is `(records, counters, note, UV counters, values or None, forms or None)`: the records of `assemble_batch`,
 //! the counters and note `_uniform_shaped` leaves on the shaped mesh, the counters of `map_straight_uv` and its dicts when the caller captures them. The
@@ -20,21 +24,22 @@ use std::time::Instant;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyString, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 
 use cftuv_canon::fxhash::FxBuild;
-use cftuv_canon::WorkBudget;
 use cftuv_core::codec::Reader;
 use cftuv_core::exact::ExactCtx;
 use cftuv_core::num::IBig;
 use cftuv_core::session::{CostRun, Session};
 use cftuv_core::sqrt_sum::SignCounts;
-use cftuv_silhouette::silhouette::{apply_silhouette, Key, SilError, SilInput, SilOutput, CONTINUOUS_INTERFACE_EDGES};
-use cftuv_tick::straight_uv::{straight as straight_core, Knobs, Resident, Scale};
+use cftuv_silhouette::silhouette::{Key, SilInput};
+use cftuv_tick::shaped::{tail as tail_core, Shaped, TailEdge, TailInput};
+use cftuv_tick::straight_uv::{Knobs, Resident, Scale, Slot, Straight};
 
-use crate::assemble_hot::{chains_of, collect, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, EdgeObjects, FactMap, Frame};
+use crate::assemble_hot::{read_cycles, read_frames, records_of, AssembleClasses, BatchObjects, Frame, PyPositions};
 use crate::batch_handle::BatchHandle;
+use crate::domain_view::MaterializedMesh;
 use crate::materialize_hot::{exact_dict, nanos, read_silhouette, sequence, unsupported, Classes, Fail, Host, Kept, Keys, Read, SilhouetteArgs};
 use crate::memlog::{apply_log, Tables as MemoryTables};
 use crate::pyobj::ibig_from_int;
@@ -85,7 +90,7 @@ struct Inputs<'r, 'py> {
     vertex_cycles: Option<Vec<Vec<Key>>>,
     frame: FrameRows<'py>,
     canonical: Vec<Vec<Vec<Key>>>,
-    lattice: &'r Bound<'py, pyo3::types::PyDict>,
+    lattice: &'r Bound<'py, PyDict>,
     names: Vec<Bound<'py, PyAny>>,
     scale: Scale,
     scale_int: IBig,
@@ -119,32 +124,45 @@ fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs
     Ok(Inputs { input, kept, frames, station_models, vertex_cycles, frame, canonical, lattice, names, scale, scale_int })
 }
 
-fn pass_failed<T>(error: SilError) -> Read<T> {
-    match error {
-        SilError::Exhausted => unsupported("an exhaustion outside the pass"),
-        SilError::HalfEdgeShared(..) => unsupported("HALF_EDGE_SHARED_IN_ONE_DIRECTION: the oracle names it"),
-        SilError::Unsupported(text) => unsupported(text),
-    }
+/// The tail's edge: the tables of the UV law the pass does not hold (the lattice positions and the runs, read from the reference's objects; the facts of
+/// the pass by the objects the read kept), and the dicts of `map_straight_uv` when the caller captures them.
+struct PyTail<'r, 'py> {
+    py: Python<'py>,
+    classes: &'r Classes,
+    keys: &'r Keys<'py>,
+    objects: &'r HashMap<Slot, Bound<'py, PyTuple>, FxBuild>,
+    lattice: &'r Bound<'py, PyDict>,
+    runs: &'r [Bound<'py, PyAny>],
+    zero: &'r Bound<'py, PyAny>,
+    capture_uv: bool,
 }
 
-/// One silhouette pass on the run's budget, the signs counted into `counts`; a violation of the law is declined (the staged path raises the refusal).
-fn pass(session: &mut Session, run: &mut CostRun, counts: &mut SignCounts, input: &SilInput, which: &str) -> Read<(SilOutput, [u64; 6])> {
-    let mut ctx = ExactCtx { memory: &mut session.memory, budget: run.budget_mut(), counts, products: &mut session.products };
-    let out = match apply_silhouette(&mut ctx, input) {
-        Ok(out) => out,
-        Err(error) => return pass_failed(error),
-    };
-    if !out.problems.is_empty() {
-        return unsupported(format!("the {which} violates the law ({}): the staged path raises the oracle's refusal", out.problems.join(",")));
+impl<'py> TailEdge for PyTail<'_, 'py> {
+    type Error = Fail;
+    type Tables<'t>
+        = PyTables<'t, 'py>
+    where
+        Self: 't;
+    type Captured = Option<(Bound<'py, PyDict>, Bound<'py, PyDict>)>;
+
+    fn tables<'t>(&'t self, pass: Resident<'t>) -> PyTables<'t, 'py> {
+        let source = FactSource::Resident { resident: pass, objects: self.objects };
+        PyTables::new(self.py, self.classes, self.keys, source, self.lattice, self.runs)
     }
-    let articles = run.budget_mut().articles();
-    Ok((out, articles))
+
+    fn straightened(&self, tables: PyTables<'_, 'py>, found: &Straight) -> Read<Self::Captured> {
+        if self.capture_uv {
+            Ok(Some(straight_dicts(&tables, found, self.zero)?))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 /// What `tail` answers: `(payload, counts, articles of the pass, articles of the frozen pass, kinds, timings)`.
 type TailOutcome<'py> = (Bound<'py, PyAny>, [u64; 5], [u64; 6], [u64; 6], (u8, u8), [u64; 5]);
 
-/// The tail after the reads (`TailOutcome`).
+/// The tail after the reads (`TailOutcome`): the core on the session's memory and the call's budget, then the payload from its rows.
 #[allow(clippy::too_many_arguments)]
 fn tail<'py>(
     py: Python<'py>,
@@ -153,133 +171,42 @@ fn tail<'py>(
     session: &mut Session,
     run: &mut CostRun,
     args: &TailArgs<'_, 'py>,
-    keys: &mut Keys<'py>,
+    keys: &Keys<'py>,
     inputs: Inputs<'_, 'py>,
-    (cap, given): (Option<u64>, [u64; 6]),
+    budget: (Option<u64>, [u64; 6]),
 ) -> Read<TailOutcome<'py>> {
-    let Inputs { mut input, kept, frames, station_models, vertex_cycles, frame, canonical, lattice, names, scale, scale_int } = inputs;
-    let mark = args.silhouette.mark.as_bytes();
-    let mut counts = SignCounts::default();
-
-    // the pass (`_shaped`)
-    let started = Instant::now();
-    let (first, articles_first) = pass(session, run, &mut counts, &input, "silhouette pass")?;
-    let pass_ns = nanos(started);
-    let count = keys.len();
-    let mut gone = vec![false; count];
-    let mut merged: HashMap<(u32, Vec<Key>), Vec<usize>, FxBuild> = HashMap::default();
-    let polygons = if first.kind == 0 {
-        for key in &first.gone {
-            gone[*key as usize] = true;
-        }
-        let mut polygons: Vec<Vec<Vec<Key>>> = vec![Vec::new(); input.polygons.len()];
-        for face in &first.faces {
-            polygons[face.index as usize].push(face.ring.clone());
-            if !face.others.is_empty() {
-                let mut others = Vec::with_capacity(face.others.len());
-                for other in &face.others {
-                    if *other as usize >= frames.len() {
-                        return unsupported("a merged face beyond the frame faces (the oracle raises IndexError)");
-                    }
-                    others.push(*other as usize);
-                }
-                merged.insert((face.index, face.ring.clone()), others);
-            }
-        }
-        polygons
-    } else {
-        std::mem::take(&mut input.polygons)
-    };
-
-    // `map_straight_uv(frame_faces, layout, canonical, shaped.polygons, points, facts, shaped.facts, lattice, scale)`
-    let straightening = Instant::now();
-    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, compensated: args.compensated };
-    let resident = Resident { points: &input.points, facts: &input.facts, gone: &gone, positions: &[], runs: &[] };
-    let source = FactSource::Resident { resident, objects: &kept.fact_objects };
-    let mut tables = PyTables::new(py, classes, keys, source, lattice, &frame.runs);
-    let found = straight_core(&mut tables, &knobs, &frame.frame(), &canonical, &polygons, &scale)?;
-    let uv_counters = straight_counters(py, &found, &names)?;
-    let dicts = if args.capture_uv { Some(straight_dicts(&tables, &found, args.zero)?) } else { None };
-    drop(tables);
-    let uv: FactMap = found.values.into_iter().map(|(slot, item)| (slot, item.exact)).collect();
-    let straight_ns = nanos(straightening);
-
-    // the frozen pass (`_uniform_shaped`): the shaped faces, contours, positions and facts, the same points, the UV numerators, no free vertices
-    let freezing = Instant::now();
-    let count = keys.len();
-    let SilInput { mut rank, mut place, cycles, regions: pass_regions, cut_pairs, mut positions, mut points, facts, front, inverse_alpha, uv_slide, chord_budget, reverse, .. } = input;
-    if rank.len() != count {
-        rank = keys.ranks();
-        place = keys.places(args.silhouette.mark);
-    }
-    positions.resize(count, None);
-    points.resize(count, None);
-    for (key, removed) in gone.iter().enumerate() {
-        if *removed {
-            positions[key] = None;
-        }
-    }
-    let kept_key = |key: &Key| !gone.get(*key as usize).copied().unwrap_or(false);
-    let cycles: Vec<Vec<Key>> = cycles.into_iter().map(|cycle| cycle.into_iter().filter(kept_key).collect()).collect();
-    let facts: FactMap = facts.into_iter().filter(|((_, key), _)| kept_key(key)).collect();
-    let frozen = SilInput {
-        rank,
-        place,
-        polygons,
-        cycles,
-        regions: pass_regions,
-        cut_pairs,
-        positions,
-        points,
-        facts,
-        uv_facts: Some(uv),
-        freeze_geometry: true,
-        front,
-        inverse_alpha,
-        uv_slide,
-        chord_budget,
-        reverse,
-        free: vec![false; count],
-        free_any: false,
-    };
-    let budget = match cap {
-        Some(cap) => WorkBudget::bounded(if first.kind == 0 { cap.saturating_sub(articles_first.iter().sum()) } else { cap }),
-        None => {
-            let mut budget = WorkBudget::unlimited();
-            budget.set_articles(if first.kind == 0 { articles_first } else { given });
-            budget
-        }
-    };
-    *run.budget_mut() = budget;
-    let (second, articles_second) = pass(session, run, &mut counts, &frozen, "frozen pass")?;
-    let frozen_ns = nanos(freezing);
-
-    // `assemble_batch` on the shaped mesh
-    let assembling = Instant::now();
-    let vertex_cycles = vertex_cycles.map(|cycles| cycles.into_iter().map(|cycle| cycle.into_iter().filter(kept_key).collect::<Vec<Key>>()).collect::<Vec<_>>());
-    let positions: Vec<(Key, Bound<'py, PyAny>)> = kept.positions.into_iter().filter(|(key, _)| kept_key(key)).collect();
-    let fact_order: Vec<(u32, Key)> = kept.fact_order.into_iter().filter(|(_, key)| kept_key(key)).collect();
-    let chains = match second.chains {
-        Some((boundary, interface)) => Chains::Rows(boundary, interface),
-        None => Chains::Compute(Box::new(|| chains_of(&frozen))),
-    };
-    let assembly = Assembly {
+    let Inputs { input, kept, frames, station_models, vertex_cycles, frame, canonical, lattice, names, scale, scale_int } = inputs;
+    let Kept { positions, fact_order, fact_objects, .. } = kept;
+    let edge = PyTail { py, classes, keys, objects: &fact_objects, lattice, runs: &frame.runs, zero: args.zero, capture_uv: args.capture_uv };
+    let source = TailInput {
+        source: input,
         frames,
-        cycles: &frozen.cycles,
-        vertex_cycles: vertex_cycles.as_deref(),
-        polygons: &frozen.polygons,
-        fact_order: &fact_order,
-        facts: &frozen.facts,
-        uv: frozen.uv_facts.as_ref(),
-        merged: &merged,
-        inverse_alpha: &frozen.inverse_alpha,
-        scale: &scale_int,
-        mark,
+        vertex_cycles,
+        fact_order,
+        faces: frame.frame(),
+        canonical: &canonical,
+        knobs: Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, compensated: args.compensated },
+        scale: &scale,
+        scale_int: &scale_int,
+        mark: args.silhouette.mark,
         capture_mesh: args.capture_mesh,
     };
-    let objects = EdgeObjects { positions: &positions, station_models, material: args.material };
+    let mut counts = SignCounts::default();
+    let mut lifted = PyPositions { rows: &positions };
+    let mut ctx = ExactCtx { memory: &mut session.memory, budget: run.budget_mut(), counts: &mut counts, products: &mut session.products };
+    let shaped = tail_core(&mut ctx, &keys.table, &edge, &mut lifted, source, budget)?;
+    let Shaped { rows, mesh, gone, captured, uv_counters, counters, note, articles, kinds, nanos: times } = shaped;
+
+    // the records of `assemble_batch`, built from the rows (the lifted positions of the keys the pass left, in the order of their dict)
+    let assembling = Instant::now();
+    let objects = BatchObjects {
+        positions: positions.iter().filter(|(key, _)| !gone.get(*key as usize).copied().unwrap_or(false)).map(|(_, position)| position.clone().unbind()).collect(),
+        station_models,
+        material: args.material.clone().unbind(),
+        given: None,
+    };
+    let mesh = mesh.map(MaterializedMesh::from);
     let built = if args.handle {
-        let (rows, objects, mesh) = collect(keys, assembly, objects, chains)?;
         let mesh = match mesh {
             Some(mesh) => Some(Py::new(py, mesh)?),
             None => None,
@@ -292,20 +219,19 @@ fn tail<'py>(
             handle.into_any()
         }
     } else {
-        records(py, assemble, keys, assembly, objects, chains)?
+        records_of(py, assemble, &rows, &objects, mesh)?
     };
-    let assemble_ns = nanos(assembling);
+    let assemble_ns = times[3].saturating_add(nanos(assembling));
 
-    // what `_uniform_shaped` leaves on the shaped mesh
-    let pairs: Vec<(&str, u64)> = first.counters.iter().filter(|(name, _)| *name != CONTINUOUS_INTERFACE_EDGES).chain(second.counters.iter()).map(|(name, value)| (*name, *value)).collect();
-    let counters = PyTuple::new(py, pairs)?;
-    let note = format!("{} {}", if first.kind == 0 { first.note.as_str() } else { "" }, second.note);
-    let (values, forms) = match dicts {
+    // what `_uniform_shaped` leaves on the shaped mesh, the counters of `map_straight_uv` and its dicts
+    let counters = PyTuple::new(py, counters)?;
+    let uv_counters = straight_counters(py, &uv_counters, &names)?;
+    let (values, forms) = match captured {
         Some((values, forms)) => (values.into_any(), forms.into_any()),
         None => (py.None().into_bound(py), py.None().into_bound(py)),
     };
-    let payload = (built, counters, note.trim(), uv_counters, values, forms).into_bound_py_any(py)?;
-    Ok((payload, counts.as_array(), articles_first, articles_second, (first.kind, second.kind), [pass_ns, straight_ns, frozen_ns, assemble_ns, 0]))
+    let payload = (built, counters, note.as_str(), uv_counters, values, forms).into_bound_py_any(py)?;
+    Ok((payload, counts.as_array(), articles[0], articles[1], kinds, [times[0], times[1], times[2], assemble_ns, 0]))
 }
 
 impl Host {
@@ -336,7 +262,7 @@ impl Host {
             None => None,
         };
         let mut run = CostRun::begin_parts(session, sync_value.as_ref(), budget.0, Some(budget.1)).map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| tail(py, classes, assemble, session, &mut run, args, &mut keys, inputs, budget)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| tail(py, classes, assemble, session, &mut run, args, &keys, inputs, budget)));
         let (payload, counts, first, second, kinds, times) = match outcome {
             Ok(Ok(found)) => found,
             Ok(Err(Fail::Py(error))) => return Err(error),

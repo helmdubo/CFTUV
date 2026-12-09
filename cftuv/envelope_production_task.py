@@ -62,12 +62,18 @@ def _source_normal(prepared):
 
 
 def _summary_normal(vertex_normals):
-    """Нормированное среднее нормалей вершин развёртки либо `None` (у плоского домена их нет)."""
+    """Нормированное среднее нормалей вершин развёртки либо `None` (у плоского домена их нет).
+
+    Суммы - `left_fold_sum` (SUMMARY_NORMAL_LEFT_FOLD_V1): встроенный `sum` у float в CPython 3.12+ компенсирует, в 3.11 (Blender) - левая свёртка;
+    нативный тик (`cftuv_tick::materialized::summary_normal`) повторяет 3.11, и ответ не зависит от версии интерпретатора.
+    """
 
     if not vertex_normals:
         return None
-    total = [sum(item[1][axis] for item in vertex_normals) for axis in range(3)]
-    length = sum(axis * axis for axis in total) ** 0.5
+    from cftuv_envelope._cpython311 import left_fold_sum
+
+    total = [left_fold_sum(item[1][axis] for item in vertex_normals) for axis in range(3)]
+    length = left_fold_sum(axis * axis for axis in total) ** 0.5
     if not length:
         return None
     from cftuv_envelope.numeric import LocalVector3V1
