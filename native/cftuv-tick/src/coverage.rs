@@ -88,7 +88,8 @@ pub struct CoverageMemo {
 }
 
 impl CoverageMemo {
-    fn partitions(&mut self, prepared: &PreparedDomain) -> &[Option<Arc<Partition>>] {
+    /// The partitions of the wire's regions in the native form, converted once (`None`: a region without a partition).
+    pub(crate) fn partitions(&mut self, prepared: &PreparedDomain) -> &[Option<Arc<Partition>>] {
         self.partitions.get_or_insert_with(|| {
             prepared.wire().regions.iter().map(|region| region.partition.as_ref().map(|partition| Arc::new(partition.to_core()))).collect()
         })

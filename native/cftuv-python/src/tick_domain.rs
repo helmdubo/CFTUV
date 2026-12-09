@@ -86,6 +86,13 @@ pub fn tick_domain_open_v1(py: Python<'_>, wire: &[u8]) -> TickDomain {
     py.detach(|| TickDomain::open_detached(wire))
 }
 
+/// TICK_CERTIFICATE_ORDER_V1: whether the tick reads the drag certificate as ordered in this process (`cftuv_tick::domain::certificate_ordered`,
+/// what every policy of a tick carries); the host test pins it to `parametric.parametric_enabled()` over the switch's values.
+#[pyfunction]
+pub fn tick_certificate_ordered_v1() -> bool {
+    cftuv_tick::domain::certificate_ordered()
+}
+
 /// The names the tick reads off the wire as the kernel's enums spell them (the host test compares them with the Python enums).
 #[pyfunction]
 pub fn tick_domain_known_values(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
@@ -144,6 +151,7 @@ impl TickDomain {
             topology_law: topology_law.to_owned(),
             lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
+            certificate: cftuv_tick::domain::certificate_ordered(),
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {

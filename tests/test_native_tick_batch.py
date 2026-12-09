@@ -40,7 +40,7 @@ for entry in (ROOT, ROOT / "kernel" / "src"):
 from cftuv import envelope_tick_domain as shim  # noqa: E402
 
 FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
-NOT_PORTED = "UNSUPPORTED:NOT_PORTED:MATERIALIZE"
+NOT_PORTED = "UNSUPPORTED:NOT_PORTED:CERTIFICATE"
 LAWS = ("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1")
 #: The product's near-planar lift law (`HOST_NEAR_PLANAR_LIFT_POLICY`), and the laws in the order the extension's entries take them.
 LIFT = "SOURCE_FACES_CLIPPED_V1"
@@ -216,7 +216,7 @@ def _domains():
 
 FIRST_FRAME = {
     shim.COUNTER_ANSWERED: 1,
-    "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1,
+    "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1,
     "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
     "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
     shim.COUNTER_BATCH_CALLS: 1,
@@ -476,7 +476,7 @@ def test_an_answer_of_a_handle_the_side_did_not_adopt_never_touches_the_side(mon
     assert (d1.handle, d1.answered, d1.declined) == (module.made[0], 1, "")  # the second batch's handle, its one answer
     assert (d2.handle, d2.declined) == (None, NOT_PORTED)
     assert second.profile.counters == {
-        shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
+        shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING": 1,
         shim.COUNTER_STICKY: 1, shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
     }
     assert first.profile.counters == {
@@ -697,7 +697,7 @@ def test_a_real_batch_that_raises_after_ticking_leaves_the_host_consistent(monke
     assert all(done[item.domain_id].detail == "reference" for item in ready)
     assert all(item.prepared.tick.declined == NOT_PORTED and item.prepared.wire is None for item in ready)
     assert run.profile.counters[shim.COUNTER_BATCH_RAISED] == 1 and run.profile.counters[shim.COUNTER_BATCH_SINGLE] == 4
-    assert run.profile.counters["TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE"] == 4
+    assert run.profile.counters["TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE"] == 4
 
 
 def test_the_coverage_batch_is_the_single_seam_at_any_number_of_threads():

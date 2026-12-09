@@ -321,7 +321,7 @@ pub fn chord_names(chords: &ChordStations, region_ids: &[&str]) -> ChordNames {
 }
 
 /// `_edge_faces(context)`: the source faces that hold every physical edge, sorted, from the snapshot's faces (their edge cycles).
-pub fn edge_faces(faces: &[cftuv_prepared::SourceFace]) -> HashMap<&str, Vec<&str>> {
+pub fn edge_faces<'f>(faces: impl IntoIterator<Item = &'f cftuv_prepared::SourceFace>) -> HashMap<&'f str, Vec<&'f str>> {
     let mut found: HashMap<&str, Vec<&str>> = HashMap::new();
     for face in faces {
         for edge in &face.edge_cycle {

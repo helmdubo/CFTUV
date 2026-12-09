@@ -151,6 +151,7 @@ fn policy(offset: &str) -> TickPolicy {
         topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
         lift_law: "SOURCE_FACES_CLIPPED_V1".into(),
         decal_offset: offset.into(),
+        certificate: true,
     }
 }
 
@@ -185,7 +186,7 @@ fn a_frame_answers_the_same_bytes_and_declines_at_one_and_many_threads() {
     // the frame is real work with every kind of answer: native bytes, a kept decline, a decline of the run that is not kept
     let first = &serial[0];
     assert!(first.iter().any(|(bytes, _, _)| bytes.is_some()));
-    assert!(first.iter().any(|(_, reason, kept)| reason.contains("NOT_PORTED:MATERIALIZE") && kept == reason));
+    assert!(first.iter().any(|(_, reason, kept)| reason.contains("NOT_PORTED:CERTIFICATE") && kept == reason));
     assert!(first.iter().any(|(_, reason, kept)| reason.starts_with("INPUT:PREPARED_WIRE_") && kept == reason));
     let run = &serial[1];
     assert!(run.iter().filter(|(_, _, kept)| kept.is_empty()).all(|(bytes, reason, _)| bytes.is_none() && reason.starts_with("RUN:ALPHA")));
@@ -226,7 +227,7 @@ fn the_entries_of_one_handle_run_in_their_order_and_the_answers_keep_the_input_o
     let serial = ticked(1);
     assert_eq!(ticked(8), serial);
     // the first entry of the declined handle computes the coverage and declines; its later entries answer the kept decline without work
-    assert!(serial[0].1.contains("NOT_PORTED:MATERIALIZE") && serial[2].1 == serial[0].1 && serial[4].1 == serial[0].1);
+    assert!(serial[0].1.contains("NOT_PORTED:CERTIFICATE") && serial[2].1 == serial[0].1 && serial[4].1 == serial[0].1);
     assert!(serial[1].0.is_some() && serial[1] == serial[3]);
 }
 

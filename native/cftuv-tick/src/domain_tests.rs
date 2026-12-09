@@ -7,7 +7,7 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, offset_of, NOT_PORTED, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
+use crate::domain::{alpha_of, offset_of, NOT_PORTED_CERTIFICATE, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
@@ -144,6 +144,7 @@ fn policy() -> TickPolicy {
         topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
         lift_law: crate::admit::PRODUCT_LIFT_LAW.into(),
         decal_offset: String::new(),
+        certificate: true,
     }
 }
 
@@ -214,7 +215,7 @@ fn a_domain_the_tick_cannot_answer_is_declined_by_the_same_name_at_every_width()
     let mut memo = DomainMemo::new();
     for width in ["0.25", "1e-1", "0.3", ".5"] {
         let decline = tick_domain(&prepared, &mut memo, width, &policy()).unwrap_err();
-        assert_eq!(decline, Decline::Unsupported(NOT_PORTED.into()), "{width}");
+        assert_eq!(decline, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()), "{width}");
     }
     assert_eq!(memo.replays(), 1);
 }
@@ -335,7 +336,7 @@ fn a_width_the_tick_does_not_read_is_a_decline_of_the_run_and_the_domain_stays_t
         assert!(decline.reason().starts_with("RUN:ALPHA") && !decline.sticky(), "{text:?}: {}", decline.reason());
     }
     assert_eq!((memo.replays(), memo.answered()), (0, 0));
-    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED.into()));
+    assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
 }
 
 #[test]
@@ -350,7 +351,7 @@ fn an_offset_outside_the_law_is_the_domains_outcome_after_an_exact_coverage() {
     }
     // a lawful offset goes on to the part not ported: the reference chord (no offset, or the default 1/50 m in any spelling) to the
     // materialization, another chord by its name (MATERIALIZE_SUB_SLICES_V1)
-    for (text, reason) in [("1/200", NOT_PORTED_CHORD_OFFSET), ("1/2", NOT_PORTED_CHORD_OFFSET), ("0.02", NOT_PORTED), ("2/100", NOT_PORTED), ("", NOT_PORTED)] {
+    for (text, reason) in [("1/200", NOT_PORTED_CHORD_OFFSET), ("1/2", NOT_PORTED_CHORD_OFFSET), ("0.02", NOT_PORTED_CERTIFICATE), ("2/100", NOT_PORTED_CERTIFICATE), ("", NOT_PORTED_CERTIFICATE)] {
         let offset = TickPolicy { decal_offset: text.into(), ..policy() };
         let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &offset).unwrap_err();
         assert_eq!(decline, Decline::Unsupported(reason.into()), "{text:?}");
@@ -420,10 +421,10 @@ fn a_decline_after_an_answered_tick_is_the_one_way_transition_at_that_width() {
     assert!(decline.reason().starts_with("RUN:ALPHA") && !decline.sticky());
     // on a cold memo this tick is the part not ported; after an answered tick it is the transition, named, kept
     let cold = tick_domain(&prepared, &mut DomainMemo::new(), "0.3", &policy()).unwrap_err();
-    assert_eq!(cold, Decline::Unsupported(NOT_PORTED.into()));
+    assert_eq!(cold, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     let decline = tick_domain(&prepared, &mut memo, "0.3", &policy()).unwrap_err();
-    assert_eq!(decline, Decline::AtWidth(Decline::Unsupported(NOT_PORTED.into()).reason()));
-    assert_eq!(decline.reason(), format!("{AT_WIDTH}UNSUPPORTED:{NOT_PORTED}"));
+    assert_eq!(decline, Decline::AtWidth(Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()).reason()));
+    assert_eq!(decline.reason(), format!("{AT_WIDTH}UNSUPPORTED:{NOT_PORTED_CERTIFICATE}"));
     assert!(decline.sticky());
     // the transition of a transition, and of a run's decline, is itself
     assert_eq!(decline.clone().at_width(), decline);
@@ -596,7 +597,7 @@ fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
     let spent = |prepared: &PreparedDomain| memo_spent(prepared);
     let roomy = with_facts(|_| {});
     let after_coverage = spent(&roomy);
-    assert_eq!(tick_domain(&roomy, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED.into()));
+    assert_eq!(tick_domain(&roomy, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err(), Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     // the cap fits the coverage and one article short of the table's price
     let short = |cap: u64| {
         let mut value = domain();
@@ -614,7 +615,7 @@ fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
     assert!(reason.contains("cannot pay the recorded price 2 of the chain station table"), "{reason}");
     assert!(unpaid.sticky());
     let fits = tick_domain(&short(after_coverage + 2), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
-    assert_eq!(fits, Decline::Unsupported(NOT_PORTED.into()));
+    assert_eq!(fits, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     // a price with nested priced values is not ported yet: named
     let nested = with_facts(|facts| facts.stations.nested = vec!["inner".into()]);
     let decline = tick_domain(&nested, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
@@ -721,5 +722,30 @@ fn station_edge(region: &str, chain: &str, use_id: &str) -> StationEdge {
         start_vertex_id: None,
         end_vertex_id: None,
         along_chain_use: true,
+    }
+}
+
+/// TICK_CERTIFICATE_ORDER_V1: the switch read as `parametric_enabled()` reads it (`os.environ.get(..., "1").strip().lower() not in ("0", "off",
+/// "false", "no")`); the host test pins the same over the process environment.
+#[test]
+fn the_certificate_is_ordered_unless_the_switch_reads_off() {
+    use crate::domain::certificate_ordered_by;
+    for (value, ordered) in [
+        (None, true),
+        (Some(""), true),
+        (Some("1"), true),
+        (Some("yes"), true),
+        (Some("garbage"), true),
+        (Some("0"), false),
+        (Some("off"), false),
+        (Some(" OFF\t"), false),
+        (Some("False"), false),
+        (Some("no"), false),
+        (Some("\u{a0}No\u{3000}"), false),
+        (Some("\u{1f}0\u{1c}"), false),
+        (Some("0 0"), true),
+        (Some("n\u{f6}"), true),
+    ] {
+        assert_eq!(certificate_ordered_by(value), ordered, "{value:?}");
     }
 }

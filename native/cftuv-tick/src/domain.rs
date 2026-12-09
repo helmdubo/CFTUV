@@ -11,9 +11,11 @@
 //! Ported: the coverage at the width (`coverage`, slice B3a); `admit_domain` whole (a coverage that is not EXACT, an exhausted budget among
 //! them, an offset outside the law, and the planar metric with the judges of its certificate, `admit`, over the MATERIALIZE section of the
 //! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]; a price that does not fit is
-//! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then). Not ported yet: the rest of the
-//! materialization and the certificate. A tick that reaches them declines by name ([`NOT_PORTED`]): the whole domain stays on the Python
-//! reference. A wire without the MATERIALIZE section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
+//! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then); the materialization of a PLANAR_EXACT domain
+//! at the reference chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1). Not ported yet: the surface lift, a request
+//! chord of another offset and the drag certificate; a tick that reaches them declines by name ([`NOT_PORTED_SURFACE_LIFT`],
+//! [`NOT_PORTED_CHORD_OFFSET`], [`NOT_PORTED_CERTIFICATE`]): the whole domain stays on the Python reference. A wire without the MATERIALIZE
+//! section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
 //! Scope of a decline ([`Decline`]): a fact of the wire is kept; a decline that depends on the width is kept as the ONE-WAY transition of the
 //! domain to the reference (`AT_WIDTH:`, and every decline after a width the tick answered is that transition); a width or an offset the tick
@@ -30,8 +32,32 @@ use crate::Decline;
 
 /// The UV policy the tick ports (`UV_DIRECT_STRIP_V1`, the product default). Every other policy is declined by its own name.
 pub const UV_DIRECT_STRIP: &str = "UV_DIRECT_STRIP_V1";
-/// The decline of a tick that reaches the part of the value model not ported yet.
-pub const NOT_PORTED: &str = "NOT_PORTED:MATERIALIZE";
+/// TICK_CERTIFICATE_ORDER_V1: the decline of a PLANAR_EXACT width at the reference chord while the run orders the drag certificate, which the
+/// tick does not port yet (slice B3g): declined before any work of the materialization.
+pub const NOT_PORTED_CERTIFICATE: &str = "NOT_PORTED:CERTIFICATE";
+/// `parametric.ENVIRONMENT_SWITCH`: the process environment switch of the drag certificate.
+pub const CERTIFICATE_SWITCH: &str = "CFTUV_PARAMETRIC";
+/// The values of the switch `parametric_enabled()` reads as OFF (after `strip().lower()`).
+pub const CERTIFICATE_OFF: [&str; 4] = ["0", "off", "false", "no"];
+
+/// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of the process the tick runs in, read where it reads it (the environment switch
+/// [`CERTIFICATE_SWITCH`]): the certificate is ordered unless the value, stripped and lowered, is one of [`CERTIFICATE_OFF`]. A value that is not
+/// Unicode is not one of them (ordered), as in Python.
+pub fn certificate_ordered() -> bool {
+    match std::env::var(CERTIFICATE_SWITCH) {
+        Ok(value) => certificate_ordered_by(Some(&value)),
+        Err(std::env::VarError::NotPresent) => certificate_ordered_by(None),
+        Err(std::env::VarError::NotUnicode(_)) => true,
+    }
+}
+
+/// [`certificate_ordered`] of a switch value (`None`: unset, Python's default `"1"`).
+pub fn certificate_ordered_by(value: Option<&str>) -> bool {
+    let Some(value) = value else { return true };
+    // `str.strip()` strips what `str.isspace()` calls space: Unicode White_Space and the four separators U+001C..U+001F
+    let lowered = value.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)).to_lowercase();
+    !CERTIFICATE_OFF.contains(&lowered.as_str())
+}
 /// MATERIALIZE_SUB_SLICES_V1: an admitted domain whose lift law is not the exact plane (the surface lift is not on the wire yet).
 pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
 /// MATERIALIZE_SUB_SLICES_V1: a request offset whose chord budget is not the reference's (`chord_budget`).
@@ -84,6 +110,9 @@ pub struct TickPolicy {
     pub lift_law: String,
     /// CHORD_BUDGET_FROM_OFFSET_V1: the decal offset as decimal text, empty for the reference offset.
     pub decal_offset: String,
+    /// TICK_CERTIFICATE_ORDER_V1: the run orders the drag certificate (`parametric_enabled()`, [`certificate_ordered`] where the edge builds the
+    /// policy).
+    pub certificate: bool,
 }
 
 /// The decline of a run whose near-planar lift law the tick does not port (`LIFT_LAW:<law>`).
@@ -284,6 +313,8 @@ pub struct DomainMemo {
     ticks: u64,
     /// Widths the tick answered: a domain decline after one of them is the transition at a width (`Decline::AtWidth`).
     answered: u64,
+    /// The alpha event table of the domain (`interval.event_table`, a value of the preparation), computed on the first answer that reads it.
+    events: Option<crate::interval::Events>,
 }
 
 impl DomainMemo {
@@ -311,6 +342,18 @@ impl DomainMemo {
             return Err(Decline::Internal("the program memo is empty after its replay".to_owned()));
         };
         domain_coverage(prepared, program, &mut self.coverage, alpha, prepared.fresh_budget())
+    }
+
+    /// `alpha_interval(prepared, alpha)` of a domain without a cut, on the event table computed once per domain.
+    pub fn interval_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<crate::buffers::AlphaInterval, Decline> {
+        if self.events.is_none() {
+            let scale = prepared.wire.frame.lattice_scale.as_ref().map_or_else(|| cftuv_core::num::IBig::from(1u8), |scale| scale.numerator().clone());
+            self.events = Some(crate::interval::event_table(prepared, &mut self.coverage, &scale));
+        }
+        match self.events.as_ref() {
+            Some(events) => crate::interval::alpha_interval(events, alpha),
+            None => Err(Decline::Internal("the event table memo is empty after its computation".to_owned())),
+        }
     }
 
     /// How many times the program was replayed (one per domain).
@@ -446,7 +489,8 @@ pub fn tick_domain(
 
 /// The lean product path of the reference up to the part not ported: coverage, then `admit_domain` in its order (the coverage outcome, the
 /// offset, the planar metric and the judges of its certificate), then the chain station table charged on the tick's budget, then the
-/// decline [`NOT_PORTED`].
+/// sub-slices (MATERIALIZE_SUB_SLICES_V1) and the certificate's order (TICK_CERTIFICATE_ORDER_V1), then the materialization of a PLANAR_EXACT
+/// domain at the reference chord (TICK_PLANAR_ANSWER_V1).
 fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
     let alpha = alpha_of(alpha_text)?;
     let offset = offset_of(&policy.decal_offset)?;
@@ -469,7 +513,8 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     let stations = &facts.stations;
     // RUST_DOMAIN_WORK_BUDGET_V1: one budget per tick, the coverage's continued; the table is a priced memo hit
     let mut paid = Paid::default();
-    if let Some(mut budget) = coverage.budget {
+    let mut tick_budget = None;
+    if let Some(mut budget) = coverage.budget.clone() {
         budget.stage = "MATERIALIZE".to_owned();
         if !paid.charge(&mut budget, STATIONS_PRICED, stations.price, &stations.nested)? {
             // STATIONS_PRICE_UNPAID_DECLINED_V1: the reference's `memo.priced` takes a hit whose price does not fit as a miss and recomputes
@@ -485,6 +530,7 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
             ))
             .at_width());
         }
+        tick_budget = Some(budget);
     }
     // MATERIALIZE_SUB_SLICES_V1: the exact plane at the reference chord first; a domain lifted onto the source surface and a request chord
     // of another offset stay on the reference, each by its own name
@@ -494,7 +540,15 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     if offset.is_some_and(|offset| !is_reference_offset(&offset)) {
         return Err(Decline::Unsupported(NOT_PORTED_CHORD_OFFSET.to_owned()));
     }
-    Err(Decline::Unsupported(NOT_PORTED.to_owned()))
+    // TICK_CERTIFICATE_ORDER_V1: the answer of an ordered certificate carries it; the tick does not port it yet, and declines before any work
+    if policy.certificate {
+        return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE.to_owned()));
+    }
+    // TICK_PLANAR_ANSWER_V1: the materialization and the answer
+    let interval = memo.interval_at(prepared, &alpha)?;
+    let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
+    let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
+    crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run)
 }
 
 /// `chord_budget(offset) is CLIP_DIAGONAL_CHORD_BUDGET`: the offset is the default decal offset (`DEFAULT_DECAL_OFFSET`, 1/50 m).

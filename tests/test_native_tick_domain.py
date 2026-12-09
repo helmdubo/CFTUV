@@ -37,7 +37,7 @@ from cftuv import envelope_tick_domain as shim  # noqa: E402
 
 FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
 WIDTHS = ("0.25", "0.3", "0.27", "0.25")
-NOT_PORTED = "UNSUPPORTED:NOT_PORTED:MATERIALIZE"
+NOT_PORTED = "UNSUPPORTED:NOT_PORTED:CERTIFICATE"
 CHORD_OFFSET = "UNSUPPORTED:NOT_PORTED:CHORD_OFFSET"  # MATERIALIZE_SUB_SLICES_V1: an offset off the reference chord
 
 
@@ -112,8 +112,8 @@ def test_a_decline_is_sticky_and_the_reference_answers_every_later_width():
     assert asked == list(WIDTHS)
     assert handle.calls == 1  # the later widths never reach Rust
     # every tick is counted by its name: the decline of the call once, then the kept decline
-    assert profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: len(WIDTHS) - 1}
-    assert shim.counter_of(NOT_PORTED) == "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE"
+    assert profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, shim.COUNTER_STICKY: len(WIDTHS) - 1}
+    assert shim.counter_of(NOT_PORTED) == "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE"
     assert shim.counter_of("INPUT:PREPARED_WIRE_PROGRAM_REFUSED: bind_geometry: 3 faces") == "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_PROGRAM_REFUSED"
 
 
@@ -243,10 +243,10 @@ def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkey
     assert handle.calls == 1 and lazy.live is not None and lazy.tick.declined == NOT_PORTED
     item.prepared = lazy.live  # the next run finds the live object in the session tables
     assert export._produced_by_parent(run, item).detail == "reference" and handle.calls == 1
-    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: 3}
+    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, shim.COUNTER_STICKY: 3}
     run.lean = False
     export._produced_by_parent(run, item)
-    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_MATERIALIZE": 1, shim.COUNTER_STICKY: 3}
+    assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, shim.COUNTER_STICKY: 3}
 
 
 def test_a_domain_the_tick_answers_stays_native_after_the_session_develops_its_preparation(monkeypatch):
@@ -693,3 +693,23 @@ def test_a_reach_limited_band_chart_writes_no_wire():
     with pytest.raises(WireRefused) as refused:
         frame_row(prepared)
     assert refused.value.name == "PREPARED_WIRE_REACH_LIMITED"
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "1", "yes", "garbage", "0", "off", " OFF\t", "False", "no", "\u00a0No\u3000", "\x1f0\x1c", "0 0", "n\u00f6"],
+)
+def test_the_tick_reads_the_certificate_order_as_parametric_enabled(monkeypatch, value):
+    """TICK_CERTIFICATE_ORDER_V1: the tick declines an ordered certificate before any work, so it must never read the switch as OFF where
+    `parametric_enabled()` reads it as ON; both read the same process environment, and they agree on every value."""
+
+    native = _native()
+    ordered = getattr(native, "tick_certificate_ordered_v1", None)
+    if ordered is None:
+        pytest.skip("the wheel predates TICK_CERTIFICATE_ORDER_V1")
+    from cftuv_envelope.materialize.parametric import ENVIRONMENT_SWITCH, parametric_enabled
+
+    if value is None:
+        monkeypatch.delenv(ENVIRONMENT_SWITCH, raising=False)
+    else:
+        monkeypatch.setenv(ENVIRONMENT_SWITCH, value)
+    assert ordered() == parametric_enabled()
