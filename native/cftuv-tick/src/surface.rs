@@ -529,16 +529,19 @@ pub fn surface_answer(
         let side = match points_before {
             None => None,
             Some(points_before) => {
-                // `lifted_names[key][0]`: the triangle `lift_vertices` found for the rows, then the clip's own lifts
-                let mut triangle_names: Vec<Option<String>> = located.iter().map(|item| Some(item.triangle.clone())).collect();
+                // `triangles.get(lifted_names[key][0])`: the triangle `lift_vertices` found for the rows, then the clip's own lifts, by its place
+                // in the lift (the reference's dict by name, resolved once)
+                let places = crate::certificate_surface::triangle_places(&plane);
+                let place = |name: &str| places.get(name).copied();
+                let mut triangle_places: Vec<Option<usize>> = located.iter().map(|item| place(&item.triangle)).collect();
                 for (key, (_, item)) in lifted.iter().zip(&clipped.lifted) {
                     let at = *key as usize;
-                    if at >= triangle_names.len() {
-                        triangle_names.resize(at + 1, None);
+                    if at >= triangle_places.len() {
+                        triangle_places.resize(at + 1, None);
                     }
-                    triangle_names[at] = Some(item.triangle.clone());
+                    triangle_places[at] = place(&item.triangle);
                 }
-                Some((points_before, keys.clone(), fact_rows.clone(), fact_index, chart.clone(), triangle_names))
+                Some((points_before, keys.clone(), fact_rows.clone(), fact_index, chart.clone(), triangle_places))
             }
         };
         // `_sourced`: the source lift, the offset normals after the vertices it moved, the check of the emitted faces

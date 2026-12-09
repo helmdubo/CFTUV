@@ -19,14 +19,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use cftuv_canon::budget::WorkBudget;
 use cftuv_canon::fxhash::FxBuild;
-use cftuv_canon::CanonMemory;
 use cftuv_core::coverage_template::{TemplateFace, TemplateItem};
 use cftuv_core::exact::ExactCtx;
-use cftuv_core::products::ProductMemo;
 use cftuv_core::rat::Rat;
-use cftuv_core::sqrt_sum::{IntForm, SignCounts, SqrtSum};
+use cftuv_core::sqrt_sum::{IntForm, SqrtSum};
 use cftuv_prepared::StationRun;
 use cftuv_silhouette::pymath::rat_of_float;
 
@@ -205,11 +202,10 @@ pub struct Inputs<'a> {
 /// A refusal of the reference: `(name, detail)`.
 type Refused = (&'static str, String);
 
-/// The cut of a domain lifted onto its source triangles (TICK_CERTIFICATE_SURFACE_V1): what the side cuts read, the exact context they run on
-/// (an unlimited budget of their own) and whether the lift has offset normals (`developable = bool(offset_normals)`).
-pub(crate) struct Surface<'s, 'p, 'c> {
+/// The cut of a domain lifted onto its source triangles (TICK_CERTIFICATE_SURFACE_V1): what the side cuts read and whether the lift has offset
+/// normals (`developable = bool(offset_normals)`).
+pub(crate) struct Surface<'s, 'p> {
     pub sides: &'s mut SideCuts<'p>,
-    pub ctx: &'s mut ExactCtx<'c>,
     pub developable: bool,
 }
 
@@ -260,8 +256,11 @@ fn moving_points<'t>(inputs: &Inputs<'t>) -> Result<HashMap<Identity, Moving<'t>
 
 /// The rows of `_fact_slopes_of` as the edge numbers them (`materialize_hot_op.fact_slopes`): a run by its id and by its row of the table, a line
 /// by its object (the owner's line in its region, `lines = {face.owner: face.line}`), a root by `line.q` (`_fact_roots`, in the order of first
-/// appearance).
-fn fact_rows(prefix: &Prefix, runs: &[StationRun], key_slope: &[Option<&Moving<'_>>]) -> Result<FactRows, Decline> {
+/// appearance). The roots run on `ctx`, the materialization's exact context on an unlimited budget after the answer's counters
+/// (CERTIFICATE_ROOTS_WARM_V1): its memory holds what the station table and the exact mesh proved, as the reference's process memory does. On a
+/// cold memory a root over a radicand whose prime the station table proved ran Pollard-Brent again on every tick (290 ms a width on one curved
+/// domain of cover008); the root is the same either way.
+fn fact_rows(ctx: &mut ExactCtx<'_>, prefix: &Prefix, runs: &[StationRun], key_slope: &[Option<&Moving<'_>>]) -> Result<FactRows, Decline> {
     if prefix.covered.items.len() != prefix.frames.len() || prefix.mesh.cycles.len() != prefix.frames.len() {
         return Err(Decline::Internal("the frame faces, the covered items and the cycles are not parallel".to_owned()));
     }
@@ -270,11 +269,6 @@ fn fact_rows(prefix: &Prefix, runs: &[StationRun], key_slope: &[Option<&Moving<'
     let mut run_rows: HashMap<usize, u32> = HashMap::new();
     let mut lines: HashMap<(usize, &cftuv_prepared::EdgeKey), u32> = HashMap::new();
     let mut roots: Vec<Rat> = Vec::new();
-    let mut memory = CanonMemory::new();
-    let mut budget = WorkBudget::unlimited();
-    let mut counts = SignCounts::default();
-    let mut products = ProductMemo::default();
-    let mut ctx = ExactCtx { memory: &mut memory, budget: &mut budget, counts: &mut counts, products: &mut products };
     for (at, frame) in prefix.frames.iter().enumerate() {
         let item = &prefix.covered.items[at];
         let run = runs.get(frame.run).ok_or_else(|| Decline::Input("a frame face's run is not in the station table".to_owned()))?;
@@ -294,7 +288,7 @@ fn fact_rows(prefix: &Prefix, runs: &[StationRun], key_slope: &[Option<&Moving<'
         let root = match roots.iter().position(|q| *q == line.q) {
             Some(found) => found as u32,
             None => {
-                let value = cftuv_mesh::stations::transverse_root(&mut ctx, &crate::frames::mesh_line(line))
+                let value = cftuv_mesh::stations::transverse_root(ctx, &crate::frames::mesh_line(line))
                     .map_err(|error| Decline::Unsupported(format!("NOT_PORTED:CERTIFICATE_ROOT: {error:?}").chars().take(200).collect()))?;
                 roots.push(line.q.clone());
                 rows.roots.push(value);
@@ -333,8 +327,15 @@ fn unavailable(inputs: &Inputs<'_>, (name, detail): Refused, memo: &str) -> Cert
 
 /// `certificate_of(inputs, batch, interval, request, developable, prepared, coverage)`: of a flat domain (see the module note), or of a domain
 /// with a cut on its source triangles (`surface`: the slopes of the clip first, then the positions in the source triangles,
-/// `crate::certificate_surface`).
-pub(crate) fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>, mut surface: Option<Surface<'_, '_, '_>>) -> Result<Certificate, Decline> {
+/// `crate::certificate_surface`). `ctx` is the materialization's exact context on an unlimited budget, after the answer's counters: the roots of
+/// the facts and the side cuts run on it, so nothing of them reaches the answer.
+pub(crate) fn certificate_of(
+    ctx: &mut ExactCtx<'_>,
+    prefix: &Prefix,
+    rows: &BatchRows,
+    inputs: &Inputs<'_>,
+    mut surface: Option<Surface<'_, '_>>,
+) -> Result<Certificate, Decline> {
     // the label: `OFF` with the memory switched off; else the tick computes every slope, `MISS` from the first slope of the facts asked
     let mut label = if inputs.slope_memo { MEMO_NOT_REACHED } else { MEMO_OFF };
     let interval = inputs.interval;
@@ -357,7 +358,7 @@ pub(crate) fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<
         }
     }
     // the slopes of the facts (`source.facts`: the miss is counted before they are computed)
-    let rows_of_facts = fact_rows(prefix, inputs.runs, &key_slope)?;
+    let rows_of_facts = fact_rows(ctx, prefix, inputs.runs, &key_slope)?;
     if inputs.slope_memo {
         label = MEMO_MISS;
     }
@@ -383,7 +384,7 @@ pub(crate) fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<
         let key_slopes: Vec<Option<&(SqrtSum, SqrtSum)>> = key_slope.iter().map(|found| found.map(|moving| moving.slope)).collect();
         let fact_slope: HashMap<(u32, Key), (SqrtSum, SqrtSum), FxBuild> = found.slopes.iter().enumerate().map(|(index, slope)| (slope.slot, found.value(index))).collect();
         let window = (inputs.alpha, interval, inputs.scale);
-        match clip_slopes(surface.ctx, surface.sides, prefix, window, &key_slopes, &fact_slope, &inputs.coverage.lattice_alpha)? {
+        match clip_slopes(ctx, surface.sides, prefix, window, &key_slopes, &fact_slope, &inputs.coverage.lattice_alpha)? {
             Ok(slopes) => clip = slopes,
             Err(refused) => return Ok(unavailable(inputs, refused, label)),
         }

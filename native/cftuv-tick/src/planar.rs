@@ -494,14 +494,15 @@ pub(crate) fn finish(
             found
         }
     };
-    // `certificate_of(parametric_inputs, batch, interval, parametric, bool(offset_normals), prepared, coverage)` after the counters: the side cuts
-    // of a domain with a cut run on an unlimited budget of their own and the materialization's memory, so nothing of them reaches the answer
+    // `certificate_of(parametric_inputs, batch, interval, parametric, bool(offset_normals), prepared, coverage)` after the counters: the roots of
+    // the facts and the side cuts of a domain with a cut run on an unlimited budget of their own and the materialization's memory, so nothing of
+    // them reaches the answer
     let certificate = match certify {
         None => None,
         Some(certify) => {
             let mut unlimited = WorkBudget::unlimited();
             let mut ctx = exact.ctx(&mut unlimited);
-            let surface = side.as_mut().map(|sides| crate::certificate::Surface { sides, ctx: &mut ctx, developable: !offset_normals.is_empty() });
+            let surface = side.as_mut().map(|sides| crate::certificate::Surface { sides, developable: !offset_normals.is_empty() });
             let Some(forms) = shaped.captured.as_ref() else {
                 return Err(Decline::Internal("the tail kept no UV forms for the certificate".to_owned()));
             };
@@ -518,7 +519,7 @@ pub(crate) fn finish(
                 forms,
                 slope_memo: certify.slope_memo,
             };
-            Some(crate::certificate::certificate_of(prefix, &shaped.rows, &inputs, surface)?)
+            Some(crate::certificate::certificate_of(&mut ctx, prefix, &shaped.rows, &inputs, surface)?)
         }
     };
     let done = Materialized {

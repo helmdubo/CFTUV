@@ -83,8 +83,18 @@ pub(crate) struct SideCuts<'a> {
     pub base: CutDone,
     /// `points_after[key]` by key (`None`: not a key of the dict).
     pub chart: Vec<Option<Point>>,
-    /// `lifted_names[key][0]` by key: the name of the source triangle (`None`: no name).
-    pub triangles: Vec<Option<String>>,
+    /// `triangles.get(lifted_names[key][0])` by key: the place in the lift of the source triangle named for the key (the last of a name, as
+    /// the reference's dict keeps it), resolved once (`None`: no name, or a name the lift does not have).
+    pub triangles: Vec<Option<usize>>,
+}
+
+/// The place in the lift of every triangle name (`{item.name: item for item in plane.triangles}`: the last of a name).
+pub(crate) fn triangle_places(plane: &LiftPlane) -> HashMap<&str, usize, FxBuild> {
+    let mut found: HashMap<&str, usize, FxBuild> = HashMap::default();
+    for (at, triangle) in plane.triangles.iter().enumerate() {
+        found.insert(triangle.name.as_str(), at);
+    }
+    found
 }
 
 impl SideCuts<'_> {
@@ -97,8 +107,7 @@ impl SideCuts<'_> {
 
     /// The place of the source triangle of `key` in the lift (`triangles.get(lifted_names.get(key, (None, None))[0])`; the last of a name).
     fn triangle_of(&self, key: Key) -> Option<usize> {
-        let name = self.triangles.get(key as usize)?.as_deref()?;
-        self.plane.triangles.iter().rposition(|triangle| triangle.name == name)
+        self.triangles.get(key as usize).copied().flatten()
     }
 }
 
