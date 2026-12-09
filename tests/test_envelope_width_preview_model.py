@@ -1074,11 +1074,12 @@ def test_the_preview_writer_names_a_mesh_of_another_shape_and_never_writes_into_
 
 
 def _live(alpha, displayed, previous, key=("fold",), trust=None):
-    from cftuv.envelope_production_export import PRODUCTION_TOPOLOGY_LAW, PRODUCTION_UV_POLICY
+    from cftuv.envelope_production_export import ProductionRunV1
 
     results = _fold_results(alpha)
-    # the laws of the run name the frame its kept tick answers are checked against (TICK_ANSWER_STALE_NAMED_V1)
-    run = SimpleNamespace(results=results, uv_policy_id=PRODUCTION_UV_POLICY, topology_law=PRODUCTION_TOPOLOGY_LAW)
+    # a production run: its laws name the frame of its kept tick answers (TICK_ANSWER_STALE_NAMED_V1), its numbers the panel's timing line
+    # (LIVE_TIMING_ON_WORKER_V1), both read on the worker
+    run = ProductionRunV1(tuple(results), "rev", False, SimpleNamespace(counters=(), stage_totals={}), 0.0)
     return preview.finish_live_run(run, alpha=alpha, offset=OFFSET, key=key, displayed=displayed, previous=previous, trust=trust)
 
 
@@ -1106,6 +1107,25 @@ def test_the_session_builds_the_model_from_the_button_sample_at_the_first_frame_
     # Без образца на экране модели строить не из чего, и названо это не отказом, а отсутствием.
     empty = EnvelopeDebugSessionController()
     assert preview.ensure_model(empty) is False and empty.width_model is None and empty.width_model_refusal is None
+
+
+def test_the_panel_timing_line_is_built_with_the_live_run_on_the_worker_and_only_assigned_by_the_apply():
+    """LIVE_TIMING_ON_WORKER_V1: the timing line of the panel (the backend summary of every domain, ~12 ms on `cover008`) is text of the run,
+    built by the tail of the worker (`finish_live_run`) - the very line the main thread built before; the lean apply builds it only for a live
+    run that carries none."""
+
+    import ast
+
+    from cftuv.envelope_production_report import production_timing_text
+
+    button, _ = _fold_sample(0.25)
+    live = _live(0.2575, button, None)
+    assert live.timing == production_timing_text(live.run) != ""
+    apply = next(node for node in ast.walk(ast.parse((KERNEL_SRC.parents[1] / "cftuv" / "envelope_width_live.py").read_text(encoding="utf-8")))
+                 if isinstance(node, ast.FunctionDef) and node.name == "_apply_lean")
+    fallbacks = [node for node in ast.walk(apply) if isinstance(node, ast.If) and ast.unparse(node.test) == "not timing"]
+    calls = [node for node in ast.walk(apply) if isinstance(node, ast.Call) and ast.unparse(node.func) == "production_timing_text"]
+    assert len(fallbacks) == 1 and calls and all(any(call in ast.walk(branch) for branch in fallbacks) for call in calls)
 
 
 def test_a_model_that_cannot_be_built_is_named_and_never_fails_the_exact_result(monkeypatch):

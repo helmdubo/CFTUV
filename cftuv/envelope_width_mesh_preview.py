@@ -237,6 +237,8 @@ class LiveRunV1:
     trust_events: tuple = ()
     #: Решение тика (`IncrementalPlanV1`): инкрементальный такт (часть доменов обслужил сертификат) либо полный lean-такт под названной причиной; `None` - тик не заказывал инкрементальности.
     plan: IncrementalPlanV1 | None = None
+    #: LIVE_TIMING_ON_WORKER_V1: строка времени панели (`production_timing_text` прогона), построенная потоком счёта; пусто - не строилась (главный поток строит сам).
+    timing: str = ""
 
 
 @dataclass(slots=True)
@@ -426,6 +428,7 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
 
     from .envelope_content_key import decal_offset_text
     from .envelope_production_mesh import build_mesh_arrays
+    from .envelope_production_report import production_timing_text
     from .envelope_tick_domain import frame_laws
 
     incremental = plan is not None and plan.incremental
@@ -436,7 +439,7 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
         if not isinstance(composite, str):
             # Образец сложен из образца на экране (обслуженные двигает модель, посчитанные ложатся поверх; COMPOSITE_SPLICE_V1 - раскладка группы переложена): массивов меша у такта нет, их держит образец.
             done = replace(plan, composite=True, spliced=composite.spliced, seconds=plan.seconds + composite.seconds)
-            return LiveRunV1(run, None, composite.sample, _model_or_refusal(composite.sample, trust), None, trust, (), done)
+            return LiveRunV1(run, None, composite.sample, _model_or_refusal(composite.sample, trust), None, trust, (), done, production_timing_text(run))
         plan = replace(plan, fallback=composite)  # составить не вышло: путь этапа A (результаты ВСЕХ доменов: сдвинутые обслуженные и посчитанные), причина названа
         run = replace(run, results=(*run.results, *rebase_served(plan, displayed, alpha).values()))
     # MESH_DIGEST_OFF_CONFIRM_V1: дайджест массивов (sha256 JSON всех чисел меша, ~25 мс на `cover.008`) живой ширине не нужен: его не читает ни запись, ни модель, ни квитанция.
@@ -451,7 +454,8 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
         except Exception as exc:  # noqa: BLE001 - сверка не роняет результат
             check = DeviationV1(sample.alpha, 0.0, 0.0, 0, 0, -1, (), f"PREVIEW_CHECK_FAILED:{type(exc).__name__}")
             events = ()
-    return LiveRunV1(run, arrays, sample, _model_or_refusal(sample, trust), check, trust, events, plan)
+    # LIVE_TIMING_ON_WORKER_V1: строка времени панели - текст прогона (сводка бэкенда по всем доменам, ~12 мс на `cover008`): её строит поток, главный поток присваивает
+    return LiveRunV1(run, arrays, sample, _model_or_refusal(sample, trust), check, trust, events, plan, production_timing_text(run))
 
 
 # --------------------------------------------------------------------------

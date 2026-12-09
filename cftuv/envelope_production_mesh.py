@@ -168,7 +168,8 @@ class MeshArraysV1:
     domains: tuple
     #: `(patch_id, domain_id, исход, деталь)` каждого домена, которого в мешe нет.
     skipped: tuple
-    #: `(patch_id | None, исход, деталь)` мягких находок, домен при этом записан.
+    #: `(patch_id | None, исход, деталь)` мягких находок, домен при этом записан. Их читает только квитанция записи (`_receipt`), а она требует
+    #: полных массивов (`_require_reports`): у lean-массивов находок доменов нет (LEAN_DOMAIN_WARNINGS_SKIPPED_V1), находки сварки - есть.
     warnings: tuple
     source_revision: str
     digest: str
@@ -493,7 +494,8 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
             continue
         pending.append(result)
         domains.append(result.patch_id)
-        warnings.extend(_domain_warnings(result))
+        if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: only the receipt of a committed write reads them (~13 ms of the lean tail on `cover008`)
+            warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
     answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, frame) if tick_enabled() else (None, "", 0)
     if answer is None:
@@ -629,7 +631,8 @@ def _reference_mesh_arrays(ordered, offset: float, reports: bool, with_digest: b
             continue
         entries.append((result, view))
         domains.append(result.patch_id)
-        warnings.extend(_domain_warnings(result))
+        if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: as the native assembly
+            warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
         revision = revision or view.source_revision
     law = weld_law_of([result for result, _view in entries])
