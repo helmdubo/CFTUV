@@ -560,9 +560,10 @@ fn read_station_law(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationLaw> {
     })
 }
 
-/// `surface_notes_row` (SURFACE_NOTES_ON_WIRE_V1): `(outcome, text without the lift's note, ((outcome, token, text), ...))`.
+/// `surface_notes_row` (SURFACE_NOTES_ON_WIRE_V1): `(outcome, text without the lift's note, ((outcome, token, text), ...), opposition)`, the
+/// opposition line's place `(at, outcome, token)` or `None` (OPPOSITION_FACTS_ON_WIRE_V1).
 fn surface_notes(obj: &Obj<'_>) -> PyResult<wire::SurfaceNotes> {
-    let [outcome, head, after] = fields(obj, "surface notes")?;
+    let [outcome, head, after, opposition] = fields(obj, "surface notes")?;
     let after = items(&after)?
         .iter()
         .map(|line| {
@@ -570,18 +571,42 @@ fn surface_notes(obj: &Obj<'_>) -> PyResult<wire::SurfaceNotes> {
             Ok([text(&outcome)?, text(&token)?, text(&body)?])
         })
         .collect::<PyResult<_>>()?;
-    Ok(wire::SurfaceNotes { head: [text(&outcome)?, text(&head)?], after })
+    let opposition = optional(&opposition, |row| {
+        let [at, outcome, token] = fields(row, "opposition line")?;
+        Ok(wire::OppositionLine { at: at.extract()?, outcome: text(&outcome)?, token: text(&token)? })
+    })?;
+    Ok(wire::SurfaceNotes { head: [text(&outcome)?, text(&head)?], after, opposition })
 }
 
 /// The row of `surface_notes` back.
 fn notes_row<'py>(py: Python<'py>, notes: &wire::SurfaceNotes) -> PyResult<Obj<'py>> {
     let after = notes.after.iter().map(|line| tuple(py, line.iter().map(|item| string(py, item)).collect::<Vec<_>>())).collect::<PyResult<Vec<_>>>()?;
-    tuple(py, [string(py, &notes.head[0]), string(py, &notes.head[1]), tuple(py, after)?])
+    let opposition = match &notes.opposition {
+        Some(line) => tuple(py, [uint(py, line.at), string(py, &line.outcome), string(py, &line.token)])?,
+        None => none(py),
+    };
+    tuple(py, [string(py, &notes.head[0]), string(py, &notes.head[1]), tuple(py, after)?, opposition])
 }
 
-/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 6, SURFACE_LIFT_ON_WIRE_V1, SURFACE_NOTES_ON_WIRE_V1): `None`, `("LIFT", scale,
-/// triangles, degenerate, snapped, residual, collapsed, opposition, notes)` with a triangle `(name, chart, corners, normals | None, face)`, an
-/// opposition `(triangle, vertex, cosine, depth, offset)` and the notes of `surface_notes`, `("REFUSED", outcome, detail)` or `("UNAVAILABLE", name)`.
+/// `envelope_prepared_wire.opposed_row` (MATERIALIZE schema 8, OPPOSITION_FACTS_ON_WIRE_V1): `((triangle, vertex, worst, floor | None), ...)`.
+fn read_opposed(obj: &Obj<'_>) -> PyResult<Vec<wire::OpposedTriangle>> {
+    items(obj)?
+        .iter()
+        .map(|item| {
+            let [triangle, vertex, worst, floor] = fields(item, "opposed triangle")?;
+            Ok(wire::OpposedTriangle {
+                triangle: name(&triangle)?,
+                vertex: name(&vertex)?,
+                worst: worst.extract()?,
+                floor: optional(&floor, |value| value.extract())?,
+            })
+        })
+        .collect()
+}
+
+/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 8, SURFACE_LIFT_ON_WIRE_V1, SURFACE_NOTES_ON_WIRE_V1): `None`, `("LIFT", scale,
+/// triangles, degenerate, snapped, residual, collapsed, notes)` with a triangle `(name, chart, corners, normals | None, face)` and the notes of
+/// `surface_notes`, `("REFUSED", outcome, detail)` or `("UNAVAILABLE", name)`.
 fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift>> {
     if obj.is_none() {
         return Ok(None);
@@ -589,7 +614,7 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
     let row = items(obj)?;
     let kind = text(row.first().ok_or_else(|| refused("surface: an empty row"))?)?;
     Ok(Some(match (kind.as_str(), row.len()) {
-        ("LIFT", 9) => {
+        ("LIFT", 8) => {
             let triangles = items(&row[2])?
                 .iter()
                 .map(|triangle| {
@@ -613,19 +638,6 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
                     })
                 })
                 .collect::<PyResult<_>>()?;
-            let opposition = items(&row[7])?
-                .iter()
-                .map(|item| {
-                    let [triangle, vertex, cosine, depth, offset] = fields(item, "opposition")?;
-                    Ok(wire::Opposition {
-                        triangle: name(&triangle)?,
-                        vertex: name(&vertex)?,
-                        cosine: cosine.extract()?,
-                        depth: depth.extract()?,
-                        offset: pyobj::rat_from_number(pool, &offset)?,
-                    })
-                })
-                .collect::<PyResult<_>>()?;
             wire::SurfaceLift::Lift(wire::SurfaceFacts {
                 scale: row[1].extract()?,
                 triangles,
@@ -633,8 +645,7 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
                 snapped: row[4].extract()?,
                 residual: pyobj::rat_from_number(pool, &row[5])?,
                 collapsed: row[6].extract()?,
-                opposition,
-                notes: surface_notes(&row[8])?,
+                notes: surface_notes(&row[7])?,
             })
         }
         ("REFUSED", 3) => wire::SurfaceLift::Refused { outcome: text(&row[1])?, detail: text(&row[2])? },
@@ -681,10 +692,10 @@ fn read_stations_memory(obj: &Obj<'_>) -> PyResult<wire::StationsMemory> {
     Ok(wire::StationsMemory { factorizations, squarefree, supports, primes: naturals(&primes)? })
 }
 
-/// `(admission, stations, grid, chords, station_law, surface)`, the stations `(price, nested, table, spans, memory)`
+/// `(admission, stations, grid, chords, station_law, surface, opposed)`, the stations `(price, nested, table, spans, memory)`
 /// (`envelope_prepared_wire.materialize_row`): every section carries its table (MATERIALIZE schema 2 on), so `None` is refused by name.
 fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFacts> {
-    let [admission, stations, grid, chords, station_law, surface] = fields(obj, "materialize facts")?;
+    let [admission, stations, grid, chords, station_law, surface, opposed] = fields(obj, "materialize facts")?;
     if stations.is_none() {
         return Err(refused("stations: the MATERIALIZE facts carry no station table"));
     }
@@ -716,8 +727,10 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
         chords: read_chords(pool, &chords)?,
         station_law: read_station_law(pool, &station_law)?,
         surface: read_surface(pool, &surface)?,
+        opposed: read_opposed(&opposed)?,
     })
 }
+
 /// The coverage program of a resident owner, with the support facts of `supports` when the owner itself was not bound from them.
 fn program(owner: &OwnedDomain, supports: Option<&OwnedSupports>) -> PyResult<wire::CoverageProgram> {
     let facts = &owner.facts;
@@ -776,6 +789,26 @@ pub fn prepared_wire_encode_v1<'py>(
     };
     let bytes = py.detach(|| wire::encode(&value)).map_err(named)?;
     Ok(PyBytes::new(py, &bytes))
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: the wire of a preparation PREPARE refused, `(outcome, detail)` as the domain's answer reads them
+/// (`admit_domain`: `preparation:<outcome>[: <detail>]`). A refusal its reader would refuse (no outcome, `EXACT`) is
+/// `PREPARED_WIRE_SECTION_MALFORMED`.
+#[pyfunction]
+pub fn prepared_wire_refusal_encode_v1<'py>(py: Python<'py>, outcome: &str, detail: &str) -> PyResult<Bound<'py, PyBytes>> {
+    let refusal = wire::PreparationRefusalV1 { outcome: outcome.to_owned(), detail: detail.to_owned() };
+    let bytes = wire::encode_refusal(&refusal).map_err(named)?;
+    Ok(PyBytes::new(py, &bytes))
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: what a wire carries, read without the tick - `(outcome, detail)` of a refusal wire, `None` for the wire of a
+/// prepared domain; a wire that decodes as neither is a `ValueError` by its `PREPARED_WIRE_*` name.
+#[pyfunction]
+pub fn prepared_wire_refusal_decode_v1(py: Python<'_>, data: &[u8]) -> PyResult<Option<(String, String)>> {
+    match py.detach(|| wire::decode_wire(data)).map_err(named)? {
+        wire::Wire::Refused(refusal) => Ok(Some((refusal.outcome, refusal.detail))),
+        wire::Wire::Prepared(_) => Ok(None),
+    }
 }
 
 // ---- the decoded wire ------------------------------------------------------------------------------------------
@@ -1188,7 +1221,19 @@ fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeF
     let grid = tuple(py, [step, strings(py, &facts.grid.snap_notes)?])?;
     let chords = chords_row(py, pool, facts.chords.as_ref())?;
     let surface = surface_row(py, pool, facts.surface.as_ref())?;
-    tuple(py, [admission_row(py, pool, &facts.admission)?, stations, grid, chords, station_law_row(py, pool, &facts.station_law)?, surface])
+    let opposed = facts
+        .opposed
+        .iter()
+        .map(|item| {
+            let floor = match item.floor {
+                Some(floor) => PyFloat::new(py, floor).into_any(),
+                None => none(py),
+            };
+            tuple(py, [string(py, &item.triangle), string(py, &item.vertex), PyFloat::new(py, item.worst).into_any(), floor])
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let parts = [admission_row(py, pool, &facts.admission)?, stations, grid, chords, station_law_row(py, pool, &facts.station_law)?, surface, tuple(py, opposed)?];
+    tuple(py, parts)
 }
 
 /// The row of `read_stations_memory` back (STATIONS_MEMORY_ON_WIRE_V1).
@@ -1233,20 +1278,6 @@ fn surface_row<'py>(py: Python<'py>, pool: &Pool, surface: Option<&wire::Surface
                     tuple(py, [string(py, &triangle.name), tuple(py, chart)?, tuple(py, corners)?, normals, string(py, &triangle.face)])
                 })
                 .collect::<PyResult<Vec<_>>>()?;
-            let opposition = facts
-                .opposition
-                .iter()
-                .map(|item| {
-                    let parts = [
-                        string(py, &item.triangle),
-                        string(py, &item.vertex),
-                        PyFloat::new(py, item.cosine).into_any(),
-                        PyFloat::new(py, item.depth).into_any(),
-                        fraction(py, pool, &item.offset)?,
-                    ];
-                    tuple(py, parts)
-                })
-                .collect::<PyResult<Vec<_>>>()?;
             let parts = [
                 string(py, "LIFT"),
                 int(py, facts.scale),
@@ -1255,7 +1286,6 @@ fn surface_row<'py>(py: Python<'py>, pool: &Pool, surface: Option<&wire::Surface
                 uint(py, facts.snapped),
                 fraction(py, pool, &facts.residual)?,
                 uint(py, facts.collapsed),
-                tuple(py, opposition)?,
                 notes_row(py, &facts.notes)?,
             ];
             tuple(py, parts)

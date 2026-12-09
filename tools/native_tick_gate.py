@@ -14,7 +14,7 @@
 (`encode_tick_buffers`) везде, кроме полей `TICK_BYTES_NORMALIZED`; иначе - `TICK_BYTES_DIFFER` с первым разошедшимся участком.
 
 `--mode reference` - эталон питона. `--mode native` - тот же тик через шим нативного тика (`cftuv/envelope_tick_domain.py`) по проводу, который
-написал бы воркер (`wire_of`): отказ тика - ответ эталона с названной причиной; колесо без тика - код 2 (прогон, который молча считает эталон, выдал бы
+написал бы воркер (`product_wire_of`): отказ тика - ответ эталона с названной причиной; колесо без тика - код 2 (прогон, который молча считает эталон, выдал бы
 себя за сверку). Каждая запись несёт режим и личность колеса (`native_build_id()`, `NO_WHEEL` без колеса).
 
 `compare ЭТАЛОН КАНДИДАТ` - провал (код 1): другое имя исхода (отказ по ресурсу против материализации - RESOURCE_POLICY, провал без
@@ -322,9 +322,10 @@ def project(result, backend: str, side: dict, key: str, raw: bytes | None = None
 
 
 def _tick_holder(prepared):
-    """Тиковая сторона подготовки для `--mode native`: провод, который написал бы воркер (`wire_of`); провода нет - отказ с именем причины."""
+    """Тиковая сторона подготовки для `--mode native`: провод, который написал бы воркер (`product_wire_of`: провод подготовки либо провод
+    отказа PREPARE, PREPARED_WIRE_REFUSAL_V1); провода нет - отказ с именем причины."""
 
-    from cftuv.envelope_prepared_wire import WireRefused, wire_of
+    from cftuv.envelope_prepared_wire import WireRefused, product_wire_of
     from cftuv.envelope_tick_domain import DomainTickV1
 
     class RecordingTick(DomainTickV1):
@@ -337,7 +338,7 @@ def _tick_holder(prepared):
             return super().settle(data, *args)
 
     try:
-        holder = RecordingTick(wire_of(prepared))
+        holder = RecordingTick(product_wire_of(prepared)[0])
     except WireRefused as refusal:
         holder = RecordingTick(None)
         holder.declined = f"INPUT:{refusal.name}"

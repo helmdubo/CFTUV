@@ -2,8 +2,8 @@
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 use crate::{
-    BoundaryLoop, Chain, ChainUse, CoverageProgram, Face, Frame, Identity, Law, Line, MiterCorner, Partition, PlanFacts, Recovery,
-    Region, SnapshotFacts, SourceFace, TopologyOperand, WorkBudget,
+    BoundaryLoop, Chain, ChainUse, CoverageProgram, Face, Frame, Identity, Law, Line, MiterCorner, Partition, PlanFacts, PreparationRefusalV1,
+    Recovery, Region, SnapshotFacts, SourceFace, TopologyOperand, WorkBudget,
 };
 use cftuv_core::rat::Rat;
 
@@ -461,4 +461,17 @@ pub(crate) fn recovery(value: &Recovery) -> Vec<u8> {
 
 pub(crate) fn read_recovery(bytes: &[u8]) -> Read<Recovery> {
     read(bytes, |input| Ok(Recovery { snapshot: input.bytes()?, request: input.bytes()? }))
+}
+
+// ---- PREPARATION_REFUSED ----------------------------------------------------------------------------------------
+
+pub(crate) fn refusal(value: &PreparationRefusalV1) -> Vec<u8> {
+    rows(|out| {
+        out.str(&value.outcome);
+        out.str(&value.detail);
+    })
+}
+
+pub(crate) fn read_refusal(bytes: &[u8]) -> Read<PreparationRefusalV1> {
+    read(bytes, |input| Ok(PreparationRefusalV1 { outcome: input.str()?, detail: input.str()? }))
 }

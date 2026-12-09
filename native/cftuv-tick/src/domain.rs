@@ -15,10 +15,11 @@
 //! at the request's chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1; a chord that is not the reference's reads the
 //! chain station plans under it, `chord`, TICK_CHORD_OFFSET_V1), with its drag certificate and the step memo that gives it its templates
 //! (`certificate`, TICK_CERTIFICATE_FLAT_V1); the materialization of a domain lifted onto its source triangles from the lift on the wire
-//! (`surface`, TICK_SURFACE_ANSWER_V1) with its drag certificate and the same step memo (`certificate_surface`, TICK_CERTIFICATE_SURFACE_V1; an
-//! input of its side cuts the port does not carry is [`NOT_PORTED_CERTIFICATE_SURFACE`]`:<why>`). Not ported yet: the lift of such a domain
-//! where a request offset below the reference decides it, and the verification of a step hit; a tick that reaches them declines by name
-//! ([`NOT_PORTED_SURFACE_LIFT_OFFSET`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
+//! (`surface`, TICK_SURFACE_ANSWER_V1), its offset normals' opposition judged at the request's offset from the facts on the wire (`opposition`,
+//! OPPOSITION_FACTS_ON_WIRE_V1), with its drag certificate and the same step memo (`certificate_surface`, TICK_CERTIFICATE_SURFACE_V1; an input
+//! of its side cuts the port does not carry is [`NOT_PORTED_CERTIFICATE_SURFACE`]`:<why>`). Not ported yet: the verification of a step hit; a
+//! tick that reaches it declines by name ([`NOT_PORTED_CERTIFICATE`]; a judge the wire's numbers do not carry is
+//! [`NOT_PORTED_SURFACE_LIFT_OFFSET`]), as do plans the tick does not compute at a request chord
 //! (`chord::CHORD_PLANS_DECLINED`): the whole domain stays on the Python reference. A wire without the MATERIALIZE section of this schema (an
 //! older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
@@ -30,9 +31,13 @@ use std::sync::Arc;
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
-use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts, SurfaceLift};
+use cftuv_prepared::{
+    decode, decode_wire, MaterializeFacts, PreparationRefusalV1, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts,
+    SurfaceLift, Wire,
+};
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
+use crate::opposition::Judged;
 use crate::buffers::DomainTickBuffers;
 use crate::certificate::{recorded_templates, StepMemo, StepPlan, StepPut};
 use crate::chord::ChordPlans;
@@ -100,8 +105,8 @@ pub fn certificate_ordered_by(value: Option<&str>) -> bool {
 /// MATERIALIZE_SUB_SLICES_V1: an admitted domain lifted onto its source triangles whose lift the wire does not carry (no surface row, or the
 /// writer's named reason it has none).
 pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
-/// TICK_SURFACE_ANSWER_V1: the lift of a domain at a request offset below the reference where the offset decides (a tolerated opposition of the
-/// offset normals, or their refusal, judged at the request's offset): the wire carries the lift at the reference offset only.
+/// OPPOSITION_FACTS_ON_WIRE_V1: the opposition judge at the request's offset over numbers the reference would not reach as the wire carries them
+/// (an offset beyond binary64, a value that is not finite; the wire's reader refuses the latter already).
 pub const NOT_PORTED_SURFACE_LIFT_OFFSET: &str = "NOT_PORTED:SURFACE_LIFT_OFFSET";
 /// TICK_CERTIFICATE_SURFACE_V1: the prefix of the declines of the drag certificate of a domain lifted onto its source triangles
 /// (`certificate_surface`, `<prefix>:<why>: <detail>`): an input or an outcome of its side cuts the port does not carry.
@@ -272,6 +277,48 @@ impl PreparedDomain {
         // `checked` has proven the mode and the cap
         budget_of(budget).ok()
     }
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: what the tick opens a wire as - the prepared domain it answers width by width, or a preparation PREPARE refused,
+/// whose answer is one refusal at every width ([`refused_answer`]).
+#[derive(Debug)]
+pub enum OpenedWire {
+    Prepared(PreparedDomain),
+    Refused(PreparationRefusalV1),
+}
+
+impl OpenedWire {
+    /// Decodes either kind of wire; a prepared domain is checked as [`PreparedDomain::checked`] checks it. A wire `decode_wire` refuses is
+    /// `INPUT:PREPARED_WIRE_*`.
+    pub fn from_wire(bytes: &[u8]) -> Result<OpenedWire, Decline> {
+        match decode_wire(bytes).map_err(|refusal| input(refusal.to_string()))? {
+            Wire::Prepared(wire) => PreparedDomain::checked(*wire).map(OpenedWire::Prepared),
+            Wire::Refused(refused) => Ok(OpenedWire::Refused(refused)),
+        }
+    }
+}
+
+/// One tick of an opened wire: [`tick_domain`] of a prepared domain; the refusal of a preparation PREPARE refused, after the run's laws the
+/// tick does not port (declined by name, as for every domain).
+pub fn tick_opened(opened: &OpenedWire, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
+    let refused = match opened {
+        OpenedWire::Prepared(prepared) => return tick_domain(prepared, memo, alpha_text, policy),
+        OpenedWire::Refused(refused) => refused,
+    };
+    memo.ticks += 1;
+    if let Some(decline) = policy.unsupported() {
+        return Err(decline);
+    }
+    memo.answered += 1;
+    Ok(refused_answer(refused))
+}
+
+/// `produce_domain` of a preparation PREPARE refused: `admit_domain(prepared, None, None)` refuses it before any work and before the width is
+/// read - `COVERAGE_IS_NOT_EXACT` with `preparation:<outcome>`, then `: <detail>` when the preparation has one. The width and the offset of
+/// the run do not enter it.
+pub fn refused_answer(refused: &PreparationRefusalV1) -> DomainTickBuffers {
+    let inner = if refused.detail.is_empty() { String::new() } else { format!(": {}", refused.detail) };
+    refusal(COVERAGE_IS_NOT_EXACT, format!("preparation:{}{inner}", refused.outcome))
 }
 
 /// What the MATERIALIZE section repeats of the other sections is the same there (the section's own reader checks the section alone): the
@@ -736,14 +783,14 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         Some(Surface::Refused(outcome, detail)) => {
             // `_lift_of` raises after the exact mesh: no memo entry, no interval, nothing recorded by the step (the width did not materialize)
             crate::surface::refused_answer(&prepared.wire, facts, &coverage, budget)?;
-            return Ok(refusal(outcome, detail.to_owned()));
+            return Ok(refusal(outcome, detail));
         }
-        Some(Surface::Lift(lift, remembered)) => {
+        Some(Surface::Lift(lift, judged, remembered)) => {
             // `memo.remembered(("surface_lift", scale), ...)` at the reference offset; below it the lift is a replaceable slot
             if remembered {
                 memo.store_entry(MemoEntry::SurfaceLift);
             }
-            Some(lift)
+            Some((lift, judged))
         }
     };
     let templates = match (plan, recorded) {
@@ -758,9 +805,9 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     let certify = templates.as_ref().map(|templates| crate::planar::Certify { templates: templates.as_slice(), slope_memo: order.slope_memo });
     let answer = match lift {
         None => crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, &chord, certify.as_ref())?,
-        Some(lift) => {
+        Some((lift, judged)) => {
             let cut = crate::surface::Cut { chord: &chord, inert };
-            match crate::surface::surface_answer(&prepared.wire, facts, lift, &coverage, budget, interval, &run, &cut, certify.as_ref())? {
+            match crate::surface::surface_answer(&prepared.wire, facts, lift, &judged, &coverage, budget, interval, &run, &cut, certify.as_ref())? {
                 crate::surface::Surfaced::Answer(answer) => answer,
                 crate::surface::Surfaced::Refused(outcome, detail) => refusal(outcome, detail),
             }
@@ -778,32 +825,40 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
 }
 
 /// The lift of a domain lifted onto its source triangles at the request's offset, as the wire carries it (TICK_SURFACE_ANSWER_V1).
-enum Surface<'f> {
-    /// The lift, and whether the reference remembers it as a memo entry (at the reference offset or above it: `("surface_lift", scale)`).
-    Lift(&'f SurfaceFacts, bool),
+pub(crate) enum Surface<'f> {
+    /// The lift, its offset normals' opposition judged at the request's offset, and whether the reference remembers it as a memo entry (at the
+    /// reference offset or above it: `("surface_lift", scale)`).
+    Lift(&'f SurfaceFacts, Judged, bool),
     /// The lift's refusal (`_lift_of` raises inside `_assemble`): the domain's refused answer.
-    Refused(&'f str, &'f str),
+    Refused(&'f str, String),
 }
 
 /// `_lift_of(prepared, admission, scale, budget, offset)` off the wire: the opposition of the offset normals is judged at the smaller of the
-/// request's offset and the reference, so at or above the reference the lift is the wire's. Below it the lift is the wire's when the offset
-/// decides nothing (no tolerated opposition, a refusal that is not the opposition's); else the tick declines by name.
-fn surface_lift<'f>(facts: &'f MaterializeFacts, offset: Option<&Rat>) -> Result<Surface<'f>, Decline> {
+/// request's offset and the reference (OPPOSITION_FACTS_ON_WIRE_V1) - a refusal of the judge is the lift's refusal, else the row the wire
+/// carries where every bounded opposition is tolerated (the lift, or a refusal after the judge), with the oppositions tolerated at this offset.
+/// A refusal before the judge (no opposition facts) is the row's at every offset.
+pub(crate) fn surface_lift<'f>(facts: &'f MaterializeFacts, offset: Option<&Rat>) -> Result<Surface<'f>, Decline> {
     let (numerator, denominator) = DEFAULT_DECAL_OFFSET;
     let reference = Rat::reduced(numerator.into(), denominator.into());
     let below = offset.is_some_and(|offset| offset.sub(&reference).signum() < 0);
-    match facts.surface.as_ref() {
-        None => Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: the wire has no surface row"))),
-        Some(SurfaceLift::Unavailable(name)) => Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: {name:.200}"))),
-        Some(SurfaceLift::Refused { outcome, .. }) if below && outcome == SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE => {
-            Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT_OFFSET}: the reference offset's lift refuses by {outcome}")))
-        }
-        Some(SurfaceLift::Refused { outcome, detail }) => Ok(Surface::Refused(outcome, detail)),
-        Some(SurfaceLift::Lift(lift)) if below && !lift.opposition.is_empty() => Err(Decline::Unsupported(format!(
-            "{NOT_PORTED_SURFACE_LIFT_OFFSET}: {} tolerated oppositions at the reference offset",
-            lift.opposition.len()
-        ))),
-        Some(SurfaceLift::Lift(lift)) => Ok(Surface::Lift(lift, !below)),
+    let row = match facts.surface.as_ref() {
+        None => return Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: the wire has no surface row"))),
+        Some(SurfaceLift::Unavailable(name)) => return Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: {name:.200}"))),
+        Some(row) => row,
+    };
+    let at = match offset {
+        Some(offset) if below => offset.clone(),
+        _ => reference,
+    };
+    let judged = match crate::opposition::judge(&facts.opposed, &at, !below) {
+        Ok(crate::opposition::Verdict::Tolerated(judged)) => judged,
+        Ok(crate::opposition::Verdict::Refused(detail)) => return Ok(Surface::Refused(SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE, detail)),
+        Err(why) => return Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT_OFFSET}: {why:.200}"))),
+    };
+    match row {
+        SurfaceLift::Lift(lift) => Ok(Surface::Lift(lift, judged, !below)),
+        SurfaceLift::Refused { outcome, detail } => Ok(Surface::Refused(outcome, detail.clone())),
+        SurfaceLift::Unavailable(_) => Err(Decline::Internal("an unavailable surface row past its decline".to_owned())),
     }
 }
 
@@ -814,6 +869,6 @@ fn is_reference_offset(offset: &Rat) -> bool {
 }
 
 /// The answer of a refused domain (`_refusal`: the outcome and its detail, nothing else).
-fn refusal(outcome: &str, detail: String) -> DomainTickBuffers {
+pub(crate) fn refusal(outcome: &str, detail: String) -> DomainTickBuffers {
     DomainTickBuffers { outcome: outcome.to_owned(), detail, ..DomainTickBuffers::default() }
 }

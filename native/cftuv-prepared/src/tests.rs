@@ -172,6 +172,7 @@ fn round_trip_is_exact_and_deterministic() {
 fn the_decoded_domain_and_its_replay_cross_threads() {
     fn crosses<T: Send + Sync>() {}
     crosses::<PreparedDomainV1>();
+    crosses::<Wire>();
     crosses::<ReplayedProgram>();
     crosses::<Refusal>();
     crosses::<ProgramRefusal>();
@@ -310,10 +311,75 @@ fn split_and_join_are_inverse() {
     assert_eq!(join(&split(&wire)), wire);
 }
 
+/// A synthetic refused preparation (PREPARED_WIRE_REFUSAL_V1): a non-ASCII detail, as the kernel writes some.
+fn refused() -> PreparationRefusalV1 {
+    PreparationRefusalV1 { outcome: "DOMAIN_GEOMETRY_REFUSED".into(), detail: "SOME_NAME: a reason, \u{43f}\u{440}\u{438}\u{447}\u{438}\u{43d}\u{430}".into() }
+}
+
+#[test]
+fn a_refusal_wire_round_trips_and_is_not_a_prepared_domain() {
+    for value in [refused(), PreparationRefusalV1 { outcome: "PLAN_IS_NOT_COMPILED".into(), detail: String::new() }] {
+        let wire = encode_refusal(&value).unwrap();
+        assert_eq!(encode_refusal(&value).unwrap(), wire, "deterministic");
+        assert_eq!(decode_wire(&wire).unwrap(), Wire::Refused(value.clone()));
+        let refusal = decode(&wire).unwrap_err();
+        assert_eq!(refusal, Refusal::PreparationRefused(value.outcome.clone()));
+        assert_eq!(refusal.name(), "PREPARED_WIRE_PREPARATION_REFUSED");
+        // one REQUIRED section: a reader that does not know it refuses the wire by name (SECTION_UNKNOWN), never reads it as a domain
+        let sections = split(&wire);
+        assert_eq!((sections.len(), sections[0].0, sections[0].1 & 1), (1, SectionTag::PreparationRefused as u16, 1));
+    }
+    assert_eq!(decode_wire(&encode(&sample(false)).unwrap()).unwrap(), Wire::Prepared(Box::new(sample(false))));
+}
+
+#[test]
+fn a_refusal_that_its_reader_would_refuse_is_not_written() {
+    for outcome in ["", "EXACT"] {
+        let value = PreparationRefusalV1 { outcome: outcome.into(), detail: "detail".into() };
+        assert!(matches!(encode_refusal(&value), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))), "{outcome:?}");
+        // the same refusal written by hand under good checksums is refused by the reader, by the same name
+        let wire = join(&[section(SectionTag::PreparationRefused, &crate::sections::refusal(&value), false)]);
+        assert!(matches!(decode_wire(&wire), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))), "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_refusal_wire_with_another_section_is_malformed() {
+    let refusal = section(SectionTag::PreparationRefused, &crate::sections::refusal(&refused()), false);
+    let prepared = split(&encode(&sample(true)).unwrap());
+    for other in &prepared {
+        let mixed = join(&[other.clone(), refusal.clone()]);
+        let found = decode_wire(&mixed).unwrap_err();
+        assert!(matches!(&found, Refusal::SectionMalformed(SectionTag::PreparationRefused, why) if why.contains("carries the section")), "{found}");
+    }
+    let mut whole = prepared.clone();
+    whole.push(refusal);
+    assert!(matches!(decode(&join(&whole)), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))));
+}
+
+#[test]
+fn every_prefix_and_flipped_byte_of_a_refusal_wire_is_named_or_the_same_value() {
+    let wire = encode_refusal(&refused()).unwrap();
+    for length in 0..wire.len() {
+        assert!(decode_wire(&wire[..length]).unwrap_err().name().starts_with("PREPARED_WIRE_"), "{length}");
+    }
+    for index in 0..wire.len() {
+        for mask in [0x01u8, 0x80, 0xff] {
+            let mut spoiled = wire.clone();
+            spoiled[index] ^= mask;
+            match decode_wire(&spoiled) {
+                Err(refusal) => assert!(refusal.name().starts_with("PREPARED_WIRE_"), "{index}: {refusal}"),
+                Ok(back) => panic!("byte {index} ^ {mask:#x} decoded as {back:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn a_missing_required_section_is_named_and_a_missing_recovery_is_not_needed() {
     let sections = split(&encode(&sample(true)).unwrap());
-    for tag in SectionTag::ALL {
+    // PREPARATION_REFUSED is the section of the other kind of wire (a prepared domain never carries it)
+    for tag in SectionTag::ALL.into_iter().filter(|tag| *tag != SectionTag::PreparationRefused) {
         let kept: Vec<_> = sections.iter().filter(|item| item.0 != tag as u16).cloned().collect();
         let mut expected = sample(true);
         match tag {
@@ -662,10 +728,14 @@ fn materialize_sample() -> MaterializeFacts {
             ],
         },
         surface: Some(surface_sample()),
+        opposed: vec![
+            OpposedTriangle { triangle: Name::from("tri:0"), vertex: Name::from("v7"), worst: -0.25, floor: Some(0.5) },
+            OpposedTriangle { triangle: Name::from("tri:4"), vertex: Name::from("v2"), worst: -0.0, floor: Some(1e-300) },
+        ],
     }
 }
 
-/// A developable lift of two triangles (one with offset normals and an empty face) and one tolerated opposition.
+/// A developable lift of two triangles (one with offset normals and an empty face) and the place of its tolerated opposition's line.
 fn surface_sample() -> SurfaceLift {
     let name = |value: &str| Name::from(value);
     let corner =|x: i64, y: i64, z: (i64, i64)| [rat(x, 1), rat(y, 1), rat(z.0, z.1)];
@@ -691,10 +761,10 @@ fn surface_sample() -> SurfaceLift {
         snapped: 2,
         residual: rat(1, 3),
         collapsed: 1,
-        opposition: vec![Opposition { triangle: name("tri:0"), vertex: name("v7"), cosine: -0.25, depth: 3.5e-6, offset: rat(1, 50) }],
         notes: SurfaceNotes {
             head: ["DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES".to_owned(), "worst_band_squared<=0.5 ".to_owned()],
             after: vec![["DEVELOPABLE_OFFSET_MIN_GAP_COSINE".to_owned(), "domain".to_owned(), "offset_min_gap_cosine=0.25".to_owned()]],
+            opposition: Some(OppositionLine { at: 1, outcome: "SURFACE_OFFSET_OPPOSITION_TOLERATED".to_owned(), token: "domain".to_owned() }),
         },
     })
 }
@@ -883,8 +953,35 @@ fn materialize_facts_are_validated_when_read() {
     lift(&|item| item.triangles[0].normals.as_mut().unwrap()[2][1] = f64::NAN, "surface: a normal of the triangle tri:0 is not finite");
     lift(&|item| item.triangles[0].normals.as_mut().unwrap()[0][0] = f64::INFINITY, "surface: a normal of the triangle tri:0 is not finite");
     lift(&|item| item.residual = rat(-1, 2), "surface: the snap residual is negative");
-    lift(&|item| item.opposition[0].depth = f64::NAN, "surface: the opposition of the triangle tri:0 is not a finite record");
-    lift(&|item| item.opposition[0].offset = rat(0, 1), "surface: the opposition of the triangle tri:0 is not a finite record");
+    lift(&|item| item.notes.opposition.as_mut().unwrap().at = 2, "surface: the opposition line at 2 of 1 lines");
+    lift(&|item| item.notes.opposition.as_mut().unwrap().outcome.clear(), "surface: the opposition line at 1 of 1 lines, or without its outcome");
+    // schema 8: the facts of the opposition judge (OPPOSITION_FACTS_ON_WIRE_V1)
+    let opposed = |change: &dyn Fn(&mut MaterializeFacts), expected: &str| {
+        let mut facts = materialize_sample();
+        change(&mut facts);
+        refused(facts, expected);
+    };
+    opposed(&|facts| facts.opposed.swap(0, 1), "surface: the opposed triangle tri:0 is not after tri:4");
+    opposed(&|facts| facts.opposed[1].triangle = "tri:0".into(), "surface: the opposed triangle tri:0 is not after tri:0");
+    opposed(&|facts| facts.opposed[0].worst = 1e-9, "surface: the opposed triangle tri:0 has the worst cosine");
+    opposed(&|facts| facts.opposed[0].worst = f64::NAN, "surface: the opposed triangle tri:0 has the worst cosine");
+    opposed(&|facts| facts.opposed[1].floor = Some(0.0), "surface: the opposed triangle tri:4 has the floor 0");
+    opposed(&|facts| facts.opposed[1].floor = Some(f64::INFINITY), "surface: the opposed triangle tri:4 has the floor inf");
+    opposed(&|facts| facts.opposed[0].floor = None, "surface: the unbounded triangle tri:0 is not the last the judge reaches");
+    opposed(&|facts| facts.opposed[1].floor = None, "surface: the unbounded triangle tri:4 under a lift, not its refusal");
+    opposed(&|facts| facts.surface = Some(SurfaceLift::Unavailable("X".into())), "surface: opposition facts without a lift the judge reaches");
+    // without a surface row the section has no place for the facts: the encoder refuses them rather than drop them
+    let mut value = sample(false);
+    value.materialize.as_mut().unwrap().surface = None;
+    let refusal = encode(&value).unwrap_err();
+    assert!(matches!(&refusal, Refusal::SectionMalformed(SectionTag::Materialize, why) if why.contains("opposition facts without a lift")), "{refusal}");
+    // an unbounded last triangle under the lift's refusal is what the judge reads (it refuses there at every offset)
+    let mut facts = materialize_sample();
+    facts.surface = Some(SurfaceLift::Refused { outcome: "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE".into(), detail: "why".into() });
+    facts.opposed[1].floor = None;
+    let mut value = sample(false);
+    value.materialize = Some(facts);
+    assert_eq!(decode(&encode(&value).unwrap()).unwrap(), value);
     let named = |surface: SurfaceLift, expected: &str| {
         let mut facts = materialize_sample();
         facts.surface = Some(surface);
@@ -901,23 +998,23 @@ fn materialize_facts_are_validated_when_read() {
     let why = malformed_in(&with_section(SectionTag::Materialize, &raw, false), SectionTag::Materialize);
     assert!(why.contains("surface: the kind UNAVAILABLX is not one of"), "{why}");
     // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift, 5 without its notes, 6 without
-    // the station table's memory) are refused whole
-    for older in [2, 3, 4, 5, 6] {
+    // the station table's memory, 7 with the oppositions tolerated at the reference offset instead of the judge's facts) are refused whole
+    for older in [2, 3, 4, 5, 6, 7] {
         let mut rows = crate::rows::RowWriter::default();
         rows.uint(older);
         let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-        assert!(why.contains(&format!("schema {older}, this reader knows 7")), "{why}");
+        assert!(why.contains(&format!("schema {older}, this reader knows 8")), "{why}");
     }
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 8, this reader knows 7"), "{why}");
+    assert!(why.contains("schema 9, this reader knows 8"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 7"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 8"), "{why}");
 }
 
 /// SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row round-trips bit for bit (a negative zero and a subnormal normal included), and a
@@ -931,7 +1028,11 @@ fn the_surface_lift_round_trips_in_every_kind() {
         None,
     ] {
         let mut value = sample(false);
-        value.materialize.as_mut().unwrap().surface = surface.clone();
+        let facts = value.materialize.as_mut().unwrap();
+        if !matches!(surface, Some(SurfaceLift::Lift(_) | SurfaceLift::Refused { .. })) {
+            facts.opposed.clear(); // the judge is reached under a lift or its refusal only
+        }
+        facts.surface = surface.clone();
         let back = decode(&encode(&value).unwrap()).unwrap();
         assert_eq!(back, value);
         if let Some(SurfaceLift::Lift(facts)) = back.materialize.unwrap().surface {

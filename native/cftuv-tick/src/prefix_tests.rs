@@ -149,6 +149,7 @@ fn facts(edges: Vec<StationEdge>) -> MaterializeFacts {
         chords: None,
         station_law: cftuv_prepared::StationLaw::default(),
         surface: None,
+        opposed: vec![],
     }
 }
 

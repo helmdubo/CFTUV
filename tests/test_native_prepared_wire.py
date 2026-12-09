@@ -26,8 +26,8 @@ WIDTHS = ("0.25", "0.3")
 def _wire_module():
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "PREPARED_WIRE_SCHEMA", 0) != 7:
-        pytest.skip("requires the native prepared wire (PREPARED_WIRE_SCHEMA 7)")
+    if getattr(native, "PREPARED_WIRE_SCHEMA", 0) != 9:
+        pytest.skip("requires the native prepared wire (PREPARED_WIRE_SCHEMA 9)")
     return native
 
 
@@ -154,6 +154,86 @@ def test_the_worker_writes_the_wire_of_a_native_preparation_and_names_why_not_ot
     assert WIRE_OUTCOMES["PREPARED_WIRE_NOT_NATIVE"] == before + 1
     with pytest.raises(WireRefused, match="PREPARED_WIRE_NOT_NATIVE"):
         wire_of(reference)
+
+
+def _refused_preparation(outcome="PLAN_IS_NOT_COMPILED", detail="DENSITY_RATIONAL_AUTHORITY_EXHAUSTED"):
+    """A preparation PREPARE refused, as the domain's answer reads it: the outcome and the detail (a refused preparation has no compilation)."""
+
+    from cftuv_envelope.wavefront.conveyor import ConveyorOutcome
+
+    return SimpleNamespace(outcome=ConveyorOutcome(outcome), detail=detail)
+
+
+def test_a_refused_preparation_is_read_as_its_answer_reads_it_and_named_without_the_extension(monkeypatch):
+    """PREPARED_WIRE_REFUSAL_V1 without the extension: what the refusal wire carries is the reference's own text (`admit_domain`), and a worker
+    that cannot write it names why (`PREPARED_WIRE_NATIVE_UNAVAILABLE`), the pickle answers."""
+
+    pytest.importorskip("cftuv_envelope")
+    from cftuv import envelope_prepared_wire as wire_module
+    from cftuv_envelope.materialize.admit import admit_domain
+    from cftuv_envelope.wavefront.conveyor import ConveyorOutcome
+
+    assert wire_module.preparation_refusal(SimpleNamespace(outcome=ConveyorOutcome.EXACT, detail="ignored")) is None
+    assert wire_module.preparation_refusal(SimpleNamespace()) is None  # no outcome: a prepared domain, as `wire_of` reads it
+    for detail in ("DENSITY_RATIONAL_AUTHORITY_EXHAUSTED", "NAME: причина (KIND)", "", None):
+        refused = _refused_preparation("DOMAIN_GEOMETRY_REFUSED", detail)
+        outcome, text = wire_module.preparation_refusal(refused)
+        assert (outcome, text) == ("DOMAIN_GEOMETRY_REFUSED", detail or "")
+        assert admit_domain(refused, None, None).detail == f"preparation:{outcome}" + (f": {text}" if text else "")
+    monkeypatch.setattr(wire_module, "_module", lambda: None)
+    fields = wire_module.cold_preparation_fields(_refused_preparation())
+    assert fields["prepared_wire"] is None and fields["prepared_wire_outcome"] == "PREPARED_WIRE_NATIVE_UNAVAILABLE"
+
+
+@pytest.mark.parametrize(
+    "outcome,detail",
+    (
+        ("PLAN_IS_NOT_COMPILED", "DENSITY_RATIONAL_AUTHORITY_EXHAUSTED"),
+        ("DOMAIN_GEOMETRY_REFUSED", "SOME_NAME: привязка (KIND)"),
+        ("PLAN_IS_NOT_COMPILED", ""),
+    ),
+)
+def test_a_refused_preparation_writes_its_refusal_wire_and_the_tick_answers_the_reference_bytes(outcome, detail):
+    """PREPARED_WIRE_REFUSAL_V1: the worker writes the refusal wire of a preparation PREPARE refused, and the tick answers its refusal at every
+    width and offset with the reference's TICK_BUFFERS_V1 bytes (the reference reads neither); the proof of completeness has nothing to rebuild."""
+
+    native = _wire_module()
+    from cftuv import envelope_prepared_wire as wire_module
+    from cftuv import envelope_tick_domain as shim
+    from cftuv.envelope_production_task import produce_domain
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+
+    refused = _refused_preparation(outcome, detail)
+    wire, written = wire_module.product_wire_of(refused)
+    assert written == wire_module.REFUSAL_WRITTEN
+    assert native.prepared_wire_refusal_decode_v1(wire) == (outcome, detail)
+    fields = wire_module.cold_preparation_fields(refused)
+    assert (fields["prepared_wire"], fields["prepared_wire_outcome"]) == (wire, wire_module.REFUSAL_WRITTEN)
+    with pytest.raises(wire_module.WireRefused, match="PREPARED_WIRE_PREPARATION_REFUSED"):
+        wire_module.wire_of(refused, recovery=True)
+    assert _refusal(native, wire) == "PREPARED_WIRE_PREPARATION_REFUSED"  # the reader of a prepared domain names it
+    handle = native.tick_domain_open_v1(wire)
+    assert handle.declined == ""
+    for width, offset in (("0.25", ""), ("0.3", "1/200"), ("0.27", "3/4")):
+        reference = produce_domain(0, "d", refused, width, lean=True, backend="NATIVE", decal_offset=offset)
+        data, reason = handle.tick(width, "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", shim.lift_law(), offset)
+        assert reason == "" and data == encode_tick_buffers(reference), (width, offset)
+    assert handle.stats() == (3, 0, 3)
+    assert handle.coverage_v1("0.25")[1].startswith("INPUT:PREPARED_WIRE_PREPARATION_REFUSED")
+    assert handle.declined == ""
+
+
+def test_a_refusal_wire_that_cannot_be_written_is_named():
+    native = _wire_module()
+    from cftuv import envelope_prepared_wire as wire_module
+
+    with pytest.raises(wire_module.WireRefused) as refused:
+        wire_module.product_wire_of(_refused_preparation(detail="\udc80 not UTF-8"))
+    assert refused.value.name == "PREPARED_WIRE_ENCODE_REFUSED"
+    for outcome in ("", "EXACT"):
+        with pytest.raises(ValueError, match="^PREPARED_WIRE_SECTION_MALFORMED"):
+            native.prepared_wire_refusal_encode_v1(outcome, "detail")
+    assert native.prepared_wire_refusal_decode_v1(native.prepared_wire_refusal_encode_v1("PLAN_IS_NOT_COMPILED", "")) == ("PLAN_IS_NOT_COMPILED", "")
 
 
 _WIRE_DIGEST = """

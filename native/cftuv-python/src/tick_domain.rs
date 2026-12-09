@@ -13,7 +13,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use cftuv_tick::domain::{BUDGET_MODES, CHART_ORIENTATIONS, FACE_OUTCOMES, UV_DIRECT_STRIP};
-use cftuv_tick::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy};
+use cftuv_tick::{tick_opened, Decline, DomainMemo, OpenedWire, PreparedDomain, TickPolicy};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -22,6 +22,8 @@ use pyo3::types::{PyBytes, PyDict};
 pub const TICK_DOMAIN_SCHEMA: u32 = 2;
 /// The name of a panic of the tick: an `INTERNAL` decline of the domain, kept.
 pub(crate) const PANIC: &str = "TICK_DOMAIN_PANIC";
+/// The coverage seam of a refusal wire (PREPARED_WIRE_REFUSAL_V1): a refused preparation has no coverage.
+pub(crate) const REFUSED_COVERAGE: &str = "PREPARED_WIRE_PREPARATION_REFUSED";
 
 pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
     let text = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned());
@@ -29,7 +31,8 @@ pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> String {
 }
 
 struct State {
-    prepared: Option<PreparedDomain>,
+    /// The opened wire: a prepared domain, or the refusal of its preparation (PREPARED_WIRE_REFUSAL_V1); `None` when the wire did not open.
+    prepared: Option<OpenedWire>,
     memo: DomainMemo,
     declined: Option<String>,
     native: u64,
@@ -201,7 +204,7 @@ impl TickDomain {
 /// (`tick_batch.rs`, TICK_BATCH_THREADS_V1) on its pool, so the two forms keep ONE set of stickiness rules.
 impl TickDomain {
     pub(crate) fn open_detached(wire: &[u8]) -> TickDomain {
-        let (prepared, declined) = match PreparedDomain::from_wire(wire) {
+        let (prepared, declined) = match OpenedWire::from_wire(wire) {
             Ok(prepared) => (Some(prepared), None),
             Err(decline) => (None, Some(decline.reason())),
         };
@@ -224,8 +227,13 @@ impl TickDomain {
         if let Some(reason) = declined.as_ref() {
             return Err(reason.clone());
         }
-        let Some(prepared) = prepared.as_ref() else {
-            return Err(state_declined(declined));
+        let prepared = match prepared.as_ref() {
+            Some(OpenedWire::Prepared(prepared)) => prepared,
+            // PREPARED_WIRE_REFUSAL_V1: a refused preparation has no coverage (its answer is the refusal at every width); nothing is kept
+            Some(OpenedWire::Refused(refused)) => {
+                return Err(Decline::Input(format!("{REFUSED_COVERAGE}: the preparation was refused ({:.80})", refused.outcome)).reason())
+            }
+            None => return Err(state_declined(declined)),
         };
         // guarded as the tick is (THREAD-1a2): a panic never poisons the handle's lock; the memo it may have left half-written is never read
         // again, the panic is the handle's kept decline (the one thing the seam keeps)
@@ -268,7 +276,7 @@ impl TickDomain {
         };
         // a panic of the port is a named, kept decline of the domain (TICK_DOMAIN_PANIC), never an abort of the run; the memo it may
         // have left half-written is never read again, the decline keeps the domain on the reference
-        let ticked = catch_unwind(AssertUnwindSafe(|| tick_domain(prepared, memo, alpha_text, policy)));
+        let ticked = catch_unwind(AssertUnwindSafe(|| tick_opened(prepared, memo, alpha_text, policy)));
         let bytes = match ticked {
             Ok(answer) => answer.and_then(|buffers| buffers.to_bytes().map_err(Decline::Internal)),
             Err(panic) => Err(Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref())))),

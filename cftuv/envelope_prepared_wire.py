@@ -7,13 +7,17 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 7): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 8): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
 платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
 запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Схема 5 - подъём на треугольники источника кадра не на точной плоскости (`surface_row`,
 SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет; схема 6 - тексты диагностик сертификата кадра к нему
 (`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1); схема 7 - записи памяти канонизации, которые оставил счёт таблицы (`stations_memory_row`,
-STATIONS_MEMORY_ON_WIRE_V1): попадание памяти с ценой возвращает их вместе с ценой, и тик - тоже. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+STATIONS_MEMORY_ON_WIRE_V1): попадание памяти с ценой возвращает их вместе с ценой, и тик - тоже. Провод схемы 8 - провод отказа подготовки
+(`product_wire_of`, PREPARED_WIRE_REFUSAL_V1: одна секция PREPARATION_REFUSED с исходом и подробностью отказа PREPARE); схема 9 (секция
+MATERIALIZE схемы 8) - факты судьи противостояния нормалей смещения вместо противостояний, допущенных на опорном смещении
+(`opposition_facts`, OPPOSITION_FACTS_ON_WIRE_V1): тик судит подъём на смещении запроса сам. Таблица в секции есть всегда: без неё кодер
+отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -34,10 +38,12 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 7
+WIRE_SCHEMA = 9
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
+#: Исход воркера, написавшего провод отказа подготовки (PREPARED_WIRE_REFUSAL_V1, `product_wire_of`).
+REFUSAL_WRITTEN = "PREPARED_WIRE_REFUSAL_WRITTEN"
 #: Сколько проводов воркер написал (`WIRE_WRITTEN`) и почему не написал остальные (имя причины `PREPARED_WIRE_*`), за процесс: не более
 #: `WIRE_OUTCOME_NAMES` имён, остальное под `OTHER`.
 WIRE_OUTCOMES: dict = {}
@@ -445,11 +451,18 @@ def station_law_row(prepared) -> tuple:
     )
 
 
+#: Метка строки допущенного противостояния в диагностиках сертификата (`surface_notes_row`): её место на проводе, текст пишет тик.
+OPPOSITION_LINE = "\x00OPPOSITION_LINE\x00"
+#: Исход `offset_normal._refusal`: отказ нормалей смещения (до суда и самого суда).
+OPPOSES = "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE"
+
+
 def surface_notes_row(certificate, near: bool, lift) -> tuple:
-    """Диагностики сертификата кадра (SURFACE_NOTES_ON_WIRE_V1): `(исход, текст без заметки подъёма, ((исход, токен, текст), ...))` - то, что
-    `domain._diagnostics` пишет из сертификата плоскости под продуктовым законом укладки (`SOURCE_FACES_CLIPPED_V1`, на поверхность), теми же
-    функциями эталона. Заметку подъёма (`plane.note()`, счётчики нахождений тика) текст не несёт: эталон ставит её в самый конец, и тик дописывает
-    свою. Зазор смещения и допущенное противостояние - числа подъёма на ОПОРНОМ смещении (на меньшем тик подъём с противостоянием не отвечает)."""
+    """Диагностики сертификата кадра (SURFACE_NOTES_ON_WIRE_V1): `(исход, текст без заметки подъёма, ((исход, токен, текст), ...), противостояние)`
+    - то, что `domain._diagnostics` пишет из сертификата плоскости под продуктовым законом укладки (`SOURCE_FACES_CLIPPED_V1`, на поверхность), теми
+    же функциями эталона. Заметку подъёма (`plane.note()`, счётчики нахождений тика) текст не несёт: эталон ставит её в самый конец, и тик дописывает
+    свою. Строку допущенного противостояния текст тоже не несёт (OPPOSITION_FACTS_ON_WIRE_V1): её число - глубина на смещении запроса, - только
+    место `(at, исход, токен)` среди строк после первой (метка `OPPOSITION_LINE`), либо `None`, если допускать нечего; текст пишет тик."""
 
     from cftuv_envelope.materialize import domain
 
@@ -462,79 +475,206 @@ def surface_notes_row(certificate, near: bool, lift) -> tuple:
         add(None, domain.NamedOutcome.NEAR_PLANAR_LIFT_ONTO_SOURCE_TRIANGLES, "domain", (), domain._near_planar_numbers(certificate, True, ""))
     else:
         bound = lift.bind(None)
-        domain._developable_diagnostics(certificate, "", bound.gap_note(), bound.opposition_note(), add)
+        domain._developable_diagnostics(certificate, "", bound.gap_note(), OPPOSITION_LINE if lift.opposition else "", add)
     (outcome, _token, head), *after = lines
-    return outcome, head, tuple(after)
+    places = [index for index, line in enumerate(after) if line[2] == OPPOSITION_LINE]
+    opposition = None
+    if places:
+        at = places[0]
+        opposition = (at, after[at][0], after[at][1])
+        del after[at]
+    return outcome, head, tuple(after), opposition
 
 
 def surface_lift_row(lift, notes: tuple) -> tuple:
-    """`SurfaceLiftV1` строкой провода: `("LIFT", scale, triangles, degenerate, snapped, residual, collapsed, opposition, notes)`, треугольник -
-    `(name, chart, corners, normals | None, face)` без производных полей (`twice_area`, `box` - функции карты), противостояние - `(triangle,
-    vertex, cosine, depth, offset)`, `notes` - `surface_notes_row`."""
+    """`SurfaceLiftV1` строкой провода: `("LIFT", scale, triangles, degenerate, snapped, residual, collapsed, notes)`, треугольник - `(name, chart,
+    corners, normals | None, face)` без производных полей (`twice_area`, `box` - функции карты), `notes` - `surface_notes_row`. Допущенных
+    противостояний строка не несёт: их судит тик по фактам судьи (`opposition_facts`)."""
 
     triangles = tuple(
         (item.name, tuple((Fraction(x), Fraction(y)) for x, y in item.chart), tuple(tuple(Fraction(axis) for axis in corner) for corner in item.corners),
          tuple(tuple(normal) for normal in item.normals) if item.normals else None, item.face)
         for item in lift.triangles
     )
-    opposition = tuple((item.triangle, item.vertex, item.cosine, item.depth, Fraction(item.offset)) for item in lift.opposition)
     return (
         "LIFT", lift.scale, triangles, lift.degenerate_projections, lift.snapped_vertices, Fraction(lift.snap_residual), lift.collapsed_by_snapping,
-        opposition, notes,
+        notes,
     )
 
 
-def surface_row(prepared, scale: int) -> tuple | None:
-    """Подъём на треугольники источника (MATERIALIZE схема 5, SURFACE_LIFT_ON_WIRE_V1; схема 6 - с текстами диагностик `surface_notes_row`): `lift_surface.surface_lift_of(frame, snapshot, owner,
-    scale)` на ОПОРНОМ смещении - то, что материализация домена не на точной плоскости кладёт в память плана (`domain._lift_of`; ширина в него не
-    входит). `None` - кадр, который эталон кладёт на плоскость либо не допускает до подъёма (не near-planar с записью искажения ширины и не
-    развёртка). Отказ подъёма эталона (`MaterializationRefusal`) - `("REFUSED", outcome, detail)`: исход домена на каждой ширине, дошедшей до
-    подъёма; иной сбой - `("UNAVAILABLE", имя)`: тик называет отказ сам, провод пишется. Запись памяти плана `("surface_lift", scale)`
-    (материализация на опорном смещении уже прошла) читается, а не считается заново; посчитанное здесь в память не кладётся (как `_stations_entry`)."""
+def opposition_facts(frame, snapshot, owner_patch_id) -> tuple:
+    """Факты судьи противостояния нормалей смещения (OPPOSITION_FACTS_ON_WIRE_V1): `(facts, before)`. `facts` - `((triangle, vertex, worst,
+    floor | None), ...)`: треугольники, до которых доходит `offset_normal._judge_opposition`, в порядке суда - первая противостоящая вершина,
+    худший косинус и пол `μ` (`None` - границы нет: суд отказывает на любом смещении и дальше не идёт). `before` - подробность отказа нормалей ДО
+    суда (он от смещения не зависит; фактов тогда нет), иначе `None`. Пролог `lift_surface.surface_lift_of` и `source_vertex_normals` повторены
+    теми же выражениями (те же binary64); сверку с эталоном делает `surface_row`. Кадр не развёртка - нормалей нет: `((), None)`."""
+
+    import math
+
+    from cftuv_envelope.contracts.metric import DevelopableBandChartCertificateV1, is_unfolded_certificate
+    from cftuv_envelope.materialize import offset_normal as law
+    from cftuv_envelope.materialize.lift_surface import _fraction
+
+    certificate = frame.planarity_certificate
+    if not is_unfolded_certificate(certificate):
+        return (), None
+    position = {
+        item.source_vertex_id: tuple(_fraction(axis) for axis in (item.position.x, item.position.y, item.position.z))
+        for item in certificate.snapped_source_positions
+    }
+    support = certificate.support_triangle_ids if type(certificate) is DevelopableBandChartCertificateV1 else None
+    owner_faces = {face.face_id for face in snapshot.surface_ir.source_faces if face.patch_id == owner_patch_id}
+    owned = sorted(
+        (item for item in snapshot.surface_ir.surface_triangles
+         if item.source_face_id in owner_faces and (support is None or item.triangle_id in support)),
+        key=lambda item: item.triangle_id.value,
+    )
+    corners = {item.triangle_id: tuple(tuple(float(axis) for axis in position[vertex]) for vertex in item.vertex_ids) for item in owned}
+    unit, total = {}, {}
+    for item in owned:
+        points = corners[item.triangle_id]
+        normal = law._cross(law._vector(points[0], points[1]), law._vector(points[0], points[2]))
+        if not law._length(normal):
+            return (), f"triangle {item.triangle_id.value} has no normal"
+        unit[item.triangle_id] = law._unit(normal)
+        for index, vertex in enumerate(item.vertex_ids):
+            first = law._vector(points[index], points[(index + 1) % 3])
+            second = law._vector(points[index], points[(index + 2) % 3])
+            angle = math.atan2(law._length(law._cross(first, second)), law._dot(first, second))
+            weighted = tuple(angle * axis for axis in unit[item.triangle_id])
+            total[vertex] = tuple(a + b for a, b in zip(total.get(vertex, (0.0, 0.0, 0.0)), weighted))
+    result = {}
+    for vertex, vector in sorted(total.items(), key=lambda entry: entry[0].value):
+        if not law._length(vector):
+            return (), f"the angle-weighted normal of vertex {vertex.value} is zero"
+        result[vertex] = law._unit(vector)
+    facts = []
+    for item in owned:
+        normals = tuple(result[vertex] for vertex in item.vertex_ids)
+        triangle_normal = unit[item.triangle_id]
+        opposing = [vertex for vertex, normal in zip(item.vertex_ids, normals) if not law._dot(normal, triangle_normal) > 0.0]
+        if not opposing:
+            continue
+        worst = min(law._dot(normal, triangle_normal) for normal in normals)
+        summed = tuple(normals[0][axis] + normals[1][axis] + normals[2][axis] for axis in range(3))
+        floor = None
+        if law._length(summed):
+            mean = law._unit(summed)
+            lowest = min(law._dot(normal, mean) for normal in normals)
+            floor = lowest if lowest > 0.0 else None  # `not floor > 0.0` - границы нет (и у NaN)
+        facts.append((item.triangle_id.value, opposing[0].value, worst, floor))
+        if floor is None:
+            break
+    return tuple(facts), None
+
+
+def judged_offset(facts) -> Fraction:
+    """Смещение, на котором пишется подъём (OPPOSITION_FACTS_ON_WIRE_V1): наибольшее не выше опорного, где суд допускает каждое ограниченное
+    противостояние, - `min(опорное, tolerance * μ / D)` по треугольникам с `D > 0`. Подъём от смещения иначе не зависит."""
+
+    from cftuv_envelope.materialize.offset_normal import OFFSET_OPPOSITION_DEPTH_TOLERANCE, OFFSET_REFERENCE_METRES
+
+    at = OFFSET_REFERENCE_METRES
+    for _triangle, _vertex, worst, floor in facts:
+        reach = max(0.0, -worst)
+        if floor is not None and reach > 0.0:
+            at = min(at, OFFSET_OPPOSITION_DEPTH_TOLERANCE * Fraction(floor) / Fraction(reach))
+    return at
+
+
+def _judge_differs(facts, before, at, refusal=None, tolerated=()) -> str | None:
+    """Сверка фактов судьи с эталоном на смещении `at`: подъём - его допущенные противостояния те же, что даёт суд по фактам (треугольник,
+    вершина, косинус, глубина, смещение - побитово); отказ - тот, что даёт суд (до суда, безграничный треугольник), а иной отказ - не нормалей.
+    `None` - совпало, иначе текст расхождения."""
+
+    unbounded = bool(facts) and facts[-1][3] is None
+    expected = before
+    if expected is None and unbounded:
+        expected = f"the offset normal of vertex {facts[-1][1]} opposes the normal of its triangle {facts[-1][0]}"
+    if refusal is not None:
+        found = (refusal.outcome.value, refusal.detail)
+        if found == (OPPOSES, expected) or (expected is None and found[0] != OPPOSES):
+            return None
+        return f"the reference refuses {found[0]}: {found[1]}"[:160]
+    if expected is not None:
+        return f"the reference lifts where the judge refuses: {expected}"[:160]
+
+    def bits(row):
+        return tuple(value.hex() if isinstance(value, float) else value for value in row)
+
+    judged = tuple(bits((triangle, vertex, worst, float(at) * max(0.0, -worst) / floor, at)) for triangle, vertex, worst, floor in facts)
+    found = tuple(bits((item.triangle, item.vertex, item.cosine, item.depth, Fraction(item.offset))) for item in tolerated)
+    return None if judged == found else f"{len(found)} oppositions tolerated, the judge tolerates {len(judged)}"
+
+
+def surface_row(prepared, scale: int) -> tuple:
+    """`(row, facts)`: подъём на треугольники источника (MATERIALIZE схема 5, SURFACE_LIFT_ON_WIRE_V1; схема 6 - тексты диагностик
+    `surface_notes_row`; схема 8 - факты судьи `opposition_facts`, OPPOSITION_FACTS_ON_WIRE_V1) - `lift_surface.surface_lift_of(frame, snapshot,
+    owner, scale)` на смещении `judged_offset` (опорном, если противостояний в нём нет), - то, что материализация домена не на точной плоскости
+    кладёт в память плана (`domain._lift_of`; ширина и смещение в него иначе не входят). `None` - кадр, который эталон кладёт на плоскость либо не
+    допускает до подъёма (не near-planar с записью искажения ширины и не развёртка). Отказ подъёма эталона (`MaterializationRefusal`) -
+    `("REFUSED", outcome, detail)`: исход домена на каждой ширине, дошедшей до подъёма, если суд по фактам на смещении запроса не отказывает
+    раньше; иной сбой и расхождение фактов с эталоном - `("UNAVAILABLE", имя)` без фактов: тик называет отказ сам, провод пишется. Запись памяти
+    плана `("surface_lift", scale)` (материализация на опорном смещении уже прошла) читается, а не считается заново; посчитанное здесь в память
+    не кладётся (как `_stations_entry`)."""
 
     from cftuv_envelope.contracts.metric import NearPlanarProjectionCertificateV1, RationalAffinePlanarMetricV2, is_unfolded_certificate
     from cftuv_envelope.materialize.frames import MaterializationRefusal
     from cftuv_envelope.materialize.lift_surface import surface_lift_of
     from cftuv_envelope.materialize.memo import memo_of
+    from cftuv_envelope.materialize.offset_normal import OFFSET_REFERENCE_METRES
 
     frame = prepared.context.frame
     certificate = getattr(frame, "planarity_certificate", None)
     if not isinstance(frame, RationalAffinePlanarMetricV2):
-        return None
+        return None, ()
     near = isinstance(certificate, NearPlanarProjectionCertificateV1) and certificate.width_distortion is not None
     if not (near or is_unfolded_certificate(certificate)):
-        return None
-    memo = memo_of(prepared)
+        return None, ()
+    snapshot, owner = prepared.context.snapshot, prepared.compilation.owner_patch_id
+    try:
+        facts, before = ((), None) if near else opposition_facts(frame, snapshot, owner)
+    except Exception as exc:  # noqa: BLE001 - факты, которые провод не несёт, - названная причина: тик подъём не отвечает
+        return ("UNAVAILABLE", f"OPPOSITION_FACTS: {type(exc).__name__}: {exc}"[:200]), ()
+    at = judged_offset(facts)
+    memo = memo_of(prepared) if at == OFFSET_REFERENCE_METRES else None
     lift = None if memo is None else memo.fetch(("surface_lift", scale))
     if lift is None:
         try:
-            lift = surface_lift_of(frame, prepared.context.snapshot, prepared.compilation.owner_patch_id, scale)
+            lift = surface_lift_of(frame, snapshot, owner, scale, *(() if at == OFFSET_REFERENCE_METRES else (at,)))
         except MaterializationRefusal as refusal:
-            return ("REFUSED", refusal.outcome.value, refusal.detail)
+            differs = _judge_differs(facts, before, at, refusal)
+            if differs is not None:
+                return ("UNAVAILABLE", f"OPPOSITION_FACTS_DIFFER: {differs}"), ()
+            return ("REFUSED", refusal.outcome.value, refusal.detail), facts
         except Exception as exc:  # noqa: BLE001 - подъём, который провод не несёт, - названная причина, а не провод без секции
-            return ("UNAVAILABLE", f"{type(exc).__name__}: {exc}"[:200])
+            return ("UNAVAILABLE", f"{type(exc).__name__}: {exc}"[:200]), ()
+    differs = _judge_differs(facts, before, at, tolerated=lift.opposition)
+    if differs is not None:
+        return ("UNAVAILABLE", f"OPPOSITION_FACTS_DIFFER: {differs}"), ()
     try:
         notes = surface_notes_row(certificate, near, lift)
     except Exception as exc:  # noqa: BLE001 - диагностика, которую провод не несёт, - названная причина: тик подъём не отвечает
-        return ("UNAVAILABLE", f"SURFACE_NOTES: {type(exc).__name__}: {exc}"[:200])
-    return surface_lift_row(lift, notes)
+        return ("UNAVAILABLE", f"SURFACE_NOTES: {type(exc).__name__}: {exc}"[:200]), ()
+    return surface_lift_row(lift, notes), facts
 
 
 def materialize_row(prepared) -> tuple:
-    """`(admission, stations, grid, chords, station_law, surface)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха
-    `(price, nested, table, spans, memory)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1; `memory` - записи памяти канонизации, которые счёт таблицы
-    оставил, `stations_memory_row`), ячейка источника и заметки закона масштаба (`grid_row`), привязка прямых цепей (`chord_row`), входы закона
-    станций цепей (`station_law_row`) и подъём на треугольники источника (`surface_row`, масштаб таблицы станций, как его читает `_assemble`).
-    Вложенных цен у таблицы нет (`nested` пуст)."""
+    """`(admission, stations, grid, chords, station_law, surface, opposed)`: факты допуска (`admission_row`), таблица станций цепей с ценой
+    промаха `(price, nested, table, spans, memory)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1; `memory` - записи памяти канонизации, которые счёт
+    таблицы оставил, `stations_memory_row`), ячейка источника и заметки закона масштаба (`grid_row`), привязка прямых цепей (`chord_row`), входы
+    закона станций цепей (`station_law_row`), подъём на треугольники источника и факты судьи его противостояний (`surface_row`, масштаб таблицы
+    станций, как его читает `_assemble`). Вложенных цен у таблицы нет (`nested` пуст)."""
 
     table, spans, spent, memory = _stations_entry(prepared)
     # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
     spans_row = tuple(
         (region, tuple(((*start, *end), chain) for (start, end), chain in by_span.items())) for region, by_span in spans.items()
     )
+    surface, opposed = surface_row(prepared, table.scale)
     return (
         admission_row(prepared), (spent, (), _station_rows(table), spans_row, stations_memory_row(memory)), grid_row(prepared), chord_row(prepared),
-        station_law_row(prepared), surface_row(prepared, table.scale),
+        station_law_row(prepared), surface, opposed,
     )
 
 
@@ -571,7 +711,7 @@ def wire_of(prepared, *, recovery: bool = False) -> bytes:
     if module is None:
         raise WireRefused("PREPARED_WIRE_NATIVE_UNAVAILABLE")
     outcome = getattr(getattr(prepared, "outcome", None), "value", "EXACT")
-    if outcome != "EXACT":  # отказ PREPARE (продукт - `COVERAGE_IS_NOT_EXACT` при любой ширине): проводу нести нечего, исход едет пиклом
+    if outcome != "EXACT":  # отказ PREPARE: подготовленного домена нет; воркер пишет провод отказа (`product_wire_of`), доказательству полноты нечего собирать
         raise WireRefused("PREPARED_WIRE_PREPARATION_REFUSED", str(outcome))
     if not isinstance(prepared, NativeProductionPreparationV1):
         raise WireRefused("PREPARED_WIRE_NOT_NATIVE", type(prepared).__name__)
@@ -584,9 +724,40 @@ def wire_of(prepared, *, recovery: bool = False) -> bytes:
         raise WireRefused(name, text[:200]) from exc
 
 
+def preparation_refusal(prepared) -> tuple | None:
+    """PREPARED_WIRE_REFUSAL_V1: `(исход, подробность)` отказа PREPARE ровно так, как их читает ответ домена (`admit_domain`:
+    `preparation:<исход>` и `: <подробность>`, если она есть), либо `None` у подготовки `EXACT`."""
+
+    outcome = getattr(getattr(prepared, "outcome", None), "value", "EXACT")
+    if outcome == "EXACT":
+        return None
+    inner = getattr(prepared, "detail", "")
+    return f"{outcome}", (f"{inner}" if inner else "")
+
+
+def product_wire_of(prepared) -> tuple:
+    """`(провод, исход)`, которые воркер отдаёт родителю: провод подготовки (`wire_of`, `WIRE_WRITTEN`) либо, у подготовки, которую отказал
+    PREPARE, провод её отказа (`REFUSAL_WRITTEN`, PREPARED_WIRE_REFUSAL_V1: исход и подробность - всё, что читает ответ домена при любой ширине;
+    тик отвечает им сам). Провода нет - `WireRefused` с именем причины."""
+
+    refusal = preparation_refusal(prepared)
+    if refusal is None:
+        return wire_of(prepared), WIRE_WRITTEN
+    module = _module()
+    if module is None:
+        raise WireRefused("PREPARED_WIRE_NATIVE_UNAVAILABLE")
+    try:
+        return module.prepared_wire_refusal_encode_v1(*refusal), REFUSAL_WRITTEN
+    except (TypeError, ValueError) as exc:  # текст, который не кодируется UTF-8, либо отказ, который читатель отказал бы
+        text = str(exc)
+        name = text.split(":", 1)[0] if text.startswith("PREPARED_WIRE_") else "PREPARED_WIRE_ENCODE_REFUSED"
+        raise WireRefused(name, text[:200]) from exc
+
+
 def cold_preparation_fields(prepared) -> dict:
-    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос, провод и исход провода (`WIRE_WRITTEN` либо имя
-    причины, по которой провода нет). Зовётся вне `try` кадра ответа (`_reply_frame`): отсюда не выходит ничего, кроме прерываний процесса."""
+    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос, провод и исход провода (`WIRE_WRITTEN`,
+    `REFUSAL_WRITTEN` либо имя причины, по которой провода нет). Зовётся вне `try` кадра ответа (`_reply_frame`): отсюда не выходит ничего,
+    кроме прерываний процесса."""
 
     try:
         from .envelope_chart_band import band_facts_of
@@ -596,7 +767,7 @@ def cold_preparation_fields(prepared) -> dict:
         facts = None
     wire = None
     try:
-        wire, outcome = wire_of(prepared), WIRE_WRITTEN
+        wire, outcome = product_wire_of(prepared)
     except WireRefused as refusal:
         outcome = refusal.name
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
@@ -729,6 +900,7 @@ def rebuild_at_edge(wire: bytes):
 
 
 __all__ = (
+    "REFUSAL_WRITTEN",
     "WIRE_OUTCOMES",
     "WIRE_OUTCOME_COUNTER_PREFIX",
     "WIRE_SCHEMA",
@@ -737,7 +909,9 @@ __all__ = (
     "admission_row",
     "cold_preparation_fields",
     "materialize_row",
+    "preparation_refusal",
     "prepared_rows",
+    "product_wire_of",
     "rebuild_at_edge",
     "record_wire_outcomes",
     "wire_of",
