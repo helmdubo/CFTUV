@@ -61,8 +61,10 @@ pub const MEMO_LABELS_WRITTEN: [&str; 3] = [MEMO_MISS, MEMO_OFF, MEMO_NOT_REACHE
 /// `build_template`.
 pub const TEMPLATE_RECORD_DECLINE: &str = "NOT_PORTED:TEMPLATE_RECORD";
 /// The yields of the native recorder on which the oracle's `build_template` answers `None` too (a face of fewer than three points under a moving
-/// front, the front on a vertex, its own check): the recorder refuses the partition (`_Recorder.refused`), it records no template.
-pub const ORACLE_NONE_YIELDS: [&str; 3] = ["FACE_BELOW_THREE_POINTS", "FRONT_ON_A_VERTEX", "SELF_CHECK_FAILED"];
+/// front, the front on a vertex, its own check) or raises what `_Recorder.coverage` turns into no template (`except Exception`, `TEMPLATE_ERROR`:
+/// `ZeroDivisionError` of a zero root, `OverflowError` of a float conversion; TICK_TEMPLATE_ERROR_YIELDS_V1): the recorder refuses the partition
+/// (`_Recorder.refused`), it records no template. Every other yield (`PRIME_NOT_IN_MEMORY`, ...) the oracle records by `build_template`.
+pub const ORACLE_NONE_YIELDS: [&str; 5] = ["FACE_BELOW_THREE_POINTS", "FRONT_ON_A_VERTEX", "SELF_CHECK_FAILED", "FLOAT_ROOT_ZERO", "FLOAT_OVERFLOW"];
 /// `parametric._IDENTITY_TEXTS` by the kind of a refusal of the facts.
 const IDENTITY_TEXTS: [&str; 3] = [
     "rung vertex {key} in region {region}: r slopes differ",
@@ -97,6 +99,14 @@ pub enum StepPlan {
     Full,
 }
 
+/// The entry of the reference's memo a recording width writes (`memo.put`): the certificates of `("step", lift law, topology law)` or its
+/// `"attempts"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepPut {
+    Certificates,
+    Attempts,
+}
+
 /// The step memory of one domain (`memo.fetch(("step", ...))` and its attempts).
 #[derive(Default)]
 pub struct StepMemo {
@@ -117,10 +127,11 @@ impl StepMemo {
     }
 
     /// `_recorded` after a recording width answered: the certificate of the width when it materialized, its coverage interval is CERTIFIED and every
-    /// region recorded a template; else, when it materialized, one attempt more. A width that did not materialize changes nothing.
-    pub fn recorded(&mut self, materialized: bool, bounds: Option<&AlphaInterval>, templates: &Templates) -> Result<(), Decline> {
+    /// region recorded a template; else, when it materialized, one attempt more. A width that did not materialize changes nothing. The answer is the
+    /// entry the reference wrote (`memo.put`), for the memo's entry limit (`domain::MEMO_ENTRY_LIMIT`).
+    pub fn recorded(&mut self, materialized: bool, bounds: Option<&AlphaInterval>, templates: &Templates) -> Result<Option<StepPut>, Decline> {
         if !materialized {
-            return Ok(());
+            return Ok(None);
         }
         let complete = templates.iter().all(Option::is_some);
         match bounds.filter(|bounds| bounds.status == CERTIFIED && complete) {
@@ -133,10 +144,21 @@ impl StepMemo {
                 };
                 self.certificates.push_front(StepCertificate { low, high, templates: templates.clone() });
                 self.certificates.truncate(CERTIFICATE_LIMIT);
+                Ok(Some(StepPut::Certificates))
             }
-            None => self.attempts += 1,
+            None => {
+                self.attempts += 1;
+                Ok(Some(StepPut::Attempts))
+            }
         }
-        Ok(())
+    }
+
+    /// The reference's memo evicted the entry (`MEMO_ENTRY_LIMIT`, oldest first): `memo.fetch` answers nothing for it from then on.
+    pub fn forget(&mut self, put: StepPut) {
+        match put {
+            StepPut::Certificates => self.certificates.clear(),
+            StepPut::Attempts => self.attempts = 0,
+        }
     }
 
     /// Certificates kept and attempts made (the probes read them).
@@ -511,8 +533,14 @@ mod tests {
     fn a_yield_is_a_refused_partition_where_the_oracle_answers_none_and_a_named_decline_elsewhere() {
         let found = recorded_templates(vec![Some(Ok(vec![TemplateFace::Ahead])), Some(Err("FRONT_ON_A_VERTEX")), None]).unwrap();
         assert_eq!(*found, vec![Some(vec![TemplateFace::Ahead]), None, None]);
-        let decline = recorded_templates(vec![Some(Ok(vec![])), Some(Err("PRIME_NOT_IN_MEMORY"))]).unwrap_err();
-        assert_eq!(decline, Decline::Unsupported(format!("{TEMPLATE_RECORD_DECLINE}:PRIME_NOT_IN_MEMORY")));
+        // TICK_TEMPLATE_ERROR_YIELDS_V1: a zero root and a float overflow are the oracle's `TEMPLATE_ERROR` (no template), not a decline
+        for why in ["FLOAT_ROOT_ZERO", "FLOAT_OVERFLOW", "SELF_CHECK_FAILED", "FACE_BELOW_THREE_POINTS"] {
+            assert_eq!(*recorded_templates(vec![Some(Ok(vec![])), Some(Err(why))]).unwrap(), vec![Some(vec![]), None], "{why}");
+        }
+        for why in ["PRIME_NOT_IN_MEMORY", "DIVISOR_OUTSIDE_THE_UNIVERSE", "RADICAND_NOT_IN_MEMORY", "CONTOUR_DISAGREES"] {
+            let decline = recorded_templates(vec![Some(Ok(vec![])), Some(Err(why))]).unwrap_err();
+            assert_eq!(decline, Decline::Unsupported(format!("{TEMPLATE_RECORD_DECLINE}:{why}")));
+        }
     }
 
     #[test]

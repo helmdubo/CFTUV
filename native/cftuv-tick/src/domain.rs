@@ -28,7 +28,7 @@ use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal,
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
-use crate::certificate::{recorded_templates, StepMemo, StepPlan};
+use crate::certificate::{recorded_templates, StepMemo, StepPlan, StepPut};
 use crate::coverage::{domain_coverage, recorded_coverage, CoverageMemo, DomainCoverage, Recorded, BUDGET_LAW};
 use crate::Decline;
 
@@ -358,6 +358,22 @@ pub struct DomainMemo {
     /// The step memos of the drag certificate (`step._step_domain`, TICK_CERTIFICATE_FLAT_V1), one per `(lift law, topology law)` as the
     /// reference keys them (`("step", near_planar_lift_law, decal_topology_law)`).
     step: Vec<(String, String, StepMemo)>,
+    /// MEMO_ENTRY_LIMIT_MIRRORED_V1: the entries of the reference's `MaterializeMemoV1.entries` these values stand for, oldest first.
+    entries: Vec<MemoEntry>,
+}
+
+/// `memo.MEMO_ENTRY_LIMIT`: the reference's memo of a preparation keeps at most this many entries and evicts the oldest first (`_store`).
+pub const MEMO_ENTRY_LIMIT: usize = 12;
+
+/// An entry of the reference's memo (`MaterializeMemoV1.entries`) that a tick of a planar domain writes: the station table (`("stations",)`,
+/// `memo.priced`), the alpha event table (`("alpha_events", lift, scale, triangles)`, `memo.remembered`) and the step entries of a pair of laws
+/// (`("step", lift, topology)` and its `"attempts"`, `memo.put`). The replaceable slots (`memo.slots`: the plans and the lift of a request
+/// chord) are not entries and are not counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoEntry {
+    Stations,
+    Events,
+    Step(String, String, StepPut),
 }
 
 impl DomainMemo {
@@ -396,8 +412,35 @@ impl DomainMemo {
         recorded_coverage(prepared, program, &mut self.coverage, alpha, prepared.fresh_budget())
     }
 
+    /// `_store`: an entry already kept stays where it is; else the oldest entries go while the memo is full (an evicted step entry is forgotten
+    /// by its step memo: the reference's `memo.fetch` no longer finds it), and the entry is the newest.
+    pub(crate) fn store_entry(&mut self, entry: MemoEntry) {
+        if self.entries.contains(&entry) {
+            return;
+        }
+        while self.entries.len() >= MEMO_ENTRY_LIMIT {
+            if let MemoEntry::Step(lift, topology, put) = self.entries.remove(0) {
+                if let Some((_, _, step)) = self.step.iter_mut().find(|(kept_lift, kept_topology, _)| *kept_lift == lift && *kept_topology == topology) {
+                    step.forget(put);
+                }
+            }
+        }
+        self.entries.push(entry);
+    }
+
+    /// `memo.put`: the entry is replaced, so it is the newest whether or not it was kept.
+    pub(crate) fn put_entry(&mut self, entry: MemoEntry) {
+        self.entries.retain(|kept| *kept != entry);
+        self.store_entry(entry);
+    }
+
+    /// The entries the reference's memo would keep, oldest first.
+    pub fn entries(&self) -> &[MemoEntry] {
+        &self.entries
+    }
+
     /// The step memo of a policy's laws (made on its first width).
-    fn step_of(&mut self, policy: &TickPolicy) -> &mut StepMemo {
+    pub(crate) fn step_of(&mut self, policy: &TickPolicy) -> &mut StepMemo {
         let at = match self.step.iter().position(|(lift, topology, _)| *lift == policy.lift_law && *topology == policy.topology_law) {
             Some(at) => at,
             None => {
@@ -419,6 +462,8 @@ impl DomainMemo {
             let scale = prepared.wire.frame.lattice_scale.as_ref().map_or_else(|| cftuv_core::num::IBig::from(1u8), |scale| scale.numerator().clone());
             self.events = Some(crate::interval::event_table(prepared, &mut self.coverage, &scale));
         }
+        // `memo.remembered`: a hit leaves the entry where it is, a miss (the first read, or one after an eviction) stores it as the newest
+        self.store_entry(MemoEntry::Events);
         self.events.as_ref().ok_or_else(|| Decline::Internal("the event table memo is empty after its computation".to_owned()))
     }
 
@@ -619,6 +664,8 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         }
         tick_budget = Some(budget);
     }
+    // MEMO_ENTRY_LIMIT_MIRRORED_V1: `memo.priced(("stations",), ...)` - a hit stays where it is, a miss (after an eviction) is the newest entry
+    memo.store_entry(MemoEntry::Stations);
     // MATERIALIZE_SUB_SLICES_V1: the exact plane at the reference chord first; a domain lifted onto the source surface and a request chord
     // of another offset stay on the reference, each by its own name
     if admitted.planarity != PLANAR_EXACT {
@@ -648,7 +695,9 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         // `_recorded`: a materialized width (its batch, an empty one too) keeps its certificate or spends an attempt; a refusal changes nothing
         let materialized = answer.outcome == crate::buffers::MATERIALIZED_OUTCOME || answer.outcome == crate::materialized::PRODUCTION_EMPTY_BATCH;
         let bounds = if materialized { Some(memo.bounds_at(prepared, &alpha)?) } else { None };
-        memo.step_of(policy).recorded(materialized, bounds.as_ref(), templates)?;
+        if let Some(put) = memo.step_of(policy).recorded(materialized, bounds.as_ref(), templates)? {
+            memo.put_entry(MemoEntry::Step(policy.lift_law.clone(), policy.topology_law.clone(), put));
+        }
     }
     Ok(answer)
 }

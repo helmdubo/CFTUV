@@ -761,3 +761,51 @@ fn the_certificate_is_ordered_unless_the_switch_reads_off() {
         assert_eq!(certificate_ordered_by(value), ordered, "{value:?}");
     }
 }
+
+#[test]
+fn the_memo_mirrors_the_references_entry_limit_oldest_first() {
+    // MEMO_ENTRY_LIMIT_MIRRORED_V1: the entries of `MaterializeMemoV1` (`_store`, `put`), with the step entries of several pairs of laws (the
+    // reference keys them by the run's laws; a tick reaches one pair, so the limit needs more pairs than the tick answers)
+    use crate::buffers::AlphaInterval;
+    use crate::certificate::StepPut;
+    use crate::domain::{MemoEntry, MEMO_ENTRY_LIMIT};
+    use std::sync::Arc;
+
+    let mut memo = DomainMemo::new();
+    let laws = |n: usize| TickPolicy { topology_law: format!("LAW_{n}"), ..policy() };
+    let step = |n: usize, put: StepPut| MemoEntry::Step(policy().lift_law, format!("LAW_{n}"), put);
+    let certified = AlphaInterval { status: "CERTIFIED".into(), reason: String::new(), alpha: 0.25, low: 0.2, high: Some(0.3), events: 0, clip_events: 0 };
+    let templates = Arc::new(vec![Some(vec![])]);
+    let record = |memo: &mut DomainMemo, n: usize, complete: bool| {
+        let bounds = complete.then_some(&certified);
+        let put = memo.step_of(&laws(n)).recorded(true, bounds, &templates).unwrap().unwrap();
+        memo.put_entry(MemoEntry::Step(policy().lift_law, format!("LAW_{n}"), put));
+    };
+    memo.store_entry(MemoEntry::Stations);
+    memo.store_entry(MemoEntry::Events);
+    for n in 0..5 {
+        record(&mut memo, n, true);
+        record(&mut memo, n, false);
+    }
+    assert_eq!(memo.entries().len(), MEMO_ENTRY_LIMIT);
+    assert_eq!(memo.step_sizes(), (5, 5));
+    // a stored entry already kept stays where it is; a put one is the newest
+    memo.store_entry(MemoEntry::Stations);
+    assert_eq!(memo.entries()[0], MemoEntry::Stations);
+    record(&mut memo, 0, true);
+    assert_eq!(memo.entries()[MEMO_ENTRY_LIMIT - 1], step(0, StepPut::Certificates));
+    // a new entry evicts the oldest: the station table, then the event table, then the attempts of the first pair (forgotten by its step memo)
+    record(&mut memo, 5, true);
+    assert!(!memo.entries().contains(&MemoEntry::Stations));
+    record(&mut memo, 5, false);
+    assert!(!memo.entries().contains(&MemoEntry::Events));
+    assert_eq!(memo.step_of(&laws(0)).sizes(), (2, 1));
+    record(&mut memo, 6, true);
+    assert_eq!(memo.step_of(&laws(0)).sizes(), (2, 0), "the evicted attempts are forgotten, the certificates put since are kept");
+    record(&mut memo, 6, false);
+    assert_eq!(memo.step_of(&laws(1)).sizes(), (0, 1), "the evicted certificates are forgotten");
+    // an evicted table read again is stored again as the newest
+    memo.store_entry(MemoEntry::Stations);
+    assert_eq!(memo.entries().last(), Some(&MemoEntry::Stations));
+    assert_eq!(memo.entries().len(), MEMO_ENTRY_LIMIT);
+}
