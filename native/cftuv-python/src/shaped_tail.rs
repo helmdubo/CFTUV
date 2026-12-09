@@ -33,7 +33,7 @@ use cftuv_core::sqrt_sum::SignCounts;
 use cftuv_silhouette::silhouette::{apply_silhouette, Key, SilError, SilInput, SilOutput, CONTINUOUS_INTERFACE_EDGES};
 use cftuv_tick::straight_uv::{straight as straight_core, Knobs, Resident, Scale};
 
-use crate::assemble_hot::{chains_of, collect, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, FactMap, Frame};
+use crate::assemble_hot::{chains_of, collect, read_cycles, read_frames, records, AssembleClasses, Assembly, Chains, EdgeObjects, FactMap, Frame};
 use crate::batch_handle::BatchHandle;
 use crate::materialize_hot::{exact_dict, nanos, read_silhouette, sequence, unsupported, Classes, Fail, Host, Kept, Keys, Read, SilhouetteArgs};
 use crate::memlog::{apply_log, Tables as MemoryTables};
@@ -81,6 +81,7 @@ struct Inputs<'r, 'py> {
     input: SilInput,
     kept: Kept<'py>,
     frames: Vec<Frame>,
+    station_models: Vec<Py<PyAny>>,
     vertex_cycles: Option<Vec<Vec<Key>>>,
     frame: FrameRows<'py>,
     canonical: Vec<Vec<Vec<Key>>>,
@@ -96,7 +97,7 @@ fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs
     if !kept.cycle_pairs {
         return unsupported("a contour item is not (key, point) (the assembly unpacks two)");
     }
-    let frames = read_frames(args.frames, args.edge_faces)?;
+    let (frames, station_models) = read_frames(args.frames, args.edge_faces)?;
     if input.cycles.len() != frames.len() {
         return unsupported("cycles and frame faces of different lengths");
     }
@@ -115,7 +116,7 @@ fn read_tail<'r, 'a, 'py>(py: Python<'py>, classes: &Classes, args: &'r TailArgs
     }
     let lattice = exact_dict(args.lattice, "positions")?;
     let names = counter_names(args.names)?;
-    Ok(Inputs { input, kept, frames, vertex_cycles, frame, canonical, lattice, names, scale, scale_int })
+    Ok(Inputs { input, kept, frames, station_models, vertex_cycles, frame, canonical, lattice, names, scale, scale_int })
 }
 
 fn pass_failed<T>(error: SilError) -> Read<T> {
@@ -156,7 +157,7 @@ fn tail<'py>(
     inputs: Inputs<'_, 'py>,
     (cap, given): (Option<u64>, [u64; 6]),
 ) -> Read<TailOutcome<'py>> {
-    let Inputs { mut input, kept, frames, vertex_cycles, frame, canonical, lattice, names, scale, scale_int } = inputs;
+    let Inputs { mut input, kept, frames, station_models, vertex_cycles, frame, canonical, lattice, names, scale, scale_int } = inputs;
     let mark = args.silhouette.mark.as_bytes();
     let mut counts = SignCounts::default();
 
@@ -267,7 +268,6 @@ fn tail<'py>(
         cycles: &frozen.cycles,
         vertex_cycles: vertex_cycles.as_deref(),
         polygons: &frozen.polygons,
-        positions: &positions,
         fact_order: &fact_order,
         facts: &frozen.facts,
         uv: frozen.uv_facts.as_ref(),
@@ -275,16 +275,16 @@ fn tail<'py>(
         inverse_alpha: &frozen.inverse_alpha,
         scale: &scale_int,
         mark,
-        material: args.material,
         capture_mesh: args.capture_mesh,
     };
+    let objects = EdgeObjects { positions: &positions, station_models, material: args.material };
     let built = if args.handle {
-        let (rows, mesh) = collect(keys, assembly, chains)?;
+        let (rows, objects, mesh) = collect(keys, assembly, objects, chains)?;
         let mesh = match mesh {
             Some(mesh) => Some(Py::new(py, mesh)?),
             None => None,
         };
-        let handle = Py::new(py, BatchHandle::new(rows, Arc::clone(assemble), mesh))?.into_bound(py);
+        let handle = Py::new(py, BatchHandle::new(rows, objects, Arc::clone(assemble), mesh))?.into_bound(py);
         if args.readers {
             let facts = handle.get().facts(py)?;
             (handle, facts).into_bound_py_any(py)?
@@ -292,7 +292,7 @@ fn tail<'py>(
             handle.into_any()
         }
     } else {
-        records(py, assemble, keys, assembly, chains)?
+        records(py, assemble, keys, assembly, objects, chains)?
     };
     let assemble_ns = nanos(assembling);
 

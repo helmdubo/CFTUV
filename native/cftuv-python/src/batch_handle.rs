@@ -15,7 +15,7 @@ use pyo3::types::{PyList, PyString, PyTuple};
 use cftuv_canon::fxhash::FxBuild;
 use cftuv_silhouette::silhouette::Key;
 
-use crate::assemble_hot::{project, AssembleClasses, BatchRows, ChainRecords, KeyStrings};
+use crate::assemble_hot::{project, AssembleClasses, BatchObjects, BatchRows, ChainRecords, KeyStrings};
 use crate::domain_view::MaterializedMesh;
 use crate::materialize_hot::Fail;
 
@@ -26,6 +26,8 @@ type SortedRow<'a> = (&'a str, &'a Py<PyString>, &'a Py<PyAny>);
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct BatchHandle {
     pub(crate) rows: BatchRows,
+    /// The objects the records hold as they were handed over (the lifted positions, the station models, the material, given chains).
+    pub(crate) objects: BatchObjects,
     pub(crate) classes: Arc<AssembleClasses>,
     pub(crate) mesh: Option<Py<MaterializedMesh>>,
     records: OnceLock<Py<PyTuple>>,
@@ -33,8 +35,8 @@ pub struct BatchHandle {
 }
 
 impl BatchHandle {
-    pub(crate) fn new(rows: BatchRows, classes: Arc<AssembleClasses>, mesh: Option<Py<MaterializedMesh>>) -> Self {
-        BatchHandle { rows, classes, mesh, records: OnceLock::new(), strings: OnceLock::new() }
+    pub(crate) fn new(rows: BatchRows, objects: BatchObjects, classes: Arc<AssembleClasses>, mesh: Option<Py<MaterializedMesh>>) -> Self {
+        BatchHandle { rows, objects, classes, mesh, records: OnceLock::new(), strings: OnceLock::new() }
     }
 
     /// The text object of each vertex key, made once: the keys the handle gives out (`sorted_keys`, `sorted_positions`) and the `VertexKey` values of the
@@ -56,7 +58,7 @@ impl BatchHandle {
         let strings = self.key_strings(py)?;
         let mut rows = Vec::with_capacity(self.rows.vertices.len());
         for vertex in &self.rows.vertices {
-            rows.push((self.rows.text(vertex.key).map_err(failed)?, &strings[&vertex.key], &vertex.position));
+            rows.push((self.rows.text(vertex.key).map_err(failed)?, &strings[&vertex.key], &self.objects.positions[vertex.position]));
         }
         rows.sort_unstable_by(|a, b| a.0.cmp(b.0));
         Ok(rows)
@@ -72,8 +74,8 @@ impl BatchHandle {
     }
 }
 
-fn failed(error: Fail) -> PyErr {
-    match error {
+fn failed(error: impl Into<Fail>) -> PyErr {
+    match error.into() {
         Fail::Py(error) => error,
         Fail::Unsupported(text) => PyRuntimeError::new_err(format!("cftuv_native: the rows of a batch handle do not hold its records: {text}")),
     }
@@ -87,7 +89,7 @@ impl BatchHandle {
             return Ok(found.bind(py).clone());
         }
         let strings = self.key_strings(py)?;
-        let built = PyTuple::new(py, project(py, &self.classes, &self.rows, Some(strings)).map_err(failed)?)?;
+        let built = PyTuple::new(py, project(py, &self.classes, &self.rows, &self.objects, Some(strings)).map_err(failed)?)?;
         // a concurrent first call (the projection runs Python code) keeps the first tuple set; both return it
         let _ = self.records.set(built.clone().unbind());
         Ok(self.records.get().map_or(built, |found| found.bind(py).clone()))
@@ -130,7 +132,7 @@ impl BatchHandle {
             let found = match constant.get(&station.last) {
                 Some(found) => *found,
                 None => {
-                    let found = rows.frames[station.last].station_model.bind(py).getattr("value")?.eq("CONSTANT_PHYSICAL_ENDPOINT_S")?;
+                    let found = self.objects.station_models[station.last].bind(py).getattr("value")?.eq("CONSTANT_PHYSICAL_ENDPOINT_S")?;
                     constant.insert(station.last, found);
                     found
                 }
@@ -138,7 +140,10 @@ impl BatchHandle {
             constant_s += i64::from(found);
         }
         let (boundary, interface) = match &rows.chains {
-            ChainRecords::Given(boundary, interface) => (boundary.bind(py).len()?, interface.bind(py).len()?),
+            ChainRecords::Given => {
+                let (boundary, interface) = self.objects.given()?;
+                (boundary.bind(py).len()?, interface.bind(py).len()?)
+            }
             ChainRecords::Rows(boundary, interface) => (rows.chain_count(boundary), rows.chain_count(interface)),
         };
         let count = |value: usize| value as i64;

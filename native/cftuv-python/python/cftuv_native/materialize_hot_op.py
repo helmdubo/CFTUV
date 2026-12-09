@@ -211,7 +211,7 @@ EVENT_TABLE_OPERATION = "materialize_hot.event_table"
 #: Why the event table declined, by the text of the refusal (a measuring aid; the reference answered each of them).
 EVENT_TABLE_DECLINES: dict = {}
 
-#: The classes `assemble_batch` builds, in the order of `assemble_hot.rs` `CLASS_NAMES`: `(module, name)`.
+#: The classes `assemble_batch` builds, in the order of `cftuv_tick::assemble::CLASS_NAMES` (`native/cftuv-tick/src/assemble.rs`): `(module, name)`.
 ASSEMBLE_CLASSES = (
     ("ids", "SourceFaceId"), ("ids", "PhysicalEdgeId"), ("ids", "ChainUseId"), ("ids", "LineageId"), ("ids", "VertexKey"), ("ids", "SemanticLocationId"), ("ids", "GeometryFaceId"),
     ("ids", "SemanticRegionId"), ("ids", "OwnershipClaimId"), ("ids", "GeometryStationFactId"), ("ids", "SemanticBoundaryId"), ("ids", "SemanticInterfaceId"),

@@ -191,7 +191,7 @@ fn read_rows(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: &BatchHandle, sch
             (false, _) => [0.0; 3],
             (true, Some(found)) => found,
             (true, None) => {
-                let point = vertex.position.bind(py);
+                let point = handle.objects.positions[vertex.position].bind(py);
                 [
                     float_of(&point.getattr(pyo3::intern!(py, "x"))?, "a vertex position")?,
                     float_of(&point.getattr(pyo3::intern!(py, "y"))?, "a vertex position")?,
@@ -201,7 +201,7 @@ fn read_rows(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: &BatchHandle, sch
         };
         vertices.push((key_id(vertex.key)?, position));
     }
-    let material = rows.material.bind(py);
+    let material = handle.objects.material.bind(py);
     let (face_class, region_class, claim_class, uv_class) = (classes.class_ptr(FACE_ID), classes.class_ptr(REGION_ID), classes.class_ptr(CLAIM_ID), classes.class_ptr(UV_POINT));
     let face_material = if rows.faces.is_empty() { None } else { Some(id_of(py, material, "a face material")?) };
     let mut faces = Vec::with_capacity(rows.faces.len());
@@ -249,7 +249,8 @@ fn read_rows(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: &BatchHandle, sch
             let interface = rows.chain_texts(interface).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?;
             (boundary.into_iter().map(|(name, keys)| (name, as_ids(keys))).collect(), interface.into_iter().map(|(_, keys)| as_ids(keys)).collect())
         }
-        ChainRecords::Given(boundary, interface) => {
+        ChainRecords::Given => {
+            let (boundary, interface) = handle.objects.given()?;
             let mut found = Vec::new();
             for chain in items(boundary.bind(py))? {
                 let name = attr_id(py, &chain, pyo3::intern!(py, "semantic_boundary_id"), "a boundary chain name")?.1;

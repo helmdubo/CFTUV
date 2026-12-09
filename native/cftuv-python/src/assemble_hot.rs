@@ -6,10 +6,11 @@
 //! empties, a face of fewer than three vertices, a UV that is not finite. Such an input, a key missing from a table (the oracle's `KeyError`) or the oracle's
 //! `HALF_EDGE_SHARED_IN_ONE_DIRECTION` of `chains_of` is declined: nothing is built and the shim runs the oracle on the same input. No exact work, no budget, no memory.
 //!
-//! The numbers: `uv_direct_strip_v1` and `decimal_of` (`cftuv_silhouette::assemble_law`); the chains when no silhouette pass built them: `chains_of`
-//! (`cftuv_silhouette::silhouette::chains_of_cycles`).
+//! ASSEMBLE_ROWS_V1 (TICK-1 B3e): the checks and the rows are the pyo3-free core `cftuv_tick::assemble::collect`; this file reads the shim's arguments, keeps
+//! the objects the records hold as they were handed over (the lifted positions, the station models, the material, chains given as frozensets: [`BatchObjects`])
+//! and builds the Python records from the rows ([`project`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,60 +23,13 @@ use cftuv_canon::fxhash::FxBuild;
 use cftuv_core::num::IBig;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
-use cftuv_silhouette::assemble_law::{decimal_of, decimal_text, uv_coordinate};
-use cftuv_silhouette::silhouette::{chains_of_cycles, Chain, Key, SilError, SilInput};
+use cftuv_silhouette::silhouette::{Chain, Key, SilInput};
+use cftuv_tick::assemble::{self as core, blank, blank_id, union, ChainRows, Positions, BOUNDARY_CHAIN, BOUNDARY_ID, CHAIN_USE, COORDINATE, FACE, INTERFACE_CHAIN, INTERFACE_ID, LINEAGE, LOCATION, PHYSICAL_EDGE, PROVENANCE, REGION, SOURCE_FACE, STATION_FACT, UV_FACT, VERTEX};
+
+pub(crate) use cftuv_tick::assemble::{Assembly, BatchRows, ChainRecords, FactMap, Frame, CLASS_NAMES, CLAIM_ID, FACE_ID, REGION_ID, STATION_ID, UV_POINT, VERTEX_KEY};
 
 use crate::materialize_hot::{exact_dict, pair_of, rat_of, read_fact_table, sequence, small_int, split_uv_facts, unsupported, Classes, Fail, Host, Keys, Read};
 use crate::pyobj::{alloc, ibig_from_int, note_attr_build, set_slot, Raw, SlotMode};
-
-/// The classes of the table, in the order the shim hands them over (`materialize_hot_op.ASSEMBLE_CLASSES`).
-pub const CLASS_NAMES: [&str; 22] = [
-    "SourceFaceId",
-    "PhysicalEdgeId",
-    "ChainUseId",
-    "LineageId",
-    "VertexKey",
-    "SemanticLocationId",
-    "GeometryFaceId",
-    "SemanticRegionId",
-    "OwnershipClaimId",
-    "GeometryStationFactId",
-    "SemanticBoundaryId",
-    "SemanticInterfaceId",
-    "GeometryProvenanceV1",
-    "GeometryVertexV1",
-    "GeometryUvFactV1",
-    "UvPoint2V1",
-    "GeometryStationFactV1",
-    "LocalCoordinateV1",
-    "GeometryFaceV1",
-    "GeometrySemanticRegionV1",
-    "GeometryBoundaryChainV1",
-    "GeometryInterfaceChainV1",
-];
-
-pub(crate) const SOURCE_FACE: usize = 0;
-pub(crate) const PHYSICAL_EDGE: usize = 1;
-pub(crate) const CHAIN_USE: usize = 2;
-pub(crate) const LINEAGE: usize = 3;
-pub(crate) const VERTEX_KEY: usize = 4;
-pub(crate) const LOCATION: usize = 5;
-pub(crate) const FACE_ID: usize = 6;
-pub(crate) const REGION_ID: usize = 7;
-pub(crate) const CLAIM_ID: usize = 8;
-pub(crate) const STATION_ID: usize = 9;
-pub(crate) const BOUNDARY_ID: usize = 10;
-pub(crate) const INTERFACE_ID: usize = 11;
-pub(crate) const PROVENANCE: usize = 12;
-pub(crate) const VERTEX: usize = 13;
-pub(crate) const UV_FACT: usize = 14;
-pub(crate) const UV_POINT: usize = 15;
-pub(crate) const STATION_FACT: usize = 16;
-pub(crate) const COORDINATE: usize = 17;
-pub(crate) const FACE: usize = 18;
-pub(crate) const REGION: usize = 19;
-pub(crate) const BOUNDARY_CHAIN: usize = 20;
-pub(crate) const INTERFACE_CHAIN: usize = 21;
 
 /// One class of the table: the class, its field names (the dataclass order), the raw layout when the probe confirms it.
 struct Kind {
@@ -166,11 +120,6 @@ pub struct AssembleArgs<'r, 'py> {
     pub material: &'r Bound<'py, PyAny>,
 }
 
-/// `str.strip()` of Python empties the text: every character is whitespace in Python's sense (`str.isspace`: Unicode White_Space plus the four separators U+001C..U+001F).
-fn blank(text: &str) -> bool {
-    text.chars().all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-}
-
 fn text_of(object: &Bound<'_, PyAny>, what: &str) -> Read<String> {
     if !object.is_exact_instance_of::<PyString>() {
         return unsupported(format!("{what} is not a str"));
@@ -185,21 +134,6 @@ fn texts_of(object: &Bound<'_, PyAny>, what: &str) -> Read<Vec<String>> {
         found.push(text_of(&item?, what)?);
     }
     Ok(found)
-}
-
-/// One frame face as the records read it: its region and claim, its four provenance sets (source faces, physical edges, chain uses, lineage), the lineage of its
-/// run and its station model.
-pub(crate) struct Frame {
-    pub(crate) region: u32,
-    pub(crate) claim: u32,
-    sets: [BTreeSet<String>; 4],
-    run_lineage: BTreeSet<String>,
-    pub(crate) station_model: Py<PyAny>,
-}
-
-/// The decline of an id the oracle's `__post_init__` refuses (`str.strip` empties its text).
-fn blank_id<T>(kind: usize) -> Read<T> {
-    unsupported(format!("{} of a blank text (the oracle raises ValueError)", CLASS_NAMES[kind]))
 }
 
 /// The text objects of the vertex keys a batch handle already gave out (`BatchHandle::key_strings`), by key: the `VertexKey` of such a key holds that object, so
@@ -265,19 +199,11 @@ impl<'c, 'py> Builder<'c, 'py> {
     }
 }
 
-fn union(frames: &[Frame], members: &[usize]) -> [BTreeSet<String>; 4] {
-    let mut sets: [BTreeSet<String>; 4] = Default::default();
-    for &member in members {
-        for (into, from) in sets.iter_mut().zip(&frames[member].sets) {
-            into.extend(from.iter().cloned());
-        }
-    }
-    sets
-}
-
-pub(crate) fn read_frames<'py>(frames: &Bound<'py, PyAny>, edge_faces: &Bound<'py, PyAny>) -> Read<Vec<Frame>> {
+/// The frame faces of the records and, by the same index, their station models (objects the records hold as they are).
+pub(crate) fn read_frames<'py>(frames: &Bound<'py, PyAny>, edge_faces: &Bound<'py, PyAny>) -> Read<(Vec<Frame>, Vec<Py<PyAny>>)> {
     let edge_faces = exact_dict(edge_faces, "edge_faces")?;
     let mut found = Vec::new();
+    let mut models = Vec::new();
     for row in sequence(frames, "frames")? {
         let items = sequence(&row, "a frame row")?;
         if items.len() != 7 {
@@ -295,10 +221,10 @@ pub(crate) fn read_frames<'py>(frames: &Bound<'py, PyAny>, edge_faces: &Bound<'p
             claim: small_int(&items[1], "a claim number")?,
             sets: [source_faces, physical.into_iter().collect(), texts_of(&items[4], "a chain use id")?.into_iter().collect(), texts_of(&items[2], "a lineage id")?.into_iter().collect()],
             run_lineage: texts_of(&items[5], "a lineage id")?.into_iter().collect(),
-            station_model: items[6].clone().unbind(),
         });
+        models.push(items[6].clone().unbind());
     }
-    Ok(found)
+    Ok((found, models))
 }
 
 /// `(key, ...)` of the first items of every cycle (the vertex cycles are cycles of `(key, point)` as well).
@@ -320,20 +246,6 @@ pub(crate) fn read_cycles<'a, 'py>(py: Python<'py>, object: &Bound<'py, PyAny>, 
     Ok(cycles)
 }
 
-fn located(bytes: &[u8], mark: &[u8]) -> Read<String> {
-    let place = if !mark.is_empty() && bytes.ends_with(mark) { &bytes[..bytes.len() - mark.len()] } else { bytes };
-    match std::str::from_utf8(place) {
-        Ok(text) => Ok(format!("location:{text}")),
-        Err(_) => unsupported("a vertex key is not UTF-8 after its copy mark"),
-    }
-}
-
-/// Facts `(s, r)` by `(region, key)`.
-pub(crate) type FactMap = HashMap<(u32, Key), (SqrtSum, SqrtSum), FxBuild>;
-
-/// The two chain lists of a batch, `(boundary, interface)`.
-pub(crate) type ChainRows = (Vec<Chain>, Vec<Chain>);
-
 /// The chains of the batch: handed back as they are (`(boundary, interface)` frozensets), the rows a silhouette pass made, or `chains_of` of the contours,
 /// computed where the oracle computes them (after the station facts).
 pub(crate) enum Chains<'r, 'py> {
@@ -342,130 +254,79 @@ pub(crate) enum Chains<'r, 'py> {
     Compute(Box<dyn FnOnce() -> Read<ChainRows> + 'r>),
 }
 
-/// What the records are built from, read: the frame faces, the contours and vertex contours, the faces, the positions (`(key, position)` in the order of the
-/// dict), the facts in the order of their dict, the UV numerators, the merged faces.
-pub(crate) struct Assembly<'r, 'py> {
-    pub(crate) frames: Vec<Frame>,
-    pub(crate) cycles: &'r [Vec<Key>],
-    pub(crate) vertex_cycles: Option<&'r [Vec<Key>]>,
-    pub(crate) polygons: &'r [Vec<Vec<Key>>],
-    pub(crate) positions: &'r [(Key, Bound<'py, PyAny>)],
-    pub(crate) fact_order: &'r [(u32, Key)],
-    pub(crate) facts: &'r FactMap,
-    pub(crate) uv: Option<&'r FactMap>,
-    pub(crate) merged: &'r HashMap<(u32, Vec<Key>), Vec<usize>, FxBuild>,
-    pub(crate) inverse_alpha: &'r Rat,
-    pub(crate) scale: &'r IBig,
-    pub(crate) mark: &'r [u8],
-    pub(crate) material: &'r Bound<'py, PyAny>,
-    pub(crate) capture_mesh: bool,
-}
-
-/// A vertex record: its key, its location text, the lifted position (the oracle's object), its three coordinates when all three are `float` (read for the mesh), and
-/// the frame faces whose contours hold it (sorted).
-pub(crate) struct VertexRow {
-    pub(crate) key: Key,
-    location: String,
-    pub(crate) position: Py<PyAny>,
-    pub(crate) xyz: Option<[f64; 3]>,
-    members: Vec<usize>,
-}
-
-/// A UV fact: the key of the face vertex that made it (the slot's) and its two coordinates.
-pub(crate) struct UvRow {
-    pub(crate) key: Key,
-    pub(crate) uv: [f64; 2],
-}
-
-/// A face record: its frame face, its ring, the UV fact of each corner (an index of [`BatchRows::uvs`]) and the frame faces merged into it (`None`: its frame face's
-/// provenance).
-pub(crate) struct FaceRow {
-    pub(crate) frame: usize,
-    pub(crate) ring: Vec<Key>,
-    pub(crate) uvs: Vec<usize>,
-    merged: Option<Vec<usize>>,
-}
-
-/// A station fact: its region, its key, the last frame face of the region (claim, station model, run lineage) and its two coordinates as `Decimal` texts.
-pub(crate) struct StationRow {
-    pub(crate) region: u32,
-    pub(crate) key: Key,
-    pub(crate) last: usize,
-    coordinates: [String; 2],
-}
-
-/// The chains of a batch: the frozensets handed over as they are, or `(id, path)` rows.
-pub(crate) enum ChainRecords {
-    Given(Py<PyAny>, Py<PyAny>),
-    Rows(Vec<Chain>, Vec<Chain>),
-}
-
-/// BATCH_HANDLE_NATIVE_V1: the records of a batch as native rows, every decline of the records already taken ([`collect`]); [`project`] builds the Python records
-/// from them, the same objects (values, sharing, order) the records of one call always were.
-pub(crate) struct BatchRows {
-    texts: Vec<Option<String>>,
-    pub(crate) frames: Vec<Frame>,
-    regions: Vec<(u32, Vec<usize>)>,
-    region_last: HashMap<u32, usize, FxBuild>,
-    pub(crate) vertices: Vec<VertexRow>,
-    pub(crate) uvs: Vec<UvRow>,
-    pub(crate) faces: Vec<FaceRow>,
-    pub(crate) stations: Vec<StationRow>,
-    pub(crate) chains: ChainRecords,
+/// The objects the records hold as they were handed over, by the places the rows name: the lifted position of each vertex row (`VertexRow::position`), the station
+/// model of each frame face, the material, and the chains when they were given as frozensets (`ChainRecords::Given`).
+pub(crate) struct BatchObjects {
+    pub(crate) positions: Vec<Py<PyAny>>,
+    pub(crate) station_models: Vec<Py<PyAny>>,
     pub(crate) material: Py<PyAny>,
+    pub(crate) given: Option<(Py<PyAny>, Py<PyAny>)>,
 }
 
-fn text_at(texts: &[Option<String>], key: Key) -> Read<&str> {
-    match texts.get(key as usize) {
-        Some(Some(found)) => Ok(found.as_str()),
-        _ => unsupported("a vertex key is not UTF-8"),
+impl BatchObjects {
+    /// The chains given as frozensets (`ChainRecords::Given`); the rows of a batch name them only when they were given.
+    pub(crate) fn given(&self) -> PyResult<(&Py<PyAny>, &Py<PyAny>)> {
+        match &self.given {
+            Some((boundary, interface)) => Ok((boundary, interface)),
+            None => Err(PyRuntimeError::new_err("cftuv_native: the rows of a batch name given chains its objects do not hold")),
+        }
     }
 }
 
-impl BatchRows {
-    /// The text of a key of the rows (every key of a row was read when the rows were made).
-    pub(crate) fn text(&self, key: Key) -> Read<&str> {
-        text_at(&self.texts, key)
+/// The lifted positions of the shim, in the order of their dict: their coordinates read as the mesh of the view reads them (three `getattr` and `float(...)`).
+struct PyPositions<'r, 'py> {
+    rows: &'r [(Key, Bound<'py, PyAny>)],
+}
+
+impl Positions for PyPositions<'_, '_> {
+    type Error = Fail;
+
+    fn len(&self) -> usize {
+        self.rows.len()
     }
 
-    /// `region:N` and `claim:N` of every semantic region, in the order of the records.
-    pub(crate) fn region_rows(&self) -> Vec<(u32, u32)> {
-        self.regions.iter().map(|(region, _)| (*region, self.frames[self.region_last[region]].claim)).collect()
+    fn key(&self, at: usize) -> Key {
+        self.rows[at].0
     }
 
-    /// The vertex keys, sorted as `sorted(..., key=vert_key.value)` sorts them (code point order is UTF-8 byte order).
-    pub(crate) fn sorted_keys(&self) -> Read<Vec<&str>> {
-        let mut keys = Vec::with_capacity(self.vertices.len());
-        for vertex in &self.vertices {
-            keys.push(self.text(vertex.key)?);
-        }
-        keys.sort_unstable();
-        Ok(keys)
+    fn read(&mut self, at: usize) -> Read<([f64; 3], bool)> {
+        let point = &self.rows[at].1;
+        let x = point.getattr("x")?;
+        let first: f64 = x.extract()?;
+        let y = point.getattr("y")?;
+        let second: f64 = y.extract()?;
+        let z = point.getattr("z")?;
+        let third: f64 = z.extract()?;
+        let exact = x.is_exact_instance_of::<PyFloat>() && y.is_exact_instance_of::<PyFloat>() && z.is_exact_instance_of::<PyFloat>();
+        Ok(([first, second, third], exact))
     }
+}
 
-    /// How many records the frozenset of the chains of a kind holds: a record equal to one before it is the same element (the keys of a call are interned, so equal
-    /// paths are equal key numbers).
-    pub(crate) fn chain_count(&self, chains: &[Chain]) -> usize {
-        let mut seen: HashSet<(&str, &[Key]), FxBuild> = HashSet::default();
-        chains.iter().filter(|(id, path)| seen.insert((id.as_str(), path.as_slice()))).count()
-    }
+/// What the edge hands to the core besides the core's own input: the lifted positions (`(key, position)` in the order of the dict), the station models of the frame
+/// faces and the material.
+pub(crate) struct EdgeObjects<'r, 'py> {
+    pub(crate) positions: &'r [(Key, Bound<'py, PyAny>)],
+    pub(crate) station_models: Vec<Py<PyAny>>,
+    pub(crate) material: &'r Bound<'py, PyAny>,
+}
 
-    /// The `(id, keys)` of each chain of a kind as the frozenset holds them: a record equal to one before it is the same element.
-    pub(crate) fn chain_texts(&self, chains: &[Chain]) -> Read<Vec<(String, Vec<String>)>> {
-        let mut seen: HashSet<(&str, &[Key]), FxBuild> = HashSet::default();
-        let mut found = Vec::with_capacity(chains.len());
-        for (id, path) in chains {
-            if !seen.insert((id.as_str(), path.as_slice())) {
-                continue;
-            }
-            let mut keys = Vec::with_capacity(path.len());
-            for key in path {
-                keys.push(self.text(*key)?.to_string());
-            }
-            found.push((id.clone(), keys));
-        }
-        Ok(found)
-    }
+/// Every check the records make and the rows they are built from (the core, `cftuv_tick::assemble::collect`), the objects the records hold, and the mesh of the view
+/// when `capture_mesh`.
+pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_>, objects: EdgeObjects<'_, '_>, chains: Chains<'_, '_>) -> Read<(BatchRows, BatchObjects, Option<crate::domain_view::MaterializedMesh>)> {
+    let (chains, given) = match chains {
+        Chains::Given(boundary, interface) => (core::Chains::Given, Some((boundary.unbind(), interface.unbind()))),
+        Chains::Rows(boundary, interface) => (core::Chains::Rows(boundary, interface), None),
+        Chains::Compute(compute) => (core::Chains::Compute(compute), None),
+    };
+    let mut positions = PyPositions { rows: objects.positions };
+    let (rows, mesh) = core::collect(&keys.table, input, &mut positions, chains)?;
+    let kept = BatchObjects {
+        positions: objects.positions.iter().map(|(_, position)| position.clone().unbind()).collect(),
+        station_models: objects.station_models,
+        material: objects.material.clone().unbind(),
+        given,
+    };
+    Ok((rows, kept, mesh.map(crate::domain_view::MaterializedMesh::from)))
 }
 
 /// `chain_kind(id_kind(text), tuple(VertexKey(key) ...))` of every row, one frozenset per kind.
@@ -487,200 +348,9 @@ fn chain_sets<'py>(builder: &mut Builder<'_, 'py>, rows: &BatchRows, boundary: &
     Ok((sets[0].clone(), sets[1].clone()))
 }
 
-/// The checks `chain_sets` makes, in its order: the text of every key of a path, the id of the key, then the chain's id.
-fn check_chains(texts: &[Option<String>], boundary: &[Chain], interface: &[Chain]) -> Read<()> {
-    for (chains, id_kind) in [(boundary, BOUNDARY_ID), (interface, INTERFACE_ID)] {
-        for (id, path) in chains {
-            for key in path {
-                if blank(text_at(texts, *key)?) {
-                    return blank_id(VERTEX_KEY);
-                }
-            }
-            if blank(id) {
-                return blank_id(id_kind);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Every check the records make, in the order they make it (the first decline is the one the records always named), and the rows [`project`] builds them from; the
-/// mesh of the view when `capture_mesh`. Nothing Python is built here but the reads of the positions.
-pub(crate) fn collect(keys: &Keys<'_>, input: Assembly<'_, '_>, chains: Chains<'_, '_>) -> Read<(BatchRows, Option<crate::domain_view::MaterializedMesh>)> {
-    let texts: Vec<Option<String>> = keys.table.names().map(|name| Some(name.to_owned())).collect();
-    let mark = input.mark;
-    let frames = input.frames;
-
-    // the provenance of each frame face (its ids), and the frame faces of each region, in order
-    for frame in &frames {
-        for (kind, set) in [SOURCE_FACE, PHYSICAL_EDGE, CHAIN_USE, LINEAGE].into_iter().zip(&frame.sets) {
-            if set.iter().any(|text| blank(text)) {
-                return blank_id(kind);
-            }
-        }
-    }
-    let mut regions: Vec<(u32, Vec<usize>)> = Vec::new();
-    let mut region_last: HashMap<u32, usize, FxBuild> = HashMap::default();
-    for (index, frame) in frames.iter().enumerate() {
-        match regions.iter_mut().find(|(region, _)| *region == frame.region) {
-            Some((_, members)) => members.push(index),
-            None => regions.push((frame.region, vec![index])),
-        }
-        region_last.insert(frame.region, index);
-    }
-
-    // vertices: the faces whose cycles hold the key
-    let vertex_source = input.vertex_cycles.unwrap_or(input.cycles);
-    let mut holders: HashMap<Key, Vec<usize>, FxBuild> = HashMap::default();
-    for (index, cycle) in vertex_source.iter().enumerate().take(frames.len()) {
-        for key in cycle {
-            let entry = holders.entry(*key).or_default();
-            if !entry.contains(&index) {
-                entry.push(index);
-            }
-        }
-    }
-    let mut mesh = input.capture_mesh.then(crate::domain_view::MaterializedMesh::default);
-    let mut indices = HashMap::new();
-    let mut exact: Vec<Option<[f64; 3]>> = vec![None; input.positions.len()];
-    if let Some(mesh) = mesh.as_mut() {
-        let mut rows = Vec::with_capacity(input.positions.len());
-        for (at, (key, point)) in input.positions.iter().enumerate() {
-            let text = text_at(&texts, *key)?.to_string();
-            let reference = located(keys.bytes(*key)?, mark)?;
-            let x = point.getattr("x")?;
-            let first: f64 = x.extract()?;
-            let y = point.getattr("y")?;
-            let second: f64 = y.extract()?;
-            let z = point.getattr("z")?;
-            let third: f64 = z.extract()?;
-            let position = [first, second, third];
-            if x.is_exact_instance_of::<PyFloat>() && y.is_exact_instance_of::<PyFloat>() && z.is_exact_instance_of::<PyFloat>() {
-                exact[at] = Some(position);
-            }
-            rows.push((*key, crate::domain_view::Vertex { key: text, position, reference: Some(reference) }));
-        }
-        rows.sort_unstable_by(|a, b| a.1.key.cmp(&b.1.key));
-        for (i, (key, vertex)) in rows.into_iter().enumerate() {
-            indices.insert(key, u32::try_from(i).map_err(|_| Fail::Unsupported("a mesh index exceeds u32".into()))?);
-            mesh.vertices.push(vertex);
-        }
-    }
-    let mut vertices = Vec::with_capacity(input.positions.len());
-    for (at, (key, position)) in input.positions.iter().enumerate() {
-        let Some(members) = holders.get(key) else {
-            return unsupported("a lifted vertex in no cycle (the oracle raises KeyError)");
-        };
-        let mut members = members.clone();
-        members.sort_unstable();
-        if blank(text_at(&texts, *key)?) {
-            return blank_id(VERTEX_KEY);
-        }
-        let location = located(keys.bytes(*key)?, mark)?;
-        vertices.push(VertexRow { key: *key, location, position: position.clone().unbind(), xyz: exact[at], members });
-    }
-
-    // faces, in the order of the frame faces and their polygons
-    let mut uv_slots: HashMap<(u32, Key), usize, FxBuild> = HashMap::default();
-    let mut uvs: Vec<UvRow> = Vec::new();
-    let mut faces = Vec::new();
-    for (index, (frame, rings)) in frames.iter().zip(input.polygons).enumerate() {
-        for ring in rings {
-            if ring.len() < 3 {
-                return unsupported("a face of fewer than three vertices (GeometryFaceV1 raises ValueError)");
-            }
-            let mut slots = Vec::with_capacity(ring.len());
-            for key in ring {
-                if blank(text_at(&texts, *key)?) {
-                    return blank_id(VERTEX_KEY);
-                }
-                let slot = (frame.region, *key);
-                let number = match uv_slots.get(&slot) {
-                    Some(found) => *found,
-                    None => {
-                        let Some(physical) = input.facts.get(&slot) else {
-                            return unsupported("a face vertex without a fact (the oracle raises KeyError)");
-                        };
-                        let (s, r) = match input.uv {
-                            Some(table) => table.get(&slot).ok_or_else(|| Fail::Unsupported("a face vertex without a UV numerator".into()))?,
-                            None => physical,
-                        };
-                        let (Some(u), Some(v)) = (uv_coordinate(s, input.inverse_alpha), uv_coordinate(r, input.inverse_alpha)) else {
-                            return unsupported("a UV that is not finite (UvPoint2V1 raises ValueError)");
-                        };
-                        uvs.push(UvRow { key: *key, uv: [u, v] });
-                        uv_slots.insert(slot, uvs.len() - 1);
-                        uvs.len() - 1
-                    }
-                };
-                if let Some(mesh) = mesh.as_mut() {
-                    mesh.uvs.extend_from_slice(&uvs[number].uv);
-                }
-                slots.push(number);
-            }
-            let merged = match input.merged.get(&(index as u32, ring.clone())) {
-                Some(others) if !others.is_empty() => {
-                    let mut members = vec![index];
-                    members.extend(others.iter().copied());
-                    Some(members)
-                }
-                _ => None,
-            };
-            if let Some(mesh) = mesh.as_mut() {
-                let row = ring.iter().map(|key| indices.get(key).copied()
-                    .ok_or_else(|| Fail::Unsupported("face vertex absent from lifted positions".into()))).collect::<Read<_>>()?;
-                mesh.faces.push(row);
-                mesh.owners.push(i64::from(frame.claim));
-            }
-            faces.push(FaceRow { frame: index, ring: ring.clone(), uvs: slots, merged });
-        }
-    }
-
-    // station facts
-    let mut lineage_read: HashSet<u32, FxBuild> = HashSet::default();
-    let mut stations = Vec::with_capacity(input.fact_order.len());
-    for (region, key) in input.fact_order {
-        let (s, r) = &input.facts[&(*region, *key)];
-        let Some(&last) = region_last.get(region) else {
-            return unsupported("a fact of a region no frame face has (the oracle raises KeyError)");
-        };
-        if lineage_read.insert(*region) && frames[last].run_lineage.iter().any(|text| blank(text)) {
-            return blank_id(LINEAGE);
-        }
-        let mut coordinates = Vec::with_capacity(2);
-        for value in [s, r] {
-            let Some((negative, coefficient, exponent)) = decimal_of(value, input.scale) else {
-                return unsupported("a zero scale (the oracle raises ZeroDivisionError)");
-            };
-            coordinates.push(decimal_text(negative, &coefficient, exponent));
-        }
-        if blank(text_at(&texts, *key)?) {
-            return blank_id(VERTEX_KEY);
-        }
-        let [first, second]: [String; 2] = coordinates.try_into().map_err(|_| Fail::Unsupported("two coordinates".into()))?;
-        stations.push(StationRow { region: *region, key: *key, last, coordinates: [first, second] });
-    }
-
-    // chains
-    let chains = match chains {
-        Chains::Given(boundary, interface) => ChainRecords::Given(boundary.unbind(), interface.unbind()),
-        Chains::Rows(boundary, interface) => {
-            check_chains(&texts, &boundary, &interface)?;
-            ChainRecords::Rows(boundary, interface)
-        }
-        Chains::Compute(compute) => {
-            let (boundary, interface) = compute()?;
-            check_chains(&texts, &boundary, &interface)?;
-            ChainRecords::Rows(boundary, interface)
-        }
-    };
-    let rows = BatchRows { texts, frames, regions, region_last, vertices, uvs, faces, stations, chains, material: input.material.clone().unbind() };
-    Ok((rows, mesh))
-}
-
 /// The records of the rows: `(vertices, faces, station facts, regions, boundary chains, interface chains)`, built in the order the records always were (the same
 /// objects shared: one id per `(class, text)`, one provenance per frame face and per set of holders, one UV fact per slot, one lineage per region).
-pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &BatchRows, strings: Option<&KeyStrings>) -> Read<[Bound<'py, PyAny>; 6]> {
+pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &BatchRows, objects: &BatchObjects, strings: Option<&KeyStrings>) -> Read<[Bound<'py, PyAny>; 6]> {
     let frames = &rows.frames;
     let mut builder = Builder::new(py, classes, strings);
     let mut face_prov = Vec::with_capacity(frames.len());
@@ -700,15 +370,16 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
         };
         let vertex_key = builder.vertex_key(rows, vertex.key)?;
         let location = builder.id(LOCATION, &vertex.location)?;
-        vertices.push(builder.make(VERTEX, vec![vertex_key, vertex.position.bind(py).clone(), location, provenance])?);
+        vertices.push(builder.make(VERTEX, vec![vertex_key, objects.positions[vertex.position].bind(py).clone(), location, provenance])?);
     }
 
     // regions
-    let material = rows.material.bind(py);
-    let mut regions = Vec::with_capacity(rows.regions.len());
-    for (region, members) in &rows.regions {
+    let material = objects.material.bind(py);
+    let mut regions = Vec::with_capacity(rows.regions().len());
+    for (region, members) in rows.regions() {
+        let last = rows.region_last(*region).ok_or_else(|| Fail::Unsupported("a region without a last frame face".into()))?;
         let region_id = builder.id(REGION_ID, &format!("region:{region}"))?;
-        let claim_id = builder.id(CLAIM_ID, &format!("claim:{}", frames[rows.region_last[region]].claim))?;
+        let claim_id = builder.id(CLAIM_ID, &format!("claim:{}", frames[last].claim))?;
         let provenance = builder.provenance(&union(frames, members))?;
         regions.push(builder.make(REGION, vec![region_id, claim_id, material.clone(), provenance])?);
     }
@@ -774,7 +445,7 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
             builder.id(CLAIM_ID, &format!("claim:{}", frame.claim))?,
             coordinates[0].clone(),
             coordinates[1].clone(),
-            frame.station_model.bind(py).clone(),
+            objects.station_models[station.last].bind(py).clone(),
             lineage,
         ];
         station_facts.push(builder.make(STATION_FACT, values)?);
@@ -782,7 +453,10 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
 
     // chains
     let (boundary, interface) = match &rows.chains {
-        ChainRecords::Given(boundary, interface) => (boundary.bind(py).clone(), interface.bind(py).clone()),
+        ChainRecords::Given => {
+            let (boundary, interface) = objects.given()?;
+            (boundary.bind(py).clone(), interface.bind(py).clone())
+        }
         ChainRecords::Rows(boundary, interface) => chain_sets(&mut builder, rows, boundary, interface)?,
     };
     Ok([
@@ -796,9 +470,9 @@ pub(crate) fn project<'py>(py: Python<'py>, classes: &AssembleClasses, rows: &Ba
 }
 
 /// The records: `(vertices, faces, station facts, regions, boundary chains, interface chains, mesh or None)`.
-pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'py>, input: Assembly<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
-    let (rows, mesh) = collect(keys, input, chains)?;
-    let [vertices, faces, station_facts, regions, boundary, interface] = project(py, classes, &rows, None)?;
+pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Keys<'py>, input: Assembly<'_>, objects: EdgeObjects<'_, 'py>, chains: Chains<'_, 'py>) -> Read<Bound<'py, PyAny>> {
+    let (rows, kept, mesh) = collect(keys, input, objects, chains)?;
+    let [vertices, faces, station_facts, regions, boundary, interface] = project(py, classes, &rows, &kept, None)?;
     let mesh = match mesh {
         Some(mesh) => Py::new(py, mesh)?.into_bound(py).into_any(),
         None => py.None().into_bound(py),
@@ -806,20 +480,16 @@ pub(crate) fn records<'py>(py: Python<'py>, classes: &AssembleClasses, keys: &Ke
     Ok(PyTuple::new(py, [vertices, faces, station_facts, regions, boundary, interface, mesh])?.into_any())
 }
 
-/// `chains_of(frame_faces, cycles, layout, facts, lattice_alpha)` of the contours: the oracle's `HALF_EDGE_SHARED_IN_ONE_DIRECTION` and an exhaustion are declined.
-pub(crate) fn chains_of(source: &SilInput) -> Read<(Vec<Chain>, Vec<Chain>)> {
-    match chains_of_cycles(source) {
-        Ok(found) => Ok(found),
-        Err(SilError::HalfEdgeShared(..)) => unsupported("HALF_EDGE_SHARED_IN_ONE_DIRECTION: the oracle names it"),
-        Err(SilError::Exhausted) => unsupported("an exhaustion in chains_of"),
-        Err(SilError::Unsupported(text)) => unsupported(text),
-    }
+/// `chains_of(frame_faces, cycles, layout, facts, lattice_alpha)` of the contours (the core's: the oracle's `HALF_EDGE_SHARED_IN_ONE_DIRECTION` and an exhaustion are
+/// declined).
+pub(crate) fn chains_of(source: &SilInput) -> Read<ChainRows> {
+    Ok(core::chains_of(source)?)
 }
 
 /// The records of one `assemble_batch` call: the shim's arguments read, then [`records`].
 fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args: &AssembleArgs<'_, 'py>) -> Read<Bound<'py, PyAny>> {
     let pool = &hot.pool;
-    let frames = read_frames(args.frames, args.edge_faces)?;
+    let (frames, station_models) = read_frames(args.frames, args.edge_faces)?;
     let mut keys = Keys::new();
     let cycles = read_cycles(py, args.cycles, &mut keys)?;
     if cycles.len() != frames.len() {
@@ -943,7 +613,6 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
         cycles: &cycles,
         vertex_cycles: vertex_cycles.as_deref(),
         polygons: &polygons,
-        positions: &position_rows,
         fact_order: &fact_order,
         facts: &facts,
         uv: uv_numerators.as_ref(),
@@ -951,10 +620,10 @@ fn assemble<'py>(py: Python<'py>, hot: &Classes, classes: &AssembleClasses, args
         inverse_alpha: &inverse_alpha,
         scale: &scale,
         mark,
-        material: args.material,
         capture_mesh: args.capture_mesh,
     };
-    records(py, classes, &keys, input, chains)
+    let objects = EdgeObjects { positions: &position_rows, station_models, material: args.material };
+    records(py, classes, &keys, input, objects, chains)
 }
 
 impl Host {
@@ -970,18 +639,5 @@ impl Host {
             Err(Fail::Py(error)) => Err(error),
             Err(Fail::Unsupported(text)) => Ok(Err(text)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::blank;
-
-    #[test]
-    fn blank_is_what_python_strip_empties() {
-        assert!(blank(""));
-        assert!(blank(" \t\n\u{1c}\u{1f}\u{a0}\u{2003}"));
-        assert!(!blank(" a "));
-        assert!(!blank("face:0"));
     }
 }

@@ -7,6 +7,7 @@
 //! certificates; `tools/native_tick_gate.py`), not mirrors of single stages. The input is the prepared wire (`domain`).
 
 pub mod admit;
+pub mod assemble;
 pub mod blake2b;
 pub mod buffers;
 pub mod cache;

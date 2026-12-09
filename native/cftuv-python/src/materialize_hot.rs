@@ -202,11 +202,6 @@ impl<'py> Keys<'py> {
         self.table.len()
     }
 
-    /// The UTF-8 bytes of the name of `key` (a key the table never gave is an `Internal` decline).
-    pub(crate) fn bytes(&self, key: Key) -> Read<&[u8]> {
-        Ok(self.table.name(key)?.as_bytes())
-    }
-
     /// The rank of each key's name in Python's `str` order (the byte order of UTF-8).
     pub(crate) fn ranks(&self) -> Vec<u32> {
         self.table.ranks()
