@@ -236,3 +236,31 @@ fn a_station_that_moves_area_out_of_its_region_declines_by_name() {
     };
     assert!(text.contains("region:CHORD_STATION_AREA_DOES_NOT_CLOSE"), "{text}");
 }
+
+#[test]
+fn the_notes_of_the_chord_law_read_as_the_reference_writes_them() {
+    use crate::covered::format_g6;
+    for (value, text) in [
+        (0.5, "0.5"),
+        (1.0, "1"),
+        (2.0 / 3.0, "0.666667"),
+        (1234567.0, "1.23457e+06"),
+        (999999.5, "1e+06"),
+        (100000.0, "100000"),
+        (0.0001234567, "0.000123457"),
+        (0.00001234567, "1.23457e-05"),
+        (0.0, "0"),
+    ] {
+        assert_eq!(format_g6(value), text, "{value}");
+    }
+    let mut found = items();
+    let mut products = ProductMemo::new();
+    let stations = station_chord_vertices(Some(&binding(rat(3, 2))), &table(&[((1, 0), Some("v"))]), &["region"], &mut found, &mut products).unwrap();
+    assert_eq!(
+        stations.placed_note(),
+        "1 of 1 chain-internal source vertices stationed on their chord at the exact Gram projection (law SOURCE_VERTEX_STATIONED_ON_CHORD_V1); \
+         2 faces restationed; largest slide 0.5 chord steps"
+    );
+    let skipped = station_chord_vertices(Some(&binding(rat(5, 1))), &table(&[]), &["region"], &mut found, &mut products).unwrap();
+    assert_eq!(skipped.skipped_note(), "1 straight chains keep their internal vertices on lattice nodes: chain:NOT_MONOTONE(1)");
+}

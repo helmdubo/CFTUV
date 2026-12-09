@@ -299,6 +299,36 @@ impl ChordStations {
         self.skipped.iter().filter(|(_, name, _)| *name == reason).map(|(_, _, count)| *count as i64).sum()
     }
 
+    /// `ChordStationsV1.placed_note()`.
+    pub fn placed_note(&self) -> String {
+        let slide = cftuv_core::pyfloat::rat_to_f64(&self.largest_slide).unwrap_or(f64::INFINITY);
+        format!(
+            "{} of {} chain-internal source vertices stationed on their chord at the exact Gram projection (law SOURCE_VERTEX_STATIONED_ON_CHORD_V1); \
+             {} faces restationed; largest slide {} chord steps",
+            self.placed,
+            self.total,
+            self.faces,
+            format_g6(slide)
+        )
+    }
+
+    /// `ChordStationsV1.skipped_note()`: the chains left on the nodes by name and the vertices no face reached.
+    pub fn skipped_note(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.skipped.is_empty() {
+            let shown: Vec<String> = self.skipped.iter().take(6).map(|(chain, reason, count)| format!("{chain}:{reason}({count})")).collect();
+            let more = self.skipped.len().saturating_sub(6);
+            let mut text = format!("{} straight chains keep their internal vertices on lattice nodes: {}", self.skipped.len(), shown.join(", "));
+            if more > 0 {
+                text.push_str(&format!(" (+{more} more)"));
+            }
+            parts.push(text);
+        }
+        if self.not_in_coverage > 0 {
+            parts.push(format!("{} chain-internal source vertices have no face at their node: nothing to station", self.not_in_coverage));
+        }
+        parts.join("; ")
+    }
     /// `ChordStationsV1.counters()`.
     pub fn counters(&self) -> Vec<(String, i64)> {
         [
@@ -497,4 +527,32 @@ pub fn station_chord_vertices(
         skipped,
         largest_slide,
     })
+}
+
+/// `format(value, '.6g')` of CPython for a float: six significant digits, the fixed form for exponents in `[-4, 6)`, trailing zeros dropped.
+pub fn format_g6(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
+    }
+    let strip = |text: String| -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
+    };
+    let scientific = format!("{value:.5e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-4..6).contains(&exponent) {
+        strip(format!("{value:.*}", (5 - exponent) as usize))
+    } else {
+        format!("{}e{}{:02}", strip(mantissa.to_owned()), if exponent < 0 { '-' } else { '+' }, exponent.abs())
+    }
 }
