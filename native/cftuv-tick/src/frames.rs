@@ -319,3 +319,46 @@ pub fn mesh_table(table: &StationTable) -> Table {
 pub fn chord_names(chords: &ChordStations, region_ids: &[&str]) -> ChordNames {
     ChordNames { entries: chords.names.iter().map(|(region, point, vertex)| (region_ids[*region].to_owned(), point.clone(), vertex.to_string())).collect() }
 }
+
+/// `_edge_faces(context)`: the source faces that hold every physical edge, sorted, from the snapshot's faces (their edge cycles).
+pub fn edge_faces(faces: &[cftuv_prepared::SourceFace]) -> HashMap<&str, Vec<&str>> {
+    let mut found: HashMap<&str, Vec<&str>> = HashMap::new();
+    for face in faces {
+        for edge in &face.edge_cycle {
+            found.entry(edge.as_str()).or_default().push(face.face_id.as_str());
+        }
+    }
+    for names in found.values_mut() {
+        names.sort_unstable();
+    }
+    found
+}
+
+/// The frame rows of `assemble_batch` (`materialize_hot_op.py`: region, claim, the run's lineage and `_claim_lineage`, the physical edges, the chain
+/// uses, the run's lineage) with the source faces of the physical edges (`_provenance`).
+pub fn assemble_frames(frames: &[FrameFace], layout: &Layout, table: &StationTable, edges: &HashMap<&str, Vec<&str>>) -> Vec<crate::assemble::Frame> {
+    frames
+        .iter()
+        .map(|frame| {
+            let run_lineage: BTreeSet<String> = table.runs[frame.run].lineage_ids.iter().map(|name| name.to_string()).collect();
+            let mut lineage = run_lineage.clone();
+            lineage.insert(format!("claim:{}", frame.claim_key));
+            if frame.instance_claim != frame.claim_key {
+                lineage.insert(format!("claim:{}", frame.instance_claim));
+            }
+            let source_faces: BTreeSet<String> =
+                frame.physical_edge_ids.iter().flat_map(|edge| edges.get(&**edge).into_iter().flatten()).map(|name| (*name).to_owned()).collect();
+            crate::assemble::Frame {
+                region: layout.region_of(frame),
+                claim: layout.claim[&frame.claim_key],
+                sets: [
+                    source_faces,
+                    frame.physical_edge_ids.iter().map(|name| name.to_string()).collect(),
+                    frame.chain_use_ids.iter().map(|name| name.to_string()).collect(),
+                    lineage,
+                ],
+                run_lineage,
+            }
+        })
+        .collect()
+}

@@ -157,3 +157,25 @@ fn an_unnamed_owner_and_a_merge_across_runs_decline_by_the_reference_names() {
     let Err(Decline::Unsupported(text)) = frames(&[unnamed], HashSet::new()) else { panic!("a face without a claim answered") };
     assert!(text.contains("no instance, spec or chain"), "{text}");
 }
+
+#[test]
+fn the_frame_rows_of_the_records_carry_the_claim_lineage_and_the_source_faces_of_their_edges() {
+    let items = [face(vec![0, 0, 2, 0], vec![vec![2, 0, 4, 0]], "spec"), face(vec![4, 2, 4, 0], vec![], "spec")];
+    let found = frames(&items, HashSet::new()).unwrap();
+    let layout = Layout::new(&found);
+    let faces = vec![SourceFace { face_id: "f2".into(), patch_id: "p".into(), vertex_cycle: vec![], edge_cycle: vec!["e1".into(), "e3".into()] }, SourceFace {
+        face_id: "f1".into(),
+        patch_id: "p".into(),
+        vertex_cycle: vec![],
+        edge_cycle: vec!["e1".into()],
+    }];
+    let edges = crate::frames::edge_faces(&faces);
+    assert_eq!(edges["e1"], ["f1", "f2"]);
+    let rows = crate::frames::assemble_frames(&found, &layout, &table(), &edges);
+    assert_eq!((rows[0].region, rows[0].claim), (1, 1));
+    assert_eq!(rows[0].sets[0].iter().map(String::as_str).collect::<Vec<_>>(), ["f1", "f2"]);
+    assert_eq!(rows[0].sets[3].iter().map(String::as_str).collect::<Vec<_>>(), ["claim:spec:spec", "lineage"]);
+    // a flow names its own claim and the instance it replaced
+    assert_eq!(rows[1].sets[3].iter().map(String::as_str).collect::<Vec<_>>(), ["claim:flow:use", "claim:spec:spec", "lineage"]);
+    assert_eq!(rows[1].sets[0].iter().map(String::as_str).collect::<Vec<_>>(), ["f2"]);
+}
