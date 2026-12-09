@@ -1074,8 +1074,11 @@ def test_the_preview_writer_names_a_mesh_of_another_shape_and_never_writes_into_
 
 
 def _live(alpha, displayed, previous, key=("fold",), trust=None):
+    from cftuv.envelope_production_export import PRODUCTION_TOPOLOGY_LAW, PRODUCTION_UV_POLICY
+
     results = _fold_results(alpha)
-    run = SimpleNamespace(results=results)
+    # the laws of the run name the frame its kept tick answers are checked against (TICK_ANSWER_STALE_NAMED_V1)
+    run = SimpleNamespace(results=results, uv_policy_id=PRODUCTION_UV_POLICY, topology_law=PRODUCTION_TOPOLOGY_LAW)
     return preview.finish_live_run(run, alpha=alpha, offset=OFFSET, key=key, displayed=displayed, previous=previous, trust=trust)
 
 
