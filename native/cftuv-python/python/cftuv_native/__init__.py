@@ -52,7 +52,7 @@ Python состояние, как оно было до вызова: стать�
 
 from __future__ import annotations
 
-from . import _core, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, host_oracle, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op
+from . import _core, chain_station_op, codec, cost, density_op, effective_alpha_op, embedding_op, frame_op, host_oracle, lazy_batch, materialize_hot_op, materialize_w1_op, pin, snapshot_check_op, tick_pin
 
 __all__ = (
     "CostMirror",

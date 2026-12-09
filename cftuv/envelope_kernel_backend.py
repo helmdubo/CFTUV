@@ -216,6 +216,30 @@ def stage_orders(
     )
 
 
+#: TICK_DOMAIN_NATIVE_DEFAULT_V1: крюк A/B и тестов для тика перетаскивания (`envelope_tick_domain`): `0`/`PYTHON` изолирует (эталон), `1`/`NATIVE`
+#: подтверждает (нативный тик); пусто - главный переключатель. Тик - не стадия `use_backend` (шим родителя над проводом подготовки, ответ побитово равен
+#: эталону по воротам, у него нет `BackendRecordV1`, флага `NativeStatusV1` и места в идентичности исполнения: ключи кэшей не меняются), поэтому его нет в
+#: `STAGE_ENVIRONMENT`; закон порядка тот же, что у `environment_order`, и выводится здесь же.
+TICK_DOMAIN_ENVIRONMENT = "CFTUV_TICK_DOMAIN"
+#: Почему тик перетаскивания заказан эталону: главный переключатель `PYTHON` либо крюк среды; пусто - нативный тик.
+TICK_ORDER_KERNEL_BACKEND_PYTHON = "KERNEL_BACKEND_PYTHON"
+TICK_ORDER_ENVIRONMENT = "ENVIRONMENT"
+_TICK_ENVIRONMENT_WORDS = {"0": KERNEL_BACKEND_PYTHON, "1": KERNEL_BACKEND_NATIVE, KERNEL_BACKEND_PYTHON: KERNEL_BACKEND_PYTHON, KERNEL_BACKEND_NATIVE: KERNEL_BACKEND_NATIVE}
+
+
+def tick_domain_order(master) -> tuple:
+    """`(порядок, почему)` тика перетаскивания (TICK_DOMAIN_NATIVE_DEFAULT_V1) по закону `environment_order`: главный `PYTHON` - эталон
+    (`KERNEL_BACKEND_PYTHON`); при `NATIVE` - нативный тик, если крюк `CFTUV_TICK_DOMAIN` его не изолирует (`0`/`PYTHON`: `ENVIRONMENT`). Крюк не
+    поднимает тик над главным `PYTHON`. Слово, которое крюк не знает, - эталон по имени (`ENVIRONMENT`), а не исключение посреди перетаскивания."""
+
+    if normalize_kernel_backend(master) == KERNEL_BACKEND_PYTHON:
+        return KERNEL_BACKEND_PYTHON, TICK_ORDER_KERNEL_BACKEND_PYTHON
+    ordered = os.environ.get(TICK_DOMAIN_ENVIRONMENT, "").strip().upper()
+    if not ordered or _TICK_ENVIRONMENT_WORDS.get(ordered) == KERNEL_BACKEND_NATIVE:
+        return KERNEL_BACKEND_NATIVE, ""
+    return KERNEL_BACKEND_PYTHON, TICK_ORDER_ENVIRONMENT
+
+
 def resolve_density_backend(master, explicit=None) -> str:
     """Зафиксировать порядок Density до передачи задачи и ключей кэша: поле `density` порядков `stage_orders`, без вывода остальных (среда читается только для Density)."""
 
@@ -709,6 +733,9 @@ __all__ = (
     "STAGE_ENVIRONMENT",
     "StageOrdersV1",
     "StageTallyV1",
+    "TICK_DOMAIN_ENVIRONMENT",
+    "TICK_ORDER_ENVIRONMENT",
+    "TICK_ORDER_KERNEL_BACKEND_PYTHON",
     "backend_console_lines",
     "backend_identity_of",
     "backend_summary",
@@ -731,6 +758,7 @@ __all__ = (
     "settle_stage_orders",
     "skeleton_identity_of",
     "stage_orders",
+    "tick_domain_order",
     "with_kernel_backend",
     "with_preparation_record",
 )

@@ -97,7 +97,7 @@ from .envelope_mesh_assembly import (
 )
 from .envelope_content_key import decal_offset_text
 from .envelope_view_bytes import view_bytes_failed
-from .envelope_tick_domain import TickAnswerStale, record_stale, stale_results, tick_enabled, tick_entry, view_data, view_entry
+from .envelope_tick_domain import TickAnswerStale, record_stale, stale_results, tick_entry, view_data, view_entry
 from .envelope_production_view import (
     OUTCOME_EMPTY_BATCH,
     OUTCOME_NON_FINITE,
@@ -495,7 +495,9 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         pending.append(result)
         domains.append(result.patch_id)
         laws.add(getattr(result, "decal_topology_law", ""))
-    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, frame) if tick_enabled() else (None, "", 0)
+    # TICK_DOMAIN_NATIVE_DEFAULT_V1: the frame entry is taken when the frame holds kept tick answers (what the tick answered, whoever ordered it); the views alone go to `mesh_assemble` (the same bytes)
+    kept = any(tick_entry(result) is not None for result in pending)
+    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, frame) if kept else (None, "", 0)
     if answer is None:
         if stale := stale_results(pending, frame, MESH_ASSEMBLE_OPERATION):  # M1: a stale answer is never rerouted to the views' assembly
             raise TickAnswerStale(stale)
@@ -553,7 +555,7 @@ REFERENCE_OPERATION = "build_mesh_arrays"
 
 
 def _frame_answer(pending, offset: float, reports: bool, digest: bool, frame: tuple | None = None) -> tuple:
-    """`(ответ, операция, домены тика)` сборки кадра под `CFTUV_TICK_DOMAIN=1`: домен, на который ответил пакет кадра, идёт хранимым ответом тика
+    """`(ответ, операция, домены тика)` сборки кадра с хранимыми ответами тика: домен, на который ответил пакет кадра, идёт хранимым ответом тика
     (TICK_ANSWERS_KEPT_V1: вид в нём читает Rust на месте, метку ответа сверяет с кадром `frame`), остальные - байтами вида; `(None, "", 0)` - откат
     назван, кадр собирает `mesh_assemble` по байтам видов (ответ тот же: сборка общая). Отказ `TICK_ANSWER_STALE` - не откат: кадр отказан по
     имени (`TickAnswerStale`), чужой ответ не собирает никто. Расширение другой версии входа (M5) - названный откат, а не `TypeError`."""

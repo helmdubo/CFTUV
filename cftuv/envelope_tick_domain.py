@@ -20,11 +20,15 @@ TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в т
 СЧЁТ. Каждый тик домена считается одним счётчиком по имени: `TICK_DOMAIN_ANSWERED` (ответил тик), `TICK_DOMAIN_DECLINED_<причина>` (отказ этого
 вызова, имя причины до первого `: `), `TICK_DOMAIN_REFERENCE_STICKY` (домен уже у эталона, Rust не звали).
 
-ВКЛЮЧЕНИЕ. Продукт по умолчанию считает эталоном (`CFTUV_TICK_DOMAIN` не `1`): путь включится по умолчанию, когда ворота на обоих корпусах
-дадут ноль отказов. Кто ответил (`NATIVE` либо `DECLINED:<причина>`) шим возвращает рядом с результатом (`ticked`); сам результат - тот же тип,
-что у эталона.
+ВКЛЮЧЕНИЕ (TICK_DOMAIN_NATIVE_DEFAULT_V1). Продукт тикает нативно по умолчанию: порядок выводит `envelope_kernel_backend.tick_domain_order` из
+главного переключателя прогона (`run.backend`): `NATIVE` - нативный тик, `PYTHON` - эталон; крюк A/B и тестов `CFTUV_TICK_DOMAIN` (`0` изолирует, `1`
+подтверждает) не поднимает тик над `PYTHON`. Расширения с тиком этой версии нет - эталон по имени прогона (`NATIVE_UNAVAILABLE`), провода и стороны
+не трогаются. Маршрут называет `tick_route`; lean-домены кадра, которые тик не спрашивал, считаются `TICK_ROUTE_REFERENCE_<почему>`, строка панели
+называет маршрут (`envelope_production_report`). Эталон тика (функции ядра и хоста, которые зеркалит `cftuv-tick`) закреплён
+(`cftuv_native.tick_pin`): ушедший от пина эталон - отказ прогона по имени (`UNSUPPORTED:TICK_PORT_STALE`), а не тихое расхождение. Кто ответил
+(`NATIVE` либо `DECLINED:<причина>`) шим возвращает рядом с результатом (`ticked`); сам результат - тот же тип, что у эталона.
 
-КАДР ОДНИМ ВЫЗОВОМ (TICK_BATCH_THREADS_V1, THREAD-1a). Под `CFTUV_TICK_DOMAIN=1` lean-кадр перетаскивания (`_dispatch`) решает тик ВСЕХ своих
+КАДР ОДНИМ ВЫЗОВОМ (TICK_BATCH_THREADS_V1, THREAD-1a). На нативном маршруте lean-кадр перетаскивания (`_dispatch`) решает тик ВСЕХ своих
 доменов на готовой подготовке до пула: домены, чья тиковая сторона жива, идут ОДНИМ вызовом `tick_batch_v1` (потоки Rust без GIL, их число -
 `CFTUV_TICK_THREADS`, по умолчанию физические ядра, `1` - по порядку в вызывающем потоке); отвеченные тиком домены пулу не уходят, остальные
 (отказ этого кадра, липкий отказ, переразметка, нет провода) идут прежним путём - пул либо эталон родителя. Решение кадра лежит в прогоне
@@ -61,13 +65,18 @@ import re
 import threading
 import time
 
+from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, TICK_DOMAIN_ENVIRONMENT, tick_domain_order
 from .envelope_view_bytes import TICK_ANSWER_FIELD
 
 #: Версия входа расширения (`TICK_DOMAIN_SCHEMA` модуля `cftuv_native`), под которую написан шим: 2 - прогон передаёт закон подъёма near-planar
 #: (`lift_law` после `topology_law`).
 TICK_DOMAIN_SCHEMA = 2
-#: Переменная окружения процесса: `1` - lean-тик домена с проводом идёт через нативный тик.
-TICK_DOMAIN_ENV = "CFTUV_TICK_DOMAIN"
+#: Крюк A/B и тестов (`envelope_kernel_backend.TICK_DOMAIN_ENVIRONMENT`): `0` - эталон, `1` - нативный тик, пусто - главный переключатель.
+TICK_DOMAIN_ENV = TICK_DOMAIN_ENVIRONMENT
+#: TICK_DOMAIN_NATIVE_DEFAULT_V1: почему lean-кадр тикает эталон (кроме порядка `tick_domain_order`): нет расширения с тиком этой версии.
+ROUTE_NATIVE_UNAVAILABLE = "NATIVE_UNAVAILABLE"
+#: Счётчик прогона на lean-домен кадра, который тик не спрашивал, по имени маршрута (`tick_route`).
+COUNTER_ROUTE_REFERENCE = "TICK_ROUTE_REFERENCE_"
 NATIVE = "NATIVE"
 DECLINED = "DECLINED:"
 #: Причины отказа, которые называет шим (остальные называет расширение: `INPUT:PREPARED_WIRE_*`, `UNSUPPORTED:*`, `INTERNAL:*`, `AT_WIDTH:*`, `RUN:*`).
@@ -94,14 +103,20 @@ STALE_ANSWER = "RUN:TICK_SIDE_STALE_ANSWER"
 COUNTER_POLICY_RAISED = "TICK_POLICY_DECLINE_RAISED"
 #: Отказ прогона: эталон закона станций цепей, который связывает тик, ушёл от утверждённых пинов (TICK_STATION_PIN_CHECKED_V1).
 STATION_PIN = "UNSUPPORTED:CHAIN_STATION_PIN"
+#: Отказ прогона: эталон, который зеркалит тик, ушёл от пина `cftuv_native.tick_pin` (TICK_DOMAIN_PINNED_V1).
+TICK_PORT_STALE = "UNSUPPORTED:TICK_PORT_STALE"
 #: Исключения, которые шим не превращает в отказ домена: их ждёт тот, кто остановил процесс.
 _PROPAGATED = (KeyboardInterrupt, SystemExit, GeneratorExit)
 
 
-def tick_enabled() -> bool:
-    """Нативный тик домена включён в этом процессе (`CFTUV_TICK_DOMAIN=1`)."""
+def tick_route(run) -> str:
+    """Маршрут lean-тика прогона (TICK_DOMAIN_NATIVE_DEFAULT_V1): пусто - нативный тик; иначе почему эталон: `KERNEL_BACKEND_PYTHON` (главный
+    переключатель прогона), `ENVIRONMENT` (крюк `CFTUV_TICK_DOMAIN` изолирует), `NATIVE_UNAVAILABLE` (нет расширения с тиком этой версии)."""
 
-    return os.environ.get(TICK_DOMAIN_ENV, "") == "1"
+    _order, why = tick_domain_order(getattr(run, "backend", None) or DEFAULT_KERNEL_BACKEND)
+    if why:
+        return why
+    return "" if _module() is not None else ROUTE_NATIVE_UNAVAILABLE
 
 
 def _module():
@@ -164,7 +179,8 @@ def _station_pin(module) -> str:
 def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, profile=None) -> str:
     """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:LIFT_LAW:<закон>`,
     `UNSUPPORTED:TOPOLOGY_LAW:<закон>` - тик переносит только закон силуэта, TICK_TOPOLOGY_LAW_DECLINED_V1), ДО открытия любой ручки
-    (THREAD-1a2, M4); затем пин закона станций цепей, который тик связывает (`_station_pin`, TICK_STATION_PIN_CHECKED_V1); пусто - тик читает
+    (THREAD-1a2, M4); затем пин закона станций цепей, который тик связывает (`_station_pin`, TICK_STATION_PIN_CHECKED_V1), и пин эталона тика
+    (`_tick_pin`, TICK_DOMAIN_PINNED_V1); пусто - тик читает
     закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после открытия); вопрос, который поднял
     исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 
@@ -177,7 +193,22 @@ def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, prof
     except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
         _count(profile, COUNTER_POLICY_RAISED)
         refused = ""
-    return refused or _station_pin(module)
+    return refused or _station_pin(module) or _tick_pin(module)
+
+
+def _tick_pin(module) -> str:
+    """TICK_DOMAIN_PINNED_V1: эталон, который зеркалит тик (функции ядра и хоста, `cftuv_native.tick_pin`), ушедший от пина, - отказ прогона по имени
+    (`UNSUPPORTED:TICK_PORT_STALE: <статус>`): холодное нажатие и откат считает эталон, и тик прежним законом смешал бы законы в одном меше.
+    Вердикт - один раз на процесс; расширение без пина тика (подделка теста) не спрашивается."""
+
+    stage = getattr(module, "tick_pin", None)
+    if stage is None:
+        return ""
+    try:
+        status = stage.status(__package__)
+    except Exception as exc:  # noqa: BLE001 - пин, который не прочитан, - не пин: отказ по имени
+        status = type(exc).__name__
+    return "" if status == "available" else f"{TICK_PORT_STALE}: {status}"
 
 
 class DomainTickV1:
@@ -539,7 +570,8 @@ def _release_wire(holder, side) -> None:
 
 
 def parent_tick(run, item, reference):
-    """Домен, который считает родитель: lean-тик по проводу подготовки (без её разворота) под `CFTUV_TICK_DOMAIN=1`, иначе и при отказе - `reference()`.
+    """Домен, который считает родитель: lean-тик по проводу подготовки (без её разворота) на нативном маршруте (`tick_route`), иначе и при отказе -
+    `reference()`.
 
     Шим живёт только здесь, в родителе. Воркер переносит домены из хранилища сам (`envelope_content_store._lean_moved`, склейка) и шима не
     зовёт; если шим когда-нибудь пойдёт в воркер, правило `RELABEL_NEEDED` идёт вместе с ним.
@@ -547,8 +579,8 @@ def parent_tick(run, item, reference):
 
     from .envelope_production_scan import lean_ready
 
-    # the switch first: without it the parent's path is the reference's, untouched (nothing of the run is read)
-    if not (tick_enabled() and lean_ready(run, item)):
+    # the route first: on the reference's route the parent's path is the reference's, untouched (the frame counted the route, `tick_frame`)
+    if tick_route(run) or not lean_ready(run, item):
         return reference()
     frame = getattr(run, "tick_frame", None)
     decided = None if frame is None else frame.pop(item.domain_id, None)
@@ -640,8 +672,9 @@ def _decided(run, item, side, result, reason: str, kept: bool) -> None:
 def tick_frame(run, ready) -> list:
     """TICK_BATCH_THREADS_V1: тик lean-кадра по всем доменам `ready` до пула; возвращает домены, которым нужен прежний путь (пул либо эталон).
 
-    Без `CFTUV_TICK_DOMAIN=1` - `ready` как есть, из прогона не читается ничего; у прогона не lean - тоже `ready` как есть (прочитан только
-    `run.lean`; `frame_settled` после диспетчеризации снимает `run.tick_frame` всегда - без переключателя он пуст). Иначе каждый lean-домен
+    У прогона не lean - `ready` как есть (прочитан только `run.lean`; `frame_settled` после диспетчеризации снимает `run.tick_frame` всегда - вне
+    нативного маршрута он пуст). На маршруте эталона (`tick_route`: главный `PYTHON`, крюк среды, нет расширения) - тоже `ready` как есть, и
+    lean-домены кадра посчитаны по имени маршрута (`TICK_ROUTE_REFERENCE_<почему>`), ни одна сторона не тронута. Иначе каждый lean-домен
     кадра решён здесь ровно один раз и посчитан: липкий отказ, переразметка, нет провода либо расширения - по правилам `parent_tick`; закон
     прогона, которого тик не переносит, - отказ прогона ДО открытия любой ручки (M4); остальные - одним вызовом `tick_batch_v1` (потоки -
     `tick_threads`, провода открывает пакет, L1). Отвеченные тиком домены из возврата убраны: их результат отдаёт `parent_tick` из решения
@@ -651,7 +684,13 @@ def tick_frame(run, ready) -> list:
 
     from .envelope_production_scan import _check_cancel, lean_ready
 
-    if not (tick_enabled() and run.lean) or _stopped(run):
+    if not run.lean or _stopped(run):
+        return ready
+    route = tick_route(run)
+    if route:  # TICK_DOMAIN_NATIVE_DEFAULT_V1: the reference ticks the frame, by name
+        routed = sum(1 for item in ready if lean_ready(run, item))
+        if routed:
+            _count(run.profile, COUNTER_ROUTE_REFERENCE + route, routed)
         return ready
     refused = None
     batch = []
@@ -829,6 +868,7 @@ __all__ = (
     "COUNTER_CANCEL_UNLINKED",
     "COUNTER_DECLINED",
     "COUNTER_POLICY_RAISED",
+    "COUNTER_ROUTE_REFERENCE",
     "COUNTER_STICKY",
     "COUNTER_THREADS_UNREAD",
     "DECLINED",
@@ -840,7 +880,9 @@ __all__ = (
     "PANIC",
     "RAISED",
     "RELABEL_NEEDED",
+    "ROUTE_NATIVE_UNAVAILABLE",
     "STALE_ANSWER",
+    "TICK_PORT_STALE",
     "STALE_ANSWERS",
     "STATION_PIN",
     "TICK_ANSWER_FIELD",
@@ -865,9 +907,9 @@ __all__ = (
     "stale_reason",
     "stale_results",
     "tick_available",
-    "tick_enabled",
     "tick_entry",
     "tick_frame",
+    "tick_route",
     "tick_side",
     "tick_threads",
     "ticked",
