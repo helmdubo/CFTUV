@@ -7,9 +7,10 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 3): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 4): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
-платит за таблицу сам. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
+запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -30,7 +31,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 3
+WIRE_SCHEMA = 4
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -390,17 +391,50 @@ def chord_row(prepared) -> tuple | None:
     )
 
 
+def station_law_row(prepared) -> tuple:
+    """`(full, bend, kinds, corners, neighbours)`: что закон станций цепей (`_chain_station.chain_station_plans`) читает в снапшоте сверх строки
+    снапшота (MATERIALIZE схема 4, TICK_CHORD_OFFSET_V1): режим полезной нагрузки поверхности (`FULL_HOST_SURFACE`), предел изгиба закона
+    (`BEND_LIMIT`), имя вида каждой физической цепи в порядке строки снапшота (по id), вершины угловых и стыковых отношений (множество по id) и
+    соседние грани шва `(id грани, id патча, id вершин, позиции)`, позиция - `(x, y, z)` либо `None`, если она не `LocalPoint3V1`. Тик по ним
+    сам строит планы станций под допуском хорды запроса, отличным от опорного (`domain._station_plans`); опорный допуск читает планы компиляции.
+    Значение, которое закон отказал бы, провод несёт как есть: отказ - дело тика, по имени."""
+
+    from cftuv_envelope._chain_station import BEND_LIMIT
+    from cftuv_envelope.contracts.surface import SurfacePayloadMode
+    from cftuv_envelope.numeric import LocalPoint3V1
+
+    snapshot = prepared.context.snapshot
+
+    def point(item):
+        return (item.x, item.y, item.z) if type(item) is LocalPoint3V1 else None
+
+    chains = sorted(snapshot.physical_chains, key=lambda item: item.physical_chain_id.value)
+    corners = {item.source_vertex_id.value for relations in (snapshot.corner_relations, snapshot.junction_relations) for item in relations}
+    neighbours = sorted(
+        ((item.face_id.value, item.patch_id.value, _ids(item.vertex_ids), tuple(point(position) for position in item.positions))
+         for item in snapshot.seam_neighbour_faces),
+        key=lambda row: (row[0], row[1], row[2], tuple((1, *position) if position is not None else (0,) for position in row[3])),
+    )
+    return (
+        snapshot.surface_ir.payload_mode is SurfacePayloadMode.FULL_HOST_SURFACE, BEND_LIMIT, tuple(item.kind.name for item in chains),
+        tuple(sorted(corners)), tuple(neighbours),
+    )
+
+
 def materialize_row(prepared) -> tuple:
-    """`(admission, stations, grid, chords)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха `(price, nested, table,
-    spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`) и привязка прямых цепей
-    (`chord_row`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
+    """`(admission, stations, grid, chords, station_law)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха `(price,
+    nested, table, spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`), привязка прямых цепей
+    (`chord_row`) и входы закона станций цепей (`station_law_row`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации
+    проводом не едут."""
 
     table, spans, spent = _stations_entry(prepared)
     # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
     spans_row = tuple(
         (region, tuple(((*start, *end), chain) for (start, end), chain in by_span.items())) for region, by_span in spans.items()
     )
-    return admission_row(prepared), (spent, (), _station_rows(table), spans_row), grid_row(prepared), chord_row(prepared)
+    return (
+        admission_row(prepared), (spent, (), _station_rows(table), spans_row), grid_row(prepared), chord_row(prepared), station_law_row(prepared),
+    )
 
 
 def prepared_rows(prepared, *, recovery: bool = False) -> tuple:

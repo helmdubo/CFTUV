@@ -130,6 +130,7 @@ fn planar_facts() -> MaterializeFacts {
         stations: Stations { price: [0, 0, 0, 0, 2, 0], nested: vec![], table, spans: vec![] },
         grid: Grid::default(),
         chords: None,
+        station_law: cftuv_prepared::StationLaw::default(),
     }
 }
 

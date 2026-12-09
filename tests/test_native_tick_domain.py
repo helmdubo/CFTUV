@@ -16,6 +16,8 @@ What is executable here:
   the wire's host identities and is never returned unmoved;
 * the names the tick reads off the wire are spelled as the kernel's enums spell them;
 * the law matrix (TICK_TOPOLOGY_LAW_DECLINED_V1): every topology law of the host is the reference's bytes or a named decline of that call;
+* a request chord that is not the reference's is materialized byte for byte as the reference does (TICK_CHORD_OFFSET_V1), on the station
+  law the wire carries (MATERIALIZE schema 4);
 * slice B3a: the tick's coverage at the width (`TickDomain.coverage_v1`) is the reference's `conveyor_coverage` (outcome, strip instance
   names, contours and areas as exact texts), and a reach-limited band chart writes no wire.
 Synthetic kernel fixtures only.
@@ -40,7 +42,6 @@ from cftuv import envelope_tick_domain as shim  # noqa: E402
 FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
 WIDTHS = ("0.25", "0.3", "0.27", "0.25")
 NOT_PORTED = "UNSUPPORTED:NOT_PORTED:CERTIFICATE"
-CHORD_OFFSET = "UNSUPPORTED:NOT_PORTED:CHORD_OFFSET"  # MATERIALIZE_SUB_SLICES_V1: an offset off the reference chord
 VERIFY_SWITCH = "CFTUV_INTERVAL_VERIFY"  # TICK_CERTIFICATE_FLAT_V1: on, the tick declines NOT_PORTED before any work
 
 
@@ -419,12 +420,40 @@ def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept
     alone = reference("0.25", "3/4")
     assert backend == shim.NATIVE and (result.outcome, result.detail) == (alone.outcome, alone.detail) == (
         "DECAL_OFFSET_OUT_OF_RANGE", "decal_offset 3/4 m outside (0, 1/2] m")
-    # the host's `p/q` offset is read: lawful, it goes on to the part not ported (the chord off the reference offset); after an answered tick that is
-    # the transition, named
-    result, backend = _tick(holder, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")
-    assert backend == shim.DECLINED + shim.AT_WIDTH + CHORD_OFFSET and result.outcome == reference("0.3", "1/200").outcome
-    fresh = shim.DomainTickV1(wire_of(prepared))
-    assert _tick(fresh, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")[1] == shim.DECLINED + CHORD_OFFSET
+    # the host's `p/q` offset is read: lawful, the domain is materialized at its chord (TICK_CHORD_OFFSET_V1), as the reference names it
+    result, backend = _tick(holder, pytest.fail, "0.3", decal_offset="1/200")
+    alone = reference("0.3", "1/200")
+    assert backend == shim.NATIVE and (result.outcome, _token(result)) == (alone.outcome, _token(alone))
+    assert holder.declined == ""
+
+
+def test_a_request_chord_is_materialized_byte_for_byte_as_the_reference_materializes_it():
+    """TICK_CHORD_OFFSET_V1: at an offset whose chord is not the reference's the tick reads the chain station plans under that chord (the
+    snapshot facts and the station law on the wire) and answers the reference's tick bytes (TICK_BYTES_NORMALIZED_V1), its chord counters
+    among them; one handle and one preparation take the same sequence of widths and offsets, so the certificates share their history."""
+
+    native = _native()
+    from cftuv.envelope_prepared_wire import wire_of
+    from cftuv.envelope_production_task import produce_domain
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+
+    from tools import native_tick_gate as gate
+
+    prepared = _prepared()
+    domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    patch_id = int(prepared.compilation.owner_patch_id.value.rsplit(":", 1)[1])  # the view's patch number is the wire owner's
+    handle = native.tick_domain_open_v1(wire_of(prepared))
+    chord_counters = {}
+    for width, offset in (("0.25", "1/200"), ("0.3", "1/200"), ("0.25", ""), ("0.27", "1/2"), ("0.25", "1/80"), ("0.3", "1/50"), ("0.25", "1/200")):
+        data, reason = handle.tick(width, "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", shim.lift_law(), offset)
+        alone = produce_domain(patch_id, domain_id, prepared, width, lean=True, backend="NATIVE", decal_offset=offset)
+        assert data is not None, (width, offset, reason)
+        assert gate.tick_bytes_difference(encode_tick_buffers(alone), bytes(data)) == "", (width, offset)
+        chord_counters[offset] = {name: value for name, value in alone.counters if name in ("MATERIALIZE_CHORD_BUDGET_NM", "MATERIALIZE_STATION_PLANS_AT_REQUEST_BUDGET")}
+    assert chord_counters[""] == chord_counters["1/50"] == {}
+    assert chord_counters["1/200"]["MATERIALIZE_CHORD_BUDGET_NM"] == 1_250_000 and chord_counters["1/2"]["MATERIALIZE_CHORD_BUDGET_NM"] == 125_000_000
+    assert all("MATERIALIZE_STATION_PLANS_AT_REQUEST_BUDGET" in chord_counters[offset] for offset in ("1/200", "1/2", "1/80"))
+    assert handle.declined == ""
 
 
 def test_every_topology_law_of_the_host_is_the_references_bytes_or_a_named_decline():
@@ -664,11 +693,11 @@ def test_a_materialize_section_without_its_station_table_is_not_written():
     native = _native()
     from fractions import Fraction
 
-    from cftuv.envelope_prepared_wire import _supports, admission_row, chord_row, grid_row, prepared_rows
+    from cftuv.envelope_prepared_wire import _supports, admission_row, chord_row, grid_row, prepared_rows, station_law_row
     from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
 
     prepared = _prepared()
-    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None, grid_row(prepared), chord_row(prepared)),)
+    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None, grid_row(prepared), chord_row(prepared), station_law_row(prepared)),)
     with pytest.raises(ValueError, match="PREPARED_WIRE_ENCODE_REFUSED: stations: the MATERIALIZE facts carry no station table"):
         native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
 
@@ -688,11 +717,11 @@ def test_the_source_grid_and_the_chord_binding_travel_on_the_wire():
     assert rows[7] == materialize_row(prepared)
 
     def round_trip(grid, chords):
-        written = rows[:7] + (rows[7][:2] + (grid, chords),)
+        written = rows[:7] + (rows[7][:2] + (grid, chords, rows[7][4]),)
         wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
-        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][2:]
+        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][2:4]
 
-    assert round_trip(*rows[7][2:]) == rows[7][2:]
+    assert round_trip(*rows[7][2:4]) == rows[7][2:4]
     chain = ("chain:a", 8, (0, -2), (1, 0), ((0, "v0", Fraction(5, 2), 3, (3, -8)), (1, "v1", Fraction(6), 6, (6, -8))))
     grid, chords = (Fraction(1, 1024), ("CFTUV_SNAP_SCALE: note",)), (2, (chain, ("chain:b", 4, (1, 1), (0, 1), ())))
     assert round_trip(grid, chords) == (grid, chords) and round_trip((None, ()), None) == ((None, ()), None)
@@ -703,6 +732,46 @@ def test_the_source_grid_and_the_chord_binding_travel_on_the_wire():
     ):
         with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
             round_trip(*bad)
+
+
+def test_the_station_law_travels_on_the_wire_as_the_law_reads_the_snapshot():
+    """MATERIALIZE schema 4 (TICK_CHORD_OFFSET_V1): what `chain_station_plans` reads of the snapshot beyond the snapshot section (`station_law_row`:
+    the payload mode, the bend limit, a kind per physical chain in the snapshot row's order, the relation vertices as a set, the seam neighbour
+    faces by id) comes back from the wire as written; a law the reader cannot hold to its structure is a named refusal."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, prepared_rows, station_law_row
+    from cftuv_envelope._chain_station import BEND_LIMIT
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    snapshot = prepared.context.snapshot
+    rows = prepared_rows(prepared)
+    law = rows[7][4]
+    full, bend, kinds, corners, neighbours = law
+    assert law == station_law_row(prepared) and bend == BEND_LIMIT and isinstance(full, bool)
+    assert kinds == tuple(item.kind.name for item in sorted(snapshot.physical_chains, key=lambda item: item.physical_chain_id.value))
+    relations = (snapshot.corner_relations, snapshot.junction_relations)
+    assert corners == tuple(sorted({item.source_vertex_id.value for found in relations for item in found}))
+    assert len(neighbours) == len(snapshot.seam_neighbour_faces)
+
+    def round_trip(value):
+        written = rows[:7] + (rows[7][:4] + (value,),)
+        wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
+        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][4]
+
+    assert round_trip(law) == law
+    other = (False, Fraction(1, 7), ("PHYSICAL_SEAM", "SEAM_SELF"), ("v0", "v1"), (("f:1", "p:1", ("v0", "v1"), ((0.0, -0.0, 1.5), None)),))
+    assert round_trip(other) == other
+    for bad, named in (
+        ((full, Fraction(0), kinds, corners, neighbours), "the bend limit is not positive"),
+        ((full, bend, kinds, ("v1", "v0"), neighbours), "the corner vertices are not a sorted set"),
+        ((full, bend, kinds, corners, (("f:2", "p", (), ()), ("f:1", "p", (), ()))), "the neighbour faces are not by face id"),
+    ):
+        with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
+            round_trip(bad)
 
 
 def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():

@@ -7,7 +7,7 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
+use crate::domain::{alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
@@ -31,7 +31,7 @@ fn face(index: i64) -> Face {
     }
 }
 
-fn domain() -> PreparedDomainV1 {
+pub(crate) fn domain() -> PreparedDomainV1 {
     let id = |text: &str| format!("host-v0:{text}:00000000");
     PreparedDomainV1 {
         identity: Identity {
@@ -135,6 +135,7 @@ fn planar_facts() -> MaterializeFacts {
         },
         grid: Grid::default(),
         chords: None,
+        station_law: cftuv_prepared::StationLaw::default(),
     }
 }
 
@@ -361,12 +362,52 @@ fn an_offset_outside_the_law_is_the_domains_outcome_after_an_exact_coverage() {
         assert_eq!(buffers.detail, format!("decal_offset {shown} m outside (0, 1/2] m"));
         assert!(buffers.to_bytes().is_ok());
     }
-    // a lawful offset goes on to the part not ported: the reference chord (no offset, or the default 1/50 m in any spelling) to the
-    // materialization, another chord by its name (MATERIALIZE_SUB_SLICES_V1)
-    for (text, reason) in [("1/200", NOT_PORTED_CHORD_OFFSET), ("1/2", NOT_PORTED_CHORD_OFFSET), ("0.02", NOT_PORTED_CERTIFICATE), ("2/100", NOT_PORTED_CERTIFICATE), ("", NOT_PORTED_CERTIFICATE)] {
+    // a lawful offset goes on to the materialization at its chord (TICK_CHORD_OFFSET_V1): the verification order is declined first, before the
+    // plans of any chord are computed
+    for text in ["1/200", "1/2", "0.02", "2/100", ""] {
         let offset = TickPolicy { decal_offset: text.into(), ..policy() };
-        let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &offset).unwrap_err();
-        assert_eq!(decline, Decline::Unsupported(reason.into()), "{text:?}");
+        let mut memo = DomainMemo::new();
+        let decline = tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err();
+        assert_eq!(decline, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()), "{text:?}");
+        assert_eq!(memo.chord_kept(), None, "{text:?}");
+    }
+}
+
+#[test]
+fn the_plans_of_a_request_chord_are_kept_in_one_slot_and_the_reference_chord_reads_the_wires() {
+    // TICK_CHORD_OFFSET_V1: without the verification order the tick materializes at the request chord; the reference chord (no offset, 1/50 m
+    // in any spelling) reads the compilation's plans and keeps none, another chord computes its plans once (any spelling of it) into ONE slot,
+    // as the reference's memo keeps them (`slots["station_plans"]`): a new chord replaces it
+    let prepared = sources_only();
+    let unverified = |text: &str| TickPolicy { decal_offset: text.into(), certificate: CertificateOrder::DEFAULT, ..policy() };
+    let mut memo = DomainMemo::new();
+    let reference = |memo: &mut DomainMemo, text: &str| tick_domain(&prepared, memo, "0.25", &unverified(text)).map(|buffers| buffers.outcome);
+    let first = reference(&mut memo, "");
+    assert_eq!(reference(&mut memo, "0.02"), first);
+    assert_eq!(reference(&mut memo, "2/100"), first);
+    assert_eq!(memo.chord_kept(), None);
+    let at = reference(&mut memo, "1/200");
+    assert_eq!(memo.chord_kept(), Some(&rat(1, 800)));
+    assert_eq!(reference(&mut memo, "0.005"), at);
+    assert_eq!(reference(&mut memo, ""), first);
+    assert_eq!(memo.chord_kept(), Some(&rat(1, 800)));
+    for (chord, text) in [(rat(1, 320), "0.0125"), (rat(1, 8), "1/2"), (rat(1, 800), "1/200")] {
+        let _ = reference(&mut memo, text);
+        assert_eq!(memo.chord_kept(), Some(&chord), "{text}");
+    }
+}
+
+#[test]
+fn the_chord_of_an_offset_and_its_counters_are_the_references() {
+    use crate::chord::{chord_counters, chord_of, CHORD_BUDGET_NM, STATION_PLANS_AT_REQUEST_BUDGET};
+    // `chord_budget(offset) = offset / 4`; `_chord_counters`: the nanometres rounded up, then the number of plans
+    for (offset, chord, nanometres) in [((1, 200), (1, 800), 1_250_000), ((1, 3), (1, 12), 83_333_334), ((1, 2), (1, 8), 125_000_000), ((1, 7), (1, 28), 35_714_286)] {
+        let budget = chord_of(&rat(offset.0, offset.1));
+        assert_eq!(budget, rat(chord.0, chord.1));
+        assert_eq!(
+            chord_counters(&budget, 3).unwrap(),
+            vec![(CHORD_BUDGET_NM.to_owned(), nanometres), (STATION_PLANS_AT_REQUEST_BUDGET.to_owned(), 3)]
+        );
     }
 }
 

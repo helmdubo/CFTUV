@@ -12,23 +12,27 @@
 //! them, an offset outside the law, and the planar metric with the judges of its certificate, `admit`, over the MATERIALIZE section of the
 //! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]; a price that does not fit is
 //! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then); the materialization of a PLANAR_EXACT domain
-//! at the reference chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1), with its drag certificate and the step memo that
-//! gives it its templates (`certificate`, TICK_CERTIFICATE_FLAT_V1). Not ported yet: the surface lift, a request chord of another offset and the
-//! verification of a step hit; a tick that reaches them declines by name ([`NOT_PORTED_SURFACE_LIFT`], [`NOT_PORTED_CHORD_OFFSET`],
-//! [`NOT_PORTED_CERTIFICATE`]): the whole domain stays on the Python reference. A wire without the MATERIALIZE
-//! section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
+//! at the request's chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1; a chord that is not the reference's reads the
+//! chain station plans under it, `chord`, TICK_CHORD_OFFSET_V1), with its drag certificate and the step memo that gives it its templates
+//! (`certificate`, TICK_CERTIFICATE_FLAT_V1). Not ported yet: the surface lift and the verification of a step hit; a tick that reaches them
+//! declines by name ([`NOT_PORTED_SURFACE_LIFT`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
+//! (`chord::CHORD_PLANS_DECLINED`): the whole domain stays on the Python reference. A wire without the MATERIALIZE section of this schema (an
+//! older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
 //! Scope of a decline ([`Decline`]): a fact of the wire is kept; a decline that depends on the width is kept as the ONE-WAY transition of the
 //! domain to the reference (`AT_WIDTH:`, and every decline after a width the tick answered is that transition); a width or an offset the tick
 //! does not read is a decline of the run, that call only.
 
+use std::sync::Arc;
+
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
-use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram};
+use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw};
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
 use crate::certificate::{recorded_templates, StepMemo, StepPlan, StepPut};
+use crate::chord::ChordPlans;
 use crate::coverage::{domain_coverage, recorded_coverage, CoverageMemo, DomainCoverage, Recorded, BUDGET_LAW};
 use crate::Decline;
 
@@ -92,8 +96,6 @@ pub fn certificate_ordered_by(value: Option<&str>) -> bool {
 }
 /// MATERIALIZE_SUB_SLICES_V1: an admitted domain whose lift law is not the exact plane (the surface lift is not on the wire yet).
 pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
-/// MATERIALIZE_SUB_SLICES_V1: a request offset whose chord budget is not the reference's (`chord_budget`).
-pub const NOT_PORTED_CHORD_OFFSET: &str = "NOT_PORTED:CHORD_OFFSET";
 /// The `PlanarityKind` the tick materializes first.
 pub const PLANAR_EXACT: &str = "PLANAR_EXACT";
 /// `DEFAULT_DECAL_OFFSET` (metres): its chord budget is the reference's `CLIP_DIAGONAL_CHORD_BUDGET`.
@@ -358,6 +360,9 @@ pub struct DomainMemo {
     /// The step memos of the drag certificate (`step._step_domain`, TICK_CERTIFICATE_FLAT_V1), one per `(lift law, topology law)` as the
     /// reference keys them (`("step", near_planar_lift_law, decal_topology_law)`).
     step: Vec<(String, String, StepMemo)>,
+    /// TICK_CHORD_OFFSET_V1: the chain station plans under the last request chord that is not the reference's (`_station_plans`: the
+    /// reference keeps them in ONE replaceable slot of its memo, `slots["station_plans"]`, outside the entries), a decline kept as well.
+    plans: Option<(Rat, Result<Arc<ChordPlans>, Decline>)>,
     /// MEMO_ENTRY_LIMIT_MIRRORED_V1: the entries of the reference's `MaterializeMemoV1.entries` these values stand for, oldest first.
     entries: Vec<MemoEntry>,
 }
@@ -449,6 +454,24 @@ impl DomainMemo {
             }
         };
         &mut self.step[at].2
+    }
+
+    /// The chain station plans of the domain under a request chord (`chord::station_plans_at`): the slot's when it holds this chord, else
+    /// computed and put in the slot (another chord's are replaced).
+    pub fn plans_at(&mut self, prepared: &PreparedDomain, law: &StationLaw, chord: &Rat) -> Result<Arc<ChordPlans>, Decline> {
+        if let Some((kept, found)) = self.plans.as_ref() {
+            if kept == chord {
+                return found.clone();
+            }
+        }
+        let found = crate::chord::station_plans_at(&prepared.wire, law, chord).map(Arc::new);
+        self.plans = Some((chord.clone(), found.clone()));
+        found
+    }
+
+    /// The request chord whose plans the slot holds.
+    pub fn chord_kept(&self) -> Option<&Rat> {
+        self.plans.as_ref().map(|(chord, _)| chord)
     }
 
     /// The step memos' certificates and attempts, summed.
@@ -671,14 +694,25 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     if admitted.planarity != PLANAR_EXACT {
         return Err(Decline::Unsupported(NOT_PORTED_SURFACE_LIFT.to_owned()));
     }
-    if offset.is_some_and(|offset| !is_reference_offset(&offset)) {
-        return Err(Decline::Unsupported(NOT_PORTED_CHORD_OFFSET.to_owned()));
-    }
     // TICK_CERTIFICATE_FLAT_V1: the certificate of a flat domain is ported; the verification of a hit against the full path is not (declined
     // before any work)
     if order.certifies() && order.verify {
         return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE.to_owned()));
     }
+    // TICK_CHORD_OFFSET_V1: the request's chord (`chord_budget(offset)`); off the reference chord the plans under it, once per chord
+    let held: Arc<ChordPlans>;
+    let chord = match offset.as_ref().filter(|offset| !is_reference_offset(offset)) {
+        None => {
+            let (numerator, denominator) = crate::planar::CHORD_BUDGET;
+            let budget = Rat::reduced(numerator.into(), denominator.into());
+            crate::planar::Chord { budget, free: &prepared.wire.plan.free_vertices, counters: Vec::new() }
+        }
+        Some(offset) => {
+            let budget = crate::chord::chord_of(offset);
+            held = memo.plans_at(prepared, &facts.station_law, &budget)?;
+            crate::planar::Chord { counters: crate::chord::chord_counters(&budget, held.plans)?, free: &held.free, budget }
+        }
+    };
     let templates = match (plan, recorded) {
         (Some(StepPlan::Hit(templates)), _) => Some(templates),
         (Some(StepPlan::Record), Some(recorded)) => Some(recorded_templates(recorded)?),
@@ -690,7 +724,7 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
     let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
     let certify = templates.as_ref().map(|templates| crate::planar::Certify { templates: templates.as_slice(), slope_memo: order.slope_memo });
-    let answer = crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, certify.as_ref())?;
+    let answer = crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, &chord, certify.as_ref())?;
     if let (Some(templates), true) = (templates.as_ref(), recording) {
         // `_recorded`: a materialized width (its batch, an empty one too) keeps its certificate or spends an attempt; a refusal changes nothing
         let materialized = answer.outcome == crate::buffers::MATERIALIZED_OUTCOME || answer.outcome == crate::materialized::PRODUCTION_EMPTY_BATCH;

@@ -13,6 +13,7 @@ pub mod buffers;
 pub mod cache;
 pub mod certificate;
 pub mod checks;
+pub mod chord;
 pub mod coverage;
 pub mod covered;
 pub mod diagnostics;
@@ -103,3 +104,5 @@ mod covered_tests;
 mod frames_tests;
 #[cfg(test)]
 mod prefix_tests;
+#[cfg(test)]
+mod chord_tests;

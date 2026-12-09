@@ -244,6 +244,7 @@ dependencies = [
  "cftuv-mesh",
  "cftuv-prepared",
  "cftuv-silhouette",
+ "cftuv-station",
  "cftuv-unfold",
  "sha2",
 ]

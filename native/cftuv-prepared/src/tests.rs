@@ -645,6 +645,21 @@ fn materialize_sample() -> MaterializeFacts {
                 ChordChain { chain_id: name("chain:x"), refined_span: 4, base_start: (1, 1), direction: (0, 1), assignments: vec![] },
             ],
         }),
+        station_law: StationLaw {
+            full: true,
+            bend: rat(1, 1000),
+            kinds: vec![name("PHYSICAL_SEAM"), name("PHYSICAL_DECAL_SOURCE")],
+            corners: vec![name("v0"), name("v3")],
+            neighbours: vec![
+                NeighbourFace {
+                    face_id: name("f:7"),
+                    patch_id: name("patch:2"),
+                    vertices: vec![name("v0"), name("v9"), name("v1")],
+                    positions: vec![Some([0.0, 0.0, 0.0]), Some([-0.0, 1.5, 2.25e-7]), None],
+                },
+                NeighbourFace { face_id: name("f:7"), patch_id: name("patch:3"), vertices: vec![], positions: vec![] },
+            ],
+        },
     }
 }
 
@@ -779,21 +794,34 @@ fn materialize_facts_are_validated_when_read() {
     chords(&|item| item.chains[0].assignments.swap(0, 1), "the assignments of the chain chain are not by ordinal");
     chords(&|item| item.chains[0].assignments[1].ordinal = 0, "the assignments of the chain chain are not by ordinal");
     chords(&|item| item.chains[1].base_start = (1 << 61, 1), "the anchor of the chain chain:x overflows an i64");
-    // a section of the schema-2 writer (no grid, no chords) is refused whole
-    let mut rows = crate::rows::RowWriter::default();
-    rows.uint(2);
-    let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 2, this reader knows 3"), "{why}");
+    // schema 4: the station law's inputs (structure only: a value the law refuses is the tick's decline at a request chord)
+    let law = |change: &dyn Fn(&mut StationLaw), expected: &str| {
+        let mut facts = materialize_sample();
+        change(&mut facts.station_law);
+        refused(facts, expected);
+    };
+    law(&|item| item.bend = rat(0, 1), "the bend limit is not positive");
+    law(&|item| item.kinds.push("".into()), "an empty chain kind");
+    law(&|item| item.corners = vec!["v3".into(), "v0".into()], "the corner vertices are not a sorted set at v0");
+    law(&|item| item.corners = vec!["v0".into(), "v0".into()], "the corner vertices are not a sorted set at v0");
+    law(&|item| item.neighbours[1].face_id = "f:6".into(), "the neighbour faces are not by face id at f:6");
+    // older schemas (2 without the grid and the chords, 3 without the station law) are refused whole
+    for older in [2, 3] {
+        let mut rows = crate::rows::RowWriter::default();
+        rows.uint(older);
+        let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
+        assert!(why.contains(&format!("schema {older}, this reader knows 4")), "{why}");
+    }
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 4, this reader knows 3"), "{why}");
+    assert!(why.contains("schema 5, this reader knows 4"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 3"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 4"), "{why}");
 }
 
 /// A span of the map is a key of exactly four integers (`(x0, y0, x1, y1)`): the reader refuses any other length by name.

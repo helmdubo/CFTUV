@@ -32,9 +32,9 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 
-/// The schema of the section this reader knows: 3 adds the source grid and the chord binding to 2, which carries the station table always
-/// (1 marked it optional).
-pub const MATERIALIZE_SCHEMA: u64 = 3;
+/// The schema of the section this reader knows: 4 adds the inputs of the chain station law ([`StationLaw`]) to 3, which adds the source grid
+/// and the chord binding to 2, which carries the station table always (1 marked it optional).
+pub const MATERIALIZE_SCHEMA: u64 = 4;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
@@ -56,6 +56,45 @@ pub struct MaterializeFacts {
     pub grid: Grid,
     /// The straight-chain binding the chord stations read (schema 3); `None`: the compilation has another binding or none.
     pub chords: Option<ChordBinding>,
+    /// What the chain station law reads of the snapshot beyond the snapshot section (schema 4).
+    pub station_law: StationLaw,
+}
+
+/// `station_law_row` (TICK_CHORD_OFFSET_V1): what `chain_station_plans(snapshot, patch_domain_id, budget=chord)` reads of the snapshot that the
+/// snapshot section does not carry, so the tick plans the stations under a request chord that is not the compilation's: the payload mode, the
+/// law's bend limit, the kind of every physical chain (in the snapshot section's order, by id), the vertices of the corner and junction
+/// relations and the seam neighbour faces. Nothing here is judged by the reader beyond its structure: a value the law would refuse is the
+/// tick's named decline at a request chord, never a refusal of the wire (the reference chord does not read it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationLaw {
+    /// `surface_ir.payload_mode is FULL_HOST_SURFACE`.
+    pub full: bool,
+    /// `_chain_station.BEND_LIMIT`.
+    pub bend: Rat,
+    /// `PhysicalChainKind` member name of every physical chain, sorted by chain id.
+    pub kinds: Vec<Name>,
+    /// `source_vertex_id` of every corner and junction relation, a sorted set.
+    pub corners: Vec<Name>,
+    /// `seam_neighbour_faces`, sorted (by face id first).
+    pub neighbours: Vec<NeighbourFace>,
+}
+
+impl Default for StationLaw {
+    /// A snapshot without relations, neighbour faces or chains, of the full payload, with the bend limit 1 (a lawful structure; the writer
+    /// always writes the law's own limit).
+    fn default() -> StationLaw {
+        StationLaw { full: true, bend: Rat::one(), kinds: Vec::new(), corners: Vec::new(), neighbours: Vec::new() }
+    }
+}
+
+/// `SeamNeighbourFaceV1` as the law reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NeighbourFace {
+    pub face_id: Name,
+    pub patch_id: Name,
+    pub vertices: Vec<Name>,
+    /// `None`: a position that is not a `LocalPoint3V1`.
+    pub positions: Vec<Option<[f64; 3]>>,
 }
 
 /// `grid_row`: the window step of the frame's source grid (`source_step_of`, metres; `None` without a source grid) and the notes of the
@@ -435,7 +474,30 @@ pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
     }
     grid(&mut out, &value.grid);
     chords(&mut out, value.chords.as_ref());
+    station_law(&mut out, &value.station_law);
     out.finish()
+}
+
+fn station_law(out: &mut RowWriter, value: &StationLaw) {
+    out.bool(value.full);
+    out.rat(&value.bend);
+    out.strs(&value.kinds);
+    out.strs(&value.corners);
+    out.count(value.neighbours.len());
+    for face in &value.neighbours {
+        out.str(&face.face_id);
+        out.str(&face.patch_id);
+        out.strs(&face.vertices);
+        out.count(face.positions.len());
+        for position in &face.positions {
+            out.bool(position.is_some());
+            if let Some(point) = position {
+                for axis in point {
+                    out.f64(*axis);
+                }
+            }
+        }
+    }
 }
 
 fn grid(out: &mut RowWriter, value: &Grid) {
@@ -816,13 +878,47 @@ fn check_chords(binding: &ChordBinding) -> Read<()> {
     Ok(())
 }
 
+/// The structure of the station law's inputs: a positive bend limit, kind names that are texts, the corners a sorted set, the neighbour faces
+/// by face id (a repeated id is kept: which of them the law reads is the tick's decision, by name).
+fn check_station_law(law: &StationLaw) -> Read<()> {
+    if law.bend.signum() <= 0 {
+        return Err("station law: the bend limit is not positive".to_owned());
+    }
+    if law.kinds.iter().any(|kind| kind.is_empty()) {
+        return Err("station law: an empty chain kind".to_owned());
+    }
+    if let Some(pair) = law.corners.windows(2).find(|pair| pair[0] >= pair[1]) {
+        return Err(format!("station law: the corner vertices are not a sorted set at {:.80}", pair[1]));
+    }
+    if let Some(pair) = law.neighbours.windows(2).find(|pair| pair[0].face_id > pair[1].face_id) {
+        return Err(format!("station law: the neighbour faces are not by face id at {:.80}", pair[1].face_id));
+    }
+    Ok(())
+}
+
 /// Everything the reader validates. The encoder refuses the same facts (`PREPARED_WIRE_SECTION_MALFORMED`), so a worker never writes a wire
 /// its reader would refuse.
 pub(crate) fn check(facts: &MaterializeFacts) -> Read<()> {
     check_admission(&facts.admission)?;
     check_stations(&facts.stations)?;
     check_grid(&facts.grid)?;
-    facts.chords.as_ref().map_or(Ok(()), check_chords)
+    facts.chords.as_ref().map_or(Ok(()), check_chords)?;
+    check_station_law(&facts.station_law)
+}
+
+fn read_station_law(input: &mut RowReader<'_>) -> Read<StationLaw> {
+    let full = input.bool()?;
+    let bend = input.rat()?;
+    let kinds = input.names()?;
+    let corners = input.names()?;
+    let neighbours = many(input, |input| {
+        let face_id = input.name()?;
+        let patch_id = input.name()?;
+        let vertices = input.names()?;
+        let positions = many(input, |input| Ok(if input.bool()? { Some([input.f64()?, input.f64()?, input.f64()?]) } else { None }))?;
+        Ok(NeighbourFace { face_id, patch_id, vertices, positions })
+    })?;
+    Ok(StationLaw { full, bend, kinds, corners, neighbours })
 }
 
 fn read_grid(input: &mut RowReader<'_>) -> Read<Grid> {
@@ -866,8 +962,9 @@ pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
     let spans = many(&mut input, |input| Ok((input.name()?, many(input, |input| Ok((input.quad_key()?, input.name()?)))?)))?;
     let grid = read_grid(&mut input)?;
     let chords = read_chords(&mut input)?;
+    let station_law = read_station_law(&mut input)?;
     input.finish()?;
-    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords };
+    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords, station_law };
     check(&facts)?;
     Ok(facts)
 }

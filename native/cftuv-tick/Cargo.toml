@@ -13,5 +13,6 @@ cftuv-domain-topology = { path = "../cftuv-domain-topology" }
 cftuv-mesh = { path = "../cftuv-mesh" }
 cftuv-prepared = { path = "../cftuv-prepared" }
 cftuv-silhouette = { path = "../cftuv-silhouette" }
+cftuv-station = { path = "../cftuv-station" }
 cftuv-unfold = { path = "../cftuv-unfold" }
 sha2 = { version = "0.10", default-features = false }

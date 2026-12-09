@@ -537,10 +537,32 @@ fn read_chords(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::ChordBinding
     })
 }
 
-/// `(admission, stations, grid, chords)`, the stations `(price, nested, table, spans)` (`envelope_prepared_wire.materialize_row`): every
-/// section carries its table (MATERIALIZE schema 2 on), so `None` is refused by name.
+/// `(full, bend, kinds, corners, neighbours)` (`envelope_prepared_wire.station_law_row`, MATERIALIZE schema 4); a neighbour face is
+/// `(face id, patch id, vertex ids, positions)`, a position `(x, y, z)` or `None`.
+fn read_station_law(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationLaw> {
+    let [full, bend, kinds, corners, neighbours] = fields(obj, "station law")?;
+    let neighbours = items(&neighbours)?
+        .iter()
+        .map(|face| {
+            let [face_id, patch_id, vertices, positions] = fields(face, "neighbour face")?;
+            let positions = items(&positions)?.iter().map(|point| optional(point, vector)).collect::<PyResult<_>>()?;
+            let vertices = items(&vertices)?.iter().map(name).collect::<PyResult<_>>()?;
+            Ok(wire::NeighbourFace { face_id: name(&face_id)?, patch_id: name(&patch_id)?, vertices, positions })
+        })
+        .collect::<PyResult<_>>()?;
+    Ok(wire::StationLaw {
+        full: full.extract()?,
+        bend: pyobj::rat_from_number(pool, &bend)?,
+        kinds: items(&kinds)?.iter().map(name).collect::<PyResult<_>>()?,
+        corners: items(&corners)?.iter().map(name).collect::<PyResult<_>>()?,
+        neighbours,
+    })
+}
+
+/// `(admission, stations, grid, chords, station_law)`, the stations `(price, nested, table, spans)` (`envelope_prepared_wire.materialize_row`):
+/// every section carries its table (MATERIALIZE schema 2 on), so `None` is refused by name.
 fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFacts> {
-    let [admission, stations, grid, chords] = fields(obj, "materialize facts")?;
+    let [admission, stations, grid, chords, station_law] = fields(obj, "materialize facts")?;
     if stations.is_none() {
         return Err(refused("stations: the MATERIALIZE facts carry no station table"));
     }
@@ -565,7 +587,13 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
             .collect::<PyResult<_>>()?;
         wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans }
     };
-    Ok(wire::MaterializeFacts { admission: read_admission(pool, &admission)?, stations, grid: read_grid(pool, &grid)?, chords: read_chords(pool, &chords)? })
+    Ok(wire::MaterializeFacts {
+        admission: read_admission(pool, &admission)?,
+        stations,
+        grid: read_grid(pool, &grid)?,
+        chords: read_chords(pool, &chords)?,
+        station_law: read_station_law(pool, &station_law)?,
+    })
 }
 /// The coverage program of a resident owner, with the support facts of `supports` when the owner itself was not bound from them.
 fn program(owner: &OwnedDomain, supports: Option<&OwnedSupports>) -> PyResult<wire::CoverageProgram> {
@@ -1034,7 +1062,28 @@ fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeF
         None => none(py),
     };
     let grid = tuple(py, [step, strings(py, &facts.grid.snap_notes)?])?;
-    tuple(py, [admission_row(py, pool, &facts.admission)?, stations, grid, chords_row(py, pool, facts.chords.as_ref())?])
+    let chords = chords_row(py, pool, facts.chords.as_ref())?;
+    tuple(py, [admission_row(py, pool, &facts.admission)?, stations, grid, chords, station_law_row(py, pool, &facts.station_law)?])
+}
+
+fn station_law_row<'py>(py: Python<'py>, pool: &Pool, law: &wire::StationLaw) -> PyResult<Obj<'py>> {
+    let neighbours = law
+        .neighbours
+        .iter()
+        .map(|face| {
+            let positions = face
+                .positions
+                .iter()
+                .map(|point| match point {
+                    Some(point) => float3(py, point),
+                    None => Ok(none(py)),
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            tuple(py, [string(py, &face.face_id), string(py, &face.patch_id), strings(py, &face.vertices)?, tuple(py, positions)?])
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let full = PyBool::new(py, law.full).to_owned().into_any();
+    tuple(py, [full, fraction(py, pool, &law.bend)?, strings(py, &law.kinds)?, strings(py, &law.corners)?, tuple(py, neighbours)?])
 }
 
 fn chords_row<'py>(py: Python<'py>, pool: &Pool, binding: Option<&wire::ChordBinding>) -> PyResult<Obj<'py>> {

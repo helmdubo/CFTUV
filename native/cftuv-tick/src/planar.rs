@@ -1,4 +1,4 @@
-//! The materialization of a domain on the exact plane at the reference chord inside the tick (TICK_PLANAR_ANSWER_V1): `_build` and
+//! The materialization of a domain on the exact plane at the request's chord inside the tick (TICK_PLANAR_ANSWER_V1, TICK_CHORD_OFFSET_V1): `_build` and
 //! `_materialize_domain` of the lean product path from the station table on, as one Rust call on the cores the earlier slices moved out of the pyo3
 //! crate. The prefix ([`crate::prefix::planar_prefix`]: covered regions, chord stations, frames, exact mesh, plane lift, settle numbers, canonical
 //! triangles), the source lift ([`crate::source::at_host_positions`]), the diagnostics ([`crate::diagnostics::planar_diagnostics`]), the fused tail
@@ -172,6 +172,15 @@ fn face_rows(prefix: &Prefix, facts: &MaterializeFacts) -> (Vec<u32>, Vec<bool>,
     (regions, fans, numbers, rows)
 }
 
+/// The request's chord as the materialization reads it (TICK_CHORD_OFFSET_V1, CHORD_BUDGET_FROM_OFFSET_V1): the budget of the silhouette pass
+/// (`chord_of(source)`), the `FREE` vertices of the chain station plans under it (`free_vertices(_station_plans(prepared, chord))`, by vertex
+/// id) and the counters `_chord_counters` writes after the UV counters (none at the reference chord).
+pub struct Chord<'a> {
+    pub budget: Rat,
+    pub free: &'a [String],
+    pub counters: Vec<(String, i64)>,
+}
+
 /// The order of the drag certificate at this width (TICK_CERTIFICATE_FLAT_V1): the templates the step chose or recorded (per region of the wire)
 /// and the switch of the slope memory (`parametric_memo_enabled()`, read by the edge).
 pub struct Certify<'a> {
@@ -179,8 +188,8 @@ pub struct Certify<'a> {
     pub slope_memo: bool,
 }
 
-/// The answer of a PLANAR_EXACT domain at the reference chord: see the module note. `budget` is the tick's budget after the station table;
-/// `certify` orders the drag certificate (`crate::certificate`).
+/// The answer of a PLANAR_EXACT domain at the request's chord: see the module note. `budget` is the tick's budget after the station table;
+/// `chord` is the request's ([`Chord`]); `certify` orders the drag certificate (`crate::certificate`).
 #[allow(clippy::too_many_arguments)]
 pub fn planar_answer(
     wire: &PreparedDomainV1,
@@ -189,6 +198,7 @@ pub fn planar_answer(
     mut budget: WorkBudget,
     interval: AlphaInterval,
     run: &Run<'_>,
+    chord: &Chord<'_>,
     certify: Option<&Certify<'_>>,
 ) -> Result<DomainTickBuffers, Decline> {
     let chart_cw = wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH";
@@ -216,12 +226,11 @@ pub fn planar_answer(
 
     // the fused tail on the pass's input as `_silhouette_input` makes it
     let Sourced { keys, positions: lifted, polygons, .. } = &sourced;
-    let free_names: BTreeSet<&str> = wire.plan.free_vertices.iter().map(String::as_str).collect();
+    let free_names: BTreeSet<&str> = chord.free.iter().map(String::as_str).collect();
     let free: Vec<Key> = free_names.iter().filter_map(|vertex| keys.find(&format!("src:{vertex}"))).collect();
     let points = prefix.mesh.keys.iter().enumerate().map(|(at, key)| (at as Key, prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone())).collect();
     let fact_rows: crate::hot::FactTable = prefix.mesh.facts.iter().map(|((region, key), point)| ((*region, *key as Key), (**point).clone())).collect();
     let fact_order: Vec<(u32, Key)> = prefix.mesh.facts.iter().map(|((region, key), _)| (*region, *key as Key)).collect();
-    let (chord_numerator, chord_denominator) = CHORD_BUDGET;
     let rows = SilhouetteRows {
         polygons: polygons.clone(),
         cycles: prefix.mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| *key as Key).collect()).collect(),
@@ -235,7 +244,7 @@ pub fn planar_answer(
         free,
         lattice_alpha: coverage.lattice_alpha.clone(),
         uv_slide: slide,
-        chord_budget: Rat::reduced(chord_numerator.into(), chord_denominator.into()),
+        chord_budget: chord.budget.clone(),
         reverse: chart_cw,
     };
     let source = silhouette_input(keys, CUT_RIGHT_COPY_MARK, rows)?;
@@ -302,6 +311,8 @@ pub fn planar_answer(
         }
     }
     counters.extend(UV_COUNTER_NAMES[2..].iter().zip(uv.measures).map(|(name, value)| ((*name).to_owned(), value)));
+    // `_chord_counters` closes `_lift_counters` (after the silhouette's and the UV's), before the topology counters
+    counters.extend(chord.counters.iter().cloned());
     counters.extend(prefix.settle_counters.iter().cloned());
     let articles = budget.articles();
     counters.extend(BUDGET_COUNTERS[..6].iter().zip(articles).map(|(name, value)| ((*name).to_owned(), value as i64)));
