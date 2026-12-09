@@ -53,6 +53,7 @@ mod shaped_tail;
 mod tick_answer;
 mod tick_batch;
 mod tick_domain;
+mod tick_frame;
 mod fact_slopes;
 mod unfold;
 mod view;
@@ -1322,6 +1323,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // THREAD-1a2: the run's cancel flag read without the GIL; the run's policy declined before anything is opened
     module.add_class::<tick_batch::TickCancelV1>()?;
     module.add_function(wrap_pyfunction!(tick_batch::tick_policy_decline_v1, module)?)?;
+    // TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): a frame's tick answers kept in Rust under the frame's tag
+    module.add("TICK_FRAME_SCHEMA", tick_frame::TICK_FRAME_SCHEMA)?;
+    module.add_class::<tick_frame::TickFrameV1>()?;
+    module.add_class::<tick_frame::TickAnswerV1>()?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;

@@ -19,6 +19,7 @@ import numpy as np
 
 from .envelope_mesh_assembly import MESH_ASSEMBLY_NATIVE, mesh_assembly_backend, native_answer, record_fallback
 from .envelope_production_weld import WELD_LAW
+from .envelope_tick_domain import view_entry
 from .envelope_width_rebase import certificate_usable
 
 SPLICE_WELD_OPERATION = "mesh_splice_weld"
@@ -54,14 +55,15 @@ def group_inputs(displayed, fresh: dict, ordered, operation: str = SPLICE_WELD_O
 
     found: dict = {}
     for number in ordered:
+        # TICK_ANSWERS_KEPT_V1: the view bytes, or the tick answer kept in Rust (its view read in place, its width checked against the view's)
         if number in fresh:
-            data = fresh[number][0].__dict__.get("view_bytes")
+            data = view_entry(fresh[number][0])
             step = None
         else:
             origin = displayed.origins.get(displayed.domains[number].patch_id)
             if origin is None or not certificate_usable(origin):
                 return HELD_NOT_RECOMPUTED
-            data = origin.__dict__.get("view_bytes")
+            data = view_entry(origin)
             certificate = origin.parametric
             step = (_slope_bytes(certificate.position_slopes), _slope_bytes(certificate.loop_slopes), float(certificate.alpha))
             if step[0] is None or step[1] is None:

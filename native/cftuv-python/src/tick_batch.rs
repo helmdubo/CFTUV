@@ -31,6 +31,7 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::tick_domain::{panic_text, CoverageRows, TickDomain, PANIC};
+use crate::tick_frame::{TickAnswerV1, TickFrameV1};
 
 /// The version of the batch entries (`tick_batch_v1`, `tick_coverage_batch_v1`, `tick_policy_decline_v1`, `TickCancelV1`); the host shim checks it.
 /// 2: wire entries opened in the batch, the opened handle in the answer, the cancel flag, the policy asked before opening (THREAD-1a2).
@@ -203,12 +204,14 @@ pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, th
         .collect())
 }
 
-/// The batch of a frame: `[(opened handle | None, bytes | None, decline, kept decline), ...]` in the order of `entries` (TICK_BATCH_THREADS_V1).
+/// The batch of a frame: `[(opened handle | None, answer | None, decline, kept decline), ...]` in the order of `entries` (TICK_BATCH_THREADS_V1).
 /// An entry is an open `TickDomain` or the bytes of a wire (opened here; the handle comes back while the domain is the tick's). A handle that
 /// appears twice is ticked twice, in order, on one thread. `cancel` (a `TickCancelV1`) stops the entries that have not started. `threads`
 /// outside `1..=256` and a pool that does not start are a `ValueError` of the call (nothing was ticked); an entry of another type is a `TypeError`.
+/// An answer is the TICK_BUFFERS_V1 `bytes`, or with `frame` (a `TickFrameV1`, TICK_ANSWERS_KEPT_V1) a `TickAnswerV1` that keeps them in Rust
+/// under the frame's tag (moved, not copied).
 #[pyfunction]
-#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None))]
+#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None, frame = None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_batch_v1<'py>(
     py: Python<'py>,
@@ -220,7 +223,8 @@ pub fn tick_batch_v1<'py>(
     decal_offset: &str,
     threads: usize,
     cancel: Option<Bound<'py, TickCancelV1>>,
-) -> PyResult<Vec<(Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyBytes>>, String, String)>> {
+    frame: Option<Bound<'py, TickFrameV1>>,
+) -> PyResult<Vec<(Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String)>> {
     let policy = TickPolicy {
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
@@ -239,11 +243,17 @@ pub fn tick_batch_v1<'py>(
     }
     let flag = cancel.as_ref().map(|cancel| cancel.get());
     let answers = py.detach(|| tick_all(&slots, alpha_text, &policy, threads, flag)).map_err(PyValueError::new_err)?;
+    let tag = frame.as_ref().map(|frame| Arc::clone(&frame.get().tag));
     answers
         .into_iter()
         .map(|answer| {
             let opened = answer.opened.map(|handle| Bound::new(py, handle)).transpose()?;
-            Ok((opened, answer.bytes.map(|bytes| PyBytes::new(py, &bytes)), answer.reason, answer.kept))
+            let data = match (answer.bytes, &tag) {
+                (Some(data), Some(tag)) => Some(Bound::new(py, TickAnswerV1 { data, tag: Arc::clone(tag) })?.into_any()),
+                (Some(data), None) => Some(PyBytes::new(py, &data).into_any()),
+                (None, _) => None,
+            };
+            Ok((opened, data, answer.reason, answer.kept))
         })
         .collect()
 }

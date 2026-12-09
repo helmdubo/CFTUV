@@ -41,12 +41,20 @@ THREAD-1a3. Ответ (и отказ) ручки, которую сторона
 ответом не считается (`RUN:TICK_SIDE_STALE_ANSWER`, домен этого вызова идёт прежним путём). Одиночные тики вместо пакета останавливаются между
 доменами, как пакет (`RUN:CANCELLED`). Ответ пакета, который не разбирается, - отказ вызова целиком (`TICK_BATCH_RAISED`). Заказ остановки без
 связи с флагом (простой `threading.Event`) и вопрос о законе прогона, который поднял исключение, названы счётчиками.
+
+ОТВЕТЫ КАДРА В RUST (TICK_ANSWERS_KEPT_V1, THREAD-1b 1b-2). Пакет кадра получает кадр (`TickFrameV1`: номер, ширина и законы прогона; живёт один
+вызов пакета, его метку несут ответы) и отвечает хранимыми ответами (`TickAnswerV1`: байты тика перенесены, не скопированы). Результат домена -
+тонкий (`thin_result`): поля читает Rust одним вызовом, вида байтами нет, вид в ответе читают на месте сборка кадра и перекладка составного
+образца, проверяя метку (ответ другой ширины - отказ по имени); `decode_tick_buffers` на пути кадра не зовётся. Одиночный тик (откат пакета,
+ворота `tools/native_tick_gate.py`) по-прежнему отвечает байтами и разбирается питоном. Каждый тонкий результат держит только СВОЙ ответ.
 """
 
 from __future__ import annotations
 
 import functools
+import itertools
 import os
+from array import array
 import re
 import threading
 import time
@@ -277,9 +285,12 @@ class DomainTickV1:
         with self.lock:
             if not self._current(source):
                 return None, STALE_ANSWER
+        kept = _kept(data)
         try:
-            result = decode_tick_buffers(data, patch_id, domain_id)
-        except TickBuffersUnsupported:
+            # TICK_ANSWERS_KEPT_V1: a kept answer (the batch of a frame) is read by Rust (`ValueError`: bytes that do not read), bytes (a single
+            # tick) by the Python decoder
+            result = thin_result(data, patch_id, domain_id) if kept else decode_tick_buffers(data, patch_id, domain_id)
+        except ValueError if kept else TickBuffersUnsupported:
             return None, self._keep_from(source, UNREADABLE)
         except Exception as exc:  # noqa: BLE001 - нечитаемый ответ - дефект порта, не исключение прогона
             return None, self._keep_from(source, f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}")
@@ -287,29 +298,105 @@ class DomainTickV1:
             if not self._current(source):
                 return None, STALE_ANSWER
             self.answered += 1
-        keep_tick_answer(result, data)
         return result, ""
 
 
-#: FRAME_MESH_V1 (THREAD-1b): поле результата тика - `(байты тика, объект view_bytes, из которых он разобран)`.
+# ---- TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): the frame's tick answers stay in Rust ---------------------------------------------------------
+
+#: Поле lean-результата, на который ответил пакет кадра: ответ тика, который держит Rust (`cftuv_native.TickAnswerV1`: байты TICK_BUFFERS_V1 и
+#: метка кадра - ширина и законы прогона). Вида байтами у такого результата нет: вид читает Rust на месте (`frame_mesh`, перекладка составного
+#: образца), питону - копия по требованию (`view_data`). Путь, который снимает либо заменяет вид (смена входа вида, сдвиг сертификатом), снимает
+#: и это поле (`ProductionDomainResultV1.with_changes`, `rebased_result`); пикл несёт вместо него байты вида.
 TICK_ANSWER_FIELD = "tick_answer"
+#: Версия хранимых ответов (`TICK_FRAME_SCHEMA` модуля `cftuv_native`), под которую написан шим; иное - пакет отвечает байтами, как прежде.
+TICK_FRAME_SCHEMA = 1
+#: Счётчик кадра: ответы тика, оставленные в Rust (по одному на отвеченный домен пакета с кадром).
+COUNTER_KEPT = "TICK_FRAME_KEPT_ANSWERS"
+_FRAME_IDS = itertools.count(1)
 
 
-def keep_tick_answer(result, data) -> None:
-    """Кладёт сырые байты тика рядом с результатом: сборка кадра (`frame_mesh`) читает вид из них в Rust, а не из разобранных питоном байтов вида.
-    Байты держатся вместе с ТЕМ объектом `view_bytes`, из которого разобран результат: путь, который вид заменил или снял (сдвиг сертификатом,
-    переразметка, смена входа вида), рвёт тождество, и кадр берёт байты вида (`tick_entry`) - тик не подменяет чужой вид."""
+def thin_result(answer, patch_id: int, domain_id: str):
+    """Lean-результат домена из хранимого ответа тика БЕЗ разбора байтов питоном: поля читает Rust одним вызовом (`answer.fields()`), наклоны
+    сертификата приходят байтами float64 и кладутся в `array("d")` копией памяти; вид остаётся в ответе (`TICK_ANSWER_FIELD`).
+    Те же значения полей, что `decode_tick_buffers` даёт из тех же байтов (`tests/test_native_tick_answers_kept.py`). Байты, которые не
+    читаются, - `ValueError` с причиной (как `TickBuffersUnsupported`)."""
 
-    view = result.__dict__.get("view_bytes")
-    if view is not None and isinstance(data, (bytes, bytearray)):
-        result.__dict__[TICK_ANSWER_FIELD] = (data, view)
+    from fractions import Fraction
+
+    from cftuv_envelope.materialize.interval import AlphaIntervalV1
+    from cftuv_envelope.materialize.parametric import ParametricCertificateV1
+
+    from .envelope_production_result import ProductionDomainResultV1
+
+    texts, normal, source_normal, counters, diagnostics, interval, certificate = answer.fields()
+    outcome, detail, step_path, clip_memo, chart_orientation, offset_normal_law, offset_normals_digest, topology_law, structure_digest, uv_policy_id = texts
+    if interval is not None:
+        interval = AlphaIntervalV1(*interval)
+    if certificate is not None:
+        law, numerator, denominator, scale, markers, note, vertices, loops, positions, uvs, numbers, approximate, rate, memo, limits, floors = certificate
+        certificate = ParametricCertificateV1(
+            law, Fraction(int(numerator), int(denominator)), int(scale), markers, note, vertices, loops, _reals(positions), _reals(uvs),
+            counters=numbers, approximate=approximate, approximate_rate=rate, memo=memo, vertex_limit_widths=_reals(limits),
+            vertex_floor_widths=_reals(floors),
+        )
+    result = ProductionDomainResultV1(
+        patch_id=int(patch_id), domain_id=str(domain_id), outcome=outcome, batch=None, detail=detail, counters=counters, normal=normal,
+        diagnostics=diagnostics, source_normal=source_normal, chart_orientation=chart_orientation, offset_normal_law=offset_normal_law,
+        offset_normals_digest=offset_normals_digest, decal_topology_law=topology_law, clip_memo=clip_memo, alpha_interval=interval,
+        structure_digest=structure_digest, step_path=step_path, parametric=certificate, uv_policy_id=uv_policy_id,
+    )
+    if outcome != "MATERIALIZED":
+        return result
+    state = dict(result.__dict__)
+    for name in ("batch", "vertex_normals", "content_digest", "view"):
+        state.pop(name, None)
+    state[TICK_ANSWER_FIELD] = answer
+    state["lean"] = True
+    copy = object.__new__(ProductionDomainResultV1)
+    copy.__dict__.update(state)
+    return copy
+
+
+def _reals(data: bytes) -> array:
+    """float64 байтами - `array("d")`, тот же тип, что даёт разбор питона (`envelope_tick_buffers`): копия памяти, без чисел в питоне."""
+
+    values = array("d")
+    values.frombytes(data)
+    return values
+
+
+def _kept(entry) -> bool:
+    return entry is not None and not isinstance(entry, _WIRES)
+
+
+def view_entry(result):
+    """Вид домена для сборки в Rust: байты вида (VIEW_BYTES_V1) либо хранимый ответ тика (вид в нём читает Rust); `None` - вида нет."""
+
+    state = result.__dict__
+    data = state.get("view_bytes")
+    return data if data is not None else state.get(TICK_ANSWER_FIELD)
+
+
+def view_data(result):
+    """Байты вида для путей питона: свои либо КОПИЯ вида хранимого ответа тика; `None` - вида нет."""
+
+    entry = view_entry(result)
+    return entry.view_bytes() if _kept(entry) else entry
 
 
 def tick_entry(result):
-    """Байты тика результата, пока его вид - тот, что из них разобран; иначе `None`."""
+    """Хранимый ответ тика результата (вид в нём - вид результата), иначе `None`."""
 
-    kept = result.__dict__.get(TICK_ANSWER_FIELD)
-    return kept[0] if kept is not None and kept[1] is result.__dict__.get("view_bytes") else None
+    entry = view_entry(result)
+    return entry if _kept(entry) else None
+
+
+def _frame_of(module, run):
+    """Кадр ответов пакета (TICK_ANSWERS_KEPT_V1): метка - номер кадра, ширина и законы прогона; `None` - расширение отвечает байтами."""
+
+    if getattr(module, "TICK_FRAME_SCHEMA", 0) != TICK_FRAME_SCHEMA or getattr(module, "TickFrameV1", None) is None:
+        return None
+    return module.TickFrameV1(next(_FRAME_IDS), run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "")
 
 
 def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
@@ -526,11 +613,15 @@ def _tick_batch(run, batch) -> None:
         _count(profile, COUNTER_BATCH_DOMAINS, len(batch))
         if profile is not None:
             profile.set_counter(COUNTER_BATCH_THREADS, threads)
-        answers = _batch_answers(module, run, batch, threads)
+        frame = _frame_of(module, run)  # TICK_ANSWERS_KEPT_V1: the answers of this dispatch stay in Rust under its tag
+        answers = _batch_answers(module, run, batch, threads, frame)
         if answers is None:
             _count(profile, COUNTER_BATCH_RAISED)
             _single_ticks(run, batch)
             return
+        kept_answers = 0 if frame is None else sum(1 for row in answers if row[1] is not None)
+        if kept_answers:
+            _count(profile, COUNTER_KEPT, kept_answers)
         for (item, side, entry), (opened, data, reason, kept) in zip(batch, answers):
             if opened is not None:
                 side.adopt(opened)
@@ -547,19 +638,21 @@ def _tick_batch(run, batch) -> None:
 _WIRES = (bytes, bytearray, memoryview)
 
 
-def _answer_of(row) -> tuple:
-    """Одна строка ответа пакета: `(открытая ручка|None, байты|None, причина, запомненный отказ)`; иное - ошибка вызова целиком (N4)."""
+def _answer_of(row, kept_type=None) -> tuple:
+    """Одна строка ответа пакета: `(открытая ручка|None, байты|хранимый ответ (`kept_type`, кадр TICK_ANSWERS_KEPT_V1)|None, причина,
+    запомненный отказ)`; иное - ошибка вызова целиком (N4)."""
 
     opened, data, reason, kept = row
-    if not (isinstance(reason, str) and isinstance(kept, str) and (data is None or isinstance(data, _WIRES))):
+    answer = data is None or (isinstance(data, kept_type) if kept_type is not None else isinstance(data, _WIRES))
+    if not (isinstance(reason, str) and isinstance(kept, str) and answer):
         raise TypeError("TICK_BATCH_ANSWER_MALFORMED")
     return opened, data, reason, kept
 
 
-def _batch_answers(module, run, batch, threads):
+def _batch_answers(module, run, batch, threads, frame=None):
     """Ответы одного вызова пакета в порядке `batch`, разобранные; `None` - вызов упал целиком (пул не поднялся, паника вне записей, не то число
     ответов, ответ, который не разбирается - N4): это не отказ ни одного домена (M1). Флаг отмены пакета связан с заказом остановки прогона на
-    время вызова (M2)."""
+    время вызова (M2). С кадром (`frame`, TICK_ANSWERS_KEPT_V1) ответ - хранимый `TickAnswerV1`, а не байты."""
 
     token = _linked_token(module, run)
     try:
@@ -568,8 +661,10 @@ def _batch_answers(module, run, batch, threads):
             [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "",
             threads=threads,
             cancel=token,
+            **({} if frame is None else {"frame": frame}),
         )
-        rows = [_answer_of(row) for row in answers]
+        kept_type = None if frame is None else module.TickAnswerV1
+        rows = [_answer_of(row, kept_type) for row in answers]
         return rows if len(rows) == len(batch) else None
     except _PROPAGATED:
         raise
@@ -659,11 +754,12 @@ __all__ = (
     "TICK_BATCH_SCHEMA",
     "TICK_DOMAIN_ENV",
     "TICK_DOMAIN_SCHEMA",
+    "TICK_FRAME_SCHEMA",
+    "COUNTER_KEPT",
     "TICK_THREADS_ENV",
     "UNREADABLE",
     "counter_of",
     "frame_settled",
-    "keep_tick_answer",
     "lift_law",
     "parent_tick",
     "physical_cores",
@@ -676,4 +772,7 @@ __all__ = (
     "tick_side",
     "tick_threads",
     "ticked",
+    "thin_result",
+    "view_data",
+    "view_entry",
 )

@@ -6,8 +6,8 @@
 //! fraction with a positive denominator, a tail). Nothing is copied: texts are `&str`, the slopes stay binary64 bytes (`Reals`), the view is the
 //! VIEW_BYTES_V1 slice itself. The round trip in `tick_answer_tests.rs` pins this reader to the writer; a format change there breaks it by name.
 //!
-//! Today the frame entry reads the view and the outcome; the other fields are read back by the tests only (the frame's sample rows read them in
-//! THREAD-1b-2), hence `dead_code` is allowed here.
+//! The frame entry reads the view; a kept answer (`tick_frame::TickAnswerV1::fields`, TICK_ANSWERS_KEPT_V1) reads every field for the host's
+//! lean result. `Reals::values`/`len` are read back by the tests only, hence `dead_code` is allowed here.
 #![allow(dead_code)]
 
 use crate::mesh_assembly::Decline;

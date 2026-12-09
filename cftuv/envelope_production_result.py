@@ -183,6 +183,8 @@ class ColdProductionInputV1:
 _LAZY_FIELDS = frozenset({"batch", "vertex_normals", "content_digest"})
 #: Поля, от которых зависит вид домена (`view`): их смена делает присланный вид чужим.
 _VIEW_INPUT_FIELDS = frozenset({"patch_id", "normal", "source_normal"})
+#: Присланный вид: байты либо ответ тика, вид в котором - вид результата (TICK_ANSWERS_KEPT_V1, `envelope_tick_domain.TICK_ANSWER_FIELD`).
+_SENT_VIEW = ("view_bytes", "tick_answer")
 PICKLE_PROTOCOL = 5
 #: Пикл батча сжимается zlib (уровень 1): он повторяет одни и те же строки ключей, и на `building` 2.35 МБ идут как 0.53 МБ за 17 мс на все
 #: домены (разжатие - 5 мс). Это байты трубы и память кэшей результатов, а не секунды критического пути.
@@ -329,6 +331,8 @@ class ProductionDomainResultV1:
             # Развёрнутое лежит и в `heavy`: дважды его не пикляют (отложенность переживает пересылку).
             state.pop("batch", None)
             state.pop("vertex_normals", None)
+        if (kept := state.pop("tick_answer", None)) is not None and state.get("view_bytes") is None:  # TICK_ANSWERS_KEPT_V1: ответ живёт в Rust процесса
+            state["view_bytes"] = kept.view_bytes()  # пикл несёт байты его вида
         if state.get("view_bytes") is not None:
             state.pop("view", None)  # VIEW_BYTES_V1: разобранный вид - производное байтов, пикл несёт байты
         return state
@@ -367,8 +371,8 @@ class ProductionDomainResultV1:
         state = dict(self.__dict__)
         state.update(changes)
         if _VIEW_INPUT_FIELDS & changes.keys():
-            state.pop("view", None)
-            state.pop("view_bytes", None)
+            for name in ("view", *_SENT_VIEW):
+                state.pop(name, None)
         copy = object.__new__(type(self))
         copy.__dict__.update(state)
         return copy
@@ -421,10 +425,8 @@ def rebased_result(result: ProductionDomainResultV1, *, view, certificate) -> Pr
     """
 
     state = dict(result.__dict__)
-    for name in _LAZY_FIELDS:
+    for name in (*_LAZY_FIELDS, "heavy", *_SENT_VIEW):  # присланный вид (байты, ответ тика) - вид ПРЕЖНЕЙ ширины: у копии разобранный вид новой
         state.pop(name, None)
-    state.pop("heavy", None)
-    state.pop("view_bytes", None)  # байты - вид ПРЕЖНЕЙ ширины: у копии разобранный вид новой
     frozen_at = float(getattr(result, "normals_alpha", 0.0) or result.parametric.alpha)
     state.update(view=view, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", station_memo="", step_path="REBASED", normals_alpha=frozen_at)
     copy = object.__new__(type(result))

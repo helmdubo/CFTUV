@@ -1139,7 +1139,7 @@ pub fn mesh_reports<'py>(
 const VIEW_MAGIC: &[u8; 4] = b"CFVB";
 const VIEW_VERSION: u16 = 1;
 const VIEW_FAILED: u16 = 1;
-const VIEW_HEADER_BYTES: usize = 4 + 2 + 2 + 8 + 14 * 4 + 20;
+pub(crate) const VIEW_HEADER_BYTES: usize = 4 + 2 + 2 + 8 + 14 * 4 + 20;
 
 /// One parsed VIEW_BYTES_V1: the arrays `decode_view` builds its tuples from, with the texts borrowed from the bytes.
 pub struct ParsedView<'a> {

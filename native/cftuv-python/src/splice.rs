@@ -14,6 +14,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
+use crate::frame_mesh::{view_of, Entry};
 use crate::mesh_assembly::{bytes_of, cross_seams, declined, exact_float, floats, items, parse_view, weld, weld_domains, Decline, Law, ParsedView, Uv};
 
 /// The slopes of one served domain's certificate: `position_slopes`, `loop_slopes` (float64 little-endian) and the width they were taken at.
@@ -61,11 +62,17 @@ fn rebase(view: &mut ParsedView<'_>, rebase: &Rebase<'_>, alpha: f64) -> Result<
     Ok(())
 }
 
-/// The bytes of the views and their rebases: `None` - the view as it is, `(position slopes, loop slopes, certificate alpha)` - moved to the tick.
-fn read_group<'py>(views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> Result<(Vec<Bound<'py, PyBytes>>, Vec<Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, f64)>>, f64), Decline> {
+/// The views and their rebases: `None` - the view as it is, `(position slopes, loop slopes, certificate alpha)` - moved to the tick. A view is
+/// VIEW_BYTES_V1 or a kept tick answer (TICK_ANSWERS_KEPT_V1, its view read in place), whose width must be the one the view is taken at: the
+/// certificate's for a moved view, the tick's for one as it is (a stale answer is a named decline, never spliced).
+#[allow(clippy::type_complexity)]
+fn read_group<'py>(views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha: &Bound<'py, PyAny>) -> Result<(Vec<Entry<'py>>, Vec<Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, f64)>>, f64), Decline> {
     let data = items(views, "views")?
         .into_iter()
-        .map(|item| item.cast_into::<PyBytes>().map_err(|_| "a view is not bytes (it travels as an object)".to_string()))
+        .map(|item| match item.cast::<PyBytes>() {
+            Ok(bytes) => Ok(Entry::Bytes(bytes.clone())),
+            Err(_) => Entry::read(item).map_err(|_| "a view is neither bytes nor a kept tick answer (it travels as an object)".to_string()),
+        })
         .collect::<Result<Vec<_>, Decline>>()?;
     let mut moves = Vec::with_capacity(data.len());
     for item in items(rebases, "rebases")? {
@@ -87,14 +94,22 @@ fn read_group<'py>(views: &Bound<'py, PyAny>, rebases: &Bound<'py, PyAny>, alpha
     if alpha <= 0.0 {
         return Err("the alpha of the tick is not positive".to_string());
     }
+    for (entry, step) in data.iter().zip(&moves) {
+        if let Some(kept) = entry.kept() {
+            let width = step.as_ref().map_or(alpha, |(_, _, at)| *at);
+            if kept.tag.alpha()?.to_bits() != width.to_bits() {
+                return Err(format!("TICK_ANSWER_STALE: a tick answer of the width {:?} where the view is taken at {width:?}", kept.tag.alpha_text));
+            }
+        }
+    }
     Ok((data, moves, alpha))
 }
 
-/// The parsed views of the group at the width of the tick.
+/// The parsed views of the group at the width of the tick (a tick answer's view read in place).
 fn moved_views<'a>(slices: &[&'a [u8]], moves: &[Option<(&'a [u8], &'a [u8], f64)>], alpha: f64) -> Result<Vec<ParsedView<'a>>, Decline> {
     let mut parsed = Vec::with_capacity(slices.len());
     for (bytes, step) in slices.iter().zip(moves) {
-        let mut view = parse_view(bytes)?;
+        let mut view = parse_view(view_of(bytes)?)?;
         if let Some((positions, loops, at)) = step {
             rebase(&mut view, &Rebase { positions, loops, alpha: *at }, alpha)?;
         }
@@ -103,9 +118,10 @@ fn moved_views<'a>(slices: &[&'a [u8]], moves: &[Option<(&'a [u8], &'a [u8], f64
     Ok(parsed)
 }
 
-fn borrowed<'a>(data: &'a [Bound<'_, PyBytes>], moves: &'a [Option<(Bound<'_, PyBytes>, Bound<'_, PyBytes>, f64)>]) -> (Vec<&'a [u8]>, Vec<Option<(&'a [u8], &'a [u8], f64)>>) {
+#[allow(clippy::type_complexity)]
+fn borrowed<'a>(data: &'a [Entry<'_>], moves: &'a [Option<(Bound<'_, PyBytes>, Bound<'_, PyBytes>, f64)>]) -> (Vec<&'a [u8]>, Vec<Option<(&'a [u8], &'a [u8], f64)>>) {
     (
-        data.iter().map(|item| item.as_bytes()).collect(),
+        data.iter().map(Entry::bytes).collect(),
         moves.iter().map(|step| step.as_ref().map(|(positions, loops, at)| (positions.as_bytes(), loops.as_bytes(), *at))).collect(),
     )
 }

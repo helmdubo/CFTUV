@@ -1,19 +1,18 @@
 """FRAME_MESH_V1 (THREAD-1b, slice 1b-1): the mesh arrays of a lean drag frame in one Rust call from the answers of its domains as they arrived.
 
 What is executable here:
-* the entry answers the very tuple of `mesh_assemble` over the same views, whether a domain comes as its VIEW_BYTES_V1 or as the TICK_BUFFERS_V1 of a
-  tick answer (Rust reads the view inside the tick bytes; Python never decodes them for the mesh);
-* under `CFTUV_TICK_DOMAIN=1` the host assembles the frame by `frame_mesh` (named on the arrays), a domain the tick answered goes as its raw tick
-  bytes, the others as views; the six mesh arrays, the composition and the Blender buffers are the same bytes as `mesh_assemble`'s, switch on or off;
-* a result keeps its tick bytes only together with the view they were decoded into: a path that replaced or dropped the view (a rebase, a relabel,
-  a changed view input) breaks the identity and the frame takes the view, never a stale tick answer; the identity survives a pickle;
+* the entry answers the very tuple of `mesh_assemble` over the same views, whether a domain comes as its VIEW_BYTES_V1, as the TICK_BUFFERS_V1 of a
+  tick answer or as that answer kept in Rust (`TickAnswerV1`, TICK_ANSWERS_KEPT_V1): Rust reads the view inside the tick bytes, Python never
+  decodes them for the mesh;
+* under `CFTUV_TICK_DOMAIN=1` the host assembles the frame by `frame_mesh` (named on the arrays), a domain the tick answered goes as its kept
+  answer, the others as views; the six mesh arrays, the composition and the Blender buffers are the same bytes as `mesh_assemble`'s, switch on or off;
 * a tick answer that does not read, or a wheel without the entry, is a named fallback to `mesh_assemble` with the same arrays.
+(The thin results themselves - their fields, their identity with the view, a pickle - are `tests/test_native_tick_answers_kept.py`.)
 Synthetic fixtures only (`quad_row_bundle`).
 """
 
 from __future__ import annotations
 
-import pickle
 import sys
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from cftuv import envelope_production_mesh as mesh  # noqa: E402
 from cftuv import envelope_tick_domain as shim  # noqa: E402
 from cftuv.envelope_debug_session import EnvelopeDebugSessionController  # noqa: E402
 from cftuv.envelope_production_export import run_production  # noqa: E402
-from cftuv.envelope_tick_buffers import decode_tick_buffers, encode_tick_buffers  # noqa: E402
+from cftuv.envelope_tick_buffers import encode_tick_buffers  # noqa: E402
 from content_fixtures import with_revision  # noqa: E402
 from envelope_fixture_bundles import quad_row_bundle  # noqa: E402
 
@@ -41,8 +40,8 @@ GEOMETRY = ("positions", "faces", "uvs", "face_domain", "face_owner", "seam_edge
 
 def _native():
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "FRAME_MESH_SCHEMA", 0) != 1:
-        pytest.skip("requires the frame entry (FRAME_MESH_SCHEMA 1)")
+    if getattr(native, "FRAME_MESH_SCHEMA", 0) != 2 or getattr(native, "TICK_FRAME_SCHEMA", 0) != shim.TICK_FRAME_SCHEMA:
+        pytest.skip("requires the frame entry with kept tick answers (FRAME_MESH_SCHEMA 2, TICK_FRAME_SCHEMA 1)")
     return native
 
 
@@ -63,20 +62,19 @@ def lean_results():
     return results
 
 
-def _as_tick_answers(results) -> list:
-    """The same domains as the native tick would answer them: the TICK_BUFFERS_V1 of each lean result, decoded as the shim decodes them, the raw
-    bytes kept beside (`keep_tick_answer`)."""
+def _as_tick_answers(results, alpha_text: str = "0.2262") -> list:
+    """The same domains as the batch of a frame would answer them: the TICK_BUFFERS_V1 of each lean result kept in Rust under a frame of the run
+    (`TickAnswerV1`), the result thin (`thin_result`: no Python decode)."""
 
+    native = _native()
+    frame = native.TickFrameV1(1, alpha_text, "UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "SOURCE_FACES_CLIPPED_V1", "")
     answers = []
     for item in results:
         if not item.is_materialized:
             answers.append(item)
             continue
-        data = encode_tick_buffers(item)
-        decoded = decode_tick_buffers(data, item.patch_id, item.domain_id)
-        decoded.__dict__["uv_policy_id"] = item.uv_policy_id
-        shim.keep_tick_answer(decoded, data)
-        answers.append(decoded)
+        answer = native.TickAnswerV1(encode_tick_buffers(item), frame)
+        answers.append(shim.thin_result(answer, item.patch_id, item.domain_id))
     return answers
 
 
@@ -98,6 +96,10 @@ def test_the_entry_answers_mesh_assembles_tuple_from_views_and_from_tick_answers
         assert native.frame_mesh(ticks, ids, OFFSET, law, reports, True, True) == expected  # the view read inside the tick bytes
         mixed = [tick if number % 2 else view for number, (tick, view) in enumerate(zip(ticks, views))]
         assert native.frame_mesh(mixed, ids, OFFSET, law, reports, True, True) == expected
+        kept = [shim.tick_entry(item) for item in _as_tick_answers(pending)]  # the answers kept in Rust: read in place, no copy
+        assert native.frame_mesh(kept, ids, OFFSET, law, reports, True, True, "0.2262") == expected
+        mixed = [answer if number % 2 else view for number, (answer, view) in enumerate(zip(kept, ticks))]
+        assert native.frame_mesh(mixed, ids, OFFSET, law, reports, True, True, "0.2262") == expected
     refusal = [item for item in lean_results if not item.is_materialized]
     from cftuv.envelope_production_result import _refusal
 
@@ -108,7 +110,7 @@ def test_the_entry_answers_mesh_assembles_tuple_from_views_and_from_tick_answers
         native.frame_mesh([ticks[0] + b"\0", *views[1:]], ids, OFFSET, law, False, True, True)
 
 
-def test_under_the_switch_the_frame_is_assembled_from_tick_bytes_and_views_with_the_same_bytes(lean_results, monkeypatch):
+def test_under_the_switch_the_frame_is_assembled_from_kept_answers_and_views_with_the_same_bytes(lean_results, monkeypatch):
     _native()
     monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
     off = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
@@ -117,37 +119,13 @@ def test_under_the_switch_the_frame_is_assembled_from_tick_bytes_and_views_with_
     on = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
     assert (on.assembly, on.tick_entries) == (mesh.FRAME_MESH_OPERATION, 0)  # the reference's views: none came from the tick
     ticks = _as_tick_answers(lean_results)
-    ticked = mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False)
+    ticked = mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False, alpha_text="0.2262")
     materialized = sum(1 for item in lean_results if item.is_materialized)
     assert (ticked.assembly, ticked.tick_entries) == (mesh.FRAME_MESH_OPERATION, materialized)
     assert _geometry(on) == _geometry(off) == _geometry(ticked)
     reported = mesh.build_mesh_arrays(ticks, OFFSET, reports=True, digest=True)
     monkeypatch.delenv(shim.TICK_DOMAIN_ENV)
     assert reported.digest == mesh.build_mesh_arrays(lean_results, OFFSET, reports=True, digest=True).digest != ""
-
-
-def test_a_result_keeps_its_tick_bytes_only_with_the_view_they_were_decoded_into(lean_results):
-    item = next(item for item in lean_results if item.is_materialized)
-    data = encode_tick_buffers(item)
-    decoded = decode_tick_buffers(data, item.patch_id, item.domain_id)
-    assert shim.tick_entry(decoded) is None
-    shim.keep_tick_answer(decoded, data)
-    assert shim.tick_entry(decoded) is data
-    # a pickle keeps the identity (one object pickled once), so a result that crossed a pipe still answers its tick bytes
-    back = pickle.loads(pickle.dumps(decoded, protocol=5))
-    assert shim.tick_entry(back) == data and back.__dict__["view_bytes"] is back.__dict__[shim.TICK_ANSWER_FIELD][1]
-    # a changed view input drops the view: the tick bytes are not taken any more
-    moved = decoded.with_changes(patch_id=decoded.patch_id + 100)
-    assert "view_bytes" not in moved.__dict__ and shim.tick_entry(moved) is None
-    # a view replaced by another object (a relabel writes new bytes): the old tick answer is not the view any more
-    relabeled = decoded.with_changes(detail=decoded.detail)
-    relabeled.__dict__["view_bytes"] = bytes(bytearray(decoded.view_bytes))
-    assert shim.tick_entry(relabeled) is None
-    # a refusal or a non-bytes answer keeps nothing
-    refusal = next((other for other in lean_results if not other.is_materialized), None)
-    if refusal is not None:
-        shim.keep_tick_answer(refusal, encode_tick_buffers(refusal))
-        assert shim.TICK_ANSWER_FIELD not in refusal.__dict__
 
 
 def test_the_frame_entry_shares_the_assembly_and_reads_the_tick_format_it_does_not_own():
@@ -168,16 +146,19 @@ def test_the_frame_entry_shares_the_assembly_and_reads_the_tick_format_it_does_n
     assert not (ROOT / "native" / "cftuv-tick" / "src" / "tick_answer.rs").exists()
 
 
-def test_a_tick_answer_that_does_not_read_or_a_wheel_without_the_entry_is_a_named_fallback(lean_results, monkeypatch):
+def test_an_entry_the_frame_declines_or_a_wheel_without_the_entry_is_a_named_fallback(lean_results, monkeypatch):
+    """Bytes of a kept answer that do not read never reach the frame (`thin_result` read them at the settle: `UNREADABLE`); the frame declines
+    a kept answer of another run (TICK_ANSWERS_KEPT_V1) and an entry that does not read (the bytes case: the first test) by name."""
+
     _native()
     from cftuv import envelope_mesh_assembly
 
     monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
     expected = _geometry(mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False))
     ticks = _as_tick_answers(lean_results)
-    broken = next(item for item in ticks if shim.tick_entry(item) is not None)
-    data, view = broken.__dict__[shim.TICK_ANSWER_FIELD]
-    broken.__dict__[shim.TICK_ANSWER_FIELD] = (data + b"\0", view)
+    stale = next(item for item in ticks if shim.tick_entry(item) is not None)
+    answer = shim.tick_entry(stale)
+    stale.__dict__[shim.TICK_ANSWER_FIELD] = type(answer)(answer.data(), _native().TickFrameV1(0, "0.25", *answer.laws[1:]))
     monkeypatch.setattr(envelope_mesh_assembly, "FALLBACKS", {})
     arrays = mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False)
     assert (arrays.assembly, arrays.tick_entries) == (mesh.MESH_ASSEMBLE_OPERATION, 0) and _geometry(arrays) == expected
