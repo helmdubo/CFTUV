@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyString, PyTuple};
 
 use cftuv_core::codec::Value;
+use cftuv_core::num::UBig;
 use cftuv_core::rat::Rat;
 use cftuv_prepared as wire;
 
@@ -587,7 +588,7 @@ fn notes_row<'py>(py: Python<'py>, notes: &wire::SurfaceNotes) -> PyResult<Obj<'
     tuple(py, [string(py, &notes.head[0]), string(py, &notes.head[1]), tuple(py, after)?, opposition])
 }
 
-/// `envelope_prepared_wire.opposed_row` (MATERIALIZE schema 7, OPPOSITION_FACTS_ON_WIRE_V1): `((triangle, vertex, worst, floor | None), ...)`.
+/// `envelope_prepared_wire.opposed_row` (MATERIALIZE schema 8, OPPOSITION_FACTS_ON_WIRE_V1): `((triangle, vertex, worst, floor | None), ...)`.
 fn read_opposed(obj: &Obj<'_>) -> PyResult<Vec<wire::OpposedTriangle>> {
     items(obj)?
         .iter()
@@ -603,7 +604,7 @@ fn read_opposed(obj: &Obj<'_>) -> PyResult<Vec<wire::OpposedTriangle>> {
         .collect()
 }
 
-/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 7, SURFACE_LIFT_ON_WIRE_V1, SURFACE_NOTES_ON_WIRE_V1): `None`, `("LIFT", scale,
+/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 8, SURFACE_LIFT_ON_WIRE_V1, SURFACE_NOTES_ON_WIRE_V1): `None`, `("LIFT", scale,
 /// triangles, degenerate, snapped, residual, collapsed, notes)` with a triangle `(name, chart, corners, normals | None, face)` and the notes of
 /// `surface_notes`, `("REFUSED", outcome, detail)` or `("UNAVAILABLE", name)`.
 fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift>> {
@@ -653,7 +654,45 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
     }))
 }
 
-/// `(admission, stations, grid, chords, station_law, surface, opposed)`, the stations `(price, nested, table, spans)`
+/// `(factorizations, squarefree, supports, primes)` (`envelope_prepared_wire.stations_memory_row`, STATIONS_MEMORY_ON_WIRE_V1): the fields of
+/// `FactorizationMemoryDeltaV1`, integers as Python ints.
+fn read_stations_memory(obj: &Obj<'_>) -> PyResult<wire::StationsMemory> {
+    let [factorizations, squarefree, supports, primes] = fields(obj, "stations memory")?;
+    let natural = |item: &Obj<'_>| pyobj::ubig_from_int(item);
+    let naturals = |obj: &Obj<'_>| items(obj)?.iter().map(natural).collect::<PyResult<Vec<_>>>();
+    let factorizations = items(&factorizations)?
+        .iter()
+        .map(|row| {
+            let [key, pairs] = fields(row, "memory factorization")?;
+            let pairs = items(&pairs)?
+                .iter()
+                .map(|pair| {
+                    let [prime, power] = fields(pair, "memory factor")?;
+                    Ok((natural(&prime)?, power.extract::<u64>()?))
+                })
+                .collect::<PyResult<_>>()?;
+            Ok((natural(&key)?, pairs))
+        })
+        .collect::<PyResult<_>>()?;
+    let squarefree = items(&squarefree)?
+        .iter()
+        .map(|row| {
+            let [key, split] = fields(row, "memory squarefree split")?;
+            let [outside, inside] = fields(&split, "memory squarefree split")?;
+            Ok((natural(&key)?, (natural(&outside)?, natural(&inside)?)))
+        })
+        .collect::<PyResult<_>>()?;
+    let supports = items(&supports)?
+        .iter()
+        .map(|row| {
+            let [key, primes] = fields(row, "memory support")?;
+            Ok((natural(&key)?, naturals(&primes)?))
+        })
+        .collect::<PyResult<_>>()?;
+    Ok(wire::StationsMemory { factorizations, squarefree, supports, primes: naturals(&primes)? })
+}
+
+/// `(admission, stations, grid, chords, station_law, surface, opposed)`, the stations `(price, nested, table, spans, memory)`
 /// (`envelope_prepared_wire.materialize_row`): every section carries its table (MATERIALIZE schema 2 on), so `None` is refused by name.
 fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFacts> {
     let [admission, stations, grid, chords, station_law, surface, opposed] = fields(obj, "materialize facts")?;
@@ -662,7 +701,7 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
     }
     let stations = {
         let row = &stations;
-        let [price, nested, table, spans] = fields(row, "stations")?;
+        let [price, nested, table, spans, memory] = fields(row, "stations")?;
         let price: Vec<u64> = items(&price)?.iter().map(|item| item.extract()).collect::<PyResult<_>>()?;
         let price: [u64; 6] = price.try_into().map_err(|_| refused("stations: six price articles"))?;
         let spans = items(&spans)?
@@ -679,7 +718,7 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
                 Ok((name(&region)?, by_span))
             })
             .collect::<PyResult<_>>()?;
-        wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans }
+        wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans, memory: read_stations_memory(&memory)? }
     };
     Ok(wire::MaterializeFacts {
         admission: read_admission(pool, &admission)?,
@@ -691,6 +730,7 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
         opposed: read_opposed(&opposed)?,
     })
 }
+
 /// The coverage program of a resident owner, with the support facts of `supports` when the owner itself was not bound from them.
 fn program(owner: &OwnedDomain, supports: Option<&OwnedSupports>) -> PyResult<wire::CoverageProgram> {
     let facts = &owner.facts;
@@ -1171,6 +1211,7 @@ fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeF
             strings(py, &stations.nested)?,
             station_table_row(py, pool, &stations.table)?,
             tuple(py, spans)?,
+            stations_memory_row(py, &stations.memory)?,
         ],
     )?;
     let step = match &facts.grid.window_step {
@@ -1193,6 +1234,28 @@ fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeF
         .collect::<PyResult<Vec<_>>>()?;
     let parts = [admission_row(py, pool, &facts.admission)?, stations, grid, chords, station_law_row(py, pool, &facts.station_law)?, surface, tuple(py, opposed)?];
     tuple(py, parts)
+}
+
+/// The row of `read_stations_memory` back (STATIONS_MEMORY_ON_WIRE_V1).
+fn stations_memory_row<'py>(py: Python<'py>, memory: &wire::StationsMemory) -> PyResult<Obj<'py>> {
+    let naturals = |values: &[UBig]| -> PyResult<Obj<'py>> { tuple(py, values.iter().map(|value| pyobj::int_of_ubig(py, value)).collect::<PyResult<Vec<_>>>()?) };
+    let factorizations = memory
+        .factorizations
+        .iter()
+        .map(|(key, pairs)| {
+            let pairs = pairs.iter().map(|(prime, power)| tuple(py, [pyobj::int_of_ubig(py, prime)?, uint(py, *power)])).collect::<PyResult<Vec<_>>>()?;
+            tuple(py, [pyobj::int_of_ubig(py, key)?, tuple(py, pairs)?])
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let squarefree = memory
+        .squarefree
+        .iter()
+        .map(|(key, (outside, inside))| {
+            tuple(py, [pyobj::int_of_ubig(py, key)?, tuple(py, [pyobj::int_of_ubig(py, outside)?, pyobj::int_of_ubig(py, inside)?])?])
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let supports = memory.supports.iter().map(|(key, primes)| tuple(py, [pyobj::int_of_ubig(py, key)?, naturals(primes)?])).collect::<PyResult<Vec<_>>>()?;
+    tuple(py, [tuple(py, factorizations)?, tuple(py, squarefree)?, tuple(py, supports)?, naturals(&memory.primes)?])
 }
 
 /// The row of `read_surface` back (SURFACE_LIFT_ON_WIRE_V1).

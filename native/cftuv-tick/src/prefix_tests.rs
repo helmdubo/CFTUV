@@ -143,6 +143,7 @@ fn facts(edges: Vec<StationEdge>) -> MaterializeFacts {
                 density_zero_miters: vec![],
             },
             spans: vec![],
+            memory: Default::default(),
         },
         grid: Grid::default(),
         chords: None,

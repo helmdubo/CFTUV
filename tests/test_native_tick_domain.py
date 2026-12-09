@@ -794,7 +794,7 @@ def _synthetic_lift():
 
 
 def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
-    """SURFACE_LIFT_ON_WIRE_V1 (MATERIALIZE schema 7), the writer alone (no extension): a frame lifted onto its source triangles writes
+    """SURFACE_LIFT_ON_WIRE_V1 (MATERIALIZE schema 8), the writer alone (no extension): a frame lifted onto its source triangles writes
     `surface_lift_of` field by field with the opposition judge's facts (OPPOSITION_FACTS_ON_WIRE_V1), at the largest offset not above the
     reference where every bounded opposition is tolerated; the lift's own refusal is `("REFUSED", outcome, detail)` and any other failure, or a
     reference that disagrees with the facts, `("UNAVAILABLE", name)` without facts - the wire is written either way; a frame on its exact plane
@@ -1043,21 +1043,66 @@ def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
 
 
 def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():
-    """The station table and its price written before any materialization (counted by the writer on a cold memory) equal the priced memo
-    entry the first materialization records: the tick charges the price the reference would replay."""
+    """The station table, its price and what its count left in the canonicalization memory, written before any materialization (counted by the
+    writer on a cold memory), equal the priced memo entry the first materialization records: the tick charges the price and replays the
+    memory the reference would (STATIONS_MEMORY_ON_WIRE_V1)."""
 
     _native()
-    from cftuv.envelope_prepared_wire import _stations_counted, _station_rows, materialize_row
+    from cftuv.envelope_prepared_wire import _stations_counted, _station_rows, materialize_row, stations_memory_row
     from cftuv.envelope_production_task import produce_domain
+    from cftuv_envelope.materialize.memo import memo_of
 
     prepared = _prepared()
     counted = materialize_row(prepared)
-    table, spans, spent = _stations_counted(prepared)
+    table, spans, spent, memory = _stations_counted(prepared)
     assert sum(spent) > 0 and counted[1][0] == spent and counted[1][1] == ()
+    assert counted[1][4] == stations_memory_row(memory) and memory.primes  # the count proves primes the later stages strip by division
     assert produce_domain(0, prepared.compilation.plan_key.patch_domain_id.value, prepared, "0.25", backend="NATIVE").outcome == "MATERIALIZED"
+    entry = memo_of(prepared).fetch(("stations",))
+    assert entry is not None and stations_memory_row(entry[2]) == counted[1][4]
     remembered = materialize_row(prepared)  # now the memo's entry
     assert remembered == counted
     assert _station_rows(table) == counted[1][2]
+
+
+def test_the_station_tables_memory_travels_on_the_wire():
+    """STATIONS_MEMORY_ON_WIRE_V1 (MATERIALIZE schema 7): the memory row comes back from the wire as written (integers past 64 bits, every
+    table in its order), and an entry the count could not have written is the encoder's named refusal."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, prepared_rows
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    rows = prepared_rows(prepared)
+
+    def round_trip(memory):
+        stations = rows[7][1][:4] + (memory,)
+        written = rows[:7] + (rows[7][:1] + (stations,) + rows[7][2:],)
+        wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
+        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][1][4]
+
+    assert round_trip(rows[7][1][4]) == rows[7][1][4]
+    small, large = 35184372088891, 2**61 - 1
+    memory = (
+        ((small * large * 12, ((2, 2), (3, 1), (small, 1), (large, 1))), (10, ((2, 1), (5, 1)))),
+        ((small * large * 12, (2, small * large * 3)),),
+        ((small * large * 3, (3, small, large)),),
+        (2, 3, 5, small, large),
+    )
+    assert round_trip(memory) == memory and round_trip(((), (), (), ())) == ((), (), (), ())
+    for bad, named in (
+        ((((10, ((2, 1), (7, 1))),), (), (), ()), "the memory's factorization of 10 does not multiply back to it"),
+        (((), ((12, (1, 6)),), (), ()), "the memory's squarefree split of 12 does not multiply back to it"),
+        (((), (), ((30, (2, 3)),), ()), "the memory's support of 30 is not the set of its prime divisors"),
+        (((), (), (), (5, 3)), "the memory's proven primes are not primes ascending"),
+    ):
+        with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
+            round_trip(bad)
+    with pytest.raises(TypeError, match="a negative number where a radicand or a denominator is expected"):
+        round_trip(((), (), (), (-3,)))
 
 
 def test_a_reach_limited_band_chart_writes_no_wire():

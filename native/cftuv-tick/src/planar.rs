@@ -5,14 +5,15 @@
 //! ([`crate::shaped::tail`] on the tick's own tables, [`ResidentEdge`]), the counters of `_counters` in the reference's order, the alpha interval
 //! ([`crate::interval`]) and the answer ([`crate::materialized::answer`]).
 //!
-//! Every exact stage runs on a cold canonicalization memory of its own (the reference resets the memory before the materialization) and on the
-//! tick's budget, the coverage's continued (RUST_DOMAIN_WORK_BUDGET_V1). Every refusal of a core is a decline by name: the reference answers that
+//! Every exact stage runs on a canonicalization memory of its own, cold but for what the station table's count left in it (the reference
+//! resets the memory before the materialization and its priced hit of the table replays those entries, STATIONS_MEMORY_REPLAYED_V1), and on
+//! the tick's budget, the coverage's continued (RUST_DOMAIN_WORK_BUDGET_V1). Every refusal of a core is a decline by name: the reference answers that
 //! width.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cftuv_canon::budget::WorkBudget;
-use cftuv_canon::CanonMemory;
+use cftuv_canon::{CanonMemory, MemoryDelta};
 use cftuv_core::codec::Value;
 use cftuv_core::exact::ExactCtx;
 use cftuv_core::num::IBig;
@@ -206,7 +207,7 @@ pub fn planar_answer(
 ) -> Result<DomainTickBuffers, Decline> {
     let chart_cw = chart_cw(wire);
     check_source_normal(wire)?;
-    let mut exact = Exact::default();
+    let mut exact = Exact::after_stations(&facts.stations.memory);
 
     // the prefix and the source lift on the tick's budget
     let (prefix, positions, sourced) = {
@@ -253,8 +254,7 @@ pub(crate) fn host_positions(wire: &PreparedDomainV1) -> HashMap<&str, Option<[f
     wire.snapshot.vertices.iter().map(|(id, position)| (id.as_str(), *position)).collect()
 }
 
-/// The exact state of one materialization: a cold canonicalization memory (the reference resets it before the materialization), its sign
-/// counts and products.
+/// The exact state of one materialization: the canonicalization memory, its sign counts and products.
 #[derive(Default)]
 pub(crate) struct Exact {
     memory: CanonMemory,
@@ -263,6 +263,21 @@ pub(crate) struct Exact {
 }
 
 impl Exact {
+    /// STATIONS_MEMORY_REPLAYED_V1: the memory as the reference's materialization meets the exact mesh - reset before the materialization,
+    /// then what the station table's count left in it, which the priced hit of the table replays (`memo.priced` ->
+    /// `replay_factorization_memory`) together with the price the tick has charged. A cold memory instead would run Pollard-Brent on a
+    /// radicand whose prime the table already proved: a different price, or a budget the reference does not exhaust.
+    pub(crate) fn after_stations(stations: &cftuv_prepared::StationsMemory) -> Exact {
+        let mut exact = Exact::default();
+        exact.memory.replay_delta(&MemoryDelta {
+            factorizations: stations.factorizations.clone(),
+            squarefree: stations.squarefree.clone(),
+            supports: stations.supports.clone(),
+            primes: stations.primes.clone(),
+        });
+        exact
+    }
+
     /// The exact context on `budget`.
     pub(crate) fn ctx<'c>(&'c mut self, budget: &'c mut WorkBudget) -> ExactCtx<'c> {
         ExactCtx { memory: &mut self.memory, budget, counts: &mut self.counts, products: &mut self.products }
@@ -512,4 +527,57 @@ pub(crate) fn finish(
         clip_memo: clip_memo.to_owned(),
     };
     answer(&domain, done)
+}
+
+#[cfg(test)]
+mod stations_memory_tests {
+    use cftuv_canon::budget::{Operation, WorkBudget};
+    use cftuv_canon::CanonError;
+    use cftuv_core::num::UBig;
+    use cftuv_prepared::StationsMemory;
+
+    use super::Exact;
+
+    /// STATIONS_MEMORY_REPLAYED_V1: a radicand that shares a prime with what the station table's count proved is factored by division after
+    /// the replay (the other factor only needs its primality proof), where a cold memory runs Pollard-Brent on the whole of it and, under a
+    /// cap the reference never reaches, runs out of budget - the decline the tick gave before the memory travelled with the price.
+    #[test]
+    fn the_station_memory_lets_the_exact_stages_strip_its_primes() {
+        let (small, large) = (UBig::from(35_184_372_088_891u64), (UBig::ONE << 61usize) - UBig::ONE);
+        let radicand = &small * &large;
+        let stations = StationsMemory { primes: vec![small.clone()], ..StationsMemory::default() };
+        let cap = 100_000;
+
+        let mut cold = Exact::default();
+        match cold.memory.squarefree_split_unsigned(&radicand, &mut WorkBudget::bounded(cap)) {
+            Err(CanonError::Exhausted(exhausted)) => assert_eq!(exhausted.operation, Operation::PollardRhoBrent),
+            other => panic!("a cold memory factors the whole radicand: {other:?}"),
+        }
+
+        let mut warm = Exact::after_stations(&stations);
+        let mut budget = WorkBudget::bounded(cap);
+        let split = warm.memory.squarefree_split_unsigned(&radicand, &mut budget).unwrap();
+        assert_eq!(budget.pollard_attempts, 0, "the large factor needs its primality proof only");
+        assert_eq!(split, (UBig::ONE, radicand.clone()));
+        assert_eq!(warm.memory.export_state().known_primes, vec![small, large]);
+    }
+
+    /// The replay is the reference's `replay_factorization_memory`: every table in its order, entries already present untouched.
+    #[test]
+    fn the_replay_writes_every_table_of_the_station_memory() {
+        let six = UBig::from(6u8);
+        let pairs = vec![(UBig::from(2u8), 1), (UBig::from(3u8), 1)];
+        let stations = StationsMemory {
+            factorizations: vec![(six.clone(), pairs.clone())],
+            squarefree: vec![(six.clone(), (UBig::ONE, six.clone()))],
+            supports: vec![(six.clone(), vec![UBig::from(2u8), UBig::from(3u8)])],
+            primes: vec![UBig::from(2u8), UBig::from(3u8)],
+        };
+        let state = Exact::after_stations(&stations).memory.export_state();
+        assert_eq!(state.factorization, vec![(six.clone(), pairs)]);
+        assert_eq!(state.squarefree, vec![(six.clone(), (UBig::ONE, six.clone()))]);
+        assert_eq!(state.support, vec![(six, vec![UBig::from(2u8), UBig::from(3u8)])]);
+        assert_eq!(state.known_primes, vec![UBig::from(2u8), UBig::from(3u8)]);
+        assert_eq!(Exact::after_stations(&StationsMemory::default()).memory.lengths(), (0, 0, 0, 0));
+    }
 }

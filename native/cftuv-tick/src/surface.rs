@@ -237,7 +237,7 @@ pub struct Cut<'a> {
 /// declines is the reference's to answer), then the refusal.
 pub fn refused_answer(wire: &PreparedDomainV1, facts: &MaterializeFacts, coverage: &DomainCoverage, mut budget: WorkBudget) -> Result<(), Decline> {
     check_source_normal(wire)?;
-    let mut exact = Exact::default();
+    let mut exact = Exact::after_stations(&facts.stations.memory);
     exact_prefix(&mut exact.ctx(&mut budget), wire, facts, coverage, chart_cw(wire), true)?;
     Ok(())
 }
@@ -257,7 +257,7 @@ pub fn surface_answer(
 ) -> Result<Surfaced, Decline> {
     let chart_cw = chart_cw(wire);
     check_source_normal(wire)?;
-    let mut exact = Exact::default();
+    let mut exact = Exact::after_stations(&facts.stations.memory);
     let plane = LiftPlane::new(lift.triangles.iter().map(lift_triangle).collect::<Result<_, _>>()?);
     let mut normals = NormalTable::default();
     let built = {

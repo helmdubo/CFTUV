@@ -693,6 +693,7 @@ fn materialize_sample() -> MaterializeFacts {
                 density_zero_miters: vec![],
             },
             spans: vec![(name("region"), vec![([0, 0, 1, 0], name("chain")), ([1, 0, 1, 1], name("chain"))])],
+            memory: memory_sample(),
         },
         grid: Grid { window_step: Some(rat(1, 1024)), snap_notes: vec![text("CFTUV_SNAP_SCALE: source scale 1024")] },
         chords: Some(ChordBinding {
@@ -766,6 +767,19 @@ fn surface_sample() -> SurfaceLift {
             opposition: Some(OppositionLine { at: 1, outcome: "SURFACE_OFFSET_OPPOSITION_TOLERATED".to_owned(), token: "domain".to_owned() }),
         },
     })
+}
+
+/// STATIONS_MEMORY_ON_WIRE_V1: a memory delta with every table, integers past 64 bits (the first prime past 2^45 and 2^61 - 1, whose product
+/// is a 107-bit radicand), a power above 1 and a factorization the LRU touched out of key order.
+fn memory_sample() -> StationsMemory {
+    let (p, q) = (UBig::from(35_184_372_088_891u64), (UBig::ONE << 61usize) - UBig::ONE);
+    let pq = &p * &q;
+    StationsMemory {
+        factorizations: vec![(&pq * 12u8, vec![(UBig::from(2u8), 2), (UBig::from(3u8), 1), (p.clone(), 1), (q.clone(), 1)]), (UBig::from(10u8), vec![(UBig::from(2u8), 1), (UBig::from(5u8), 1)])],
+        squarefree: vec![(&pq * 12u8, (UBig::from(2u8), &pq * 3u8)), (UBig::from(10u8), (UBig::ONE, UBig::from(10u8)))],
+        supports: vec![(&pq * 3u8, vec![UBig::from(3u8), p.clone(), q.clone()])],
+        primes: vec![UBig::from(2u8), UBig::from(3u8), UBig::from(5u8), p, q],
+    }
 }
 
 /// The sample wire with the MATERIALIZE section of `facts`, written past the encoder's own check (which refuses the same facts).
@@ -879,6 +893,21 @@ fn materialize_facts_are_validated_when_read() {
     stations(&|item| item.table.same_chain_joins[0][3] = "BENT".into(), "a same-chain join of the kind BENT");
     stations(&|item| item.nested = vec!["inner".into(), "inner".into()], "the nested priced value key");
     stations(&|item| item.nested = vec![String::new()], "without a name");
+    // schema 7: what the count left in the canonicalization memory (STATIONS_MEMORY_ON_WIRE_V1)
+    let memory = |change: &dyn Fn(&mut StationsMemory), expected: &str| stations(&|item| change(&mut item.memory), expected);
+    memory(&|item| item.factorizations[1].0 = UBig::from(11u8), "the memory's factorization of 11 does not multiply back to it");
+    memory(&|item| item.factorizations[1].1.swap(0, 1), "the memory's factorization primes are not primes ascending");
+    memory(&|item| item.factorizations[1].1[0].1 = 0, "the memory's factorization of 10 has the power 0");
+    memory(&|item| item.factorizations.push(item.factorizations[1].clone()), "the memory factorization key");
+    memory(&|item| item.factorizations.push((UBig::ONE, vec![])), "the memory's factorization key 1 is below 2");
+    memory(&|item| item.squarefree[1].1 .0 = UBig::from(2u8), "the memory's squarefree split of 10 does not multiply back to it");
+    memory(&|item| item.squarefree.push(item.squarefree[0].clone()), "the memory squarefree split key");
+    memory(&|item| drop(item.supports[0].1.remove(0)), "is not the set of its prime divisors");
+    memory(&|item| item.supports[0].1 = vec![], "is not the set of its prime divisors");
+    memory(&|item| item.supports[0].1.push(UBig::from(10u8).pow(20)), "is not the set of its prime divisors");
+    memory(&|item| item.supports[0].1.swap(1, 2), "the memory's support primes are not primes ascending");
+    memory(&|item| item.primes.swap(0, 1), "the memory's proven primes are not primes ascending");
+    memory(&|item| item.primes.insert(0, UBig::ONE), "the memory's proven primes are not primes ascending");
     // schema 3: the grid and the chord binding
     let grid = |change: &dyn Fn(&mut Grid), expected: &str| {
         let mut facts = materialize_sample();
@@ -926,7 +955,7 @@ fn materialize_facts_are_validated_when_read() {
     lift(&|item| item.residual = rat(-1, 2), "surface: the snap residual is negative");
     lift(&|item| item.notes.opposition.as_mut().unwrap().at = 2, "surface: the opposition line at 2 of 1 lines");
     lift(&|item| item.notes.opposition.as_mut().unwrap().outcome.clear(), "surface: the opposition line at 1 of 1 lines, or without its outcome");
-    // schema 7: the facts of the opposition judge (OPPOSITION_FACTS_ON_WIRE_V1)
+    // schema 8: the facts of the opposition judge (OPPOSITION_FACTS_ON_WIRE_V1)
     let opposed = |change: &dyn Fn(&mut MaterializeFacts), expected: &str| {
         let mut facts = materialize_sample();
         change(&mut facts);
@@ -968,24 +997,24 @@ fn materialize_facts_are_validated_when_read() {
     raw[at..at + 11].copy_from_slice(b"UNAVAILABLX");
     let why = malformed_in(&with_section(SectionTag::Materialize, &raw, false), SectionTag::Materialize);
     assert!(why.contains("surface: the kind UNAVAILABLX is not one of"), "{why}");
-    // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift, 5 without its notes, 6 with
-    // the oppositions tolerated at the reference offset instead of the judge's facts) are refused whole
-    for older in [2, 3, 4, 5, 6] {
+    // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift, 5 without its notes, 6 without
+    // the station table's memory, 7 with the oppositions tolerated at the reference offset instead of the judge's facts) are refused whole
+    for older in [2, 3, 4, 5, 6, 7] {
         let mut rows = crate::rows::RowWriter::default();
         rows.uint(older);
         let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-        assert!(why.contains(&format!("schema {older}, this reader knows 7")), "{why}");
+        assert!(why.contains(&format!("schema {older}, this reader knows 8")), "{why}");
     }
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 8, this reader knows 7"), "{why}");
+    assert!(why.contains("schema 9, this reader knows 8"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 7"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 8"), "{why}");
 }
 
 /// SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row round-trips bit for bit (a negative zero and a subnormal normal included), and a

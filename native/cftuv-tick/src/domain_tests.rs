@@ -135,6 +135,7 @@ fn planar_facts() -> MaterializeFacts {
                 density_zero_miters: vec![],
             },
             spans: vec![],
+            memory: Default::default(),
         },
         grid: Grid::default(),
         chords: None,
