@@ -2,7 +2,8 @@
 
 Каждый домен корпуса готовится один раз (как держит подготовку воркер), затем считается lean-тиком (`produce_domain(lean=True)`) на ширинах подряд:
 холодная ширина задачи, x1.005, x1.01, x0.99 и три ширины из зерна домена. Порядок один и тот же, поэтому память шага у прогона та же: вторая ширина
-проверяет состояние памяти шага, а не только холодный счёт.
+проверяет состояние памяти шага, а не только холодный счёт. Затем история перетаскивания (TICK_GATE_DRAG_HISTORY_V1, `drag_widths`, `fresh_widths`;
+без неё - `--no-drag`): повтор ширины, вытеснение сертификата и возврат, а на свежей памяти - приход фронта трижды и обычная ширина.
 
 ЧТО СВЕРЯЕТСЯ (проекция продукта, схема `tick-gate.v2`). На ширину: имя исхода; кто ответил (`REFERENCE`, `NATIVE` или `DECLINED:<причина>` - отказ тика
 по имени, домен считал эталон); вид домена (VIEW_BYTES_V1: формат точно, содержимое - SEMANTIC_DECAL_EQUIVALENCE_V1 плюс нормали смещения на общих
@@ -24,7 +25,7 @@ MATERIALIZED, сторона-натив, у которой тик отказал
 эталону (`TICK_TRANSITIONS_AT_WIDTH`, по причине) печатаются отдельно. Меньше двух путей - код 2. `--decal-offset` - смещение декали прогона
 (десятичное либо `p/q`, текстом хоста `decal_offset_text`), одно на эталон и тик; в записи - поле `offset`.
 
-    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K] [--decal-offset 1/200]
+    python tools/native_tick_gate.py run <tasks.xz> --out ref.jsonl [--mode reference|native] [--limit N] [--start K] [--decal-offset 1/200] [--no-drag]
     python tools/native_tick_gate.py compare ref.jsonl other.jsonl [--cross-wheel] [--allow-resource] [--narrower-named DECISION]
 """
 
@@ -79,14 +80,61 @@ def seeded_factors(domain_id: str) -> tuple[str, ...]:
     return tuple(str(Decimal(600 + int.from_bytes(digest[2 * i:2 * i + 2], "big") % 801) / Decimal(1000)) for i in range(SEEDED_WIDTHS))
 
 
-def widths_of(alpha_text: str, domain_id: str) -> list[tuple[str, str]]:
-    """`(метка, ширина)` прогона домена: холодная, тики и зерно; ширина - десятичная строка (как у задачи)."""
+def widths_of(alpha_text: str, domain_id: str, drag: bool = False) -> list[tuple[str, str]]:
+    """`(метка, ширина)` прогона домена: холодная, тики и зерно; ширина - десятичная строка (как у задачи). `drag` - и история перетаскивания
+    (`drag_widths`) после них."""
 
     base = Decimal(alpha_text)
     found = [("cold", alpha_text)]
     found += [(f"x{factor}", str(base * Decimal(factor))) for factor in TICK_FACTORS]
     found += [(f"s{factor}", str(base * Decimal(factor))) for factor in seeded_factors(domain_id)]
-    return found
+    return found + (drag_widths(alpha_text, found[-1][1]) if drag else [])
+
+
+#: TICK_GATE_DRAG_HISTORY_V1: история перетаскивания после ширин домена - та же ширина второй раз подряд, CERTIFICATE_LIMIT + 1 ширин в других
+#: интервалах (сертификат холодного интервала вытеснен из памяти шага) и возврат в холодный интервал (запись заново); затем на СВЕЖЕЙ памяти
+#: подготовки и свежей стороне тика (`FRESH`) три тика на приходе фронта (конец заверенного интервала холодной ширины: AT_EVENT, попытка записи
+#: без сертификата) и обычная ширина (попытки исчерпаны, сертификата нет: `FALLBACK:TEMPLATE_UNAVAILABLE`). Истории эталона и тика РАВНЫ, поэтому
+#: ширины сертификата (`certificate.widths`) сверяются байтами.
+DRAG_FAR_FACTORS = ("0.5", "0.7", "1.6", "2.2")
+DRAG_RETURN_FACTOR = "1.002"
+DRAG_ARRIVAL_TICKS = 3
+#: Метки ширин на свежей памяти: путь домена (`backend_path`) у них свой.
+FRESH = "fresh:"
+
+
+def drag_widths(alpha_text: str, last: str) -> list[tuple[str, str]]:
+    """Ширины истории перетаскивания на памяти прогона (TICK_GATE_DRAG_HISTORY_V1): повтор последней ширины, дальние ширины, возврат."""
+
+    base = Decimal(alpha_text)
+    found = [("d:again", last)]
+    found += [(f"d:far{factor}", str(base * Decimal(factor))) for factor in DRAG_FAR_FACTORS]
+    return found + [("d:return", str(base * Decimal(DRAG_RETURN_FACTOR)))]
+
+
+def arrival_of(result) -> str | None:
+    """Ширина на приходе фронта у результата холодной ширины: десятичная запись конца его заверенного интервала (верхнего, иначе нижнего выше
+    нуля), `None` - интервала нет или он не заверен."""
+
+    interval = getattr(result, "alpha_interval", None)
+    if interval is None or str(getattr(interval.status, "value", interval.status)) != "CERTIFIED":
+        return None
+    end = interval.high if interval.high is not None else (interval.low if interval.low > 0 else None)
+    return None if end is None else repr(float(end))
+
+
+def fresh_widths(arrival: str, alpha_text: str) -> list[tuple[str, str]]:
+    """Ширины на свежей памяти (TICK_GATE_DRAG_HISTORY_V1): `DRAG_ARRIVAL_TICKS` тиков на приходе фронта, затем холодная ширина."""
+
+    return [(f"{FRESH}arrive{index}", arrival) for index in range(1, DRAG_ARRIVAL_TICKS + 1)] + [(f"{FRESH}normal", alpha_text)]
+
+
+def history_segments(widths: list) -> list[list]:
+    """Ширины домена по историям: ширины прогона, затем ширины на свежей памяти (`FRESH`)."""
+
+    runs = [item for item in widths if not item["label"].startswith(FRESH)]
+    fresh = [item for item in widths if item["label"].startswith(FRESH)]
+    return [segment for segment in (runs, fresh) if segment]
 
 
 def _laws(task) -> dict:
@@ -297,10 +345,24 @@ def _tick_holder(prepared):
     return holder
 
 
-def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "") -> dict:
+def _fresh_memo(prepared) -> None:
+    """Память подготовки как у только что подготовленной (`clear_live_memos` одной подготовки): история шага с нуля у эталона; тику - свежая сторона."""
+
+    from cftuv_envelope.materialize.memo import memo_of
+
+    memo = memo_of(prepared)
+    if memo is not None:
+        memo.entries.clear()
+        memo.slots.clear()
+        memo.hits = memo.misses = 0
+        memo.parametric = None
+
+
+def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "", drag: bool = True) -> dict:
     """Подготовка домена и его тики на всех ширинах: `{"domain", "widths": [{метка, исход, ответил, вид, токен, интервал, сертификат} ...]}`.
 
-    `offset` - смещение декали прогона текстом хоста (`decal_offset_text`, `p/q`; пусто - опорное), одно на эталон и тик."""
+    `offset` - смещение декали прогона текстом хоста (`decal_offset_text`, `p/q`; пусто - опорное), одно на эталон и тик. `drag` - и история
+    перетаскивания (TICK_GATE_DRAG_HISTORY_V1): `drag_widths` на памяти прогона, затем `fresh_widths` на свежей."""
 
     from cftuv import envelope_production_task as task_module
 
@@ -314,9 +376,9 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
         return record
     holder = _tick_holder(prepared) if mode == "native" else None
     laws = _laws(task)
-    for index, (label, alpha) in enumerate(widths_of(task.alpha_text, task.domain_id)):
 
-        def reference(alpha=alpha):
+    def tick(index, label, alpha):
+        def reference():
             return task_module.produce_domain(
                 task.patch_id, task.domain_id, prepared, alpha, lean=True, backend="NATIVE", skeleton_backend=None, embedding_backend=None,
                 density_backend=None, decal_offset=offset, **laws,
@@ -337,6 +399,19 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
             raw = holder.raw if backend == NATIVE else None
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
         record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}", raw)})
+        return result
+
+    found = widths_of(task.alpha_text, task.domain_id, drag)
+    cold = None
+    for index, (label, alpha) in enumerate(found):
+        result = tick(index, label, alpha)
+        cold = result if index == 0 else cold
+    arrival = arrival_of(cold) if drag else None
+    if arrival is not None:
+        _fresh_memo(prepared)
+        holder = _tick_holder(prepared) if mode == "native" else None
+        for index, (label, alpha) in enumerate(fresh_widths(arrival, task.alpha_text), start=len(found)):
+            tick(index, label, alpha)
     return record
 
 
@@ -348,6 +423,7 @@ def run(argv) -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--decal-offset", default="", help="the decal offset in metres (decimal or p/q; empty: the reference offset)")
+    parser.add_argument("--no-drag", action="store_true", help="without the drag history (TICK_GATE_DRAG_HISTORY_V1)")
     args = parser.parse_args(argv)
     sys.path[:0] = [str(ROOT / "kernel" / "src"), str(ROOT)]
     from cftuv.envelope_content_key import decal_offset_text
@@ -378,7 +454,7 @@ def run(argv) -> int:
                 out.write(json.dumps(skipped) + "\n")
                 continue
             side: dict = {}
-            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side, offset)) + "\n")
+            out.write(json.dumps(run_domain(task, inputs, args.mode, wheel, number, side, offset, not args.no_drag)) + "\n")
             for name, data in side.items():
                 archive.writestr(name, data)
     print(json.dumps({"tasks": len(tasks), "mode": args.mode, "wheel": wheel, "offset": offset, "seconds": round(time.perf_counter() - started, 1)}))
@@ -617,12 +693,14 @@ def compare(argv) -> int:
                 found.extend(_tick_bytes_found(wa, wb, sides, f"{key[0]}/{index}/tick", verdicts))
             if found and not all(kind == "RESOURCE_POLICY" and args.allow_resource for kind, _ in found):
                 differing.append((*where, *found[0]))
-        path = [width["backend"] for width in b.get("widths", ())]
-        verdict = backend_path(path)
-        if verdict == FLIPPED:
-            flipped.append(key)
-        elif verdict == TRANSITION:
-            transitions[next(item for item in path if item.startswith(DECLINED + AT_WIDTH)).split(": ", 1)[0]] += 1
+        # TICK_GATE_DRAG_HISTORY_V1: the widths on a fresh memo are a history of their own (a fresh side of the tick)
+        for segment in history_segments(b.get("widths", [])):
+            path = [width["backend"] for width in segment]
+            verdict = backend_path(path)
+            if verdict == FLIPPED:
+                flipped.append(key)
+            elif verdict == TRANSITION:
+                transitions[next(item for item in path if item.startswith(DECLINED + AT_WIDTH)).split(": ", 1)[0]] += 1
     summary = {
         "domains": len(set(first) | set(second)), "widths": widths, "differing": len(differing), "verdicts": dict(sorted(verdicts.items())),
         "offset": identities[0][2],

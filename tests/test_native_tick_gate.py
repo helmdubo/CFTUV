@@ -12,6 +12,7 @@ import struct
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -261,6 +262,82 @@ def test_the_path_of_a_domain_across_widths():
     assert gate.backend_path([native, moved, moved]) == gate.backend_path([native, run, moved]) == gate.TRANSITION
     for path in ([sticky, native], [native, sticky], [native, moved, native], [moved, native]):
         assert gate.backend_path(path) == gate.FLIPPED, path
+
+
+def test_the_drag_history_revisits_widths_and_starts_a_fresh_history_on_an_arrival():
+    """TICK_GATE_DRAG_HISTORY_V1: after the widths of a domain the same width again, CERTIFICATE_LIMIT + 1 widths elsewhere and a return; on a
+    fresh memory three ticks on an arrival (the end of the cold width's certified interval) and the cold width. The fresh widths are a path of
+    their own (a fresh side of the tick)."""
+
+    from cftuv_envelope.materialize.step import CERTIFICATE_LIMIT, TEMPLATE_ATTEMPT_LIMIT
+
+    plain = gate.widths_of("0.25", "domain")
+    dragged = gate.widths_of("0.25", "domain", drag=True)
+    assert dragged[: len(plain)] == plain
+    extra = dragged[len(plain):]
+    assert extra[0] == ("d:again", plain[-1][1]) and extra[-1] == ("d:return", "0.25050")
+    assert len(gate.DRAG_FAR_FACTORS) == CERTIFICATE_LIMIT + 1 and gate.DRAG_ARRIVAL_TICKS == TEMPLATE_ATTEMPT_LIMIT
+    assert [width for _, width in extra[1:-1]] == ["0.125", "0.175", "0.400", "0.550"]
+    interval = SimpleNamespace(status="CERTIFIED", low=0.2, high=0.30000000000000004)
+    assert gate.arrival_of(SimpleNamespace(alpha_interval=interval)) == "0.30000000000000004"
+    assert gate.arrival_of(SimpleNamespace(alpha_interval=SimpleNamespace(status="CERTIFIED", low=0.2, high=None))) == "0.2"
+    assert gate.arrival_of(SimpleNamespace(alpha_interval=SimpleNamespace(status="AT_EVENT", low=0.2, high=0.2))) is None
+    assert gate.arrival_of(SimpleNamespace(alpha_interval=None)) is None
+    fresh = gate.fresh_widths("0.3", "0.25")
+    assert [label for label, _ in fresh] == ["fresh:arrive1", "fresh:arrive2", "fresh:arrive3", "fresh:normal"]
+    assert [width for _, width in fresh] == ["0.3", "0.3", "0.3", "0.25"]
+    sticky = "DECLINED:UNSUPPORTED:NOT_PORTED:SURFACE_LIFT"
+    widths = [{"label": "cold", "backend": sticky}, {"label": "d:again", "backend": sticky}, {"label": "fresh:arrive1", "backend": "NATIVE"}]
+    assert [[item["backend"] for item in segment] for segment in gate.history_segments(widths)] == [[sticky, sticky], ["NATIVE"]]
+
+
+def test_a_fresh_history_is_its_own_path_of_the_domain(tmp_path, capsys):
+    sticky = "DECLINED:UNSUPPORTED:NOT_PORTED:CERTIFICATE"
+    labels = ("cold", "d:again", "fresh:arrive1", "fresh:normal")
+    reference = [_width(label) for label in labels]
+    a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, (sticky, sticky, "NATIVE", "NATIVE"))], mode="native")
+    assert gate.compare([a, b]) == 0
+    assert "TICK_BACKEND_FLIPPED" not in capsys.readouterr().out
+    a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, ("NATIVE", "NATIVE", sticky, "NATIVE"))], mode="native")
+    assert gate.compare([a, b]) == 1
+    assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
+
+
+def _names_certificate_widths(node) -> bool:
+    """`<x>.vertex_limit_widths`, `<x>.vertex_floor_widths`, the field names as texts or keywords, or the preview model's names of them."""
+
+    import ast
+
+    fields = {"vertex_limit_widths", "vertex_floor_widths"}
+    return (
+        isinstance(node, ast.Attribute) and node.attr in fields
+        or isinstance(node, ast.Constant) and node.value in fields
+        or isinstance(node, ast.keyword) and node.arg in fields
+        or isinstance(node, ast.Name) and node.id in {"KERNEL_LIMIT_FIELD", "KERNEL_FLOOR_FIELD"}
+    )
+
+
+def test_no_host_code_hashes_or_compares_the_widths_of_a_certificate():
+    """TICK_CERTIFICATE_WIDTHS_HISTORY_V1: the widths of a drag certificate (`vertex_limit_widths`, `vertex_floor_widths`) may differ in the last ulp
+    between two histories of a domain (the tick's and a reference's, or two pool workers'). The host only encodes (`envelope_tick_buffers`), decodes
+    (`envelope_tick_domain`), carries (`envelope_content_store`) and clamps by them (`envelope_width_preview_model`): no comparison and no hash reads
+    them, so no key, digest or decision depends on which history computed a certificate."""
+
+    import ast
+
+    readers = {}
+    for path in sorted((ROOT / "cftuv").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        judged = set()
+        for node in ast.walk(tree):
+            hashing = isinstance(node, ast.Call) and any(word in ast.unparse(node.func).lower() for word in ("hash", "digest", "sha", "blake", "update"))
+            if isinstance(node, ast.Compare) or hashing:
+                judged.update(id(inner) for inner in ast.walk(node))
+        for node in ast.walk(tree):
+            if _names_certificate_widths(node):
+                readers.setdefault(path.name, []).append(id(node) in judged)
+    assert set(readers) == {"envelope_content_store.py", "envelope_tick_buffers.py", "envelope_tick_domain.py", "envelope_width_preview_model.py"}, readers
+    assert not any(judged for found in readers.values() for judged in found), readers
 
 
 def test_runs_of_other_decal_offsets_are_not_compared(tmp_path):
