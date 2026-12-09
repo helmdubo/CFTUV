@@ -9,7 +9,8 @@
 вершинах); заверенный интервал шага (`alpha_interval`) и аффинный сертификат перетаскивания (`parametric`) - ЗДРАВЫЕ: равные эталону, уже (только под
 именем решения `--narrower-named`) либо шире (ошибка). Свободны (контракт): деталь и диагностики, служебные счётчики, путь и метки памяти шага,
 триангуляция внутри регионов, порядок вершин и граней. Байты вида и сертификата лежат рядом с прогоном (`<out>.side.zip`) и разбираются, только когда
-их sha256 расходятся.
+их sha256 расходятся. Ширина, на которую ОТВЕТИЛ тик (`NATIVE`), сверх того сверяется БАЙТАМИ: TICK_BUFFERS_V1 тика равны байтам эталона
+(`encode_tick_buffers`) везде, кроме полей `TICK_BYTES_NORMALIZED`; иначе - `TICK_BYTES_DIFFER` с первым разошедшимся участком.
 
 `--mode reference` - эталон питона. `--mode native` - тот же тик через шим нативного тика (`cftuv/envelope_tick_domain.py`) по проводу, который
 написал бы воркер (`wire_of`): отказ тика - ответ эталона с названной причиной; колесо без тика - код 2 (прогон, который молча считает эталон, выдал бы
@@ -54,6 +55,10 @@ NATIVE = "NATIVE"
 DECLINED = "DECLINED:"
 #: Вердикты интервала и сертификата кандидата против эталона.
 EQUAL, NARROWER, WIDER, DIFFERS, UNVERIFIED = "EQUAL", "NARROWER", "WIDER", "DIFFERS", "UNVERIFIED"
+#: TICK_BYTES_NORMALIZED_V1: что сверка БАЙТОВ тика (TICK_BUFFERS_V1) не сравнивает - свойства пути счёта, а не ответа (ни перетаскивание, ни превью,
+#: ни меш на них не ветвятся): строки результата по имени (путь шага, метка памяти резки) пишутся пустыми, счётчики результата с этими префиксами
+#: (статьи точного бюджета, RUST_DOMAIN_WORK_BUDGET_V1) выпадают. Всё остальное - байт в байт.
+TICK_BYTES_NORMALIZED = {"texts": ("step_path", "clip_memo"), "counter_prefixes": ("EXACT_WORK_",)}
 
 
 def wheel_identity() -> str:
@@ -129,12 +134,125 @@ def _canonical(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def project(result, backend: str, side: dict, key: str) -> dict:
-    """Проекция ответа одной ширины (`backend` - кто ответил: `REFERENCE`, `NATIVE` либо `DECLINED:<причина>` шима): поля записи; байты вида и сертификат - в `side` под `key` (их читает `compare` при расхождении sha256)."""
+class _TickBytes:
+    """Чтение TICK_BUFFERS_V1 участками `(имя, байты)` в порядке раскладки (`cftuv/envelope_tick_buffers.py`); короткие байты - `ValueError`."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data, self.at, self.parts = bytes(data), 0, []
+
+    def take(self, size: int) -> bytes:
+        if self.at + size > len(self.data):
+            raise ValueError("the tick bytes end early")
+        part = self.data[self.at:self.at + size]
+        self.at += size
+        return part
+
+    def count(self) -> int:
+        return int.from_bytes(self.take(4), "little")
+
+    def text(self) -> bytes:
+        size = self.take(4)
+        return size + self.take(int.from_bytes(size, "little"))
+
+    def texts(self) -> bytes:
+        size = self.take(4)
+        return size + b"".join(self.text() for _ in range(int.from_bytes(size, "little")))
+
+    def counters(self) -> list:
+        return [(self.text(), self.take(8)) for _ in range(self.count())]
+
+    def reals(self) -> bytes:
+        size = self.take(4)
+        return size + self.take(8 * int.from_bytes(size, "little"))
+
+    def part(self, name: str, data: bytes) -> None:
+        self.parts.append((name, data))
+
+
+def tick_sections(data: bytes) -> list:
+    """Участки байтов тика `(имя, байты)`: заголовок, строки по имени, нормали, счётчики (`(имя, значение)` байтами), диагностики, интервал, сертификат,
+    вид. Хвост за раскладкой - участок `tail`."""
+
+    from cftuv.envelope_tick_buffers import _CERTIFICATE, _HEAD, _INTERVAL, _MATERIALIZED, _NORMAL, _SOURCE_NORMAL, _TEXT_FIELDS
+
+    read = _TickBytes(data)
+    head = read.take(_HEAD.size)
+    flags = _HEAD.unpack(head)[2]
+    read.part("head", head)
+    for name in _TEXT_FIELDS:
+        read.part(name, read.text())
+    for flag, name in ((_NORMAL, "normal"), (_SOURCE_NORMAL, "source_normal")):
+        if flags & flag:
+            read.part(name, read.take(24))
+    read.part("counters", read.counters())
+    read.part("diagnostics", read.texts())
+    if flags & _INTERVAL:
+        read.part("interval", read.text() + read.text() + read.take(8 + 8 + 1 + 8 + 8 + 8))
+    if flags & _CERTIFICATE:
+        found = [read.text() for _ in range(4)] + [read.texts(), read.text(), read.take(16), read.reals(), read.reals()]
+        found += [b"".join(name + value for name, value in read.counters()), read.texts(), read.take(8), read.text(), read.reals(), read.reals()]
+        read.part("certificate", b"".join(found))
+    if flags & _MATERIALIZED:
+        size = read.take(4)
+        read.part("view", size + read.take(int.from_bytes(size, "little")))
+    if read.at != len(read.data):
+        read.part("tail", read.data[read.at:])
+    return read.parts
+
+
+def normalized_tick_bytes(data: bytes) -> bytes:
+    """Байты тика без полей TICK_BYTES_NORMALIZED: строки из списка - пустые, счётчики результата с префиксами списка - выброшены; остальное дословно."""
+
+    texts, prefixes = TICK_BYTES_NORMALIZED["texts"], TICK_BYTES_NORMALIZED["counter_prefixes"]
+    out = []
+    for name, part in tick_sections(data):
+        if name in texts:
+            part = (0).to_bytes(4, "little")
+        elif name == "counters":
+            kept = [(key, value) for key, value in part if not key[4:].decode("utf-8", "replace").startswith(prefixes)]
+            part = len(kept).to_bytes(4, "little") + b"".join(key + value for key, value in kept)
+        out.append(part)
+    return b"".join(out)
+
+
+def tick_bytes_difference(reference: bytes, candidate: bytes) -> str:
+    """Первый участок, где нормализованные байты тика расходятся (`""` - равны)."""
+
+    try:
+        found = [dict((name, part) for name, part in tick_sections(normalized_tick_bytes(data))) for data in (reference, candidate)]
+    except ValueError as exc:
+        return f"unreadable: {exc}"
+    for name in dict.fromkeys([*found[0], *found[1]]):
+        if found[0].get(name) != found[1].get(name):
+            return name
+    return ""
+
+
+def tick_bytes_of(result, raw: bytes | None) -> bytes | None:
+    """Байты тика ответа: сырые байты нативного тика либо `encode_tick_buffers` эталона; результат, который байты не повторили бы, - `None`."""
+
+    if raw is not None:
+        return bytes(raw)
+    from cftuv.envelope_tick_buffers import TickBuffersUnsupported, encode_tick_buffers
+
+    try:
+        return encode_tick_buffers(result)
+    except TickBuffersUnsupported:
+        return None
+
+
+def project(result, backend: str, side: dict, key: str, raw: bytes | None = None) -> dict:
+    """Проекция ответа одной ширины (`backend` - кто ответил: `REFERENCE`, `NATIVE` либо `DECLINED:<причина>` шима): поля записи; байты вида и сертификат - в `side` под `key` (их читает `compare` при расхождении sha256).
+
+    `tick` - sha256 НОРМАЛИЗОВАННЫХ байтов тика (TICK_BYTES_NORMALIZED); сами байты - в `side` под `<key>/tick`. `raw` - байты, которые вернул нативный тик."""
 
     from cftuv.envelope_view_bytes import decode_view
 
-    record = {"outcome": str(result.outcome), "backend": backend, "view": None, "token": None, "interval": interval_of(result), "cert": None}
+    record = {"outcome": str(result.outcome), "backend": backend, "view": None, "token": None, "interval": interval_of(result), "cert": None, "tick": None}
+    tick = tick_bytes_of(result, raw)
+    if tick is not None:
+        record["tick"] = _digest(normalized_tick_bytes(tick))
+        side[f"{key}/tick"] = tick
     view = result.__dict__.get("view_bytes")
     if view is not None:
         view = bytes(view)
@@ -155,12 +273,22 @@ def _tick_holder(prepared):
     from cftuv.envelope_prepared_wire import WireRefused, wire_of
     from cftuv.envelope_tick_domain import DomainTickV1
 
+    class RecordingTick(DomainTickV1):
+        """Сторона тика, которая помнит сырые байты последнего ответа расширения (`raw`): сверка байтов сравнивает их, а не перекодированный ответ."""
+
+        __slots__ = ("raw",)
+
+        def settle(self, data, *args):
+            self.raw = data
+            return super().settle(data, *args)
+
     try:
-        return DomainTickV1(wire_of(prepared))
+        holder = RecordingTick(wire_of(prepared))
     except WireRefused as refusal:
-        holder = DomainTickV1(None)
+        holder = RecordingTick(None)
         holder.declined = f"INPUT:{refusal.name}"
-        return holder
+    holder.raw = None
+    return holder
 
 
 def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, offset: str = "") -> dict:
@@ -188,18 +316,21 @@ def run_domain(task, inputs, mode: str, wheel: str, number: int, side: dict, off
                 density_backend=None, decal_offset=offset, **laws,
             )
 
+        raw = None
         if holder is None:
             result, backend = reference(), REFERENCE
         else:
             from cftuv.envelope_production_result import PRODUCTION_TOPOLOGY_LAW, PRODUCTION_UV_POLICY
             from cftuv.envelope_tick_domain import ticked
 
+            holder.raw = None
             result, backend = ticked(
                 holder, reference, task.patch_id, task.domain_id, alpha, uv_policy_id=laws.get("uv_policy_id", PRODUCTION_UV_POLICY),
                 topology_law=laws.get("topology_law", PRODUCTION_TOPOLOGY_LAW), decal_offset=offset,
             )
+            raw = holder.raw if backend == NATIVE else None
         # the side entry is keyed by the width's place: three seeded factors of one domain may repeat a label
-        record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}")})
+        record["widths"].append({"label": label, **project(result, backend, side, f"{number}/{index}", raw)})
     return record
 
 
@@ -387,6 +518,20 @@ def _decision_named(name: str) -> bool:
     return re.search(rf"— {re.escape(name)}\b", text) is not None
 
 
+def _tick_bytes_found(wa: dict, wb: dict, sides, name: str, verdicts: Counter) -> list:
+    """TICK_BYTES_NORMALIZED_V1: ширина, на которую ответил тик, байт в байт равна эталону, кроме нормализованных полей; находки - `[(вид, почему)]`."""
+
+    tick_a, tick_b = wa.get("tick"), wb.get("tick")
+    if tick_a is None or tick_b is None:
+        verdicts["tick bytes UNVERIFIED"] += 1
+        return [("TICK_BYTES_UNVERIFIED", "the reference run has no tick bytes" if tick_a is None else "the tick answered no bytes")]
+    if tick_a == tick_b:
+        verdicts["tick bytes EQUAL"] += 1
+        return []
+    verdicts["tick bytes DIFFERS"] += 1
+    return [("TICK_BYTES_DIFFER", f"first at {tick_bytes_difference(sides[0].read(name), sides[1].read(name))}")]
+
+
 def compare(argv) -> int:
     """Сверка двух прогонов по проекции продукта; счёт по сторонам и вердиктам, расхождения перечислены (первые 20). Код 1 - провал."""
 
@@ -462,6 +607,8 @@ def compare(argv) -> int:
                         found.append((f"CERTIFICATE_{certificate}", why))
                 else:
                     verdicts["certificate EQUAL"] += 1
+            if wb["backend"] == NATIVE and not found:
+                found.extend(_tick_bytes_found(wa, wb, sides, f"{key[0]}/{index}/tick", verdicts))
             if found and not all(kind == "RESOURCE_POLICY" and args.allow_resource for kind, _ in found):
                 differing.append((*where, *found[0]))
         path = [width["backend"] for width in b.get("widths", ())]

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -20,6 +21,7 @@ for entry in (ROOT, ROOT / "kernel" / "src"):
         sys.path.insert(0, str(entry))
 
 from cftuv.envelope_production_view import DomainViewV1, structure_token  # noqa: E402
+from cftuv.envelope_tick_buffers import _TEXT_FIELDS, decode_tick_buffers, encode_tick_buffers  # noqa: E402
 from cftuv.envelope_production_weld import DomainVerticesV1  # noqa: E402
 from cftuv.envelope_view_bytes import encode_view  # noqa: E402
 from tools import native_tick_gate as gate  # noqa: E402
@@ -50,11 +52,25 @@ CERT = {
 INTERVAL = ["CERTIFIED", 0.02.hex(), 0.03.hex()]
 
 
-def _width(label="cold", outcome="MATERIALIZED", view=None, interval=INTERVAL, cert=CERT, backend="REFERENCE") -> dict:
+def _text(value: str) -> bytes:
+    data = value.encode("utf-8")
+    return struct.pack("<I", len(data)) + data
+
+
+def _tick(*, detail="", step_path="FULL", clip_memo="MISS", counters=(("EXACT_WORK_SPENT", 5), ("MATERIALIZE_DOMAIN_REGIONS", 2)), diagnostics=()) -> bytes:
+    """TICK_BUFFERS_V1 bytes of a refused domain (outcome, the texts in `_TEXT_FIELDS` order, counters, diagnostics; no interval, certificate or view)."""
+
+    texts = {"outcome": "COVERAGE_IS_NOT_EXACT", "detail": detail, "step_path": step_path, "clip_memo": clip_memo}
+    data = struct.pack("<4sHH", b"CFTK", 1, 0) + b"".join(_text(texts.get(name, "")) for name in _TEXT_FIELDS)
+    data += struct.pack("<I", len(counters)) + b"".join(_text(name) + struct.pack("<q", value) for name, value in counters)
+    return data + struct.pack("<I", len(diagnostics)) + b"".join(_text(item) for item in diagnostics)
+
+
+def _width(label="cold", outcome="MATERIALIZED", view=None, interval=INTERVAL, cert=CERT, backend="REFERENCE", tick=None) -> dict:
     materialized = outcome == "MATERIALIZED"
     return {
         "label": label, "outcome": outcome, "backend": backend, "view_bytes": (view or _view()) if materialized else None,
-        "interval": interval if materialized else None, "cert_value": cert if materialized else None,
+        "interval": interval if materialized else None, "cert_value": cert if materialized else None, "tick": _tick() if tick is None else tick,
     }
 
 
@@ -73,6 +89,9 @@ def _write(path: Path, wheel: str, widths, *, mode="reference", schema=gate.SCHE
                 data = gate._canonical(width["cert_value"])
                 entry["cert"] = gate._digest(data)
                 archive.writestr(f"0/{index}/cert", data)
+            if width["tick"]:
+                entry["tick"] = gate._digest(gate.normalized_tick_bytes(width["tick"]))
+                archive.writestr(f"0/{index}/tick", width["tick"])
             records[0]["widths"].append(entry)
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     return str(path)
@@ -254,3 +273,34 @@ def test_a_repeated_label_keeps_each_width_apart(tmp_path, capsys):
 
     assert gate.compare([a, b]) == 1
     assert "VIEW_GEOMETRY_ERROR" in capsys.readouterr().out
+
+def test_the_tick_bytes_normalize_only_the_named_fields():
+    """TICK_BYTES_NORMALIZED_V1: the list is a constant of the gate; the path texts and the exact-work counters are blanked, nothing else."""
+
+    assert gate.TICK_BYTES_NORMALIZED == {"texts": ("step_path", "clip_memo"), "counter_prefixes": ("EXACT_WORK_",)}
+    assert set(gate.TICK_BYTES_NORMALIZED["texts"]) <= set(_TEXT_FIELDS)
+    base = _tick()
+    assert encode_tick_buffers(decode_tick_buffers(base, 1, "patch:1/domain:0")) == base  # the helper writes the codec's layout
+    free = _tick(step_path="REBASED", clip_memo="HIT", counters=(("EXACT_WORK_SPENT", 9), ("EXACT_WORK_GCD_OPERATIONS", 3), ("MATERIALIZE_DOMAIN_REGIONS", 2)))
+    assert gate.normalized_tick_bytes(free) == gate.normalized_tick_bytes(base) and gate.tick_bytes_difference(base, free) == ""
+    for other, section in (
+        (_tick(detail="x"), "detail"), (_tick(counters=(("EXACT_WORK_SPENT", 5), ("MATERIALIZE_DOMAIN_REGIONS", 3))), "counters"),
+        (_tick(diagnostics=("NOTE",)), "diagnostics"), (base + b"\0", "tail"),
+    ):
+        assert gate.normalized_tick_bytes(other) != gate.normalized_tick_bytes(base)
+        assert gate.tick_bytes_difference(base, other) == section
+    assert gate.tick_bytes_difference(base, base[:-2]).startswith("unreadable")
+
+
+def test_an_answered_width_is_byte_equal_but_for_the_normalized_fields(tmp_path, capsys):
+    reference = [_width(), _width("x1.005")]
+    free = _tick(step_path="REBASED", counters=(("EXACT_WORK_SPENT", 1), ("MATERIALIZE_DOMAIN_REGIONS", 2)))
+    a, b = _pair(tmp_path, reference, [_width(backend="NATIVE", tick=free), _width("x1.005", backend="NATIVE")], mode="native")
+    assert gate.compare([a, b]) == 0
+    assert _summary(capsys)["verdicts"]["tick bytes EQUAL"] == 2
+    a, b = _pair(tmp_path, reference, [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE", tick=_tick(detail="moved"))], mode="native")
+    assert gate.compare([a, b]) == 1
+    assert '"TICK_BYTES_DIFFER", "first at detail"' in capsys.readouterr().out
+    a, b = _pair(tmp_path, [_width(tick=b""), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE")], mode="native")
+    assert gate.compare([a, b]) == 1
+    assert "TICK_BYTES_UNVERIFIED" in capsys.readouterr().out
