@@ -267,7 +267,7 @@ impl Layout {
     }
 }
 
-fn mesh_line(line: &cftuv_prepared::Line) -> Line {
+pub(crate) fn mesh_line(line: &cftuv_prepared::Line) -> Line {
     Line { a: line.a.clone(), b: line.b.clone(), c: SqrtSum::rational(&line.c), q: line.q.clone() }
 }
 

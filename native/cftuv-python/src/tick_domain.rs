@@ -89,12 +89,29 @@ pub fn tick_domain_open_v1(py: Python<'_>, wire: &[u8]) -> TickDomain {
 /// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of this process, read where it reads it (the environment switch, by the tick's pure rule
 /// `certificate_ordered_by`; a value that is not Unicode is ordered, as in Python): what every policy of a tick carries.
 pub fn certificate_ordered() -> bool {
-    use cftuv_tick::domain::{certificate_ordered_by, CERTIFICATE_SWITCH};
-    match std::env::var(CERTIFICATE_SWITCH) {
+    switch_on(cftuv_tick::domain::CERTIFICATE_SWITCH)
+}
+
+/// A switch read as `parametric_enabled()` reads its own (unset or not Unicode: on).
+fn switch_on(name: &str) -> bool {
+    use cftuv_tick::domain::certificate_ordered_by;
+    match std::env::var(name) {
         Ok(value) => certificate_ordered_by(Some(&value)),
         Err(std::env::VarError::NotPresent) => certificate_ordered_by(None),
         Err(std::env::VarError::NotUnicode(_)) => true,
     }
+}
+
+/// TICK_CERTIFICATE_FLAT_V1: the order of the drag certificate in this process, every switch read where the reference reads it
+/// (`parametric_enabled()`, `memo_enabled() and step_enabled()`, `parametric_memo_enabled()`, `verify_enabled()`). The reference reads
+/// `CFTUV_MATERIALIZE_MEMO` once, when `memo` is imported; the edge reads it at every policy (the product never changes it in a process).
+pub fn certificate_order() -> cftuv_tick::domain::CertificateOrder {
+    use cftuv_tick::domain::{verify_ordered_by, CertificateOrder, MEMO_SWITCH, SLOPE_MEMO_SWITCH, STEP_SWITCH, VERIFY_SWITCH};
+    let verify = match std::env::var(VERIFY_SWITCH) {
+        Ok(value) => verify_ordered_by(Some(&value)),
+        Err(_) => false,
+    };
+    CertificateOrder { ordered: certificate_ordered(), stepped: switch_on(MEMO_SWITCH) && switch_on(STEP_SWITCH), slope_memo: switch_on(SLOPE_MEMO_SWITCH), verify }
 }
 
 /// TICK_CERTIFICATE_ORDER_V1: whether the tick reads the drag certificate as ordered in this process ([`certificate_ordered`]); the host test
@@ -102,6 +119,14 @@ pub fn certificate_ordered() -> bool {
 #[pyfunction]
 pub fn tick_certificate_ordered_v1() -> bool {
     certificate_ordered()
+}
+
+/// TICK_CERTIFICATE_FLAT_V1: the order the tick reads in this process ([`certificate_order`]) as `(ordered, stepped, slope_memo, verify)`; the
+/// host test pins it to the reference's switches over their values.
+#[pyfunction]
+pub fn tick_certificate_order_v1() -> (bool, bool, bool, bool) {
+    let order = certificate_order();
+    (order.ordered, order.stepped, order.slope_memo, order.verify)
 }
 
 /// The names the tick reads off the wire as the kernel's enums spell them (the host test compares them with the Python enums).
@@ -162,7 +187,7 @@ impl TickDomain {
             topology_law: topology_law.to_owned(),
             lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
-            certificate: crate::tick_domain::certificate_ordered(),
+            certificate: crate::tick_domain::certificate_order(),
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {

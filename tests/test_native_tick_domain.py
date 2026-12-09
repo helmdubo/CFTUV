@@ -22,6 +22,7 @@ Synthetic kernel fixtures only.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ FIXTURE = ("building_002_weighted_normals_v1", "decal_request.json")
 WIDTHS = ("0.25", "0.3", "0.27", "0.25")
 NOT_PORTED = "UNSUPPORTED:NOT_PORTED:CERTIFICATE"
 CHORD_OFFSET = "UNSUPPORTED:NOT_PORTED:CHORD_OFFSET"  # MATERIALIZE_SUB_SLICES_V1: an offset off the reference chord
+VERIFY_SWITCH = "CFTUV_INTERVAL_VERIFY"  # TICK_CERTIFICATE_FLAT_V1: on, the tick declines NOT_PORTED before any work
 
 
 class _Profile:
@@ -360,8 +362,10 @@ def test_the_names_the_tick_reads_are_the_kernel_enums():
     assert admission["LIFT_LAW"] == HOST_NEAR_PLANAR_LIFT_POLICY.value  # the law the tick judges a near-planar frame under is the product's
 
 
-def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_every_width():
+def test_a_real_wire_opens_and_the_declined_domain_keeps_the_reference_token_at_every_width(monkeypatch):
     native = _native()
+    # TICK_CERTIFICATE_FLAT_V1: the verification of a step hit is the order the tick declines before any work (the decline this test keeps)
+    monkeypatch.setenv(VERIFY_SWITCH, "1")
     from cftuv.envelope_prepared_wire import wire_of
     from cftuv.envelope_production_task import produce_domain
 
@@ -713,3 +717,29 @@ def test_the_tick_reads_the_certificate_order_as_parametric_enabled(monkeypatch,
     else:
         monkeypatch.setenv(ENVIRONMENT_SWITCH, value)
     assert ordered() == parametric_enabled()
+
+_SWITCH_VALUES = (None, "", "1", "yes", "garbage", "0", "off", " OFF\t", "False", "no", "\u00a0No\u3000", "\x1f0\x1c", "0 0", "n\u00f6", " on ", "TRUE", "\x1c1")
+
+
+@pytest.mark.parametrize("switch", ["CFTUV_PARAMETRIC", "CFTUV_INTERVAL_STEP", "CFTUV_MATERIALIZE_MEMO", "CFTUV_PARAMETRIC_MEMO", "CFTUV_INTERVAL_VERIFY"])
+@pytest.mark.parametrize("value", _SWITCH_VALUES)
+def test_the_tick_reads_the_order_of_the_certificate_as_the_reference_does(monkeypatch, switch, value):
+    """TICK_CERTIFICATE_FLAT_V1: the tick answers a certificate only in the order it ports (ordered, the step memo on, no verification of a hit) and
+    declines the rest by name, so it reads every switch of `_step_domain` as the reference reads it: `parametric_enabled()`, `memo_enabled() and
+    step_enabled()` (the memo switch is read once, at import: `memo._ENABLED`), `parametric_memo_enabled()` (only the label of the slope memory),
+    `verify_enabled()`."""
+
+    native = _native()
+    order = getattr(native, "tick_certificate_order_v1", None)
+    if order is None:
+        pytest.skip("the wheel predates TICK_CERTIFICATE_FLAT_V1")
+    from cftuv_envelope.materialize import memo, parametric, step
+
+    for name in ("CFTUV_PARAMETRIC", "CFTUV_INTERVAL_STEP", "CFTUV_MATERIALIZE_MEMO", "CFTUV_PARAMETRIC_MEMO", "CFTUV_INTERVAL_VERIFY"):
+        monkeypatch.delenv(name, raising=False)
+    if value is not None:
+        monkeypatch.setenv(switch, value)
+    # `memo_enabled()` as the module would read it if imported now
+    memo_on = os.environ.get(memo.ENVIRONMENT_SWITCH, "1").strip().lower() not in ("0", "off", "false", "no")
+    expected = (parametric.parametric_enabled(), memo_on and step.step_enabled(), parametric.parametric_memo_enabled(), step.verify_enabled())
+    assert order() == expected

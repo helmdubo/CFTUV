@@ -76,6 +76,25 @@ pub fn alpha_interval(events: &Events, alpha: &Rat) -> Result<AlphaInterval, Dec
     Ok(interval_between(&table.lo, &table.running_hi, exact, table.clip_events as i64))
 }
 
+/// `coverage_interval(prepared, alpha)` on the table (the step memo's `coverage_bounds`, TICK_CERTIFICATE_FLAT_V1): the arrivals of the front only,
+/// `_interval_between(arrival_lo, arrival_running_hi, exact, 0)`; a refused table is `NOT_CERTIFIED` with its reason, as in [`alpha_interval`].
+pub fn coverage_bounds(events: &Events, alpha: &Rat) -> Result<AlphaInterval, Decline> {
+    let exact = rat_to_f64(alpha).map_err(|_| Decline::Unsupported(format!("{EVENT_TABLE_DECLINE}: float(alpha) overflows")))?;
+    match events {
+        Err(text) => Err(Decline::Unsupported(format!("{EVENT_TABLE_DECLINE}: {text}").chars().take(300).collect())),
+        Ok(Err(refusal)) => Ok(AlphaInterval {
+            status: NOT_CERTIFIED.to_owned(),
+            reason: reason_of(*refusal).to_owned(),
+            alpha: exact,
+            low: exact,
+            high: Some(exact),
+            events: 0,
+            clip_events: 0,
+        }),
+        Ok(Ok(table)) => Ok(interval_between(&table.arrival_lo, &table.arrival_running_hi, exact, 0)),
+    }
+}
+
 /// `_interval_between(lo, running_hi, exact, clip_events)`: the nearest events on both sides of `exact`, or the event that covers it.
 pub fn interval_between(lo: &[f64], running_hi: &[f64], exact: f64, clip_events: i64) -> AlphaInterval {
     let near = (exact.next_down(), exact.next_up());

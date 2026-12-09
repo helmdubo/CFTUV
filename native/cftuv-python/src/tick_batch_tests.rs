@@ -151,7 +151,8 @@ fn policy(offset: &str) -> TickPolicy {
         topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
         lift_law: "SOURCE_FACES_CLIPPED_V1".into(),
         decal_offset: offset.into(),
-        certificate: true,
+        // TICK_CERTIFICATE_FLAT_V1: the verification of a step hit is the one order of the certificate the tick declines (a kept decline before any work)
+        certificate: cftuv_tick::domain::CertificateOrder { verify: true, ..cftuv_tick::domain::CertificateOrder::DEFAULT },
     }
 }
 

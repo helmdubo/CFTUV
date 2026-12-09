@@ -11,6 +11,7 @@ pub mod assemble;
 pub mod blake2b;
 pub mod buffers;
 pub mod cache;
+pub mod certificate;
 pub mod checks;
 pub mod coverage;
 pub mod covered;

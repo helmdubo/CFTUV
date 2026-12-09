@@ -325,11 +325,16 @@ pub fn tail<E: TailEdge, P: Positions<Error = E::Error>>(
     })
 }
 
-/// The tick's edge: every table resident (the lattice positions and the runs of the frame faces as rows), nothing kept of the law's answer.
+/// The tick's edge: every table resident (the lattice positions and the runs of the frame faces as rows); of the law's answer it keeps the UV form
+/// of every emitted slot when the drag certificate reads them (`capture_forms`: `uv_forms` of `map_straight_uv`, TICK_CERTIFICATE_FLAT_V1).
 pub struct ResidentEdge<'r> {
     pub positions: &'r [Option<[f64; 3]>],
     pub runs: &'r [crate::straight_uv::RunRow],
+    pub capture_forms: bool,
 }
+
+/// The UV form of every emitted slot (`uv_forms`: one form per slot).
+pub type Forms = HashMap<crate::straight_uv::Slot, crate::straight_uv::Form, FxBuild>;
 
 impl TailEdge for ResidentEdge<'_> {
     type Error = Decline;
@@ -337,14 +342,14 @@ impl TailEdge for ResidentEdge<'_> {
         = Resident<'t>
     where
         Self: 't;
-    type Captured = ();
+    type Captured = Option<Forms>;
 
     fn tables<'t>(&'t self, pass: Resident<'t>) -> Resident<'t> {
         Resident { positions: self.positions, runs: self.runs, ..pass }
     }
 
-    fn straightened(&self, _tables: Resident<'_>, _found: &Straight) -> Result<(), Decline> {
-        Ok(())
+    fn straightened(&self, _tables: Resident<'_>, found: &Straight) -> Result<Option<Forms>, Decline> {
+        Ok(self.capture_forms.then(|| found.values.iter().map(|(slot, item)| (*slot, item.form.clone())).collect()))
     }
 }
 
@@ -443,7 +448,7 @@ pub(crate) mod tests {
         (Case { table, frames, canonical: vec![vec![ring]], lattice: positions, runs, lifted }, source)
     }
 
-    fn run(case: &mut Case, source: SilInput, memory: &mut CanonMemory, budget: (Option<u64>, [u64; 6])) -> Result<Shaped<()>, Decline> {
+    fn run(case: &mut Case, source: SilInput, memory: &mut CanonMemory, budget: (Option<u64>, [u64; 6])) -> Result<Shaped<Option<super::Forms>>, Decline> {
         let scale = scale_of(&IBig::from(1)).unwrap();
         let scale_int = IBig::from(1);
         let (regions, fans, numbers) = (vec![0u32], vec![false], vec![0u32]);
@@ -465,7 +470,7 @@ pub(crate) mod tests {
             mark: "#m",
             capture_mesh: true,
         };
-        let edge = ResidentEdge { positions: &case.lattice, runs: &case.runs };
+        let edge = ResidentEdge { positions: &case.lattice, runs: &case.runs, capture_forms: false };
         // the tick's context: a memory and a product cache of its own, a scratch budget the tail sets
         let mut scratch = WorkBudget::unlimited();
         let mut counts = SignCounts::default();
@@ -475,7 +480,7 @@ pub(crate) mod tests {
     }
 
     /// The tail's answer for the triangle (both passes, the mesh captured): the batch the answer of a width is written from.
-    pub(crate) fn shaped_triangle() -> Shaped<()> {
+    pub(crate) fn shaped_triangle() -> Shaped<Option<super::Forms>> {
         let (mut case, source) = triangle();
         let mut memory = CanonMemory::new();
         run(&mut case, source, &mut memory, (None, [0; 6])).unwrap_or_else(|decline| panic!("{decline:?}"))

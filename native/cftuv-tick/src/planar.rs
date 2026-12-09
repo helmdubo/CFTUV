@@ -172,7 +172,15 @@ fn face_rows(prefix: &Prefix, facts: &MaterializeFacts) -> (Vec<u32>, Vec<bool>,
     (regions, fans, numbers, rows)
 }
 
-/// The answer of a PLANAR_EXACT domain at the reference chord: see the module note. `budget` is the tick's budget after the station table.
+/// The order of the drag certificate at this width (TICK_CERTIFICATE_FLAT_V1): the templates the step chose or recorded (per region of the wire)
+/// and the switch of the slope memory (`parametric_memo_enabled()`, read by the edge).
+pub struct Certify<'a> {
+    pub templates: &'a [Option<Vec<cftuv_core::coverage_template::TemplateFace>>],
+    pub slope_memo: bool,
+}
+
+/// The answer of a PLANAR_EXACT domain at the reference chord: see the module note. `budget` is the tick's budget after the station table;
+/// `certify` orders the drag certificate (`crate::certificate`).
 #[allow(clippy::too_many_arguments)]
 pub fn planar_answer(
     wire: &PreparedDomainV1,
@@ -181,6 +189,7 @@ pub fn planar_answer(
     mut budget: WorkBudget,
     interval: AlphaInterval,
     run: &Run<'_>,
+    certify: Option<&Certify<'_>>,
 ) -> Result<DomainTickBuffers, Decline> {
     let chart_cw = wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH";
     let patch_id = host_patch_id(&wire.identity.owner_patch_id)?;
@@ -237,7 +246,7 @@ pub fn planar_answer(
     let scale_int = IBig::from(table.scale);
     let scale = scale_of(&scale_int)?;
     let lattice: Vec<Option<[f64; 3]>> = prefix.positions.iter().map(|position| Some(*position)).collect();
-    let edge = ResidentEdge { positions: &lattice, runs: &runs };
+    let edge = ResidentEdge { positions: &lattice, runs: &runs, capture_forms: certify.is_some() };
     let input = TailInput {
         source,
         frames,
@@ -320,6 +329,29 @@ pub fn planar_answer(
         uv_policy_id: run.uv_policy_id,
         copy_mark: CUT_RIGHT_COPY_MARK,
     };
+    // `certificate_of(parametric_inputs, batch, interval, parametric, False, prepared, coverage)` (`developable`: a plane has no offset normals)
+    let certificate = match certify {
+        None => None,
+        Some(certify) => {
+            let Some(forms) = shaped.captured.as_ref() else {
+                return Err(Decline::Internal("the tail kept no UV forms for the certificate".to_owned()));
+            };
+            let region_ids: Vec<&str> = wire.regions.iter().map(|region| region.region_id.as_str()).collect();
+            let inputs = crate::certificate::Inputs {
+                alpha: &coverage.alpha,
+                scale: table.scale,
+                interval: &interval,
+                coverage,
+                region_ids: &region_ids,
+                templates: certify.templates,
+                basis: (&wire.frame.basis_a, &wire.frame.basis_b),
+                runs: &table.runs,
+                forms,
+                slope_memo: certify.slope_memo,
+            };
+            Some(crate::certificate::certificate_of(&prefix, &shaped.rows, &inputs)?)
+        }
+    };
     let done = Materialized {
         rows: &shaped.rows,
         mesh,
@@ -328,7 +360,7 @@ pub fn planar_answer(
         lines,
         diagnostic_ids: diagnostics.ids,
         interval: Some(interval),
-        certificate: None,
+        certificate,
         step_path: String::new(),
         clip_memo: String::new(),
     };

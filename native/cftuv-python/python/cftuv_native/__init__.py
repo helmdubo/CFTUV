@@ -239,6 +239,8 @@ TickCancelV1 = getattr(_core, "TickCancelV1", None)
 tick_policy_decline_v1 = getattr(_core, "tick_policy_decline_v1", None)
 # TICK_CERTIFICATE_ORDER_V1: whether the tick reads the drag certificate as ordered in this process (`parametric_enabled()`'s switch); `None` on an older wheel
 tick_certificate_ordered_v1 = getattr(_core, "tick_certificate_ordered_v1", None)
+# TICK_CERTIFICATE_FLAT_V1: the order the tick reads, `(ordered, stepped, slope_memo, verify)` of the reference's four switches; `None` on an older wheel
+tick_certificate_order_v1 = getattr(_core, "tick_certificate_order_v1", None)
 # TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): a frame's tick answers kept in Rust under the frame's tag (`tick_batch_v1(frame=...)`); an older wheel
 # answers 0 and the batch answers bytes, as before.
 TICK_FRAME_SCHEMA = getattr(_core, "TICK_FRAME_SCHEMA", 0)

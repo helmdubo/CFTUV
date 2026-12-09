@@ -691,6 +691,8 @@ def test_a_real_batch_that_raises_after_ticking_leaves_the_host_consistent(monke
             native.tick_batch_v1(*args, **kwargs)
             raise MemoryError("after the batch")
 
+    # TICK_CERTIFICATE_FLAT_V1: the verification of a step hit is the order the tick declines before any work (the decline this test reads)
+    monkeypatch.setenv("CFTUV_INTERVAL_VERIFY", "1")
     ready = [_item(f"d{index}", _lazy(_wire())) for index in range(1, 5)]
     run = _frame(monkeypatch, _Raising)
     done, _ = export._dispatch(run, ready, [], None)

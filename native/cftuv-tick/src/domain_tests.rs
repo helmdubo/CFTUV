@@ -7,7 +7,7 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, offset_of, NOT_PORTED_CERTIFICATE, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
+use crate::domain::{alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
@@ -144,7 +144,8 @@ fn policy() -> TickPolicy {
         topology_law: "SILHOUETTE_TOPOLOGY_V1".into(),
         lift_law: crate::admit::PRODUCT_LIFT_LAW.into(),
         decal_offset: String::new(),
-        certificate: true,
+        // the verification of a step hit is the order the tick declines by name before any work (NOT_PORTED_CERTIFICATE): the tests below lean on it
+        certificate: CertificateOrder { verify: true, ..CertificateOrder::DEFAULT },
     }
 }
 

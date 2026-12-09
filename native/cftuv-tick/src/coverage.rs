@@ -21,6 +21,7 @@ use std::sync::Arc;
 use cftuv_canon::budget::WorkBudget;
 use cftuv_canon::CanonError;
 use cftuv_core::coverage::{self, Answer, Area, Clipped, CoverageError, Partition, Point, Refusal, Vertex};
+use cftuv_core::coverage_template::{record_template, TemplateFace, Yield};
 use cftuv_core::exact::{ExactCtx, ExactError, UniverseStore};
 use cftuv_core::num::IBig;
 use cftuv_core::products::ProductMemo;
@@ -170,6 +171,33 @@ pub fn domain_coverage(
     alpha: &Rat,
     budget: Option<WorkBudget>,
 ) -> Result<DomainCoverage, Decline> {
+    Ok(coverage_of(prepared, program, memo, alpha, budget, false)?.0)
+}
+
+/// What the recorder of a step width made of one region (TICK_CERTIFICATE_FLAT_V1): the template of its partition
+/// (`cftuv_core::coverage_template::record_template` on the memory and the traces of the region's own call), or why the native recorder yields.
+pub type Recorded = Result<Vec<TemplateFace>, Yield>;
+
+/// [`domain_coverage`] of a recording width (`step._Recorder`): the same coverage (the trace only records: the budget and the answer are the same) and,
+/// per region of the wire, the template recorded on its EXACT coverage (`None`: the region's coverage is not EXACT, the recorder records nothing).
+pub fn recorded_coverage(
+    prepared: &PreparedDomain,
+    program: &ReplayedProgram,
+    memo: &mut CoverageMemo,
+    alpha: &Rat,
+    budget: Option<WorkBudget>,
+) -> Result<(DomainCoverage, Vec<Option<Recorded>>), Decline> {
+    coverage_of(prepared, program, memo, alpha, budget, true)
+}
+
+fn coverage_of(
+    prepared: &PreparedDomain,
+    program: &ReplayedProgram,
+    memo: &mut CoverageMemo,
+    alpha: &Rat,
+    budget: Option<WorkBudget>,
+    record: bool,
+) -> Result<(DomainCoverage, Vec<Option<Recorded>>), Decline> {
     let wire = prepared.wire();
     let scale = wire.frame.lattice_scale.clone().unwrap_or_else(|| Rat::from_int(IBig::ONE));
     let lattice_alpha = alpha.mul(&scale);
@@ -183,6 +211,7 @@ pub fn domain_coverage(
     let mut unbudgeted = WorkBudget::unlimited();
     let partitions: Vec<Option<Arc<Partition>>> = memo.partitions(prepared).to_vec();
     let mut regions = Vec::with_capacity(wire.regions.len());
+    let mut templates = Vec::with_capacity(if record { wire.regions.len() } else { 0 });
     for (index, (region, partition)) in wire.regions.iter().zip(partitions).enumerate() {
         let (Some(facts), Some(partition)) = (region.partition.as_ref(), partition) else {
             return Err(Decline::Input(format!("REGION_WITHOUT_PARTITION: {:.80}", region.region_id)));
@@ -193,13 +222,22 @@ pub fn domain_coverage(
         let run = {
             let budget = budget.as_mut().unwrap_or(&mut unbudgeted);
             let mut ctx = ExactCtx { memory: &mut memory, budget, counts: &mut counts, products: &mut memo.products };
-            coverage::coverage_at(&mut ctx, &partition, &lattice_alpha, UniverseStore::Absent, budgeted, false)
+            coverage::coverage_at(&mut ctx, &partition, &lattice_alpha, UniverseStore::Absent, budgeted, record)
         };
+        if record {
+            // `_Recorder.coverage`: a template of an EXACT coverage only, on the memory and the universe this call left
+            templates.push(match &run.outcome {
+                Ok(answer @ Answer::Exact { .. }) => {
+                    Some(record_template(&memory, &mut memo.products, &partition, &lattice_alpha, &run.universe, answer, &run.traces))
+                }
+                _ => None,
+            });
+        }
         let answer = match run.outcome {
             Ok(answer) => answer,
             Err(CoverageError::Exact(ExactError::Canon(CanonError::Exhausted(error)))) => {
                 let detail = exhausted_detail(budget.as_ref().unwrap_or(&unbudgeted), &error);
-                return Ok(refused(CONVEYOR_EXHAUSTED, detail, alpha, lattice_alpha, budget));
+                return Ok((refused(CONVEYOR_EXHAUSTED, detail, alpha, lattice_alpha, budget), templates));
             }
             // `_line_of` raises on a face without a support line at every width: a fact of the partition
             Err(CoverageError::MissingLine { face }) => {
@@ -263,7 +301,7 @@ pub fn domain_coverage(
         None => (CONVEYOR_EXACT, String::new()),
         Some(region) => (CONVEYOR_DID_NOT_CLOSE, region.outcome.to_owned()),
     };
-    Ok(DomainCoverage { outcome, detail, alpha: alpha.clone(), lattice_alpha, regions, doubled_area: total, polygon_doubled_area: polygon, budget })
+    Ok((DomainCoverage { outcome, detail, alpha: alpha.clone(), lattice_alpha, regions, doubled_area: total, polygon_doubled_area: polygon, budget }, templates))
 }
 
 fn refused(outcome: &'static str, detail: String, alpha: &Rat, lattice_alpha: Rat, budget: Option<WorkBudget>) -> DomainCoverage {

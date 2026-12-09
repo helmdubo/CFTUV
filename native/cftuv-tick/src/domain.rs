@@ -12,9 +12,10 @@
 //! them, an offset outside the law, and the planar metric with the judges of its certificate, `admit`, over the MATERIALIZE section of the
 //! wire, slice B3w); the chain station table read off the wire and charged as a priced memo hit ([`Paid`]; a price that does not fit is
 //! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then); the materialization of a PLANAR_EXACT domain
-//! at the reference chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1). Not ported yet: the surface lift, a request
-//! chord of another offset and the drag certificate; a tick that reaches them declines by name ([`NOT_PORTED_SURFACE_LIFT`],
-//! [`NOT_PORTED_CHORD_OFFSET`], [`NOT_PORTED_CERTIFICATE`]): the whole domain stays on the Python reference. A wire without the MATERIALIZE
+//! at the reference chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1), with its drag certificate and the step memo that
+//! gives it its templates (`certificate`, TICK_CERTIFICATE_FLAT_V1). Not ported yet: the surface lift, a request chord of another offset and the
+//! verification of a step hit; a tick that reaches them declines by name ([`NOT_PORTED_SURFACE_LIFT`], [`NOT_PORTED_CHORD_OFFSET`],
+//! [`NOT_PORTED_CERTIFICATE`]): the whole domain stays on the Python reference. A wire without the MATERIALIZE
 //! section (an older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
 //! Scope of a decline ([`Decline`]): a fact of the wire is kept; a decline that depends on the width is kept as the ONE-WAY transition of the
@@ -27,18 +28,58 @@ use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal,
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
-use crate::coverage::{domain_coverage, CoverageMemo, DomainCoverage, BUDGET_LAW};
+use crate::certificate::{recorded_templates, StepMemo, StepPlan};
+use crate::coverage::{domain_coverage, recorded_coverage, CoverageMemo, DomainCoverage, Recorded, BUDGET_LAW};
 use crate::Decline;
 
 /// The UV policy the tick ports (`UV_DIRECT_STRIP_V1`, the product default). Every other policy is declined by its own name.
 pub const UV_DIRECT_STRIP: &str = "UV_DIRECT_STRIP_V1";
-/// TICK_CERTIFICATE_ORDER_V1: the decline of a PLANAR_EXACT width at the reference chord while the run orders the drag certificate, which the
-/// tick does not port yet (slice B3g): declined before any work of the materialization.
+/// TICK_CERTIFICATE_FLAT_V1: the decline of a PLANAR_EXACT width at the reference chord while the run orders the drag certificate under a law the
+/// tick does not port (`CFTUV_INTERVAL_VERIFY` on: the reference checks a hit against the full path): declined before any work of the
+/// materialization.
 pub const NOT_PORTED_CERTIFICATE: &str = "NOT_PORTED:CERTIFICATE";
 /// `parametric.ENVIRONMENT_SWITCH`: the process environment switch of the drag certificate.
 pub const CERTIFICATE_SWITCH: &str = "CFTUV_PARAMETRIC";
+/// `step.ENVIRONMENT_SWITCH`, `memo.ENVIRONMENT_SWITCH`, `parametric.MEMO_SWITCH` (read as [`certificate_ordered_by`] reads its switch) and
+/// `step.ENVIRONMENT_VERIFY` (read as [`verify_ordered_by`]).
+pub const STEP_SWITCH: &str = "CFTUV_INTERVAL_STEP";
+pub const MEMO_SWITCH: &str = "CFTUV_MATERIALIZE_MEMO";
+pub const SLOPE_MEMO_SWITCH: &str = "CFTUV_PARAMETRIC_MEMO";
+pub const VERIFY_SWITCH: &str = "CFTUV_INTERVAL_VERIFY";
 /// The values of the switch `parametric_enabled()` reads as OFF (after `strip().lower()`).
 pub const CERTIFICATE_OFF: [&str; 4] = ["0", "off", "false", "no"];
+/// The values `step.verify_enabled()` reads as ON (after `strip().lower()`; unset is `"0"`).
+pub const VERIFY_ON: [&str; 4] = ["1", "on", "true", "yes"];
+
+/// TICK_CERTIFICATE_FLAT_V1: how the run orders the drag certificate, read by the edge from the process's switches (`cftuv-python`,
+/// `tick_domain::certificate_order`): `ordered` is `parametric_enabled()`, `stepped` is `memo_enabled() and step_enabled()` (else the reference's
+/// `_full`: no certificate), `slope_memo` is `parametric_memo_enabled()` (the label `OFF` when not), `verify` is `verify_enabled()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CertificateOrder {
+    pub ordered: bool,
+    pub stepped: bool,
+    pub slope_memo: bool,
+    pub verify: bool,
+}
+
+impl CertificateOrder {
+    /// The product's environment: every switch unset.
+    pub const DEFAULT: CertificateOrder = CertificateOrder { ordered: true, stepped: true, slope_memo: true, verify: false };
+    /// `CFTUV_PARAMETRIC=0`: no certificate.
+    pub const OFF: CertificateOrder = CertificateOrder { ordered: false, stepped: true, slope_memo: true, verify: false };
+
+    /// The answer of a width carries a certificate (`_step_domain` with `ordered` and the step memo on).
+    pub fn certifies(&self) -> bool {
+        self.ordered && self.stepped
+    }
+}
+
+/// `step.verify_enabled()` of a value of [`VERIFY_SWITCH`] (`None`: unset, Python's default `"0"`).
+pub fn verify_ordered_by(value: Option<&str>) -> bool {
+    let Some(value) = value else { return false };
+    let lowered = value.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)).to_lowercase();
+    VERIFY_ON.contains(&lowered.as_str())
+}
 
 /// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of a value of the switch [`CERTIFICATE_SWITCH`] (`None`: unset, Python's default `"1"`):
 /// the certificate is ordered unless the value, stripped and lowered, is one of [`CERTIFICATE_OFF`]. The tick is pure: the edge that builds the
@@ -101,9 +142,9 @@ pub struct TickPolicy {
     pub lift_law: String,
     /// CHORD_BUDGET_FROM_OFFSET_V1: the decal offset as decimal text, empty for the reference offset.
     pub decal_offset: String,
-    /// TICK_CERTIFICATE_ORDER_V1: the run orders the drag certificate (`parametric_enabled()`, [`certificate_ordered`] where the edge builds the
-    /// policy).
-    pub certificate: bool,
+    /// TICK_CERTIFICATE_ORDER_V1, TICK_CERTIFICATE_FLAT_V1: how the run orders the drag certificate (the edge reads the switches where it builds
+    /// the policy).
+    pub certificate: CertificateOrder,
 }
 
 /// The decline of a run whose near-planar lift law the tick does not port (`LIFT_LAW:<law>`).
@@ -306,6 +347,9 @@ pub struct DomainMemo {
     answered: u64,
     /// The alpha event table of the domain (`interval.event_table`, a value of the preparation), computed on the first answer that reads it.
     events: Option<crate::interval::Events>,
+    /// The step memos of the drag certificate (`step._step_domain`, TICK_CERTIFICATE_FLAT_V1), one per `(lift law, topology law)` as the
+    /// reference keys them (`("step", near_planar_lift_law, decal_topology_law)`).
+    step: Vec<(String, String, StepMemo)>,
 }
 
 impl DomainMemo {
@@ -335,16 +379,49 @@ impl DomainMemo {
         domain_coverage(prepared, program, &mut self.coverage, alpha, prepared.fresh_budget())
     }
 
-    /// `alpha_interval(prepared, alpha)` of a domain without a cut, on the event table computed once per domain.
-    pub fn interval_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<crate::buffers::AlphaInterval, Decline> {
+    /// [`DomainMemo::coverage_at`] of a recording width: the same coverage and the template of every region (`coverage::recorded_coverage`).
+    pub fn recorded_coverage_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<(DomainCoverage, Vec<Option<Recorded>>), Decline> {
+        self.program(prepared)?;
+        let Some(Ok(program)) = self.program.as_ref() else {
+            return Err(Decline::Internal("the program memo is empty after its replay".to_owned()));
+        };
+        recorded_coverage(prepared, program, &mut self.coverage, alpha, prepared.fresh_budget())
+    }
+
+    /// The step memo of a policy's laws (made on its first width).
+    fn step_of(&mut self, policy: &TickPolicy) -> &mut StepMemo {
+        let at = match self.step.iter().position(|(lift, topology, _)| *lift == policy.lift_law && *topology == policy.topology_law) {
+            Some(at) => at,
+            None => {
+                self.step.push((policy.lift_law.clone(), policy.topology_law.clone(), StepMemo::default()));
+                self.step.len() - 1
+            }
+        };
+        &mut self.step[at].2
+    }
+
+    /// The step memos' certificates and attempts, summed.
+    pub fn step_sizes(&self) -> (usize, u32) {
+        self.step.iter().fold((0, 0), |(kept, tried), (_, _, step)| (kept + step.sizes().0, tried + step.sizes().1))
+    }
+
+    /// The alpha event table of the domain, computed on the first call.
+    fn events(&mut self, prepared: &PreparedDomain) -> Result<&crate::interval::Events, Decline> {
         if self.events.is_none() {
             let scale = prepared.wire.frame.lattice_scale.as_ref().map_or_else(|| cftuv_core::num::IBig::from(1u8), |scale| scale.numerator().clone());
             self.events = Some(crate::interval::event_table(prepared, &mut self.coverage, &scale));
         }
-        match self.events.as_ref() {
-            Some(events) => crate::interval::alpha_interval(events, alpha),
-            None => Err(Decline::Internal("the event table memo is empty after its computation".to_owned())),
-        }
+        self.events.as_ref().ok_or_else(|| Decline::Internal("the event table memo is empty after its computation".to_owned()))
+    }
+
+    /// `alpha_interval(prepared, alpha)` of a domain without a cut, on the event table computed once per domain.
+    pub fn interval_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<crate::buffers::AlphaInterval, Decline> {
+        crate::interval::alpha_interval(self.events(prepared)?, alpha)
+    }
+
+    /// `coverage_interval(prepared, alpha)` (the step memo's bounds) on the same table.
+    pub fn bounds_at(&mut self, prepared: &PreparedDomain, alpha: &Rat) -> Result<crate::buffers::AlphaInterval, Decline> {
+        crate::interval::coverage_bounds(self.events(prepared)?, alpha)
     }
 
     /// How many times the program was replayed (one per domain).
@@ -485,7 +562,18 @@ pub fn tick_domain(
 fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
     let alpha = alpha_of(alpha_text)?;
     let offset = offset_of(&policy.decal_offset)?;
-    let coverage = memo.coverage_at(prepared, &alpha)?;
+    // TICK_CERTIFICATE_FLAT_V1: `_step_domain` - a hit reads a certificate's templates, a miss records its own on the same coverage (the trace
+    // changes neither the budget nor the answer), and after the attempts are spent the width goes without a certificate (`_full`)
+    let order = policy.certificate;
+    let plan = if order.certifies() && !order.verify { Some(memo.step_of(policy).plan(&alpha)) } else { None };
+    let recording = matches!(plan, Some(StepPlan::Record));
+    let (coverage, recorded) = match plan {
+        Some(StepPlan::Record) => {
+            let (coverage, recorded) = memo.recorded_coverage_at(prepared, &alpha)?;
+            (coverage, Some(recorded))
+        }
+        _ => (memo.coverage_at(prepared, &alpha)?, None),
+    };
     if coverage.outcome != crate::coverage::CONVEYOR_EXACT {
         // `admit_domain`: a coverage that is not EXACT (an exhausted budget among them) is the domain's named outcome at this width
         return Ok(refusal(COVERAGE_IS_NOT_EXACT, format!("coverage:{}", coverage.outcome)));
@@ -531,15 +619,30 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     if offset.is_some_and(|offset| !is_reference_offset(&offset)) {
         return Err(Decline::Unsupported(NOT_PORTED_CHORD_OFFSET.to_owned()));
     }
-    // TICK_CERTIFICATE_ORDER_V1: the answer of an ordered certificate carries it; the tick does not port it yet, and declines before any work
-    if policy.certificate {
+    // TICK_CERTIFICATE_FLAT_V1: the certificate of a flat domain is ported; the verification of a hit against the full path is not (declined
+    // before any work)
+    if order.certifies() && order.verify {
         return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE.to_owned()));
     }
+    let templates = match (plan, recorded) {
+        (Some(StepPlan::Hit(templates)), _) => Some(templates),
+        (Some(StepPlan::Record), Some(recorded)) => Some(recorded_templates(recorded)?),
+        (Some(StepPlan::Record), None) => return Err(Decline::Internal("a recording width without its record".to_owned())),
+        (Some(StepPlan::Full) | None, _) => None,
+    };
     // TICK_PLANAR_ANSWER_V1: the materialization and the answer
     let interval = memo.interval_at(prepared, &alpha)?;
     let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
     let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
-    crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run)
+    let certify = templates.as_ref().map(|templates| crate::planar::Certify { templates: templates.as_slice(), slope_memo: order.slope_memo });
+    let answer = crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, certify.as_ref())?;
+    if let (Some(templates), true) = (templates.as_ref(), recording) {
+        // `_recorded`: a materialized width (its batch, an empty one too) keeps its certificate or spends an attempt; a refusal changes nothing
+        let materialized = answer.outcome == crate::buffers::MATERIALIZED_OUTCOME || answer.outcome == crate::materialized::PRODUCTION_EMPTY_BATCH;
+        let bounds = if materialized { Some(memo.bounds_at(prepared, &alpha)?) } else { None };
+        memo.step_of(policy).recorded(materialized, bounds.as_ref(), templates)?;
+    }
+    Ok(answer)
 }
 
 /// `chord_budget(offset) is CLIP_DIAGONAL_CHORD_BUDGET`: the offset is the default decal offset (`DEFAULT_DECAL_OFFSET`, 1/50 m).
