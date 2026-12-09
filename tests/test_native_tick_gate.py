@@ -247,15 +247,15 @@ def test_a_named_transition_at_a_width_is_one_way_and_reported(tmp_path, capsys)
     out = capsys.readouterr().out
     assert "TICK_TRANSITIONS_AT_WIDTH" in out and "TICK_BACKEND_FLIPPED" not in out
     assert '"DECLINED:AT_WIDTH:UNSUPPORTED:RESOLVE_ALPHAS:DEFER": 1' in out
-    for path in ([moved, "NATIVE", "NATIVE"], ["NATIVE", moved, "NATIVE"], ["NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:MATERIALIZE", moved]):
+    for path in ([moved, "NATIVE", "NATIVE"], ["NATIVE", moved, "NATIVE"], ["NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:SURFACE_LIFT", moved]):
         a, b = _pair(tmp_path, reference, [_width(label, backend=backend) for label, backend in zip(labels, path)], mode="native")
         assert gate.compare([a, b]) == 1, path
         assert "TICK_BACKEND_FLIPPED" in capsys.readouterr().out
 
 
 def test_the_path_of_a_domain_across_widths():
-    native, sticky, run = "NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:MATERIALIZE", "DECLINED:RUN:ALPHA: 0 is not positive"
-    moved = "DECLINED:AT_WIDTH:UNSUPPORTED:NOT_PORTED:MATERIALIZE"
+    native, sticky, run = "NATIVE", "DECLINED:UNSUPPORTED:NOT_PORTED:SURFACE_LIFT", "DECLINED:RUN:ALPHA: 0 is not positive"
+    moved = "DECLINED:AT_WIDTH:UNSUPPORTED:NOT_PORTED:SURFACE_LIFT"
     assert gate.backend_path([]) == gate.backend_path([native, native]) == gate.backend_path([sticky, sticky]) == ""
     assert gate.backend_path([native, run, native]) == gate.backend_path([run, sticky]) == ""  # a decline of the run is off the path
     assert gate.backend_path([native, moved, moved]) == gate.backend_path([native, run, moved]) == gate.TRANSITION
