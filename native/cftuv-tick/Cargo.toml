@@ -10,6 +10,7 @@ cftuv-canon = { path = "../cftuv-canon" }
 cftuv-clip = { path = "../cftuv-clip" }
 cftuv-core = { path = "../cftuv-core" }
 cftuv-domain-topology = { path = "../cftuv-domain-topology" }
+cftuv-mesh = { path = "../cftuv-mesh" }
 cftuv-prepared = { path = "../cftuv-prepared" }
 cftuv-silhouette = { path = "../cftuv-silhouette" }
 cftuv-unfold = { path = "../cftuv-unfold" }

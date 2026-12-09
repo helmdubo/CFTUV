@@ -241,6 +241,7 @@ dependencies = [
  "cftuv-clip",
  "cftuv-core",
  "cftuv-domain-topology",
+ "cftuv-mesh",
  "cftuv-prepared",
  "cftuv-silhouette",
  "cftuv-unfold",
