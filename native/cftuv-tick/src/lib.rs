@@ -20,6 +20,7 @@ pub mod frames;
 pub mod hot;
 pub mod keys;
 pub mod materialized;
+pub mod settle;
 pub mod shaped;
 pub mod straight_uv;
 pub mod view;
