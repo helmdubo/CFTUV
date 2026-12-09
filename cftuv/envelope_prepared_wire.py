@@ -7,12 +7,13 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 6): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 7): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
 платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
 запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Схема 5 - подъём на треугольники источника кадра не на точной плоскости (`surface_row`,
 SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет; схема 6 - тексты диагностик сертификата кадра к нему
-(`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+(`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1); схема 7 - записи памяти канонизации, которые оставил счёт таблицы (`stations_memory_row`,
+STATIONS_MEMORY_ON_WIRE_V1): попадание памяти с ценой возвращает их вместе с ценой, и тик - тоже. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -33,7 +34,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 6
+WIRE_SCHEMA = 7
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -300,33 +301,54 @@ def admission_row(prepared) -> tuple:
 
 
 def _stations_counted(prepared):
-    """`(таблица, карта отрезков, цена)` первого круга `_stations_of`, посчитанные здесь так, как их считает материализация: эталоном на ХОЛОДНОЙ
-    памяти канонизации (память вызывающего возвращается) под неограниченным бюджетом, цена - разность статей."""
+    """`(таблица, карта отрезков, цена, память)` первого круга `_stations_of`, посчитанные здесь так, как их считает материализация: эталоном на
+    ХОЛОДНОЙ памяти канонизации (память вызывающего возвращается) под неограниченным бюджетом, цена - разность статей, память - то, что счёт в
+    ней оставил (`factorization_memory_delta`, как её пишет `memo.priced`)."""
 
     from cftuv_envelope import backend
-    from cftuv_envelope.exact_sqrt_sum import isolated_factorization_memory, unlimited_reference_budget
+    from cftuv_envelope.exact_sqrt_sum import (
+        factorization_memory_delta,
+        factorization_memory_marker,
+        isolated_factorization_memory,
+        unlimited_reference_budget,
+    )
     from cftuv_envelope.materialize.stations import chain_station_table, shared_region_loops, source_chain_by_span
 
     budget = unlimited_reference_budget(stage="MATERIALIZE", domain_id=prepared.compilation.plan_key.patch_domain_id.value)
     with backend.use_backend("PYTHON"), isolated_factorization_memory(), shared_region_loops(prepared):
+        marker = factorization_memory_marker()
         before = budget.spent_by_article()
         table = chain_station_table(prepared, budget)
         spans = source_chain_by_span(prepared)
         spent = tuple(after - was for after, was in zip(budget.spent_by_article(), before))
-    return table, spans, spent
+        memory = factorization_memory_delta(marker)
+    return table, spans, spent, memory
 
 
 def _stations_entry(prepared):
-    """`(таблица, карта отрезков, цена)`: запись памяти `("stations",)` (материализация уже прошла), иначе тот же счёт здесь."""
+    """`(таблица, карта отрезков, цена, память)`: запись памяти `("stations",)` (материализация уже прошла), иначе тот же счёт здесь."""
 
     from cftuv_envelope.materialize.memo import memo_of
 
     memo = memo_of(prepared)
     found = None if memo is None else memo.fetch(("stations",))
     if found is not None:
-        (table, spans), spent, _memory = found
-        return table, spans, tuple(spent)
+        (table, spans), spent, memory = found
+        return table, spans, tuple(spent), memory
     return _stations_counted(prepared)
+
+
+def stations_memory_row(memory) -> tuple:
+    """`FactorizationMemoryDeltaV1` счёта таблицы станций строкой провода (STATIONS_MEMORY_ON_WIRE_V1, MATERIALIZE схема 7): `(разложения,
+    бесквадратные расщепления, носители, простые)`, каждая таблица в порядке вставки. Попадание `memo.priced` возвращает эти записи в память
+    канонизации вместе с ценой, и стадии после таблицы (точная сетка) снимают её простые делением; тик возвращает их в свою память так же."""
+
+    return (
+        tuple((key, tuple(tuple(pair) for pair in pairs)) for key, pairs in memory.factorizations),
+        tuple((key, tuple(split)) for key, split in memory.squarefree),
+        tuple((key, tuple(support)) for key, support in memory.supports),
+        tuple(memory.primes),
+    )
 
 
 def _station_rows(table) -> tuple:
@@ -500,18 +522,19 @@ def surface_row(prepared, scale: int) -> tuple | None:
 
 def materialize_row(prepared) -> tuple:
     """`(admission, stations, grid, chords, station_law, surface)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха
-    `(price, nested, table, spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`), привязка
-    прямых цепей (`chord_row`), входы закона станций цепей (`station_law_row`) и подъём на треугольники источника (`surface_row`, масштаб
-    таблицы станций, как его читает `_assemble`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
+    `(price, nested, table, spans, memory)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1; `memory` - записи памяти канонизации, которые счёт таблицы
+    оставил, `stations_memory_row`), ячейка источника и заметки закона масштаба (`grid_row`), привязка прямых цепей (`chord_row`), входы закона
+    станций цепей (`station_law_row`) и подъём на треугольники источника (`surface_row`, масштаб таблицы станций, как его читает `_assemble`).
+    Вложенных цен у таблицы нет (`nested` пуст)."""
 
-    table, spans, spent = _stations_entry(prepared)
+    table, spans, spent, memory = _stations_entry(prepared)
     # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
     spans_row = tuple(
         (region, tuple(((*start, *end), chain) for (start, end), chain in by_span.items())) for region, by_span in spans.items()
     )
     return (
-        admission_row(prepared), (spent, (), _station_rows(table), spans_row), grid_row(prepared), chord_row(prepared), station_law_row(prepared),
-        surface_row(prepared, table.scale),
+        admission_row(prepared), (spent, (), _station_rows(table), spans_row, stations_memory_row(memory)), grid_row(prepared), chord_row(prepared),
+        station_law_row(prepared), surface_row(prepared, table.scale),
     )
 
 

@@ -9,7 +9,8 @@
 //!   `source_chain_by_span`, as data in the order of their dicts, with the price the reference recorded at its miss (RUST_DOMAIN_WORK_BUDGET_V1:
 //!   the six articles on cold memory and the nested priced values, none for the table) so the tick charges it as a priced memo hit. Every
 //!   section carries it (schema 2): a worker that cannot compute it writes no wire (`PREPARED_WIRE_FAILED`), so an admitted domain never
-//!   meets a wire without its table.
+//!   meets a wire without its table. With the price goes what the count left in the canonicalization memory ([`StationsMemory`], schema 7),
+//!   which a priced hit replays as well.
 //! * [`Grid`] and [`ChordBinding`] (schema 3): the window step of the frame's source grid with the notes of the scale law, and what the
 //!   chord stations (`station_chord_vertices`) read of the straight-chain binding - the tick builds the exact mesh from them.
 //! * [`StationLaw`] (schema 4): what the chain station law reads of the snapshot, so the tick plans the stations under a request chord.
@@ -30,16 +31,18 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use cftuv_core::num::{IBig, UBig};
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 
-/// The schema of the section this reader knows: 6 adds the diagnostics of the frame's certificate to the lift ([`SurfaceNotes`]) to 5, which
+/// The schema of the section this reader knows: 7 adds what the station table's count left in the canonicalization memory
+/// ([`StationsMemory`]) to 6, which adds the diagnostics of the frame's certificate to the lift ([`SurfaceNotes`]) to 5, which
 /// adds the lift onto the source triangles ([`SurfaceLift`]) to 4, which adds the inputs of the
 /// chain station law ([`StationLaw`]) to 3, which adds the source grid and the chord binding to 2, which carries the station table always (1
 /// marked it optional).
-pub const MATERIALIZE_SCHEMA: u64 = 6;
+pub const MATERIALIZE_SCHEMA: u64 = 7;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
@@ -280,6 +283,25 @@ pub struct Stations {
     pub table: StationTable,
     /// `source_chain_by_span`: region -> (undirected lattice span `(x0, y0, x1, y1)` -> physical chain id), in dict order.
     pub spans: Vec<(Name, Vec<([i64; 4], Name)>)>,
+    /// What the count left in the canonicalization memory (schema 7, STATIONS_MEMORY_ON_WIRE_V1).
+    pub memory: StationsMemory,
+}
+
+/// STATIONS_MEMORY_ON_WIRE_V1 (schema 7): `FactorizationMemoryDeltaV1` of the table's count on cold memory - the entries the priced memo
+/// entry `("stations",)` records beside the price. A priced hit of the reference replays them (`replay_factorization_memory`) into the memory
+/// the materialization reset, BEFORE the exact mesh: a radicand of a later stage that shares a prime with them is factored by division there,
+/// where a cold memory runs Pollard-Brent on the whole radicand and pays for it (or runs out of budget). The tick replays them the same way.
+/// Each table in its insertion order; integers are naturals.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StationsMemory {
+    /// `_FACTORIZATION_MEMO`: `n -> ((prime, power), ...)`, primes ascending, the product `n`.
+    pub factorizations: Vec<(UBig, Vec<(UBig, u64)>)>,
+    /// `_SQUAREFREE_MEMO`: `n -> (outside, inside)` with `n = outside^2 * inside`.
+    pub squarefree: Vec<(UBig, (UBig, UBig))>,
+    /// `_PRIME_SUPPORT_MEMO`: `radicand -> primes ascending`, each dividing the radicand.
+    pub supports: Vec<(UBig, Vec<UBig>)>,
+    /// The primes the count proved, ascending (the registry's order).
+    pub primes: Vec<UBig>,
 }
 
 /// `StationRunV1`.
@@ -547,11 +569,47 @@ pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
             out.str(chain);
         }
     }
+    stations_memory(&mut out, &stations.memory);
     grid(&mut out, &value.grid);
     chords(&mut out, value.chords.as_ref());
     station_law(&mut out, &value.station_law);
     surface(&mut out, value.surface.as_ref());
     out.finish()
+}
+
+fn natural(out: &mut RowWriter, value: &UBig) {
+    out.int(&IBig::from(value.clone()));
+}
+
+fn naturals(out: &mut RowWriter, values: &[UBig]) {
+    out.count(values.len());
+    for value in values {
+        natural(out, value);
+    }
+}
+
+fn stations_memory(out: &mut RowWriter, memory: &StationsMemory) {
+    out.count(memory.factorizations.len());
+    for (key, pairs) in &memory.factorizations {
+        natural(out, key);
+        out.count(pairs.len());
+        for (prime, power) in pairs {
+            natural(out, prime);
+            out.uint(*power);
+        }
+    }
+    out.count(memory.squarefree.len());
+    for (key, (outside, inside)) in &memory.squarefree {
+        natural(out, key);
+        natural(out, outside);
+        natural(out, inside);
+    }
+    out.count(memory.supports.len());
+    for (key, primes) in &memory.supports {
+        natural(out, key);
+        naturals(out, primes);
+    }
+    naturals(out, &memory.primes);
 }
 
 fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>) {
@@ -982,7 +1040,64 @@ fn check_stations(stations: &Stations) -> Read<()> {
         }
         unique(spans.iter().map(|(span, _)| *span), "span")?;
     }
+    check_memory(&stations.memory)
+}
+
+/// Primes strictly ascending and at least 2 (`what` names the list in the refusal).
+fn ascending_primes(primes: &[UBig], what: &str) -> Read<()> {
+    if primes.first().is_some_and(|prime| *prime < UBig::from(2u8)) || primes.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(format!("stations: the memory's {what} are not primes ascending"));
+    }
     Ok(())
+}
+
+/// What the memory replays must be what the count could have written: every key once per table and at least 2 (the tables never hold 0
+/// or 1), a factorization by ascending primes with positive powers whose product is its key, a squarefree split `outside^2 * inside` equal to
+/// its key, a support of ascending primes that divide its key and leave nothing of it, and the proven primes ascending. Primality itself is
+/// not proven here: an entry that factors its key wrong could only come from a corrupt writer, and the product checks refuse every such entry
+/// but one that names a composite as a prime.
+fn check_memory(memory: &StationsMemory) -> Read<()> {
+    let two = UBig::from(2u8);
+    let small = |key: &UBig, what: &str| if *key < two { Err(format!("stations: the memory's {what} key {key} is below 2")) } else { Ok(()) };
+    unique(memory.factorizations.iter().map(|(key, _)| key), "memory factorization")?;
+    for (key, pairs) in &memory.factorizations {
+        small(key, "factorization")?;
+        let primes: Vec<UBig> = pairs.iter().map(|(prime, _)| prime.clone()).collect();
+        ascending_primes(&primes, "factorization primes")?;
+        let product = pairs.iter().try_fold(UBig::ONE, |total, (prime, power)| match usize::try_from(*power) {
+            Ok(power) if power > 0 => Ok(total * prime.pow(power)),
+            _ => Err(format!("stations: the memory's factorization of {key} has the power {power}")),
+        })?;
+        if product != *key {
+            return Err(format!("stations: the memory's factorization of {key} does not multiply back to it"));
+        }
+    }
+    unique(memory.squarefree.iter().map(|(key, _)| key), "memory squarefree split")?;
+    for (key, (outside, inside)) in &memory.squarefree {
+        small(key, "squarefree split")?;
+        if outside * outside * inside != *key {
+            return Err(format!("stations: the memory's squarefree split of {key} does not multiply back to it"));
+        }
+    }
+    unique(memory.supports.iter().map(|(key, _)| key), "memory support")?;
+    for (key, primes) in &memory.supports {
+        small(key, "support")?;
+        ascending_primes(primes, "support primes")?;
+        // every prime divides the key, and dividing them all out leaves nothing
+        let mut remainder = key.clone();
+        for prime in primes {
+            if &remainder % prime != UBig::ZERO {
+                return Err(format!("stations: the memory's support of {key} is not the set of its prime divisors"));
+            }
+            while &remainder % prime == UBig::ZERO {
+                remainder /= prime;
+            }
+        }
+        if remainder != UBig::ONE {
+            return Err(format!("stations: the memory's support of {key} is not the set of its prime divisors"));
+        }
+    }
+    ascending_primes(&memory.primes, "proven primes")
 }
 
 /// A window step is positive; a snap note is a text.
@@ -1155,6 +1270,21 @@ fn read_station_law(input: &mut RowReader<'_>) -> Read<StationLaw> {
     Ok(StationLaw { full, bend, kinds, corners, neighbours })
 }
 
+fn read_natural(input: &mut RowReader<'_>) -> Read<UBig> {
+    UBig::try_from(input.int()?).map_err(|_| "stations: a negative integer in the memory".to_owned())
+}
+
+fn read_stations_memory(input: &mut RowReader<'_>) -> Read<StationsMemory> {
+    let factorizations = many(input, |input| {
+        let key = read_natural(input)?;
+        Ok((key, many(input, |input| Ok((read_natural(input)?, input.uint()?)))?))
+    })?;
+    let squarefree = many(input, |input| Ok((read_natural(input)?, (read_natural(input)?, read_natural(input)?))))?;
+    let supports = many(input, |input| Ok((read_natural(input)?, many(input, read_natural)?)))?;
+    let primes = many(input, read_natural)?;
+    Ok(StationsMemory { factorizations, squarefree, supports, primes })
+}
+
 fn read_grid(input: &mut RowReader<'_>) -> Read<Grid> {
     let window_step = if input.bool()? { Some(input.rat()?) } else { None };
     Ok(Grid { window_step, snap_notes: input.strs()? })
@@ -1194,12 +1324,13 @@ pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
     let nested = input.strs()?;
     let table = read_table(&mut input)?;
     let spans = many(&mut input, |input| Ok((input.name()?, many(input, |input| Ok((input.quad_key()?, input.name()?)))?)))?;
+    let memory = read_stations_memory(&mut input)?;
     let grid = read_grid(&mut input)?;
     let chords = read_chords(&mut input)?;
     let station_law = read_station_law(&mut input)?;
     let surface = read_surface(&mut input)?;
     input.finish()?;
-    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords, station_law, surface };
+    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans, memory }, grid, chords, station_law, surface };
     check(&facts)?;
     Ok(facts)
 }
