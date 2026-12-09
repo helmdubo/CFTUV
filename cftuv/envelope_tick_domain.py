@@ -82,6 +82,9 @@ DECLINED = "DECLINED:"
 #: Причины отказа, которые называет шим (остальные называет расширение: `INPUT:PREPARED_WIRE_*`, `UNSUPPORTED:*`, `INTERNAL:*`, `AT_WIDTH:*`, `RUN:*`).
 NO_WIRE = "INPUT:PREPARED_WIRE_MISSING"
 NO_EXTENSION = "INPUT:TICK_DOMAIN_NATIVE_UNAVAILABLE"
+#: Подготовка, которую посчитал родитель и которой провода нет (PARENT_PREPARED_WIRE_V1): писатель отказал по имени (оно после `: `) либо стороны
+#: у подготовки нет вовсе. Отказ липкий и от ширины не зависит.
+PARENT_NO_WIRE = "UNSUPPORTED:PARENT_PREPARED_NO_WIRE"
 #: Ответ тика, который не читается как TICK_BUFFERS_V1 (`TickBuffersUnsupported`): дефект порта, домен уходит эталону.
 UNREADABLE = "INTERNAL:TICK_BUFFERS_UNREADABLE"
 #: Паника Rust (`pyo3_runtime.PanicException` - `BaseException`) либо исключение вызова расширения: дефект порта, домен уходит эталону.
@@ -219,10 +222,12 @@ class DomainTickV1:
     через открытие. Запомненный отказ отпускает ручку и провод (M4): домен у эталона до конца сеанса подготовки, тику они больше не нужны.
     """
 
-    __slots__ = ("wire", "handle", "declined", "answered", "lock")
+    __slots__ = ("wire", "handle", "declined", "answered", "lock", "lacking")
 
-    def __init__(self, wire: bytes | None) -> None:
+    def __init__(self, wire: bytes | None, lacking: str = NO_WIRE) -> None:
         self.wire = wire
+        #: Отказ, которым названа сторона без провода при первом тике (подготовка родителя называет, почему провода нет: `PARENT_NO_WIRE`).
+        self.lacking = lacking
         self.handle = None
         #: Запомненный отказ (`<вид>:<причина>`); пусто, пока домен у тика.
         self.declined = ""
@@ -255,7 +260,7 @@ class DomainTickV1:
             if self.handle is None and not self.declined:
                 module = None if self.wire is None else _module()
                 if self.wire is None:
-                    self._keep(NO_WIRE)
+                    self._keep(self.lacking)
                 elif module is None:
                     self._keep(NO_EXTENSION)
                 else:
@@ -280,7 +285,7 @@ class DomainTickV1:
         with self.lock:
             if not self.declined and self.handle is None:
                 if self.wire is None:
-                    self._keep(NO_WIRE)
+                    self._keep(self.lacking)
                 elif _module() is None:
                     self._keep(NO_EXTENSION)
             if self.declined:
@@ -536,7 +541,8 @@ def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha
 
 def tick_side(run, holder):
     """Тиковая сторона подготовки домена: у ручки - её собственная (ставится на первом тике либо при развороте); у живого объекта - та, что
-    ручка отдала ему при развороте (`preparation_blobs.tick_of`); у подготовки, которая ручкой не была, - сторона без провода (`NO_WIRE`)."""
+    ручка отдала ему при развороте либо та, что родитель поставил подготовке, посчитанной у себя (`preparation_blobs.tick_of`, PARENT_PREPARED_WIRE_V1);
+    у подготовки, которой нет ни ручки, ни стороны, - сторона с отказом `PARENT_NO_WIRE` (не `NO_WIRE`: провод не потерян, его никто не писал)."""
 
     from .envelope_lazy_preparation import LazyPreparationV1
 
@@ -544,7 +550,29 @@ def tick_side(run, holder):
         return side_of(holder)
     blobs = getattr(run.controller, "preparation_blobs", None)
     side = None if blobs is None else blobs.tick_of(holder)
-    return DomainTickV1(None) if side is None else side
+    return DomainTickV1(None, PARENT_NO_WIRE) if side is None else side
+
+
+def parent_side_of(prepared, profile=None) -> DomainTickV1:
+    """PARENT_PREPARED_WIRE_V1: тиковая сторона подготовки, которую посчитал родитель (нет пула, малая партия, упавшая задача): провод пишет тот же писатель, что
+    у воркера (`wire_and_outcome`), с теми же именованными исходами (счётчик `PRODUCTION_PARENT_<исход>` в `profile`). Провода нет - сторона с
+    отказом `PARENT_NO_WIRE: <исход писателя>`: домен у эталона, и счётчик называет, почему."""
+
+    from .envelope_prepared_wire import record_parent_wire_outcome, wire_and_outcome
+
+    wire, outcome = wire_and_outcome(prepared)
+    record_parent_wire_outcome(profile, outcome)
+    return DomainTickV1(wire) if wire is not None else DomainTickV1(None, f"{PARENT_NO_WIRE}: {outcome}")
+
+
+def attach_parent_wire(run, prepared) -> None:
+    """PARENT_PREPARED_WIRE_V1: подготовка, которую родитель только что посчитал (не взял из кэша), получает провод тем же писателем, что у воркера (и в тот
+    же момент: после первого расчёта домена), и ставит свою сторону в реестр подготовок сессии: без неё тик такого домена был бы вечным отказом.
+    Сбой писателя - названный исход (`parent_side_of`), не сбой домена."""
+
+    blobs = getattr(run.controller, "preparation_blobs", None)
+    if blobs is not None:
+        blobs.adopt_tick(prepared, parent_side_of(prepared, run.profile))
 
 
 #: Замок постановки тиковой стороны ручки (`side_of`): тик кадра и разворот подготовки в сессии (`live_preparation`) ставят ОДНУ сторону.
@@ -878,6 +906,7 @@ __all__ = (
     "NO_EXTENSION",
     "NO_WIRE",
     "PANIC",
+    "PARENT_NO_WIRE",
     "RAISED",
     "RELABEL_NEEDED",
     "ROUTE_NATIVE_UNAVAILABLE",
@@ -899,6 +928,8 @@ __all__ = (
     "frame_laws",
     "frame_settled",
     "lift_law",
+    "attach_parent_wire",
+    "parent_side_of",
     "parent_tick",
     "physical_cores",
     "policy_decline",

@@ -28,6 +28,31 @@ pub fn tick_admit_v1<'py>(
     }
 }
 
+/// TEST SEAM of the opposition judge (OPPOSITION_FACTS_ON_WIRE_V1): the judge the tick runs over the facts of `opposition_facts` (`(triangle,
+/// vertex, worst cosine, floor | None)` in the judge's order) at the host's offset text (`p/q`; empty: the reference offset). `("TOLERATED",
+/// ((triangle, vertex, cosine, depth), ...), note)` (the note is empty when nothing was tolerated) or `("REFUSED", (), detail)`. A decline of the
+/// tick (an offset it does not read, a value that is not finite) is a `ValueError` with its reason.
+#[pyfunction]
+pub fn tick_opposition_judge_v1(facts: Vec<(String, String, f64, Option<f64>)>, offset: &str) -> PyResult<(String, Vec<(String, String, f64, f64)>, String)> {
+    use cftuv_prepared::OpposedTriangle;
+    use cftuv_tick::domain::{judged_at, offset_of};
+    use cftuv_tick::opposition::Verdict as Judge;
+
+    let opposed: Vec<OpposedTriangle> = facts
+        .into_iter()
+        .map(|(triangle, vertex, worst, floor)| OpposedTriangle { triangle: triangle.into(), vertex: vertex.into(), worst, floor })
+        .collect();
+    let offset = offset_of(offset).map_err(|decline| PyValueError::new_err(decline.reason()))?;
+    match judged_at(&opposed, offset.as_ref()).map_err(PyValueError::new_err)? {
+        Judge::Refused(detail) => Ok(("REFUSED".to_owned(), Vec::new(), detail)),
+        Judge::Tolerated(judged) => {
+            let note = judged.note().map_err(PyValueError::new_err)?;
+            let found = judged.tolerated.iter().map(|item| (item.triangle.clone(), item.vertex.clone(), item.cosine, item.depth)).collect();
+            Ok(("TOLERATED".to_owned(), found, note))
+        }
+    }
+}
+
 /// `{"PLANARITY_KINDS": [...], "LIFT_LAW": ...}`: the `PlanarityKind` names the wire carries and the lift law the tick judges under.
 #[pyfunction]
 pub fn tick_admit_known_values(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {

@@ -8,6 +8,7 @@ publish.workspace = true
 # PREPARED_DOMAIN_WIRE_V1: the versioned wire of one prepared domain (a pool worker writes it after PREPARE, the parent keeps the bytes,
 # Rust decodes it with no Python object and no GIL). Plain data only: no pyo3 here.
 [dependencies]
+cftuv-canon = { path = "../cftuv-canon" }
 cftuv-core = { path = "../cftuv-core" }
 cftuv-domain-topology = { path = "../cftuv-domain-topology" }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }

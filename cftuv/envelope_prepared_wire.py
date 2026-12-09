@@ -24,7 +24,8 @@ MATERIALIZE схемы 8) - факты судьи противостояния �
 запасным путём. Причина едет в ответе воркера (`DomainTaskResultV1.prepared_wire_outcome`), и родитель считает исходы нажатия по имени
 (`record_wire_outcomes`: счётчики `PRODUCTION_POOL_PREPARED_WIRE_*`); `WIRE_OUTCOMES` - тот же счёт внутри процесса воркера. Паника кодера
 (`PanicException` pyo3 - `BaseException`) - тоже названная причина (`PREPARED_WIRE_ENCODE_REFUSED`), а не смерть воркера. Порченый провод -
-названный отказ расширения (`PREPARED_WIRE_*`), а не частичное значение.
+названный отказ расширения (`PREPARED_WIRE_*`), а не частичное значение. Подготовке, которую посчитал сам родитель (нет пула, малая партия, упавшая
+задача), провод пишет тот же писатель (`wire_and_outcome`, PARENT_PREPARED_WIRE_V1) после её первого расчёта; исход - счётчик `PRODUCTION_PARENT_*`.
 
 ДОКАЗАТЕЛЬСТВО ПОЛНОТЫ (`rebuild_at_edge`): подготовка собирается второй раз только из провода - вход (план, контекст, домен) из записанного
 рецепта (`RECOVERY`), регионы и разбиения из `REGIONS`, владелец и опоры повтором `COVERAGE_PROGRAM` в Rust, - и продукт обеих сверяется
@@ -214,11 +215,14 @@ def plan_row(prepared) -> tuple:
 
 
 def snapshot_row(snapshot) -> tuple:
+    from cftuv_envelope.numeric import LocalPoint3V1
+
     surface = snapshot.surface_ir
 
     def position(vertex):
+        # the Python law's own test (`isinstance`): a stand-in with x, y, z is not a position (the reference reads none from it)
         point = vertex.position
-        return (point.x, point.y, point.z) if all(hasattr(point, name) for name in "xyz") else None
+        return (point.x, point.y, point.z) if isinstance(point, LocalPoint3V1) else None
 
     def normal(face):
         item = face.polygon_normal
@@ -765,6 +769,14 @@ def cold_preparation_fields(prepared) -> dict:
         facts = band_facts_of(prepared.context.snapshot)
     except Exception:  # noqa: BLE001 - без фактов родитель разворачивает пикл, когда факты нужны: ответ тот же
         facts = None
+    wire, outcome = wire_and_outcome(prepared)
+    return {"prepared_facts": facts, "prepared_wire": wire, "prepared_wire_outcome": outcome}
+
+
+def wire_and_outcome(prepared) -> tuple:
+    """`(провод | None, исход)` подготовки ОДНИМ писателем воркера и родителя (`product_wire_of`): исход - `WIRE_WRITTEN`, `REFUSAL_WRITTEN` либо имя
+    причины, по которой провода нет (сбой писателя и паника Rust - тоже имена, не исключения); исход посчитан в `WIRE_OUTCOMES` процесса."""
+
     wire = None
     try:
         wire, outcome = product_wire_of(prepared)
@@ -777,7 +789,18 @@ def cold_preparation_fields(prepared) -> dict:
     except BaseException:  # noqa: BLE001 - паника Rust (`PanicException` pyo3) - `BaseException`: кодер отказал, воркер жив
         outcome = "PREPARED_WIRE_ENCODE_REFUSED"
     _note(outcome)
-    return {"prepared_facts": facts, "prepared_wire": wire, "prepared_wire_outcome": outcome}
+    return wire, outcome
+
+
+#: Счётчик нажатия на исход провода, который написал родитель подготовке, посчитанной у себя (PARENT_PREPARED_WIRE_V1): те же имена исходов.
+WIRE_PARENT_COUNTER_PREFIX = "PRODUCTION_PARENT_"
+
+
+def record_parent_wire_outcome(profile, outcome: str) -> None:
+    """Исход провода подготовки родителя - счётчик профиля нажатия по имени исхода (`WIRE_PARENT_COUNTER_PREFIX` + имя до `:`); без профиля - ничего."""
+
+    if profile is not None and outcome:
+        profile.add_counter(WIRE_PARENT_COUNTER_PREFIX + outcome.split(":", 1)[0], 1)
 
 
 def record_wire_outcomes(profile, replies) -> None:

@@ -272,10 +272,77 @@ def test_a_domain_the_tick_answers_stays_native_after_the_session_develops_its_p
     assert export._produced_by_parent(run, item).outcome == "EXACT"
     assert handle.calls == 3 and run.profile.counters == {shim.COUNTER_ANSWERED: 3}
 
-    # a preparation that was never a handle has no wire: named, and its later widths are named the same
+    # a preparation that was never a handle and was given no wire by the parent: named by its own name (not a lost wire), and its later widths
+    # are named the same
     item.prepared = _Prep()
     assert export._produced_by_parent(run, item).detail == "reference"
-    assert run.profile.counters["TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING"] == 1
+    assert run.profile.counters["TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE"] == 1
+    assert "TICK_DOMAIN_DECLINED_INPUT_PREPARED_WIRE_MISSING" not in run.profile.counters
+
+
+def test_a_preparation_the_parent_computed_that_cannot_have_a_wire_declines_by_its_own_name(monkeypatch):
+    """PARENT_PREPARED_WIRE_V1: the parent gives the preparation it computed the wire the worker's writer writes; a writer that refuses names
+    why (the same `PREPARED_WIRE_*` outcome, counted `PRODUCTION_PARENT_*`), and the domain declines `UNSUPPORTED:PARENT_PREPARED_NO_WIRE: <that
+    name>`, sticky, never `INPUT:PREPARED_WIRE_MISSING`. Runs without the extension."""
+
+    from cftuv import envelope_prepared_wire as writer
+    from cftuv import envelope_production_export as export
+
+    run = _parent_run(monkeypatch, [])
+    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
+    for module, name in ((None, "PREPARED_WIRE_NATIVE_UNAVAILABLE"), (SimpleNamespace(), "PREPARED_WIRE_NOT_NATIVE")):
+        monkeypatch.setattr(writer, "_module", lambda module=module: module)
+        monkeypatch.setattr(shim, "_module", lambda module=module: module)
+        prepared = _Prep()
+        shim.attach_parent_wire(run, prepared)
+        side = run.controller.preparation_blobs.tick_of(prepared)
+        assert side is not None and side.wire is None and side.lacking == f"{shim.PARENT_NO_WIRE}: {name}" and side.declined == ""
+        item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=prepared, carried=None, reuse="")
+        for _ in range(2):
+            assert export._produced_by_parent(run, item).detail == "reference"
+        assert side.declined == side.lacking
+        assert run.profile.counters[f"PRODUCTION_PARENT_{name}"] == 1
+    assert run.profile.counters[shim.COUNTER_STICKY] == 2 and run.profile.counters["TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE"] == 2
+    assert not any(key.startswith("TICK_DOMAIN_DECLINED_INPUT_") for key in run.profile.counters)
+
+
+def test_a_preparation_the_parent_computed_ticks_natively():
+    """PARENT_PREPARED_WIRE_V1: a domain prepared in the parent (no pool, a small batch, a failed task) is given a wire at preparation and ticks
+    in Rust, the reference's bytes; before, it declined `INPUT:PREPARED_WIRE_MISSING` for the life of the preparation. The registry keeps the
+    side with the preparation, and the pickle of a registry record made for the side alone is taken at the first send."""
+
+    _native()
+    from cftuv import envelope_production_export as export
+    from cftuv import envelope_queue_pool
+    from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+    from cftuv.envelope_production_task import produce_domain
+
+    prepared = _prepared()
+    domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    controller = EnvelopeDebugSessionController()
+    run = SimpleNamespace(
+        lean=True, controller=controller, alpha_text="0.3", uv_policy_id="UV_DIRECT_STRIP_V1", decal_offset="", topology_law="SILHOUETTE_TOPOLOGY_V1",
+        backend="NATIVE", skeleton_backend=None, embedding_backend=None, density_backend=None, profile=_Profile(), revision="rev-1", request_id="request",
+    )
+    shim.attach_parent_wire(run, prepared)
+    side = controller.preparation_blobs.tick_of(prepared)
+    assert side is not None and side.wire is not None and side.declined == ""
+    assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1}
+    item = SimpleNamespace(patch_id=0, domain_id=domain_id, labeling=None, prepared=prepared, carried=None, reuse="")
+    os.environ[shim.TICK_DOMAIN_ENV] = "1"
+    try:
+        for width in ("0.3", "0.27", "0.3"):
+            run.alpha_text = width
+            result = export._produced_by_parent(run, item)
+            alone = produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
+            assert (result.outcome, _token(result)) == (alone.outcome, _token(alone)), width
+    finally:
+        del os.environ[shim.TICK_DOMAIN_ENV]
+    assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1, shim.COUNTER_ANSWERED: 3}, run.profile.counters
+    assert side.declined == "" and side.answered == 3
+    # the record made for the side alone has no pickle yet: the first send takes it (and keeps the side)
+    blobs = controller.preparation_blobs
+    assert isinstance(blobs, envelope_queue_pool.PreparationBlobsV1) and blobs.blob_of(prepared) and blobs.tick_of(prepared) is side
 
 
 def test_a_relabelled_lean_domain_never_reaches_the_native_answer_unmoved(monkeypatch):
@@ -987,6 +1054,51 @@ def test_the_opposition_facts_decide_the_judge_at_every_offset_as_the_reference(
             kinds.add("refused" if isinstance(found, str) and "depth bound" in found else "unbounded" if isinstance(found, str) else
                       "tolerated" if found else "none")
     assert kinds == {"refused", "unbounded", "tolerated", "none"}, kinds
+
+
+def test_the_rust_opposition_judge_is_the_references_on_the_synthetic_fans_at_every_offset(monkeypatch):
+    """OPPOSITION_FACTS_ON_WIRE_V1, the judge the tick runs (through the extension): on the 200 synthetic fans of the test above, at the same five
+    offsets, the facts of the writer judged in Rust are what the reference's `source_vertex_normals` answers at `min(offset, reference)` - the
+    tolerated oppositions and the note bit for bit, or the refusal's detail text for text, the unbounded branch (no floor) and the refusal with its
+    depth bound included. The judge's own wording of the reference offset and of the request's is held at both."""
+
+    native = _native()
+    judge = getattr(native, "tick_opposition_judge_v1", None)
+    if judge is None:
+        pytest.skip("the wheel predates the opposition judge's test seam")
+    from fractions import Fraction
+
+    from cftuv import envelope_prepared_wire as writer
+    from cftuv_envelope.contracts import metric
+    from cftuv_envelope.materialize.frames import MaterializationRefusal
+    from cftuv_envelope.materialize.offset_normal import OFFSET_REFERENCE_METRES, opposition_note, source_vertex_normals
+
+    monkeypatch.setattr(metric, "is_unfolded_certificate", lambda certificate: True)
+
+    kinds = set()
+    wordings = set()
+    for seed in range(200):
+        frame, snapshot, owned, position = _fan(seed)
+        facts, before = writer.opposition_facts(frame, snapshot, "p")
+        if before is not None:  # a refusal before the judge is the row's, at every offset: the judge is not asked
+            continue
+        for offset in (OFFSET_REFERENCE_METRES, Fraction(1, 80), Fraction(1, 200), Fraction(1, 5000), writer.judged_offset(facts)):
+            tolerated = []
+            try:
+                source_vertex_normals(owned, position, tolerated, min(offset, OFFSET_REFERENCE_METRES))
+                expected = ("TOLERATED", tuple((item.triangle, item.vertex, item.cosine.hex(), item.depth.hex()) for item in tolerated), opposition_note(tolerated))
+            except MaterializationRefusal as refusal:
+                expected = ("REFUSED", (), refusal.detail)
+            kind, found, text = judge([tuple(row) for row in facts], f"{offset.numerator}/{offset.denominator}")
+            assert (kind, tuple((a, b, c.hex(), d.hex()) for a, b, c, d in found), text) == expected, (seed, offset)
+            kinds.add("refused" if kind == "REFUSED" and "depth bound" in text else "unbounded" if kind == "REFUSED" else "tolerated" if found else "none")
+            wordings.update(name for name in ("reference", "request's") if f"the {name} offset" in text)
+    assert kinds == {"refused", "unbounded", "tolerated", "none"}, kinds
+    assert wordings == {"reference", "request's"}, wordings
+    # the reference offset by its empty text, and an offset the tick does not read: a named decline, not an answer
+    assert judge([], "")[0] == "TOLERATED"
+    with pytest.raises(ValueError, match="DECAL_OFFSET"):
+        judge([], "two cm")
 
 
 def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
