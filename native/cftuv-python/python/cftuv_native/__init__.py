@@ -182,6 +182,7 @@ __all__ = (
     "mesh_reports",
     "mesh_splice_rebuilt",
     "preview_model_build",
+    "preview_deviation_errors",
     "domain_view_bytes",
     "batch_checks",
     "mesh_splice_weld",
@@ -724,6 +725,13 @@ def preview_model_build(domains, vertex_count, uvs, alpha0, offset, trust, names
     `tests/test_native_preview_model.py`): `(rows, entries, arrays..., held back, approximate)` or `(rows, entries)` when no domain is modelled; `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     return _mesh_answer(_core.preview_model_build(domains, vertex_count, uvs, alpha0, offset, trust, names, law))
+
+
+def preview_deviation_errors(positions, uvs, exact_positions, exact_uvs, domains, twins):
+    """PREVIEW_DEVIATION_NATIVE_V1: `(position errors, UV errors)` float64 bytes, one per pair `domains[i]`, `twins[i]`: the largest `|predicted - exact|` over the vertices and loops
+    of the pair (the oracle is `envelope_width_preview_model.deviation`'s Python `errors`: `tests/test_native_preview_deviation.py`); `NATIVE_REFUSALS` as `mesh_off_plane`."""
+
+    return _mesh_answer(_core.preview_deviation_errors(positions, uvs, exact_positions, exact_uvs, domains, twins))
 
 
 def graph_pack(value) -> bytes:

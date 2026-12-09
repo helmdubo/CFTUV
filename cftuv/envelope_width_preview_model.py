@@ -1413,6 +1413,38 @@ def _flat32(values):
 # --------------------------------------------------------------------------
 
 
+PREVIEW_DEVIATION_OPERATION = "preview_deviation_errors"
+
+
+def _judged_errors(model: PreviewModelV1, sample: PreviewSampleV1, positions, uvs, live, twins: dict) -> dict:
+    """`{номер домена: (ошибка позиции, ошибка UV)}` живых судимых доменов одним вызовом порта (PREVIEW_DEVIATION_NATIVE_V1); пусто - порт не отвечает (заказан эталон, колеса нет, вход отказан и
+    назван в `FALLBACKS`), и `deviation` считает эталон - питоновские `errors` - сам. Судятся те же домены, что и в цикле `deviation`: живые, чей двойник того же токена и размеров."""
+
+    from .envelope_mesh_assembly import native_answer
+
+    numbers, mine, theirs = [], [], []
+    for number, domain in enumerate(model.base.domains):
+        if not live[number]:
+            continue
+        twin = twins.get((domain.patch_id, domain.domain_id))
+        if twin is None or twin.token != domain.token or twin.vertices.shape != domain.vertices.shape or twin.loop_count != domain.loop_count:
+            continue
+        numbers.append(number)
+        mine.append(domain)
+        theirs.append(twin)
+    if not numbers:
+        return {}
+    floats = lambda array: np.ascontiguousarray(array, dtype=np.float64)  # noqa: E731
+    answer = native_answer(
+        PREVIEW_DEVIATION_OPERATION, floats(positions), floats(uvs), floats(sample.positions), floats(sample.uvs), mine, theirs
+    )
+    if answer is None:
+        return {}
+    position_errors = np.frombuffer(answer[0], dtype=np.float64).tolist()
+    uv_errors = np.frombuffer(answer[1], dtype=np.float64).tolist()
+    return dict(zip(numbers, zip(position_errors, uv_errors)))
+
+
 def deviation(model: PreviewModelV1 | None, sample: PreviewSampleV1) -> DeviationV1:
     """Что модель предсказала бы на ширине точного прогона `sample` и насколько это отличается от него, домен за доменом.
 
@@ -1449,6 +1481,7 @@ def deviation(model: PreviewModelV1 | None, sample: PreviewSampleV1) -> Deviatio
         )
         return position_error, uv_error
 
+    judged = _judged_errors(model, sample, positions, uvs, live, twins)
     for number, domain in enumerate(model.base.domains):
         in_shadow = (
             not live[number]
@@ -1476,7 +1509,7 @@ def deviation(model: PreviewModelV1 | None, sample: PreviewSampleV1) -> Deviatio
                 shadow_clean.append(number)
             continue
         checked += 1
-        position_error, uv_error = errors(
+        position_error, uv_error = judged[number] if number in judged else errors(
             domain,
             twin,
             positions[domain.vertices],
