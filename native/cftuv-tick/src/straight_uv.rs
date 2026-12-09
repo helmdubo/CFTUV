@@ -2,7 +2,7 @@
 //! (`unfold_input`), the solve (`cftuv_unfold::unfold`), the UV numerators and forms of the emitted slots and the measures of the emitted faces
 //! (`_emitted_measures`), with no Python object. Every float is the reference's bit for bit: `lift.sqrt_sum_binary64` is the midpoint of the strict
 //! enclosure of `value * factor` divided as a correctly rounded `int / int`, `float(Fraction)` likewise, `min`/`max` keep the first of equals,
-//! `math.hypot` is CPython 3.11's, and the builtin `sum` is the one of the running CPython (a left fold on 3.11, Neumaier-compensated on 3.12+).
+//! `math.hypot` is CPython 3.11's, and every float sum is the reference's `left_fold_sum` (CPython 3.11's builtin `sum`, SUM_LEFT_FOLD_V1).
 //!
 //! The tables are read through [`StraightTables`], one item at a time and only the items the reference reads: [`Resident`] is the tick's (rows over a
 //! [`crate::keys::KeyTable`]); the reader of `cftuv-python` answers from the reference's dicts and keeps the objects the answer hands back (a held
@@ -116,13 +116,12 @@ pub fn scale_of(scale: &IBig) -> Result<Scale, Decline> {
     Ok(Scale { rat, inverse, unit })
 }
 
-/// The constants of one call that are not tables: `hold_source`, the unfold's rounds, which `sum` the running CPython has.
+/// The constants of one call that are not tables: `hold_source` and the unfold's rounds.
 #[derive(Clone, Copy, Debug)]
 pub struct Knobs {
     pub hold_source: bool,
     pub iterations: usize,
     pub guard_rounds: usize,
-    pub compensated: bool,
 }
 
 /// The frame faces: the region, fan flag and run number of each.
@@ -199,28 +198,16 @@ fn rat_of<E: From<Decline>>(number: f64) -> Result<Rat, E> {
     }
 }
 
-/// The builtin `sum(items)` of floats from the `int` zero: `0 + x0` (a negative zero becomes a zero), then a left fold (CPython 3.11) or Neumaier's
-/// compensated sum with the compensation added at the end when it is non-zero and finite (CPython 3.12+, `builtin_sum_impl`).
-pub fn py_sum(items: impl IntoIterator<Item = f64>, compensated: bool) -> f64 {
+/// `left_fold_sum(items)` of floats (CPython 3.11's builtin `sum`, SUM_LEFT_FOLD_V1): from the `int` zero, `0 + x0` (a negative zero becomes a
+/// zero), then a plain left fold - the same bits on every interpreter.
+pub fn py_sum(items: impl IntoIterator<Item = f64>) -> f64 {
     let mut items = items.into_iter();
     let Some(first) = items.next() else {
         return 0.0;
     };
     let mut total = 0.0 + first;
-    let mut compensation = 0.0f64;
     for x in items {
-        let next = total + x;
-        if compensated {
-            if total.abs() >= x.abs() {
-                compensation += (total - next) + x;
-            } else {
-                compensation += (x - next) + total;
-            }
-        }
-        total = next;
-    }
-    if compensation != 0.0 && compensation.is_finite() {
-        total += compensation;
+        total += x;
     }
     total
 }
@@ -516,7 +503,7 @@ pub fn straight<T: StraightTables>(
     }
     let solve = Solve { u: &result.u, slope_x: &result.slope_x, slope_y: &result.slope_y, held: &result.held, solved: &solved, by_region: &by_region };
     let (values, order, interpolated, outside) = emitted_values(&mut reader, frame.regions, emitted, &solve, &scale.rat)?;
-    let measures = emitted_measures(&mut reader, frame.regions, emitted, &solve, &values, knobs.compensated)?;
+    let measures = emitted_measures(&mut reader, frame.regions, emitted, &solve, &values)?;
     Ok(Straight { values, order, unfold_counters: result.counters, interpolated, outside, measures })
 }
 
@@ -613,7 +600,6 @@ fn emitted_measures<T: StraightTables>(
     emitted: &[Vec<Vec<Key>>],
     solve: &Solve<'_>,
     values: &Values,
-    compensated: bool,
 ) -> Result<[i64; 3], T::Error> {
     let mut signed: Vec<(u32, f64)> = Vec::new();
     let mut balance: HashMap<u32, f64, FxBuild> = HashMap::default();
@@ -626,7 +612,7 @@ fn emitted_measures<T: StraightTables>(
                 points.push(reader.chart(*key)?);
             }
             let uv: Vec<(f64, f64)> = ring.iter().map(|key| values[&(*region, *key)].numerators).collect();
-            let doubled = py_sum((0..size).map(|at| points[at].0 * points[(at + 1) % size].1 - points[(at + 1) % size].0 * points[at].1), compensated);
+            let doubled = py_sum((0..size).map(|at| points[at].0 * points[(at + 1) % size].1 - points[(at + 1) % size].0 * points[at].1));
             let orient = if doubled >= 0.0 { 1.0 } else { -1.0 };
             let triangles = catch_unwind(AssertUnwindSafe(|| polyfill(&points))).or_else(|_| input("the polyfill panicked"))?;
             for [a, b, c] in triangles.iter().copied() {
@@ -638,7 +624,7 @@ fn emitted_measures<T: StraightTables>(
                 continue;
             }
             let count = size as f64;
-            let centre = (py_sum(points.iter().map(|point| point.0), compensated) / count, py_sum(points.iter().map(|point| point.1), compensated) / count);
+            let centre = (py_sum(points.iter().map(|point| point.0)) / count, py_sum(points.iter().map(|point| point.1)) / count);
             let Some(exact) = solved_at(reader, *region, centre, solve)? else {
                 continue;
             };
@@ -708,12 +694,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_builtin_sum_is_a_left_fold_on_311_and_compensated_on_312() {
-        let items = [1e16, 1.0, -1e16];
-        assert_eq!(py_sum(items, false), 0.0);
-        assert_eq!(py_sum(items, true), 1.0);
-        assert_eq!(py_sum([-0.0], false).to_bits(), 0.0f64.to_bits());
-        assert_eq!(py_sum(std::iter::empty(), true), 0.0);
+    fn the_sum_is_a_left_fold_as_cpython_311() {
+        // SUM_LEFT_FOLD_V1: `1e16 + 1 - 1e16` folds to zero (a compensated sum gives 1)
+        assert_eq!(py_sum([1e16, 1.0, -1e16]), 0.0);
+        assert_eq!(py_sum([-0.0]).to_bits(), 0.0f64.to_bits());
+        assert_eq!(py_sum(std::iter::empty()), 0.0);
     }
 
     fn rat(numerator: i64, denominator: u64) -> Rat {
@@ -750,7 +735,7 @@ mod tests {
         }
     }
 
-    const KNOBS: Knobs = Knobs { hold_source: true, iterations: 8, guard_rounds: 2, compensated: false };
+    const KNOBS: Knobs = Knobs { hold_source: true, iterations: 8, guard_rounds: 2 };
 
     #[test]
     fn a_held_square_keeps_its_facts_and_measures_nothing() {

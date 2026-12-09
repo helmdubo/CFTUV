@@ -38,8 +38,6 @@ pub struct StraightArgs<'r, 'py> {
     pub zero: &'r Bound<'py, PyAny>,
     /// `(INTERPOLATED, INTERPOLATED_OUTSIDE, EMITTED_FLIPPED, EMITTED_FLIPPED_AREA, CENTROID_GAP)`.
     pub names: &'r Bound<'py, PyAny>,
-    /// The builtin `sum` of floats is Neumaier-compensated on CPython 3.12+ and a plain left fold on 3.11 (Blender): the shim says which it runs on.
-    pub compensated: bool,
 }
 
 impl Host {
@@ -344,7 +342,7 @@ fn straight<'py>(py: Python<'py>, classes: &Classes, args: &StraightArgs<'_, 'py
         canonical.push(rings_of(py, triangles, &mut keys, "canonical triangles")?);
         emitted.push(rings_of(py, rings, &mut keys, "emitted rings")?);
     }
-    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds, compensated: args.compensated };
+    let knobs = Knobs { hold_source: args.hold_source, iterations: args.iterations, guard_rounds: args.guard_rounds };
     let names = counter_names(args.names)?;
     let source = FactSource::Python { fact_table, final_table, point_table };
     let mut tables = PyTables::new(py, classes, &keys, source, position_table, &frame.runs);

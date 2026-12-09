@@ -56,6 +56,7 @@ from fractions import Fraction
 from functools import partial
 from operator import attrgetter
 
+from .._cpython311 import left_fold_sum
 from ..exact_sqrt_sum import SqrtSumV1, unlimited_reference_budget
 from .clip import cut_domain
 from .clip_memo import kernel_code_identity
@@ -359,14 +360,14 @@ def _normal_rate(triangle, numbers, scale: int) -> float:
     values, slopes = numbers
     weights = [values[index] / divisor for index in (1, 2, 0)]
     rates = [slopes[index] * scale / divisor for index in (1, 2, 0)]
-    mixed = [sum(w * n[axis] for w, n in zip(weights, triangle.normals)) for axis in range(3)]
-    moved = [sum(r * n[axis] for r, n in zip(rates, triangle.normals)) for axis in range(3)]
-    length = math.sqrt(sum(item * item for item in mixed))
+    mixed = [left_fold_sum(w * n[axis] for w, n in zip(weights, triangle.normals)) for axis in range(3)]
+    moved = [left_fold_sum(r * n[axis] for r, n in zip(rates, triangle.normals)) for axis in range(3)]
+    length = math.sqrt(left_fold_sum(item * item for item in mixed))
     if not length > 0.0:
         return math.inf
     unit = [item / length for item in mixed]
-    along = sum(a * b for a, b in zip(unit, moved))
-    return math.sqrt(sum((m - u * along) ** 2 for m, u in zip(moved, unit))) / length
+    along = left_fold_sum(a * b for a, b in zip(unit, moved))
+    return math.sqrt(left_fold_sum((m - u * along) ** 2 for m, u in zip(moved, unit))) / length
 
 
 def _leaves_edge(triangle, point, slope) -> bool:

@@ -308,3 +308,18 @@ def test_clip_and_offset_cases_agree_across_interpreters():
     assert there["info_builtin_sum_differs"] == 0
     if tuple(here["python"][:2]) >= (3, 12):
         assert here["info_builtin_sum_differs"] > 0
+
+
+#: SUM_LEFT_FOLD_V1: функции ядра на пути тика, у которых float-суммы - `left_fold_sum` (нативный порт сворачивает слева на любом интерпретаторе).
+TICK_PATH_LEFT_FOLDS = (("materialize/parametric.py", "_normal_rate"), ("materialize/uv_straighten.py", "_emitted_measures"))
+
+
+def test_the_tick_path_float_sums_are_left_folds():
+    """Встроенный `sum` float на 3.12+ - компенсированная сумма: в этих функциях он дал бы под venv шлюза другие биты, чем в Blender (3.11) и в Rust."""
+
+    for name, function in TICK_PATH_LEFT_FOLDS:
+        tree = ast.parse((KERNEL_SOURCE / "cftuv_envelope" / name).read_text(encoding="utf-8"))
+        body = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function)
+        builtin = [node.lineno for node in ast.walk(body) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "sum"]
+        folds = [node for node in ast.walk(body) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "left_fold_sum"]
+        assert not builtin and folds, f"{name}::{function}: builtin sum at lines {builtin}"

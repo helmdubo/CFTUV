@@ -25,6 +25,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 from .. import backend
+from .._cpython311 import left_fold_sum
 from ..exact_sqrt_sum import SqrtSumV1
 from .lift import sqrt_sum_binary64
 from math import ceil, hypot
@@ -285,7 +286,7 @@ def _emitted_measures(frame_faces, layout, rings, by_region, values, facts, char
         for ring in face_rings:
             points = [chart(key) for key in ring]
             uv = [numerators((region, key)) for key in ring]
-            doubled = sum(points[at][0] * points[(at + 1) % len(ring)][1] - points[(at + 1) % len(ring)][0] * points[at][1] for at in range(len(ring)))
+            doubled = left_fold_sum(points[at][0] * points[(at + 1) % len(ring)][1] - points[(at + 1) % len(ring)][0] * points[at][1] for at in range(len(ring)))
             orient = 1.0 if doubled >= 0.0 else -1.0
             triangles = polyfill(points)
             for a, b, c in triangles:
@@ -294,7 +295,7 @@ def _emitted_measures(frame_faces, layout, rings, by_region, values, facts, char
                 balance[region] = balance.get(region, 0.0) + area
             if len(ring) < 4 or not all((region, key) in solved for key in ring):
                 continue
-            centre = (sum(p[0] for p in points) / len(ring), sum(p[1] for p in points) / len(ring))
+            centre = (left_fold_sum(p[0] for p in points) / len(ring), left_fold_sum(p[1] for p in points) / len(ring))
             exact = solved_at(region, centre)
             if exact is None:
                 continue

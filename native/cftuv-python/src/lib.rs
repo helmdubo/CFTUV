@@ -667,7 +667,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         polygons, cycles, vertex_cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free, fans, runs, canonical,
-        lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material, capture_mesh, capture_uv, sync, budget, tables,
+        lattice, scale, hold_source, iterations, guard_rounds, zero, names, frames, edge_faces, material, capture_mesh, capture_uv, sync, budget, tables,
         handle=false, readers=false,
     ))]
     fn hot_shaped_tail<'py>(
@@ -697,7 +697,6 @@ impl Session {
         guard_rounds: usize,
         zero: &Bound<'py, PyAny>,
         names: &Bound<'py, PyAny>,
-        compensated: bool,
         frames: &Bound<'py, PyAny>,
         edge_faces: &Bound<'py, PyAny>,
         material: &Bound<'py, PyAny>,
@@ -711,7 +710,7 @@ impl Session {
     ) -> PyResult<shaped_tail::TailAnswer<'py>> {
         let silhouette = materialize_hot::SilhouetteArgs { polygons, cycles, positions, points, facts, regions, cut_pairs, mark, lattice_alpha, uv_slide, chord, reverse, free };
         let args = shaped_tail::TailArgs {
-            silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, compensated, frames, edge_faces, material,
+            silhouette, vertex_cycles, fans, runs, canonical, lattice, scale, hold_source, iterations, guard_rounds, zero, names, frames, edge_faces, material,
             capture_mesh, capture_uv, handle, readers: handle && readers,
         };
         let outcome = self.hot.shaped_tail(py, &mut self.inner, &args, sync, budget, &tables);
@@ -1043,10 +1042,9 @@ impl Session {
         guard_rounds: usize,
         zero: &Bound<'py, PyAny>,
         names: &Bound<'py, PyAny>,
-        compensated: bool,
     ) -> PyResult<(bool, Bound<'py, PyAny>)> {
         let args = straight_uv::StraightArgs {
-            regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, hold_source, iterations, guard_rounds, zero, names, compensated,
+            regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, hold_source, iterations, guard_rounds, zero, names,
         };
         Ok(match self.hot.straight_uv(py, &args)? {
             Ok(found) => (true, found.into_any()),

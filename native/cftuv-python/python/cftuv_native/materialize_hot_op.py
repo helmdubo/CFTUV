@@ -99,7 +99,7 @@ SHAPE_FUNCTIONS = (
     # `certificate.rs` (CERTIFICATE_CORE_NATIVE_V1): the arrays of the certificate after the slopes, the slope of a lifted position, the rate of the offset normal, the floats of the facts
     ("materialize/parametric.py", "_certificate_tail", "9da0e5506a605aba8ad69d1a2a5c501ee578be502c2e2e123a9febe67f96d070"),
     ("materialize/parametric.py", "_triangle_slope", "b716bdf428dbecde5ad2376c17d052efd203365cd20b762673700378740bd8b2"),
-    ("materialize/parametric.py", "_normal_rate", "ba44f5b556330e205d8da962f44ce30d3e02ae15197c547c85d1e09856ff8bce"),
+    ("materialize/parametric.py", "_normal_rate", "0858dedccfd554cb1cd3241a21851cc3ce46644c2532dd52d6b85a546dd6bc7a"),
     ("materialize/parametric.py", "_fact_floats", "24a2acd1582f5663c1251b0ce02cfb60f924761a4893b476a1777cb1eda71b80"),
     ("materialize/parametric.py", "_uniform_loop_slopes", "c58d3e2c25aefb207d397029607cae3b1d97a7e01b4115718f597d6b5497475e"),
     # `certificate.rs::flat` (CERTIFICATE_FLAT_NATIVE_V1): the slope of a position lifted onto the exact plane of a flat domain (`lift.py` is pinned whole)
@@ -119,7 +119,7 @@ SHAPE_FUNCTIONS = (
     ("materialize/uv_straighten.py", "_chart", "03aa3d6483f8f4b34b842161031c993b0e22e5754d9a6f5e03829a8d0b9fb644"),
     ("materialize/uv_straighten.py", "_located", "96a64e569b158c621772de71ce188ba7e3c1692432f29bb5df139169b877b41d"),
     ("materialize/uv_straighten.py", "_exact", "737a6d0000352c5316efd3d93280fbf5c3ec09836f6287a441ff2acbcddd950a"),
-    ("materialize/uv_straighten.py", "_emitted_measures", "c006e05ed9bf432bcc157d3d419ad00b04eabde718a497bfbc854fc1e1bde42c"),
+    ("materialize/uv_straighten.py", "_emitted_measures", "da4f9d3c89eaddb10d3b5a1b6bf2b3c064fc4e9653e0e74c604c9aef1e536271"),
     ("materialize/uv_unfold.py", "polyfill", "e6173355efdd599d67eed71dab645def792d92ac03fe257b07b664b079449643"),
     ("materialize/uv_unfold.py", "_cross", "b7b975803f21555c697156fa20bf735df7c8939256489f84d5360c84c5cb145c"),
     ("materialize/uv_unfold.py", "_sign", "0f80227ecc3b93af1b9f11136d745c0a32edee12d865eccaed94076ccca4a9fb"),
@@ -643,7 +643,7 @@ def straight_uv(mirror, constants, frame_faces, layout, canonical, rings, points
     names = (uv_straighten.INTERPOLATED, uv_straighten.INTERPOLATED_OUTSIDE, uv_straighten.EMITTED_FLIPPED, uv_straighten.EMITTED_FLIPPED_AREA, uv_straighten.CENTROID_GAP)
     done, found = mirror._session.hot_straight_uv(
         regions, fans, runs, canonical, rings, points, facts, final_facts, positions, scale, bool(hold_source), uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
-        uv_straighten.ZERO, names, sys.version_info >= (3, 12),
+        uv_straighten.ZERO, names,
     )
     if not done:
         raise pin.NativePortUnsupported(f"straight_uv: {found}")
@@ -718,7 +718,7 @@ def shaped_tail(mirror, constants, source, budget, straight, assembly, capture):
         result, status, detail, counts, first, second, kinds, bits, native = mirror._session.hot_shaped_tail(
             source.polygons, source.cycles, source.vertex_cycles, source.positions, source.points, facts, regions, cut, mark, source.lattice_alpha, source.uv_slide,
             silhouette.chord_of(source), bool(source.reverse), source.free, fans, runs, canonical, lattice, scale, True, uv_unfold.ARAP_ITERATIONS, uv_unfold.GUARD_ROUNDS,
-            uv_straighten.ZERO, names, sys.version_info >= (3, 12), frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
+            uv_straighten.ZERO, names, frames, edge_faces, material, materialized_buffers.capture_enabled(), bool(capture),
             None if sync is cost.UNCHANGED_SYNC else codec.encode_value(sync), state, real, *((True, True) if fused else (True,) if handled else ()),
         )
     except BaseException:

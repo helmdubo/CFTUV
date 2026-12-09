@@ -459,7 +459,7 @@ pub(crate) mod tests {
             fact_order,
             faces: FaceRows { regions: &regions, fans: &fans, runs: &numbers },
             canonical: &case.canonical,
-            knobs: Knobs { hold_source: true, iterations: 5, guard_rounds: 4, compensated: false },
+            knobs: Knobs { hold_source: true, iterations: 5, guard_rounds: 4 },
             scale: &scale,
             scale_int: &scale_int,
             mark: "#m",
