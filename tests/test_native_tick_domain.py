@@ -442,6 +442,8 @@ def test_every_topology_law_of_the_host_is_the_references_bytes_or_a_named_decli
 
     prepared = _prepared()
     domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    # the view's patch number is the wire owner's (`host-patch:<revision>:<n>`, TICK_PLANAR_ANSWER_V1), as the gate passes the task's patch id
+    patch_id = int(prepared.compilation.owner_patch_id.value.rsplit(":", 1)[1])
     handle = native.tick_domain_open_v1(wire_of(prepared))
     answered = {}
     for law in HostDecalTopologyPolicy:
@@ -453,7 +455,7 @@ def test_every_topology_law_of_the_host_is_the_references_bytes_or_a_named_decli
             assert reason == f"UNSUPPORTED:TOPOLOGY_LAW:{law.value}", reason
             assert handle.declined == ""  # a law of the run: that call only, the domain stays the tick's
             continue
-        alone = produce_domain(0, domain_id, prepared, WIDTHS[0], lean=True, backend="NATIVE", topology_law=law.value)
+        alone = produce_domain(patch_id, domain_id, prepared, WIDTHS[0], lean=True, backend="NATIVE", topology_law=law.value)
         assert alone.decal_topology_law == law.value
         assert gate.tick_bytes_difference(encode_tick_buffers(alone), bytes(data)) == "", law
         answered[law] = True
