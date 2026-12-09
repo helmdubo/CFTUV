@@ -13,7 +13,7 @@ use cftuv_core::exact::ExactCtx;
 use cftuv_core::num::IBig;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
-use cftuv_mesh::data::{Law, MeshInput, MeshOutput};
+use cftuv_mesh::data::{Face, Law, MeshInput, MeshOutput};
 use cftuv_mesh::error::MeshError;
 use cftuv_mesh::mesh::{canonical_triangles, exact_mesh};
 use cftuv_mesh::tessellate::Faces;
@@ -39,6 +39,8 @@ pub struct Prefix {
     pub layout: Layout,
     /// The coverage region id of every merged face.
     pub face_regions: Vec<String>,
+    /// The merged faces as the mesh reads them.
+    pub faces: Vec<Face>,
     pub mesh: MeshOutput,
     /// `lift_vertices(points, plane)`: the position of every key of the mesh, in key order.
     pub positions: Vec<[f64; 3]>,
@@ -110,5 +112,5 @@ pub fn planar_prefix(
         .collect();
     let areas: Vec<&SqrtSum> = faces.iter().map(|face| &face.area).collect();
     let canonical = canonical_triangles(ctx, &contours, &areas, chart_cw).map_err(mesh_declined)?;
-    Ok(Prefix { covered, chords, frames, layout, face_regions, mesh, positions, settle_counters, canonical })
+    Ok(Prefix { covered, chords, frames, layout, face_regions, faces, mesh, positions, settle_counters, canonical })
 }

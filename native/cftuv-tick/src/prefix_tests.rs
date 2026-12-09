@@ -199,3 +199,22 @@ fn a_strip_without_its_edge_declines_by_the_reference_name() {
     let Err(Decline::Unsupported(text)) = prefix(&facts(vec![edge(0)])) else { panic!("an unnamed strip answered") };
     assert!(text.contains("STATION_CHAIN_UNNAMED"), "{text}");
 }
+
+#[test]
+fn a_named_vertex_is_lifted_at_its_host_position_and_counted() {
+    let mut named = facts(vec![edge(0), edge(1)]);
+    named.stations.table.node_vertex_ids = vec![((Arc::from("region"), (1, 1)), Some(Arc::from("v")))];
+    let found = prefix(&named).unwrap();
+    assert!(found.mesh.keys.iter().any(|key| key.name == "src:v"));
+    let hosts: std::collections::HashMap<&str, Option<[f64; 3]>> = [("v", Some([11.0, 21.0, 30.0]))].into_iter().collect();
+    let mut memory = CanonMemory::new();
+    let mut budget = WorkBudget::unlimited();
+    let mut counts = SignCounts::default();
+    let mut products = ProductMemo::new();
+    let mut ctx = ExactCtx { memory: &mut memory, budget: &mut budget, counts: &mut counts, products: &mut products };
+    let sourced = crate::source::at_host_positions(&mut ctx, &found, &hosts, Some(rat(1)), false).unwrap();
+    assert_eq!((sourced.lift.lifted, sourced.lift.moved, sourced.lift.total), (1, 0, 1));
+    assert_eq!(sourced.counters()[0], ("MATERIALIZE_SOURCE_VERTICES_LIFTED_AT_HOST".to_owned(), 1));
+    assert_eq!(sourced.counters().len(), 7);
+    assert_eq!(sourced.polygons, found.mesh.polygons);
+}

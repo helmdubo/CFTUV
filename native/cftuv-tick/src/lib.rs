@@ -23,6 +23,7 @@ pub mod materialized;
 pub mod prefix;
 pub mod settle;
 pub mod shaped;
+pub mod source;
 pub mod straight_uv;
 pub mod view;
 
