@@ -57,13 +57,27 @@ def _text(value: str) -> bytes:
     return struct.pack("<I", len(data)) + data
 
 
-def _tick(*, detail="", step_path="FULL", clip_memo="MISS", counters=(("EXACT_WORK_SPENT", 5), ("MATERIALIZE_DOMAIN_REGIONS", 2)), diagnostics=()) -> bytes:
-    """TICK_BUFFERS_V1 bytes of a refused domain (outcome, the texts in `_TEXT_FIELDS` order, counters, diagnostics; no interval, certificate or view)."""
+def _reals(values) -> bytes:
+    return struct.pack("<I", len(values)) + b"".join(struct.pack("<d", value) for value in values)
+
+
+def _certificate(memo="MISS", limits=(0.5,), slopes=(0.25, 0.0, 1.0)) -> bytes:
+    """The certificate part of TICK_BUFFERS_V1 (`_CERTIFICATE`): law, alpha, scale, markers, detail, counts, slopes, counters, approximate, rate, memo, limits, floors."""
+
+    data = b"".join(_text(item) for item in ("AFFINE_DRAG_CERTIFICATE_V1", "1", "50", "1024")) + struct.pack("<I", 0) + _text("")
+    data += struct.pack("<qq", 1, 0) + _reals(slopes) + _reals(()) + struct.pack("<I", 0) + struct.pack("<I", 0) + struct.pack("<d", 0.0)
+    return data + _text(memo) + _reals(limits) + _reals((-1.0,) * len(limits))
+
+
+def _tick(*, detail="", step_path="FULL", clip_memo="MISS", counters=(("EXACT_WORK_SPENT", 5), ("MATERIALIZE_DOMAIN_REGIONS", 2)), diagnostics=(), certificate=None) -> bytes:
+    """TICK_BUFFERS_V1 bytes of a refused domain (outcome, the texts in `_TEXT_FIELDS` order, counters, diagnostics; no interval or view), with the certificate
+    bytes `certificate` when given."""
 
     texts = {"outcome": "COVERAGE_IS_NOT_EXACT", "detail": detail, "step_path": step_path, "clip_memo": clip_memo}
-    data = struct.pack("<4sHH", b"CFTK", 1, 0) + b"".join(_text(texts.get(name, "")) for name in _TEXT_FIELDS)
+    data = struct.pack("<4sHH", b"CFTK", 1, 0 if certificate is None else 2) + b"".join(_text(texts.get(name, "")) for name in _TEXT_FIELDS)
     data += struct.pack("<I", len(counters)) + b"".join(_text(name) + struct.pack("<q", value) for name, value in counters)
-    return data + struct.pack("<I", len(diagnostics)) + b"".join(_text(item) for item in diagnostics)
+    data += struct.pack("<I", len(diagnostics)) + b"".join(_text(item) for item in diagnostics)
+    return data if certificate is None else data + certificate
 
 
 def _width(label="cold", outcome="MATERIALIZED", view=None, interval=INTERVAL, cert=CERT, backend="REFERENCE", tick=None) -> dict:
@@ -277,7 +291,7 @@ def test_a_repeated_label_keeps_each_width_apart(tmp_path, capsys):
 def test_the_tick_bytes_normalize_only_the_named_fields():
     """TICK_BYTES_NORMALIZED_V1: the list is a constant of the gate; the path texts and the exact-work counters are blanked, nothing else."""
 
-    assert gate.TICK_BYTES_NORMALIZED == {"texts": ("step_path", "clip_memo"), "counter_prefixes": ("EXACT_WORK_",)}
+    assert gate.TICK_BYTES_NORMALIZED == {"texts": ("step_path", "clip_memo"), "certificate_texts": ("memo",), "counter_prefixes": ("EXACT_WORK_",)}
     assert set(gate.TICK_BYTES_NORMALIZED["texts"]) <= set(_TEXT_FIELDS)
     base = _tick()
     assert encode_tick_buffers(decode_tick_buffers(base, 1, "patch:1/domain:0")) == base  # the helper writes the codec's layout
@@ -290,6 +304,74 @@ def test_the_tick_bytes_normalize_only_the_named_fields():
         assert gate.normalized_tick_bytes(other) != gate.normalized_tick_bytes(base)
         assert gate.tick_bytes_difference(base, other) == section
     assert gate.tick_bytes_difference(base, base[:-2]).startswith("unreadable")
+
+
+def test_the_certificate_bytes_normalize_only_the_label_of_the_slope_memory():
+    """TICK_BYTES_NORMALIZED_V1, PARAMETRIC_SLOPE_MEMO_V1: `certificate.memo` is a label of the run (a cache hit or miss of the slopes), blanked like `clip_memo`;
+    the numbers of the certificate, its limits and floors stay byte for byte."""
+
+    base = _tick(certificate=_certificate())
+    names = [name for name, _ in gate.tick_sections(base)]
+    assert names[-3:] == ["certificate", "certificate.memo", "certificate.widths"]
+    for label in ("HIT", "PARTIAL", "NOT_REACHED", "OFF"):
+        assert gate.tick_bytes_difference(base, _tick(certificate=_certificate(memo=label))) == ""
+    assert gate.tick_bytes_difference(base, _tick(certificate=_certificate(slopes=(0.25, 0.0, 2.0)))) == "certificate"
+    assert gate.tick_bytes_difference(base, _tick(certificate=_certificate(limits=(0.75,)))) == "certificate.widths"
+    assert gate.tick_bytes_difference(base, _tick()) == "head"  # the flag of the certificate
+
+
+def _reads_certificate_memo(node) -> bool:
+    """`<certificate>.memo` (an owner named `certificate` or `parametric`) or `getattr(..., "memo", ...)`."""
+
+    import ast
+
+    if isinstance(node, ast.Attribute) and node.attr == "memo":
+        owner = ast.unparse(node.value)
+        return "certificate" in owner or "parametric" in owner
+    return (
+        isinstance(node, ast.Call) and ast.unparse(node.func) == "getattr" and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant) and node.args[1].value == "memo"
+    )
+
+
+def test_no_host_consumer_branches_on_the_label_of_the_slope_memory():
+    """PARAMETRIC_SLOPE_MEMO_V1 under TICK_BYTES_NORMALIZED_V1: the host only counts (`envelope_production_export`), encodes (`envelope_tick_buffers`) and carries
+    (`envelope_content_store`) a certificate's `memo`; no test of an `if`, a loop, a comparison or a match reads it. The tick writes labels of `parametric.MEMO_LABELS`
+    only (`MEMO_LABELS_WRITTEN` of `native/cftuv-tick/src/certificate.rs`, read from the source: no extension needed)."""
+
+    import ast
+    import re
+
+    readers = {}
+    for path in sorted((ROOT / "cftuv").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tested = set()
+        for node in ast.walk(tree):
+            tests = []
+            if isinstance(node, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+                tests.append(node.test)
+            elif isinstance(node, ast.comprehension):
+                tests.extend(node.ifs)
+            elif isinstance(node, ast.Match):
+                tests.append(node.subject)
+            elif isinstance(node, ast.Compare):
+                tests.append(node)
+            for test in tests:
+                tested.update(id(inner) for inner in ast.walk(test))
+        for node in ast.walk(tree):
+            if _reads_certificate_memo(node):
+                readers.setdefault(path.name, []).append(id(node) in tested)
+    assert set(readers) == {"envelope_production_export.py", "envelope_tick_buffers.py", "envelope_content_store.py"}, readers
+    assert not any(branch for found in readers.values() for branch in found), readers
+
+    from cftuv_envelope.materialize.parametric import MEMO_LABELS
+
+    source = (ROOT / "native" / "cftuv-tick" / "src" / "certificate.rs").read_text(encoding="utf-8")
+    constants = dict(re.findall(r'pub const (MEMO_[A-Z_]+): &str = "([A-Z_]+)";', source))
+    written = re.search(r"pub const MEMO_LABELS_WRITTEN: \[&str; \d+\] = \[([A-Z_, ]+)\];", source)
+    assert written is not None
+    labels = {constants[name.strip()] for name in written.group(1).split(",")}
+    assert labels and labels <= set(MEMO_LABELS) and not labels & {"HIT", "PARTIAL"}
 
 
 def test_an_answered_width_is_byte_equal_but_for_the_normalized_fields(tmp_path, capsys):

@@ -56,9 +56,10 @@ DECLINED = "DECLINED:"
 #: Вердикты интервала и сертификата кандидата против эталона.
 EQUAL, NARROWER, WIDER, DIFFERS, UNVERIFIED = "EQUAL", "NARROWER", "WIDER", "DIFFERS", "UNVERIFIED"
 #: TICK_BYTES_NORMALIZED_V1: что сверка БАЙТОВ тика (TICK_BUFFERS_V1) не сравнивает - свойства пути счёта, а не ответа (ни перетаскивание, ни превью,
-#: ни меш на них не ветвятся): строки результата по имени (путь шага, метка памяти резки) пишутся пустыми, счётчики результата с этими префиксами
-#: (статьи точного бюджета, RUST_DOMAIN_WORK_BUDGET_V1) выпадают. Всё остальное - байт в байт.
-TICK_BYTES_NORMALIZED = {"texts": ("step_path", "clip_memo"), "counter_prefixes": ("EXACT_WORK_",)}
+#: ни меш на них не ветвятся): строки результата по имени (путь шага, метка памяти резки) и строки сертификата по имени (метка памяти наклонов,
+#: PARAMETRIC_SLOPE_MEMO_V1) пишутся пустыми, счётчики результата с этими префиксами (статьи точного бюджета, RUST_DOMAIN_WORK_BUDGET_V1) выпадают.
+#: Всё остальное - байт в байт.
+TICK_BYTES_NORMALIZED = {"texts": ("step_path", "clip_memo"), "certificate_texts": ("memo",), "counter_prefixes": ("EXACT_WORK_",)}
 
 
 def wheel_identity() -> str:
@@ -189,9 +190,13 @@ def tick_sections(data: bytes) -> list:
     if flags & _INTERVAL:
         read.part("interval", read.text() + read.text() + read.take(8 + 8 + 1 + 8 + 8 + 8))
     if flags & _CERTIFICATE:
+        # the certificate in three parts: its numbers, the label of its slope memory (`certificate.memo`) and the limits and floors of its vertices
         found = [read.text() for _ in range(4)] + [read.texts(), read.text(), read.take(16), read.reals(), read.reals()]
-        found += [b"".join(name + value for name, value in read.counters()), read.texts(), read.take(8), read.text(), read.reals(), read.reals()]
+        counters = read.counters()
+        found += [len(counters).to_bytes(4, "little") + b"".join(name + value for name, value in counters), read.texts(), read.take(8)]
         read.part("certificate", b"".join(found))
+        read.part("certificate.memo", read.text())
+        read.part("certificate.widths", read.reals() + read.reals())
     if flags & _MATERIALIZED:
         size = read.take(4)
         read.part("view", size + read.take(int.from_bytes(size, "little")))
@@ -203,7 +208,8 @@ def tick_sections(data: bytes) -> list:
 def normalized_tick_bytes(data: bytes) -> bytes:
     """Байты тика без полей TICK_BYTES_NORMALIZED: строки из списка - пустые, счётчики результата с префиксами списка - выброшены; остальное дословно."""
 
-    texts, prefixes = TICK_BYTES_NORMALIZED["texts"], TICK_BYTES_NORMALIZED["counter_prefixes"]
+    prefixes = TICK_BYTES_NORMALIZED["counter_prefixes"]
+    texts = (*TICK_BYTES_NORMALIZED["texts"], *(f"certificate.{name}" for name in TICK_BYTES_NORMALIZED["certificate_texts"]))
     out = []
     for name, part in tick_sections(data):
         if name in texts:
