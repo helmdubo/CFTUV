@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod covered;
 pub mod domain;
 pub mod fact_slopes;
+pub mod frames;
 pub mod hot;
 pub mod keys;
 pub mod materialized;
@@ -91,3 +92,5 @@ mod tests;
 mod domain_tests;
 #[cfg(test)]
 mod covered_tests;
+#[cfg(test)]
+mod frames_tests;
