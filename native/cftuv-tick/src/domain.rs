@@ -15,9 +15,10 @@
 //! at the request's chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1; a chord that is not the reference's reads the
 //! chain station plans under it, `chord`, TICK_CHORD_OFFSET_V1), with its drag certificate and the step memo that gives it its templates
 //! (`certificate`, TICK_CERTIFICATE_FLAT_V1); the materialization of a domain lifted onto its source triangles from the lift on the wire
-//! (`surface`, TICK_SURFACE_ANSWER_V1) without a certificate. Not ported yet: the drag certificate of such a domain, its lift where a request
-//! offset below the reference decides it, and the verification of a step hit; a tick that reaches them declines by name
-//! ([`NOT_PORTED_CERTIFICATE_SURFACE`], [`NOT_PORTED_SURFACE_LIFT_OFFSET`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
+//! (`surface`, TICK_SURFACE_ANSWER_V1) with its drag certificate and the same step memo (`certificate_surface`, TICK_CERTIFICATE_SURFACE_V1; an
+//! input of its side cuts the port does not carry is [`NOT_PORTED_CERTIFICATE_SURFACE`]`:<why>`). Not ported yet: the lift of such a domain
+//! where a request offset below the reference decides it, and the verification of a step hit; a tick that reaches them declines by name
+//! ([`NOT_PORTED_SURFACE_LIFT_OFFSET`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
 //! (`chord::CHORD_PLANS_DECLINED`): the whole domain stays on the Python reference. A wire without the MATERIALIZE section of this schema (an
 //! older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
@@ -102,8 +103,8 @@ pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
 /// TICK_SURFACE_ANSWER_V1: the lift of a domain at a request offset below the reference where the offset decides (a tolerated opposition of the
 /// offset normals, or their refusal, judged at the request's offset): the wire carries the lift at the reference offset only.
 pub const NOT_PORTED_SURFACE_LIFT_OFFSET: &str = "NOT_PORTED:SURFACE_LIFT_OFFSET";
-/// TICK_SURFACE_ANSWER_V1: the drag certificate of a domain lifted onto its source triangles (the cuts and side cuts of a curved domain) is not
-/// ported; under the certificate's order such a domain is the reference's.
+/// TICK_CERTIFICATE_SURFACE_V1: the prefix of the declines of the drag certificate of a domain lifted onto its source triangles
+/// (`certificate_surface`, `<prefix>:<why>: <detail>`): an input or an outcome of its side cuts the port does not carry.
 pub const NOT_PORTED_CERTIFICATE_SURFACE: &str = "NOT_PORTED:CERTIFICATE_SURFACE";
 /// `offset_normal.OPPOSES`: the refusal of a lift whose offset normal opposes a source triangle deeper than the tolerance at the judged offset.
 pub const SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE: &str = "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE";
@@ -708,13 +709,9 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     // MEMO_ENTRY_LIMIT_MIRRORED_V1: `memo.priced(("stations",), ...)` - a hit stays where it is, a miss (after an eviction) is the newest entry
     memo.store_entry(MemoEntry::Stations);
     // TICK_SURFACE_ANSWER_V1: a domain lifted onto its source triangles has the lift the wire carries (at the reference offset); its drag
-    // certificate is not ported, so under the certificate's order it is the reference's, by name
+    // certificate is the tick's too (TICK_CERTIFICATE_SURFACE_V1, `certificate_surface`)
     let surface = if admitted.planarity == PLANAR_EXACT { None } else { Some(surface_lift(facts, offset.as_ref())?) };
-    if surface.is_some() && order.certifies() {
-        return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE_SURFACE.to_owned()));
-    }
-    // TICK_CERTIFICATE_FLAT_V1: the certificate of a flat domain is ported; the verification of a hit against the full path is not (declined
-    // before any work)
+    // TICK_CERTIFICATE_FLAT_V1: the certificate is ported; the verification of a hit against the full path is not (declined before any work)
     if order.certifies() && order.verify {
         return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE.to_owned()));
     }
@@ -733,42 +730,42 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
             (crate::planar::Chord { counters: crate::chord::chord_counters(&budget, held.plans)?, free: &held.free, budget }, held.inert.as_slice())
         }
     };
-    if let Some(surface) = surface {
-        let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
-        let lift = match surface {
-            Surface::Refused(outcome, detail) => {
-                // `_lift_of` raises after the exact mesh: no memo entry, no interval
-                crate::surface::refused_answer(&prepared.wire, facts, &coverage, budget)?;
-                return Ok(refusal(outcome, detail.to_owned()));
+    let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
+    let lift = match surface {
+        None => None,
+        Some(Surface::Refused(outcome, detail)) => {
+            // `_lift_of` raises after the exact mesh: no memo entry, no interval, nothing recorded by the step (the width did not materialize)
+            crate::surface::refused_answer(&prepared.wire, facts, &coverage, budget)?;
+            return Ok(refusal(outcome, detail.to_owned()));
+        }
+        Some(Surface::Lift(lift, remembered)) => {
+            // `memo.remembered(("surface_lift", scale), ...)` at the reference offset; below it the lift is a replaceable slot
+            if remembered {
+                memo.store_entry(MemoEntry::SurfaceLift);
             }
-            Surface::Lift(lift, remembered) => {
-                // `memo.remembered(("surface_lift", scale), ...)` at the reference offset; below it the lift is a replaceable slot
-                if remembered {
-                    memo.store_entry(MemoEntry::SurfaceLift);
-                }
-                lift
-            }
-        };
-        let interval = memo.interval_at(prepared, &alpha)?;
-        let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
-        let cut = crate::surface::Cut { chord: &chord, inert };
-        return match crate::surface::surface_answer(&prepared.wire, facts, lift, &coverage, budget, interval, &run, &cut)? {
-            crate::surface::Surfaced::Answer(answer) => Ok(answer),
-            crate::surface::Surfaced::Refused(outcome, detail) => Ok(refusal(outcome, detail)),
-        };
-    }
+            Some(lift)
+        }
+    };
     let templates = match (plan, recorded) {
         (Some(StepPlan::Hit(templates)), _) => Some(templates),
         (Some(StepPlan::Record), Some(recorded)) => Some(recorded_templates(recorded)?),
         (Some(StepPlan::Record), None) => return Err(Decline::Internal("a recording width without its record".to_owned())),
         (Some(StepPlan::Full) | None, _) => None,
     };
-    // TICK_PLANAR_ANSWER_V1: the materialization and the answer
+    // TICK_PLANAR_ANSWER_V1, TICK_SURFACE_ANSWER_V1: the materialization and the answer, with the certificate the step ordered
     let interval = memo.interval_at(prepared, &alpha)?;
     let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
-    let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
     let certify = templates.as_ref().map(|templates| crate::planar::Certify { templates: templates.as_slice(), slope_memo: order.slope_memo });
-    let answer = crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, &chord, certify.as_ref())?;
+    let answer = match lift {
+        None => crate::planar::planar_answer(&prepared.wire, facts, &coverage, budget, interval, &run, &chord, certify.as_ref())?,
+        Some(lift) => {
+            let cut = crate::surface::Cut { chord: &chord, inert };
+            match crate::surface::surface_answer(&prepared.wire, facts, lift, &coverage, budget, interval, &run, &cut, certify.as_ref())? {
+                crate::surface::Surfaced::Answer(answer) => answer,
+                crate::surface::Surfaced::Refused(outcome, detail) => refusal(outcome, detail),
+            }
+        }
+    };
     if let (Some(templates), true) = (templates.as_ref(), recording) {
         // `_recorded`: a materialized width (its batch, an empty one too) keeps its certificate or spends an attempt; a refusal changes nothing
         let materialized = answer.outcome == crate::buffers::MATERIALIZED_OUTCOME || answer.outcome == crate::materialized::PRODUCTION_EMPTY_BATCH;

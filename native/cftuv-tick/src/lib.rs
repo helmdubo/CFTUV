@@ -12,6 +12,7 @@ pub mod blake2b;
 pub mod buffers;
 pub mod cache;
 pub mod certificate;
+pub mod certificate_surface;
 pub mod checks;
 pub mod chord;
 pub mod coverage;

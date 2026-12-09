@@ -458,8 +458,11 @@ fn a_domain_off_the_exact_plane_answers_by_its_lift_or_declines_by_name() {
     let opposed = refused(SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE);
     assert!(declined(&opposed, &at("0.005")).starts_with(&format!("UNSUPPORTED:{NOT_PORTED_SURFACE_LIFT_OFFSET}:")));
     assert!(declined(&opposed, &at("0.02")).starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"));
-    // under the certificate's order a surface domain is the reference's
-    assert_eq!(declined(&opposed, &TickPolicy { certificate: CertificateOrder::DEFAULT, ..off.clone() }), format!("UNSUPPORTED:{NOT_PORTED_CERTIFICATE_SURFACE}"));
+    // TICK_CERTIFICATE_SURFACE_V1: under the certificate's order a surface domain takes the same road (its certificate is the tick's), so this
+    // fixture meets the exact mesh's decline first there too
+    let ordered = TickPolicy { certificate: CertificateOrder::DEFAULT, ..off.clone() };
+    assert!(declined(&opposed, &ordered).starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"));
+    assert!(!declined(&opposed, &ordered).contains(NOT_PORTED_CERTIFICATE_SURFACE));
 }
 
 fn exhaustible(cap: u64) -> PreparedDomain {

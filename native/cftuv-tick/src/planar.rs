@@ -231,6 +231,7 @@ pub fn planar_answer(
         diagnostics,
         normals: None,
         clip_memo: "",
+        side: None,
     };
     finish(wire, facts, coverage, (budget, exact), interval, run, chord, certify, stage)
 }
@@ -341,6 +342,8 @@ pub(crate) struct Stage<'p> {
     pub normals: Option<&'p NormalTable>,
     /// `cut.memo`: the clip memo's label (empty without a cut).
     pub clip_memo: &'static str,
+    /// What the drag certificate reads of the cut (TICK_CERTIFICATE_SURFACE_V1): `None` without a cut, or when no certificate is ordered.
+    pub side: Option<crate::certificate_surface::SideCuts<'p>>,
 }
 
 /// The fused tail on the pass's input as `_silhouette_input` makes it, `_counters(built, budget)`, the lines of the build, the certificate and
@@ -361,7 +364,7 @@ pub(crate) fn finish(
     let patch_id = host_patch_id(&wire.identity.owner_patch_id)?;
     let slide = uv_slide(wire)?;
     let table = &facts.stations.table;
-    let Stage { prefix, sourced, lattice, points, facts: fact_rows, cycles, vertex_cycles, lift_counters, tally, diagnostics, normals, clip_memo } = stage;
+    let Stage { prefix, sourced, lattice, points, facts: fact_rows, cycles, vertex_cycles, lift_counters, tally, diagnostics, normals, clip_memo, mut side } = stage;
     let Sourced { keys, positions: lifted, polygons, .. } = sourced;
     let free_names: BTreeSet<&str> = chord.free.iter().map(String::as_str).collect();
     let free: Vec<Key> = free_names.iter().filter_map(|vertex| keys.find(&format!("src:{vertex}"))).collect();
@@ -491,10 +494,14 @@ pub(crate) fn finish(
             found
         }
     };
-    // `certificate_of(parametric_inputs, batch, interval, parametric, False, prepared, coverage)` (`developable`: a plane has no offset normals)
+    // `certificate_of(parametric_inputs, batch, interval, parametric, bool(offset_normals), prepared, coverage)` after the counters: the side cuts
+    // of a domain with a cut run on an unlimited budget of their own and the materialization's memory, so nothing of them reaches the answer
     let certificate = match certify {
         None => None,
         Some(certify) => {
+            let mut unlimited = WorkBudget::unlimited();
+            let mut ctx = exact.ctx(&mut unlimited);
+            let surface = side.as_mut().map(|sides| crate::certificate::Surface { sides, ctx: &mut ctx, developable: !offset_normals.is_empty() });
             let Some(forms) = shaped.captured.as_ref() else {
                 return Err(Decline::Internal("the tail kept no UV forms for the certificate".to_owned()));
             };
@@ -511,7 +518,7 @@ pub(crate) fn finish(
                 forms,
                 slope_memo: certify.slope_memo,
             };
-            Some(crate::certificate::certificate_of(prefix, &shaped.rows, &inputs)?)
+            Some(crate::certificate::certificate_of(prefix, &shaped.rows, &inputs, surface)?)
         }
     };
     let done = Materialized {

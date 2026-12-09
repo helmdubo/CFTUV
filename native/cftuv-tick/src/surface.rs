@@ -34,11 +34,12 @@ use cftuv_mesh::stations::{chord_station_values, Chord as EdgeChord, Frame as St
 use cftuv_prepared::{chart_twice_area, MaterializeFacts, PreparedDomainV1, SurfaceFacts, SurfaceTriangle};
 
 use crate::buffers::{AlphaInterval, DomainTickBuffers};
+use crate::certificate_surface::SideCuts;
 use crate::coverage::DomainCoverage;
 use crate::covered::format_g6;
 use crate::diagnostics::surface_diagnostics;
 use crate::keys::Key;
-use crate::planar::{chart_cw, check_source_normal, finish, host_positions, Chord, Exact, NormalTable, Run, Stage};
+use crate::planar::{chart_cw, check_source_normal, finish, host_positions, Certify, Chord, Exact, NormalTable, Run, Stage};
 use crate::prefix::{exact_prefix, Prefix};
 use crate::source::{lift_at_host, mesh_keys, HostLift};
 use crate::Decline;
@@ -69,8 +70,12 @@ pub const LIFT_COUNTERS: [&str; 4] = [
 /// `offset_normal.OPPOSITION_TOLERATED`, `OPPOSITION_WORST_DEPTH` (`opposition_totals`).
 pub const OPPOSITION_COUNTERS: [&str; 2] = ["MATERIALIZE_OFFSET_OPPOSITIONS_TOLERATED", "MATERIALIZE_OFFSET_OPPOSITION_WORST_DEPTH_NANOMETRES"];
 
+fn decline(text: impl std::fmt::Display) -> Decline {
+    Decline::Unsupported(format!("{SURFACE_DECLINE}: {text}").chars().take(300).collect())
+}
+
 fn declined<T>(text: impl std::fmt::Display) -> Result<T, Decline> {
-    Err(Decline::Unsupported(format!("{SURFACE_DECLINE}: {text}").chars().take(300).collect()))
+    Err(decline(text))
 }
 
 /// What the surface path answers: the materialized domain, or the refusal the reference raises inside `_assemble` (`_refusal(outcome, detail)`).
@@ -215,6 +220,173 @@ pub struct Cut<'a> {
     pub inert: &'a [(String, String)],
 }
 
+/// The inputs of `cut_domain` that do not move with the width, so the domain's cut and the side cuts of its certificate read the same: the
+/// regions, fans and flows of the merged faces, their contours and polygons before the cut by name, the frame faces of the chord stations, the
+/// contour keys, the inert face pairs and the square of the request's chord.
+pub(crate) struct CutFrame<'a> {
+    regions: Vec<u32>,
+    cycles: Vec<Vec<String>>,
+    polygons: Vec<Vec<Vec<String>>>,
+    fans: Vec<bool>,
+    flows: Vec<bool>,
+    frames: Vec<StationFrame>,
+    before: Vec<Vec<Key>>,
+    inert: &'a [(String, String)],
+    chord_square: Rat,
+}
+
+impl<'a> CutFrame<'a> {
+    fn of(prefix: &Prefix, names: &[&str], cut: &Cut<'a>) -> CutFrame<'a> {
+        let mesh = &prefix.mesh;
+        let named = |key: &u32| names[*key as usize].to_owned();
+        CutFrame {
+            regions: prefix.faces.iter().map(|face| face.region).collect(),
+            cycles: mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| named(key)).collect()).collect(),
+            polygons: mesh.polygons.iter().map(|face| face.iter().map(|ring| ring.iter().map(named).collect()).collect()).collect(),
+            fans: prefix.faces.iter().map(|face| face.fan_station.is_some()).collect(),
+            flows: prefix.faces.iter().map(|face| face.in_flow).collect(),
+            frames: prefix
+                .faces
+                .iter()
+                .map(|face| StationFrame { region: face.region, line: face.line.clone(), run: face.run.clone(), fan_station: face.fan_station.clone() })
+                .collect(),
+            before: mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| *key as Key).collect()).collect(),
+            inert: cut.inert,
+            chord_square: cut.chord.budget.mul(&cut.chord.budget),
+        }
+    }
+}
+
+/// Why a cut has no answer: the clip's refusal (`cut_domain` raises it), a second `(s, r)` answer of a vertex after the clip (the reference's
+/// `STATION_VALUE_CONFLICT`, a `BATCH_DID_NOT_VALIDATE` refusal; the domain's own cut declines it, named), or an input the port does not carry.
+pub(crate) enum CutFail {
+    Refused(&'static str, String),
+    Conflict(Decline),
+    Declined(Decline),
+}
+
+impl From<Decline> for CutFail {
+    fn from(decline: Decline) -> CutFail {
+        CutFail::Declined(decline)
+    }
+}
+
+/// `cut_domain` at one set of points and facts before the cut: the clip, the keys (the given ones, then the clip's snapped and lifted points),
+/// the key of every snapped point with whether it was new, the key of every lifted one, the refined contours and the facts after the cut in
+/// the order of their dict.
+pub(crate) struct CutDone {
+    pub clipped: cftuv_clip::emit::Clipped,
+    pub keys: crate::keys::KeyTable,
+    pub snapped: Vec<(Key, bool)>,
+    pub lifted: Vec<Key>,
+    pub refined: Vec<Vec<(Key, Point)>>,
+    pub facts: Vec<((u32, Key), Point)>,
+    pub fact_index: HashMap<(u32, Key), usize, FxBuild>,
+}
+
+/// `cut_domain(plane, budget, frame_faces=..., cycles=..., points=points, polygons=..., facts=facts, ..., lattice_alpha=lattice_alpha, law=PLANAR,
+/// by_faces=True, inert=..., chord=...)`: the seam edges, the clip by source faces, the chords of its new vertices and their stations merged
+/// into the facts by `setdefault`. `keys` are the keys before the cut (`None`: the mesh's, made after the clip as the domain's cut makes them);
+/// `normals` takes the offset normals the clip's lifts wrote, in its order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cut_at(
+    ctx: &mut cftuv_core::exact::ExactCtx<'_>,
+    warm: &mut Warm,
+    plane: &LiftPlane,
+    prefix: &Prefix,
+    frame: &CutFrame<'_>,
+    points: &[(String, Point)],
+    facts: &[((u32, Key), Value)],
+    lattice_alpha: &Rat,
+    keys: Option<crate::keys::KeyTable>,
+    tally: &mut cftuv_mesh::tally::Tally,
+    normals: Option<&mut NormalTable>,
+) -> Result<CutDone, CutFail> {
+    let facts_by_slot: HashMap<(u32, u32), Value, FxBuild> = facts.iter().map(|(slot, value)| (*slot, value.clone())).collect();
+    // `cut_domain`: the seam edges, then the clip by source faces
+    let seam = seam_edges(&prefix.mesh.polygons, &frame.regions, &facts_by_slot, &SqrtSum::rational(lattice_alpha))?;
+    let named = |key: u32| points.get(key as usize).map(|(name, _)| name.clone()).ok_or_else(|| Decline::Internal("a seam key is not a point".to_owned()));
+    let seam: Vec<(String, String)> = seam.iter().map(|(a, b)| Ok((named(*a)?, named(*b)?))).collect::<Result<_, Decline>>()?;
+    let input = ClipInput {
+        points,
+        cycles: &frame.cycles,
+        polygons: &frame.polygons,
+        law: ClipLaw::PlanarPolygons,
+        seam: &seam,
+        fans: Some(&frame.fans),
+        flows: Some(&frame.flows),
+        by_faces: true,
+        inert: frame.inert,
+        chord_square: frame.chord_square.clone(),
+    };
+    let ran = clip_geometry(ctx, warm, plane, &input);
+    let clipped = match ran.result {
+        Ok(clipped) => clipped,
+        Err(ClipError::Refusal { outcome, detail }) => return Err(CutFail::Refused(outcome, detail)),
+        Err(other) => return Err(decline(format!("the clip: {other:?}")).into()),
+    };
+    // the clip's lifts wrote their offset normals first (`lift_known`), in its order
+    if let Some(normals) = normals {
+        for write in &ran.writes {
+            normals.put(&write.position, write.normal);
+        }
+    }
+    if clipped.extra_lists.len() != prefix.faces.len() || clipped.cycles.len() != prefix.faces.len() {
+        return Err(decline("the frame faces, the clip's cycles and its extra lists do not have one length").into());
+    }
+
+    // the keys in the order of the positions (`{**points, **cut.snapped}`, then `cut.lifted`)
+    let mut keys = match keys {
+        Some(keys) => keys,
+        None => mesh_keys(prefix)?,
+    };
+    let mut snapped = Vec::with_capacity(clipped.snapped.len());
+    for (name, _) in &clipped.snapped {
+        snapped.push(keys.intern(name)?);
+    }
+    let mut lifted = Vec::with_capacity(clipped.lifted.len());
+    for (name, _) in &clipped.lifted {
+        lifted.push(keys.intern(name)?.0);
+    }
+    let key_of = |name: &str| keys.find(name).ok_or_else(|| decline(format!("the clip names {name:.80}, which has no lift")));
+
+    // `station_values(frame_faces, clipped.extra_lists, ..., chords=_chords_of(cycles, clipped.cycles), anchors=facts)`, merged by `setdefault`
+    let mut refined: Vec<Vec<(Key, Point)>> = Vec::with_capacity(clipped.cycles.len());
+    for contour in &clipped.cycles {
+        refined.push(contour.iter().map(|(name, point)| Ok((key_of(name)?, (**point).clone()))).collect::<Result<_, Decline>>()?);
+    }
+    let mut lists: Vec<Vec<(u32, Point)>> = Vec::with_capacity(clipped.extra_lists.len());
+    for list in &clipped.extra_lists {
+        lists.push(list.iter().map(|(name, point)| Ok((key_of(name)?, (**point).clone()))).collect::<Result<_, Decline>>()?);
+    }
+    let chords = chords_of(&frame.before, &refined);
+    let mut anchors = |region: u32, key: u32| -> MeshResult<Option<Value>> { Ok(facts_by_slot.get(&(region, key)).cloned()) };
+    let stations = match chord_station_values(ctx, &frame.frames, &lists, &chords, &mut anchors, &prefix.table, tally) {
+        Ok(stations) => stations.slots.iter().copied().zip(stations.facts.iter().cloned()).collect::<Vec<((u32, u32), Value)>>(),
+        Err(error) => return Err(decline(format!("the clip's chord stations: {error:?}")).into()),
+    };
+    let mut rows: Vec<((u32, Key), Point)> = facts.iter().map(|(slot, value)| (*slot, (**value).clone())).collect();
+    let mut index: HashMap<(u32, Key), usize, FxBuild> = rows.iter().enumerate().map(|(at, (slot, _))| (*slot, at)).collect();
+    for ((region, key), value) in stations {
+        let slot = (region, key as Key);
+        match index.get(&slot) {
+            Some(at) if rows[*at].1 != *value => {
+                let conflict = match keys.name(slot.1) {
+                    Ok(name) => decline(format!("STATION_VALUE_CONFLICT: the vertex {name} has two (s, r) answers after the clip")),
+                    Err(error) => error,
+                };
+                return Err(CutFail::Conflict(conflict));
+            }
+            Some(_) => {}
+            None => {
+                index.insert(slot, rows.len());
+                rows.push((slot, (*value).clone()));
+            }
+        }
+    }
+    Ok(CutDone { clipped, keys, snapped, lifted, refined, facts: rows, fact_index: index })
+}
+
 /// A domain whose lift the reference refuses (`_lift_of` raises inside `_assemble`, after the exact mesh): the exact mesh runs (a mesh the port
 /// declines is the reference's to answer), then the refusal.
 pub fn refused_answer(wire: &PreparedDomainV1, facts: &MaterializeFacts, coverage: &DomainCoverage, mut budget: WorkBudget) -> Result<(), Decline> {
@@ -235,12 +407,14 @@ pub fn surface_answer(
     interval: AlphaInterval,
     run: &Run<'_>,
     cut: &Cut<'_>,
+    certify: Option<&Certify<'_>>,
 ) -> Result<Surfaced, Decline> {
     let chart_cw = chart_cw(wire);
     check_source_normal(wire)?;
     let mut exact = Exact::after_stations(&facts.stations.memory);
     let plane = LiftPlane::new(lift.triangles.iter().map(lift_triangle).collect::<Result<_, _>>()?);
     let mut normals = NormalTable::default();
+    let mut warm = Warm::new();
     let built = {
         let mut ctx = exact.ctx(&mut budget);
         let prefix = exact_prefix(&mut ctx, wire, facts, coverage, chart_cw, true)?;
@@ -248,95 +422,32 @@ pub fn surface_answer(
         let point_of = |key: &cftuv_mesh::data::Key| prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone();
         let mesh_points: Vec<Point> = mesh.keys.iter().map(point_of).collect();
         let names: Vec<&str> = mesh.keys.iter().map(|key| key.name.as_str()).collect();
-        let mesh_facts: HashMap<(u32, u32), Value, FxBuild> = mesh.facts.iter().map(|(slot, value)| (*slot, value.clone())).collect();
-
-        // `cut_domain`: the seam edges, then the clip by source faces
-        let regions: Vec<u32> = prefix.faces.iter().map(|face| face.region).collect();
-        let seam = seam_edges(&mesh.polygons, &regions, &mesh_facts, &SqrtSum::rational(&coverage.lattice_alpha))?;
-        let named = |key: &u32| names[*key as usize].to_owned();
         let points: Vec<(String, Point)> = names.iter().zip(&mesh_points).map(|(name, point)| ((*name).to_owned(), point.clone())).collect();
-        let cycles: Vec<Vec<String>> = mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| named(key)).collect()).collect();
-        let polygons: Vec<Vec<Vec<String>>> = mesh.polygons.iter().map(|face| face.iter().map(|ring| ring.iter().map(named).collect()).collect()).collect();
-        let seam: Vec<(String, String)> = seam.iter().map(|(a, b)| (named(a), named(b))).collect();
-        let fans: Vec<bool> = prefix.faces.iter().map(|face| face.fan_station.is_some()).collect();
-        let flows: Vec<bool> = prefix.faces.iter().map(|face| face.in_flow).collect();
-        let input = ClipInput {
-            points: &points,
-            cycles: &cycles,
-            polygons: &polygons,
-            law: ClipLaw::PlanarPolygons,
-            seam: &seam,
-            fans: Some(&fans),
-            flows: Some(&flows),
-            by_faces: true,
-            inert: cut.inert,
-            chord_square: cut.chord.budget.mul(&cut.chord.budget),
+        let facts_before: Vec<((u32, Key), Value)> = mesh.facts.iter().map(|((region, key), value)| ((*region, *key as Key), value.clone())).collect();
+        let frame = CutFrame::of(&prefix, &names, cut);
+        let mut tally = mesh.tally.clone();
+
+        // `cut_domain` (TICK_CERTIFICATE_SURFACE_V1: the one cut function, the side cuts of the certificate call it with moved inputs)
+        let done = match cut_at(&mut ctx, &mut warm, &plane, &prefix, &frame, &points, &facts_before, &coverage.lattice_alpha, None, &mut tally, Some(&mut normals)) {
+            Ok(done) => done,
+            Err(CutFail::Refused(outcome, detail)) => return Ok(Surfaced::Refused(outcome, detail)),
+            Err(CutFail::Conflict(why) | CutFail::Declined(why)) => return Err(why),
         };
-        let ran = clip_geometry(&mut ctx, &mut Warm::new(), &plane, &input);
-        let clipped = match ran.result {
-            Ok(clipped) => clipped,
-            Err(ClipError::Refusal { outcome, detail }) => return Ok(Surfaced::Refused(outcome, detail)),
-            Err(other) => return declined(format!("the clip: {other:?}")),
-        };
-        // the clip's lifts wrote their offset normals first (`lift_known`), in its order
-        for write in &ran.writes {
-            normals.put(&write.position, write.normal);
-        }
-        if clipped.extra_lists.len() != prefix.faces.len() || clipped.cycles.len() != prefix.faces.len() {
-            return declined("the frame faces, the clip's cycles and its extra lists do not have one length");
-        }
+        let CutDone { mut clipped, keys, snapped, lifted, refined, facts: fact_rows, fact_index } = done;
+        // what the certificate reads of the cut's inputs (`points_before`, `facts_before`), kept only when it is ordered
+        let points_before = certify.map(|_| points.clone());
 
         // the keys in the order of the positions (`{**points, **cut.snapped}`, then `cut.lifted`): the lift's rows, then the clip's own lifts
-        let mut keys = mesh_keys(&prefix)?;
         let mut rows: Vec<(String, Point)> = points;
-        for (name, point) in &clipped.snapped {
-            let (key, fresh) = keys.intern(name)?;
-            if fresh {
+        for ((name, point), (key, fresh)) in clipped.snapped.iter().zip(&snapped) {
+            if *fresh {
                 rows.push((name.clone(), point.clone()));
             } else {
-                rows[key as usize].1 = point.clone();
+                rows[*key as usize].1 = point.clone();
             }
         }
-        let mut lifted_at: Vec<(Key, [f64; 3])> = Vec::with_capacity(clipped.lifted.len());
-        for (name, lifted) in &clipped.lifted {
-            lifted_at.push((keys.intern(name)?.0, lifted.position));
-        }
+        let lifted_at: Vec<(Key, [f64; 3])> = lifted.iter().zip(&clipped.lifted).map(|(key, (_, item))| (*key, item.position)).collect();
         let key_of = |name: &str| keys.find(name).map_or_else(|| declined(format!("the clip names {name:.80}, which has no lift")), Ok);
-
-        // `station_values(frame_faces, clipped.extra_lists, ..., chords=_chords_of(cycles, clipped.cycles), anchors=facts)`, merged by `setdefault`
-        let frames: Vec<StationFrame> =
-            prefix.faces.iter().map(|face| StationFrame { region: face.region, line: face.line.clone(), run: face.run.clone(), fan_station: face.fan_station.clone() }).collect();
-        let before: Vec<Vec<Key>> = mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| *key as Key).collect()).collect();
-        let mut refined: Vec<Vec<(Key, Point)>> = Vec::with_capacity(clipped.cycles.len());
-        for contour in &clipped.cycles {
-            refined.push(contour.iter().map(|(name, point)| Ok((key_of(name)?, (**point).clone()))).collect::<Result<_, Decline>>()?);
-        }
-        let mut lists: Vec<Vec<(u32, Point)>> = Vec::with_capacity(clipped.extra_lists.len());
-        for list in &clipped.extra_lists {
-            lists.push(list.iter().map(|(name, point)| Ok((key_of(name)?, (**point).clone()))).collect::<Result<_, Decline>>()?);
-        }
-        let chords = chords_of(&before, &refined);
-        let mut tally = mesh.tally.clone();
-        let mut anchors = |region: u32, key: u32| -> MeshResult<Option<Value>> { Ok(mesh_facts.get(&(region, key)).cloned()) };
-        let stations = match chord_station_values(&mut ctx, &frames, &lists, &chords, &mut anchors, &prefix.table, &mut tally) {
-            Ok(stations) => stations.slots.iter().copied().zip(stations.facts.iter().cloned()).collect::<Vec<((u32, u32), Value)>>(),
-            Err(error) => return declined(format!("the clip's chord stations: {error:?}")),
-        };
-        let mut fact_rows: Vec<((u32, Key), Point)> = mesh.facts.iter().map(|((region, key), value)| ((*region, *key as Key), (**value).clone())).collect();
-        let mut fact_index: HashMap<(u32, Key), usize, FxBuild> = fact_rows.iter().enumerate().map(|(at, (slot, _))| (*slot, at)).collect();
-        for ((region, key), value) in stations {
-            let slot = (region, key as Key);
-            match fact_index.get(&slot) {
-                Some(at) if fact_rows[*at].1 != *value => {
-                    return declined(format!("STATION_VALUE_CONFLICT: the vertex {} has two (s, r) answers after the clip", keys.name(slot.1)?));
-                }
-                Some(_) => {}
-                None => {
-                    fact_index.insert(slot, fact_rows.len());
-                    fact_rows.push((slot, (*value).clone()));
-                }
-            }
-        }
 
         // `_lifted`: `lift_vertices` over the points with the snapped ones (one location per vertex), then the clip's own lifts
         let (located, surface_tally) = match lift_points(&mut ctx, &plane, &rows) {
@@ -414,6 +525,22 @@ pub fn surface_answer(
         }
 
         let vertex_cycles = clipped.vertex_lists.iter().map(|list| list.iter().map(|(name, _)| key_of(name)).collect::<Result<Vec<Key>, Decline>>()).collect::<Result<Vec<_>, _>>()?;
+        // TICK_CERTIFICATE_SURFACE_V1: what the certificate reads of this cut (`ParametricInputsV1`), taken before the source lift moves the keys on
+        let side = match points_before {
+            None => None,
+            Some(points_before) => {
+                // `lifted_names[key][0]`: the triangle `lift_vertices` found for the rows, then the clip's own lifts
+                let mut triangle_names: Vec<Option<String>> = located.iter().map(|item| Some(item.triangle.clone())).collect();
+                for (key, (_, item)) in lifted.iter().zip(&clipped.lifted) {
+                    let at = *key as usize;
+                    if at >= triangle_names.len() {
+                        triangle_names.resize(at + 1, None);
+                    }
+                    triangle_names[at] = Some(item.triangle.clone());
+                }
+                Some((points_before, keys.clone(), fact_rows.clone(), fact_index, chart.clone(), triangle_names))
+            }
+        };
         // `_sourced`: the source lift, the offset normals after the vertices it moved, the check of the emitted faces
         let hosts = host_positions(wire);
         let host = HostLift { positions: positions.clone(), triangles, polygons: cut_polygons, chart };
@@ -433,10 +560,21 @@ pub fn surface_answer(
         let Some(cut_counters) = cut_counters else {
             return declined("a counter of the clip beyond an i64");
         };
-        Built { prefix, sourced, lattice: positions, chart_rows, fact_rows, cut_cycles, vertex_cycles, cut_counters, tally, surface_tally, note: clipped.note }
+        let note = std::mem::take(&mut clipped.note);
+        let side = side.map(|(points_before, keys, facts_after, fact_index, chart, triangles)| SideCuts {
+            plane: &plane,
+            warm,
+            frame,
+            points_before,
+            facts_before,
+            base: CutDone { clipped, keys, snapped: Vec::new(), lifted: Vec::new(), refined: Vec::new(), facts: facts_after, fact_index },
+            chart,
+            triangles,
+        });
+        Built { prefix, sourced, lattice: positions, chart_rows, fact_rows, cut_cycles, vertex_cycles, cut_counters, tally, surface_tally, note, side }
     };
 
-    let Built { prefix, sourced, lattice, chart_rows, fact_rows, cut_cycles, vertex_cycles, cut_counters, tally, surface_tally, note } = built;
+    let Built { prefix, sourced, lattice, chart_rows, fact_rows, cut_cycles, vertex_cycles, cut_counters, tally, surface_tally, note, side } = built;
     let mut lift_counters = plane_counters(lift, &surface_tally);
     lift_counters.extend(sourced.counters());
     lift_counters.extend(cut_counters);
@@ -455,12 +593,13 @@ pub fn surface_answer(
         diagnostics,
         normals: Some(&normals),
         clip_memo: CLIP_MEMO_OFF,
+        side,
     };
-    finish(wire, facts, coverage, (budget, exact), interval, run, cut.chord, None, stage).map(Surfaced::Answer)
+    finish(wire, facts, coverage, (budget, exact), interval, run, cut.chord, certify, stage).map(Surfaced::Answer)
 }
 
 /// What the exact stages of the surface path hand the tail.
-struct Built {
+struct Built<'a> {
     prefix: Prefix,
     sourced: crate::source::Sourced,
     lattice: Vec<[f64; 3]>,
@@ -472,6 +611,8 @@ struct Built {
     tally: cftuv_mesh::tally::Tally,
     surface_tally: SurfaceTally,
     note: String,
+    /// The certificate's inputs of the cut, when the certificate is ordered.
+    side: Option<SideCuts<'a>>,
 }
 
 #[cfg(test)]

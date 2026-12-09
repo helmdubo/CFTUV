@@ -32,6 +32,7 @@ use cftuv_silhouette::pymath::rat_of_float;
 
 use crate::assemble::BatchRows;
 use crate::buffers::{AlphaInterval, Certificate};
+use crate::certificate_surface::{clip_slopes, moving_facts, surface_position, ClipSlopes, SideCuts, PARAM_DEVELOPABLE_OFFSET};
 use crate::coverage::{DomainCoverage, Recorded};
 use crate::fact_slopes::{binary64, fact_slopes, same, FactFace, FactRows};
 use crate::interval::CERTIFIED;
@@ -204,6 +205,14 @@ pub struct Inputs<'a> {
 /// A refusal of the reference: `(name, detail)`.
 type Refused = (&'static str, String);
 
+/// The cut of a domain lifted onto its source triangles (TICK_CERTIFICATE_SURFACE_V1): what the side cuts read, the exact context they run on
+/// (an unlimited budget of their own) and whether the lift has offset normals (`developable = bool(offset_normals)`).
+pub(crate) struct Surface<'s, 'p, 'c> {
+    pub sides: &'s mut SideCuts<'p>,
+    pub ctx: &'s mut ExactCtx<'c>,
+    pub developable: bool,
+}
+
 /// `_point_identity(point)`: the canonical form of both coordinates.
 type Identity = (IntForm, IntForm);
 
@@ -322,8 +331,10 @@ fn unavailable(inputs: &Inputs<'_>, (name, detail): Refused, memo: &str) -> Cert
     }
 }
 
-/// `certificate_of(inputs, batch, interval, request, False, prepared, coverage)` of a flat domain: see the module note.
-pub fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>) -> Result<Certificate, Decline> {
+/// `certificate_of(inputs, batch, interval, request, developable, prepared, coverage)`: of a flat domain (see the module note), or of a domain
+/// with a cut on its source triangles (`surface`: the slopes of the clip first, then the positions in the source triangles,
+/// `crate::certificate_surface`).
+pub(crate) fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>, mut surface: Option<Surface<'_, '_, '_>>) -> Result<Certificate, Decline> {
     // the label: `OFF` with the memory switched off; else the tick computes every slope, `MISS` from the first slope of the facts asked
     let mut label = if inputs.slope_memo { MEMO_NOT_REACHED } else { MEMO_OFF };
     let interval = inputs.interval;
@@ -365,6 +376,27 @@ pub fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>) ->
         physical.insert(slope.slot, index);
     }
 
+    // `_certificate_tail`: a domain with a cut has the slopes of its clip first (`_clip_slopes`), from the slopes of the points and the facts
+    // before the cut
+    let mut clip = ClipSlopes::default();
+    if let Some(surface) = surface.as_mut() {
+        let key_slopes: Vec<Option<&(SqrtSum, SqrtSum)>> = key_slope.iter().map(|found| found.map(|moving| moving.slope)).collect();
+        let fact_slope: HashMap<(u32, Key), (SqrtSum, SqrtSum), FxBuild> = found.slopes.iter().enumerate().map(|(index, slope)| (slope.slot, found.value(index))).collect();
+        let window = (inputs.alpha, interval, inputs.scale);
+        match clip_slopes(surface.ctx, surface.sides, prefix, window, &key_slopes, &fact_slope, &inputs.coverage.lattice_alpha)? {
+            Ok(slopes) => clip = slopes,
+            Err(refused) => return Ok(unavailable(inputs, refused, label)),
+        }
+    }
+    // `point_slope(key)`: the clip node's slope, else the key's (with the template item that named it, for its limits)
+    let point_slope = |key: Key| -> (Option<&(SqrtSum, SqrtSum)>, Option<&Moving<'_>>) {
+        let moving = key_slope.get(key as usize).copied().flatten();
+        match clip.points.get(&key) {
+            Some(slope) => (Some(slope), None),
+            None => (moving.map(|moving| moving.slope), moving),
+        }
+    };
+
     // the arrays in the batch's order: the vertices sorted by key
     let mut vertices: Vec<(&str, Key)> = Vec::with_capacity(rows.vertices.len());
     for vertex in &rows.vertices {
@@ -373,29 +405,51 @@ pub fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>) ->
     vertices.sort_unstable();
     let window = (interval.low, interval.high.unwrap_or(f64::INFINITY));
     let scale = inputs.scale as f64;
+    let scale_exact = Rat::from_i64(inputs.scale);
     let (basis_a, basis_b) = inputs.basis;
     let mut positions = Vec::with_capacity(vertices.len() * 3);
     let (mut limits, mut floors) = (Vec::with_capacity(vertices.len()), Vec::with_capacity(vertices.len()));
     let mut moving_vertices = 0i64;
+    let mut rate = 0.0f64;
+    // the facts of the moving vertices in their source triangles, before the loop (`_moving_surface_facts`)
+    let surface_facts = match surface.as_ref() {
+        Some(surface) => moving_facts(surface.sides, &vertices, |key| point_slope(key).0, surface.developable)?,
+        None => Vec::new(),
+    };
     for (name, key) in &vertices {
-        // `inputs.points_after[key]`: a vertex of the batch is a key of the mesh (else a `KeyError` in the reference)
-        if !prefix.mesh.keys.get(*key as usize).is_some_and(|mesh_key| mesh_key.name == *name) {
-            return Err(Decline::Unsupported(format!("NOT_PORTED:CERTIFICATE: the batch vertex {name:.80} is not a key of the mesh")));
+        // `inputs.points_after[key]`: a vertex of the batch is a point after the cut, a key of the mesh without one (else a `KeyError` in the reference)
+        match surface.as_ref() {
+            Some(surface) => {
+                surface.sides.point_after(*key, name)?;
+            }
+            None if !prefix.mesh.keys.get(*key as usize).is_some_and(|mesh_key| mesh_key.name == *name) => {
+                return Err(Decline::Unsupported(format!("NOT_PORTED:CERTIFICATE: the batch vertex {name:.80} is not a key of the mesh")));
+            }
+            None => {}
         }
-        let Some(slope) = key_slope[*key as usize] else {
+        let (slope, moving) = point_slope(*key);
+        let Some(slope) = slope else {
             floors.push(f64::NEG_INFINITY);
             limits.push(f64::INFINITY);
             positions.extend_from_slice(&[0.0, 0.0, 0.0]);
             continue;
         };
-        let (floor, limit) = slope.limits.map_or(window, |(low, high)| (low / scale, high / scale));
+        // a clip node is bounded by the window, a key by the limits of its template item (VERTEX_ALPHA_LIMITS_V1), else the window
+        let (floor, limit) = moving.and_then(|moving| moving.limits).map_or(window, |(low, high)| (low / scale, high / scale));
         floors.push(floor);
         limits.push(limit);
         moving_vertices += 1;
-        // `_plane_slope(plane, slope)` read as `_float`
-        let (x1, y1) = slope.slope;
-        for axis in 0..3 {
-            positions.push(binary64(&x1.scaled(&basis_a[axis]).add(&y1.scaled(&basis_b[axis])))?);
+        let Some(surface) = surface.as_ref() else {
+            // `_plane_slope(plane, slope)` read as `_float`
+            let (x1, y1) = slope;
+            for axis in 0..3 {
+                positions.push(binary64(&x1.scaled(&basis_a[axis]).add(&y1.scaled(&basis_b[axis])))?);
+            }
+            continue;
+        };
+        let facts = surface_facts.get(moving_vertices as usize - 1);
+        if let Some(refused) = surface_position(surface.sides, (name, *key), slope, facts, (&scale_exact, scale), surface.developable, &mut rate, &mut positions)? {
+            return Ok(unavailable(inputs, refused, label));
         }
     }
 
@@ -415,13 +469,18 @@ pub fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>) ->
                     let Some(form) = inputs.forms.get(&slot) else {
                         return Ok(unavailable(inputs, (PARAM_FACT_UNRESOLVED, format!("UV_UNIFORM_SLOPE_FORM_MISSING: {}", label_of())), label));
                     };
-                    let Some(index) = physical.get(&slot) else {
-                        return Ok(unavailable(inputs, (PARAM_FACT_UNRESOLVED, format!("UV_UNIFORM_PHYSICAL_SLOPE_MISSING: {}", label_of())), label));
+                    // `physical = {**fact_slope, **clip_facts}`: a fact the clip added has its own slope
+                    let r1 = match (clip.facts.get(&slot), physical.get(&slot)) {
+                        (Some(pair), _) => pair.1.clone(),
+                        (None, Some(index)) => found.value(*index).1,
+                        (None, None) => {
+                            return Ok(unavailable(inputs, (PARAM_FACT_UNRESOLVED, format!("UV_UNIFORM_PHYSICAL_SLOPE_MISSING: {}", label_of())), label));
+                        }
                     };
-                    let r1 = found.value(*index).1;
-                    // `tx*x1 + ty*y1 + b*r1` of the one form of the slot: `b` is zero; a held slot has every slope zero
-                    let value = match (form, key_slope.get(key as usize).copied().flatten()) {
-                        (Form::Moving { slope: (gx, gy) }, Some(moving)) => moving.slope.0.scaled(gx).add(&moving.slope.1.scaled(gy)),
+                    // `tx*x1 + ty*y1 + b*r1` of the one form of the slot (`x1, y1` the clip node's slope, else the key's): `b` is zero; a held slot
+                    // has every slope zero
+                    let value = match (form, point_slope(key).0) {
+                        (Form::Moving { slope: (gx, gy) }, Some(slope)) => slope.0.scaled(gx).add(&slope.1.scaled(gy)),
                         _ => SqrtSum::zero(),
                     };
                     let pair = (binary64(&value)?, binary64(&r1)?);
@@ -447,11 +506,12 @@ pub fn certificate_of(prefix: &Prefix, rows: &BatchRows, inputs: &Inputs<'_>) ->
         loop_slopes: loops,
         counters: vec![
             ("PARAMETRIC_MOVING_VERTICES".to_owned(), moving_vertices),
-            ("PARAMETRIC_CLIP_NODE_SLOPES".to_owned(), 0),
-            ("PARAMETRIC_CLIP_FACT_SLOPES".to_owned(), 0),
+            ("PARAMETRIC_CLIP_NODE_SLOPES".to_owned(), clip.points.len() as i64),
+            ("PARAMETRIC_CLIP_FACT_SLOPES".to_owned(), clip.facts.len() as i64),
         ],
-        approximate: Vec::new(),
-        approximate_rate: 0.0,
+        // a developable domain's positions before the offset are affine, its offset follows the vertex normal (not rational): named
+        approximate: if surface.as_ref().is_some_and(|surface| surface.developable) { vec![PARAM_DEVELOPABLE_OFFSET.to_owned()] } else { Vec::new() },
+        approximate_rate: rate,
         memo: label.to_owned(),
         vertex_limit_widths: limits,
         vertex_floor_widths: floors,
