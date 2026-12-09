@@ -2103,7 +2103,7 @@ def test_the_prepared_wire_crate_is_plain_data_with_named_refusals():
     manifest = (crate / "Cargo.toml").read_text(encoding="utf-8")
     dependencies = re.search(r"^\[dependencies\]\s*$(.*?)(?=^\[|\Z)", manifest, re.MULTILINE | re.DOTALL).group(1)
     assert {line.split("=")[0].strip().split(".")[0] for line in dependencies.splitlines() if "=" in line and not line.lstrip().startswith("#")} == {
-        "cftuv-core", "cftuv-domain-topology", "lz4_flex", "twox-hash",
+        "cftuv-canon", "cftuv-core", "cftuv-domain-topology", "lz4_flex", "twox-hash",  # the canon's own `is_prime` proves the primes of the stations memory
     }
     graph = {}
     for block in (REPO_ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8").split("[[package]]")[1:]:

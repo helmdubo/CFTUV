@@ -1373,6 +1373,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // the admission judges over a MATERIALIZE admission row and the names they read (test seams of PREPARED_DOMAIN_WIRE_MATERIALIZE_V1)
     module.add_function(wrap_pyfunction!(tick_admit::tick_admit_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_admit::tick_admit_known_values, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_admit::tick_opposition_judge_v1, module)?)?;
     // TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (cftuv-tick); a decline hands the domain to the reference
     module.add("TICK_DOMAIN_SCHEMA", tick_domain::TICK_DOMAIN_SCHEMA)?;
     module.add_class::<tick_domain::TickDomain>()?;

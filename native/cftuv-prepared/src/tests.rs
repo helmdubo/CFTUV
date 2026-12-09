@@ -904,10 +904,18 @@ fn materialize_facts_are_validated_when_read() {
     memory(&|item| item.squarefree.push(item.squarefree[0].clone()), "the memory squarefree split key");
     memory(&|item| drop(item.supports[0].1.remove(0)), "is not the set of its prime divisors");
     memory(&|item| item.supports[0].1 = vec![], "is not the set of its prime divisors");
-    memory(&|item| item.supports[0].1.push(UBig::from(10u8).pow(20)), "is not the set of its prime divisors");
+    memory(&|item| item.supports[0].1.push(UBig::from(10u8).pow(20)), "the memory's support primes name 100000000000000000000, which is not a prime");
     memory(&|item| item.supports[0].1.swap(1, 2), "the memory's support primes are not primes ascending");
     memory(&|item| item.primes.swap(0, 1), "the memory's proven primes are not primes ascending");
     memory(&|item| item.primes.insert(0, UBig::ONE), "the memory's proven primes are not primes ascending");
+    // PREPARED_WIRE_MEMORY_PRIME_PROVEN_V1: every prime the memory names is a prime (a composite that keeps the products and the order is refused)
+    memory(&|item| item.primes[2] = UBig::from(9u8), "the memory's proven primes name 9, which is not a prime");
+    memory(&|item| item.primes.push(UBig::ONE << 62usize), "the memory's proven primes name 4611686018427387904, which is not a prime");
+    // a 79-bit strong pseudoprime to the twelve fixed bases (psi_12) is composite for the Lucas step the canon adds
+    memory(&|item| item.primes.push(UBig::from(318_665_857_834_031_151_167_461u128)), "the memory's proven primes name 318665857834031151167461, which is not a prime");
+    memory(&|item| item.factorizations.push((UBig::from(36u8), vec![(UBig::from(6u8), 2)])), "the memory's factorization primes name 6, which is not a prime");
+    memory(&|item| item.factorizations.push((UBig::from(15u8), vec![(UBig::from(15u8), 1)])), "the memory's factorization primes name 15, which is not a prime");
+    memory(&|item| item.supports.push((UBig::from(15u8), vec![UBig::from(15u8)])), "the memory's support primes name 15, which is not a prime");
     // schema 3: the grid and the chord binding
     let grid = |change: &dyn Fn(&mut Grid), expected: &str| {
         let mut facts = materialize_sample();

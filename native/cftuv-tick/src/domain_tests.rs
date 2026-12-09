@@ -646,6 +646,28 @@ fn the_wire_fields_the_coverage_reads_are_checked_by_name() {
     assert!(declined(value).starts_with("INPUT:SNAPSHOT_CHAINS_ORDER"));
 }
 
+/// The chord law finds a repeated source vertex or face id by adjacency, so an unsorted snapshot (a repeated id away from its twin would pass
+/// that guard) is a named decline when the wire is opened; a repeated id side by side stays for the law to name.
+#[test]
+fn an_unsorted_snapshot_is_declined_by_name_so_the_adjacent_repeat_guards_are_sound() {
+    let vertex = |id: &str| (id.to_owned(), Some([0.0, 0.0, 0.0]));
+    let face = |id: &str| (SourceFace { face_id: id.into(), patch_id: "p".into(), vertex_cycle: vec![], edge_cycle: vec![] }, [0.0, 0.0, 1.0]);
+    for order in [["b", "a", "c"], ["a", "c", "b"], ["c", "a", "a"], ["a", "b", "a"]] {
+        let mut value = domain();
+        value.snapshot.vertices = order.iter().map(|id| vertex(id)).collect();
+        let decline = declined(value);
+        assert!(decline.starts_with("INPUT:SNAPSHOT_VERTICES_ORDER"), "{order:?}: {decline}");
+        let mut value = domain();
+        value.snapshot.faces = order.iter().map(|id| face(id)).collect();
+        let decline = declined(value);
+        assert!(decline.starts_with("INPUT:SNAPSHOT_FACES_ORDER"), "{order:?}: {decline}");
+    }
+    let mut value = domain();
+    value.snapshot.vertices = ["a", "b", "b", "c"].iter().map(|id| vertex(id)).collect();
+    value.snapshot.faces = ["a", "b", "b", "c"].iter().map(|id| face(id)).collect();
+    assert!(PreparedDomain::checked(value).is_ok());
+}
+
 #[test]
 fn the_width_is_the_exact_decimal_of_its_text() {
     assert_eq!(alpha_of("0.1").unwrap(), rat(1, 10));

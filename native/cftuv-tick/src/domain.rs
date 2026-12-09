@@ -241,6 +241,14 @@ impl PreparedDomain {
         if !wire.snapshot.chains.windows(2).all(|pair| pair[0].chain_id < pair[1].chain_id) {
             return Err(input("SNAPSHOT_CHAINS_ORDER: the physical chains are not sorted by id"));
         }
+        // the chord law finds a repeated vertex or face id by adjacency (`chord.rs`), so both are sorted by id (a repeated id stays: the law
+        // names it); the neighbour faces of the station law are checked the same way when the wire is decoded
+        if !wire.snapshot.vertices.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            return Err(input("SNAPSHOT_VERTICES_ORDER: the source vertices are not sorted by id"));
+        }
+        if !wire.snapshot.faces.windows(2).all(|pair| pair[0].0.face_id <= pair[1].0.face_id) {
+            return Err(input("SNAPSHOT_FACES_ORDER: the source faces are not sorted by id"));
+        }
         for region in &wire.regions {
             let Some(partition) = &region.partition else { continue };
             if !FACE_OUTCOMES.contains(&partition.outcome.as_str()) {
@@ -846,11 +854,7 @@ pub(crate) fn surface_lift<'f>(facts: &'f MaterializeFacts, offset: Option<&Rat>
         Some(SurfaceLift::Unavailable(name)) => return Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: {name:.200}"))),
         Some(row) => row,
     };
-    let at = match offset {
-        Some(offset) if below => offset.clone(),
-        _ => reference,
-    };
-    let judged = match crate::opposition::judge(&facts.opposed, &at, !below) {
+    let judged = match judged_at(&facts.opposed, offset) {
         Ok(crate::opposition::Verdict::Tolerated(judged)) => judged,
         Ok(crate::opposition::Verdict::Refused(detail)) => return Ok(Surface::Refused(SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE, detail)),
         Err(why) => return Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT_OFFSET}: {why:.200}"))),
@@ -860,6 +864,19 @@ pub(crate) fn surface_lift<'f>(facts: &'f MaterializeFacts, offset: Option<&Rat>
         SurfaceLift::Refused { outcome, detail } => Ok(Surface::Refused(outcome, detail.clone())),
         SurfaceLift::Unavailable(_) => Err(Decline::Internal("an unavailable surface row past its decline".to_owned())),
     }
+}
+
+/// The judge of the opposition facts at the offset `domain._lift_of` judges at: the smaller of the request's offset and the reference's (the
+/// wire's facts are the reference's own; `None` is the reference offset). The wording of the judge's texts follows whether that is the reference.
+pub fn judged_at(opposed: &[cftuv_prepared::OpposedTriangle], offset: Option<&Rat>) -> Result<crate::opposition::Verdict, String> {
+    let (numerator, denominator) = DEFAULT_DECAL_OFFSET;
+    let reference = Rat::reduced(numerator.into(), denominator.into());
+    let below = offset.is_some_and(|offset| offset.sub(&reference).signum() < 0);
+    let at = match offset {
+        Some(offset) if below => offset.clone(),
+        _ => reference,
+    };
+    crate::opposition::judge(opposed, &at, !below)
 }
 
 /// `chord_budget(offset) is CLIP_DIAGONAL_CHORD_BUDGET`: the offset is the default decal offset (`DEFAULT_DECAL_OFFSET`, 1/50 m).
