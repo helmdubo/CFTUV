@@ -141,6 +141,20 @@ pub fn square(x: f64) -> Option<f64> {
     Some(value)
 }
 
+/// `x ** 0.5` for a float `x >= 0` (`float_pow`): a zero is `0.0`, an infinity and a NaN are their own answer, any other `x` the C runtime's
+/// `pow` (the exponent goes through `black_box`, so the call is never folded into a square root). A negative `x` (a complex number in Python)
+/// is the runtime's NaN: callers pass a sum of squares.
+pub fn power_half(x: f64) -> f64 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    if !x.is_finite() {
+        return if x.is_nan() { x } else { f64::INFINITY };
+    }
+    // SAFETY: a pure C runtime function of two doubles.
+    unsafe { c_pow(x, std::hint::black_box(0.5)) }
+}
+
 /// `max(a, b)` of two floats: `b` only when it is strictly greater.
 pub fn py_max(a: f64, b: f64) -> f64 {
     if b > a {

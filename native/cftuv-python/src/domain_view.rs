@@ -10,13 +10,15 @@
 //! TICK-1: this file READS the batch objects into `cftuv_tick::view::ViewInput`; the view itself (checks, seams, walls, the structure token and the bytes) is
 //! the pyo3-free core `cftuv_tick::view::view_bytes`, which the tick calls on its own rows. The token's BLAKE2b is the core's (`cftuv_tick::blake2b`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use cftuv_canon::fxhash::FxBuild;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyString, PyTuple};
 
+use cftuv_tick::materialized::view_chains;
 use cftuv_tick::view::{view_bytes, KeyedFace, ViewFaces, ViewInput};
+use cftuv_tick::Decline;
 
 use crate::assemble_hot::ChainRecords;
 use crate::batch_handle::BatchHandle;
@@ -31,6 +33,16 @@ enum Fail {
 impl From<PyErr> for Fail {
     fn from(error: PyErr) -> Fail {
         Fail::Py(error)
+    }
+}
+
+/// A decline of the tick's reader of the rows: its text as it is (the reader's texts are this edge's), any other kind by its reason.
+impl From<Decline> for Fail {
+    fn from(decline: Decline) -> Fail {
+        match decline {
+            Decline::Input(text) => Fail::Decline(text),
+            other => Fail::Decline(other.reason()),
+        }
     }
 }
 
@@ -214,19 +226,11 @@ fn read_faces(py: Python<'_>, face_objects: &[Bound<'_, PyAny>]) -> Read<Vec<Key
 type ChainKeys = (Vec<Vec<String>>, Vec<(String, Vec<String>)>);
 
 fn read_chains(py: Python<'_>, batch: &Bound<'_, PyAny>, handle: Option<&BatchHandle>) -> Read<ChainKeys> {
-    // BATCH_HANDLE_NATIVE_V1: the chains of the handle's rows as their frozensets hold them; the order of two chains of one name would be the frozenset's
-    let rows = handle.and_then(|handle| match &handle.rows.chains {
-        ChainRecords::Rows(boundary, interface) => Some((&handle.rows, boundary, interface)),
-        ChainRecords::Given => None,
-    });
-    if let Some((rows, boundary, interface)) = rows {
-        let interface = rows.chain_texts(interface).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?.into_iter().map(|(_id, keys)| keys).collect();
-        let chains = rows.chain_texts(boundary).map_err(|_| Fail::Decline("a chain key is not UTF-8".to_string()))?;
-        let names: BTreeSet<&str> = chains.iter().map(|(name, _)| name.as_str()).collect();
-        if names.len() != chains.len() {
-            return decline("two boundary chains of one name (their order is the frozenset's)");
+    // BATCH_HANDLE_NATIVE_V1: the chains of the handle's rows as their frozensets hold them, read by the tick's reader (`view_chains`, MATERIALIZED_ANSWER_V1)
+    if let Some(handle) = handle {
+        if let Some(found) = view_chains(&handle.rows)? {
+            return Ok(found);
         }
-        return Ok((interface, chains));
     }
     let given = match handle {
         Some(handle) if matches!(handle.rows.chains, ChainRecords::Given) => {

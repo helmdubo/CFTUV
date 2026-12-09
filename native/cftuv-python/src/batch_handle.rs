@@ -5,17 +5,15 @@
 //! drag certificate) and `domain_view.rs` (the view, with the resident mesh the tail captured). The other answers a reader asks of every batch - the counts, the
 //! shape counters, the sorted keys and the mesh - come with the handle out of the tail's own crossing when the shim asks (`facts`, TAIL_READERS_NATIVE_V1).
 
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString, PyTuple};
 
-use cftuv_canon::fxhash::FxBuild;
-use cftuv_silhouette::silhouette::Key;
+use cftuv_tick::materialized::shape_counts;
 
-use crate::assemble_hot::{project, AssembleClasses, BatchObjects, BatchRows, ChainRecords, KeyStrings};
+use crate::assemble_hot::{project, AssembleClasses, BatchObjects, BatchRows, KeyStrings};
 use crate::domain_view::MaterializedMesh;
 use crate::materialize_hot::Fail;
 
@@ -109,55 +107,15 @@ impl BatchHandle {
     /// facts of the station model `CONSTANT_PHYSICAL_ENDPOINT_S`, boundary chains, interface chains - without building them. `None` when the rows do not prove each
     /// row one element of its frozenset (two vertices of one key, two facts of one region and key, two regions of one number): the caller counts the records.
     fn shape_counts(&self, py: Python<'_>) -> PyResult<Option<[i64; 9]>> {
-        let rows = &self.rows;
-        // a key is one text (the keys of the call are interned), so distinct keys are distinct records, and so are distinct (region, key) and region numbers
-        let mut vertices: HashSet<Key, FxBuild> = HashSet::default();
-        if !rows.vertices.iter().all(|vertex| vertices.insert(vertex.key)) {
-            return Ok(None);
-        }
-        let mut stations: HashSet<(u32, Key), FxBuild> = HashSet::default();
-        if !rows.stations.iter().all(|station| stations.insert((station.region, station.key))) {
-            return Ok(None);
-        }
-        let mut regions: HashSet<u32, FxBuild> = HashSet::default();
-        if !rows.region_rows().iter().all(|(region, _)| regions.insert(*region)) {
-            return Ok(None);
-        }
-        let triangles = rows.faces.iter().map(|face| face.ring.len() as i64 - 2).sum();
-        let quads = rows.faces.iter().filter(|face| face.ring.len() == 4).count();
-        // the station model of a fact is the one of the last frame face of its region (`project`); `fact.station_model_id.value == "..."`, as the oracle compares
-        let mut constant: HashMap<usize, bool, FxBuild> = HashMap::default();
-        let mut constant_s = 0i64;
-        for station in &rows.stations {
-            let found = match constant.get(&station.last) {
-                Some(found) => *found,
-                None => {
-                    let found = self.objects.station_models[station.last].bind(py).getattr("value")?.eq("CONSTANT_PHYSICAL_ENDPOINT_S")?;
-                    constant.insert(station.last, found);
-                    found
-                }
-            };
-            constant_s += i64::from(found);
-        }
-        let (boundary, interface) = match &rows.chains {
-            ChainRecords::Given => {
+        // MATERIALIZED_ANSWER_V1: the tick's count of the rows; `fact.station_model_id.value == "..."` as the oracle compares, the chain objects by their length
+        shape_counts(
+            &self.rows,
+            |frame| self.objects.station_models[frame].bind(py).getattr("value")?.eq("CONSTANT_PHYSICAL_ENDPOINT_S"),
+            || {
                 let (boundary, interface) = self.objects.given()?;
-                (boundary.bind(py).len()?, interface.bind(py).len()?)
-            }
-            ChainRecords::Rows(boundary, interface) => (rows.chain_count(boundary), rows.chain_count(interface)),
-        };
-        let count = |value: usize| value as i64;
-        Ok(Some([
-            triangles,
-            count(rows.faces.len()),
-            count(quads),
-            count(rows.vertices.len()),
-            count(rows.region_rows().len()),
-            count(rows.stations.len()),
-            constant_s,
-            count(boundary),
-            count(interface),
-        ]))
+                Ok((boundary.bind(py).len()?, interface.bind(py).len()?))
+            },
+        )
     }
 
     /// The vertex keys in the order of `sorted(batch.vertices, key=lambda item: item.vert_key.value)`.

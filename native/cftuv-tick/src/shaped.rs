@@ -350,7 +350,7 @@ impl TailEdge for ResidentEdge<'_> {
 
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
     use cftuv_canon::budget::WorkBudget;
@@ -472,6 +472,13 @@ mod tests {
         let mut products = ProductMemo::new();
         let mut ctx = ExactCtx { memory, budget: &mut scratch, counts: &mut counts, products: &mut products };
         tail(&mut ctx, &case.table, &edge, &mut case.lifted, source, budget)
+    }
+
+    /// The tail's answer for the triangle (both passes, the mesh captured): the batch the answer of a width is written from.
+    pub(crate) fn shaped_triangle() -> Shaped<()> {
+        let (mut case, source) = triangle();
+        let mut memory = CanonMemory::new();
+        run(&mut case, source, &mut memory, (None, [0; 6])).unwrap_or_else(|decline| panic!("{decline:?}"))
     }
 
     #[test]
