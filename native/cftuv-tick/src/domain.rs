@@ -32,6 +32,14 @@ use crate::Decline;
 pub const UV_DIRECT_STRIP: &str = "UV_DIRECT_STRIP_V1";
 /// The decline of a tick that reaches the part of the value model not ported yet.
 pub const NOT_PORTED: &str = "NOT_PORTED:MATERIALIZE";
+/// MATERIALIZE_SUB_SLICES_V1: an admitted domain whose lift law is not the exact plane (the surface lift is not on the wire yet).
+pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
+/// MATERIALIZE_SUB_SLICES_V1: a request offset whose chord budget is not the reference's (`chord_budget`).
+pub const NOT_PORTED_CHORD_OFFSET: &str = "NOT_PORTED:CHORD_OFFSET";
+/// The `PlanarityKind` the tick materializes first.
+pub const PLANAR_EXACT: &str = "PLANAR_EXACT";
+/// `DEFAULT_DECAL_OFFSET` (metres): its chord budget is the reference's `CLIP_DIAGONAL_CHORD_BUDGET`.
+pub const DEFAULT_DECAL_OFFSET: (u32, u32) = (1, 50);
 /// `MaterializationOutcome` values the tick answers today (`admit_domain`): a coverage that is not EXACT (its outcome in the detail, as
 /// `coverage:<outcome>`), and an offset outside the law.
 pub const COVERAGE_IS_NOT_EXACT: &str = "COVERAGE_IS_NOT_EXACT";
@@ -447,14 +455,14 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         // `admit_domain`: a coverage that is not EXACT (an exhausted budget among them) is the domain's named outcome at this width
         return Ok(refusal(COVERAGE_IS_NOT_EXACT, format!("coverage:{}", coverage.outcome)));
     }
-    if let Some(offset) = offset.filter(|offset| !offset_is_lawful(offset)) {
+    if let Some(offset) = offset.as_ref().filter(|offset| !offset_is_lawful(offset)) {
         return Ok(refusal(
             DECAL_OFFSET_OUT_OF_RANGE,
             format!("decal_offset {}/{} m outside (0, 1/2] m", offset.numerator(), offset.denominator()),
         ));
     }
     let facts = prepared.materialize()?;
-    let _admitted = match admit(&prepared.wire.frame.kind, &facts.admission)? {
+    let admitted = match admit(&prepared.wire.frame.kind, &facts.admission)? {
         Verdict::Refused(outcome, detail) => return Ok(refusal(outcome, detail)),
         Verdict::Admitted(admitted) => admitted,
     };
@@ -478,7 +486,21 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
             .at_width());
         }
     }
+    // MATERIALIZE_SUB_SLICES_V1: the exact plane at the reference chord first; a domain lifted onto the source surface and a request chord
+    // of another offset stay on the reference, each by its own name
+    if admitted.planarity != PLANAR_EXACT {
+        return Err(Decline::Unsupported(NOT_PORTED_SURFACE_LIFT.to_owned()));
+    }
+    if offset.is_some_and(|offset| !is_reference_offset(&offset)) {
+        return Err(Decline::Unsupported(NOT_PORTED_CHORD_OFFSET.to_owned()));
+    }
     Err(Decline::Unsupported(NOT_PORTED.to_owned()))
+}
+
+/// `chord_budget(offset) is CLIP_DIAGONAL_CHORD_BUDGET`: the offset is the default decal offset (`DEFAULT_DECAL_OFFSET`, 1/50 m).
+fn is_reference_offset(offset: &Rat) -> bool {
+    let (numerator, denominator) = DEFAULT_DECAL_OFFSET;
+    *offset == Rat::reduced(numerator.into(), denominator.into())
 }
 
 /// The answer of a refused domain (`_refusal`: the outcome and its detail, nothing else).

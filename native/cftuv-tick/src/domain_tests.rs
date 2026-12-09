@@ -7,7 +7,7 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, offset_of, NOT_PORTED, UV_DIRECT_STRIP};
+use crate::domain::{alpha_of, offset_of, NOT_PORTED, NOT_PORTED_CHORD_OFFSET, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
@@ -133,6 +133,8 @@ fn planar_facts() -> MaterializeFacts {
             },
             spans: vec![],
         },
+        grid: Grid::default(),
+        chords: None,
     }
 }
 
@@ -346,12 +348,40 @@ fn an_offset_outside_the_law_is_the_domains_outcome_after_an_exact_coverage() {
         assert_eq!(buffers.detail, format!("decal_offset {shown} m outside (0, 1/2] m"));
         assert!(buffers.to_bytes().is_ok());
     }
-    // a lawful offset goes on to the part not ported
-    for text in ["1/200", "1/2", "0.02", ""] {
+    // a lawful offset goes on to the part not ported: the reference chord (no offset, or the default 1/50 m in any spelling) to the
+    // materialization, another chord by its name (MATERIALIZE_SUB_SLICES_V1)
+    for (text, reason) in [("1/200", NOT_PORTED_CHORD_OFFSET), ("1/2", NOT_PORTED_CHORD_OFFSET), ("0.02", NOT_PORTED), ("2/100", NOT_PORTED), ("", NOT_PORTED)] {
         let offset = TickPolicy { decal_offset: text.into(), ..policy() };
         let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &offset).unwrap_err();
-        assert_eq!(decline, Decline::Unsupported(NOT_PORTED.into()), "{text:?}");
+        assert_eq!(decline, Decline::Unsupported(reason.into()), "{text:?}");
     }
+}
+
+#[test]
+fn a_domain_off_the_exact_plane_declines_by_the_name_of_its_lift() {
+    // MATERIALIZE_SUB_SLICES_V1: a near-planar frame is admitted (no width-distortion record to judge) and lifted onto the surface
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    value.frame.lattice_scale = None;
+    let facts = value.materialize.as_mut().unwrap();
+    facts.stations.table.scale = 1;
+    facts.admission.certificate = "NearPlanarProjectionCertificateV1".into();
+    facts.admission.planarity = Some("NEAR_PLANAR".into());
+    facts.admission.width = Some(Width {
+        law: "INTRINSIC_WIDTH_RELATIVE_V1".into(),
+        budget: rat(1, 20),
+        min_cos_squared: rat(1, 1),
+        measured: 3,
+        worst: Some(("tri".into(), "face".into())),
+        degenerate: 0,
+        first_degenerate: None,
+        folded: 0,
+        first_folded: None,
+    });
+    let prepared = PreparedDomain::checked(value).unwrap();
+    let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
+    assert_eq!(decline, Decline::Unsupported(NOT_PORTED_SURFACE_LIFT.into()));
 }
 
 fn exhaustible(cap: u64) -> PreparedDomain {

@@ -622,13 +622,45 @@ def test_a_materialize_section_without_its_station_table_is_not_written():
     native = _native()
     from fractions import Fraction
 
-    from cftuv.envelope_prepared_wire import _supports, admission_row, prepared_rows
+    from cftuv.envelope_prepared_wire import _supports, admission_row, chord_row, grid_row, prepared_rows
     from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
 
     prepared = _prepared()
-    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None),)
+    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None, grid_row(prepared), chord_row(prepared)),)
     with pytest.raises(ValueError, match="PREPARED_WIRE_ENCODE_REFUSED: stations: the MATERIALIZE facts carry no station table"):
         native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
+
+
+def test_the_source_grid_and_the_chord_binding_travel_on_the_wire():
+    """MATERIALIZE schema 3: the window step with the snap notes (`grid_row`) and what the chord stations read of the straight-chain binding
+    (`chord_row`) come back from the wire as written; a binding the plan could not order the same way twice is the encoder's named refusal."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, materialize_row, prepared_rows
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    rows = prepared_rows(prepared)
+    assert rows[7] == materialize_row(prepared)
+
+    def round_trip(grid, chords):
+        written = rows[:7] + (rows[7][:2] + (grid, chords),)
+        wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
+        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][2:]
+
+    assert round_trip(*rows[7][2:]) == rows[7][2:]
+    chain = ("chain:a", 8, (0, -2), (1, 0), ((0, "v0", Fraction(5, 2), 3, (3, -8)), (1, "v1", Fraction(6), 6, (6, -8))))
+    grid, chords = (Fraction(1, 1024), ("CFTUV_SNAP_SCALE: note",)), (2, (chain, ("chain:b", 4, (1, 1), (0, 1), ())))
+    assert round_trip(grid, chords) == (grid, chords) and round_trip((None, ()), None) == ((None, ()), None)
+    for bad, named in (
+        ((grid, (2, (chords[1][1], chain))), "the chain chain:a is not after chain:b"),
+        ((grid, (63, (chain,))), "the refinement power 63 is beyond 62"),
+        (((Fraction(0), ()), None), "the window step is not positive"),
+    ):
+        with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
+            round_trip(*bad)
 
 
 def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():

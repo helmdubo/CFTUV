@@ -497,10 +497,50 @@ fn read_station_table(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationTable
     })
 }
 
-/// `(admission, stations)`, the stations `(price, nested, table, spans)` (`envelope_prepared_wire.materialize_row`): every section carries
-/// its table (MATERIALIZE schema 2), so `None` is refused by name.
+/// `(window_step, snap_notes)` (`envelope_prepared_wire.grid_row`).
+fn read_grid(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::Grid> {
+    let [step, notes] = fields(obj, "grid")?;
+    Ok(wire::Grid { window_step: optional(&step, |step| pyobj::rat_from_number(pool, step))?, snap_notes: texts(&notes)? })
+}
+
+/// `None` or `(refinement_power, chains)` (`envelope_prepared_wire.chord_row`).
+fn read_chords(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::ChordBinding>> {
+    optional(obj, |row| {
+        let [power, chains] = fields(row, "chords")?;
+        let chains = items(&chains)?
+            .iter()
+            .map(|chain| {
+                let [chain_id, span, start, direction, assignments] = fields(chain, "chord chain")?;
+                let assignments = items(&assignments)?
+                    .iter()
+                    .map(|item| {
+                        let [ordinal, vertex, projection, selected, node] = fields(item, "chord assignment")?;
+                        Ok(wire::ChordAssignment {
+                            ordinal: ordinal.extract()?,
+                            vertex_id: name(&vertex)?,
+                            projection: pyobj::rat_from_number(pool, &projection)?,
+                            selected: selected.extract()?,
+                            node: lattice_point(&node)?,
+                        })
+                    })
+                    .collect::<PyResult<_>>()?;
+                Ok(wire::ChordChain {
+                    chain_id: name(&chain_id)?,
+                    refined_span: span.extract()?,
+                    base_start: lattice_point(&start)?,
+                    direction: lattice_point(&direction)?,
+                    assignments,
+                })
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(wire::ChordBinding { refinement_power: power.extract()?, chains })
+    })
+}
+
+/// `(admission, stations, grid, chords)`, the stations `(price, nested, table, spans)` (`envelope_prepared_wire.materialize_row`): every
+/// section carries its table (MATERIALIZE schema 2 on), so `None` is refused by name.
 fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFacts> {
-    let [admission, stations] = fields(obj, "materialize facts")?;
+    let [admission, stations, grid, chords] = fields(obj, "materialize facts")?;
     if stations.is_none() {
         return Err(refused("stations: the MATERIALIZE facts carry no station table"));
     }
@@ -525,7 +565,7 @@ fn read_materialize(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::MaterializeFac
             .collect::<PyResult<_>>()?;
         wire::Stations { price, nested: texts(&nested)?, table: read_station_table(pool, &table)?, spans }
     };
-    Ok(wire::MaterializeFacts { admission: read_admission(pool, &admission)?, stations })
+    Ok(wire::MaterializeFacts { admission: read_admission(pool, &admission)?, stations, grid: read_grid(pool, &grid)?, chords: read_chords(pool, &chords)? })
 }
 /// The coverage program of a resident owner, with the support facts of `supports` when the owner itself was not bound from them.
 fn program(owner: &OwnedDomain, supports: Option<&OwnedSupports>) -> PyResult<wire::CoverageProgram> {
@@ -989,7 +1029,35 @@ fn materialize_row<'py>(py: Python<'py>, pool: &Pool, facts: &wire::MaterializeF
             tuple(py, spans)?,
         ],
     )?;
-    tuple(py, [admission_row(py, pool, &facts.admission)?, stations])
+    let step = match &facts.grid.window_step {
+        Some(step) => fraction(py, pool, step)?,
+        None => none(py),
+    };
+    let grid = tuple(py, [step, strings(py, &facts.grid.snap_notes)?])?;
+    tuple(py, [admission_row(py, pool, &facts.admission)?, stations, grid, chords_row(py, pool, facts.chords.as_ref())?])
+}
+
+fn chords_row<'py>(py: Python<'py>, pool: &Pool, binding: Option<&wire::ChordBinding>) -> PyResult<Obj<'py>> {
+    let Some(binding) = binding else {
+        return Ok(none(py));
+    };
+    let chains = binding
+        .chains
+        .iter()
+        .map(|chain| {
+            let assignments = chain
+                .assignments
+                .iter()
+                .map(|item| {
+                    let parts = [int(py, item.ordinal), string(py, &item.vertex_id), fraction(py, pool, &item.projection)?, int(py, item.selected), node_row(py, &item.node)?];
+                    tuple(py, parts)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let parts = [string(py, &chain.chain_id), int(py, chain.refined_span), node_row(py, &chain.base_start)?, node_row(py, &chain.direction)?, tuple(py, assignments)?];
+            tuple(py, parts)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    tuple(py, [uint(py, u64::from(binding.refinement_power)), tuple(py, chains)?])
 }
 fn program_facts(program: &wire::CoverageProgram) -> ProgramFacts {
     ProgramFacts {

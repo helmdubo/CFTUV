@@ -7,7 +7,7 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 2): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 3): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
 платит за таблицу сам. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
@@ -30,7 +30,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 2
+WIRE_SCHEMA = 3
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -355,16 +355,52 @@ def _station_rows(table) -> tuple:
     )
 
 
+def grid_row(prepared) -> tuple:
+    """`(window_step, snap_notes)`: ячейка источника домена (`source_step_of`: `Fraction` либо `None` без решётки источника) и диагностики закона
+    масштаба (`snap_scale_notes`), которые ответ домена дописывает к своим (MATERIALIZE схема 3)."""
+
+    from cftuv_envelope.materialize.source_lift import source_step_of
+
+    from .envelope_snap_retry import snap_scale_notes
+
+    return source_step_of(prepared.context.frame), tuple(snap_scale_notes(prepared))
+
+
+def chord_row(prepared) -> tuple | None:
+    """`(refinement_power, chains)`: то, что `station_chord_vertices` (`chord_station._plan`) читает из привязки прямых цепей
+    `ChainStraightEvaluationGeometryBindingV2`, - цепи по id, у цепи `(id, refined_endpoint_span_k, base_start_node, primitive_direction,
+    assignments)`, назначения по `ordinal`: `(ordinal, source_vertex_id, projection_k_gram, selected_k, assigned_refined_node)`. Иная привязка
+    либо её нет - `None` (закон проходит без изменений). MATERIALIZE схема 3."""
+
+    from cftuv_envelope.contracts.plan import ChainStraightEvaluationGeometryBindingV2
+
+    binding = prepared.compilation.evaluation_geometry_binding
+    if not isinstance(binding, ChainStraightEvaluationGeometryBindingV2):
+        return None
+    chains = sorted(binding.straight_chain_bindings, key=lambda item: item.physical_chain_id.value)
+    return binding.refinement_power, tuple(
+        (
+            chain.physical_chain_id.value, chain.refined_endpoint_span_k, tuple(chain.base_start_node), tuple(chain.primitive_direction),
+            tuple(
+                (item.ordinal, item.source_vertex_id.value, _q(item.projection_k_gram), item.selected_k, tuple(item.assigned_refined_node))
+                for item in sorted(chain.internal_assignments, key=lambda item: item.ordinal)
+            ),
+        )
+        for chain in chains
+    )
+
+
 def materialize_row(prepared) -> tuple:
-    """`(admission, stations)`: факты допуска (`admission_row`) и таблица станций цепей с ценой промаха `(price, nested, table, spans)`
-    (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
+    """`(admission, stations, grid, chords)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха `(price, nested, table,
+    spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`) и привязка прямых цепей
+    (`chord_row`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
 
     table, spans, spent = _stations_entry(prepared)
     # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
     spans_row = tuple(
         (region, tuple(((*start, *end), chain) for (start, end), chain in by_span.items())) for region, by_span in spans.items()
     )
-    return admission_row(prepared), (spent, (), _station_rows(table), spans_row)
+    return admission_row(prepared), (spent, (), _station_rows(table), spans_row), grid_row(prepared), chord_row(prepared)
 
 
 def prepared_rows(prepared, *, recovery: bool = False) -> tuple:

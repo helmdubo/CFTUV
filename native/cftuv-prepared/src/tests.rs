@@ -628,6 +628,23 @@ fn materialize_sample() -> MaterializeFacts {
             },
             spans: vec![(name("region"), vec![([0, 0, 1, 0], name("chain")), ([1, 0, 1, 1], name("chain"))])],
         },
+        grid: Grid { window_step: Some(rat(1, 1024)), snap_notes: vec![text("CFTUV_SNAP_SCALE: source scale 1024")] },
+        chords: Some(ChordBinding {
+            refinement_power: 2,
+            chains: vec![
+                ChordChain {
+                    chain_id: name("chain"),
+                    refined_span: 8,
+                    base_start: (0, -2),
+                    direction: (1, 0),
+                    assignments: vec![
+                        ChordAssignment { ordinal: 0, vertex_id: name("v0"), projection: rat(5, 2), selected: 3, node: (3, -8) },
+                        ChordAssignment { ordinal: 1, vertex_id: name("v1"), projection: rat(6, 1), selected: 6, node: (6, -8) },
+                    ],
+                },
+                ChordChain { chain_id: name("chain:x"), refined_span: 4, base_start: (1, 1), direction: (0, 1), assignments: vec![] },
+            ],
+        }),
     }
 }
 
@@ -742,16 +759,41 @@ fn materialize_facts_are_validated_when_read() {
     stations(&|item| item.table.same_chain_joins[0][3] = "BENT".into(), "a same-chain join of the kind BENT");
     stations(&|item| item.nested = vec!["inner".into(), "inner".into()], "the nested priced value key");
     stations(&|item| item.nested = vec![String::new()], "without a name");
+    // schema 3: the grid and the chord binding
+    let grid = |change: &dyn Fn(&mut Grid), expected: &str| {
+        let mut facts = materialize_sample();
+        change(&mut facts.grid);
+        refused(facts, expected);
+    };
+    grid(&|item| item.window_step = Some(rat(0, 1)), "the window step is not positive");
+    grid(&|item| item.window_step = Some(rat(-1, 2)), "the window step is not positive");
+    grid(&|item| item.snap_notes.push(String::new()), "an empty snap note");
+    let chords = |change: &dyn Fn(&mut ChordBinding), expected: &str| {
+        let mut facts = materialize_sample();
+        change(facts.chords.as_mut().unwrap());
+        refused(facts, expected);
+    };
+    chords(&|item| item.refinement_power = MAX_REFINEMENT_POWER + 1, "the refinement power 63 is beyond 62");
+    chords(&|item| item.chains.swap(0, 1), "the chain chain is not after chain:x");
+    chords(&|item| item.chains[1].chain_id = "chain".into(), "the chain chain is not after chain");
+    chords(&|item| item.chains[0].assignments.swap(0, 1), "the assignments of the chain chain are not by ordinal");
+    chords(&|item| item.chains[0].assignments[1].ordinal = 0, "the assignments of the chain chain are not by ordinal");
+    chords(&|item| item.chains[1].base_start = (1 << 61, 1), "the anchor of the chain chain:x overflows an i64");
+    // a section of the schema-2 writer (no grid, no chords) is refused whole
+    let mut rows = crate::rows::RowWriter::default();
+    rows.uint(2);
+    let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
+    assert!(why.contains("schema 2, this reader knows 3"), "{why}");
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 3, this reader knows 2"), "{why}");
+    assert!(why.contains("schema 4, this reader knows 3"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 2"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 3"), "{why}");
 }
 
 /// A span of the map is a key of exactly four integers (`(x0, y0, x1, y1)`): the reader refuses any other length by name.

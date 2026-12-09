@@ -159,12 +159,12 @@ def main(argv=None) -> int:
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
-    from cftuv.envelope_prepared_wire import _module
+    from cftuv.envelope_prepared_wire import WIRE_SCHEMA, _module
     from tools import native_snapshot_check_corpus as corpus
 
     module = _module()
     if module is None:
-        print("PREPARED_WIRE_NATIVE_UNAVAILABLE: the installed extension has no PREPARED_WIRE_SCHEMA 2", file=sys.stderr)
+        print(f"PREPARED_WIRE_NATIVE_UNAVAILABLE: the installed extension has no PREPARED_WIRE_SCHEMA {WIRE_SCHEMA}", file=sys.stderr)
         return 2
     path = Path(args.corpus)
     files = sorted(path.glob("*" + corpus.TASK_SUFFIX)) if path.is_dir() else [path]

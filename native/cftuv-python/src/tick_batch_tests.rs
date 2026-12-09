@@ -128,6 +128,8 @@ fn planar_facts() -> MaterializeFacts {
             width: None,
         },
         stations: Stations { price: [0, 0, 0, 0, 2, 0], nested: vec![], table, spans: vec![] },
+        grid: Grid::default(),
+        chords: None,
     }
 }
 

@@ -10,6 +10,8 @@
 //!   the six articles on cold memory and the nested priced values, none for the table) so the tick charges it as a priced memo hit. Every
 //!   section carries it (schema 2): a worker that cannot compute it writes no wire (`PREPARED_WIRE_FAILED`), so an admitted domain never
 //!   meets a wire without its table.
+//! * [`Grid`] and [`ChordBinding`] (schema 3): the window step of the frame's source grid with the notes of the scale law, and what the
+//!   chord stations (`station_chord_vertices`) read of the straight-chain binding - the tick builds the exact mesh from them.
 //!
 //! The ids of the table (run, chain, use, region, vertex, edge) are [`Name`]s: one shared allocation per distinct id however often the rows
 //! repeat it (STATION_NAMES_SHARED_V1).
@@ -30,8 +32,9 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 
-/// The schema of the section this reader knows: 2 carries the station table always (1 marked it optional).
-pub const MATERIALIZE_SCHEMA: u64 = 2;
+/// The schema of the section this reader knows: 3 adds the source grid and the chord binding to 2, which carries the station table always
+/// (1 marked it optional).
+pub const MATERIALIZE_SCHEMA: u64 = 3;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
@@ -49,7 +52,58 @@ pub type Name = Arc<str>;
 pub struct MaterializeFacts {
     pub admission: Admission,
     pub stations: Stations,
+    /// The source grid of the frame (schema 3).
+    pub grid: Grid,
+    /// The straight-chain binding the chord stations read (schema 3); `None`: the compilation has another binding or none.
+    pub chords: Option<ChordBinding>,
 }
+
+/// `grid_row`: the window step of the frame's source grid (`source_step_of`, metres; `None` without a source grid) and the notes of the
+/// scale law (`snap_scale_notes`) a materialized answer appends to its diagnostics.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Grid {
+    pub window_step: Option<Rat>,
+    pub snap_notes: Vec<String>,
+}
+
+/// `chord_row`: what `station_chord_vertices` (`chord_station._plan`) reads of a `ChainStraightEvaluationGeometryBindingV2`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChordBinding {
+    /// The anchor of a chain is its base start node times `1 << refinement_power`.
+    pub refinement_power: u32,
+    /// By chain id, strictly increasing.
+    pub chains: Vec<ChordChain>,
+}
+
+/// `ChainStraightPhysicalChainBindingV2` as the plan reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChordChain {
+    pub chain_id: Name,
+    /// `refined_endpoint_span_k`.
+    pub refined_span: i64,
+    /// `base_start_node`.
+    pub base_start: Node,
+    /// `primitive_direction`.
+    pub direction: Node,
+    /// By ordinal, strictly increasing.
+    pub assignments: Vec<ChordAssignment>,
+}
+
+/// `ChainStraightInternalAssignmentV2` as the plan reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChordAssignment {
+    pub ordinal: i64,
+    pub vertex_id: Name,
+    /// `projection_k_gram`: the station of the vertex along the chord in steps of its primitive vector.
+    pub projection: Rat,
+    /// `selected_k`.
+    pub selected: i64,
+    /// `assigned_refined_node`.
+    pub node: Node,
+}
+
+/// The largest refinement power whose factor `1 << power` is an `i64`.
+pub const MAX_REFINEMENT_POWER: u32 = 62;
 
 /// What `admit_domain` reads of the frame past the coverage and the offset.
 #[derive(Debug, Clone, PartialEq)]
@@ -379,7 +433,40 @@ pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
             out.str(chain);
         }
     }
+    grid(&mut out, &value.grid);
+    chords(&mut out, value.chords.as_ref());
     out.finish()
+}
+
+fn grid(out: &mut RowWriter, value: &Grid) {
+    out.bool(value.window_step.is_some());
+    if let Some(step) = &value.window_step {
+        out.rat(step);
+    }
+    out.strs(&value.snap_notes);
+}
+
+fn chords(out: &mut RowWriter, value: Option<&ChordBinding>) {
+    out.bool(value.is_some());
+    let Some(binding) = value else {
+        return;
+    };
+    out.uint(u64::from(binding.refinement_power));
+    out.count(binding.chains.len());
+    for chain in &binding.chains {
+        out.str(&chain.chain_id);
+        out.i64(chain.refined_span);
+        node(out, &chain.base_start);
+        node(out, &chain.direction);
+        out.count(chain.assignments.len());
+        for item in &chain.assignments {
+            out.i64(item.ordinal);
+            out.str(&item.vertex_id);
+            out.rat(&item.projection);
+            out.i64(item.selected);
+            node(out, &item.node);
+        }
+    }
 }
 
 // ---- reader -----------------------------------------------------------------------------------------------------
@@ -697,11 +784,70 @@ fn check_stations(stations: &Stations) -> Read<()> {
     Ok(())
 }
 
+/// A window step is positive; a snap note is a text.
+fn check_grid(grid: &Grid) -> Read<()> {
+    if grid.window_step.as_ref().is_some_and(|step| step.signum() <= 0) {
+        return Err("grid: the window step is not positive".to_owned());
+    }
+    if grid.snap_notes.iter().any(String::is_empty) {
+        return Err("grid: an empty snap note".to_owned());
+    }
+    Ok(())
+}
+
+/// The factor `1 << power` is an `i64`, the chains are by id and the assignments of a chain by ordinal (strictly: the plan sorts them, so a
+/// repeated key would leave the order to the writer's set), and every anchor `base start * factor` is an `i64`.
+fn check_chords(binding: &ChordBinding) -> Read<()> {
+    if binding.refinement_power > MAX_REFINEMENT_POWER {
+        return Err(format!("chords: the refinement power {} is beyond {MAX_REFINEMENT_POWER}", binding.refinement_power));
+    }
+    let factor = 1i64 << binding.refinement_power;
+    for (index, chain) in binding.chains.iter().enumerate() {
+        if index > 0 && binding.chains[index - 1].chain_id >= chain.chain_id {
+            return Err(format!("chords: the chain {:.80} is not after {:.80}", chain.chain_id, binding.chains[index - 1].chain_id));
+        }
+        if chain.base_start.0.checked_mul(factor).is_none() || chain.base_start.1.checked_mul(factor).is_none() {
+            return Err(format!("chords: the anchor of the chain {:.80} overflows an i64", chain.chain_id));
+        }
+        if chain.assignments.windows(2).any(|pair| pair[0].ordinal >= pair[1].ordinal) {
+            return Err(format!("chords: the assignments of the chain {:.80} are not by ordinal", chain.chain_id));
+        }
+    }
+    Ok(())
+}
+
 /// Everything the reader validates. The encoder refuses the same facts (`PREPARED_WIRE_SECTION_MALFORMED`), so a worker never writes a wire
 /// its reader would refuse.
 pub(crate) fn check(facts: &MaterializeFacts) -> Read<()> {
     check_admission(&facts.admission)?;
-    check_stations(&facts.stations)
+    check_stations(&facts.stations)?;
+    check_grid(&facts.grid)?;
+    facts.chords.as_ref().map_or(Ok(()), check_chords)
+}
+
+fn read_grid(input: &mut RowReader<'_>) -> Read<Grid> {
+    let window_step = if input.bool()? { Some(input.rat()?) } else { None };
+    Ok(Grid { window_step, snap_notes: input.strs()? })
+}
+
+fn read_chords(input: &mut RowReader<'_>) -> Read<Option<ChordBinding>> {
+    if !input.bool()? {
+        return Ok(None);
+    }
+    let power = input.uint()?;
+    let refinement_power = u32::try_from(power).map_err(|_| format!("chords: the refinement power {power} is beyond {MAX_REFINEMENT_POWER}"))?;
+    let chains = many(input, |input| {
+        Ok(ChordChain {
+            chain_id: input.name()?,
+            refined_span: input.i64()?,
+            base_start: read_node(input)?,
+            direction: read_node(input)?,
+            assignments: many(input, |input| {
+                Ok(ChordAssignment { ordinal: input.i64()?, vertex_id: input.name()?, projection: input.rat()?, selected: input.i64()?, node: read_node(input)? })
+            })?,
+        })
+    })?;
+    Ok(Some(ChordBinding { refinement_power, chains }))
 }
 
 pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
@@ -718,8 +864,10 @@ pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
     let nested = input.strs()?;
     let table = read_table(&mut input)?;
     let spans = many(&mut input, |input| Ok((input.name()?, many(input, |input| Ok((input.quad_key()?, input.name()?)))?)))?;
+    let grid = read_grid(&mut input)?;
+    let chords = read_chords(&mut input)?;
     input.finish()?;
-    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans } };
+    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords };
     check(&facts)?;
     Ok(facts)
 }
