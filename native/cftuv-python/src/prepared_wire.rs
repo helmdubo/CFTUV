@@ -739,6 +739,26 @@ pub fn prepared_wire_encode_v1<'py>(
     Ok(PyBytes::new(py, &bytes))
 }
 
+/// PREPARED_WIRE_REFUSAL_V1: the wire of a preparation PREPARE refused, `(outcome, detail)` as the domain's answer reads them
+/// (`admit_domain`: `preparation:<outcome>[: <detail>]`). A refusal its reader would refuse (no outcome, `EXACT`) is
+/// `PREPARED_WIRE_SECTION_MALFORMED`.
+#[pyfunction]
+pub fn prepared_wire_refusal_encode_v1<'py>(py: Python<'py>, outcome: &str, detail: &str) -> PyResult<Bound<'py, PyBytes>> {
+    let refusal = wire::PreparationRefusalV1 { outcome: outcome.to_owned(), detail: detail.to_owned() };
+    let bytes = wire::encode_refusal(&refusal).map_err(named)?;
+    Ok(PyBytes::new(py, &bytes))
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: what a wire carries, read without the tick - `(outcome, detail)` of a refusal wire, `None` for the wire of a
+/// prepared domain; a wire that decodes as neither is a `ValueError` by its `PREPARED_WIRE_*` name.
+#[pyfunction]
+pub fn prepared_wire_refusal_decode_v1(py: Python<'_>, data: &[u8]) -> PyResult<Option<(String, String)>> {
+    match py.detach(|| wire::decode_wire(data)).map_err(named)? {
+        wire::Wire::Refused(refusal) => Ok(Some((refusal.outcome, refusal.detail))),
+        wire::Wire::Prepared(_) => Ok(None),
+    }
+}
+
 // ---- the decoded wire ------------------------------------------------------------------------------------------
 
 /// A decoded wire: the plain Rust value, readable as the rows it was encoded from and as the resident program it carries.

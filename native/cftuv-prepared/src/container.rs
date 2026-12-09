@@ -17,7 +17,7 @@ use std::hash::Hasher;
 use twox_hash::XxHash64;
 
 use crate::sections;
-use crate::PreparedDomainV1;
+use crate::{PreparationRefusalV1, PreparedDomainV1, Wire};
 
 pub const MAGIC: [u8; 8] = *b"CFTUVPDW";
 pub const VERSION: u16 = 1;
@@ -36,7 +36,8 @@ const LZ4_MAX_RATIO: usize = 255;
 /// Sections at least this long are compressed when that saves at least an eighth.
 const COMPRESS_FROM: usize = 1024;
 
-/// The sections of version 1 (MATERIALIZE is an optional later addition: an older reader skips it).
+/// The sections of version 1 (MATERIALIZE is an optional later addition: an older reader skips it). PREPARATION_REFUSED
+/// (PREPARED_WIRE_REFUSAL_V1) is the one section of a refusal wire: REQUIRED, so a reader older than it refuses the wire by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionTag {
     Identity = 1,
@@ -47,10 +48,14 @@ pub enum SectionTag {
     SnapshotFacts = 6,
     Recovery = 7,
     Materialize = 8,
+    PreparationRefused = 9,
 }
 
+/// How many section tags this reader knows.
+const TAGS: usize = 9;
+
 impl SectionTag {
-    pub const ALL: [SectionTag; 8] = [
+    pub const ALL: [SectionTag; TAGS] = [
         SectionTag::Identity,
         SectionTag::CoverageProgram,
         SectionTag::Regions,
@@ -59,6 +64,7 @@ impl SectionTag {
         SectionTag::SnapshotFacts,
         SectionTag::Recovery,
         SectionTag::Materialize,
+        SectionTag::PreparationRefused,
     ];
 
     pub fn from_u16(tag: u16) -> Option<SectionTag> {
@@ -75,6 +81,7 @@ impl SectionTag {
             SectionTag::SnapshotFacts => "SNAPSHOT_FACTS",
             SectionTag::Recovery => "RECOVERY",
             SectionTag::Materialize => "MATERIALIZE",
+            SectionTag::PreparationRefused => "PREPARATION_REFUSED",
         }
     }
 
@@ -98,6 +105,8 @@ pub enum Refusal {
     TableCorrupt,
     TooLarge(&'static str),
     TrailingBytes(usize),
+    /// [`decode`] of a refusal wire (PREPARED_WIRE_REFUSAL_V1): the preparation's outcome, no prepared domain.
+    PreparationRefused(String),
 }
 
 impl Refusal {
@@ -115,6 +124,7 @@ impl Refusal {
             Refusal::TableCorrupt => "PREPARED_WIRE_TABLE_CORRUPT",
             Refusal::TooLarge(_) => "PREPARED_WIRE_TOO_LARGE",
             Refusal::TrailingBytes(_) => "PREPARED_WIRE_TRAILING_BYTES",
+            Refusal::PreparationRefused(_) => "PREPARED_WIRE_PREPARATION_REFUSED",
         }
     }
 
@@ -130,6 +140,7 @@ impl Refusal {
             Refusal::SectionMalformed(tag, why) => format!("{}: {why}", tag.name()),
             Refusal::TableCorrupt => "the section headers do not match the table checksum".to_string(),
             Refusal::TrailingBytes(count) => format!("{count} bytes after the last section"),
+            Refusal::PreparationRefused(outcome) => format!("the wire carries the refusal {outcome:.80} of its preparation, not a prepared domain"),
         }
     }
 }
@@ -182,6 +193,30 @@ pub fn encode(prepared: &PreparedDomainV1) -> Result<Vec<u8>, Refusal> {
     if let Some(facts) = &prepared.materialize {
         payloads.push((SectionTag::Materialize, crate::materialize::materialize(facts)));
     }
+    container(&payloads)
+}
+
+/// The refusal wire of a preparation PREPARE refused (PREPARED_WIRE_REFUSAL_V1): the one section `PREPARATION_REFUSED`. A refusal its reader
+/// would refuse is refused here, by the same name.
+pub fn encode_refusal(refusal: &PreparationRefusalV1) -> Result<Vec<u8>, Refusal> {
+    check_refusal(refusal).map_err(|why| Refusal::SectionMalformed(SectionTag::PreparationRefused, why))?;
+    container(&[(SectionTag::PreparationRefused, sections::refusal(refusal))])
+}
+
+/// `ConveyorOutcome.EXACT`: the outcome of a preparation that has a prepared domain.
+const EXACT: &str = "EXACT";
+
+/// What both ends prove of a refusal: it names an outcome, and not the one of a prepared domain.
+fn check_refusal(refusal: &PreparationRefusalV1) -> Result<(), String> {
+    match refusal.outcome.as_str() {
+        "" => Err("the refused preparation names no outcome".to_owned()),
+        EXACT => Err(format!("the refused preparation's outcome is {EXACT}")),
+        _ => Ok(()),
+    }
+}
+
+/// The header and the sections, in the order given (tag order).
+fn container(payloads: &[(SectionTag, Vec<u8>)]) -> Result<Vec<u8>, Refusal> {
     let mut out = Vec::with_capacity(HEADER + payloads.iter().map(|(_, raw)| SECTION_HEADER + raw.len()).sum::<usize>());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -189,7 +224,7 @@ pub fn encode(prepared: &PreparedDomainV1) -> Result<Vec<u8>, Refusal> {
     out.extend_from_slice(&(payloads.len() as u32).to_le_bytes());
     out.extend_from_slice(&[0; 8]);
     let mut table = XxHash64::with_seed(0);
-    for (tag, raw) in &payloads {
+    for (tag, raw) in payloads {
         put_section(&mut out, &mut table, *tag, raw)?;
     }
     out[HEADER - 8..HEADER].copy_from_slice(&table.finish().to_le_bytes());
@@ -252,8 +287,52 @@ fn raw_payload(tag: SectionTag, flags: u16, stored: &[u8], raw_length: u32, chec
     Ok(raw)
 }
 
-/// The prepared domain of a wire, or the named reason it is not one.
+/// The prepared domain of a wire, or the named reason it is not one (a refusal wire is `PREPARED_WIRE_PREPARATION_REFUSED`).
 pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
+    match decode_wire(bytes)? {
+        Wire::Prepared(prepared) => Ok(*prepared),
+        Wire::Refused(refusal) => Err(Refusal::PreparationRefused(refusal.outcome)),
+    }
+}
+
+/// What a wire carries, the prepared domain or the refusal of its preparation (PREPARED_WIRE_REFUSAL_V1), or the named reason it is neither.
+/// A refusal wire carries its one section and no other known one.
+pub fn decode_wire(bytes: &[u8]) -> Result<Wire, Refusal> {
+    let mut found = sections_of(bytes)?;
+    let malformed = |tag: SectionTag| move |why: String| Refusal::SectionMalformed(tag, why);
+    if let Some(raw) = found[SectionTag::PreparationRefused as usize - 1].take() {
+        if let Some(other) = SectionTag::ALL.into_iter().find(|tag| found[*tag as usize - 1].is_some()) {
+            return Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, format!("a refusal wire carries the section {}", other.name())));
+        }
+        let refusal = sections::read_refusal(&raw).map_err(malformed(SectionTag::PreparationRefused))?;
+        check_refusal(&refusal).map_err(malformed(SectionTag::PreparationRefused))?;
+        return Ok(Wire::Refused(refusal));
+    }
+    let mut take = |tag: SectionTag| found[tag as usize - 1].take().ok_or(Refusal::SectionMissing(tag));
+    let identity = take(SectionTag::Identity)?;
+    let program = take(SectionTag::CoverageProgram)?;
+    let regions = take(SectionTag::Regions)?;
+    let frame = take(SectionTag::Frame)?;
+    let plan = take(SectionTag::PlanFacts)?;
+    let snapshot = take(SectionTag::SnapshotFacts)?;
+    let recovery = take(SectionTag::Recovery).ok();
+    let materialize = take(SectionTag::Materialize).ok();
+    Ok(Wire::Prepared(Box::new(PreparedDomainV1 {
+        identity: sections::read_identity(&identity).map_err(malformed(SectionTag::Identity))?,
+        program: sections::read_program(&program).map_err(malformed(SectionTag::CoverageProgram))?,
+        regions: sections::read_regions(&regions).map_err(malformed(SectionTag::Regions))?,
+        frame: sections::read_frame(&frame).map_err(malformed(SectionTag::Frame))?,
+        plan: sections::read_plan(&plan).map_err(malformed(SectionTag::PlanFacts))?,
+        snapshot: sections::read_snapshot(&snapshot).map_err(malformed(SectionTag::SnapshotFacts))?,
+        recovery: recovery.map(|raw| sections::read_recovery(&raw).map_err(malformed(SectionTag::Recovery))).transpose()?,
+        materialize: materialize
+            .map(|raw| crate::materialize::read_materialize(&raw).map_err(malformed(SectionTag::Materialize)))
+            .transpose()?,
+    })))
+}
+
+/// The raw payload of every known section of a wire, by tag, each proven against its checksum (an unknown optional section is skipped).
+fn sections_of(bytes: &[u8]) -> Result<[Option<Vec<u8>>; TAGS], Refusal> {
     let mut cursor = Cursor { bytes, at: 0 };
     if cursor.take(8, "header")? != MAGIC {
         return Err(Refusal::BadMagic);
@@ -292,7 +371,7 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         return Err(Refusal::TrailingBytes(bytes.len() - cursor.at));
     }
     // Second pass: the sections the table vouches for (flags, tags, duplicates) and the total raw cap, all before the first decompression.
-    let mut vouched: [Option<(u16, &[u8], u32, u64)>; 8] = Default::default();
+    let mut vouched: [Option<(u16, &[u8], u32, u64)>; TAGS] = Default::default();
     let mut total_raw = 0u64;
     for (tag, flags, stored, raw_length, checksum) in walked {
         if flags & !KNOWN_FLAGS != 0 {
@@ -318,32 +397,11 @@ pub fn decode(bytes: &[u8]) -> Result<PreparedDomainV1, Refusal> {
         return Err(Refusal::TooLarge("the raw sections together"));
     }
     // Third pass: each section decompressed (within its own cap) and checked against its checksum, in tag order.
-    let mut found: [Option<Vec<u8>>; 8] = Default::default();
+    let mut found: [Option<Vec<u8>>; TAGS] = Default::default();
     for known in SectionTag::ALL {
         if let Some((flags, stored, raw_length, checksum)) = vouched[known as usize - 1] {
             found[known as usize - 1] = Some(raw_payload(known, flags, stored, raw_length, checksum)?);
         }
     }
-    let mut take = |tag: SectionTag| found[tag as usize - 1].take().ok_or(Refusal::SectionMissing(tag));
-    let identity = take(SectionTag::Identity)?;
-    let program = take(SectionTag::CoverageProgram)?;
-    let regions = take(SectionTag::Regions)?;
-    let frame = take(SectionTag::Frame)?;
-    let plan = take(SectionTag::PlanFacts)?;
-    let snapshot = take(SectionTag::SnapshotFacts)?;
-    let recovery = take(SectionTag::Recovery).ok();
-    let materialize = take(SectionTag::Materialize).ok();
-    let malformed = |tag: SectionTag| move |why: String| Refusal::SectionMalformed(tag, why);
-    Ok(PreparedDomainV1 {
-        identity: sections::read_identity(&identity).map_err(malformed(SectionTag::Identity))?,
-        program: sections::read_program(&program).map_err(malformed(SectionTag::CoverageProgram))?,
-        regions: sections::read_regions(&regions).map_err(malformed(SectionTag::Regions))?,
-        frame: sections::read_frame(&frame).map_err(malformed(SectionTag::Frame))?,
-        plan: sections::read_plan(&plan).map_err(malformed(SectionTag::PlanFacts))?,
-        snapshot: sections::read_snapshot(&snapshot).map_err(malformed(SectionTag::SnapshotFacts))?,
-        recovery: recovery.map(|raw| sections::read_recovery(&raw).map_err(malformed(SectionTag::Recovery))).transpose()?,
-        materialize: materialize
-            .map(|raw| crate::materialize::read_materialize(&raw).map_err(malformed(SectionTag::Materialize)))
-            .transpose()?,
-    })
+    Ok(found)
 }

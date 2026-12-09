@@ -226,6 +226,36 @@ fn a_domain_the_tick_cannot_answer_is_declined_by_the_same_name_at_every_width()
     assert_eq!(memo.replays(), 1);
 }
 
+/// PREPARED_WIRE_REFUSAL_V1: a preparation PREPARE refused answers `admit_domain`'s refusal at every width and offset, both unread (a width
+/// or an offset the tick does not read is still that answer, as in the reference); a policy the tick does not port is declined by name first.
+#[test]
+fn a_refused_preparation_answers_its_refusal_at_every_width_and_offset() {
+    let refusal = PreparationRefusalV1 { outcome: "PLAN_IS_NOT_COMPILED".into(), detail: "SOME_REASON: \u{43f}\u{440}\u{438}".into() };
+    let opened = crate::OpenedWire::from_wire(&encode_refusal(&refusal).unwrap()).unwrap();
+    let mut memo = DomainMemo::new();
+    for (width, offset) in [("0.25", ""), ("1e-1", "0.005"), ("not a width", "two cm"), ("0.3", "1")] {
+        let run = TickPolicy { decal_offset: offset.into(), ..policy() };
+        let answer = crate::tick_opened(&opened, &mut memo, width, &run).unwrap();
+        assert_eq!(answer.outcome, COVERAGE_IS_NOT_EXACT, "{width}");
+        assert_eq!(answer.detail, "preparation:PLAN_IS_NOT_COMPILED: SOME_REASON: \u{43f}\u{440}\u{438}", "{width}");
+        assert_eq!(answer, crate::refused_answer(&refusal));
+        assert_eq!(answer, crate::domain::refusal(COVERAGE_IS_NOT_EXACT, answer.detail.clone()), "nothing but the outcome and the detail");
+    }
+    assert_eq!((memo.ticks(), memo.answered(), memo.replays()), (4, 4, 0));
+    let bare = PreparationRefusalV1 { detail: String::new(), ..refusal.clone() };
+    assert_eq!(crate::refused_answer(&bare).detail, "preparation:PLAN_IS_NOT_COMPILED");
+    let debug = TickPolicy { uv_policy_id: "ENVELOPE_DEBUG_NO_UV_V1".into(), ..policy() };
+    assert_eq!(crate::tick_opened(&opened, &mut memo, "0.25", &debug).unwrap_err(), Decline::Unsupported("ENVELOPE_DEBUG_NO_UV_V1".into()));
+    // the wire of a prepared domain opens as before, and a broken wire is declined by its container name
+    assert!(matches!(crate::OpenedWire::from_wire(&encode(&domain()).unwrap()).unwrap(), crate::OpenedWire::Prepared(_)));
+    let wire = encode_refusal(&refusal).unwrap();
+    let broken = crate::OpenedWire::from_wire(&wire[..wire.len() - 1]).unwrap_err().reason();
+    assert!(broken.starts_with("INPUT:PREPARED_WIRE_"), "{broken}");
+    // the reader of the prepared domain alone names a refusal wire
+    let named = PreparedDomain::from_wire(&wire).unwrap_err().reason();
+    assert!(named.starts_with("INPUT:PREPARED_WIRE_PREPARATION_REFUSED"), "{named}");
+}
+
 fn sources_only() -> PreparedDomain {
     let mut value = domain();
     value.program.geometry = None;

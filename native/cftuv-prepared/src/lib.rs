@@ -19,6 +19,12 @@
 //! those are caches of pure functions of this data and the width, rebuilt by the first tick. The priced station entry rides in MATERIALIZE. The PREPARE work budget IS on
 //! the wire ([`Identity::budget`]): coverage forks it.
 //!
+//! PREPARED_WIRE_REFUSAL_V1: a preparation PREPARE refused (its outcome is not EXACT: no compilation, no regions, no frame) has a wire of its
+//! own, [`PreparationRefusalV1`] in the one section `PREPARATION_REFUSED` ([`encode_refusal`]): the refusal's outcome and detail, all the
+//! domain's answer reads (`admit_domain` refuses such a preparation at every width, before any work). [`decode_wire`] reads either kind as a
+//! [`Wire`]; [`decode`] reads the prepared domain only and names a refusal wire `PREPARED_WIRE_PREPARATION_REFUSED`. A reader older than the
+//! section refuses it by name too (`PREPARED_WIRE_SECTION_UNKNOWN`: the section is REQUIRED).
+//!
 //! A wire that is truncated, of another version, missing a required section, corrupt or malformed is a named [`Refusal`], never a partial
 //! value (AGENTS rule 4: no silent disappearance). The table checksum is proven before any section is decompressed; counts are bounded by
 //! the bytes left, and the raw sections by a per-section and a total cap. The other names a reader meets are outside the container:
@@ -36,7 +42,7 @@ mod sections;
 #[cfg(test)]
 mod tests;
 
-pub use container::{decode, encode, Refusal, SectionTag, MAGIC, VERSION};
+pub use container::{decode, decode_wire, encode, encode_refusal, Refusal, SectionTag, MAGIC, VERSION};
 pub use materialize::{
     chart_twice_area, Admission, ChordAssignment, ChordBinding, ChordChain, Grid, MaterializeFacts, Name, NeighbourFace, Node, Opposition, StationCorner,
     StationEdge, StationLaw, StationRun, StationTable, Stations, Stretch, SurfaceFacts, SurfaceLift, SurfaceNotes, SurfaceTriangle, Width, FLOW_KEY_PREFIX,
@@ -61,6 +67,22 @@ pub struct PreparedDomainV1 {
     pub recovery: Option<Recovery>,
     /// The MATERIALIZE section (`None` on an older wire).
     pub materialize: Option<MaterializeFacts>,
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: a preparation PREPARE refused, as the domain's answer reads it (`admit_domain(prepared, None, None)`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreparationRefusalV1 {
+    /// `prepared.outcome.value` (a `ConveyorOutcome` other than `EXACT`).
+    pub outcome: String,
+    /// `prepared.detail` as text, empty when the preparation has none.
+    pub detail: String,
+}
+
+/// What a wire carries: the prepared domain, or the refusal of its preparation ([`decode_wire`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wire {
+    Prepared(Box<PreparedDomainV1>),
+    Refused(PreparationRefusalV1),
 }
 
 /// The execution key `(DecalRequestId, PatchDomainId)` and what the preparation was built under.

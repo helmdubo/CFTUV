@@ -29,7 +29,10 @@ use std::sync::Arc;
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
-use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts, SurfaceLift};
+use cftuv_prepared::{
+    decode, decode_wire, MaterializeFacts, PreparationRefusalV1, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts,
+    SurfaceLift, Wire,
+};
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
@@ -271,6 +274,48 @@ impl PreparedDomain {
         // `checked` has proven the mode and the cap
         budget_of(budget).ok()
     }
+}
+
+/// PREPARED_WIRE_REFUSAL_V1: what the tick opens a wire as - the prepared domain it answers width by width, or a preparation PREPARE refused,
+/// whose answer is one refusal at every width ([`refused_answer`]).
+#[derive(Debug)]
+pub enum OpenedWire {
+    Prepared(PreparedDomain),
+    Refused(PreparationRefusalV1),
+}
+
+impl OpenedWire {
+    /// Decodes either kind of wire; a prepared domain is checked as [`PreparedDomain::checked`] checks it. A wire `decode_wire` refuses is
+    /// `INPUT:PREPARED_WIRE_*`.
+    pub fn from_wire(bytes: &[u8]) -> Result<OpenedWire, Decline> {
+        match decode_wire(bytes).map_err(|refusal| input(refusal.to_string()))? {
+            Wire::Prepared(wire) => PreparedDomain::checked(*wire).map(OpenedWire::Prepared),
+            Wire::Refused(refused) => Ok(OpenedWire::Refused(refused)),
+        }
+    }
+}
+
+/// One tick of an opened wire: [`tick_domain`] of a prepared domain; the refusal of a preparation PREPARE refused, after the run's laws the
+/// tick does not port (declined by name, as for every domain).
+pub fn tick_opened(opened: &OpenedWire, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
+    let refused = match opened {
+        OpenedWire::Prepared(prepared) => return tick_domain(prepared, memo, alpha_text, policy),
+        OpenedWire::Refused(refused) => refused,
+    };
+    memo.ticks += 1;
+    if let Some(decline) = policy.unsupported() {
+        return Err(decline);
+    }
+    memo.answered += 1;
+    Ok(refused_answer(refused))
+}
+
+/// `produce_domain` of a preparation PREPARE refused: `admit_domain(prepared, None, None)` refuses it before any work and before the width is
+/// read - `COVERAGE_IS_NOT_EXACT` with `preparation:<outcome>`, then `: <detail>` when the preparation has one. The width and the offset of
+/// the run do not enter it.
+pub fn refused_answer(refused: &PreparationRefusalV1) -> DomainTickBuffers {
+    let inner = if refused.detail.is_empty() { String::new() } else { format!(": {}", refused.detail) };
+    refusal(COVERAGE_IS_NOT_EXACT, format!("preparation:{}{inner}", refused.outcome))
 }
 
 /// What the MATERIALIZE section repeats of the other sections is the same there (the section's own reader checks the section alone): the
@@ -817,6 +862,6 @@ fn is_reference_offset(offset: &Rat) -> bool {
 }
 
 /// The answer of a refused domain (`_refusal`: the outcome and its detail, nothing else).
-fn refusal(outcome: &str, detail: String) -> DomainTickBuffers {
+pub(crate) fn refusal(outcome: &str, detail: String) -> DomainTickBuffers {
     DomainTickBuffers { outcome: outcome.to_owned(), detail, ..DomainTickBuffers::default() }
 }

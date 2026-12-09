@@ -172,6 +172,7 @@ fn round_trip_is_exact_and_deterministic() {
 fn the_decoded_domain_and_its_replay_cross_threads() {
     fn crosses<T: Send + Sync>() {}
     crosses::<PreparedDomainV1>();
+    crosses::<Wire>();
     crosses::<ReplayedProgram>();
     crosses::<Refusal>();
     crosses::<ProgramRefusal>();
@@ -310,10 +311,75 @@ fn split_and_join_are_inverse() {
     assert_eq!(join(&split(&wire)), wire);
 }
 
+/// A synthetic refused preparation (PREPARED_WIRE_REFUSAL_V1): a non-ASCII detail, as the kernel writes some.
+fn refused() -> PreparationRefusalV1 {
+    PreparationRefusalV1 { outcome: "DOMAIN_GEOMETRY_REFUSED".into(), detail: "SOME_NAME: a reason, \u{43f}\u{440}\u{438}\u{447}\u{438}\u{43d}\u{430}".into() }
+}
+
+#[test]
+fn a_refusal_wire_round_trips_and_is_not_a_prepared_domain() {
+    for value in [refused(), PreparationRefusalV1 { outcome: "PLAN_IS_NOT_COMPILED".into(), detail: String::new() }] {
+        let wire = encode_refusal(&value).unwrap();
+        assert_eq!(encode_refusal(&value).unwrap(), wire, "deterministic");
+        assert_eq!(decode_wire(&wire).unwrap(), Wire::Refused(value.clone()));
+        let refusal = decode(&wire).unwrap_err();
+        assert_eq!(refusal, Refusal::PreparationRefused(value.outcome.clone()));
+        assert_eq!(refusal.name(), "PREPARED_WIRE_PREPARATION_REFUSED");
+        // one REQUIRED section: a reader that does not know it refuses the wire by name (SECTION_UNKNOWN), never reads it as a domain
+        let sections = split(&wire);
+        assert_eq!((sections.len(), sections[0].0, sections[0].1 & 1), (1, SectionTag::PreparationRefused as u16, 1));
+    }
+    assert_eq!(decode_wire(&encode(&sample(false)).unwrap()).unwrap(), Wire::Prepared(Box::new(sample(false))));
+}
+
+#[test]
+fn a_refusal_that_its_reader_would_refuse_is_not_written() {
+    for outcome in ["", "EXACT"] {
+        let value = PreparationRefusalV1 { outcome: outcome.into(), detail: "detail".into() };
+        assert!(matches!(encode_refusal(&value), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))), "{outcome:?}");
+        // the same refusal written by hand under good checksums is refused by the reader, by the same name
+        let wire = join(&[section(SectionTag::PreparationRefused, &crate::sections::refusal(&value), false)]);
+        assert!(matches!(decode_wire(&wire), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))), "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_refusal_wire_with_another_section_is_malformed() {
+    let refusal = section(SectionTag::PreparationRefused, &crate::sections::refusal(&refused()), false);
+    let prepared = split(&encode(&sample(true)).unwrap());
+    for other in &prepared {
+        let mixed = join(&[other.clone(), refusal.clone()]);
+        let found = decode_wire(&mixed).unwrap_err();
+        assert!(matches!(&found, Refusal::SectionMalformed(SectionTag::PreparationRefused, why) if why.contains("carries the section")), "{found}");
+    }
+    let mut whole = prepared.clone();
+    whole.push(refusal);
+    assert!(matches!(decode(&join(&whole)), Err(Refusal::SectionMalformed(SectionTag::PreparationRefused, _))));
+}
+
+#[test]
+fn every_prefix_and_flipped_byte_of_a_refusal_wire_is_named_or_the_same_value() {
+    let wire = encode_refusal(&refused()).unwrap();
+    for length in 0..wire.len() {
+        assert!(decode_wire(&wire[..length]).unwrap_err().name().starts_with("PREPARED_WIRE_"), "{length}");
+    }
+    for index in 0..wire.len() {
+        for mask in [0x01u8, 0x80, 0xff] {
+            let mut spoiled = wire.clone();
+            spoiled[index] ^= mask;
+            match decode_wire(&spoiled) {
+                Err(refusal) => assert!(refusal.name().starts_with("PREPARED_WIRE_"), "{index}: {refusal}"),
+                Ok(back) => panic!("byte {index} ^ {mask:#x} decoded as {back:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn a_missing_required_section_is_named_and_a_missing_recovery_is_not_needed() {
     let sections = split(&encode(&sample(true)).unwrap());
-    for tag in SectionTag::ALL {
+    // PREPARATION_REFUSED is the section of the other kind of wire (a prepared domain never carries it)
+    for tag in SectionTag::ALL.into_iter().filter(|tag| *tag != SectionTag::PreparationRefused) {
         let kept: Vec<_> = sections.iter().filter(|item| item.0 != tag as u16).cloned().collect();
         let mut expected = sample(true);
         match tag {

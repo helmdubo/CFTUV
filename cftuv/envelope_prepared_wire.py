@@ -12,7 +12,8 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
 запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Схема 5 - подъём на треугольники источника кадра не на точной плоскости (`surface_row`,
 SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет; схема 6 - тексты диагностик сертификата кадра к нему
-(`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+(`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1); схема 7 - провод отказа подготовки (`product_wire_of`, PREPARED_WIRE_REFUSAL_V1: одна секция
+PREPARATION_REFUSED с исходом и подробностью отказа PREPARE). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -33,10 +34,12 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 6
+WIRE_SCHEMA = 7
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
+#: Исход воркера, написавшего провод отказа подготовки (PREPARED_WIRE_REFUSAL_V1, `product_wire_of`).
+REFUSAL_WRITTEN = "PREPARED_WIRE_REFUSAL_WRITTEN"
 #: Сколько проводов воркер написал (`WIRE_WRITTEN`) и почему не написал остальные (имя причины `PREPARED_WIRE_*`), за процесс: не более
 #: `WIRE_OUTCOME_NAMES` имён, остальное под `OTHER`.
 WIRE_OUTCOMES: dict = {}
@@ -548,7 +551,7 @@ def wire_of(prepared, *, recovery: bool = False) -> bytes:
     if module is None:
         raise WireRefused("PREPARED_WIRE_NATIVE_UNAVAILABLE")
     outcome = getattr(getattr(prepared, "outcome", None), "value", "EXACT")
-    if outcome != "EXACT":  # отказ PREPARE (продукт - `COVERAGE_IS_NOT_EXACT` при любой ширине): проводу нести нечего, исход едет пиклом
+    if outcome != "EXACT":  # отказ PREPARE: подготовленного домена нет; воркер пишет провод отказа (`product_wire_of`), доказательству полноты нечего собирать
         raise WireRefused("PREPARED_WIRE_PREPARATION_REFUSED", str(outcome))
     if not isinstance(prepared, NativeProductionPreparationV1):
         raise WireRefused("PREPARED_WIRE_NOT_NATIVE", type(prepared).__name__)
@@ -561,9 +564,40 @@ def wire_of(prepared, *, recovery: bool = False) -> bytes:
         raise WireRefused(name, text[:200]) from exc
 
 
+def preparation_refusal(prepared) -> tuple | None:
+    """PREPARED_WIRE_REFUSAL_V1: `(исход, подробность)` отказа PREPARE ровно так, как их читает ответ домена (`admit_domain`:
+    `preparation:<исход>` и `: <подробность>`, если она есть), либо `None` у подготовки `EXACT`."""
+
+    outcome = getattr(getattr(prepared, "outcome", None), "value", "EXACT")
+    if outcome == "EXACT":
+        return None
+    inner = getattr(prepared, "detail", "")
+    return f"{outcome}", (f"{inner}" if inner else "")
+
+
+def product_wire_of(prepared) -> tuple:
+    """`(провод, исход)`, которые воркер отдаёт родителю: провод подготовки (`wire_of`, `WIRE_WRITTEN`) либо, у подготовки, которую отказал
+    PREPARE, провод её отказа (`REFUSAL_WRITTEN`, PREPARED_WIRE_REFUSAL_V1: исход и подробность - всё, что читает ответ домена при любой ширине;
+    тик отвечает им сам). Провода нет - `WireRefused` с именем причины."""
+
+    refusal = preparation_refusal(prepared)
+    if refusal is None:
+        return wire_of(prepared), WIRE_WRITTEN
+    module = _module()
+    if module is None:
+        raise WireRefused("PREPARED_WIRE_NATIVE_UNAVAILABLE")
+    try:
+        return module.prepared_wire_refusal_encode_v1(*refusal), REFUSAL_WRITTEN
+    except (TypeError, ValueError) as exc:  # текст, который не кодируется UTF-8, либо отказ, который читатель отказал бы
+        text = str(exc)
+        name = text.split(":", 1)[0] if text.startswith("PREPARED_WIRE_") else "PREPARED_WIRE_ENCODE_REFUSED"
+        raise WireRefused(name, text[:200]) from exc
+
+
 def cold_preparation_fields(prepared) -> dict:
-    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос, провод и исход провода (`WIRE_WRITTEN` либо имя
-    причины, по которой провода нет). Зовётся вне `try` кадра ответа (`_reply_frame`): отсюда не выходит ничего, кроме прерываний процесса."""
+    """Поля ответа холодного домена, которые воркер снимает с подготовки: факты карт-полос, провод и исход провода (`WIRE_WRITTEN`,
+    `REFUSAL_WRITTEN` либо имя причины, по которой провода нет). Зовётся вне `try` кадра ответа (`_reply_frame`): отсюда не выходит ничего,
+    кроме прерываний процесса."""
 
     try:
         from .envelope_chart_band import band_facts_of
@@ -573,7 +607,7 @@ def cold_preparation_fields(prepared) -> dict:
         facts = None
     wire = None
     try:
-        wire, outcome = wire_of(prepared), WIRE_WRITTEN
+        wire, outcome = product_wire_of(prepared)
     except WireRefused as refusal:
         outcome = refusal.name
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
@@ -706,6 +740,7 @@ def rebuild_at_edge(wire: bytes):
 
 
 __all__ = (
+    "REFUSAL_WRITTEN",
     "WIRE_OUTCOMES",
     "WIRE_OUTCOME_COUNTER_PREFIX",
     "WIRE_SCHEMA",
@@ -714,7 +749,9 @@ __all__ = (
     "admission_row",
     "cold_preparation_fields",
     "materialize_row",
+    "preparation_refusal",
     "prepared_rows",
+    "product_wire_of",
     "rebuild_at_edge",
     "record_wire_outcomes",
     "wire_of",
