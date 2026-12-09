@@ -7,8 +7,7 @@
 //! VIEW_BYTES_V1 slice itself. The round trip in `tick_answer_tests.rs` pins this reader to the writer; a format change there breaks it by name.
 //!
 //! The frame entry reads the view; a kept answer (`tick_frame::TickAnswerV1::fields`, TICK_ANSWERS_KEPT_V1) reads every field for the host's
-//! lean result. `Reals::values`/`len` are read back by the tests only, hence `dead_code` is allowed here.
-#![allow(dead_code)]
+//! lean result.
 
 use crate::mesh_assembly::Decline;
 
@@ -28,6 +27,8 @@ const MATERIALIZED_OUTCOME: &str = "MATERIALIZED";
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reals<'a>(pub &'a [u8]);
 
+/// Read back by the tests (the host takes the bytes as they are).
+#[cfg(test)]
 impl Reals<'_> {
     pub(crate) fn len(&self) -> usize {
         self.0.len() / 8
