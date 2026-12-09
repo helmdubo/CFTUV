@@ -149,16 +149,24 @@ pub struct TickPolicy {
 
 /// The decline of a run whose near-planar lift law the tick does not port (`LIFT_LAW:<law>`).
 pub const LIFT_LAW: &str = "LIFT_LAW";
+/// TICK_TOPOLOGY_LAW_DECLINED_V1: the decline of a run whose decal topology law the tick does not port (`TOPOLOGY_LAW:<law>`).
+pub const TOPOLOGY_LAW: &str = "TOPOLOGY_LAW";
+/// The decal topology law the tick ports (`DecalTopologyLawV1.SILHOUETTE_TOPOLOGY_V1`, the product's `HOST_DECAL_TOPOLOGY_POLICY`): the
+/// materialization runs the silhouette pass and its fused tail (`planar`, `shaped`); the reference runs another law's own assembly.
+pub const SILHOUETTE_TOPOLOGY: &str = "SILHOUETTE_TOPOLOGY_V1";
 
 impl TickPolicy {
     /// The policy the tick does not port, by name (the same for every width, so the domain stays on the reference for the whole drag): the
-    /// UV policy, then the lift law.
+    /// UV policy, then the lift law, then the topology law (TICK_TOPOLOGY_LAW_DECLINED_V1).
     pub fn unsupported(&self) -> Option<Decline> {
         if self.uv_policy_id != UV_DIRECT_STRIP {
             return Some(Decline::Unsupported(self.uv_policy_id.clone()));
         }
         if self.lift_law != PRODUCT_LIFT_LAW {
             return Some(Decline::Unsupported(format!("{LIFT_LAW}:{:.60}", self.lift_law)));
+        }
+        if self.topology_law != SILHOUETTE_TOPOLOGY {
+            return Some(Decline::Unsupported(format!("{TOPOLOGY_LAW}:{:.60}", self.topology_law)));
         }
         None
     }

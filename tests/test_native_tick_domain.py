@@ -15,6 +15,7 @@ What is executable here:
 * a relabelled lean domain (`item.labeling`, CONTENT_LEAN_RELABEL_V1) is declined by name (`RELABEL_NEEDED`, sticky): the native answer carries
   the wire's host identities and is never returned unmoved;
 * the names the tick reads off the wire are spelled as the kernel's enums spell them;
+* the law matrix (TICK_TOPOLOGY_LAW_DECLINED_V1): every topology law of the host is the reference's bytes or a named decline of that call;
 * slice B3a: the tick's coverage at the width (`TickDomain.coverage_v1`) is the reference's `conveyor_coverage` (outcome, strip instance
   names, contours and areas as exact texts), and a reach-limited band chart writes no wire.
 Synthetic kernel fixtures only.
@@ -424,6 +425,39 @@ def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept
     assert backend == shim.DECLINED + shim.AT_WIDTH + CHORD_OFFSET and result.outcome == reference("0.3", "1/200").outcome
     fresh = shim.DomainTickV1(wire_of(prepared))
     assert _tick(fresh, lambda: reference("0.3", "1/200"), "0.3", decal_offset="1/200")[1] == shim.DECLINED + CHORD_OFFSET
+
+
+def test_every_topology_law_of_the_host_is_the_references_bytes_or_a_named_decline():
+    """TICK_TOPOLOGY_LAW_DECLINED_V1, the law matrix: on a PLANAR_EXACT fixture the tick answers a law of the host
+    (`HostDecalTopologyPolicy`) byte for byte as the reference answers it (TICK_BYTES_NORMALIZED_V1), or declines it by name for that call
+    only (`UNSUPPORTED:TOPOLOGY_LAW:<law>`); it never answers one law with another's mesh. Today it ports the silhouette law only."""
+
+    native = _native()
+    from cftuv.envelope_prepared_wire import wire_of
+    from cftuv.envelope_production_task import produce_domain
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+    from cftuv.surface_ir import HostDecalTopologyPolicy
+
+    from tools import native_tick_gate as gate
+
+    prepared = _prepared()
+    domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    handle = native.tick_domain_open_v1(wire_of(prepared))
+    answered = {}
+    for law in HostDecalTopologyPolicy:
+        assert native.tick_policy_decline_v1("UV_DIRECT_STRIP_V1", law.value, shim.lift_law(), "") == (
+            "" if law is HostDecalTopologyPolicy.SILHOUETTE_TOPOLOGY_V1 else f"UNSUPPORTED:TOPOLOGY_LAW:{law.value}"
+        )
+        data, reason = handle.tick(WIDTHS[0], "UV_DIRECT_STRIP_V1", law.value, shim.lift_law(), "")
+        if data is None:
+            assert reason == f"UNSUPPORTED:TOPOLOGY_LAW:{law.value}", reason
+            assert handle.declined == ""  # a law of the run: that call only, the domain stays the tick's
+            continue
+        alone = produce_domain(0, domain_id, prepared, WIDTHS[0], lean=True, backend="NATIVE", topology_law=law.value)
+        assert alone.decal_topology_law == law.value
+        assert gate.tick_bytes_difference(encode_tick_buffers(alone), bytes(data)) == "", law
+        answered[law] = True
+    assert set(answered) == {HostDecalTopologyPolicy.SILHOUETTE_TOPOLOGY_V1}, "the tick answers the silhouette law and names every other"
 
 
 # ---- slice B3a: the coverage at the width ------------------------------------------------------------------------

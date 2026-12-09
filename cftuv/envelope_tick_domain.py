@@ -144,7 +144,8 @@ def lift_law() -> str:
 
 
 def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, profile=None) -> str:
-    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:LIFT_LAW:<закон>`), ДО открытия любой ручки
+    """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:LIFT_LAW:<закон>`,
+    `UNSUPPORTED:TOPOLOGY_LAW:<закон>` - тик переносит только закон силуэта, TICK_TOPOLOGY_LAW_DECLINED_V1), ДО открытия любой ручки
     (THREAD-1a2, M4); пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после
     открытия); вопрос, который поднял исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 

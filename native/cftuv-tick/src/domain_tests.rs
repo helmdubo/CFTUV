@@ -301,9 +301,20 @@ fn a_policy_off_the_wire_is_declined_by_its_name_before_any_work() {
         assert_eq!(decline.reason(), format!("UNSUPPORTED:LIFT_LAW:{law}"));
         assert!(decline.sticky());
     }
-    // the UV policy is named first
+    // TICK_TOPOLOGY_LAW_DECLINED_V1: the decal topology law of the run: only the silhouette law is ported (the materialization runs its pass),
+    // every other law of the host (`HostDecalTopologyPolicy`) and any other text is named
+    for law in ["TRIANGLES_V1", "QUAD_STRIPS_V1", "PLANAR_POLYGONS_V1", ""] {
+        let topology = TickPolicy { topology_law: law.into(), ..policy() };
+        let decline = tick_domain(&prepared, &mut memo, "0.25", &topology).unwrap_err();
+        assert_eq!(decline.reason(), format!("UNSUPPORTED:TOPOLOGY_LAW:{law}"));
+        assert_eq!(topology.unsupported().map(|decline| decline.reason()), Some(format!("UNSUPPORTED:TOPOLOGY_LAW:{law}")));
+    }
+    assert_eq!(policy().unsupported(), None);
+    // the UV policy is named first, then the lift law
     let both = TickPolicy { lift_law: "CERTIFIED_PLANE_V1".into(), ..other };
     assert_eq!(tick_domain(&prepared, &mut memo, "0.25", &both).unwrap_err().reason(), "UNSUPPORTED:UV_ANOTHER_LAW_V1");
+    let lift_first = TickPolicy { lift_law: "CERTIFIED_PLANE_V1".into(), topology_law: "TRIANGLES_V1".into(), ..policy() };
+    assert_eq!(lift_first.unsupported().map(|decline| decline.reason()), Some("UNSUPPORTED:LIFT_LAW:CERTIFIED_PLANE_V1".to_owned()));
     // an offset the tick does not read is a decline of the run: that call only, before any work
     let offset = TickPolicy { decal_offset: "two cm".into(), ..policy() };
     let decline = tick_domain(&prepared, &mut memo, "0.25", &offset).unwrap_err();
