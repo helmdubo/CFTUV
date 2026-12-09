@@ -38,9 +38,9 @@ mod tests;
 
 pub use container::{decode, encode, Refusal, SectionTag, MAGIC, VERSION};
 pub use materialize::{
-    Admission, ChordAssignment, ChordBinding, ChordChain, Grid, MaterializeFacts, Name, NeighbourFace, Node, StationCorner, StationEdge, StationLaw,
-    StationRun, StationTable, Stations, Stretch, Width, FLOW_KEY_PREFIX, MATERIALIZE_SCHEMA, MAX_REFINEMENT_POWER, PLANARITY_KINDS,
-    SAME_CHAIN_JOIN_KINDS,
+    chart_twice_area, Admission, ChordAssignment, ChordBinding, ChordChain, Grid, MaterializeFacts, Name, NeighbourFace, Node, Opposition, StationCorner,
+    StationEdge, StationLaw, StationRun, StationTable, Stations, Stretch, SurfaceFacts, SurfaceLift, SurfaceTriangle, Width, FLOW_KEY_PREFIX,
+    MATERIALIZE_SCHEMA, MAX_REFINEMENT_POWER, PLANARITY_KINDS, SAME_CHAIN_JOIN_KINDS, SURFACE_KINDS,
 };
 pub use program::{ProgramRefusal, ReplayedProgram};
 

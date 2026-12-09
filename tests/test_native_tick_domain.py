@@ -697,7 +697,7 @@ def test_a_materialize_section_without_its_station_table_is_not_written():
     from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
 
     prepared = _prepared()
-    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None, grid_row(prepared), chord_row(prepared), station_law_row(prepared)),)
+    rows = prepared_rows(prepared)[:7] + ((admission_row(prepared), None, grid_row(prepared), chord_row(prepared), station_law_row(prepared), None),)
     with pytest.raises(ValueError, match="PREPARED_WIRE_ENCODE_REFUSED: stations: the MATERIALIZE facts carry no station table"):
         native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, rows)
 
@@ -717,7 +717,7 @@ def test_the_source_grid_and_the_chord_binding_travel_on_the_wire():
     assert rows[7] == materialize_row(prepared)
 
     def round_trip(grid, chords):
-        written = rows[:7] + (rows[7][:2] + (grid, chords, rows[7][4]),)
+        written = rows[:7] + (rows[7][:2] + (grid, chords, *rows[7][4:]),)
         wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
         return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][2:4]
 
@@ -758,7 +758,7 @@ def test_the_station_law_travels_on_the_wire_as_the_law_reads_the_snapshot():
     assert len(neighbours) == len(snapshot.seam_neighbour_faces)
 
     def round_trip(value):
-        written = rows[:7] + (rows[7][:4] + (value,),)
+        written = rows[:7] + (rows[7][:4] + (value, *rows[7][5:]),)
         wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
         return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][4]
 
@@ -772,6 +772,124 @@ def test_the_station_law_travels_on_the_wire_as_the_law_reads_the_snapshot():
     ):
         with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
             round_trip(bad)
+
+
+def _synthetic_lift():
+    """A developable `SurfaceLiftV1` of two kept triangles (one degenerate dropped by `from_triangles`) with a tolerated opposition."""
+
+    from fractions import Fraction
+
+    from cftuv_envelope.materialize.lift_surface import SurfaceLiftV1
+    from cftuv_envelope.materialize.offset_normal import OppositionV1
+
+    normals = ((0.0, 0.0, 1.0), (-0.0, 0.1, 0.99498743710662), (1e-300, -0.5, 0.8660254037844386))
+    items = (
+        ("tri:1", ((64, 0), (64, 64), (0, 0)), ((1, 0, Fraction(1, 1000)), (1, 1, 0), (0, 0, 0)), (), ""),
+        ("tri:0", ((0, 0), (64, 0), (0, Fraction(-129, 2))), ((0, 0, 0), (1, 0, Fraction(1, 1000)), (0, 1, Fraction(-3, 7))), normals, "face:0"),
+        ("tri:2", ((0, 0), (1, 1), (2, 2)), ((0, 0, 0), (1, 0, 0), (0, 1, 0)), (), "face:2"),
+    )
+    opposition = (OppositionV1("tri:0", "v7", -0.25, 3.5e-6),)
+    return SurfaceLiftV1.from_triangles(items, 64, 2, Fraction(1, 3), 1, opposition)
+
+
+def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
+    """SURFACE_LIFT_ON_WIRE_V1 (MATERIALIZE schema 5), the writer alone (no extension): a frame lifted onto its source triangles writes
+    `surface_lift_of` at the reference offset field by field; the lift's own refusal is `("REFUSED", outcome, detail)` and any other failure
+    `("UNAVAILABLE", name)` - the wire is written either way; a frame on its exact plane writes `None`."""
+
+    pytest.importorskip("cftuv_envelope")
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    from cftuv import envelope_prepared_wire as writer
+    from cftuv_envelope.contracts import metric
+    from cftuv_envelope.materialize import lift_surface
+    from cftuv_envelope.materialize.admit import MaterializationOutcome
+    from cftuv_envelope.materialize.frames import MaterializationRefusal
+
+    prepared = SimpleNamespace(
+        context=SimpleNamespace(frame=SimpleNamespace(planarity_certificate=None), snapshot="snapshot"), compilation=SimpleNamespace(owner_patch_id="owner"),
+    )
+    assert writer.surface_row(prepared, 64) is None  # not a planar metric
+    monkeypatch.setattr(metric, "RationalAffinePlanarMetricV2", SimpleNamespace)
+    assert writer.surface_row(prepared, 64) is None  # a metric whose certificate is the exact plane
+    monkeypatch.setattr(metric, "is_unfolded_certificate", lambda certificate: True)
+    asked = []
+
+    def built(frame, snapshot, owner, scale, *offset):
+        asked.append((frame, snapshot, owner, scale, offset))
+        return _synthetic_lift()
+
+    monkeypatch.setattr(lift_surface, "surface_lift_of", built)
+    row = writer.surface_row(prepared, 64)
+    assert asked == [(prepared.context.frame, "snapshot", "owner", 64, ())]  # the reference offset: no offset argument
+    normals = ((0.0, 0.0, 1.0), (-0.0, 0.1, 0.99498743710662), (1e-300, -0.5, 0.8660254037844386))
+    assert row == (
+        "LIFT", 64,
+        (
+            ("tri:0", ((0, 0), (64, 0), (0, Fraction(-129, 2))), ((0, 0, 0), (1, 0, Fraction(1, 1000)), (0, 1, Fraction(-3, 7))), normals, "face:0"),
+            ("tri:1", ((64, 0), (64, 64), (0, 0)), ((1, 0, Fraction(1, 1000)), (1, 1, 0), (0, 0, 0)), None, ""),
+        ),
+        1, 2, Fraction(1, 3), 1, (("tri:0", "v7", -0.25, 3.5e-6, Fraction(1, 50)),),
+    )
+    assert all(type(value) is Fraction for triangle in row[2] for point in (*triangle[1], *triangle[2]) for value in point)
+
+    def refusing(*_args):
+        raise MaterializationRefusal(MaterializationOutcome.SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE, "the offset normal of vertex v opposes")
+
+    monkeypatch.setattr(lift_surface, "surface_lift_of", refusing)
+    assert writer.surface_row(prepared, 64) == ("REFUSED", "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE", "the offset normal of vertex v opposes")
+
+    def failing(*_args):
+        raise ValueError("a surface lift needs the width-distortion certificate")
+
+    monkeypatch.setattr(lift_surface, "surface_lift_of", failing)
+    assert writer.surface_row(prepared, 64) == ("UNAVAILABLE", "ValueError: a surface lift needs the width-distortion certificate")
+    # the plan memo's entry at the reference offset is read, not computed again; another scale's entry is not the lift of this one
+    fetched = []
+    prepared.materialize_memo = SimpleNamespace(fetch=lambda key: fetched.append(key) or (_synthetic_lift() if key == ("surface_lift", 64) else None))
+    assert writer.surface_row(prepared, 64) == row and fetched == [("surface_lift", 64)]
+    assert writer.surface_row(prepared, 32)[0] == "UNAVAILABLE"
+
+
+def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
+    """SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row comes back from the wire as written (a negative zero, a subnormal normal and the
+    opposition's offset included); a lift the reader cannot hold to its structure is a named refusal of the encoder."""
+
+    native = _native()
+    from fractions import Fraction
+
+    from cftuv.envelope_prepared_wire import _supports, prepared_rows, surface_lift_row
+    from cftuv_envelope.exact_sqrt_sum import SqrtSumV1
+
+    prepared = _prepared()
+    rows = prepared_rows(prepared)
+    assert rows[7][5] is None  # the fixture's frame is the exact plane
+
+    def round_trip(value):
+        written = rows[:7] + (rows[7][:5] + (value,),)
+        wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
+        return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][5]
+
+    lift = surface_lift_row(_synthetic_lift())
+    back = round_trip(lift)
+    assert back == lift and str(back[2][0][3][1][0]) == "-0.0" and back[2][0][3][2][0] == 1e-300
+    for value in (("REFUSED", "SURFACE_LIFT_CHART_SNAP_FLIPPED_TRIANGLE", "2 triangles"), ("UNAVAILABLE", "ValueError: no"), None):
+        assert round_trip(value) == value
+    swapped = lift[:2] + ((lift[2][1], lift[2][0]),) + lift[3:]
+    flat = lift[:2] + ((lift[2][0][:1] + (((0, 0), (1, 1), (2, 2)),) + lift[2][0][2:], lift[2][1]),) + lift[3:]
+    for bad, named in (
+        (lift[:1] + (0,) + lift[2:], "surface: the scale 0 is not positive"),
+        (swapped, "surface: the triangle tri:0 is not after tri:1"),
+        (flat, "surface: the projection of the triangle tri:0 has no area"),
+        (lift[:5] + (Fraction(-1, 2),) + lift[6:], "surface: the snap residual is negative"),
+        (lift[:7] + ((("tri:0", "v7", -0.25, 3.5e-6, Fraction(0)),),), "surface: the opposition of the triangle tri:0"),
+        (("REFUSED", "", "why"), "surface: a refusal without its outcome"),
+    ):
+        with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):
+            round_trip(bad)
+    with pytest.raises(ValueError, match="PREPARED_WIRE_ENCODE_REFUSED: surface: a row of the kind CURVED with 2 fields"):
+        round_trip(("CURVED", 1))
 
 
 def test_the_station_table_on_the_wire_is_the_materializations_at_its_price():

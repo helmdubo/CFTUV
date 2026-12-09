@@ -660,7 +660,38 @@ fn materialize_sample() -> MaterializeFacts {
                 NeighbourFace { face_id: name("f:7"), patch_id: name("patch:3"), vertices: vec![], positions: vec![] },
             ],
         },
+        surface: Some(surface_sample()),
     }
+}
+
+/// A developable lift of two triangles (one with offset normals and an empty face) and one tolerated opposition.
+fn surface_sample() -> SurfaceLift {
+    let name = |value: &str| Name::from(value);
+    let corner =|x: i64, y: i64, z: (i64, i64)| [rat(x, 1), rat(y, 1), rat(z.0, z.1)];
+    SurfaceLift::Lift(SurfaceFacts {
+        scale: 64,
+        triangles: vec![
+            SurfaceTriangle {
+                name: name("tri:0"),
+                chart: [(rat(0, 1), rat(0, 1)), (rat(64, 1), rat(0, 1)), (rat(0, 1), rat(-129, 2))],
+                corners: [corner(0, 0, (0, 1)), corner(1, 0, (1, 1000)), corner(0, 1, (-3, 7))],
+                normals: Some([[0.0, 0.0, 1.0], [-0.0, 0.1, 0.99498743710662], [1e-300, -0.5, 0.8660254037844386]]),
+                face: name("face:0"),
+            },
+            SurfaceTriangle {
+                name: name("tri:1"),
+                chart: [(rat(64, 1), rat(0, 1)), (rat(64, 1), rat(64, 1)), (rat(0, 1), rat(0, 1))],
+                corners: [corner(1, 0, (1, 1000)), corner(1, 1, (0, 1)), corner(0, 0, (0, 1))],
+                normals: None,
+                face: name(""),
+            },
+        ],
+        degenerate: 1,
+        snapped: 2,
+        residual: rat(1, 3),
+        collapsed: 1,
+        opposition: vec![Opposition { triangle: name("tri:0"), vertex: name("v7"), cosine: -0.25, depth: 3.5e-6, offset: rat(1, 50) }],
+    })
 }
 
 /// The sample wire with the MATERIALIZE section of `facts`, written past the encoder's own check (which refuses the same facts).
@@ -805,23 +836,76 @@ fn materialize_facts_are_validated_when_read() {
     law(&|item| item.corners = vec!["v3".into(), "v0".into()], "the corner vertices are not a sorted set at v0");
     law(&|item| item.corners = vec!["v0".into(), "v0".into()], "the corner vertices are not a sorted set at v0");
     law(&|item| item.neighbours[1].face_id = "f:6".into(), "the neighbour faces are not by face id at f:6");
-    // older schemas (2 without the grid and the chords, 3 without the station law) are refused whole
-    for older in [2, 3] {
+    // schema 5: the surface lift (SURFACE_LIFT_ON_WIRE_V1)
+    let lift = |change: &dyn Fn(&mut SurfaceFacts), expected: &str| {
+        let mut facts = materialize_sample();
+        let Some(SurfaceLift::Lift(found)) = facts.surface.as_mut() else { unreachable!("the sample is a lift") };
+        change(found);
+        refused(facts, expected);
+    };
+    lift(&|item| item.scale = 0, "surface: the scale 0 is not positive");
+    lift(&|item| item.triangles.swap(0, 1), "surface: the triangle tri:0 is not after tri:1");
+    lift(&|item| item.triangles[1].name = "tri:0".into(), "surface: the triangle tri:0 is not after tri:0");
+    lift(&|item| item.triangles[1].chart[2] = (rat(64, 1), rat(128, 1)), "surface: the projection of the triangle tri:1 has no area");
+    lift(&|item| item.triangles[0].normals.as_mut().unwrap()[2][1] = f64::NAN, "surface: a normal of the triangle tri:0 is not finite");
+    lift(&|item| item.triangles[0].normals.as_mut().unwrap()[0][0] = f64::INFINITY, "surface: a normal of the triangle tri:0 is not finite");
+    lift(&|item| item.residual = rat(-1, 2), "surface: the snap residual is negative");
+    lift(&|item| item.opposition[0].depth = f64::NAN, "surface: the opposition of the triangle tri:0 is not a finite record");
+    lift(&|item| item.opposition[0].offset = rat(0, 1), "surface: the opposition of the triangle tri:0 is not a finite record");
+    let named = |surface: SurfaceLift, expected: &str| {
+        let mut facts = materialize_sample();
+        facts.surface = Some(surface);
+        refused(facts, expected);
+    };
+    named(SurfaceLift::Refused { outcome: String::new(), detail: "why".into() }, "surface: a refusal without its outcome");
+    named(SurfaceLift::Unavailable(String::new()), "surface: a failure without its name");
+    // an unknown kind of the row
+    let mut facts = materialize_sample();
+    facts.surface = Some(SurfaceLift::Unavailable("X".into()));
+    let mut raw = crate::materialize::materialize(&facts);
+    let at = raw.windows(11).rposition(|window| window == b"UNAVAILABLE").expect("the kind is written");
+    raw[at..at + 11].copy_from_slice(b"UNAVAILABLX");
+    let why = malformed_in(&with_section(SectionTag::Materialize, &raw, false), SectionTag::Materialize);
+    assert!(why.contains("surface: the kind UNAVAILABLX is not one of"), "{why}");
+    // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift) are refused whole
+    for older in [2, 3, 4] {
         let mut rows = crate::rows::RowWriter::default();
         rows.uint(older);
         let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-        assert!(why.contains(&format!("schema {older}, this reader knows 4")), "{why}");
+        assert!(why.contains(&format!("schema {older}, this reader knows 5")), "{why}");
     }
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 5, this reader knows 4"), "{why}");
+    assert!(why.contains("schema 6, this reader knows 5"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 4"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 5"), "{why}");
+}
+
+/// SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row round-trips bit for bit (a negative zero and a subnormal normal included), and a
+/// frame without a lift writes none.
+#[test]
+fn the_surface_lift_round_trips_in_every_kind() {
+    for surface in [
+        Some(surface_sample()),
+        Some(SurfaceLift::Refused { outcome: "SURFACE_LIFT_CHART_SNAP_FLIPPED_TRIANGLE".into(), detail: "2 triangles".into() }),
+        Some(SurfaceLift::Unavailable("ValueError".into())),
+        None,
+    ] {
+        let mut value = sample(false);
+        value.materialize.as_mut().unwrap().surface = surface.clone();
+        let back = decode(&encode(&value).unwrap()).unwrap();
+        assert_eq!(back, value);
+        if let Some(SurfaceLift::Lift(facts)) = back.materialize.unwrap().surface {
+            let normals = facts.triangles[0].normals.unwrap();
+            assert!(normals[1][0].is_sign_negative() && normals[2][0] == 1e-300);
+            assert_eq!(chart_twice_area(&facts.triangles[0].chart), rat(-64 * 129, 2));
+        }
+    }
 }
 
 /// A span of the map is a key of exactly four integers (`(x0, y0, x1, y1)`): the reader refuses any other length by name.

@@ -131,6 +131,7 @@ fn planar_facts() -> MaterializeFacts {
         grid: Grid::default(),
         chords: None,
         station_law: cftuv_prepared::StationLaw::default(),
+        surface: None,
     }
 }
 

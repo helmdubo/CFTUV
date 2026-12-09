@@ -26,8 +26,8 @@ WIDTHS = ("0.25", "0.3")
 def _wire_module():
     pytest.importorskip("cftuv_envelope")
     native = pytest.importorskip("cftuv_native")
-    if getattr(native, "PREPARED_WIRE_SCHEMA", 0) != 4:
-        pytest.skip("requires the native prepared wire (PREPARED_WIRE_SCHEMA 4)")
+    if getattr(native, "PREPARED_WIRE_SCHEMA", 0) != 5:
+        pytest.skip("requires the native prepared wire (PREPARED_WIRE_SCHEMA 5)")
     return native
 
 

@@ -582,6 +582,39 @@ def test_a_policy_question_that_raises_is_named_and_the_handle_decides(monkeypat
     assert done["d1"].detail == "native" and run.profile.counters == {**FIRST_FRAME, shim.COUNTER_POLICY_RAISED: 1}
 
 
+def test_a_station_law_off_its_pins_declines_the_run_by_name(monkeypatch):
+    """TICK_STATION_PIN_CHECKED_V1: the tick links the chain station law (`cftuv-station`); the reference computes the plans natively only under
+    the approved pins and by the Python law otherwise, so a status other than `available` declines the run by name before any handle opens (a
+    law the extension refuses first keeps its own name); a status that raises is named by its type; a module without the stage is not asked."""
+
+    def module(status, refused=""):
+        return SimpleNamespace(tick_policy_decline_v1=lambda *args: refused, chain_station_op=SimpleNamespace(status=status))
+
+    monkeypatch.setattr(shim, "_module", lambda: module(lambda: "available"))
+    assert shim.policy_decline(*LAWS, "") == ""
+    monkeypatch.setattr(shim, "_module", lambda: module(lambda: "stale(_chain_station.py)"))
+    assert shim.policy_decline(*LAWS, "") == "UNSUPPORTED:CHAIN_STATION_PIN: stale(_chain_station.py)" == f"{shim.STATION_PIN}: stale(_chain_station.py)"
+    monkeypatch.setattr(shim, "_module", lambda: module(lambda: "unavailable", "UNSUPPORTED:LIFT_LAW:X"))
+    assert shim.policy_decline(*LAWS, "") == "UNSUPPORTED:LIFT_LAW:X"
+
+    def raising():
+        raise OSError("no kernel")
+
+    monkeypatch.setattr(shim, "_module", lambda: module(raising))
+    assert shim.policy_decline(*LAWS, "") == "UNSUPPORTED:CHAIN_STATION_PIN: OSError"
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_policy_decline_v1=lambda *args: ""))
+    assert shim.policy_decline(*LAWS, "") == ""
+
+
+def test_the_installed_station_law_is_on_its_pins():
+    """With the extension: the tree under test is on the approved station pins, so no run is declined by TICK_STATION_PIN_CHECKED_V1."""
+
+    native = pytest.importorskip("cftuv_native")
+    if getattr(native, "chain_station_op", None) is None:
+        pytest.skip("requires the native chain station stage")
+    assert shim._station_pin(native) == ""
+
+
 def test_the_thread_count_reads_the_environment_and_names_what_it_cannot_read(monkeypatch):
     profile = _Profile()
     monkeypatch.setenv(shim.TICK_THREADS_ENV, " 7 ")

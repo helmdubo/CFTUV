@@ -7,10 +7,11 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 4): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 5): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
 платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
-запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Схема 5 - подъём на треугольники источника кадра не на точной плоскости (`surface_row`,
+SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -31,7 +32,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 4
+WIRE_SCHEMA = 5
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -421,11 +422,61 @@ def station_law_row(prepared) -> tuple:
     )
 
 
+def surface_lift_row(lift) -> tuple:
+    """`SurfaceLiftV1` строкой провода: `("LIFT", scale, triangles, degenerate, snapped, residual, collapsed, opposition)`, треугольник -
+    `(name, chart, corners, normals | None, face)` без производных полей (`twice_area`, `box` - функции карты), противостояние - `(triangle,
+    vertex, cosine, depth, offset)`."""
+
+    triangles = tuple(
+        (item.name, tuple((Fraction(x), Fraction(y)) for x, y in item.chart), tuple(tuple(Fraction(axis) for axis in corner) for corner in item.corners),
+         tuple(tuple(normal) for normal in item.normals) if item.normals else None, item.face)
+        for item in lift.triangles
+    )
+    opposition = tuple((item.triangle, item.vertex, item.cosine, item.depth, Fraction(item.offset)) for item in lift.opposition)
+    return (
+        "LIFT", lift.scale, triangles, lift.degenerate_projections, lift.snapped_vertices, Fraction(lift.snap_residual), lift.collapsed_by_snapping,
+        opposition,
+    )
+
+
+def surface_row(prepared, scale: int) -> tuple | None:
+    """Подъём на треугольники источника (MATERIALIZE схема 5, SURFACE_LIFT_ON_WIRE_V1): `lift_surface.surface_lift_of(frame, snapshot, owner,
+    scale)` на ОПОРНОМ смещении - то, что материализация домена не на точной плоскости кладёт в память плана (`domain._lift_of`; ширина в него не
+    входит). `None` - кадр, который эталон кладёт на плоскость либо не допускает до подъёма (не near-planar с записью искажения ширины и не
+    развёртка). Отказ подъёма эталона (`MaterializationRefusal`) - `("REFUSED", outcome, detail)`: исход домена на каждой ширине, дошедшей до
+    подъёма; иной сбой - `("UNAVAILABLE", имя)`: тик называет отказ сам, провод пишется. Запись памяти плана `("surface_lift", scale)`
+    (материализация на опорном смещении уже прошла) читается, а не считается заново; посчитанное здесь в память не кладётся (как `_stations_entry`)."""
+
+    from cftuv_envelope.contracts.metric import NearPlanarProjectionCertificateV1, RationalAffinePlanarMetricV2, is_unfolded_certificate
+    from cftuv_envelope.materialize.frames import MaterializationRefusal
+    from cftuv_envelope.materialize.lift_surface import surface_lift_of
+    from cftuv_envelope.materialize.memo import memo_of
+
+    frame = prepared.context.frame
+    certificate = getattr(frame, "planarity_certificate", None)
+    if not isinstance(frame, RationalAffinePlanarMetricV2):
+        return None
+    near = isinstance(certificate, NearPlanarProjectionCertificateV1) and certificate.width_distortion is not None
+    if not (near or is_unfolded_certificate(certificate)):
+        return None
+    memo = memo_of(prepared)
+    lift = None if memo is None else memo.fetch(("surface_lift", scale))
+    if lift is not None:
+        return surface_lift_row(lift)
+    try:
+        lift = surface_lift_of(frame, prepared.context.snapshot, prepared.compilation.owner_patch_id, scale)
+    except MaterializationRefusal as refusal:
+        return ("REFUSED", refusal.outcome.value, refusal.detail)
+    except Exception as exc:  # noqa: BLE001 - подъём, который провод не несёт, - названная причина, а не провод без секции
+        return ("UNAVAILABLE", f"{type(exc).__name__}: {exc}"[:200])
+    return surface_lift_row(lift)
+
+
 def materialize_row(prepared) -> tuple:
-    """`(admission, stations, grid, chords, station_law)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха `(price,
-    nested, table, spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`), привязка прямых цепей
-    (`chord_row`) и входы закона станций цепей (`station_law_row`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации
-    проводом не едут."""
+    """`(admission, stations, grid, chords, station_law, surface)`: факты допуска (`admission_row`), таблица станций цепей с ценой промаха
+    `(price, nested, table, spans)` (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), ячейка источника и заметки закона масштаба (`grid_row`), привязка
+    прямых цепей (`chord_row`), входы закона станций цепей (`station_law_row`) и подъём на треугольники источника (`surface_row`, масштаб
+    таблицы станций, как его читает `_assemble`). Вложенных цен у таблицы нет (`nested` пуст); записи памяти канонизации проводом не едут."""
 
     table, spans, spent = _stations_entry(prepared)
     # отрезок без направления `((x0, y0), (x1, y1))` (`undirected_span`) - четвёркой `(x0, y0, x1, y1)`, как ключ ребра
@@ -434,6 +485,7 @@ def materialize_row(prepared) -> tuple:
     )
     return (
         admission_row(prepared), (spent, (), _station_rows(table), spans_row), grid_row(prepared), chord_row(prepared), station_law_row(prepared),
+        surface_row(prepared, table.scale),
     )
 
 

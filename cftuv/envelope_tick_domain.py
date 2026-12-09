@@ -92,6 +92,8 @@ COUNTER_STICKY = "TICK_DOMAIN_REFERENCE_STICKY"
 STALE_ANSWER = "RUN:TICK_SIDE_STALE_ANSWER"
 #: Вопрос о законе прогона заранее поднял исключение (N5): решает ручка после открытия, как без вопроса.
 COUNTER_POLICY_RAISED = "TICK_POLICY_DECLINE_RAISED"
+#: Отказ прогона: эталон закона станций цепей, который связывает тик, ушёл от утверждённых пинов (TICK_STATION_PIN_CHECKED_V1).
+STATION_PIN = "UNSUPPORTED:CHAIN_STATION_PIN"
 #: Исключения, которые шим не превращает в отказ домена: их ждёт тот, кто остановил процесс.
 _PROPAGATED = (KeyboardInterrupt, SystemExit, GeneratorExit)
 
@@ -143,21 +145,39 @@ def lift_law() -> str:
     return envelope_production_task.HOST_NEAR_PLANAR_LIFT_POLICY.value
 
 
+def _station_pin(module) -> str:
+    """TICK_STATION_PIN_CHECKED_V1: тик связывает закон станций цепей (`native/cftuv-station`: планы под хордой запроса), а эталон считает их
+    нативно только при утверждённых пинах (`chain_station_op`, CHAIN_STATION_PINS_APPROVED_V1), иначе - Python-законом. Эталон, ушедший от
+    пинов, - отказ прогона по имени (`UNSUPPORTED:CHAIN_STATION_PIN: <статус>`), а не ответ прежним законом. Расширение без стадии (подделка
+    теста) не спрашивается."""
+
+    stage = getattr(module, "chain_station_op", None)
+    if stage is None:
+        return ""
+    try:
+        status = stage.status()
+    except Exception as exc:  # noqa: BLE001 - пин, который не прочитан, - не пин: отказ по имени
+        status = type(exc).__name__
+    return "" if status == "available" else f"{STATION_PIN}: {status}"
+
+
 def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, profile=None) -> str:
     """Отказ закона прогона, которого тик не переносит (`UNSUPPORTED:<политика>`, `UNSUPPORTED:LIFT_LAW:<закон>`,
     `UNSUPPORTED:TOPOLOGY_LAW:<закон>` - тик переносит только закон силуэта, TICK_TOPOLOGY_LAW_DECLINED_V1), ДО открытия любой ручки
-    (THREAD-1a2, M4); пусто - тик читает закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после
-    открытия); вопрос, который поднял исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
+    (THREAD-1a2, M4); затем пин закона станций цепей, который тик связывает (`_station_pin`, TICK_STATION_PIN_CHECKED_V1); пусто - тик читает
+    закон, либо расширение не умеет спросить заранее (тогда закон, как и прежде, откажет сама ручка после открытия); вопрос, который поднял
+    исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 
     module = _module()
     check = None if module is None else getattr(module, "tick_policy_decline_v1", None)
     if check is None:
         return ""
     try:
-        return check(uv_policy_id, topology_law, lift_law(), decal_offset or "")
+        refused = check(uv_policy_id, topology_law, lift_law(), decal_offset or "")
     except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
         _count(profile, COUNTER_POLICY_RAISED)
-        return ""
+        refused = ""
+    return refused or _station_pin(module)
 
 
 class DomainTickV1:
@@ -822,6 +842,7 @@ __all__ = (
     "RELABEL_NEEDED",
     "STALE_ANSWER",
     "STALE_ANSWERS",
+    "STATION_PIN",
     "TICK_ANSWER_FIELD",
     "TICK_ANSWER_STALE",
     "TickAnswerStale",
