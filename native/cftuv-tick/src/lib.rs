@@ -14,6 +14,7 @@ pub mod cache;
 pub mod checks;
 pub mod coverage;
 pub mod covered;
+pub mod diagnostics;
 pub mod domain;
 pub mod fact_slopes;
 pub mod frames;

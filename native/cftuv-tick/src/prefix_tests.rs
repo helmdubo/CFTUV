@@ -217,4 +217,29 @@ fn a_named_vertex_is_lifted_at_its_host_position_and_counted() {
     assert_eq!(sourced.counters()[0], ("MATERIALIZE_SOURCE_VERTICES_LIFTED_AT_HOST".to_owned(), 1));
     assert_eq!(sourced.counters().len(), 7);
     assert_eq!(sourced.polygons, found.mesh.polygons);
+    let mut table = named.stations.table.clone();
+    table.restart_chain_ids = vec![Arc::from("b"), Arc::from("a")];
+    table.fold_miters = (0..7).map(|index| Arc::from(format!("m{index}").as_str())).collect();
+    table.skips = vec![(Arc::from("v"), Arc::from("JOIN_CORNER_NOT_ADJACENT"))];
+    let mut regions = wire().regions;
+    regions[0].degraded_miter_corners =
+        vec![MiterCorner { envelope_spec_id: "spec".into(), corner_relation_id: "corner".into(), anchor: None, reason: "WHY".into() }];
+    let found = crate::diagnostics::planar_diagnostics(&found.chords, &sourced, &table, &regions);
+    assert_eq!(
+        found.ids,
+        [
+            "diagnostic:U_RESTARTS_AT_DOMAIN_BORDER:a",
+            "diagnostic:U_RESTARTS_AT_DOMAIN_BORDER:b",
+            "diagnostic:CORNER_JOIN_SAME_PCHAIN_V1:domain",
+            "diagnostic:CORNER_MITER_ON_FOLD_V1:domain",
+            "diagnostic:DEGRADED_MITER_CORNER_IN_GEOMETRY:corner",
+        ]
+    );
+    assert_eq!(
+        found.lines[2],
+        "CORNER_JOIN_SAME_PCHAIN_V1: 0 junctions of one host chain continued without a seam (none); kept as corners: JOIN_BEND_BEYOND_QUARTER_TURN=0, \
+         JOIN_CORNER_NOT_ADJACENT=1, JOIN_WITHDRAWN_AT_STATION_CONFLICT=0"
+    );
+    assert!(found.lines[3].ends_with(": m0, m1, m2, m3, m4, m5 (+1 more)"), "{}", found.lines[3]);
+    assert_eq!(found.lines[4], "DEGRADED_MITER_CORNER_IN_GEOMETRY: corner: WHY");
 }
