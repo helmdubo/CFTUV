@@ -20,6 +20,7 @@ pub mod frames;
 pub mod hot;
 pub mod keys;
 pub mod materialized;
+pub mod prefix;
 pub mod settle;
 pub mod shaped;
 pub mod straight_uv;
@@ -95,3 +96,5 @@ mod domain_tests;
 mod covered_tests;
 #[cfg(test)]
 mod frames_tests;
+#[cfg(test)]
+mod prefix_tests;
