@@ -86,11 +86,22 @@ pub fn tick_domain_open_v1(py: Python<'_>, wire: &[u8]) -> TickDomain {
     py.detach(|| TickDomain::open_detached(wire))
 }
 
-/// TICK_CERTIFICATE_ORDER_V1: whether the tick reads the drag certificate as ordered in this process (`cftuv_tick::domain::certificate_ordered`,
-/// what every policy of a tick carries); the host test pins it to `parametric.parametric_enabled()` over the switch's values.
+/// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of this process, read where it reads it (the environment switch, by the tick's pure rule
+/// `certificate_ordered_by`; a value that is not Unicode is ordered, as in Python): what every policy of a tick carries.
+pub fn certificate_ordered() -> bool {
+    use cftuv_tick::domain::{certificate_ordered_by, CERTIFICATE_SWITCH};
+    match std::env::var(CERTIFICATE_SWITCH) {
+        Ok(value) => certificate_ordered_by(Some(&value)),
+        Err(std::env::VarError::NotPresent) => certificate_ordered_by(None),
+        Err(std::env::VarError::NotUnicode(_)) => true,
+    }
+}
+
+/// TICK_CERTIFICATE_ORDER_V1: whether the tick reads the drag certificate as ordered in this process ([`certificate_ordered`]); the host test
+/// pins it to `parametric.parametric_enabled()` over the switch's values.
 #[pyfunction]
 pub fn tick_certificate_ordered_v1() -> bool {
-    cftuv_tick::domain::certificate_ordered()
+    certificate_ordered()
 }
 
 /// The names the tick reads off the wire as the kernel's enums spell them (the host test compares them with the Python enums).
@@ -151,7 +162,7 @@ impl TickDomain {
             topology_law: topology_law.to_owned(),
             lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
-            certificate: cftuv_tick::domain::certificate_ordered(),
+            certificate: crate::tick_domain::certificate_ordered(),
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {

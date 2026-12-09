@@ -230,7 +230,7 @@ pub fn tick_batch_v1<'py>(
         topology_law: topology_law.to_owned(),
         lift_law: lift_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
-        certificate: cftuv_tick::domain::certificate_ordered(),
+        certificate: crate::tick_domain::certificate_ordered(),
     };
     let mut slots = Vec::with_capacity(entries.len());
     for entry in &entries {
@@ -269,7 +269,7 @@ pub fn tick_policy_decline_v1(uv_policy_id: &str, topology_law: &str, lift_law: 
         topology_law: topology_law.to_owned(),
         lift_law: lift_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
-        certificate: cftuv_tick::domain::certificate_ordered(),
+        certificate: crate::tick_domain::certificate_ordered(),
     };
     policy.unsupported().map(|decline| decline.reason()).unwrap_or_default()
 }

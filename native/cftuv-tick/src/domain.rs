@@ -40,18 +40,9 @@ pub const CERTIFICATE_SWITCH: &str = "CFTUV_PARAMETRIC";
 /// The values of the switch `parametric_enabled()` reads as OFF (after `strip().lower()`).
 pub const CERTIFICATE_OFF: [&str; 4] = ["0", "off", "false", "no"];
 
-/// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of the process the tick runs in, read where it reads it (the environment switch
-/// [`CERTIFICATE_SWITCH`]): the certificate is ordered unless the value, stripped and lowered, is one of [`CERTIFICATE_OFF`]. A value that is not
-/// Unicode is not one of them (ordered), as in Python.
-pub fn certificate_ordered() -> bool {
-    match std::env::var(CERTIFICATE_SWITCH) {
-        Ok(value) => certificate_ordered_by(Some(&value)),
-        Err(std::env::VarError::NotPresent) => certificate_ordered_by(None),
-        Err(std::env::VarError::NotUnicode(_)) => true,
-    }
-}
-
-/// [`certificate_ordered`] of a switch value (`None`: unset, Python's default `"1"`).
+/// TICK_CERTIFICATE_ORDER_V1: `parametric_enabled()` of a value of the switch [`CERTIFICATE_SWITCH`] (`None`: unset, Python's default `"1"`):
+/// the certificate is ordered unless the value, stripped and lowered, is one of [`CERTIFICATE_OFF`]. The tick is pure: the edge that builds the
+/// policy reads the process environment (`cftuv-python`, `tick_domain::certificate_ordered`; a value that is not Unicode is ordered, as in Python).
 pub fn certificate_ordered_by(value: Option<&str>) -> bool {
     let Some(value) = value else { return true };
     // `str.strip()` strips what `str.isspace()` calls space: Unicode White_Space and the four separators U+001C..U+001F
