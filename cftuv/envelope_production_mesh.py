@@ -494,8 +494,6 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
             continue
         pending.append(result)
         domains.append(result.patch_id)
-        if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: only the receipt of a committed write reads them (~13 ms of the lean tail on `cover008`)
-            warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
     answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, frame) if tick_enabled() else (None, "", 0)
     if answer is None:
@@ -507,6 +505,9 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         ), MESH_ASSEMBLE_OPERATION, 0
     if answer is None:
         return None
+    if reports:  # LEAN_DOMAIN_WARNINGS_SKIPPED_V1: only the receipt of a committed write reads them (~13 ms of the lean tail on `cover008`); once per domain, after the port answered (a decline falls to the reference, which looks for them itself)
+        for result in pending:
+            warnings.extend(_domain_warnings(result))
     (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced, write_buffers) = answer
     buffers = MeshBuffersV1(positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, write_buffers)
     weld = weld_of_answer((None, None, *numbers))
