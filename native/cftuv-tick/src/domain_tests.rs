@@ -8,7 +8,7 @@ use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
 use crate::domain::{
-    alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_CERTIFICATE_SURFACE, NOT_PORTED_SURFACE_LIFT, NOT_PORTED_SURFACE_LIFT_OFFSET,
+    alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_CERTIFICATE_SURFACE, NOT_PORTED_SURFACE_LIFT,
     SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE, UV_DIRECT_STRIP,
 };
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
@@ -140,6 +140,7 @@ fn planar_facts() -> MaterializeFacts {
         chords: None,
         station_law: cftuv_prepared::StationLaw::default(),
         surface: None,
+        opposed: vec![],
     }
 }
 
@@ -483,12 +484,59 @@ fn a_domain_off_the_exact_plane_answers_by_its_lift_or_declines_by_name() {
     let refused = |outcome: &str| surfaced(Some(SurfaceLift::Refused { outcome: outcome.into(), detail: "why".into() }));
     let mesh_first = declined(&refused("SURFACE_LIFT_CHART_SNAP_FLIPPED_TRIANGLE"), &at("0.005"));
     assert!(mesh_first.starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"), "{mesh_first}");
-    // the opposition's refusal at the reference offset is judged again below it: not on the wire, named
+    // a refusal of the offset normals before the judge (no opposition facts) is the row's at every offset: after the exact mesh again
     let opposed = refused(SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE);
-    assert!(declined(&opposed, &at("0.005")).starts_with(&format!("UNSUPPORTED:{NOT_PORTED_SURFACE_LIFT_OFFSET}:")));
+    assert!(declined(&opposed, &at("0.005")).starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"));
     assert!(declined(&opposed, &at("0.02")).starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"));
     // under the certificate's order a surface domain is the reference's
     assert_eq!(declined(&opposed, &TickPolicy { certificate: CertificateOrder::DEFAULT, ..off.clone() }), format!("UNSUPPORTED:{NOT_PORTED_CERTIFICATE_SURFACE}"));
+}
+
+/// OPPOSITION_FACTS_ON_WIRE_V1: the lift at the request's offset is judged from the facts on the wire, at `min(offset, reference)` - a reach
+/// of 2^-8 under a floor of 0.5 is beyond the tolerance at the reference (and above it) and at 0.015, within it at 0.0125 and 0.005; an
+/// unbounded triangle refuses at every offset; a refusal before the judge is the row's.
+#[test]
+fn the_lift_at_an_offset_is_judged_from_the_opposition_facts() {
+    use crate::domain::{surface_lift, Surface};
+    let notes = SurfaceNotes {
+        head: ["DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES".into(), "head".into()],
+        after: vec![],
+        opposition: Some(OppositionLine { at: 0, outcome: "SURFACE_OFFSET_OPPOSITION_TOLERATED".into(), token: "domain".into() }),
+    };
+    let lift = SurfaceFacts { scale: 1, triangles: vec![], degenerate: 0, snapped: 0, residual: rat(0, 1), collapsed: 0, notes };
+    let opposed = |floor: Option<f64>| OpposedTriangle { triangle: "t:1".into(), vertex: "v:1".into(), worst: -(2f64.powi(-8)), floor };
+    let mut facts = planar_facts();
+    facts.surface = Some(SurfaceLift::Lift(lift));
+    facts.opposed = vec![opposed(Some(0.5))];
+    let judged = |facts: &MaterializeFacts, offset: &str| -> String {
+        let at = offset_of(offset).unwrap();
+        match surface_lift(facts, at.as_ref()).unwrap() {
+            Surface::Refused(outcome, detail) => format!("{outcome}: {detail}"),
+            Surface::Lift(_, judged, remembered) => format!("LIFT {} {remembered} {:?}", judged.tolerated.len(), judged.counters()),
+        }
+    };
+    let beyond = |name: &str, offset: &str, depth: &str| {
+        format!(
+            "{SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE}: the offset normal of vertex v:1 opposes the normal of its triangle t:1 (depth bound {depth} m at \
+             the {name} offset {offset} m against the tolerance 0.0001 m)"
+        )
+    };
+    // the values of CPython: `.6g` rounds the binary64 0.015 * 2^-7 (just below 0.0001171875) down; the counter is the ceiling of the depth
+    assert_eq!(judged(&facts, "0.02"), beyond("reference", "0.02", "0.00015625"));
+    assert_eq!(judged(&facts, "0.05"), beyond("reference", "0.02", "0.00015625"));
+    assert_eq!(judged(&facts, "0.015"), beyond("request's", "0.015", "0.000117187"));
+    let tolerated = |nanometres: i64| {
+        format!("LIFT 1 false [(\"MATERIALIZE_OFFSET_OPPOSITIONS_TOLERATED\", 1), (\"MATERIALIZE_OFFSET_OPPOSITION_WORST_DEPTH_NANOMETRES\", {nanometres})]")
+    };
+    assert_eq!(judged(&facts, "0.0125"), tolerated(97657));
+    assert_eq!(judged(&facts, "0.005"), tolerated(39063));
+    let mut unbounded = facts.clone();
+    unbounded.opposed = vec![opposed(None)];
+    unbounded.surface = Some(SurfaceLift::Refused { outcome: SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE.into(), detail: "the wire's".into() });
+    let refused = format!("{SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE}: the offset normal of vertex v:1 opposes the normal of its triangle t:1");
+    assert_eq!((judged(&unbounded, "0.005"), judged(&unbounded, "0.02")), (refused.clone(), refused));
+    unbounded.opposed.clear();
+    assert_eq!(judged(&unbounded, "0.005"), format!("{SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE}: the wire's"));
 }
 
 fn exhaustible(cap: u64) -> PreparedDomain {

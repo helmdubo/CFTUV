@@ -24,6 +24,7 @@ pub mod hot;
 pub mod interval;
 pub mod keys;
 pub mod materialized;
+pub mod opposition;
 pub mod planar;
 pub mod prefix;
 pub mod settle;

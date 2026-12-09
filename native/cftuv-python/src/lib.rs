@@ -1362,7 +1362,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // MATERIALIZE section (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1), and a host of another schema finds no wire module (`PREPARED_WIRE_NATIVE_UNAVAILABLE`)
     // 5: the surface lift in the MATERIALIZE section (SURFACE_LIFT_ON_WIRE_V1)
     // 7: the refusal wire of a preparation PREPARE refused (PREPARED_WIRE_REFUSAL_V1)
-    module.add("PREPARED_WIRE_SCHEMA", 7)?;
+    // 8: the opposition judge's facts in the MATERIALIZE section, schema 7 (OPPOSITION_FACTS_ON_WIRE_V1)
+    module.add("PREPARED_WIRE_SCHEMA", 8)?;
     module.add_class::<prepared_wire::PreparedWire>()?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_encode_v1, module)?)?;
     module.add_function(wrap_pyfunction!(prepared_wire::prepared_wire_refusal_encode_v1, module)?)?;

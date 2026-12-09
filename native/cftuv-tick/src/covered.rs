@@ -531,6 +531,13 @@ pub fn station_chord_vertices(
 
 /// `format(value, '.6g')` of CPython for a float: six significant digits, the fixed form for exponents in `[-4, 6)`, trailing zeros dropped.
 pub fn format_g6(value: f64) -> String {
+    format_g(value, 6)
+}
+
+/// `format(value, '.<precision>g')` of CPython for a float: `precision` significant digits (at least one), the fixed form for exponents in
+/// `[-4, precision)`, trailing zeros dropped.
+pub fn format_g(value: f64, precision: usize) -> String {
+    let precision = precision.max(1);
     if value.is_nan() {
         return "nan".to_owned();
     }
@@ -547,11 +554,11 @@ pub fn format_g6(value: f64) -> String {
             text
         }
     };
-    let scientific = format!("{value:.5e}");
+    let scientific = format!("{value:.*e}", precision - 1);
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
-    if (-4..6).contains(&exponent) {
-        strip(format!("{value:.*}", (5 - exponent) as usize))
+    if (-4..precision as i32).contains(&exponent) {
+        strip(format!("{value:.*}", (precision as i32 - 1 - exponent) as usize))
     } else {
         format!("{}e{}{:02}", strip(mantissa.to_owned()), if exponent < 0 { '-' } else { '+' }, exponent.abs())
     }

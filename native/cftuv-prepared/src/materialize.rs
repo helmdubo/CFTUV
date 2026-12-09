@@ -15,6 +15,9 @@
 //! * [`StationLaw`] (schema 4): what the chain station law reads of the snapshot, so the tick plans the stations under a request chord.
 //! * [`SurfaceLift`] (schema 5, SURFACE_LIFT_ON_WIRE_V1): the lift of a frame that is not the exact plane onto its source triangles, built at
 //!   PREPARE at the reference offset (or the name of why it was not), so the tick lifts and clips a near-planar or developable domain itself.
+//!   Schema 7 (OPPOSITION_FACTS_ON_WIRE_V1): the one part of the lift that depends on the request's offset - the judge of the offset normals'
+//!   opposition - is carried as its facts ([`OpposedTriangle`]), and the lift is built where every bounded opposition is tolerated, so the tick
+//!   judges it, counts it and names it at any offset.
 //!
 //! The ids of the table (run, chain, use, region, vertex, edge) are [`Name`]s: one shared allocation per distinct id however often the rows
 //! repeat it (STATION_NAMES_SHARED_V1).
@@ -35,11 +38,12 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 
-/// The schema of the section this reader knows: 6 adds the diagnostics of the frame's certificate to the lift ([`SurfaceNotes`]) to 5, which
+/// The schema of the section this reader knows: 7 carries the facts of the opposition judge ([`OpposedTriangle`]) instead of the oppositions
+/// tolerated at the reference offset, to 6, which adds the diagnostics of the frame's certificate to the lift ([`SurfaceNotes`]) to 5, which
 /// adds the lift onto the source triangles ([`SurfaceLift`]) to 4, which adds the inputs of the
 /// chain station law ([`StationLaw`]) to 3, which adds the source grid and the chord binding to 2, which carries the station table always (1
 /// marked it optional).
-pub const MATERIALIZE_SCHEMA: u64 = 6;
+pub const MATERIALIZE_SCHEMA: u64 = 7;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
@@ -66,6 +70,21 @@ pub struct MaterializeFacts {
     /// The lift onto the source triangles of a frame that is not the exact plane (schema 5, SURFACE_LIFT_ON_WIRE_V1); `None` for a frame the
     /// reference lifts onto its plane (or never lifts: not admitted).
     pub surface: Option<SurfaceLift>,
+    /// OPPOSITION_FACTS_ON_WIRE_V1 (schema 7): the owned source triangles the opposition judge of the lift's offset normals reaches, in its
+    /// order; empty without offset normals (a near-planar frame), when no corner opposes its triangle, or when the lift refuses before the judge.
+    pub opposed: Vec<OpposedTriangle>,
+}
+
+/// OPPOSITION_FACTS_ON_WIRE_V1: what `offset_normal._judge_opposition` reads of one owned source triangle whose vertex offset normal opposes its
+/// normal at a corner (`not n_v . n_T > 0`), so the tick judges the opposition at the request's offset itself: the first opposing vertex, the
+/// worst cosine `min n_i . n_T` and the floor `min n_i . u` of `opposition_bound` (binary64, as the reference computes them). `floor: None` - no
+/// bound (the three normals sum to zero, or the floor is not positive): the judge refuses there at every offset, and the list ends with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpposedTriangle {
+    pub triangle: Name,
+    pub vertex: Name,
+    pub worst: f64,
+    pub floor: Option<f64>,
 }
 
 /// `envelope_prepared_wire.surface_row` (SURFACE_LIFT_ON_WIRE_V1): `lift_surface.surface_lift_of(frame, snapshot, owner, table.scale)` at the
@@ -80,7 +99,8 @@ pub enum SurfaceLift {
 }
 
 /// `SurfaceLiftV1` field by field: the triangles by name (degenerate projections are not among them, `from_triangles` counts them), the scale
-/// of the lattice their charts are in, and the records the lift's counters and notes read.
+/// of the lattice their charts are in, and the records the lift's counters and notes read. Its `opposition` (the tolerated oppositions: what
+/// depends on the offset) is not here: the tick judges it at the request's offset from [`MaterializeFacts::opposed`] (schema 7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceFacts {
     pub scale: i64,
@@ -90,8 +110,6 @@ pub struct SurfaceFacts {
     /// `snap_residual` (lattice cells, exact).
     pub residual: Rat,
     pub collapsed: u64,
-    /// `opposition`: the tolerated oppositions of the offset normals at the reference offset (`offset_normal.OppositionV1`).
-    pub opposition: Vec<Opposition>,
     /// SURFACE_NOTES_ON_WIRE_V1 (schema 6): the texts of the domain's diagnostics the frame's certificate writes.
     pub notes: SurfaceNotes,
 }
@@ -103,9 +121,22 @@ pub struct SurfaceNotes {
     /// The planarity diagnostic: its outcome and its text WITHOUT the lift's note (`_near_planar_numbers` / `_developable_numbers` with
     /// `lift_note=""`, so the text ends where `plane.note()` goes); the reader appends the note of its own lift.
     pub head: [String; 2],
-    /// The diagnostics after it, `(outcome, token, text)` in their order: the offset gap, the tolerated opposition at the REFERENCE offset and
-    /// the band chart's (`_developable_diagnostics`); none on a near-planar domain.
+    /// The diagnostics after it, `(outcome, token, text)` in their order: the offset gap and the band chart's (`_developable_diagnostics`);
+    /// none on a near-planar domain. The tolerated opposition's line is not among them (its text depends on the offset, schema 7).
     pub after: Vec<[String; 3]>,
+    /// Where the line of the tolerated oppositions goes among `after` and its `(outcome, token)` (schema 7): the reader renders its text at the
+    /// offset it judges at and writes it there when an opposition is tolerated; `None` - nothing to tolerate (a near-planar frame, or no
+    /// bounded opposition among [`MaterializeFacts::opposed`]).
+    pub opposition: Option<OppositionLine>,
+}
+
+/// The place of the tolerated opposition's diagnostic (`SURFACE_OFFSET_OPPOSITION_TOLERATED`) among [`SurfaceNotes::after`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OppositionLine {
+    /// The index in `after` the line is inserted at (`0..=after.len()`).
+    pub at: u64,
+    pub outcome: String,
+    pub token: String,
 }
 
 /// `LiftTriangleV1` without its derived fields (`twice_area`, `box`: functions of the chart).
@@ -120,16 +151,6 @@ pub struct SurfaceTriangle {
     pub normals: Option<[[f64; 3]; 3]>,
     /// The source face the triangle comes from (empty: unknown).
     pub face: Name,
-}
-
-/// `offset_normal.OppositionV1`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Opposition {
-    pub triangle: Name,
-    pub vertex: Name,
-    pub cosine: f64,
-    pub depth: f64,
-    pub offset: Rat,
 }
 
 /// The names of the surface row's kinds (`surface_row`).
@@ -550,15 +571,25 @@ pub(crate) fn materialize(value: &MaterializeFacts) -> Vec<u8> {
     grid(&mut out, &value.grid);
     chords(&mut out, value.chords.as_ref());
     station_law(&mut out, &value.station_law);
-    surface(&mut out, value.surface.as_ref());
+    surface(&mut out, value.surface.as_ref(), &value.opposed);
     out.finish()
 }
 
-fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>) {
+fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>, opposed: &[OpposedTriangle]) {
     out.bool(value.is_some());
     let Some(value) = value else {
         return;
     };
+    out.count(opposed.len());
+    for item in opposed {
+        out.str(&item.triangle);
+        out.str(&item.vertex);
+        out.f64(item.worst);
+        out.bool(item.floor.is_some());
+        if let Some(floor) = item.floor {
+            out.f64(floor);
+        }
+    }
     match value {
         SurfaceLift::Lift(facts) => {
             out.str(SURFACE_KINDS[0]);
@@ -587,14 +618,6 @@ fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>) {
             out.uint(facts.snapped);
             out.rat(&facts.residual);
             out.uint(facts.collapsed);
-            out.count(facts.opposition.len());
-            for item in &facts.opposition {
-                out.str(&item.triangle);
-                out.str(&item.vertex);
-                out.f64(item.cosine);
-                out.f64(item.depth);
-                out.rat(&item.offset);
-            }
             for text in &facts.notes.head {
                 out.str(text);
             }
@@ -603,6 +626,12 @@ fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>) {
                 for text in line {
                     out.str(text);
                 }
+            }
+            out.bool(facts.notes.opposition.is_some());
+            if let Some(line) = &facts.notes.opposition {
+                out.uint(line.at);
+                out.str(&line.outcome);
+                out.str(&line.token);
             }
         }
         SurfaceLift::Refused { outcome, detail } => {
@@ -1043,7 +1072,8 @@ pub(crate) fn check(facts: &MaterializeFacts) -> Read<()> {
     check_grid(&facts.grid)?;
     facts.chords.as_ref().map_or(Ok(()), check_chords)?;
     check_station_law(&facts.station_law)?;
-    facts.surface.as_ref().map_or(Ok(()), check_surface)
+    facts.surface.as_ref().map_or(Ok(()), check_surface)?;
+    check_opposed(facts.surface.as_ref(), &facts.opposed)
 }
 
 /// `(b - a) x (c - a)` of a chart: `_triangle`'s twice area (zero is a degenerate projection, which the lift never keeps).
@@ -1082,20 +1112,57 @@ fn check_surface(lift: &SurfaceLift) -> Read<()> {
     if facts.residual.signum() < 0 {
         return Err("surface: the snap residual is negative".to_owned());
     }
-    for item in &facts.opposition {
-        if !(item.cosine.is_finite() && item.depth.is_finite()) || item.offset.signum() <= 0 {
-            return Err(format!("surface: the opposition of the triangle {:.80} is not a finite record at a positive offset", item.triangle));
+    if let Some(line) = &facts.notes.opposition {
+        if line.outcome.is_empty() || line.at > facts.notes.after.len() as u64 {
+            return Err(format!("surface: the opposition line at {} of {} lines, or without its outcome", line.at, facts.notes.after.len()));
         }
     }
     Ok(())
 }
 
-fn read_surface(input: &mut RowReader<'_>) -> Read<Option<SurfaceLift>> {
-    if !input.bool()? {
-        return Ok(None);
+/// The judge facts (schema 7): only under a lift that the judge can reach (a lift or its refusal, not a failure), the triangles strictly by
+/// name (the judge's order), each opposing (a finite worst cosine that is not positive) with a positive finite floor, but the last, which may
+/// have no bound - and then the judge refuses at every offset, so the row is the reference's refusal.
+fn check_opposed(surface: Option<&SurfaceLift>, opposed: &[OpposedTriangle]) -> Read<()> {
+    if opposed.is_empty() {
+        return Ok(());
     }
+    if !matches!(surface, Some(SurfaceLift::Lift(_) | SurfaceLift::Refused { .. })) {
+        return Err("surface: opposition facts without a lift the judge reaches".to_owned());
+    }
+    for (index, item) in opposed.iter().enumerate() {
+        if index > 0 && opposed[index - 1].triangle >= item.triangle {
+            return Err(format!("surface: the opposed triangle {:.80} is not after {:.80}", item.triangle, opposed[index - 1].triangle));
+        }
+        if !(item.worst.is_finite() && item.worst <= 0.0) {
+            return Err(format!("surface: the opposed triangle {:.80} has the worst cosine {}", item.triangle, item.worst));
+        }
+        match item.floor {
+            Some(floor) if !(floor.is_finite() && floor > 0.0) => {
+                return Err(format!("surface: the opposed triangle {:.80} has the floor {floor}", item.triangle));
+            }
+            None if index + 1 != opposed.len() => {
+                return Err(format!("surface: the unbounded triangle {:.80} is not the last the judge reaches", item.triangle));
+            }
+            None if !matches!(surface, Some(SurfaceLift::Refused { .. })) => {
+                return Err(format!("surface: the unbounded triangle {:.80} under a lift, not its refusal", item.triangle));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn read_surface(input: &mut RowReader<'_>) -> Read<(Option<SurfaceLift>, Vec<OpposedTriangle>)> {
+    if !input.bool()? {
+        return Ok((None, Vec::new()));
+    }
+    let opposed = many(input, |input| {
+        let (triangle, vertex, worst) = (input.name()?, input.name()?, input.f64()?);
+        Ok(OpposedTriangle { triangle, vertex, worst, floor: if input.bool()? { Some(input.f64()?) } else { None } })
+    })?;
     let kind = input.str()?;
-    Ok(Some(match kind.as_str() {
+    let lift = match kind.as_str() {
         "LIFT" => {
             let scale = input.i64()?;
             let triangles = many(input, |input| {
@@ -1127,17 +1194,16 @@ fn read_surface(input: &mut RowReader<'_>) -> Read<Option<SurfaceLift>> {
             let snapped = input.uint()?;
             let residual = input.rat()?;
             let collapsed = input.uint()?;
-            let opposition = many(input, |input| {
-                Ok(Opposition { triangle: input.name()?, vertex: input.name()?, cosine: input.f64()?, depth: input.f64()?, offset: input.rat()? })
-            })?;
             let head = [input.str()?, input.str()?];
             let after = many(input, |input| Ok([input.str()?, input.str()?, input.str()?]))?;
-            SurfaceLift::Lift(SurfaceFacts { scale, triangles, degenerate, snapped, residual, collapsed, opposition, notes: SurfaceNotes { head, after } })
+            let opposition = if input.bool()? { Some(OppositionLine { at: input.uint()?, outcome: input.str()?, token: input.str()? }) } else { None };
+            SurfaceLift::Lift(SurfaceFacts { scale, triangles, degenerate, snapped, residual, collapsed, notes: SurfaceNotes { head, after, opposition } })
         }
         "REFUSED" => SurfaceLift::Refused { outcome: input.str()?, detail: input.str()? },
         "UNAVAILABLE" => SurfaceLift::Unavailable(input.str()?),
         other => return Err(format!("surface: the kind {other:.40} is not one of {SURFACE_KINDS:?}")),
-    }))
+    };
+    Ok((Some(lift), opposed))
 }
 
 fn read_station_law(input: &mut RowReader<'_>) -> Read<StationLaw> {
@@ -1197,9 +1263,9 @@ pub(crate) fn read_materialize(bytes: &[u8]) -> Read<MaterializeFacts> {
     let grid = read_grid(&mut input)?;
     let chords = read_chords(&mut input)?;
     let station_law = read_station_law(&mut input)?;
-    let surface = read_surface(&mut input)?;
+    let (surface, opposed) = read_surface(&mut input)?;
     input.finish()?;
-    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords, station_law, surface };
+    let facts = MaterializeFacts { admission, stations: Stations { price, nested, table, spans }, grid, chords, station_law, surface, opposed };
     check(&facts)?;
     Ok(facts)
 }

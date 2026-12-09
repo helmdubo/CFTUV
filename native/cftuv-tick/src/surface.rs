@@ -1,7 +1,8 @@
 //! The materialization of a domain lifted onto its source triangles inside the tick (TICK_SURFACE_ANSWER_V1): `_assemble` of the lean product path
 //! for a NEAR_PLANAR or DEVELOPABLE_UNFOLDED domain under the product's lift law (`SOURCE_FACES_CLIPPED_V1`, the clip by source faces), in the
-//! reference's order. The exact mesh on the exact plane ([`exact_prefix`]); the lift the wire carries at the reference offset
-//! (SURFACE_LIFT_ON_WIRE_V1, bound to the tick's budget here: its own tally and offset normals); the seam edges, the clip
+//! reference's order. The exact mesh on the exact plane ([`exact_prefix`]); the lift the wire carries (SURFACE_LIFT_ON_WIRE_V1, bound to the
+//! tick's budget here: its own tally and offset normals; the oppositions tolerated at the request's offset, OPPOSITION_FACTS_ON_WIRE_V1, in its
+//! counters and its notes); the seam edges, the clip
 //! (`cftuv_clip::geometry::clip_geometry`, the chain station plan's inert face pairs, the request's chord) and the chord stations of its new
 //! vertices merged into the facts (`cut_domain`); the lift of the vertices (`lift_points` over the points and the corner-snapped ones, then the
 //! clip's own lifts); the ears of the emitted pieces (`piece_triangles`) with the canonical triangles, the source lift and the check of the
@@ -31,13 +32,14 @@ use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
 use cftuv_mesh::error::MeshResult;
 use cftuv_mesh::stations::{chord_station_values, Chord as EdgeChord, Frame as StationFrame, Value};
-use cftuv_prepared::{chart_twice_area, MaterializeFacts, PreparedDomainV1, SurfaceFacts, SurfaceTriangle};
+use cftuv_prepared::{chart_twice_area, MaterializeFacts, PreparedDomainV1, SurfaceFacts, SurfaceNotes, SurfaceTriangle};
 
 use crate::buffers::{AlphaInterval, DomainTickBuffers};
 use crate::coverage::DomainCoverage;
 use crate::covered::format_g6;
 use crate::diagnostics::surface_diagnostics;
 use crate::keys::Key;
+use crate::opposition::Judged;
 use crate::planar::{chart_cw, check_source_normal, finish, host_positions, Chord, Exact, NormalTable, Run, Stage};
 use crate::prefix::{exact_prefix, Prefix};
 use crate::source::{lift_at_host, mesh_keys, HostLift};
@@ -67,7 +69,7 @@ pub const LIFT_COUNTERS: [&str; 4] = [
     "MATERIALIZE_SURFACE_LIFT_CHART_VERTICES_SNAPPED",
 ];
 /// `offset_normal.OPPOSITION_TOLERATED`, `OPPOSITION_WORST_DEPTH` (`opposition_totals`).
-pub const OPPOSITION_COUNTERS: [&str; 2] = ["MATERIALIZE_OFFSET_OPPOSITIONS_TOLERATED", "MATERIALIZE_OFFSET_OPPOSITION_WORST_DEPTH_NANOMETRES"];
+pub const OPPOSITION_COUNTERS: [&str; 2] = crate::opposition::COUNTERS;
 
 fn declined<T>(text: impl std::fmt::Display) -> Result<T, Decline> {
     Err(Decline::Unsupported(format!("{SURFACE_DECLINE}: {text}").chars().take(300).collect()))
@@ -105,18 +107,34 @@ fn lift_triangle(triangle: &SurfaceTriangle) -> Result<Triangle, Decline> {
     })
 }
 
-/// `plane.counters()` of the bound lift: its tally, the numbers of the lift, the tolerated oppositions when there are any.
-fn plane_counters(lift: &SurfaceFacts, tally: &SurfaceTally) -> Vec<(String, i64)> {
+/// `plane.counters()` of the bound lift: its tally, the numbers of the lift, the oppositions tolerated at the judged offset when there are any.
+fn plane_counters(lift: &SurfaceFacts, judged: &Judged, tally: &SurfaceTally) -> Vec<(String, i64)> {
     let counts = [tally.locations, tally.candidates, tally.predicates, tally.on_edge, tally.extrapolated, tally.ambiguous, tally.exact_ties];
     let mut found: Vec<(String, i64)> = TALLY_COUNTERS.iter().zip(counts).map(|(name, value)| ((*name).to_owned(), value as i64)).collect();
     let numbers = [lift.triangles.len() as u64, lift.degenerate, lift.collapsed, lift.snapped];
     found.extend(LIFT_COUNTERS.iter().zip(numbers).map(|(name, value)| ((*name).to_owned(), value as i64)));
-    if !lift.opposition.is_empty() {
-        let worst = lift.opposition.iter().map(|item| item.depth).fold(f64::NEG_INFINITY, f64::max);
-        found.push((OPPOSITION_COUNTERS[0].to_owned(), lift.opposition.len() as i64));
-        found.push((OPPOSITION_COUNTERS[1].to_owned(), (worst * 1e9).ceil() as i64));
-    }
+    found.extend(judged.counters());
     found
+}
+
+/// The certificate's lines after the planarity's (`_developable_diagnostics`): the wire's, with the line of the oppositions tolerated at the
+/// judged offset (`plane.opposition_note()`) where the wire places it, when one is tolerated (OPPOSITION_FACTS_ON_WIRE_V1).
+fn certificate_lines(lift: &SurfaceFacts, judged: &Judged) -> Result<SurfaceNotes, Decline> {
+    let mut notes = lift.notes.clone();
+    let text = judged.note().or_else(declined)?;
+    if text.is_empty() {
+        return Ok(notes);
+    }
+    let Some(line) = notes.opposition.as_ref() else {
+        return declined("an opposition is tolerated on a frame whose notes have no place for its line");
+    };
+    let at = usize::try_from(line.at).ok().filter(|at| *at <= notes.after.len());
+    let Some(at) = at else {
+        return declined("the opposition line is past the certificate's lines");
+    };
+    let entry = [line.outcome.clone(), line.token.clone(), text];
+    notes.after.insert(at, entry);
+    Ok(notes)
 }
 
 /// `plane.note()`: how much of the chart the lattice moved, and the continuations of the lift.
@@ -230,6 +248,7 @@ pub fn surface_answer(
     wire: &PreparedDomainV1,
     facts: &MaterializeFacts,
     lift: &SurfaceFacts,
+    judged: &Judged,
     coverage: &DomainCoverage,
     mut budget: WorkBudget,
     interval: AlphaInterval,
@@ -437,11 +456,12 @@ pub fn surface_answer(
     };
 
     let Built { prefix, sourced, lattice, chart_rows, fact_rows, cut_cycles, vertex_cycles, cut_counters, tally, surface_tally, note } = built;
-    let mut lift_counters = plane_counters(lift, &surface_tally);
+    let mut lift_counters = plane_counters(lift, judged, &surface_tally);
     lift_counters.extend(sourced.counters());
     lift_counters.extend(cut_counters);
     let lift_note = plane_note(lift, &surface_tally)?;
-    let diagnostics = surface_diagnostics(&lift.notes, &lift_note, &note, &prefix.chords, &sourced, &facts.stations.table, &wire.regions);
+    let notes = certificate_lines(lift, judged)?;
+    let diagnostics = surface_diagnostics(&notes, &lift_note, &note, &prefix.chords, &sourced, &facts.stations.table, &wire.regions);
     let stage = Stage {
         prefix: &prefix,
         sourced: &sourced,
