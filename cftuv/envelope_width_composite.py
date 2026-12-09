@@ -39,6 +39,7 @@ from .envelope_production_result import PLACEMENT_REBASED
 from .envelope_mesh_assembly import cross_domain_seams
 from .envelope_production_weld import WELD_LAW, WELD_LOCATION_PREFIX, weld_vertices
 from .envelope_width_preview_model import MeshImageV1, PreviewSampleV1, domain_sample_of, layout_digest_of, positions_and_uvs, relocated_domain, with_mean_slopes
+from .envelope_tick_domain import view_data
 from .envelope_view_bytes import view_parts
 from .envelope_width_rebase import certificate_usable, rebased_view, view_of
 
@@ -88,12 +89,14 @@ def fresh_view_of(result) -> FreshViewV1 | None:
     found = result.__dict__.get("view_parts")
     if found is not None:
         return found
-    data = result.__dict__.get("view_bytes")
+    data = view_data(result)  # TICK_ANSWERS_KEPT_V1: a kept tick answer's view is copied out of Rust once per result
     if data is not None:
         parts = view_parts(data)
         if parts is None:
             return None
-        found = FreshViewV1(parts[0], parts[1], parts[2].astype(np.int32), parts[3], parts[4])
+        # the UV of a copied view are copied again, so that the remembered parts do not hold the whole copy of the view
+        uvs = parts[1] if data is result.__dict__.get("view_bytes") else parts[1].copy()
+        found = FreshViewV1(parts[0], uvs, parts[2].astype(np.int32), parts[3], parts[4])
     else:
         view = view_of(result)
         if view is None or view.failure is not None or view.vertices is None:

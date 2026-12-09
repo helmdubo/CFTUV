@@ -236,6 +236,11 @@ tick_coverage_batch_v1 = getattr(_core, "tick_coverage_batch_v1", None)
 # THREAD-1a2 (schema 2): the run's cancel flag the batch reads without the GIL, and the run's policy declined before anything is opened
 TickCancelV1 = getattr(_core, "TickCancelV1", None)
 tick_policy_decline_v1 = getattr(_core, "tick_policy_decline_v1", None)
+# TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): a frame's tick answers kept in Rust under the frame's tag (`tick_batch_v1(frame=...)`); an older wheel
+# answers 0 and the batch answers bytes, as before.
+TICK_FRAME_SCHEMA = getattr(_core, "TICK_FRAME_SCHEMA", 0)
+TickFrameV1 = getattr(_core, "TickFrameV1", None)
+TickAnswerV1 = getattr(_core, "TickAnswerV1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)
@@ -676,6 +681,24 @@ def mesh_assemble(views, patch_ids, offset, law, reports, digest=True, blender_b
 
     pin.require("mesh_assembly")
     return _mesh_answer(_core.mesh_assemble(views, patch_ids, offset, law, reports, digest, blender_buffers))
+
+
+#: FRAME_MESH_V1 (THREAD-1b): the version of the frame entry (`frame_mesh`); an older wheel answers 0 and has no `frame_mesh_v1`.
+FRAME_MESH_SCHEMA = getattr(_core, "FRAME_MESH_SCHEMA", 0)
+
+
+def frame_mesh(entries, patch_ids, offset, law, reports, digest=True, blender_buffers=False, alpha_text=None):
+    """FRAME_MESH_V1: the buffers of `mesh_assemble` for a lean drag frame in one call, an entry per materialized domain: the tick answer of a
+    domain the native tick answered - kept in Rust (`TickAnswerV1`) or its TICK_BUFFERS_V1 bytes - with its view read in place, never decoded in
+    Python, or the VIEW_BYTES_V1 of a domain the pool or the reference answered; the same tuple as `mesh_assemble` over the same views. Kept
+    answers of another width than `alpha_text`, or of two runs, decline by name (TICK_ANSWERS_KEPT_V1). `NATIVE_REFUSALS` as `mesh_off_plane`
+    (an older wheel: no `frame_mesh_v1`)."""
+
+    pin.require("mesh_assembly")
+    entry = getattr(_core, "frame_mesh_v1", None)
+    if entry is None:
+        raise NativePortUnsupported("frame_mesh: this wheel predates FRAME_MESH_V1")
+    return _mesh_answer(entry(entries, patch_ids, offset, law, reports, digest, blender_buffers, alpha_text))
 
 
 def mesh_splice_weld(views, rebases, alpha, offset, law):

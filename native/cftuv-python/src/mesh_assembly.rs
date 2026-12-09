@@ -1139,7 +1139,7 @@ pub fn mesh_reports<'py>(
 const VIEW_MAGIC: &[u8; 4] = b"CFVB";
 const VIEW_VERSION: u16 = 1;
 const VIEW_FAILED: u16 = 1;
-const VIEW_HEADER_BYTES: usize = 4 + 2 + 2 + 8 + 14 * 4 + 20;
+pub(crate) const VIEW_HEADER_BYTES: usize = 4 + 2 + 2 + 8 + 14 * 4 + 20;
 
 /// One parsed VIEW_BYTES_V1: the arrays `decode_view` builds its tuples from, with the texts borrowed from the bytes.
 pub struct ParsedView<'a> {
@@ -1452,6 +1452,17 @@ pub(crate) fn bytes_of<'py, T: Copy, const N: usize>(py: Python<'py>, values: im
     })
 }
 
+/// The host's weld law, the 7-tuple `(limit, pivot, residual, sine, node, split, mean)` of `envelope_production_weld.WELD_LAW*`.
+pub(crate) fn law_of(law: &Bound<'_, PyAny>) -> Result<Law, Decline> {
+    let numbers = floats(law, 7, "the weld law")?;
+    Ok(Law { limit: numbers[0], pivot: numbers[1], residual: numbers[2], sine: numbers[3], node: numbers[4], split: numbers[5] != 0.0, mean: numbers[6] != 0.0 })
+}
+
+/// The patch ids of the views (`int` in `i64` each).
+pub(crate) fn patch_ids_of(patch_ids: &Bound<'_, PyAny>) -> Result<Vec<i64>, Decline> {
+    read_int_list(patch_ids, "patch_ids")
+}
+
 /// The buffers of the assembled mesh, or the text of a decline.
 ///
 /// `(positions f64x3, face starts u32 (F+1), face corners u32, uvs f64x2, face domain i64, face owner i64, seams u32x2, weld index u32 (the local
@@ -1462,13 +1473,12 @@ pub(crate) fn bytes_of<'py, T: Copy, const N: usize>(py: Python<'py>, values: im
 #[pyo3(signature = (views, patch_ids, offset, law, reports, digest=true, blender_buffers=false))]
 pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids: &Bound<'py, PyAny>, offset: &Bound<'py, PyAny>, law: &Bound<'py, PyAny>, reports: bool, digest: bool, blender_buffers: bool) -> PyResult<Bound<'py, PyAny>> {
     let read = || -> Result<(Vec<Bound<'py, pyo3::types::PyBytes>>, Vec<i64>, f64, Law), Decline> {
-        let numbers = floats(law, 7, "the weld law")?;
-        let law = Law { limit: numbers[0], pivot: numbers[1], residual: numbers[2], sine: numbers[3], node: numbers[4], split: numbers[5] != 0.0, mean: numbers[6] != 0.0 };
+        let law = law_of(law)?;
         let data = items(views, "views")?
             .into_iter()
             .map(|item| item.cast_into::<pyo3::types::PyBytes>().map_err(|_| "a view is not bytes (it travels as an object)".to_string()))
             .collect::<Result<Vec<_>, Decline>>()?;
-        let ids = read_int_list(patch_ids, "patch_ids")?;
+        let ids = patch_ids_of(patch_ids)?;
         if ids.len() != data.len() {
             return Err("one patch id per view is expected".to_string());
         }
@@ -1479,11 +1489,18 @@ pub fn mesh_assemble<'py>(py: Python<'py>, views: &Bound<'py, PyAny>, patch_ids:
         Err(reason) => return declined(py, reason),
     };
     let slices: Vec<&[u8]> = data.iter().map(|item| item.as_bytes()).collect();
+    assembled_answer(py, &slices, &ids, offset, &law, reports, digest, blender_buffers)
+}
+
+/// The answer of `mesh_assemble` over VIEW_BYTES_V1 slices already in hand: the one answer builder of `mesh_assemble` and of the frame entry
+/// (`frame_mesh::frame_mesh_v1`, FRAME_MESH_V1), so the two answer the same tuple for the same views by construction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assembled_answer<'py>(py: Python<'py>, slices: &[&[u8]], ids: &[i64], offset: f64, law: &Law, reports: bool, digest: bool, blender_buffers: bool) -> PyResult<Bound<'py, PyAny>> {
     let computed = py.detach(|| -> Result<(Assembled, Vec<String>, Vec<String>), Decline> {
         let parsed = slices.iter().map(|bytes| parse_view(bytes)).collect::<Result<Vec<_>, Decline>>()?;
         let tokens = parsed.iter().map(|view| view.token.to_string()).collect();
         let revisions = parsed.iter().map(|view| view.texts[view.revision].to_string()).collect();
-        Ok((assemble(&parsed, &ids, offset, &law, reports)?, tokens, revisions))
+        Ok((assemble(&parsed, ids, offset, law, reports)?, tokens, revisions))
     });
     let (answer, tokens, revisions) = match computed {
         Ok(found) => found,

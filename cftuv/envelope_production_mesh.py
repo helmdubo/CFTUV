@@ -95,6 +95,7 @@ from .envelope_mesh_assembly import (
     report_counters,
 )
 from .envelope_view_bytes import view_bytes_failed
+from .envelope_tick_domain import tick_enabled, tick_entry, view_data, view_entry
 from .envelope_production_view import (
     OUTCOME_EMPTY_BATCH,
     OUTCOME_NON_FINITE,
@@ -207,6 +208,10 @@ class MeshArraysV1:
     #: MESH_ASSEMBLY_BUFFERS_V1: плоские массивы numpy нативной сборки (`MeshBuffersV1`) либо `None` (эталон). У массивов с буферами кортежи `positions`, `faces`, `uvs`, `face_domain`,
     #: `face_owner`, `seam_edges` и `domain_vertex_index` не строятся, пока их не прочтут: первое чтение разворачивает их из буферов в те же кортежи (побитово), что строит эталон.
     buffers: object = field(default=None, compare=False, repr=False)
+    #: FRAME_MESH_V1: операция порта, собравшая массивы (`frame_mesh`, `mesh_assemble`; пусто - эталон), и число доменов, чей вид пришёл байтами тика.
+    #: Запись о пути, не ответ: в сравнение и дайджест не входит.
+    assembly: str = field(default="", compare=False, repr=False)
+    tick_entries: int = field(default=0, compare=False, repr=False)
 
     def __getattr__(self, name):
         if name not in _LAZY_ARRAYS:
@@ -414,7 +419,7 @@ def _domain_warnings(result) -> list:
     return found
 
 
-def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True) -> MeshArraysV1:
+def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True, alpha_text: str | None = None) -> MeshArraysV1:
     """Массивы меша по результатам домена. Не-MATERIALIZED домены — в `skipped`.
 
     Домены идут по номеру патча, вершины внутри домена — по ключу батча:
@@ -426,13 +431,15 @@ def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: b
     `reports=False` (WIDTH_REFRESH_LEAN_V1) не считает то, что только сообщает: дайджест массивов, плоскость граней после смещения, отчёт о шве по цепям
     и обход рёбер. Ни одно из четырёх не читается дальше при построении `positions`, `faces`, `uvs`, `face_domain`, `face_owner` и `seams` (они
     определены ДО них, а отчёты читают их и пишут в свои поля), поэтому эти шесть массивов побитово те же (`tests/test_envelope_refresh_lean.py`).
+
+    `alpha_text` - ширина кадра (TICK_ANSWERS_KEPT_V1): хранимый ответ тика другой ширины в сборку кадра не ложится (отказ по имени, `frame_mesh`).
     """
 
     ordered = sorted(results, key=lambda item: (item.patch_id, item.domain_id))
     copy = copy_for(ordered)  # BEVEL_FACES_BOTH_V2: копия граней бевела нажатия Both - домен сборки после доменов ядра (номер патча за пакетом)
     if copy is not None:
         ordered.append(copy)
-    found = _native_mesh_arrays(ordered, offset, reports, digest)
+    found = _native_mesh_arrays(ordered, offset, reports, digest, alpha_text)
     arrays = _reference_mesh_arrays(ordered, offset, reports, digest) if found is None else found
     object.__setattr__(arrays, "bevel_copy", copy)
     if copy is not None:
@@ -452,7 +459,7 @@ MESH_ASSEMBLE_OPERATION = "mesh_assemble"
 OUTCOME_VIEW_NOT_BYTES = "NATIVE_PORT_UNSUPPORTED"
 
 
-def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = True):
+def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = True, alpha_text: str | None = None):
     """Массивы меша нативной сборкой из байтов видов (`cftuv_native.mesh_assemble`) либо `None`: заказан эталон, у домена вид объектом, а не байтами (откат назван), или порт отказал по имени.
 
     Отбор доменов, предупреждения доменов, закон топологии и ревизия — те же, что у эталона (`_reference_mesh_arrays`), и в том же порядке; вид-отказ узнаётся по флагу заголовка и разбирается
@@ -467,23 +474,25 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         if not result.is_materialized:
             skipped.append((result.patch_id, result.domain_id, result.outcome, result.detail))
             continue
-        data = result.__dict__.get("view_bytes")
+        data = view_entry(result)  # TICK_ANSWERS_KEPT_V1: the view bytes, or the tick answer kept in Rust with the view inside
         if data is None:
             record_fallback(
                 (OUTCOME_VIEW_NOT_BYTES, MESH_ASSEMBLE_OPERATION), 1, "a domain result carries its view as an object, not as VIEW_BYTES_V1 bytes"
             )
             return None
-        if view_bytes_failed(data):
+        if view_bytes_failed(data if tick_entry(result) is None else data.view_head()):
             skipped.append((result.patch_id, result.domain_id, *_domain_view(result).failure))
             continue
         pending.append(result)
         domains.append(result.patch_id)
         warnings.extend(_domain_warnings(result))
         laws.add(getattr(result, "decal_topology_law", ""))
-    answer = native_answer(
-        MESH_ASSEMBLE_OPERATION, [result.__dict__["view_bytes"] for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports),
-        bool(digest), True,
-    )
+    answer, assembly, ticked = _frame_answer(pending, offset, reports, digest, alpha_text) if tick_enabled() else (None, "", 0)
+    if answer is None:
+        answer, assembly, ticked = native_answer(
+            MESH_ASSEMBLE_OPERATION, [view_data(result) for result in pending], [result.patch_id for result in pending], float(offset), weld_law_of(pending),
+            bool(reports), bool(digest), True,
+        ), MESH_ASSEMBLE_OPERATION, 0
     if answer is None:
         return None
     (positions, face_starts, face_vertices, uvs, face_domain, face_owner, seams, index, vertex_counts, loop_counts, tokens, revisions, numbers, folds, found, wall_splits, unplaced, write_buffers) = answer
@@ -511,9 +520,30 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         ("reports", reports),
         ("offset", float(offset)),
         ("buffers", buffers),
+        ("assembly", assembly),
+        ("tick_entries", ticked),
     ):
         object.__setattr__(arrays, name, value)
     return arrays
+
+
+#: FRAME_MESH_V1 (THREAD-1b): the operation of the port that assembles a lean frame from the tick answers (TICK_BUFFERS_V1, the view read in place
+#: by Rust) and the views of the other domains in one call.
+FRAME_MESH_OPERATION = "frame_mesh"
+
+
+def _frame_answer(pending, offset: float, reports: bool, digest: bool, alpha_text: str | None = None) -> tuple:
+    """`(ответ, операция, домены тика)` сборки кадра под `CFTUV_TICK_DOMAIN=1`: домен, на который ответил пакет кадра, идёт хранимым ответом тика
+    (TICK_ANSWERS_KEPT_V1: вид в нём читает Rust на месте, метку ответа сверяет с `alpha_text`), остальные - байтами вида; `(None, "", 0)` - откат
+    назван, кадр собирает `mesh_assemble` по байтам видов (ответ тот же: сборка общая)."""
+
+    entries = [view_entry(result) for result in pending]
+    ticked = sum(1 for result in pending if tick_entry(result) is not None)
+    answer = native_answer(
+        FRAME_MESH_OPERATION, entries, [result.patch_id for result in pending], float(offset), weld_law_of(pending), bool(reports), bool(digest), True,
+        alpha_text,
+    )
+    return (None, "", 0) if answer is None else (answer, FRAME_MESH_OPERATION, ticked)
 
 
 def _weld_counters(weld, conflicts: int, folds: int, reports: bool, wall_splits=(), unplaced: int = 0) -> tuple:

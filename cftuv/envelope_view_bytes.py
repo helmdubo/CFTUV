@@ -209,7 +209,10 @@ def cached_view(result):
 
     data = result.__dict__.get("view_bytes")
     if data is None:
-        return None
+        kept = result.__dict__.get("tick_answer")  # TICK_ANSWERS_KEPT_V1: the view of a kept tick answer, copied out of Rust for this read
+        data = None if kept is None else kept.view_bytes()
+        if data is None:
+            return None
     view = decode_view(data)
     object.__setattr__(result, "view", view)
     return view
