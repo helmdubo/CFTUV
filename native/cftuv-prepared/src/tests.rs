@@ -691,6 +691,10 @@ fn surface_sample() -> SurfaceLift {
         residual: rat(1, 3),
         collapsed: 1,
         opposition: vec![Opposition { triangle: name("tri:0"), vertex: name("v7"), cosine: -0.25, depth: 3.5e-6, offset: rat(1, 50) }],
+        notes: SurfaceNotes {
+            head: ["DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES".to_owned(), "worst_band_squared<=0.5 ".to_owned()],
+            after: vec![["DEVELOPABLE_OFFSET_MIN_GAP_COSINE".to_owned(), "domain".to_owned(), "offset_min_gap_cosine=0.25".to_owned()]],
+        },
     })
 }
 
@@ -867,23 +871,23 @@ fn materialize_facts_are_validated_when_read() {
     raw[at..at + 11].copy_from_slice(b"UNAVAILABLX");
     let why = malformed_in(&with_section(SectionTag::Materialize, &raw, false), SectionTag::Materialize);
     assert!(why.contains("surface: the kind UNAVAILABLX is not one of"), "{why}");
-    // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift) are refused whole
-    for older in [2, 3, 4] {
+    // older schemas (2 without the grid and the chords, 3 without the station law, 4 without the surface lift, 5 without its notes) are refused whole
+    for older in [2, 3, 4, 5] {
         let mut rows = crate::rows::RowWriter::default();
         rows.uint(older);
         let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-        assert!(why.contains(&format!("schema {older}, this reader knows 5")), "{why}");
+        assert!(why.contains(&format!("schema {older}, this reader knows 6")), "{why}");
     }
     // another schema of the section
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(MATERIALIZE_SCHEMA + 1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 6, this reader knows 5"), "{why}");
+    assert!(why.contains("schema 7, this reader knows 6"), "{why}");
     // schema 1 marked the station table optional: its wires are refused whole, not read without a table
     let mut rows = crate::rows::RowWriter::default();
     rows.uint(1);
     let why = malformed_in(&with_section(SectionTag::Materialize, &rows.finish(), false), SectionTag::Materialize);
-    assert!(why.contains("schema 1, this reader knows 5"), "{why}");
+    assert!(why.contains("schema 1, this reader knows 6"), "{why}");
 }
 
 /// SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row round-trips bit for bit (a negative zero and a subnormal normal included), and a

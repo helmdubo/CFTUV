@@ -7,11 +7,12 @@ PREPARE рядом с пиклом (`cold_preparation_fields`), родитель
 
 ЧТО НА ПРОВОДЕ. Строки читаются здесь с живой подготовки (`prepared_rows`), программа покрытия - факты, из которых собраны её резидентные ручки
 (их держит расширение). Скелета, отчёта моста, памяти плана и Python-кэшей на проводе нет: продукт их не читает либо они - кэши чистых функций.
-Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 5): факты сертификата плоскости, которые судит
+Исключение - MATERIALIZE (PREPARED_DOMAIN_WIRE_MATERIALIZE_V1, `materialize_row`, схема секции 6): факты сертификата плоскости, которые судит
 `admit_domain`, и таблица станций цепей с ценой промаха (память `("stations",)` либо тот же счёт здесь, на холодной памяти): тик судит допуск и
 платит за таблицу сам. Схема 4 добавляет входы закона станций цепей (`station_law_row`): тик сам строит планы станций под допуском хорды
 запроса, отличным от опорного (TICK_CHORD_OFFSET_V1). Схема 5 - подъём на треугольники источника кадра не на точной плоскости (`surface_row`,
-SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет. Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
+SURFACE_LIFT_ON_WIRE_V1), построенный здесь на опорном смещении, либо имя, почему его нет; схема 6 - тексты диагностик сертификата кадра к нему
+(`surface_notes_row`, SURFACE_NOTES_ON_WIRE_V1). Таблица в секции есть всегда: без неё кодер отказывает по имени, и провода нет. Провод без секции тик называет
 (`INPUT:PREPARED_WIRE_SCHEMA`); секцию чужой схемы читатель отказывает вместе с проводом.
 
 ИМЕНОВАННЫЕ ИСХОДЫ. Подготовка, которую провод не несёт, - названная причина (`PREPARED_WIRE_*`), а не сбой задачи: пикл остаётся
@@ -32,7 +33,7 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 
-WIRE_SCHEMA = 5
+WIRE_SCHEMA = 6
 
 #: Исход воркера, написавшего провод.
 WIRE_WRITTEN = "PREPARED_WIRE_WRITTEN"
@@ -422,10 +423,32 @@ def station_law_row(prepared) -> tuple:
     )
 
 
-def surface_lift_row(lift) -> tuple:
-    """`SurfaceLiftV1` строкой провода: `("LIFT", scale, triangles, degenerate, snapped, residual, collapsed, opposition)`, треугольник -
+def surface_notes_row(certificate, near: bool, lift) -> tuple:
+    """Диагностики сертификата кадра (SURFACE_NOTES_ON_WIRE_V1): `(исход, текст без заметки подъёма, ((исход, токен, текст), ...))` - то, что
+    `domain._diagnostics` пишет из сертификата плоскости под продуктовым законом укладки (`SOURCE_FACES_CLIPPED_V1`, на поверхность), теми же
+    функциями эталона. Заметку подъёма (`plane.note()`, счётчики нахождений тика) текст не несёт: эталон ставит её в самый конец, и тик дописывает
+    свою. Зазор смещения и допущенное противостояние - числа подъёма на ОПОРНОМ смещении (на меньшем тик подъём с противостоянием не отвечает)."""
+
+    from cftuv_envelope.materialize import domain
+
+    lines = []
+
+    def add(_severity, outcome, token, _lineage, text):
+        lines.append((outcome.value, token, text))
+
+    if near:
+        add(None, domain.NamedOutcome.NEAR_PLANAR_LIFT_ONTO_SOURCE_TRIANGLES, "domain", (), domain._near_planar_numbers(certificate, True, ""))
+    else:
+        bound = lift.bind(None)
+        domain._developable_diagnostics(certificate, "", bound.gap_note(), bound.opposition_note(), add)
+    (outcome, _token, head), *after = lines
+    return outcome, head, tuple(after)
+
+
+def surface_lift_row(lift, notes: tuple) -> tuple:
+    """`SurfaceLiftV1` строкой провода: `("LIFT", scale, triangles, degenerate, snapped, residual, collapsed, opposition, notes)`, треугольник -
     `(name, chart, corners, normals | None, face)` без производных полей (`twice_area`, `box` - функции карты), противостояние - `(triangle,
-    vertex, cosine, depth, offset)`."""
+    vertex, cosine, depth, offset)`, `notes` - `surface_notes_row`."""
 
     triangles = tuple(
         (item.name, tuple((Fraction(x), Fraction(y)) for x, y in item.chart), tuple(tuple(Fraction(axis) for axis in corner) for corner in item.corners),
@@ -435,12 +458,12 @@ def surface_lift_row(lift) -> tuple:
     opposition = tuple((item.triangle, item.vertex, item.cosine, item.depth, Fraction(item.offset)) for item in lift.opposition)
     return (
         "LIFT", lift.scale, triangles, lift.degenerate_projections, lift.snapped_vertices, Fraction(lift.snap_residual), lift.collapsed_by_snapping,
-        opposition,
+        opposition, notes,
     )
 
 
 def surface_row(prepared, scale: int) -> tuple | None:
-    """Подъём на треугольники источника (MATERIALIZE схема 5, SURFACE_LIFT_ON_WIRE_V1): `lift_surface.surface_lift_of(frame, snapshot, owner,
+    """Подъём на треугольники источника (MATERIALIZE схема 5, SURFACE_LIFT_ON_WIRE_V1; схема 6 - с текстами диагностик `surface_notes_row`): `lift_surface.surface_lift_of(frame, snapshot, owner,
     scale)` на ОПОРНОМ смещении - то, что материализация домена не на точной плоскости кладёт в память плана (`domain._lift_of`; ширина в него не
     входит). `None` - кадр, который эталон кладёт на плоскость либо не допускает до подъёма (не near-planar с записью искажения ширины и не
     развёртка). Отказ подъёма эталона (`MaterializationRefusal`) - `("REFUSED", outcome, detail)`: исход домена на каждой ширине, дошедшей до
@@ -461,15 +484,18 @@ def surface_row(prepared, scale: int) -> tuple | None:
         return None
     memo = memo_of(prepared)
     lift = None if memo is None else memo.fetch(("surface_lift", scale))
-    if lift is not None:
-        return surface_lift_row(lift)
+    if lift is None:
+        try:
+            lift = surface_lift_of(frame, prepared.context.snapshot, prepared.compilation.owner_patch_id, scale)
+        except MaterializationRefusal as refusal:
+            return ("REFUSED", refusal.outcome.value, refusal.detail)
+        except Exception as exc:  # noqa: BLE001 - подъём, который провод не несёт, - названная причина, а не провод без секции
+            return ("UNAVAILABLE", f"{type(exc).__name__}: {exc}"[:200])
     try:
-        lift = surface_lift_of(frame, prepared.context.snapshot, prepared.compilation.owner_patch_id, scale)
-    except MaterializationRefusal as refusal:
-        return ("REFUSED", refusal.outcome.value, refusal.detail)
-    except Exception as exc:  # noqa: BLE001 - подъём, который провод не несёт, - названная причина, а не провод без секции
-        return ("UNAVAILABLE", f"{type(exc).__name__}: {exc}"[:200])
-    return surface_lift_row(lift)
+        notes = surface_notes_row(certificate, near, lift)
+    except Exception as exc:  # noqa: BLE001 - диагностика, которую провод не несёт, - названная причина: тик подъём не отвечает
+        return ("UNAVAILABLE", f"SURFACE_NOTES: {type(exc).__name__}: {exc}"[:200])
+    return surface_lift_row(lift, notes)
 
 
 def materialize_row(prepared) -> tuple:

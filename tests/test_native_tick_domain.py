@@ -793,7 +793,7 @@ def _synthetic_lift():
 
 
 def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
-    """SURFACE_LIFT_ON_WIRE_V1 (MATERIALIZE schema 5), the writer alone (no extension): a frame lifted onto its source triangles writes
+    """SURFACE_LIFT_ON_WIRE_V1 (MATERIALIZE schema 6), the writer alone (no extension): a frame lifted onto its source triangles writes
     `surface_lift_of` at the reference offset field by field; the lift's own refusal is `("REFUSED", outcome, detail)` and any other failure
     `("UNAVAILABLE", name)` - the wire is written either way; a frame on its exact plane writes `None`."""
 
@@ -821,6 +821,8 @@ def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
         return _synthetic_lift()
 
     monkeypatch.setattr(lift_surface, "surface_lift_of", built)
+    notes = ("DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES", "numbers ", ())
+    monkeypatch.setattr(writer, "surface_notes_row", lambda certificate, near, lift: notes)
     row = writer.surface_row(prepared, 64)
     assert asked == [(prepared.context.frame, "snapshot", "owner", 64, ())]  # the reference offset: no offset argument
     normals = ((0.0, 0.0, 1.0), (-0.0, 0.1, 0.99498743710662), (1e-300, -0.5, 0.8660254037844386))
@@ -830,7 +832,7 @@ def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
             ("tri:0", ((0, 0), (64, 0), (0, Fraction(-129, 2))), ((0, 0, 0), (1, 0, Fraction(1, 1000)), (0, 1, Fraction(-3, 7))), normals, "face:0"),
             ("tri:1", ((64, 0), (64, 64), (0, 0)), ((1, 0, Fraction(1, 1000)), (1, 1, 0), (0, 0, 0)), None, ""),
         ),
-        1, 2, Fraction(1, 3), 1, (("tri:0", "v7", -0.25, 3.5e-6, Fraction(1, 50)),),
+        1, 2, Fraction(1, 3), 1, (("tri:0", "v7", -0.25, 3.5e-6, Fraction(1, 50)),), notes,
     )
     assert all(type(value) is Fraction for triangle in row[2] for point in (*triangle[1], *triangle[2]) for value in point)
 
@@ -852,6 +854,32 @@ def test_the_surface_row_is_the_lift_or_names_why_not(monkeypatch):
     assert writer.surface_row(prepared, 32)[0] == "UNAVAILABLE"
 
 
+def test_the_surface_notes_are_the_references_diagnostics_without_the_lift_note(monkeypatch):
+    """SURFACE_NOTES_ON_WIRE_V1, the writer alone (no extension): the notes are what `domain._diagnostics` writes from the frame's certificate
+    under the product's lift law, by the reference's own functions - the planarity line with an empty lift note (the reader appends its own),
+    then on a developable domain the offset gap and the tolerated opposition of the lift at the reference offset."""
+
+    pytest.importorskip("cftuv_envelope")
+    from cftuv import envelope_prepared_wire as writer
+    from cftuv_envelope.materialize import domain
+    from cftuv_envelope.materialize.offset_normal import opposition_note
+
+    asked = []
+    monkeypatch.setattr(domain, "_near_planar_numbers", lambda certificate, onto, note: asked.append((certificate, onto, note)) or "near ")
+    monkeypatch.setattr(domain, "_developable_numbers", lambda certificate, note: asked.append((certificate, note)) or "unfolded ")
+    lift = _synthetic_lift()
+    assert writer.surface_notes_row("certificate", True, lift) == ("NEAR_PLANAR_LIFT_ONTO_SOURCE_TRIANGLES", "near ", ())
+    outcome, head, after = writer.surface_notes_row("certificate", False, lift)
+    assert (outcome, head) == ("DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES", "unfolded ")
+    assert asked == [("certificate", True, ""), ("certificate", "")]
+    bound = lift.bind(None)
+    assert after == (
+        ("DEVELOPABLE_OFFSET_MIN_GAP_COSINE", "domain", bound.gap_note()),
+        ("SURFACE_OFFSET_OPPOSITION_TOLERATED", "domain", opposition_note(lift.opposition)),
+    )
+    assert after[1][2].startswith("1 source triangles tolerated")
+
+
 def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
     """SURFACE_LIFT_ON_WIRE_V1: every kind of the surface row comes back from the wire as written (a negative zero, a subnormal normal and the
     opposition's offset included); a lift the reader cannot hold to its structure is a named refusal of the encoder."""
@@ -871,7 +899,8 @@ def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
         wire = native.prepared_wire_encode_v1(prepared.native_owner, _supports(prepared), Fraction, SqrtSumV1, written)
         return native.prepared_wire_decode_v1(wire).rows(Fraction, SqrtSumV1)[7][5]
 
-    lift = surface_lift_row(_synthetic_lift())
+    notes = ("DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES", "numbers ", (("DEVELOPABLE_OFFSET_MIN_GAP_COSINE", "domain", "gap"),))
+    lift = surface_lift_row(_synthetic_lift(), notes)
     back = round_trip(lift)
     assert back == lift and str(back[2][0][3][1][0]) == "-0.0" and back[2][0][3][2][0] == 1e-300
     for value in (("REFUSED", "SURFACE_LIFT_CHART_SNAP_FLIPPED_TRIANGLE", "2 triangles"), ("UNAVAILABLE", "ValueError: no"), None):
@@ -883,7 +912,8 @@ def test_the_surface_lift_travels_on_the_wire_bit_for_bit():
         (swapped, "surface: the triangle tri:0 is not after tri:1"),
         (flat, "surface: the projection of the triangle tri:0 has no area"),
         (lift[:5] + (Fraction(-1, 2),) + lift[6:], "surface: the snap residual is negative"),
-        (lift[:7] + ((("tri:0", "v7", -0.25, 3.5e-6, Fraction(0)),),), "surface: the opposition of the triangle tri:0"),
+        (lift[:7] + ((("tri:0", "v7", -0.25, 3.5e-6, Fraction(0)),),) + lift[8:], "surface: the opposition of the triangle tri:0"),
+        (lift[:8] + (("", "numbers ", ()),), "surface: a diagnostic of the notes without its outcome"),
         (("REFUSED", "", "why"), "surface: a refusal without its outcome"),
     ):
         with pytest.raises(ValueError, match=f"PREPARED_WIRE_SECTION_MALFORMED.*{named}"):

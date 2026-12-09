@@ -102,15 +102,8 @@ impl Sourced {
     }
 }
 
-/// `_at_host_positions(prepared, plane, faces, (positions, polygons, None), canonical, budget, chart_cw)` on the prefix: `hosts` are the host
-/// positions of the snapshot by vertex id, `step` the source step of the grid (`source_step_of`).
-pub fn at_host_positions(
-    ctx: &mut ExactCtx<'_>,
-    prefix: &Prefix,
-    hosts: &HashMap<&str, Option<[f64; 3]>>,
-    step: Option<Rat>,
-    chart_cw: bool,
-) -> Result<Sourced, Decline> {
+/// The keys of the mesh in their order, each once (the first keys of a domain's table).
+pub fn mesh_keys(prefix: &Prefix) -> Result<KeyTable, Decline> {
     let mut keys = KeyTable::new();
     for key in &prefix.mesh.keys {
         let (_, fresh) = keys.intern(&key.name)?;
@@ -118,12 +111,51 @@ pub fn at_host_positions(
             return declined(format!("the key {} twice in the mesh", key.name));
         }
     }
-    let rows = SourceLiftRows {
-        positions: prefix.positions.clone(),
+    Ok(keys)
+}
+
+/// `_at_host_positions(prepared, plane, faces, (positions, polygons, None), canonical, budget, chart_cw)` on the prefix: `hosts` are the host
+/// positions of the snapshot by vertex id, `step` the source step of the grid (`source_step_of`), `positions` the lift of the mesh's keys.
+pub fn at_host_positions(
+    ctx: &mut ExactCtx<'_>,
+    prefix: &Prefix,
+    positions: Vec<[f64; 3]>,
+    hosts: &HashMap<&str, Option<[f64; 3]>>,
+    step: Option<Rat>,
+    chart_cw: bool,
+) -> Result<Sourced, Decline> {
+    let keys = mesh_keys(prefix)?;
+    let lifted = HostLift {
+        positions,
         triangles: prefix.canonical.iter().flatten().map(|triangle| triangle.iter().map(|key| *key as Key).collect()).collect(),
         polygons: prefix.mesh.polygons.iter().map(|face| face.iter().map(|ring| ring.iter().map(|key| *key as Key).collect()).collect()).collect(),
-        step,
+        // the chart points the check may read: every key's first point (the mesh's `points`)
+        chart: prefix.mesh.keys.iter().map(|key| Some(prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone())).collect(),
     };
+    lift_at_host(ctx, keys, lifted, hosts, step, chart_cw)
+}
+
+/// What the law reads of a domain besides the host: the lifted positions of the first keys of the table (the `positions` dict), the triangles
+/// the orientation is checked on, the emitted faces and the chart point of every key the check may read.
+pub struct HostLift {
+    pub positions: Vec<[f64; 3]>,
+    pub triangles: Vec<Vec<Key>>,
+    pub polygons: Vec<Vec<Vec<Key>>>,
+    pub chart: Vec<Option<(cftuv_core::sqrt_sum::SqrtSum, cftuv_core::sqrt_sum::SqrtSum)>>,
+}
+
+/// `_sourced(plane, positions, triangles, host_positions, step, polygons, points, budget, chart_cw)` without the rebind of offset normals
+/// (the caller's: a plane has none): the law, then the check of the emitted faces.
+pub fn lift_at_host(
+    ctx: &mut ExactCtx<'_>,
+    keys: KeyTable,
+    lifted: HostLift,
+    hosts: &HashMap<&str, Option<[f64; 3]>>,
+    step: Option<Rat>,
+    chart_cw: bool,
+) -> Result<Sourced, Decline> {
+    let HostLift { positions, triangles, polygons: faces, chart } = lifted;
+    let rows = SourceLiftRows { positions, triangles, polygons: faces.clone(), step };
     let (input, polygons) = source_lift_input(&keys, "", rows, |_, name| -> Result<Option<[f64; 3]>, Decline> { Ok(hosts.get(name).copied().flatten()) })?;
     let Some(lift) = lift_source_vertices(&input) else {
         return declined("lift_source_vertices: a value the reference raises on (a followed position that is not finite, a distance beyond a float)");
@@ -135,24 +167,21 @@ pub fn at_host_positions(
             Placed::Followed(position) => position,
         })
         .collect();
-    // the chart points the check may read: every key's first point (the mesh's `points`)
-    let chart: Vec<Option<(cftuv_core::sqrt_sum::SqrtSum, cftuv_core::sqrt_sum::SqrtSum)>> =
-        prefix.mesh.keys.iter().map(|key| Some(prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone())).collect();
     let checked = match settle_emitted_faces(ctx, &polygons, &input.positions, &after, &chart, chart_cw) {
         Ok(checked) => checked,
         Err(error) => return declined(format!("settle_emitted_faces: {error:?}")),
     };
-    let mut settled = Vec::with_capacity(polygons.len());
     if !checked.changed_any {
         // `settle_emitted_faces` answers the faces as they were (the core keeps no fates then)
-        settled = prefix.mesh.polygons.iter().map(|face| face.iter().map(|ring| ring.iter().map(|key| *key as Key).collect()).collect()).collect();
+        return Ok(Sourced { keys, lift, positions: after, polygons: faces, faces: checked });
     }
-    for (face, fates) in prefix.mesh.polygons.iter().zip(checked.settled.iter().filter(|_| checked.changed_any)) {
+    let mut settled = Vec::with_capacity(faces.len());
+    for (face, fates) in faces.iter().zip(&checked.settled) {
         let mut kept = Vec::with_capacity(face.len());
         for (ring, fate) in face.iter().zip(fates) {
             match fate {
-                Settled::Whole => kept.push(ring.iter().map(|key| *key as Key).collect()),
-                Settled::Ears(ears) => kept.extend(ears.iter().map(|ear| vec![ring[ear[0]] as Key, ring[ear[1]] as Key, ring[ear[2]] as Key])),
+                Settled::Whole => kept.push(ring.clone()),
+                Settled::Ears(ears) => kept.extend(ears.iter().map(|ear| vec![ring[ear[0]], ring[ear[1]], ring[ear[2]]])),
             }
         }
         settled.push(kept);

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use cftuv_prepared::{Region, StationTable};
+use cftuv_prepared::{Region, StationTable, SurfaceNotes};
 
 use crate::covered::ChordStations;
 use crate::source::Sourced;
@@ -86,9 +86,33 @@ fn table_diagnostics(table: &StationTable, found: &mut Diagnostics) {
     }
 }
 
+/// `_diagnostics(prepared, table, planarity, lines, SOURCE_FACES_CLIPPED_V1, plane.note(), plane.gap_note(), sourced, cut.note, chords,
+/// plane.opposition_note())` of a domain clipped onto its source triangles (TICK_SURFACE_ANSWER_V1): the planarity line of the wire's notes with
+/// the lift's own note appended (`lift_note`), the wire's lines after it (the offset gap, the tolerated opposition, the band chart's), the clip's
+/// note, then the lines of the exact plane.
+pub fn surface_diagnostics(notes: &SurfaceNotes, lift_note: &str, clip_note: &str, chords: &ChordStations, sourced: &Sourced, table: &StationTable, regions: &[Region]) -> Diagnostics {
+    let mut found = Diagnostics::default();
+    let [outcome, head] = &notes.head;
+    found.add(outcome, "domain", &format!("{head}{lift_note}"));
+    for [outcome, token, text] in &notes.after {
+        found.add(outcome, token, text);
+    }
+    if !clip_note.is_empty() {
+        found.add("SOURCE_EDGES_LIFTED_ONTO_SURFACE", "domain", clip_note);
+    }
+    exact_plane_lines(chords, sourced, table, regions, &mut found);
+    found
+}
+
 /// `_diagnostics(prepared, table, PLANAR_EXACT, lines, ..., sourced, "", chords)` of the exact plane: see the module note.
 pub fn planar_diagnostics(chords: &ChordStations, sourced: &Sourced, table: &StationTable, regions: &[Region]) -> Diagnostics {
     let mut found = Diagnostics::default();
+    exact_plane_lines(chords, sourced, table, regions, &mut found);
+    found
+}
+
+/// The lines of `_diagnostics` after the planarity's and the clip's.
+fn exact_plane_lines(chords: &ChordStations, sourced: &Sourced, table: &StationTable, regions: &[Region], found: &mut Diagnostics) {
     if chords.placed > 0 {
         found.add("SOURCE_VERTEX_STATIONED_ON_CHORD_V1", "domain", &chords.placed_note());
     }
@@ -108,11 +132,10 @@ pub fn planar_diagnostics(chords: &ChordStations, sourced: &Sourced, table: &Sta
     if lift.followed > 0 {
         found.add("SOURCE_VERTEX_LIFT_NODES_FOLLOWED", "domain", &sourced.followed_note());
     }
-    table_diagnostics(table, &mut found);
+    table_diagnostics(table, found);
     for region in regions {
         for corner in &region.degraded_miter_corners {
             found.add("DEGRADED_MITER_CORNER_IN_GEOMETRY", &corner.corner_relation_id, &format!("{}: {}", corner.corner_relation_id, corner.reason));
         }
     }
-    found
 }

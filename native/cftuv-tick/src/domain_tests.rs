@@ -7,7 +7,10 @@ use cftuv_core::sqrt_sum::{SqrtSum, Term};
 use cftuv_prepared::*;
 
 use crate::coverage::sum_text;
-use crate::domain::{alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_SURFACE_LIFT, UV_DIRECT_STRIP};
+use crate::domain::{
+    alpha_of, offset_of, CertificateOrder, NOT_PORTED_CERTIFICATE, NOT_PORTED_CERTIFICATE_SURFACE, NOT_PORTED_SURFACE_LIFT, NOT_PORTED_SURFACE_LIFT_OFFSET,
+    SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE, UV_DIRECT_STRIP,
+};
 use crate::{tick_domain, Decline, DomainMemo, PreparedDomain, TickPolicy, AT_WIDTH, COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE};
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
@@ -413,30 +416,49 @@ fn the_chord_of_an_offset_and_its_counters_are_the_references() {
 }
 
 #[test]
-fn a_domain_off_the_exact_plane_declines_by_the_name_of_its_lift() {
-    // MATERIALIZE_SUB_SLICES_V1: a near-planar frame is admitted (no width-distortion record to judge) and lifted onto the surface
-    let mut value = domain();
-    value.program.geometry = None;
-    value.program.operand = TopologyOperand::Sources;
-    value.frame.lattice_scale = None;
-    let facts = value.materialize.as_mut().unwrap();
-    facts.stations.table.scale = 1;
-    facts.admission.certificate = "NearPlanarProjectionCertificateV1".into();
-    facts.admission.planarity = Some("NEAR_PLANAR".into());
-    facts.admission.width = Some(Width {
-        law: "INTRINSIC_WIDTH_RELATIVE_V1".into(),
-        budget: rat(1, 20),
-        min_cos_squared: rat(1, 1),
-        measured: 3,
-        worst: Some(("tri".into(), "face".into())),
-        degenerate: 0,
-        first_degenerate: None,
-        folded: 0,
-        first_folded: None,
-    });
-    let prepared = PreparedDomain::checked(value).unwrap();
-    let decline = tick_domain(&prepared, &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
-    assert_eq!(decline, Decline::Unsupported(NOT_PORTED_SURFACE_LIFT.into()));
+fn a_domain_off_the_exact_plane_answers_by_its_lift_or_declines_by_name() {
+    // TICK_SURFACE_ANSWER_V1: a near-planar frame is admitted (no width-distortion record to judge) and lifted onto its source triangles
+    let surfaced = |surface: Option<SurfaceLift>| {
+        let mut value = domain();
+        value.program.geometry = None;
+        value.program.operand = TopologyOperand::Sources;
+        value.frame.lattice_scale = None;
+        let facts = value.materialize.as_mut().unwrap();
+        facts.stations.table.scale = 1;
+        facts.admission.certificate = "NearPlanarProjectionCertificateV1".into();
+        facts.admission.planarity = Some("NEAR_PLANAR".into());
+        facts.admission.width = Some(Width {
+            law: "INTRINSIC_WIDTH_RELATIVE_V1".into(),
+            budget: rat(1, 20),
+            min_cos_squared: rat(1, 1),
+            measured: 3,
+            worst: Some(("tri".into(), "face".into())),
+            degenerate: 0,
+            first_degenerate: None,
+            folded: 0,
+            first_folded: None,
+        });
+        facts.surface = surface;
+        PreparedDomain::checked(value).unwrap()
+    };
+    let off = TickPolicy { certificate: CertificateOrder::OFF, ..policy() };
+    let at = |offset: &str| TickPolicy { decal_offset: offset.into(), ..off.clone() };
+    let declined = |prepared: &PreparedDomain, policy: &TickPolicy| tick_domain(prepared, &mut DomainMemo::new(), "0.25", policy).unwrap_err().reason();
+    // a lift the wire does not carry is named
+    assert_eq!(declined(&surfaced(None), &off), format!("UNSUPPORTED:{NOT_PORTED_SURFACE_LIFT}: the wire has no surface row"));
+    let unavailable = surfaced(Some(SurfaceLift::Unavailable("ValueError: no".into())));
+    assert_eq!(declined(&unavailable, &off), format!("UNSUPPORTED:{NOT_PORTED_SURFACE_LIFT}: ValueError: no"));
+    // the lift's refusal is the domain's answer only where the reference reaches `_lift_of`: after the exact mesh, whose own decline comes
+    // first (this fixture's frames do not resolve; the corpora's gate answers the refusal itself)
+    let refused = |outcome: &str| surfaced(Some(SurfaceLift::Refused { outcome: outcome.into(), detail: "why".into() }));
+    let mesh_first = declined(&refused("SURFACE_LIFT_CHART_SNAP_FLIPPED_TRIANGLE"), &at("0.005"));
+    assert!(mesh_first.starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"), "{mesh_first}");
+    // the opposition's refusal at the reference offset is judged again below it: not on the wire, named
+    let opposed = refused(SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE);
+    assert!(declined(&opposed, &at("0.005")).starts_with(&format!("UNSUPPORTED:{NOT_PORTED_SURFACE_LIFT_OFFSET}:")));
+    assert!(declined(&opposed, &at("0.02")).starts_with("UNSUPPORTED:NOT_PORTED:FRAMES"));
+    // under the certificate's order a surface domain is the reference's
+    assert_eq!(declined(&opposed, &TickPolicy { certificate: CertificateOrder::DEFAULT, ..off.clone() }), format!("UNSUPPORTED:{NOT_PORTED_CERTIFICATE_SURFACE}"));
 }
 
 fn exhaustible(cap: u64) -> PreparedDomain {

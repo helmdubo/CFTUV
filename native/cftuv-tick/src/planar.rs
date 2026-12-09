@@ -16,20 +16,23 @@ use cftuv_canon::CanonMemory;
 use cftuv_core::codec::Value;
 use cftuv_core::exact::ExactCtx;
 use cftuv_core::num::IBig;
+use cftuv_core::coverage::Point;
 use cftuv_core::products::ProductMemo;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SignCounts;
+use cftuv_mesh::tally::Tally;
 use cftuv_prepared::{Law, MaterializeFacts, PreparedDomainV1};
 
 use crate::assemble::Positions;
 use crate::buffers::{AlphaInterval, DomainTickBuffers};
 use crate::coverage::DomainCoverage;
-use crate::diagnostics::planar_diagnostics;
+use crate::diagnostics::{planar_diagnostics, Diagnostics};
 use crate::frames::{assemble_frames, edge_faces, STATION_MODEL_FAN};
 use crate::hot::{silhouette_input, SilhouetteRows};
 use crate::keys::Key;
 use crate::materialized::{answer, shape_counts, Domain, Materialized};
 use crate::prefix::{planar_prefix, Prefix};
+use crate::settle::planar_polygon_counters;
 use crate::shaped::{tail, ResidentEdge, TailBudget, TailInput};
 use crate::source::{at_host_positions, Sourced};
 use crate::straight_uv::{scale_of, Frame as FaceRows, Knobs, RunRow};
@@ -201,44 +204,161 @@ pub fn planar_answer(
     chord: &Chord<'_>,
     certify: Option<&Certify<'_>>,
 ) -> Result<DomainTickBuffers, Decline> {
-    let chart_cw = wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH";
-    let patch_id = host_patch_id(&wire.identity.owner_patch_id)?;
-    // the wire writes `domain._source_normal` (zeros without a face); the answer's field is the product's (`None` then): zeros are declined
+    let chart_cw = chart_cw(wire);
+    check_source_normal(wire)?;
+    let mut exact = Exact::default();
+
+    // the prefix and the source lift on the tick's budget
+    let (prefix, positions, sourced) = {
+        let mut ctx = exact.ctx(&mut budget);
+        let (prefix, positions) = planar_prefix(&mut ctx, wire, facts, coverage, chart_cw, true)?;
+        let sourced = at_host_positions(&mut ctx, &prefix, positions.clone(), &host_positions(wire), facts.grid.window_step.clone(), chart_cw)?;
+        (prefix, positions, sourced)
+    };
+    let diagnostics = planar_diagnostics(&prefix.chords, &sourced, &facts.stations.table, &wire.regions);
+    let stage = Stage {
+        prefix: &prefix,
+        sourced: &sourced,
+        lattice: &positions,
+        points: prefix.mesh.keys.iter().enumerate().map(|(at, key)| (at as Key, prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone())).collect(),
+        facts: prefix.mesh.facts.iter().map(|((region, key), point)| ((*region, *key as Key), (**point).clone())).collect(),
+        cycles: prefix.mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| *key as Key).collect()).collect(),
+        vertex_cycles: None,
+        // `_lift_counters`: the plane has none, no cut
+        lift_counters: sourced.counters(),
+        tally: &prefix.mesh.tally,
+        diagnostics,
+        normals: None,
+        clip_memo: "",
+    };
+    finish(wire, facts, coverage, (budget, exact), interval, run, chord, certify, stage)
+}
+
+/// `chart_orientation is COORDINATE_CW_MATCHES_OWNER_PATCH`: the chart's orientation reverses the rings.
+pub(crate) fn chart_cw(wire: &PreparedDomainV1) -> bool {
+    wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH"
+}
+
+/// The wire writes `domain._source_normal` (zeros without a face); the answer's field is the product's (`None` then): zeros are declined.
+pub(crate) fn check_source_normal(wire: &PreparedDomainV1) -> Result<(), Decline> {
     #[allow(clippy::float_cmp)]
     if wire.frame.source_normal.is_none_or(|normal| normal.iter().all(|axis| *axis == 0.0)) {
         return declined("the owner patch has no source normal on the wire (the answer names None, the audit zeros)");
     }
+    Ok(())
+}
+
+/// `host_positions_of(snapshot)`: the host position of every source vertex by id (`None`: the host has none).
+pub(crate) fn host_positions(wire: &PreparedDomainV1) -> HashMap<&str, Option<[f64; 3]>> {
+    wire.snapshot.vertices.iter().map(|(id, position)| (id.as_str(), *position)).collect()
+}
+
+/// The exact state of one materialization: a cold canonicalization memory (the reference resets it before the materialization), its sign
+/// counts and products.
+#[derive(Default)]
+pub(crate) struct Exact {
+    memory: CanonMemory,
+    counts: SignCounts,
+    products: ProductMemo,
+}
+
+impl Exact {
+    /// The exact context on `budget`.
+    pub(crate) fn ctx<'c>(&'c mut self, budget: &'c mut WorkBudget) -> ExactCtx<'c> {
+        ExactCtx { memory: &mut self.memory, budget, counts: &mut self.counts, products: &mut self.products }
+    }
+}
+
+/// The offset normals of a developable lift by the bits of their position (`_normal_by_position`: a dict keyed by the float triple, where
+/// `-0.0` is `0.0` and the last write wins).
+#[derive(Default)]
+pub(crate) struct NormalTable {
+    by_position: HashMap<[u64; 3], [f64; 3]>,
+}
+
+impl NormalTable {
+    fn bits(position: &[f64; 3]) -> [u64; 3] {
+        // `0.0 + value` is `+0.0` for both zeros and the value itself otherwise (the dict's equality: `-0.0 == 0.0`, one hash)
+        position.map(|axis| (axis + 0.0).to_bits())
+    }
+
+    /// `_normal_by_position[position] = normal`.
+    pub(crate) fn put(&mut self, position: &[f64; 3], normal: [f64; 3]) {
+        self.by_position.insert(Self::bits(position), normal);
+    }
+
+    /// `rebind_position(old, new)`: the normal of `old`, if any, is the normal of `new` too.
+    pub(crate) fn rebind(&mut self, old: &[f64; 3], new: &[f64; 3]) {
+        if let Some(normal) = self.by_position.get(&Self::bits(old)).copied() {
+            self.put(new, normal);
+        }
+    }
+
+    /// `has_offset_normals`.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_position.is_empty()
+    }
+
+    fn get(&self, position: &[f64; 3]) -> Option<[f64; 3]> {
+        self.by_position.get(&Self::bits(position)).copied()
+    }
+}
+
+/// What a built domain hands the fused tail and the answer (the lift's own parts: the exact plane's or the clipped surface's).
+pub(crate) struct Stage<'p> {
+    pub prefix: &'p Prefix,
+    pub sourced: &'p Sourced,
+    /// `lattice = dict(positions)`: the lift's positions before the law, by key.
+    pub lattice: &'p [[f64; 3]],
+    /// `points`: the chart point of every key.
+    pub points: Vec<(Key, Point)>,
+    /// `facts` in the order of their dict.
+    pub facts: Vec<((u32, Key), Point)>,
+    /// The contour keys of every merged face (the cut's, under a cut) and the cut's vertex lists.
+    pub cycles: Vec<Vec<Key>>,
+    pub vertex_cycles: Option<Vec<Vec<Key>>>,
+    /// `_lift_counters` before the rung tally: the plane's, the source lift's and the faces', the cut's.
+    pub lift_counters: Vec<(String, i64)>,
+    /// The mesh's tally (with the cut's chord stations): the rung counters and the numbers of the topology law.
+    pub tally: &'p Tally,
+    pub diagnostics: Diagnostics,
+    /// The offset normals of a developable lift (`built.lift.offset_normals`); `None`: a lift without them.
+    pub normals: Option<&'p NormalTable>,
+    /// `cut.memo`: the clip memo's label (empty without a cut).
+    pub clip_memo: &'static str,
+}
+
+/// The fused tail on the pass's input as `_silhouette_input` makes it, `_counters(built, budget)`, the lines of the build, the certificate and
+/// the answer of a built domain.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish(
+    wire: &PreparedDomainV1,
+    facts: &MaterializeFacts,
+    coverage: &DomainCoverage,
+    (mut budget, mut exact): (WorkBudget, Exact),
+    interval: AlphaInterval,
+    run: &Run<'_>,
+    chord: &Chord<'_>,
+    certify: Option<&Certify<'_>>,
+    stage: Stage<'_>,
+) -> Result<DomainTickBuffers, Decline> {
+    let chart_cw = chart_cw(wire);
+    let patch_id = host_patch_id(&wire.identity.owner_patch_id)?;
     let slide = uv_slide(wire)?;
     let table = &facts.stations.table;
-    let mut memory = CanonMemory::new();
-    let mut counts = SignCounts::default();
-    let mut products = ProductMemo::default();
-
-    // the prefix and the source lift on the tick's budget
-    let (prefix, sourced) = {
-        let mut ctx = ExactCtx { memory: &mut memory, budget: &mut budget, counts: &mut counts, products: &mut products };
-        let prefix = planar_prefix(&mut ctx, wire, facts, coverage, chart_cw, true)?;
-        let hosts: HashMap<&str, Option<[f64; 3]>> = wire.snapshot.vertices.iter().map(|(id, position)| (id.as_str(), *position)).collect();
-        let sourced = at_host_positions(&mut ctx, &prefix, &hosts, facts.grid.window_step.clone(), chart_cw)?;
-        (prefix, sourced)
-    };
-    let diagnostics = planar_diagnostics(&prefix.chords, &sourced, table, &wire.regions);
-
-    // the fused tail on the pass's input as `_silhouette_input` makes it
-    let Sourced { keys, positions: lifted, polygons, .. } = &sourced;
+    let Stage { prefix, sourced, lattice, points, facts: fact_rows, cycles, vertex_cycles, lift_counters, tally, diagnostics, normals, clip_memo } = stage;
+    let Sourced { keys, positions: lifted, polygons, .. } = sourced;
     let free_names: BTreeSet<&str> = chord.free.iter().map(String::as_str).collect();
     let free: Vec<Key> = free_names.iter().filter_map(|vertex| keys.find(&format!("src:{vertex}"))).collect();
-    let points = prefix.mesh.keys.iter().enumerate().map(|(at, key)| (at as Key, prefix.faces[key.first.0 as usize].points[key.first.1 as usize].clone())).collect();
-    let fact_rows: crate::hot::FactTable = prefix.mesh.facts.iter().map(|((region, key), point)| ((*region, *key as Key), (**point).clone())).collect();
-    let fact_order: Vec<(u32, Key)> = prefix.mesh.facts.iter().map(|((region, key), _)| (*region, *key as Key)).collect();
+    let fact_order: Vec<(u32, Key)> = fact_rows.iter().map(|(slot, _)| *slot).collect();
     let rows = SilhouetteRows {
         polygons: polygons.clone(),
-        cycles: prefix.mesh.cycles.iter().map(|cycle| cycle.iter().map(|(key, _)| *key as Key).collect()).collect(),
+        cycles,
         regions: prefix.faces.iter().map(|face| face.region).collect(),
-        cut_pairs: cut_pairs(&prefix),
+        cut_pairs: cut_pairs(prefix),
         positions: lifted.iter().enumerate().map(|(at, position)| (at as Key, *position)).collect(),
         points,
-        facts: fact_rows,
+        facts: fact_rows.into_iter().collect(),
         uv_facts: None,
         freeze_geometry: false,
         free,
@@ -250,16 +370,16 @@ pub fn planar_answer(
     let source = silhouette_input(keys, CUT_RIGHT_COPY_MARK, rows)?;
     let edges = edge_faces(wire.snapshot.faces.iter().map(|(face, _)| face));
     let frames = assemble_frames(&prefix.frames, &prefix.layout, table, &edges);
-    let (regions, fans, numbers, runs) = face_rows(&prefix, facts);
+    let (regions, fans, numbers, runs) = face_rows(prefix, facts);
     let canonical: Vec<Vec<Vec<Key>>> = prefix.canonical.iter().map(|face| face.iter().map(|triangle| triangle.iter().map(|key| *key as Key).collect()).collect()).collect();
     let scale_int = IBig::from(table.scale);
     let scale = scale_of(&scale_int)?;
-    let lattice: Vec<Option<[f64; 3]>> = prefix.positions.iter().map(|position| Some(*position)).collect();
+    let lattice: Vec<Option<[f64; 3]>> = lattice.iter().map(|position| Some(*position)).collect();
     let edge = ResidentEdge { positions: &lattice, runs: &runs, capture_forms: certify.is_some() };
     let input = TailInput {
         source,
         frames,
-        vertex_cycles: None,
+        vertex_cycles,
         fact_order,
         faces: FaceRows { regions: &regions, fans: &fans, runs: &numbers },
         canonical: &canonical,
@@ -273,8 +393,7 @@ pub fn planar_answer(
     let shaped = {
         // the passes run on budgets of their own made from the tick's (`TailBudget`), settled into it in the order of the staged path
         let mut inner = WorkBudget::unlimited();
-        let mut ctx = ExactCtx { memory: &mut memory, budget: &mut inner, counts: &mut counts, products: &mut products };
-        tail(&mut ctx, keys, &edge, &mut Lifted { positions: lifted }, input, (given.cap, given.given))?
+        tail(&mut exact.ctx(&mut inner), keys, &edge, &mut Lifted { positions: lifted }, input, (given.cap, given.given))?
     };
     given.settle(&mut budget, shaped.kinds, shaped.articles);
     let Some(mesh) = shaped.mesh.as_ref() else {
@@ -298,10 +417,10 @@ pub fn planar_answer(
     counters.push(("MATERIALIZE_VERTEX_SOURCE_NAMES_DROPPED".to_owned(), prefix.mesh.notes.len() as i64));
     counters.extend(SHAPE_COUNTER_NAMES.iter().zip(shape).map(|(name, value)| ((*name).to_owned(), value)));
     counters.extend(table.counters.iter().map(|(name, value)| (name.to_string(), *value)));
-    // `built.lift_counters`: the chord stations, then `_lift_counters` (the plane has none, no cut)
+    // `built.lift_counters`: the chord stations, then `_lift_counters`
     counters.extend(prefix.chords.counters());
-    counters.extend(sourced.counters());
-    counters.extend(RUNG_COUNTERS.iter().map(|name| ((*name).to_owned(), prefix.mesh.tally.get(name) as i64)));
+    counters.extend(lift_counters);
+    counters.extend(RUNG_COUNTERS.iter().map(|name| ((*name).to_owned(), tally.get(name) as i64)));
     counters.extend(shaped.counters.iter().map(|(name, value)| ((*name).to_owned(), *value as i64)));
     let uv = &shaped.uv_counters;
     counters.extend(uv.unfold.iter().map(|(name, value)| ((*name).to_owned(), *value)));
@@ -313,7 +432,8 @@ pub fn planar_answer(
     counters.extend(UV_COUNTER_NAMES[2..].iter().zip(uv.measures).map(|(name, value)| ((*name).to_owned(), value)));
     // `_chord_counters` closes `_lift_counters` (after the silhouette's and the UV's), before the topology counters
     counters.extend(chord.counters.iter().cloned());
-    counters.extend(prefix.settle_counters.iter().cloned());
+    // `settle_topology` reads the tally after the cut (its chord stations add only rung counters)
+    counters.extend(planar_polygon_counters(tally));
     let articles = budget.articles();
     counters.extend(BUDGET_COUNTERS[..6].iter().zip(articles).map(|(name, value)| ((*name).to_owned(), value as i64)));
     counters.push((BUDGET_COUNTERS[6].to_owned(), budget.spent() as i64));
@@ -340,6 +460,22 @@ pub fn planar_answer(
         uv_policy_id: run.uv_policy_id,
         copy_mark: CUT_RIGHT_COPY_MARK,
     };
+    // `built.lift.offset_normals(_offset_vertices(batch))` when the lift has any: every vertex of the batch by its position
+    let offset_normals = match normals.filter(|table| !table.is_empty()) {
+        None => Vec::new(),
+        Some(table) => {
+            let mut found = Vec::with_capacity(shaped.rows.vertices.len());
+            for vertex in &shaped.rows.vertices {
+                let name = shaped.rows.text(vertex.key)?;
+                let normal = vertex.xyz.as_ref().and_then(|position| table.get(position));
+                let Some(normal) = normal else {
+                    return declined(format!("the vertex {name:.80} has no offset normal at its position (the reference raises KeyError)"));
+                };
+                found.push((name.to_owned(), normal));
+            }
+            found
+        }
+    };
     // `certificate_of(parametric_inputs, batch, interval, parametric, False, prepared, coverage)` (`developable`: a plane has no offset normals)
     let certificate = match certify {
         None => None,
@@ -360,20 +496,20 @@ pub fn planar_answer(
                 forms,
                 slope_memo: certify.slope_memo,
             };
-            Some(crate::certificate::certificate_of(&prefix, &shaped.rows, &inputs)?)
+            Some(crate::certificate::certificate_of(prefix, &shaped.rows, &inputs)?)
         }
     };
     let done = Materialized {
         rows: &shaped.rows,
         mesh,
-        offset_normals: Vec::new(),
+        offset_normals,
         counters,
         lines,
         diagnostic_ids: diagnostics.ids,
         interval: Some(interval),
         certificate,
         step_path: String::new(),
-        clip_memo: String::new(),
+        clip_memo: clip_memo.to_owned(),
     };
     answer(&domain, done)
 }

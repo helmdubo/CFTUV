@@ -30,6 +30,7 @@ pub mod settle;
 pub mod shaped;
 pub mod source;
 pub mod straight_uv;
+pub mod surface;
 pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};

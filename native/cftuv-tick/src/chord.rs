@@ -62,12 +62,14 @@ pub fn chord_counters(chord: &Rat, plans: usize) -> Result<Vec<(String, i64)>, D
     Ok(vec![(CHORD_BUDGET_NM.to_owned(), nanometres), (STATION_PLANS_AT_REQUEST_BUDGET.to_owned(), plans)])
 }
 
-/// The chain station plans of the domain under a request chord, as the materialization reads them: the `FREE` vertex ids (sorted) and the
-/// number of plans.
+/// The chain station plans of the domain under a request chord, as the materialization reads them: the `FREE` vertex ids (sorted), the
+/// number of plans and the inert face pairs of the clip by faces (`inert_face_pairs`, each pair sorted, the pairs sorted, as the wire carries
+/// the reference chord's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChordPlans {
     pub free: Vec<String>,
     pub plans: usize,
+    pub inert: Vec<(String, String)>,
 }
 
 fn declined<T>(why: impl std::fmt::Display) -> Result<T, Decline> {
@@ -214,6 +216,7 @@ pub fn station_plans_at(wire: &PreparedDomainV1, law: &StationLaw, chord: &Rat) 
         Err(decline) => return declined(decline.0),
     };
     let mut free = BTreeSet::new();
+    let mut inert = BTreeSet::new();
     for plan in &answer.plans {
         let chain = &input.chains[plan.chain];
         for station in &plan.stations {
@@ -222,8 +225,18 @@ pub fn station_plans_at(wire: &PreparedDomainV1, law: &StationLaw, chord: &Rat) 
                     return Err(Decline::Internal("a station past the end of its chain".to_owned()));
                 };
                 free.insert(vertices.values[*vertex as usize].to_owned());
+                // `inert_face_pairs(plans)`: the pairs of face names of the FREE stations (a pair of one name is no pair the clip reads)
+                for (first, second) in &station.pairs {
+                    let name = |index: usize| answer.face_ids.get(index).and_then(|id| faces.values.get(*id as usize)).copied();
+                    let (Some(first), Some(second)) = (name(*first), name(*second)) else {
+                        return Err(Decline::Internal("an inert pair names a face the plans do not hold".to_owned()));
+                    };
+                    if first != second {
+                        inert.insert((first.min(second).to_owned(), first.max(second).to_owned()));
+                    }
+                }
             }
         }
     }
-    Ok(ChordPlans { free: free.into_iter().collect(), plans: answer.plans.len() })
+    Ok(ChordPlans { free: free.into_iter().collect(), plans: answer.plans.len(), inert: inert.into_iter().collect() })
 }

@@ -559,9 +559,28 @@ fn read_station_law(pool: &Pool, obj: &Obj<'_>) -> PyResult<wire::StationLaw> {
     })
 }
 
-/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 5, SURFACE_LIFT_ON_WIRE_V1): `None`, `("LIFT", scale, triangles, degenerate, snapped,
-/// residual, collapsed, opposition)` with a triangle `(name, chart, corners, normals | None, face)` and an opposition `(triangle, vertex, cosine,
-/// depth, offset)`, `("REFUSED", outcome, detail)` or `("UNAVAILABLE", name)`.
+/// `surface_notes_row` (SURFACE_NOTES_ON_WIRE_V1): `(outcome, text without the lift's note, ((outcome, token, text), ...))`.
+fn surface_notes(obj: &Obj<'_>) -> PyResult<wire::SurfaceNotes> {
+    let [outcome, head, after] = fields(obj, "surface notes")?;
+    let after = items(&after)?
+        .iter()
+        .map(|line| {
+            let [outcome, token, body] = fields(line, "surface note")?;
+            Ok([text(&outcome)?, text(&token)?, text(&body)?])
+        })
+        .collect::<PyResult<_>>()?;
+    Ok(wire::SurfaceNotes { head: [text(&outcome)?, text(&head)?], after })
+}
+
+/// The row of `surface_notes` back.
+fn notes_row<'py>(py: Python<'py>, notes: &wire::SurfaceNotes) -> PyResult<Obj<'py>> {
+    let after = notes.after.iter().map(|line| tuple(py, line.iter().map(|item| string(py, item)).collect::<Vec<_>>())).collect::<PyResult<Vec<_>>>()?;
+    tuple(py, [string(py, &notes.head[0]), string(py, &notes.head[1]), tuple(py, after)?])
+}
+
+/// `envelope_prepared_wire.surface_row` (MATERIALIZE schema 6, SURFACE_LIFT_ON_WIRE_V1, SURFACE_NOTES_ON_WIRE_V1): `None`, `("LIFT", scale,
+/// triangles, degenerate, snapped, residual, collapsed, opposition, notes)` with a triangle `(name, chart, corners, normals | None, face)`, an
+/// opposition `(triangle, vertex, cosine, depth, offset)` and the notes of `surface_notes`, `("REFUSED", outcome, detail)` or `("UNAVAILABLE", name)`.
 fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift>> {
     if obj.is_none() {
         return Ok(None);
@@ -569,7 +588,7 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
     let row = items(obj)?;
     let kind = text(row.first().ok_or_else(|| refused("surface: an empty row"))?)?;
     Ok(Some(match (kind.as_str(), row.len()) {
-        ("LIFT", 8) => {
+        ("LIFT", 9) => {
             let triangles = items(&row[2])?
                 .iter()
                 .map(|triangle| {
@@ -614,6 +633,7 @@ fn read_surface(pool: &Pool, obj: &Obj<'_>) -> PyResult<Option<wire::SurfaceLift
                 residual: pyobj::rat_from_number(pool, &row[5])?,
                 collapsed: row[6].extract()?,
                 opposition,
+                notes: surface_notes(&row[8])?,
             })
         }
         ("REFUSED", 3) => wire::SurfaceLift::Refused { outcome: text(&row[1])?, detail: text(&row[2])? },
@@ -1174,6 +1194,7 @@ fn surface_row<'py>(py: Python<'py>, pool: &Pool, surface: Option<&wire::Surface
                 fraction(py, pool, &facts.residual)?,
                 uint(py, facts.collapsed),
                 tuple(py, opposition)?,
+                notes_row(py, &facts.notes)?,
             ];
             tuple(py, parts)
         }

@@ -80,7 +80,8 @@ fn direct(chord: &Rat) -> ChordPlans {
         .collect();
     free.sort();
     free.dedup();
-    ChordPlans { free, plans: answer.plans.len() }
+    // one source face: no inert pair of faces
+    ChordPlans { free, plans: answer.plans.len(), inert: Vec::new() }
 }
 
 #[test]

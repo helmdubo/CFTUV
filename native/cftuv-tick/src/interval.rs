@@ -1,11 +1,13 @@
-//! `interval.alpha_interval(prepared, alpha)` of a domain without a cut (TICK_PLANAR_ANSWER_V1): the alpha event table of the preparation (only the
-//! arrivals of the front at the vertices of the skeleton faces: no lift triangles, so no clip events), computed ONCE per domain on the core of
+//! `interval.alpha_interval(prepared, alpha, triangles)` (TICK_PLANAR_ANSWER_V1): the alpha event table of the preparation (the arrivals of the
+//! front at the vertices of the skeleton faces; for a domain clipped onto its source triangles also the clip events of the lift triangles'
+//! charts, TICK_SURFACE_ANSWER_V1), computed ONCE per domain on the core of
 //! EVENT_TABLE_NATIVE_V1 (`cftuv_core::event_table::build_table`, float for float with `_build_table`) from the partitions the coverage already
 //! holds in the native form, and the two searches of `_interval_between` at the width. A table the reference refuses is the interval
 //! `NOT_CERTIFIED` with the reference's reason; a table the port declines is a decline of the tick by name.
 
-use cftuv_core::event_table::{build_table, EventTable, Refusal};
+use cftuv_core::event_table::{build_table, Chart, EventTable, Refusal};
 use cftuv_core::num::IBig;
+use cftuv_core::products::ProductMemo;
 use cftuv_core::pyfloat::rat_to_f64;
 use cftuv_core::rat::Rat;
 
@@ -32,12 +34,13 @@ pub fn reason_of(refusal: Refusal) -> &'static str {
     }
 }
 
-/// `event_table(prepared, (), lift_key)`: `Ok(table or the reference's refusal)`, or the text of the port's decline.
+/// `event_table(prepared, triangles, lift_key)`: `Ok(table or the reference's refusal)`, or the text of the port's decline.
 pub type Events = Result<Result<EventTable, Refusal>, String>;
 
-/// `_build_table(prepared, (), scale)`: a region without an EXACT partition refuses the table (`REASON_PARTITION`), as the reference checks it
-/// before any face.
-pub fn event_table(prepared: &PreparedDomain, coverage: &mut CoverageMemo, scale: &IBig) -> Events {
+/// `_build_table(prepared, triangles, scale)`: a region without an EXACT partition refuses the table (`REASON_PARTITION`), as the reference
+/// checks it before any face. `charts` are the charts of the lift triangles of a domain clipped onto its source triangles (`plane.triangles`,
+/// TICK_SURFACE_ANSWER_V1: their edges and corners add the clip events); `None` without them.
+pub fn event_table(prepared: &PreparedDomain, coverage: &mut CoverageMemo, scale: &IBig, charts: Option<&[Chart]>) -> Events {
     let wire = prepared.wire();
     if wire.regions.iter().any(|region| region.partition.as_ref().is_none_or(|partition| partition.outcome != "EXACT")) {
         return Ok(Err(Refusal::Partition));
@@ -50,8 +53,14 @@ pub fn event_table(prepared: &PreparedDomain, coverage: &mut CoverageMemo, scale
         };
         faces.extend(partition.faces().iter());
     }
-    // without lift triangles the table never reads the sign of a face's area (`area_sign` is read for a clipped face only)
-    build_table(&faces, None, scale, &mut |_| Err("the area sign of a face without lift triangles".to_owned()))
+    // `face.doubled_area.certified_sign(64)`, read for a clipped face only (never without lift triangles): the doubled shoelace of the face's
+    // own contour, which is how the skeleton writes `doubled_area`; a sign the filter does not certify is the reference's `None` too
+    let mut products = ProductMemo::default();
+    let mut area_sign = |index: usize| -> Result<Option<i8>, String> {
+        let face = faces.get(index).ok_or_else(|| format!("the area sign of the face {index} beyond the {} faces", faces.len()))?;
+        Ok(face.original_area(&mut products).certified_sign(64))
+    };
+    build_table(&faces, charts.filter(|charts| !charts.is_empty()), scale, &mut area_sign)
 }
 
 /// `alpha_interval(prepared, alpha)` on the table: `float(alpha)`, then the reference's refusal or `_interval_between(lo, running_hi, exact,

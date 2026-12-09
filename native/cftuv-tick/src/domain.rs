@@ -14,8 +14,10 @@
 //! declined by name, [`STATIONS_PRICE_UNPAID`], as the reference would recompute the table then); the materialization of a PLANAR_EXACT domain
 //! at the request's chord and its alpha interval (`planar`, `interval`, TICK_PLANAR_ANSWER_V1; a chord that is not the reference's reads the
 //! chain station plans under it, `chord`, TICK_CHORD_OFFSET_V1), with its drag certificate and the step memo that gives it its templates
-//! (`certificate`, TICK_CERTIFICATE_FLAT_V1). Not ported yet: the surface lift and the verification of a step hit; a tick that reaches them
-//! declines by name ([`NOT_PORTED_SURFACE_LIFT`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
+//! (`certificate`, TICK_CERTIFICATE_FLAT_V1); the materialization of a domain lifted onto its source triangles from the lift on the wire
+//! (`surface`, TICK_SURFACE_ANSWER_V1) without a certificate. Not ported yet: the drag certificate of such a domain, its lift where a request
+//! offset below the reference decides it, and the verification of a step hit; a tick that reaches them declines by name
+//! ([`NOT_PORTED_CERTIFICATE_SURFACE`], [`NOT_PORTED_SURFACE_LIFT_OFFSET`], [`NOT_PORTED_CERTIFICATE`]), as do plans the tick does not compute at a request chord
 //! (`chord::CHORD_PLANS_DECLINED`): the whole domain stays on the Python reference. A wire without the MATERIALIZE section of this schema (an
 //! older writer) is declined when it is opened (`INPUT:PREPARED_WIRE_SCHEMA`).
 //!
@@ -27,7 +29,7 @@ use std::sync::Arc;
 
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
-use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw};
+use cftuv_prepared::{decode, MaterializeFacts, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts, SurfaceLift};
 
 use crate::admit::{admit, Verdict, PRODUCT_LIFT_LAW};
 use crate::buffers::DomainTickBuffers;
@@ -94,8 +96,17 @@ pub fn certificate_ordered_by(value: Option<&str>) -> bool {
     let lowered = value.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)).to_lowercase();
     !CERTIFICATE_OFF.contains(&lowered.as_str())
 }
-/// MATERIALIZE_SUB_SLICES_V1: an admitted domain whose lift law is not the exact plane (the surface lift is not on the wire yet).
+/// MATERIALIZE_SUB_SLICES_V1: an admitted domain lifted onto its source triangles whose lift the wire does not carry (no surface row, or the
+/// writer's named reason it has none).
 pub const NOT_PORTED_SURFACE_LIFT: &str = "NOT_PORTED:SURFACE_LIFT";
+/// TICK_SURFACE_ANSWER_V1: the lift of a domain at a request offset below the reference where the offset decides (a tolerated opposition of the
+/// offset normals, or their refusal, judged at the request's offset): the wire carries the lift at the reference offset only.
+pub const NOT_PORTED_SURFACE_LIFT_OFFSET: &str = "NOT_PORTED:SURFACE_LIFT_OFFSET";
+/// TICK_SURFACE_ANSWER_V1: the drag certificate of a domain lifted onto its source triangles (the cuts and side cuts of a curved domain) is not
+/// ported; under the certificate's order such a domain is the reference's.
+pub const NOT_PORTED_CERTIFICATE_SURFACE: &str = "NOT_PORTED:CERTIFICATE_SURFACE";
+/// `offset_normal.OPPOSES`: the refusal of a lift whose offset normal opposes a source triangle deeper than the tolerance at the judged offset.
+pub const SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE: &str = "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE";
 /// The `PlanarityKind` the tick materializes first.
 pub const PLANAR_EXACT: &str = "PLANAR_EXACT";
 /// `DEFAULT_DECAL_OFFSET` (metres): its chord budget is the reference's `CLIP_DIAGONAL_CHORD_BUDGET`.
@@ -372,12 +383,14 @@ pub const MEMO_ENTRY_LIMIT: usize = 12;
 
 /// An entry of the reference's memo (`MaterializeMemoV1.entries`) that a tick of a planar domain writes: the station table (`("stations",)`,
 /// `memo.priced`), the alpha event table (`("alpha_events", lift, scale, triangles)`, `memo.remembered`) and the step entries of a pair of laws
-/// (`("step", lift, topology)` and its `"attempts"`, `memo.put`). The replaceable slots (`memo.slots`: the plans and the lift of a request
-/// chord) are not entries and are not counted.
+/// (`("step", lift, topology)` and its `"attempts"`, `memo.put`), and the lift of a domain lifted onto its source triangles at the reference
+/// offset (`("surface_lift", scale)`, `memo.remembered`, TICK_SURFACE_ANSWER_V1). The replaceable slots (`memo.slots`: the plans and the lift of
+/// a request chord) are not entries and are not counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoEntry {
     Stations,
     Events,
+    SurfaceLift,
     Step(String, String, StepPut),
 }
 
@@ -483,7 +496,12 @@ impl DomainMemo {
     fn events(&mut self, prepared: &PreparedDomain) -> Result<&crate::interval::Events, Decline> {
         if self.events.is_none() {
             let scale = prepared.wire.frame.lattice_scale.as_ref().map_or_else(|| cftuv_core::num::IBig::from(1u8), |scale| scale.numerator().clone());
-            self.events = Some(crate::interval::event_table(prepared, &mut self.coverage, &scale));
+            // a domain clipped onto its source triangles (`alpha_interval(prepared, alpha, plane.triangles, ...)`): the charts of the wire's lift
+            let charts: Option<Vec<cftuv_core::event_table::Chart>> = match prepared.materialize()?.surface.as_ref() {
+                Some(cftuv_prepared::SurfaceLift::Lift(lift)) => Some(lift.triangles.iter().map(|triangle| triangle.chart.to_vec()).collect()),
+                _ => None,
+            };
+            self.events = Some(crate::interval::event_table(prepared, &mut self.coverage, &scale, charts.as_deref()));
         }
         // `memo.remembered`: a hit leaves the entry where it is, a miss (the first read, or one after an eviction) stores it as the newest
         self.store_entry(MemoEntry::Events);
@@ -689,30 +707,56 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
     }
     // MEMO_ENTRY_LIMIT_MIRRORED_V1: `memo.priced(("stations",), ...)` - a hit stays where it is, a miss (after an eviction) is the newest entry
     memo.store_entry(MemoEntry::Stations);
-    // MATERIALIZE_SUB_SLICES_V1: the exact plane at the reference chord first; a domain lifted onto the source surface and a request chord
-    // of another offset stay on the reference, each by its own name
-    if admitted.planarity != PLANAR_EXACT {
-        return Err(Decline::Unsupported(NOT_PORTED_SURFACE_LIFT.to_owned()));
+    // TICK_SURFACE_ANSWER_V1: a domain lifted onto its source triangles has the lift the wire carries (at the reference offset); its drag
+    // certificate is not ported, so under the certificate's order it is the reference's, by name
+    let surface = if admitted.planarity == PLANAR_EXACT { None } else { Some(surface_lift(facts, offset.as_ref())?) };
+    if surface.is_some() && order.certifies() {
+        return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE_SURFACE.to_owned()));
     }
     // TICK_CERTIFICATE_FLAT_V1: the certificate of a flat domain is ported; the verification of a hit against the full path is not (declined
     // before any work)
     if order.certifies() && order.verify {
         return Err(Decline::Unsupported(NOT_PORTED_CERTIFICATE.to_owned()));
     }
-    // TICK_CHORD_OFFSET_V1: the request's chord (`chord_budget(offset)`); off the reference chord the plans under it, once per chord
+    // TICK_CHORD_OFFSET_V1: the request's chord (`chord_budget(offset)`); off the reference chord the plans under it, once per chord, with the
+    // inert face pairs of those plans (`_inert_pairs`, read by the clip of a surface domain)
     let held: Arc<ChordPlans>;
-    let chord = match offset.as_ref().filter(|offset| !is_reference_offset(offset)) {
+    let (chord, inert) = match offset.as_ref().filter(|offset| !is_reference_offset(offset)) {
         None => {
             let (numerator, denominator) = crate::planar::CHORD_BUDGET;
             let budget = Rat::reduced(numerator.into(), denominator.into());
-            crate::planar::Chord { budget, free: &prepared.wire.plan.free_vertices, counters: Vec::new() }
+            (crate::planar::Chord { budget, free: &prepared.wire.plan.free_vertices, counters: Vec::new() }, prepared.wire.plan.inert_face_pairs.as_slice())
         }
         Some(offset) => {
             let budget = crate::chord::chord_of(offset);
             held = memo.plans_at(prepared, &facts.station_law, &budget)?;
-            crate::planar::Chord { counters: crate::chord::chord_counters(&budget, held.plans)?, free: &held.free, budget }
+            (crate::planar::Chord { counters: crate::chord::chord_counters(&budget, held.plans)?, free: &held.free, budget }, held.inert.as_slice())
         }
     };
+    if let Some(surface) = surface {
+        let budget = tick_budget.unwrap_or_else(WorkBudget::unlimited);
+        let lift = match surface {
+            Surface::Refused(outcome, detail) => {
+                // `_lift_of` raises after the exact mesh: no memo entry, no interval
+                crate::surface::refused_answer(&prepared.wire, facts, &coverage, budget)?;
+                return Ok(refusal(outcome, detail.to_owned()));
+            }
+            Surface::Lift(lift, remembered) => {
+                // `memo.remembered(("surface_lift", scale), ...)` at the reference offset; below it the lift is a replaceable slot
+                if remembered {
+                    memo.store_entry(MemoEntry::SurfaceLift);
+                }
+                lift
+            }
+        };
+        let interval = memo.interval_at(prepared, &alpha)?;
+        let run = crate::planar::Run { alpha: &alpha, alpha_text, topology_law: &policy.topology_law, uv_policy_id: &policy.uv_policy_id };
+        let cut = crate::surface::Cut { chord: &chord, inert };
+        return match crate::surface::surface_answer(&prepared.wire, facts, lift, &coverage, budget, interval, &run, &cut)? {
+            crate::surface::Surfaced::Answer(answer) => Ok(answer),
+            crate::surface::Surfaced::Refused(outcome, detail) => Ok(refusal(outcome, detail)),
+        };
+    }
     let templates = match (plan, recorded) {
         (Some(StepPlan::Hit(templates)), _) => Some(templates),
         (Some(StepPlan::Record), Some(recorded)) => Some(recorded_templates(recorded)?),
@@ -734,6 +778,36 @@ fn answer_at(prepared: &PreparedDomain, memo: &mut DomainMemo, alpha_text: &str,
         }
     }
     Ok(answer)
+}
+
+/// The lift of a domain lifted onto its source triangles at the request's offset, as the wire carries it (TICK_SURFACE_ANSWER_V1).
+enum Surface<'f> {
+    /// The lift, and whether the reference remembers it as a memo entry (at the reference offset or above it: `("surface_lift", scale)`).
+    Lift(&'f SurfaceFacts, bool),
+    /// The lift's refusal (`_lift_of` raises inside `_assemble`): the domain's refused answer.
+    Refused(&'f str, &'f str),
+}
+
+/// `_lift_of(prepared, admission, scale, budget, offset)` off the wire: the opposition of the offset normals is judged at the smaller of the
+/// request's offset and the reference, so at or above the reference the lift is the wire's. Below it the lift is the wire's when the offset
+/// decides nothing (no tolerated opposition, a refusal that is not the opposition's); else the tick declines by name.
+fn surface_lift<'f>(facts: &'f MaterializeFacts, offset: Option<&Rat>) -> Result<Surface<'f>, Decline> {
+    let (numerator, denominator) = DEFAULT_DECAL_OFFSET;
+    let reference = Rat::reduced(numerator.into(), denominator.into());
+    let below = offset.is_some_and(|offset| offset.sub(&reference).signum() < 0);
+    match facts.surface.as_ref() {
+        None => Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: the wire has no surface row"))),
+        Some(SurfaceLift::Unavailable(name)) => Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT}: {name:.200}"))),
+        Some(SurfaceLift::Refused { outcome, .. }) if below && outcome == SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE => {
+            Err(Decline::Unsupported(format!("{NOT_PORTED_SURFACE_LIFT_OFFSET}: the reference offset's lift refuses by {outcome}")))
+        }
+        Some(SurfaceLift::Refused { outcome, detail }) => Ok(Surface::Refused(outcome, detail)),
+        Some(SurfaceLift::Lift(lift)) if below && !lift.opposition.is_empty() => Err(Decline::Unsupported(format!(
+            "{NOT_PORTED_SURFACE_LIFT_OFFSET}: {} tolerated oppositions at the reference offset",
+            lift.opposition.len()
+        ))),
+        Some(SurfaceLift::Lift(lift)) => Ok(Surface::Lift(lift, !below)),
+    }
 }
 
 /// `chord_budget(offset) is CLIP_DIAGONAL_CHORD_BUDGET`: the offset is the default decal offset (`DEFAULT_DECAL_OFFSET`, 1/50 m).

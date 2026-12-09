@@ -35,10 +35,11 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 use crate::rows::{Read, RowReader, RowWriter, RESERVE_AHEAD};
 
-/// The schema of the section this reader knows: 5 adds the lift onto the source triangles ([`SurfaceLift`]) to 4, which adds the inputs of the
+/// The schema of the section this reader knows: 6 adds the diagnostics of the frame's certificate to the lift ([`SurfaceNotes`]) to 5, which
+/// adds the lift onto the source triangles ([`SurfaceLift`]) to 4, which adds the inputs of the
 /// chain station law ([`StationLaw`]) to 3, which adds the source grid and the chord binding to 2, which carries the station table always (1
 /// marked it optional).
-pub const MATERIALIZE_SCHEMA: u64 = 5;
+pub const MATERIALIZE_SCHEMA: u64 = 6;
 
 /// `PlanarityKind` names (`materialize/admit.py`).
 pub const PLANARITY_KINDS: [&str; 3] = ["PLANAR_EXACT", "NEAR_PLANAR", "DEVELOPABLE_UNFOLDED"];
@@ -91,6 +92,20 @@ pub struct SurfaceFacts {
     pub collapsed: u64,
     /// `opposition`: the tolerated oppositions of the offset normals at the reference offset (`offset_normal.OppositionV1`).
     pub opposition: Vec<Opposition>,
+    /// SURFACE_NOTES_ON_WIRE_V1 (schema 6): the texts of the domain's diagnostics the frame's certificate writes.
+    pub notes: SurfaceNotes,
+}
+
+/// The diagnostics `domain._diagnostics` writes from the frame's planarity certificate (numbers the wire does not carry), rendered by the writer
+/// with the reference's own functions under the product's lift law (`SOURCE_FACES_CLIPPED_V1`, onto the surface).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SurfaceNotes {
+    /// The planarity diagnostic: its outcome and its text WITHOUT the lift's note (`_near_planar_numbers` / `_developable_numbers` with
+    /// `lift_note=""`, so the text ends where `plane.note()` goes); the reader appends the note of its own lift.
+    pub head: [String; 2],
+    /// The diagnostics after it, `(outcome, token, text)` in their order: the offset gap, the tolerated opposition at the REFERENCE offset and
+    /// the band chart's (`_developable_diagnostics`); none on a near-planar domain.
+    pub after: Vec<[String; 3]>,
 }
 
 /// `LiftTriangleV1` without its derived fields (`twice_area`, `box`: functions of the chart).
@@ -580,6 +595,15 @@ fn surface(out: &mut RowWriter, value: Option<&SurfaceLift>) {
                 out.f64(item.depth);
                 out.rat(&item.offset);
             }
+            for text in &facts.notes.head {
+                out.str(text);
+            }
+            out.count(facts.notes.after.len());
+            for line in &facts.notes.after {
+                for text in line {
+                    out.str(text);
+                }
+            }
         }
         SurfaceLift::Refused { outcome, detail } => {
             out.str(SURFACE_KINDS[1]);
@@ -1052,6 +1076,9 @@ fn check_surface(lift: &SurfaceLift) -> Read<()> {
             return Err(format!("surface: a normal of the triangle {:.80} is not finite", triangle.name));
         }
     }
+    if facts.notes.head[0].is_empty() || facts.notes.after.iter().any(|line| line[0].is_empty()) {
+        return Err("surface: a diagnostic of the notes without its outcome".to_owned());
+    }
     if facts.residual.signum() < 0 {
         return Err("surface: the snap residual is negative".to_owned());
     }
@@ -1103,7 +1130,9 @@ fn read_surface(input: &mut RowReader<'_>) -> Read<Option<SurfaceLift>> {
             let opposition = many(input, |input| {
                 Ok(Opposition { triangle: input.name()?, vertex: input.name()?, cosine: input.f64()?, depth: input.f64()?, offset: input.rat()? })
             })?;
-            SurfaceLift::Lift(SurfaceFacts { scale, triangles, degenerate, snapped, residual, collapsed, opposition })
+            let head = [input.str()?, input.str()?];
+            let after = many(input, |input| Ok([input.str()?, input.str()?, input.str()?]))?;
+            SurfaceLift::Lift(SurfaceFacts { scale, triangles, degenerate, snapped, residual, collapsed, opposition, notes: SurfaceNotes { head, after } })
         }
         "REFUSED" => SurfaceLift::Refused { outcome: input.str()?, detail: input.str()? },
         "UNAVAILABLE" => SurfaceLift::Unavailable(input.str()?),
