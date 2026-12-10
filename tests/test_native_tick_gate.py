@@ -437,7 +437,7 @@ def _reads_certificate_memo(node) -> bool:
 
 
 def test_no_host_consumer_branches_on_the_label_of_the_slope_memory():
-    """PARAMETRIC_SLOPE_MEMO_V1 under TICK_BYTES_NORMALIZED_V1: the host only counts (`envelope_production_export`), encodes (`envelope_tick_buffers`) and carries
+    """PARAMETRIC_SLOPE_MEMO_V1 under TICK_BYTES_NORMALIZED_V1: the host only counts (`envelope_frame_tally`: the run's tally, RUN_TALLY_NATIVE_V1), encodes (`envelope_tick_buffers`) and carries
     (`envelope_content_store`) a certificate's `memo`; no test of an `if`, a loop, a comparison or a match reads it. The tick writes labels of `parametric.MEMO_LABELS`
     only (`MEMO_LABELS_WRITTEN` of `native/cftuv-tick/src/certificate.rs`, read from the source: no extension needed)."""
 
@@ -463,7 +463,7 @@ def test_no_host_consumer_branches_on_the_label_of_the_slope_memory():
         for node in ast.walk(tree):
             if _reads_certificate_memo(node):
                 readers.setdefault(path.name, []).append(id(node) in tested)
-    assert set(readers) == {"envelope_production_export.py", "envelope_tick_buffers.py", "envelope_content_store.py"}, readers
+    assert set(readers) == {"envelope_frame_tally.py", "envelope_tick_buffers.py", "envelope_content_store.py"}, readers
     assert not any(branch for found in readers.values() for branch in found), readers
 
     from cftuv_envelope.materialize.parametric import MEMO_LABELS
