@@ -29,7 +29,13 @@ from cftuv import envelope_width_mesh_preview as preview  # noqa: E402
 from cftuv.envelope_production_weld import weld_vertices  # noqa: E402
 from cftuv.envelope_width_rebase import rebased_view  # noqa: E402
 from test_envelope_width_incremental import OFFSET, _no_wall_split_in_the_composite_path, _press, _quarantine, _Session, clipped, flat, unfolded  # noqa: E402,F401
-from test_envelope_width_incremental import _the_reference_ticks_the_lean_frames  # noqa: E402,F401 - TICK_DOMAIN_NATIVE_DEFAULT_V1: the reference's lean results
+from test_envelope_width_incremental import _tick_route  # noqa: E402,F401 - m2: both routes of the lean tick (TICK_DOMAIN_NATIVE_DEFAULT_V1)
+
+#: m2: the tests of the reference route's results alone (`tick_routes.use_route`).
+REFERENCE_ROUTE_ONLY = {
+    "test_a_view_that_travels_as_an_object_is_a_named_fallback_and_the_python_answer": "it turns a result's VIEW_BYTES_V1 into a view object; a "
+    "native result keeps its answer in Rust and carries no view to turn (TICK_ANSWERS_KEPT_V1)",
+}
 from test_native_mesh_buffers import _scene  # noqa: E402
 
 try:

@@ -2465,8 +2465,7 @@ MIRRORED_FUNCTION_TABLES = (
     # COVERED_REGIONS_NATIVE_V1: `domain._covered_regions` and its area check; a moved one would quietly hand every domain's merge back to the reference
     ("materialize_w1_op.py", "COVERED_REGIONS_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
-    # TICK_DOMAIN_PINNED_V1: what the drag tick (`native/cftuv-tick`, the product's default) mirrors of the kernel; a moved one declines the run by name
-    ("tick_pin.py", "KERNEL_FUNCTIONS"),
+    # the drag tick (`native/cftuv-tick`) pins closures, not functions: `test_the_closures_the_drag_tick_mirrors_stay_at_their_pin` (TICK_PIN_CLOSURE_V1)
 )
 
 
@@ -2515,58 +2514,302 @@ def test_functions_mirrored_by_rust_product_stages_stay_at_their_pin():
     assert not drift, "функция эталона, которую зеркалит Rust стадии-продукта, изменена мимо закрепления:\n" + "\n".join(drift)
 
 
-def test_host_functions_mirrored_by_the_drag_tick_stay_at_their_pin():
-    """TICK_DOMAIN_PINNED_V1: тик перетаскивания отвечает за `produce_domain(lean=True)` хоста (сводная нормаль, lean-результат, байты вида); таблица
-    `HOST_FUNCTIONS` шима `tick_pin` равна дайджестам живых функций аддона. Правка такой функции идёт вместе с портом (`native/cftuv-tick`) и новой
-    таблицей (`python -m cftuv_native.tick_pin`) от Rust-сессии; рантайм без неё отказывает прогону тика по имени (`UNSUPPORTED:TICK_PORT_STALE`)."""
+_TICK_PIN_PACKAGE = "_cftuv_native_contract_parity"
+
+
+def _tick_pin_package():
+    """`(pin, tick_pin)` of the shim package without `__init__` (no extension): every shim module of the package is imported afresh against the new `pin`."""
 
     import importlib
 
-    if not _DIGEST_PIN:
-        _DIGEST_PIN.append(_load_native_pin())
-    drift = []
-    for file, name, wanted in _shim_literal("tick_pin.py", "HOST_FUNCTIONS"):
-        try:
-            found = importlib.import_module("cftuv." + file[: -len(".py")])
-            for part in name.split("."):
-                found = getattr(found, part)
-            live = _DIGEST_PIN[0].mirrored_digest(found)
-        except (AttributeError, ImportError, OSError, TypeError):
-            live = None
-        if live != wanted:
-            drift.append(f"{file}:{name}")
-    assert not drift, "функция хоста, которую зеркалит тик перетаскивания, изменена мимо закрепления (`python -m cftuv_native.tick_pin`):\n" + "\n".join(drift)
-
-
-def test_a_moved_tick_reference_is_named_by_the_runtime_pin(monkeypatch):
-    """TICK_DOMAIN_PINNED_V1: рантайм пина тика (`cftuv_native.tick_pin.status`, без расширения) - `available` на живых деревьях ядра и аддона, и
-    называет функцию, ушедшую от таблицы (ядра либо хоста); вердикт снимается заново после `pin.refresh()`."""
-
-    import importlib
-
+    for name in [name for name in sys.modules if name.startswith(_TICK_PIN_PACKAGE + ".")]:
+        sys.modules.pop(name, None)
     pin, _density_pin = _pin_package()
-    sys.modules.pop("_cftuv_native_contract_parity.tick_pin", None)
-    tick_pin = importlib.import_module("_cftuv_native_contract_parity.tick_pin")
-    monkeypatch.setattr(pin, "python_supported", lambda: True)  # the host suite also runs on 3.10: the floor of the ports is not what is under test
-    monkeypatch.setattr(pin, "certified", lambda: False)
     if str(KERNEL_SOURCE) not in sys.path:
         sys.path.insert(0, str(KERNEL_SOURCE))
+    return pin, importlib.import_module(f"{_TICK_PIN_PACKAGE}.tick_pin")
+
+
+def _appended(pin, files: dict):
+    """`pin.read_source` that appends `files[name]` to the named files (a moved reference without touching the tree)."""
+
+    original = pin.read_source
+
+    def reading(root, name):
+        found = original(root, name)
+        return found + files[name].encode("utf-8") if name in files and found is not None else found
+
+    return reading
+
+
+def test_the_closures_the_drag_tick_mirrors_stay_at_their_pin():
+    """TICK_PIN_CLOSURE_V1: тик перетаскивания зеркалит ЗАМЫКАНИЯ корней (`KERNEL_ROOTS`, `HOST_ROOTS` шима `tick_pin`): определения и привязки модулей,
+    до которых корни доходят по имени через своё дерево. Таблицы `KERNEL_CLOSURE` и `HOST_CLOSURE` (дайджест на файл) равны живым деревьям; правка
+    члена замыкания, новый помощник либо перепривязанный импорт идёт вместе с портом (`native/cftuv-tick`) и новой таблицей (`python -m
+    cftuv_native.tick_pin`) от Rust-сессии; рантайм без неё отказывает прогону тика по имени (`UNSUPPORTED:TICK_PORT_STALE`)."""
+
+    _pin, tick_pin = _tick_pin_package()
+    host, kernel = tick_pin.closure_digests("cftuv")
+    moved = [f"host: {file}" for file in tick_pin._compared(tick_pin.HOST_CLOSURE, host)]
+    moved += [f"kernel: {file}" for file in tick_pin._compared(tick_pin.KERNEL_CLOSURE, kernel)]
+    assert not moved, "замыкание, которое зеркалит тик перетаскивания, изменено мимо закрепления (`python -m cftuv_native.tick_pin`):\n" + "\n".join(moved)
+    assert not [file for file in (*tick_pin.HOST_CLOSURE, *tick_pin.KERNEL_CLOSURE) if file.endswith("(missing)")], "a root the tree does not define"
+    assert not set(tick_pin.KERNEL_CLOSURE) & tick_pin.linked_files(), "a file a linked operation pins whole is held by its own pin, not twice"
+
+
+def test_a_moved_tick_closure_is_named_by_the_runtime_pin(monkeypatch):
+    """TICK_PIN_CLOSURE_V1: рантайм пина тика (`cftuv_native.tick_pin.status`, без расширения) - `available` на живых деревьях; помощник, до которого
+    корень доходит лишь транзитивно, перепривязанный в файле, - файл назван; определение, до которого тик не доходит, - не сдвиг; вердикт снимается
+    заново после `pin.refresh()`; под вердиктом всего эталона (`pin.certified`) хост проверяется всё равно."""
+
+    pin, tick_pin = _tick_pin_package()
+    monkeypatch.setattr(pin, "python_supported", lambda: True)  # the host suite also runs on 3.10: the floor of the ports is not what is under test
+    monkeypatch.setattr(pin, "certified", lambda: False)
     pin.refresh()
     assert tick_pin.status("cftuv") == "available"
-    file, name, _digest = tick_pin.HOST_FUNCTIONS[0]
-    monkeypatch.setattr(tick_pin, "HOST_FUNCTIONS", ((file, name, "0" * 64), *tick_pin.HOST_FUNCTIONS[1:]))
+    unreached = "\n\ndef _never_reached_by_the_tick():\n    return 0\n"
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {"materialize/parametric.py": unreached, "envelope_view_bytes.py": unreached}))
+    pin.refresh()
+    assert tick_pin.status("cftuv") == "available", "a definition the tick does not reach is not its reference"
+    moved = {
+        "envelope_view_bytes.py": "\n\ndef _float_rows(rows):\n    return rows\n",  # reached only through `encode_view` -> `_encode`
+        "materialize/parametric.py": "\n\ndef _step_for(*args):\n    return None\n",
+    }
+    monkeypatch.setattr(pin, "read_source", _appended(pin, moved))
     assert tick_pin.status("cftuv") == "available", "the verdict is once per process"
     pin.refresh()
-    assert tick_pin.status("cftuv") == f"stale({file}:{name})"
-    kernel_file, kernel_name, _digest = tick_pin.KERNEL_FUNCTIONS[0]
-    monkeypatch.setattr(tick_pin, "KERNEL_FUNCTIONS", ((kernel_file, kernel_name + "_gone", "0" * 64), *tick_pin.KERNEL_FUNCTIONS[1:]))
-    pin.refresh()
-    assert tick_pin.status("cftuv") == f"stale({kernel_file}:{kernel_name}_gone, {file}:{name})"
+    assert tick_pin.status("cftuv") == "tick_domain.host: stale(envelope_view_bytes.py); tick_domain: stale(materialize/parametric.py)"
     monkeypatch.setattr(pin, "certified", lambda: True)  # PIN_REFERENCE_CERTIFIED_V1: the kernel tree is the build's; the host is always checked
     pin.refresh()
-    assert tick_pin.status("cftuv") == f"stale({file}:{name})"
+    assert tick_pin.status("cftuv") == "tick_domain.host: stale(envelope_view_bytes.py)"
     monkeypatch.undo()
     pin.refresh()
+
+
+def test_the_operations_the_tick_links_are_the_crates_it_links():
+    """TICK_PIN_LINKED_V1: `LINKED_CRATES` шима `tick_pin` - ровно крейты, которые `native/cftuv-tick` связывает (транзитивно, по `path`-зависимостям),
+    и каждая операция, чей вердикт стоит за крейтом, спрашивается тиком (`LINKED_OPERATIONS`); новый крейт в тике без решения о его вердикте - здесь."""
+
+    import re
+
+    def linked(crate: str) -> set:
+        manifest = (REPO_ROOT / "native" / crate / "Cargo.toml").read_text(encoding="utf-8")
+        section = re.search(r"^\[dependencies\]\s*$(.*?)(?=^\[|\Z)", manifest, re.MULTILINE | re.DOTALL).group(1)
+        return {match.group(1) for match in re.finditer(r'^(cftuv-[\w-]+)\s*=\s*\{[^}]*path\s*=\s*"\.\./([\w-]+)"', section, re.MULTILINE)}
+
+    found, queue = set(), ["cftuv-tick"]
+    while queue:
+        for crate in linked(queue.pop()) - found:
+            found.add(crate)
+            queue.append(crate)
+    _pin, tick_pin = _tick_pin_package()
+    assert set(tick_pin.LINKED_CRATES) == found, f"the tick links {sorted(found)}"
+    asked = {operation for operations in tick_pin.LINKED_CRATES.values() if not isinstance(operations, str) for operation in operations}
+    assert asked == set(tick_pin.LINKED_OPERATIONS) and len(set(tick_pin.LINKED_OPERATIONS)) == len(tick_pin.LINKED_OPERATIONS)
+    assert {"materialize_hot", "materialize_hot.shaped_tail", "materialize_hot.event_table", "materialize_hot.batch_handle", "materialize_w1", "clip",
+            "coverage", "cost.template_record", "cost.resolve_alphas", "chain_station"} <= asked
+    assert all(isinstance(why, str) and why for why in tick_pin.LINKED_CRATES.values() if isinstance(why, str))
+
+
+def test_every_operation_the_tick_links_declines_the_tick_by_name(monkeypatch):
+    """TICK_PIN_LINKED_V1 (M1): одна сдвинутая функция (либо файл) каждой таблицы операции, чей Rust связывает тик, - отказ прогона тика по имени
+    этой операции (`UNSUPPORTED:TICK_PORT_STALE: <операция>: <статус>`, `envelope_tick_domain._tick_pin`), а не ответ прежним законом. Сдвиг - подмена
+    живой функции (дайджест `pin.mirrored_digest`), чтения файла (`pin.read_source`) либо строки таблицы (дайджест `cost.oracle_digest` читается из
+    файла модуля); дерево не трогается."""
+
+    import importlib
+    from types import SimpleNamespace
+
+    from cftuv import envelope_tick_domain as shim
+
+    pin, tick_pin = _tick_pin_package()
+    shims = {name: importlib.import_module(f"{_TICK_PIN_PACKAGE}.{name}") for name in ("materialize_hot_op", "materialize_w1_op", "effective_alpha_op", "cost", "chain_station_op")}
+    monkeypatch.setattr(pin, "python_supported", lambda: True)
+    monkeypatch.setattr(pin, "certified", lambda: False)
+    monkeypatch.setattr(pin, "kernel_root", lambda: KERNEL_SOURCE / "cftuv_envelope")
+    pin.refresh()
+    stage = SimpleNamespace(tick_pin=tick_pin)
+    assert shim._tick_pin(stage) == "", tick_pin.status(shim.__package__)
+
+    def moved_function(*args, **kwargs):
+        return "moved"
+
+    def function(table):
+        def move(patch):
+            file, name, _digest = table[0]
+            owner = importlib.import_module("cftuv_envelope." + file[: -len(".py")].replace("/", "."))
+            *path, last = name.split(".")
+            for part in path:
+                owner = getattr(owner, part)
+            patch.setattr(owner, last, moved_function)
+
+        return move
+
+    def file(name):
+        return lambda patch: patch.setattr(pin, "read_source", _appended(pin, {name: "\n# moved\n"}))
+
+    def row(module, table):
+        return lambda patch: patch.setattr(module, table, ((*getattr(module, table)[0][:2], "0" * 64), *getattr(module, table)[1:]))
+
+    hot, w1, alpha, cost, stations = (shims[name] for name in ("materialize_hot_op", "materialize_w1_op", "effective_alpha_op", "cost", "chain_station_op"))
+    cases = [
+        ("materialize_hot", file(next(iter(hot.APPROVED_PINS)))),
+        ("materialize_hot", function(hot.SHAPE_FUNCTIONS)),
+        ("materialize_hot.shaped_tail", function(hot.TAIL_FUNCTIONS)),
+        ("materialize_hot.event_table", function(hot.EVENT_TABLE_FUNCTIONS)),
+        ("materialize_hot.batch_handle", function(hot.HANDLE_FUNCTIONS)),
+        ("materialize_w1", function(w1.SHAPE_FUNCTIONS)),
+        ("materialize_w1.covered_regions", function(w1.COVERED_REGIONS_FUNCTIONS)),
+        ("effective_alpha", function(alpha.SHAPE_FUNCTIONS)),
+        ("cost.template_record", row(cost, "TEMPLATE_RECORD_FUNCTIONS")),
+        ("cost.resolve_alphas", row(cost, "RESOLVE_ALPHAS_FUNCTIONS")),
+        ("chain_station", file(next(iter(stations.APPROVED_PINS)))),
+    ]
+    cases += [(operation, file(pin.OPERATION_FILES[operation][0])) for operation in ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density")]
+    assert {operation for operation, _move in cases} == set(tick_pin.LINKED_OPERATIONS)
+    for operation, move in cases:
+        with monkeypatch.context() as patch:
+            move(patch)
+            pin.refresh()
+            declined = shim._tick_pin(stage)
+            found = tick_pin.verdict(shim.__package__)
+            assert found[0] == "stale" and operation in {name for name, _status in found[1]}, (operation, found)
+            assert declined == f"{shim.TICK_PORT_STALE}: {tick_pin.status(shim.__package__)}" and f"{operation}: " in declined, declined
+            assert shim.counter_of(declined) == "TICK_DOMAIN_DECLINED_UNSUPPORTED_TICK_PORT_STALE"
+        pin.refresh()
+    assert shim._tick_pin(stage) == ""
+
+
+_CITED_SPAN = re.compile(r"`([^`]+)`")
+_CITED_LEAD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)")
+_CITED_CALL = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\(")
+_CITED_FILE = re.compile(r"^(?:cftuv/)?[\w/]+\.py::([\w.]+)$")
+
+
+def _rust_comments(path: Path):
+    """`(line, text)` of the comment blocks of a Rust file: consecutive comment lines joined (a citation may wrap)."""
+
+    block, start = [], None
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        at = line.find("//")
+        if at >= 0 and line[:at].count('"') % 2 == 0:
+            start = number if start is None else start
+            block.append(line[at:].lstrip("/!").strip())
+            if line[:at].strip():
+                yield start, " ".join(block)
+                block, start = [], None
+        elif block:
+            yield start, " ".join(block)
+            block, start = [], None
+    if block:
+        yield start, " ".join(block)
+
+
+def _python_definitions() -> dict:
+    """`{name: [(tree, file, module, qualified)]}` of the top-level definitions and the methods (`Class.method`) of the kernel and the add-on."""
+
+    found: dict = {}
+    for tree, root in (("kernel", KERNEL_SOURCE / "cftuv_envelope"), ("host", HOST_PACKAGE)):
+        for path in sorted(root.rglob("*.py")):
+            file = path.relative_to(root).as_posix()
+            module = file[: -len(".py")].replace("/", ".").removesuffix(".__init__")
+            for node in _parse(path).body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    found.setdefault(node.name, []).append((tree, file, module, node.name))
+                    for item in node.body if isinstance(node, ast.ClassDef) else ():
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            found.setdefault(f"{node.name}.{item.name}", []).append((tree, file, module, f"{node.name}.{item.name}"))
+    return found
+
+
+def _cited_definitions(definitions: dict, cited: str) -> list:
+    """The Python definitions a citation names: the name itself (`_assemble`, `Class.method`), else `module.name` by the module's dotted tail
+    (`domain._covered_regions`, `wavefront.conveyor.conveyor_coverage`); nothing - not a Python definition (a field, a Rust item)."""
+
+    if cited in definitions:
+        return definitions[cited]
+    parts = cited.split(".")
+    for cut in range(1, len(parts)):
+        qualifier, name = ".".join(parts[:cut]), ".".join(parts[cut:])
+        rows = [row for row in definitions.get(name, []) if row[2] == qualifier or row[2].endswith("." + qualifier)]
+        if rows:
+            return rows
+    return []
+
+
+def test_every_python_name_the_drag_tick_cites_is_pinned():
+    """TICK_PIN_CITATIONS_V1 (M2): каждое имя Python, которое комментарий `native/cftuv-tick/src` цитирует в обратных кавычках (`name`, `module.name`,
+    `Class.method`, `name(...)`, `file.py::name`) и которое называет определение ядра либо аддона, закреплено: в замыкании тика (`KERNEL_CLOSURE`,
+    `HOST_CLOSURE`; метод - и как член своего класса), в файле, который операция, связанная тиком, закрепляет целиком, в таблице функций такой
+    операции - либо названо в `UNPINNED_CITATIONS` шима `tick_pin` с причиной в одну строку. Новая цитата без пина валит CI; запись списка, которую
+    крейт больше не цитирует, - тоже."""
+
+    import importlib
+
+    pin, tick_pin = _tick_pin_package()
+    host, kernel = tick_pin.walks("cftuv")
+    pinned = {("kernel", file, name) for file, name in kernel.names()} | {("host", file, name) for file, name in host.names()}
+    whole = tick_pin.linked_files()
+    tables = set()
+    for shim, names in (("materialize_hot_op", ("SHAPE_FUNCTIONS", "TAIL_FUNCTIONS", "EVENT_TABLE_FUNCTIONS", "HANDLE_FUNCTIONS")),
+                        ("materialize_w1_op", ("SHAPE_FUNCTIONS", "COVERED_REGIONS_FUNCTIONS")), ("effective_alpha_op", ("SHAPE_FUNCTIONS",))):
+        module = importlib.import_module(f"{_TICK_PIN_PACKAGE}.{shim}")
+        tables |= {("kernel", row[0], row[1]) for name in names for row in getattr(module, name)}
+    cost = importlib.import_module(f"{_TICK_PIN_PACKAGE}.cost")
+    tables |= {("kernel", module.replace(".", "/") + ".py", name) for module, name, _digest in (*cost.TEMPLATE_RECORD_FUNCTIONS, *cost.RESOLVE_ALPHAS_FUNCTIONS)}
+
+    def held(row) -> bool:
+        tree, file, _module, qualified = row
+        owners = [qualified.split(".")[0], qualified]
+        return (tree == "kernel" and file in whole) or any((tree, file, owner) in pinned | tables for owner in owners)
+
+    definitions = _python_definitions()
+    cited: dict = {}
+    for path in sorted((REPO_ROOT / "native" / "cftuv-tick" / "src").glob("*.rs")):
+        for line, text in _rust_comments(path):
+            for span in _CITED_SPAN.findall(text):
+                span = span.strip()
+                named = _CITED_FILE.match(span)
+                names = {named.group(1)} if named else set() if "::" in span else {*_CITED_CALL.findall(span), *_CITED_LEAD.findall(span)}
+                for name in names:
+                    rows = _cited_definitions(definitions, name)
+                    if rows:
+                        cited.setdefault(name, (rows, []))[1].append(f"{path.name}:{line}")
+    unpinned = {name: sites for name, (rows, sites) in cited.items() if not any(held(row) for row in rows)}
+    allowed = tick_pin.UNPINNED_CITATIONS
+    missing = {name: sites for name, sites in unpinned.items() if name not in allowed}
+    assert not missing, "крейт тика цитирует имя Python вне его пина (корень в `KERNEL_ROOTS`/`HOST_ROOTS` либо строка `UNPINNED_CITATIONS` с причиной):\n" + "\n".join(
+        f"{name} ({', '.join(sorted(set(sites))[:3])}): {[f'{row[1]}:{row[3]}' for row in cited[name][0]][:3]}" for name, sites in sorted(missing.items())
+    )
+    assert set(allowed) <= set(unpinned), f"stale entries of UNPINNED_CITATIONS (pinned or no longer cited): {sorted(set(allowed) - set(unpinned))}"
+    assert all(isinstance(why, str) and why.strip() and "\n" not in why for why in allowed.values())
+    assert len(cited) > 150, "the scan finds the citations of the crate (a broken scan would pass vacuously)"
+
+
+def test_the_tick_pin_does_not_depend_on_the_add_on_package_name():
+    """TICK_PIN_PACKAGE_FREE_V1 (m3): аддон, установленный под другим именем пакета (`bl_ext.<репозиторий>.cftuv`), даёт те же дайджесты замыкания
+    хоста (файлы по пути в дереве, текст без живых значений), и шим тика под этим именем спрашивает пин своим `__package__` и получает `available`, а
+    не вечный `TICK_PORT_STALE`."""
+
+    import importlib
+    import types
+    from types import SimpleNamespace
+
+    pin, tick_pin = _tick_pin_package()
+    alias = "_cftuv_installed_under_another_name"
+    package = types.ModuleType(alias)
+    package.__path__ = [str(HOST_PACKAGE)]
+    sys.modules[alias] = package
+    try:
+        renamed = importlib.import_module(f"{alias}.envelope_tick_domain")
+        assert renamed.__package__ == alias
+        assert tick_pin.closure_digests(alias)[0] == tick_pin.closure_digests("cftuv")[0] == tick_pin.HOST_CLOSURE
+        pin.refresh()
+        assert renamed._tick_pin(SimpleNamespace(tick_pin=tick_pin)) == "", tick_pin.status(alias)
+    finally:
+        for name in [name for name in sys.modules if name == alias or name.startswith(alias + ".")]:
+            sys.modules.pop(name, None)
+        pin.refresh()
 
 
 #: STATION_FLOWS_NATIVE_V1: the functions of `stations.py` that `cftuv-mesh/src/flows.rs` and `cftuv-python/src/station_flows.rs` port, at the digest

@@ -1,7 +1,8 @@
 """TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): the tick answers of a lean drag frame stay in Rust, the host's results are thin.
 
-What is executable here (synthetic fixtures only; the native tick still declines every real domain, so the answers are the TICK_BUFFERS_V1 the
-reference's lean results encode to - the bytes the tick is pinned to write):
+What is executable here (synthetic fixtures only: the answers are the TICK_BUFFERS_V1 the reference's lean results encode to - the bytes the tick
+is pinned to write - so every check holds without a prepared domain; the native tick on real domains is `tests/test_native_tick_domain.py` and the
+gate `tools/native_tick_gate.py`):
 * a thin result (`thin_result`: the fields read by Rust in one call, the view left in the kept answer) carries the very values
   `decode_tick_buffers` decodes from the same bytes - every field, the interval, the certificate and its slopes bit for bit, the view;
 * the mesh of a frame that holds kept answers takes them (`frame_mesh`, the view read in place) with the same bytes as
@@ -42,7 +43,7 @@ from cftuv.envelope_production_result import PLACEMENT_REBASED  # noqa: E402
 from cftuv.envelope_tick_buffers import decode_tick_buffers, encode_tick_buffers  # noqa: E402
 from test_envelope_width_incremental import _no_wall_split_in_the_composite_path, _press, _quarantine, _Session, clipped, flat, unfolded  # noqa: E402,F401
 from test_native_composite_splice import _same_bits  # noqa: E402
-from test_native_frame_mesh import FRAME, OFFSET, _geometry, lean_results  # noqa: E402,F401
+from test_native_frame_mesh import FRAME, OFFSET, _geometry, lean_results, routed_results  # noqa: E402,F401 - m2: both routes of the tick
 
 ALPHA = "0.2262"
 #: The laws of the lean run's tags: uv policy, topology law, lift law, the decal offset the assembly applies.

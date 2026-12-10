@@ -529,6 +529,13 @@ def refresh() -> None:
     _FILE_DRIFT.clear()
     _LIVE_DRIFT.clear()
     _BOUND_DRIFT.clear()
+    # TICK_PIN_LINKED_V1: the verdicts the drag tick ANDs that a shim keeps outside `_VERDICTS` are read again too
+    for child, names in (("chain_station_op", ("_VERDICT",)), ("cost", ("_TEMPLATE_ORACLE", "_RESOLVE_ALPHAS_ORACLE"))):
+        loaded = sys.modules.get(f"{__package__}.{child}")
+        for name in names:
+            cache = getattr(loaded, name, None)
+            if cache is not None:
+                cache.clear()
     from .density_pin import unbind
 
     unbind()
@@ -681,13 +688,23 @@ def _module_bindings(module) -> tuple:
     """`(source, tree, {name: [top-level statements that bind it]}, {names bound under a condition})` of a module (imports, assignments, definitions, also
     under a top-level `if`, `try` or `with`), kept while its source text is the same."""
 
-    import ast
     import inspect
 
     source = inspect.getsource(module).replace("\r\n", "\n")
     cached = _READ_TREES.get(module.__name__)
     if cached is not None and cached[0] == source:
         return cached
+    tree, bound, nested = source_bindings(source)
+    _READ_TREES[module.__name__] = (source, tree, bound, nested)
+    return source, tree, bound, nested
+
+
+def source_bindings(source: str) -> tuple:
+    """`(tree, {name: [top-level statements that bind it]}, {names bound under a condition})` of a module's source text (the rule of `_module_bindings`,
+    read from the text alone: TICK_PIN_CLOSURE_V1 walks the trees by it without importing them)."""
+
+    import ast
+
     tree = ast.parse(source)
     bound: dict = {}
     nested: set = set()
@@ -715,8 +732,7 @@ def _module_bindings(module) -> tuple:
                     nested.add(name)
 
     visit(tree.body, False)
-    _READ_TREES[module.__name__] = (source, tree, bound, nested)
-    return source, tree, bound, nested
+    return tree, bound, nested
 
 
 def _definition(tree, qualified: str):

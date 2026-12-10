@@ -49,6 +49,13 @@ from cftuv.envelope_production_view import build_domain_view  # noqa: E402
 from cftuv.envelope_production_weld import OUTCOME_WELD_HALF_EDGE_CONFLICT  # noqa: E402
 from content_fixtures import InProcessPool, with_revision  # noqa: E402
 from envelope_fixture_bundles import pin_near_planar_only, quad_row_bundle  # noqa: E402
+from tick_routes import ROUTES, answer_counters, use_route  # noqa: E402
+
+#: m2: the tests that inject into the reference's Python, which the native tick does not call (`tick_routes.use_route`).
+REFERENCE_ROUTE_ONLY = {
+    "test_a_domain_the_validator_refuses_is_refused_by_the_lean_refresh_only_when_sampled": "it injects the validator's issue and the sample into "
+    "`materialize.domain` (`batch_readers`, `lean_tick_checks_sampled`); the native tick samples in Rust (`tests/test_native_tick_domain.py`)",
+}
 
 ROW = 5
 EDGES = frozenset(range(ROW))
@@ -92,14 +99,18 @@ GEOMETRY = (
 )
 
 
-@pytest.fixture(autouse=True)
-def _the_reference_ticks_the_lean_frames(monkeypatch):
-    """TICK_DOMAIN_NATIVE_DEFAULT_V1: these are tests of the reference's lean path (its lean results with views as VIEW_BYTES_V1, its counters, the
-    arrays built without a frame); the product ticks natively by default, and the tick's path is `tests/test_native_tick_*.py`. The hook isolates it."""
+#: The decal offset the presses of the route under test state (`tick_routes.use_route`): `None` on the reference's route, `OFFSET` on the native one.
+PRESS_OFFSET = [None]
 
-    from cftuv.envelope_kernel_backend import TICK_DOMAIN_ENVIRONMENT
 
-    monkeypatch.setenv(TICK_DOMAIN_ENVIRONMENT, "0")
+@pytest.fixture(autouse=True, params=ROUTES)
+def _tick_route(request, monkeypatch):
+    """m2 (TICK_DOMAIN_NATIVE_DEFAULT_V1): every test runs on both routes of the lean tick - the reference's (the hook `0`: its lean results carry
+    their views as VIEW_BYTES_V1) and the product's default, native (the presses state the offset `OFFSET` the arrays are built at)."""
+
+    PRESS_OFFSET[0] = use_route(request, monkeypatch, OFFSET)
+    yield request.param
+    PRESS_OFFSET[0] = None
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +153,7 @@ def _press(controller, bundle, alpha, *, lean=False, pooled=False):
         workers=2 if pooled else 0,
         domain_pool=InProcessPool() if pooled else None,
         lean=lean,
+        decal_offset=PRESS_OFFSET[0],
     )
 
 
@@ -162,7 +174,10 @@ def _lean_answer(result):
 
     from cftuv_envelope.materialize.domain import lean_tick_comparable
 
-    return tuple(repr(lean_tick_comparable(result.counters) if name == "counters" else getattr(result, name)) for name in ANSWER)
+    native = PRESS_OFFSET[0] is not None  # m2: on the native route the counters of the path of computation are not the answer (TICK_BYTES_NORMALIZED_V1)
+    return tuple(
+        repr(answer_counters(lean_tick_comparable(result.counters), native) if name == "counters" else getattr(result, name)) for name in ANSWER
+    )
 
 
 def _same_but_deferred_checks(full, lean):

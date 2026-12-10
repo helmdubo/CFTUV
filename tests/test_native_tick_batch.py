@@ -222,6 +222,7 @@ FIRST_FRAME = {
     shim.COUNTER_BATCH_CALLS: 1,
     shim.COUNTER_BATCH_DOMAINS: 2,
     shim.COUNTER_BATCH_THREADS: 3,
+    shim.COUNTER_ROUTE_DECIDED: 1,  # n2: once for the frame, the parent takes the frame's route
 }
 
 
@@ -232,7 +233,7 @@ def test_on_the_references_route_the_frame_is_untouched_and_a_run_that_is_not_le
     monkeypatch.setattr(shim, "_module", pytest.fail)
     ready = [object(), object()]
     run = SimpleNamespace(lean=False)
-    for backend, hook in (("NATIVE", None), ("NATIVE", "1"), ("NATIVE", "0")):
+    for hook in (None, "1", "0"):
         if hook is None:
             monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
         else:
@@ -243,7 +244,9 @@ def test_on_the_references_route_the_frame_is_untouched_and_a_run_that_is_not_le
         run = SimpleNamespace(lean=True, backend=backend, cancel=None, profile=_Profile(), tick_frame={})
         items = [_item("d1", _lazy(b"w1")), _item("d2", None)]
         assert shim.tick_frame(run, items) is items
-        assert run.profile.counters == {shim.COUNTER_ROUTE_REFERENCE + why: 1} and run.tick_frame == {} and items[0].prepared.tick is None
+        # n2: the route is decided once for the frame and kept with its decisions (no domain decided), counted by its own counter
+        assert run.profile.counters == {shim.COUNTER_ROUTE_REFERENCE + why: 1, shim.COUNTER_ROUTE_DECIDED: 1} and items[0].prepared.tick is None
+        assert run.tick_frame == {shim._ROUTE_KEY: why} and shim.frame_route(run) == why and run.profile.counters[shim.COUNTER_ROUTE_DECIDED] == 1
 
 
 def test_a_frame_ticks_every_live_domain_in_one_call_and_counts_each_domain_once(monkeypatch):
@@ -283,6 +286,7 @@ def test_a_frame_ticks_every_live_domain_in_one_call_and_counts_each_domain_once
         shim.COUNTER_BATCH_CALLS: 1,
         shim.COUNTER_BATCH_DOMAINS: 1,
         shim.COUNTER_BATCH_THREADS: 3,
+        shim.COUNTER_ROUTE_DECIDED: 1,
     }
 
 
@@ -365,6 +369,7 @@ def test_a_policy_the_tick_does_not_port_opens_nothing_and_keeps_nothing(monkeyp
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_UV_ANOTHER_LAW_V1": 2,
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
+        shim.COUNTER_ROUTE_DECIDED: 1,
     }
     assert ready[0].prepared.tick.declined == "" and ready[0].prepared.wire == b"w1"  # not kept: the domain is still the tick's
     run.uv_policy_id, run.profile = LAWS[0], _Profile()
@@ -488,11 +493,11 @@ def test_an_answer_of_a_handle_the_side_did_not_adopt_never_touches_the_side(mon
     assert (d2.handle, d2.declined) == (None, NOT_PORTED)
     assert second.profile.counters == {
         shim.COUNTER_ANSWERED: 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
-        shim.COUNTER_STICKY: 1, shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
+        shim.COUNTER_STICKY: 1, shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3, shim.COUNTER_ROUTE_DECIDED: 1,
     }
     assert first.profile.counters == {
         STALE: 2, "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1, "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
-        shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3,
+        shim.COUNTER_BATCH_CALLS: 1, shim.COUNTER_BATCH_DOMAINS: 2, shim.COUNTER_BATCH_THREADS: 3, shim.COUNTER_ROUTE_DECIDED: 1,
     }
     assert first.tick_frame["d1"][1] is None and first.tick_frame["d2"][1] is None
 

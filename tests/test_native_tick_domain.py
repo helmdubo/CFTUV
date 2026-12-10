@@ -99,9 +99,10 @@ def _answer(outcome="COVERAGE_IS_NOT_EXACT") -> bytes:
     return encode_tick_buffers(_result(outcome))
 
 
-def _tick(holder, reference, width="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", profile=None, decal_offset=""):
+def _tick(holder, reference, width="0.25", uv_policy_id="UV_DIRECT_STRIP_V1", profile=None, decal_offset="", patch_id=3):
     return shim.ticked(
-        holder, reference, 3, "d", width, uv_policy_id=uv_policy_id, topology_law="SILHOUETTE_TOPOLOGY_V1", decal_offset=decal_offset, profile=profile,
+        holder, reference, patch_id, "d", width, uv_policy_id=uv_policy_id, topology_law="SILHOUETTE_TOPOLOGY_V1", decal_offset=decal_offset,
+        profile=profile,
     )
 
 
@@ -297,10 +298,15 @@ def test_the_drag_tick_follows_the_master_switch_and_names_every_reference_route
         SimpleNamespace(domain_id="cold", prepared=None, carried=None, labeling=None),
     ]
     assert shim.tick_frame(run, ready) is ready
-    assert run.profile.counters == {"TICK_ROUTE_REFERENCE_NATIVE_UNAVAILABLE": 1} and run.tick_frame == {} and ready[0].prepared.tick is None
+    assert run.profile.counters == {"TICK_ROUTE_REFERENCE_NATIVE_UNAVAILABLE": 1, shim.COUNTER_ROUTE_DECIDED: 1} and ready[0].prepared.tick is None
+    assert run.tick_frame == {shim._ROUTE_KEY: shim.ROUTE_NATIVE_UNAVAILABLE}  # the frame's route, no domain decided
+    # n2: the parent takes the frame's route (decided once for the frame, its own counter), however many of its domains it computes
+    for item in ready:
+        assert shim.parent_tick(run, SimpleNamespace(**vars(item), patch_id=0, reuse=""), lambda: "reference") == "reference"
+    assert run.profile.counters[shim.COUNTER_ROUTE_DECIDED] == 1
     run.backend = "PYTHON"
-    shim.tick_frame(run, ready)
-    assert run.profile.counters["TICK_ROUTE_REFERENCE_KERNEL_BACKEND_PYTHON"] == 1
+    shim.tick_frame(run, ready)  # a new frame decides its route anew
+    assert run.profile.counters["TICK_ROUTE_REFERENCE_KERNEL_BACKEND_PYTHON"] == 1 and run.profile.counters[shim.COUNTER_ROUTE_DECIDED] == 2
 
     # the installed extension, no hook: native when it carries the tick of this version, otherwise the named fallback
     monkeypatch.setattr(shim, "_module", real)
@@ -322,17 +328,69 @@ def test_the_panel_line_names_the_route_of_the_drag_tick():
     assert _tick_timing_suffix(native) == " | drag tick NATIVE 5 answered, 3 to the reference"
     assert _tick_timing_suffix(run(TICK_ROUTE_REFERENCE_KERNEL_BACKEND_PYTHON=7)) == " | drag tick reference 7 (KERNEL_BACKEND_PYTHON)"
     assert _tick_timing_suffix(run(TICK_ROUTE_REFERENCE_NATIVE_UNAVAILABLE=2)) == " | drag tick reference 2 (NATIVE_UNAVAILABLE)"
+    # n1: the snap retry's ticks are its own (its domains are already counted by the run): 1051 domains are never "1052 answered"
+    retried = run(TICK_DOMAIN_ANSWERED=1051, TICK_SNAP_RETRY_TICK_DOMAIN_ANSWERED=1, TICK_SNAP_RETRY_TICK_DOMAIN_DECLINED_INPUT_X=2, TICK_ROUTE_DECIDED=3)
+    assert _tick_timing_suffix(retried) == " | drag tick NATIVE 1051 answered, 0 to the reference | snap retry ticks: 1 answered, 2 to the reference"
+
+
+def test_a_view_of_another_patch_declines_the_domain_by_name(monkeypatch):
+    """TICK_PATCH_CHECKED_V1 (m1): the patch id of the answer's view (VIEW_BYTES_V1 header, `int64` after magic, version and flags; the tick
+    derives it from the wire's `owner_patch_id`) is the domain's; another is a sticky decline by name (`INPUT:TICK_PATCH_MISMATCH`), the reference
+    answers. A refusal carries no view and is not checked."""
+
+    import struct
+
+    from cftuv.envelope_tick_buffers import encode_tick_buffers
+
+    view = struct.pack("<4sHHq", b"CFTV", 1, 0, 9) + bytes(84)
+    result = _result("MATERIALIZED")
+    result.__dict__["view_bytes"] = view
+    assert shim.patch_mismatch(result, 9) == ""
+    assert shim.patch_mismatch(result, 3) == f"{shim.PATCH_MISMATCH}: a view of patch 9 answered for patch 3"
+    assert shim.patch_mismatch(_result(), 3) == ""
+    short = _result("MATERIALIZED")
+    short.__dict__["view_bytes"] = b"CFTV"
+    assert shim.patch_mismatch(short, 3).startswith(f"{shim.PATCH_MISMATCH}: the view header does not read")
+    handle = _Handle([(encode_tick_buffers(result), "")] * 2)
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace(tick_domain_open_v1=lambda wire: handle))
+    holder, profile = shim.DomainTickV1(b"wire"), _Profile()
+    for _ in range(2):
+        assert _tick(holder, lambda: "reference", profile=profile)[0] == "reference"
+    assert holder.declined == f"{shim.PATCH_MISMATCH}: a view of patch 9 answered for patch 3" and handle.calls == 1 and holder.answered == 0
+    assert profile.counters == {"TICK_DOMAIN_DECLINED_INPUT_TICK_PATCH_MISMATCH": 1, shim.COUNTER_STICKY: 1}
+
+
+def test_the_snap_retry_counts_its_ticks_under_its_own_prefix():
+    """n1: the run of the snap retry (the export under `PLANE_PRESERVING_V1`) counts its ticks under `TICK_SNAP_RETRY_`; the run itself does not."""
+
+    from cftuv.envelope_topology_export import GRID_SCALE_LAW_PLANE_PRESERVING
+
+    assert shim.counter_prefix(SimpleNamespace(grid_scale_law=None)) == ""
+    assert shim.counter_prefix(SimpleNamespace()) == ""
+    assert shim.counter_prefix(SimpleNamespace(grid_scale_law=GRID_SCALE_LAW_PLANE_PRESERVING)) == shim.COUNTER_SNAP_RETRY
+    run = SimpleNamespace(grid_scale_law=GRID_SCALE_LAW_PLANE_PRESERVING, profile=_Profile(), tick_frame={})
+    side = shim.DomainTickV1(b"wire")
+    side.keep(shim.RELABEL_NEEDED)
+    shim._decided(run, SimpleNamespace(domain_id="d", prepared=object()), side, None, side.declined, True)
+    assert run.profile.counters == {shim.COUNTER_SNAP_RETRY + shim.COUNTER_STICKY: 1}
 
 
 def test_a_tick_reference_off_its_pin_declines_the_run_by_name(monkeypatch):
     """TICK_DOMAIN_PINNED_V1: the pin of the reference the tick mirrors (`cftuv_native.tick_pin`) is asked with the run's laws, before any handle
     opens: a moved reference (or a pin that cannot be read) is a decline of the run by name, never the tick's former law."""
 
-    pinned = SimpleNamespace(status=lambda package: "stale(materialize/domain.py:_assemble)")
+    pinned = SimpleNamespace(status=lambda package: "tick_domain: stale(materialize/domain.py); materialize_hot.shaped_tail: stale(materialize/domain.py:_shaped)")
     module = SimpleNamespace(tick_policy_decline_v1=lambda *args: "", tick_pin=pinned)
     monkeypatch.setattr(shim, "_module", lambda: module)
     laws = ("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "")
-    assert shim.policy_decline(*laws) == f"{shim.TICK_PORT_STALE}: stale(materialize/domain.py:_assemble)"
+    declined = shim.policy_decline(*laws)
+    assert declined == f"{shim.TICK_PORT_STALE}: tick_domain: stale(materialize/domain.py); materialize_hot.shaped_tail: stale(materialize/domain.py:_shaped)"
+    assert shim.counter_of(declined) == "TICK_DOMAIN_DECLINED_UNSUPPORTED_TICK_PORT_STALE"
+    # n3: an extension that cannot ask the run's law ahead still has its pins asked
+    module_without_question = SimpleNamespace(tick_pin=pinned)
+    monkeypatch.setattr(shim, "_module", lambda: module_without_question)
+    assert shim.policy_decline(*laws) == declined
+    monkeypatch.setattr(shim, "_module", lambda: module)
     module.tick_pin = SimpleNamespace(status=lambda package: "available")
     assert shim.policy_decline(*laws) == ""
 
@@ -422,15 +480,24 @@ def test_a_preparation_the_parent_computed_ticks_natively(monkeypatch):
     side = controller.preparation_blobs.tick_of(prepared)
     assert side is not None and side.wire is not None and side.declined == ""
     assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1}
-    item = SimpleNamespace(patch_id=0, domain_id=domain_id, labeling=None, prepared=prepared, carried=None, reuse="")
+    # m1: the domain's patch is its owner's (`host-patch:<revision>:<n>`, the id the tick reads off the wire); another is a named decline
+    patch = int(str(prepared.compilation.owner_patch_id.value).rsplit(":", 1)[1])
+    item = SimpleNamespace(patch_id=patch, domain_id=domain_id, labeling=None, prepared=prepared, carried=None, reuse="")
     monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)  # TICK_DOMAIN_NATIVE_DEFAULT_V1: the product's default, no hook
     for width in ("0.3", "0.27", "0.3"):
         run.alpha_text = width
         result = export._produced_by_parent(run, item)
-        alone = produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
+        alone = produce_domain(patch, domain_id, prepared, width, lean=True, backend="NATIVE")
         assert (result.outcome, _token(result)) == (alone.outcome, _token(alone)), width
+        # m1: the whole view bytes (VIEW_BYTES_V1: the patch id of the header included), not the structure token alone
+        assert shim.view_data(result) is not None and shim.view_data(result) == shim.view_data(alone), width
     assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1, shim.COUNTER_ANSWERED: 3}, run.profile.counters
     assert side.declined == "" and side.answered == 3
+    if patch != 0:  # the same domain asked as another patch: its view names the wire's patch, the side declines by name and stays declined
+        wrong = SimpleNamespace(**{**vars(item), "patch_id": 0})
+        assert export._produced_by_parent(run, wrong).patch_id == 0
+        assert side.declined == f"{shim.PATCH_MISMATCH}: a view of patch {patch} answered for patch 0"
+        assert run.profile.counters["TICK_DOMAIN_DECLINED_INPUT_TICK_PATCH_MISMATCH"] == 1
     # the record made for the side alone has no pickle yet: the first send takes it (and keeps the side)
     blobs = controller.preparation_blobs
     assert isinstance(blobs, envelope_queue_pool.PreparationBlobsV1) and blobs.blob_of(prepared) and blobs.tick_of(prepared) is side
@@ -564,10 +631,11 @@ def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept
 
     prepared = _prepared()
     domain_id = prepared.compilation.plan_key.patch_domain_id.value
+    patch = int(prepared.compilation.owner_patch_id.value.rsplit(":", 1)[1])  # the view's patch number is the wire owner's (TICK_PATCH_CHECKED_V1)
     holder = shim.DomainTickV1(wire_of(prepared))
 
     def reference(width, offset):
-        return produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE", decal_offset=offset)
+        return produce_domain(patch, domain_id, prepared, width, lean=True, backend="NATIVE", decal_offset=offset)
 
     # a width or an offset the tick does not read: that call only
     assert _tick(holder, _result, "0")[1].startswith(shim.DECLINED + "RUN:ALPHA")
@@ -579,9 +647,10 @@ def test_a_real_wire_reads_the_hosts_offset_and_a_decline_of_the_run_is_not_kept
     assert backend == shim.NATIVE and (result.outcome, result.detail) == (alone.outcome, alone.detail) == (
         "DECAL_OFFSET_OUT_OF_RANGE", "decal_offset 3/4 m outside (0, 1/2] m")
     # the host's `p/q` offset is read: lawful, the domain is materialized at its chord (TICK_CHORD_OFFSET_V1), as the reference names it
-    result, backend = _tick(holder, pytest.fail, "0.3", decal_offset="1/200")
+    result, backend = _tick(holder, pytest.fail, "0.3", decal_offset="1/200", patch_id=patch)
     alone = reference("0.3", "1/200")
     assert backend == shim.NATIVE and (result.outcome, _token(result)) == (alone.outcome, _token(alone))
+    assert shim.view_data(result) == shim.view_data(alone)
     assert holder.declined == ""
 
 

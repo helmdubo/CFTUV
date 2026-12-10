@@ -18,14 +18,18 @@ TICK_BUFFERS_V1, которые `decode_tick_buffers` превращает в т
 домен, на который тик отвечал, не перескакивает к эталону молча, когда родитель развернул его подготовку.
 
 СЧЁТ. Каждый тик домена считается одним счётчиком по имени: `TICK_DOMAIN_ANSWERED` (ответил тик), `TICK_DOMAIN_DECLINED_<причина>` (отказ этого
-вызова, имя причины до первого `: `), `TICK_DOMAIN_REFERENCE_STICKY` (домен уже у эталона, Rust не звали).
+вызова, имя причины до первого `: `), `TICK_DOMAIN_REFERENCE_STICKY` (домен уже у эталона, Rust не звали). У прогона повтора лотереи привязки те же
+счётчики - под префиксом `TICK_SNAP_RETRY_` (`counter_prefix`): его домены уже посчитаны своим прогоном. Маршрут решается один раз на кадр
+(`frame_route`, `TICK_ROUTE_DECIDED`). Вид ответа, названный другим патчем, чем домен, - липкий отказ `INPUT:TICK_PATCH_MISMATCH`
+(TICK_PATCH_CHECKED_V1).
 
 ВКЛЮЧЕНИЕ (TICK_DOMAIN_NATIVE_DEFAULT_V1). Продукт тикает нативно по умолчанию: порядок выводит `envelope_kernel_backend.tick_domain_order` из
 главного переключателя прогона (`run.backend`): `NATIVE` - нативный тик, `PYTHON` - эталон; крюк A/B и тестов `CFTUV_TICK_DOMAIN` (`0` изолирует, `1`
 подтверждает) не поднимает тик над `PYTHON`. Расширения с тиком этой версии нет - эталон по имени прогона (`NATIVE_UNAVAILABLE`), провода и стороны
 не трогаются. Маршрут называет `tick_route`; lean-домены кадра, которые тик не спрашивал, считаются `TICK_ROUTE_REFERENCE_<почему>`, строка панели
-называет маршрут (`envelope_production_report`). Эталон тика (функции ядра и хоста, которые зеркалит `cftuv-tick`) закреплён
-(`cftuv_native.tick_pin`): ушедший от пина эталон - отказ прогона по имени (`UNSUPPORTED:TICK_PORT_STALE`), а не тихое расхождение. Кто ответил
+называет маршрут (`envelope_production_report`). Эталон тика (замыкания функций ядра и хоста, которые зеркалит `cftuv-tick`, и вердикты операций,
+чей Rust крейт связывает) закреплён (`cftuv_native.tick_pin`): ушедший от пина эталон - отказ прогона по имени (`UNSUPPORTED:TICK_PORT_STALE:
+<операция>: <статус>`), а не тихое расхождение. Кто ответил
 (`NATIVE` либо `DECLINED:<причина>`) шим возвращает рядом с результатом (`ticked`); сам результат - тот же тип, что у эталона.
 
 КАДР ОДНИМ ВЫЗОВОМ (TICK_BATCH_THREADS_V1, THREAD-1a). На нативном маршруте lean-кадр перетаскивания (`_dispatch`) решает тик ВСЕХ своих
@@ -106,8 +110,17 @@ STALE_ANSWER = "RUN:TICK_SIDE_STALE_ANSWER"
 COUNTER_POLICY_RAISED = "TICK_POLICY_DECLINE_RAISED"
 #: Отказ прогона: эталон закона станций цепей, который связывает тик, ушёл от утверждённых пинов (TICK_STATION_PIN_CHECKED_V1).
 STATION_PIN = "UNSUPPORTED:CHAIN_STATION_PIN"
-#: Отказ прогона: эталон, который зеркалит тик, ушёл от пина `cftuv_native.tick_pin` (TICK_DOMAIN_PINNED_V1).
+#: Отказ прогона: эталон, от которого зависит ответ тика, ушёл от пина `cftuv_native.tick_pin` (TICK_DOMAIN_PINNED_V1, TICK_PIN_CLOSURE_V1,
+#: TICK_PIN_LINKED_V1); после `: ` - какая операция и её статус.
 TICK_PORT_STALE = "UNSUPPORTED:TICK_PORT_STALE"
+#: TICK_PATCH_CHECKED_V1: вид ответа тика назван другим патчем, чем домен, за который тик спрошен (patch_id заголовка VIEW_BYTES_V1 выводит тик
+#: из `owner_patch_id` провода). Липкий отказ: провод стороны - не провод этого домена. Ответ-отказ вида не несёт, сверять нечего.
+PATCH_MISMATCH = "INPUT:TICK_PATCH_MISMATCH"
+#: Счётчик: маршрут тика решён (`tick_route`) - один раз на кадр (`tick_frame`; `parent_tick` берёт решение кадра, n2).
+COUNTER_ROUTE_DECIDED = "TICK_ROUTE_DECIDED"
+#: Префикс счётчиков тика прогона повтора лотереи привязки (`envelope_snap_retry`: тот же конвейер на экспорте с законом масштаба): его домены уже
+#: посчитаны своим прогоном, и панель называет их ответы отдельно (`TICK_SNAP_RETRY_TICK_DOMAIN_ANSWERED`, n1).
+COUNTER_SNAP_RETRY = "TICK_SNAP_RETRY_"
 #: Исключения, которые шим не превращает в отказ домена: их ждёт тот, кто остановил процесс.
 _PROPAGATED = (KeyboardInterrupt, SystemExit, GeneratorExit)
 
@@ -153,6 +166,31 @@ def _count(profile, name: str, value: int = 1) -> None:
         profile.add_counter(name, value)
 
 
+def counter_prefix(run) -> str:
+    """Префикс счётчиков тика прогона: `TICK_SNAP_RETRY_` у повтора лотереи привязки (экспорт под законом `PLANE_PRESERVING_V1`), иначе пусто."""
+
+    from .envelope_topology_export import GRID_SCALE_LAW_PLANE_PRESERVING
+
+    return COUNTER_SNAP_RETRY if getattr(run, "grid_scale_law", None) == GRID_SCALE_LAW_PLANE_PRESERVING else ""
+
+
+#: Ключ решения о маршруте в решениях кадра (`run.tick_frame`): не имя домена (имена доменов - строки).
+_ROUTE_KEY = ("tick_route",)
+
+
+def frame_route(run) -> str:
+    """Маршрут lean-тика кадра (`tick_route`), решённый один раз на кадр: решение лежит в решениях кадра (`run.tick_frame`, снимается с ними,
+    `frame_settled`) и считается `TICK_ROUTE_DECIDED` один раз; у прогона без решений кадра (подделка теста) - решается на вызов, без счёта."""
+
+    frame = getattr(run, "tick_frame", None)
+    if frame is None:
+        return tick_route(run)
+    if _ROUTE_KEY not in frame:
+        frame[_ROUTE_KEY] = tick_route(run)
+        _count(getattr(run, "profile", None), counter_prefix(run) + COUNTER_ROUTE_DECIDED)
+    return frame[_ROUTE_KEY]
+
+
 def lift_law() -> str:
     """Закон подъёма near-planar прогона (`NearPlanarLiftLawV1`), как его читает эталон воркера: `HOST_NEAR_PLANAR_LIFT_POLICY` модуля задачи в
     момент вызова (тесты подменяют его там). Тик переносит один закон; иной - отказ прогона по имени (`UNSUPPORTED:LIFT_LAW:<закон>`,
@@ -188,21 +226,24 @@ def policy_decline(uv_policy_id: str, topology_law: str, decal_offset: str, prof
     исключение, назван счётчиком `TICK_POLICY_DECLINE_RAISED` (N5)."""
 
     module = _module()
-    check = None if module is None else getattr(module, "tick_policy_decline_v1", None)
-    if check is None:
-        return ""
-    try:
-        refused = check(uv_policy_id, topology_law, lift_law(), decal_offset or "")
-    except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
-        _count(profile, COUNTER_POLICY_RAISED)
-        refused = ""
+    if module is None:
+        return ""  # нет расширения с тиком этой версии: ни одна ручка не откроется (маршрут эталона, `tick_route`)
+    check = getattr(module, "tick_policy_decline_v1", None)
+    refused = ""
+    if check is not None:  # расширение без вопроса заранее не проходит схему (`_module`); пины спрашиваются и тогда (n3)
+        try:
+            refused = check(uv_policy_id, topology_law, lift_law(), decal_offset or "")
+        except Exception:  # noqa: BLE001 - вопрос заранее - фильтр: без ответа решает ручка, как прежде; по имени
+            _count(profile, COUNTER_POLICY_RAISED)
+            refused = ""
     return refused or _station_pin(module) or _tick_pin(module)
 
 
 def _tick_pin(module) -> str:
-    """TICK_DOMAIN_PINNED_V1: эталон, который зеркалит тик (функции ядра и хоста, `cftuv_native.tick_pin`), ушедший от пина, - отказ прогона по имени
-    (`UNSUPPORTED:TICK_PORT_STALE: <статус>`): холодное нажатие и откат считает эталон, и тик прежним законом смешал бы законы в одном меше.
-    Вердикт - один раз на процесс; расширение без пина тика (подделка теста) не спрашивается."""
+    """TICK_DOMAIN_PINNED_V1: эталон, от которого зависит ответ тика, ушедший от пина, - отказ прогона по имени (`UNSUPPORTED:TICK_PORT_STALE:
+    <операция>: <статус>`): холодное нажатие и откат считает эталон, и тик прежним законом смешал бы законы в одном меше. Вердикт
+    (`cftuv_native.tick_pin.status`) - И замыканий ядра и хоста, которые зеркалит крейт (TICK_PIN_CLOSURE_V1), и вердиктов каждой операции, чей Rust
+    крейт связывает (TICK_PIN_LINKED_V1); один раз на процесс. Расширение без пина тика (подделка теста) не спрашивается."""
 
     stage = getattr(module, "tick_pin", None)
     if stage is None:
@@ -355,11 +396,32 @@ class DomainTickV1:
             return None, self._keep_from(source, UNREADABLE)
         except Exception as exc:  # noqa: BLE001 - нечитаемый ответ - дефект порта, не исключение прогона
             return None, self._keep_from(source, f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}")
+        mismatch = patch_mismatch(result, patch_id)
+        if mismatch:
+            return None, self._keep_from(source, mismatch)
         with self.lock:
             if not self._current(source):
                 return None, STALE_ANSWER
             self.answered += 1
         return result, ""
+
+
+def patch_mismatch(result, patch_id: int) -> str:
+    """TICK_PATCH_CHECKED_V1: пусто либо `INPUT:TICK_PATCH_MISMATCH: ...` - patch_id заголовка вида ответа (VIEW_BYTES_V1, `int64` после магии,
+    версии и флагов) не домен `patch_id`. Вид - в хранимом ответе (`view_head`, без копии вида) либо байтами результата (одиночный тик);
+    у результата без вида (отказ) сверять нечего."""
+
+    import struct
+
+    answer = tick_entry(result)
+    try:
+        head = answer.view_head() if answer is not None else result.__dict__.get("view_bytes")
+        if head is None:
+            return ""
+        (viewed,) = struct.unpack_from("<q", head, 8)
+    except Exception as exc:  # noqa: BLE001 - заголовок, который не читается, - тоже не тот вид: по имени
+        return f"{PATCH_MISMATCH}: the view header does not read ({type(exc).__name__})"
+    return "" if viewed == int(patch_id) else f"{PATCH_MISMATCH}: a view of patch {viewed} answered for patch {int(patch_id)}"
 
 
 # ---- TICK_ANSWERS_KEPT_V1 (THREAD-1b, slice 1b-2): the frame's tick answers stay in Rust ---------------------------------------------------------
@@ -525,15 +587,16 @@ def _frame_of(module, run):
 
 
 def ticked(holder: DomainTickV1, reference, patch_id: int, domain_id: str, alpha_text: str, *, uv_policy_id: str, topology_law: str,
-           decal_offset: str = "", profile=None) -> tuple:
-    """Lean-тик домена: `(ответ нативного тика, NATIVE)` либо `(ответ эталона reference(), DECLINED:<причина>)`; один счётчик на тик - в `profile`."""
+           decal_offset: str = "", profile=None, prefix: str = "") -> tuple:
+    """Lean-тик домена: `(ответ нативного тика, NATIVE)` либо `(ответ эталона reference(), DECLINED:<причина>)`; один счётчик на тик - в `profile`
+    (под префиксом `prefix`, `counter_prefix`)."""
 
     kept = bool(holder.declined)
     result, reason = holder.tick(
         patch_id, domain_id, alpha_text, uv_policy_id=uv_policy_id, topology_law=topology_law, decal_offset=decal_offset, profile=profile,
     )
     if profile is not None:
-        profile.add_counter(COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason), 1)
+        profile.add_counter(prefix + (COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason)), 1)
     if result is not None:
         return result, NATIVE
     return reference(), DECLINED + reason
@@ -607,8 +670,9 @@ def parent_tick(run, item, reference):
 
     from .envelope_production_scan import lean_ready
 
-    # the route first: on the reference's route the parent's path is the reference's, untouched (the frame counted the route, `tick_frame`)
-    if tick_route(run) or not lean_ready(run, item):
+    # on the reference's route the parent's path is the reference's, untouched (the frame counted the route, `tick_frame`); the route is the
+    # frame's, decided once (`frame_route`, n2)
+    if not lean_ready(run, item) or frame_route(run):
         return reference()
     frame = getattr(run, "tick_frame", None)
     decided = None if frame is None else frame.pop(item.domain_id, None)
@@ -620,11 +684,11 @@ def parent_tick(run, item, reference):
         side.keep(RELABEL_NEEDED)  # a native answer would keep the wire's host identities: never unmoved, sticky like any decline
         _release_wire(item.prepared, side)
         if run.profile is not None:
-            run.profile.add_counter(counter_of(RELABEL_NEEDED), 1)
+            run.profile.add_counter(counter_prefix(run) + counter_of(RELABEL_NEEDED), 1)
         return reference()
     result = ticked(
         side, reference, item.patch_id, item.domain_id, run.alpha_text, uv_policy_id=run.uv_policy_id, topology_law=run.topology_law,
-        decal_offset=run.decal_offset, profile=run.profile,
+        decal_offset=run.decal_offset, profile=run.profile, prefix=counter_prefix(run),
     )[0]
     _release_wire(item.prepared, side)
     return result
@@ -694,14 +758,14 @@ def _decided(run, item, side, result, reason: str, kept: bool) -> None:
 
     run.tick_frame[item.domain_id] = (item.prepared, result)
     _release_wire(item.prepared, side)
-    _count(run.profile, COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason))
+    _count(run.profile, counter_prefix(run) + (COUNTER_ANSWERED if result is not None else COUNTER_STICKY if kept else counter_of(reason)))
 
 
 def tick_frame(run, ready) -> list:
     """TICK_BATCH_THREADS_V1: тик lean-кадра по всем доменам `ready` до пула; возвращает домены, которым нужен прежний путь (пул либо эталон).
 
     У прогона не lean - `ready` как есть (прочитан только `run.lean`; `frame_settled` после диспетчеризации снимает `run.tick_frame` всегда - вне
-    нативного маршрута он пуст). На маршруте эталона (`tick_route`: главный `PYTHON`, крюк среды, нет расширения) - тоже `ready` как есть, и
+    нативного маршрута в нём только решение о маршруте, `frame_route`). На маршруте эталона (`tick_route`: главный `PYTHON`, крюк среды, нет расширения) - тоже `ready` как есть, и
     lean-домены кадра посчитаны по имени маршрута (`TICK_ROUTE_REFERENCE_<почему>`), ни одна сторона не тронута. Иначе каждый lean-домен
     кадра решён здесь ровно один раз и посчитан: липкий отказ, переразметка, нет провода либо расширения - по правилам `parent_tick`; закон
     прогона, которого тик не переносит, - отказ прогона ДО открытия любой ручки (M4); остальные - одним вызовом `tick_batch_v1` (потоки -
@@ -714,11 +778,12 @@ def tick_frame(run, ready) -> list:
 
     if not run.lean or _stopped(run):
         return ready
-    route = tick_route(run)
+    run.tick_frame.pop(_ROUTE_KEY, None)  # a new frame decides its route anew
+    route = frame_route(run)
     if route:  # TICK_DOMAIN_NATIVE_DEFAULT_V1: the reference ticks the frame, by name
         routed = sum(1 for item in ready if lean_ready(run, item))
         if routed:
-            _count(run.profile, COUNTER_ROUTE_REFERENCE + route, routed)
+            _count(run.profile, counter_prefix(run) + COUNTER_ROUTE_REFERENCE + route, routed)
         return ready
     refused = None
     batch = []
@@ -896,7 +961,9 @@ __all__ = (
     "COUNTER_CANCEL_UNLINKED",
     "COUNTER_DECLINED",
     "COUNTER_POLICY_RAISED",
+    "COUNTER_ROUTE_DECIDED",
     "COUNTER_ROUTE_REFERENCE",
+    "COUNTER_SNAP_RETRY",
     "COUNTER_STICKY",
     "COUNTER_THREADS_UNREAD",
     "DECLINED",
@@ -907,6 +974,7 @@ __all__ = (
     "NO_WIRE",
     "PANIC",
     "PARENT_NO_WIRE",
+    "PATCH_MISMATCH",
     "RAISED",
     "RELABEL_NEEDED",
     "ROUTE_NATIVE_UNAVAILABLE",
@@ -925,12 +993,15 @@ __all__ = (
     "TICK_THREADS_ENV",
     "UNREADABLE",
     "counter_of",
+    "counter_prefix",
     "frame_laws",
+    "frame_route",
     "frame_settled",
     "lift_law",
     "attach_parent_wire",
     "parent_side_of",
     "parent_tick",
+    "patch_mismatch",
     "physical_cores",
     "policy_decline",
     "record_stale",

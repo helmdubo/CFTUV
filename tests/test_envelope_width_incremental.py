@@ -57,6 +57,16 @@ from cftuv.envelope_production_export import (  # noqa: E402
 from cftuv.envelope_production_result import PLACEMENT_REBASED  # noqa: E402
 from content_fixtures import InProcessPool, with_revision  # noqa: E402
 from envelope_fixture_bundles import quad_row_bundle  # noqa: E402
+from tick_routes import ROUTES, use_route  # noqa: E402
+
+#: m2: the tests of what reaches the pool, which on the native route the tick answers before the pool (TICK_BATCH_THREADS_V1: an answered domain
+#: never reaches it) - their claim is the reference route's (`tick_routes.use_route`).
+_POOL_PATH = "it counts the domains the pool receives; on the native route the frame's tick answers them before the pool (TICK_BATCH_THREADS_V1)"
+REFERENCE_ROUTE_ONLY = {
+    "test_the_skipped_run_computes_only_the_domains_the_certificate_does_not_serve_and_names_nothing_else": _POOL_PATH,
+    "test_the_subset_run_with_served_results_computes_only_the_domains_the_certificate_does_not_serve_and_they_equal_the_full_lean_run": _POOL_PATH,
+    "test_a_small_subset_goes_to_the_pool_where_a_small_full_batch_stays_in_the_parent": _POOL_PATH,
+}
 
 ROW = 5
 EDGES = frozenset(range(ROW))
@@ -75,15 +85,18 @@ def _no_pool_outlives_the_module():
     shutdown_domain_pool()
 
 
-@pytest.fixture(autouse=True)
-def _the_reference_ticks_the_lean_frames(monkeypatch):
-    """TICK_DOMAIN_NATIVE_DEFAULT_V1: these are tests of the composite over the reference's lean results (the presses here state no decal offset, the
-    arrays are built at `OFFSET`: a kept tick answer would be refused as of another offset, by name); the product ticks natively by default, and the
-    composite over the tick's answers is `tests/test_native_tick_answers_kept.py`. The hook isolates the reference."""
+#: The decal offset the presses of the route under test state (`tick_routes.use_route`): `None` on the reference's route, `OFFSET` on the native one.
+PRESS_OFFSET = [None]
 
-    from cftuv.envelope_kernel_backend import TICK_DOMAIN_ENVIRONMENT
 
-    monkeypatch.setenv(TICK_DOMAIN_ENVIRONMENT, "0")
+@pytest.fixture(autouse=True, params=ROUTES)
+def _tick_route(request, monkeypatch):
+    """m2 (TICK_DOMAIN_NATIVE_DEFAULT_V1): every test runs on both routes of the lean tick - the reference's (the hook `0`) and the product's
+    default, native (the presses state the offset `OFFSET` the arrays are built at: a kept tick answer is labelled with the run's offset)."""
+
+    PRESS_OFFSET[0] = use_route(request, monkeypatch, OFFSET)
+    yield request.param
+    PRESS_OFFSET[0] = None
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +156,7 @@ def _press(controller, bundle, alpha, *, lean=False, served=None, skipped=None, 
         lean=lean,
         served=served,
         skipped=skipped,
+        decal_offset=PRESS_OFFSET[0],
     )
 
 

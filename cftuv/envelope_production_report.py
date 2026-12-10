@@ -298,20 +298,35 @@ def _lean_timing_suffix(run) -> str:
 
 def _tick_timing_suffix(run) -> str:
     """TICK_DOMAIN_NATIVE_DEFAULT_V1: маршрут тика перетаскивания в строке панели - ` | drag tick NATIVE A answered, R to the reference` (тик спрошен:
-    ответы и отказы по имени в счётчиках) и/или ` | drag tick reference N (<почему>)` (тик не спрошен: `TICK_ROUTE_REFERENCE_<почему>`); пусто у прогона
-    без lean-кадра."""
+    домены прогона, ответы и отказы по имени в счётчиках) и/или ` | drag tick reference N (<почему>)` (тик не спрошен: `TICK_ROUTE_REFERENCE_<почему>`);
+    тики повтора лотереи привязки - отдельно (` | snap retry ticks: A answered, R to the reference`, префикс `TICK_SNAP_RETRY_`: его домены уже
+    посчитаны, n1); пусто у прогона без lean-кадра."""
 
     from .envelope_production_export import _run_counters
-    from .envelope_tick_domain import COUNTER_ANSWERED, COUNTER_DECLINED, COUNTER_ROUTE_REFERENCE, COUNTER_STICKY
+    from .envelope_tick_domain import COUNTER_SNAP_RETRY
 
     counters = _run_counters(run.profile)
-    answered = counters.get(COUNTER_ANSWERED) or 0
-    declined = (counters.get(COUNTER_STICKY) or 0) + sum(value or 0 for name, value in counters.items() if name.startswith(COUNTER_DECLINED))
-    routed = sorted((name[len(COUNTER_ROUTE_REFERENCE):], value) for name, value in counters.items() if name.startswith(COUNTER_ROUTE_REFERENCE) and value)
+    answered, declined, routed = _tick_counts(counters, "")
     text = f" | drag tick NATIVE {answered} answered, {declined} to the reference" if answered or declined else ""
     if routed:
         text += " | drag tick reference " + ", ".join(f"{value} ({why})" for why, value in routed)
+    answered, declined, routed = _tick_counts(counters, COUNTER_SNAP_RETRY)
+    if answered or declined or routed:
+        text += f" | snap retry ticks: {answered} answered, {declined + sum(value for _why, value in routed)} to the reference"
     return text
+
+
+def _tick_counts(counters: dict, prefix: str) -> tuple:
+    """`(ответы, отказы, [(почему, домены маршрута эталона)])` тика по счётчикам под префиксом `prefix`."""
+
+    from .envelope_tick_domain import COUNTER_ANSWERED, COUNTER_DECLINED, COUNTER_ROUTE_REFERENCE, COUNTER_STICKY
+
+    answered = counters.get(prefix + COUNTER_ANSWERED) or 0
+    declined = (counters.get(prefix + COUNTER_STICKY) or 0) + sum(
+        value or 0 for name, value in counters.items() if name.startswith(prefix + COUNTER_DECLINED)
+    )
+    route = prefix + COUNTER_ROUTE_REFERENCE
+    return answered, declined, sorted((name[len(route):], value) for name, value in counters.items() if name.startswith(route) and value)
 
 
 def _clip_memo_timing_suffix(run) -> str:

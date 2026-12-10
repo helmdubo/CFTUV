@@ -15,7 +15,7 @@ Synthetic fixtures only (`quad_row_bundle`).
 
 from __future__ import annotations
 
-import os
+import pickle
 import sys
 from pathlib import Path
 
@@ -34,6 +34,7 @@ from cftuv.envelope_content_key import decal_offset_text  # noqa: E402
 from cftuv.envelope_tick_buffers import encode_tick_buffers  # noqa: E402
 from content_fixtures import with_revision  # noqa: E402
 from envelope_fixture_bundles import quad_row_bundle  # noqa: E402
+from tick_routes import ROUTES, route_environment, stated_frame  # noqa: E402
 
 ROW = 5
 OFFSET = 0.001
@@ -52,30 +53,35 @@ def _native():
     return native
 
 
-@pytest.fixture(scope="module")
-def lean_results():
-    """The lean results of a warm session at a new width: materialized domains with their views as VIEW_BYTES_V1 (the reference's: the hook isolates
-    the drag tick, which the product takes by default, TICK_DOMAIN_NATIVE_DEFAULT_V1)."""
+@pytest.fixture(scope="module", params=ROUTES)
+def routed_results(request):
+    """m2: the lean results of a warm session at a new width on both routes of the drag tick (`tick_routes`): the reference's (the hook `0`: the
+    views as VIEW_BYTES_V1) and the product's default, native (TICK_DOMAIN_NATIVE_DEFAULT_V1: the answers kept in Rust under the run's frame; the
+    presses state the offset `OFFSET` the arrays are built at, as the live drag does)."""
 
     bundle = with_revision(quad_row_bundle(ROW), "row")
     controller = EnvelopeDebugSessionController()
+    offset = OFFSET if request.param == "native" else None
 
     def press(alpha, lean):
         return run_production(controller, bundle, frozenset(range(ROW)), alpha, source_object_key="object", source_data_key="mesh", density=None,
-                              workers=0, domain_pool=None, lean=lean)
+                              workers=0, domain_pool=None, lean=lean, decal_offset=offset)
 
-    held = os.environ.get(shim.TICK_DOMAIN_ENV)
-    os.environ[shim.TICK_DOMAIN_ENV] = "0"
-    try:
+    with route_environment(request.param):
         press(0.25, False)
         results = press(0.2262, True).results
-    finally:
-        if held is None:
-            os.environ.pop(shim.TICK_DOMAIN_ENV, None)
-        else:
-            os.environ[shim.TICK_DOMAIN_ENV] = held
     assert sum(1 for item in results if item.is_materialized) >= 3
-    return results
+    kept = [shim.tick_entry(item) is not None for item in results if item.is_materialized]
+    assert all(kept) if request.param == "native" else not any(kept)
+    return request.param, results
+
+
+@pytest.fixture(scope="module")
+def lean_results(routed_results):
+    """The lean results of the route with their views as VIEW_BYTES_V1: a kept answer of the native route as a pickle carries it (the bytes of its
+    view, `ProductionDomainResultV1.__getstate__`); the reference's as they are."""
+
+    return [item if shim.tick_entry(item) is None else pickle.loads(pickle.dumps(item, protocol=5)) for item in routed_results[1]]
 
 
 def _as_tick_answers(results, alpha_text: str = "0.2262", frame_id: int = 1) -> list:
@@ -130,11 +136,19 @@ def test_the_entry_answers_mesh_assembles_tuple_from_views_and_from_tick_answers
         native.frame_mesh([ticks[0] + b"\0", *views[1:]], ids, OFFSET, law, False, True, True)
 
 
-def test_a_frame_with_kept_answers_is_assembled_by_the_frame_entry_with_the_bytes_of_the_views(lean_results, monkeypatch):
+def test_a_frame_with_kept_answers_is_assembled_by_the_frame_entry_with_the_bytes_of_the_views(routed_results, lean_results, monkeypatch):
     """TICK_DOMAIN_NATIVE_DEFAULT_V1: the frame entry is taken when the frame holds kept tick answers, whatever the hook says (what the tick
-    answered is assembled as answered); the views alone are `mesh_assemble`'s; the bytes are the same."""
+    answered is assembled as answered); the views alone are `mesh_assemble`'s; the bytes are the same. On the native route the answers the
+    press itself kept (under the run's frame) are assembled too: the same bytes."""
 
     _native()
+    route, pressed = routed_results
+    if route == "native":
+        assert stated_frame(pressed) == FRAME
+        own = mesh.build_mesh_arrays(pressed, OFFSET, reports=False, digest=False, frame=FRAME)
+        expected = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
+        assert (own.assembly, own.tick_entries) == (mesh.FRAME_MESH_OPERATION, sum(1 for item in pressed if item.is_materialized))
+        assert _geometry(own) == _geometry(expected)
     ticks = _as_tick_answers(lean_results)
     materialized = sum(1 for item in lean_results if item.is_materialized)
     geometries = []
