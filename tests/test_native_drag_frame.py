@@ -118,6 +118,23 @@ def test_the_settle_of_a_frame_reads_each_answer_as_the_reference(lean_results):
     assert sum(1 for result, _why in mine if result is not None and shim.tick_entry(result) is not None) == sum(item.is_materialized for item in items)
 
 
+def test_the_materialized_results_of_one_call_share_the_width_and_keep_their_own_values(lean_results):
+    """RESULT_TEMPLATE_V1: the second and later materialized results of a call are written over the first one's state, and the call builds one
+    `Fraction` per width: each result is still its own reference read (a value of one domain never shows in another), and the frame's
+    certificates hold one width object."""
+
+    native = _settle_native()
+    items = [item for item in lean_results if item.is_materialized and getattr(item, "parametric", None) is not None]
+    assert len(items) >= 2, "the fixture has several materialized domains with a certificate"
+    data = [encode_tick_buffers(item) for item in items]
+    mine = native.tick_settle_v1([_answer(native, one) for one in data * 2], [int(item.patch_id) for item in items * 2], [item.domain_id for item in items * 2], _kinds())
+    for read, (one, item) in zip(mine, zip(data * 2, items * 2)):
+        _same_read(read, shim._read_answer(_answer(native, one), int(item.patch_id), item.domain_id))
+    widths = {id(result.parametric.alpha) for result, _why in mine}
+    assert len(widths) == len({result.parametric.alpha for result, _why in mine}) == 1
+    assert len({id(result.__dict__) for result, _why in mine}) == len(mine)  # every result owns its state
+
+
 @pytest.mark.parametrize("error", [ValueError, TypeError])
 def test_a_host_class_that_raises_is_named_as_the_reference_names_it(lean_results, monkeypatch, error):
     native = _settle_native()

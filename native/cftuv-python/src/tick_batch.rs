@@ -180,7 +180,9 @@ fn ticked(handle: &TickDomain, alpha_text: &str, policy: &TickPolicy) -> Ticked 
 }
 
 /// The tick of every entry at one width and one policy: a wire is opened here, then `TickDomain::tick_detached` per entry and the decline the
-/// handle keeps. `cancel` set: the entries not started yet answer `RUN:CANCELLED` and touch nothing.
+/// handle keeps. `cancel` set: the entries not started yet answer `RUN:CANCELLED` and touch nothing. The product calls `tick_all_kept`; this
+/// form is the tests'.
+#[cfg(test)]
 pub(crate) fn tick_all(slots: &[Slot], alpha_text: &str, policy: &TickPolicy, threads: usize, cancel: Option<&TickCancelV1>) -> Result<Vec<Ticked>, String> {
     tick_all_kept(slots, alpha_text, policy, threads, cancel, None)
 }

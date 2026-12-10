@@ -31,7 +31,10 @@ const DROPPED: [&str; 4] = ["batch", "vertex_normals", "content_digest", "view"]
 /// The texts of an answer that repeat across domains (outcome, clip memo, chart orientation, offset normal law, topology law, uv policy): shared.
 const SHARED_TEXTS: [bool; 10] = [true, false, false, true, true, true, false, true, false, true];
 const NAMES_BOUND: usize = 4096;
-const PAIRS_BOUND: usize = 1 << 16;
+/// SETTLE_PAIRS_BOUND_V1: the counter pairs of a frame that repeat are the ones its first frames insert; a value that moves with the width is a
+/// new pair on every tick, and a bound of 1 << 16 of them was most of the drag's steady memory slope (cover008, tracemalloc over ticks 400-500:
+/// +9.4k objects of this call).
+const PAIRS_BOUND: usize = 1 << 13;
 
 /// FNV-1a: the shared names are a few hundred short texts; the default hasher's keyed rounds would cost more than the lookup saves.
 struct Fnv(u64);
@@ -154,9 +157,26 @@ struct Kinds<'py> {
     answer_field: Bound<'py, PyString>,
     unreadable: String,
     mismatch: String,
+    /// The certificate width of the last domain read in this call (its numerator and denominator texts) and its `Fraction`: the domains of a frame
+    /// are ticked at one width, so the frame builds ONE `Fraction` (immutable; equal to the one the reference builds per domain).
+    alpha: std::cell::RefCell<Option<(String, String, Bound<'py, PyAny>)>>,
+    /// The state of the call's first materialized result (RESULT_TEMPLATE_V1); never shared between calls.
+    template: std::cell::RefCell<Option<Bound<'py, PyDict>>>,
 }
 
 impl<'py> Kinds<'py> {
+    /// `Fraction(numerator, denominator)` of a certificate's width, built once per distinct width of the call.
+    fn alpha(&self, py: Python<'py>, numerator: &str, denominator: &str) -> PyResult<Bound<'py, PyAny>> {
+        if let Some((known_numerator, known_denominator, value)) = self.alpha.borrow().as_ref() {
+            if known_numerator == numerator && known_denominator == denominator {
+                return Ok(value.clone());
+            }
+        }
+        let value = self.fraction.call1((integer(py, numerator)?, integer(py, denominator)?))?;
+        *self.alpha.borrow_mut() = Some((numerator.to_owned(), denominator.to_owned(), value.clone()));
+        Ok(value)
+    }
+
     fn read(kinds: &Bound<'py, PyAny>) -> PyResult<Kinds<'py>> {
         let parts = items(kinds, "the kinds").map_err(PyTypeError::new_err)?;
         let [result, interval, certificate, fraction, array, answer_field, unreadable, mismatch]: [Bound<'py, PyAny>; 8] = parts
@@ -171,26 +191,19 @@ impl<'py> Kinds<'py> {
             answer_field: answer_field.cast_into::<PyString>().map_err(|_| PyTypeError::new_err("the answer field is not a text"))?,
             unreadable: unreadable.extract()?,
             mismatch: mismatch.extract()?,
+            alpha: std::cell::RefCell::new(None),
+            template: std::cell::RefCell::new(None),
         })
     }
 }
 
-/// The array `_reals` makes: an empty array of typecode d filled by its frombytes, here from a read-only view of the head's bytes (one copy, into
-/// the array, not two).
+/// The array `_reals` makes: an empty array of typecode d filled by its frombytes (`array("d", data)` is that call). The bytes are an owned copy
+/// (READS_OWNED_COPY_V1): nothing the array type keeps can point into the head, which is freed when the answer is (no `unsafe` view of it).
 fn reals<'py>(py: Python<'py>, kinds: &Kinds<'py>, values: &Reals<'_>) -> PyResult<Bound<'py, PyAny>> {
-    let array = kinds.array.call1(("d",))?;
     if values.0.is_empty() {
-        return Ok(array);
+        return kinds.array.call1(("d",));
     }
-    let size = pyo3::ffi::Py_ssize_t::try_from(values.0.len()).map_err(|_| PyValueError::new_err("TICK_SETTLE: slopes beyond the address space"))?;
-    // SAFETY: the view reads `values` (borrowed from the head, alive for this call) and is released before return; frombytes copies what it reads
-    let view = unsafe {
-        Bound::from_owned_ptr_or_err(py, pyo3::ffi::PyMemoryView_FromMemory(values.0.as_ptr().cast_mut().cast(), size, pyo3::ffi::PyBUF_READ))?
-    };
-    let filled = array.call_method1(pyo3::intern!(py, "frombytes"), (&view,));
-    view.call_method0(pyo3::intern!(py, "release"))?;
-    filled?;
-    Ok(array)
+    kinds.array.call1(("d", PyBytes::new(py, values.0)))
 }
 
 /// A decimal text the reader checked (ASCII digits, a leading minus) as the Python integer the reference's conversion of the text gives.
@@ -230,7 +243,7 @@ fn thin<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, answer: &
     };
     let certificate = match &answer.certificate {
         Some(found) => {
-            let alpha = kinds.fraction.call1((integer(py, found.alpha_numerator)?, integer(py, found.alpha_denominator)?))?;
+            let alpha = kinds.alpha(py, found.alpha_numerator, found.alpha_denominator)?;
             let positional = PyTuple::new(
                 py,
                 [
@@ -256,11 +269,18 @@ fn thin<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, answer: &
         }
         None => py.None().into_bound(py),
     };
-    let named = PyDict::new(py);
+    let materialized = answer.texts[0] == "MATERIALIZED";
+    // RESULT_TEMPLATE_V1: a materialized result after the first of the call is the first one's state (every field the constructor gave it, the
+    // dropped ones gone, the answer and `lean` set) with this domain's values written over it - the keys in the same order, the defaults the
+    // same immutable values - instead of the constructor, a copy and a second object per domain
+    let template = if materialized { kinds.template.borrow().as_ref().map(|template| template.copy()).transpose()? } else { None };
+    let named = template.clone().unwrap_or_else(|| PyDict::new(py));
     named.set_item(pyo3::intern!(py, "patch_id"), patch_id)?;
     named.set_item(pyo3::intern!(py, "domain_id"), domain_id.str()?)?;
     named.set_item(pyo3::intern!(py, "outcome"), &texts[0])?;
-    named.set_item(pyo3::intern!(py, "batch"), py.None())?;
+    if template.is_none() {
+        named.set_item(pyo3::intern!(py, "batch"), py.None())?;
+    }
     named.set_item(pyo3::intern!(py, "detail"), &texts[1])?;
     named.set_item(pyo3::intern!(py, "counters"), shared.counters(py, &answer.counters, ANSWER_COUNTERS)?)?;
     named.set_item(pyo3::intern!(py, "normal"), normal(py, answer.normal)?)?;
@@ -277,18 +297,28 @@ fn thin<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, answer: &
     named.set_item(pyo3::intern!(py, "step_path"), &texts[2])?;
     named.set_item(pyo3::intern!(py, "parametric"), certificate)?;
     named.set_item(pyo3::intern!(py, "uv_policy_id"), &texts[9])?;
-    let result = kinds.result.call((), Some(&named))?;
-    if answer.texts[0] != "MATERIALIZED" {
-        return Ok(result);
-    }
-    let state = result.getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<PyDict>()?.copy()?;
-    for name in DROPPED {
-        if state.contains(name)? {
-            state.del_item(name)?;
+    let state = match template {
+        Some(state) => {
+            state.set_item(&kinds.answer_field, kept)?;
+            state
         }
-    }
-    state.set_item(&kinds.answer_field, kept)?;
-    state.set_item(pyo3::intern!(py, "lean"), true)?;
+        None => {
+            let result = kinds.result.call((), Some(&named))?;
+            if !materialized {
+                return Ok(result);
+            }
+            let state = result.getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<PyDict>()?.copy()?;
+            for name in DROPPED {
+                if state.contains(name)? {
+                    state.del_item(name)?;
+                }
+            }
+            state.set_item(&kinds.answer_field, kept)?;
+            state.set_item(pyo3::intern!(py, "lean"), true)?;
+            *kinds.template.borrow_mut() = Some(state.copy()?);
+            state
+        }
+    };
     let copy = kinds.result.getattr(pyo3::intern!(py, "__new__"))?.call1((&kinds.result,))?;
     copy.getattr(pyo3::intern!(py, "__dict__"))?.call_method1(pyo3::intern!(py, "update"), (state,))?;
     Ok(copy)
