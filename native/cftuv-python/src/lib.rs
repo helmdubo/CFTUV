@@ -1405,6 +1405,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("FRAME_TALLY_SCHEMA", frame_tally::FRAME_TALLY_SCHEMA)?;
     module.add_function(wrap_pyfunction!(frame_tally::lean_counter_totals_v1, module)?)?;
     module.add_function(wrap_pyfunction!(frame_tally::backend_groups_v1, module)?)?;
+    // RUN_TALLY_NATIVE_V1 (DRAG-FULL part 2c): the run's counters over its results (`_record_run_counters`) in one pass
+    module.add_function(wrap_pyfunction!(frame_tally::run_counter_totals_v1, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;

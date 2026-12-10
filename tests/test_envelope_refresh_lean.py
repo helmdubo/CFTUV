@@ -510,6 +510,35 @@ def test_a_refusal_stays_a_refusal_under_lean():
     assert production.lean_result(refusal) is refusal and not refusal.lean and not refusal.is_materialized
 
 
+@pytest.mark.parametrize("held", [None, ("key", SimpleNamespace(labeling="labels-of-the-store"))], ids=["unkeyed", "keyed"])
+def test_a_lean_ticks_refusal_on_a_revision_preparation_is_stored_nowhere_and_named(held, monkeypatch):
+    """LEAN_REFUSAL_UNCACHED_V1: отказ домена lean-шага на подготовке этой ревизии не ложится ни в кэш результатов, ни в хранилище по
+    содержимому (на перетаскивании он вытеснял холодные результаты); метки идентичностей те же, что легли бы в запись, счётчик прогона назван.
+    Тот же отказ нажатия (не lean) ложится, как прежде."""
+
+    from cftuv.envelope_debug_profile import EnvelopeDebugProfileBuilderV1
+
+    writes: list = []
+    store = SimpleNamespace(key_of=lambda prepared: held, register_result=lambda *args: writes.append(("store", args[0])))
+    controller = SimpleNamespace(content_store=store, remember_production_result=lambda key, result: writes.append(("cache", key)))
+    entry = production._DomainEntryV1(3, "domain", frozenset({1}), prepared=object(), result_key=("prep", "0.25"))
+    refusal = production._refusal(3, "domain", "SOME_REFUSAL", "why")
+
+    def finished(lean: bool):
+        profile = EnvelopeDebugProfileBuilderV1("source", "build")
+        run = SimpleNamespace(lean=lean, controller=controller, profile=profile, revision="r", request_id="q", alpha_text="0.25")
+        refused, result = production._finish_ready(run, entry, refusal)
+        return refused, result, {item.name: item.value for item in profile.snapshot().counters}
+
+    refused, result, counters = finished(True)
+    assert refused is None and writes == [] and counters == {production.PRODUCTION_LEAN_REFUSALS_UNCACHED: 1}
+    assert (result.outcome, result.labels) == (refusal.outcome, None if held is None else "labels-of-the-store")
+    monkeypatch.setattr(production, "_slot", lambda run: ("slot",))
+    _refused, committed, counters = finished(False)
+    assert counters == {} and committed.labels == result.labels
+    assert writes == ([("cache", ("prep", "0.25"))] if held is None else [("store", "key"), ("cache", ("prep", "0.25"))])
+
+
 def test_lean_arrays_are_not_accepted_by_the_writer_with_a_receipt(row):
     lean = _press(_warm(row), row, STEP, lean=True)
     arrays = build_mesh_arrays(lean.results, OFFSET, reports=False)

@@ -244,6 +244,57 @@ def test_the_lean_counter_totals_are_the_reference_walk():
         native.lean_counter_totals_v1([_Result(lean=True, placement="WORKER", outcome="MATERIALIZED", counters=(("A", 1, 2),))], PLACEMENT_REBASED, ["A"])
 
 
+def _run_results() -> tuple[list, list]:
+    """Results and their `computes` flags with every value the run's counters read: clip memo labels, parametric memo labels (none, missing,
+    empty, odd), width step paths (fast, fallback reasons, verify mismatch, empty), interval statuses (and none)."""
+
+    class _Certificate(SimpleNamespace):
+        pass
+
+    rows, computes = [], []
+    memos = ("HIT", "MISS", "", "OTHER")
+    paths = ("FAST_HIT", "FALLBACK:A", "FALLBACK:B", "VERIFY_MISMATCH:x", "", "FALLBACK:", "SLOW")
+    for at in range(53):
+        certificate = None if at % 4 == 0 else (_Certificate() if at % 4 == 1 else _Certificate(memo=("HIT", "MISS", "", "Q")[(at // 4) % 4]))
+        interval = None if at % 5 == 0 else SimpleNamespace(status=("CERTIFIED", "AT_EVENT", "NOT_CERTIFIED", "OTHER")[at % 4])
+        rows.append(_Result(
+            patch_id=at, outcome="MATERIALIZED" if at % 6 else "REFUSED", clip_memo=memos[at % 4], parametric=certificate,
+            step_path=paths[at % 7], alpha_interval=interval,
+        ))
+        computes.append(at % 9 != 4)
+    return rows, computes
+
+
+def test_the_run_counter_totals_are_the_reference_walk():
+    """RUN_TALLY_NATIVE_V1: `run_counter_totals_v1` is `run_counter_walk` (the run's counters of `_record_run_counters` over its results)."""
+
+    native = _native("run_counter_totals_v1", "FRAME_TALLY_SCHEMA", tally.FRAME_TALLY_SCHEMA)
+    results, computes = _run_results()
+    reference = tally.run_counter_walk(results, computes)
+    clip_hits, clip_misses, labels, fast, reasons, mismatch, statuses, materialized = native.run_counter_totals_v1(results, computes, list(tally.INTERVAL_STATUSES))
+    assert (clip_hits, clip_misses, labels, fast, reasons, mismatch, tuple(statuses), materialized) == reference
+    assert reference[0] and reference[1] and set(reference[2]) == {"", "HIT", "MISS", "Q"} and reference[3] and set(reference[4]) == {"A", "B", ""}
+    assert reference[5] and all(reference[6]) and 0 < reference[7] < len(results)
+    assert tally.run_counter_totals(tuple(results), computes) == reference
+    with pytest.raises(AttributeError):  # a step path that is not text has no `startswith`, as for the reference
+        tally.run_counter_walk([_Result(outcome="MATERIALIZED", clip_memo="", step_path=7, alpha_interval=None)], [True])
+    with pytest.raises(AttributeError):
+        native.run_counter_totals_v1([_Result(outcome="MATERIALIZED", clip_memo="", step_path=7, alpha_interval=None)], [True], [])
+
+
+def test_a_run_tally_that_raises_is_named_and_the_reference_walks(monkeypatch):
+    results, computes = _run_results()
+
+    def raising(*_args):
+        raise TypeError("RUN_TALLY: refused")
+
+    monkeypatch.setattr(tally, "_native", lambda name: raising if name == "run_counter_totals_v1" else None)
+    monkeypatch.setattr(tally, "FALLBACKS", {})
+    profile = SimpleNamespace(counters={}, add_counter=lambda name, value: profile.counters.__setitem__(name, profile.counters.get(name, 0) + value))
+    assert tally.run_counter_totals(results, computes, profile) == tally.run_counter_walk(results, computes)
+    assert profile.counters == {tally.TALLY_RAISED + "RUN_COUNTERS": 1} and tally.FALLBACKS["run_counters"][0] == 1
+
+
 def _record(at: int) -> SimpleNamespace:
     names = ("ran", "skeleton_ran", "embedding_ran", "effective_alpha_ran", "materialize_ran", "snapshot_check_ran", "frame_ran", "angular_ran",
              "chain_station_ran", "density_ran")

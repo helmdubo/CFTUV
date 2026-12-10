@@ -174,6 +174,42 @@ def test_without_the_hook_or_the_extensions_frame_there_is_no_frame(row, monkeyp
         assert controller.drag_frame is None and not _fast(run) and not _declined(run)
 
 
+def test_the_frame_holds_the_prologue_while_the_prologue_memo_holds_its_entry(row):
+    """DRAG_FRAME_PROLOGUE_HELD_V1: from the second fast tick on the prologue is the held one (one hit of the prologue memo, the same records);
+    the memo letting its entry go is no write into the session's caches, so the frame stays, the prologue runs in full, and it is held anew
+    only after a tick whose prologue hit the memo again."""
+
+    controller = _warm(row)
+    _press(controller, row, WIDTHS[0])
+    _press(controller, row, WIDTHS[1])
+    held = controller.drag_frame.held["prologue"]
+    hits = controller.stage_inputs_memo.hits
+    run = _press(controller, row, WIDTHS[2])
+    assert _fast(run) and controller.drag_frame.held["prologue"] is held and controller.stage_inputs_memo.hits == hits + 1
+    assert run.counter("PRODUCTION_STAGE_INPUTS_MEMO_HIT") == 1
+    controller.stage_inputs_memo.clear()
+    run = _press(controller, row, WIDTHS[3])
+    assert _fast(run) and "prologue" not in controller.drag_frame.held and run.counter("PRODUCTION_STAGE_INPUTS_MEMO_HIT") == 0
+    run = _press(controller, row, WIDTHS[0])
+    assert _fast(run) and controller.drag_frame.held["prologue"] is not held
+
+
+def test_the_held_export_is_the_prologues_export_at_the_ticks_width(row):
+    """`at_band_alpha` is the prologue's chain over the same export (value equality) and carries the host chains' indexes."""
+
+    from cftuv.envelope_chart_band import policy_alpha
+
+    controller = _warm(row)
+    _press(controller, row, WIDTHS[0])
+    _press(controller, row, WIDTHS[1])
+    held = controller.drag_frame.held["prologue"]
+    held.export.patch_chains(0)
+    moved = held.export.at_band_alpha(policy_alpha(WIDTHS[2]), held.export.snapshot_byte_check)
+    chain = held.base_export.with_chart_band(held.export.chart_band.reach_cap, EDGES, policy_alpha(WIDTHS[2]))
+    assert moved == chain.with_snapshot_byte_check(held.export.snapshot_byte_check) and moved.chart_band == chain.chart_band
+    assert moved.patch_chains(0) is held.export.patch_chains(0)
+
+
 def test_a_cancelled_fast_tick_is_the_full_paths_cancel(row):
     controller = _warm(row)
     _press(controller, row, WIDTHS[0])

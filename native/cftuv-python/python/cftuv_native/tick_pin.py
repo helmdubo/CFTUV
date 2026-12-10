@@ -102,6 +102,8 @@ HOST_ROOTS = (
     ("envelope_tick_domain.py", "_read_answer"),
     ("envelope_frame_tally.py", "lean_counter_walk"),
     ("envelope_frame_tally.py", "backend_walk"),
+    # DRAG-FULL part 2c (`frame_tally.rs`, RUN_TALLY_NATIVE_V1): the run's counters over its results in one walk
+    ("envelope_frame_tally.py", "run_counter_walk"),
     # DRAG-FULL part 2b (`drag_frame.rs`, DRAG_FRAME_FAST_LANE_V1): the fields the parent writes over a ticked result in the same call
     ("envelope_production_result.py", "_placed"),
     ("envelope_kernel_backend.py", "with_preparation_record"),
@@ -181,7 +183,7 @@ KERNEL_CLOSURE: dict = {
 HOST_CLOSURE: dict = {
     "envelope_batch_pack.py": "fbbdf01d382db87748d78430fac84f1c54f5a2d83e2606722f0a19113d5d95be",
     "envelope_content_store.py": "a2e30591f7b407d0b8dd2573d4c4400f6a1c9016b9954e7d5a48a5dd0a0ba45b",
-    "envelope_frame_tally.py": "5452e79577b94e91b432843110a7f2a2049cb21c293a27013c3307559ae5d0aa",
+    "envelope_frame_tally.py": "012530384991fab9fe7ab02bc55751e96470f220e0703f1a73e12712e5d33058",
     "envelope_host_labels.py": "c9a482d59726ed86d7351bf37fc41a4973d7a17df14adf6c0a5eff4c4d374213",
     "envelope_kernel_backend.py": "f21ad7dfb9192328bf6d68bab19fe5fde82d96b1aa3195cbc4b521270d082b62",
     "envelope_mesh_assembly.py": "28e5724733593e0d7a5bc50b20542beb2e81e5e4d70602674508859c0ba908d4",

@@ -204,7 +204,9 @@ def finish_press(profile, plan: SnapshotByteCheckPlanV1 | None) -> None:
     if plan is None:
         return
     totals: dict = {}
-    for item in profile.snapshot().counters:
+    # суммам порядок не нужен: счётчики сборщика без сортировки снимка (снимок прогона сортирует тысячи счётчиков домена)
+    counters = profile.counter_values() if hasattr(profile, "counter_values") else profile.snapshot().counters
+    for item in counters:
         if item.name in DECISIONS and item.patch_domain_id is not None:
             totals[item.name] = totals.get(item.name, 0) + item.value
     for name in sorted(totals):

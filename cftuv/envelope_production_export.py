@@ -29,16 +29,16 @@
 
 from __future__ import annotations
 
+import functools
 import time
-from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from .envelope_chart_band import tightened_cap_of_facts
+from .envelope_chart_band import policy_alpha, tightened_cap_of_facts
 from .envelope_content_key import decal_offset_text, result_slot  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_content_store import ContentRelabelFailed, RelabelV1, carried_to_run
 from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
 from .envelope_drag_frame import capture_drag_frame, drag_frame_production, drag_laws, forget_drag_frame, note_frame_declined
-from .envelope_frame_tally import lean_counter_totals
+from .envelope_frame_tally import EntryTallyV1, entry_tally, lean_counter_totals, run_counter_totals
 from .envelope_host_labels import record_host_tokens
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
@@ -246,6 +246,8 @@ def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
 
 #: REQUEST_CARRIED_IN_REPLY_V1: родитель берёт запрос из ответа воркера (см. `DomainTaskResultV1.request`); выключатель - для теста, что ответ прежний.
 REQUEST_CARRIED = True
+#: LEAN_REFUSAL_UNCACHED_V1: счётчик прогона - отказы доменов lean-шага на подготовке этой ревизии, которые не легли ни в кэш результатов, ни в хранилище.
+PRODUCTION_LEAN_REFUSALS_UNCACHED = "PRODUCTION_LEAN_REFUSALS_UNCACHED"
 
 
 def _carried_inputs(run: _RunInputsV1, entry_key, provider, request):
@@ -393,6 +395,11 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
         held = controller.content_store.key_of(item.prepared)
         if held is not None:
             key, labeling = held[0], held[1].labeling
+    if lean_ready(run, item) and not item.reuse:
+        # LEAN_REFUSAL_UNCACHED_V1: отказ домена lean-шага на подготовке этой ревизии - ответ шага перетаскивания, а не нажатия: ни в кэш
+        # результатов, ни в хранилище (там он вытеснял холодные результаты); метки идентичностей те же, нажатие на этой ширине посчитает его заново
+        run.profile.add_counter(PRODUCTION_LEAN_REFUSALS_UNCACHED, 1)
+        return None, result if key is None or result.labels is not None else result.with_changes(labels=labeling)
     if key is None:
         _remember(run, item.result_key, result)
         return None, result
@@ -738,30 +745,20 @@ def _domain_results(entries, done, refused):
     return results
 
 
-def _record_content_counters(profile, run: _RunInputsV1, entries) -> None:
-    profile.set_counter(
-        PRODUCTION_CONTENT_KEYED,
-        sum(1 for item in entries if item.content_key is not None),
-    )
+def _record_content_counters(profile, run: _RunInputsV1, entries, tally: EntryTallyV1 | None = None) -> None:
+    tally = entry_tally(entries) if tally is None else tally
+    profile.set_counter(PRODUCTION_CONTENT_KEYED, tally.content_keyed)
     profile.set_counter(PRODUCTION_CONTENT_REGISTERED, len(run.registered))
-    profile.set_counter(
-        PRODUCTION_CONTENT_RESULT_REUSED,
-        sum(1 for item in entries if item.reuse == "result"),
-    )
-    profile.set_counter(
-        PRODUCTION_CONTENT_PREPARATION_REUSED,
-        sum(1 for item in entries if item.reuse == "preparation"),
-    )
+    profile.set_counter(PRODUCTION_CONTENT_RESULT_REUSED, tally.content_result_reused)
+    profile.set_counter(PRODUCTION_CONTENT_PREPARATION_REUSED, tally.content_preparation_reused)
     profile.set_counter(PRODUCTION_CONTENT_RELABELED, len(run.relabeled))
     profile.set_counter(PRODUCTION_CONTENT_RELABEL_FAILED, len(run.relabel_failures))
-    profile.set_counter(
-        PRODUCTION_CONTENT_UNKEYED,
-        sum(1 for item in entries if item.export is not None and item.content_key is None),
-    )
+    profile.set_counter(PRODUCTION_CONTENT_UNKEYED, tally.content_unkeyed)
     finish_press(profile, run.topology_export.snapshot_byte_check)  # SNAPSHOT_BYTE_CHECK_SAMPLED_V1: решения по доменам - в итоги нажатия
 
 
-def _record_run_counters(profile, controller, builds_before, entries, results, cold):
+def _record_run_counters(profile, controller, builds_before, entries, results, cold, tally: EntryTallyV1 | None = None):
+    tally = entry_tally(entries) if tally is None else tally
     builds_after = controller.build_counts
     for name, key in (
         (PRODUCTION_PREPARATION_BUILDS, "CONVEYOR_PREPARATION"),
@@ -769,58 +766,26 @@ def _record_run_counters(profile, controller, builds_before, entries, results, c
         (PRODUCTION_DOMAIN_GEOMETRY_BUILDS, "DOMAIN_GEOMETRY"),
     ):
         profile.set_counter(name, builds_after[key] - builds_before[key])
-    profile.set_counter(
-        PRODUCTION_PREPARATION_REUSED,
-        sum(1 for item in entries if item.prepared is not None),
-    )
+    profile.set_counter(PRODUCTION_PREPARATION_REUSED, tally.prepared)
     profile.set_counter(PRODUCTION_COLD_FILL, int(cold))
-    profile.set_counter(
-        PRODUCTION_RESULT_CACHE_HIT,
-        sum(
-            1
-            for item in entries
-            if item.failure is None and (item.cached is not None or item.carried is not None) and not item.rebased
-        ),
-    )
-    profile.set_counter(
-        PRODUCTION_RESULT_CACHE_MISS, sum(1 for item in entries if item.computes)
-    )
-    computed = [result for entry, result in zip(entries, results) if entry.computes]
-    for name, label in ((PRODUCTION_CLIP_MEMO_HITS, "HIT"), (PRODUCTION_CLIP_MEMO_MISSES, "MISS")):
-        profile.set_counter(name, sum(1 for item in computed if item.clip_memo == label))
-    labels = Counter(getattr(item.parametric, "memo", "") for item in computed if getattr(item, "parametric", None) is not None)  # PARAMETRIC_SLOPE_MEMO_V1
-    for label in sorted({"HIT", "MISS", *labels} - {""}):
+    profile.set_counter(PRODUCTION_RESULT_CACHE_HIT, tally.cache_hit)
+    profile.set_counter(PRODUCTION_RESULT_CACHE_MISS, tally.cache_miss)
+    # RUN_TALLY_NATIVE_V1: счётчики по результатам - один обход (`run_counter_walk`, в Rust - `run_counter_totals_v1`)
+    clip_hits, clip_misses, labels, fast, reasons, mismatch, statuses, materialized = run_counter_totals(results, tally.computes, profile)
+    profile.set_counter(PRODUCTION_CLIP_MEMO_HITS, clip_hits)
+    profile.set_counter(PRODUCTION_CLIP_MEMO_MISSES, clip_misses)
+    for label in sorted({"HIT", "MISS", *labels} - {""}):  # PARAMETRIC_SLOPE_MEMO_V1
         profile.set_counter(PRODUCTION_PARAMETRIC_MEMO_PREFIX + label, labels.get(label, 0))
-    _interval_step_counters(profile, computed)
-    for name, status in (
-        (PRODUCTION_ALPHA_INTERVALS_CERTIFIED, "CERTIFIED"),
-        (PRODUCTION_ALPHA_INTERVALS_AT_EVENT, "AT_EVENT"),
-        (PRODUCTION_ALPHA_INTERVALS_NOT_CERTIFIED, "NOT_CERTIFIED"),
-    ):
-        profile.set_counter(
-            name, sum(1 for item in results if item.alpha_interval is not None and item.alpha_interval.status == status)
-        )
-    profile.set_counter(PRODUCTION_DOMAINS, len(results))
-    profile.set_counter(
-        PRODUCTION_MATERIALIZED, sum(1 for item in results if item.is_materialized)
-    )
-    profile.set_counter(
-        PRODUCTION_REFUSED, sum(1 for item in results if not item.is_materialized)
-    )
-
-
-def _interval_step_counters(profile, computed) -> None:
-    """Счётчики шага ширины по посчитанным доменам: попадания, полные счёты по причинам, расхождения сверки (нулевые причины не пишутся)."""
-
-    paths = [item.step_path for item in computed if item.step_path]
-    profile.set_counter(PRODUCTION_INTERVAL_FAST_HITS, sum(1 for path in paths if path == "FAST_HIT"))
-    reasons: dict = {}
-    for path in paths:
-        if path.startswith("FALLBACK:"):
-            reasons[path[len("FALLBACK:") :]] = reasons.get(path[len("FALLBACK:") :], 0) + 1
+    # шаг ширины по посчитанным доменам: попадания, полные счёты по причинам, расхождения сверки (нулевые причины не пишутся)
+    profile.set_counter(PRODUCTION_INTERVAL_FAST_HITS, fast)
     for reason in sorted(reasons):
         profile.set_counter(PRODUCTION_INTERVAL_FALLBACK_PREFIX + reason, reasons[reason])
-    profile.set_counter(PRODUCTION_INTERVAL_VERIFY_MISMATCH, sum(1 for path in paths if path.startswith("VERIFY_MISMATCH")))
+    profile.set_counter(PRODUCTION_INTERVAL_VERIFY_MISMATCH, mismatch)
+    for name, count in zip((PRODUCTION_ALPHA_INTERVALS_CERTIFIED, PRODUCTION_ALPHA_INTERVALS_AT_EVENT, PRODUCTION_ALPHA_INTERVALS_NOT_CERTIFIED), statuses):
+        profile.set_counter(name, count)
+    profile.set_counter(PRODUCTION_DOMAINS, len(results))
+    profile.set_counter(PRODUCTION_MATERIALIZED, materialized)
+    profile.set_counter(PRODUCTION_REFUSED, len(results) - materialized)
 
 
 def _dispatch_work(run: _RunInputsV1, work, pool):
@@ -913,23 +878,25 @@ def run_production(
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
     pool = _production_pool(domain_pool, workers)
 
-    def inputs(profile):
-        """Пролог прогона в `profile`: выгрузка топологии с политиками запроса, входы стадии и `_RunInputsV1`; `(прогон, выгрузка сессии до политик)`."""
+    def inputs(profile, held=None):
+        """Пролог прогона в `profile`: выгрузка топологии с политиками запроса, входы стадии и `_RunInputsV1`; `(прогон, выгрузка сессии до политик)`.
+        `held` - пролог, который держит кадр перетаскивания (DRAG_FRAME_PROLOGUE_HELD_V1, `envelope_drag_frame.HeldPrologueV1`)."""
 
-        from .envelope_chart_band import policy_alpha
         from .envelope_topology_export import STAGE_INPUTS_HIT, stage_production_inputs
 
-        base_export = controller.get_topology_export(analysis_bundle, source_object_key, source_data_key, profile=profile)
-        topology_export = base_export.with_developable_stretch_budget(developable_stretch_budget).with_silhouette_uv_slide(
-            silhouette_uv_slide
-        ).with_chart_band(chart_reach_cap, selected, policy_alpha(alpha)).with_snapshot_byte_check(
-            resolve_plan(kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend, defer=hasattr(pool, "run_idle"))
-        )
-        stage_memo = controller.stage_inputs_memo
-        revision, patch_ids, request_id, selected_by_domain = stage_production_inputs(
-            analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
-        )
-        profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
+        # план - после выгрузки сессии: смена источника там снимает фоновую проверку, и «первое ли нажатие» решается после неё
+        plan = functools.partial(resolve_plan, kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend, defer=hasattr(pool, "run_idle"))
+        if held is None:
+            base_export = controller.get_topology_export(analysis_bundle, source_object_key, source_data_key, profile=profile)
+            topology_export = base_export.with_developable_stretch_budget(developable_stretch_budget).with_silhouette_uv_slide(silhouette_uv_slide)
+            topology_export = topology_export.with_chart_band(chart_reach_cap, selected, policy_alpha(alpha)).with_snapshot_byte_check(plan())
+            stage_memo = controller.stage_inputs_memo
+            revision, patch_ids, request_id, selected_by_domain = stage_production_inputs(
+                analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
+            )
+            profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
+        else:
+            base_export, topology_export, (revision, patch_ids, request_id, selected_by_domain) = held.base_export, held.at(policy_alpha(alpha), plan()), held.staged
         controller.note_sweep(len(patch_ids))  # предел кэша результатов - по сцене (CACHE_LIMITS_BY_SCENE_V1)
         refused_by_byte_check = controller.byte_check_refused_patches(revision)  # домены, помеченные фоном: подмножество инкрементального такта их не обслуживает и не пропускает, `_scan` отказывает их
         run = _RunInputsV1(
@@ -984,16 +951,30 @@ def _start_byte_check(controller, run: _RunInputsV1, pool, entries, defer: bool)
         launch_byte_check(run, pool, entries)
 
 
-def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before) -> ProductionRunV1:
-    """Счётчики прогона в профиль и итог `ProductionRunV1`."""
+def selected_by_patch_of(run: _RunInputsV1, entries) -> tuple:
+    """`ProductionRunV1.selected_by_patch`: выделенные рёбра доменов прогона по патчам в порядке патчей прогона."""
+
+    # Идентичность домена патча `_scan` уже вывел (`_typed_value("patch-domain", ревизия, патч)`) и держит в записи каждого домена: второй раз её не выводят.
+    domains = {entry.patch_id: entry.domain_id for entry in entries}
+    return tuple(
+        (int(patch_id), tuple(sorted(run.selected_by_domain[domains[patch_id]])))
+        for patch_id in run.patch_ids
+        if patch_id in domains
+    )
+
+
+def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before, held: tuple | None = None) -> ProductionRunV1:
+    """Счётчики прогона в профиль и итог `ProductionRunV1`.
+
+    `held` - `(EntryTallyV1, selected_by_patch)` записей прогона, сложенные заранее (кадр перетаскивания: его записи между шагами те же)."""
 
     profile = run.profile
-    domains = {entry.patch_id: entry.domain_id for entry in entries}
-    _record_run_counters(profile, run.controller, builds_before, entries, results, cold)
+    tally, selected_by_patch = (entry_tally(entries), None) if held is None else held
+    _record_run_counters(profile, run.controller, builds_before, entries, results, cold, tally)
     record_unpickled(profile, lazy_before, run.controller.lazy_unpickled)
-    _record_content_counters(profile, run, entries)
-    rebased = sum(1 for entry in entries if entry.rebased)
-    omitted = sum(1 for patch_id in run.patch_ids if patch_id in run.skipped)
+    _record_content_counters(profile, run, entries, tally)
+    rebased = tally.rebased
+    omitted = sum(1 for patch_id in run.patch_ids if patch_id in run.skipped) if run.skipped else 0
     if run.lean:
         _record_lean_counters(profile, results)
     if rebased or omitted:
@@ -1005,12 +986,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         cold=cold,
         profile=profile.snapshot(),
         wall_seconds=time.perf_counter() - started,
-        # Идентичность домена патча `_scan` уже вывел (`_typed_value("patch-domain", ревизия, патч)`) и держит в записи каждого домена: второй раз её не выводят.
-        selected_by_patch=tuple(
-            (int(patch_id), tuple(sorted(run.selected_by_domain[domains[patch_id]])))
-            for patch_id in run.patch_ids
-            if patch_id in domains
-        ),
+        selected_by_patch=selected_by_patch_of(run, entries) if selected_by_patch is None else selected_by_patch,
         kernel_backend=run.backend,
         skeleton_backend=run.skeleton_backend,
         embedding_backend=run.embedding_backend,
@@ -1051,6 +1027,7 @@ __all__ = (
     "PRODUCTION_INTERVAL_FALLBACK_PREFIX",
     "PRODUCTION_INTERVAL_FAST_HITS",
     "PRODUCTION_INTERVAL_VERIFY_MISMATCH",
+    "PRODUCTION_LEAN_REFUSALS_UNCACHED",
     "PRODUCTION_MATERIALIZED",
     "PRODUCTION_PATCH_METRIC_BUILDS",
     "PRODUCTION_PREPARATION_BUILDS",

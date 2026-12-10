@@ -258,6 +258,8 @@ tick_settle_v1 = getattr(_core, "tick_settle_v1", None)
 FRAME_TALLY_SCHEMA = getattr(_core, "FRAME_TALLY_SCHEMA", 0)
 lean_counter_totals_v1 = getattr(_core, "lean_counter_totals_v1", None)
 backend_groups_v1 = getattr(_core, "backend_groups_v1", None)
+# RUN_TALLY_NATIVE_V1 (DRAG-FULL part 2c): the run's counters over its results; an older wheel has none and the host walks them.
+run_counter_totals_v1 = getattr(_core, "run_counter_totals_v1", None)
 # DRAG_FRAME_FAST_LANE_V1 (DRAG-FULL, part 2b): a steady lean drag frame's batch and settle in one call over the handles the host captured
 # (`cftuv/envelope_drag_frame.py`); an older wheel answers 0 and every frame takes the full path.
 DRAG_FRAME_SCHEMA = getattr(_core, "DRAG_FRAME_SCHEMA", 0)

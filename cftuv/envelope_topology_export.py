@@ -177,6 +177,20 @@ class EnvelopeTopologyExportV1:
         )
         return self if policy == self.chart_band else replace(self, chart_band=policy)
 
+    def at_band_alpha(self, alpha: Fraction | None, plan):
+        """DRAG_FRAME_PROLOGUE_HELD_V1: экспорт шага кадра перетаскивания - этот экспорт запроса (с полосой и планом проверки байтов прошлого шага) под
+        alpha полосы `alpha` и планом шага `plan`. Значение то же, что у цепочки пролога `with_chart_band(..., alpha).with_snapshot_byte_check(plan)`
+        над тем же экспортом без полосы (выделение полосы - тот же объект, а не заново собранное множество); индексы цепочек и рёбер патчей -
+        функции `host_chains`, а цепочки у копии те же объекты, поэтому копия получает их готовыми."""
+
+        if self.chart_band is None:
+            raise ValueError("a held export carries the request's band")
+        moved = replace(self, chart_band=replace(self.chart_band, alpha=None if alpha is None else Fraction(alpha)), snapshot_byte_check=plan)
+        for name in ("chains", "edges"):
+            if name in self._derived:
+                moved._derived[name] = self._derived[name]
+        return moved
+
     def with_band_tightened(self, tightened_reach_cap: Fraction, refused_outcome: str):
         """Копия для ОДНОЙ пересборки полосы под суженной досягаемостью: запрос остаётся при своей, карта - под `tightened`."""
 
@@ -604,6 +618,8 @@ class StageInputsMemoV1:
         self.last = ""
         #: Выключенная память считает пролог каждый раз (сверка «с памятью и без», замер «до»).
         self.enabled = True
+        #: `(ключ, запись)` последнего вызова, если он попал в память (`None` - промах или память выключена): DRAG_FRAME_PROLOGUE_HELD_V1.
+        self.last_hit: tuple | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -615,6 +631,7 @@ class StageInputsMemoV1:
         from .envelope_content_key import ContentKeyUnsupported, code_identity
 
         build = _lean_prologue if lean else _stage_domain_inputs
+        self.last_hit = None
         try:
             code = code_identity() if self.enabled else None
         except ContentKeyUnsupported:
@@ -628,6 +645,7 @@ class StageInputsMemoV1:
             self._entries[key] = self._entries.pop(key)  # давность
             self.hits += 1
             self.last = STAGE_INPUTS_HIT
+            self.last_hit = (key, entry)
             return self._replayed(entry[2], entry[3], profile)
         private = None if profile is None else EnvelopeDebugProfileBuilderV1(profile.source_name, profile.build_kind)
         built = build(analysis_bundle, selected, profile=private, topology_export=topology_export)
@@ -639,6 +657,27 @@ class StageInputsMemoV1:
         self.misses += 1
         self.last = STAGE_INPUTS_MISS
         return self._replayed(built, recorded, profile, timings=True)
+
+    def hit_again(self, held: tuple) -> bool:
+        """DRAG_FRAME_PROLOGUE_HELD_V1: то же попадание, что `held` (`last_hit` прошлого вызова), - учёт попадания (давность, число, `last`)
+        без пролога и без повтора его записей: их держит тот, кто держит `held`. `False` - запись вытеснена, память выключена либо код другой;
+        тогда пролог идёт `stage`."""
+
+        from .envelope_content_key import ContentKeyUnsupported, code_identity
+
+        key, entry = held
+        if not self.enabled or self._entries.get(key) is not entry:
+            return False
+        try:
+            if code_identity() != key[0]:
+                return False
+        except ContentKeyUnsupported:
+            return False
+        self._entries[key] = self._entries.pop(key)
+        self.hits += 1
+        self.last = STAGE_INPUTS_HIT
+        self.last_hit = held
+        return True
 
     @staticmethod
     def _replayed(built, recorded, profile, *, timings: bool = False):

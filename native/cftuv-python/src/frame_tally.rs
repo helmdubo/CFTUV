@@ -3,12 +3,13 @@
 //! Each function mirrors one per-domain walk of the host (`cftuv/envelope_frame_tally.py`) and reads the results through the same attributes
 //! (properties and the result's own attribute lookup run as they run for the reference): `lean_counter_totals_v1` - `lean_counter_walk` (the lean
 //! counters of a lean run); `backend_groups_v1` - `backend_walk` (the results grouped by the record each carries: a run's domains share a handful of
-//! immutable records, so the backend summary reads a record once per group). A value the walk does not read as the reference reads it raises:
+//! immutable records, so the backend summary reads a record once per group); `run_counter_totals_v1` - `run_counter_walk` (the run's counters over
+//! its results that the run's record writes; part 2c). A value the walk does not read as the reference reads it raises:
 //! the host then walks the results itself, by name (`FRAME_TALLY_RAISED_<walk>`).
 
 use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::mesh_assembly::items;
 
@@ -77,6 +78,87 @@ pub fn lean_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>,
         }
     }
     Ok((lean, materialized, PyTuple::new(py, totals)?))
+}
+
+/// `count[key] = count.get(key, 0) + 1` of the reference.
+fn bump<'py>(count: &Bound<'py, PyDict>, key: &Bound<'py, PyAny>) -> PyResult<()> {
+    let py = count.py();
+    let previous = match count.get_item(key)? {
+        Some(value) => value,
+        None => 0_i64.into_pyobject(py)?.into_any(),
+    };
+    count.set_item(key, previous.add(1_i64)?)
+}
+
+/// What `run_counter_totals_v1` answers: clip memo hits and misses, `{parametric memo label: count}`, fast steps, `{fallback reason: count}`,
+/// verify mismatches, the count per interval status of `statuses`, and the materialized results.
+type RunTotals<'py> = (usize, usize, Bound<'py, PyDict>, usize, Bound<'py, PyDict>, usize, Vec<usize>, usize);
+
+/// RUN_TALLY_NATIVE_V1 (DRAG-FULL part 2c): `run_counter_walk` - the run's counters over its results in one pass. The clip memo, the parametric
+/// memo labels and the width steps over the computed results (`computes`, paired with the results as `zip` pairs them), the interval statuses
+/// and the materialized count over every result; every value is read and compared as the reference reads and compares it (rich `==`, the
+/// text's own `startswith` and slice).
+#[pyfunction]
+pub fn run_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>, computes: Vec<bool>, statuses: Vec<String>) -> PyResult<RunTotals<'py>> {
+    let results = seq(results, "the results")?;
+    let (hit, miss, fast_hit) = (PyString::new(py, "HIT"), PyString::new(py, "MISS"), PyString::new(py, "FAST_HIT"));
+    let (fallback, mismatch_prefix) = (PyString::new(py, "FALLBACK:"), PyString::new(py, "VERIFY_MISMATCH"));
+    let fallback_len = "FALLBACK:".len() as isize;
+    let names: Vec<Bound<'py, PyString>> = statuses.iter().map(|name| PyString::new(py, name)).collect();
+    let (labels, reasons) = (PyDict::new(py), PyDict::new(py));
+    let empty = PyString::new(py, "");
+    let (mut clip_hits, mut clip_misses, mut fast, mut mismatch, mut materialized) = (0, 0, 0, 0, 0);
+    let mut counted = vec![0usize; names.len()];
+    let parametric = pyo3::intern!(py, "parametric");
+    let memo_name = pyo3::intern!(py, "memo");
+    let startswith = pyo3::intern!(py, "startswith");
+    for (item, &computed) in results.iter().zip(&computes) {
+        if !computed {
+            continue;
+        }
+        let memo = item.getattr(pyo3::intern!(py, "clip_memo"))?;
+        if memo.eq(&hit)? {
+            clip_hits += 1;
+        } else if memo.eq(&miss)? {
+            clip_misses += 1;
+        }
+        if attr_or_none(item, parametric)?.is_some() {
+            let certificate = item.getattr(parametric)?;
+            let label = match certificate.getattr(memo_name) {
+                Ok(value) => value,
+                Err(error) if error.is_instance_of::<PyAttributeError>(py) => empty.clone().into_any(),
+                Err(error) => return Err(error),
+            };
+            bump(&labels, &label)?;
+        }
+        let path = item.getattr(pyo3::intern!(py, "step_path"))?;
+        if path.is_truthy()? {
+            if path.eq(&fast_hit)? {
+                fast += 1;
+            }
+            if path.call_method1(startswith, (&fallback,))?.is_truthy()? {
+                let reason = path.get_item(pyo3::types::PySlice::new(py, fallback_len, isize::MAX, 1))?;
+                bump(&reasons, &reason)?;
+            }
+            if path.call_method1(startswith, (&mismatch_prefix,))?.is_truthy()? {
+                mismatch += 1;
+            }
+        }
+    }
+    for item in &results {
+        let interval = item.getattr(pyo3::intern!(py, "alpha_interval"))?;
+        if !interval.is_none() {
+            for (at, name) in names.iter().enumerate() {
+                if interval.getattr(pyo3::intern!(py, "status"))?.eq(name)? {
+                    counted[at] += 1;
+                }
+            }
+        }
+        if item.getattr(pyo3::intern!(py, "is_materialized"))?.is_truthy()? {
+            materialized += 1;
+        }
+    }
+    Ok((clip_hits, clip_misses, labels, fast, reasons, mismatch, counted, materialized))
 }
 
 /// The attribute, or `None` as the reference's three-argument `getattr` gives it: only `AttributeError` reads as `None`.

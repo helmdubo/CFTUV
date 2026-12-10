@@ -214,6 +214,7 @@ def _domains():
     return handles, ready
 
 
+LEAN_REFUSALS = "PRODUCTION_LEAN_REFUSALS_UNCACHED"
 FIRST_FRAME = {
     shim.COUNTER_ANSWERED: 1,
     "TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1,
@@ -223,6 +224,8 @@ FIRST_FRAME = {
     shim.COUNTER_BATCH_DOMAINS: 2,
     shim.COUNTER_BATCH_THREADS: 3,
     shim.COUNTER_ROUTE_DECIDED: 1,  # n2: once for the frame, the parent takes the frame's route
+    # LEAN_REFUSAL_UNCACHED_V1: the four results of the lean frame are refusals on the revision's preparations - stored nowhere, by name
+    LEAN_REFUSALS: 4,
 }
 
 
@@ -287,6 +290,7 @@ def test_a_frame_ticks_every_live_domain_in_one_call_and_counts_each_domain_once
         shim.COUNTER_BATCH_DOMAINS: 1,
         shim.COUNTER_BATCH_THREADS: 3,
         shim.COUNTER_ROUTE_DECIDED: 1,
+        LEAN_REFUSALS: 4,
     }
 
 
@@ -370,6 +374,7 @@ def test_a_policy_the_tick_does_not_port_opens_nothing_and_keeps_nothing(monkeyp
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_PARENT_PREPARED_NO_WIRE": 1,
         "TICK_DOMAIN_DECLINED_UNSUPPORTED_RELABEL_NEEDED": 1,
         shim.COUNTER_ROUTE_DECIDED: 1,
+        LEAN_REFUSALS: 4,
     }
     assert ready[0].prepared.tick.declined == "" and ready[0].prepared.wire == b"w1"  # not kept: the domain is still the tick's
     run.uv_policy_id, run.profile = LAWS[0], _Profile()

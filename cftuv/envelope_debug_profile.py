@@ -299,6 +299,23 @@ class EnvelopeDebugProfileBuilderV1:
     def set_receipt(self, receipt: EnvelopeDomainStageReceiptV1) -> None:
         self._receipts[receipt.patch_domain_id] = receipt
 
+    def counter_values(self):
+        """Счётчики сборщика в порядке записи, без сортировки снимка (тому, кто их суммирует, порядок не нужен)."""
+
+        return self._counters.values()
+
+    def fork(self) -> "EnvelopeDebugProfileBuilderV1":
+        """Новый сборщик с теми же записями (записи неизменяемы и общие, словари свои): DRAG_FRAME_PROLOGUE_HELD_V1 - профиль шага кадра
+        начинается с записей пролога, которые пролог устоявшегося кадра пишет одни и те же."""
+
+        forked = EnvelopeDebugProfileBuilderV1.__new__(EnvelopeDebugProfileBuilderV1)
+        forked.source_name = self.source_name
+        forked.build_kind = self.build_kind
+        forked._timings = list(self._timings)
+        forked._counters = dict(self._counters)
+        forked._receipts = dict(self._receipts)
+        return forked
+
     def snapshot(self) -> EnvelopeDebugProfileV1:
         return EnvelopeDebugProfileV1(
             ENVELOPE_DEBUG_PROFILE_SCHEMA_V1,

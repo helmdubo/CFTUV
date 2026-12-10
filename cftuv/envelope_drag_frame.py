@@ -14,8 +14,14 @@
 `_start_byte_check`).
 
 ЧЕГО КАДР НЕ ДЕЛАЕТ (DRAG_FRAME_WRITES_NOTHING_V1). Кадр ничего не пишет в сессию: ни кэш результатов, ни хранилище по содержимому, ни тиковые
-стороны. Полный путь кладёт отказы lean-тика (их результат не lean) в кэш результатов и хранилище под шириной шага, и на перетаскивании они
-вытесняли холодные результаты; у кадра отказ доведён так же (`_finished_refusal`: метки идентичностей из хранилища), но не записан.
+стороны. Отказ lean-тика (его результат не lean) и полный путь больше не кладёт ни в кэш результатов, ни в хранилище (LEAN_REFUSAL_UNCACHED_V1:
+на перетаскивании они вытесняли холодные результаты); у кадра он доведён так же (`_finished_refusal`: метки идентичностей из хранилища, тот
+же счётчик).
+
+ЧТО КАДР СКЛАДЫВАЕТ ОДИН РАЗ. Пролог шага (DRAG_FRAME_PROLOGUE_HELD_V1, `HeldPrologueV1`): после первого шага кадра с попаданием памяти пролога
+следующие шаги начинают профиль копией его записей и берут экспорт прошлого шага под своей alpha, без выгрузки сессии и повтора записей
+памяти. Счёт записей доменов (RUN_TALLY_NATIVE_V1): записи кадра между шагами те же объекты - их счёт для итога прогона сложен один раз, а
+результаты шага считает один обход (`run_counter_totals_v1`).
 
 ОТКАЗ. Любое расхождение - названный отказ кадра (`DRAG_FRAME_DECLINED_<причина>` в профиле прогона), и прогон идёт полным путём, который
 снимает кадр заново: поколение сдвинуто (`SESSION_MOVED`), законы другие (`LAWS_MOVED`), пролог дал другое (`INPUTS_MOVED`), результат этой
@@ -28,7 +34,7 @@ from __future__ import annotations
 import functools
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 #: Переменная окружения процесса: `0` - кадр не снимается и не берётся (эталон полного пути).
 DRAG_FRAME_ENV = "CFTUV_DRAG_FRAME"
@@ -137,6 +143,38 @@ class DragFrameCaptureV1:
     retry_native: object
     #: Тексты ширины, под которыми кэш результатов держит результат домена кадра (полный путь взял бы его из кэша).
     cached_widths: frozenset
+    #: То, что шаги кадра складывают ОДИН раз (DRAG_FRAME_PROLOGUE_HELD_V1, RUN_TALLY_NATIVE_V1): `"prologue"` - `HeldPrologueV1`,
+    #: `"tally"` - `(EntryTallyV1 записей кадра без отказов входа, флаги «домен считает» всех позиций)`, `"selected_by_patch"`.
+    held: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class HeldPrologueV1:
+    """DRAG_FRAME_PROLOGUE_HELD_V1: пролог шага кадра (`inputs` полного пути), который кадр держит после первого шага с попаданием памяти
+    пролога: записи профиля пролога (`profile` - сборщик, который шаг продолжает копией), выгрузка сессии, экспорт запроса прошлого шага
+    (`export`: полоса, план проверки байтов, индексы цепочек), входы стадии и попадание памяти пролога (`memo`, `StageInputsMemoV1.last_hit`).
+    Шаг берёт его, пока поколение сессии то же (выгрузка, отказы проверки байтов и сброс ревизии его двигают) и память пролога держит ту же
+    запись (`hit_again`); иначе пролог идёт полностью и снимается заново."""
+
+    profile: object
+    base_export: object
+    export: object
+    revision: str
+    patch_ids: tuple
+    request_id: str
+    selected_by_domain: dict
+    memo: tuple
+
+    @property
+    def staged(self) -> tuple:
+        """Входы стадии пролога: `(ревизия, патчи, id запроса, выделенные рёбра по доменам)`."""
+
+        return self.revision, self.patch_ids, self.request_id, self.selected_by_domain
+
+    def at(self, alpha, plan):
+        """Экспорт запроса шага: экспорт прошлого шага под alpha полосы `alpha` и планом проверки байтов `plan` (`at_band_alpha`)."""
+
+        return self.export.at_band_alpha(alpha, plan)
 
 
 def forget_drag_frame(controller) -> None:
@@ -191,18 +229,22 @@ def _fast(controller, frame: DragFrameCaptureV1, inputs, source_name, before: tu
     module = _native()
     if module is None:
         raise _Declined(NATIVE_UNAVAILABLE)
-    profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
-    run, base_export = inputs(profile)
-    if (
-        base_export is not frame.base_export
-        or run.served
-        or run.skipped
-        or run.revision != frame.revision
-        or run.request_id != frame.request_id
-        or run.patch_ids != frame.patch_ids
-        or not (run.selected_by_domain is frame.selected_by_domain or run.selected_by_domain == frame.selected_by_domain)
-    ):
-        raise _Declined(INPUTS_MOVED)
+    run = _held_inputs(controller, frame, inputs)
+    if run is None:
+        profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
+        run, base_export = inputs(profile)
+        if (
+            base_export is not frame.base_export
+            or run.served
+            or run.skipped
+            or run.revision != frame.revision
+            or run.request_id != frame.request_id
+            or run.patch_ids != frame.patch_ids
+            or not (run.selected_by_domain is frame.selected_by_domain or run.selected_by_domain == frame.selected_by_domain)
+        ):
+            raise _Declined(INPUTS_MOVED)
+        _hold_prologue(controller, frame, run, base_export)
+    profile = run.profile
     if tick_route(run):
         raise _Declined(ROUTE_REFERENCE)
     entries = frame.entries
@@ -226,9 +268,57 @@ def _fast(controller, frame: DragFrameCaptureV1, inputs, source_name, before: tu
         refused=refused,
     )
     profile.set_counter(COUNTER_FAST, 1)
-    produced = _production_run(run, entries, results, False, *before)
+    produced = _production_run(run, entries, results, False, *before, held=_held_tally(frame, run, entries))
     _start_byte_check(controller, run, pool, entries, defer_byte_check)
     return produced
+
+
+def _held_inputs(controller, frame: DragFrameCaptureV1, inputs):
+    """Прогон шага по прологу, который кадр держит (DRAG_FRAME_PROLOGUE_HELD_V1), либо `None` - пролог идёт полностью."""
+
+    held = frame.held.get("prologue")
+    if held is None or not controller.stage_inputs_memo.hit_again(held.memo):
+        frame.held.pop("prologue", None)
+        return None
+    run, _base_export = inputs(held.profile.fork(), held)
+    return run
+
+
+def _hold_prologue(controller, frame: DragFrameCaptureV1, run, base_export) -> None:
+    """Пролог шага, который попал в память пролога, - кадру: записи его профиля (до любой записи шага), экспорт и входы стадии."""
+
+    memo = controller.stage_inputs_memo.last_hit
+    if memo is None or run.topology_export.chart_band is None:
+        return
+    frame.held["prologue"] = HeldPrologueV1(
+        run.profile.fork(), base_export, run.topology_export, run.revision, run.patch_ids, run.request_id, run.selected_by_domain, memo,
+    )
+
+
+def _held_tally(frame: DragFrameCaptureV1, run, entries) -> tuple:
+    """`(EntryTallyV1 записей шага, selected_by_patch)` для `_production_run` (RUN_TALLY_NATIVE_V1): записи кадра без отказов входа между шагами
+    те же объекты, их счёт сложен один раз; записи отказов входа шаг сканирует заново, их счёт - каждый шаг."""
+
+    from .envelope_frame_tally import entry_tally
+    from .envelope_production_export import selected_by_patch_of
+
+    held = frame.held.get("tally")
+    if held is None:
+        failed = {position for position, _patch_id in frame.failures}
+        steady = entry_tally([entry for position, entry in enumerate(frame.entries) if position not in failed])
+        flags = iter(steady.computes)
+        computes = tuple(False if position in failed else next(flags) for position in range(len(frame.entries)))
+        held = frame.held["tally"] = (steady, computes, selected_by_patch_of(run, entries))
+    steady, computes, selected_by_patch = held
+    if not frame.failures:
+        return steady, selected_by_patch
+    scanned = entry_tally([entries[position] for position, _patch_id in frame.failures])
+    if any(scanned.computes):
+        patched = list(computes)
+        for (position, _patch_id), flag in zip(frame.failures, scanned.computes):
+            patched[position] = flag
+        computes = tuple(patched)
+    return steady.plus(scanned, computes), selected_by_patch
 
 
 def _dispatch_main(controller, run, module, frame: DragFrameCaptureV1, entries, pool):
@@ -241,7 +331,7 @@ def _dispatch_main(controller, run, module, frame: DragFrameCaptureV1, entries, 
     steady = frame.steady
     refused = [steady[at] for at in refused_at]
     for at, position in zip(refused_at, refused):
-        ticked[at] = _finished_refusal(controller, entries[position], ticked[at])
+        ticked[at] = _finished_refusal(controller, run, entries[position], ticked[at])
     if frame.failures:
         for position, _patch_id in frame.failures:  # по возрастанию позиций: вставка ставит отказ входа на его место в порядке доменов
             ticked.insert(position, _host_refusal(entries[position]))
@@ -279,7 +369,7 @@ def _retry_dispatch(controller, module, frame: DragFrameCaptureV1):
         select = [frame.retry[item.patch_id][0] for item in ready]
         ticked, refused_at = _frame_tick(retry, module, frame.retry_native, {"placement": PLACEMENT_PARENT}, select)
         for at in refused_at:
-            ticked[at] = _finished_refusal(controller, ready[at], ticked[at])
+            ticked[at] = _finished_refusal(controller, retry, ready[at], ticked[at])
         _pool_counters(retry, pool)
         return {item.domain_id: result for item, result in zip(ready, ticked)}, {}
 
@@ -352,13 +442,18 @@ def _frame_tick(run, module, native, extras: dict, select):
     return ticked, refused_at
 
 
-def _finished_refusal(controller, entry, result):
-    """`_finish_ready` отказа lean-тика домена на подготовке этой ревизии БЕЗ его записей (DRAG_FRAME_WRITES_NOTHING_V1): метки идентичностей
-    подготовки из хранилища по содержимому, если она там есть, - те же, что полный путь кладёт в результат перед записью."""
+def _finished_refusal(controller, run, entry, result):
+    """`_finish_ready` отказа lean-тика домена на подготовке этой ревизии: как у полного пути (LEAN_REFUSAL_UNCACHED_V1), без записей в кэш
+    результатов и хранилище (DRAG_FRAME_WRITES_NOTHING_V1), счётчик тот же; метки идентичностей подготовки из хранилища по содержимому, если
+    она там есть."""
 
+    from .envelope_production_export import PRODUCTION_LEAN_REFUSALS_UNCACHED
     from .envelope_production_result import OUTCOME_DOMAIN_RAISED
 
-    if result.lean or result.outcome == OUTCOME_DOMAIN_RAISED or result.labels is not None:
+    if result.lean or result.outcome == OUTCOME_DOMAIN_RAISED:
+        return result
+    run.profile.add_counter(PRODUCTION_LEAN_REFUSALS_UNCACHED, 1)
+    if result.labels is not None:
         return result
     held = controller.content_store.key_of(entry.prepared)
     return result if held is None else result.with_changes(labels=held[1].labeling)
@@ -444,7 +539,7 @@ def capture_drag_frame(controller, run, base_export, laws: DragLawsV1, entries, 
         patch_ids=run.patch_ids,
         request_id=run.request_id,
         selected_by_domain=run.selected_by_domain,
-        entries=tuple(entries),
+        entries=tuple(_slim(entry) if entry.failure is None else entry for entry in entries),
         failures=tuple(failures),
         steady=tuple(steady),
         native=module.DragFrameV1(handles, [int(entries[position].patch_id) for position in steady], [entries[position].domain_id for position in steady]),
@@ -453,6 +548,16 @@ def capture_drag_frame(controller, run, base_export, laws: DragLawsV1, entries, 
         retry_native=retry_native,
         cached_widths=_cached_widths(controller, run, entries[steady[0]].result_key[2:], prep_keys, content_keys),
     )
+
+
+def _slim(entry):
+    """DRAG_FRAME_ENTRIES_SLIM_V1: запись домена кадра без входа выгрузки (снапшот и запрос ширины снятия) и входов, построенных родителем:
+    шаги кадра их не читают (подготовка, идентичности и флаги записи - те же), а кадр держал бы запросы тысячи доменов до следующего полного
+    пути."""
+
+    if entry.inputs is None and not entry.built_inputs:
+        return entry
+    return replace(entry, inputs=None, built_inputs=[])
 
 
 def _steady(controller, run, records, plain, entry):
