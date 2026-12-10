@@ -139,7 +139,7 @@ pub fn run_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>, 
                 fast += 1;
             }
             if path.call_method1(startswith, (&fallback,))?.is_truthy()? {
-                let reason = path.get_item(pyo3::types::PySlice::new(py, fallback_len, isize::MAX, 1))?;
+                let reason = path.get_item(crate::pyobj::slice(py, fallback_len, isize::MAX)?)?;
                 bump(&reasons, &reason)?;
             }
             if path.call_method1(startswith, (&mismatch_prefix,))?.is_truthy()? {

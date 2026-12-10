@@ -18,7 +18,7 @@ use std::sync::{Mutex, TryLockError};
 
 use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
 use crate::mesh_assembly::items;
 use crate::tick_answer::{read_tick_head, Reals, TickAnswer};
@@ -373,7 +373,7 @@ fn named(py: Python<'_>, error: PyErr, unreadable: &str) -> PyResult<String> {
     }
     let value = error.value(py);
     let kind = value.get_type().name()?;
-    let text = value.str()?.get_item(PySlice::new(py, 0, 200, 1))?;
+    let text = value.str()?.get_item(crate::pyobj::slice(py, 0, 200)?)?;
     Ok(format!("{unreadable}: {kind}: {text}"))
 }
 

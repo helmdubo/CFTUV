@@ -309,6 +309,17 @@ pub fn set_slot(obj: &Bound<'_, PyAny>, name: &Py<PyString>, value: &Bound<'_, P
     }
 }
 
+/// `slice(start, stop)` (the step `None`, as `value[start:stop]` makes it). Not `PySlice::new`: in PyO3 0.29 it hands `PySlice_New` three new
+/// integers that `PySlice_New` does not steal, so every call leaks its integers (two blocks per call past the small-int cache, measured on the
+/// drag frame: +2 blocks per domain per tick). `test_native_sample_rows` fails on any `PySlice::new` in the native sources.
+pub fn slice(py: Python<'_>, start: isize, stop: isize) -> PyResult<Bound<'_, PyAny>> {
+    let start = start.into_pyobject(py)?;
+    let stop = stop.into_pyobject(py)?;
+    // SAFETY: two valid integer pointers borrowed for the call (`PySlice_New` takes its own references) and a NULL step; the result is a new
+    // reference or NULL with the exception set.
+    unsafe { Bound::from_owned_ptr_or_err(py, ffi::PySlice_New(start.as_ptr(), stop.as_ptr(), std::ptr::null_mut())) }
+}
+
 pub fn is_exactly(obj: &Bound<'_, PyAny>, class: &Py<PyAny>) -> bool {
     obj.get_type().as_ptr() == class.as_ptr()
 }

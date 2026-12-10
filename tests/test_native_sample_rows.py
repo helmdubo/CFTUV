@@ -150,6 +150,49 @@ def test_the_native_rows_are_the_python_rows_on_random_domains(monkeypatch):
     assert seen_splits > 20, "the random rows exercise the wall split of the loop slopes"
 
 
+@needs_native
+def test_the_native_rows_keep_no_object_past_the_call(monkeypatch):
+    """The 1000-tick memory gate of 2d found +2 blocks per domain per tick: PyO3 0.29's `PySlice::new` leaks its integers, which shows only past
+    the small-int cache. Here the domains start past it (a padded index); the port must not grow the interpreter's blocks per call."""
+
+    import gc
+
+    monkeypatch.setenv(assembly.MESH_ASSEMBLY_ENVIRONMENT, assembly.MESH_ASSEMBLY_NATIVE)
+    results, arrays, buffers, partners, splits, alpha_text = _random_case(random.Random(5))
+    pad = 1000
+    padded = SimpleNamespace(
+        index_array=np.concatenate([np.zeros(pad, dtype=np.uint32), buffers.index_array]), vertex_starts=tuple(pad + start for start in buffers.vertex_starts),
+    )
+
+    def call():
+        answer = pm._native_rows(results, arrays, padded, None, partners, splits, alpha_text, False)
+        assert answer is not None and len(answer[0]) == len(arrays.domain_keys)
+
+    for _ in range(20):
+        call()
+    gc.collect()
+    before = sys.getallocatedblocks()
+    for _ in range(200):
+        call()
+    gc.collect()
+    assert (sys.getallocatedblocks() - before) / 200 < 0.5, "the port keeps objects past the call (a leaked reference)"
+
+
+def test_no_native_source_builds_a_slice_by_pyo3s_leaking_constructor():
+    """`PySlice::new` (PyO3 0.29) leaks its three integers; the native sources use `pyobj::slice`."""
+
+    import re
+
+    found = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for path in sorted((ROOT / "native").rglob("*.rs"))
+        if "target" not in path.relative_to(ROOT).parts
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"PySlice::new\s*\(", line)
+    ]
+    assert not found, found
+
+
 # --------------------------------------------------------------------------
 # real lean runs
 # --------------------------------------------------------------------------

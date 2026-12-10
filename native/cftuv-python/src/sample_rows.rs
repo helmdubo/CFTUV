@@ -20,11 +20,11 @@ use std::collections::HashMap;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyMemoryView, PySlice, PyString, PyTuple};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyMemoryView, PyString, PyTuple};
 use pyo3::{intern, IntoPyObjectExt};
 
 use crate::mesh_assembly::{declined, items, Decline};
-use crate::pyobj::{alloc, set_slot};
+use crate::pyobj::{alloc, set_slot, slice};
 
 /// The version of the sample rows entry the host is written against (`SAMPLE_ROWS_SCHEMA` of `cftuv_native`).
 pub(crate) const SAMPLE_ROWS_SCHEMA: u32 = 1;
@@ -390,7 +390,7 @@ fn rows<'py>(
         if low_at < 0 || high_at < low_at || high_at as usize > index_rows {
             return Err("a domain's vertices are outside the frame's index".to_string());
         }
-        let vertices = index.get_item(PySlice::new(py, low_at, high_at, 1)).map_err(fail)?;
+        let vertices = index.get_item(slice(py, low_at, high_at).map_err(fail)?).map_err(fail)?;
         let vertex_count = (high_at - low_at) as usize;
         let mine = if number < partners.len() {
             let values: Vec<Bound<'py, PyAny>> = items(&partners[number], "a domain's partners")?.iter().map(int_of).collect::<PyResult<_>>().map_err(fail)?;
