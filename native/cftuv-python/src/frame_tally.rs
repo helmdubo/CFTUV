@@ -1,7 +1,7 @@
 //! FRAME_TALLY_NATIVE_V1 (DRAG-FULL, part 1): the walks of a drag frame's tail over every domain result, in Rust.
 //!
 //! Each function mirrors one per-domain walk of the host (`cftuv/envelope_frame_tally.py`) and reads the results through the same attributes
-//! (properties and the result's own attribute lookup run as they run for the reference): `lean_counter_totals_v1` - `lean_counter_walk` (the lean
+//! (the result's own attribute lookup runs as it runs for the reference; `is_materialized` is read as the property reads the instance, MATERIALIZED_READ_IN_RUST_V1): `lean_counter_totals_v1` - `lean_counter_walk` (the lean
 //! counters of a lean run); `backend_groups_v1` - `backend_walk` (the results grouped by the record each carries: a run's domains share a handful of
 //! immutable records, so the backend summary reads a record once per group); `run_counter_totals_v1` - `run_counter_walk` (the run's counters over
 //! its results that the run's record writes; part 2c). A value the walk does not read as the reference reads it raises:
@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::mesh_assembly::items;
+use crate::sample_rows::Materialized;
 
 /// The version of the tallies the host shim is written for (`FRAME_TALLY_SCHEMA` of `cftuv_native`).
 pub(crate) const FRAME_TALLY_SCHEMA: u32 = 1;
@@ -72,8 +73,9 @@ pub fn lean_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>,
         }
     }
     let mut materialized = 0;
+    let mut mirror = Materialized::default(); // MATERIALIZED_READ_IN_RUST_V1: the property as it reads the instance, no call per result
     for item in &results {
-        if item.getattr(pyo3::intern!(py, "is_materialized"))?.is_truthy()? && item.getattr(pyo3::intern!(py, "placement"))?.ne(rebased)? {
+        if mirror.of(item)? && item.getattr(pyo3::intern!(py, "placement"))?.ne(rebased)? {
             materialized += 1;
         }
     }
@@ -145,6 +147,7 @@ pub fn run_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>, 
             }
         }
     }
+    let mut mirror = Materialized::default();
     for item in &results {
         let interval = item.getattr(pyo3::intern!(py, "alpha_interval"))?;
         if !interval.is_none() {
@@ -154,7 +157,7 @@ pub fn run_counter_totals_v1<'py>(py: Python<'py>, results: &Bound<'py, PyAny>, 
                 }
             }
         }
-        if item.getattr(pyo3::intern!(py, "is_materialized"))?.is_truthy()? {
+        if mirror.of(item)? {
             materialized += 1;
         }
     }

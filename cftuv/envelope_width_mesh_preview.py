@@ -321,10 +321,25 @@ def sample_key(record, offset: float) -> tuple:
     )
 
 
-def build_sample(results, arrays, key: tuple, alpha: float, origins: dict | None = None) -> PreviewSampleV1:
-    """Образец точного прогона на `alpha` (текст ширины прогона — `str(float(alpha))`, как у `run_production`)."""
+def build_sample(results, arrays, key: tuple, alpha: float, origins: dict | None = None, finish: list | None = None) -> PreviewSampleV1:
+    """Образец точного прогона на `alpha` (текст ширины прогона — `str(float(alpha))`, как у `run_production`); `finish` - см. `sample_of`."""
 
-    return sample_of(results, arrays, key=key, alpha_text=str(float(alpha)), origins=origins)
+    return sample_of(results, arrays, key=key, alpha_text=str(float(alpha)), origins=origins, finish=finish)
+
+
+def _note_finish_declined(run, names: list):
+    """PREVIEW_SAMPLE_ROWS_NATIVE_V1: отказ порта хвоста на быстром кадре перетаскивания - прогон, чей профиль несёт счётчик `DRAG_FRAME_DECLINED_FINISH_<имя>` (хвост посчитал
+    эталон); полный путь назван в `FALLBACKS` и без счётчика кадра. Профиль прогона - неизменяемый снимок: счётчик дописан в его копию."""
+
+    from .envelope_debug_profile import EnvelopeDebugCounterV1
+    from .envelope_drag_frame import COUNTER_DECLINED, COUNTER_FAST
+    from .envelope_production_export import _run_counters
+
+    profile = getattr(run, "profile", None)
+    if profile is None or not _run_counters(profile).get(COUNTER_FAST):
+        return run
+    added = tuple(EnvelopeDebugCounterV1(f"{COUNTER_DECLINED}FINISH_{name}", 1) for name in names)
+    return replace(run, profile=replace(profile, counters=(*profile.counters, *added)))
 
 
 def _model_or_refusal(base, ledger):
@@ -444,7 +459,10 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
         run = replace(run, results=(*run.results, *rebase_served(plan, displayed, alpha).values()))
     # MESH_DIGEST_OFF_CONFIRM_V1: дайджест массивов (sha256 JSON всех чисел меша, ~25 мс на `cover.008`) живой ширине не нужен: его не читает ни запись, ни модель, ни квитанция.
     arrays = build_mesh_arrays(run.results, offset, reports=not lean, digest=False, frame=frame)
-    sample = build_sample(run.results, arrays, key, alpha, _composite_origins(displayed, run.results, plan) if incremental else None)
+    declined: list = []
+    sample = build_sample(run.results, arrays, key, alpha, _composite_origins(displayed, run.results, plan) if incremental else None, declined)
+    if declined:
+        run = _note_finish_declined(run, declined)
     check = None
     events: tuple = ()
     if previous is not None and not incremental:

@@ -495,39 +495,33 @@ class DeviationV1:
 # --------------------------------------------------------------------------
 
 
-def sample_of(results, arrays, *, key: tuple, alpha_text: str, origins: dict | None = None) -> PreviewSampleV1:
+def sample_of(results, arrays, *, key: tuple, alpha_text: str, origins: dict | None = None, finish: list | None = None) -> PreviewSampleV1:
     """Образец точного прогона: `arrays` — массивы меша тех же `results` (`build_mesh_arrays`), `key` — чья это геометрия.
 
     Домены берутся в порядке меша (`arrays.domain_keys`); запись интервала, подпись структуры и аффинный сертификат читаются из результата домена. Наклоны сертификата лежат в порядке вида
     домена (вершины по ключу батча, петли по граням), как и номера вершин меша и петли `uvs`, поэтому выравнивать их не нужно.
 
     `origins` - результаты, которые образец хранит для инкрементального такта (`PreviewSampleV1.origins`); без них образец хранит результаты `results`, у которых есть сертификат с числами.
+    `finish` - список, куда пишется имя отказа порта строк при заказе `NATIVE` (`SAMPLE_ROWS_DECLINED`): быстрый кадр считает его `DRAG_FRAME_DECLINED_FINISH_<имя>`.
     """
 
-    by_key = {(item.patch_id, item.domain_id): item for item in results}
     copy = getattr(arrays, "bevel_copy", None)  # BEVEL_FACES_BOTH_V2: домен копии граней бевела - в массивах, а не в результатах прогона
-    if copy is not None:
-        by_key[(copy.patch_id, copy.domain_id)] = copy
-    domains = []
-    start = 0
     partners = tuple(getattr(arrays, "domain_partners", ()) or ())
     wall_splits = tuple(getattr(arrays, "domain_wall_splits", ()) or ())
     buffers = getattr(arrays, "buffers", None)  # MESH_ASSEMBLY_BUFFERS_V1: числа из буферов нативной сборки, без кортежей (копии: образец свой)
-    for number, (patch_id, domain_id) in enumerate(arrays.domain_keys):
-        count = int(arrays.domain_loop_counts[number])
-        domains.append(
-            domain_sample_of(
-                by_key[(patch_id, domain_id)],
-                token=str(arrays.domain_tokens[number]),
-                vertices=np.asarray(arrays.domain_vertex_index[number], dtype=np.int32) if buffers is None else buffers.domain_index(number).astype(np.int32),
-                loop_start=start,
-                loop_count=count,
-                partners=tuple(int(item) for item in partners[number]) if number < len(partners) else (),
-                alpha_text=alpha_text,
-                wall_splits=wall_splits[number] if number < len(wall_splits) else (),
-            )
-        )
-        start += count
+    # PREVIEW_SAMPLE_ROWS_NATIVE_V1: строки доменов и origins одним вызовом порта; отказ порта назван (`FALLBACKS`, на быстром кадре - `finish`), строки строит эталон
+    answer = None if buffers is None else _native_rows(results, arrays, buffers, copy, partners, wall_splits, alpha_text, origins is None)
+    if answer is None:
+        if buffers is not None and finish is not None:
+            from .envelope_mesh_assembly import MESH_ASSEMBLY_NATIVE, mesh_assembly_backend
+
+            if mesh_assembly_backend() == MESH_ASSEMBLY_NATIVE:
+                finish.append(SAMPLE_ROWS_DECLINED)
+        domains = _python_rows(results, arrays, buffers, copy, partners, wall_splits, alpha_text)
+    else:
+        domains = list(answer[0])
+        if origins is None:
+            origins = answer[1]
     if buffers is None:
         positions = np.asarray(arrays.positions, dtype=np.float64).reshape(-1, 3)
         uvs = np.asarray(arrays.uvs, dtype=np.float64).reshape(-1, 2)
@@ -553,6 +547,54 @@ def sample_of(results, arrays, *, key: tuple, alpha_text: str, origins: dict | N
         offset=float(getattr(arrays, "offset", 0.0) or 0.0),
         origins=origins,
     )
+
+
+#: PREVIEW_SAMPLE_ROWS_NATIVE_V1 (DRAG-FULL part 2d): операция порта, которая строит строки доменов образца и его origins одним вызовом (`cftuv_native.preview_sample_rows`);
+#: её эталон - `_python_rows` (`domain_sample_of`) и `_has_slopes_to_move`, закреплены в `tick_pin.HOST_ROOTS`.
+PREVIEW_SAMPLE_ROWS_OPERATION = "preview_sample_rows"
+#: Имя отказа порта строк на быстром кадре перетаскивания (`DRAG_FRAME_DECLINED_FINISH_<имя>`): строки построил эталон.
+SAMPLE_ROWS_DECLINED = "SAMPLE_ROWS"
+
+
+def _native_rows(results, arrays, buffers, copy, partners: tuple, wall_splits: tuple, alpha_text: str, want_origins: bool):
+    """`(строки, origins | None)` порта либо `None` (заказан эталон, колеса нет, порт отказал вход: названо в `FALLBACKS`). Номера вершин домена - вид одной int32-копии индекса кадра."""
+
+    from .envelope_mesh_assembly import native_answer
+
+    law = (
+        DomainSampleV1, _DOMAIN_FIELDS, (DOMAIN_NO_CERTIFICATE, DOMAIN_ALPHA_MISMATCH, DOMAIN_SHAPE_MISMATCH), (KERNEL_LIMIT_FIELD, KERNEL_FLOOR_FIELD),
+        np.frombuffer, np.asarray, np.float64, Fraction,
+    )
+    return native_answer(
+        PREVIEW_SAMPLE_ROWS_OPERATION, law, tuple(results), copy, tuple(arrays.domain_keys), tuple(arrays.domain_loop_counts), tuple(arrays.domain_tokens),
+        buffers.index_array.astype(np.int32), tuple(buffers.vertex_starts), partners, wall_splits, _alpha_of(alpha_text), bool(want_origins),
+    )
+
+
+def _python_rows(results, arrays, buffers, copy, partners: tuple, wall_splits: tuple, alpha_text: str) -> list:
+    """Строки доменов образца путём питона (эталон порта PREVIEW_SAMPLE_ROWS_NATIVE_V1): `domain_sample_of` по доменам меша в его порядке."""
+
+    by_key = {(item.patch_id, item.domain_id): item for item in results}
+    if copy is not None:
+        by_key[(copy.patch_id, copy.domain_id)] = copy
+    domains = []
+    start = 0
+    for number, (patch_id, domain_id) in enumerate(arrays.domain_keys):
+        count = int(arrays.domain_loop_counts[number])
+        domains.append(
+            domain_sample_of(
+                by_key[(patch_id, domain_id)],
+                token=str(arrays.domain_tokens[number]),
+                vertices=np.asarray(arrays.domain_vertex_index[number], dtype=np.int32) if buffers is None else buffers.domain_index(number).astype(np.int32),
+                loop_start=start,
+                loop_count=count,
+                partners=tuple(int(item) for item in partners[number]) if number < len(partners) else (),
+                alpha_text=alpha_text,
+                wall_splits=wall_splits[number] if number < len(wall_splits) else (),
+            )
+        )
+        start += count
+    return domains
 
 
 def with_mean_slopes(domains: tuple, means: tuple) -> tuple:

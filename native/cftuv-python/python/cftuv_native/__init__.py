@@ -183,6 +183,8 @@ __all__ = (
     "mesh_splice_rebuilt",
     "preview_model_build",
     "preview_deviation_errors",
+    "preview_sample_rows",
+    "SAMPLE_ROWS_SCHEMA",
     "domain_view_bytes",
     "batch_checks",
     "mesh_splice_weld",
@@ -263,6 +265,8 @@ run_counter_totals_v1 = getattr(_core, "run_counter_totals_v1", None)
 # DRAG_FRAME_FAST_LANE_V1 (DRAG-FULL, part 2b): a steady lean drag frame's batch and settle in one call over the handles the host captured
 # (`cftuv/envelope_drag_frame.py`); an older wheel answers 0 and every frame takes the full path.
 DRAG_FRAME_SCHEMA = getattr(_core, "DRAG_FRAME_SCHEMA", 0)
+#: PREVIEW_SAMPLE_ROWS_NATIVE_V1 (DRAG-FULL part 2d): the version of `preview_sample_rows` (0 - an older wheel: the host's rows answer, by name)
+SAMPLE_ROWS_SCHEMA = getattr(_core, "SAMPLE_ROWS_SCHEMA", 0)
 DragFrameV1 = getattr(_core, "DragFrameV1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
@@ -747,6 +751,14 @@ def preview_model_build(domains, vertex_count, uvs, alpha0, offset, trust, names
     `tests/test_native_preview_model.py`): `(rows, entries, arrays..., held back, approximate)` or `(rows, entries)` when no domain is modelled; `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     return _mesh_answer(_core.preview_model_build(domains, vertex_count, uvs, alpha0, offset, trust, names, law))
+
+
+def preview_sample_rows(law, results, bevel_copy, domain_keys, loop_counts, tokens, index, vertex_starts, partners, wall_splits, alpha, origins):
+    """PREVIEW_SAMPLE_ROWS_NATIVE_V1: `(rows, origins | None)` of `envelope_width_preview_model.sample_of` - the rows of `domain_sample_of` over the mesh's domains and the
+    origins (`_has_slopes_to_move`) in one call (the host's Python is the oracle: `tests/test_native_sample_rows.py`, pinned in `tick_pin.HOST_ROOTS`);
+    `NATIVE_REFUSALS` as `mesh_off_plane`."""
+
+    return _mesh_answer(_core.preview_sample_rows_v1(law, results, bevel_copy, domain_keys, loop_counts, tokens, index, vertex_starts, partners, wall_splits, alpha, origins))
 
 
 def preview_deviation_errors(positions, uvs, exact_positions, exact_uvs, domains, twins):
