@@ -577,8 +577,11 @@ def _linked_status(operation: str) -> str:
 
 
 def linked_verdict() -> tuple:
-    """`(("operation", "status"), ...)` of the linked operations that are not `available` for the tick; once per process (until `pin.refresh()`)."""
+    """`(("operation", "status"), ...)` of the linked operations that are not `available` for the tick; once per process (until `pin.refresh()`).
+    Below the floor of the ports it is the floor, one row, first: a table read on an interpreter it does not belong to is not `stale`."""
 
+    if not pin.python_supported():
+        return ((LINKED_OPERATION, "unsupported_python"),)
     found = pin._VERDICTS.get(LINKED_OPERATION)
     if found is None:
         rows = []

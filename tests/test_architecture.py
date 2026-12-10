@@ -2557,13 +2557,49 @@ def test_the_closures_the_drag_tick_mirrors_stay_at_their_pin():
     assert not set(tick_pin.KERNEL_CLOSURE) & tick_pin.linked_files(), "a file a linked operation pins whole is held by its own pin, not twice"
 
 
+def _below_the_floor(pin, tick_pin) -> None:
+    """Below the floor of the ports (`pin.MINIMUM_PYTHON`; the host suite also runs on 3.10) the tick's pin names the floor (`unsupported_python`), and
+    the checks of its verdicts belong to a supported interpreter: the live shapes the linked tables pin differ by interpreter (3.10 repeats an inherited
+    slot in the `__slots__` of a dataclass with `slots=True`), so a forced verdict there would read a linked table as `stale` that is not."""
+
+    pin.refresh()
+    assert tick_pin.status("cftuv") == "unsupported_python"
+    from native_gate import skip_for_interpreter
+
+    skip_for_interpreter(f"the tick pin's verdicts belong to Python >= {pin.MINIMUM_PYTHON}")
+
+
+def test_below_the_floor_the_tick_pin_names_the_floor_before_any_stale(monkeypatch):
+    """TICK_PIN_LINKED_V1: below the floor of the ports the tick's pin is ONE `unsupported_python` - before any moved closure and any linked table that
+    reads as moved (a 3.10 process never reports a misleading `density: stale`); the shim declines the run with that name. On every interpreter."""
+
+    import importlib
+    from types import SimpleNamespace
+
+    from cftuv import envelope_tick_domain as shim
+
+    pin, tick_pin = _tick_pin_package()
+    cost = importlib.import_module(f"{_TICK_PIN_PACKAGE}.cost")
+    monkeypatch.setattr(pin, "python_supported", lambda: False)
+    monkeypatch.setattr(pin, "certified", lambda: False)
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {"envelope_view_bytes.py": "\n\ndef _float_rows(rows):\n    return rows\n"}))
+    monkeypatch.setattr(cost, "TEMPLATE_RECORD_FUNCTIONS", ((*cost.TEMPLATE_RECORD_FUNCTIONS[0][:2], "0" * 64), *cost.TEMPLATE_RECORD_FUNCTIONS[1:]))
+    pin.refresh()
+    assert tick_pin.verdict("cftuv") == ("unsupported_python",) and tick_pin.status("cftuv") == "unsupported_python"
+    assert tick_pin.linked_verdict() == ((tick_pin.LINKED_OPERATION, "unsupported_python"),), "the combiner names the floor first too"
+    assert shim._tick_pin(SimpleNamespace(tick_pin=tick_pin)) == f"{shim.TICK_PORT_STALE}: unsupported_python"
+    monkeypatch.undo()
+    pin.refresh()
+
+
 def test_a_moved_tick_closure_is_named_by_the_runtime_pin(monkeypatch):
     """TICK_PIN_CLOSURE_V1: рантайм пина тика (`cftuv_native.tick_pin.status`, без расширения) - `available` на живых деревьях; помощник, до которого
     корень доходит лишь транзитивно, перепривязанный в файле, - файл назван; определение, до которого тик не доходит, - не сдвиг; вердикт снимается
     заново после `pin.refresh()`; под вердиктом всего эталона (`pin.certified`) хост проверяется всё равно."""
 
     pin, tick_pin = _tick_pin_package()
-    monkeypatch.setattr(pin, "python_supported", lambda: True)  # the host suite also runs on 3.10: the floor of the ports is not what is under test
+    if not pin.python_supported():
+        _below_the_floor(pin, tick_pin)
     monkeypatch.setattr(pin, "certified", lambda: False)
     pin.refresh()
     assert tick_pin.status("cftuv") == "available"
@@ -2623,8 +2659,9 @@ def test_every_operation_the_tick_links_declines_the_tick_by_name(monkeypatch):
     from cftuv import envelope_tick_domain as shim
 
     pin, tick_pin = _tick_pin_package()
+    if not pin.python_supported():
+        _below_the_floor(pin, tick_pin)
     shims = {name: importlib.import_module(f"{_TICK_PIN_PACKAGE}.{name}") for name in ("materialize_hot_op", "materialize_w1_op", "effective_alpha_op", "cost", "chain_station_op")}
-    monkeypatch.setattr(pin, "python_supported", lambda: True)
     monkeypatch.setattr(pin, "certified", lambda: False)
     monkeypatch.setattr(pin, "kernel_root", lambda: KERNEL_SOURCE / "cftuv_envelope")
     pin.refresh()
@@ -2789,7 +2826,7 @@ def test_every_python_name_the_drag_tick_cites_is_pinned():
 def test_the_tick_pin_does_not_depend_on_the_add_on_package_name():
     """TICK_PIN_PACKAGE_FREE_V1 (m3): аддон, установленный под другим именем пакета (`bl_ext.<репозиторий>.cftuv`), даёт те же дайджесты замыкания
     хоста (файлы по пути в дереве, текст без живых значений), и шим тика под этим именем спрашивает пин своим `__package__` и получает `available`, а
-    не вечный `TICK_PORT_STALE`."""
+    не вечный `TICK_PORT_STALE` (ниже порога портов - тот же названный порог, что под `cftuv`)."""
 
     import importlib
     import types
@@ -2805,7 +2842,8 @@ def test_the_tick_pin_does_not_depend_on_the_add_on_package_name():
         assert renamed.__package__ == alias
         assert tick_pin.closure_digests(alias)[0] == tick_pin.closure_digests("cftuv")[0] == tick_pin.HOST_CLOSURE
         pin.refresh()
-        assert renamed._tick_pin(SimpleNamespace(tick_pin=tick_pin)) == "", tick_pin.status(alias)
+        expected = "" if pin.python_supported() else f"{renamed.TICK_PORT_STALE}: unsupported_python"  # below the floor: the floor, by name
+        assert renamed._tick_pin(SimpleNamespace(tick_pin=tick_pin)) == expected, tick_pin.status(alias)
     finally:
         for name in [name for name in sys.modules if name == alias or name.startswith(alias + ".")]:
             sys.modules.pop(name, None)

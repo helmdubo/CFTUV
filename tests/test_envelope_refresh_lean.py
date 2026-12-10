@@ -49,7 +49,7 @@ from cftuv.envelope_production_view import build_domain_view  # noqa: E402
 from cftuv.envelope_production_weld import OUTCOME_WELD_HALF_EDGE_CONFLICT  # noqa: E402
 from content_fixtures import InProcessPool, with_revision  # noqa: E402
 from envelope_fixture_bundles import pin_near_planar_only, quad_row_bundle  # noqa: E402
-from tick_routes import ROUTES, answer_counters, use_route  # noqa: E402
+from tick_routes import ROUTES, answer_counters, reference_route_only, use_route  # noqa: E402
 
 #: m2: the tests that inject into the reference's Python, which the native tick does not call (`tick_routes.use_route`).
 REFERENCE_ROUTE_ONLY = {
@@ -877,3 +877,6 @@ def test_an_unavailable_lean_frame_is_a_named_unavailable_not_a_silent_miss(monk
     scheduler = world.controller.width_live
     assert scheduler.counters.applied == 0 and preview.LEAN_KEY_MISMATCH in scheduler.status_text
     assert world.written == []
+
+
+reference_route_only(globals())  # m2: the tests named in REFERENCE_ROUTE_ONLY are collected on the reference's route alone

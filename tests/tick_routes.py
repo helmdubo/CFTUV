@@ -4,7 +4,8 @@
 product's default (no hook): the frame is ticked by the extension and its answers stay in Rust (TICK_ANSWERS_KEPT_V1). A kept answer is labelled
 with the run's decal offset, so a press whose arrays are built at an offset states that offset, as the live drag does (`envelope_width_live`:
 `decal_offset=offset`); the reference's presses state none, as before. Without the extension's tick the native route is skipped by name; a test
-that injects into the reference's Python (which the native tick does not call) names why in its module's `REFERENCE_ROUTE_ONLY`.
+that injects into the reference's Python (which the native tick does not call) names why in its module's `REFERENCE_ROUTE_ONLY` and is collected on
+the reference's route alone (`reference_route_only`): no native variant exists to skip, and a strict run (`CFTUV_NATIVE_STRICT`) fails a skip.
 """
 
 from __future__ import annotations
@@ -64,9 +65,7 @@ def use_route(request, monkeypatch, offset: float):
     if request.param == "reference":
         monkeypatch.setenv(TICK_DOMAIN_ENVIRONMENT, "0")
         return None
-    why = getattr(request.module, "REFERENCE_ROUTE_ONLY", {}).get(request.node.originalname)
-    if why:
-        pytest.skip(f"the reference's route only: {why}")
+    assert request.node.originalname not in getattr(request.module, "REFERENCE_ROUTE_ONLY", {}), "a reference-only test is not collected natively"
     monkeypatch.delenv(TICK_DOMAIN_ENVIRONMENT, raising=False)
     skip_without_tick()
     build, compose = production_mesh.build_mesh_arrays, composite.compose_sample
@@ -82,6 +81,15 @@ def use_route(request, monkeypatch, offset: float):
         if getattr(request.module, name, None) is original:
             monkeypatch.setattr(request.module, name, wrapped)
     return offset
+
+
+def reference_route_only(namespace: dict) -> None:
+    """Collects the tests a module names in its `REFERENCE_ROUTE_ONLY` on the reference's route alone: the route fixture `_tick_route` is parametrized
+    for them with that route (a test's own parametrization takes precedence over the fixture's params). Called at the end of the module."""
+
+    for name, why in namespace["REFERENCE_ROUTE_ONLY"].items():
+        assert why and callable(namespace.get(name)), f"REFERENCE_ROUTE_ONLY names a test the module does not define: {name}"
+        pytest.mark.parametrize("_tick_route", ["reference"], indirect=True)(namespace[name])
 
 
 def stated_frame(results):

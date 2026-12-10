@@ -57,7 +57,7 @@ from cftuv.envelope_production_export import (  # noqa: E402
 from cftuv.envelope_production_result import PLACEMENT_REBASED  # noqa: E402
 from content_fixtures import InProcessPool, with_revision  # noqa: E402
 from envelope_fixture_bundles import quad_row_bundle  # noqa: E402
-from tick_routes import ROUTES, use_route  # noqa: E402
+from tick_routes import ROUTES, reference_route_only, use_route  # noqa: E402
 
 #: m2: the tests of what reaches the pool, which on the native route the tick answers before the pool (TICK_BATCH_THREADS_V1: an answered domain
 #: never reaches it) - their claim is the reference route's (`tick_routes.use_route`).
@@ -1105,3 +1105,6 @@ def test_a_domain_whose_own_normals_are_current_keeps_the_window_of_the_sample(u
     assert all(item.normal_alpha == sample.alpha for item in sample.domains)
     reach = pm.DISPLAY_APPROXIMATE_REACH_RATIO
     assert model.dlow[3] == pytest.approx(sample.alpha * (1.0 - reach)) and model.dhigh[3] == pytest.approx(sample.alpha * (1.0 + reach))
+
+
+reference_route_only(globals())  # m2: the tests named in REFERENCE_ROUTE_ONLY are collected on the reference's route alone

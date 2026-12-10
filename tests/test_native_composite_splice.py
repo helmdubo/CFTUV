@@ -30,6 +30,7 @@ from cftuv.envelope_production_weld import weld_vertices  # noqa: E402
 from cftuv.envelope_width_rebase import rebased_view  # noqa: E402
 from test_envelope_width_incremental import OFFSET, _no_wall_split_in_the_composite_path, _press, _quarantine, _Session, clipped, flat, unfolded  # noqa: E402,F401
 from test_envelope_width_incremental import _tick_route  # noqa: E402,F401 - m2: both routes of the lean tick (TICK_DOMAIN_NATIVE_DEFAULT_V1)
+from tick_routes import reference_route_only  # noqa: E402
 
 #: m2: the tests of the reference route's results alone (`tick_routes.use_route`).
 REFERENCE_ROUTE_ONLY = {
@@ -352,3 +353,6 @@ def test_a_fold_between_a_recomputed_and_a_moved_domain_is_judged_on_the_moved_u
         composite_native.SPLICE_REBUILT_OPERATION, [served], [infinite], alpha, [np.arange(3, dtype=np.int64).tobytes()], [1]
     )
     assert answer is None and list(fallbacks) == [("NATIVE_PORT_UNSUPPORTED", composite_native.SPLICE_REBUILT_OPERATION)]
+
+
+reference_route_only(globals())  # m2: the tests named in REFERENCE_ROUTE_ONLY are collected on the reference's route alone
