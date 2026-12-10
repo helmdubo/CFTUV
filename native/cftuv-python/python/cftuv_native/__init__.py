@@ -250,6 +250,14 @@ tick_certificate_order_v1 = getattr(_core, "tick_certificate_order_v1", None)
 TICK_FRAME_SCHEMA = getattr(_core, "TICK_FRAME_SCHEMA", 0)
 TickFrameV1 = getattr(_core, "TickFrameV1", None)
 TickAnswerV1 = getattr(_core, "TickAnswerV1", None)
+# TICK_SETTLE_NATIVE_V1 (DRAG-FULL, part 1): the lean results of a frame's kept answers read in one call (`envelope_tick_domain._read_answer` per
+# domain otherwise); an older wheel answers 0 and the host reads each answer itself.
+TICK_SETTLE_SCHEMA = getattr(_core, "TICK_SETTLE_SCHEMA", 0)
+tick_settle_v1 = getattr(_core, "tick_settle_v1", None)
+# FRAME_TALLY_NATIVE_V1 (DRAG-FULL, part 1): the tail's walks over a frame's results; an older wheel answers 0 and the host walks them.
+FRAME_TALLY_SCHEMA = getattr(_core, "FRAME_TALLY_SCHEMA", 0)
+lean_counter_totals_v1 = getattr(_core, "lean_counter_totals_v1", None)
+backend_groups_v1 = getattr(_core, "backend_groups_v1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)

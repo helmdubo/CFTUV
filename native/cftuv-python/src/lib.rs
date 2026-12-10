@@ -55,6 +55,8 @@ mod tick_answer;
 mod tick_batch;
 mod tick_domain;
 mod tick_frame;
+mod tick_settle;
+mod frame_tally;
 mod fact_slopes;
 mod unfold;
 mod view;
@@ -1392,6 +1394,13 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TICK_FRAME_SCHEMA", tick_frame::TICK_FRAME_SCHEMA)?;
     module.add_class::<tick_frame::TickFrameV1>()?;
     module.add_class::<tick_frame::TickAnswerV1>()?;
+    // TICK_SETTLE_NATIVE_V1 (DRAG-FULL, part 1): the lean results of a frame's kept answers read in one call (`envelope_tick_domain._read_answer`)
+    module.add("TICK_SETTLE_SCHEMA", tick_settle::TICK_SETTLE_SCHEMA)?;
+    module.add_function(wrap_pyfunction!(tick_settle::tick_settle_v1, module)?)?;
+    // FRAME_TALLY_NATIVE_V1 (DRAG-FULL, part 1): the tail's walks over a frame's results (`_record_lean_counters`, `backend_summary`)
+    module.add("FRAME_TALLY_SCHEMA", frame_tally::FRAME_TALLY_SCHEMA)?;
+    module.add_function(wrap_pyfunction!(frame_tally::lean_counter_totals_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(frame_tally::backend_groups_v1, module)?)?;
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(process_slot_mode, module)?)?;
     module.add_function(wrap_pyfunction!(slot_counters, module)?)?;

@@ -372,13 +372,12 @@ class DomainTickV1:
             self._keep(reason)
         return reason
 
-    def settle(self, data, reason: str, declined: str, patch_id: int, domain_id: str, source):
+    def settle(self, data, reason: str, declined: str, patch_id: int, domain_id: str, source, read: tuple | None = None):
         """Ответ расширения на один тик (одиночный либо из пакета кадра): `(lean-результат, "")` либо `(None, причина)`; `declined` - отказ, который
         ручка запомнила после этого тика (пусто у отказа закона прогона и у отменённого тика: они ничего не меняют и НИКОГДА не стирают отказ
         стороны, M3); `source` - ручка, которая ответила. Ответ и отказ ручки, которую сторона не приняла, выброшены (N1): сторона не тронута,
-        ответом не считается, причина вызова - `STALE_ANSWER`."""
-
-        from .envelope_tick_buffers import TickBuffersUnsupported, decode_tick_buffers
+        ответом не считается, причина вызова - `STALE_ANSWER`. `read` - ответ, уже прочитанный пакетом кадра (`tick_settle_v1`, TICK_SETTLE_NATIVE_V1:
+        то же, что `_read_answer`); без него ответ читает `_read_answer`."""
 
         if data is None:
             if declined and self._keep_from(source, declined) == STALE_ANSWER:
@@ -387,23 +386,32 @@ class DomainTickV1:
         with self.lock:
             if not self._current(source):
                 return None, STALE_ANSWER
-        kept = _kept(data)
-        try:
-            # TICK_ANSWERS_KEPT_V1: a kept answer (the batch of a frame) is read by Rust (`ValueError`: bytes that do not read), bytes (a single
-            # tick) by the Python decoder
-            result = thin_result(data, patch_id, domain_id) if kept else decode_tick_buffers(data, patch_id, domain_id)
-        except ValueError if kept else TickBuffersUnsupported:
-            return None, self._keep_from(source, UNREADABLE)
-        except Exception as exc:  # noqa: BLE001 - нечитаемый ответ - дефект порта, не исключение прогона
-            return None, self._keep_from(source, f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}")
-        mismatch = patch_mismatch(result, patch_id)
-        if mismatch:
-            return None, self._keep_from(source, mismatch)
+        result, refused = _read_answer(data, patch_id, domain_id) if read is None else read
+        if refused:
+            return None, self._keep_from(source, refused)
         with self.lock:
             if not self._current(source):
                 return None, STALE_ANSWER
             self.answered += 1
         return result, ""
+
+
+def _read_answer(data, patch_id: int, domain_id: str) -> tuple:
+    """`(lean-результат, "")` ответа тика домена либо `(None, причина)`: хранимый ответ (пакет кадра) читает `thin_result` (`ValueError` - байты,
+    которые не читаются), байты (одиночный тик) - разбор питона; ответ вида другого патча - `patch_mismatch`. Эталон чтения пакетом кадра
+    (`tick_settle_v1`, TICK_SETTLE_NATIVE_V1): те же результаты и причины."""
+
+    from .envelope_tick_buffers import TickBuffersUnsupported, decode_tick_buffers
+
+    kept = _kept(data)
+    try:
+        result = thin_result(data, patch_id, domain_id) if kept else decode_tick_buffers(data, patch_id, domain_id)
+    except ValueError if kept else TickBuffersUnsupported:
+        return None, UNREADABLE
+    except Exception as exc:  # noqa: BLE001 - нечитаемый ответ - дефект порта, не исключение прогона
+        return None, f"{UNREADABLE}: {type(exc).__name__}: {str(exc)[:200]}"
+    mismatch = patch_mismatch(result, patch_id)
+    return (None, mismatch) if mismatch else (result, "")
 
 
 def patch_mismatch(result, patch_id: int) -> str:
@@ -840,13 +848,14 @@ def _tick_batch(run, batch) -> None:
             _count(profile, COUNTER_BATCH_RAISED)
             _single_ticks(run, batch)
             return
+        reads = None if frame is None else _settled(module, run, batch, answers)
         kept_answers = 0
-        for (item, side, entry), (opened, data, reason, kept) in zip(batch, answers):
+        for number, ((item, side, entry), (opened, data, reason, kept)) in enumerate(zip(batch, answers)):
             if opened is not None:
                 side.adopt(opened)
             # the handle that answered: the one the batch opened, the entry's own, or none (a wire the batch opened and dropped on a kept decline)
             source = opened if opened is not None else None if isinstance(entry, _WIRES) else entry
-            result, reason = side.settle(data, reason, kept, item.patch_id, item.domain_id, source)
+            result, reason = side.settle(data, reason, kept, item.patch_id, item.domain_id, source, None if reads is None else reads[number])
             # counted once settled: an answer that did not read, and a refusal (its result keeps no answer), are not kept
             kept_answers += frame is not None and result is not None and tick_entry(result) is not None
             _decided(run, item, side, result, reason, False)
@@ -859,6 +868,39 @@ def _tick_batch(run, batch) -> None:
 
 #: Вход пакета, который откроет сам пакет (провод подготовки), а не открытая ручка.
 _WIRES = (bytes, bytearray, memoryview)
+#: TICK_SETTLE_NATIVE_V1: версия чтения ответов кадра одним вызовом (`TICK_SETTLE_SCHEMA` модуля `cftuv_native`), под которую написан шим; иное -
+#: каждый ответ читает `_read_answer`. Счётчик: вызов, упавший целиком (ответы кадра читает `_read_answer`, ответ, голову которого вызов уже
+#: взял, - `UNREADABLE` по имени).
+TICK_SETTLE_SCHEMA = 1
+COUNTER_SETTLE_RAISED = "TICK_SETTLE_RAISED"
+
+
+def _settled(module, run, batch, answers):
+    """TICK_SETTLE_NATIVE_V1: `[(lean-результат | None, причина)]` хранимых ответов кадра (`answers` пакета, порядок `batch`) одним вызовом Rust -
+    те же результаты и причины, что `_read_answer` даёт каждому; `None` - расширение без этого вызова либо вызов упал целиком (назван
+    `TICK_SETTLE_RAISED`): тогда каждый ответ читает `_read_answer`."""
+
+    settle = getattr(module, "tick_settle_v1", None)
+    if settle is None or getattr(module, "TICK_SETTLE_SCHEMA", 0) != TICK_SETTLE_SCHEMA:
+        return None
+    from fractions import Fraction
+
+    from cftuv_envelope.materialize.interval import AlphaIntervalV1
+    from cftuv_envelope.materialize.parametric import ParametricCertificateV1
+
+    from .envelope_production_result import ProductionDomainResultV1
+
+    kinds = (ProductionDomainResultV1, AlphaIntervalV1, ParametricCertificateV1, Fraction, array, TICK_ANSWER_FIELD, UNREADABLE, PATCH_MISMATCH)
+    try:
+        reads = settle(
+            [row[1] for row in answers], [int(item.patch_id) for item, _side, _entry in batch], [item.domain_id for item, _side, _entry in batch], kinds,
+        )
+    except _PROPAGATED:
+        raise
+    except BaseException:  # noqa: BLE001 - вызов целиком: ответы читает эталон, по имени
+        _count(run.profile, COUNTER_SETTLE_RAISED)
+        return None
+    return reads if len(reads) == len(batch) else None
 
 
 def _answer_of(row, kept_type=None) -> tuple:

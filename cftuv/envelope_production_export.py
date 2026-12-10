@@ -37,6 +37,7 @@ from .envelope_chart_band import tightened_cap_of_facts
 from .envelope_content_key import decal_offset_text, result_slot  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_content_store import ContentRelabelFailed, RelabelV1, carried_to_run
 from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
+from .envelope_frame_tally import lean_counter_totals
 from .envelope_host_labels import record_host_tokens
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
@@ -1020,19 +1021,12 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
 def _record_lean_counters(profile, results) -> None:
     """WIDTH_REFRESH_LEAN_V1: сколько доменов посчитано без фиксирующей работы и сколько пошло полным путём (кэш, холодный домен, перенос); пишется только у lean-прогона."""
 
-    lean = sum(1 for item in results if item.lean and item.placement != PLACEMENT_REBASED)
+    # LEAN_TICK_DIAGNOSTICS_DEFERRED_V1: домен называет это своим счётчиком (`LEAN_TICK_CHECKS_DEFERRED` либо `LEAN_TICK_CHECKS_SAMPLED`); обход - FRAME_TALLY_NATIVE_V1
+    lean, materialized, (deferred, sampled) = lean_counter_totals(results, PLACEMENT_REBASED, profile)
     profile.set_counter(PRODUCTION_REFRESH_LEAN_DOMAINS, lean)
-    profile.set_counter(PRODUCTION_REFRESH_LEAN_FULL_DOMAINS, sum(1 for item in results if item.is_materialized and item.placement != PLACEMENT_REBASED) - lean)
-    # LEAN_TICK_DIAGNOSTICS_DEFERRED_V1: домен называет это своим счётчиком (`LEAN_TICK_CHECKS_DEFERRED` либо `LEAN_TICK_CHECKS_SAMPLED`). Один проход по счётчикам домена на оба имени
-    # (их сотни на домен, а доменов на тике тысяча: два прохода стоили ~0.02 с родителя на тике `cover.008`).
-    totals = {"LEAN_TICK_CHECKS_DEFERRED": 0, "LEAN_TICK_CHECKS_SAMPLED": 0}
-    for item in results:
-        if item.lean and item.placement != PLACEMENT_REBASED:
-            for key, value in item.counters:
-                if key in totals:
-                    totals[key] += value
-    profile.set_counter(PRODUCTION_LEAN_CHECKS_DEFERRED, totals["LEAN_TICK_CHECKS_DEFERRED"])
-    profile.set_counter(PRODUCTION_LEAN_CHECKS_SAMPLED, totals["LEAN_TICK_CHECKS_SAMPLED"])
+    profile.set_counter(PRODUCTION_REFRESH_LEAN_FULL_DOMAINS, materialized - lean)
+    profile.set_counter(PRODUCTION_LEAN_CHECKS_DEFERRED, deferred)
+    profile.set_counter(PRODUCTION_LEAN_CHECKS_SAMPLED, sampled)
 
 
 __all__ = (

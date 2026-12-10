@@ -97,7 +97,16 @@ HOST_ROOTS = (
     ("envelope_view_bytes.py", "view_token"),
     ("envelope_tick_buffers.py", "encode_tick_buffers"),
     ("envelope_tick_buffers.py", "decode_tick_buffers"),
+    # DRAG-FULL part 1 (`native/cftuv-python/src`, `DRAG_RUST_FILES`): the frame's answers read in one call (`tick_settle.rs`) and the tail's walks
+    # (`frame_tally.rs`)
+    ("envelope_tick_domain.py", "_read_answer"),
+    ("envelope_frame_tally.py", "lean_counter_walk"),
+    ("envelope_frame_tally.py", "backend_walk"),
 )
+
+#: The files of `native/cftuv-python/src` that mirror the add-on's drag frame beyond the tick crate (DRAG-FULL): their citations are pinned as the
+#: tick crate's are (`tests/test_architecture.py`, TICK_PIN_CITATIONS_V1).
+DRAG_RUST_FILES = ("tick_settle.rs", "frame_tally.rs")
 
 #: TICK_PIN_CITATIONS_V1: names a comment of `native/cftuv-tick/src` cites in backticks that resolve to a Python definition outside the closures, and
 #: why that is right (`tests/test_architecture.py` fails on a citation that is neither in a closure nor here). `{name as cited: reason}`.
@@ -169,11 +178,12 @@ KERNEL_CLOSURE: dict = {
 HOST_CLOSURE: dict = {
     "envelope_batch_pack.py": "fbbdf01d382db87748d78430fac84f1c54f5a2d83e2606722f0a19113d5d95be",
     "envelope_content_store.py": "a2e30591f7b407d0b8dd2573d4c4400f6a1c9016b9954e7d5a48a5dd0a0ba45b",
+    "envelope_frame_tally.py": "5452e79577b94e91b432843110a7f2a2049cb21c293a27013c3307559ae5d0aa",
     "envelope_host_labels.py": "c9a482d59726ed86d7351bf37fc41a4973d7a17df14adf6c0a5eff4c4d374213",
     "envelope_kernel_backend.py": "315a3e6af2a57b6aa4cdf6f5ef0079172e091e7ad25ed7963aa5297b92ae1070",
     "envelope_mesh_assembly.py": "28e5724733593e0d7a5bc50b20542beb2e81e5e4d70602674508859c0ba908d4",
     "envelope_production_export.py": "9d3793abe8066b3b1abc3428a3850bb494cbedb61f863973c57688a53e4a3ff2",
-    "envelope_production_result.py": "f70910bfb950fb1fc55e1c3d834fd493d596065d5a2c61f8ebe87633c1e77001",
+    "envelope_production_result.py": "bea1fd2f705636ecafdd9cf9e03f6c1a874b477a8e404fb247c65b96553dc1c1",
     "envelope_production_task.py": "5c41cc1fb787c7cda11daf1773428654e024c7be10ed2c7e5d2123fd7cc88edd",
     "envelope_production_view.py": "25fb7f3cac776bb15386676aa9bca6af391300e1532981165d8ef8803cd68699",
     "envelope_production_weld.py": "7fd99f0af0ca4a6150edffc5844e2709ca31cd6c996bc6bb67119a7925cbc7a4",
@@ -181,7 +191,7 @@ HOST_CLOSURE: dict = {
     "envelope_slots_pickle.py": "ee7af2aa752b7f45e67b0c769fb783047e6356362707b8b9d5ae51ab21ea1ba5",
     "envelope_snap_retry.py": "8a7eb90cfd1118a69324175160bf966b072ebeb889c446c5d854e6d7fbb95f47",
     "envelope_tick_buffers.py": "54af7745f0388193dde8f6c1fd94eb9b3fabcd9fb336934a30f336972e9adb22",
-    "envelope_tick_domain.py": "7b2bddfa0c7d3f5a26a001d52620dccdf7939808a0c73e7d317626078084000c",
+    "envelope_tick_domain.py": "a95779f6cfa4acda247b9552547943d193260f9777192e0537aad9682be656db",
     "envelope_view_bytes.py": "f9071e83620e5ca1134150c8a757e570c780c0c352cccb9c39bf9154f2ab7050",
     "surface_ir.py": "64a8e72429aa5fe06027117156065b237af57566ced8cf2404259151f780c91b",
 }

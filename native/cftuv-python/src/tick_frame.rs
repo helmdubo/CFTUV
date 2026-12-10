@@ -141,6 +141,21 @@ impl TickAnswerV1 {
     fn readable(&self) -> PyResult<()> {
         self.unread.as_ref().map_or(Ok(()), |reason| Err(PyValueError::new_err(reason.clone())))
     }
+
+    /// The head, taken ONCE (M6), as `take_fields` takes it: the reason it is not there (bytes that did not read, fields taken already) is the
+    /// `ValueError` text `take_fields` raises.
+    pub(crate) fn take_head(&self) -> Result<Box<[u8]>, Decline> {
+        if let Some(reason) = &self.unread {
+            return Err(reason.clone());
+        }
+        let head = self.head.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        head.ok_or_else(|| "the fields of this tick answer were taken already".to_string())
+    }
+
+    /// The view of a readable answer (`None`: a refusal), the slice `view_head` copies the header of.
+    pub(crate) fn kept_view(&self) -> Option<&[u8]> {
+        self.view.as_deref()
+    }
 }
 
 /// The tag of an answer agrees with what the bytes say: the uv policy and the topology law of a materialized answer are its texts, the width is
@@ -197,9 +212,7 @@ impl TickAnswerV1 {
     /// slopes as float64 little-endian bytes, or `None`. ONCE: the head is released (M6); a second take, and bytes that do not read, are a
     /// `ValueError` naming why.
     fn take_fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        self.readable()?;
-        let head = self.head.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-        let head = head.ok_or_else(|| PyValueError::new_err("the fields of this tick answer were taken already"))?;
+        let head = self.take_head().map_err(PyValueError::new_err)?;
         let answer = read_tick_head(&head).map_err(PyValueError::new_err)?;
         let normal = |value: Option<[f64; 3]>| -> PyResult<Bound<'py, PyAny>> {
             Ok(match value {

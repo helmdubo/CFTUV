@@ -1304,7 +1304,7 @@ MODULE_LINE_ALLOWANCE = {
     # 450 -> 459. +9 за VIEW_BYTES_V1: поле `view_bytes`, значение поля `view` без значения класса (`_no_view`: иначе чтение вида из байтов не доходит до `__getattr__`),
     # ветка разбора в `__getattr__` и снятие байтов там, где снимается вид (`__getstate__`, `materialized`, `with_changes`, `rebased_result`). Кодек, запись вида в
     # состояние (`put_view`) и разбор с памятью (`cached_view`) живут в `envelope_view_bytes`; модуль стоял на строку под потолком. Число поднято осознанно, до фактического.
-    "cftuv/envelope_production_result.py": 461,  # +2: закон UV прогона в результате (`uv_policy_id`), от него зависит закон сварки стен
+    "cftuv/envelope_production_result.py": 462,  # +2: закон UV прогона в результате (`uv_policy_id`), от него зависит закон сварки стен; +1: имена полей `with_changes` раз на класс (WITH_CHANGES_NAMES_ONCE_V1)
     "cftuv/envelope_production_task.py": 400,
     # 500 -> 520. +19 за домен из записи сборки без блока бэкенда на домен (SCAN_REUSED_ENTRY_WITHOUT_BACKEND_BLOCK_V1): `_Scan._reused` (запись пустого блока раз на обход,
     # модуль ядра раз на обход) и одна проверка `peek_domain_snapshot` перед блоком. Сама проверка кэшей живёт в `envelope_debug_session`, память идентичности домена - в `envelope_scan_memo`.
@@ -2802,7 +2802,9 @@ def test_every_python_name_the_drag_tick_cites_is_pinned():
 
     definitions = _python_definitions()
     cited: dict = {}
-    for path in sorted((REPO_ROOT / "native" / "cftuv-tick" / "src").glob("*.rs")):
+    drag = [REPO_ROOT / "native" / "cftuv-python" / "src" / name for name in tick_pin.DRAG_RUST_FILES]  # DRAG-FULL: the frame's Rust beyond the crate
+    assert all(path.is_file() for path in drag), [path.name for path in drag if not path.is_file()]
+    for path in [*sorted((REPO_ROOT / "native" / "cftuv-tick" / "src").glob("*.rs")), *drag]:
         for line, text in _rust_comments(path):
             for span in _CITED_SPAN.findall(text):
                 span = span.strip()

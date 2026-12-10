@@ -541,10 +541,14 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
     считается в экспорте и для него.
     """
 
+    from .envelope_frame_tally import backend_groups
     from .envelope_production_export import PLACEMENT_CACHED
 
     orders = stage_orders(kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend)
-    recorded = next((item.backend_record for item in results if getattr(item, "backend_record", None) is not None), None)
+    # FRAME_TALLY_NATIVE_V1: the walk over every domain groups the results by the record they carry (a run's domains share a few immutable
+    # records); a record is read once per group and counted for each of its results
+    groups, cached = backend_groups(results, PLACEMENT_CACHED)
+    recorded = groups[0][0] if groups else None
     if recorded is not None:
         orders = StageOrdersV1(
             recorded.requested,
@@ -561,16 +565,12 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
         )
     counts = {name: {"native": 0, "python": 0, "not_reached": 0} for name, _label in STAGES}
     patches = {name: {} for name, _label in STAGES}
-    cached = memo_hits = source_plans = 0
-    for item in results:
-        record = getattr(item, "backend_record", None)
-        fresh = item.placement != PLACEMENT_CACHED
-        cached += not fresh
-        if record is None:
-            continue
-        memo_hits += record.embedding_cache_hits
+    memo_hits = source_plans = 0
+    for record, fresh, patch_ids in groups:
+        size = len(patch_ids)
+        memo_hits += record.embedding_cache_hits * size
         if fresh:
-            source_plans += record.domain_plan_native_calls
+            source_plans += record.domain_plan_native_calls * size
         views = {
             "coverage_clip": (record.ran, record.outcomes) if fresh else ("", ()),
             "skeleton": (record.skeleton_ran, record.skeleton_outcomes) if fresh else ("", ()),
@@ -589,15 +589,15 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
             ran, outcomes = views[name]
             if name == "domain_topology" and outcomes:
                 for outcome in outcomes:
-                    patches[name].setdefault(outcome, set()).add(int(item.patch_id))
+                    patches[name].setdefault(outcome, set()).update(patch_ids)
                 continue
             ran = ran or ("python" if outcomes else "")  # домен, которому стадию отказали по имени, нативно её не считал
             if not ran:
                 continue
-            counts[name]["native" if ran == "native" else "python"] += 1
-            counts[name]["not_reached"] += tuple(outcomes) == (_NOT_REACHED,)
+            counts[name]["native" if ran == "native" else "python"] += size
+            counts[name]["not_reached"] += (tuple(outcomes) == (_NOT_REACHED,)) * size
             for outcome in outcomes:
-                patches[name].setdefault(outcome, set()).add(int(item.patch_id))
+                patches[name].setdefault(outcome, set()).update(patch_ids)
     tallies = tuple(
         StageTallyV1(name, getattr(orders, name), counts[name]["native"], counts[name]["python"], _outcome_list(patches[name]), counts[name]["not_reached"])
         for name, _label in STAGES

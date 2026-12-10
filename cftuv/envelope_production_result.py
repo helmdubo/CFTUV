@@ -183,6 +183,7 @@ class ColdProductionInputV1:
 _LAZY_FIELDS = frozenset({"batch", "vertex_normals", "content_digest"})
 #: Поля, от которых зависит вид домена (`view`): их смена делает присланный вид чужим.
 _VIEW_INPUT_FIELDS = frozenset({"patch_id", "normal", "source_normal"})
+_INIT_NAMES: dict = {}  # WITH_CHANGES_NAMES_ONCE_V1: имена полей конструктора по классу (поля класса не меняются) - `with_changes` читает их раз на класс
 #: Присланный вид (байты либо ответ тика, TICK_ANSWERS_KEPT_V1) и производное от него: разобранный вид и части вида составного образца.
 _SENT_VIEW, _DERIVED_VIEW = ("view_bytes", TICK_ANSWER_FIELD), ("view", "view_parts")
 PICKLE_PROTOCOL = 5
@@ -362,7 +363,7 @@ class ProductionDomainResultV1:
         и дайджеста разворачивает результат целиком (новый батч - новый результат, без чужого `heavy`).
         """
 
-        names = {item.name for item in fields(self) if item.init}
+        names = _INIT_NAMES.get(type(self)) or _INIT_NAMES.setdefault(type(self), frozenset(item.name for item in fields(self) if item.init))
         unknown = set(changes) - names
         if unknown:
             raise TypeError(f"unexpected fields {sorted(unknown)}")
