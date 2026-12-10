@@ -76,6 +76,17 @@ def _no_pool_outlives_the_module():
 
 
 @pytest.fixture(autouse=True)
+def _the_reference_ticks_the_lean_frames(monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: these are tests of the composite over the reference's lean results (the presses here state no decal offset, the
+    arrays are built at `OFFSET`: a kept tick answer would be refused as of another offset, by name); the product ticks natively by default, and the
+    composite over the tick's answers is `tests/test_native_tick_answers_kept.py`. The hook isolates the reference."""
+
+    from cftuv.envelope_kernel_backend import TICK_DOMAIN_ENVIRONMENT
+
+    monkeypatch.setenv(TICK_DOMAIN_ENVIRONMENT, "0")
+
+
+@pytest.fixture(autouse=True)
 def _no_distance_limit(monkeypatch):
     """Большинство тестов делают большие прыжки ширины (8 раз, 8 %), чтобы вывести домен за интервал или досягаемость: правило пути ширины от сверки в них выключено, а своё правило держит его тест.
     Ряды тестов - пять доменов: правило малого выделения (`INCREMENTAL_MIN_DOMAINS`) в них тоже выключено, а своё держит его тест."""

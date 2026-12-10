@@ -537,7 +537,7 @@ def _dispatch(run: _RunInputsV1, ready, cold, domain_pool):
     controller = run.controller
     triples = [
         (item.patch_id, item.domain_id, item.prepared if item.carried is None else item.carried)
-        for item in tick_frame(run, ready)  # TICK_BATCH_THREADS_V1: под CFTUV_TICK_DOMAIN=1 lean-домены кадра - один пакетный тик, отвеченные пулу не уходят
+        for item in tick_frame(run, ready)  # TICK_BATCH_THREADS_V1: на нативном маршруте (по умолчанию, TICK_DOMAIN_NATIVE_DEFAULT_V1) lean-домены кадра - один пакетный тик, отвеченные пулу не уходят
     ]
     shipped, shipping_failures = (
         _ship_preparations(triples, controller.preparation_blobs, lambda item: item[2])

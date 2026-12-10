@@ -1,8 +1,8 @@
 """TICK_BATCH_THREADS_V1 (THREAD-1a, review fixes THREAD-1a2, THREAD-1a3): the drag tick of every domain of a frame as ONE call of the extension.
 
 What is executable here:
-* the switch first: without `CFTUV_TICK_DOMAIN=1` the frame is untouched and nothing of the run is read; on a run that is not lean only
-  `run.lean` is read;
+* the route first (TICK_DOMAIN_NATIVE_DEFAULT_V1): on the reference's route (the hook `0`, the master `PYTHON`) the frame is untouched and the
+  extension never asked, its lean domains counted by the route's name; on a run that is not lean only `run.lean` is read;
 * THREAD-1a3: an answer or decline of a handle the side did not adopt (two overlapping batches) never touches the side (N1); single ticks in
   place of the batch stop between domains on a cancel (N2); a plain `threading.Event` as the run's cancel is named (N3); an answer of the
   batch that does not parse fails the whole call (N4); a policy question that raises is named (N5);
@@ -225,14 +225,25 @@ FIRST_FRAME = {
 }
 
 
-def test_without_the_switch_the_frame_is_untouched_and_nothing_is_read(monkeypatch):
-    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+def test_on_the_references_route_the_frame_is_untouched_and_a_run_that_is_not_lean_is_read_for_lean_only(monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: the hook `0` and the master `PYTHON` are the reference's route - the frame is returned as is, the extension is
+    never asked, its lean domains are counted by the route's name; a run that is not lean is read for `lean` only, whatever the route."""
+
     monkeypatch.setattr(shim, "_module", pytest.fail)
     ready = [object(), object()]
-    assert shim.tick_frame(object(), ready) is ready  # an object without attributes: nothing of the run is read
-    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
-    run = SimpleNamespace(lean=False)  # under the switch a run that is not lean is read for `lean` only
-    assert shim.tick_frame(run, ready) is ready
+    run = SimpleNamespace(lean=False)
+    for backend, hook in (("NATIVE", None), ("NATIVE", "1"), ("NATIVE", "0")):
+        if hook is None:
+            monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+        else:
+            monkeypatch.setenv(shim.TICK_DOMAIN_ENV, hook)
+        assert shim.tick_frame(run, ready) is ready
+    for backend, hook, why in (("NATIVE", "0", "ENVIRONMENT"), ("PYTHON", "1", "KERNEL_BACKEND_PYTHON")):
+        monkeypatch.setenv(shim.TICK_DOMAIN_ENV, hook)
+        run = SimpleNamespace(lean=True, backend=backend, cancel=None, profile=_Profile(), tick_frame={})
+        items = [_item("d1", _lazy(b"w1")), _item("d2", None)]
+        assert shim.tick_frame(run, items) is items
+        assert run.profile.counters == {shim.COUNTER_ROUTE_REFERENCE + why: 1} and run.tick_frame == {} and items[0].prepared.tick is None
 
 
 def test_a_frame_ticks_every_live_domain_in_one_call_and_counts_each_domain_once(monkeypatch):

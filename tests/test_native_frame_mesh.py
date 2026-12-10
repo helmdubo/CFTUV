@@ -4,8 +4,8 @@ What is executable here:
 * the entry answers the very tuple of `mesh_assemble` over the same views, whether a domain comes as its VIEW_BYTES_V1, as the TICK_BUFFERS_V1 of a
   tick answer or as that answer kept in Rust (`TickAnswerV1`, TICK_ANSWERS_KEPT_V1): Rust reads the view inside the tick bytes, Python never
   decodes them for the mesh;
-* under `CFTUV_TICK_DOMAIN=1` the host assembles the frame by `frame_mesh` (named on the arrays), a domain the tick answered goes as its kept
-  answer, the others as views; the six mesh arrays, the composition and the Blender buffers are the same bytes as `mesh_assemble`'s, switch on or off;
+* a frame that holds kept tick answers is assembled by `frame_mesh` (named on the arrays), a domain the tick answered goes as its kept answer,
+  the others as views; views alone are `mesh_assemble`'s; the six mesh arrays, the composition and the Blender buffers are the same bytes;
 * a tick answer that does not read, a wheel without the entry or of another entry version, is a named fallback to `mesh_assemble` with the
   same arrays; a kept answer of another width, other laws or another frame (or with no frame stated) refuses the frame by name
   (`TickAnswerStale`, TICK_ANSWER_STALE_NAMED_V1) - never a fallback, never assembled by any path.
@@ -15,6 +15,7 @@ Synthetic fixtures only (`quad_row_bundle`).
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -53,7 +54,8 @@ def _native():
 
 @pytest.fixture(scope="module")
 def lean_results():
-    """The lean results of a warm session at a new width: materialized domains with their views as VIEW_BYTES_V1."""
+    """The lean results of a warm session at a new width: materialized domains with their views as VIEW_BYTES_V1 (the reference's: the hook isolates
+    the drag tick, which the product takes by default, TICK_DOMAIN_NATIVE_DEFAULT_V1)."""
 
     bundle = with_revision(quad_row_bundle(ROW), "row")
     controller = EnvelopeDebugSessionController()
@@ -62,8 +64,16 @@ def lean_results():
         return run_production(controller, bundle, frozenset(range(ROW)), alpha, source_object_key="object", source_data_key="mesh", density=None,
                               workers=0, domain_pool=None, lean=lean)
 
-    press(0.25, False)
-    results = press(0.2262, True).results
+    held = os.environ.get(shim.TICK_DOMAIN_ENV)
+    os.environ[shim.TICK_DOMAIN_ENV] = "0"
+    try:
+        press(0.25, False)
+        results = press(0.2262, True).results
+    finally:
+        if held is None:
+            os.environ.pop(shim.TICK_DOMAIN_ENV, None)
+        else:
+            os.environ[shim.TICK_DOMAIN_ENV] = held
     assert sum(1 for item in results if item.is_materialized) >= 3
     return results
 
@@ -120,21 +130,26 @@ def test_the_entry_answers_mesh_assembles_tuple_from_views_and_from_tick_answers
         native.frame_mesh([ticks[0] + b"\0", *views[1:]], ids, OFFSET, law, False, True, True)
 
 
-def test_under_the_switch_the_frame_is_assembled_from_kept_answers_and_views_with_the_same_bytes(lean_results, monkeypatch):
+def test_a_frame_with_kept_answers_is_assembled_by_the_frame_entry_with_the_bytes_of_the_views(lean_results, monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: the frame entry is taken when the frame holds kept tick answers, whatever the hook says (what the tick
+    answered is assembled as answered); the views alone are `mesh_assemble`'s; the bytes are the same."""
+
     _native()
-    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
-    off = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
-    assert (off.assembly, off.tick_entries) == (mesh.MESH_ASSEMBLE_OPERATION, 0)
-    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
-    on = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
-    assert (on.assembly, on.tick_entries) == (mesh.FRAME_MESH_OPERATION, 0)  # the reference's views: none came from the tick
     ticks = _as_tick_answers(lean_results)
-    ticked = mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False, frame=FRAME)
     materialized = sum(1 for item in lean_results if item.is_materialized)
-    assert (ticked.assembly, ticked.tick_entries) == (mesh.FRAME_MESH_OPERATION, materialized)
-    assert _geometry(on) == _geometry(off) == _geometry(ticked)
+    geometries = []
+    for hook in (None, "0", "1"):
+        if hook is None:
+            monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+        else:
+            monkeypatch.setenv(shim.TICK_DOMAIN_ENV, hook)
+        views = mesh.build_mesh_arrays(lean_results, OFFSET, reports=False, digest=False)
+        assert (views.assembly, views.tick_entries) == (mesh.MESH_ASSEMBLE_OPERATION, 0)  # the reference's views: none came from the tick
+        ticked = mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False, frame=FRAME)
+        assert (ticked.assembly, ticked.tick_entries) == (mesh.FRAME_MESH_OPERATION, materialized)
+        geometries += [_geometry(views), _geometry(ticked)]
+    assert all(item == geometries[0] for item in geometries)
     reported = mesh.build_mesh_arrays(ticks, OFFSET, reports=True, digest=True, frame=FRAME)
-    monkeypatch.delenv(shim.TICK_DOMAIN_ENV)
     assert reported.digest == mesh.build_mesh_arrays(lean_results, OFFSET, reports=True, digest=True).digest != ""
 
 
@@ -196,8 +211,8 @@ def test_a_stale_kept_answer_refuses_the_frame_by_name_and_is_never_rerouted(lea
         mesh.build_mesh_arrays(ticks, OFFSET, reports=False, digest=False)
     monkeypatch.setattr(cftuv_native, "FRAME_MESH_SCHEMA", 2)  # M5: an older frame entry is a named fallback, the stale answer still refused
     _stale_frame(ticks, mesh.MESH_ASSEMBLE_OPERATION, monkeypatch, (mesh.FRAME_MESH_OPERATION,), wider)
-    monkeypatch.delenv(shim.TICK_DOMAIN_ENV)
-    _stale_frame(ticks, mesh.MESH_ASSEMBLE_OPERATION, monkeypatch, frame=wider)
+    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "0")  # TICK_DOMAIN_NATIVE_DEFAULT_V1: the hook orders the tick, not the assembly of what it answered
+    _stale_frame(ticks, mesh.MESH_ASSEMBLE_OPERATION, monkeypatch, (mesh.FRAME_MESH_OPERATION,), wider)
     from cftuv import envelope_mesh_assembly
 
     monkeypatch.setenv(envelope_mesh_assembly.MESH_ASSEMBLY_ENVIRONMENT, "PYTHON")

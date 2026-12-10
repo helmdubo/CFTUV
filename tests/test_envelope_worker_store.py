@@ -468,7 +468,7 @@ def test_a_preparation_blob_that_cannot_be_read_is_a_named_domain_failure_where_
     handle = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts)
     entry = SimpleNamespace(patch_id=3, domain_id="d3", prepared=handle, labeling=None)
 
-    result = production._produced_by_parent(SimpleNamespace(controller=controller), entry)
+    result = production._produced_by_parent(SimpleNamespace(controller=controller, lean=False), entry)  # a full run: the drag tick is not asked
 
     assert result.outcome == production.OUTCOME_DOMAIN_RAISED and "pickle" in result.detail.lower()  # названный отказ ДОМЕНА
     assert handle.live is None and controller.lazy_unpickled[0] == 0  # неудачный разворот не засчитан и ручку не подменил

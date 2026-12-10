@@ -488,3 +488,14 @@ def test_an_answered_width_is_byte_equal_but_for_the_normalized_fields(tmp_path,
     a, b = _pair(tmp_path, [_width(tick=b""), _width("x1.005")], [_width(backend="NATIVE"), _width("x1.005", backend="NATIVE")], mode="native")
     assert gate.compare([a, b]) == 1
     assert "TICK_BYTES_UNVERIFIED" in capsys.readouterr().out
+
+def test_the_gate_compares_the_reference_with_the_tick_whatever_the_product_orders():
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: the product ticks natively by default, so the gate never asks the product's route (`tick_route`, the hook
+    `CFTUV_TICK_DOMAIN`, `parent_tick`, `tick_frame`): its reference side calls `produce_domain` itself, its native side asks the tick through
+    `ticked` with its own side - after the flip it still compares the reference with the tick, never the tick with itself."""
+
+    source = (ROOT / "tools" / "native_tick_gate.py").read_text(encoding="utf-8")
+    for name in ("tick_route", "parent_tick", "tick_frame", "TICK_DOMAIN_ENV", "CFTUV_TICK_DOMAIN", "tick_domain_order"):
+        assert name not in source, name
+    assert "return task_module.produce_domain(" in source and "result, backend = reference(), REFERENCE" in source
+    assert "result, backend = ticked(" in source

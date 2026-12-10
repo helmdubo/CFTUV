@@ -93,6 +93,16 @@ GEOMETRY = (
 
 
 @pytest.fixture(autouse=True)
+def _the_reference_ticks_the_lean_frames(monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: these are tests of the reference's lean path (its lean results with views as VIEW_BYTES_V1, its counters, the
+    arrays built without a frame); the product ticks natively by default, and the tick's path is `tests/test_native_tick_*.py`. The hook isolates it."""
+
+    from cftuv.envelope_kernel_backend import TICK_DOMAIN_ENVIRONMENT
+
+    monkeypatch.setenv(TICK_DOMAIN_ENVIRONMENT, "0")
+
+
+@pytest.fixture(autouse=True)
 def _pool_always(monkeypatch):
     """Малая партия остаётся в родителе (порог); пулу нужны байты пересылки."""
 

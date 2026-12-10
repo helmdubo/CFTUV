@@ -2465,6 +2465,8 @@ MIRRORED_FUNCTION_TABLES = (
     # COVERED_REGIONS_NATIVE_V1: `domain._covered_regions` and its area check; a moved one would quietly hand every domain's merge back to the reference
     ("materialize_w1_op.py", "COVERED_REGIONS_FUNCTIONS"),
     ("snapshot_check_op.py", "SHAPE_FUNCTIONS"),
+    # TICK_DOMAIN_PINNED_V1: what the drag tick (`native/cftuv-tick`, the product's default) mirrors of the kernel; a moved one declines the run by name
+    ("tick_pin.py", "KERNEL_FUNCTIONS"),
 )
 
 
@@ -2511,6 +2513,60 @@ def test_functions_mirrored_by_rust_product_stages_stay_at_their_pin():
     if _live_source_digest("materialize/assemble.py", "edge_kind") != _shim_literal("materialize_w1_op.py", "EDGE_KIND_DIGEST"):
         drift.append("materialize_w1_op.py: materialize/assemble.py:edge_kind")
     assert not drift, "функция эталона, которую зеркалит Rust стадии-продукта, изменена мимо закрепления:\n" + "\n".join(drift)
+
+
+def test_host_functions_mirrored_by_the_drag_tick_stay_at_their_pin():
+    """TICK_DOMAIN_PINNED_V1: тик перетаскивания отвечает за `produce_domain(lean=True)` хоста (сводная нормаль, lean-результат, байты вида); таблица
+    `HOST_FUNCTIONS` шима `tick_pin` равна дайджестам живых функций аддона. Правка такой функции идёт вместе с портом (`native/cftuv-tick`) и новой
+    таблицей (`python -m cftuv_native.tick_pin`) от Rust-сессии; рантайм без неё отказывает прогону тика по имени (`UNSUPPORTED:TICK_PORT_STALE`)."""
+
+    import importlib
+
+    if not _DIGEST_PIN:
+        _DIGEST_PIN.append(_load_native_pin())
+    drift = []
+    for file, name, wanted in _shim_literal("tick_pin.py", "HOST_FUNCTIONS"):
+        try:
+            found = importlib.import_module("cftuv." + file[: -len(".py")])
+            for part in name.split("."):
+                found = getattr(found, part)
+            live = _DIGEST_PIN[0].mirrored_digest(found)
+        except (AttributeError, ImportError, OSError, TypeError):
+            live = None
+        if live != wanted:
+            drift.append(f"{file}:{name}")
+    assert not drift, "функция хоста, которую зеркалит тик перетаскивания, изменена мимо закрепления (`python -m cftuv_native.tick_pin`):\n" + "\n".join(drift)
+
+
+def test_a_moved_tick_reference_is_named_by_the_runtime_pin(monkeypatch):
+    """TICK_DOMAIN_PINNED_V1: рантайм пина тика (`cftuv_native.tick_pin.status`, без расширения) - `available` на живых деревьях ядра и аддона, и
+    называет функцию, ушедшую от таблицы (ядра либо хоста); вердикт снимается заново после `pin.refresh()`."""
+
+    import importlib
+
+    pin, _density_pin = _pin_package()
+    sys.modules.pop("_cftuv_native_contract_parity.tick_pin", None)
+    tick_pin = importlib.import_module("_cftuv_native_contract_parity.tick_pin")
+    monkeypatch.setattr(pin, "python_supported", lambda: True)  # the host suite also runs on 3.10: the floor of the ports is not what is under test
+    monkeypatch.setattr(pin, "certified", lambda: False)
+    if str(KERNEL_SOURCE) not in sys.path:
+        sys.path.insert(0, str(KERNEL_SOURCE))
+    pin.refresh()
+    assert tick_pin.status("cftuv") == "available"
+    file, name, _digest = tick_pin.HOST_FUNCTIONS[0]
+    monkeypatch.setattr(tick_pin, "HOST_FUNCTIONS", ((file, name, "0" * 64), *tick_pin.HOST_FUNCTIONS[1:]))
+    assert tick_pin.status("cftuv") == "available", "the verdict is once per process"
+    pin.refresh()
+    assert tick_pin.status("cftuv") == f"stale({file}:{name})"
+    kernel_file, kernel_name, _digest = tick_pin.KERNEL_FUNCTIONS[0]
+    monkeypatch.setattr(tick_pin, "KERNEL_FUNCTIONS", ((kernel_file, kernel_name + "_gone", "0" * 64), *tick_pin.KERNEL_FUNCTIONS[1:]))
+    pin.refresh()
+    assert tick_pin.status("cftuv") == f"stale({kernel_file}:{kernel_name}_gone, {file}:{name})"
+    monkeypatch.setattr(pin, "certified", lambda: True)  # PIN_REFERENCE_CERTIFIED_V1: the kernel tree is the build's; the host is always checked
+    pin.refresh()
+    assert tick_pin.status("cftuv") == f"stale({file}:{name})"
+    monkeypatch.undo()
+    pin.refresh()
 
 
 #: STATION_FLOWS_NATIVE_V1: the functions of `stations.py` that `cftuv-mesh/src/flows.rs` and `cftuv-python/src/station_flows.rs` port, at the digest

@@ -8,7 +8,9 @@ What is executable here:
 * every tick is counted by its name (`TICK_DOMAIN_ANSWERED`, `TICK_DOMAIN_DECLINED_<reason>`, `TICK_DOMAIN_REFERENCE_STICKY`);
 * a policy off the wire (`UV_ANOTHER_LAW_V1`) is declined by its name on every call and not kept; no wire and no extension are named;
 * a native answer is the lean result decoded from TICK_BUFFERS_V1, answered with the backend `NATIVE`;
-* the parent's lean tick takes the shim only under `CFTUV_TICK_DOMAIN=1`, without unpickling the preparation; the domain's tick side is the
+* TICK_DOMAIN_NATIVE_DEFAULT_V1: the parent's lean tick takes the shim by default (the master `NATIVE`), the master `PYTHON` and the hook's `0`
+  are the reference's route, no extension is a named fallback, a reference off its pin declines the run by name; without unpickling the
+  preparation; the domain's tick side is the
   domain's, not the handle's: the real session controller develops the handle (`.live`) and the side follows the live object, so a native domain
   never goes to the reference silently;
 * the host's offset text (`p/q`) is read, and an offset outside the law is answered natively as the reference names it;
@@ -225,20 +227,29 @@ def _parent_run(monkeypatch, handles, controller=None):
     )
 
 
-def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkeypatch):
+def test_the_parent_takes_the_shim_by_default_and_without_unpickling(monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: the master `NATIVE` ticks natively with no hook; the master `PYTHON` and the hook's `0` are the reference's
+    path, untouched (the hook never raises the tick above the master `PYTHON`)."""
+
     from cftuv import envelope_production_export as export
 
     handle = _Handle([(None, NOT_PORTED)])
     run = _parent_run(monkeypatch, [handle])
-    lazy = _lazy()
-    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=lazy, carried=None, reuse="")
+    item = SimpleNamespace(patch_id=3, domain_id="d", labeling=None, prepared=None, carried=None, reuse="")
 
-    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
-    assert export._produced_by_parent(run, item).detail == "reference"
-    assert lazy.tick is not None and lazy.tick.handle is None and handle.calls == 0 and not run.profile.counters  # the unpickle gave it a side
-    assert lazy.live is not None and run.controller.lazy_unpickled[0] == 1
+    for unpickled, (backend, hook) in enumerate((("NATIVE", "0"), ("PYTHON", "1"), ("PYTHON", None)), start=1):
+        run.backend = backend
+        if hook is None:
+            monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+        else:
+            monkeypatch.setenv(shim.TICK_DOMAIN_ENV, hook)
+        lazy = item.prepared = _lazy()
+        assert export._produced_by_parent(run, item).detail == "reference"
+        assert lazy.tick is not None and lazy.tick.handle is None and handle.calls == 0 and not run.profile.counters  # the unpickle gave it a side
+        assert lazy.live is not None and run.controller.lazy_unpickled[0] == unpickled
 
-    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
+    run.backend = "NATIVE"
+    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)  # the product: no hook
     lazy = _lazy()
     item.prepared = lazy
     for _ in range(3):
@@ -251,6 +262,87 @@ def test_the_parent_takes_the_shim_only_when_asked_and_without_unpickling(monkey
     run.lean = False
     export._produced_by_parent(run, item)
     assert run.profile.counters == {"TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED_CERTIFICATE": 1, shim.COUNTER_STICKY: 3}
+
+
+def test_the_drag_tick_follows_the_master_switch_and_names_every_reference_route(monkeypatch):
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: one law (`envelope_kernel_backend.tick_domain_order`) - the master `NATIVE` (the product's default) with an
+    extension that carries the tick is the native tick; the master `PYTHON` is the reference whatever the hook says; the hook `CFTUV_TICK_DOMAIN`
+    isolates (`0`, `PYTHON`, a word it does not know) or confirms (`1`, `NATIVE`); no extension with the tick is a named fallback of the run. A frame
+    on the reference's route is returned as is, its lean domains counted by the route's name, no side touched."""
+
+    from cftuv import envelope_kernel_backend as kernel_backend
+
+    real = shim._module
+    monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace())  # an extension with the tick
+    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+    assert kernel_backend.DEFAULT_KERNEL_BACKEND == "NATIVE" and shim.TICK_DOMAIN_ENV == kernel_backend.TICK_DOMAIN_ENVIRONMENT
+    assert shim.tick_route(SimpleNamespace(backend="NATIVE")) == "" and shim.tick_route(SimpleNamespace()) == ""  # no master: the product's
+    for backend, hook, why in (
+        ("NATIVE", "1", ""), ("NATIVE", " native ", ""), ("NATIVE", "0", "ENVIRONMENT"), ("NATIVE", "PYTHON", "ENVIRONMENT"),
+        ("NATIVE", "yes", "ENVIRONMENT"), ("PYTHON", None, "KERNEL_BACKEND_PYTHON"), ("PYTHON", "1", "KERNEL_BACKEND_PYTHON"),
+    ):
+        if hook is None:
+            monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+        else:
+            monkeypatch.setenv(shim.TICK_DOMAIN_ENV, hook)
+        assert shim.tick_route(SimpleNamespace(backend=backend)) == why, (backend, hook)
+        assert kernel_backend.tick_domain_order(backend) == ("NATIVE" if not why else "PYTHON", why)
+
+    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)
+    monkeypatch.setattr(shim, "_module", lambda: None)
+    run = SimpleNamespace(backend="NATIVE", lean=True, cancel=None, profile=_Profile(), tick_frame={})
+    assert shim.tick_route(run) == shim.ROUTE_NATIVE_UNAVAILABLE
+    ready = [
+        SimpleNamespace(domain_id="lean", prepared=_lazy(), carried=None, labeling=None),
+        SimpleNamespace(domain_id="cold", prepared=None, carried=None, labeling=None),
+    ]
+    assert shim.tick_frame(run, ready) is ready
+    assert run.profile.counters == {"TICK_ROUTE_REFERENCE_NATIVE_UNAVAILABLE": 1} and run.tick_frame == {} and ready[0].prepared.tick is None
+    run.backend = "PYTHON"
+    shim.tick_frame(run, ready)
+    assert run.profile.counters["TICK_ROUTE_REFERENCE_KERNEL_BACKEND_PYTHON"] == 1
+
+    # the installed extension, no hook: native when it carries the tick of this version, otherwise the named fallback
+    monkeypatch.setattr(shim, "_module", real)
+    assert shim.tick_route(SimpleNamespace(backend="NATIVE")) == ("" if shim.tick_available() else shim.ROUTE_NATIVE_UNAVAILABLE)
+
+
+def test_the_panel_line_names_the_route_of_the_drag_tick():
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: no silent change - the run's panel line says whether the frame ticked natively (answers, and how many went to the
+    reference by a named decline) or by the reference, and why; a run without a lean frame says nothing."""
+
+    from cftuv.envelope_production_report import _tick_timing_suffix
+
+    def run(**counters):
+        rows = [SimpleNamespace(patch_domain_id=None, name=name, value=value) for name, value in counters.items()]
+        return SimpleNamespace(profile=SimpleNamespace(counters=rows))
+
+    assert _tick_timing_suffix(run(PRODUCTION_REFRESH_LEAN_DOMAINS=4)) == ""
+    native = run(TICK_DOMAIN_ANSWERED=5, TICK_DOMAIN_DECLINED_UNSUPPORTED_NOT_PORTED=1, TICK_DOMAIN_REFERENCE_STICKY=2)
+    assert _tick_timing_suffix(native) == " | drag tick NATIVE 5 answered, 3 to the reference"
+    assert _tick_timing_suffix(run(TICK_ROUTE_REFERENCE_KERNEL_BACKEND_PYTHON=7)) == " | drag tick reference 7 (KERNEL_BACKEND_PYTHON)"
+    assert _tick_timing_suffix(run(TICK_ROUTE_REFERENCE_NATIVE_UNAVAILABLE=2)) == " | drag tick reference 2 (NATIVE_UNAVAILABLE)"
+
+
+def test_a_tick_reference_off_its_pin_declines_the_run_by_name(monkeypatch):
+    """TICK_DOMAIN_PINNED_V1: the pin of the reference the tick mirrors (`cftuv_native.tick_pin`) is asked with the run's laws, before any handle
+    opens: a moved reference (or a pin that cannot be read) is a decline of the run by name, never the tick's former law."""
+
+    pinned = SimpleNamespace(status=lambda package: "stale(materialize/domain.py:_assemble)")
+    module = SimpleNamespace(tick_policy_decline_v1=lambda *args: "", tick_pin=pinned)
+    monkeypatch.setattr(shim, "_module", lambda: module)
+    laws = ("UV_DIRECT_STRIP_V1", "SILHOUETTE_TOPOLOGY_V1", "")
+    assert shim.policy_decline(*laws) == f"{shim.TICK_PORT_STALE}: stale(materialize/domain.py:_assemble)"
+    module.tick_pin = SimpleNamespace(status=lambda package: "available")
+    assert shim.policy_decline(*laws) == ""
+
+    def unreadable(package):
+        raise RuntimeError(package)
+
+    module.tick_pin = SimpleNamespace(status=unreadable)
+    assert shim.policy_decline(*laws) == f"{shim.TICK_PORT_STALE}: RuntimeError"
+    del module.tick_pin  # a stand-in of the extension without the pin is not asked
+    assert shim.policy_decline(*laws) == ""
 
 
 def test_a_domain_the_tick_answers_stays_native_after_the_session_develops_its_preparation(monkeypatch):
@@ -292,7 +384,9 @@ def test_a_preparation_the_parent_computed_that_cannot_have_a_wire_declines_by_i
     monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "1")
     for module, name in ((None, "PREPARED_WIRE_NATIVE_UNAVAILABLE"), (SimpleNamespace(), "PREPARED_WIRE_NOT_NATIVE")):
         monkeypatch.setattr(writer, "_module", lambda module=module: module)
-        monkeypatch.setattr(shim, "_module", lambda module=module: module)
+        # the route stays native (TICK_DOMAIN_NATIVE_DEFAULT_V1: without a tick extension the reference ticks the run by name, no side is touched):
+        # the writer's own module decides the wire
+        monkeypatch.setattr(shim, "_module", lambda: SimpleNamespace())
         prepared = _Prep()
         shim.attach_parent_wire(run, prepared)
         side = run.controller.preparation_blobs.tick_of(prepared)
@@ -306,7 +400,7 @@ def test_a_preparation_the_parent_computed_that_cannot_have_a_wire_declines_by_i
     assert not any(key.startswith("TICK_DOMAIN_DECLINED_INPUT_") for key in run.profile.counters)
 
 
-def test_a_preparation_the_parent_computed_ticks_natively():
+def test_a_preparation_the_parent_computed_ticks_natively(monkeypatch):
     """PARENT_PREPARED_WIRE_V1: a domain prepared in the parent (no pool, a small batch, a failed task) is given a wire at preparation and ticks
     in Rust, the reference's bytes; before, it declined `INPUT:PREPARED_WIRE_MISSING` for the life of the preparation. The registry keeps the
     side with the preparation, and the pickle of a registry record made for the side alone is taken at the first send."""
@@ -329,15 +423,12 @@ def test_a_preparation_the_parent_computed_ticks_natively():
     assert side is not None and side.wire is not None and side.declined == ""
     assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1}
     item = SimpleNamespace(patch_id=0, domain_id=domain_id, labeling=None, prepared=prepared, carried=None, reuse="")
-    os.environ[shim.TICK_DOMAIN_ENV] = "1"
-    try:
-        for width in ("0.3", "0.27", "0.3"):
-            run.alpha_text = width
-            result = export._produced_by_parent(run, item)
-            alone = produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
-            assert (result.outcome, _token(result)) == (alone.outcome, _token(alone)), width
-    finally:
-        del os.environ[shim.TICK_DOMAIN_ENV]
+    monkeypatch.delenv(shim.TICK_DOMAIN_ENV, raising=False)  # TICK_DOMAIN_NATIVE_DEFAULT_V1: the product's default, no hook
+    for width in ("0.3", "0.27", "0.3"):
+        run.alpha_text = width
+        result = export._produced_by_parent(run, item)
+        alone = produce_domain(0, domain_id, prepared, width, lean=True, backend="NATIVE")
+        assert (result.outcome, _token(result)) == (alone.outcome, _token(alone)), width
     assert run.profile.counters == {"PRODUCTION_PARENT_PREPARED_WIRE_WRITTEN": 1, shim.COUNTER_ANSWERED: 3}, run.profile.counters
     assert side.declined == "" and side.answered == 3
     # the record made for the side alone has no pickle yet: the first send takes it (and keeps the side)

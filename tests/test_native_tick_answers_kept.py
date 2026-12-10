@@ -4,7 +4,7 @@ What is executable here (synthetic fixtures only; the native tick still declines
 reference's lean results encode to - the bytes the tick is pinned to write):
 * a thin result (`thin_result`: the fields read by Rust in one call, the view left in the kept answer) carries the very values
   `decode_tick_buffers` decodes from the same bytes - every field, the interval, the certificate and its slopes bit for bit, the view;
-* under `CFTUV_TICK_DOMAIN=1` the frame's mesh takes the kept answers (`frame_mesh`, the view read in place) with the same bytes as
+* the mesh of a frame that holds kept answers takes them (`frame_mesh`, the view read in place) with the same bytes as
   `mesh_assemble` over the views; an answer of another width, other laws or another frame refuses the frame by name (`TickAnswerStale`,
   TICK_ANSWER_STALE_NAMED_V1), never rerouted to the views' assembly;
 * the preview sample and model of thin results are the reference's bit for bit (no Python decode of the tick bytes on the frame path:
@@ -205,6 +205,7 @@ def test_the_composite_sample_over_thin_results_is_the_composite_over_the_refere
     _native()
     from cftuv import envelope_width_composite as composite
 
+    monkeypatch.setenv(shim.TICK_DOMAIN_ENV, "0")  # the reference's lean results (TICK_DOMAIN_NATIVE_DEFAULT_V1: the product ticks natively); thinned below
     words = case.split()
     bundle = {"unfolded": unfolded, "clipped": clipped, "flat": flat}[words[0]]
     session = _Session(bundle)

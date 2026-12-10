@@ -280,6 +280,7 @@ def production_timing_text(run) -> str:
         f"{_content_timing_suffix(run, content)}"
         f"{_clip_memo_timing_suffix(run)}"
         f"{_lean_timing_suffix(run)}"
+        f"{_tick_timing_suffix(run)}"
         f"{backend_timing_suffix(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend, density_backend=run.density_backend)}"
         f"{_pool_timing_suffix(run.profile)}"
     )
@@ -293,6 +294,24 @@ def _lean_timing_suffix(run) -> str:
     if run.refresh != REFRESH_LEAN:
         return ""
     return f" | {REFRESH_LEAN} {run.counter(PRODUCTION_REFRESH_LEAN_DOMAINS)} lean, {run.counter(PRODUCTION_REFRESH_LEAN_FULL_DOMAINS)} full | LEAN_TICK_DIAGNOSTICS_DEFERRED_V1 {run.counter(PRODUCTION_LEAN_CHECKS_DEFERRED)} deferred, {run.counter(PRODUCTION_LEAN_CHECKS_SAMPLED)} sampled"
+
+
+def _tick_timing_suffix(run) -> str:
+    """TICK_DOMAIN_NATIVE_DEFAULT_V1: маршрут тика перетаскивания в строке панели - ` | drag tick NATIVE A answered, R to the reference` (тик спрошен:
+    ответы и отказы по имени в счётчиках) и/или ` | drag tick reference N (<почему>)` (тик не спрошен: `TICK_ROUTE_REFERENCE_<почему>`); пусто у прогона
+    без lean-кадра."""
+
+    from .envelope_production_export import _run_counters
+    from .envelope_tick_domain import COUNTER_ANSWERED, COUNTER_DECLINED, COUNTER_ROUTE_REFERENCE, COUNTER_STICKY
+
+    counters = _run_counters(run.profile)
+    answered = counters.get(COUNTER_ANSWERED) or 0
+    declined = (counters.get(COUNTER_STICKY) or 0) + sum(value or 0 for name, value in counters.items() if name.startswith(COUNTER_DECLINED))
+    routed = sorted((name[len(COUNTER_ROUTE_REFERENCE):], value) for name, value in counters.items() if name.startswith(COUNTER_ROUTE_REFERENCE) and value)
+    text = f" | drag tick NATIVE {answered} answered, {declined} to the reference" if answered or declined else ""
+    if routed:
+        text += " | drag tick reference " + ", ".join(f"{value} ({why})" for why, value in routed)
+    return text
 
 
 def _clip_memo_timing_suffix(run) -> str:
