@@ -742,6 +742,11 @@ def compare(argv) -> int:
     declines = {name: count for name, count in backends[1].items() if name.startswith(DECLINED)}
     if declines:
         print("TICK_DECLINES", json.dumps(dict(sorted(declines.items()))))
+        # by NAME alone (the text before ": "): a decline whose detail carries a width or a vertex is one name, not one line per width
+        names = Counter()
+        for name, count in declines.items():
+            names[name.split(": ", 1)[0]] += count
+        print("TICK_DECLINE_NAMES", json.dumps(dict(sorted(names.items()))))
     if transitions:
         print("TICK_TRANSITIONS_AT_WIDTH", json.dumps(dict(sorted(transitions.items()))))
     failures = []

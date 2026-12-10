@@ -500,7 +500,8 @@ fn side_cut(
         let slot = (region, names[key as usize].to_string());
         match facts.index.get(&slot) {
             Some(at) => {
-                if facts.values[*at] != *value {
+                // `known != value` by value, as the oracle's tuple of `SqrtSumV1` compares (an `int` 3 is the `Fraction` 3): the tick's rule
+                if !cftuv_tick::fact_slopes::same_pair(&facts.values[*at], &value) {
                     return Err(SideFail::Refused("BATCH_DID_NOT_VALIDATE".to_string()));
                 }
             }
@@ -546,7 +547,8 @@ fn same_shape(clipped: &Clipped, base: &BaseCut<'_>) -> bool {
 fn second_difference(low: &SqrtSum, middle: &SqrtSum, high: &SqrtSum, inverse: &Rat) -> Option<SqrtSum> {
     let up = high.sub(middle);
     let down = middle.sub(low);
-    if up != down {
+    // `up != down` of the oracle compares by value: an `int` coefficient equals the same `Fraction` (the tick's rule, `cftuv_tick::fact_slopes::same`)
+    if !cftuv_tick::fact_slopes::same(&up, &down) {
         return None;
     }
     Some(up.scaled(inverse))
@@ -1282,4 +1284,28 @@ pub fn flat<'py>(py: Python<'py>, pool: &Pool, basis_a: &Bound<'py, PyAny>, basi
     let [positions, loops, limits, floors] = &columns;
     let columns = [bytes_of(py, positions), bytes_of(py, loops), bytes_of(py, limits), bytes_of(py, floors)];
     Ok((STATUS_OK, None, Some(columns), rate, sizes, [0; 5], 0, [read_ns, compute_ns, nanos(building), 0], 0, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use cftuv_core::num::{IBig, UBig};
+    use cftuv_core::rat::Coef;
+    use cftuv_core::sqrt_sum::Term;
+
+    use super::*;
+
+    fn integer(value: i64) -> SqrtSum {
+        SqrtSum::from_terms_unchecked(vec![Term { radicand: UBig::ONE, coef: Coef::int(IBig::from(value)) }])
+    }
+
+    #[test]
+    fn a_second_difference_compares_by_value_as_the_oracle_does() {
+        // `up != down` of `_second_difference_slope`: an `int` coefficient equals the same `Fraction` (the tick's rule, `certificate_surface::second_difference`)
+        let (low, middle, high) = (SqrtSum::rational(&Rat::from_i64(1)), integer(3), integer(5));
+        let (up, down) = (high.sub(&middle), middle.sub(&low));
+        assert_ne!(up, down, "the fixture must differ typed, or it proves nothing");
+        let half = Rat::reduced(IBig::from(1), UBig::from(2u8));
+        assert_eq!(second_difference(&low, &middle, &high, &half), Some(SqrtSum::rational(&Rat::from_i64(1))));
+        assert_eq!(second_difference(&low, &middle, &integer(6), &half), None);
+    }
 }

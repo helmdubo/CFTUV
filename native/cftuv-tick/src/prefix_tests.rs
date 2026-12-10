@@ -16,11 +16,11 @@ use crate::coverage::{CoveredFace, DomainCoverage, RegionCoverage, CONVEYOR_EXAC
 use crate::prefix::{planar_prefix, Prefix};
 use crate::Decline;
 
-fn rat(value: i64) -> Rat {
+pub(crate) fn rat(value: i64) -> Rat {
     Rat::from_int(IBig::from(value))
 }
 
-fn sum(value: i64) -> SqrtSum {
+pub(crate) fn sum(value: i64) -> SqrtSum {
     SqrtSum::rational(&rat(value))
 }
 
@@ -32,7 +32,7 @@ fn line() -> Line {
     Line { a: rat(0), b: rat(1), c: rat(0), q: rat(1) }
 }
 
-fn wire() -> PreparedDomainV1 {
+pub(crate) fn wire() -> PreparedDomainV1 {
     let faces: Vec<Face> = (0..2)
         .map(|index| Face {
             owner: vec![index, 0, index + 1, 0],
@@ -88,7 +88,7 @@ fn wire() -> PreparedDomainV1 {
     }
 }
 
-fn edge(index: i64) -> StationEdge {
+pub(crate) fn edge(index: i64) -> StationEdge {
     StationEdge {
         region_id: Arc::from("region"),
         key: [index, 0, index + 1, 0],
@@ -104,7 +104,7 @@ fn edge(index: i64) -> StationEdge {
     }
 }
 
-fn facts(edges: Vec<StationEdge>) -> MaterializeFacts {
+pub(crate) fn facts(edges: Vec<StationEdge>) -> MaterializeFacts {
     MaterializeFacts {
         admission: Admission { planar_metric: true, certificate: String::new(), planarity: Some("PLANAR_EXACT".into()), stretch: None, boundary_overlaps: 0, width: None },
         stations: Stations {
@@ -153,7 +153,7 @@ fn facts(edges: Vec<StationEdge>) -> MaterializeFacts {
     }
 }
 
-fn coverage() -> DomainCoverage {
+pub(crate) fn coverage() -> DomainCoverage {
     DomainCoverage {
         outcome: CONVEYOR_EXACT,
         detail: String::new(),
