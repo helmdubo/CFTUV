@@ -135,6 +135,11 @@ class ScanMemoV1:
     def clear(self) -> None:
         self._runs.clear()
 
+    def peek(self, key: tuple) -> dict[int, ScanRecordV1] | None:
+        """Записи прогона либо `None` - без заведения и без давности (DRAG_FRAME_FAST_LANE_V1: кадр сверяет их, не трогая память)."""
+
+        return self._runs.get(key) if self.enabled else None
+
     def records_of(self, key: tuple) -> dict[int, ScanRecordV1] | None:
         if not self.enabled:
             return None

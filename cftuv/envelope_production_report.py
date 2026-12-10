@@ -283,7 +283,22 @@ def production_timing_text(run) -> str:
         f"{_tick_timing_suffix(run)}"
         f"{backend_timing_suffix(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend, density_backend=run.density_backend)}"
         f"{_pool_timing_suffix(run.profile)}"
+        f"{_drag_frame_timing_suffix(run)}"
     )
+
+
+def _drag_frame_timing_suffix(run) -> str:
+    """DRAG_FRAME_FAST_LANE_V1: ` | drag frame: fast lane` у прогона, который дал кадр, ` | drag frame declined: <причина>` у полного пути после отказа
+    кадра; пусто, когда кадра не было (строка маршрута тика та же)."""
+
+    from .envelope_drag_frame import COUNTER_DECLINED, COUNTER_FAST
+    from .envelope_production_export import _run_counters
+
+    counters = _run_counters(run.profile)
+    if counters.get(COUNTER_FAST):
+        return " | drag frame: fast lane"
+    declined = sorted(name[len(COUNTER_DECLINED):] for name, value in counters.items() if name.startswith(COUNTER_DECLINED) and value)
+    return f" | drag frame declined: {', '.join(declined)}" if declined else ""
 
 
 def _lean_timing_suffix(run) -> str:

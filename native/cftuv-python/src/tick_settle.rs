@@ -75,7 +75,7 @@ const SLOTS_BOUND: usize = 1024;
 
 /// The shared texts and counter pairs of the process (immutable Python objects; a domain's result holds them like any other value).
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     names: FnvMap<Box<str>, (u32, Py<PyString>)>,
     pairs: FnvMap<(u32, i64), Py<PyTuple>>,
     slots: [Vec<Slot>; 2],
@@ -148,7 +148,7 @@ impl Shared {
 }
 
 /// The host's classes and names `thin_result` and `patch_mismatch` use.
-struct Kinds<'py> {
+pub(crate) struct Kinds<'py> {
     result: Bound<'py, PyAny>,
     interval: Bound<'py, PyAny>,
     certificate: Bound<'py, PyAny>,
@@ -177,7 +177,7 @@ impl<'py> Kinds<'py> {
         Ok(value)
     }
 
-    fn read(kinds: &Bound<'py, PyAny>) -> PyResult<Kinds<'py>> {
+    pub(crate) fn read(kinds: &Bound<'py, PyAny>) -> PyResult<Kinds<'py>> {
         let parts = items(kinds, "the kinds").map_err(PyTypeError::new_err)?;
         let [result, interval, certificate, fraction, array, answer_field, unreadable, mismatch]: [Bound<'py, PyAny>; 8] = parts
             .try_into()
@@ -221,8 +221,19 @@ fn normal<'py>(py: Python<'py>, value: Option<[f64; 3]>) -> PyResult<Bound<'py, 
     })
 }
 
-/// `thin_result(answer, patch_id, domain_id)` over the answer's head as read.
-fn thin<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, answer: &TickAnswer<'_>, kept: &Bound<'py, TickAnswerV1>, patch_id: i64, domain_id: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+/// `thin_result(answer, patch_id, domain_id)` over the answer's head as read; `extras` (DRAG_FRAME_FAST_LANE_V1) are fields written over the
+/// result as it is built, as the parent's path writes them after it (none: the result `thin_result` gives).
+#[allow(clippy::too_many_arguments)]
+fn thin<'py>(
+    py: Python<'py>,
+    shared: &mut Shared,
+    kinds: &Kinds<'py>,
+    answer: &TickAnswer<'_>,
+    kept: &Bound<'py, TickAnswerV1>,
+    patch_id: i64,
+    domain_id: &Bound<'py, PyAny>,
+    extras: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
     let texts: Vec<Bound<'py, PyAny>> = answer
         .texts
         .iter()
@@ -297,6 +308,11 @@ fn thin<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, answer: &
     named.set_item(pyo3::intern!(py, "step_path"), &texts[2])?;
     named.set_item(pyo3::intern!(py, "parametric"), certificate)?;
     named.set_item(pyo3::intern!(py, "uv_policy_id"), &texts[9])?;
+    if let Some(extras) = extras {
+        for (name, value) in extras.iter() {
+            named.set_item(name, value)?;
+        }
+    }
     let state = match template {
         Some(state) => {
             state.set_item(&kinds.answer_field, kept)?;
@@ -361,21 +377,50 @@ fn named(py: Python<'_>, error: PyErr, unreadable: &str) -> PyResult<String> {
     Ok(format!("{unreadable}: {kind}: {text}"))
 }
 
-/// One domain: the head taken and read, the result built and checked.
-fn settle_one<'py>(py: Python<'py>, shared: &mut Shared, kinds: &Kinds<'py>, kept: &Bound<'py, TickAnswerV1>, patch_id: i64, domain_id: &Bound<'py, PyAny>) -> PyResult<(Option<Bound<'py, PyAny>>, String)> {
+/// One domain read: the result (or `None`), the reason, and whether the result is a materialized one (it carries the answer).
+pub(crate) type Settled<'py> = (Option<Bound<'py, PyAny>>, String, bool);
+
+/// One domain: the head taken and read, the result built (with `extras`) and checked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_one<'py>(
+    py: Python<'py>,
+    shared: &mut Shared,
+    kinds: &Kinds<'py>,
+    kept: &Bound<'py, TickAnswerV1>,
+    patch_id: i64,
+    domain_id: &Bound<'py, PyAny>,
+    extras: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Settled<'py>> {
     let answer = kept.get();
     let Ok(head) = answer.take_head() else {
-        return Ok((None, kinds.unreadable.clone()));
+        return Ok((None, kinds.unreadable.clone(), false));
     };
     let Ok(read) = read_tick_head(&head) else {
-        return Ok((None, kinds.unreadable.clone()));
+        return Ok((None, kinds.unreadable.clone(), false));
     };
-    let result = match thin(py, shared, kinds, &read, kept, patch_id, domain_id) {
+    let materialized = read.texts[0] == "MATERIALIZED";
+    let result = match thin(py, shared, kinds, &read, kept, patch_id, domain_id, extras) {
         Ok(result) => result,
-        Err(error) => return Ok((None, named(py, error, &kinds.unreadable)?)),
+        Err(error) => return Ok((None, named(py, error, &kinds.unreadable)?, false)),
     };
-    let refused = mismatch(py, kinds, &result, answer, read.texts[0] == "MATERIALIZED", patch_id)?;
-    Ok(if refused.is_empty() { (Some(result), refused) } else { (None, refused) })
+    let refused = mismatch(py, kinds, &result, answer, materialized, patch_id)?;
+    Ok(if refused.is_empty() { (Some(result), refused, materialized) } else { (None, refused, false) })
+}
+
+/// `work` with the process's shared names, never waited for: the host's classes run Python, which may hand the GIL to another thread settling
+/// its own frame; that call then reads with names of its own (the same values, not shared).
+pub(crate) fn with_shared<R>(work: impl FnOnce(&mut Shared) -> R) -> R {
+    let mut guard = match SHARED.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    let mut own = None;
+    let shared = match guard.as_mut() {
+        Some(guard) => guard.get_or_insert_with(Shared::default),
+        None => own.get_or_insert_with(Shared::default),
+    };
+    work(shared)
 }
 
 /// `[(result | None, reason)]` of a frame's kept answers (`None` entries answer `(None, "")`), in the order given.
@@ -395,26 +440,19 @@ pub fn tick_settle_v1<'py>(py: Python<'py>, answers: &Bound<'py, PyAny>, patch_i
             Some(answer.cast::<TickAnswerV1>().map_err(|_| PyTypeError::new_err("TICK_SETTLE: an answer is not a kept tick answer"))?.clone())
         });
     }
-    // never waited for: the host's classes run Python, which may hand the GIL to another thread settling its own frame; that call then reads
-    // with names of its own (the same values, not shared)
-    let mut guard = match SHARED.try_lock() {
-        Ok(guard) => Some(guard),
-        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    };
-    let mut own = None;
-    let shared = match guard.as_mut() {
-        Some(guard) => guard.get_or_insert_with(Shared::default),
-        None => own.get_or_insert_with(Shared::default),
-    };
-    let rows = PyList::empty(py);
-    for ((answer, patch_id), domain_id) in kept.iter().zip(patch_ids).zip(&domain_ids) {
-        let (result, reason) = match answer {
-            None => (None, String::new()),
-            Some(answer) => settle_one(py, shared, &kinds, answer, patch_id, domain_id)?,
-        };
-        let result = result.unwrap_or_else(|| py.None().into_bound(py));
-        rows.append(PyTuple::new(py, [result, PyString::new(py, &reason).into_any()])?)?;
-    }
-    Ok(rows)
+    with_shared(|shared| {
+        let rows = PyList::empty(py);
+        for ((answer, patch_id), domain_id) in kept.iter().zip(patch_ids).zip(&domain_ids) {
+            let (result, reason) = match answer {
+                None => (None, String::new()),
+                Some(answer) => {
+                    let (result, reason, _materialized) = settle_one(py, shared, &kinds, answer, patch_id, domain_id, None)?;
+                    (result, reason)
+                }
+            };
+            let result = result.unwrap_or_else(|| py.None().into_bound(py));
+            rows.append(PyTuple::new(py, [result, PyString::new(py, &reason).into_any()])?)?;
+        }
+        Ok(rows)
+    })
 }

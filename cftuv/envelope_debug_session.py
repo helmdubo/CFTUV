@@ -291,6 +291,12 @@ class EnvelopeDebugSessionController:
         }
         self._cache_build_counts: dict[tuple[str, object], int] = {}
         self._invalidation_count = 0
+        #: DRAG_FRAME_FAST_LANE_V1 (`envelope_drag_frame`): поколение того, что скан шага ширины читает у сессии (метрики, геометрии, подготовки,
+        #: результаты, привязки ключей, пометки фоновой проверки, выгрузка топологии): каждая запись в них его двигает, и кадр, снятый при
+        #: другом поколении, не берётся. Снятый кадр (`DragFrameCaptureV1`) либо `None`; номера патчей, чей повтор лотереи привязки кадр уже видел.
+        self._generation = 0
+        self.drag_frame = None
+        self.drag_frame_retry_patches = frozenset()
         #: Планировщик фонового превью alpha (`envelope_alpha_preview_gp.scheduler_of`) либо `None`,
         #: пока ползунок ничего не заказывал. Его поток считает на подготовках этой сессии, поэтому
         #: любой тяжёлый синхронный путь сперва зовёт `quiesce_preview`.
@@ -370,6 +376,20 @@ class EnvelopeDebugSessionController:
         return self._invalidation_count
 
     @property
+    def generation(self) -> int:
+        """DRAG_FRAME_FAST_LANE_V1: поколение кэшей, которые читает скан (растёт на каждой их записи)."""
+
+        return self._generation
+
+    def _moved(self) -> None:
+        self._generation += 1
+
+    def production_result_keys(self) -> tuple:
+        """Ключи кэша результатов (DRAG_FRAME_FAST_LANE_V1: какие ширины кадр отдаёт полному пути); давность не трогается."""
+
+        return tuple(self._production_result_cache)
+
+    @property
     def queue_session(self) -> QueueSessionStateV1 | None:
         return self._queue_session
 
@@ -441,6 +461,7 @@ class EnvelopeDebugSessionController:
             if self._byte_check_job is not job:
                 return  # задачу сменили либо сессию сбросили: пометка про прежнюю ревизию
             self._byte_check_refusals[violation.domain_id] = (job.revision, patch_id, error)
+            self._moved()
         if content_key is not None:
             self._content_store.forget(content_key)
 
@@ -460,6 +481,7 @@ class EnvelopeDebugSessionController:
             job, self._byte_check_job = self._byte_check_job, None
             pending, self._byte_check_pending = self._byte_check_pending, None
             self._byte_check_refusals.clear()
+            self._moved()
         if job is not None:
             job.stop.set()
         if pending is not None:
@@ -478,6 +500,7 @@ class EnvelopeDebugSessionController:
 
     def bind_content_key(self, binding: tuple, key: str) -> None:
         self._content_bindings[binding] = key
+        self._moved()
 
     def _forget_preparation_blob(self, prepared) -> None:
         """Пикл подготовки уходит, когда её не держит ни хранилище по содержимому (его предел вытесняет записи), ни кэш подготовок сессии.
@@ -598,6 +621,9 @@ class EnvelopeDebugSessionController:
         self.width_source_check = None
         self.reset_width_mesh_preview()
         self._invalidation_count += 1
+        self.drag_frame = None
+        self.drag_frame_retry_patches = frozenset()
+        self._moved()
 
     def _invalidate_revision_scoped(self) -> None:
         """Смена ревизии источника: кэши ревизии сброшены, хранилище по содержимому и его пиклы живут."""
@@ -760,6 +786,7 @@ class EnvelopeDebugSessionController:
                     profile=profile,
                 )
         self._topology_export_cache[revision] = export
+        self._moved()
         self._build_counts["TOPOLOGY_EXPORT"] += 1
         self._cache_build_counts[("TOPOLOGY_EXPORT", revision)] = (
             self._cache_build_counts.get(
@@ -890,6 +917,7 @@ class EnvelopeDebugSessionController:
             except EnvelopeHostAdapterError as exc:
                 cached = _CachedMetricFailure(exc.outcome, note + str(exc), exc.patch_domain_id)
             self._patch_metric_cache[key] = cached
+            self._moved()
             self._build_counts["PATCH_METRIC"] += 1
             self._cache_build_counts[("PATCH_METRIC", key)] = self._cache_build_counts.get(("PATCH_METRIC", key), 0) + 1
             self._record_cache(profile, "PATCH_METRIC", False, patch_domain_id=domain_id, cache_key=key)
@@ -914,6 +942,7 @@ class EnvelopeDebugSessionController:
             return
         for stale in [item for item in self._conveyor_preparation_cache if item[0] == revision and item[1] == domain_id]:
             prepared = self._conveyor_preparation_cache.pop(stale)
+            self._moved()
             if not self._content_store.holds(prepared):
                 self._forget_preparation_blob(prepared)
 
@@ -981,8 +1010,10 @@ class EnvelopeDebugSessionController:
                     str(exc),
                     exc.patch_domain_id,
                 )
+                self._moved()
             raise
         self._patch_metric_cache[key] = metric
+        self._moved()
         self._build_counts["PATCH_METRIC"] += 1
         self._cache_build_counts[("PATCH_METRIC", key)] = (
             self._cache_build_counts.get(("PATCH_METRIC", key), 0) + 1
@@ -1018,6 +1049,7 @@ class EnvelopeDebugSessionController:
             profile=profile,
         )
         self._domain_geometry_cache[key] = geometry
+        self._moved()
         self._build_counts["DOMAIN_GEOMETRY"] += 1
         self._cache_build_counts[("DOMAIN_GEOMETRY", key)] = (
             self._cache_build_counts.get(("DOMAIN_GEOMETRY", key), 0) + 1
@@ -1078,6 +1110,7 @@ class EnvelopeDebugSessionController:
                 cache_key = item.cache_key
                 if cache_key is not None and self._conveyor_preparation_cache.get(cache_key) is item:
                     self._conveyor_preparation_cache[cache_key] = live
+                    self._moved()
                 self._content_store.replace_preparation(item, live)
                 if item.tick is None and item.wire is not None:  # TICK_DOMAIN_NATIVE_V1: the domain's tick side outlives the handle
                     from .envelope_tick_domain import side_of
@@ -1227,6 +1260,7 @@ class EnvelopeDebugSessionController:
         if type(prepared) is LazyPreparationV1:
             prepared.cache_key = key
         self._conveyor_preparation_cache[key] = prepared
+        self._moved()
         self._build_counts["CONVEYOR_PREPARATION"] += 1
         self._cache_build_counts[("CONVEYOR_PREPARATION", key)] = (
             self._cache_build_counts.get(("CONVEYOR_PREPARATION", key), 0) + 1
@@ -1293,6 +1327,7 @@ class EnvelopeDebugSessionController:
         cache = self._production_result_cache
         cache[key] = result
         cache.move_to_end(key)
+        self._moved()
         limit = self.production_result_limit
         while len(cache) > limit:
             cache.popitem(last=False)

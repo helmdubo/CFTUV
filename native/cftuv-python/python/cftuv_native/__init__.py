@@ -258,6 +258,10 @@ tick_settle_v1 = getattr(_core, "tick_settle_v1", None)
 FRAME_TALLY_SCHEMA = getattr(_core, "FRAME_TALLY_SCHEMA", 0)
 lean_counter_totals_v1 = getattr(_core, "lean_counter_totals_v1", None)
 backend_groups_v1 = getattr(_core, "backend_groups_v1", None)
+# DRAG_FRAME_FAST_LANE_V1 (DRAG-FULL, part 2b): a steady lean drag frame's batch and settle in one call over the handles the host captured
+# (`cftuv/envelope_drag_frame.py`); an older wheel answers 0 and every frame takes the full path.
+DRAG_FRAME_SCHEMA = getattr(_core, "DRAG_FRAME_SCHEMA", 0)
+DragFrameV1 = getattr(_core, "DragFrameV1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
 BINDING_REASONS_SCHEMA = getattr(_core, "BINDING_REASONS_SCHEMA", 0)

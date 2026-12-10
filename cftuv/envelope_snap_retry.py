@@ -127,24 +127,16 @@ def merged_result(original, retried, name: str):
     )
 
 
-def retry_snap_lottery(run, entries, results, pool, *, scan, dispatch, collect):
-    """Результаты прогона, где домены с отказом лотереи привязки пересчитаны законом `PLANE_PRESERVING_V1`; остальные - те же объекты.
+def retry_run(run, patch_ids):
+    """Прогон повтора домена `patch_ids`: тот же прогон (номер кадра тот же) на экспорте топологии с законом `PLANE_PRESERVING_V1`, со своими
+    записями сборки, без переносов и подмножества incremental-прогона."""
 
-    `scan`, `dispatch`, `collect` - ступени продуктового прогона (`_scan`, `_dispatch`, `_domain_results`): повтор идёт ТЕМ ЖЕ конвейером на
-    экспорте топологии с законом и своими ключами кэшей, поэтому воркеры, кэши сессии и хранилище по содержимому работают как у обычного
-    прогона и не путают подготовку повтора с обычной. Счётчики записываются в профиль прогона.
-    """
-
-    targets = [(entry, result, lottery_refusal(result)) for entry, result in zip(entries, results)]
-    targets = [item for item in targets if item[2] is not None]
-    if not targets:
-        return results
     export = run.topology_export.with_grid_scale_retry()
-    retry = replace(
+    return replace(
         run,
         topology_export=export,
         hooks=run.controller.worker_export_hooks(export, run.profile),
-        patch_ids=tuple(entry.patch_id for entry, _result, _name in targets),
+        patch_ids=tuple(patch_ids),
         relabeled=[],
         relabel_failures=[],
         registered=[],
@@ -152,21 +144,45 @@ def retry_snap_lottery(run, entries, results, pool, *, scan, dispatch, collect):
         served={},  # повтор лотереи - про отказавшие домены, подмножество incremental-прогона (WIDTH_REFRESH_INCREMENTAL_V1) к нему не относится
         skipped=frozenset(),
     )
+
+
+def retry_snap_lottery(run, entries, results, pool, *, scan, dispatch, collect, refused=None, seen=None):
+    """Результаты прогона, где домены с отказом лотереи привязки пересчитаны законом `PLANE_PRESERVING_V1`; остальные - те же объекты.
+
+    `scan`, `dispatch`, `collect` - ступени продуктового прогона (`_scan`, `_dispatch`, `_domain_results`): повтор идёт ТЕМ ЖЕ конвейером на
+    экспорте топологии с законом и своими ключами кэшей, поэтому воркеры, кэши сессии и хранилище по содержимому работают как у обычного
+    прогона и не путают подготовку повтора с обычной. Счётчики записываются в профиль прогона.
+
+    `refused` - позиции результатов, которые не построены (по возрастанию; `None` - все позиции): построенный домен лотереей не бывает, и кадр
+    (DRAG_FRAME_FAST_LANE_V1) не обходит тысячу построенных ради пяти отказов. `seen` (список) получает `(прогон повтора, его записи доменов)`.
+    """
+
+    candidates = range(len(results)) if refused is None else refused
+    targets = [(index, lottery_refusal(results[index])) for index in candidates]
+    targets = [(index, entries[index], results[index], name) for index, name in targets if name is not None]
+    if not targets:
+        return results
+    retry = retry_run(run, (entry.patch_id for _index, entry, _result, _name in targets))
     retry_entries = scan(retry)
+    if seen is not None:
+        seen.append((retry, retry_entries))
     work = [item for item in retry_entries if item.needs_work]
-    done, refused = dispatch(
+    done, refused_inputs = dispatch(
         retry,
         [item for item in work if item.prepared is not None or item.carried is not None],
         [item for item in work if item.prepared is None and item.carried is None],
         pool,
     )
-    retried = {entry.patch_id: result for entry, result in zip(retry_entries, collect(retry_entries, done, refused))}
-    merged = {entry.patch_id: merged_result(result, retried[entry.patch_id], name) for entry, result, name in targets}
+    retried = {entry.patch_id: result for entry, result in zip(retry_entries, collect(retry_entries, done, refused_inputs))}
+    merged = {entry.patch_id: merged_result(result, retried[entry.patch_id], name) for _index, entry, result, name in targets}
     recovered = sum(1 for result in merged.values() if str(result.outcome) == _MATERIALIZED)
     run.profile.set_counter(SNAP_RETRY_ATTEMPTED, len(targets))
     run.profile.set_counter(SNAP_RETRY_RECOVERED, recovered)
     run.profile.set_counter(SNAP_RETRY_REFUSED_AGAIN, len(targets) - recovered)
-    return [merged.get(entry.patch_id, result) for entry, result in zip(entries, results)]
+    produced = list(results)
+    for index, entry, _result, _name in targets:
+        produced[index] = merged[entry.patch_id]
+    return produced
 
 
 __all__ = (

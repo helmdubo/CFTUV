@@ -37,6 +37,7 @@ from .envelope_chart_band import tightened_cap_of_facts
 from .envelope_content_key import decal_offset_text, result_slot  # noqa: F401 - переэкспорт: имя прежнее
 from .envelope_content_store import ContentRelabelFailed, RelabelV1, carried_to_run
 from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
+from .envelope_drag_frame import capture_drag_frame, drag_frame_production, drag_laws, forget_drag_frame, note_frame_declined
 from .envelope_frame_tally import lean_counter_totals
 from .envelope_host_labels import record_host_tokens
 from .envelope_kernel_backend import (
@@ -895,9 +896,6 @@ def run_production(
     `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): от него ядро считает бюджет хорды; оно в ключе и слоте РЕЗУЛЬТАТА, не в ключе подготовки и содержимого.
     """
 
-    from .envelope_chart_band import policy_alpha
-    from .envelope_topology_export import STAGE_INPUTS_HIT, stage_production_inputs
-
     if uv_policy_id not in ENVELOPE_UV_POLICIES:
         raise ValueError(f"unknown UV policy {uv_policy_id!r}")
     if topology_law not in PRODUCTION_TOPOLOGY_LAWS:
@@ -909,54 +907,60 @@ def run_production(
     if quiesce:
         controller.quiesce_preview("Build Decal Mesh")
     started = time.perf_counter()
-    profile = EnvelopeDebugProfileBuilderV1(getattr(analysis_bundle.source_revision, "source_name", "source"), PRODUCTION_BUILD_KIND)
+    source_name = getattr(analysis_bundle.source_revision, "source_name", "source")
     builds_before, lazy_before = controller.build_counts, controller.lazy_unpickled
     density_backend = resolve_density_backend(kernel_backend, density_backend)
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
     pool = _production_pool(domain_pool, workers)
-    topology_export = controller.get_topology_export(
-        analysis_bundle, source_object_key, source_data_key, profile=profile
-    ).with_developable_stretch_budget(developable_stretch_budget).with_silhouette_uv_slide(
-        silhouette_uv_slide
-    ).with_chart_band(chart_reach_cap, selected, policy_alpha(alpha)).with_snapshot_byte_check(
-        resolve_plan(kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend, defer=hasattr(pool, "run_idle"))
-    )
-    stage_memo = controller.stage_inputs_memo
-    revision, patch_ids, request_id, selected_by_domain = stage_production_inputs(
-        analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
-    )
-    profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
-    controller.note_sweep(len(patch_ids))  # предел кэша результатов - по сцене (CACHE_LIMITS_BY_SCENE_V1)
-    refused_by_byte_check = controller.byte_check_refused_patches(revision)  # домены, помеченные фоном: подмножество инкрементального такта их не обслуживает и не пропускает, `_scan` отказывает их
-    run = _RunInputsV1(
-        controller,
-        analysis_bundle,
-        topology_export,
-        revision,
-        tuple(patch_ids),
-        selected_by_domain,
-        alpha,
-        str(float(alpha)),
-        request_id,
-        density,
-        uv_policy_id,
-        topology_law,
-        controller.worker_export_hooks(topology_export, profile),
-        profile,
-        cancel=cancel,
-        backend=kernel_backend,
-        skeleton_backend=skeleton_backend,
-        embedding_backend=embedding_backend,
-        density_backend=density_backend,
-        lean=lean,
-        served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
-        skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check,
-        decal_offset=offset_text,
-    )
+
+    def inputs(profile):
+        """Пролог прогона в `profile`: выгрузка топологии с политиками запроса, входы стадии и `_RunInputsV1`; `(прогон, выгрузка сессии до политик)`."""
+
+        from .envelope_chart_band import policy_alpha
+        from .envelope_topology_export import STAGE_INPUTS_HIT, stage_production_inputs
+
+        base_export = controller.get_topology_export(analysis_bundle, source_object_key, source_data_key, profile=profile)
+        topology_export = base_export.with_developable_stretch_budget(developable_stretch_budget).with_silhouette_uv_slide(
+            silhouette_uv_slide
+        ).with_chart_band(chart_reach_cap, selected, policy_alpha(alpha)).with_snapshot_byte_check(
+            resolve_plan(kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend, defer=hasattr(pool, "run_idle"))
+        )
+        stage_memo = controller.stage_inputs_memo
+        revision, patch_ids, request_id, selected_by_domain = stage_production_inputs(
+            analysis_bundle, selected, profile=profile, topology_export=topology_export, memo=stage_memo
+        )
+        profile.set_counter(PRODUCTION_STAGE_INPUTS_MEMO_HIT, int(stage_memo.last == STAGE_INPUTS_HIT))
+        controller.note_sweep(len(patch_ids))  # предел кэша результатов - по сцене (CACHE_LIMITS_BY_SCENE_V1)
+        refused_by_byte_check = controller.byte_check_refused_patches(revision)  # домены, помеченные фоном: подмножество инкрементального такта их не обслуживает и не пропускает, `_scan` отказывает их
+        run = _RunInputsV1(
+            controller, analysis_bundle, topology_export, revision, tuple(patch_ids), selected_by_domain, alpha, str(float(alpha)), request_id, density,
+            uv_policy_id, topology_law, controller.worker_export_hooks(topology_export, profile), profile, cancel=cancel, backend=kernel_backend,
+            skeleton_backend=skeleton_backend, embedding_backend=embedding_backend, density_backend=density_backend, lean=lean,
+            served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
+            skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check, decal_offset=offset_text,
+        )
+        return run, base_export
+
+    # DRAG_FRAME_FAST_LANE_V1: устоявшийся lean-кадр перетаскивания - один вызов Rust по ручкам кадра, снятого прошлым полным прогоном
+    laws = drag_laws(analysis_bundle, pool, (
+        selected, source_object_key, source_data_key, density, uv_policy_id, topology_law, developable_stretch_budget, chart_reach_cap,
+        silhouette_uv_slide, kernel_backend, skeleton_backend, embedding_backend, density_backend, offset_text, bool(defer_byte_check),
+    ))
+    declined = ""
+    if lean and not served and not skipped:
+        fast, declined = drag_frame_production(controller, laws, inputs, alpha, source_name, (started, builds_before, lazy_before), pool, defer_byte_check)
+        if fast is not None:
+            return fast
+    profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
+    note_frame_declined(profile, declined)
+    run, base_export = inputs(profile)
+    forget_drag_frame(controller)  # полный путь двигает тиковые стороны и кэши: кадр снимается заново по его итогу
     entries, done, refused = _scan_and_dispatch(run, pool)
     cold = any(item.is_cold for item in entries)
-    results = retry_snap_lottery(run, entries, _domain_results(entries, done, refused), pool, scan=_scan, dispatch=_dispatch, collect=_domain_results)
+    seen: list = []
+    results = retry_snap_lottery(run, entries, _domain_results(entries, done, refused), pool, scan=_scan, dispatch=_dispatch, collect=_domain_results, seen=seen)
     produced = _production_run(run, entries, results, cold, started, builds_before, lazy_before)
+    capture_drag_frame(controller, run, base_export, laws, entries, seen, produced)
     _start_byte_check(controller, run, pool, entries, defer_byte_check)
     return produced
 

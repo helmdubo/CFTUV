@@ -102,11 +102,14 @@ HOST_ROOTS = (
     ("envelope_tick_domain.py", "_read_answer"),
     ("envelope_frame_tally.py", "lean_counter_walk"),
     ("envelope_frame_tally.py", "backend_walk"),
+    # DRAG-FULL part 2b (`drag_frame.rs`, DRAG_FRAME_FAST_LANE_V1): the fields the parent writes over a ticked result in the same call
+    ("envelope_production_result.py", "_placed"),
+    ("envelope_kernel_backend.py", "with_preparation_record"),
 )
 
 #: The files of `native/cftuv-python/src` that mirror the add-on's drag frame beyond the tick crate (DRAG-FULL): their citations are pinned as the
 #: tick crate's are (`tests/test_architecture.py`, TICK_PIN_CITATIONS_V1).
-DRAG_RUST_FILES = ("tick_settle.rs", "frame_tally.rs")
+DRAG_RUST_FILES = ("tick_settle.rs", "frame_tally.rs", "drag_frame.rs")
 
 #: TICK_PIN_CITATIONS_V1: names a comment of `native/cftuv-tick/src` cites in backticks that resolve to a Python definition outside the closures, and
 #: why that is right (`tests/test_architecture.py` fails on a citation that is neither in a closure nor here). `{name as cited: reason}`.
@@ -180,10 +183,10 @@ HOST_CLOSURE: dict = {
     "envelope_content_store.py": "a2e30591f7b407d0b8dd2573d4c4400f6a1c9016b9954e7d5a48a5dd0a0ba45b",
     "envelope_frame_tally.py": "5452e79577b94e91b432843110a7f2a2049cb21c293a27013c3307559ae5d0aa",
     "envelope_host_labels.py": "c9a482d59726ed86d7351bf37fc41a4973d7a17df14adf6c0a5eff4c4d374213",
-    "envelope_kernel_backend.py": "315a3e6af2a57b6aa4cdf6f5ef0079172e091e7ad25ed7963aa5297b92ae1070",
+    "envelope_kernel_backend.py": "f21ad7dfb9192328bf6d68bab19fe5fde82d96b1aa3195cbc4b521270d082b62",
     "envelope_mesh_assembly.py": "28e5724733593e0d7a5bc50b20542beb2e81e5e4d70602674508859c0ba908d4",
     "envelope_production_export.py": "9d3793abe8066b3b1abc3428a3850bb494cbedb61f863973c57688a53e4a3ff2",
-    "envelope_production_result.py": "bea1fd2f705636ecafdd9cf9e03f6c1a874b477a8e404fb247c65b96553dc1c1",
+    "envelope_production_result.py": "fb4a61053ceb5ea79fe1286614ce08f1a3927cc5a37a9e142ddba50439d12157",
     "envelope_production_task.py": "5c41cc1fb787c7cda11daf1773428654e024c7be10ed2c7e5d2123fd7cc88edd",
     "envelope_production_view.py": "25fb7f3cac776bb15386676aa9bca6af391300e1532981165d8ef8803cd68699",
     "envelope_production_weld.py": "7fd99f0af0ca4a6150edffc5844e2709ca31cd6c996bc6bb67119a7925cbc7a4",

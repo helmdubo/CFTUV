@@ -56,6 +56,7 @@ mod tick_batch;
 mod tick_domain;
 mod tick_frame;
 mod tick_settle;
+mod drag_frame;
 mod frame_tally;
 mod fact_slopes;
 mod unfold;
@@ -1397,6 +1398,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // TICK_SETTLE_NATIVE_V1 (DRAG-FULL, part 1): the lean results of a frame's kept answers read in one call (`envelope_tick_domain._read_answer`)
     module.add("TICK_SETTLE_SCHEMA", tick_settle::TICK_SETTLE_SCHEMA)?;
     module.add_function(wrap_pyfunction!(tick_settle::tick_settle_v1, module)?)?;
+    // DRAG_FRAME_FAST_LANE_V1 (DRAG-FULL part 2b): a steady lean frame's batch and settle over the handles the frame holds, in one call
+    module.add("DRAG_FRAME_SCHEMA", drag_frame::DRAG_FRAME_SCHEMA)?;
+    module.add_class::<drag_frame::DragFrameV1>()?;
     // FRAME_TALLY_NATIVE_V1 (DRAG-FULL, part 1): the tail's walks over a frame's results (`_record_lean_counters`, `backend_summary`)
     module.add("FRAME_TALLY_SCHEMA", frame_tally::FRAME_TALLY_SCHEMA)?;
     module.add_function(wrap_pyfunction!(frame_tally::lean_counter_totals_v1, module)?)?;
