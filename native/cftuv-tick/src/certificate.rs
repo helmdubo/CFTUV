@@ -449,7 +449,8 @@ pub(crate) fn certificate_of(
             continue;
         };
         let facts = surface_facts.get(moving_vertices as usize - 1);
-        if let Some(refused) = surface_position(surface.sides, (name, *key), slope, facts, (&scale_exact, scale), surface.developable, &mut rate, &mut positions)? {
+        let triangle = surface.sides.triangle_of(*key).map(|at| &surface.sides.plane.triangles[at]);
+        if let Some(refused) = surface_position(triangle, name, slope, facts, (&scale_exact, scale), surface.developable, &mut rate, &mut positions)? {
             return Ok(unavailable(inputs, refused, label));
         }
     }

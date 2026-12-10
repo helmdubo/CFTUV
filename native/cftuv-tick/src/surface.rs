@@ -30,7 +30,7 @@ use cftuv_core::coverage::Point;
 use cftuv_core::pyfloat::rat_to_f64;
 use cftuv_core::rat::Rat;
 use cftuv_core::sqrt_sum::SqrtSum;
-use cftuv_mesh::error::MeshResult;
+use cftuv_mesh::error::{MeshError, MeshResult};
 use cftuv_mesh::stations::{chord_station_values, Chord as EdgeChord, Frame as StationFrame, Value};
 use cftuv_prepared::{chart_twice_area, MaterializeFacts, PreparedDomainV1, SurfaceFacts, SurfaceNotes, SurfaceTriangle};
 
@@ -39,7 +39,7 @@ use crate::certificate_surface::SideCuts;
 use crate::coverage::DomainCoverage;
 use crate::covered::format_g6;
 use crate::diagnostics::surface_diagnostics;
-use crate::keys::Key;
+use crate::keys::{Key, KeyTable};
 use crate::opposition::Judged;
 use crate::planar::{chart_cw, check_source_normal, finish, host_positions, Certify, Chord, Exact, NormalTable, Run, Stage};
 use crate::prefix::{exact_prefix, Prefix};
@@ -254,7 +254,7 @@ pub(crate) struct CutFrame<'a> {
 }
 
 impl<'a> CutFrame<'a> {
-    fn of(prefix: &Prefix, names: &[&str], cut: &Cut<'a>) -> CutFrame<'a> {
+    pub(crate) fn of(prefix: &Prefix, names: &[&str], cut: &Cut<'a>) -> CutFrame<'a> {
         let mesh = &prefix.mesh;
         let named = |key: &u32| names[*key as usize].to_owned();
         CutFrame {
@@ -277,6 +277,7 @@ impl<'a> CutFrame<'a> {
 
 /// Why a cut has no answer: the clip's refusal (`cut_domain` raises it), a second `(s, r)` answer of a vertex after the clip (the reference's
 /// `STATION_VALUE_CONFLICT`, a `BATCH_DID_NOT_VALIDATE` refusal; the domain's own cut declines it, named), or an input the port does not carry.
+#[derive(Debug)]
 pub(crate) enum CutFail {
     Refused(&'static str, String),
     Conflict(Decline),
@@ -300,6 +301,44 @@ pub(crate) struct CutDone {
     pub refined: Vec<Vec<(Key, Point)>>,
     pub facts: Vec<((u32, Key), Point)>,
     pub fact_index: HashMap<(u32, Key), usize, FxBuild>,
+}
+
+/// The decline of a second `(s, r)` answer of a vertex after the clip, named as the reference's `STATION_VALUE_CONFLICT` refusal.
+fn conflict_of(keys: &KeyTable, key: Key, why: &str) -> Decline {
+    match keys.name(key) {
+        Ok(name) => decline(format!("STATION_VALUE_CONFLICT: the vertex {name} {why}")),
+        Err(error) => error,
+    }
+}
+
+/// An error of the chord stations of the clip's new vertices (`station_values` inside `cut_domain`): the reference raises its `STATION_VALUE_CONFLICT`
+/// as a refusal (`BATCH_DID_NOT_VALIDATE`), so a second answer of a vertex is a conflict of the cut like the merge's (the domain's own cut declines it by
+/// name, a side cut of the certificate is the refusal the reference's `_clip_slopes_at` catches); any other error is the port's decline.
+pub(crate) fn chord_stations_failed(keys: &KeyTable, error: MeshError) -> CutFail {
+    match error {
+        MeshError::StationConflict { key, .. } => CutFail::Conflict(conflict_of(keys, key as Key, "has two (s, r) answers among the chord stations of the clip")),
+        other => CutFail::Declined(decline(format!("the clip's chord stations: {other:?}"))),
+    }
+}
+
+/// `facts.setdefault(slot, value)` of the stations the clip's chords answered: a slot already answered keeps its value, and a different one is the
+/// reference's `STATION_VALUE_CONFLICT` (`known != value` compares by value, as the oracle's tuple of `SqrtSumV1` does: an `int` 3 is the `Fraction` 3).
+pub(crate) fn merge_station(
+    rows: &mut Vec<((u32, Key), Point)>,
+    index: &mut HashMap<(u32, Key), usize, FxBuild>,
+    keys: &KeyTable,
+    slot: (u32, Key),
+    value: &Point,
+) -> Result<(), CutFail> {
+    match index.get(&slot) {
+        Some(at) if !crate::fact_slopes::same_pair(&rows[*at].1, value) => Err(CutFail::Conflict(conflict_of(keys, slot.1, "has two (s, r) answers after the clip"))),
+        Some(_) => Ok(()),
+        None => {
+            index.insert(slot, rows.len());
+            rows.push((slot, value.clone()));
+            Ok(())
+        }
+    }
 }
 
 /// `cut_domain(plane, budget, frame_faces=..., cycles=..., points=points, polygons=..., facts=facts, ..., lattice_alpha=lattice_alpha, law=PLANAR,
@@ -381,26 +420,12 @@ pub(crate) fn cut_at(
     let mut anchors = |region: u32, key: u32| -> MeshResult<Option<Value>> { Ok(facts_by_slot.get(&(region, key)).cloned()) };
     let stations = match chord_station_values(ctx, &frame.frames, &lists, &chords, &mut anchors, &prefix.table, tally) {
         Ok(stations) => stations.slots.iter().copied().zip(stations.facts.iter().cloned()).collect::<Vec<((u32, u32), Value)>>(),
-        Err(error) => return Err(decline(format!("the clip's chord stations: {error:?}")).into()),
+        Err(error) => return Err(chord_stations_failed(&keys, error)),
     };
     let mut rows: Vec<((u32, Key), Point)> = facts.iter().map(|(slot, value)| (*slot, (**value).clone())).collect();
     let mut index: HashMap<(u32, Key), usize, FxBuild> = rows.iter().enumerate().map(|(at, (slot, _))| (*slot, at)).collect();
     for ((region, key), value) in stations {
-        let slot = (region, key as Key);
-        match index.get(&slot) {
-            Some(at) if rows[*at].1 != *value => {
-                let conflict = match keys.name(slot.1) {
-                    Ok(name) => decline(format!("STATION_VALUE_CONFLICT: the vertex {name} has two (s, r) answers after the clip")),
-                    Err(error) => error,
-                };
-                return Err(CutFail::Conflict(conflict));
-            }
-            Some(_) => {}
-            None => {
-                index.insert(slot, rows.len());
-                rows.push((slot, (*value).clone()));
-            }
-        }
+        merge_station(&mut rows, &mut index, &keys, (region, key as Key), &value)?;
     }
     Ok(CutDone { clipped, keys, snapped, lifted, refined, facts: rows, fact_index: index })
 }
@@ -453,8 +478,9 @@ pub fn surface_answer(
             Err(CutFail::Conflict(why) | CutFail::Declined(why)) => return Err(why),
         };
         let CutDone { mut clipped, keys, snapped, lifted, refined, facts: fact_rows, fact_index } = done;
-        // what the certificate reads of the cut's inputs (`points_before`, `facts_before`), kept only when it is ordered
-        let points_before = certify.map(|_| points.clone());
+        // what the certificate reads of the cut's inputs (`points_before`, `facts_before`), kept only when it is ordered and the window is certified: at
+        // any other width the certificate is `PARAM_WINDOW_NOT_CERTIFIED` before it reads one of them (`certificate_of`)
+        let points_before = (certify.is_some() && interval.status == crate::interval::CERTIFIED).then(|| points.clone());
 
         // the keys in the order of the positions (`{**points, **cut.snapped}`, then `cut.lifted`): the lift's rows, then the clip's own lifts
         let mut rows: Vec<(String, Point)> = points;
@@ -675,5 +701,47 @@ mod tests {
         assert_eq!(chords[0][&12].v_point, point(0));
         // a contour without an original vertex has no chords
         assert!(chords_of(&before, &[vec![(10, point(1))]])[0].is_empty());
+    }
+
+    /// The same value with the coefficient a Python `int` (`COEF_INT`).
+    fn integer(value: i64) -> SqrtSum {
+        SqrtSum::from_terms_unchecked(vec![cftuv_core::sqrt_sum::Term { radicand: cftuv_core::num::UBig::ONE, coef: cftuv_core::rat::Coef::int(IBig::from(value)) }])
+    }
+
+    fn table(names: &[&str]) -> KeyTable {
+        let mut keys = KeyTable::new();
+        for name in names {
+            keys.key(name).unwrap();
+        }
+        keys
+    }
+
+    #[test]
+    fn a_station_merges_by_setdefault_and_compares_by_value() {
+        let keys = table(&["a", "b"]);
+        let mut rows: Vec<((u32, Key), Point)> = vec![((0, 0), (integer(3), int(5)))];
+        let mut index: HashMap<(u32, Key), usize, FxBuild> = [((0, 0), 0)].into_iter().collect();
+        // the same value with an `int` against a `Fraction` coefficient is not a conflict (`known != value` of the oracle is by value), and nothing is added
+        merge_station(&mut rows, &mut index, &keys, (0, 0), &(int(3), integer(5))).unwrap();
+        assert_eq!(rows.len(), 1);
+        // a slot not yet answered is added in order
+        merge_station(&mut rows, &mut index, &keys, (0, 1), &(int(1), int(2))).unwrap();
+        assert_eq!((rows.len(), index[&(0, 1)]), (2, 1));
+        // another value is the reference's `STATION_VALUE_CONFLICT`, naming the vertex
+        let Err(CutFail::Conflict(Decline::Unsupported(text))) = merge_station(&mut rows, &mut index, &keys, (0, 0), &(int(3), int(6))) else { panic!("a second answer must be a conflict") };
+        assert!(text.contains("STATION_VALUE_CONFLICT") && text.contains("vertex a"), "{text}");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn a_conflict_among_the_chord_stations_is_a_conflict_of_the_cut_not_a_decline() {
+        // the reference raises `STATION_VALUE_CONFLICT` out of `cut_domain` as a refusal (`BATCH_DID_NOT_VALIDATE`): the domain's own cut names it, a side cut of
+        // the certificate is refused and halves its step (`side_fail_of`)
+        let keys = table(&["a", "b"]);
+        let error = MeshError::StationConflict { key: 1, region: 0, face: 0, answered: Vec::new() };
+        let Err(CutFail::Conflict(Decline::Unsupported(text))) = Err::<(), _>(chord_stations_failed(&keys, error)) else { panic!("a station conflict must be a conflict of the cut") };
+        assert!(text.contains("STATION_VALUE_CONFLICT") && text.contains("vertex b"), "{text}");
+        // any other error of the stations stays the port's decline
+        assert!(matches!(chord_stations_failed(&keys, MeshError::Unsupported("x".to_owned())), CutFail::Declined(Decline::Unsupported(_))));
     }
 }

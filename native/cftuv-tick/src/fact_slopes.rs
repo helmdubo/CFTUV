@@ -111,6 +111,11 @@ pub fn same(a: &SqrtSum, b: &SqrtSum) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(x, y)| x.radicand == y.radicand && x.coef.value() == y.coef.value())
 }
 
+/// `a == b` of two `(s, r)` pairs of `SqrtSumV1` (a fact, a chart point, a slope), each entry by value as the oracle's tuple comparison reads them.
+pub fn same_pair(a: &(SqrtSum, SqrtSum), b: &(SqrtSum, SqrtSum)) -> bool {
+    same(&a.0, &b.0) && same(&a.1, &b.1)
+}
+
 impl FactSlopes {
     fn station(&self, station: Station) -> &SqrtSum {
         match station {
