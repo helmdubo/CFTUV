@@ -1,9 +1,7 @@
-"""Результат продуктового пути по ОДНОМУ домену: тип, отложенная форма, законы продукта и имена исходов, размещений и счётчиков.
+"""Результат продуктового пути по одному домену для воркера, родителя и писателя меша.
 
-Вынесено из `envelope_production_export.py` ПЕРЕНОСОМ без изменения поведения (PRODUCTION_EXPORT_SPLIT_V1). Тип результата, его
-отложенная форма и имена нужны воркеру (`envelope_production_task`), родителю (`envelope_production_scan`,
-`envelope_production_export`) и писателю меша, и ни от чьей логики не зависят. Все имена по-прежнему доступны из
-`envelope_production_export` (переэкспорт): вызывающие и тесты ничего не заметили.
+Воркеры передают готовые байты heavy. Резидентный COMMIT держит в этом слоте ссылку
+на записи Rust до запроса переносимых байтов. Локальное чтение батча идёт прямо по записям.
 """
 
 from __future__ import annotations
@@ -12,7 +10,8 @@ import traceback
 import zlib
 from dataclasses import dataclass, field, fields, replace
 
-from .envelope_batch_pack import pack as pack_batch, unpack as unpack_batch
+from .envelope_batch_pack import pack as pack_batch
+from .envelope_commit_result import HeavyBytes, unpack_heavy
 from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .envelope_view_bytes import TICK_ANSWER_FIELD, cached_view, put_view
 from .surface_ir import HOST_DECAL_TOPOLOGY_POLICY, HostDecalTopologyPolicy
@@ -273,7 +272,7 @@ class ProductionDomainResultV1:
     #: `DomainViewV1` (`envelope_production_view`), посчитанный воркером, и пикл `(батч, нормали вершин)` отложенного результата.
     #: Не аргументы конструктора: у результата, собранного заново, их нет (чужой вид к новому батчу не прикладывается). `view_bytes` - вид байтами, из них разбирается `view`.
     view: object | None = field(default_factory=_no_view, init=False, compare=False, repr=False)
-    heavy: bytes | None = field(default=None, init=False, compare=False, repr=False)
+    heavy: bytes | None = field(default=HeavyBytes(), init=False, compare=False, repr=False)
     view_bytes: bytes | None = field(default=None, init=False, compare=False, repr=False)
     #: `WIDTH_REFRESH_LEAN_V1` (`lean_result`): вид посчитан, а батча, нормалей вершин и дайджеста содержимого НЕТ ПО ПОСТРОЕНИЮ (чтение - `LeanResultError`).
     #: Такой результат не ложится ни в какой кэш и не переносится на другую ревизию: он про одно обновление ширины, а не про зафиксированный ответ.
@@ -309,7 +308,7 @@ class ProductionDomainResultV1:
     def _thaw(self) -> None:
         """Разворачивает `heavy` в `batch` и `vertex_normals`; батч без дайджеста запечатывается настоящим."""
 
-        batch, vertex_normals = unpack_batch(zlib.decompress(self.__dict__["heavy"]))
+        batch, vertex_normals = unpack_heavy(self.__dict__["heavy"])
         if batch is not None:
             from cftuv_envelope.canonical import PENDING_SEMANTIC_DIGEST, sealed_geometry_batch
 
@@ -329,6 +328,7 @@ class ProductionDomainResultV1:
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
         if state.get("heavy") is not None:
+            state["heavy"] = self.heavy
             # Развёрнутое лежит и в `heavy`: дважды его не пикляют (отложенность переживает пересылку).
             state.pop("batch", None)
             state.pop("vertex_normals", None)

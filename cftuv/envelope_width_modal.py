@@ -283,6 +283,9 @@ def _cancel_width_requests():
         controller.width_frame_pending = controller.width_resume = controller.width_drag_event = None
         if controller.width_live is not None:
             controller.width_live.supersede("HISTORY_CHANGED")
+        from .envelope_engine_session import release_engine
+
+        release_engine(controller)
 
 
 @persistent

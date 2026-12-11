@@ -263,7 +263,7 @@ class DomainTickV1:
     через открытие. Запомненный отказ отпускает ручку и провод (M4): домен у эталона до конца сеанса подготовки, тику они больше не нужны.
     """
 
-    __slots__ = ("wire", "handle", "declined", "answered", "lock", "lacking")
+    __slots__ = ("wire", "handle", "declined", "answered", "lock", "lacking", "__weakref__")
 
     def __init__(self, wire: bytes | None, lacking: str = NO_WIRE) -> None:
         self.wire = wire
@@ -926,15 +926,22 @@ def _batch_answers(module, run, batch, threads, frame=None, *, operation=None):
     ответов, ответ, который не разбирается - N4): это не отказ ни одного домена (M1). Флаг отмены пакета связан с заказом остановки прогона на
     время вызова (M2). С кадром (`frame`, TICK_ANSWERS_KEPT_V1) ответ - хранимый `TickAnswerV1`, а не байты."""
 
+    from .envelope_engine_session import bind_resident
+    from .envelope_production_result import ProductionCancelled
+
     token = _linked_token(module, run)
     try:
+        engine = bind_resident(module, run, batch, threads, token)
+        options = {} if frame is None else {"frame": frame}
+        if operation is not None and engine is not None:
+            options.update(engine=engine.native, resident_results=os.environ.get("CFTUV_RESIDENT_RESULTS", "1") != "0")
         # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный параметр контекста UV перед ними: прежнее расширение отвечает так же)
         tick = module.tick_batch_v1 if operation is None else operation
         answers = tick(
             [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "",
             threads=threads,
             cancel=token,
-            **({} if frame is None else {"frame": frame}),
+            **options,
         )
         kept_type = None if frame is None else module.TickAnswerV1
         if operation is None:
@@ -942,6 +949,8 @@ def _batch_answers(module, run, batch, threads, frame=None, *, operation=None):
         else:
             rows = [(*_answer_of(row[:4], kept_type), row[4]) for row in answers]
         return rows if len(rows) == len(batch) else None
+    except ProductionCancelled:
+        raise
     except _PROPAGATED:
         raise
     except BaseException:  # noqa: BLE001 - вызов целиком (ValueError TICK_BATCH_POOL_UNAVAILABLE, паника вне записей) - кадр досчитают одиночные тики

@@ -89,6 +89,7 @@ from .envelope_alpha_preview import (
     ThreadedPreviewJob,
 )
 from .envelope_gc_pause import GC_IDLE_COLLECT_OUTCOME, collect_frozen_when_idle, gc_paused, gc_paused_function
+from .envelope_engine_session import publish_results, release_engine
 from .envelope_width_adjust import DEFAULT_MIN_WIDTH, WIDTH_CLAMPED_AT_FLOOR, WIDTH_NOT_POSITIVE, width_refusal
 from .envelope_width_incremental import REASON_MODEL_FOREIGN, REASON_PERIOD_DISTANCE, REASON_PERIOD_TICKS, StreamPolicyV1, full_plan, mark_attempt, verification_reason
 from .envelope_width_stream import STEP_NO_SAMPLE, LiveDragLogV1, idle_answer, note_applied, note_step, pointer_after, preempt_stale, seed_verified, settle_hold
@@ -345,6 +346,7 @@ def remember_build(
     """Кнопка отработала: запись для живой ширины. Старое превью снимается (оно про прежний прогон)."""
 
     drop_width_preparation(controller, BUILD_REPLACED)
+    publish_results(controller, run)
     controller.width_frame_pending = None
     record = LastProductionBuildV1(
         source_name=str(source_name),
@@ -776,12 +778,31 @@ def follow_active_object(context) -> bool:
     controller = _controller_of(context)
     if controller is None:
         return False
+    if getattr(controller, "width_engine", None) is not None and controller.width_build is not None:
+        _release_missing_source(controller)
     source = _active_source(context)
     changed = retarget(controller, None if source is None else source.name)
     if not changed and controller.width_preview is not None and width_problem(context):
         controller.width_frame_pending = None
         set_preview(controller, None)  # декаль удалена (или запись сброшена) под линиями: цели нет, линий не остаётся
     return changed
+
+
+def _release_missing_source(controller):
+    import bpy
+
+    from .envelope_production_mesh import ProductionWriteError, find_decal_object
+
+    record = controller.width_build
+    source = bpy.data.objects.get(record.source_name)
+    if source is not None and source.as_pointer() == record.source_object_key and source.data.as_pointer() == record.source_data_key:
+        try:
+            if find_decal_object(source) is not None:
+                return
+        except ProductionWriteError:
+            pass
+    controller.supersede_preview(SOURCE_GONE)
+    release_engine(controller)
 
 
 def note_depsgraph(context, depsgraph) -> str:
@@ -1117,6 +1138,7 @@ def _apply(controller, request, job, live) -> None:
         raise PreviewUnavailable(str(exc)) from exc
     if getattr(job.context, "pause", None) is not None:
         job.context.pause.journal.publish()
+    publish_results(controller, run)
     note_exact_display(controller, live)
     # Точная запись только что переписала раскладку: владение (тождество, размеры, поколение, отпечаток раскладки) — тут же, пока меш не тронул никто.
     capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample)

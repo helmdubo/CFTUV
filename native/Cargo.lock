@@ -247,6 +247,7 @@ dependencies = [
  "cftuv-silhouette",
  "cftuv-station",
  "cftuv-unfold",
+ "lz4_flex",
  "serde",
  "serde_json",
  "sha2",

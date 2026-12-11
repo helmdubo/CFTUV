@@ -235,6 +235,9 @@ tick_opposition_judge_v1 = getattr(_core, "tick_opposition_judge_v1", None)  # O
 # reference ticks every domain.
 TICK_DOMAIN_SCHEMA = getattr(_core, "TICK_DOMAIN_SCHEMA", 0)
 TickDomain = getattr(_core, "TickDomain", None)
+ENGINE_SESSION_SCHEMA = getattr(_core, "ENGINE_SESSION_SCHEMA", 0)
+EngineSessionV1 = getattr(_core, "EngineSessionV1", None)
+CommitRecordV1 = getattr(_core, "CommitRecordV1", None)
 tick_domain_open_v1 = getattr(_core, "tick_domain_open_v1", None)
 tick_domain_known_values = getattr(_core, "tick_domain_known_values", None)
 # TICK_BATCH_THREADS_V1: the ticks of every domain of a frame as one crossing on a pool of threads (`envelope_tick_domain.tick_frame`); an older wheel answers 0

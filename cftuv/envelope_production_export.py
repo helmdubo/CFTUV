@@ -683,6 +683,7 @@ class ProductionRunV1:
     topology_law: str = field(default=PRODUCTION_TOPOLOGY_LAW, kw_only=True)
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
     refresh: str = REFRESH_COMMIT
+    frame_id: int | None = field(default=None, kw_only=True, compare=False)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -1011,6 +1012,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         refresh=REFRESH_INCREMENTAL if rebased or omitted else (REFRESH_LEAN if run.lean else REFRESH_COMMIT),
+        frame_id=run.frame_id,
     )
 
 

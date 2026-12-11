@@ -14,53 +14,16 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
+use cftuv_tick::frame_mesh::{parse_view, rebase, rebuild, weld, weld_domains, ParsedView, Rebuilt};
 use crate::frame_mesh::{frame_of, Entry};
-use crate::mesh_assembly::{bytes_of, cross_seams, declined, exact_float, floats, items, parse_view, weld, weld_domains, Decline, Law, ParsedView, Uv};
+use crate::mesh_assembly::{bytes_of, declined, exact_float, items, law_of, Decline};
 use crate::tick_frame::check_group;
-
-/// The slopes of one served domain's certificate: `position_slopes`, `loop_slopes` (float64 little-endian) and the width they were taken at.
-struct Rebase<'a> {
-    positions: &'a [u8],
-    loops: &'a [u8],
-    alpha: f64,
-}
 
 fn f64s(data: &[u8], what: &str) -> Result<Vec<f64>, Decline> {
     if data.len() % 8 != 0 {
         return Err(format!("the {what} are not whole float64 numbers"));
     }
     Ok(data.chunks_exact(8).map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap())).collect())
-}
-
-/// `rebased_view` on a parsed view: positions `p + s * dt`, uvs `uv + (l - uv) * (dt / alpha)`, `dt = alpha - certificate alpha`.
-fn rebase(view: &mut ParsedView<'_>, rebase: &Rebase<'_>, alpha: f64) -> Result<(), Decline> {
-    let dt = alpha - rebase.alpha;
-    if dt == 0.0 {
-        return Ok(());
-    }
-    let slopes = f64s(rebase.positions, "position slopes")?;
-    if slopes.len() != 3 * view.positions.len() {
-        return Err("the position slopes are not one per vertex".to_string());
-    }
-    for (point, slope) in view.positions.iter_mut().zip(slopes.chunks_exact(3)) {
-        for axis in 0..3 {
-            point[axis] = point[axis] + slope[axis] * dt;
-        }
-    }
-    let loops = f64s(rebase.loops, "loop slopes")?;
-    if loops.len() != 2 * view.uvs.len() {
-        return Err("the loop slopes are not one per loop".to_string());
-    }
-    let share = dt / alpha;
-    for (uv, slope) in view.uvs.iter_mut().zip(loops.chunks_exact(2)) {
-        for axis in 0..2 {
-            uv[axis] = uv[axis] + (slope[axis] - uv[axis]) * share;
-        }
-    }
-    if view.positions.iter().flatten().chain(view.uvs.iter().flatten()).any(|value| !value.is_finite()) {
-        return Err("a rebased position or uv is not finite".to_string());
-    }
-    Ok(())
 }
 
 /// The views and their rebases: `None` - the view as it is, `(position slopes, loop slopes, certificate alpha)` - moved to the tick. A view is
@@ -116,7 +79,14 @@ fn moved_views<'a>(slices: &[&'a [u8]], moves: &[Option<(&'a [u8], &'a [u8], f64
     for (view, step) in slices.iter().zip(moves) {
         let mut view = parse_view(view)?;
         if let Some((positions, loops, at)) = step {
-            rebase(&mut view, &Rebase { positions, loops, alpha: *at }, alpha)?;
+            if alpha != *at {
+                let positions = f64s(positions, "position slopes")?;
+                if positions.len() != 3 * view.positions.len() {
+                    return Err("the position slopes are not one per vertex".to_string());
+                }
+                let loops = f64s(loops, "loop slopes")?;
+                rebase(&mut view, &positions, &loops, *at, alpha)?;
+            }
         }
         parsed.push(view);
     }
@@ -146,8 +116,7 @@ pub fn mesh_splice_weld<'py>(
     frame: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let read = || -> Result<_, Decline> {
-        let numbers = floats(law, 7, "the weld law")?;
-        let law = Law { limit: numbers[0], pivot: numbers[1], residual: numbers[2], sine: numbers[3], node: numbers[4], split: numbers[5] != 0.0, mean: numbers[6] != 0.0 };
+        let law = law_of(law)?;
         let (data, moves, alpha) = read_group(views, rebases, alpha, frame.as_ref())?;
         Ok((data, moves, alpha, exact_float(offset, "the offset")?, law))
     };
@@ -179,51 +148,6 @@ pub fn mesh_splice_weld<'py>(
     let partners = PyTuple::new(py, answer.partners.iter().copied())?;
     let means = PyTuple::new(py, answer.means.iter().copied())?;
     Ok(PyTuple::new(py, [positions.into_any(), index.into_any(), counts.into_any(), partners.into_any(), means.into_any()])?.into_any())
-}
-
-/// The faces, owners and seams of the rebuilt views in the new numbering (`mappings`: int64 little-endian, the mesh vertex of every local vertex).
-struct Rebuilt {
-    face_counts: Vec<usize>,
-    sizes: Vec<i64>,
-    corners: Vec<i64>,
-    owners: Vec<i64>,
-    seams: Vec<i64>,
-    folds: Vec<i64>,
-}
-
-fn rebuild(parsed: &[ParsedView<'_>], mappings: &[Vec<i64>], patch_ids: &[i64]) -> Result<Rebuilt, Decline> {
-    let mut found = Rebuilt { face_counts: Vec::new(), sizes: Vec::new(), corners: Vec::new(), owners: Vec::new(), seams: Vec::new(), folds: Vec::new() };
-    let mut faces: Vec<Vec<i64>> = Vec::new();
-    let mut uvs: Vec<Uv> = Vec::new();
-    let mut face_domain: Vec<i64> = Vec::new();
-    for ((view, mapping), patch_id) in parsed.iter().zip(mappings).zip(patch_ids) {
-        let at = |local: usize| mapping.get(local).copied().ok_or_else(|| "a local vertex is outside its mapping".to_string());
-        if view.owners.len() != view.faces.len() {
-            return Err("the face owners of a view are not one per face".to_string());
-        }
-        if view.owners.iter().any(|owner| i32::try_from(*owner).is_err()) {
-            return Err("a face owner is outside int32".to_string());
-        }
-        found.face_counts.push(view.faces.len());
-        found.owners.extend_from_slice(&view.owners);
-        for face in &view.faces {
-            found.sizes.push(face.len() as i64);
-            let corners = face.iter().map(|local| at(*local)).collect::<Result<Vec<i64>, Decline>>()?;
-            found.corners.extend_from_slice(&corners);
-            faces.push(corners);
-        }
-        for (a, b) in &view.seams {
-            found.seams.push(at(*a)?);
-            found.seams.push(at(*b)?);
-        }
-        uvs.extend_from_slice(&view.uvs);
-        face_domain.extend(std::iter::repeat_n(*patch_id, view.faces.len()));
-    }
-    for (a, b) in cross_seams(&faces, &uvs, &face_domain)? {
-        found.folds.push(a);
-        found.folds.push(b);
-    }
-    Ok(found)
 }
 
 /// `(face counts, face sizes i64, corners i64, view owners i64, view seams i64x2, fold seams i64x2)` of the rebuilt domains, or the text of a decline;

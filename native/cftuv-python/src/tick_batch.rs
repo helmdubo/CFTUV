@@ -24,13 +24,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cftuv_tick::{Decline, TickPolicy};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::tick_domain::{panic_text, CoverageRows, TickDomain, PANIC};
+use crate::engine_session::EngineSessionV1;
+use crate::tick_domain::{CoverageRows, TickDomain};
 use crate::tick_frame::{FrameLaws, FrameTag, TickAnswerV1, TickFrameV1};
 
 /// The version of the batch entries (`tick_batch_v1`, `tick_coverage_batch_v1`, `tick_policy_decline_v1`, `TickCancelV1`); the host shim checks it.
@@ -106,7 +107,7 @@ pub(crate) enum Stop {
 
 /// The name of a panic that escaped an entry (the inner tick catches its own; this one catches the rest of the entry).
 fn panicked(payload: Box<dyn std::any::Any + Send>) -> String {
-    format!("INTERNAL:{PANIC}: {}", panic_text(payload.as_ref()))
+    cftuv_tick::engine::panic_name(payload.as_ref())
 }
 
 /// `work` over `entries`, answered in the order of the entries. Entries with the same `key` (one handle) form one task that runs them in their
@@ -176,6 +177,12 @@ pub(crate) struct Ticked {
 fn ticked(handle: &TickDomain, alpha_text: &str, policy: &TickPolicy) -> Ticked {
     match handle.tick_with_records(alpha_text, policy) {
         Ok((bytes, records)) => Ticked { bytes: Some(bytes), records, ..Ticked::default() },
+        // A full audit carries no drag history. In particular an old AT_WIDTH decline is not the result of this audit.
+        Err(reason) if policy.full_checks => {
+            let local = reason.starts_with("RUN:") || policy.unsupported().is_some();
+            let kept = if local { String::new() } else { reason.clone() };
+            Ticked { reason, kept, ..Ticked::default() }
+        }
         Err(reason) => Ticked { reason, kept: handle.kept_decline(), ..Ticked::default() },
     }
 }
@@ -199,7 +206,7 @@ pub(crate) fn tick_all_kept(
     tag: Option<&Arc<FrameTag>>,
 ) -> Result<Vec<Ticked>, String> {
     let key = |slot: &Slot| match slot {
-        Slot::Handle(handle) => (0u8, *handle as *const TickDomain as usize),
+        Slot::Handle(handle) => (0u8, handle.domain.group_id()),
         Slot::Wire(wire) => (1u8, wire.as_ptr() as usize),
     };
     let keep = |mut answer: Ticked| {
@@ -221,11 +228,19 @@ pub(crate) fn tick_all_kept(
     })?;
     Ok(answers
         .into_iter()
-        .map(|answer| match answer {
-            Ok(ticked) => ticked,
-            Err(Stop::Cancelled) => Ticked { reason: Decline::Run(CANCELLED.to_owned()).reason(), ..Ticked::default() },
-            // a panic past the inner guard: the entry is declined by the panic's name, and the host keeps that name
-            Err(Stop::Panic(reason)) => Ticked { kept: reason.clone(), reason, ..Ticked::default() },
+        .zip(slots)
+        .map(|(answer, slot)| {
+            // A fast slot may have been released while the pool was still running other domains.
+            if let Slot::Handle(handle) = slot {
+                if let Err(reason) = handle.domain.check() {
+                    return Ticked { reason, ..Ticked::default() };
+                }
+            }
+            match answer {
+                Ok(ticked) => ticked,
+                Err(Stop::Cancelled) => Ticked { reason: Decline::Run(CANCELLED.to_owned()).reason(), ..Ticked::default() },
+                Err(Stop::Panic(reason)) => Ticked { kept: reason.clone(), reason, ..Ticked::default() },
+            }
         })
         .collect())
 }
@@ -252,12 +267,12 @@ pub fn tick_batch_v1<'py>(
     frame: Option<Bound<'py, TickFrameV1>>,
 ) -> PyResult<Vec<BatchEntryAnswer<'py>>> {
     let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, false);
-    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, |entry, _| entry)
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, None, |entry, _| Ok(entry))
 }
 
 /// A production COMMIT validates and audits all materialized domains under the same laws, cancellation and batch scheduling as the drag.
 #[pyfunction]
-#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None, frame = None))]
+#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None, frame = None, *, engine = None, resident_results = true))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_commit_batch_v1<'py>(
     py: Python<'py>,
@@ -270,16 +285,25 @@ pub fn tick_commit_batch_v1<'py>(
     threads: usize,
     cancel: Option<Bound<'py, TickCancelV1>>,
     frame: Option<Bound<'py, TickFrameV1>>,
+    engine: Option<Bound<'py, EngineSessionV1>>,
+    resident_results: bool,
 ) -> PyResult<Vec<CommitEntryAnswer<'py>>> {
     let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, true);
-    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, |(opened, answer, reason, kept), records| {
-        (opened, answer, reason, kept, records.map(|data| PyBytes::new(py, &data)))
+    let owner = engine.as_ref().map(|engine| engine.get());
+    let id = frame.as_ref().map(|frame| frame.get().id);
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, owner, |(opened, answer, reason, kept), records| {
+        let heavy = match (records, owner, id) {
+            (Some(data), Some(owner), Some(id)) => Some(crate::commit_store::bind(py, &owner.inner.results, id, data, resident_results)?),
+            (Some(data), _, _) => Some(PyBytes::new(py, &data).into_any()),
+            (None, _, _) => None,
+        };
+        Ok((opened, answer, reason, kept, heavy))
     })
 }
 
 type BatchEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String);
 
-type CommitEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String, Option<Bound<'py, PyBytes>>);
+type CommitEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String, Option<Bound<'py, PyAny>>);
 
 fn batch_policy(uv_policy_id: &str, topology_law: &str, lift_law: &str, decal_offset: &str, full_checks: bool) -> TickPolicy {
     TickPolicy {
@@ -301,7 +325,8 @@ fn dispatch_batch<'py, T>(
     threads: usize,
     cancel: Option<Bound<'py, TickCancelV1>>,
     frame: Option<Bound<'py, TickFrameV1>>,
-    project: impl Fn(BatchEntryAnswer<'py>, Option<Vec<u8>>) -> T,
+    engine: Option<&EngineSessionV1>,
+    project: impl Fn(BatchEntryAnswer<'py>, Option<Vec<u8>>) -> PyResult<T>,
 ) -> PyResult<Vec<T>> {
     let mut slots = Vec::with_capacity(entries.len());
     for entry in &entries {
@@ -314,6 +339,17 @@ fn dispatch_batch<'py, T>(
         }
     }
     let flag = cancel.as_ref().map(|cancel| cancel.get());
+    let validate = || -> PyResult<()> {
+        if let Some(owner) = engine {
+            owner.check()?;
+            for slot in &slots {
+                let Slot::Handle(handle) = slot else { return Err(PyRuntimeError::new_err("RUN:ENGINE_SESSION_STALE")) };
+                handle.domain.check_owner(&owner.inner).map_err(PyRuntimeError::new_err)?;
+            }
+        }
+        Ok(())
+    };
+    validate()?;
     // M3: the tag is what THIS call ticks under - its own width and laws; the frame gives only its id
     let tag = frame.as_ref().map(|frame| {
         let laws = FrameLaws {
@@ -326,6 +362,10 @@ fn dispatch_batch<'py, T>(
         Arc::new(FrameTag { id: frame.get().id, laws })
     });
     let answers = py.detach(|| tick_all_kept(&slots, alpha_text, &policy, threads, flag, tag.as_ref())).map_err(PyValueError::new_err)?;
+    validate()?;
+    if engine.is_some() && flag.is_some_and(TickCancelV1::is_set) {
+        return Err(PyRuntimeError::new_err("RUN:CANCELLED"));
+    }
     answers
         .into_iter()
         .map(|answer| {
@@ -335,7 +375,7 @@ fn dispatch_batch<'py, T>(
                 (None, Some(data)) => Some(PyBytes::new(py, &data).into_any()),
                 (None, None) => None,
             };
-            Ok(project((opened, data, answer.reason, answer.kept), answer.records))
+            project((opened, data, answer.reason, answer.kept), answer.records)
         })
         .collect()
 }
@@ -362,7 +402,7 @@ pub fn tick_coverage_batch_v1<'py>(
     let refs: Vec<(&TickDomain, &str)> = entries.iter().map(|(handle, alpha)| (handle.get(), alpha.as_str())).collect();
     let answers = py
         .detach(|| {
-            run_grouped(threads, &refs, |(handle, _)| *handle as *const TickDomain as usize, || false, |(handle, alpha)| handle.coverage_detached(alpha))
+            run_grouped(threads, &refs, |(handle, _)| handle.domain.group_id(), || false, |(handle, alpha)| handle.coverage_detached(alpha))
         })
         .map_err(PyValueError::new_err)?;
     Ok(answers

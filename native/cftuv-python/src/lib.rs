@@ -6,6 +6,8 @@
 
 mod angular;
 mod cold_reply;
+mod commit_store;
+mod engine_session;
 mod batch_checks;
 mod batch_handle;
 mod certificate;
@@ -1381,6 +1383,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(tick_admit::tick_opposition_judge_v1, module)?)?;
     // TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (cftuv-tick); a decline hands the domain to the reference
     module.add("TICK_DOMAIN_SCHEMA", tick_domain::TICK_DOMAIN_SCHEMA)?;
+    module.add("ENGINE_SESSION_SCHEMA", 1)?;
+    module.add_class::<engine_session::EngineSessionV1>()?;
+    module.add_class::<commit_store::CommitRecordV1>()?;
     module.add_class::<tick_domain::TickDomain>()?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_open_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_known_values, module)?)?;

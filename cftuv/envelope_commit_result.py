@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
 
-from .envelope_production_result import HEAVY_COMPRESSION_LEVEL, MATERIALIZED, PICKLE_PROTOCOL
+from .envelope_batch_pack import unpack as unpack_batch
 from .envelope_view_bytes import TICK_ANSWER_FIELD
 
 
@@ -25,6 +25,8 @@ def _header(data: bytes):
     offset = len(_MAGIC)
     labels = []
     for _ in range(8):
+        if offset + _LENGTH.size > len(data):
+            raise ValueError("NATIVE_COMMIT_HEADER_TRUNCATED")
         size, = _LENGTH.unpack_from(data, offset)
         offset += _LENGTH.size
         end = offset + size
@@ -32,6 +34,8 @@ def _header(data: bytes):
             raise ValueError("NATIVE_COMMIT_HEADER_TRUNCATED")
         labels.append(data[offset:end].decode("utf8"))
         offset = end
+    if offset + _LENGTH.size > len(data):
+        raise ValueError("NATIVE_COMMIT_HEADER_TRUNCATED")
     size, = _LENGTH.unpack_from(data, offset)
     offset += _LENGTH.size
     if size < 2 or offset + size != len(data) or data[offset] != ord("[") or data[-1] != ord("]"):
@@ -47,6 +51,54 @@ class _CommitRows:
     def __reduce__(self):
         # The standard heavy pickle unpacks directly to (GeometryBatchV1, vertex_normals).
         return unpack_rows, (self.data, self.material)
+
+
+def _portable(data, material):
+    from .envelope_production_result import HEAVY_COMPRESSION_LEVEL, PICKLE_PROTOCOL
+
+    packed = pickle.dumps(_CommitRows(data, material), protocol=PICKLE_PROTOCOL)
+    return zlib.compress(packed, HEAVY_COMPRESSION_LEVEL)
+
+
+class _ResidentRows:
+    """One lease shared by with_changes copies, replaced on first portable export."""
+
+    __slots__ = ("source", "material")
+
+    def __init__(self, record, material):
+        self.source = record
+        self.material = material
+
+    def portable(self):
+        source = self.source
+        if type(source) is not bytes:
+            self.source = source = _portable(source.read(), self.material)
+        return source
+
+
+class HeavyBytes:
+    """The public heavy field stays bytes. Internal presence checks never export a lease."""
+
+    def __get__(self, result, owner=None):
+        if result is None:
+            return None
+        heavy = vars(result).get("heavy")
+        if isinstance(heavy, _ResidentRows):
+            vars(result)["heavy"] = heavy = heavy.portable()
+        return heavy
+
+    def __set__(self, result, value):
+        vars(result)["heavy"] = value
+
+
+def unpack_heavy(heavy):
+    """Local readers can construct the contract without a pickle or compression round trip."""
+    if isinstance(heavy, _ResidentRows):
+        source = heavy.source
+        if type(source) is not bytes:
+            return unpack_rows(source.read(), heavy.material)
+        heavy = source
+    return unpack_batch(zlib.decompress(heavy))
 
 
 def unpack_rows(data: bytes, material_id: str):
@@ -133,6 +185,7 @@ def _effective_request_id(revision, base, density, stretch, reach, slide):
 
 def committed_result(thin, item, run, heavy, frame):
     """Bind one fully validated native result to the run and drop its process-local view handle."""
+    from .envelope_production_result import MATERIALIZED
     from .envelope_request_policy import topology_chart_reach_cap
     from .envelope_tick_domain import frame_laws, patch_mismatch, tick_entry
 
@@ -148,7 +201,14 @@ def committed_result(thin, item, run, heavy, frame):
         raise ValueError("NATIVE_COMMIT_POLICY_MISMATCH")
     if reason := patch_mismatch(thin, item.patch_id):
         raise ValueError(reason)
-    labels, _ = _header(heavy)
+    if type(heavy) is bytes:
+        labels, _ = _header(heavy)
+    else:
+        if not callable(getattr(heavy, "read", None)) or not hasattr(heavy, "identity"):
+            raise ValueError("NATIVE_COMMIT_ROWS_MISSING")
+        frame_id, labels = heavy.identity
+        if frame_id != run.frame_id:
+            raise ValueError("NATIVE_COMMIT_FRAME_MISMATCH")
     if item.inputs is None:
         raise ValueError("NATIVE_COMMIT_REQUEST_UNBOUND")
     request = item.inputs[1]
@@ -170,6 +230,6 @@ def committed_result(thin, item, run, heavy, frame):
     result = thin.with_changes(lean=False)
     state = vars(result)
     state.pop(TICK_ANSWER_FIELD)
-    packed = pickle.dumps(_CommitRows(heavy, material), protocol=PICKLE_PROTOCOL)
-    state.update(view_bytes=view, heavy=zlib.compress(packed, HEAVY_COMPRESSION_LEVEL))
+    payload = _portable(heavy, material) if type(heavy) is bytes else _ResidentRows(heavy, material)
+    state.update(view_bytes=view, heavy=payload)
     return result

@@ -296,6 +296,8 @@ class EnvelopeDebugSessionController:
         #: другом поколении, не берётся. Снятый кадр (`DragFrameCaptureV1`) либо `None`; номера патчей, чей повтор лотереи привязки кадр уже видел.
         self._generation = 0
         self.drag_frame = None
+        self.width_engine = None
+        self.width_engine_generation = 0
         self.drag_frame_retry_patches = frozenset()
         #: Планировщик фонового превью alpha (`envelope_alpha_preview_gp.scheduler_of`) либо `None`,
         #: пока ползунок ничего не заказывал. Его поток считает на подготовках этой сессии, поэтому
@@ -594,6 +596,9 @@ class EnvelopeDebugSessionController:
             embedding.clear_embedding_memo()
 
     def _drop_revision_scoped(self) -> None:
+        from .envelope_engine_session import release_engine
+
+        release_engine(self)
         self._source_state_by_object.clear()
         self._analysis_bundle_cache.clear()
         self._topology_export_cache.clear()
@@ -1633,8 +1638,11 @@ class _WindowManagerSessionAttribute:
         в новом файле может совпасть: устаревшее превью нарисовалось бы на чужом объекте.
         """
 
+        from .envelope_engine_session import release_engine
+
         for controller in self._controllers.values():
             controller.quiesce_preview("file loaded")
+            release_engine(controller)
             controller.width_build = None
             controller.width_preview = None
             controller.width_target = None
