@@ -161,6 +161,8 @@ class PreviewLogV1:
     #: Из инкрементальных тактов: сколько сложены в numpy (`envelope_width_composite`) и сколько собраны из сдвинутых результатов всех доменов под названной причиной.
     incremental_composite: int = 0
     incremental_fallback: dict = field(default_factory=dict)
+    #: COMPOSITE_GROUP_EDGE_V1: из сложенных - сколько оставили мешу на экране класс сварки у края группы, который сварка группы сложила иначе.
+    incremental_edge: int = 0
     #: WIDTH_PREVIEW_INPUTS_DEFERRED_V1: кто построил входы линий превью записи кнопки (`idle` - простой после нажатия, `event` - первое событие либо действие раньше него): имя -> сколько раз.
     inputs_built: dict = field(default_factory=dict)
     #: GPU_AFFINE_DRAG_V1: кадры, что показали узлы Blender (одно число в сокет), сколько раз узлы ставились (атрибуты модели в меш), секунды постановки и пути снятия: имя -> сколько.
@@ -454,7 +456,7 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
         composite = compose_sample(displayed, previous, run.results, alpha=alpha, offset=offset, splice=plan.splice, frame=frame)
         if not isinstance(composite, str):
             # Образец сложен из образца на экране (обслуженные двигает модель, посчитанные ложатся поверх; COMPOSITE_SPLICE_V1 - раскладка группы переложена): массивов меша у такта нет, их держит образец.
-            done = replace(plan, composite=True, spliced=composite.spliced, seconds=plan.seconds + composite.seconds)
+            done = replace(plan, composite=True, spliced=composite.spliced, edge=composite.edge, seconds=plan.seconds + composite.seconds)
             return LiveRunV1(run, None, composite.sample, _model_or_refusal(composite.sample, trust), None, trust, (), done, production_timing_text(run))
         plan = replace(plan, fallback=composite)  # составить не вышло: путь этапа A (результаты ВСЕХ доменов: сдвинутые обслуженные и посчитанные), причина названа
         run = replace(run, results=(*run.results, *rebase_served(plan, displayed, alpha).values()))
@@ -1122,6 +1124,7 @@ def lean_exact_now(controller, live, *, reframe_to: float | None = None) -> str:
         log.incremental_plan_seconds_total += plan.seconds
         if plan.composite:
             log.incremental_composite += 1
+            log.incremental_edge += plan.edge  # COMPOSITE_GROUP_EDGE_V1
         else:
             log.incremental_fallback[plan.fallback] = log.incremental_fallback.get(plan.fallback, 0) + 1
     else:

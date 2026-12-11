@@ -646,6 +646,90 @@ def test_a_composite_that_cannot_be_made_is_named_and_the_tick_is_built_the_stag
     assert [item.placement for item in fell.run.results].count(PLACEMENT_REBASED) == 4
 
 
+def _merged_weld(composite_module, displayed, fresh, welded, where: str):
+    """The group weld with two classes made one (`where`: `edge` - two classes of a group domain that is not adopted, without a vertex of an adopted domain
+    in the weld or on screen; `taken` - two classes of an adopted domain); `None` - the group has no such pair."""
+
+    weld, inputs = welded
+    taken, ordered = composite_module._group_of(displayed, fresh)
+    index = [np.asarray(item, dtype=np.int64).copy() for item in weld.index]
+    taken_weld = set().union(*(set(index[at].tolist()) for at, number in enumerate(ordered) if number in taken))
+    taken_base = set().union(*(set(displayed.domains[number].vertices.tolist()) for number in taken))
+    for at, number in enumerate(ordered):
+        if (number in taken) != (where == "taken"):
+            continue
+        base = displayed.domains[number].vertices.tolist()
+        ids = sorted({int(w) for w, b in zip(index[at].tolist(), base) if where == "taken" or (w not in taken_weld and b not in taken_base)})
+        if len(ids) >= 2:
+            for item in index:
+                item[item == ids[1]] = ids[0]
+            return SimpleNamespace(index=tuple(index), partners=weld.partners, positions=weld.positions), inputs
+    return None
+
+
+@pytest.mark.parametrize("case", ["clipped quarantined 4", "clipped quarantined 3", "unfolded quarantined 1", "flat quarantined 2", "unfolded 0.27"])
+def test_a_group_weld_that_differs_only_at_the_edge_of_the_group_keeps_the_composite_and_names_it(unfolded, clipped, flat, case, monkeypatch):
+    """COMPOSITE_GROUP_EDGE_V1: the group weld folds two classes of a group domain that is not adopted (no vertex of an adopted domain, in the weld or on the
+    screen) otherwise than the mesh on screen - the composite does not touch them, holds, is the same sample bit for bit and is named (`plan.edge`); the same
+    fold in an adopted domain is still `INCREMENTAL_COMPOSITE_WELD_CHANGED`."""
+
+    from cftuv import envelope_width_composite as composite_module
+
+    bundle = {"unfolded": unfolded, "clipped": clipped, "flat": flat}[case.split()[0]]
+    alpha = 0.27 if case == "unfolded 0.27" else 0.2502
+    session = _Session(bundle)
+    if "quarantined" in case:
+        _quarantine(session, int(case.split()[2]))
+    c = session.controller
+    plan = session.plan(alpha)
+    run = _press(c, bundle, alpha, lean=True, skipped=plan.served)
+
+    def finish():
+        return preview.finish_live_run(run, alpha=alpha, offset=OFFSET, key=KEY, displayed=c.width_displayed, previous=c.width_model, trust=None, lean=True, plan=plan)
+
+    plain = finish()
+    assert plain.plan.composite and plain.plan.edge == 0
+    original = composite_module._group_weld
+    found = {}
+    for where in ("edge", "taken"):
+
+        def folded(displayed, fresh, ordered, views, **kwargs):
+            welded = original(displayed, fresh, ordered, views, **kwargs)
+            changed = None if isinstance(welded, str) else _merged_weld(composite_module, displayed, fresh, welded, where)
+            found[where] = changed is not None
+            return welded if changed is None else changed
+
+        monkeypatch.setattr(composite_module, "_group_weld", folded)
+        live = finish()
+        if not found[where]:
+            continue
+        if where == "edge":
+            assert live.plan.composite and live.plan.edge == 1 and live.plan.fallback == ""
+            assert np.array_equal(live.sample.positions, plain.sample.positions) and np.array_equal(live.sample.uvs, plain.sample.uvs)
+            assert live.sample.layout_digest == plain.sample.layout_digest
+        else:
+            assert live.plan.fallback == composite_module.COMPOSITE_WELD_CHANGED and not live.plan.composite and live.plan.edge == 0
+    assert found.get("taken"), found  # every case adopts a domain with two classes at least
+    if not found.get("edge"):
+        pytest.skip(f"{case}: no group domain outside the adopted ones with two classes of its own")
+
+
+def test_an_edge_composite_tick_is_counted_in_the_log(monkeypatch):
+    from test_envelope_refresh_lean import _exact
+    from test_envelope_width_preview_model import _owned
+
+    world = _owned(monkeypatch)
+    controller = world.controller
+    controller.width_incremental = incremental.IncrementalStateV1(1, 0.25)
+    plan = incremental.IncrementalPlanV1(REFRESH_INCREMENTAL, "", frozenset({0}), {1: pm.DOMAIN_HELD_OUTSIDE}, 2, 0.004, composite=True, edge=1)
+    results = [SimpleNamespace(patch_id=0, placement=PLACEMENT_REBASED), SimpleNamespace(patch_id=1, placement="worker")]
+    frame = _exact(0.27)
+    frame = SimpleNamespace(**{**vars(frame), "plan": plan, "run": SimpleNamespace(results=results)})
+    assert preview.lean_exact_now(controller, frame) == ""
+    log = preview.log_of(controller)
+    assert (log.incremental_composite, log.incremental_edge, log.incremental_fallback) == (1, 1, {})
+
+
 def _rebase_port() -> bool:
     """REBASED_VIEW_BYTES_V1: the extension moves the served views as bytes (an older wheel or none: the Python rebase answers, by name)."""
 

@@ -15,7 +15,8 @@
 
 ОТКАЗЫ ИМЕНОВАНЫ. Составить образец не вышло - возвращается ИМЯ причины, и тик собирается путём этапа A (результаты всех доменов, тот же ответ, дороже): домен образца отказан либо появился новый (`COMPOSITE_DOMAIN_SET_CHANGED`), у
 посчитанного домена другая локальная структура (`COMPOSITE_LAYOUT_CHANGED`: токен, число вершин или петель), домен не двигается моделью, но не посчитан (`COMPOSITE_HELD_NOT_RECOMPUTED`), сварка группы раскладывает вершины иначе,
-чем меш на экране, либо соседи по стене другие (`COMPOSITE_WELD_CHANGED`). Ничего не подменяется молча.
+чем меш на экране, либо соседи по стене другие (`COMPOSITE_WELD_CHANGED`). Ничего не подменяется молча. Разбиение судится по классам, задевающим принимаемые домены: класс у края группы без
+их вершин, сложенный сваркой группы иначе (ей не видны его соседи вне группы), образец не трогает, и такт назван (COMPOSITE_GROUP_EDGE_V1, `CompositeV1.edge`).
 
 ПЕРЕКЛАДКА (COMPOSITE_SPLICE_V1, только потоковый такт живого меша: `splice=True`). Две последние причины - не откат на массивы всего меша (на `cover.008` 0.35-0.45 с питона, держащего GIL): раскладка
 перекладывается только в группе. Сварка группы (`weld_vertices` над видами группы на ширине такта - те же входы, что у пути этапа A) даёт классы её вершин; классы, задевающие принимаемые домены, - по ней
@@ -72,6 +73,8 @@ class CompositeV1:
     seconds: float
     #: COMPOSITE_SPLICE_V1: имя причины, по которой раскладка группы переложена (`INCREMENTAL_COMPOSITE_LAYOUT_CHANGED` / `..._WELD_CHANGED`), пусто - раскладка образца на экране.
     spliced: str = ""
+    #: COMPOSITE_GROUP_EDGE_V1: 1 - сварка группы сложила иначе класс без вершин принимаемых доменов (край группы), и образец его не тронул; 0 - не было.
+    edge: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,8 +271,13 @@ def _group_weld(displayed: PreviewSampleV1, fresh: dict, ordered: list, views: d
     return weld_vertices([views[number].vertices for number in ordered], offset, displayed.weld_law or WELD_LAW), None
 
 
-def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: list, positions: np.ndarray, *, alpha: float, offset: float, frame=None) -> int | str:
-    """Позиции вершин принимаемых доменов из сварки группы - в `positions` (нумерация меша на экране); число принятых вершин либо имя причины (сварка легла иначе, чем меш на экране)."""
+def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: list, positions: np.ndarray, *, alpha: float, offset: float, frame=None) -> tuple | str:
+    """Позиции вершин принимаемых доменов из сварки группы - в `positions` (нумерация меша на экране); `(число принятых вершин, край)` либо имя причины (сварка легла иначе, чем меш на экране).
+
+    COMPOSITE_GROUP_EDGE_V1: решает разбиение только тех классов сварки, что задевают принимаемые домены (`_taken_entries`); класс без их вершин составной образец не трогает (позиции - кадр
+    модели, раскладка - образца на экране), а у края группы сварка без соседей вне группы может сложить его иначе, чем меш (`cover.008`: две вершины соседей, раздельные в полной сварке). `край` - 1,
+    если такой класс был (такт назван в `IncrementalPlanV1.edge`), иначе 0.
+    """
 
     welded = _group_weld(displayed, fresh, ordered, {}, alpha=alpha, offset=offset, frame=frame)
     if isinstance(welded, str):
@@ -277,8 +285,14 @@ def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: lis
     weld = welded[0]
     base_index = np.concatenate([displayed.domains[number].vertices for number in ordered]).astype(np.int64)
     weld_index = np.concatenate([np.asarray(item, dtype=np.int64) for item in weld.index])
+    edge = 0
     if not _same_partition(weld_index, base_index):
-        return COMPOSITE_WELD_CHANGED
+        if weld_index.shape != base_index.shape:
+            return COMPOSITE_WELD_CHANGED
+        taken_entries = _taken_entries(displayed, ordered, taken, weld_index, base_index)
+        if not _same_partition(weld_index[taken_entries], base_index[taken_entries]):
+            return COMPOSITE_WELD_CHANGED
+        edge = 1  # COMPOSITE_GROUP_EDGE_V1: the group weld differs only in classes without a vertex of an adopted domain
     place = {number: at for at, number in enumerate(ordered)}
     found = {(ordered[int(owner)], ordered[int(other)]) for owner, other in weld.partners}
     for number in taken:
@@ -288,7 +302,15 @@ def _weld_into(displayed: PreviewSampleV1, fresh: dict, taken: set, ordered: lis
     chosen = sorted(taken)
     mesh_index = np.concatenate([displayed.domains[number].vertices for number in chosen]).astype(np.int64)
     positions[mesh_index] = weld_positions[np.concatenate([np.asarray(weld.index[place[number]], dtype=np.int64) for number in chosen])]
-    return int(mesh_index.size)
+    return int(mesh_index.size), edge
+
+
+def _taken_entries(displayed: PreviewSampleV1, ordered: list, taken: set, weld_index: np.ndarray, base_index: np.ndarray) -> np.ndarray:
+    """COMPOSITE_GROUP_EDGE_V1: маска записей вершин группы (по порядку `ordered`), чей класс задевает принимаемый домен - в сварке группы либо в меше на экране."""
+
+    counts = np.fromiter((displayed.domains[number].vertices.shape[0] for number in ordered), dtype=np.int64, count=len(ordered))
+    mine = np.repeat(np.fromiter((number in taken for number in ordered), dtype=bool, count=len(ordered)), counts)
+    return np.isin(weld_index, weld_index[mine]) | np.isin(base_index, base_index[mine])
 
 
 def _rows_after(displayed: PreviewSampleV1, fresh: dict, alpha_text: str):
@@ -743,17 +765,18 @@ def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, 
     for number, (_result, view) in fresh.items():
         domain = displayed.domains[number]
         uvs[domain.loop_start : domain.loop_start + domain.loop_count] = view.uvs
-    adopted = group_size = 0
+    adopted = group_size = edge = 0
     if fresh:
         chosen = _group_of(displayed, fresh)
         if isinstance(chosen, str):
             return chosen
         taken, ordered = chosen
-        adopted = _weld_into(displayed, fresh, taken, ordered, positions, alpha=alpha, offset=offset, frame=frame)
-        if isinstance(adopted, str):
-            if splice and adopted == COMPOSITE_WELD_CHANGED:
-                return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=adopted, uvs=uvs, frame=frame)
-            return adopted
+        welded = _weld_into(displayed, fresh, taken, ordered, positions, alpha=alpha, offset=offset, frame=frame)
+        if isinstance(welded, str):
+            if splice and welded == COMPOSITE_WELD_CHANGED:
+                return _splice(displayed, fresh, set(), positions, alpha=alpha, offset=offset, started=started, reason=welded, uvs=uvs, frame=frame)
+            return welded
+        adopted, edge = welded
         group_size = len(ordered)
     rows = _rows_after(displayed, fresh, str(alpha))
     if isinstance(rows, str):
@@ -762,7 +785,7 @@ def compose_sample(displayed: PreviewSampleV1, model, results, *, alpha: float, 
         return rows
     domains, origins, image = rows
     sample = replace(displayed, alpha_text=str(alpha), alpha=alpha, positions=positions, uvs=uvs, domains=with_mean_slopes(tuple(domains), displayed.wall_means), arrays_digest="", image=image, origins=origins)
-    return CompositeV1(sample, len(fresh), group_size, adopted, time.perf_counter() - started)
+    return CompositeV1(sample, len(fresh), group_size, adopted, time.perf_counter() - started, edge=edge)
 
 
 __all__ = (

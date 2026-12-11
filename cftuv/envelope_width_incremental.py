@@ -92,6 +92,8 @@ class IncrementalPlanV1:
     #: COMPOSITE_SPLICE_V1 (потоковый такт): смена раскладки группы перекладывается в составном образце, а не откатом на весь меш; `spliced` - имя причины перекладки, если она была.
     splice: bool = False
     spliced: str = ""
+    #: COMPOSITE_GROUP_EDGE_V1: составной образец оставил мешу на экране класс сварки у края группы, который сварка группы сложила иначе (1), иначе 0.
+    edge: int = 0
 
     @property
     def incremental(self) -> bool:
