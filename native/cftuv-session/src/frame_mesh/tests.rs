@@ -1,5 +1,5 @@
 use super::*;
-use crate::view::{view_bytes, ViewFaces, ViewInput, ViewVertex};
+use cftuv_tick::view::{view_bytes, ViewFaces, ViewInput, ViewVertex};
 
 const LAW: Law = Law { limit: 4.0, pivot: 1e-9, residual: 1e-9, sine: 1e-2, node: 1e-7, split: true, mean: true };
 

@@ -142,7 +142,12 @@ def begin_adjust(context, mouse, view: ViewScaleV1) -> AdjustRuntimeV1 | str:
     begin_gpu_drag(controller, mesh_settings)  # GPU_AFFINE_DRAG_V1: кадры модели этого перетаскивания показывают узлы Blender (настройка выключена - как прежде)
     begin_coherent_drag(controller, mesh_settings)  # LIVE_DRAG_COHERENT_V1: за рукой идёт каждый домен, точный меш - одним кадром на остановке (настройка выключена - как прежде)
     live = begin_live_drag(controller, mesh_settings)  # LIVE_DRAG_STREAM_V1: журнал живого точного меша этого перетаскивания (настройка выключена - `None`)
-    if live is None:
+    from . import envelope_width_playback as playback
+
+    use_native = playback.begin(controller, runtime.offset)
+    if live is None and use_native:
+        playback.initial_contour(controller, controller.width_playback, start)
+    elif live is None:
         # Начальное превью на стартовой ширине: линии видны сразу, ещё до первого движения, и только там, где меш модели не движется.
         preview_now(controller, start, runtime.offset, moving_now(controller, start))
     else:
@@ -213,7 +218,10 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
         resume_width_commit(context, controller)
         return "CANCELLED"
     finally:
-        controller.width_coherent_drag = False  # LIVE_DRAG_COHERENT_V1 кончается с перетаскиванием: ползунок и кнопка пишут обычный кадр
+        controller.width_coherent_drag = False  # LIVE_DRAG_COHERENT_V1 заканчивается с перетаскиванием
+        from .envelope_width_playback import end
+
+        end(controller)
         drop_width_preparation(controller, "UNCLAIMED" if commit else "CANCELLED")
 
 

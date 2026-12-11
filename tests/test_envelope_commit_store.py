@@ -295,3 +295,24 @@ def test_publication_on_another_object_releases_the_old_revision_without_a_dispa
     assert native.stats()["resident"] == native.result_stats()["resident_bytes"] == 0
     assert controller.width_engine is None
     assert all(item.content_digest for item in first.results)
+
+def test_renumbered_patches_move_on_the_current_revision_without_foreign_handles(native_scene, monkeypatch):
+    from content_fixtures import renumbered
+
+    monkeypatch.setenv("CFTUV_PLAYBACK", "1")
+    controller, source, calculate, _ = native_scene
+    options = dict(prepare_playback=True, decal_offset=0.01)
+    warm = calculate(source, 0.4, **options)
+    assert warm.playback is not None
+    changed = renumbered(source, {0: 7, 1: 8})
+    for width in (0.4, 0.45, 0.5, 0.4):
+        current = calculate(changed, width, **options)
+        assert current.playback is not None
+        assert current.playback.engine is controller.width_engine
+        assert current.playback.engine.revision == current.revision != warm.revision
+        assert current.playback.engine.native.stats()["repeat_decodes"] == 0
+        _, job = current.playback.native.advance_v1(0.401, True, (1, False, 0, False))
+        frame, info, *_ = job.poll_v1(True)
+        assert info["domains"] == 2 and info["failure_count"] == 0
+        assert not frame.failures_v1()
+    assert warm.playback.engine.released

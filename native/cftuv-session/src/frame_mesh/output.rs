@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::Assembled;
-use crate::blake2b::blake2b_hex;
+use cftuv_tick::blake2b::blake2b_hex;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Layout {

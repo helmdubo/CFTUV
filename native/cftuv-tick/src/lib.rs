@@ -23,7 +23,6 @@ pub mod diagnostics;
 pub mod domain;
 pub mod engine;
 pub mod fact_slopes;
-pub mod frame_mesh;
 pub mod frames;
 pub mod hot;
 pub mod interval;

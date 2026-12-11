@@ -114,12 +114,12 @@ def test_failed_and_cancelled_commits_cannot_publish_partial_work(scene, monkeyp
     journal, cancel = PublicationJournal(), Event()
     ordinary = production._production_run
 
-    def after_dispatch(*args):
+    def after_dispatch(*args, **kwargs):
         if stop == "error":
             raise RuntimeError("assembly failed")
         if stop == "cancel":
             cancel.set()
-        return ordinary(*args)
+        return ordinary(*args, **kwargs)
 
     monkeypatch.setattr(production, "_production_run", after_dispatch)
     if stop in {"error", "cancel"}:

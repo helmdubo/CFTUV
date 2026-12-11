@@ -40,6 +40,7 @@ from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
 from .envelope_drag_frame import capture_drag_frame, drag_frame_production, drag_laws, forget_drag_frame, note_frame_declined
 from .envelope_frame_tally import EntryTallyV1, entry_tally, lean_counter_totals, run_counter_totals
 from .envelope_host_labels import record_host_tokens
+from .envelope_playback_seed import capture as capture_playback, enabled as playback_enabled
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
     PreparationRefused,
@@ -684,6 +685,7 @@ class ProductionRunV1:
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
     refresh: str = REFRESH_COMMIT
     frame_id: int | None = field(default=None, kw_only=True, compare=False)
+    playback: object = field(default=None, kw_only=True, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -842,6 +844,7 @@ def run_production(
     defer_byte_check: bool = False,
     decal_offset=None,
     journal: PublicationJournal | None = None,
+    prepare_playback: bool = False,
 ) -> ProductionRunV1:
     """Один продуктовый прогон по доменам выделения: сессия, пул, названные исходы.
 
@@ -913,6 +916,7 @@ def run_production(
             journal=None if journal is None else journal.stage(controller),
             served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
             skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check, decal_offset=offset_text,
+            resident_frames=prepare_playback and not lean and kernel_backend == "NATIVE" and playback_enabled(),
         )
         return run, base_export
 
@@ -929,17 +933,18 @@ def run_production(
     profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
     note_frame_declined(profile, declined)
     run, base_export = inputs(profile)
-    return _full_scan_run(run, base_export, laws, pool, (started, builds_before, lazy_before), defer_byte_check, journal)
+    return _full_scan_run(run, base_export, laws, pool, (started, builds_before, lazy_before), defer_byte_check, journal, decal_offset if prepare_playback else None)
 
 
-def _full_scan_run(run, base_export, laws, pool, before, defer_byte_check, journal):
+def _full_scan_run(run, base_export, laws, pool, before, defer_byte_check, journal, playback_offset=None):
     controller = run.controller
     forget_drag_frame(controller)  # полный путь двигает тиковые стороны и кэши: кадр снимается заново по его итогу
     entries, done, refused = _scan_and_dispatch(run, pool)
     cold = any(item.is_cold for item in entries)
     seen: list = []
     results = retry_snap_lottery(run, entries, _domain_results(entries, done, refused), pool, scan=_scan, dispatch=_dispatch, collect=_domain_results, seen=seen)
-    produced = _production_run(run, entries, results, cold, *before)
+    seed = capture_playback(run, entries, seen, results, playback_offset)
+    produced = _production_run(run, entries, results, cold, *before, playback=seed)
     capture_drag_frame(controller, run, base_export, laws, entries, seen, produced)
     if journal is None:
         _start_byte_check(controller, run, pool, entries, defer_byte_check)
@@ -980,7 +985,7 @@ def selected_by_patch_of(run: _RunInputsV1, entries) -> tuple:
     )
 
 
-def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before, held: tuple | None = None) -> ProductionRunV1:
+def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before, held: tuple | None = None, *, playback=None) -> ProductionRunV1:
     """Счётчики прогона в профиль и итог `ProductionRunV1`.
 
     `held` - `(EntryTallyV1, selected_by_patch)` записей прогона, сложенные заранее (кадр перетаскивания: его записи между шагами те же)."""
@@ -999,6 +1004,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         profile.set_counter(PRODUCTION_REFRESH_INCREMENTAL_RECOMPUTED, len(entries) - rebased)
     return ProductionRunV1(
         results=tuple(results),
+        playback=playback,
         revision=run.revision,
         cold=cold,
         profile=profile.snapshot(),

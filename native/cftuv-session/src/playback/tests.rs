@@ -1,0 +1,91 @@
+use super::*;
+use crate::frame_mesh::FrameBuffers;
+use cftuv_tick::domain::CertificateOrder;
+use rayon::ThreadPoolBuilder;
+
+// Synthetic unit fixtures from quad_row_bundle(2) at density 1, edges 0, 1 and 2.
+// Both sides of patch 0 advance. At width 1 their fronts meet. Patch 1 has only one source.
+const REVISION: &str = "host-source:086a714bd34c4b0974c569cf04c7e82b6c170d8d702de8f962582b2e4e714a4a:playback";
+const WIRES: [&[u8]; 2] = [include_bytes!("fixtures/left.wire"), include_bytes!("fixtures/right.wire")];
+const IDS: [&str; 2] = ["host-v0:patch-domain:1abf831a31458c069cc53673", "host-v0:patch-domain:11313293d830a4fc7dd16998"];
+
+fn button(threads: usize) -> Arc<Frame> {
+    let engine = Arc::new(EngineSession::new(REVISION.to_string(), 1, 1 << 20));
+    let law = Law { limit: 4., pivot: 1e-9, residual: 1e-9, sine: 1e-2, node: 1e-6, split: true, mean: true };
+    let policy = TickPolicy {
+        uv_policy_id: cftuv_tick::domain::UV_DIRECT_STRIP.into(),
+        topology_law: cftuv_tick::domain::SILHOUETTE_TOPOLOGY.into(),
+        lift_law: cftuv_tick::admit::PRODUCT_LIFT_LAW.into(),
+        decal_offset: String::new(),
+        certificate: CertificateOrder::DEFAULT,
+        full_checks: false,
+    };
+    let mut inputs = Vec::new();
+    for i in 0..2 {
+        let handle = engine.open(IDS[i], WIRES[i]).unwrap();
+        let origin = handle.tick("0.25", &policy).unwrap();
+        inputs.push(Seed { patch: i as i64, id: IDS[i].into(), main: Some(IDS[i].into()), retry: None, origin: Arc::new(origin) });
+    }
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(threads).stack_size(8 << 20).build().unwrap());
+    engine.playback(inputs, 0.25, 0.02, law, policy, pool).unwrap()
+}
+
+type History = Vec<(FrameBuffers, String, Vec<(String, Vec<String>)>)>;
+
+fn replay(threads: usize) -> History {
+    let original = button(threads);
+    let stop = AtomicBool::new(false);
+    let mut frame = original.clone();
+    let first = original.model.base.frame_buffers();
+    let mut history = Vec::new();
+    for (i, alpha) in [0.5, 0.999999, 1., 1.000001, 1., 0.999999, 0.5, 1.1, 0.7].into_iter().enumerate() {
+        let preview = frame.preview(alpha, true).unwrap();
+        assert!(preview.positions.iter().chain(&preview.uvs).all(|x| x.is_finite()));
+        let accepted = frame.refresh(i as u64 + 1, alpha, Refresh::default(), &stop).unwrap();
+        let outcomes = accepted.outcomes.iter().map(|o| (o.outcome.clone(), o.diagnostics.clone())).collect();
+        history.push((accepted.model.base.frame_buffers(), accepted.layout_digest.clone(), outcomes));
+        frame = accepted;
+    }
+    assert_ne!(history[1].1, history[3].1);
+    assert_eq!(history[1], history[5]);
+    assert_eq!(history[0], history[6]);
+    let committed = frame.refresh(10, 0.7, Refresh { commit: true, ..Default::default() }, &stop).unwrap();
+    assert!(committed.outcomes.iter().all(|row| row.commit_records.is_some()));
+    assert_eq!(committed.model.base.frame_buffers(), frame.model.base.frame_buffers());
+    let held = committed.model.base.frame_buffers();
+    let _move_again = committed.preview(1.1, false).unwrap();
+    stop.store(true, Ordering::Release);
+    assert!(committed.refresh(11, 1.1, Refresh::default(), &stop).is_err());
+    assert_eq!(held, committed.model.base.frame_buffers());
+    assert_eq!(original.model.base.frame_buffers(), first);
+    let stats = committed.session().stats();
+    assert_eq!(stats["decode_calls"], 2);
+    assert_eq!(stats["repeat_decodes"], 0);
+    committed.session().release();
+    assert!(frame.preview(0.5, false).is_err());
+    history
+}
+
+#[test]
+fn autonomous_move_settle_layout_commit_and_cancel() {
+    assert_eq!(replay(1), replay(12));
+}
+
+#[test]
+fn a_staged_commit_inherits_only_a_compatible_history_and_keeps_the_origin_immutable() {
+    let base = button(2);
+    let stop = AtomicBool::new(false);
+    let prior = base.refresh(1, 0.251, Refresh::default(), &stop).unwrap();
+    let before = prior.model.base.frame_buffers();
+    let (candidate, check) = base.checked_against(&prior).unwrap();
+    assert_eq!(check.alpha, base.model.base.alpha);
+    assert_eq!(check.refusal, "");
+    assert!(check.checked > 0);
+    assert_eq!(base.model.base.frame_buffers(), candidate.model.base.frame_buffers());
+    assert_eq!(candidate.event, 0);
+    assert_eq!(candidate.ticks, 0);
+    assert!(matches!(base.checked_against(&button(1)), Err(name) if name == "PLAYBACK_FOREIGN_COMMIT"));
+    assert!(matches!(prior.checked_against(&base), Err(name) if name == "PLAYBACK_FOREIGN_COMMIT"));
+    drop(candidate);
+    assert_eq!(before, prior.model.base.frame_buffers());
+}

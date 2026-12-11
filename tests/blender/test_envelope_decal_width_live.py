@@ -456,12 +456,20 @@ def _mesh_arrays(name):
     return co, uv
 
 
+def _model_counts(controller):
+    from cftuv import envelope_width_playback
+
+    if controller.width_model is not None:
+        return controller.width_model.modelled_domains, controller.width_model.domain_count
+    return envelope_width_playback.model_counts(controller)
+
+
 def _run_coalesced_frames_and_canonical_widths():
     from unittest.mock import patch
 
     from cftuv import envelope_production_mesh as mesh, envelope_width_live as live
     from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_DIGIT, KIND_MOVE, KIND_POINT, WidthEventV1, canonical_rna_width
-    from cftuv.envelope_width_preview_model import evaluate
+    from cftuv.envelope_width_preview_model import build_model, evaluate
     from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
 
     view = ViewScaleV1((0.0, 0.0), 0.001)
@@ -469,6 +477,7 @@ def _run_coalesced_frames_and_canonical_widths():
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     controller = runtime.controller
     before = _digest()
+    oracle = build_model(controller.width_displayed)
     timers = []
     with patch.object(live.FRAME_TIMERS, "register", side_effect=lambda callback, delay: timers.append(callback)), \
             patch.object(mesh, "write_preview_geometry", wraps=mesh.write_preview_geometry) as writer:
@@ -477,7 +486,7 @@ def _run_coalesced_frames_and_canonical_widths():
                 apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, x)))
             assert len(timers) == 1 and writer.call_count == tick
             width = canonical_rna_width(runtime.session.width)
-            direct = evaluate(controller.width_model, width)
+            direct = evaluate(oracle, width)
             assert timers.pop()() is None and writer.call_count == tick + 1
             assert controller.width_mesh_preview.alpha == controller.width_preview.preview.width == width
             co, uv = _mesh_arrays(DECAL)
@@ -547,15 +556,15 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     entry_seconds = time.perf_counter() - entered
     assert not isinstance(runtime, str), runtime
-    model = controller.width_model
-    assert model is not None, controller.width_model_refusal
-    assert model.modelled_domains >= 1
+    counts = _model_counts(controller)
+    assert counts is not None, controller.width_model_refusal
+    assert counts[0] >= 1
     assert controller.width_live is None or (controller.width_live.counters.requested == 0 and not controller.width_live.busy), "the tool entry orders nothing"
     assert _digest() == before and _datablock_counts() == blocks
     assert _width_property(DECAL) == start
     assert any(line.startswith("Preview model (affine certificate") for line in _status_lines())
     print(
-        f"PREVIEW MODEL {model.modelled_domains}/{model.domain_count} domains, {model.own_bytes} B (+{model.base.nbytes} B base), tool entry {entry_seconds * 1000:.1f} ms"
+        f"PREVIEW MODEL {counts[0]}/{counts[1]} domains, tool entry {entry_seconds * 1000:.1f} ms"
     )
 
     # 2. Перетаскивание: каждый кадр двигает меш; всё остальное на месте.
@@ -623,7 +632,7 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     _pump_all()
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     _pump_all()
-    assert controller.width_model is not None
+    assert _model_counts(controller) is not None
     decal = bpy.data.objects[DECAL]
     decal["cftuv_source_revision"] = str(decal["cftuv_source_revision"]) + "-edited"
     step = runtime.session.handle(WidthEventV1(KIND_MOVE, 0.002, 0.0))
@@ -664,19 +673,13 @@ def _lean_tick(width, *, forced):
 
     from cftuv import envelope_width_live as live_module
 
-    real = live_module.lean_exact_now
+    from contextlib import nullcontext
+    from unittest.mock import patch
+    from cftuv import envelope_width_mesh_preview as mesh
 
-    def relaid(control, run):
-        if forced:
-            run = dataclasses.replace(run, sample=dataclasses.replace(run.sample, layout_digest="forced: another layout"))
-        return real(control, run)
-
-    live_module.lean_exact_now = relaid
-    try:
+    with patch.object(mesh, "same_layout_of", return_value=False) if forced else nullcontext():
         assert live_module.request_drag_tick(bpy.context, _controller(), width)
         _pump_all()
-    finally:
-        live_module.lean_exact_now = real
 
 
 def _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it():
@@ -705,7 +708,7 @@ def _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it()
     controller, runtime = _lean_tool()
     settings = _settings()
     start = float(settings.envelope_debug_alpha)
-    assert controller.width_model is not None, "the tool entry built the model from the certificate of the button's sample"
+    assert _model_counts(controller) is not None, "the tool entry built the model from the certificate of the button's sample"
     assert controller.width_displayed.arrays_digest, "the button's sample carries the arrays digest"
     origin = controller.width_displayed
     blocks, cached = _datablock_counts(), controller.production_result_count
@@ -921,9 +924,9 @@ def _tool_ready(*, undo=False):
     runtime = begin_adjust(bpy.context, (0.0, 0.0), ViewScaleV1(pivot=(0.0, 0.0), metres_per_pixel=1.0))
     assert not isinstance(runtime, str), runtime
     _pump_all()
-    assert controller.width_model is not None and controller.width_mesh_owner is not None, controller.width_model_refusal
+    assert _model_counts(controller) is not None and controller.width_mesh_owner is not None, controller.width_model_refusal
     bpy.context.view_layer.update()
-    assert controller.width_model is not None, "the depsgraph report of our own write must not drop the model"
+    assert _model_counts(controller) is not None, "the depsgraph report of our own write must not drop the model"
     return controller, runtime
 
 
@@ -979,12 +982,12 @@ def _run_the_preview_mesh_belongs_only_to_the_mesh_the_exact_path_wrote():
     for offset in (0.002, 0.004, 0.006):
         _drag_frame(runtime, offset)
         bpy.context.view_layer.update()
-    assert controller.width_model is not None and controller.width_preview_log.dropped == {} and controller.width_preview_log.frames == 3
+    assert _model_counts(controller) is not None and controller.width_preview_log.dropped == {} and controller.width_preview_log.frames == 3
     closing = runtime.session.handle(WidthEventV1(KIND_CANCEL))
     apply_step(bpy.context, runtime, closing)
     assert finish_adjust(bpy.context, runtime, confirmed=False) == "CANCELLED"
     bpy.context.view_layer.update()
-    assert controller.width_model is not None and controller.width_preview_log.dropped == {}
+    assert _model_counts(controller) is not None and controller.width_preview_log.dropped == {}
     assert controller.width_layout_generation >= 1 and controller.width_preview_log.layout_generation == controller.width_layout_generation
 
     # b. Другой датаблок с теми же счётчиками, раскладкой и пользовательскими свойствами (копия): тождество его не признаёт, записи нет.

@@ -1117,7 +1117,12 @@ def _blank_arrays(arrays: MeshArraysV1) -> MeshArraysV1:
 def find_decal_object(source_obj):
     """Объект декали этого источника (по маркеру, как при пересборке) либо `None`; ничего не создаёт."""
 
-    found, _warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
+    # The exact-name match always wins. Only a writer needs the list of duplicate warnings.
+    name = decal_object_name(source_obj.name)
+    item = bpy.data.objects.get(name)
+    if item is not None and _is_cftuv_decal(item) and (item.parent == source_obj or item.get(DECAL_SOURCE_PROPERTY) == source_obj.name):
+        return item
+    found, _warnings = _find_decal(source_obj, name)
     return found
 
 

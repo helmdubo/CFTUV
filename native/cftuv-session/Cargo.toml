@@ -1,0 +1,10 @@
+[package]
+name = "cftuv-session"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cftuv-tick = { path = "../cftuv-tick" }
+rayon.workspace = true

@@ -172,6 +172,7 @@ dependencies = [
  "cftuv-mesh",
  "cftuv-prepared",
  "cftuv-radical",
+ "cftuv-session",
  "cftuv-silhouette",
  "cftuv-skeleton",
  "cftuv-snapshot",
@@ -194,6 +195,14 @@ dependencies = [
  "dashu-base",
  "dashu-int",
  "mimalloc",
+]
+
+[[package]]
+name = "cftuv-session"
+version = "0.1.0"
+dependencies = [
+ "cftuv-tick",
+ "rayon",
 ]
 
 [[package]]

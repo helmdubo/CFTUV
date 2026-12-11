@@ -145,6 +145,7 @@ class _RunInputsV1:
     tick_frame: dict = field(default_factory=dict, kw_only=True)
     #: TICK_ANSWER_STALE_NAMED_V1: номер прогона в метке его хранимых ответов тика (`TickFrameV1`); повтор лотереи (`replace`) - тот же прогон, тот же номер.
     frame_id: int = field(default_factory=lambda: next(_RUN_FRAME_IDS), kw_only=True)
+    resident_frames: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self)
@@ -253,6 +254,9 @@ def _bound_entry(run: _RunInputsV1, patch_id, domain_id, selected, binding=_NO_B
     `binding` — привязка из записи сборки (`envelope_scan_memo`), когда она есть: считать её заново незачем.
     """
 
+    if run.resident_frames:
+        # Read the local preparation alongside its result. A content hit alone has no session handle.
+        return None
     if binding is _NO_BINDING:
         binding = _binding(run, patch_id, domain_id, selected)
     key = None if binding is None else result_caches(run).content_binding(binding)
@@ -340,6 +344,14 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
         key = domain_content_key(export, selected, _band_key(run, patch_id), run.backend, run.skeleton_backend, run.embedding_backend, run.scan_records.setdefault("key_memo", {}), density_backend=run.density_backend)
     except ContentKeyUnsupported:
         return cold
+    if run.resident_frames:
+        local = result_caches(run).content_store.find(key)
+        if local is not None:
+            labels = local.labeling
+            if (labels.revision, labels.patch_id) != (run.revision, patch_id):
+                # A relabelled view cannot move on the previous source's domain or vertex numbering.
+                run.profile.add_counter("PLAYBACK_PREPARE_CURRENT_REVISION", 1)
+                return cold
     binding = _binding(run, patch_id, domain_id, selected)
     if binding is not None:
         result_caches(run).bind_content_key(binding, key)

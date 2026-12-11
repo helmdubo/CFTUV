@@ -272,6 +272,7 @@ class MeshOwnershipV1:
     seen_writes: dict = field(default_factory=dict)
     #: Меш держит геометрию самого образца (точная запись), а не кадр модели на другой ширине: узлы GPU_AFFINE_DRAG_V1 берут позиции и UV меша за базу.
     holds_base: bool = True
+    object_name: str = ""
     corner_scratch: object = None
     start_scratch: object = None
 
@@ -478,6 +479,14 @@ def finish_live_run(run, *, alpha, offset, key, displayed, previous, trust=None,
             check = DeviationV1(sample.alpha, 0.0, 0.0, 0, 0, -1, (), f"PREVIEW_CHECK_FAILED:{type(exc).__name__}")
             events = ()
     # LIVE_TIMING_ON_WORKER_V1: строка времени панели - текст прогона (сводка бэкенда по всем доменам, ~12 мс на `cover008`): её строит поток, главный поток присваивает
+    if not lean and getattr(run, "playback", None) is not None:
+        from .envelope_width_playback import seed_of
+
+        seed, prior = run.playback, seed_of(displayed)
+        if prior is not None and prior.engine is seed.engine and prior.offset == seed.offset and displayed.key == key:
+            native, comparison, events = seed.native.checked_against_v1(prior.native)
+            run = replace(run, playback=replace(seed, native=native))
+            check, events = DeviationV1(*comparison), tuple(events)
     return LiveRunV1(run, arrays, sample, _model_or_refusal(sample, trust), check, trust, events, plan, production_timing_text(run))
 
 
@@ -594,7 +603,7 @@ def ensure_model(controller) -> bool:
     if controller.width_model is not None:
         return True
     displayed = controller.width_displayed
-    if displayed is None or controller.width_model_refusal is not None:
+    if displayed is None or hasattr(displayed, "seed") or controller.width_model_refusal is not None:
         return False
     _build_displayed_model(controller, displayed)
     return controller.width_model is not None
@@ -618,6 +627,9 @@ def drop_model(controller, reason: str) -> None:
 
     from .envelope_width_gpu_drag import REMOVED_ON_MODEL_DROP
 
+    from .envelope_width_playback import end
+
+    end(controller)
     retire_gpu(controller, REMOVED_ON_MODEL_DROP)  # GPU_AFFINE_DRAG_V1: узлы модели, которой больше нет, не двигают меш
     had = controller.width_model is not None or controller.width_displayed is not None
     if had:
@@ -703,6 +715,7 @@ def capture_ownership(controller, decal, sample, *, written=None) -> MeshOwnersh
             generation=generation,
             object_pointer=int(decal.as_pointer()),
             object_uid=int(decal.session_uid),
+            object_name=str(getattr(decal, "name", "")),
             mesh_pointer=int(mesh.as_pointer()),
             mesh_uid=int(mesh.session_uid),
             vertices=len(mesh.vertices),
@@ -820,27 +833,44 @@ def _decal_of(controller):
 
     record = controller.width_build
     source = None if record is None else bpy.data.objects.get(record.source_name)
+    owner = getattr(controller, "width_mesh_owner", None)
+    if source is not None and getattr(owner, "object_name", ""):
+        decal = bpy.data.objects.get(owner.object_name)
+        if decal is not None and decal.as_pointer() == owner.object_pointer and decal.session_uid == owner.object_uid and decal.parent == source:
+            return decal
     return None if source is None else find_decal_object(source)
 
 
-def preview_mesh_now(controller, width: float, owners=None) -> PreviewMeshStateV1 | None:
+def preview_mesh_now(controller, width: float, owners=None, *, playback=None) -> PreviewMeshStateV1 | None:
     """Меш декали на ширине `width` из модели: кадр пишется сразу, на главном потоке. `None` — кадра нет (причина в статусе).
 
     Меш, который модель не вправе писать (подмена, правка, Edit, чужое поколение), снимает модель с именем причины и не получает записи.
     `owners` - номера владельцев граней точного образца, чей кадр к курсору заменяет его собственную запись (LIVE_DRAG_ONE_WRITE_V1: такт ближайшей ширины пишет меш один раз).
     """
 
-    if not ensure_model(controller):
+    if playback is None and not ensure_model(controller):
         return None
     model = controller.width_model
     from .envelope_production_mesh import ProductionWriteError, write_preview_geometry
 
     started = time.perf_counter()
     decal = _decal_of(controller)
-    problem = _mesh_problem(controller, model.base, decal)
+    problem = _mesh_problem(controller, model.base if playback is None else playback.base, decal)
     if problem:
         drop_model(controller, problem)
         return None
+    if playback is not None:
+        from .envelope_width_playback import motion_buffers, note_motion
+
+        try:
+            xyz, uv, summary, lines = motion_buffers(controller, playback, width)
+            write_preview_geometry(decal.data, xyz, uv, owners)
+        except (RuntimeError, ProductionWriteError) as exc:
+            drop_model(controller, getattr(exc, "outcome", str(exc)))
+            return None
+        controller.width_mesh_owner.holds_base = False
+        controller.width_mesh_owner.note_own_write()
+        return note_motion(controller, playback, width, summary, lines, started)
     coherent = coherent_now(controller)  # LIVE_DRAG_COHERENT_V1: за рукой идёт каждый домен (окна модели не держат), `None` - обычный кадр
     frame = _gpu_frame(controller, model, decal, width) if gpu_drag_active(controller) and owners is None else None
     if frame is False:
@@ -1035,8 +1065,11 @@ def _lay_down(decal, sample, *, same_layout: bool, write: bool = True) -> int:
     if same_layout and not write:
         marked = 0
     elif same_layout:
-        frame = base_frame(sample)
-        write_preview_geometry(decal.data, frame.positions, frame.uvs, sample.image.face_owner)
+        if hasattr(sample, "seed"):
+            write_preview_geometry(decal.data, sample.positions.reshape(-1), sample.uvs.reshape(-1), sample.image.face_owner)
+        else:
+            frame = base_frame(sample)
+            write_preview_geometry(decal.data, frame.positions, frame.uvs, sample.image.face_owner)
         marked = 0
     else:
         marked = rebuild_mesh_from_image(decal.data, sample.positions, sample.uvs, sample.image)
@@ -1105,6 +1138,13 @@ def lean_exact_now(controller, live, *, reframe_to: float | None = None) -> str:
     except ProductionWriteError as exc:
         drop_model(controller, exc.outcome)
         return exc.outcome
+    if hasattr(sample, "seed"):
+        owner = capture_ownership(controller, decal, sample, written=sample.image)
+        if owner is None:
+            drop_model(controller, OWNERSHIP_UNKNOWN)
+            return OWNERSHIP_UNKNOWN
+        owner.holds_base = reframe_to is None
+        return ""
     note_exact_display(controller, live)
     owner = capture_ownership(controller, decal, sample, written=sample.image)
     if owner is not None and same_layout and reframe_to is not None:
@@ -1254,6 +1294,12 @@ def status_lines(controller) -> tuple[str, ...]:
             f"Preview model (affine certificate of one exact run, valid inside the certified event interval): {model.modelled_domains}/{model.domain_count} domains "
             f"modelled{split}, {model.own_bytes / 1024:.0f} KB{extra}"
         )
+    elif getattr(controller, "width_playback", None) is not None:
+        from .envelope_width_playback import model_counts
+
+        counts = model_counts(controller)
+        if counts:
+            lines.append(f"Preview model (affine certificate of one exact run, Rust): {counts[0]}/{counts[1]} domains modelled")
     elif controller.width_model_refusal is not None:
         refusal = controller.width_model_refusal
         lines.append(f"Preview model: none ({refusal.outcome}) - the line overlay only")

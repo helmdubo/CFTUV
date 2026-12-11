@@ -1,12 +1,19 @@
 //! Frame assembly from VIEW_BYTES_V1. The full mesh and local group use the same weld law and ordering.
 use std::collections::HashMap;
 
+mod compose;
 mod output;
+mod sample;
 mod weld;
+pub use compose::{compose_sample, Composed};
 pub use output::{FrameBuffers, Layout};
+pub use sample::{assemble_sample, FrameDomain, FrameInput, FrameSample};
 pub use weld::{weld, Law, WeldAnswer, WeldDomain, WELD_LOCATION_PREFIX};
 
 type Decline = String;
+type FaceEdge = (i64, Uv, Uv);
+type WallSplit = (usize, usize, usize, usize, usize, f64);
+type Reports = ((u64, u64), (f64, u64), u64);
 
 pub type Point = [f64; 3];
 
@@ -79,7 +86,7 @@ pub type Uv = [f64; 2];
 /// `cross_domain_seams` over read arrays; `Err` declines.
 pub fn cross_seams(faces: &[Vec<i64>], uvs: &[Uv], face_domain: &[i64]) -> Result<Vec<(i64, i64)>, Decline> {
     // edge -> (sides seen, first side, second side); a side is (domain, uv at the smaller vertex, uv at the larger)
-    let mut edges: HashMap<(i64, i64), (u32, (i64, Uv, Uv), (i64, Uv, Uv))> = HashMap::new();
+    let mut edges: HashMap<(i64, i64), (u32, FaceEdge, FaceEdge)> = HashMap::new();
     let mut cursor = 0usize;
     for (number, face) in faces.iter().enumerate() {
         let size = face.len();
@@ -141,7 +148,7 @@ struct PlacedSplit {
 /// `mesh_glue._split_plan(d_faces, entries)`: `(face, corner) -> split`, and how many were not placed.
 fn split_plan(faces: &[Vec<usize>], entries: &[(usize, usize, usize, usize, usize, f64)]) -> (HashMap<(usize, usize), PlacedSplit>, usize) {
     let edge = |a: usize, b: usize| if a <= b { (a, b) } else { (b, a) };
-    let mut wanted: HashMap<(usize, usize), &(usize, usize, usize, usize, usize, f64)> = HashMap::new();
+    let mut wanted: HashMap<(usize, usize), &WallSplit> = HashMap::new();
     for entry in entries {
         wanted.entry(edge(entry.1, entry.2)).or_insert(entry);
     }
@@ -292,17 +299,17 @@ impl<'a> Reader<'a> {
 
     fn f64s(&mut self, count: usize, what: &str) -> Result<Vec<f64>, Decline> {
         let part = self.take(count.checked_mul(8).ok_or_else(|| format!("the {what} of a view overflow"))?, what)?;
-        Ok(part.chunks_exact(8).map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap())).collect())
+        Ok(part.as_chunks::<8>().0.iter().copied().map(f64::from_le_bytes).collect())
     }
 
     fn i64s(&mut self, count: usize, what: &str) -> Result<Vec<i64>, Decline> {
         let part = self.take(count.checked_mul(8).ok_or_else(|| format!("the {what} of a view overflow"))?, what)?;
-        Ok(part.chunks_exact(8).map(|chunk| i64::from_le_bytes(chunk.try_into().unwrap())).collect())
+        Ok(part.as_chunks::<8>().0.iter().copied().map(i64::from_le_bytes).collect())
     }
 
     fn u32s(&mut self, count: usize, what: &str) -> Result<Vec<u32>, Decline> {
         let part = self.take(count.checked_mul(4).ok_or_else(|| format!("the {what} of a view overflow"))?, what)?;
-        Ok(part.chunks_exact(4).map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap())).collect())
+        Ok(part.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes).collect())
     }
 }
 
@@ -310,7 +317,7 @@ fn finite_points(values: Vec<f64>, what: &str) -> Result<Vec<Point>, Decline> {
     if values.iter().any(|value| !value.is_finite()) {
         return Err(format!("{what} is not finite"));
     }
-    Ok(values.chunks_exact(3).map(|chunk| [chunk[0], chunk[1], chunk[2]]).collect())
+    Ok(values.as_chunks::<3>().0.to_vec())
 }
 
 /// `(starts, flat)` into rows; the starts begin at 0, never go back and end at the flat length (else `decode_view`'s slices would differ).
@@ -354,7 +361,7 @@ pub fn parse_view(data: &[u8]) -> Result<ParsedView<'_>, Decline> {
     if uv_values.iter().any(|value| !value.is_finite()) {
         return Err("a uv is not finite".to_string());
     }
-    let uvs = uv_values.chunks_exact(2).map(|chunk| [chunk[0], chunk[1]]).collect();
+    let uvs = uv_values.as_chunks::<2>().0.to_vec();
     let owners = reader.i64s(faces, "owners")?;
     let face_starts = reader.u32s(faces + 1, "face starts")?;
     let face_corners = reader.u32s(corners, "face corners")?;
@@ -380,7 +387,7 @@ pub fn parse_view(data: &[u8]) -> Result<ParsedView<'_>, Decline> {
     let end = token_bytes.iter().rposition(|byte| *byte != 0).map_or(0, |at| at + 1);
     let token = std::str::from_utf8(&token_bytes[..end]).ok().filter(|text| text.is_ascii() && !text.is_empty()).ok_or("the structure token is not ASCII or is empty (the host would compute it)")?;
     let seams = seam_flat
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|pair| if (pair[0] as usize) < vertices && (pair[1] as usize) < vertices { Ok((pair[0] as usize, pair[1] as usize)) } else { Err("a seam vertex is outside the domain".to_string()) })
         .collect::<Result<Vec<_>, Decline>>()?;
     let chain_rows = rows(&chain_starts, &chain_flat, strings, "chain keys")?;
@@ -416,7 +423,7 @@ pub struct Assembled {
     pub wall_splits: Vec<Vec<(usize, usize, usize, f64)>>,
     pub unplaced: usize,
     /// `(junctions, clip vertices)`, `(worst, off)`, conflicts: only when the reports are asked.
-    pub reports: Option<((u64, u64), (f64, u64), u64)>,
+    pub reports: Option<Reports>,
 }
 
 /// The chains of the parsed views interned as `read_chains` does: the keys numbered in the order they are first met over all domains.
@@ -453,6 +460,10 @@ fn intern_chains(views: &[ParsedView<'_>]) -> Result<Chains, Decline> {
 
 /// The weld input of parsed views as `read_weld_domains` reads the domain objects: the `location:src:` references numbered in the order they are first met.
 pub fn weld_domains(views: &[ParsedView<'_>]) -> Vec<WeldDomain> {
+    weld_inputs(views.iter())
+}
+
+fn weld_inputs<'a, 'v: 'a>(views: impl ExactSizeIterator<Item = &'a ParsedView<'v>>) -> Vec<WeldDomain> {
     let mut ids: HashMap<&str, u32> = HashMap::new();
     let mut domains = Vec::with_capacity(views.len());
     for view in views {
@@ -585,13 +596,13 @@ pub fn rebase(view: &mut ParsedView<'_>, slopes: &[f64], loops: &[f64], from: f6
     if loops.len() != 2 * view.uvs.len() {
         return Err("the loop slopes are not one per loop".to_string());
     }
-    for (point, slope) in view.positions.iter_mut().zip(slopes.chunks_exact(3)) {
+    for (point, slope) in view.positions.iter_mut().zip(slopes.as_chunks::<3>().0) {
         for axis in 0..3 {
-            point[axis] = point[axis] + slope[axis] * dt;
+            point[axis] += slope[axis] * dt;
         }
     }
     let share = dt / alpha;
-    for (uv, slope) in view.uvs.iter_mut().zip(loops.chunks_exact(2)) {
+    for (uv, slope) in view.uvs.iter_mut().zip(loops.as_chunks::<2>().0) {
         for axis in 0..2 {
             uv[axis] = uv[axis] + (slope[axis] - uv[axis]) * share;
         }
@@ -655,3 +666,5 @@ pub fn rebuild(parsed: &[ParsedView<'_>], mappings: &[Vec<i64>], patch_ids: &[i6
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod sample_tests;

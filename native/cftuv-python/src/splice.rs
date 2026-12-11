@@ -14,7 +14,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use cftuv_tick::frame_mesh::{parse_view, rebase, rebuild, weld, weld_domains, ParsedView, Rebuilt};
+use cftuv_session::frame_mesh::{parse_view, rebase, rebuild, weld, weld_domains, ParsedView, Rebuilt};
 use crate::frame_mesh::{frame_of, Entry};
 use crate::mesh_assembly::{bytes_of, declined, exact_float, items, law_of, Decline};
 use crate::tick_frame::check_group;

@@ -3492,3 +3492,22 @@ def test_the_import_time_sympy_rule_sees_what_it_names():
     )
     assert _import_time_sympy(ast.parse(spoiled)) == [1, 2, 3, 5, 9, 10, 11]
     assert _import_time_sympy(ast.parse(honest)) == []
+
+def test_resident_frames_are_computed_without_python_domain_transport():
+    """A Blender frame is a request and immutable buffers. The engine runs without a Python host."""
+    engine = REPO_ROOT / "native" / "cftuv-session"
+    manifest = (engine / "Cargo.toml").read_text(encoding="utf-8")
+    assert "pyo3" not in manifest and "cftuv-python" not in manifest
+    for path in (engine / "src").rglob("*.rs"):
+        source = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8"))
+        assert not re.search(r"\b(pyo3|serde_json|pickle|PyObject)\b|\bPython\s*(::|<)", source), path
+
+    adapter = REPO_ROOT / "cftuv" / "envelope_width_playback.py"
+    tree = ast.parse(adapter.read_text(encoding="utf-8"))
+    forbidden = {"pickle", "json", "DomainSampleV1", "ProductionDomainResultV1", "tick_domain", "build_model", "compose_sample"}
+    names = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
+    names.update(item.attr for item in ast.walk(tree) if isinstance(item, ast.Attribute))
+    assert not names.intersection(forbidden)
+    for item in ast.walk(tree):
+        if isinstance(item, ast.FunctionDef) and item.name in {"advance", "motion_buffers", "_result", "take"}:
+            assert not any(isinstance(child, (ast.For, ast.comprehension)) for child in ast.walk(item)), item.name

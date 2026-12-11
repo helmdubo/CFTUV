@@ -342,6 +342,7 @@ class EnvelopeDebugSessionController:
     def reset_width_mesh_preview(self) -> None:
         """Образцы, модель, журнал доверия, владение мешем и состояние кадра превью меша забыты (ревизия сменилась, сессия сброшена, файл загружен)."""
 
+        self.width_playback = self.width_playback_stats = None
         self.width_displayed = None
         self.width_model = None
         self.width_model_refusal = None

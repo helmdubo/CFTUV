@@ -14,10 +14,10 @@
 
 use std::collections::HashMap;
 
-use cftuv_tick::frame_mesh::{
+use cftuv_session::frame_mesh::{
     assemble, cross_seams, half_edges, off_plane, parse_view, seam_numbers, weld, Assembled, Chains, FrameBuffers, Point, Uv, WeldDomain, WELD_LOCATION_PREFIX,
 };
-pub(crate) use cftuv_tick::frame_mesh::{check_view_header, Law, VIEW_HEADER_BYTES};
+pub(crate) use cftuv_session::frame_mesh::{check_view_header, Law, VIEW_HEADER_BYTES};
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyList, PyTuple};
 

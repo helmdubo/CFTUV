@@ -448,6 +448,9 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 mesh_digest=mesh_revision.digest,
             )
             sample = build_sample(run.results, arrays, sample_key(record, offset), float(settings.envelope_debug_alpha))
+            from .envelope_playback_seed import attach
+
+            attach(sample, run)
             note_button_display(controller, sample)
             # Владение мешем (тождество, размеры, поколение раскладки, её отпечаток) — тут же после записи: превью меша принадлежит только ему.
             capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), sample)
@@ -499,6 +502,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             defer_byte_check=True,
             # CHORD_BUDGET_FROM_OFFSET_V1: смещение меша декали - и бюджет хорды материализации (ключ результата, не подготовки)
             decal_offset=getattr(mesh_settings, "offset", None),
+            prepare_playback=True,
         )
         return bundle, selected, run
 

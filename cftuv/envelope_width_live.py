@@ -218,6 +218,7 @@ class _JobContextV1:
     record: LastProductionBuildV1
     pooled: bool
     pause: _PauseV1 | None = None
+    objects: tuple | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,7 +536,15 @@ def width_event_preview(controller, width: float, offset: float, owners=None):
     pending = getattr(controller, "width_frame_pending", None)
     if pending is not None and pending[0] == width:
         controller.width_frame_pending = None  # LIVE_DRAG_WRITE_COALESCED_V1: кадр ждавшей ширины пишется сейчас - второй записи таймером не будет
-    state = preview_mesh_now(controller, width, owners)
+    from .envelope_width_playback import current
+
+    drag = current(controller)
+    if drag is not None and drag.seed.offset == offset:
+        state = preview_mesh_now(controller, width, owners, playback=drag)
+        if state is not None and not live_drag_mesh_only(controller):
+            return state
+    else:
+        state = preview_mesh_now(controller, width, owners)
     if live_drag_mesh_only(controller):
         log = controller.width_live_drag
         if state is not None:
@@ -791,13 +800,14 @@ def follow_active_object(context) -> bool:
 def _release_missing_source(controller):
     import bpy
 
-    from .envelope_production_mesh import ProductionWriteError, find_decal_object
+    from .envelope_production_mesh import ProductionWriteError
+    from .envelope_width_mesh_preview import _decal_of
 
     record = controller.width_build
     source = bpy.data.objects.get(record.source_name)
     if source is not None and source.as_pointer() == record.source_object_key and source.data.as_pointer() == record.source_data_key:
         try:
-            if find_decal_object(source) is not None:
+            if _decal_of(controller) is not None:
                 return
         except ProductionWriteError:
             pass
@@ -944,10 +954,18 @@ def _begin(controller, request, *, event=None):
     # Образец на экране, прежняя модель, журнал доверия и ключ читает главный поток; поток счёта получает их значениями (образцы, модели и журналы неизменяемы).
     grade = target.grade
     lean = grade in DRAG_GRADES  # WIDTH_REFRESH_LEAN_V1; инкрементальный такт (WIDTH_REFRESH_INCREMENTAL_V1) - тоже lean-прогон
-    ensure_model(controller)  # модель образца на экране есть (миллисекунды numpy): первое обновление после кнопки тоже судит предсказание точным прогоном
+    from . import envelope_width_playback as playback
+
+    drag = playback.current(controller)
+    if lean and drag is not None and drag.base.key == sample_key(record, float(target.offset)):
+        return drag.take(request, _JobContextV1(record, pool is not None, objects=_identities(source, decal, "")[:4]))
+    if drag is None and not isinstance(controller.width_displayed, playback.Display):
+        ensure_model(controller)
     pause = None if event is None else _pause_inputs(controller, record, event, target, source, decal)
     journal = None if pause is None else pause.journal
     displayed, previous = controller.width_displayed, controller.width_model
+    if lean and isinstance(displayed, playback.Display):
+        displayed, previous = None, None
     trust = controller.width_trust
     state = controller.width_incremental  # запись сверки читает главный поток: поток счёта получает её значением
     # LIVE_DRAG_STREAM_V1: срок сверки не делает потоковый такт полным, а партия доменов (половина воркеров) сверяется внутри такта (DRAG_VERIFY_BACKGROUND_V1); `None` - прежнее решение.
@@ -993,6 +1011,7 @@ def _begin(controller, request, *, event=None):
                     density_backend=density_backend,
                     lean=lean,
                     journal=journal,
+                    prepare_playback=not lean,
                     skipped=None if plan is None else plan.served,
                     decal_offset=offset,  # CHORD_BUDGET_FROM_OFFSET_V1: бюджет хорды - от смещения меша цели (ключ образца его уже несёт)
                 )
@@ -1053,6 +1072,15 @@ def _validity(controller, request, job) -> str | None:
         return issue
     if request.payload.grade in DRAG_GRADES and not controller.width_drag_active:
         return LEAN_DRAG_ENDED
+    from . import envelope_width_playback as playback
+
+    if isinstance(job, playback.FrameJob):
+        record = controller.width_build
+        if _source_digest(controller, source) != (record.mesh_digest or record.source_digest):
+            return SOURCE_CHANGED
+        if job.context.objects != _identities(source, decal, "")[:4]:
+            return "WIDTH_TARGET_REPLACED"
+        return playback.valid(controller, request, job)
     return None
 
 
@@ -1109,6 +1137,10 @@ def _apply_lean(controller, request, job, live) -> None:
 
 @gc_paused_function  # точное применение на главном потоке (COMMIT и lean-кадр): GC_PAUSED_DURING_WIDTH_TICK_V1
 def _apply(controller, request, job, live) -> None:
+    from . import envelope_width_playback as playback
+
+    if isinstance(job, playback.FrameJob):
+        return playback.apply(controller, request, job, live)
     if request.payload.grade in DRAG_GRADES:
         return _apply_lean(controller, request, job, live)
     import bpy
@@ -1139,6 +1171,9 @@ def _apply(controller, request, job, live) -> None:
     if getattr(job.context, "pause", None) is not None:
         job.context.pause.journal.publish()
     publish_results(controller, run)
+    from .envelope_playback_seed import attach
+
+    attach(live.sample, run)
     note_exact_display(controller, live)
     # Точная запись только что переписала раскладку: владение (тождество, размеры, поколение, отпечаток раскладки) — тут же, пока меш не тронул никто.
     capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample)

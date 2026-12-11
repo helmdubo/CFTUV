@@ -32,9 +32,12 @@ _cache: dict = {"key": None, "batch": None, "shader": None}
 _failed = False
 
 
-def line_segments(polylines) -> list:
+def line_segments(polylines):
     """Ломаные -> плоский список концов отрезков для `LINES` (чистая раскладка, без `gpu`)."""
 
+    packed = getattr(polylines, "segments", None)
+    if packed is not None:
+        return packed()
     segments = []
     for polyline in polylines:
         for first, second in zip(polyline, polyline[1:]):
@@ -60,7 +63,7 @@ def _batch_for(controller, state):
         _cache.update(
             key=key,
             shader=shader,
-            batch=batch_for_shader(shader, "LINES", {"pos": coords}) if coords else None,
+            batch=batch_for_shader(shader, "LINES", {"pos": coords}) if len(coords) else None,
         )
     return _cache["shader"], _cache["batch"]
 

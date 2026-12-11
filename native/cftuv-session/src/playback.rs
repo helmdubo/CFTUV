@@ -1,0 +1,273 @@
+//! One immutable accepted frame per request. A worker derives another frame from it,
+//! but never changes the published frame or its ledger. Publishing is a pointer swap.
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use rayon::prelude::*;
+use rayon::ThreadPool;
+
+use crate::frame_mesh::{assemble_sample, compose_sample, FrameInput, Law};
+use crate::frame_model::{Deviation, PreviewFrame, PreviewModel, TrustLedger};
+use cftuv_tick::{DomainHandle, DomainTickBuffers, EngineSession, TickPolicy};
+
+mod plan;
+mod retry;
+pub use plan::{Plan, Refresh};
+
+pub struct Seed {
+    pub patch: i64,
+    pub id: String,
+    pub main: Option<String>,
+    pub retry: Option<String>,
+    pub origin: Arc<DomainTickBuffers>,
+}
+
+struct Slot {
+    patch: i64,
+    id: String,
+    main: Option<DomainHandle>,
+    retry: Option<DomainHandle>,
+}
+
+pub struct Playback {
+    engine: Arc<EngineSession>,
+    slots: Vec<Slot>,
+    offset: f64,
+    law: Law,
+    policy: TickPolicy,
+    pool: Arc<ThreadPool>,
+}
+
+pub struct Frame {
+    playback: Arc<Playback>,
+    pub model: PreviewModel,
+    ledger: Arc<TrustLedger>,
+    pub outcomes: Vec<Arc<DomainTickBuffers>>,
+    verified: Vec<f64>,
+    pub event: u64,
+    pub ticks: u64,
+    pub verified_alpha: f64,
+    pub layout_digest: String,
+    pub plan: Plan,
+}
+
+pub trait StartPlayback {
+    fn playback(
+        self: &Arc<Self>,
+        inputs: Vec<Seed>,
+        alpha: f64,
+        offset: f64,
+        law: Law,
+        policy: TickPolicy,
+        pool: Arc<ThreadPool>,
+    ) -> Result<Arc<Frame>, String>;
+}
+
+impl StartPlayback for EngineSession {
+    fn playback(
+        self: &Arc<Self>,
+        inputs: Vec<Seed>,
+        alpha: f64,
+        offset: f64,
+        law: Law,
+        policy: TickPolicy,
+        pool: Arc<ThreadPool>,
+    ) -> Result<Arc<Frame>, String> {
+        self.check()?;
+        if inputs.is_empty() || !offset.is_finite() || policy.full_checks {
+            return Err("INPUT:PLAYBACK_POLICY".into());
+        }
+        if let Some(reason) = policy.unsupported() {
+            return Err(reason.reason());
+        }
+        let mut slots = Vec::with_capacity(inputs.len());
+        let mut origins = Vec::with_capacity(inputs.len());
+        let mut seen = std::collections::HashSet::new();
+        for seed in inputs {
+            if !seen.insert(seed.patch) || (seed.main.is_none() && !retry::fixed(&seed.origin)) {
+                return Err(format!("INPUT:PLAYBACK_UNPREPARED:{}", seed.patch));
+            }
+            let open = |key: String| self.domain(&key);
+            slots.push(Slot {
+                patch: seed.patch,
+                id: seed.id.clone(),
+                main: seed.main.map(open).transpose()?,
+                retry: seed.retry.map(open).transpose()?,
+            });
+            origins.push((seed.patch, seed.id, seed.origin));
+        }
+        // Replay the coverage program before the first pointer event, never on the drawing path.
+        let warm: Vec<_> = pool.install(|| {
+            slots
+                .par_iter()
+                .map(|slot| {
+                    for handle in slot.main.iter().chain(slot.retry.iter()) {
+                        handle.warm().map_err(|e| format!("{}: {e}", slot.patch))?;
+                    }
+                    Ok::<_, String>(())
+                })
+                .collect()
+        });
+        warm.into_iter().collect::<Result<(), _>>()?;
+        let sample = assemble_sample(&origins, alpha, offset, &law)?;
+        let layout_digest = sample.layout.digest(sample.positions.len());
+        let ledger = Arc::new(TrustLedger::default());
+        let model = PreviewModel::for_frame(Arc::new(sample), offset, &ledger, None)?;
+        self.check()?;
+        Ok(Arc::new(Frame {
+            playback: Arc::new(Playback { engine: self.clone(), slots, offset, law, policy, pool }),
+            model,
+            ledger,
+            verified: vec![alpha; origins.len()],
+            outcomes: origins.into_iter().map(|(_, _, o)| o).collect(),
+            event: 0,
+            ticks: 0,
+            verified_alpha: alpha,
+            layout_digest,
+            plan: Plan::default(),
+        }))
+    }
+}
+
+impl Frame {
+    /// A staged COMMIT may be discarded. Only the candidate inherits and advances trust.
+    pub fn checked_against(&self, prior: &Self) -> Result<(Arc<Self>, Deviation), String> {
+        self.session().check()?;
+        if !Arc::ptr_eq(self.session(), prior.session())
+            || self.offset() != prior.offset()
+            || self.playback.policy != prior.playback.policy
+            || self.event != 0
+        {
+            return Err("PLAYBACK_FOREIGN_COMMIT".into());
+        }
+        let check = prior.model.deviation(&self.model.base);
+        let mut ledger = prior.ledger.clone();
+        let trust_events = Arc::make_mut(&mut ledger).advance(&prior.model, &check);
+        let model = PreviewModel::for_frame(self.model.base.clone(), self.offset(), &ledger, Some(&prior.model))?;
+        let plan = Plan::checked(trust_events);
+        let accepted = Self {
+            playback: self.playback.clone(),
+            model,
+            ledger,
+            outcomes: self.outcomes.clone(),
+            verified: self.verified.clone(),
+            event: 0,
+            ticks: 0,
+            verified_alpha: self.verified_alpha,
+            layout_digest: self.layout_digest.clone(),
+            plan,
+        };
+        self.session().check()?;
+        Ok((Arc::new(accepted), check))
+    }
+
+    pub fn session(&self) -> &Arc<EngineSession> {
+        &self.playback.engine
+    }
+
+    pub fn pool(&self) -> &Arc<ThreadPool> {
+        &self.playback.pool
+    }
+
+    pub fn offset(&self) -> f64 {
+        self.playback.offset
+    }
+
+    pub fn preview(&self, alpha: f64, coherent: bool) -> Result<PreviewFrame, String> {
+        self.session().check()?;
+        let answer = self.model.evaluate(alpha, coherent);
+        self.session().check()?;
+        Ok(answer)
+    }
+
+    pub fn named_failures(&self) -> BTreeMap<i64, (&str, &str)> {
+        self.playback
+            .slots
+            .iter()
+            .zip(&self.outcomes)
+            .filter(|(_, o)| o.outcome != "MATERIALIZED")
+            .map(|(s, o)| (s.patch, (o.outcome.as_str(), o.detail.as_str())))
+            .collect()
+    }
+
+    pub fn structure_as_of(&self, alpha: f64) -> (usize, Option<f64>) {
+        let mut count = 0;
+        let mut other = None;
+        for (&width, result) in self.verified.iter().zip(&self.outcomes) {
+            if width != alpha && result.outcome == "MATERIALIZED" {
+                count += 1;
+                if other.is_none_or(|a: f64| (a - alpha).abs() < (width - alpha).abs()) {
+                    other = Some(width);
+                }
+            }
+        }
+        (count, other)
+    }
+
+    pub fn refresh(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool) -> Result<Arc<Self>, String> {
+        let current = || {
+            if event <= self.event || cancelled.load(Ordering::Acquire) {
+                return Err("RUN:PLAYBACK_SUPERSEDED".to_owned());
+            }
+            self.session().check()
+        };
+        current()?;
+        if !alpha.is_finite() || alpha <= 0.0 {
+            return Err("INPUT:WIDTH_NOT_POSITIVE".into());
+        }
+        let playback = &self.playback;
+        let base = &self.model.base;
+        let (mut plan, served) = self.plan(alpha, order);
+        let text = alpha.to_string();
+        let mut policy = playback.policy.clone();
+        policy.full_checks = order.commit;
+        let mut outcomes = self.outcomes.clone();
+        let mut verified = self.verified.clone();
+        let work = playback.slots.iter().enumerate().filter(|(_, s)| s.main.is_some() && !served.contains(&s.patch)).collect::<Vec<_>>();
+        let evaluated: Vec<_> = self.pool().install(|| {
+            work.par_iter()
+                .map(|&(i, slot)| {
+                    current()?;
+                    slot.tick(&text, &policy).map(|answer| (i, (slot.patch, slot.id.clone(), Arc::new(answer))))
+                })
+                .collect()
+        });
+        current()?;
+        let mut fresh: Vec<FrameInput> = Vec::with_capacity(evaluated.len());
+        for entry in evaluated {
+            let (index, row) = entry?;
+            outcomes[index] = row.2.clone();
+            verified[index] = alpha;
+            fresh.push(row);
+        }
+        plan.recomputed = fresh.len();
+        let mut ledger = self.ledger.clone();
+        let (sample, ticks, verified_alpha) = if plan.incremental() {
+            let (positions, uvs, live) = self.model.positions_and_uvs(alpha);
+            let composed = compose_sample(base, &fresh, alpha, playback.offset, &playback.law, positions, uvs, &live, order.stream)?;
+            plan.spliced = composed.spliced.unwrap_or_default();
+            plan.fallback = composed.fallback.unwrap_or_default();
+            plan.group_size = composed.group_size;
+            plan.adopted = composed.adopted;
+            plan.edge = composed.edge;
+            (composed.sample, self.ticks + 1, self.verified_alpha)
+        } else {
+            let sample = assemble_sample(&fresh, alpha, playback.offset, &playback.law)?;
+            let check = self.model.deviation(&sample);
+            plan.trust_events = Arc::make_mut(&mut ledger).advance(&self.model, &check);
+            (sample, 0, alpha)
+        };
+        current()?;
+        let layout_digest =
+            if Arc::ptr_eq(&sample.layout, &base.layout) { self.layout_digest.clone() } else { sample.layout.digest(sample.positions.len()) };
+        let model = PreviewModel::for_frame(Arc::new(sample), playback.offset, &ledger, Some(&self.model))?;
+        let widths: HashMap<_, _> = playback.slots.iter().zip(&verified).map(|(slot, a)| (slot.patch, *a)).collect();
+        plan.unverified = model.base.domains.iter().filter(|d| widths[&d.patch_id] != alpha).count();
+        plan.compare(base, &model.base);
+        current()?;
+        Ok(Arc::new(Self { playback: playback.clone(), model, ledger, outcomes, verified, event, ticks, verified_alpha, layout_digest, plan }))
+    }
+}
+#[cfg(test)]
+mod tests;

@@ -78,10 +78,10 @@ pub fn miter(normals: &[Point], law: &Law) -> (Option<Point>, Option<f64>, &'sta
             *value /= scale;
         }
         let pivot_row = rows[row].clone();
-        for other in 0..size {
-            if other != row && rows[other][column] != 0.0 {
-                let factor = rows[other][column];
-                for (a, b) in rows[other].iter_mut().zip(pivot_row.iter()) {
+        for (other, candidate) in rows.iter_mut().enumerate().take(size) {
+            if other != row && candidate[column] != 0.0 {
+                let factor = candidate[column];
+                for (a, b) in candidate.iter_mut().zip(pivot_row.iter()) {
                     *a -= factor * b;
                 }
             }
