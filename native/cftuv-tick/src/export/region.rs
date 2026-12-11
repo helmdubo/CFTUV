@@ -15,7 +15,7 @@ use cftuv_prepared::{Face, Line, Partition, PreparationRefusalV1, Region};
 use cftuv_skeleton::{
     builder::{level_budget, BuilderOptions},
     error::SkelError,
-    faces::{build_faces, Faces},
+    faces::{partition_faces, FaceError, Faces},
     skeleton::SkeletonOutcome,
     transaction::build_skeleton,
 };
@@ -87,34 +87,14 @@ fn stage_error(budget: &WorkBudget, error: SkelError) -> RegionFailure {
     }
 }
 
-fn face_failure(id: &str, budget: &WorkBudget, error: SkelError) -> RegionFailure {
-    let SkelError::Unsupported(text) = &error else {
-        return stage_error(budget, error);
-    };
-    let Some(reason) = text.strip_prefix("FACE_PARTITION_REFERENCE_REQUIRED: ") else {
-        return stage_error(budget, error);
-    };
-    let outcome = match reason {
-        "FACE_CHAIN_ENDPOINTS"
-        | "FACE_CHAIN_BRANCH"
-        | "CROWDED_NO_ADMISSIBLE_PATH"
-        | "CROWDED_NO_ADMISSIBLE_COMBINATION" => "FACE_CHAIN_DOES_NOT_CLOSE",
-        "CROWDED_STEP_CAP" | "CROWDED_PATH_CAP" | "CROWDED_COMBINATION_CAP" => {
-            "FACE_CHAIN_AMBIGUOUS"
-        }
-        "FACE_CHAIN_AMBIGUOUS"
-        | "FACE_CHAIN_DOES_NOT_CLOSE"
-        | "FACE_HAS_NO_SKELETON_NODE"
-        | "FACE_CONTOUR_IS_NOT_SIMPLE"
-        | "FACE_IS_NOT_POSITIVE"
-        | "FACE_AREA_DOES_NOT_REPRODUCE_POLYGON"
-        | "TWO_EDGES_SHARE_ONE_SPAN" => reason,
-        _ => return stage_error(budget, error),
-    };
-    refused(
-        "FACES_DID_NOT_ASSEMBLE",
-        format!("{id}: FaceOutcome.{outcome}; {reason}"),
-    )
+fn face_failure(id: &str, budget: &WorkBudget, error: FaceError) -> AttemptFailure {
+    match error {
+        FaceError::Stage(why) => AttemptFailure::Terminal(stage_error(budget, why)),
+        FaceError::Refused { outcome, detail } => AttemptFailure::Incomplete(refused(
+            "FACES_DID_NOT_ASSEMBLE",
+            format!("{id}: FaceOutcome.{outcome}; {detail}"),
+        )),
+    }
 }
 
 fn partition(bridge: &RegionBridge, built: Faces) -> (Partition, Vec<String>) {
@@ -191,15 +171,8 @@ pub(super) fn run(
             },
         );
     }
-    let mut faces = build_faces(ctx, &bridge.polygon, &skeleton).map_err(|error| {
-        let why = face_failure(id, ctx.budget, error);
-        match &why {
-            RegionFailure::Refused(reason) if reason.outcome == "FACES_DID_NOT_ASSEMBLE" => {
-                AttemptFailure::Incomplete(why)
-            }
-            _ => AttemptFailure::Terminal(why),
-        }
-    })?;
+    let mut faces = partition_faces(ctx, &bridge.polygon, &skeleton)
+        .map_err(|error| face_failure(id, ctx.budget, error))?;
     bridge.drop_creeping_faces(&mut faces);
     let crowded = faces.crowded.map(|count| count as u64);
     let (partition, names) = partition(bridge, faces);
