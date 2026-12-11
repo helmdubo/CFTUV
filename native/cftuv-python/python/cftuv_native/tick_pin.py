@@ -189,7 +189,7 @@ KERNEL_CLOSURE: dict = {
 #: `{file: digest}` of the host closure, by file (TICK_PIN_CLOSURE_V1).
 HOST_CLOSURE: dict = {
     "envelope_batch_pack.py": "fbbdf01d382db87748d78430fac84f1c54f5a2d83e2606722f0a19113d5d95be",
-    "envelope_commit_result.py": "20ab1aef741a1554ab80900529500c2411c09e000df27f6f50b80dc07a36f3a4",
+    "envelope_commit_result.py": "9f7e6c607300a06405afd7215062a642bfc17acc4b3fce2354594dbffddf796b",
     "envelope_content_store.py": "a2e30591f7b407d0b8dd2573d4c4400f6a1c9016b9954e7d5a48a5dd0a0ba45b",
     "envelope_frame_tally.py": "012530384991fab9fe7ab02bc55751e96470f220e0703f1a73e12712e5d33058",
     "envelope_host_labels.py": "c9a482d59726ed86d7351bf37fc41a4973d7a17df14adf6c0a5eff4c4d374213",

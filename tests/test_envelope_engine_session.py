@@ -79,6 +79,19 @@ def test_previously_standalone_side_opens_from_wire_and_replaces_the_old_handle(
     assert side.handle is not old and current.calls[0][0][1] == b"existing"
 
 
+def test_retiring_an_engine_disconnects_eviction_observers_of_live_preparations(session):
+    run, bind = session
+    held = [tick.DomainTickV1(b"held") for _ in range(16)]
+    for _ in range(100):
+        for side in held:
+            bind(side)
+        old = run.controller.width_engine
+        observers = [binding.finalizer for binding in old._sides.values()]
+        engine.release_engine(run.controller)
+        assert not any(f.alive for f in observers)
+        assert not old._evicted
+
+
 def test_eviction_of_preparations_frees_native_slots_across_repeated_sweeps(session):
     _, bind = session
     kept = tick.DomainTickV1(b"kept")

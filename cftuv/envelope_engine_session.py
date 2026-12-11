@@ -15,6 +15,7 @@ from .envelope_production_result import ProductionCancelled
 class Binding:
     key: str
     handle: object = None
+    finalizer: object = None
 
 
 class ResidentDomains:
@@ -26,7 +27,6 @@ class ResidentDomains:
         self._keys = itertools.count(1)
         self._sides = weakref.WeakKeyDictionary()
         self._evicted = deque()
-        self.submitted = None
         self.released = False
 
     def bind(self, run, batch, threads, token):
@@ -42,7 +42,7 @@ class ResidentDomains:
             if binding is None:
                 binding = Binding(f"{item.domain_id}/{next(self._keys)}")
                 self._sides[side] = binding
-                weakref.finalize(side, self._evicted.append, binding.key)
+                binding.finalizer = weakref.finalize(side, self._evicted.append, binding.key)
             if binding.handle is None:
                 # entry may already be a standalone handle or belong to the retired generation.
                 wire = entry if isinstance(entry, bytes) else side.wire
@@ -69,20 +69,29 @@ class ResidentDomains:
             run.profile.add_counter("ENGINE_SESSION_OPENED", len(missing))
             run.profile.add_counter("ENGINE_SESSION_WIRE_BYTES", sum(len(wire) for _, wire in wires))
 
+    def key_of(self, side):
+        return self._sides[side].key
+
     def release(self):
         self.released = True
         self.native.cancel()
         for side, binding in list(self._sides.items()):
+            binding.finalizer.detach()
             with side.lock:
                 if side.handle is binding.handle:
                     side.handle = None
         self._sides.clear()
+        self._evicted.clear()
         self.native.release()
 
 
 def release_engine(controller):
     engine = getattr(controller, "width_engine", None)
     if engine is not None:
+        if getattr(controller, "width_playback", None) is not None:
+            from .envelope_width_playback import end
+
+            end(controller)
         controller.width_engine = controller.drag_frame = None
         engine.release()
 
@@ -111,7 +120,17 @@ def bind_resident(module, run, batch, threads, token):
 
 
 def publish_results(controller, run):
+    from .envelope_commit_result import result_leases
+
     engine = getattr(controller, "width_engine", None)
-    if engine is not None and engine.submitted is not None and engine.submitted == getattr(run, "frame_id", None):
-        engine.native.publish_results(engine.submitted)
-        engine.submitted = None
+    if engine is None:
+        return
+    if engine.revision != getattr(run, "revision", engine.revision):
+        release_engine(controller)
+        return
+    if getattr(run, "frame_id", None) is None:
+        return
+    results = getattr(run, "results", None)
+    if results is None:  # a single direct dispatch without a production scan
+        results = (result for _, result in run.tick_frame.values())
+    engine.native.publish_results(run.frame_id, result_leases(results))

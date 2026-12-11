@@ -117,9 +117,10 @@ impl EngineSessionV1 {
         self.inner.stats()
     }
 
-    fn publish_results(&self, frame_id: u64) -> PyResult<()> {
+    fn publish_results(&self, frame_id: u64, records: Vec<Bound<'_, crate::commit_store::CommitRecordV1>>) -> PyResult<()> {
         self.check()?;
-        self.inner.results.publish(frame_id);
+        let selected = records.iter().map(|record| Arc::clone(&record.get().rows)).collect();
+        self.inner.results.publish(frame_id, selected);
         self.check()
     }
 

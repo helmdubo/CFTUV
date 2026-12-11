@@ -387,7 +387,7 @@ pub struct Domain<'a> {
 /// What the materialization of a width hands the answer: the batch rows and mesh, the offset normals (`(key, normal)`), the counters of
 /// `_counters(built, budget)` and the lines of the build in their order, the diagnostic ids of the batch, the step facts and the labels.
 pub struct Materialized<'a> {
-    pub rows: &'a BatchRows,
+    pub rows: BatchRows,
     pub mesh: &'a Mesh,
     pub offset_normals: Vec<(String, [f64; 3])>,
     pub counters: Vec<(String, i64)>,
@@ -406,7 +406,8 @@ fn refused(outcome: &str, detail: String) -> DomainTickBuffers {
 /// The answer of a materialized width (`encode_tick_buffers(lean_result(produce_domain(...)))`), or the refusal it turns into (an audit
 /// problem of a sampled domain, an empty batch).
 pub(crate) fn answer(domain: &Domain<'_>, done: Materialized<'_>, commit: Option<crate::commit::Source<'_>>) -> Result<DomainTickBuffers, Decline> {
-    let Materialized { rows, mesh, mut offset_normals, mut counters, mut lines, diagnostic_ids, interval, certificate, step_path, clip_memo } = done;
+    let Materialized { rows: owned_rows, mesh, mut offset_normals, mut counters, mut lines, diagnostic_ids, interval, certificate, step_path, clip_memo } = done;
+    let rows = &owned_rows;
     offset_normals.sort_by(|a, b| a.0.cmp(&b.0));
     let full_checks = commit.is_some();
     let checked = full_checks || checks_sampled(domain.domain_id, domain.alpha);
@@ -473,7 +474,7 @@ pub(crate) fn answer(domain: &Domain<'_>, done: Materialized<'_>, commit: Option
         alpha_interval: interval,
         certificate,
         view: Some(view),
-        commit_records: commit.map(|source| source.encode(rows, &batch.diagnostics, &offset_normals)).transpose()?,
+        commit_records: commit.map(|source| source.prepare(owned_rows, batch.diagnostics, offset_normals)).transpose()?,
     })
 }
 
@@ -563,7 +564,7 @@ mod tests {
 
     fn materialized<'a>(rows: &'a crate::assemble::BatchRows, mesh: &'a crate::assemble::Mesh, normals: Vec<(String, [f64; 3])>) -> Materialized<'a> {
         Materialized {
-            rows,
+            rows: rows.clone(),
             mesh,
             offset_normals: normals,
             counters: vec![("MATERIALIZE_DOMAIN_REGIONS".to_owned(), 1)],
@@ -646,7 +647,7 @@ mod tests {
         let mut built = materialized(&shaped.rows, &mesh, vec![]);
         built.diagnostic_ids = vec!["diagnostic:U_RESTARTS_AT_DOMAIN_BORDER:chain:1".into()];
         let result = answer(&lean, built, commit()).unwrap();
-        assert!(result.commit_records.as_deref().unwrap().starts_with(b"CFCB\x01"));
+        assert!(result.commit_records.unwrap().encode().unwrap().starts_with(b"CFCB\x01"));
         assert_eq!(result.outcome, MATERIALIZED_OUTCOME, "{}", result.detail);
         assert!(result.counters.contains(&("MATERIALIZE_BOUNDARY_EDGES".into(), 3)));
         assert!(result.counters.iter().all(|(name, _)| !name.starts_with("LEAN_")));

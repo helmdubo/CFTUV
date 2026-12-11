@@ -61,19 +61,24 @@ def _portable(data, material):
 
 
 class _ResidentRows:
-    """One lease shared by with_changes copies, replaced on first portable export."""
+    """Copies share the original lease, including after a portable export."""
 
-    __slots__ = ("source", "material")
+    __slots__ = ("source", "material", "packed")
 
     def __init__(self, record, material):
         self.source = record
         self.material = material
+        self.packed = None
 
     def portable(self):
-        source = self.source
-        if type(source) is not bytes:
-            self.source = source = _portable(source.read(), self.material)
-        return source
+        if self.packed is None:
+            self.packed = _portable(self.source.read(), self.material)
+        return self.packed
+
+
+def result_leases(results):
+    """The actual applied set, after cached hits, snap retries and named refusals."""
+    return [heavy.source for result in results if isinstance(heavy := vars(result).get("heavy"), _ResidentRows)]
 
 
 class HeavyBytes:
@@ -84,7 +89,7 @@ class HeavyBytes:
             return None
         heavy = vars(result).get("heavy")
         if isinstance(heavy, _ResidentRows):
-            vars(result)["heavy"] = heavy = heavy.portable()
+            return heavy.portable()
         return heavy
 
     def __set__(self, result, value):
@@ -94,10 +99,9 @@ class HeavyBytes:
 def unpack_heavy(heavy):
     """Local readers can construct the contract without a pickle or compression round trip."""
     if isinstance(heavy, _ResidentRows):
-        source = heavy.source
-        if type(source) is not bytes:
-            return unpack_rows(source.read(), heavy.material)
-        heavy = source
+        if heavy.packed is None:
+            return unpack_rows(heavy.source.read(), heavy.material)
+        heavy = heavy.packed
     return unpack_batch(zlib.decompress(heavy))
 
 

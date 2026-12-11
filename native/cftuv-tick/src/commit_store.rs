@@ -1,26 +1,13 @@
-//! Session-owned full COMMIT rows. Only publication promotes a working frame.
-//! Old readers keep a lease, even when their frame leaves the session.
-
-use std::collections::{HashMap, VecDeque};
+//! Session-owned full COMMIT data. Publication selects the applied set of records,
+//! including cache hits, regardless of the frame that computed each domain.
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-pub const DEFAULT_RESULT_LIMIT: usize = 128 << 20;
+pub use crate::commit::CommitData;
+use crate::Decline;
 
-/// Borrow just the dispatch labels of a complete CFCB v1 record.
-pub fn labels(data: &[u8]) -> Option<[&str; 8]> {
-    let mut rest = data.strip_prefix(b"CFCB\x01")?;
-    let mut labels = [""; 8];
-    for label in &mut labels {
-        let len = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-        let (value, tail) = rest[4..].split_at_checked(len)?;
-        *label = std::str::from_utf8(value).ok()?;
-        rest = tail;
-    }
-    let len = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-    let body = &rest[4..];
-    (len == body.len() && body.starts_with(b"[") && body.ends_with(b"]")).then_some(labels)
-}
+pub const DEFAULT_RESULT_LIMIT: usize = 128 << 20;
 
 fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
@@ -33,62 +20,84 @@ struct Counters {
     archived: AtomicUsize,
     kept: AtomicUsize,
     evicted: AtomicUsize,
+    encodes: AtomicUsize,
+    encoded_bytes: AtomicUsize,
     exports: AtomicUsize,
     copied: AtomicUsize,
     eager: AtomicUsize,
 }
 
+impl Counters {
+    fn encoded(&self, size: usize) {
+        self.encodes.fetch_add(1, Relaxed);
+        self.encoded_bytes.fetch_add(size, Relaxed);
+    }
+
+    fn archive(&self, bytes: &[u8]) -> Payload {
+        let block = lz4_flex::block::compress(bytes);
+        self.archived.fetch_add(block.capacity(), Relaxed);
+        self.evicted.fetch_add(1, Relaxed);
+        Payload::Archive(block, bytes.len())
+    }
+}
+
 enum Payload {
-    Resident(Vec<u8>),
-    Archive(Vec<u8>),
+    Resident(CommitData),
+    Archive(Vec<u8>, usize),
 }
 
 pub struct CommitRows {
     counters: Arc<Counters>,
-    length: usize,
     payload: Mutex<Payload>,
 }
 
 impl CommitRows {
-    fn archive(&self) {
+    fn archive(&self) -> Result<(), Decline> {
         let mut payload = locked(&self.payload);
         if let Payload::Resident(data) = &*payload {
-            let block = lz4_flex::block::compress(data);
-            self.counters.resident.fetch_sub(data.capacity(), Relaxed);
-            self.counters.archived.fetch_add(block.capacity(), Relaxed);
-            self.counters.evicted.fetch_add(1, Relaxed);
-            *payload = Payload::Archive(block);
-        }
-    }
-
-    /// Copy directly to the consumer's buffer while holding a read lease.
-    pub fn copy_into(&self, target: &mut [u8]) -> Result<(), &'static str> {
-        if target.len() != self.length {
-            return Err("NATIVE_COMMIT_ROWS_SIZE_MISMATCH");
-        }
-        match &*locked(&self.payload) {
-            Payload::Resident(data) => target.copy_from_slice(data),
-            Payload::Archive(block) => {
-                if lz4_flex::block::decompress_into(block, target).ok() != Some(self.length) {
-                    return Err("NATIVE_COMMIT_ARCHIVE_INVALID");
-                }
+            let portable = data.encode()?;
+            if !data.already_encoded() {
+                self.counters.encoded(portable.len());
             }
+            self.counters.resident.fetch_sub(data.resident_bytes(), Relaxed);
+            *payload = self.counters.archive(&portable);
         }
-        self.counters.exports.fetch_add(1, Relaxed);
-        self.counters.copied.fetch_add(self.length, Relaxed);
         Ok(())
     }
 
-    pub fn byte_len(&self) -> usize {
-        self.length
+    /// All aliases share one conversion. Return the first export directly and
+    /// keep a compact archive for any subsequent readers.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        let mut payload = locked(&self.payload);
+        let bytes = match &*payload {
+            Payload::Resident(data) => {
+                let bytes = data.encode().map_err(|reason| reason.reason())?;
+                if !data.already_encoded() {
+                    self.counters.encoded(bytes.len());
+                    self.counters.resident.fetch_sub(data.resident_bytes(), Relaxed);
+                    *payload = self.counters.archive(&bytes);
+                }
+                bytes
+            }
+            Payload::Archive(block, length) => {
+                let mut bytes = vec![0; *length];
+                if lz4_flex::block::decompress_into(block, &mut bytes).ok() != Some(*length) {
+                    return Err("NATIVE_COMMIT_ARCHIVE_INVALID".to_owned());
+                }
+                bytes
+            }
+        };
+        self.counters.exports.fetch_add(1, Relaxed);
+        self.counters.copied.fetch_add(bytes.len(), Relaxed);
+        Ok(bytes)
     }
 }
 
 impl Drop for CommitRows {
     fn drop(&mut self) {
         match &*locked(&self.payload) {
-            Payload::Resident(bytes) => self.counters.resident.fetch_sub(bytes.capacity(), Relaxed),
-            Payload::Archive(bytes) => self.counters.archived.fetch_sub(bytes.capacity(), Relaxed),
+            Payload::Resident(data) => self.counters.resident.fetch_sub(data.resident_bytes(), Relaxed),
+            Payload::Archive(bytes, _) => self.counters.archived.fetch_sub(bytes.capacity(), Relaxed),
         };
     }
 }
@@ -99,8 +108,6 @@ struct Frames {
     working: Vec<Weak<CommitRows>>,
     published_id: Option<u64>,
     published: Vec<Arc<CommitRows>>,
-    // A reader may still hold an old frame through the content store. Charge its
-    // raw capacity until that reader goes away or a new frame needs the space.
     retired: VecDeque<Weak<CommitRows>>,
 }
 
@@ -116,6 +123,12 @@ impl Default for CommitStore {
     }
 }
 
+impl Drop for CommitStore {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl CommitStore {
     pub fn new(limit: usize) -> Self {
         Self {
@@ -125,7 +138,7 @@ impl CommitStore {
         }
     }
 
-    pub fn keep(&self, frame_id: u64, data: Vec<u8>) -> Arc<CommitRows> {
+    pub fn keep(&self, frame_id: u64, data: CommitData) -> Result<Arc<CommitRows>, Decline> {
         let mut frames = locked(&self.frames);
         if frames.working_id != Some(frame_id) {
             let old = std::mem::take(&mut frames.working);
@@ -133,74 +146,80 @@ impl CommitStore {
             frames.retired.retain(|record| record.strong_count() != 0);
             frames.working_id = Some(frame_id);
         }
-        let size = data.capacity();
+        let size = data.resident_bytes();
         let available = || self.limit.saturating_sub(self.counters.resident.load(Relaxed));
         if size <= self.limit {
             while size > available() {
                 let Some(old) = frames.retired.pop_front() else { break };
                 if let Some(record) = old.upgrade() {
-                    record.archive();
+                    record.archive()?;
                 }
             }
         }
-        // The preceding publication is protected. An oversized candidate spills
-        // its own rows, never the result that may survive cancellation.
-        let length = data.len();
-        let resident = size <= available();
-        let payload = if resident {
+        // An oversized candidate spills its own rows. The previous publication
+        // remains protected until the host acknowledges the new mesh write.
+        let payload = if size <= available() && !data.already_encoded() {
             let used = self.counters.resident.fetch_add(size, Relaxed) + size;
             self.counters.peak.fetch_max(used, Relaxed);
             self.counters.kept.fetch_add(1, Relaxed);
             Payload::Resident(data)
         } else {
-            let block = lz4_flex::block::compress(&data);
-            self.counters.archived.fetch_add(block.capacity(), Relaxed);
-            self.counters.evicted.fetch_add(1, Relaxed);
-            Payload::Archive(block)
+            let bytes = data.into_bytes()?;
+            self.counters.encoded(bytes.len());
+            self.counters.archive(&bytes)
         };
         let record = Arc::new(CommitRows {
             counters: self.counters.clone(),
-            length,
             payload: Mutex::new(payload),
         });
-        if resident {
-            frames.working.push(Arc::downgrade(&record));
-        }
-        record
+        frames.working.push(Arc::downgrade(&record));
+        Ok(record)
     }
 
-    pub fn publish(&self, frame_id: u64) {
+    pub fn publish(&self, frame_id: u64, mut selected: Vec<Arc<CommitRows>>) {
         let mut frames = locked(&self.frames);
-        if frames.working_id != Some(frame_id) {
+        if frames.published_id.is_some_and(|id| id >= frame_id) {
             return;
         }
-        let previous = std::mem::take(&mut frames.published);
+        // A released session's reader remains readable, but cannot pin this
+        // session or revive its originating revision.
+        let mut ids = HashSet::with_capacity(selected.len());
+        selected.retain(|record| Arc::ptr_eq(&record.counters, &self.counters) && ids.insert(Arc::as_ptr(record) as usize));
+        let previous = std::mem::replace(&mut frames.published, selected);
         frames.retired.extend(previous.iter().map(Arc::downgrade));
-        frames.published = frames.working.drain(..).filter_map(|row| row.upgrade()).collect();
-        frames.published_id = frames.working_id.take();
+        drop(previous);
+        if frames.working_id == Some(frame_id) {
+            let current = std::mem::take(&mut frames.working);
+            frames.retired.extend(current);
+            frames.working_id = None;
+        }
+        let retired = |row: &Weak<CommitRows>| row.strong_count() != 0 && !ids.contains(&(row.as_ptr() as usize));
+        frames.working.retain(retired);
+        frames.retired.retain(retired);
+        frames.published_id = Some(frame_id);
     }
 
     pub fn clear(&self) {
         let mut frames = locked(&self.frames);
         let previous = std::mem::take(&mut *frames);
+        // A reader whose conversion fails still owns the intact checked graph.
+        // Its next read will report the specific encoder failure.
         for row in previous.published {
             if Arc::strong_count(&row) > 1 {
-                row.archive();
+                let _ = row.archive();
             }
         }
-        for row in previous
-            .working
-            .into_iter()
-            .chain(previous.retired)
-            .filter_map(|row| row.upgrade())
-        {
-            row.archive();
+        for row in previous.working.into_iter().chain(previous.retired).filter_map(|row| row.upgrade()) {
+            let _ = row.archive();
         }
     }
 
-    pub fn exported_eagerly(&self, size: usize) {
+    pub fn eager(&self, data: CommitData) -> Result<Vec<u8>, Decline> {
+        let bytes = data.into_bytes()?;
+        self.counters.encoded(bytes.len());
         self.counters.eager.fetch_add(1, Relaxed);
-        self.counters.copied.fetch_add(size, Relaxed);
+        self.counters.copied.fetch_add(bytes.len(), Relaxed);
+        Ok(bytes)
     }
 
     pub fn stats(&self) -> HashMap<&'static str, usize> {
@@ -213,120 +232,127 @@ impl CommitStore {
             ("archive_bytes", counters.archived.load(Relaxed)),
             ("kept", counters.kept.load(Relaxed)),
             ("evicted", counters.evicted.load(Relaxed)),
+            ("encodes", counters.encodes.load(Relaxed)),
+            ("encoded_bytes", counters.encoded_bytes.load(Relaxed)),
             ("exports", counters.exports.load(Relaxed)),
             ("copied_bytes", counters.copied.load(Relaxed)),
             ("eager", counters.eager.load(Relaxed)),
-            ("working", frames.working.iter().filter(|row| row.strong_count() != 0).count()),
+            ("working", frames.working.iter().filter(|r| r.strong_count() != 0).count()),
             ("published", frames.published.len()),
             ("published_frame", frames.published_id.unwrap_or_default() as usize),
         ])
     }
 }
 
-impl Drop for CommitStore {
-    fn drop(&mut self) {
-        self.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commit::Source;
+    use crate::frames::STATION_MODEL_STRIP;
+    use crate::shaped::tests::shaped_triangle;
 
-    fn read(record: &CommitRows) -> Vec<u8> {
-        let mut data = vec![0; record.byte_len()];
-        record.copy_into(&mut data).unwrap();
-        data
+    fn data(width: &str) -> CommitData {
+        let source = Source {
+            identity: ["revision", "request", "domain", width, "uv", "topology", "lift", ""],
+            models: vec![STATION_MODEL_STRIP],
+            cuts: &[],
+        };
+        source.prepare(shaped_triangle().rows, Vec::new(), Vec::new()).unwrap()
     }
 
     #[test]
-    fn dispatch_requires_every_label_and_the_exact_record_extent() {
-        let expected = ["revision", "request", "domain", "0.25", "uv", "topology", "lift", ""];
-        let mut data = b"CFCB\x01".to_vec();
-        for label in expected {
-            data.extend_from_slice(&(label.len() as u32).to_le_bytes());
-            data.extend_from_slice(label.as_bytes());
-        }
-        data.extend_from_slice(b"\x02\0\0\0[]");
-        assert_eq!(labels(&data), Some(expected));
-        for end in 0..data.len() {
-            assert_eq!(labels(&data[..end]), None);
-        }
-        data.push(b']');
-        assert_eq!(labels(&data), None);
-    }
-
-    #[test]
-    fn publication_protects_the_previous_frame_through_cancel_and_snap_retry() {
-        let store = CommitStore::new(2048);
-        let first = store.keep(1, vec![1; 1024]);
-        store.publish(1);
-        let cancelled = store.keep(2, vec![2; 1024]);
+    fn only_pressure_or_reading_an_alias_encodes_an_applied_result() {
+        let size = data("0.1").resident_bytes();
+        let store = CommitStore::new(size * 2);
+        let first = store.keep(1, data("0.1")).unwrap();
+        store.publish(1, vec![first.clone()]);
+        let cancelled = store.keep(2, data("0.2")).unwrap();
         drop(cancelled);
         assert_eq!(store.stats()["working"], 0);
-        let next = store.keep(3, vec![3; 512]);
-        let retry = store.keep(3, vec![4; 512]);
-        let overflow = store.keep(3, vec![5; 512]);
-        store.publish(2);
-        assert_eq!(store.stats()["published_frame"], 1);
-        assert_eq!(store.stats()["resident_bytes"], 2048);
+        let next = store.keep(3, data("0.3")).unwrap();
+        assert_eq!(store.stats()["encodes"], 0);
+        let overflow = store.keep(3, data("0.4")).unwrap();
+        assert_eq!(store.stats()["encodes"], 1);
+        assert_eq!(store.stats()["resident_bytes"], 2 * size);
         assert_eq!(store.stats()["exports"], 0);
         assert!(matches!(*locked(&first.payload), Payload::Resident(_)));
-        assert!(matches!(*locked(&overflow.payload), Payload::Archive(_)));
-        store.publish(3);
+        assert!(matches!(*locked(&overflow.payload), Payload::Archive(_, _)));
+        store.publish(3, vec![next.clone(), overflow.clone()]);
+        store.publish(2, vec![]);
+        assert_eq!(store.stats()["published_frame"], 3);
         assert_eq!(store.stats()["published"], 2);
-        let other = store.keep(4, vec![6; 1024]);
-        assert!(matches!(*locked(&first.payload), Payload::Archive(_)));
-        assert_eq!(store.stats()["peak_bytes"], 2048);
-        assert_eq!(store.stats()["evicted"], 2);
+        let other = store.keep(4, data("0.5")).unwrap();
+        assert!(matches!(*locked(&first.payload), Payload::Archive(_, _)));
+        assert_eq!(store.stats()["peak_bytes"], 2 * size);
+        assert_eq!(store.stats()["encodes"], 2);
+        let alias = Arc::clone(&other);
+        assert_eq!(alias.read().unwrap(), other.read().unwrap());
+        assert_eq!(store.stats()["encodes"], 3);
+        drop(alias);
         store.clear();
         assert_eq!(store.stats()["resident_bytes"], 0);
         assert_eq!(store.stats()["published"], 0);
-        for (record, value) in [(first, 1), (next, 3), (retry, 4), (overflow, 5), (other, 6)] {
-            assert_eq!(read(&record), vec![value; record.byte_len()]);
+        for (row, width) in [(first, "0.1"), (next, "0.3"), (overflow, "0.4"), (other, "0.5")] {
+            assert_eq!(row.read().unwrap(), data(width).encode().unwrap());
         }
+        assert_eq!(store.stats()["encodes"], 4);
         assert_eq!(store.stats()["archive_bytes"], 0);
-        assert_eq!(store.stats()["copied_bytes"], 3584);
     }
 
     #[test]
-    fn charged_capacity_and_live_archives_follow_their_last_readers() {
-        let store = CommitStore::new(64);
-        let mut data = Vec::with_capacity(65);
-        data.push(42);
-        let record = store.keep(1, data);
-        assert_eq!(store.stats()["resident_bytes"], 0);
-        assert!(store.stats()["archive_bytes"] > 0);
-        assert_eq!(record.copy_into(&mut []), Err("NATIVE_COMMIT_ROWS_SIZE_MISMATCH"));
-        let alias = Arc::clone(&record);
-        drop(record);
-        assert_eq!(read(&alias), vec![42]);
-        drop(alias);
-        assert_eq!(store.stats()["archive_bytes"], 0);
-        for id in 2..1002 {
-            let reader = store.keep(id, vec![1; 32]);
-            store.publish(id);
-            drop(reader);
+    fn cached_and_fresh_domains_pin_exactly_the_applied_set() {
+        let size = data("0.1").resident_bytes();
+        let store = CommitStore::new(size * 3);
+        let a = store.keep(1, data("0.1")).unwrap();
+        store.publish(1, vec![a.clone()]);
+        let b = store.keep(2, data("0.2")).unwrap();
+        store.publish(2, vec![b.clone()]);
+        store.publish(3, vec![a.clone()]);
+        let c = store.keep(4, data("0.3")).unwrap();
+        store.publish(4, vec![a.clone(), c.clone(), a.clone()]);
+        assert_eq!(store.stats()["published"], 2);
+        let fresh = store.keep(5, data("0.4")).unwrap();
+        assert!(matches!(*locked(&b.payload), Payload::Archive(_, _)));
+        assert!(matches!(*locked(&a.payload), Payload::Resident(_)));
+        assert!(matches!(*locked(&c.payload), Payload::Resident(_)));
+        assert!(matches!(*locked(&fresh.payload), Payload::Resident(_)));
+        let foreign = CommitStore::default();
+        foreign.publish(6, vec![a.clone()]);
+        assert_eq!(foreign.stats()["published"], 0);
+        store.publish(6, vec![]);
+        assert_eq!(store.stats()["published_frame"], 6);
+        assert_eq!(store.stats()["published"], 0);
+        assert_eq!(store.stats()["encodes"], 1);
+    }
+
+    #[test]
+    fn charged_memory_tracks_the_last_reader_and_does_not_grow_with_publications() {
+        let size = data("0.1").resident_bytes();
+        let store = CommitStore::new(size * 2);
+        for id in 1..=1000 {
+            let row = store.keep(id, data("0.1")).unwrap();
+            store.publish(id, vec![row]);
         }
-        assert_eq!(store.stats()["resident_bytes"], 32);
-        assert!(locked(&store.frames).retired.len() <= 1);
-        assert_eq!(store.stats()["peak_bytes"], 64);
+        assert_eq!(store.stats()["resident_bytes"], size);
+        assert!(locked(&store.frames).retired.is_empty());
+        assert_eq!(store.stats()["peak_bytes"], 2 * size);
+        assert_eq!(store.stats()["encodes"], 0);
     }
 
     #[test]
     fn a_consumer_can_read_while_the_session_is_released() {
         let store = CommitStore::default();
-        let rows = store.keep(7, vec![9; 16384]);
-        store.publish(7);
+        let rows = store.keep(7, data("0.1")).unwrap();
+        store.publish(7, vec![rows.clone()]);
         let other = rows.clone();
         let reader = std::thread::spawn(move || {
+            let expected = data("0.1").encode().unwrap();
             for _ in 0..50 {
-                assert_eq!(read(&other), vec![9; 16384]);
+                assert_eq!(other.read().unwrap(), expected);
             }
         });
         drop(store);
         reader.join().unwrap();
-        assert!(matches!(*locked(&rows.payload), Payload::Archive(_)));
-        assert_eq!(read(&rows), vec![9; 16384]);
+        assert_eq!(rows.read().unwrap(), data("0.1").encode().unwrap());
     }
 }

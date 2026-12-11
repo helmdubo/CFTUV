@@ -10,6 +10,9 @@ use crate::assemble::{union, BatchRows, ChainRecords, Frame};
 use crate::frames::{STATION_MODEL_FAN, STATION_MODEL_STRIP};
 use crate::Decline;
 
+mod data;
+pub use data::CommitData;
+
 pub(crate) struct Source<'a> {
     pub identity: [&'a str; 8],
     pub models: Vec<&'static str>,
@@ -162,6 +165,12 @@ mod tests {
         let diagnostics = ["diagnostic:U_RESTARTS_AT_CLOSED_FLOW_OPENING:flow:closed".into()];
         let normal = ("v:a".into(), [0.0, -0.0, 1.0]);
         let bytes = commit.encode(rows, &diagnostics, std::slice::from_ref(&normal)).unwrap();
+        let mut pending = source(&cuts).prepare(rows.clone(), diagnostics.to_vec(), vec![normal.clone()]).unwrap();
+        assert!(!pending.already_encoded());
+        assert_eq!(pending.encode().unwrap(), bytes);
+        pending.make_portable().unwrap();
+        assert!(pending.already_encoded());
+        assert_eq!(pending.into_bytes().unwrap(), bytes);
         assert_eq!(&bytes[..5], b"CFCB\x01");
         let mut input = &bytes[5..];
         let mut field = || {
@@ -212,12 +221,42 @@ mod tests {
             ("diagnostic:U_RESTARTS_AT_CLOSED_FLOW_OPENING:flow", "missing closed-flow lineage"),
         ] {
             let declined = commit.encode(&shaped.rows, &[id.into()], &[]).unwrap_err();
+            assert_eq!(source(&[]).prepare(shaped.rows.clone(), vec![id.into()], vec![]).unwrap_err(), declined);
             assert!(!declined.sticky());
             assert!(declined.reason().contains(name));
         }
         shaped.rows.vertices[0].xyz = Some([0.0, f64::NAN, 0.0]);
         let declined = commit.encode(&shaped.rows, &[], &[]).unwrap_err();
+        assert_eq!(source(&[]).prepare(shaped.rows, vec![], vec![]).unwrap_err(), declined);
         assert!(!declined.sticky());
         assert!(declined.reason().contains("nonfinite geometry coordinate"));
+    }
+
+    #[test]
+    fn deferred_commit_preflights_every_fallible_projection() {
+        let rows = shaped_triangle().rows;
+        let mut no_uv = rows.clone();
+        no_uv.faces[0].uvs[0] = usize::MAX;
+        let mut no_position = rows.clone();
+        no_position.vertices[0].xyz = None;
+        let mut no_model = rows.clone();
+        no_model.stations[0].last = usize::MAX;
+        let mut no_chains = rows.clone();
+        no_chains.chains = ChainRecords::Given;
+        for (rows, reason) in [
+            (no_uv, "missing UV fact for face corner"),
+            (no_position, "missing vertex position"),
+            (no_model, "missing provenance frame"),
+            (no_chains, "chain records missing"),
+        ] {
+            assert!(source(&[]).prepare(rows, vec![], vec![]).unwrap_err().reason().contains(reason));
+        }
+        let mut unknown = source(&[]);
+        unknown.models.clear();
+        let failure = unknown.prepare(rows.clone(), vec![], vec![]).unwrap_err();
+        assert!(failure.reason().contains("unrepresented station model"));
+        let bad = vec![("normal".to_owned(), [0.0, f64::INFINITY, 0.0])];
+        let failure = source(&[]).prepare(rows, vec![], bad).unwrap_err();
+        assert!(failure.reason().contains("nonfinite geometry coordinate"));
     }
 }

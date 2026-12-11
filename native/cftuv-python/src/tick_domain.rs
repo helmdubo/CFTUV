@@ -193,7 +193,7 @@ impl TickDomain {
         self.tick_with_records(alpha_text, policy).map(|(view, _records)| view)
     }
 
-    pub(crate) fn tick_with_records(&self, alpha_text: &str, policy: &TickPolicy) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+    pub(crate) fn tick_with_records(&self, alpha_text: &str, policy: &TickPolicy) -> Result<(Vec<u8>, Option<cftuv_tick::commit_store::CommitData>), String> {
         self.domain.tick_as(alpha_text, policy, |buffers| {
             let bytes = buffers.to_bytes().map_err(Decline::Internal)?;
             Ok((bytes, buffers.commit_records))

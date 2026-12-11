@@ -93,8 +93,5 @@ def commit_frame(run, ready):
         _declined(run, reason or tick.UNREADABLE)
     _check_cancel(run)
     run.tick_frame.update(accepted)
-    engine = getattr(getattr(run, "controller", None), "width_engine", None)
-    if accepted and engine is not None and os.environ.get("CFTUV_RESIDENT_RESULTS", "1") != "0":
-        engine.submitted = run.frame_id
     tick._count(run.profile, tick.counter_prefix(run) + "TICK_COMMIT_ANSWERED", len(accepted))
     return [item for item in ready if item.domain_id not in accepted]

@@ -103,6 +103,7 @@ def test_only_portable_export_compresses_and_all_copies_share_it(sample):
     assert "batch" not in vars(sent) and "batch" not in vars(result)
     assert type(sent.heavy) is bytes and result.heavy is copy.heavy and result.heavy == sent.heavy
     assert sent == result == reference and handle.calls == 1
+    assert records.result_leases([copy, sent]) == [handle]
 
 
 @pytest.mark.parametrize("wrong", ["frame", "revision", "request", "domain", "width"])
@@ -143,9 +144,12 @@ def test_native_lease_archive_and_eager_control_match_the_same_full_oracle(monke
     assert before["published"] == before["exports"] == 0
     assert before["eager"] == int(not resident)
     assert before["evicted"] == int(resident and not limit)
+    assert before["encodes"] == int(not resident or not limit)
+    assert bool(before["encoded_bytes"]) == bool(before["encodes"])
     assert bool(before["copied_bytes"]) is not resident
     publish_results(run.controller, run)
-    assert native.result_stats()["published"] == int(resident and bool(limit))
+    assert native.result_stats()["published"] == int(resident)
+    assert native.result_stats()["encodes"] == before["encodes"]
     release_engine(run.controller)
     assert native.result_stats()["resident_bytes"] == 0
     assert native.stats()["decode_calls"] == 1
@@ -154,18 +158,16 @@ def test_native_lease_archive_and_eager_control_match_the_same_full_oracle(monke
     portable = pickle.loads(pickle.dumps(result.with_changes(labels=labels)))
     assert portable == oracle and portable.heavy == result.heavy
     assert native.stats()["decode_calls"] == 1
+    assert native.result_stats()["encodes"] == 1
 
 
-def test_publish_after_mesh_write_preserves_the_previous_frame_and_relabels_archived_rows(monkeypatch):
+@pytest.fixture
+def native_scene(monkeypatch):
     import io
-    from threading import Event
 
     from cftuv import envelope_domain_pool as pool
     from cftuv.envelope_debug_session import EnvelopeDebugSessionController
-    from cftuv.envelope_engine_session import publish_results
-    from cftuv.envelope_production_export import ProductionCancelled, PublicationJournal, run_production
-    from content_equivalence import result_projection
-    from content_fixtures import renumbered
+    from cftuv.envelope_production_export import run_production
 
     if getattr(tick._module(), "ENGINE_SESSION_SCHEMA", 0) != 1:
         pytest.skip("requires the EngineSession wheel")
@@ -184,49 +186,112 @@ def test_publish_after_mesh_write_preserves_the_previous_frame_and_relabels_arch
     keys = dict(source_object_key="object", source_data_key="mesh", density=None)
 
     def calculate(bundle, width, **options):
-        return run_production(controller, bundle, {0, 1}, width, workers=0, **keys, **options)
+        return run_production(controller, bundle, {0, 1}, width, workers=0, **(keys | options))
 
     def reference(bundle):
         return run_production(EnvelopeDebugSessionController(), bundle, {0, 1}, 0.45, workers=0, kernel_backend="PYTHON", **keys)
 
     try:
         run_production(controller, source, {0, 1}, 0.25, workers=2, domain_pool=ColdPool(), **keys)
-        warm = calculate(source, 0.4)
-        assert warm.counter("TICK_COMMIT_ANSWERED") == 2
-        publish_results(controller, warm)
-        native = controller.width_engine.native
-        assert native.result_stats()["published_frame"] == warm.frame_id
-        previous = controller.content_store.result_count
-
-        journal, cancel = PublicationJournal(), Event()
-        cancelled = calculate(source, 0.42, journal=journal, cancel=cancel)
-        cancel.set()
-        with pytest.raises(ProductionCancelled):
-            journal.publish()
-        assert native.result_stats()["published_frame"] == warm.frame_id
-        assert controller.content_store.result_count == previous
-
-        journal = PublicationJournal()
-        accepted = calculate(source, 0.45, journal=journal)
-        assert native.result_stats()["published_frame"] == warm.frame_id
-        assert controller.content_store.result_count == previous
-        journal.publish()
-        publish_results(controller, accepted)
-        assert native.result_stats()["published_frame"] == accepted.frame_id
-        assert controller.content_store.result_count == previous + 2
-        assert native.result_stats()["exports"] == native.result_stats()["copied_bytes"] == 0
-
-        changed = renumbered(source, {0: 7, 1: 8})
-        carried = calculate(changed, 0.45)
-        assert carried.counter("PRODUCTION_CONTENT_RELABELED") == 2
-        assert native.result_stats()["resident_bytes"] == 0 and native.result_stats()["exports"] == 2
-        assert native.stats()["decode_calls"] == 2 and native.stats()["repeat_decodes"] == 0
-        originals = reference(source)
-        for moved, original, cold in zip(carried.results, originals.results, reference(changed).results, strict=True):
-            assert moved == content.relabel_result(original, carried.revision, moved.batch.decal_request_id.value, moved.patch_id)
-            assert result_projection(moved) == result_projection(cold)
-        assert accepted.results == originals.results
-        assert all(item.content_digest for run in (warm, cancelled) for item in run.results)
+        yield controller, source, calculate, reference
     finally:
         controller.clear()
         pool.STORE.clear()
+
+
+def test_publish_after_mesh_write_preserves_the_previous_frame_and_relabels_archived_rows(native_scene):
+    from threading import Event
+
+    from cftuv.envelope_engine_session import publish_results
+    from cftuv.envelope_production_export import ProductionCancelled, PublicationJournal
+    from content_equivalence import result_projection
+    from content_fixtures import renumbered
+
+    controller, source, calculate, reference = native_scene
+    warm = calculate(source, 0.4)
+    assert warm.counter("TICK_COMMIT_ANSWERED") == 2
+    publish_results(controller, warm)
+    native = controller.width_engine.native
+    assert native.result_stats()["published_frame"] == warm.frame_id
+    previous = controller.content_store.result_count
+
+    journal, cancel = PublicationJournal(), Event()
+    cancelled = calculate(source, 0.42, journal=journal, cancel=cancel)
+    cancel.set()
+    with pytest.raises(ProductionCancelled):
+        journal.publish()
+    assert native.result_stats()["published_frame"] == warm.frame_id
+    assert controller.content_store.result_count == previous
+
+    journal = PublicationJournal()
+    accepted = calculate(source, 0.45, journal=journal)
+    assert native.result_stats()["published_frame"] == warm.frame_id
+    assert controller.content_store.result_count == previous
+    journal.publish()
+    publish_results(controller, accepted)
+    assert native.result_stats()["published_frame"] == accepted.frame_id
+    assert controller.content_store.result_count == previous + 2
+    assert native.result_stats()["exports"] == native.result_stats()["copied_bytes"] == native.result_stats()["encodes"] == 0
+
+    changed = renumbered(source, {0: 7, 1: 8})
+    carried = calculate(changed, 0.45)
+    assert carried.counter("PRODUCTION_CONTENT_RELABELED") == 2
+    assert native.result_stats()["resident_bytes"] == 0 and native.result_stats()["exports"] == 2
+    assert native.stats()["decode_calls"] == 2 and native.stats()["repeat_decodes"] == 0
+    originals = reference(source)
+    for moved, original, cold in zip(carried.results, originals.results, reference(changed).results, strict=True):
+        assert moved == content.relabel_result(original, carried.revision, moved.batch.decal_request_id.value, moved.patch_id)
+        assert result_projection(moved) == result_projection(cold)
+    assert accepted.results == originals.results
+    assert all(item.content_digest for run in (warm, cancelled) for item in run.results)
+
+
+def test_cache_hits_publish_the_applied_set_even_without_a_new_dispatch(native_scene):
+    from cftuv.envelope_engine_session import publish_results
+
+    controller, source, calculate, _ = native_scene
+    frames = []
+    for width, published in [(0.4, 2), (0.41, 2), (0.4, 2), (0.25, 0)]:
+        run = calculate(source, width)
+        publish_results(controller, run)
+        frames.append(run)
+        stats = controller.width_engine.native.result_stats()
+        assert stats["published_frame"] == run.frame_id and stats["published"] == published
+        assert stats["encodes"] == stats["copied_bytes"] == 0
+    assert records.result_leases(frames[0].results) == records.result_leases(frames[2].results)
+    assert controller.width_engine.native.stats()["commit_ticks"] == 4
+
+
+def test_partial_cache_hit_protects_fresh_and_reused_leases(native_scene):
+    from cftuv.envelope_engine_session import publish_results
+
+    controller, source, calculate, _ = native_scene
+    first = calculate(source, 0.4)
+    publish_results(controller, first)
+    # Evict just one domain at this width, leaving its preparation in place.
+    key = next(key for key, result in controller._production_result_cache.items()
+               if result.patch_id == 0 and records.result_leases([result]))
+    del controller._production_result_cache[key]
+    controller.content_store.clear()
+    mixed = calculate(source, 0.4)
+    assert mixed.counter("TICK_COMMIT_ANSWERED") == mixed.counter("PRODUCTION_RESULT_CACHE_HIT") == 1
+    publish_results(controller, mixed)
+    stats = controller.width_engine.native.result_stats()
+    assert stats["published"] == 2 and stats["published_frame"] == mixed.frame_id
+    assert stats["encodes"] == 0
+
+
+def test_publication_on_another_object_releases_the_old_revision_without_a_dispatch(native_scene):
+    from cftuv.envelope_engine_session import publish_results
+    from content_fixtures import renumbered
+
+    controller, source, calculate, _ = native_scene
+    first = calculate(source, 0.4)
+    publish_results(controller, first)
+    native = controller.width_engine.native
+    moved = calculate(renumbered(source, {0: 7, 1: 8}), 0.4, source_object_key="other", source_data_key="other_mesh")
+    assert moved.counter("PRODUCTION_CONTENT_RELABELED") == 2
+    publish_results(controller, moved)
+    assert native.stats()["resident"] == native.result_stats()["resident_bytes"] == 0
+    assert controller.width_engine is None
+    assert all(item.content_digest for item in first.results)

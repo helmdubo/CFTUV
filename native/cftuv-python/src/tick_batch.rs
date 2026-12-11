@@ -167,7 +167,7 @@ pub(crate) enum Slot<'a> {
 pub(crate) struct Ticked {
     pub(crate) opened: Option<TickDomain>,
     pub(crate) bytes: Option<Vec<u8>>,
-    pub(crate) records: Option<Vec<u8>>,
+    pub(crate) records: Option<cftuv_tick::commit_store::CommitData>,
     /// The bytes kept where they were ticked (`tick_all_kept` with a frame's tag): `bytes` is then `None`.
     pub(crate) answer: Option<TickAnswerV1>,
     pub(crate) reason: String,
@@ -205,11 +205,30 @@ pub(crate) fn tick_all_kept(
     cancel: Option<&TickCancelV1>,
     tag: Option<&Arc<FrameTag>>,
 ) -> Result<Vec<Ticked>, String> {
+    tick_projected(slots, alpha_text, policy, threads, cancel, tag, false)
+}
+
+fn tick_projected(
+    slots: &[Slot],
+    alpha_text: &str,
+    policy: &TickPolicy,
+    threads: usize,
+    cancel: Option<&TickCancelV1>,
+    tag: Option<&Arc<FrameTag>>,
+    defer_records: bool,
+) -> Result<Vec<Ticked>, String> {
     let key = |slot: &Slot| match slot {
         Slot::Handle(handle) => (0u8, handle.domain.group_id()),
         Slot::Wire(wire) => (1u8, wire.as_ptr() as usize),
     };
     let keep = |mut answer: Ticked| {
+        if !defer_records {
+            if let Some(records) = &mut answer.records {
+                if let Err(reason) = records.make_portable() {
+                    return Ticked { reason: reason.reason(), ..Ticked::default() };
+                }
+            }
+        }
         if let Some(tag) = tag {
             if let Some(bytes) = answer.bytes.take() {
                 answer.answer = Some(TickAnswerV1::kept(bytes, Arc::clone(tag)));
@@ -267,7 +286,7 @@ pub fn tick_batch_v1<'py>(
     frame: Option<Bound<'py, TickFrameV1>>,
 ) -> PyResult<Vec<BatchEntryAnswer<'py>>> {
     let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, false);
-    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, None, |entry, _| Ok(entry))
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, None, false, |entry, _| Ok(entry))
 }
 
 /// A production COMMIT validates and audits all materialized domains under the same laws, cancellation and batch scheduling as the drag.
@@ -291,10 +310,11 @@ pub fn tick_commit_batch_v1<'py>(
     let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, true);
     let owner = engine.as_ref().map(|engine| engine.get());
     let id = frame.as_ref().map(|frame| frame.get().id);
-    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, owner, |(opened, answer, reason, kept), records| {
+    let defer_records = resident_results && owner.is_some() && id.is_some();
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, owner, defer_records, |(opened, answer, reason, kept), records| {
         let heavy = match (records, owner, id) {
             (Some(data), Some(owner), Some(id)) => Some(crate::commit_store::bind(py, &owner.inner.results, id, data, resident_results)?),
-            (Some(data), _, _) => Some(PyBytes::new(py, &data).into_any()),
+            (Some(data), _, _) => Some(PyBytes::new(py, &data.into_bytes().map_err(|d| PyValueError::new_err(d.reason()))?).into_any()),
             (None, _, _) => None,
         };
         Ok((opened, answer, reason, kept, heavy))
@@ -305,7 +325,7 @@ type BatchEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, 
 
 type CommitEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String, Option<Bound<'py, PyAny>>);
 
-fn batch_policy(uv_policy_id: &str, topology_law: &str, lift_law: &str, decal_offset: &str, full_checks: bool) -> TickPolicy {
+pub(crate) fn batch_policy(uv_policy_id: &str, topology_law: &str, lift_law: &str, decal_offset: &str, full_checks: bool) -> TickPolicy {
     TickPolicy {
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
@@ -326,7 +346,8 @@ fn dispatch_batch<'py, T>(
     cancel: Option<Bound<'py, TickCancelV1>>,
     frame: Option<Bound<'py, TickFrameV1>>,
     engine: Option<&EngineSessionV1>,
-    project: impl Fn(BatchEntryAnswer<'py>, Option<Vec<u8>>) -> PyResult<T>,
+    defer_records: bool,
+    project: impl Fn(BatchEntryAnswer<'py>, Option<cftuv_tick::commit_store::CommitData>) -> PyResult<T>,
 ) -> PyResult<Vec<T>> {
     let mut slots = Vec::with_capacity(entries.len());
     for entry in &entries {
@@ -361,7 +382,7 @@ fn dispatch_batch<'py, T>(
         };
         Arc::new(FrameTag { id: frame.get().id, laws })
     });
-    let answers = py.detach(|| tick_all_kept(&slots, alpha_text, &policy, threads, flag, tag.as_ref())).map_err(PyValueError::new_err)?;
+    let answers = py.detach(|| tick_projected(&slots, alpha_text, &policy, threads, flag, tag.as_ref(), defer_records)).map_err(PyValueError::new_err)?;
     validate()?;
     if engine.is_some() && flag.is_some_and(TickCancelV1::is_set) {
         return Err(PyRuntimeError::new_err("RUN:CANCELLED"));

@@ -526,7 +526,7 @@ pub(crate) fn finish(
         }
     };
     let done = Materialized {
-        rows: &shaped.rows,
+        rows: shaped.rows,
         mesh,
         offset_normals,
         counters,

@@ -74,7 +74,7 @@ pub struct DomainTickBuffers {
     /// VIEW_BYTES_V1 of the materialized domain; `None` for a refusal.
     pub view: Option<Vec<u8>>,
     /// Full COMMIT only. Transported separately from the stable TICK_BUFFERS_V1 bytes.
-    pub commit_records: Option<Vec<u8>>,
+    pub commit_records: Option<crate::commit::CommitData>,
 }
 
 /// The bytes, and whether a length went past `u32` (the Python encoder refuses it as `TickBuffersUnsupported`).
