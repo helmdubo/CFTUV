@@ -247,15 +247,23 @@ dependencies = [
 name = "cftuv-tick"
 version = "0.1.0"
 dependencies = [
+ "cftuv-angular",
  "cftuv-canon",
  "cftuv-clip",
  "cftuv-core",
+ "cftuv-density",
  "cftuv-domain-topology",
+ "cftuv-frame",
  "cftuv-mesh",
  "cftuv-prepared",
  "cftuv-silhouette",
+ "cftuv-skeleton",
+ "cftuv-snapshot",
  "cftuv-station",
  "cftuv-unfold",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
  "serde",
  "serde_json",
  "sha2",
