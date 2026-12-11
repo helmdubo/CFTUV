@@ -2,6 +2,7 @@
 mod channels;
 pub mod metric;
 mod region;
+pub mod snapshot;
 #[cfg(test)]
 mod tests;
 mod walls;
@@ -37,6 +38,16 @@ pub fn prepare_snapshot(
     report: &mut RetryReport,
 ) -> Result<OpenedWire, metric::MetricFailure> {
     *report = RetryReport::default();
+    let metric = metric::resolve(&input.identity, &input.snapshot, &input.topology.triangles)?;
+    prepare_resolved(input, metric, report)
+}
+
+/// After metric-dependent angular decisions, reuse the same chart without another snap.
+pub fn prepare_resolved(
+    input: SnapshotInput,
+    metric: metric::Metric,
+    report: &mut RetryReport,
+) -> Result<OpenedWire, metric::MetricFailure> {
     let SnapshotInput {
         identity,
         snapshot,
@@ -44,9 +55,11 @@ pub fn prepare_snapshot(
         laws,
         mut topology,
     } = input;
-    let metric = metric::resolve(&identity, &snapshot, &topology.triangles)?;
     topology.base_scale = metric.base_scale;
     topology.metric_id = metric.metric_id;
+    topology.band = metric.band;
+    topology.chart_ends = metric.chart_ends;
+    topology.chart_cycles = metric.chart_cycles;
     let facts = DomainFacts {
         identity,
         snapshot,
@@ -57,10 +70,8 @@ pub fn prepare_snapshot(
         laws,
         surface: None,
         opposed: Vec::new(),
-        shell_counters: Vec::new(),
-        shell_lines: Vec::new(),
     };
-    Ok(prepare_domain(facts, topology, report)?)
+    Ok(prepare_with_lift(facts, topology, report, metric.recipe)?)
 }
 
 /// Diagnostics of the retry that supplied the answer. The work budget includes every attempt.
@@ -136,13 +147,28 @@ pub fn prepare_domain(
     topology: TopologyFacts,
     report: &mut RetryReport,
 ) -> Result<OpenedWire, Decline> {
+    prepare_with_lift(facts, topology, report, None)
+}
+
+fn prepare_with_lift(
+    facts: DomainFacts,
+    topology: TopologyFacts,
+    report: &mut RetryReport,
+    recipe: Option<metric::Recipe>,
+) -> Result<OpenedWire, Decline> {
     *report = RetryReport::default();
     let mut budget = preparation_budget(&facts.identity.patch_domain_id);
     let prepared = compile(facts, topology).and_then(|mut domain| {
         let region = prepare_compiled(&domain, &mut budget, report);
         report.plan_counters = std::mem::take(&mut domain.counters);
+        let region = region?;
+        if let Some(recipe) = recipe {
+            let scale = i64::try_from(domain.retry_inputs().3)
+                .map_err(|_| Decline::Input("SURFACE_SCALE_RANGE".into()))?;
+            domain.facts.surface = Some(recipe.surface(scale));
+        }
         domain
-            .finish(region?, budget)
+            .finish(region, budget)
             .map_err(RegionFailure::Declined)
     });
     match prepared {

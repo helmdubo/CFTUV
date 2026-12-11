@@ -10,7 +10,12 @@ use cftuv_prepared::{Admission, Frame, Grid, Identity, SnapshotFacts};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod exact;
+mod lift;
+mod near;
+mod projection;
 mod source;
+pub(super) use lift::Recipe;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +67,13 @@ pub struct Metric {
     pub chart_cycles: BTreeMap<String, Vec<String>>,
     pub band_is_reach_limited: bool,
     pub band_reach_cap: Option<Rat>,
+    pub(super) recipe: Option<Recipe>,
+}
+
+impl Metric {
+    pub fn surface(&self, scale: i64) -> Option<cftuv_prepared::SurfaceLift> {
+        self.recipe.as_ref().map(|r| r.surface(scale))
+    }
 }
 
 struct Scope {
@@ -208,7 +220,7 @@ fn plane_normal(a: &[Rat; 3], b: &[Rat; 3], sign: i8) -> Result<[f64; 3]> {
 
 fn planar(
     identity: &Identity,
-    scope: Scope,
+    scope: &Scope,
     affine: affine::Affine,
     exponent: u32,
     admission: Admission,
@@ -238,7 +250,8 @@ fn planar(
         lattice_scale: None,
         coordinates: scope
             .ids
-            .into_iter()
+            .iter()
+            .cloned()
             .zip(affine.coordinates)
             .map(|(id, [u, v])| (id, u, v))
             .collect(),
@@ -258,6 +271,7 @@ fn planar(
         chart_cycles: BTreeMap::new(),
         band_is_reach_limited: false,
         band_reach_cap: None,
+        recipe: None,
     })
 }
 
@@ -317,7 +331,7 @@ pub fn resolve_with_law(
 pub fn resolve_policy(
     identity: &Identity,
     snapshot: &SnapshotFacts,
-    _triangles: &[Triangle],
+    triangles: &[Triangle],
     policy: &Policy,
 ) -> Result<Metric> {
     let scope = source_scope(identity, snapshot)?;
@@ -331,7 +345,18 @@ pub fn resolve_policy(
     embed::check(&source, &input.faces, &input.edge_names).map_err(frame_failure)?;
     let normal = affine::plane_normal(&source.snapped, &input.faces).map_err(frame_failure)?;
     if !affine::is_exact_plane(&source.snapped, &normal) {
-        return Err(Decline::Unsupported("NEAR_PLANAR".into()).into());
+        return match near::project(identity, &scope, &source, &normal, triangles) {
+            Err(MetricFailure::Refused { outcome, detail })
+                if matches!(
+                    outcome.as_str(),
+                    "NEAR_PLANAR_WIDTH_DISTORTION_BUDGET_EXCEEDED"
+                        | "NEAR_PLANAR_SOURCE_TRIANGLE_FOLDED"
+                ) || outcome.starts_with("NEAR_PLANAR_PROJECTION_") =>
+            {
+                Err(Decline::Unsupported(format!("DEVELOPABLE_UNFOLD: {outcome}: {detail}")).into())
+            }
+            result => result,
+        };
     }
     let affine = affine::frame(&source.snapped, source.facts.exponent, &input.faces)
         .map_err(frame_failure)?;
@@ -343,7 +368,7 @@ pub fn resolve_policy(
         boundary_overlaps: 0,
         width: None,
     };
-    let mut metric = planar(identity, scope, affine, source.facts.exponent, admission)?;
+    let mut metric = planar(identity, &scope, affine, source.facts.exponent, admission)?;
     metric.grid.snap_notes = source::snap_notes(&source.facts);
     Ok(metric)
 }

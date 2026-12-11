@@ -107,3 +107,80 @@ fn closed_grid_window_refuses_with_its_exact_bounds() {
     snapshot.vertices[2].1 = Some([1234., 1., 0.]);
     assert_eq!(resolve(&id,&snapshot,&[]).err().unwrap(),refused("GRID_WINDOW_CLOSED","шага решётки для этого патча не существует: габарит=1234, нижняя=0.017276, верхняя=0.01"));
 }
+
+fn triangles() -> Vec<Triangle> {
+    vec![
+        (
+            "B".into(),
+            "owner".into(),
+            ["a", "c", "d"].map(String::from),
+        ),
+        (
+            "A".into(),
+            "owner".into(),
+            ["a", "b", "c"].map(String::from),
+        ),
+        (
+            "unused".into(),
+            "other".into(),
+            ["a", "b", "c"].map(String::from),
+        ),
+    ]
+}
+
+#[test]
+fn near_projection_certifies_width_and_lifts_the_original_snapped_source() {
+    let (id, snapshot) = quad(0.125);
+    let m = resolve(&id, &snapshot, &triangles()).unwrap();
+    let width = m.admission.width.as_ref().unwrap();
+    assert_eq!(
+        width.min_cos_squared,
+        Rat::reduced(129.into(), 130u32.into())
+    );
+    assert_eq!(width.worst, Some(("A".into(), "owner".into())));
+    assert_eq!(width.measured, 2);
+    assert_eq!(m.base_scale, 16);
+    let cftuv_prepared::SurfaceLift::Lift(lift) = m.surface(32).unwrap() else {
+        panic!("the surface should lift");
+    };
+    assert_eq!(lift.scale, 32);
+    assert_eq!(lift.triangles.len(), 2);
+    assert_eq!(
+        lift.triangles[0].corners[2][2],
+        Rat::reduced(1.into(), 8u32.into())
+    );
+    assert_eq!(lift.notes.head[1],"min_cos_squared=0.992307692 width_budget=0.02 triangles_measured=2 max_residual_squared=0.00387597 (recorded, not judging; residual_budget=0.0125) ");
+}
+
+#[test]
+fn unmeasurable_surface_cannot_be_silently_skipped() {
+    let (id, snapshot) = quad(0.125);
+    let mut bad = triangles();
+    bad[0].2[0] = "c".into();
+    assert!(
+        matches!(resolve(&id,&snapshot,&bad),Err(MetricFailure::Refused{outcome,..}) if outcome=="NEAR_PLANAR_OWNER_TRIANGLE_DEGENERATE")
+    );
+    assert!(
+        matches!(resolve(&id,&snapshot,&[]),Err(MetricFailure::Refused{outcome,..}) if outcome=="NEAR_PLANAR_OWNER_SURFACE_TRIANGLES_UNAVAILABLE")
+    );
+}
+
+#[test]
+fn signed_gauss_reduction_uses_lexicographic_ties() {
+    let v = |x: [i64; 3]| x.map(IBig::from);
+    assert_eq!(
+        near::reduced_basis(&v([1, 1, -16])),
+        [v([1, -1, 0]), v([8, 8, 1])]
+    );
+    assert_eq!(
+        near::reduced_basis(&v([0, 0, 1])),
+        [v([0, 1, 0]), v([1, 0, 0])]
+    );
+    for normal in [[13, -17, -9], [5, -2, 1], [1, -1, 1], [0, 2, -9]] {
+        let n = v(normal);
+        let [a, b] = near::reduced_basis(&n);
+        let product = exact::cross(&a, &b);
+        assert!(product == n || product == n.map(|x| -x));
+        assert!(exact::dot(&a, &a) <= exact::dot(&b, &b));
+    }
+}
