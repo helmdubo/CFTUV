@@ -1,5 +1,6 @@
 //! Exact preparation of a complete patch from the typed bridge produced by the source compiler.
 mod channels;
+pub mod metric;
 mod region;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,7 @@ use crate::{
 use cftuv_canon::budget::WorkBudget;
 use cftuv_core::rat::Rat;
 use cftuv_domain_topology::{ArrivalFan, ArrivalLaw, RegionBridge};
-use cftuv_prepared::Region;
+use cftuv_prepared::{Identity, Law, Region, SnapshotFacts, StationLaw};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 
@@ -21,6 +22,46 @@ use region::AttemptFailure;
 pub use region::{preparation_budget, prepare_region, RegionFailure, DOMAIN_WORK_CAP};
 
 type Coord = [BigRational; 2];
+
+/// Pre-metric input of one complete request on the owner patch.
+pub struct SnapshotInput {
+    pub identity: Identity,
+    pub snapshot: SnapshotFacts,
+    pub station_law: StationLaw,
+    pub laws: Vec<(String, Law)>,
+    pub topology: TopologyFacts,
+}
+
+pub fn prepare_snapshot(
+    input: SnapshotInput,
+    report: &mut RetryReport,
+) -> Result<OpenedWire, metric::MetricFailure> {
+    *report = RetryReport::default();
+    let SnapshotInput {
+        identity,
+        snapshot,
+        station_law,
+        laws,
+        mut topology,
+    } = input;
+    let metric = metric::resolve(&identity, &snapshot, &topology.triangles)?;
+    topology.base_scale = metric.base_scale;
+    topology.metric_id = metric.metric_id;
+    let facts = DomainFacts {
+        identity,
+        snapshot,
+        frame: metric.frame,
+        admission: metric.admission,
+        grid: metric.grid,
+        station_law,
+        laws,
+        surface: None,
+        opposed: Vec::new(),
+        shell_counters: Vec::new(),
+        shell_lines: Vec::new(),
+    };
+    Ok(prepare_domain(facts, topology, report)?)
+}
 
 /// Diagnostics of the retry that supplied the answer. The work budget includes every attempt.
 #[derive(Debug, Default, PartialEq, Eq)]
