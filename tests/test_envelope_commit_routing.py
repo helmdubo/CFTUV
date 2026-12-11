@@ -27,6 +27,7 @@ def _run():
 def _enable(monkeypatch, run, answer):
     from cftuv import envelope_commit_result
 
+    monkeypatch.setenv("CFTUV_DOMAIN_TOPOLOGY_BACKEND", "NATIVE")
     tick = commit.tick
     module = SimpleNamespace(tick_commit_batch_v1=object())
     monkeypatch.setattr(tick, "tick_route", lambda run: "")

@@ -108,7 +108,10 @@ def test_a_cold_reply_survives_worker_migration_and_loss_with_its_original_blob(
         assert lazy.wire and native.prepared_wire_decode_v1(lazy.wire) is not None
         assert pool.stats.bytes_received < len(pool_module.encode_frame(reply))
     else:
-        assert lazy.wire is None and reply.prepared_wire_outcome == "PREPARED_WIRE_NOT_NATIVE"
+        from cftuv.envelope_prepared_wire import _module
+
+        expected = "PREPARED_WIRE_NATIVE_UNAVAILABLE" if _module() is None else "PREPARED_WIRE_NOT_NATIVE"
+        assert lazy.wire is None and reply.prepared_wire_outcome == expected
 
     same_worker = produce(controller, 0.4, pool)
     assert same_worker.placement == PLACEMENT_WORKER and same_worker == references[0.4]
