@@ -154,3 +154,79 @@ def test_native_lease_archive_and_eager_control_match_the_same_full_oracle(monke
     portable = pickle.loads(pickle.dumps(result.with_changes(labels=labels)))
     assert portable == oracle and portable.heavy == result.heavy
     assert native.stats()["decode_calls"] == 1
+
+
+def test_publish_after_mesh_write_preserves_the_previous_frame_and_relabels_archived_rows(monkeypatch):
+    import io
+    from threading import Event
+
+    from cftuv import envelope_domain_pool as pool
+    from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+    from cftuv.envelope_engine_session import publish_results
+    from cftuv.envelope_production_export import ProductionCancelled, PublicationJournal, run_production
+    from content_equivalence import result_projection
+    from content_fixtures import renumbered
+
+    if getattr(tick._module(), "ENGINE_SESSION_SCHEMA", 0) != 1:
+        pytest.skip("requires the EngineSession wheel")
+    monkeypatch.setenv("CFTUV_ENGINE_SESSION", "1")
+    monkeypatch.setenv("CFTUV_RESIDENT_RESULTS", "1")
+
+    class ColdPool:
+        requested = 2
+
+        def run(self, tasks):
+            replies = {task.task_id: pool.read_frame(io.BytesIO(pool.serve_task(task))) for task in tasks}
+            return pool.DomainPoolRunV1(replies, self.requested)
+
+    source = with_revision(quad_row_bundle(2, lifted_corner=1.0))
+    controller = EnvelopeDebugSessionController()
+    keys = dict(source_object_key="object", source_data_key="mesh", density=None)
+
+    def calculate(bundle, width, **options):
+        return run_production(controller, bundle, {0, 1}, width, workers=0, **keys, **options)
+
+    def reference(bundle):
+        return run_production(EnvelopeDebugSessionController(), bundle, {0, 1}, 0.45, workers=0, kernel_backend="PYTHON", **keys)
+
+    try:
+        run_production(controller, source, {0, 1}, 0.25, workers=2, domain_pool=ColdPool(), **keys)
+        warm = calculate(source, 0.4)
+        assert warm.counter("TICK_COMMIT_ANSWERED") == 2
+        publish_results(controller, warm)
+        native = controller.width_engine.native
+        assert native.result_stats()["published_frame"] == warm.frame_id
+        previous = controller.content_store.result_count
+
+        journal, cancel = PublicationJournal(), Event()
+        cancelled = calculate(source, 0.42, journal=journal, cancel=cancel)
+        cancel.set()
+        with pytest.raises(ProductionCancelled):
+            journal.publish()
+        assert native.result_stats()["published_frame"] == warm.frame_id
+        assert controller.content_store.result_count == previous
+
+        journal = PublicationJournal()
+        accepted = calculate(source, 0.45, journal=journal)
+        assert native.result_stats()["published_frame"] == warm.frame_id
+        assert controller.content_store.result_count == previous
+        journal.publish()
+        publish_results(controller, accepted)
+        assert native.result_stats()["published_frame"] == accepted.frame_id
+        assert controller.content_store.result_count == previous + 2
+        assert native.result_stats()["exports"] == native.result_stats()["copied_bytes"] == 0
+
+        changed = renumbered(source, {0: 7, 1: 8})
+        carried = calculate(changed, 0.45)
+        assert carried.counter("PRODUCTION_CONTENT_RELABELED") == 2
+        assert native.result_stats()["resident_bytes"] == 0 and native.result_stats()["exports"] == 2
+        assert native.stats()["decode_calls"] == 2 and native.stats()["repeat_decodes"] == 0
+        originals = reference(source)
+        for moved, original, cold in zip(carried.results, originals.results, reference(changed).results, strict=True):
+            assert moved == content.relabel_result(original, carried.revision, moved.batch.decal_request_id.value, moved.patch_id)
+            assert result_projection(moved) == result_projection(cold)
+        assert accepted.results == originals.results
+        assert all(item.content_digest for run in (warm, cancelled) for item in run.results)
+    finally:
+        controller.clear()
+        pool.STORE.clear()

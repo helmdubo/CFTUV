@@ -44,7 +44,11 @@ class ResidentDomains:
                 self._sides[side] = binding
                 weakref.finalize(side, self._evicted.append, binding.key)
             if binding.handle is None:
-                missing.append((index, item, side, binding, entry))
+                # entry may already be a standalone handle or belong to the retired generation.
+                wire = entry if isinstance(entry, bytes) else side.wire
+                if wire is None:
+                    raise RuntimeError("ENGINE_SESSION_WIRE_UNAVAILABLE")
+                missing.append((index, item, side, binding, wire))
             else:
                 batch[index] = item, side, binding.handle
         if not missing:

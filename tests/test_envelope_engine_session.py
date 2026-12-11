@@ -21,6 +21,7 @@ class _Slots:
         self.cancelled = False
 
     def open_v1(self, rows, *, threads, cancel):
+        assert all(isinstance(wire, bytes) for _, wire in rows)
         self.calls.append(rows)
         self.keys.update(key for key, _ in rows)
         if cancel:
@@ -68,6 +69,14 @@ def test_cancelled_open_keeps_the_key_and_the_same_side_is_released_on_reset(ses
     assert not first.keys and second.keys
     run.controller.clear()
     assert second.released and side.handle is None and run.controller.width_engine is None
+
+
+def test_previously_standalone_side_opens_from_wire_and_replaces_the_old_handle(session):
+    _, bind = session
+    side = tick.DomainTickV1(b"existing")
+    old = side.handle = object()
+    current = bind(side)
+    assert side.handle is not old and current.calls[0][0][1] == b"existing"
 
 
 def test_eviction_of_preparations_frees_native_slots_across_repeated_sweeps(session):
