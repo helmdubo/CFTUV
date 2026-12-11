@@ -152,26 +152,53 @@ fn partition(bridge: &RegionBridge, built: Faces) -> (Partition, Vec<String>) {
     )
 }
 
+pub(super) enum AttemptFailure {
+    Incomplete(RegionFailure),
+    Terminal(RegionFailure),
+}
+
+impl AttemptFailure {
+    pub(super) fn finish(self) -> RegionFailure {
+        match self {
+            Self::Incomplete(why) | Self::Terminal(why) => why,
+        }
+    }
+}
+
 pub(super) fn run(
     id: &str,
     bridge: &RegionBridge,
     ctx: &mut ExactCtx<'_>,
-) -> Result<Region, RegionFailure> {
+) -> Result<Region, AttemptFailure> {
     let options = BuilderOptions {
         budgeted: true,
         ..BuilderOptions::default()
     };
     let limit = level_budget(&bridge.polygon);
     let skeleton = build_skeleton(ctx, bridge.polygon.clone(), options, limit)
-        .map_err(|error| stage_error(ctx.budget, error))?;
+        .map_err(|error| AttemptFailure::Terminal(stage_error(ctx.budget, error)))?;
     if skeleton.outcome != SkeletonOutcome::Exact {
-        return Err(refused(
+        let why = refused(
             "SKELETON_DID_NOT_CLOSE",
             format!("{id}: SkeletonOutcome.{}", skeleton.outcome.value()),
-        ));
+        );
+        return Err(
+            if skeleton.outcome == SkeletonOutcome::LevelBudgetExhausted {
+                AttemptFailure::Terminal(why)
+            } else {
+                AttemptFailure::Incomplete(why)
+            },
+        );
     }
-    let mut faces = build_faces(ctx, &bridge.polygon, &skeleton)
-        .map_err(|error| face_failure(id, ctx.budget, error))?;
+    let mut faces = build_faces(ctx, &bridge.polygon, &skeleton).map_err(|error| {
+        let why = face_failure(id, ctx.budget, error);
+        match &why {
+            RegionFailure::Refused(reason) if reason.outcome == "FACES_DID_NOT_ASSEMBLE" => {
+                AttemptFailure::Incomplete(why)
+            }
+            _ => AttemptFailure::Terminal(why),
+        }
+    })?;
     bridge.drop_creeping_faces(&mut faces);
     let crowded = faces.crowded.map(|count| count as u64);
     let (partition, names) = partition(bridge, faces);
@@ -205,5 +232,5 @@ pub fn prepare_region(
     bridge: &RegionBridge,
     budget: &mut WorkBudget,
 ) -> Result<Region, RegionFailure> {
-    run(id, bridge, &mut Exact::default().ctx(budget))
+    run(id, bridge, &mut Exact::default().ctx(budget)).map_err(AttemptFailure::finish)
 }

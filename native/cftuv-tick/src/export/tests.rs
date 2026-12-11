@@ -4,6 +4,53 @@ use cftuv_domain_topology::{ArrivalLaw, RegionBridge};
 use num_rational::BigRational as Q;
 use num_traits::One;
 
+fn identity() -> [Rat; 4] {
+    [Rat::one(), Rat::zero(), Rat::zero(), Rat::one()]
+}
+
+#[test]
+fn t_cut_is_only_inserted_after_stationary_failure_and_costs_are_added() {
+    let contours = [contour(&[(0, 0), (2, 0), (4, 0), (4, 3), (0, 3)])];
+    let laws = sources(&contours[0], &[0]);
+    let bridge = RegionBridge::build(&contours, 128.into(), &laws, &[]).unwrap();
+    let mut budget = preparation_budget("domain-A");
+    let mut report = RetryReport::default();
+    let input = RegionInput {
+        id: "r",
+        bridge: &bridge,
+        contours: &contours,
+        laws: &laws,
+        fans: &[],
+        scale: &128.into(),
+        inverse_gram: &identity(),
+    };
+    let region = input.prepare(&mut budget, &mut report).unwrap();
+    assert_eq!(report.creeping_walls, 5);
+    assert_eq!(report.notches, 1);
+    assert_eq!(report.counters().count(), 2);
+    assert_eq!(region.wall_edge_count, 4);
+    assert_eq!(region.wall_spans.len(), 5);
+    assert!(region.wall_spans.contains(&vec![256, 0, 256, -1]));
+    assert_eq!(region.face_spec_ids.unwrap(), ["S0"]);
+    assert_eq!(
+        region.partition.unwrap().polygon_doubled_area,
+        393472.into()
+    );
+    assert_eq!(budget.articles(), [174, 1, 12, 0, 6, 33]);
+    assert_eq!(budget.superlevel, "5");
+    let mut limited = preparation_budget("domain-A");
+    limited.cap = Some(8);
+    let RegionFailure::Refused(failure) = input.prepare(&mut limited, &mut report).unwrap_err()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        failure.outcome,
+        "EXACT_CANONICALIZATION_WORK_BUDGET_EXHAUSTED"
+    );
+    assert!(limited.spent() > 8);
+}
+
 type Loop = Vec<[Q; 2]>;
 
 fn contour(points: &[(i64, i64)]) -> Loop {

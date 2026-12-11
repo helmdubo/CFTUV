@@ -2,5 +2,140 @@
 mod region;
 #[cfg(test)]
 mod tests;
+mod walls;
 
+use crate::{
+    planar::Exact,
+    prepare::{compile, CompiledDomain, DomainFacts, TopologyFacts},
+    Decline, OpenedWire,
+};
+use cftuv_canon::budget::WorkBudget;
+use cftuv_core::rat::Rat;
+use cftuv_domain_topology::{ArrivalFan, ArrivalLaw, RegionBridge};
+use cftuv_prepared::Region;
+use num_bigint::BigInt;
+use num_rational::BigRational;
+
+use region::AttemptFailure;
 pub use region::{preparation_budget, prepare_region, RegionFailure, DOMAIN_WORK_CAP};
+
+type Coord = [BigRational; 2];
+
+/// Diagnostics of the retry that supplied the answer. The work budget includes every attempt.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RetryReport {
+    pub plan_counters: Vec<(String, i64)>,
+    pub creeping_walls: u64,
+    pub notches: u64,
+    pub refused_notches: u64,
+    pub max_error_microdeg: u64,
+    pub channels: u64,
+    pub refused_channels: u64,
+    pub min_distance_micro: u64,
+}
+
+impl RetryReport {
+    pub fn counters(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("CONVEYOR_WALL_CREEP_V1_WALLS", self.creeping_walls),
+            ("CONVEYOR_WALL_CREEP_V1_T_NOTCHES", self.notches),
+            (
+                "CONVEYOR_WALL_CREEP_V1_T_NOTCHES_REFUSED",
+                self.refused_notches,
+            ),
+            (
+                "CONVEYOR_WALL_CREEP_V1_T_NOTCH_MAX_ERROR_MICRODEG",
+                self.max_error_microdeg,
+            ),
+            ("CONVEYOR_HOLE_CHANNEL_V1_CHANNELS", self.channels),
+            ("CONVEYOR_HOLE_CHANNEL_V1_REFUSED", self.refused_channels),
+            (
+                "CONVEYOR_HOLE_CHANNEL_V1_MIN_DISTANCE_MICRO",
+                self.min_distance_micro,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, v)| *v != 0)
+    }
+}
+
+/// Unsnapped input of the same domain, retained so that only a failed propagation changes its walls.
+pub struct RegionInput<'a> {
+    pub id: &'a str,
+    pub bridge: &'a RegionBridge,
+    pub contours: &'a [Vec<Coord>],
+    pub laws: &'a [ArrivalLaw],
+    pub fans: &'a [ArrivalFan],
+    pub scale: &'a BigInt,
+    pub inverse_gram: &'a [Rat; 4],
+}
+
+pub fn prepare_compiled(
+    domain: &CompiledDomain,
+    budget: &mut WorkBudget,
+    report: &mut RetryReport,
+) -> Result<Region, RegionFailure> {
+    let (contours, laws, fans, scale) = domain.retry_inputs();
+    RegionInput {
+        id: &domain.region_id,
+        bridge: &domain.bridge,
+        contours,
+        laws,
+        fans,
+        scale,
+        inverse_gram: &domain.facts.frame.inverse_gram,
+    }
+    .prepare(budget, report)
+}
+
+/// One native invocation per request and domain. No intermediate wire or host-owned geometry.
+pub fn prepare_domain(
+    facts: DomainFacts,
+    topology: TopologyFacts,
+    report: &mut RetryReport,
+) -> Result<OpenedWire, Decline> {
+    *report = RetryReport::default();
+    let mut budget = preparation_budget(&facts.identity.patch_domain_id);
+    let prepared = compile(facts, topology).and_then(|mut domain| {
+        let region = prepare_compiled(&domain, &mut budget, report);
+        report.plan_counters = std::mem::take(&mut domain.counters);
+        domain
+            .finish(region?, budget)
+            .map_err(RegionFailure::Declined)
+    });
+    match prepared {
+        Ok(answer) => Ok(answer),
+        Err(RegionFailure::Refused(refusal)) => Ok(OpenedWire::Refused(refusal)),
+        Err(RegionFailure::Declined(error)) => Err(error),
+    }
+}
+
+impl RegionInput<'_> {
+    pub fn prepare(
+        &self,
+        budget: &mut WorkBudget,
+        report: &mut RetryReport,
+    ) -> Result<Region, RegionFailure> {
+        *report = RetryReport::default();
+        let mut state = Exact::default();
+        let mut ctx = state.ctx(budget);
+        match region::run(self.id, self.bridge, &mut ctx) {
+            Err(AttemptFailure::Incomplete(_)) if !self.bridge.walls().is_empty() => {}
+            first => return first.map_err(AttemptFailure::finish),
+        }
+        let moving = walls::creep(
+            self.bridge,
+            self.contours,
+            self.laws,
+            self.inverse_gram,
+            report,
+        )?;
+        let mut region = region::run(self.id, &moving, &mut ctx).map_err(AttemptFailure::finish)?;
+        // The number of unmatched edges precedes the insertion of notches.
+        region.wall_edge_count = self.bridge.walls().len() as u64;
+        if let Some(diag) = self.bridge.diagnostics() {
+            region.ambiguous_owner_spans = diag.ambiguous.iter().cloned().collect();
+        }
+        Ok(region)
+    }
+}
