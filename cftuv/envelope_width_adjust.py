@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass
 
 KIND_MOVE = "MOVE"
@@ -49,6 +50,15 @@ WIDTH_CLAMPED_AT_FLOOR = "WIDTH_CLAMPED_AT_FLOOR"
 WIDTH_NOT_POSITIVE = "WIDTH_NOT_POSITIVE"
 
 HINT = "Ctrl snap, Shift fine, type a number, Enter/LMB confirm, Esc/RMB cancel"
+
+_RNA_WIDTH_MAX = float.fromhex("0x1.fffffep127")  # FloatProperty hard_max (FLT_MAX)
+
+
+def canonical_rna_width(value: float) -> float:
+    """The value stored by envelope_debug_alpha (a nonnegative Blender FloatProperty)."""
+
+    bounded = min(max(value, 0.0), _RNA_WIDTH_MAX)
+    return struct.unpack("<f", struct.pack("<f", bounded))[0]
 
 
 def width_refusal(width) -> str:
@@ -193,7 +203,9 @@ class WidthAdjustSessionV1:
         self._raw = self._clamp(self._raw + gain)
         width = self._raw
         if event.ctrl and self.step > 0.0:
-            width = self._clamp(round(width / self.step) * self.step)
+            steps = width / self.step
+            if math.isfinite(steps):  # For a larger quotient the step is below binary64 resolution.
+                width = self._clamp(round(steps) * self.step)
         self._width = width
 
     def _type(self, char: str) -> None:
@@ -239,5 +251,6 @@ __all__ = (
     "WidthStepV1",
     "WIDTH_CLAMPED_AT_FLOOR",
     "WIDTH_NOT_POSITIVE",
+    "canonical_rna_width",
     "width_refusal",
 )

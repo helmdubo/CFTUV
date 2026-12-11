@@ -179,6 +179,34 @@ class Harness:
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("commit_in_flight", [False, True])
+def test_finish_drag_retires_its_tick_and_keeps_an_external_commit(commit_in_flight):
+    from cftuv import envelope_width_mesh_preview as preview
+    from cftuv.envelope_production_result import REFRESH_COMMIT, REFRESH_LEAN
+
+    h = Harness()
+    commit = types.SimpleNamespace(grade=REFRESH_COMMIT)
+    lean = types.SimpleNamespace(grade=REFRESH_LEAN)
+    controller = types.SimpleNamespace(width_live=h.scheduler)
+    if commit_in_flight:
+        h.scheduler.request(0.3, commit)
+        h.at(0.2).step()
+        h.scheduler.request(0.4, lean, stream=True)
+    else:
+        h.scheduler.request(0.4, lean)
+        h.at(0.2).step()
+        h.scheduler.request(0.3, commit)
+    preview.finish_drag(controller, restore=False)
+    assert h.jobs[0].cancelled is (not commit_in_flight)
+    h.jobs[0].finished = True
+    h.at(1).step()
+    if not commit_in_flight:
+        assert h.begun[-1].payload is commit
+        h.jobs[-1].finished = True
+        h.step()
+    assert h.applied == [(0.3, ("scene", 0.3))] and not h.scheduler.busy
+
+
 def test_a_change_only_records_the_order_and_arms_the_timer_once():
     h = Harness()
 

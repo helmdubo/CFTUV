@@ -91,6 +91,8 @@ from .envelope_width_preview_model import (
     served_mask,
 )
 
+#: Точные такты перетаскивания, включая пересчитанный целиком инкрементальный такт.
+DRAG_GRADES = (REFRESH_LEAN, REFRESH_INCREMENTAL)
 MODEL_DROPPED = "PREVIEW_MODEL_DROPPED"
 MODEL_BUILD_FAILED = "PREVIEW_MODEL_BUILD_FAILED"
 DECAL_GONE = "PREVIEW_DECAL_GONE"
@@ -1009,9 +1011,7 @@ def finish_drag(controller, *, restore: bool) -> bool:
     controller.width_gpu_drag = False
     scheduler = getattr(controller, "width_live", None)
     if scheduler is not None and hasattr(scheduler, "retire_stream"):
-        # LIVE_DRAG_STREAM_V1: такт перетаскивания, что ещё в пути, больше не нужен ни отмене, ни подтверждению - снят с именем, иначе он лёг бы в СЛЕДУЮЩЕЕ перетаскивание (оно снова
-        # включает `width_drag_active`) на ширине прежнего.
-        scheduler.retire_stream(LEAN_DRAG_ENDED_BY_FINISH)
+        scheduler.retire_stream(LEAN_DRAG_ENDED_BY_FINISH, matches=lambda req: req.payload.grade in DRAG_GRADES)
     try:
         return restore_base_mesh(controller) if restore else False
     finally:

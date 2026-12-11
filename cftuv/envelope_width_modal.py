@@ -279,6 +279,11 @@ def _before_load(*_args) -> None:
 def _before_history(*_args) -> None:
     """Undo/Redo: шаг истории не видит узлов перетаскивания (до его применения они сняты)."""
 
+    # Отложенная сверка после Undo/Redo может сработать позже таймера кадра.
+    manager = getattr(bpy.context, "window_manager", None)
+    controller = getattr(manager, "_cftuv_envelope_debug_session", None)
+    if controller is not None:
+        controller.width_frame_pending = None
     _strip_gpu(REMOVED_ON_HISTORY)
 
 

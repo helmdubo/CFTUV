@@ -220,6 +220,7 @@ def _check_live_width(strict=True):
     правки меша вне живой ширины (Apply Mark): модель снята (PREVIEW_DECAL_CHANGED_EXTERNALLY), и кадры до её новой сборки могут меш не двигать."""
 
     from cftuv.envelope_width_adjust import KIND_CONFIRM, KIND_MOVE, WidthEventV1
+    from cftuv.envelope_width_live import flush_event_frame
     from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
     import time
 
@@ -233,6 +234,7 @@ def _check_live_width(strict=True):
     for offset in (0.002, 0.004, 0.006):
         step = runtime.session.handle(WidthEventV1(KIND_MOVE, offset, 0.0))
         apply_step(bpy.context, runtime, step)
+    flush_event_frame(controller)
     preview, _vertex, _domain = _arrays()
     moved = float(np.max(np.abs(preview - before))) if preview.shape == before.shape else float("nan")
     closing = runtime.session.handle(WidthEventV1(KIND_CONFIRM))

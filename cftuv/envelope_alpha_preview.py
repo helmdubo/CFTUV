@@ -58,6 +58,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Callable
 
 from .envelope_gc_pause import released
@@ -653,23 +654,26 @@ class AlphaPreviewScheduler:
             self._set_phase(STATUS_CANCELLED, f"cancelled: {reason}")
         return had_work
 
-    def retire_stream(self, reason: str) -> bool:
-        """Снимает ПОТОКОВУЮ работу (LIVE_DRAG_STREAM_V1: перетаскивание кончилось - отмена, подтверждение): потоковый заказ, что ждёт, снят, потоковый полёт остановлен, и его результат
-        выбрасывается как снятый, а простой больше не спрашивается. Обычный заказ и его полёт (COMMIT) не тронуты. `True` - было что снимать (счётчик `cancelled`)."""
+    def retire_stream(self, reason: str, *, matches: Callable = attrgetter("stream")) -> bool:
+        """Снимает работу завершённого перетаскивания. По умолчанию снимаются потоковые заказы.
+
+        Исполнитель ширины выбирает заказы по классу обновления, включая обычный точный такт мыши.
+        """
 
         hit = False
-        if self._pending is not None and self._pending.stream:
+        if self._pending is not None and matches(self._pending):
             self._pending = None
             hit = True
         request = self._job_request
-        if self._job is not None and request is not None and request.stream:
+        if self._job is not None and request is not None and matches(request):
             self._retired_through = max(self._retired_through, request.sequence)
             self._job.cancel()
             hit = True
         for drained, _job in self._draining:  # LIVE_DRAG_PREEMPTED_TICK_NOT_AWAITED_V1: вытесненный полёт снят так же, как полёт: его возврат - `cancelled`, без второго счёта
-            self._retired_through = max(self._retired_through, drained.sequence)
-            hit = True
-        if self._settling is not None:  # LIVE_DRAG_SETTLE_ON_PAUSE_V1: ждавший остановки руки результат не ляжет
+            if matches(drained):
+                self._retired_through = max(self._retired_through, drained.sequence)
+                hit = True
+        if self._settling is not None and matches(self._settling[0]):  # LIVE_DRAG_SETTLE_ON_PAUSE_V1
             self._settling = None
             hit = True
         self._stream_open = False

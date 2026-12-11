@@ -96,6 +96,7 @@ from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, resolve_density_bac
 from .envelope_production_result import PRODUCTION_UV_POLICY, REFRESH_COMMIT, REFRESH_INCREMENTAL, REFRESH_LEAN
 from .envelope_width_gpu_drag import REMOVED_STALE
 from .envelope_width_mesh_preview import (
+    DRAG_GRADES,
     capture_ownership,
     ensure_model,
     finish_live_run,
@@ -131,9 +132,6 @@ NEED_BUILD = "Build Decal Mesh first for {name}"
 NO_PREVIEW = "the last Build Decal Mesh has no chain to draw"
 #: Точное lean-обновление (WIDTH_REFRESH_LEAN_V1) досчиталось, когда перетаскивание уже кончилось: подтверждение заказало зафиксированный ответ, и lean-кадр ему не нужен.
 LEAN_DRAG_ENDED = "WIDTH_REFRESH_LEAN_DRAG_ENDED"
-#: Классы обновления, которые заказывает перетаскивание (не зафиксированный ответ): их применяет `_apply_lean`. Инкрементальный (WIDTH_REFRESH_INCREMENTAL_V1) - заказ lean-такта, который политика сверки
-#: (`envelope_width_incremental.verification_reason`) сама делает полным, когда сверка пора; в обоих случаях результат - lean-такт, а полный ответ даёт подтверждение.
-DRAG_GRADES = (REFRESH_LEAN, REFRESH_INCREMENTAL)
 #: LIVE_DRAG_PREEMPTED_TICK_NOT_AWAITED_V1: прогон и хвост такта - один за раз: такт, стартовавший мимо вытесненного, ждёт его конца здесь.
 _TICK_LOCK = threading.Lock()
 
@@ -243,6 +241,7 @@ def remember_build(
 ) -> LastProductionBuildV1:
     """Кнопка отработала: запись для живой ширины. Старое превью снимается (оно про прежний прогон)."""
 
+    controller.width_frame_pending = None
     record = LastProductionBuildV1(
         source_name=str(source_name),
         source_object_key=source_object_key,
@@ -297,6 +296,7 @@ def resolved_preview_inputs(controller, record, built_by: str = INPUTS_BUILT_EVE
     except Exception as exc:  # noqa: BLE001 - сбой построения называется и снимает запись, как прежде снимал сбой `remember_build`
         print(f"[CFTUV][WidthLive] {INPUTS_BUILD_FAILED}: the build was not remembered: {type(exc).__name__}: {exc}", flush=True)
         if controller is not None and controller.width_build is record:
+            controller.width_frame_pending = None
             controller.width_build = None
         return None
     builder = inputs.take_builder()
@@ -479,31 +479,39 @@ FRAME_TIMERS = _FrameTimers()
 
 
 def queue_event_frame(controller, width: float, offset: float) -> bool:
-    """LIVE_DRAG_WRITE_COALESCED_V1: событие руки при живом точном меше не пишет меш само - ширина запомнена, кадр пишет таймер (`flush_event_frame`) на следующем такте главного
+    """LIVE_DRAG_WRITE_COALESCED_V1: при перетаскивании кадр меша и его контуры пишет таймер (`flush_event_frame`) на следующем такте главного
     цикла, ОДИН раз на сколько угодно событий между тактами и по самой поздней ширине. В GUI каждая запись меша (`mesh.update()`) - копия COW, нормали и пересборка батча GPU за O(вершин)
     на главном потоке; мышь с частым опросом присылает несколько событий на такт. `True` - кадр отложен (иначе событие пишет само, как прежде)."""
 
-    if not live_drag_mesh_only(controller) or getattr(controller, "width_confirm_live", False):
+    if not getattr(controller, "width_drag_active", False) or getattr(controller, "width_confirm_live", False):
         return False
-    log = controller.width_live_drag
-    log.frame_events += 1
+    log = getattr(controller, "width_live_drag", None)
+    if log is not None:
+        log.frame_events += 1
     pending = getattr(controller, "width_frame_pending", None)
     controller.width_frame_pending = (float(width), float(offset))
     if pending is not None:
-        log.frames_coalesced += 1  # кадр прежней ширины не писался: его заменила эта
+        if log is not None:
+            log.frames_coalesced += 1  # кадр прежней ширины не писался: его заменила эта
         return True
-    FRAME_TIMERS.register(lambda: flush_event_frame(controller), 0.0)
+    # После отмены или синхронной записи старый таймер может дожить до следующей очереди той же ширины.
+    ticket = controller.width_frame_ticket = object()
+    FRAME_TIMERS.register(lambda: flush_event_frame(controller, ticket), 0.0)
     return True
 
 
-def flush_event_frame(controller):
+def flush_event_frame(controller, ticket=None):
     """Таймер LIVE_DRAG_WRITE_COALESCED_V1: кадр самой поздней ширины событий - в меш (одна запись). Перетаскивание кончилось - ничего. `None` (таймер не повторяется)."""
 
+    if ticket is not None and ticket is not controller.width_frame_ticket:
+        return None
     pending = getattr(controller, "width_frame_pending", None)
     controller.width_frame_pending = None
-    if pending is None or not getattr(controller, "width_drag_active", False) or controller.width_live_drag is None:
+    if pending is None or not getattr(controller, "width_drag_active", False):
         return None
-    controller.width_live_drag.frame_writes += 1
+    log = getattr(controller, "width_live_drag", None)
+    if log is not None:
+        log.frame_writes += 1
     width_event_preview(controller, *pending)
     return None
 
@@ -651,6 +659,7 @@ def retarget(controller, target_name) -> bool:
 
     if controller.width_target == target_name:
         return False
+    controller.width_frame_pending = None
     controller.width_target = target_name
     set_preview(controller, None)
     return True
@@ -665,6 +674,7 @@ def follow_active_object(context) -> bool:
     source = _active_source(context)
     changed = retarget(controller, None if source is None else source.name)
     if not changed and controller.width_preview is not None and width_problem(context):
+        controller.width_frame_pending = None
         set_preview(controller, None)  # декаль удалена (или запись сброшена) под линиями: цели нет, линий не остаётся
     return changed
 
@@ -1111,6 +1121,7 @@ def begin_coherent_drag(controller, mesh_settings) -> bool:
 def begin_live_drag(controller, mesh_settings) -> LiveDragLogV1 | None:
     """Перетаскивание началось: журнал живого точного меша заведён заново, если настройка «Live exact mesh while dragging» включена (иначе `None`)."""
 
+    controller.width_frame_pending = None
     log = LiveDragLogV1() if getattr(mesh_settings, "drag_live_mesh", False) else None
     if log is not None and controller.width_live is not None:
         log.baseline = controller.width_live.counters

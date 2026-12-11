@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .envelope_gc_pause import gc_paused_function
-from .envelope_width_adjust import PHASE_CONFIRMED, WidthAdjustSessionV1, WidthStepV1
+from .envelope_width_adjust import PHASE_ACTIVE, PHASE_CONFIRMED, WidthAdjustSessionV1, WidthStepV1, canonical_rna_width
 from .envelope_width_live import (
     begin_coherent_drag,
     begin_gpu_drag,
@@ -158,12 +158,14 @@ def set_header(context, text: str | None) -> None:
 def apply_step(context, runtime: AdjustRuntimeV1, step: WidthStepV1) -> None:
     """Итог события: превью на новой ширине (только если она изменилась) и заголовок."""
 
+    previous = runtime.start_width if runtime.last_step is None else runtime.last_step.width
     runtime.last_step = step
-    if step.changed:
-        # LIVE_DRAG_WRITE_COALESCED_V1: при живом точном меше кадр пишет таймер, один раз на такт главного цикла по самой поздней ширине; иначе - событие, как прежде.
-        if not queue_event_frame(runtime.controller, step.width, runtime.offset):
-            width_event_preview(runtime.controller, step.width, runtime.offset)
-        request_drag_tick(context, runtime.controller, step.width)
+    width = canonical_rna_width(step.width)
+    if step.phase == PHASE_ACTIVE and step.changed and width != canonical_rna_width(previous):
+        # LIVE_DRAG_WRITE_COALESCED_V1: в обоих режимах таймер пишет последнюю ширину такта.
+        if not queue_event_frame(runtime.controller, width, runtime.offset):
+            width_event_preview(runtime.controller, width, runtime.offset)
+        request_drag_tick(context, runtime.controller, width)
     set_header(context, step.header)
 
 
@@ -180,8 +182,8 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
     """
 
     set_header(context, None)
-    width = runtime.session.width
-    commit = confirmed and runtime.session.phase == PHASE_CONFIRMED and width != runtime.start_width
+    width = canonical_rna_width(runtime.session.width)
+    commit = confirmed and runtime.session.phase == PHASE_CONFIRMED and width != canonical_rna_width(runtime.start_width)
     controller = runtime.controller
     if commit:
         settle_at_confirm(controller)  # LIVE_DRAG_SETTLE_AT_CONFIRM_V1: посчитанный и ждавший остановки руки такт ложится до COMMIT, пока перетаскивание ещё идёт
