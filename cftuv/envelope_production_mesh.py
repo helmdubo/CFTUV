@@ -70,7 +70,7 @@ from cftuv_envelope.mesh_glue import glue_domains
 
 from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .bevel_copy import copy_for, split_rails
-from .bevel_wings import MESH_PROPERTY as WINGS_MESH_PROPERTY
+from .bevel_wings import MESH_PROPERTY as WINGS_MESH_PROPERTY, SEGMENT_ATTRIBUTE
 from .hotspot_mapping import MESH_PROPERTY as HOTSPOT_MESH_PROPERTY
 from .envelope_production_weld import (
     COUNTER_SEAM_CLIP_VERTICES,
@@ -1349,6 +1349,8 @@ class _HistoryMesh:
     source_revision: str
     mapping: str
     marks: np.ndarray | None
+    wings: str | None
+    segments: np.ndarray | None
 
     @property
     def vertex_count(self):
@@ -1383,10 +1385,21 @@ def capture_history_mesh(decal, image_type):
         (memoryview(pairs).cast("B"), memoryview(corners).cast("B"), memoryview(flags).cast("B"), len(seams)),
     )
     marks = mesh.attributes.get(MARK_ATTRIBUTE)
+    wings = mesh.get(WINGS_MESH_PROPERTY)
+    segments = mesh.attributes.get(SEGMENT_ATTRIBUTE)
+    if wings is not None and not isinstance(wings, str):
+        raise ProductionWriteError("BEVEL_WINGS_RECORD_INVALID", "the saved wings property is not text")
+    if segments is None:
+        if wings is not None and len(mesh.polygons):
+            raise ProductionWriteError("FRAME_SEGMENTS_MISSING", "no segment attribute on the saved Both mesh")
+    elif (wings is None or segments.domain != "FACE" or segments.data_type != "INT"
+          or len(segments.data) != len(mesh.polygons)):
+        raise ProductionWriteError("FRAME_SEGMENT_SHAPE_MISMATCH", "expected one integer segment per Both face")
     return _HistoryMesh(
         _read(mesh.vertices, "co", np.float32, 3).reshape(-1, 3), uvs, image,
         float(mesh[DECAL_WIDTH_PROPERTY]), str(decal[DECAL_REVISION_PROPERTY]),
         str(mesh.get(HOTSPOT_MESH_PROPERTY, "")), None if marks is None else _read(marks.data, "value", np.int32),
+        wings, None if segments is None else _read(segments.data, "value", np.int32),
     )
 
 
@@ -1395,11 +1408,13 @@ def _restore_geometry(mesh, rollback):
     # the committed marks. An Undo step carries its final UVs and marks directly.
     history = isinstance(rollback, _HistoryMesh)
     rebuild_mesh_from_image(mesh, rollback.positions, rollback.uvs, rollback.image, remember=False, mapped=history)
-    if history and rollback.marks is not None:
+    if history:
         from .hotspot_islands import MARK_ATTRIBUTE
 
-        marks = mesh.attributes.new(name=MARK_ATTRIBUTE, type="INT", domain="FACE")
-        marks.data.foreach_set("value", rollback.marks)
+        for name, values in ((SEGMENT_ATTRIBUTE, rollback.segments), (MARK_ATTRIBUTE, rollback.marks)):
+            if values is not None:
+                attribute = mesh.attributes.new(name=name, type="INT", domain="FACE")
+                attribute.data.foreach_set("value", values)
 
 
 def rewrite_decal_mesh(
@@ -1454,7 +1469,10 @@ def rewrite_decal_mesh(
             warnings.append(
                 (None, OUTCOME_MATERIAL_MISSING, f"material {material_name!r} is gone and is not created by the live width")
             )
-    hotspot = mesh.get(HOTSPOT_MESH_PROPERTY) if rollback is not None else None
+    hotspot = wings = None
+    if rollback is not None:
+        hotspot = mesh.get(HOTSPOT_MESH_PROPERTY)
+        wings = rollback.wings if isinstance(rollback, _HistoryMesh) else mesh.get(WINGS_MESH_PROPERTY)
     _remember_hotspot(mesh)
     try:
         _clear_mesh_in_place(mesh, remember=False)
@@ -1481,6 +1499,8 @@ def rewrite_decal_mesh(
         if rollback is None:
             raise
         try:
+            if wings is not None:
+                mesh[WINGS_MESH_PROPERTY] = wings
             _restore_geometry(mesh, rollback)
             if hotspot is not None:
                 mesh[HOTSPOT_MESH_PROPERTY] = hotspot

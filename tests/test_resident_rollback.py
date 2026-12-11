@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from cftuv import envelope_production_mesh as writer, envelope_width_live as live, envelope_width_mesh_preview as preview
+from cftuv.bevel_wings import SEGMENT_ATTRIBUTE, WingsRecordV3, wings_to_json
 from cftuv.envelope_alpha_preview import PreviewUnavailable
 from cftuv.envelope_debug_session import EnvelopeDebugSessionController
 from cftuv.envelope_playback_seed import FrameSeed
@@ -151,3 +152,21 @@ def test_refused_commit_keeps_revision_and_skips_and_accepts_an_empty_frame_with
     scene.mesh.vertices.append("foreign")
     with pytest.raises(writer.ProductionWriteError, match=writer.OUTCOME_PREVIEW_NO_UV_LAYER):
         writer.write_preview_geometry(scene.mesh, display.positions, display.uvs, display.image.face_owner)
+
+
+@pytest.mark.parametrize("invalid", ["missing", "type", "domain", "size", "no wings"])
+def test_history_rejects_missing_or_malformed_bevel_segments(scene, invalid):
+    from test_resident_history import _triangle
+
+    _triangle(scene.mesh)
+    if invalid != "no wings":
+        scene.mesh[writer.WINGS_MESH_PROPERTY] = wings_to_json(WingsRecordV3(0))
+    if invalid != "missing":
+        scene.mesh.attributes[SEGMENT_ATTRIBUTE] = NS(
+            domain="POINT" if invalid == "domain" else "FACE",
+            data_type="FLOAT" if invalid == "type" else "INT",
+            data=_Column([0, 1] if invalid == "size" else [0]),
+        )
+    reason = "FRAME_SEGMENTS_MISSING" if invalid == "missing" else "FRAME_SEGMENT_SHAPE_MISMATCH"
+    with pytest.raises(writer.ProductionWriteError, match=reason):
+        writer.capture_history_mesh(scene.decal, preview.MeshImageV1)
