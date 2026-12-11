@@ -7,8 +7,8 @@ mod sample;
 mod weld;
 pub use compose::{compose_sample, Composed};
 pub use output::{FrameBuffers, Layout};
-pub use sample::{assemble_sample, FrameDomain, FrameInput, FrameSample};
-pub use weld::{weld, Law, WeldAnswer, WeldDomain, WELD_LOCATION_PREFIX};
+pub use sample::{assemble_product, assemble_sample, FrameDomain, FrameInput, FrameSample, MeshReceipt};
+pub use weld::{weld, Law, WeldAnswer, WeldDomain, WeldReport, WELD_LOCATION_PREFIX};
 
 type Decline = String;
 type FaceEdge = (i64, Uv, Uv);

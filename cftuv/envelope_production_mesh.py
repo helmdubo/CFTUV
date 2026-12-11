@@ -217,6 +217,10 @@ class MeshArraysV1:
     tick_entries: int = field(default=0, compare=False, repr=False)
 
     def __getattr__(self, name):
+        if name in _RESIDENT_COLUMNS:
+            value = self.buffers.columns()[name]
+            object.__setattr__(self, name, value)
+            return value
         if name not in _LAZY_ARRAYS:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
         value = getattr(self.buffers, name)()
@@ -253,6 +257,7 @@ class MeshArraysV1:
 
 #: Поля `MeshArraysV1`, которые у массивов с буферами разворачиваются при первом чтении.
 _LAZY_ARRAYS = frozenset(("positions", "faces", "uvs", "face_domain", "face_owner", "seam_edges", "domain_vertex_index"))
+_RESIDENT_COLUMNS = frozenset(("domain_keys", "domain_loop_counts", "domain_tokens", "domain_partners", "domain_wall_splits"))
 
 
 class MeshBuffersV1:
@@ -335,6 +340,58 @@ class MeshBuffersV1:
         return tuple(tuple(flat[a:b]) for a, b in zip(starts, starts[1:]))
 
 
+class _ResidentBuffers(MeshBuffersV1):
+    """The writer borrows immutable playback bytes. Only readers of the model request its other columns."""
+
+    __slots__ = ("_handle", "_columns")
+
+    def __init__(self, handle, positions, uvs, owners, topology):
+        self._handle, self._columns = handle, None
+        starts, vertices, domains, seams = topology
+        self.write_arrays = (np.frombuffer(positions, np.float32), np.frombuffer(uvs, np.float32),
+                             np.frombuffer(domains, np.int32), np.frombuffer(owners, np.int32))
+        self.face_vertices = np.frombuffer(vertices, np.uint32)
+        self.seams_array = np.frombuffer(seams, np.uint32).reshape(-1, 2)
+        self.face_starts = np.empty(len(starts) // 4 + 1, dtype=np.uint32)
+        self.face_starts[:-1] = np.frombuffer(starts, np.uint32)
+        self.face_starts[-1] = len(self.face_vertices)
+        self.face_starts.flags.writeable = False
+        xyz, uv, patches, claim = self.write_arrays
+        if len(xyz) % 3 or len(uv) != 2 * len(self.face_vertices) or not (len(patches) == len(claim) == self.face_count):
+            raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent positions, corners, UVs or face attributes")
+
+    @property
+    def vertex_count(self):
+        return len(self.write_arrays[0]) // 3
+
+    @property
+    def loop_count(self):
+        return len(self.face_vertices)
+
+    def columns(self):
+        if self._columns is None:
+            values = self._handle.domains_v1()
+            self.index_array = np.frombuffer(values.pop("index"), np.uint32)
+            self.vertex_starts = (0, *np.cumsum(values.pop("vertex_counts"), dtype=np.int64).tolist())
+            self._columns = values
+        return self._columns
+
+    def __getattr__(self, name):
+        if name in ("index_array", "vertex_starts"):
+            self.columns()
+        elif name in ("positions_array", "uvs_array"):
+            positions, uvs = self._handle.exact_v1()
+            self.positions_array = np.frombuffer(positions, np.float64).reshape(-1, 3)
+            self.uvs_array = np.frombuffer(uvs, np.float64).reshape(-1, 2)
+        elif name in ("face_domain_array", "face_owner_array"):
+            values = self.write_arrays[2 if name == "face_domain_array" else 3].astype(np.int64)
+            values.flags.writeable = False
+            setattr(self, name, values)
+        else:
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
+
+
 @dataclass(frozen=True, slots=True)
 class ProductionWriteReceiptV1:
     """Квитанция записи: что лежит в объекте и что названо пропущенным."""
@@ -400,26 +457,65 @@ def _domain_view(result):
 def _domain_warnings(result) -> list:
     """Мягкие находки записанного домена: источник нормали неизвестен, ядро насчитало вывернутые."""
 
-    found = []
     source = getattr(result, "source_normal", None)
-    if source is None or not any(source):
+    flipped = dict(result.counters).get(OUTCOME_FLIPPED_VS_SOURCE, 0)
+    return _warning_text(result.patch_id, source is None or not any(source), flipped)
+
+
+def _warning_text(patch, missing, flipped):
+    found = []
+    if missing:
         found.append(
             (
-                result.patch_id,
+                patch,
                 OUTCOME_SOURCE_NORMAL_UNKNOWN,
                 "no source face normal: the side of the offset is not checked",
             )
         )
-    flipped = dict(result.counters).get(OUTCOME_FLIPPED_VS_SOURCE, 0)
     if flipped:
         found.append(
             (
-                result.patch_id,
+                patch,
                 OUTCOME_FLIPPED_VS_SOURCE,
                 f"{flipped} faces are wound against the source face",
             )
         )
     return found
+
+
+def resident_mesh_arrays(answer, offset: float, weld_law: tuple) -> MeshArraysV1:
+    """Full cold or COMMIT frame. All checks and weld numbers describe this very assembly."""
+
+    _frame, summary, positions, uvs, owners, topology = answer
+    receipt = summary.get("receipt")
+    if receipt is None or topology is None:
+        raise ProductionWriteError(OUTCOME_LEAN_ARRAYS, "a committed write requires a complete frame and its reports")
+    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology)
+    weld = weld_of_answer((None, None, *receipt["weld"]))
+    digest, seam, offset_counters, conflicts = report_counters(("", *receipt["reports"]))
+    warnings = [item for row in receipt["warnings"] for item in _warning_text(*row)]
+    arrays = object.__new__(MeshArraysV1)
+    for name, value in (
+        ("domains", receipt["domains"]),
+        ("skipped", receipt["skipped"]),
+        ("warnings", _mesh_warnings(warnings, weld, conflicts, seam, True)),
+        ("source_revision", receipt["revision"]),
+        ("digest", digest),
+        ("decal_topology_law", receipt["topology_law"]),
+        ("weld_counters", _weld_counters(weld, conflicts, receipt["folds"], True, receipt["placed"], receipt["unplaced"])),
+        ("offset_counters", offset_counters),
+        ("seam_counters", seam),
+        ("wall_means", weld.means),
+        ("weld_law", tuple(weld_law)),
+        ("reports", True),
+        ("offset", float(offset)),
+        ("bevel_copy", None),
+        ("buffers", buffers),
+        ("assembly", "playback"),
+        ("tick_entries", len(receipt["domains"])),
+    ):
+        object.__setattr__(arrays, name, value)
+    return arrays
 
 
 def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True, frame: tuple | None = None) -> MeshArraysV1:
@@ -522,7 +618,7 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         ("source_revision", next((text for text in revisions if text), "")),
         ("digest", digest),
         ("decal_topology_law", ",".join(sorted(item for item in laws if item))),
-        ("weld_counters", _weld_counters(weld, conflicts, folds, reports, wall_splits, unplaced)),
+        ("weld_counters", _weld_counters(weld, conflicts, folds, reports, sum(map(len, wall_splits)), unplaced)),
         ("offset_counters", offset_counters),
         ("seam_counters", seam),
         ("domain_keys", tuple((result.patch_id, result.domain_id) for result in pending)),
@@ -577,10 +673,10 @@ def _frame_answer(pending, offset: float, reports: bool, digest: bool, frame: tu
     return (None, "", 0) if answer is None else (answer, FRAME_MESH_OPERATION, ticked)
 
 
-def _weld_counters(weld, conflicts: int, folds: int, reports: bool, wall_splits=(), unplaced: int = 0) -> tuple:
+def _weld_counters(weld, conflicts: int, folds: int, reports: bool, placed: int, unplaced: int) -> tuple:
     return (
         *weld.counters,
-        (COUNTER_WALL_EDGES_SPLIT, sum(len(item) for item in wall_splits)),
+        (COUNTER_WALL_EDGES_SPLIT, placed),
         (COUNTER_WALL_SPLITS_UNPLACED, unplaced),
         *(((OUTCOME_WELD_HALF_EDGE_CONFLICT, conflicts),) if reports else ()),
         (COUNTER_WELD_SEAMS_MARKED, folds),
@@ -671,7 +767,7 @@ def _reference_mesh_arrays(ordered, offset: float, reports: bool, with_digest: b
         source_revision=revision,
         digest=digest,
         decal_topology_law=",".join(sorted(item for item in laws if item)),
-        weld_counters=_weld_counters(weld, conflicts, len(folds), reports, wall_splits, unplaced),
+        weld_counters=_weld_counters(weld, conflicts, len(folds), reports, sum(map(len, wall_splits)), unplaced),
         offset_counters=offset_counters,
         seam_counters=seam,
         domain_keys=tuple(domain_keys),
@@ -1420,6 +1516,7 @@ __all__ = (
     "mesh_content_digest",
     "rebuild_mesh_from_image",
     "record_decal_width",
+    "resident_mesh_arrays",
     "rewrite_decal_mesh",
     "resolve_decal_material_name",
     "write_decal_object",

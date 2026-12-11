@@ -127,6 +127,17 @@ fn normalised(vector: Point) -> Option<Point> {
 pub struct WeldAnswer {
     pub positions: Vec<Point>,
     pub index: Vec<Vec<usize>>,
+    pub partners: Vec<(usize, usize)>,
+    /// (domain of the long wall, anchor, vertex beyond, domain of the node, node, share along the edge).
+    pub splits: Vec<(usize, usize, usize, usize, usize, f64)>,
+    /// (domain, node, domain, node) of the pairs that became one node at the mean depth.
+    pub means: Vec<(usize, usize, usize, usize)>,
+    pub report: WeldReport,
+}
+
+/// A published full frame keeps only these numbers in addition to the model's own weld data.
+#[derive(Debug)]
+pub struct WeldReport {
     pub groups: usize,
     pub merged: usize,
     pub mismatches: usize,
@@ -140,13 +151,8 @@ pub struct WeldAnswer {
     pub wall_fallbacks: usize,
     pub wall_factor: f64,
     pub wall_reasons: Vec<&'static str>,
-    pub partners: Vec<(usize, usize)>,
     /// `WallPlanV1.near`: pairs of wall nodes welded within the tolerance, not bitwise.
     pub near: usize,
-    /// `WallPlanV1.splits` (law `WALL_EDGE_SPLIT_V1`): `(domain of the long wall, its anchor, its vertex beyond, domain of the node, the node, share along the edge)`.
-    pub splits: Vec<(usize, usize, usize, usize, usize, f64)>,
-    /// `WallPlanV1.means` (law `WALL_NODE_MEAN_LEVEL_V1`): `(domain, node, domain, node)` of the pairs that became one node at the mean depth.
-    pub means: Vec<(usize, usize, usize, usize)>,
     /// `WallPlanV1.mean_refused`.
     pub mean_refused: usize,
 }
@@ -452,9 +458,7 @@ pub fn weld(domains: &[WeldDomain], offset: f64, law: &Law) -> WeldAnswer {
         }
         index.push(mapping);
     }
-    WeldAnswer {
-        positions,
-        index,
+    let report = WeldReport {
         groups: plan_groups,
         merged,
         mismatches,
@@ -468,10 +472,8 @@ pub fn weld(domains: &[WeldDomain], offset: f64, law: &Law) -> WeldAnswer {
         wall_fallbacks,
         wall_factor: wall_worst,
         wall_reasons: sorted_reasons(&wall_reasons),
-        partners: partners.into_iter().collect(),
         near,
-        splits,
-        means,
         mean_refused,
-    }
+    };
+    WeldAnswer { positions, index, partners: partners.into_iter().collect(), splits, means, report }
 }

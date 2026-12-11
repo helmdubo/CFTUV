@@ -50,6 +50,7 @@ fn sample(alpha: f64) -> FrameSample {
     };
     let layout = Layout { face_starts: vec![0, 3], face_vertices: vec![0, 1, 2, 0, 3, 4], face_domain: vec![7, 9], seams: vec![] };
     FrameSample {
+        receipt: None,
         alpha,
         positions: vec![[alpha, -0.0, 0.0], [alpha + 1., 0., 0.], [alpha, 1., 0.], [alpha, -1., 0.], [alpha - 1., 0., 0.]],
         uvs: vec![[0.5 + 1.0 / alpha, 1.0]; 6],

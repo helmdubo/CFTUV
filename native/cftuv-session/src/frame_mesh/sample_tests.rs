@@ -75,6 +75,37 @@ fn assert_matches(sample: &FrameSample, expected: &FrameSample) {
 }
 
 #[test]
+fn a_complete_frame_retains_the_reports_of_the_same_weld_and_all_refusals() {
+    let mut first = input(1, 1., true, false, 9);
+    let origin = Arc::make_mut(&mut first.2);
+    origin.decal_topology_law = "QUAD_STRIPS_V1".into();
+    origin.source_normal = Some([0., 0., 1.]);
+    origin.counters = vec![("MATERIALIZE_TRIANGLES_FLIPPED_VS_SOURCE".into(), 3)];
+    let failure = |patch| (patch, format!("domain:{patch}"), Arc::new(DomainTickBuffers {
+        outcome: "SOURCE_T_VERTEX".into(), detail: "named refusal".into(), ..Default::default()
+    }));
+    let inputs = [failure(8), input(3, 1., false, false, 3), first, failure(5), input(2, 1., false, false, 2)];
+    let base = assemble_product(&inputs, 1., 0.02, &LAW).unwrap();
+    let lean = assemble_sample(&inputs, 1., 0.02, &LAW).unwrap();
+    assert_matches(&base, &lean);
+    assert!(lean.receipt.is_none());
+    let receipt = base.receipt.as_ref().unwrap();
+    assert_eq!(receipt.revision, "test");
+    assert_eq!(receipt.topology_law, "QUAD_STRIPS_V1");
+    assert_eq!(receipt.skipped, [5, 8].map(|id| (id, format!("domain:{id}"), "SOURCE_T_VERTEX".into(), "named refusal".into())));
+    assert_eq!(receipt.warnings, [(1, false, 3), (2, true, 0), (3, true, 0)]);
+    assert_eq!((receipt.weld.groups, receipt.weld.merged, receipt.folds), (2, 2, 1));
+    assert_eq!(receipt.reports, ((0, 0), (0., 0), 0));
+    for (quad, splice) in [(true, true), (false, true), (false, false)] {
+        let step = update(&base, &[input(1, 2., quad, false, 4)], 2., splice);
+        assert!(step.sample.receipt.is_none(), "a preview must never inherit the old receipt");
+    }
+    let blank = assemble_product(&[failure(7)], 1., 0.02, &LAW).unwrap();
+    assert!(blank.positions.is_empty());
+    assert_eq!(blank.receipt.unwrap().skipped[0].0, 7);
+}
+
+#[test]
 fn same_layout_keeps_the_unaffected_origin_and_updates_owners() {
     let base = full(1., false, false, 1);
     let step = update(&base, &[input(1, 2., false, false, 17)], 2., true);

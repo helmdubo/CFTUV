@@ -198,7 +198,7 @@ impl Update<'_> {
             }
         }
         let sample = FrameSample {
-            alpha: self.alpha, positions, uvs, layout: self.base.layout.clone(), face_owner,
+            receipt: None, alpha: self.alpha, positions, uvs, layout: self.base.layout.clone(), face_owner,
             domains, means: self.base.means.clone(),
         };
         Ok(Composed { sample, fallback: None, spliced: None, group_size: group.order.len(), adopted, edge })
@@ -274,7 +274,7 @@ pub fn compose_sample(
     match update.compose(positions, uvs, splice) {
         Ok(result) => Ok(result),
         Err(reason) => {
-            let sample = assemble_rows(&rows, alpha, offset, law).map_err(|error| format!("{reason}: {error}"))?;
+            let sample = assemble_rows(&rows, alpha, offset, law, None).map_err(|error| format!("{reason}: {error}"))?;
             Ok(Composed { sample, fallback: Some(reason), spliced: None, group_size: 0, adopted: 0, edge: false })
         }
     }

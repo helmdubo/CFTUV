@@ -1,11 +1,26 @@
 //! A sample keeps each domain's exact origin. Rebasing always starts from that origin.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{assemble, parse_view, rebase, FrameBuffers, Law, Layout, ParsedView, Point, Uv, WELD_LOCATION_PREFIX};
+use super::{assemble, parse_view, rebase, FrameBuffers, Law, Layout, ParsedView, Point, Reports, Uv, WeldReport, WELD_LOCATION_PREFIX};
 use cftuv_tick::{buffers::MATERIALIZED_OUTCOME, DomainTickBuffers};
 
 pub type FrameInput = (i64, String, Arc<DomainTickBuffers>);
+
+/// Reports belong to one exact sample. Geometry and local mappings stay in the model itself.
+#[derive(Debug)]
+pub struct MeshReceipt {
+    pub weld: WeldReport,
+    pub reports: Reports,
+    pub folds: usize,
+    pub placed: usize,
+    pub unplaced: usize,
+    pub revision: String,
+    pub topology_law: String,
+    pub skipped: Vec<(i64, String, String, String)>,
+    /// Only affected patches: missing source normal, flipped face count.
+    pub warnings: Vec<(i64, bool, i64)>,
+}
 
 #[derive(Clone, Debug)]
 pub struct FrameDomain {
@@ -27,6 +42,7 @@ pub struct FrameDomain {
 
 #[derive(Clone, Debug)]
 pub struct FrameSample {
+    pub receipt: Option<Arc<MeshReceipt>>,
     pub alpha: f64,
     pub positions: Vec<Point>,
     pub uvs: Vec<Uv>,
@@ -131,10 +147,10 @@ pub(super) fn sources<'a>(base: Option<&'a FrameSample>, inputs: &'a [FrameInput
     Ok(rows.into_values().filter(|row| row.origin.outcome == MATERIALIZED_OUTCOME).collect())
 }
 
-pub(super) fn assemble_rows(rows: &[Source<'_>], alpha: f64, offset: f64, law: &Law) -> Result<FrameSample, String> {
+pub(super) fn assemble_rows(rows: &[Source<'_>], alpha: f64, offset: f64, law: &Law, product: Option<&[FrameInput]>) -> Result<FrameSample, String> {
     let views = rows.iter().map(|r| r.view(alpha)).collect::<Result<Vec<_>, _>>()?;
     let patches: Vec<_> = rows.iter().map(|r| r.patch_id).collect();
-    let mut mesh = assemble(&views, &patches, offset, law, false)?;
+    let mut mesh = assemble(&views, &patches, offset, law, product.is_some())?;
     let layout = Arc::new(mesh.layout());
     let mut partners = vec![Vec::new(); rows.len()];
     for (owner, other) in mesh.weld.partners {
@@ -153,13 +169,46 @@ pub(super) fn assemble_rows(rows: &[Source<'_>], alpha: f64, offset: f64, law: &
         });
         cursor += mesh.loop_counts[i];
     }
+    let receipt = if let Some(inputs) = product {
+        let mut skipped = inputs.iter().filter(|(_, _, result)| result.outcome != MATERIALIZED_OUTCOME)
+            .map(|(patch, id, result)| (*patch, id.clone(), result.outcome.clone(), result.detail.clone())).collect::<Vec<_>>();
+        skipped.sort_unstable();
+        let mut laws = BTreeSet::new();
+        let mut warnings = Vec::new();
+        for row in rows {
+            let result = row.origin;
+            if !result.decal_topology_law.is_empty() {
+                laws.insert(result.decal_topology_law.as_str());
+            }
+            let missing = result.source_normal.is_none_or(|normal| normal == [0.; 3]);
+            let flipped = result.counters.iter().rev().find(|(name, _)| name == "MATERIALIZE_TRIANGLES_FLIPPED_VS_SOURCE")
+                .map_or(0, |(_, count)| *count);
+            if missing || flipped != 0 {
+                warnings.push((row.patch_id, missing, flipped));
+            }
+        }
+        let revision = views.iter().map(|v| v.texts[v.revision]).find(|s| !s.is_empty()).unwrap_or_default().to_owned();
+        Some(Arc::new(MeshReceipt {
+            weld: mesh.weld.report, reports: mesh.reports.ok_or("FRAME_REPORTS_MISSING")?, folds: mesh.folds,
+            placed: domains.iter().map(|d| d.wall_splits.len()).sum(), unplaced: mesh.unplaced,
+            revision, topology_law: laws.into_iter().collect::<Vec<_>>().join(","), skipped, warnings,
+        }))
+    } else {
+        None
+    };
     Ok(FrameSample {
-        alpha, positions: mesh.weld.positions, uvs: mesh.uvs, layout, domains,
+        receipt, alpha, positions: mesh.weld.positions, uvs: mesh.uvs, layout, domains,
         face_owner: mesh.face_owner.into_iter().map(|id| id as i32).collect(), means: mesh.weld.means,
     })
 }
 
 pub fn assemble_sample(inputs: &[FrameInput], alpha: f64, offset: f64, law: &Law) -> Result<FrameSample, String> {
     let rows = sources(None, inputs, alpha)?;
-    assemble_rows(&rows, alpha, offset, law)
+    assemble_rows(&rows, alpha, offset, law, None)
+}
+
+/// Cold and COMMIT include all failures, even fixed ones that were not evaluated again.
+pub fn assemble_product(inputs: &[FrameInput], alpha: f64, offset: f64, law: &Law) -> Result<FrameSample, String> {
+    let rows = sources(None, inputs, alpha)?;
+    assemble_rows(&rows, alpha, offset, law, Some(inputs))
 }

@@ -15,11 +15,14 @@
 use std::collections::HashMap;
 
 use cftuv_session::frame_mesh::{
-    assemble, cross_seams, half_edges, off_plane, parse_view, seam_numbers, weld, Assembled, Chains, FrameBuffers, Point, Uv, WeldDomain, WELD_LOCATION_PREFIX,
+    assemble, cross_seams, half_edges, off_plane, parse_view, seam_numbers, weld, Assembled, Chains, FrameBuffers, Point, Uv, WeldDomain, WeldReport, WELD_LOCATION_PREFIX,
 };
 pub(crate) use cftuv_session::frame_mesh::{check_view_header, Law, VIEW_HEADER_BYTES};
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyList, PyTuple};
+
+mod resident;
+pub(crate) use resident::receipt;
 
 pub(crate) type Decline = String;
 
@@ -194,6 +197,35 @@ fn point_tuple<'py>(py: Python<'py>, point: &Point) -> PyResult<Bound<'py, PyTup
     PyTuple::new(py, point.iter().copied())
 }
 
+fn weld_numbers<'py>(
+    py: Python<'py>, weld: &WeldReport, partners: Bound<'py, PyTuple>, splits: Bound<'py, PyTuple>, means: Bound<'py, PyTuple>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let gaps = PyTuple::new(
+        py,
+        weld.gaps.iter().map(|points| PyTuple::new(py, points.iter().map(|point| point_tuple(py, point)).collect::<PyResult<Vec<_>>>()?)).collect::<PyResult<Vec<_>>>()?,
+    )?;
+    Ok(vec![
+        weld.groups.into_pyobject(py)?.into_any(),
+        weld.merged.into_pyobject(py)?.into_any(),
+        weld.mismatches.into_pyobject(py)?.into_any(),
+        gaps.into_any(),
+        weld.fallbacks.into_pyobject(py)?.into_any(),
+        PyFloat::new(py, weld.factor).into_any(),
+        PyTuple::new(py, weld.reasons.iter().copied())?.into_any(),
+        weld.lifted.into_pyobject(py)?.into_any(),
+        weld.welded.into_pyobject(py)?.into_any(),
+        weld.alone.into_pyobject(py)?.into_any(),
+        weld.wall_fallbacks.into_pyobject(py)?.into_any(),
+        PyFloat::new(py, weld.wall_factor).into_any(),
+        PyTuple::new(py, weld.wall_reasons.iter().copied())?.into_any(),
+        partners.into_any(),
+        weld.near.into_pyobject(py)?.into_any(),
+        splits.into_any(),
+        means.into_any(),
+        weld.mean_refused.into_pyobject(py)?.into_any(),
+    ])
+}
+
 /// The tuple of `weld_core` or the text of a decline.
 #[pyfunction]
 pub fn mesh_weld<'py>(py: Python<'py>, domains: &Bound<'py, PyAny>, offset: &Bound<'py, PyAny>, law: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -208,35 +240,9 @@ pub fn mesh_weld<'py>(py: Python<'py>, domains: &Bound<'py, PyAny>, offset: &Bou
     let answer = weld(&domains, offset, &law);
     let positions = PyTuple::new(py, answer.positions.iter().map(|point| point_tuple(py, point)).collect::<PyResult<Vec<_>>>()?)?;
     let index = PyTuple::new(py, answer.index.iter().map(|mapping| PyTuple::new(py, mapping.iter().copied())).collect::<PyResult<Vec<_>>>()?)?;
-    let gaps = PyTuple::new(
-        py,
-        answer.gaps.iter().map(|points| PyTuple::new(py, points.iter().map(|point| point_tuple(py, point)).collect::<PyResult<Vec<_>>>()?)).collect::<PyResult<Vec<_>>>()?,
-    )?;
-    let reasons = PyTuple::new(py, answer.reasons.iter().copied())?;
-    let wall_reasons = PyTuple::new(py, answer.wall_reasons.iter().copied())?;
-    let partners = PyTuple::new(py, answer.partners.iter().copied())?;
-    let parts: Vec<Bound<'py, PyAny>> = vec![
-        positions.into_any(),
-        index.into_any(),
-        answer.groups.into_pyobject(py)?.into_any(),
-        answer.merged.into_pyobject(py)?.into_any(),
-        answer.mismatches.into_pyobject(py)?.into_any(),
-        gaps.into_any(),
-        answer.fallbacks.into_pyobject(py)?.into_any(),
-        PyFloat::new(py, answer.factor).into_any(),
-        reasons.into_any(),
-        answer.lifted.into_pyobject(py)?.into_any(),
-        answer.welded.into_pyobject(py)?.into_any(),
-        answer.alone.into_pyobject(py)?.into_any(),
-        answer.wall_fallbacks.into_pyobject(py)?.into_any(),
-        PyFloat::new(py, answer.wall_factor).into_any(),
-        wall_reasons.into_any(),
-        partners.into_any(),
-        answer.near.into_pyobject(py)?.into_any(),
-        PyTuple::new(py, answer.splits.iter().copied())?.into_any(),
-        PyTuple::new(py, answer.means.iter().copied())?.into_any(),
-        answer.mean_refused.into_pyobject(py)?.into_any(),
-    ];
+    let mut parts = vec![positions.into_any(), index.into_any()];
+    parts.extend(weld_numbers(py, &answer.report, PyTuple::new(py, answer.partners.iter().copied())?,
+        PyTuple::new(py, answer.splits.iter().copied())?, PyTuple::new(py, answer.means.iter().copied())?)?);
     Ok(PyTuple::new(py, parts)?.into_any())
 }
 
@@ -502,30 +508,8 @@ pub(crate) fn assembled_answer<'py>(py: Python<'py>, slices: &[&[u8]], ids: &[i6
     // The packed Python answer includes the terminal offset, unlike the Blender writer.
     let face_starts = (0..flat.face_starts.len() + 1).map(|i| flat.face_starts.get(i).copied().unwrap_or(flat.face_vertices.len() as i32));
     let weld = &answer.weld;
-    let gaps = PyTuple::new(
-        py,
-        weld.gaps.iter().map(|points| PyTuple::new(py, points.iter().map(|point| point_tuple(py, point)).collect::<PyResult<Vec<_>>>()?)).collect::<PyResult<Vec<_>>>()?,
-    )?;
-    let numbers: Vec<Bound<'py, PyAny>> = vec![
-        weld.groups.into_pyobject(py)?.into_any(),
-        weld.merged.into_pyobject(py)?.into_any(),
-        weld.mismatches.into_pyobject(py)?.into_any(),
-        gaps.into_any(),
-        weld.fallbacks.into_pyobject(py)?.into_any(),
-        PyFloat::new(py, weld.factor).into_any(),
-        PyTuple::new(py, weld.reasons.iter().copied())?.into_any(),
-        weld.lifted.into_pyobject(py)?.into_any(),
-        weld.welded.into_pyobject(py)?.into_any(),
-        weld.alone.into_pyobject(py)?.into_any(),
-        weld.wall_fallbacks.into_pyobject(py)?.into_any(),
-        PyFloat::new(py, weld.wall_factor).into_any(),
-        PyTuple::new(py, weld.wall_reasons.iter().copied())?.into_any(),
-        PyTuple::new(py, weld.partners.iter().copied())?.into_any(),
-        weld.near.into_pyobject(py)?.into_any(),
-        PyTuple::new(py, weld.splits.iter().copied())?.into_any(),
-        PyTuple::new(py, weld.means.iter().copied())?.into_any(),
-        weld.mean_refused.into_pyobject(py)?.into_any(),
-    ];
+    let numbers = weld_numbers(py, &weld.report, PyTuple::new(py, weld.partners.iter().copied())?,
+        PyTuple::new(py, weld.splits.iter().copied())?, PyTuple::new(py, weld.means.iter().copied())?)?;
     let found_reports = match (digest, answer.reports) {
         (Some(digest), Some((seam, plane, conflicts))) => (digest, seam, plane, conflicts).into_pyobject(py)?.into_any(),
         _ => py.None().into_bound(py),

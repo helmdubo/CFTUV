@@ -207,7 +207,7 @@ impl Update<'_> {
             return Err(UNREADABLE);
         }
         let sample = FrameSample {
-            alpha: self.alpha, positions: numbering.positions, uvs, layout: Arc::new(layout),
+            receipt: None, alpha: self.alpha, positions: numbering.positions, uvs, layout: Arc::new(layout),
             face_owner, domains, means: group.means(self.base),
         };
         let adopted = numbering.moved.iter().filter(|&&v| v).count();
