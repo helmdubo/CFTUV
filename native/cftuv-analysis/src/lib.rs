@@ -15,6 +15,7 @@ mod partition;
 mod roles;
 pub mod surface;
 
+pub use classify::Unclassified;
 pub use graph::*;
 
 /// Build one immutable analysis across the requested faces. The full mesh
@@ -25,6 +26,22 @@ pub fn analyze(
     name: &str,
     scope: Option<&[i32]>,
 ) -> Result<AnalysisBundle, InvalidSource> {
+    analyze_with_classifier(source, name, scope, |missing| {
+        Err(InvalidSource::UnprovenLoopClassification(
+            missing[0].patch_id,
+        ))
+    })
+}
+
+/// A multi-ring patch without a consistent projection needs Blender's
+/// conformal loop classification. Such patches are requested together, at
+/// most once per analysis. The response is in patch and loop request order.
+pub fn analyze_with_classifier(
+    source: SourceBuffers<'_>,
+    name: &str,
+    scope: Option<&[i32]>,
+    classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
+) -> Result<AnalysisBundle, InvalidSource> {
     let source_revision = source.source_revision(name, scope)?;
     let mut mesh = mesh::Mesh::new(source)?;
     let patches = mesh.partition(scope)?;
@@ -32,20 +49,24 @@ pub fn analyze(
     let geometry = geometry::Geometry::new(&mesh, &patch_surface);
     let mut used = vec![false; source.loop_vertices.len()];
     let mut nodes = Vec::with_capacity(patches.len());
+    let mut boundaries = Vec::with_capacity(patches.len());
     for (patch_id, faces) in patches.into_iter().enumerate() {
         let loops = mesh.boundaries(&faces, &mut used)?;
         let mut node = geometry.node(&mesh, patch_id, faces);
+        node.boundary_loops = loops.iter().map(|s| mesh.boundary(s)).collect();
+        nodes.push(node);
+        boundaries.push(loops);
+    }
+    classify::resolve(&mesh, &geometry, &mut nodes, classifier)?;
+    for (node, loops) in nodes.iter_mut().zip(boundaries) {
         let basis = geometry::Basis {
             u: node.basis_u,
             v: node.basis_v,
         };
-        node.boundary_loops = loops.iter().map(|s| mesh.boundary(s)).collect();
-        classify::classify(&mesh, &geometry, &mut node, basis)?;
         for (sides, boundary) in loops.iter().zip(&mut node.boundary_loops) {
             chains::build(&mesh, &geometry, sides, boundary, basis);
             corners::derive(&mesh, &geometry, sides, boundary, basis);
         }
-        nodes.push(node);
     }
     let mut patch_graph = PatchGraph {
         nodes,
@@ -96,6 +117,7 @@ pub enum InvalidSource {
     InconsistentWinding(usize),
     InvalidBoundary(usize),
     UnprovenLoopClassification(usize),
+    InvalidLoopClassification(usize),
     InvalidSeamPartition(usize),
     Tessellation(usize),
 }

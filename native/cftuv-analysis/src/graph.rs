@@ -78,6 +78,8 @@ impl LoopKind {
 pub enum LoopClassification {
     SingleBoundary,
     ProjectedNesting,
+    InteriorSelfSeam,
+    BlenderConformal,
 }
 
 #[derive(Debug, PartialEq)]
