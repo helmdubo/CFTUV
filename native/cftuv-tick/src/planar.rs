@@ -112,7 +112,7 @@ pub fn host_patch_id(owner_patch_id: &str) -> Result<i64, Decline> {
 }
 
 /// `request.silhouette_uv_slide` off the wire's request laws (`Fraction`).
-fn uv_slide(wire: &PreparedDomainV1) -> Result<Rat, Decline> {
+fn uv_slide(wire: &PreparedDomainV1<impl Sized>) -> Result<Rat, Decline> {
     match wire.plan.laws.iter().find(|(name, _)| name == "silhouette_uv_slide") {
         Some((_, Law::Value(Value::Frac(slide)))) => Ok(slide.clone()),
         Some((_, Law::Value(Value::Int(slide)))) => Ok(Rat::from_int(slide.clone())),
@@ -199,7 +199,7 @@ pub struct Certify<'a> {
 /// `chord` is the request's ([`Chord`]); `certify` orders the drag certificate (`crate::certificate`).
 #[allow(clippy::too_many_arguments)]
 pub fn planar_answer(
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     mut budget: WorkBudget,
@@ -240,12 +240,12 @@ pub fn planar_answer(
 }
 
 /// `chart_orientation is COORDINATE_CW_MATCHES_OWNER_PATCH`: the chart's orientation reverses the rings.
-pub(crate) fn chart_cw(wire: &PreparedDomainV1) -> bool {
+pub(crate) fn chart_cw(wire: &PreparedDomainV1<impl Sized>) -> bool {
     wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH"
 }
 
 /// The wire writes `domain._source_normal` (zeros without a face); the answer's field is the product's (`None` then): zeros are declined.
-pub(crate) fn check_source_normal(wire: &PreparedDomainV1) -> Result<(), Decline> {
+pub(crate) fn check_source_normal(wire: &PreparedDomainV1<impl Sized>) -> Result<(), Decline> {
     #[allow(clippy::float_cmp)]
     if wire.frame.source_normal.is_none_or(|normal| normal.iter().all(|axis| *axis == 0.0)) {
         return declined("the owner patch has no source normal on the wire (the answer names None, the audit zeros)");
@@ -254,7 +254,7 @@ pub(crate) fn check_source_normal(wire: &PreparedDomainV1) -> Result<(), Decline
 }
 
 /// `host_positions_of(snapshot)`: the host position of every source vertex by id (`None`: the host has none).
-pub(crate) fn host_positions(wire: &PreparedDomainV1) -> HashMap<&str, Option<[f64; 3]>> {
+pub(crate) fn host_positions(wire: &PreparedDomainV1<impl Sized>) -> HashMap<&str, Option<[f64; 3]>> {
     wire.snapshot.vertices.iter().map(|(id, position)| (id.as_str(), *position)).collect()
 }
 
@@ -353,7 +353,7 @@ pub(crate) struct Stage<'p> {
 /// the answer of a built domain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     (mut budget, mut exact): (WorkBudget, Exact),

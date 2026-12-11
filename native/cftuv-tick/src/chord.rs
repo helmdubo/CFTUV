@@ -112,7 +112,7 @@ fn same_point(a: &[f64; 3], b: &[f64; 3]) -> bool {
 }
 
 /// `chain_station_plans(snapshot, patch_domain_id, budget=chord)` on the wire's facts: see the module note.
-pub fn station_plans_at(wire: &PreparedDomainV1, law: &StationLaw, chord: &Rat) -> Result<ChordPlans, Decline> {
+pub fn station_plans_at(wire: &PreparedDomainV1<impl Sized>, law: &StationLaw, chord: &Rat) -> Result<ChordPlans, Decline> {
     let snapshot = &wire.snapshot;
     if law.kinds.len() != snapshot.chains.len() {
         return Err(Decline::Input(format!(

@@ -432,7 +432,7 @@ pub(crate) fn cut_at(
 
 /// A domain whose lift the reference refuses (`_lift_of` raises inside `_assemble`, after the exact mesh): the exact mesh runs (a mesh the port
 /// declines is the reference's to answer), then the refusal.
-pub fn refused_answer(wire: &PreparedDomainV1, facts: &MaterializeFacts, coverage: &DomainCoverage, mut budget: WorkBudget) -> Result<(), Decline> {
+pub fn refused_answer(wire: &PreparedDomainV1<impl Sized>, facts: &MaterializeFacts, coverage: &DomainCoverage, mut budget: WorkBudget) -> Result<(), Decline> {
     check_source_normal(wire)?;
     let mut exact = Exact::after_stations(&facts.stations.memory);
     exact_prefix(&mut exact.ctx(&mut budget), wire, facts, coverage, chart_cw(wire), true)?;
@@ -442,7 +442,7 @@ pub fn refused_answer(wire: &PreparedDomainV1, facts: &MaterializeFacts, coverag
 /// The answer of a domain lifted onto its source triangles at the request's chord: see the module note.
 #[allow(clippy::too_many_arguments)]
 pub fn surface_answer(
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     lift: &SurfaceFacts,
     judged: &Judged,

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use cftuv_canon::budget::{BudgetMode, WorkBudget};
 use cftuv_core::rat::Rat;
 use cftuv_prepared::{
-    decode, decode_wire, MaterializeFacts, PreparationRefusalV1, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts,
+    decode, decode_wire, CoverageProgram, MaterializeFacts, PreparationRefusalV1, PreparedDomainV1, ProgramRefusal, ReplayedProgram, StationLaw, SurfaceFacts,
     SurfaceLift, Wire,
 };
 
@@ -193,10 +193,25 @@ impl TickPolicy {
     }
 }
 
-/// The decoded wire after the checks of what the tick consumes.
+/// A typed PREPARE hands its program to every reader, including independent COMMIT memos.
+pub enum Program {
+    Encoded(CoverageProgram),
+    Resident(Arc<ReplayedProgram>),
+}
+
+impl std::fmt::Debug for Program {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encoded(program) => program.fmt(f),
+            Self::Resident(_) => f.write_str("Resident"),
+        }
+    }
+}
+
+/// The immutable preparation after checking the fields the tick consumes.
 #[derive(Debug)]
 pub struct PreparedDomain {
-    wire: PreparedDomainV1,
+    wire: PreparedDomainV1<Program>,
 }
 
 fn input(text: impl Into<String>) -> Decline {
@@ -213,6 +228,18 @@ impl PreparedDomain {
 
     /// Checks a decoded wire (the consumed fields only; `decode` has checked the structure).
     pub fn checked(wire: PreparedDomainV1) -> Result<PreparedDomain, Decline> {
+        Self::validate(wire.map_program(Program::Encoded))
+    }
+
+    /// Accept a domain directly from the compiler. No wire sections are constructed or replayed.
+    pub(crate) fn resident(domain: PreparedDomainV1<ReplayedProgram>) -> Result<PreparedDomain, Decline> {
+        if let Some(facts) = &domain.materialize {
+            facts.validate().map_err(input)?;
+        }
+        Self::validate(domain.map_program(|program| Program::Resident(Arc::new(program))))
+    }
+
+    fn validate(wire: PreparedDomainV1<Program>) -> Result<PreparedDomain, Decline> {
         if wire.materialize.is_none() {
             return Err(input(format!("{WIRE_SCHEMA}: the wire carries no MATERIALIZE section (an older writer)")));
         }
@@ -271,7 +298,7 @@ impl PreparedDomain {
         Ok(PreparedDomain { wire })
     }
 
-    pub fn wire(&self) -> &PreparedDomainV1 {
+    pub fn wire(&self) -> &PreparedDomainV1<Program> {
         &self.wire
     }
 
@@ -334,7 +361,7 @@ pub fn refused_answer(refused: &PreparationRefusalV1) -> DomainTickBuffers {
 /// What the MATERIALIZE section repeats of the other sections is the same there (the section's own reader checks the section alone): the
 /// admission's planar metric is the frame's class, the station table's scale and gram are the frame's, and every region, chain and use the
 /// table names is one of the wire. `checked` has proven the uses and chains sorted by id.
-fn check_repeated_facts(wire: &PreparedDomainV1) -> Result<(), Decline> {
+fn check_repeated_facts(wire: &PreparedDomainV1<Program>) -> Result<(), Decline> {
     let Some(facts) = &wire.materialize else { return Ok(()) };
     let frame = &wire.frame;
     if facts.admission.planar_metric != (frame.kind == PLANAR_METRIC) {
@@ -418,7 +445,7 @@ impl Paid {
 /// What the ticks of one domain keep between widths. One per domain (THREAD-1 owns one per domain, so it needs no lock).
 #[derive(Default)]
 pub struct DomainMemo {
-    program: Option<Result<ReplayedProgram, ProgramRefusal>>,
+    program: Option<Result<Arc<ReplayedProgram>, ProgramRefusal>>,
     coverage: CoverageMemo,
     replays: u32,
     ticks: u64,
@@ -460,8 +487,13 @@ impl DomainMemo {
     /// The coverage program, replayed on the first call only (a refusal is kept too: the next tick does not replay again).
     pub fn program(&mut self, prepared: &PreparedDomain) -> Result<&ReplayedProgram, Decline> {
         if self.program.is_none() {
-            self.replays += 1;
-            self.program = Some(prepared.wire.program.replay());
+            self.program = Some(match &prepared.wire.program {
+                Program::Resident(program) => Ok(Arc::clone(program)),
+                Program::Encoded(facts) => {
+                    self.replays += 1;
+                    facts.replay().map(Arc::new)
+                }
+            });
         }
         match self.program.as_ref() {
             Some(Ok(program)) => Ok(program),

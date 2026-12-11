@@ -983,3 +983,24 @@ fn the_memo_mirrors_the_references_entry_limit_oldest_first() {
     assert_eq!(memo.entries().last(), Some(&MemoEntry::Stations));
     assert_eq!(memo.entries().len(), MEMO_ENTRY_LIMIT);
 }
+
+#[test]
+fn a_resident_program_is_shared_without_replay_across_audit_and_drag() {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    let reference = PreparedDomain::checked(value.clone()).unwrap();
+    let typed = PreparedDomain::resident(value.map_program(|bytes| bytes.replay().unwrap())).unwrap();
+    let mut drag = DomainMemo::new();
+    let mut commit = DomainMemo::new();
+    assert!(std::ptr::eq(drag.program(&typed).unwrap(), commit.program(&typed).unwrap()));
+    for memo in [&mut drag, &mut commit] {
+        for width in [rat(1, 2048), rat(1, 1024), rat(1, 2048)] {
+            let actual = memo.coverage_at(&typed, &width).unwrap();
+            let expected = DomainMemo::new().coverage_at(&reference, &width).unwrap();
+            assert_eq!(texts(&actual), texts(&expected));
+            assert_eq!(actual.budget.unwrap().articles(), expected.budget.unwrap().articles());
+        }
+        assert_eq!(memo.replays(), 0);
+    }
+}
