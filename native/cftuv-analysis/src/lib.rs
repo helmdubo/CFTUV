@@ -1,0 +1,173 @@
+//! The flat Blender Mesh view used by analysis. Element IDs are row indices.
+
+#![forbid(unsafe_code)]
+
+use sha2::{Digest, Sha256};
+use std::fmt::{self, Write};
+
+#[derive(Clone, Copy, Debug)]
+pub struct SourceBuffers<'a> {
+    pub positions: &'a [f32],
+    pub edge_vertices: &'a [i32],
+    pub edge_seams: &'a [u8],
+    pub loop_vertices: &'a [i32],
+    pub face_starts: &'a [i32],
+    pub face_sizes: &'a [i32],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourceRevision {
+    pub source_name: String,
+    pub digest: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InvalidSource {
+    PositionCount,
+    EdgeCount,
+    EdgeVertex(usize),
+    Seam(usize),
+    FaceCount,
+    LoopRange(usize),
+    LoopVertex(usize),
+    UnusedLoops,
+}
+
+impl fmt::Display for InvalidSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SOURCE_BUFFERS_INVALID:{self:?}")
+    }
+}
+
+impl std::error::Error for InvalidSource {}
+
+impl SourceBuffers<'_> {
+    fn validate(&self) -> Result<(), InvalidSource> {
+        let (points, tail) = self.positions.as_chunks::<3>();
+        if !tail.is_empty() {
+            return Err(InvalidSource::PositionCount);
+        }
+        let vertices = points.len();
+        let (edges, tail) = self.edge_vertices.as_chunks::<2>();
+        if !tail.is_empty() || edges.len() != self.edge_seams.len() {
+            return Err(InvalidSource::EdgeCount);
+        }
+        for (id, pair) in edges.iter().enumerate() {
+            if pair.iter().any(|&v| v < 0 || v as usize >= vertices) {
+                return Err(InvalidSource::EdgeVertex(id));
+            }
+            if self.edge_seams[id] > 1 {
+                return Err(InvalidSource::Seam(id));
+            }
+        }
+        if self.face_starts.len() != self.face_sizes.len() {
+            return Err(InvalidSource::FaceCount);
+        }
+        let mut next = 0;
+        for (id, (&start, &size)) in self.face_starts.iter().zip(self.face_sizes).enumerate() {
+            if start < 0
+                || start as usize != next
+                || size < 3
+                || size as usize > self.loop_vertices.len() - next
+            {
+                return Err(InvalidSource::LoopRange(id));
+            }
+            next += size as usize;
+        }
+        if next != self.loop_vertices.len() {
+            return Err(InvalidSource::UnusedLoops);
+        }
+        if let Some(id) = self
+            .loop_vertices
+            .iter()
+            .position(|&v| v < 0 || v as usize >= vertices)
+        {
+            return Err(InvalidSource::LoopVertex(id));
+        }
+        Ok(())
+    }
+
+    /// The scope only changes the prefix. Even unrequested faces and loose edges
+    /// contribute to the revision, as in analysis_surface.source_revision_from_bmesh.
+    pub fn source_revision(
+        &self,
+        source_name: &str,
+        face_indices: Option<&[i32]>,
+    ) -> Result<SourceRevision, InvalidSource> {
+        self.validate()?;
+        let mut hash = Sha256::new();
+        let mut text = String::from("scope:");
+        let count = self.face_starts.len();
+        let mut included = vec![face_indices.is_none(); count];
+        for &id in face_indices.unwrap_or_default() {
+            if let Some(bit) = included.get_mut(id as usize) {
+                *bit = true;
+            }
+        }
+        append_indices(&mut text, (0..count).filter(|&id| included[id]));
+        hash.update(text.as_bytes());
+
+        for (id, xyz) in self.positions.as_chunks::<3>().0.iter().enumerate() {
+            text.clear();
+            write!(text, "v:{id}:").unwrap();
+            for (i, &value) in xyz.iter().enumerate() {
+                append_python_hex(&mut text, value);
+                text.push(if i == 2 { ';' } else { ',' });
+            }
+            hash.update(text.as_bytes());
+        }
+        for (id, pair) in self.edge_vertices.as_chunks::<2>().0.iter().enumerate() {
+            let (a, b) = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+            text.clear();
+            write!(text, "e:{id}:{a},{b}:seam={};", self.edge_seams[id]).unwrap();
+            hash.update(text.as_bytes());
+        }
+        for (id, (&start, &size)) in self.face_starts.iter().zip(self.face_sizes).enumerate() {
+            let start = start as usize;
+            let cycle = &self.loop_vertices[start..start + size as usize];
+            text.clear();
+            write!(text, "f:{id}:").unwrap();
+            append_indices(&mut text, cycle.iter());
+            hash.update(text.as_bytes());
+        }
+        Ok(SourceRevision {
+            source_name: source_name.to_owned(),
+            digest: format!("{:x}", hash.finalize()),
+        })
+    }
+}
+
+fn append_indices(text: &mut String, indices: impl Iterator<Item = impl fmt::Display>) {
+    for (position, id) in indices.enumerate() {
+        if position != 0 {
+            text.push(',');
+        }
+        write!(text, "{id}").unwrap();
+    }
+    text.push(';');
+}
+
+// Python float.hex() after reading a Blender float. Even the smallest nonzero
+// binary32 subnormal becomes a normal binary64 value with 13 hex digits.
+fn append_python_hex(text: &mut String, value: f32) {
+    if value.is_nan() {
+        text.push_str("nan");
+        return;
+    }
+    if value.is_sign_negative() {
+        text.push('-');
+    }
+    if value.is_infinite() {
+        text.push_str("inf");
+    } else if value == 0.0 {
+        text.push_str("0x0.0p+0");
+    } else {
+        let bits = f64::from(value).to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+        let mantissa = bits & ((1 << 52) - 1);
+        write!(text, "0x1.{mantissa:013x}p{exponent:+}").unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests;

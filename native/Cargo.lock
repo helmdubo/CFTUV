@@ -42,6 +42,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cftuv-analysis"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "cftuv-angular"
 version = "0.1.0"
 dependencies = [
