@@ -533,7 +533,19 @@ def _outcome_list(patches: dict) -> tuple:
     return tuple((outcome, tuple(sorted(found))) for outcome, found in sorted(patches.items()))
 
 
-def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_backend=None, *, density_backend=None) -> BackendSummaryV1:
+def _stale_details(stage, record):
+    fields = {
+        "coverage_clip": "fallbacks", "snap_embedding": "embedding_fallbacks",
+        "materialize_w1": "materialize_fallbacks", "domain_topology": "domain_topology_refusals",
+    }
+    rows = getattr(record, fields.get(stage, stage + "_fallbacks"))
+    for name, _operation, _count, detail in rows:
+        if name == "NATIVE_PORT_STALE" and detail:
+            name = f"{name} [{detail.removeprefix('NativePortStale: ')}]"
+        yield name
+
+
+def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_backend=None, *, density_backend=None, stale_details=False) -> BackendSummaryV1:
     """Сводка по результатам прогона; результат без записи (отказ входа, пропавший домен) в счёт не идёт.
 
     Порядки стадий называют записи доменов (`BackendRecordV1.requested`, `skeleton_requested`, `embedding_requested`: что заказал прогон на самом деле); пока записей нет,
@@ -587,6 +599,8 @@ def backend_summary(results, kernel_backend, skeleton_backend=None, embedding_ba
         }
         for name, _label in STAGES:
             ran, outcomes = views[name]
+            if stale_details and "NATIVE_PORT_STALE" in outcomes:
+                outcomes = tuple(_stale_details(name, record))
             if name == "domain_topology" and outcomes:
                 for outcome in outcomes:
                     patches[name].setdefault(outcome, set()).update(patch_ids)
@@ -666,7 +680,7 @@ def backend_text(summary: BackendSummaryV1) -> str:
 def backend_console_lines(results, kernel_backend, skeleton_backend=None, embedding_backend=None, *, density_backend=None) -> list:
     """Одна строка журнала прогона; пусто, пока все стадии заказаны на `PYTHON`. Умолчание продукта — `NATIVE`, поэтому строка печатается каждым нажатием, а откат на Python назван в ней."""
 
-    summary = backend_summary(results, kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend)
+    summary = backend_summary(results, kernel_backend, skeleton_backend, embedding_backend, density_backend=density_backend, stale_details=True)
     if not summary.native_stages:
         return []
     return [f"[CFTUV][Production] BACKEND {backend_text(summary)}"]

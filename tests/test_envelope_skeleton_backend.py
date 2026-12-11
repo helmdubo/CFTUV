@@ -331,7 +331,7 @@ def test_a_named_refusal_of_the_native_skeleton_gives_the_python_answer_and_name
 
     assert _projection(native) == _projection(reference)
     assert all(item.backend_record.skeleton_outcomes == ("NATIVE_PORT_STALE",) and item.backend_record.skeleton_ran == "python" for item in native.results)
-    assert f"python: skeleton {ROW} (NATIVE_PORT_STALE: patch 0, 1, 2, 3, 4)" in host_backend.backend_console_lines(native.results, "PYTHON", "NATIVE")[0]
+    assert f"python: skeleton {ROW} (NATIVE_PORT_STALE [Stale: the skeleton files moved]: patch 0, 1, 2, 3, 4)" in host_backend.backend_console_lines(native.results, "PYTHON", "NATIVE")[0]
     assert keys_of(controller) == [f"NATIVE:{BUILD_ID}|domain_topology=PYTHON"] * ROW  # ключ называет заказ; откат назван в записи, а не в ключе
 
 
