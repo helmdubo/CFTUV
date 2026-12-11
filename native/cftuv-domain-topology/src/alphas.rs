@@ -14,8 +14,8 @@
 //!   `factorint(limit=2**15)` - trial division with its 600-miss stop, prime and perfect-power checks of any exponent, a composite it cannot split kept
 //!   whole - and evaluates the root of the odd part again; `Mul.flatten` multiplies the two radicands of a product, as of a face normal
 //!   `x / sqrt(q_t) / sqrt(q / q_t)`, and evaluates again), so the terms, hence the integer enclosures that bound the step window, are the reference's
-//!   in a process whose SymPy factor cache knows no factor of the radicand. Where SymPy's Fermat step would split a number (from there SymPy 1.14
-//!   reads and fills its cache, and raises where a part does not factor, ORACLE_SYMPY_FACTORINT) the class is not written: the domain defers;
+//!   in a process whose SymPy factor cache knows no factor of the radicand. After a Fermat split both parts must factor into primes within the same
+//!   limit. A composite left in either part would make SymPy 1.14 raise (ORACLE_SYMPY_FACTORINT), so the domain defers;
 //! * the contacts of every pair (`cftuv_alpha::contacts`, the leaf the reference already calls), the binary64 prefilter that only proves emptiness, the
 //!   128-bit enclosures (`alpha_bounds`), the split / bypass / endpoint decision and `_not_above`.
 //!
@@ -119,8 +119,7 @@ fn primes() -> &'static [u32] {
 const LIMIT: u64 = 1 << 15;
 /// `fail_max` of `factorint`'s first trial division.
 const FAIL_MAX: u32 = 600;
-/// SymPy's Fermat step splits a number it factors: SymPy 1.14 then fills its factor cache, which makes its later answers depend on what the
-/// process factored before (and raises when the limited factorization of a part is not prime, ORACLE_SYMPY_FACTORINT). Not mirrored: the domain defers.
+/// A part of a Fermat split has a composite residual. SymPy 1.14's `factor_cache.add` rejects it (ORACLE_SYMPY_FACTORINT).
 const FERMAT_SPLIT: &str = "SQUARE_CLASS_FERMAT_SPLIT";
 /// `Integer._eval_power` would recurse deeper than any radicand of a unit row needs.
 const RECURSION: &str = "SQUARE_CLASS_RECURSION";
@@ -129,8 +128,7 @@ const RECURSION: &str = "SQUARE_CLASS_RECURSION";
 type Factors = Vec<(UBig, u32)>;
 
 fn prime(n: &UBig) -> bool {
-    // the reference's `isprime` is BPSW; the Miller-Rabin of the canonicalizer is deterministic below 3.3e24, and above it a composite it
-    // calls prime is squarefree in practice (a square factor `p^2` needs `2^(p-1) = 1 mod p^2`, a base-2 Wieferich prime), so the class is the same
+    // Below 2^78 the canonicalizer's fixed bases are a proof. Above that it also requires the reference's Baillie-PSW test.
     cftuv_canon::factor::is_prime(n, &mut cftuv_canon::WorkBudget::unlimited()).unwrap_or(false)
 }
 
@@ -251,7 +249,7 @@ fn check_termination(factors: &mut Factors, n: &UBig, next: u64) -> Result<bool,
 }
 
 /// `factorint(n, limit=2**15)` without Pollard rho, p-1 or ECM (`Integer.factors` disables them; a limit disables ECM), with a factor cache that
-/// knows no factor of `n`. A factor it cannot split stays whole: SymPy writes its square root as it stands.
+/// knows no factor of `n`. A factor it cannot split stays whole unless it occurs within a Fermat split.
 fn factorint(n: &UBig) -> Result<Factors, &'static str> {
     if *n < UBig::from(10u8) {
         let pairs: Vec<(u8, u32)> = match u8::try_from(n).unwrap_or(0) {
@@ -290,7 +288,21 @@ fn factorint(n: &UBig) -> Result<Factors, &'static str> {
     for _ in 0..3 {
         let b = num::isqrt(&b2);
         if &b * &b == b2 {
-            return Err(FERMAT_SPLIT);
+            // SymPy factors a-b and a+b separately, then calls factor_cache.add(n, ...) on each list. A complete list of primes
+            // passes that check since (a-b)(a+b) = n. The parts need not be coprime: combine multiplicities before extracting squares.
+            for part in [&a - &b, &a + &b] {
+                for (factor, exponent) in factorint(&part)? {
+                    if !prime(&factor) {
+                        return Err(FERMAT_SPLIT);
+                    }
+                    if let Some((_, count)) = factors.iter_mut().find(|(base, _)| *base == factor) {
+                        *count += exponent;
+                    } else {
+                        factors.push((factor, exponent));
+                    }
+                }
+            }
+            return Ok(factors);
         }
         b2 += (&a + UBig::ONE) << 2usize;
         a += UBig::from(2u8);
@@ -433,15 +445,13 @@ impl Classes {
     }
 }
 
-/// The radicand SymPy writes for `sqrt(Rational(n, d))` (`Rational._eval_power`), or the name of why that is SymPy's own to write
-/// (`SQUARE_CLASS_FERMAT_SPLIT`: its answer then depends on its factor cache and may raise, ORACLE_SYMPY_FACTORINT).
+/// The radicand SymPy writes for `sqrt(Rational(n, d))` (`Rational._eval_power`), or the name of a failed class check.
 pub fn sympy_sqrt_class(value: &Q) -> Result<UBig, &'static str> {
     Classes::default().rational(value)
 }
 
 /// DENSITY_BINDINGS_NATIVE_V1: `Ok` when SymPy writes every square root the reference takes while it projects a resident principal fan and reads
-/// its rays (`angular_fan_native._project_fan` and `support_directions_native._project_unit`, then the B(w) check) without its Fermat step, else
-/// the name of the yield (`SQUARE_CLASS_FERMAT_SPLIT`: from there SymPy's answer depends on its factor cache and may raise, ORACLE_SYMPY_FACTORINT).
+/// its rays (`angular_fan_native._project_fan` and `support_directions_native._project_unit`, then the B(w) check), else the name of the yield.
 ///
 /// The roots SymPy takes of rationals: each unit's `sqrt(q)`, or a face normal's `sqrt(q_t)` and `sqrt(q / q_t)` (`units`: `(q, q_t)`), the lateral
 /// scale `sqrt(left_ratio)` and the dual quarter turn's `sqrt(det G^-1)` (`ratios`), the principal turn's `sqrt(cos^2)` and `sqrt(1 - cos^2)`.
@@ -824,6 +834,31 @@ mod tests {
     }
 
     #[test]
+    fn a_proven_fermat_split_preserves_the_reference_covector() {
+        // sqrt(86802889 / 2^28) = sqrt(9257 * 9377) / 16384. The first Fermat step splits 9317^2 - 60^2.
+        let squared = q(86_802_889, 268_435_456);
+        let identity = [q(1, 1), q(0, 1), q(0, 1), q(1, 1)];
+        let (x, y) = unit_covector(&identity, &(q(810, 1), q(-18_616, 1)), &squared, None).unwrap();
+        assert_eq!(x.terms(), &[(UBig::from(86_802_889u32), q(13_271_040, 86_802_889))]);
+        assert_eq!(y.terms(), &[(UBig::from(86_802_889u32), q(-305_004_544, 86_802_889))]);
+    }
+
+    #[test]
+    fn fermat_parts_share_the_trial_limit_and_can_share_prime_factors() {
+        let p = UBig::from(1_000_003u32);
+        let mut classes = Classes::default();
+        // A prime square beside a prime, both beyond trial division.
+        let neighbor = UBig::from(1_000_006_000_093u64);
+        assert_eq!(classes.integer(&(p.pow(2) * &neighbor)), Ok(neighbor));
+        // The split is p*1000037 and p*1000039. Both split again. Each contains one p, which must come out of the root.
+        let odd = UBig::from(1_000_037u32) * UBig::from(1_000_039u32);
+        assert_eq!(classes.integer(&(p.pow(2) * &odd)), Ok(odd));
+        // SymPy reaches these factors on the third Fermat step.
+        let other = UBig::from(1_005_677u32);
+        assert_eq!(factorint(&(&p * &other)), Ok(vec![(p, 1), (other, 1)]));
+    }
+
+    #[test]
     fn the_sympy_factorint_defect_radicand_is_a_fermat_split() {
         // SymPy 1.14 `sqrt(Rational(93327806016, 850593689074072711657))` raises in `factorint` (ORACLE_SYMPY_FACTORINT): its Fermat step splits
         // the denominator, and from there SymPy reads its factor cache. The class is not written; the domain defers and the reference decides.
@@ -851,10 +886,12 @@ mod tests {
         assert_eq!(sympy_fan_classes([(&defect, None), (&plain, None)], &[&plain], None, 4), Err(FERMAT_SPLIT));
         assert_eq!(sympy_fan_classes([(&plain, None), (&plain, Some(&defect))], &[&plain], None, 4), Err(FERMAT_SPLIT));
         assert_eq!(sympy_fan_classes([(&plain, None), (&plain, None)], &[&defect], None, 4), Err(FERMAT_SPLIT));
-        // two atoms each plain whose product SymPy splits by Fermat: 30011 and 30013 survive the trial division of each, their product meets Fermat
+        // The product of two plain atoms splits into primes. A product with the unresolved composite of the defect still defers.
         let (first, second) = (big(30_011 * 7, "1"), big(30_013 * 11, "1"));
         assert_eq!(sympy_fan_classes([(&first, None), (&plain, None)], &[&plain], None, 4), Ok(()));
-        assert_eq!(sympy_fan_classes([(&first, None), (&second, None)], &[&plain], None, 4), Err(FERMAT_SPLIT));
+        assert_eq!(sympy_fan_classes([(&first, None), (&second, None)], &[&plain], None, 4), Ok(()));
+        let (left, right) = (big(29_164_786_633, "1"), big(29_165_092_129, "1"));
+        assert_eq!(sympy_fan_classes([(&left, None), (&right, None)], &[&plain], None, 4), Err(FERMAT_SPLIT));
     }
 
     #[test]

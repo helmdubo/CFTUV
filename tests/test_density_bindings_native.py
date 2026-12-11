@@ -202,11 +202,12 @@ def test_sympy_1_14_projection_raises_where_rust_yields_by_name():
 _FUZZ_DETS = (1, 2, 3, 6, 5, 10, 15, Fraction(4, 9), 8, 12, 32771 * 65537)
 #: `cos^2` of the exact twelfth turns: `pi/2`, `pi/3` or `2pi/3`, `pi/4` or `3pi/4`, `pi/6` or `5pi/6`
 _FUZZ_TIES = (Fraction(0), Fraction(1, 4), Fraction(1, 2), Fraction(3, 4))
-#: the charts that reach the rarest names, with the ties of their fans: a det whose primes lie within SymPy's three Fermat steps, charts so
+#: the charts that reach the rarest names, with the ties of their fans: two Fermat splits (fully factored and unresolved), charts so
 #: flat that a window needs more Farey denominators than the reference's work cap or is narrower than the 27-digit grid, a det below the
 #: floats (its quarter turns only: the eighth turn's `2 10^-600` makes the class mirror take a 599th root, seconds in `dashu`)
 _FUZZ_EDGES = (
-    ("SQUARE_CLASS_FERMAT_SPLIT", (1, 0, 0, 1000003 * 1000033), _FUZZ_TIES),
+    ("FERMAT_PRIMES", (1, 0, 0, 1000003 * 1000033), _FUZZ_TIES),
+    ("SQUARE_CLASS_FERMAT_SPLIT", (1, 0, 0, 850593689074072711657), _FUZZ_TIES),
     ("DENSITY_PREPARATION_CAP", (1, 0, 0, Fraction(1, 10**24)), _FUZZ_TIES),
     ("DENSITY_ENVELOPES_OVERLAP", (1, 0, 0, Fraction(1, 10**60)), _FUZZ_TIES),
     ("FIELD_OUT_OF_RANGE", (Fraction(1, 10**200), 0, 0, Fraction(1, 10**200)), (Fraction(0),)),
@@ -283,6 +284,23 @@ def _fuzz_reference(gram, owner, handle, expected, q, hidden):
     except Exception as exc:  # noqa: BLE001 - every refusal of the reference is a failed check here
         return type(exc).__name__
     return "PASS"
+
+
+def test_a_fermat_split_into_primes_certifies_the_same_fan_as_the_reference():
+    _native()
+    cftuv_native = pytest.importorskip("cftuv_native")
+    from sympy.core.cache import clear_cache
+    from sympy.ntheory.factor_ import factor_cache
+
+    det = 1000003 * 1000033
+    one, zero = ("1", "1"), ("0", "1")
+    gram = [one, zero, zero, (str(det), "1")]
+    handle, refused = cftuv_native.synthetic_principal_fan(gram, 1, [[one, zero], [zero, one]], [None, None], 1, 1)
+    assert refused is None
+    factor_cache.cache_clear()
+    clear_cache()
+    assert _fuzz_reference(tuple(map(Fraction, (1, 0, 0, det))), 1, handle, 1, 4, 1) == "PASS"
+    assert handle.density_bindings(gram, [one, zero, zero, ("1", str(det))], 1, 1, 4, 1) is None
 
 
 def test_a_synthetic_fan_rust_certifies_is_one_the_reference_passes():
