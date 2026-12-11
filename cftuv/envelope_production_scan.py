@@ -197,17 +197,10 @@ def _inputs_of(run: _RunInputsV1, entry_key, provider):
 
 def _result_key(run: _RunInputsV1, domain_id, selected, request) -> tuple:
     return offset_key(run.controller.production_result_key(
-        run.revision,
-        domain_id,
-        selected,
-        request,
-        run.alpha_text,
-        run.uv_policy_id,
-        run.topology_law,
-        HOST_NEAR_PLANAR_LIFT_POLICY.value,
-        run.backend_id,
-        skeleton_id=run.skeleton_id,
-        grid_scale_law=run.grid_scale_law,
+        run.revision, domain_id, selected, request,
+        run.alpha_text, run.uv_policy_id, run.topology_law,
+        HOST_NEAR_PLANAR_LIFT_POLICY.value, run.backend_id,
+        skeleton_id=run.skeleton_id, grid_scale_law=run.grid_scale_law,
     ), run.decal_offset)
 
 
@@ -218,9 +211,7 @@ def _entry_with_inputs(run: _RunInputsV1, patch_id, domain_id, selected, inputs)
     request = inputs[1]
     key = _result_key(run, domain_id, selected, request)
     return _DomainEntryV1(
-        patch_id,
-        domain_id,
-        selected,
+        patch_id, domain_id, selected,
         prepared=controller.peek_conveyor_item(
             run.revision, domain_id, selected, request, skeleton_id=run.skeleton_id, grid_scale_law=run.grid_scale_law
         ),
@@ -414,17 +405,11 @@ def _entry_from_record(run: _RunInputsV1, patch_id, domain_id, selected, record,
 
     controller = run.controller
     key = offset_key((
-        record.prep_key,
-        run.alpha_text,
-        run.uv_policy_id,
-        run.topology_law,
-        HOST_NEAR_PLANAR_LIFT_POLICY.value,
-        run.backend_id,
+        record.prep_key, run.alpha_text, run.uv_policy_id, run.topology_law,
+        HOST_NEAR_PLANAR_LIFT_POLICY.value, run.backend_id,
     ), run.decal_offset)
     return _DomainEntryV1(
-        patch_id,
-        domain_id,
-        selected,
+        patch_id, domain_id, selected,
         prepared=controller.peek_conveyor_item_by_key(record.prep_key),
         inputs=(record.snapshot, request_at(record, alpha, kernel)),
         result_key=key,
