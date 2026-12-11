@@ -93,6 +93,9 @@ pub struct Run<'a> {
     pub alpha_text: &'a str,
     pub topology_law: &'a str,
     pub uv_policy_id: &'a str,
+    pub full_checks: bool,
+    pub lift_law: &'a str,
+    pub decal_offset: &'a str,
 }
 
 /// TICK_VIEW_PATCH_ID_FROM_WIRE_V1: the host's patch number of the owner patch (`host-patch:<revision>:<n>`, the number written as `str(int)`
@@ -534,7 +537,13 @@ pub(crate) fn finish(
         step_path: String::new(),
         clip_memo: clip_memo.to_owned(),
     };
-    answer(&domain, done)
+    let commit = run.full_checks.then(|| crate::commit::Source {
+        identity: [&wire.identity.source_revision, &wire.identity.decal_request_id, &wire.identity.patch_domain_id,
+                   run.alpha_text, run.uv_policy_id, run.topology_law, run.lift_law, run.decal_offset],
+        models: frames.iter().map(|frame| frame.station_model).collect(),
+        cuts: &table.cuts,
+    });
+    answer(&domain, done, commit)
 }
 
 #[cfg(test)]

@@ -977,7 +977,7 @@ def _apply(controller, request, job, live) -> None:
             f"{production_timing_text(run)} | {receipt.faces} faces, {receipt.vertices} vertices"
             f" | live width {float(request.alpha):.4g}"
         )
-    for line in receipt_console_lines(receipt, run.results):
+    for line in receipt_console_lines(receipt, run.results, profile=run.profile):
         print(line, flush=True)
     set_preview(controller, None)  # точный результат на последней ширине применён: превью не нужно
 

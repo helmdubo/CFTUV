@@ -241,6 +241,7 @@ tick_domain_known_values = getattr(_core, "tick_domain_known_values", None)
 # and every domain is ticked as before.
 TICK_BATCH_SCHEMA = getattr(_core, "TICK_BATCH_SCHEMA", 0)
 tick_batch_v1 = getattr(_core, "tick_batch_v1", None)
+tick_commit_batch_v1 = getattr(_core, "tick_commit_batch_v1", None)
 tick_coverage_batch_v1 = getattr(_core, "tick_coverage_batch_v1", None)
 # THREAD-1a2 (schema 2): the run's cancel flag the batch reads without the GIL, and the run's policy declined before anything is opened
 TickCancelV1 = getattr(_core, "TickCancelV1", None)

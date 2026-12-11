@@ -678,6 +678,9 @@ def parent_tick(run, item, reference):
 
     from .envelope_production_scan import lean_ready
 
+    if not run.lean:
+        full = getattr(run, "tick_frame", {}).pop(item.domain_id, None)
+        return full[1] if full is not None and full[0] is item.prepared else reference()
     # on the reference's route the parent's path is the reference's, untouched (the frame counted the route, `tick_frame`); the route is the
     # frame's, decided once (`frame_route`, n2)
     if not lean_ready(run, item) or frame_route(run):
@@ -784,7 +787,11 @@ def tick_frame(run, ready) -> list:
 
     from .envelope_production_scan import _check_cancel, lean_ready
 
-    if not run.lean or _stopped(run):
+    if not run.lean:
+        from .envelope_commit_tick import commit_frame
+
+        return commit_frame(run, ready)
+    if _stopped(run):
         return ready
     run.tick_frame.pop(_ROUTE_KEY, None)  # a new frame decides its route anew
     route = frame_route(run)
@@ -914,7 +921,7 @@ def _answer_of(row, kept_type=None) -> tuple:
     return opened, data, reason, kept
 
 
-def _batch_answers(module, run, batch, threads, frame=None):
+def _batch_answers(module, run, batch, threads, frame=None, *, operation=None):
     """Ответы одного вызова пакета в порядке `batch`, разобранные; `None` - вызов упал целиком (пул не поднялся, паника вне записей, не то число
     ответов, ответ, который не разбирается - N4): это не отказ ни одного домена (M1). Флаг отмены пакета связан с заказом остановки прогона на
     время вызова (M2). С кадром (`frame`, TICK_ANSWERS_KEPT_V1) ответ - хранимый `TickAnswerV1`, а не байты."""
@@ -922,14 +929,18 @@ def _batch_answers(module, run, batch, threads, frame=None):
     token = _linked_token(module, run)
     try:
         # число потоков и флаг - по имени (UNIFORM_UV_CUT_V1 убрал позиционный параметр контекста UV перед ними: прежнее расширение отвечает так же)
-        answers = module.tick_batch_v1(
+        tick = module.tick_batch_v1 if operation is None else operation
+        answers = tick(
             [entry for _item, _side, entry in batch], run.alpha_text, run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or "",
             threads=threads,
             cancel=token,
             **({} if frame is None else {"frame": frame}),
         )
         kept_type = None if frame is None else module.TickAnswerV1
-        rows = [_answer_of(row, kept_type) for row in answers]
+        if operation is None:
+            rows = [_answer_of(row, kept_type) for row in answers]
+        else:
+            rows = [(*_answer_of(row[:4], kept_type), row[4]) for row in answers]
         return rows if len(rows) == len(batch) else None
     except _PROPAGATED:
         raise

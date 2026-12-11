@@ -308,7 +308,8 @@ def _adopt_cold(run: _RunInputsV1, entry: _DomainEntryV1, reply, placement):
         prepared = reply.prepared
         if prepared is None and reply.prepared_blob is not None:
             # Подготовка пришла пиклом воркера: родитель держит пикл и факты, а живой объект разворачивает там, где он нужен (`live_preparation`).
-            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts, reply.prepared_wire)
+            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts, reply.prepared_wire,
+                                         commit_material=getattr(reply, "commit_material", None))
         # Домен, чей скелет нативное ядро отказало по имени, приходит отказом без подготовки: в кэш сессии кладут то, что есть.
         if prepared is not None:
             cached = run.controller.get_conveyor_item(

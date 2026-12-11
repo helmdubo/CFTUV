@@ -153,6 +153,7 @@ fn policy() -> TickPolicy {
         decal_offset: String::new(),
         // the verification of a step hit is the order the tick declines by name before any work (NOT_PORTED_CERTIFICATE): the tests below lean on it
         certificate: CertificateOrder { verify: true, ..CertificateOrder::DEFAULT },
+        full_checks: false,
     }
 }
 
@@ -794,6 +795,11 @@ fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
     assert!(reason.starts_with("AT_WIDTH:UNSUPPORTED:STATIONS_PRICE_UNPAID: RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of MATERIALIZE"), "{reason}");
     assert!(reason.contains("cannot pay the recorded price 2 of the chain station table"), "{reason}");
     assert!(unpaid.sticky());
+    // COMMIT's separate MATERIALIZE transaction can pay the same station table
+    // after a coverage that left a single article on the preparation's budget.
+    let full = TickPolicy { full_checks: true, ..policy() };
+    let full_decline = tick_domain(&short(after_coverage + 1), &mut DomainMemo::new(), "0.25", &full).unwrap_err();
+    assert_eq!(full_decline, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     let fits = tick_domain(&short(after_coverage + 2), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
     assert_eq!(fits, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     // a price with nested priced values is not ported yet: named

@@ -405,10 +405,11 @@ fn refused(outcome: &str, detail: String) -> DomainTickBuffers {
 
 /// The answer of a materialized width (`encode_tick_buffers(lean_result(produce_domain(...)))`), or the refusal it turns into (an audit
 /// problem of a sampled domain, an empty batch).
-pub fn answer(domain: &Domain<'_>, done: Materialized<'_>) -> Result<DomainTickBuffers, Decline> {
+pub(crate) fn answer(domain: &Domain<'_>, done: Materialized<'_>, commit: Option<crate::commit::Source<'_>>) -> Result<DomainTickBuffers, Decline> {
     let Materialized { rows, mesh, mut offset_normals, mut counters, mut lines, diagnostic_ids, interval, certificate, step_path, clip_memo } = done;
     offset_normals.sort_by(|a, b| a.0.cmp(&b.0));
-    let checked = checks_sampled(domain.domain_id, domain.alpha);
+    let full_checks = commit.is_some();
+    let checked = full_checks || checks_sampled(domain.domain_id, domain.alpha);
     let Some(chains) = chain_ids(rows, VERTEX_KEY)? else {
         return Err(Decline::Internal("the tick's rows hold chain objects".to_owned()));
     };
@@ -419,19 +420,20 @@ pub fn answer(domain: &Domain<'_>, done: Materialized<'_>) -> Result<DomainTickB
     // `batch_readers(validate=checked, audit=checked, structure=True)`, then the refusals in the reference's order
     let audited = if checked {
         if !proved_clean(&batch) {
-            return Err(Decline::Unsupported(format!("{NOT_PROVEN_CLEAN}: the sampled batch is not proven clean (the reference names its issues)")).at_width());
+            let kind = if full_checks { "commit" } else { "sampled" };
+            return Err(Decline::Unsupported(format!("{NOT_PROVEN_CLEAN}: the {kind} batch is not proven clean (the reference names its issues)")).at_width());
         }
         Some(audit(&batch, domain.source_normal, &shifts, domain.copy_mark).map_err(Decline::Input)?)
     } else {
         None
     };
     let (structure_digest, _parts) = structure(&batch).map_err(Decline::Input)?;
-    match &audited {
-        Some(found) => {
-            counters.extend(audit_counters(found)?);
-            counters.push((LEAN_TICK_CHECKS_SAMPLED.to_owned(), 1));
-        }
-        None => counters.push((LEAN_TICK_CHECKS_DEFERRED.to_owned(), 1)),
+    if let Some(found) = &audited {
+        counters.extend(audit_counters(found)?);
+    }
+    if !full_checks {
+        let name = if checked { LEAN_TICK_CHECKS_SAMPLED } else { LEAN_TICK_CHECKS_DEFERRED };
+        counters.push((name.to_owned(), 1));
     }
     if let Some(found) = &audited {
         let problems = audit_problems(found);
@@ -471,6 +473,7 @@ pub fn answer(domain: &Domain<'_>, done: Materialized<'_>) -> Result<DomainTickB
         alpha_interval: interval,
         certificate,
         view: Some(view),
+        commit_records: commit.map(|source| source.encode(rows, &batch.diagnostics, &offset_normals)).transpose()?,
     })
 }
 
@@ -579,7 +582,7 @@ mod tests {
         let mesh = shaped.mesh.clone().expect("the mesh is captured");
         let alpha = rat(1, 40);
         let place = domain("pd:tri", &alpha, "0.025", Some([0.0, 0.0, 1.0]));
-        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new())).unwrap_or_else(|decline| panic!("{decline:?}"));
+        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new()), None).unwrap_or_else(|decline| panic!("{decline:?}"));
         assert_eq!(found.outcome, MATERIALIZED_OUTCOME);
         assert_eq!(found.normal, Some([0.0, 0.0, 1.0]), "no offset normals: the plane normal of the wire");
         assert_eq!((found.offset_normal_law.as_str(), found.offset_normals_digest.as_str()), ("", ""));
@@ -602,7 +605,7 @@ mod tests {
         let mesh = shaped.mesh.clone().expect("the mesh is captured");
         let alpha = rat(1, 20);
         let place = domain("pd:tri", &alpha, "0.05", Some([0.0, 0.0, 1.0]));
-        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new()));
+        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new()), None);
         let chains = chain_ids(&shaped.rows, VERTEX_KEY).unwrap().expect("the rows hold their chains");
         let read = RowsRead { rows: &shaped.rows, class_of: &|kind| kind, material: Some((MATERIAL_CLASS, "m".to_owned())), schema_ok: true, digest_ok: true, chains, diagnostics: Vec::new() };
         let batch = batch_of::<Decline>(read, true, |_| unreachable!()).unwrap();
@@ -625,6 +628,41 @@ mod tests {
     }
 
     #[test]
+    fn commit_checks_even_an_unsampled_width_and_names_audit_and_validation_failures() {
+        let mut shaped = shaped_triangle();
+        let mesh = shaped.mesh.take().unwrap();
+        let mut boundary = shaped.rows.faces[0].ring.clone();
+        boundary.push(boundary[0]);
+        shaped.rows.chains = crate::assemble::ChainRecords::Rows(vec![("boundary:SOURCE:0".into(), boundary)], vec![]);
+
+        let alpha = rat(1, 40);
+        let lean = domain("pd:tri", &alpha, "0.025", Some([0.0, 0.0, 1.0]));
+        assert!(!checks_sampled(lean.domain_id, lean.alpha));
+        let commit = || Some(crate::commit::Source {
+            identity: [lean.revision, "request", lean.domain_id, lean.alpha_text, lean.uv_policy_id, lean.topology_law, "lift", ""],
+            models: vec![crate::frames::STATION_MODEL_STRIP],
+            cuts: &[],
+        });
+        let mut built = materialized(&shaped.rows, &mesh, vec![]);
+        built.diagnostic_ids = vec!["diagnostic:U_RESTARTS_AT_DOMAIN_BORDER:chain:1".into()];
+        let result = answer(&lean, built, commit()).unwrap();
+        assert!(result.commit_records.as_deref().unwrap().starts_with(b"CFCB\x01"));
+        assert_eq!(result.outcome, MATERIALIZED_OUTCOME, "{}", result.detail);
+        assert!(result.counters.contains(&("MATERIALIZE_BOUNDARY_EDGES".into(), 3)));
+        assert!(result.counters.iter().all(|(name, _)| !name.starts_with("LEAN_")));
+
+        shaped.rows.uvs[0].uv[1] = 2.0;
+        let refused = answer(&lean, materialized(&shaped.rows, &mesh, vec![]), commit()).unwrap();
+        assert_eq!(refused.outcome, BATCH_DID_NOT_VALIDATE);
+        assert_eq!(refused.detail, "AUDIT:V_OUT_OF_UNIT_RANGE");
+        assert!(refused.view.is_none());
+        assert!(refused.commit_records.is_none());
+        shaped.rows.stations.clear();
+        let decline = answer(&lean, materialized(&shaped.rows, &mesh, vec![]), commit()).unwrap_err();
+        assert!(decline.reason().contains(super::NOT_PROVEN_CLEAN));
+    }
+
+    #[test]
     fn offset_normals_make_the_summary_normal_and_name_their_law() {
         let shaped = shaped_triangle();
         let mesh = shaped.mesh.clone().expect("the mesh is captured");
@@ -632,7 +670,7 @@ mod tests {
         let normals: Vec<(String, [f64; 3])> = keys.iter().map(|key| (key.clone(), [0.0, 0.6, 0.8])).collect();
         let alpha = rat(1, 40);
         let place = domain("pd:tri", &alpha, "0.025", None);
-        let found = answer(&place, materialized(&shaped.rows, &mesh, normals.clone())).unwrap_or_else(|decline| panic!("{decline:?}"));
+        let found = answer(&place, materialized(&shaped.rows, &mesh, normals.clone()), None).unwrap_or_else(|decline| panic!("{decline:?}"));
         assert_eq!(found.offset_normal_law, OFFSET_NORMAL_LAW);
         assert_eq!(found.offset_normals_digest, offset_normals_digest(&normals));
         assert_eq!(found.normal, summary_normal(&normals));
@@ -645,7 +683,7 @@ mod tests {
         let mesh = shaped.mesh.clone().expect("the mesh is captured");
         let alpha = rat(1, 40);
         let place = domain("pd:tri", &alpha, "0.025", None);
-        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new())).unwrap_or_else(|decline| panic!("{decline:?}"));
+        let found = answer(&place, materialized(&shaped.rows, &mesh, Vec::new()), None).unwrap_or_else(|decline| panic!("{decline:?}"));
         assert_eq!(found.outcome, PRODUCTION_EMPTY_BATCH);
         assert_eq!(found.detail, "the batch has no faces or no vertices at width 0.025: no plane normal to offset along");
     }

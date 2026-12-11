@@ -1389,6 +1389,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // TICK_BATCH_THREADS_V1: the ticks of every domain of a frame as one crossing, on a dedicated pool of threads
     module.add("TICK_BATCH_SCHEMA", tick_batch::TICK_BATCH_SCHEMA)?;
     module.add_function(wrap_pyfunction!(tick_batch::tick_batch_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_batch::tick_commit_batch_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_batch::tick_coverage_batch_v1, module)?)?;
     // THREAD-1a2: the run's cancel flag read without the GIL; the run's policy declined before anything is opened
     module.add_class::<tick_batch::TickCancelV1>()?;

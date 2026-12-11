@@ -156,6 +156,7 @@ fn policy(offset: &str) -> TickPolicy {
         decal_offset: offset.into(),
         // TICK_CERTIFICATE_FLAT_V1: the verification of a step hit is the one order of the certificate the tick declines (a kept decline before any work)
         certificate: cftuv_tick::domain::CertificateOrder { verify: true, ..cftuv_tick::domain::CertificateOrder::DEFAULT },
+        full_checks: false,
     }
 }
 
@@ -274,8 +275,12 @@ fn a_cancelled_entry_answers_run_cancelled_and_touches_nothing_of_its_handle() {
     let mut entries = slots(&handles);
     entries.extend(wires.iter().map(|bytes| Slot::Wire(bytes)));
     for threads in [1, 4] {
-        for answer in tick_all(&entries, "0.25", &policy(""), threads, Some(&cancel)).unwrap() {
-            assert_eq!((answer.opened.is_none(), answer.bytes, answer.reason.as_str(), answer.kept.as_str()), (true, None, "RUN:CANCELLED", ""));
+        for full_checks in [false, true] {
+            let policy = TickPolicy { full_checks, ..policy("") };
+            for answer in tick_all(&entries, "0.25", &policy, threads, Some(&cancel)).unwrap() {
+                assert!(answer.records.is_none());
+                assert_eq!((answer.opened.is_none(), answer.bytes, answer.reason.as_str(), answer.kept.as_str()), (true, None, "RUN:CANCELLED", ""));
+            }
         }
     }
     assert_eq!(super::CANCELLED, "CANCELLED");

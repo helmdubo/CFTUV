@@ -166,6 +166,7 @@ pub(crate) enum Slot<'a> {
 pub(crate) struct Ticked {
     pub(crate) opened: Option<TickDomain>,
     pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) records: Option<Vec<u8>>,
     /// The bytes kept where they were ticked (`tick_all_kept` with a frame's tag): `bytes` is then `None`.
     pub(crate) answer: Option<TickAnswerV1>,
     pub(crate) reason: String,
@@ -173,8 +174,8 @@ pub(crate) struct Ticked {
 }
 
 fn ticked(handle: &TickDomain, alpha_text: &str, policy: &TickPolicy) -> Ticked {
-    match handle.tick_detached(alpha_text, policy) {
-        Ok(bytes) => Ticked { bytes: Some(bytes), ..Ticked::default() },
+    match handle.tick_with_records(alpha_text, policy) {
+        Ok((bytes, records)) => Ticked { bytes: Some(bytes), records, ..Ticked::default() },
         Err(reason) => Ticked { reason, kept: handle.kept_decline(), ..Ticked::default() },
     }
 }
@@ -249,14 +250,59 @@ pub fn tick_batch_v1<'py>(
     threads: usize,
     cancel: Option<Bound<'py, TickCancelV1>>,
     frame: Option<Bound<'py, TickFrameV1>>,
-) -> PyResult<Vec<(Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String)>> {
-    let policy = TickPolicy {
+) -> PyResult<Vec<BatchEntryAnswer<'py>>> {
+    let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, false);
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, |entry, _| entry)
+}
+
+/// A production COMMIT validates and audits all materialized domains under the same laws, cancellation and batch scheduling as the drag.
+#[pyfunction]
+#[pyo3(signature = (entries, alpha_text, uv_policy_id, topology_law, lift_law, decal_offset = "", threads = 1, cancel = None, frame = None))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn tick_commit_batch_v1<'py>(
+    py: Python<'py>,
+    entries: Vec<Bound<'py, PyAny>>,
+    alpha_text: &str,
+    uv_policy_id: &str,
+    topology_law: &str,
+    lift_law: &str,
+    decal_offset: &str,
+    threads: usize,
+    cancel: Option<Bound<'py, TickCancelV1>>,
+    frame: Option<Bound<'py, TickFrameV1>>,
+) -> PyResult<Vec<CommitEntryAnswer<'py>>> {
+    let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, true);
+    dispatch_batch(py, entries, alpha_text, policy, threads, cancel, frame, |(opened, answer, reason, kept), records| {
+        (opened, answer, reason, kept, records.map(|data| PyBytes::new(py, &data)))
+    })
+}
+
+type BatchEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String);
+
+type CommitEntryAnswer<'py> = (Option<Bound<'py, TickDomain>>, Option<Bound<'py, PyAny>>, String, String, Option<Bound<'py, PyBytes>>);
+
+fn batch_policy(uv_policy_id: &str, topology_law: &str, lift_law: &str, decal_offset: &str, full_checks: bool) -> TickPolicy {
+    TickPolicy {
         uv_policy_id: uv_policy_id.to_owned(),
         topology_law: topology_law.to_owned(),
         lift_law: lift_law.to_owned(),
         decal_offset: decal_offset.to_owned(),
         certificate: crate::tick_domain::certificate_order(),
-    };
+        full_checks,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_batch<'py, T>(
+    py: Python<'py>,
+    entries: Vec<Bound<'py, PyAny>>,
+    alpha_text: &str,
+    policy: TickPolicy,
+    threads: usize,
+    cancel: Option<Bound<'py, TickCancelV1>>,
+    frame: Option<Bound<'py, TickFrameV1>>,
+    project: impl Fn(BatchEntryAnswer<'py>, Option<Vec<u8>>) -> T,
+) -> PyResult<Vec<T>> {
     let mut slots = Vec::with_capacity(entries.len());
     for entry in &entries {
         if let Ok(handle) = entry.cast::<TickDomain>() {
@@ -289,7 +335,7 @@ pub fn tick_batch_v1<'py>(
                 (None, Some(data)) => Some(PyBytes::new(py, &data).into_any()),
                 (None, None) => None,
             };
-            Ok((opened, data, answer.reason, answer.kept))
+            Ok(project((opened, data, answer.reason, answer.kept), answer.records))
         })
         .collect()
 }
@@ -299,13 +345,7 @@ pub fn tick_batch_v1<'py>(
 #[pyfunction]
 #[pyo3(signature = (uv_policy_id, topology_law, lift_law, decal_offset = ""))]
 pub fn tick_policy_decline_v1(uv_policy_id: &str, topology_law: &str, lift_law: &str, decal_offset: &str) -> String {
-    let policy = TickPolicy {
-        uv_policy_id: uv_policy_id.to_owned(),
-        topology_law: topology_law.to_owned(),
-        lift_law: lift_law.to_owned(),
-        decal_offset: decal_offset.to_owned(),
-        certificate: crate::tick_domain::certificate_order(),
-    };
+    let policy = batch_policy(uv_policy_id, topology_law, lift_law, decal_offset, false);
     policy.unsupported().map(|decline| decline.reason()).unwrap_or_default()
 }
 
