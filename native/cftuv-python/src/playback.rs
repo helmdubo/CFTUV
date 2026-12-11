@@ -140,7 +140,7 @@ impl NativeContoursV1 {
 impl PlaybackV1 {
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None))]
+    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None, face=None))]
     fn from_mesh_v1<'py>(
         py: Python<'py>,
         name: &str,
@@ -155,6 +155,7 @@ impl PlaybackV1 {
         scope: Option<Vec<i32>>,
         cancel: Option<&crate::tick_batch::TickCancelV1>,
         classify: Option<Py<PyAny>>,
+        face: Option<crate::source_mesh::FaceRequest>,
     ) -> PyResult<PyValue<'py>> {
         let (code_identity, orders, alpha, density, stretch, reach, slide) = facts;
         let policy = batch_policy(policy.0, policy.1, policy.2, policy.3, false);
@@ -162,13 +163,13 @@ impl PlaybackV1 {
         let pool = checked_threads(threads).and_then(pool_of).map_err(PyValueError::new_err)?;
         let idle = AtomicBool::new(false);
         let stop = cancel.map_or(&idle, |token| &token.flag);
-        let (scene, lines, metadata) = py
+        let (scene, lines, metadata, faces) = py
             .detach(|| {
                 catch_unwind(AssertUnwindSafe(|| {
                     if stop.load(Ordering::Acquire) {
                         return Err("RUN:COLD_CANCELLED".to_owned());
                     }
-                    let (inputs, digest) = crate::source_mesh::inputs(name, data, scope.as_deref(), &selected, classify)?;
+                    let (inputs, digest, faces) = crate::source_mesh::inputs(name, data, scope.as_deref(), &selected, classify, face)?;
                     let metadata = (digest, inputs.request_id.clone(), inputs.added, inputs.completed);
                     let request = Request {
                         revision: inputs.revision,
@@ -184,13 +185,16 @@ impl PlaybackV1 {
                     let patches = inputs.patches;
                     let lines = Arc::new(Contour::from_facts(&patches)?);
                     let scene = ColdRequest { request, patches, policy, offset, weld }.build(generation, pool, stop)?;
-                    Ok((scene, lines, metadata))
+                    Ok((scene, lines, metadata, faces))
                 }))
                 .unwrap_or_else(|panic| Err(panic_name(panic.as_ref())))
             })
             .map_err(PyRuntimeError::new_err)?;
         let engine = EngineSessionV1 { inner: scene.frame.session().clone() };
         let answer = frame_answer(py, scene.frame, None, None)?;
+        if let Some(faces) = faces {
+            answer.get_item(1)?.set_item("faces", faces)?;
+        }
         Ok((engine, answer, NativeContoursV1 { lines }, metadata).into_pyobject(py)?.into_any())
     }
 

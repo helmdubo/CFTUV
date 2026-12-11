@@ -3,6 +3,22 @@
 use cftuv_tick::export::metric::MetricFailure;
 use cftuv_tick::export::snapshot::analyzer::{analyze_with_classifier, select, InvalidSource, Selection, SourceBuffers};
 use pyo3::prelude::*;
+use sha2::{Digest, Sha256};
+
+pub(crate) type FaceRequest = (String, Vec<usize>);
+pub(crate) type FaceMetadata = (Vec<i64>, Vec<(usize, Vec<usize>)>, Vec<(usize, usize)>);
+
+fn face_revision(source: SourceBuffers<'_>, name: &str, scope: Option<&[i32]>, side: &str, cuts: &[usize]) -> Result<String, String> {
+    let scope = scope.ok_or("BEVEL_SCOPE_MISSING")?;
+    if !matches!(side, "BOTH" | "INWARD" | "OUTWARD") || scope.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1]) {
+        return Err("BEVEL_SCOPE_INVALID".into());
+    }
+    let base = source.source_revision(name, None).map_err(|e| format!("ANALYSIS_SOURCE_INVALID:{e:?}"))?;
+    let scope = scope.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+    let cuts = cuts.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+    let text = format!("{}|BEVEL_FACES_SCOPE_V1|{side}|scope:{scope};cuts:{cuts};", base.digest);
+    Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+}
 
 pub(crate) type Buffers<'a> = (&'a [u8], &'a [u8], &'a [u8], &'a [u8], &'a [u8], &'a [u8]);
 
@@ -20,14 +36,15 @@ pub(crate) fn inputs(
     scope: Option<&[i32]>,
     selected: &[i64],
     classify: Option<Py<PyAny>>,
-) -> Result<(Selection, String), String> {
+    face: Option<FaceRequest>,
+) -> Result<(Selection, String, Option<FaceMetadata>), String> {
     let (xyz, edges, seams, loops, starts, sizes) = data;
     let positions = column(xyz, f32::from_ne_bytes)?;
     let edge_vertices = column(edges, i32::from_ne_bytes)?;
     let loop_vertices = column(loops, i32::from_ne_bytes)?;
     let face_starts = column(starts, i32::from_ne_bytes)?;
     let face_sizes = column(sizes, i32::from_ne_bytes)?;
-    let source = SourceBuffers {
+    let mut source = SourceBuffers {
         positions: &positions,
         edge_vertices: &edge_vertices,
         edge_seams: seams,
@@ -35,9 +52,19 @@ pub(crate) fn inputs(
         face_starts: &face_starts,
         face_sizes: &face_sizes,
     };
+    let mut flags;
+    let mut revision = None;
+    if let Some((side, cuts)) = &face {
+        revision = Some(face_revision(source, name, scope, side, cuts)?);
+        flags = seams.to_vec();
+        for &id in cuts {
+            *flags.get_mut(id).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
+        }
+        source.edge_seams = &flags;
+    }
     // The synchronous callback runs on the thread that called from_mesh_v1, before Rayon starts.
     let mut error = None;
-    let bundle = analyze_with_classifier(source, name, scope, |missing| {
+    let mut bundle = analyze_with_classifier(source, name, scope, |missing| {
         let id = missing[0].patch_id;
         let callback = classify.ok_or(InvalidSource::UnprovenLoopClassification(id))?;
         let pending: Vec<_> = missing
@@ -53,9 +80,35 @@ pub(crate) fn inputs(
         })
     })
     .map_err(|e| error.unwrap_or_else(|| format!("ANALYSIS_SOURCE_INVALID:{e:?}")))?;
-    let selection = select(&bundle, selected).map_err(|e| match e {
+    let mut sources = Vec::new();
+    let chosen = if let Some(digest) = revision {
+        bundle.source_revision.digest = digest;
+        if face.as_ref().is_some_and(|(side, _)| side == "INWARD") {
+            for node in &bundle.patch_graph.nodes {
+                for boundary in &node.boundary_loops {
+                    sources.extend(boundary.chains.iter().flat_map(|chain| chain.edge_indices.iter().map(|&id| id as i64)));
+                }
+            }
+            sources.sort_unstable();
+            sources.dedup();
+        } else {
+            sources.extend_from_slice(selected);
+        }
+        if sources.is_empty() {
+            return Err("BEVEL_FACES_NO_SOURCE".into());
+        }
+        sources.as_slice()
+    } else {
+        selected
+    };
+    let selection = select(&bundle, chosen).map_err(|e| match e {
         MetricFailure::Refused { outcome, detail } => format!("{outcome}: {detail}"),
         MetricFailure::Declined(reason) => reason.reason(),
     })?;
-    Ok((selection, bundle.source_revision.digest))
+    let metadata = face.map(|_| {
+        let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, node.face_indices)).collect();
+        let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, t.source_face_id)).collect();
+        (sources, patches, triangles)
+    });
+    Ok((selection, bundle.source_revision.digest, metadata))
 }
