@@ -45,6 +45,7 @@ dependencies = [
 name = "cftuv-analysis"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "serde",
  "serde_json",
  "sha2",
