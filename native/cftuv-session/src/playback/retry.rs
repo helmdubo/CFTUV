@@ -30,13 +30,21 @@ impl Slot {
             }
         }
         let main = self.main.as_ref().ok_or("INPUT:PLAYBACK_UNPREPARED")?;
-        let original = main.tick(text, policy).map_err(|e| format!("patch {}: {e}", self.patch))?;
+        let prepared = self.source.as_ref().filter(|_| policy.full_checks);
+        let mut original = main.tick(text, policy).map_err(|e| format!("patch {}: {e}", self.patch))?;
+        if let Some(source) = prepared {
+            original.counters.extend_from_slice(&source.main_counters);
+        }
         resolve(original, |name| {
             if let (None, Some(source)) = (&self.retry, &self.source) {
                 return source.plane_preserving(text, policy);
             }
             let retry = self.retry.as_ref().ok_or_else(|| format!("PLAYBACK_RETRY_MISSING:{}:{name}", self.patch))?;
-            retry.tick(text, policy)
+            let mut row = retry.tick(text, policy)?;
+            if let Some(source) = prepared {
+                row.counters.extend_from_slice(&source.retry_counters);
+            }
+            Ok(row)
         })
     }
 }
@@ -46,8 +54,10 @@ pub(super) fn resolve(
     again: impl FnOnce(&str) -> Result<DomainTickBuffers, String>,
 ) -> Result<DomainTickBuffers, String> {
     let name = refusal(&original);
-    if !matches!(name, "DENSITY_RATIONAL_AUTHORITY_EXHAUSTED" | "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED" | "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE")
-    {
+    if !matches!(
+        name,
+        "DENSITY_RATIONAL_AUTHORITY_EXHAUSTED" | "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED" | "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE"
+    ) {
         return Ok(original);
     }
     let mut result = again(name)?;
