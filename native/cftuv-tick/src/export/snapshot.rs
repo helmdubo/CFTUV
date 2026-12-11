@@ -98,6 +98,10 @@ fn invalid(detail: impl Into<String>) -> MetricFailure {
     refused("ENVELOPE_DEBUG_ANALYSIS_SNAPSHOT_INVALID", detail)
 }
 
+pub fn domain_id(revision: &str, patch: i64) -> String {
+    token::typed("patch-domain", revision, &[token::Part::N(patch)])
+}
+
 fn project(patch: &PatchFacts, request: &Request) -> Result<(SnapshotInput, policy::Parameters)> {
     let revision = &request.revision;
     if revision.trim().is_empty() {
@@ -107,7 +111,7 @@ fn project(patch: &PatchFacts, request: &Request) -> Result<(SnapshotInput, poli
     }
     let mut input = SnapshotInput {
         identity: Identity {
-            patch_domain_id: token::typed("patch-domain", revision, &[token::Part::N(patch.id)]),
+            patch_domain_id: domain_id(revision, patch.id),
             owner_patch_id: format!("host-patch:{revision}:{}", patch.id),
             source_revision: revision.clone(),
             code_identity: request.code_identity.clone(),
