@@ -52,8 +52,8 @@ def _digest(columns, mapping):
     return digest.digest()
 
 
-def _mapping(data):
-    return str(data.get(mesh.HOTSPOT_MESH_PROPERTY, ""))
+def _mapped(data):
+    return mesh.HOTSPOT_MESH_PROPERTY in data.keys() or mesh.WINGS_MESH_PROPERTY in data.keys()
 
 
 def _actual(decal):
@@ -67,7 +67,11 @@ def _expected(sample, *, image=None):
     columns = (sample.positions, sample.uvs, image.face_starts, image.face_vertices,
                image.face_domain, image.face_owner, *image.edge_buffers[:3])
     if getattr(sample, "marks", None) is not None:
-        columns += (sample.marks,)
+        columns += (b"marks", sample.marks)
+    if getattr(sample, "wings", None) is not None:
+        columns += (b"wings", sample.wings.encode("utf-8"))
+    if getattr(sample, "segments", None) is not None:
+        columns += (b"segments", sample.segments)
     return _digest(columns, getattr(sample, "mapping", "") or "")
 
 
@@ -80,14 +84,14 @@ def remember_exact(controller, decal, sample):
         return
     identities = _identities(decal.parent, decal)
     if analysis.history is None:
-        analysis.history = _History(identities, sample.source_revision, record.selected)
+        selected = record.selected if analysis.face is None else analysis.face.build.plan.selected
+        analysis.history = _History(identities, sample.source_revision, selected)
     history = analysis.history
     if history.identities != identities or history.revision != sample.source_revision:
         return
     native = _expected(sample)
-    # Hotspot has an additional host UV transform. The ordinary path does
-    # not read the mesh back at build time or after a COMMIT.
-    actual = _expected(_actual(decal)) if _mapping(decal.data) else native
+    # Wings and Hotspot transform UVs in Blender after the native write.
+    actual = _expected(_actual(decal)) if _mapped(decal.data) else native
     step = _Step(sample.key, sample.alpha, actual, native)
     if step not in history.steps:
         history.steps.append(step)
@@ -109,16 +113,19 @@ def remember_confirmation(controller, width):
         decal = preview._decal_of(controller)
         if preview._mesh_problem(controller, sample, decal) or _identities(decal.parent, decal) != history.identities:
             return
-        # Only positions and UVs can change at release. The rest of the
-        # columns must still match the native frame that owns the mesh.
-        if _mapping(decal.data):
+        # The preview changes positions and UVs. Wings also updates seam
+        # flags, while edge endpoints and corner indices stay unchanged.
+        image = sample.image
+        if _mapped(decal.data):
             shown = _actual(decal)
+            if shown.wings is not None:
+                image = replace(image, edge_buffers=(*image.edge_buffers[:2], *shown.image.edge_buffers[2:]))
         elif not sample.vertex_count and not sample.loop_count:
             shown = sample
         else:
             shown = replace(sample, positions=mesh._read(decal.data.vertices, "co", np.float32, 3),
                             uvs=mesh._read(decal.data.uv_layers[mesh.DECAL_UV_LAYER].data, "uv", np.float32, 2))
-        digest = _expected(shown, image=sample.image)
+        digest = _expected(shown, image=image)
         history.steps.append(_Step(sample.key, sample.alpha, digest, b"", width))
     except Exception as exc:  # The operator has already applied its RNA edit.
         print(f"[CFTUV][WidthLive] WIDTH_HISTORY_CAPTURE_FAILED: {exc}", flush=True)
@@ -169,7 +176,6 @@ def _source(context, controller, record, target):
         raise PreviewUnavailable("WIDTH_HISTORY_NO_TARGET")
     decal = mesh.find_decal_object(source)
     if (decal is None or decal.parent != source or decal.mode != "OBJECT" or decal.data.users != 1
-            or mesh.WINGS_MESH_PROPERTY in decal.data.keys()
             or context.active_object not in (source, decal) or bpy.data.objects.get(source.name) != source
             or decal.get(mesh.DECAL_SOURCE_PROPERTY) != source.name
             or decal.get(mesh.DECAL_REVISION_PROPERTY) != history.revision
@@ -177,8 +183,22 @@ def _source(context, controller, record, target):
         raise PreviewUnavailable("WIDTH_HISTORY_OWNERSHIP_LOST")
     if not history.identities[-1] or history.identities[-1][0][0] != target.material_name:
         raise PreviewUnavailable("WIDTH_HISTORY_MATERIAL_CHANGED")
-    if live._source_digest(controller, source) != record.source_digest:
+    if live._source_digest(controller, source) != (record.mesh_digest or record.source_digest):
         raise PreviewUnavailable("WIDTH_HISTORY_SOURCE_CHANGED")
+    face = record.analysis_bundle.face
+    wings = None
+    if face is not None:
+        from .bevel_wings_blender import press_record
+        from .envelope_face_source import check_face_history
+
+        if record.selected != face.sources or history.selected != face.build.plan.selected:
+            raise PreviewUnavailable("WIDTH_HISTORY_SELECTION_CHANGED")
+        check_face_history(context, source, face)
+        wings, _ = press_record(face.build, face.copy_patch)
+    if decal.data.get(mesh.WINGS_MESH_PROPERTY) != wings:
+        raise PreviewUnavailable("WIDTH_HISTORY_WINGS_CHANGED")
+    if face is not None:
+        return source, decal
     if source.mode == "EDIT":
         import bmesh
 
@@ -243,16 +263,22 @@ def _restore(context, controller, record):
     scene = context.scene
     bundle, run = resident.from_mesh(
         controller, source, sorted(record.selected), scene.hotspotuv_settings, scene.hotspotuv_decal_mesh,
-        classifications=previous.classifications,
+        classifications=previous.classifications, face_build=None if previous.face is None else previous.face.build,
     )
     candidate = run.resident
     engine = candidate.seed.engine
     try:
         if (bundle.source_revision != previous.source_revision or bundle.request_id != previous.request_id
                 or bundle.classifications != previous.classifications or run.revision != previous.history.revision
+                or bundle.face != previous.face
                 or run.uv_policy_id != record.uv_policy_id or candidate.seed.width != width
                 or candidate.seed.offset != target.offset):
             raise PreviewUnavailable("WIDTH_HISTORY_REQUEST_CHANGED")
+        if bundle.face is not None and bundle.face.build.copy is not None:
+            from .bevel_copy import copy_result
+            from .envelope_resident_faces import attach
+
+            attach(candidate, copy_result(bundle.face.build.copy, bundle.face.copy_patch, bundle.source_revision))
         job = _Recovery(context, record, engine.native.generation, target, step, run.wall_seconds)
         sample = candidate.display(step.key)
         if step.pending is None and step.width == width:

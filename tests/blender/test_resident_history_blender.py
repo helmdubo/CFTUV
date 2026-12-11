@@ -12,6 +12,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(Path(__file__).reso
 if "--" in sys.argv:
     sys.path[3:3] = sys.argv[sys.argv.index("--") + 1:]
 
+from test_envelope_debug_bridge import REPO_ROOT
+assert REPO_ROOT == ROOT
 import test_envelope_decal_width_live as fixture
 import cftuv
 from cftuv import envelope_production_export as export, envelope_production_mesh as mesh

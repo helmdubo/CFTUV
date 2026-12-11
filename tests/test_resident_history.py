@@ -85,8 +85,9 @@ def world(monkeypatch):
     state = NS(c=controller, source=source, decal=decal, settings=settings, options=options, context=bpy.context,
                base=base, old=engine, candidates=[], writes=[], change=lambda *_: None)
 
-    def rebuild(c, obj, selected, s, m, *, classifications):
+    def rebuild(c, obj, selected, s, m, *, classifications, face_build):
         assert c is controller and obj is source and selected == [1]
+        assert face_build is None
         assert s is settings and m is options and classifications == analysis.classifications
         engine = resident.Session(NS(generation=2, release=lambda: None), revision, (), 2)
         state.candidates.append(engine)
@@ -145,6 +146,7 @@ def test_reacquire_only_the_verified_frame_and_recompute_stale_redo(world, stale
     (lambda w: w.decal.data.loops.values["edge_index"].reverse(), "MESH_CHANGED"),
     (lambda w: w.decal.data.attributes[mesh.DECAL_OWNER_ATTRIBUTE].data.values.update(value=[3]), "MESH_CHANGED"),
     (lambda w: w.decal.data.attributes.pop(mesh.DECAL_DOMAIN_ATTRIBUTE), "MESH_CHANGED"),
+    (lambda w: w.decal.data.update({mesh.WINGS_MESH_PROPERTY: "foreign"}), "WINGS_CHANGED"),
     (lambda w: w.source.data.edges.values.update(select=[True, False, False]), "SELECTION_CHANGED"),
     (lambda w: setattr(w.settings, "envelope_debug_fan_density", "2"), "POLICY_CHANGED"),
     (lambda w: setattr(w.options, "kernel_backend", "PYTHON"), "POLICY_CHANGED"),
@@ -228,3 +230,26 @@ def test_complete_refusal_has_no_uv_or_face_layers_and_still_recovers(world):
     _reconcile(world)
     assert world.c.width_engine is world.candidates[0] and not world.writes
     assert not world.c.width_displayed.vertex_count
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_both_step_verifies_segments_mapped_seams_and_wings_before_replay(world, pending):
+    data = world.decal.data
+    data[mesh.WINGS_MESH_PROPERTY] = "wings"
+    segments = NS(data_type="INT", domain="FACE", data=_Column(1, value=[7]))
+    data.attributes[mesh.SEGMENT_ATTRIBUTE] = segments
+    data.edges.values["use_seam"] = [0, 1, 1]
+    width = 0.375 if pending else world.base.alpha
+    if pending:
+        world.c.width_mesh_preview = NS(alpha=width)
+        history.remember_confirmation(world.c, width)
+    else:
+        history.remember_exact(world.c, world.decal, world.base)
+    record = world.c.width_build
+    step, before = history._step(record, world.decal, world.options, width)
+    assert step.digest == history._expected(before)
+    assert step.digest != history._expected(replace(before, wings="other"))
+    assert step.digest != history._expected(before, image=world.base.image)
+    segments.data.values["value"] = [9]
+    with pytest.raises(history.PreviewUnavailable, match="WIDTH_HISTORY_MESH_CHANGED"):
+        history._step(record, world.decal, world.options, width)
