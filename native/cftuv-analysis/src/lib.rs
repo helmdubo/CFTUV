@@ -5,6 +5,63 @@
 use sha2::{Digest, Sha256};
 use std::fmt::{self, Write};
 
+mod chains;
+mod classify;
+mod corners;
+mod geometry;
+mod graph;
+mod mesh;
+mod partition;
+mod roles;
+pub mod surface;
+
+pub use graph::*;
+
+/// Build one immutable analysis across the requested faces. The full mesh
+/// contributes to the revision. Scope order determines flood-fill seeds.
+/// Normalization runs before any request selects a subset of patch domains.
+pub fn analyze(
+    source: SourceBuffers<'_>,
+    name: &str,
+    scope: Option<&[i32]>,
+) -> Result<AnalysisBundle, InvalidSource> {
+    let source_revision = source.source_revision(name, scope)?;
+    let mut mesh = mesh::Mesh::new(source)?;
+    let patches = mesh.partition(scope)?;
+    let patch_surface = surface::build(source, &mesh.face_to_patch, &mesh.loop_edges)?;
+    let geometry = geometry::Geometry::new(&mesh, &patch_surface);
+    let mut used = vec![false; source.loop_vertices.len()];
+    let mut nodes = Vec::with_capacity(patches.len());
+    for (patch_id, faces) in patches.into_iter().enumerate() {
+        let loops = mesh.boundaries(&faces, &mut used)?;
+        let mut node = geometry.node(&mesh, patch_id, faces);
+        let basis = geometry::Basis {
+            u: node.basis_u,
+            v: node.basis_v,
+        };
+        node.boundary_loops = loops.iter().map(|s| mesh.boundary(s)).collect();
+        classify::classify(&mesh, &geometry, &mut node, basis)?;
+        for (sides, boundary) in loops.iter().zip(&mut node.boundary_loops) {
+            chains::build(&mesh, &geometry, sides, boundary, basis);
+            corners::derive(&mesh, &geometry, sides, boundary, basis);
+        }
+        nodes.push(node);
+    }
+    let mut patch_graph = PatchGraph {
+        nodes,
+        edges: mesh.seams(),
+        face_to_patch: mesh.face_to_patch,
+        junctions: Default::default(),
+    };
+    patch_graph.collect_junctions();
+    partition::normalize(&mut patch_graph, mesh.points)?;
+    Ok(AnalysisBundle {
+        source_revision,
+        patch_graph,
+        patch_surface,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceBuffers<'a> {
     pub positions: &'a [f32],
@@ -31,6 +88,16 @@ pub enum InvalidSource {
     LoopRange(usize),
     LoopVertex(usize),
     UnusedLoops,
+    NonFinitePosition(usize),
+    DuplicateEdge(usize),
+    MissingEdge(usize),
+    RepeatedVertex(usize),
+    NonManifoldEdge(usize),
+    InconsistentWinding(usize),
+    InvalidBoundary(usize),
+    UnprovenLoopClassification(usize),
+    InvalidSeamPartition(usize),
+    Tessellation(usize),
 }
 
 impl fmt::Display for InvalidSource {
