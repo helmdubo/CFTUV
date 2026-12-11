@@ -10,6 +10,23 @@ pub type StripInstances = (Index<String>, Index<Option<String>>);
 pub struct SourcePreparation(Result<plan::Plan>);
 
 impl SourcePreparation {
+    /// Compile every source of this request and patch as one graph.
+    pub fn compile(facts: plan::SourceFacts) -> Result<Self> {
+        plan::from_facts(facts).map(|plan| Self(Ok(plan)))
+    }
+
+    pub fn active_strips(&self) -> Result<Vec<crate::AlphaSpec>> {
+        self.0.as_ref().map_err(Clone::clone)?.active()
+    }
+
+    pub fn angular(&self) -> Result<Vec<plan::ActiveCorner<'_>>> {
+        Ok(self.0.as_ref().map_err(Clone::clone)?.angular())
+    }
+
+    pub fn junctions_ready(&self) -> Result<()> {
+        self.0.as_ref().map_err(Clone::clone)?.junctions_ready()
+    }
+
     pub fn new(facts: &[u8]) -> Self {
         Self(plan::compile(facts))
     }
@@ -20,6 +37,21 @@ impl SourcePreparation {
             Err(failure) => serde_json::to_vec(failure),
         }
         .map_err(|error| error.to_string())
+    }
+
+    /// Bind the chart for the native compiler without constructing the compatibility projection.
+    pub fn bind_metric(self: &Arc<Self>, metric: binding::Metric<'_>) -> Result<BoundGeometry> {
+        let plan = self.0.as_ref().map_err(Clone::clone)?;
+        let binding = binding::on_metric(&plan.straight_chains, metric).map_err(|failure| {
+            crate::Failure {
+                outcome: failure.0,
+                detail: failure.1,
+            }
+        })?;
+        Ok(BoundGeometry {
+            sources: Arc::clone(self),
+            binding: Ok(binding),
+        })
     }
 
     pub fn bind_geometry(
@@ -47,7 +79,9 @@ impl SourcePreparation {
         input: Result<Input>,
         bound: Option<&Arc<BoundGeometry>>,
     ) -> DomainPreparation {
-        let chart = bound.and_then(|bound| bound.binding.as_ref().ok()).map(|binding| &binding.chart);
+        let chart = bound
+            .and_then(|bound| bound.binding.as_ref().ok())
+            .map(|binding| &binding.chart);
         let geometry = (|| {
             let plan = self
                 .0
@@ -106,6 +140,21 @@ pub struct BoundGeometry {
 }
 
 impl BoundGeometry {
+    /// The topology retains the two charts. Move the station assignments to the materializer.
+    pub fn take_straight(&mut self) -> Option<binding::StraightBinding> {
+        self.binding.as_mut().ok()?.straight.take()
+    }
+
+    pub fn refined_scale(&self) -> Result<i64> {
+        use num_traits::ToPrimitive;
+        self.binding
+            .as_ref()
+            .map_err(|failure| invalid(&failure.1))?
+            .scale
+            .to_i64()
+            .ok_or_else(|| invalid("refined scale outside lattice range"))
+    }
+
     pub fn prepare_supports(
         self: &Arc<Self>,
         facts: &[u8],
@@ -125,7 +174,12 @@ impl BoundGeometry {
     }
     pub fn response(&self) -> std::result::Result<Vec<u8>, String> {
         match &self.binding {
-            Ok(binding) => serde_json::to_vec(&binding.response),
+            Ok(binding) => serde_json::to_vec(
+                binding
+                    .response
+                    .as_ref()
+                    .ok_or("TYPED_GEOMETRY_HAS_NO_PROJECTION")?,
+            ),
             Err(refusal) => serde_json::to_vec(&refusal.response()),
         }
         .map_err(|error| error.to_string())
@@ -166,6 +220,12 @@ impl DomainPreparation {
         &self.alphas
     }
 
+    /// Ordered provenance of the same contours that the region bridge snaps.
+    pub fn boundaries(&self) -> Result<impl Iterator<Item = &crate::OrientedLoop>> {
+        let (geometry, _) = self.geometry.as_ref().map_err(Clone::clone)?;
+        Ok(geometry.outer.iter().chain(&geometry.holes))
+    }
+
     pub fn topology_status(&self) -> (&str, &str, usize, String) {
         match &self.geometry {
             Ok((geometry, _)) => {
@@ -179,6 +239,35 @@ impl DomainPreparation {
             }
             Err(failure) => (failure.outcome, &failure.detail, 0, String::new()),
         }
+    }
+
+    pub fn contours(&self) -> Result<&crate::bridge::Contours> {
+        self.geometry
+            .as_ref()
+            .map(|(_, loops)| loops)
+            .map_err(Clone::clone)
+    }
+
+    /// Bind the same directed contours used for stations to the joint patch polygon.
+    pub fn bridge(
+        &self,
+        scale: i64,
+        laws: &[crate::ArrivalLaw],
+        fans: &[crate::ArrivalFan],
+    ) -> std::result::Result<crate::RegionBridge, String> {
+        let (geometry, loops) = self.geometry.as_ref().map_err(|err| err.detail.clone())?;
+        if geometry.outer.len() != 1 {
+            return Err("expected one outer boundary".into());
+        }
+        let mut bridge = crate::RegionBridge::build(loops, scale.into(), laws, fans)?;
+        if let Some(binding) = self
+            .bound
+            .as_ref()
+            .and_then(|geometry| geometry.binding.as_ref().ok())
+        {
+            bridge.include_binding_residual(&binding.residual);
+        }
+        Ok(bridge)
     }
 
     pub fn prepare_region_bridge(

@@ -6,8 +6,6 @@ pub use density::DensityCorner;
 mod fan;
 mod reasons;
 mod resident;
-pub use reasons::{pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, Ray};
-pub use resident::{FanSupport, ResidentFan, SupportText};
 use crate::{
     binding::Binding,
     chart::{ratio, Chart},
@@ -17,6 +15,8 @@ use crate::{
 };
 use num_rational::BigRational as Rat;
 use num_traits::{Signed, Zero};
+pub use reasons::{pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, Ray};
+pub use resident::{FanSupport, ResidentFan, SupportText};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::{Arc, OnceLock};
@@ -57,40 +57,40 @@ pub(super) struct Paths {
 }
 
 #[derive(Deserialize)]
-struct Declaration {
-    metric: Option<String>,
-    vector: [WireRatio; 2],
+pub struct Declaration {
+    pub metric: Option<String>,
+    pub vector: [WireRatio; 2],
 }
 #[derive(Deserialize)]
-struct Face {
-    id: String,
-    patch: String,
-    edges: Vec<String>,
-    vertices: Vec<String>,
+pub struct Face {
+    pub id: String,
+    pub patch: String,
+    pub edges: Vec<String>,
+    pub vertices: Vec<String>,
 }
 #[derive(Deserialize)]
-struct Facts {
-    domain: String,
-    owner_patch: String,
-    metric_id: String,
-    orientation_sign: i8,
-    density: bool,
-    edges: Arc<Index<[String; 2]>>,
-    faces: Vec<Face>,
-    chart_ends: Vec<[String; 4]>,
-    declarations: Index<Vec<Declaration>>,
+pub struct Facts {
+    pub domain: String,
+    pub owner_patch: String,
+    pub metric_id: String,
+    pub orientation_sign: i8,
+    pub density: bool,
+    pub edges: Arc<Index<[String; 2]>>,
+    pub faces: Vec<Face>,
+    pub chart_ends: Vec<[String; 4]>,
+    pub declarations: Index<Vec<Declaration>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TopologyRemainder {
-    domain: String,
-    owner_patch: String,
-    uses: Index<crate::ChainUse>,
-    loops: Index<crate::BoundaryLoop>,
-    constraints: Vec<crate::Constraint>,
-    triangles: Vec<[String; 2]>,
-    band: Option<crate::Band>,
+pub struct TopologyRemainder {
+    pub domain: String,
+    pub owner_patch: String,
+    pub uses: Index<crate::ChainUse>,
+    pub loops: Index<crate::BoundaryLoop>,
+    pub constraints: Vec<crate::Constraint>,
+    pub triangles: Vec<[String; 2]>,
+    pub band: Option<crate::Band>,
 }
 
 /// One support row as the effective-alpha resolver reads it (RESOLVE_ALPHAS_NATIVE_V1): the chart ends, the edge, and the unit vectors as `(vector, squared)`.
@@ -174,9 +174,17 @@ impl PreparedSupports {
         geometry: Arc<BoundGeometry>,
         packet: &[u8],
     ) -> std::result::Result<Self, String> {
-        let (plan, _) = geometry.support_inputs()?;
+        geometry.support_inputs()?;
         let facts: Facts = serde_json::from_slice(packet)
             .map_err(|e| format!("invalid support direction facts: {e}"))?;
+        Self::from_facts(geometry, facts)
+    }
+
+    pub fn from_facts(
+        geometry: Arc<BoundGeometry>,
+        facts: Facts,
+    ) -> std::result::Result<Self, String> {
+        let (plan, _) = geometry.support_inputs()?;
         let (_, domain, patch) = plan.owner();
         if facts.domain != domain
             || facts.owner_patch != patch
@@ -482,8 +490,13 @@ impl PreparedSupports {
     }
 
     /// The evaluation-chart rows of a ChainUse, or the refusal `(code, detail)` the JSON `segments` reply would carry.
-    pub(crate) fn unit_rows(&self, use_id: &str) -> std::result::Result<Vec<UnitRow<'_>>, (&'static str, String)> {
-        let rows = self.rows(use_id, false).map_err(|failure| (failure.outcome, failure.detail))?;
+    pub(crate) fn unit_rows(
+        &self,
+        use_id: &str,
+    ) -> std::result::Result<Vec<UnitRow<'_>>, (&'static str, String)> {
+        let rows = self
+            .rows(use_id, false)
+            .map_err(|failure| (failure.outcome, failure.detail))?;
         Ok(rows
             .iter()
             .map(|row| UnitRow {
@@ -509,26 +522,39 @@ impl PreparedSupports {
         &self,
         facts: &[u8],
     ) -> std::result::Result<crate::DomainPreparation, &'static str> {
-        let (plan, _) = self.geometry.support_inputs()?;
-        let input = serde_json::from_slice::<TopologyRemainder>(facts)
-            .map_err(|e| {
+        self.bind_remainder(
+            serde_json::from_slice::<TopologyRemainder>(facts).map_err(|e| {
                 invalid(format!(
                     "invalid sparse topology remainder or resident facts overlap: {e}"
                 ))
-            })
-            .map(|row| crate::Input {
-                points: None,
-                edges: self.facts.edges.clone(),
-                chains: plan.support_paths.chains.clone(),
-                faces: self.topology_faces.clone(),
-                domain: row.domain,
-                owner_patch: row.owner_patch,
-                uses: row.uses,
-                loops: row.loops,
-                constraints: row.constraints,
-                triangles: row.triangles,
-                band: row.band,
-            });
+            }),
+        )
+    }
+
+    pub fn topology(&self, facts: TopologyRemainder) -> Result<crate::DomainPreparation> {
+        let domain = self.bind_remainder(Ok(facts)).map_err(invalid)?;
+        let _ = domain.boundaries()?;
+        Ok(domain)
+    }
+
+    fn bind_remainder(
+        &self,
+        facts: Result<TopologyRemainder>,
+    ) -> std::result::Result<crate::DomainPreparation, &'static str> {
+        let (plan, _) = self.geometry.support_inputs()?;
+        let input = facts.map(|row| crate::Input {
+            points: None,
+            edges: self.facts.edges.clone(),
+            chains: plan.support_paths.chains.clone(),
+            faces: self.topology_faces.clone(),
+            domain: row.domain,
+            owner_patch: row.owner_patch,
+            uses: row.uses,
+            loops: row.loops,
+            constraints: row.constraints,
+            triangles: row.triangles,
+            band: row.band,
+        });
         self.geometry.topology_with_chart(input)
     }
 }
