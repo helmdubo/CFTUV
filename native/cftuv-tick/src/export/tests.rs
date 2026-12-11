@@ -9,6 +9,46 @@ fn identity() -> [Rat; 4] {
 }
 
 #[test]
+fn before_the_hole_channel_the_failed_face_names_its_crowded_edge_and_later_break() {
+    let contours = [
+        contour(&[(0, 0), (10, 0), (10, 10), (0, 10)]),
+        contour(&[(3, 3), (3, 6), (6, 6), (6, 3)]),
+    ];
+    let laws = sources(&contours[0], &[0]);
+    let bridge = RegionBridge::build(&contours, 128.into(), &laws, &[]).unwrap();
+    let moving = walls::creep(
+        &bridge,
+        &contours,
+        &laws,
+        &identity(),
+        &mut RetryReport::default(),
+    )
+    .unwrap();
+    let mut budget = preparation_budget("domain-A");
+    let mut state = Exact::default();
+    let mut ctx = state.ctx(&mut budget);
+    assert!(matches!(
+        region::run("r", &bridge, &bridge, &mut ctx),
+        Err(AttemptFailure::Incomplete(_))
+    ));
+    let Err(AttemptFailure::Incomplete(RegionFailure::Refused(failure))) =
+        region::run("r", &moving, &bridge, &mut ctx)
+    else {
+        panic!("the creeping wall alone must leave a face open");
+    };
+    assert_eq!(failure.outcome, "FACES_DID_NOT_ASSEMBLE");
+    assert_eq!(
+        failure.detail,
+        "r: FaceOutcome.FACE_CHAIN_DOES_NOT_CLOSE; ребро (0, 0) -> (1280, 0): \
+         1 участников в трёх и более точках из 7: [(384, 768, 768, 768)]; \
+         затем отказ другого ребра (FACE_CHAIN_DOES_NOT_CLOSE): \
+         ребро (0, 1280) -> (0, 0): концов цепочки 2 и 1, нужно по 1"
+    );
+    assert_eq!(budget.articles(), [0, 0, 0, 0, 3, 136]);
+    assert_eq!(budget.superlevel, "6");
+}
+
+#[test]
 fn opening_a_shadow_channel_is_the_last_attempt_on_the_same_budget() {
     let contours = [
         contour(&[(0, 0), (10, 0), (10, 10), (0, 10)]),

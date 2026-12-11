@@ -7,7 +7,7 @@ const PATH_CAP: usize = 16;
 const STEP_CAP: usize = 20_000;
 const COMBINATION_CAP: usize = 256;
 
-fn paths(graph: &ChainGraph<'_>) -> SkelResult<Vec<Vec<usize>>> {
+fn paths(graph: &ChainGraph<'_>) -> (Vec<Vec<usize>>, Option<&'static str>) {
     let mut paths = vec![];
     let mut steps = 0;
     for &head in &graph.heads {
@@ -18,7 +18,7 @@ fn paths(graph: &ChainGraph<'_>) -> SkelResult<Vec<Vec<usize>>> {
         while let Some(last) = options.last_mut() {
             steps += 1;
             if steps > STEP_CAP {
-                return Err(decline("CROWDED_STEP_CAP"));
+                return (paths, Some("CROWDED_STEP_CAP"));
             }
             let Some(&next) = last.find(|&&v| !seen[v]) else {
                 options.pop();
@@ -33,7 +33,7 @@ fn paths(graph: &ChainGraph<'_>) -> SkelResult<Vec<Vec<usize>>> {
             }
             if graph.tails.contains(&next) {
                 if paths.len() == PATH_CAP {
-                    return Err(decline("CROWDED_PATH_CAP"));
+                    return (paths, Some("CROWDED_PATH_CAP"));
                 }
                 paths.push(path.clone());
             }
@@ -41,7 +41,7 @@ fn paths(graph: &ChainGraph<'_>) -> SkelResult<Vec<Vec<usize>>> {
             path.pop();
         }
     }
-    Ok(paths)
+    (paths, None)
 }
 
 struct Segment {
@@ -160,7 +160,8 @@ pub(super) fn resolve(
     fronts: &[Front],
     graphs: &[ChainGraph<'_>],
     neighbours: &HashMap<EdgeKey, (EdgeKey, EdgeKey)>,
-) -> SkelResult<(Vec<Face>, [usize; 4])> {
+    report: Report,
+) -> FaceResult<(Vec<Face>, [usize; 4])> {
     let faced = fronts.iter().map(|f| &f.key).collect();
     let mut fixed = vec![];
     let mut options = vec![];
@@ -169,23 +170,38 @@ pub(super) fn resolve(
         keys: HashMap::new(),
         points: vec![],
     };
-    let mut paths_count = 0;
+    let mut sizes = vec![];
+    let mut path_counts = vec![];
+    let mut exhausted = false;
+    let mut no_path = false;
+    let mut first = None;
     for (i, (front, graph)) in fronts.iter().zip(graphs).enumerate() {
         let pair = &neighbours[&front.key];
         if !graph.crowded {
-            let path = graph.simple_path()?;
+            let path = graph
+                .simple_path(front, report)
+                .map_err(|error| error.after_crowded(first.as_deref()))?;
             let face = graph.face(&path, front, ctx);
             fixed_total = fixed_total.add(&face.doubled_area);
             let segments = segments(graph, &path, &face, pair, &faced, &mut points);
             fixed.push((i, Variant { face, segments }));
             continue;
         }
-        let paths = paths(graph)?;
-        paths_count += paths.len();
+        let (paths, cap) = paths(graph);
+        if let Some(code) = cap {
+            if report == Report::Decline {
+                return Err(decline(code).into());
+            }
+            exhausted = true;
+        }
+        if first.is_none() && report == Report::Detail {
+            first = Some(refusal::crowded_reason(graph, front));
+        }
+        path_counts.push(paths.len());
         let mut variants = vec![];
         for path in paths {
             let face = graph.face(&path, front, ctx);
-            if contour_crosses(ctx, &face.points)?
+            if !contour_crossings(ctx, &face.points)?.is_empty()
                 || exact::sign(ctx, &face.doubled_area, SIGN_FILTER_BITS)? <= 0
             {
                 continue;
@@ -193,18 +209,40 @@ pub(super) fn resolve(
             let segments = segments(graph, &path, &face, pair, &faced, &mut points);
             variants.push(Variant { face, segments });
         }
-        if variants.is_empty() {
-            return Err(decline("CROWDED_NO_ADMISSIBLE_PATH"));
+        if variants.is_empty() && cap.is_none() {
+            if report == Report::Decline {
+                return Err(decline("CROWDED_NO_ADMISSIBLE_PATH").into());
+            }
+            no_path = true;
         }
+        sizes.push(variants.len());
         options.push((i, variants));
     }
 
+    let first = first.as_deref().unwrap_or_default();
+    let numbers = || format!("путей на грань {path_counts:?}, пригодных {sizes:?}");
+    if no_path {
+        return Err(report.refuse(
+            "CROWDED_NO_ADMISSIBLE_PATH",
+            "FACE_CHAIN_DOES_NOT_CLOSE",
+            || format!("{first}; перебор: {}, комбинаций 0", numbers()),
+        ));
+    }
     let area = SqrtSum::rational(&Rat::from_int(polygon_area.clone()));
-    let space = options
-        .iter()
-        .fold(1usize, |n, (_, variants)| n.saturating_mul(variants.len()));
-    if space > COMBINATION_CAP {
-        return Err(decline("CROWDED_COMBINATION_CAP"));
+    let space = sizes.iter().fold(1usize, |n, &size| n.saturating_mul(size));
+    if exhausted || space > COMBINATION_CAP {
+        return Err(
+            report.refuse("CROWDED_COMBINATION_CAP", "FACE_CHAIN_AMBIGUOUS", || {
+                let space = sizes
+                    .iter()
+                    .fold(IBig::ONE, |n, &size| n * IBig::from(size));
+                format!(
+                    "{first}; перебор оборван потолком (пути {PATH_CAP}, шаги {STEP_CAP}, \
+                     комбинации {COMBINATION_CAP}): {}, пространство {space}",
+                    numbers()
+                )
+            }),
+        );
     }
     let mut boundary = Boundary {
         edges: polygon
@@ -217,6 +255,7 @@ pub(super) fn resolve(
     };
     let mut cursor = vec![0; options.len()];
     let mut winner = None;
+    let (mut paired, mut bounded, mut exact, mut admissible) = (0usize, 0usize, 0usize, 0usize);
     for _ in 0..space {
         let mut segments: Vec<_> = fixed.iter().flat_map(|(_, v)| &v.segments).collect();
         let mut total = fixed_total.clone();
@@ -229,18 +268,24 @@ pub(super) fn resolve(
         for s in &segments {
             *seen.entry((s.start, s.end)).or_insert(0usize) += 1;
         }
-        let mut admissible = total.sub(&area).is_zero();
+        let by_area = total.sub(&area).is_zero();
+        let mut by_pairing = true;
+        let mut by_boundary = true;
         for s in segments {
             let mirrored = seen.get(&(s.end, s.start)).copied().unwrap_or(0);
-            admissible &= mirrored == usize::from(s.mirrored) && seen[&(s.start, s.end)] == 1;
+            by_pairing &= mirrored == usize::from(s.mirrored) && seen[&(s.start, s.end)] == 1;
             if mirrored == 0 && !boundary.holds(ctx, &points, s.start, s.end)? {
-                admissible = false;
+                by_boundary = false;
             }
         }
-        if admissible {
-            if winner.is_some() {
-                return Err(decline("FACE_CHAIN_AMBIGUOUS"));
+        paired += usize::from(by_pairing);
+        bounded += usize::from(by_boundary);
+        exact += usize::from(by_area);
+        if by_area && by_pairing && by_boundary {
+            if winner.is_some() && report == Report::Decline {
+                return Err(decline("FACE_CHAIN_AMBIGUOUS").into());
             }
+            admissible += 1;
             winner = Some(cursor.clone());
         }
         for ((_, variants), at) in options.iter().zip(&mut cursor).rev() {
@@ -251,8 +296,24 @@ pub(super) fn resolve(
             *at = 0;
         }
     }
-    let winner = winner.ok_or_else(|| decline("CROWDED_NO_ADMISSIBLE_COMBINATION"))?;
-    let crowded = [options.len(), paths_count, space, 1];
+    let Some(winner) = winner.filter(|_| admissible == 1) else {
+        let (code, outcome) = if admissible > 0 {
+            ("FACE_CHAIN_AMBIGUOUS", "FACE_CHAIN_AMBIGUOUS")
+        } else {
+            (
+                "CROWDED_NO_ADMISSIBLE_COMBINATION",
+                "FACE_CHAIN_DOES_NOT_CLOSE",
+            )
+        };
+        return Err(report.refuse(code, outcome, || {
+            format!(
+                "{first}; перебор: {}, комбинаций {space}, по парности {paired}, \
+                 по границе области {bounded}, по площади {exact}, допустимых {admissible}",
+                numbers()
+            )
+        }));
+    };
+    let crowded = [options.len(), path_counts.iter().sum(), space, 1];
     let mut result: Vec<_> = fixed.into_iter().map(|(i, v)| (i, v.face)).collect();
     result.extend(
         options
