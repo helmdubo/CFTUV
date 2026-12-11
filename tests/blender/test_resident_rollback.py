@@ -9,6 +9,10 @@ import bpy
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(Path(__file__).parent), str(ROOT / "tests")]
 
+from test_envelope_debug_bridge import REPO_ROOT  # noqa: E402
+
+assert REPO_ROOT == ROOT
+
 import test_bevel_both_hotspot as bevel  # noqa: E402
 from test_envelope_mesh_numpy_paths import _fingerprint, _same, mesh_module as writer  # noqa: E402
 import cftuv  # noqa: E402
