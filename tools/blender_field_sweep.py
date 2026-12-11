@@ -992,7 +992,7 @@ def _partial_seam_mesh(obj, controller, single_edges: bool = False) -> dict:
     from cftuv.analysis import build_analysis_bundle
     from cftuv.analysis_surface import source_revision_from_bmesh
     import cftuv.envelope_production_export as production
-    from cftuv.envelope_kernel_backend import kernel_backend_of
+    from cftuv.envelope_kernel_backend import backend_console_lines, kernel_backend_of
     from cftuv.envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
     settings = _settings()
@@ -1016,6 +1016,8 @@ def _partial_seam_mesh(obj, controller, single_edges: bool = False) -> dict:
             silhouette_uv_slide=envelope_dissolve_uv_slide(settings.envelope_debug_dissolve_uv_tolerance),
             workers=0, kernel_backend=kernel_backend_of(bpy.context.scene.hotspotuv_decal_mesh),
         )
+        for line in backend_console_lines(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend):
+            assert "NATIVE_PORT_STALE" not in line, line
         bad = [item for item in run.results if item.outcome != "MATERIALIZED"]
         refused += bool(bad)
         if bad:

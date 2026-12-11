@@ -482,7 +482,7 @@ def test_the_journal_line_names_native_python_mixed_cached_and_the_patches_of_ev
     assert (tally.native, tally.python, summary.cached) == (118, 2, 0)
     assert host_backend.backend_text(summary) == "native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     assert host_backend.backend_console_lines(results, "NATIVE", "PYTHON") == [
-        "[CFTUV][Production] BACKEND native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
+        "[CFTUV][Production] BACKEND native: coverage/clip 118 | python: coverage/clip 2 (NATIVE_PORT_STALE [detail]: patch 7, 9) | ordered python: skeleton, embedding, effective alpha, materialize W1, snapshot check, frame, density, angular, chain station, domain topology"
     ]
     # строка панели: те же части без причин; стадия на PYTHON по порядку API в ней не называется
     assert host_backend.backend_timing_suffix(results, "NATIVE", "PYTHON") == " | native: coverage/clip 118 | python: coverage/clip 2"

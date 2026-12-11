@@ -2,7 +2,7 @@
 Expected fingerprints are separately approved OFFLINE constants per CPython minor.
 No automatic approval: observe() is test/authoring diagnostics only.
 Code covers registered functions and Python methods of registered class MROs,
-including generated dataclass methods. Only filenames are normalized recursively.
+including generated dataclass methods. Filenames and first line numbers are normalized recursively.
 Defaults/closure cell contents/globals and C-extension machine code are NOT covered
 by these code fingerprints. Live identities/default-tuple identity are separately
 checked by the binder; approved callable closure + runtime/library artifact/version
@@ -18,7 +18,8 @@ def _dumps(data):return marshal.dumps(data,MARSHAL_VERSION)
 
 def runtime_tag():return ('CPython' if sys.implementation.name=='cpython' else sys.implementation.name)+'-'+str(sys.version_info.major)+'.'+str(sys.version_info.minor)
 def _normalized(code):
-    return code.replace(co_filename='<angular-approved>',co_consts=tuple(
+    # ANGULAR_RUNTIME_PINS_POSITION_FREE_V1: keep relative line information within each body.
+    return code.replace(co_filename='<angular-approved>',co_firstlineno=1,co_consts=tuple(
         _normalized(x) if isinstance(x,types.CodeType) else x for x in code.co_consts))
 def _code(value):
     value=getattr(value,'__func__',value)
