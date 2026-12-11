@@ -198,6 +198,24 @@ impl PlaybackV1 {
         Self { frame: self.frame.clone(), lines: Some(contour.lines.clone()) }
     }
 
+    fn with_bevel_v1<'py>(
+        &self,
+        py: Python<'py>,
+        patch: i64,
+        domain: String,
+        view: &[u8],
+        boundary: Vec<usize>,
+        normal: [f64; 3],
+    ) -> PyResult<PyValue<'py>> {
+        let frame = py
+            .detach(|| {
+                catch_unwind(AssertUnwindSafe(|| self.frame.with_bevel(patch, domain, view.to_vec(), boundary, normal)))
+                    .unwrap_or_else(|panic| Err(panic_name(panic.as_ref())))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        frame_answer(py, frame, self.lines.clone(), None)
+    }
+
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
     fn seed_v1<'py>(
@@ -412,7 +430,7 @@ fn frame_answer<'py>(py: Python<'py>, frame: Arc<Frame>, lines: Option<Arc<Conto
     summary.set_item("verification", (frame.ticks, frame.verified_alpha))?;
     summary.set_item("alpha", sample.alpha)?;
     summary.set_item("layout_digest", &frame.layout_digest)?;
-    summary.set_item("domains", sample.domains.len())?;
+    summary.set_item("domains", sample.domains.len() - usize::from(frame.has_bevel()))?;
     summary.set_item("unverified", p.unverified)?;
     summary.set_item("structure_as_of", frame.structure_as_of(sample.alpha))?;
     summary.set_item("reason", p.reason)?;
@@ -434,6 +452,9 @@ fn frame_answer<'py>(py: Python<'py>, frame: Arc<Frame>, lines: Option<Arc<Conto
     summary.set_item("failure_count", frame.outcomes.iter().filter(|row| row.outcome != "MATERIALIZED").count())?;
     if previous.is_none() {
         summary.set_item("receipt", crate::mesh_assembly::receipt(py, sample)?)?;
+        if let Some([added, refused, fallback]) = sample.receipt.as_ref().and_then(|r| r.bevel) {
+            summary.set_item("bevel", (added, refused, fallback))?;
+        }
         let mut diagnostics = std::collections::BTreeMap::<_, Vec<i64>>::new();
         let mut budgets = std::collections::BTreeMap::<_, usize>::new();
         let mut stretches = Vec::new();

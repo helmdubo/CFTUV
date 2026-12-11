@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rayon::ThreadPool;
 
-use crate::frame_mesh::{assemble_product, assemble_sample, compose_sample, FrameInput, Law};
+use crate::frame_mesh::{assemble_product, assemble_sample, compose_sample, parse_view, FrameInput, FrameSample, Law};
 use crate::frame_model::{Deviation, PreviewFrame, PreviewModel, TrustLedger};
 use cftuv_tick::{DomainHandle, DomainTickBuffers, EngineSession, TickPolicy};
 
@@ -33,6 +33,11 @@ struct Slot {
     source: Option<cold::Source>,
 }
 
+struct BevelCopy {
+    input: FrameInput,
+    boundary: Vec<usize>,
+}
+
 #[derive(Clone)]
 pub struct Playback {
     engine: Arc<EngineSession>,
@@ -41,6 +46,7 @@ pub struct Playback {
     law: Law,
     policy: TickPolicy,
     pool: Arc<ThreadPool>,
+    bevel: Option<Arc<BevelCopy>>,
 }
 
 pub struct Frame {
@@ -122,7 +128,7 @@ impl StartPlayback for EngineSession {
         let model = PreviewModel::for_frame(Arc::new(sample), offset, &ledger, None)?;
         self.check()?;
         Ok(Arc::new(Frame {
-            playback: Arc::new(Playback { engine: self.clone(), slots: slots.into(), offset, law, policy, pool }),
+            playback: Arc::new(Playback { engine: self.clone(), slots: slots.into(), offset, law, policy, pool, bevel: None }),
             model,
             ledger,
             verified: vec![alpha; origins.len()],
@@ -137,12 +143,47 @@ impl StartPlayback for EngineSession {
 }
 
 impl Frame {
+    /// Only a complete cold run may acquire a fixed bevel. It is a weld input, never a second propagation field.
+    pub fn with_bevel(&self, patch: i64, id: String, bytes: Vec<u8>, boundary: Vec<usize>, normal: [f64; 3]) -> Result<Arc<Self>, String> {
+        self.session().check()?;
+        if self.event != 0 || self.model.base.receipt.is_none() || self.playback.bevel.is_some() {
+            return Err("INPUT:BEVEL_COPY_REQUIRES_COLD".into());
+        }
+        let view = parse_view(&bytes)?;
+        let prefix = format!("location:src:host-vertex:{}:", self.session().source_revision());
+        if self.playback.slots.iter().any(|s| s.patch >= patch) || view.patch_id != patch || !id.starts_with("bevel-copy:")
+            || view.faces.is_empty() || view.faces.iter().any(|ring| ring.len() < 3)
+            || !view.walls.is_empty() || !view.chains.is_empty() || !normal.iter().all(|x| x.is_finite())
+            || view.refs.iter().any(|&i| i == 0 || !view.texts[i as usize - 1].starts_with(&prefix))
+        {
+            return Err("INPUT:BEVEL_COPY_MISMATCH".into());
+        }
+        let origin = DomainTickBuffers { outcome: "MATERIALIZED".into(), view: Some(bytes), source_normal: Some(normal), ..Default::default() };
+        let copy = Arc::new(BevelCopy { input: (patch, id, Arc::new(origin)), boundary });
+        let mut playback = (*self.playback).clone();
+        playback.bevel = Some(copy);
+        let alpha = self.model.base.alpha;
+        let sample = playback.assemble_all(&self.outcomes, alpha, true)?;
+        let layout_digest = sample.layout.digest(sample.positions.len());
+        let model = PreviewModel::for_frame(Arc::new(sample), playback.offset, &self.ledger, None)?;
+        self.session().check()?;
+        Ok(Arc::new(Self {
+            playback: Arc::new(playback), model, ledger: self.ledger.clone(), outcomes: self.outcomes.clone(), verified: self.verified.clone(),
+            event: 0, ticks: 0, verified_alpha: alpha, layout_digest, plan: Plan::default(),
+        }))
+    }
+
+    pub fn has_bevel(&self) -> bool {
+        self.playback.bevel.is_some()
+    }
+
     /// A staged COMMIT may be discarded. Only the candidate inherits and advances trust.
     pub fn checked_against(&self, prior: &Self) -> Result<(Arc<Self>, Deviation), String> {
         self.session().check()?;
         if !Arc::ptr_eq(self.session(), prior.session())
             || self.offset() != prior.offset()
             || self.playback.policy != prior.playback.policy
+            || self.playback.bevel.as_ref().map(Arc::as_ptr) != prior.playback.bevel.as_ref().map(Arc::as_ptr)
             || self.event != 0
         {
             return Err("PLAYBACK_FOREIGN_COMMIT".into());
@@ -263,7 +304,11 @@ impl Frame {
             self.playback.clone()
         };
         let base = &self.model.base;
-        let (mut plan, served) = self.plan(alpha, order);
+        // A rail may meet a different outward edge at this width. Local splices cannot certify those shared corners.
+        let (mut plan, served) = self.plan(alpha, Refresh { full: order.full || self.has_bevel(), ..order });
+        if self.has_bevel() && !order.commit {
+            plan.reason = "BEVEL_COPY_RAIL_REASSEMBLY";
+        }
         let text = alpha.to_string();
         let mut policy = playback.policy.clone();
         policy.full_checks = order.commit;
@@ -306,9 +351,8 @@ impl Frame {
             plan.edge = composed.edge;
             (composed.sample, self.ticks + 1, self.verified_alpha)
         } else {
-            let sample = if order.commit {
-                let all: Vec<_> = playback.slots.iter().zip(&outcomes).map(|(slot, row)| (slot.patch, slot.id.clone(), row.clone())).collect();
-                assemble_product(&all, alpha, playback.offset, &playback.law)?
+            let sample = if order.commit || self.has_bevel() {
+                playback.assemble_all(&outcomes, alpha, order.commit)?
             } else {
                 assemble_sample(&fresh, alpha, playback.offset, &playback.law)?
             };
@@ -325,10 +369,22 @@ impl Frame {
             if Arc::ptr_eq(&sample.layout, &base.layout) { self.layout_digest.clone() } else { sample.layout.digest(sample.positions.len()) };
         let model = PreviewModel::for_frame(Arc::new(sample), playback.offset, &ledger, (!rebased).then_some(&self.model))?;
         let widths: HashMap<_, _> = playback.slots.iter().zip(&verified).map(|(slot, a)| (slot.patch, *a)).collect();
-        plan.unverified = model.base.domains.iter().filter(|d| widths[&d.patch_id] != alpha).count();
+        plan.unverified = model.base.domains.iter().filter(|d| widths.get(&d.patch_id).is_some_and(|w| *w != alpha)).count();
         plan.compare(base, &model.base);
         current()?;
         Ok(Arc::new(Self { playback, model, ledger, outcomes, verified, event, ticks, verified_alpha, layout_digest, plan }))
+    }
+}
+
+impl Playback {
+    fn assemble_all(&self, outcomes: &[Arc<DomainTickBuffers>], alpha: f64, full: bool) -> Result<FrameSample, String> {
+        let mut rows: Vec<_> = self.slots.iter().zip(outcomes).map(|(slot, row)| (slot.patch, slot.id.clone(), row.clone())).collect();
+        if let Some(copy) = &self.bevel {
+            rows.push(copy.input.clone());
+            FrameSample::with_bevel(&rows, &copy.boundary, alpha, self.offset, &self.law, full)
+        } else {
+            assemble_product(&rows, alpha, self.offset, &self.law)
+        }
     }
 }
 #[cfg(test)]

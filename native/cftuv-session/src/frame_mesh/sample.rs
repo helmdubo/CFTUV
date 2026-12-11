@@ -5,11 +5,16 @@ use std::sync::Arc;
 use super::{assemble, parse_view, rebase, FrameBuffers, Law, Layout, ParsedView, Point, Reports, Uv, WeldReport, WELD_LOCATION_PREFIX};
 use cftuv_tick::{buffers::MATERIALIZED_OUTCOME, DomainTickBuffers};
 
+#[path = "bevel.rs"]
+mod bevel;
+
 pub type FrameInput = (i64, String, Arc<DomainTickBuffers>);
 
 /// Reports belong to one exact sample. Geometry and local mappings stay in the model itself.
 #[derive(Debug)]
 pub struct MeshReceipt {
+    /// Only Both. Inserted rail vertices, refused splits and miter fallbacks.
+    pub bevel: Option<[usize; 3]>,
     pub weld: WeldReport,
     pub reports: Reports,
     pub folds: usize,
@@ -54,6 +59,11 @@ pub struct FrameSample {
 }
 
 impl FrameSample {
+    pub(crate) fn with_bevel(inputs: &[FrameInput], boundary: &[usize], alpha: f64, offset: f64, law: &Law, full: bool) -> Result<Self, String> {
+        let rows = sources(None, inputs, alpha)?;
+        assemble_views(&rows, alpha, offset, law, full.then_some(inputs), Some(boundary))
+    }
+
     pub fn frame_buffers(&self) -> FrameBuffers {
         FrameBuffers {
             positions: self.positions.as_flattened().iter().map(|x| *x as f32).collect(),
@@ -148,9 +158,19 @@ pub(super) fn sources<'a>(base: Option<&'a FrameSample>, inputs: &'a [FrameInput
 }
 
 pub(super) fn assemble_rows(rows: &[Source<'_>], alpha: f64, offset: f64, law: &Law, product: Option<&[FrameInput]>) -> Result<FrameSample, String> {
+    assemble_views(rows, alpha, offset, law, product, None)
+}
+
+fn assemble_views(rows: &[Source<'_>], alpha: f64, offset: f64, law: &Law, product: Option<&[FrameInput]>, boundary: Option<&[usize]>) -> Result<FrameSample, String> {
     let views = rows.iter().map(|r| r.view(alpha)).collect::<Result<Vec<_>, _>>()?;
     let patches: Vec<_> = rows.iter().map(|r| r.patch_id).collect();
     let mut mesh = assemble(&views, &patches, offset, law, product.is_some())?;
+    let bevel = if let Some(boundary) = boundary {
+        let copy = views.last().ok_or("INPUT:BEVEL_COPY_MISSING")?;
+        Some(bevel::split(&mut mesh, &patches, copy, boundary, offset, law)?)
+    } else {
+        None
+    };
     let layout = Arc::new(mesh.layout());
     let mut partners = vec![Vec::new(); rows.len()];
     for (owner, other) in mesh.weld.partners {
@@ -190,7 +210,8 @@ pub(super) fn assemble_rows(rows: &[Source<'_>], alpha: f64, offset: f64, law: &
         let revision = views.iter().map(|v| v.texts[v.revision]).find(|s| !s.is_empty()).unwrap_or_default().to_owned();
         Some(Arc::new(MeshReceipt {
             weld: mesh.weld.report, reports: mesh.reports.ok_or("FRAME_REPORTS_MISSING")?, folds: mesh.folds,
-            placed: domains.iter().map(|d| d.wall_splits.len()).sum(), unplaced: mesh.unplaced,
+            placed: domains.iter().map(|d| d.wall_splits.len()).sum::<usize>() - bevel.map_or(0, |stats| stats[0]), unplaced: mesh.unplaced,
+            bevel,
             revision, topology_law: laws.into_iter().collect::<Vec<_>>().join(","), skipped, warnings,
         }))
     } else {
