@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod arap;
+mod band;
 mod exact;
 mod lift;
 mod near;

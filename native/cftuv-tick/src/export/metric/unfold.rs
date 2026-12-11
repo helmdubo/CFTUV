@@ -21,6 +21,23 @@ pub(super) struct Chart {
     pub notes: SurfaceNotes,
 }
 
+pub(super) struct Banded {
+    pub mesh: Mesh,
+    pub chart: Chart,
+    pub metric_id: String,
+    pub band: cftuv_domain_topology::Band,
+    pub chart_ends: Vec<[String; 4]>,
+    pub chart_cycles: BTreeMap<String, Vec<String>>,
+    pub band_is_reach_limited: bool,
+    /// Right-copy chart vertex to its actual source vertex. Identity is implicit elsewhere.
+    pub source_of: BTreeMap<String, String>,
+}
+
+enum Development {
+    Whole(Mesh, Chart),
+    Band(Banded),
+}
+
 pub(super) struct Proposal {
     /// Triangle ids in the order of the hinge breadth-first traversal, first is root.
     pub order: Vec<String>,
@@ -38,7 +55,7 @@ use crate::covered::format_g;
 use cftuv_core::num::lcm;
 use cftuv_frame::dyadic::Dyadic;
 use cftuv_prepared::Stretch;
-use hinge::{topology, Topology};
+pub(super) use hinge::{fan_order, topology, Topology};
 
 type Coordinates = BTreeMap<String, [Rat; 2]>;
 
@@ -380,20 +397,55 @@ impl Input<'_> {
             policy,
             trace,
         )?;
-        let chart = match build(&data) {
-            Ok(chart) => chart,
-            Err(MetricFailure::Refused { outcome, detail }) => {
-                return Err(refused(
-                    &outcome,
-                    format!("{detail} [after near-planar {trace}: {near_detail:.240}]"),
-                ));
+        let development = self.chart(data).map_err(|error| match error {
+            MetricFailure::Refused { outcome, detail } => refused(
+                &outcome,
+                format!("{detail} [after near-planar {trace}: {near_detail:.240}]"),
+            ),
+            other => other,
+        })?;
+        self.finish(development)
+    }
+
+    fn chart(&self, mut data: Mesh) -> Result<Development> {
+        let (outcome, detail) = match build(&data) {
+            Ok(chart) => return Ok(Development::Whole(data, chart)),
+            Err(MetricFailure::Refused { outcome, detail })
+                if self.policy.reach_cap.is_some()
+                    && !self.policy.selected_chain_use_ids.is_empty()
+                    && matches!(
+                        outcome.as_str(),
+                        "DEVELOPABLE_STRETCH_BUDGET_EXCEEDED"
+                            | "DEVELOPABLE_CHART_SELF_OVERLAP"
+                            | "DEVELOPABLE_CHART_TRIANGLE_FLIPPED"
+                            | "DEVELOPABLE_SUPPORT_NOT_A_DISK"
+                            | "PERIODIC_CUT_REQUIRED"
+                    ) =>
+            {
+                (outcome, detail)
             }
             Err(e) => return Err(e),
         };
-        self.finish(data, chart)
+        data.previous_refusals.push(outcome.clone());
+        match band::build(self.identity, self.snapshot, self.policy, &data) {
+            Ok(Some(band)) => Ok(Development::Band(band)),
+            Ok(None) => Err(refused(&outcome, detail)),
+            Err(MetricFailure::Refused {
+                outcome: final_name,
+                detail: reason,
+            }) => Err(refused(
+                &final_name,
+                format!("{reason} [after the whole-patch unfolding {outcome}: {detail:.240}]"),
+            )),
+            Err(e) => Err(e),
+        }
     }
 
-    fn finish(&self, mesh: Mesh, chart: Chart) -> Result<Metric> {
+    fn finish(&self, development: Development) -> Result<Metric> {
+        let (mesh, chart) = match &development {
+            Development::Whole(mesh, chart) => (mesh, chart),
+            Development::Band(banded) => (&banded.mesh, &banded.chart),
+        };
         let scale = chart.chart_scale;
         let unit = Rat::reduced(IBig::ONE, UBig::from(scale as u64));
         let square = unit.mul(&unit);
@@ -440,7 +492,27 @@ impl Input<'_> {
             lift_refusal: None,
             opposed: Vec::new(),
         };
-        surface::attach(&mut metric, &mesh, chart, &BTreeMap::new(), self.scope)?;
+        match development {
+            Development::Whole(mesh, chart) => {
+                surface::attach(&mut metric, &mesh, chart, &BTreeMap::new(), self.scope)?
+            }
+            Development::Band(band) => {
+                metric.admission.certificate = "DevelopableBandChartCertificateV1".into();
+                metric.metric_id = band.metric_id;
+                metric.band = Some(band.band);
+                metric.chart_ends = band.chart_ends;
+                metric.chart_cycles = band.chart_cycles;
+                metric.band_is_reach_limited = band.band_is_reach_limited;
+                metric.band_reach_cap = self.policy.reach_cap.clone();
+                surface::attach(
+                    &mut metric,
+                    &band.mesh,
+                    band.chart,
+                    &band.source_of,
+                    self.scope,
+                )?;
+            }
+        }
         Ok(metric)
     }
 }

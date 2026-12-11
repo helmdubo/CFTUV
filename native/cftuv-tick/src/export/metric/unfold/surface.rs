@@ -114,6 +114,15 @@ pub(super) fn attach(
         owned.insert(face);
     }
     let mut faces = Vec::new();
+    let cut_right: BTreeSet<_> = metric
+        .band
+        .iter()
+        .flat_map(|b| &b.sides)
+        .filter(|s| matches!(s.role, cftuv_domain_topology::BandRole::CutRight))
+        .map(|s| (s.start.as_str(), s.end.as_str()))
+        .collect();
+    let mut next_edge = u32::try_from(scope.input.edge_names.len())
+        .map_err(|_| Decline::Input("CHART_EDGE_RANGE".into()))?;
     for face in &scope.input.faces {
         if !owned.contains(&face.key) {
             continue;
@@ -131,6 +140,16 @@ pub(super) fn attach(
                 .copied()
                 .ok_or_else(|| Decline::Input(format!("DEVELOPABLE_SUPPORT_VERTEX: {id}")))?;
             vertices.push(index as u32);
+        }
+        for (i, edge) in face.edges.iter_mut().enumerate() {
+            let a = &ids[vertices[i] as usize];
+            let b = &ids[vertices[(i + 1) % vertices.len()] as usize];
+            if cut_right.contains(&(a.as_str(), b.as_str())) {
+                *edge = next_edge;
+                next_edge = next_edge
+                    .checked_add(1)
+                    .ok_or_else(|| Decline::Input("CHART_EDGE_RANGE".into()))?;
+            }
         }
         face.vertices = vertices;
         faces.push(face);

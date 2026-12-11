@@ -351,3 +351,115 @@ fn cone_relief_matches_the_step_patch_lattice() {
         assert_eq!(chart.nodes[&format!("v:{id}")], p.map(Rat::from_i64));
     }
 }
+
+#[test]
+fn complete_column_cut_opens_two_chart_edges_but_shares_one_physical_normal() {
+    use cftuv_domain_topology::BandRole;
+    let (id, _) = quad(0.);
+    let mut snapshot = faces(
+        &[
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [1., 0., 1.],
+            [0., 1., 1.],
+            [-1., 0., 1.],
+            [0., -1., 1.],
+        ],
+        &[&[0, 1, 5, 4], &[1, 2, 6, 5], &[2, 3, 7, 6], &[3, 0, 4, 7]],
+    );
+    let mut triangles = Vec::new();
+    for (face, _) in &snapshot.faces {
+        let v = &face.vertex_cycle;
+        for (i, tri) in [[0, 1, 2], [0, 2, 3]].into_iter().enumerate() {
+            triangles.push((
+                format!("{}:{i}", face.face_id),
+                face.face_id.clone(),
+                tri.map(|j| v[j].clone()),
+            ));
+        }
+    }
+    for (name, cycle) in [("top", [4, 7, 6, 5]), ("bottom", [0, 1, 2, 3])] {
+        let vertices = cycle.map(|i| snapshot.vertices[i].0.clone());
+        let edges: Vec<_> = (0..4)
+            .map(|i| {
+                let (a, b) = (cycle[i], cycle[(i + 1) % 4]);
+                let edge = format!("{}-{}", a.min(b), a.max(b));
+                snapshot.edges.push((
+                    edge.clone(),
+                    vertices[i].clone(),
+                    vertices[(i + 1) % 4].clone(),
+                ));
+                edge
+            })
+            .collect();
+        snapshot.chains.push(cftuv_prepared::Chain {
+            chain_id: name.into(),
+            closed: true,
+            vertices: vertices.into(),
+            edges,
+        });
+        snapshot.uses.push(cftuv_prepared::ChainUse {
+            use_id: name.into(),
+            chain_id: name.into(),
+            owner_patch_id: id.owner_patch_id.clone(),
+            patch_domain_id: id.patch_domain_id.clone(),
+            loop_id: Some(name.into()),
+            orientation: "A_START_TO_END".into(),
+        });
+    }
+    assert!(
+        matches!(resolve(&id,&snapshot,&triangles), Err(MetricFailure::Refused{outcome,..}) if outcome=="PERIODIC_CUT_REQUIRED")
+    );
+    let policy = Policy {
+        reach_cap: Some(Rat::from_i64(2)),
+        selected_chain_use_ids: BTreeSet::from(["top".into()]),
+        ..Default::default()
+    };
+    let metric = resolve_policy(&id, &snapshot, &triangles, &policy).unwrap();
+    assert_eq!(
+        metric.admission.certificate,
+        "DevelopableBandChartCertificateV1"
+    );
+    assert!(!metric.band_is_reach_limited);
+    let band = metric.band.as_ref().unwrap();
+    assert_eq!(band.sides.len(), 10);
+    let left = band
+        .sides
+        .iter()
+        .find(|s| matches!(s.role, BandRole::CutLeft))
+        .unwrap();
+    let right = band
+        .sides
+        .iter()
+        .find(|s| matches!(s.role, BandRole::CutRight))
+        .unwrap();
+    assert_eq!(left.edge, right.edge);
+    assert_eq!(format!("{}|cut:R", left.start), right.end);
+    assert_eq!(format!("{}|cut:R", left.end), right.start);
+    assert_eq!(metric.chart_cycles.len(), 1);
+    assert_eq!(metric.chart_ends.len(), 4);
+    let recipe = metric.recipe.as_ref().unwrap();
+    assert_eq!(recipe.boundary.len(), 10);
+    for i in [100, 104] {
+        let v = format!("vertex:{i}");
+        let a = recipe.ids.binary_search(&v).unwrap();
+        let b = recipe.ids.binary_search(&format!("{v}|cut:R")).unwrap();
+        assert_ne!(recipe.chart[a], recipe.chart[b]);
+        assert_eq!(recipe.positions[a], recipe.positions[b]);
+        let normals = recipe.normals.as_ref().unwrap();
+        assert_eq!(normals[a], normals[b]);
+        assert!((normals[a][0] - 1.).abs() < 1e-14);
+    }
+    let Some(cftuv_prepared::SurfaceLift::Lift(surface)) = metric.surface(metric.base_scale) else {
+        panic!("the open chart should lift")
+    };
+    assert_eq!(surface.triangles.len(), 8);
+    assert!(surface.notes.head[1].contains("PERIODIC_CUT_REQUIRED"));
+    assert!(surface
+        .notes
+        .after
+        .iter()
+        .any(|n| n[0] == "PERIODIC_CUT_SEAM_RESIDUAL"));
+}
