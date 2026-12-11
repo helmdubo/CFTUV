@@ -185,6 +185,8 @@ __all__ = (
     "preview_deviation_errors",
     "preview_sample_rows",
     "SAMPLE_ROWS_SCHEMA",
+    "rebase_view_bytes",
+    "REBASE_VIEWS_SCHEMA",
     "domain_view_bytes",
     "batch_checks",
     "mesh_splice_weld",
@@ -267,6 +269,8 @@ run_counter_totals_v1 = getattr(_core, "run_counter_totals_v1", None)
 DRAG_FRAME_SCHEMA = getattr(_core, "DRAG_FRAME_SCHEMA", 0)
 #: PREVIEW_SAMPLE_ROWS_NATIVE_V1 (DRAG-FULL part 2d): the version of `preview_sample_rows` (0 - an older wheel: the host's rows answer, by name)
 SAMPLE_ROWS_SCHEMA = getattr(_core, "SAMPLE_ROWS_SCHEMA", 0)
+#: REBASED_VIEW_BYTES_V1 (DRAG-FULL part 2e): the version of `rebase_view_bytes` (0 - an older wheel: the host rebases the served views in Python, by name)
+REBASE_VIEWS_SCHEMA = getattr(_core, "REBASE_VIEWS_SCHEMA", 0)
 DragFrameV1 = getattr(_core, "DragFrameV1", None)
 ANGULAR_FAN_SCHEMA = getattr(_core, "ANGULAR_FAN_SCHEMA", 0)
 # EVALUATION_BINDING_REASONS_NATIVE_V1: `OwnedSupports.binding_reasons` / `subturn_feasible`; an older wheel answers 0 and the reference decides.
@@ -759,6 +763,15 @@ def preview_sample_rows(law, results, bevel_copy, domain_keys, loop_counts, toke
     `NATIVE_REFUSALS` as `mesh_off_plane`."""
 
     return _mesh_answer(_core.preview_sample_rows_v1(law, results, bevel_copy, domain_keys, loop_counts, tokens, index, vertex_starts, partners, wall_splits, alpha, origins))
+
+
+def rebase_view_bytes(views, rebases, alpha):
+    """REBASED_VIEW_BYTES_V1: the views of `rebase_result` as VIEW_BYTES_V1 in one call - per view (bytes or a kept tick answer) and rebase `(position slopes, loop slopes,
+    certificate alpha, vertex count, loop count)` the moved bytes, the view's own bytes (a zero step) or `None` (the host rebases that one the Python way: the oracle
+    is `envelope_width_rebase.rebased_view`, `tests/test_envelope_width_incremental.py`); `NATIVE_REFUSALS` as `mesh_off_plane`."""
+
+    pin.require("mesh_assembly")
+    return _mesh_answer(_core.rebase_view_bytes(views, rebases, alpha))
 
 
 def preview_deviation_errors(positions, uvs, exact_positions, exact_uvs, domains, twins):

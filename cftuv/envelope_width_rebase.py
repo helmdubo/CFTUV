@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from fractions import Fraction
 
 import numpy as np
@@ -99,14 +99,71 @@ def rebase_result(result, alpha_text: str):
     return rebased_result(result, view=rebased_view(view, certificate, alpha), certificate=replace(certificate, alpha=Fraction(alpha_text))), ""
 
 
+#: REBASED_VIEW_BYTES_V1: операция порта (`cftuv_native.rebase_view_bytes`, `native/cftuv-python/src/rebase_views.rs`); эталон - `rebase_result` (`rebased_view`).
+REBASE_VIEWS_OPERATION = "rebase_view_bytes"
+
+
+def _at_width(certificate, alpha: Fraction):
+    """Копия сертификата с шириной `alpha` - то же, что `replace(certificate, alpha=alpha)` (поля переносятся как есть, `__post_init__` нет), без вызова `__init__`."""
+
+    names = _CERTIFICATE_FIELDS.get(type(certificate))
+    if names is None:
+        names = _CERTIFICATE_FIELDS[type(certificate)] = tuple(item.name for item in fields(certificate))
+    copy = object.__new__(type(certificate))
+    for name in names:
+        object.__setattr__(copy, name, getattr(certificate, name))
+    object.__setattr__(copy, "alpha", alpha)
+    return copy
+
+
+_CERTIFICATE_FIELDS: dict = {}
+
+
+def rebase_results(results, alpha_text: str) -> list:
+    """`[rebase_result(результат, alpha_text) по results]` - тот же ответ, но вид сдвинутой копии - байты VIEW_BYTES_V1, сдвинутые портом одним вызовом (REBASED_VIEW_BYTES_V1):
+    сборка меша и строки образца читают их байтами, а не отказывают на виде объектом. Домен, который порт не сдвинул (`None`: вид объектом, отказ, другая форма), и весь вызов при
+    отказе порта (назван в `FALLBACKS`) либо заказанном эталоне сдвигает `rebase_result` - его причины те же.
+    """
+
+    from .envelope_composite_native import _slope_bytes
+    from .envelope_mesh_assembly import native_answer
+    from .envelope_tick_domain import view_entry
+
+    alpha = float(alpha_text)
+    found: list = [None] * len(results)
+    if alpha > 0.0 and alpha < float("inf"):
+        views, rebases, places = [], [], []
+        for at, result in enumerate(results):
+            if not result.is_materialized or not certificate_usable(result):
+                continue
+            entry = view_entry(result)
+            certificate = result.parametric
+            positions, loops = _slope_bytes(certificate.position_slopes), _slope_bytes(certificate.loop_slopes)
+            if entry is None or positions is None or loops is None:
+                continue
+            views.append(entry)
+            rebases.append((positions, loops, float(certificate.alpha), int(certificate.vertex_count), int(certificate.loop_count)))
+            places.append(at)
+        moved = native_answer(REBASE_VIEWS_OPERATION, views, rebases, alpha) if views else None
+        if moved is not None:
+            width = Fraction(alpha_text)
+            for at, data in zip(places, moved):
+                if data is not None:
+                    result = results[at]
+                    found[at] = (rebased_result(result, view=None, view_bytes=data, certificate=_at_width(result.parametric, width)), "")
+    return [item if item is not None else rebase_result(result, alpha_text) for item, result in zip(found, results)]
+
+
 __all__ = (
     "REBASE_ALPHA_NOT_POSITIVE_FINITE",
     "REBASE_NOT_MATERIALIZED",
     "REBASE_NO_CERTIFICATE",
     "REBASE_NO_VIEW",
     "REBASE_SHAPE_MISMATCH",
+    "REBASE_VIEWS_OPERATION",
     "certificate_usable",
     "rebase_result",
+    "rebase_results",
     "rebased_view",
     "view_of",
 )

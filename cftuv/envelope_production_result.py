@@ -418,18 +418,18 @@ def lean_result(result: ProductionDomainResultV1) -> ProductionDomainResultV1:
     return copy
 
 
-def rebased_result(result: ProductionDomainResultV1, *, view, certificate) -> ProductionDomainResultV1:
+def rebased_result(result: ProductionDomainResultV1, *, view, certificate, view_bytes: bytes | None = None) -> ProductionDomainResultV1:
     """Lean-копия материализованного результата, СДВИНУТАЯ на другую ширину (`envelope_width_rebase`): `view` и `certificate` уже на ширине тика, остальное - поля прежнего прогона.
 
     Это не новый ответ ядра, а его аффинное продолжение внутри заверенного интервала домена: размещение называет это (`PLACEMENT_REBASED`), батча, нормалей вершин и дайджеста у копии нет (как у lean-результата,
-    чтение - `LeanResultError`), и она не ложится ни в какой кэш. Счётчики, исход, подпись структуры и интервал - прежние: структура обслуженного домена не пересчитывалась.
+    чтение - `LeanResultError`), и она не ложится ни в какой кэш. Счётчики, исход, подпись структуры и интервал - прежние: структура обслуженного домена не пересчитывалась. `view_bytes` (REBASED_VIEW_BYTES_V1) - сдвинутый вид байтами VIEW_BYTES_V1 на месте `view` (разбирается при первом чтении, как присланный вид).
     """
 
     state = dict(result.__dict__)
     for name in (*_LAZY_FIELDS, "heavy", *_SENT_VIEW, *_DERIVED_VIEW):  # присланный вид и его производные - ПРЕЖНЕЙ ширины: у копии свой вид новой
         state.pop(name, None)
     frozen_at = float(getattr(result, "normals_alpha", 0.0) or result.parametric.alpha)
-    state.update(view=view, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", station_memo="", step_path="REBASED", normals_alpha=frozen_at)
+    state.update({"view": view} if view_bytes is None else {"view_bytes": view_bytes}, parametric=certificate, lean=True, placement=PLACEMENT_REBASED, seconds=0.0, clip_memo="", station_memo="", step_path="REBASED", normals_alpha=frozen_at)
     copy = object.__new__(type(result))
     copy.__dict__.update(state)
     return copy

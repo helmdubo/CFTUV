@@ -62,7 +62,7 @@ from .envelope_width_incremental import (
     verify_batch,
 )
 from .envelope_width_composite import compose_sample
-from .envelope_width_rebase import rebase_result
+from .envelope_width_rebase import rebase_results
 from .envelope_width_preview_model import (
     DISPLAY_APPROXIMATE_ERROR_LIMIT,
     DOMAIN_DISPLAY_APPROXIMATE,
@@ -408,8 +408,9 @@ def rebase_served(plan: IncrementalPlanV1, displayed: PreviewSampleV1, alpha: fl
 
     alpha_text = str(float(alpha))
     moved = {}
-    for patch_id in plan.served:
-        shifted, why = rebase_result(displayed.origins[patch_id], alpha_text)
+    served = list(plan.served)
+    # REBASED_VIEW_BYTES_V1: the views of the copies are moved by the port in one call (bytes, so the native assembly and sample rows read them); `rebase_result` is the reference
+    for patch_id, (shifted, why) in zip(served, rebase_results([displayed.origins[patch_id] for patch_id in served], alpha_text)):
         if shifted is None:
             raise RuntimeError(f"{why}: the served domain of patch {patch_id} cannot be moved by its slopes")
         moved[patch_id] = shifted

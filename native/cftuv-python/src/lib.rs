@@ -59,6 +59,7 @@ mod tick_settle;
 mod drag_frame;
 mod frame_tally;
 mod sample_rows;
+mod rebase_views;
 mod fact_slopes;
 mod unfold;
 mod view;
@@ -1457,6 +1458,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // PREVIEW_SAMPLE_ROWS_NATIVE_V1 (DRAG-FULL part 2d): the domain rows and origins of a preview sample in one call
     module.add("SAMPLE_ROWS_SCHEMA", sample_rows::SAMPLE_ROWS_SCHEMA)?;
     module.add_function(wrap_pyfunction!(sample_rows::preview_sample_rows_v1, module)?)?;
+    // REBASED_VIEW_BYTES_V1 (DRAG-FULL part 2e): the served views of an incremental refresh moved by their certificates as bytes in one call
+    module.add("REBASE_VIEWS_SCHEMA", rebase_views::REBASE_VIEWS_SCHEMA)?;
+    module.add_function(wrap_pyfunction!(rebase_views::rebase_view_bytes, module)?)?;
     module.add("MESH_MATERIALIZATION_SCHEMA", 1)?;
     // BATCH_HANDLE_NATIVE_V1: Session.hot_shaped_tail(..., handle) answers a BatchHandle; batch_checks, domain_view_bytes and the certificate's arrays read its rows
     module.add("BATCH_HANDLE_SCHEMA", 1)?;

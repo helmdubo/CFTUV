@@ -646,6 +646,127 @@ def test_a_composite_that_cannot_be_made_is_named_and_the_tick_is_built_the_stag
     assert [item.placement for item in fell.run.results].count(PLACEMENT_REBASED) == 4
 
 
+def _rebase_port() -> bool:
+    """REBASED_VIEW_BYTES_V1: the extension moves the served views as bytes (an older wheel or none: the Python rebase answers, by name)."""
+
+    from cftuv_envelope import backend
+
+    module, _detail = backend._native()
+    return module is not None and bool(getattr(module, "REBASE_VIEWS_SCHEMA", 0))
+
+
+def _same_copy(mine, reference) -> None:
+    """REBASED_VIEW_BYTES_V1: the port's copy and `rebase_result`'s - one answer: the same view (encoded, the same bytes: every bit, `-0.0` included), the
+    certificate field by field, every other field the same object or value, in the same order (the view's place taken by its bytes)."""
+
+    from cftuv.envelope_production_view import structure_token
+    from cftuv.envelope_view_bytes import encode_view
+
+    assert mine.view == reference.view
+    expected = encode_view(reference.view, structure_token(reference.view))
+    assert encode_view(mine.view, structure_token(mine.view)) == expected
+    if "view_bytes" in mine.__dict__:
+        assert mine.__dict__["view_bytes"] == expected
+    for field in dataclasses.fields(reference.parametric):
+        one, other = getattr(mine.parametric, field.name), getattr(reference.parametric, field.name)
+        assert one is other or one == other, field.name
+    rename = {"view_bytes": "view"}
+    skip = {"view", "view_bytes", "view_parts", "parametric"}
+    assert [rename.get(key, key) for key in mine.__dict__ if key != "view" or "view_bytes" not in mine.__dict__] == list(reference.__dict__)
+    for key, value in reference.__dict__.items():
+        if key not in skip:
+            assert mine.__dict__[key] is value or mine.__dict__[key] == value, key
+
+
+@pytest.mark.parametrize("name", ["clipped", "unfolded", "flat"])
+def test_the_served_views_moved_as_bytes_are_the_python_rebase(unfolded, clipped, flat, name, monkeypatch):
+    """REBASED_VIEW_BYTES_V1: `rebase_results` (one call of the port for every served view) and `rebase_result` per domain - one answer, by domain: the copy, or
+    the same named reason; on the port the moved copies carry VIEW_BYTES_V1 (a zero step: the origin's own bytes), a kept tick answer is read in place."""
+
+    from cftuv import envelope_mesh_assembly as assembly
+
+    monkeypatch.setenv(assembly.MESH_ASSEMBLY_ENVIRONMENT, assembly.MESH_ASSEMBLY_NATIVE)
+    bundle = {"unfolded": unfolded, "clipped": clipped, "flat": flat}[name]
+    session = _Session(bundle)
+    origins = [*session.run.results, *_press(session.controller, bundle, 0.2505, lean=True).results]
+    origins.append(origins[0].with_changes(outcome="SOME_REFUSAL"))
+    moved = same = 0
+    for alpha in (ALPHA, 0.2505, 0.26, 0.5, 1.999):
+        text = str(float(alpha))
+        mine = rebase.rebase_results(origins, text)
+        reference = [rebase.rebase_result(origin, text) for origin in origins]
+        for origin, (copy, why), (twin, reason) in zip(origins, mine, reference):
+            assert why == reason and (copy is None) == (twin is None), (origin.patch_id, why, reason)
+            if copy is None:
+                continue
+            _same_copy(copy, twin)
+            if "view_bytes" in copy.__dict__:
+                moved += 1
+                same += copy.__dict__["view_bytes"] is origin.__dict__.get("view_bytes")
+    assert rebase.rebase_results(origins, "0.0") == [(None, rebase.REBASE_ALPHA_NOT_POSITIVE_FINITE)] * len(origins)
+    assert (moved > 0 and same > 0) == _rebase_port(), (moved, same)
+
+
+def test_a_declined_rebase_port_is_named_and_the_python_rebase_answers(flat, monkeypatch):
+    from cftuv import envelope_mesh_assembly as assembly
+
+    if not _rebase_port():
+        pytest.skip("the extension has no rebase_view_bytes (REBASE_VIEWS_SCHEMA 0): the Python rebase is the only route")
+    from cftuv_envelope import backend
+
+    monkeypatch.setenv(assembly.MESH_ASSEMBLY_ENVIRONMENT, assembly.MESH_ASSEMBLY_NATIVE)
+    origins = list(_Session(flat).run.results)
+    monkeypatch.setattr(backend._native()[0]._core, "rebase_view_bytes", lambda views, rebases, alpha: "a declined call")
+
+    def declined() -> int:
+        return sum(count for (_outcome, operation), (count, _detail) in assembly.FALLBACKS.items() if operation == rebase.REBASE_VIEWS_OPERATION)
+
+    before = declined()
+    found = rebase.rebase_results(origins, "0.26")
+    assert declined() == before + 1
+    for (copy, why), origin in zip(found, origins):
+        twin, reason = rebase.rebase_result(origin, "0.26")
+        assert why == reason == "" and "view_bytes" not in copy.__dict__
+        _same_copy(copy, twin)
+
+
+def test_a_refresh_tick_assembles_the_moved_views_natively_with_the_python_answer(clipped, monkeypatch):
+    """REBASED_VIEW_BYTES_V1: the composite falls back (`INCREMENTAL_COMPOSITE_WELD_CHANGED`, forced); the refresh moves the served views as bytes, so the
+    native assembly and the native sample rows take the tick, and its sample equals the reference route's (`CFTUV_MESH_ASSEMBLY_BACKEND=PYTHON`) bit for bit."""
+
+    from cftuv import envelope_mesh_assembly as assembly
+    from cftuv import envelope_width_composite as composite_module
+
+    session = _Session(clipped)
+    c = session.controller
+    alpha = 1.999
+    plan = session.plan(alpha)
+    run = _press(c, clipped, alpha, lean=True, skipped=plan.served)
+    monkeypatch.setattr(preview, "compose_sample", lambda *args, **kwargs: composite_module.COMPOSITE_WELD_CHANGED)
+    lives = {}
+    for backend in (assembly.MESH_ASSEMBLY_NATIVE, assembly.MESH_ASSEMBLY_PYTHON):
+        monkeypatch.setenv(assembly.MESH_ASSEMBLY_ENVIRONMENT, backend)
+        lives[backend] = preview.finish_live_run(run, alpha=alpha, offset=OFFSET, key=KEY, displayed=c.width_displayed, previous=c.width_model, trust=None, lean=True, plan=plan)
+    native, python = lives[assembly.MESH_ASSEMBLY_NATIVE], lives[assembly.MESH_ASSEMBLY_PYTHON]
+    assert native.plan.fallback == python.plan.fallback == composite_module.COMPOSITE_WELD_CHANGED
+    rebased = [item for item in native.run.results if item.placement == PLACEMENT_REBASED]
+    assert len(rebased) == 4 and python.arrays.buffers is None
+    if _rebase_port():
+        assert all("view_bytes" in item.__dict__ for item in rebased) and native.arrays.buffers is not None
+    for name in ("positions", "uvs"):
+        assert getattr(native.sample, name).tobytes() == getattr(python.sample, name).tobytes(), name
+    for name in ("face_starts", "face_vertices", "face_domain", "face_owner", "seams"):
+        assert np.array_equal(getattr(native.sample.image, name), getattr(python.sample.image, name)), name
+    assert native.sample.layout_digest == python.sample.layout_digest
+
+    def bits(value):
+        return (value.dtype.str, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else value
+
+    assert [tuple(bits(getattr(row, name)) for name in pm._DOMAIN_FIELDS) for row in native.sample.domains] == [
+        tuple(bits(getattr(row, name)) for name in pm._DOMAIN_FIELDS) for row in python.sample.domains
+    ]
+
+
 @pytest.mark.parametrize(
     "change, expected",
     [
