@@ -2,10 +2,12 @@
 use std::collections::HashMap;
 
 mod compose;
+mod edges;
 mod output;
 mod sample;
 mod weld;
 pub use compose::{compose_sample, Composed};
+pub use edges::EdgeBuffers;
 pub use output::{FrameBuffers, Layout};
 pub use sample::{assemble_product, assemble_sample, FrameDomain, FrameInput, FrameSample, MeshReceipt};
 pub use weld::{weld, Law, WeldAnswer, WeldDomain, WeldReport, WELD_LOCATION_PREFIX};

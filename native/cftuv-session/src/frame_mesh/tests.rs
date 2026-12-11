@@ -94,3 +94,51 @@ fn wall_split_and_mean_have_distinct_layouts_but_owners_do_not_define_layout() {
     assert_ne!(new_owner.face_owner, mean.frame_buffers().face_owner);
     assert_eq!(*new_owner.layout, mean.layout());
 }
+
+#[test]
+fn edge_indices_include_the_closing_edge_and_share_it_across_opposite_faces() {
+    let layout = Layout {
+        face_starts: vec![0, 3], face_vertices: vec![0, 1, 2, 1, 0, 3], face_domain: vec![5, 9],
+        seams: vec![[0, 1], [0, 3], [2, 3]],
+    };
+    let edges = layout.edge_buffers(4, 12).unwrap();
+    assert_eq!(edges.vertices, [[0, 2], [0, 1], [1, 2], [1, 3], [0, 3]]);
+    assert_eq!(edges.corners, [1, 2, 0, 1, 4, 3]);
+    assert_eq!(edges.seams, [0, 1, 0, 0, 1]);
+    assert_eq!(edges.marked, 2);
+    assert_eq!(edges, layout.edge_buffers(4, 1).unwrap());
+    assert!(layout.edge_buffers(3, 12).unwrap_err().contains("FRAME_EDGE_INVALID"));
+    let mut invalid = layout;
+    invalid.face_starts[1] = -1;
+    assert!(invalid.edge_buffers(4, 12).unwrap_err().contains("FRAME_FACE_OFFSETS_INVALID"));
+    invalid.face_starts[1] = 3;
+    invalid.face_vertices[1] = 0;
+    assert!(invalid.edge_buffers(4, 12).unwrap_err().contains("FRAME_EDGE_INVALID"));
+}
+
+#[test]
+fn blender_edge_order_and_seam_flags_follow_both_sides_of_its_parallel_threshold() {
+    for faces in [999, 1000] {
+        let layout = Layout {
+            face_starts: (0..faces).map(|i| 4 * i).collect(),
+            face_vertices: (0..faces).flat_map(|i| [2*i, 2*i+1, 2*i+3, 2*i+2]).collect(),
+            face_domain: vec![1; faces as usize],
+            seams: vec![[0, 2], [1, 3], [2, 3], [6, 7]],
+        };
+        for (threads, buckets) in [(1, 1), (2, 2), (3, 2), (4, 4), (6, 4), (8, 8), (12, 8), (24, 8)] {
+            let edges = layout.edge_buffers(2 * faces as usize + 2, threads).unwrap();
+            let count = if faces < 1000 { 1 } else { buckets };
+            assert_eq!(edges.vertices[2][0], count);
+            assert_eq!(edges.marked, 4);
+            for (id, pair) in edges.vertices.iter().enumerate() {
+                assert_eq!(edges.seams[id] == 1, layout.seams.contains(pair));
+            }
+            for (face, corners) in layout.face_vertices.chunks_exact(4).zip(edges.corners.chunks_exact(4)) {
+                for i in 0..4 {
+                    let (a, b) = (face[i], face[(i+1) % 4]);
+                    assert_eq!(edges.vertices[corners[i] as usize], [a.min(b), a.max(b)]);
+                }
+            }
+        }
+    }
+}

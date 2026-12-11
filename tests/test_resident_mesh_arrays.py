@@ -23,7 +23,8 @@ def _answer():
                    weld=(0, 0, 0, (), 0, 0., (), 0, 0, 0, 0, 0., (), (), 0, (), (), 0),
                    reports=((0, 0), (0., 0), 0), folds=0, placed=0, unplaced=0)
     topology = pack((0,)), pack((0, 1, 2)), pack((2,)), pack((0, 1))
-    return None, {"receipt": receipt}, pack(xyz, np.float32), pack(uv, np.float32), pack((11,)), topology
+    edges = pack((0, 2, 0, 1, 1, 2)), pack((1, 2, 0)), bytes((0, 1, 0)), 1
+    return None, {"receipt": receipt, "edge_buffers": edges}, pack(xyz, np.float32), pack(uv, np.float32), pack((11,)), topology
 
 
 def test_full_frame_reuses_write_buffers_and_reads_exact_columns_only_on_demand(monkeypatch):
@@ -58,6 +59,8 @@ def test_a_lean_or_incomplete_frame_cannot_replace_the_committed_mesh():
     for summary, layout, claims, failure in (
         ({}, topology, owners, mesh.OUTCOME_LEAN_ARRAYS),
         (info, None, owners, mesh.OUTCOME_LEAN_ARRAYS),
+        (dict(info, edge_buffers=None), topology, owners, "FRAME_EDGES_MISSING"),
+        (dict(info, edge_buffers=(b"", b"", b"", 0)), topology, owners, "FRAME_EDGE_SHAPE_MISMATCH"),
         (info, topology, b"", "FRAME_BUFFER_SHAPE_MISMATCH"),
     ):
         with pytest.raises(mesh.ProductionWriteError, match=failure):
@@ -93,3 +96,42 @@ def test_resident_commit_matches_the_independent_python_assembly_after_release(p
     assert arrays.assembly == "playback"
     assert arrays.buffers.write_arrays[0].tobytes() == np.asarray(expected.positions, np.float32).tobytes()
     assert arrays.buffers.write_arrays[1].tobytes() == np.asarray(expected.uvs, np.float32).tobytes()
+
+
+def test_cold_mesh_and_reports_are_identical_across_pools_and_match_the_python_oracle(monkeypatch):
+    from cftuv import envelope_tick_domain
+    from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+    from cftuv.envelope_production_export import run_production
+    from envelope_fixture_bundles import quad_row_bundle
+    from test_native_mesh_buffers import _fields
+
+    if not hasattr(getattr(envelope_tick_domain._module(), "PlaybackV1", None), "cold_v1"):
+        pytest.skip("requires resident cold assembly")
+    bundle = quad_row_bundle(3, lifted_corner=1.0)
+    monkeypatch.setenv("CFTUV_MESH_ASSEMBLY_BACKEND", "PYTHON")
+
+    def cold(resident):
+        return run_production(
+            EnvelopeDebugSessionController(), bundle, frozenset(range(10)), 0.25,
+            source_object_key="synthetic", source_data_key="row", density=None, kernel_backend="NATIVE" if resident else "PYTHON",
+            domain_pool=None, prepare_playback=resident, resident=resident, decal_offset=0.02,
+        )
+
+    reference = mesh.build_mesh_arrays(cold(False).results, 0.02, digest=False)
+    assert reference.seam_count and len(reference.domains) == 3
+    answers = []
+    for threads in (1, 12):
+        monkeypatch.setenv("CFTUV_TICK_THREADS", str(threads))
+        candidate = cold(True).resident
+        try:
+            assert candidate.seed.engine.threads == threads
+            arrays = candidate.arrays()
+            assert _fields(arrays) == _fields(reference)
+            pairs, corners, flags, marked = arrays.buffers.edge_buffers
+            assert len(corners) == 4 * arrays.loop_count
+            assert len(pairs) == 8 * len(flags)
+            assert marked == sum(flags) == reference.seam_count
+            answers.append((candidate.answer[2:], arrays.buffers.edge_buffers))
+        finally:
+            candidate.seed.engine.release()
+    assert answers[0] == answers[1]

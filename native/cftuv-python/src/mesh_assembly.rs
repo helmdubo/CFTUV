@@ -22,7 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyList, PyTuple};
 
 mod resident;
-pub(crate) use resident::receipt;
+pub(crate) use resident::{edge_buffers, receipt};
 
 pub(crate) type Decline = String;
 

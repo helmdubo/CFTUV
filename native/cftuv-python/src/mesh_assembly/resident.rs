@@ -1,13 +1,35 @@
 //! A committed write uses the playback buffers. Exact binary64 data and model columns
 //! can be inspected later without holding the engine or reopening any domain.
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use cftuv_session::frame_mesh::FrameSample;
+use cftuv_session::frame_mesh::{FrameSample, Layout};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use super::{bytes_of, weld_numbers};
+
+/// The startup override affects Blender's mesh edge order. Scene render settings do not.
+fn blender_threads() -> usize {
+    static THREADS: OnceLock<usize> = OnceLock::new();
+    *THREADS.get_or_init(|| {
+        let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+        let mut value = None;
+        while let Some(arg) = args.next() {
+            if arg == "--threads" || arg == "-t" {
+                value = args.next().and_then(|n| n.to_str()?.parse::<usize>().ok());
+            }
+        }
+        value.filter(|&n| n > 0).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+    })
+}
+
+pub(crate) fn edge_buffers<'py>(py: Python<'py>, layout: &Layout, vertices: usize) -> PyResult<Bound<'py, PyAny>> {
+    let edges = py.detach(|| layout.edge_buffers(vertices, blender_threads())).map_err(PyRuntimeError::new_err)?;
+    let pairs = bytes_of(py, edges.vertices.as_flattened().iter().copied(), i32::to_ne_bytes)?;
+    let corners = bytes_of(py, edges.corners.into_iter(), i32::to_ne_bytes)?;
+    Ok((pairs, corners, PyBytes::new(py, &edges.seams), edges.marked).into_pyobject(py)?.into_any())
+}
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 struct MeshColumnsV1 {

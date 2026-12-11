@@ -343,9 +343,9 @@ class MeshBuffersV1:
 class _ResidentBuffers(MeshBuffersV1):
     """The writer borrows immutable playback bytes. Only readers of the model request its other columns."""
 
-    __slots__ = ("_handle", "_columns")
+    __slots__ = ("_handle", "_columns", "edge_buffers")
 
-    def __init__(self, handle, positions, uvs, owners, topology):
+    def __init__(self, handle, positions, uvs, owners, topology, edge_buffers):
         self._handle, self._columns = handle, None
         starts, vertices, domains, seams = topology
         self.write_arrays = (np.frombuffer(positions, np.float32), np.frombuffer(uvs, np.float32),
@@ -359,6 +359,8 @@ class _ResidentBuffers(MeshBuffersV1):
         xyz, uv, patches, claim = self.write_arrays
         if len(xyz) % 3 or len(uv) != 2 * len(self.face_vertices) or not (len(patches) == len(claim) == self.face_count):
             raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent positions, corners, UVs or face attributes")
+        _check_edge_buffers(edge_buffers, self.loop_count, self.seam_count)
+        self.edge_buffers = edge_buffers
 
     @property
     def vertex_count(self):
@@ -490,7 +492,7 @@ def resident_mesh_arrays(answer, offset: float, weld_law: tuple) -> MeshArraysV1
     receipt = summary.get("receipt")
     if receipt is None or topology is None:
         raise ProductionWriteError(OUTCOME_LEAN_ARRAYS, "a committed write requires a complete frame and its reports")
-    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology)
+    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology, summary.get("edge_buffers"))
     weld = weld_of_answer((None, None, *receipt["weld"]))
     digest, seam, offset_counters, conflicts = report_counters(("", *receipt["reports"]))
     warnings = [item for row in receipt["warnings"] for item in _warning_text(*row)]
@@ -897,7 +899,7 @@ def _fill_mesh(mesh, arrays: MeshArraysV1) -> int:
     плоская заливка, рёбра), и те же числа (float64 -> float32 тем же округлением к ближайшему, что у `foreach_set` по питоновским `float`).
     """
 
-    if arrays.buffers is not None:
+    if getattr(arrays, "buffers", None) is not None:
         marked = _fill_mesh_buffers(mesh, arrays.buffers)
         _map_hotspot(mesh)
         return marked
@@ -926,26 +928,53 @@ def _fill_mesh(mesh, arrays: MeshArraysV1) -> int:
 
 
 def _fill_mesh_buffers(mesh, buffers: MeshBuffersV1) -> int:
-    """`_fill_mesh` по буферам нативной сборки (шаги `Mesh.from_pydata` Blender 4.5 без рёбер, затем `update`, слой UV, атрибуты граней, швы): число помеченных швов."""
+    """Запись нативных буферов в пустой меш. Возвращает число помеченных швов."""
 
-    vertex_count, face_count = buffers.vertex_count, buffers.face_count
+    vertex_count = buffers.vertex_count
     mesh.vertices.add(vertex_count)
-    mesh.loops.add(int(buffers.face_vertices.shape[0]))
-    mesh.polygons.add(face_count)
     xyz, uv, domains, owners = buffers.write_arrays
     _write_positions(mesh, xyz)
-    mesh.polygons.foreach_set("loop_start", buffers.face_starts[:-1].view(np.int32))
-    _write_corners(mesh, buffers.face_vertices.view(np.int32))
-    _shade_flat(mesh)
-    if face_count:
-        mesh.update(calc_edges=True, calc_edges_loose=False)
-    mesh.update()
+    edges = getattr(buffers, "edge_buffers", None)
+    _write_topology(mesh, buffers.face_starts[:-1].view(np.int32), buffers.face_vertices.view(np.int32), edges, buffers.seam_count)
     layer = mesh.uv_layers.new(name=DECAL_UV_LAYER)
     _write_uvs(mesh, layer, uv)
     for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, domains), (DECAL_OWNER_ATTRIBUTE, owners)):
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
         attribute.data.foreach_set("value", values)
-    return _mark_seams(mesh, buffers.seams_array, vertex_count)
+    return edges[3] if edges is not None else _mark_seams(mesh, buffers.seams_array, vertex_count)
+
+
+def _check_edge_buffers(edges, loops, requested):
+    if edges is None:
+        raise ProductionWriteError("FRAME_EDGES_MISSING", "a complete frame requires edge and corner indices")
+    pairs, corners, flags, marked = edges
+    if len(pairs) != 8 * len(flags) or len(corners) != 4 * loops or not 0 <= marked <= min(len(flags), requested):
+        raise ProductionWriteError("FRAME_EDGE_SHAPE_MISMATCH", "inconsistent edge, corner or seam counts")
+
+
+def _write_topology(mesh, starts, vertices, edges, requested):
+    if edges is not None:
+        pairs, corners, flags, _marked = edges
+        mesh.edges.add(len(flags))
+    mesh.loops.add(len(vertices))
+    mesh.polygons.add(len(starts))
+    mesh.polygons.foreach_set("loop_start", starts)
+    _write_corners(mesh, vertices)
+    _shade_flat(mesh)
+    if edges is not None:
+        for name, domain, kind, collection, prop, packed in (
+            (".edge_verts", "EDGE", "INT32_2D", mesh.edges, "vertices", pairs),
+            (".corner_edge", "CORNER", "INT", mesh.loops, "edge_index", corners),
+        ):
+            attr = mesh.attributes.get(name)
+            values = np.frombuffer(packed, np.int32)
+            if attr is not None and attr.domain == domain and attr.data_type == kind:
+                attr.data.foreach_set("value", values)
+            else:
+                collection.foreach_set(prop, values)
+        if requested:
+            mesh.edges.foreach_set("use_seam", np.frombuffer(flags, np.bool_))
+    mesh.update(calc_edges=edges is None and len(starts) > 0, calc_edges_loose=False)
 
 
 def _write_positions(mesh, flat) -> None:
@@ -1388,22 +1417,22 @@ def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
     (здание: 3.7 мс против 18.4; сверка с `_fill_mesh` по всем массивам меша - `tests/blender/test_envelope_mesh_numpy_paths.py`). Датаблок, объект и материал остаются теми же.
     """
 
+    edges = getattr(image, "edge_buffers", None)
+    if edges is not None:
+        _check_edge_buffers(edges, len(image.face_vertices), len(image.seams))
+        if len(uvs) != len(image.face_vertices) or not (len(image.face_domain) == len(image.face_owner) == image.face_count):
+            raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent corners, UVs or face attributes")
     _clear_mesh_in_place(mesh)
     vertex_count = int(positions.shape[0])
     mesh.vertices.add(vertex_count)
     _write_positions(mesh, np.ascontiguousarray(positions, dtype=np.float32).reshape(-1))
-    mesh.loops.add(int(image.face_vertices.shape[0]))
-    mesh.polygons.add(image.face_count)
-    mesh.polygons.foreach_set("loop_start", image.face_starts)
-    _write_corners(mesh, image.face_vertices)
-    _shade_flat(mesh)  # как `from_pydata` (его умолчание): гладкая заливка граней не нужна
-    mesh.update(calc_edges=bool(image.face_count), calc_edges_loose=False)
+    _write_topology(mesh, image.face_starts, image.face_vertices, edges, len(image.seams))
     layer = mesh.uv_layers.new(name=DECAL_UV_LAYER)
     _write_uvs(mesh, layer, np.ascontiguousarray(uvs, dtype=np.float32).reshape(-1))
     for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, image.face_domain), (DECAL_OWNER_ATTRIBUTE, image.face_owner)):
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
         attribute.data.foreach_set("value", values)
-    marked = _mark_seams(mesh, image.seams, vertex_count)
+    marked = edges[3] if edges is not None else _mark_seams(mesh, image.seams, vertex_count)
     _map_hotspot(mesh)
     return marked
 
