@@ -24,6 +24,7 @@ use crate::tick_batch::{batch_policy, checked_threads, pool_of};
 
 type PyValue<'py> = Bound<'py, PyAny>;
 type Ratio = Option<[i64; 2]>;
+type PolicyFacts = (String, Vec<String>, String, Option<u8>, Ratio, Ratio, Ratio);
 type Facts = (String, Option<String>, String, Vec<String>, String, Option<u8>, Ratio, Ratio, Ratio);
 type Source<'py> = (Option<String>, Option<String>, PyValue<'py>, Option<Bound<'py, PyBytes>>);
 
@@ -114,8 +115,89 @@ fn integers<'py>(py: Python<'py>, data: &[i32]) -> PyResult<Bound<'py, PyBytes>>
     bytes_of(py, data.iter().copied(), i32::to_ne_bytes)
 }
 
+#[pyclass(frozen, module = "cftuv_native._core")]
+struct NativeContoursV1 {
+    lines: Arc<Contour>,
+}
+
+#[pymethods]
+impl NativeContoursV1 {
+    #[getter]
+    fn runs(&self) -> bool {
+        self.lines.has_runs()
+    }
+
+    fn centroid_v1(&self) -> Option<[f64; 3]> {
+        self.lines.chain_centroid()
+    }
+
+    fn lines_v1<'py>(&self, py: Python<'py>, alpha: f64, offset: f64, skip: Vec<i64>) -> PyResult<PyValue<'py>> {
+        crate::contour::preview(py, &self.lines, alpha, offset, &skip.into_iter().collect())
+    }
+}
+
 #[pymethods]
 impl PlaybackV1 {
+    #[staticmethod]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None))]
+    fn from_mesh_v1<'py>(
+        py: Python<'py>,
+        name: &str,
+        data: crate::source_mesh::Buffers<'_>,
+        selected: Vec<i64>,
+        facts: PolicyFacts,
+        policy: (&str, &str, &str, &str),
+        offset: f64,
+        weld: [f64; 7],
+        threads: usize,
+        generation: u64,
+        scope: Option<Vec<i32>>,
+        cancel: Option<&crate::tick_batch::TickCancelV1>,
+        classify: Option<Py<PyAny>>,
+    ) -> PyResult<PyValue<'py>> {
+        let (code_identity, orders, alpha, density, stretch, reach, slide) = facts;
+        let policy = batch_policy(policy.0, policy.1, policy.2, policy.3, false);
+        let weld = Law { limit: weld[0], pivot: weld[1], residual: weld[2], sine: weld[3], node: weld[4], split: weld[5] != 0., mean: weld[6] != 0. };
+        let pool = checked_threads(threads).and_then(pool_of).map_err(PyValueError::new_err)?;
+        let idle = AtomicBool::new(false);
+        let stop = cancel.map_or(&idle, |token| &token.flag);
+        let (scene, lines, metadata) = py
+            .detach(|| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    if stop.load(Ordering::Acquire) {
+                        return Err("RUN:COLD_CANCELLED".to_owned());
+                    }
+                    let (inputs, digest) = crate::source_mesh::inputs(name, data, scope.as_deref(), &selected, classify)?;
+                    let metadata = (digest, inputs.request_id.clone(), inputs.added, inputs.completed);
+                    let request = Request {
+                        revision: inputs.revision,
+                        request_id: Some(inputs.request_id),
+                        code_identity,
+                        orders,
+                        alpha,
+                        density,
+                        stretch,
+                        reach,
+                        slide,
+                    };
+                    let patches = inputs.patches;
+                    let lines = Arc::new(Contour::from_facts(&patches)?);
+                    let scene = ColdRequest { request, patches, policy, offset, weld }.build(generation, pool, stop)?;
+                    Ok((scene, lines, metadata))
+                }))
+                .unwrap_or_else(|panic| Err(panic_name(panic.as_ref())))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        let engine = EngineSessionV1 { inner: scene.frame.session().clone() };
+        let answer = frame_answer(py, scene.frame, None, None)?;
+        Ok((engine, answer, NativeContoursV1 { lines }, metadata).into_pyobject(py)?.into_any())
+    }
+
+    fn with_lines_v1(&self, contour: &NativeContoursV1) -> Self {
+        Self { frame: self.frame.clone(), lines: Some(contour.lines.clone()) }
+    }
+
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
     fn seed_v1<'py>(
@@ -170,10 +252,11 @@ impl PlaybackV1 {
         Ok((engine, answer).into_pyobject(py)?.into_any())
     }
 
-    fn commit_v1(&self, event: u64, alpha: f64) -> PyResult<FrameJobV1> {
+    #[pyo3(signature=(event,alpha,offset=None))]
+    fn commit_v1(&self, event: u64, alpha: f64, offset: Option<(f64, String)>) -> PyResult<FrameJobV1> {
         self.frame.session().check().map_err(PyRuntimeError::new_err)?;
         let order = Refresh { stream: false, batch: 0, full: true, commit: true };
-        Ok(FrameJobV1::launch(self.frame.clone(), None, event, alpha, order))
+        Ok(FrameJobV1::launch(self.frame.clone(), None, event, alpha, order, offset))
     }
 
     fn with_contour_v1(&self, inputs: &PyValue<'_>) -> PyResult<Self> {
@@ -182,6 +265,11 @@ impl PlaybackV1 {
 
     fn failures_v1<'py>(&self, py: Python<'py>) -> PyResult<PyValue<'py>> {
         Ok(self.frame.named_failures().into_pyobject(py)?.into_any())
+    }
+
+    fn diagnostics_v1<'py>(&self, py: Python<'py>, patch: i64) -> PyResult<PyValue<'py>> {
+        let (_, row) = self.frame.patch_outcomes().find(|(id, _)| *id == patch).ok_or_else(|| PyValueError::new_err("INPUT:UNKNOWN_PATCH"))?;
+        Ok((&row.outcome, &row.detail, &row.counters, &row.diagnostics).into_pyobject(py)?.into_any())
     }
 
     fn model_counts_v1(&self) -> (usize, usize) {
@@ -220,7 +308,7 @@ impl PlaybackV1 {
     ) -> PyResult<PyValue<'py>> {
         self.frame.session().check().map_err(PyRuntimeError::new_err)?;
         let job = order.map(|(event, stream, batch, full)| {
-            FrameJobV1::launch(self.frame.clone(), self.lines.clone(), event, alpha, Refresh { stream, batch, full, commit: false })
+            FrameJobV1::launch(self.frame.clone(), self.lines.clone(), event, alpha, Refresh { stream, batch, full, commit: false }, None)
         });
         if !render {
             return Ok((py.None(), job).into_pyobject(py)?.into_any());
@@ -267,14 +355,14 @@ struct FrameJobV1 {
 }
 
 impl FrameJobV1 {
-    fn launch(base: Arc<Frame>, lines: Option<Arc<Contour>>, event: u64, alpha: f64, order: Refresh) -> Self {
+    fn launch(base: Arc<Frame>, lines: Option<Arc<Contour>>, event: u64, alpha: f64, order: Refresh, offset: Option<(f64, String)>) -> Self {
         let (send, recv) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let parent = base.clone();
         base.pool().spawn(move || {
-            let result =
-                catch_unwind(AssertUnwindSafe(|| parent.refresh(event, alpha, order, &stop))).unwrap_or_else(|panic| Err(panic_name(panic.as_ref())));
+            let result = catch_unwind(AssertUnwindSafe(|| parent.refresh_at(event, alpha, order, &stop, offset)))
+                .unwrap_or_else(|panic| Err(panic_name(panic.as_ref())));
             let _ = send.send(result);
         });
         Self { cancel, answer: Mutex::new(recv), base, lines }
@@ -344,10 +432,47 @@ fn frame_answer<'py>(py: Python<'py>, frame: Arc<Frame>, lines: Option<Arc<Conto
     }
     summary.set_item("trust_events", events)?;
     summary.set_item("failure_count", frame.outcomes.iter().filter(|row| row.outcome != "MATERIALIZED").count())?;
+    if previous.is_none() {
+        summary.set_item("receipt", crate::mesh_assembly::receipt(py, sample)?)?;
+        let mut diagnostics = std::collections::BTreeMap::<_, Vec<i64>>::new();
+        let mut budgets = std::collections::BTreeMap::<_, usize>::new();
+        let mut stretches = Vec::new();
+        let mut conveyor = std::collections::BTreeMap::new();
+        for (id, row) in frame.patch_outcomes() {
+            for detail in &row.diagnostics {
+                let name = detail.split(':').next().unwrap_or_default();
+                diagnostics.entry(name).or_default().push(id);
+                if name == "DEVELOPABLE_LIFT_ONTO_UNFOLDED_SOURCE_TRIANGLES" {
+                    stretches.push((id, detail));
+                }
+            }
+            for (key, value) in &row.counters {
+                if key == "MATERIALIZE_CHORD_BUDGET_NM" {
+                    *budgets.entry(value).or_default() += 1;
+                } else if key.starts_with("CONVEYOR_") {
+                    conveyor
+                        .entry(key)
+                        .and_modify(|n| {
+                            *n = match key.as_str() {
+                                "CONVEYOR_HOLE_CHANNEL_V1_MIN_DISTANCE_MICRO" => std::cmp::min(*n, *value),
+                                "CONVEYOR_WALL_CREEP_V1_T_NOTCH_MAX_ERROR_MICRODEG" => std::cmp::max(*n, *value),
+                                _ => *n + *value,
+                            }
+                        })
+                        .or_insert(*value);
+                }
+            }
+        }
+        summary.set_item("stretches", stretches)?;
+        summary.set_item("conveyor", conveyor)?;
+        summary.set_item("diagnostics", diagnostics)?;
+        summary.set_item("budgets", budgets)?;
+    }
     let layout = &sample.layout;
     let topology = if previous == Some(frame.layout_digest.as_str()) {
         None
     } else {
+        summary.set_item("edge_buffers", crate::mesh_assembly::edge_buffers(py, layout, sample.positions.len())?)?;
         Some((
             integers(py, &layout.face_starts)?,
             integers(py, &layout.face_vertices)?,

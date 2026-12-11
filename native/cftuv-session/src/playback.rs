@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rayon::ThreadPool;
 
-use crate::frame_mesh::{assemble_sample, compose_sample, FrameInput, Law};
+use crate::frame_mesh::{assemble_product, assemble_sample, compose_sample, FrameInput, Law};
 use crate::frame_model::{Deviation, PreviewFrame, PreviewModel, TrustLedger};
 use cftuv_tick::{DomainHandle, DomainTickBuffers, EngineSession, TickPolicy};
 
@@ -33,9 +33,10 @@ struct Slot {
     source: Option<cold::Source>,
 }
 
+#[derive(Clone)]
 pub struct Playback {
     engine: Arc<EngineSession>,
-    slots: Vec<Slot>,
+    slots: Arc<[Slot]>,
     offset: f64,
     law: Law,
     policy: TickPolicy,
@@ -114,13 +115,14 @@ impl StartPlayback for EngineSession {
                 .collect()
         });
         warm.into_iter().collect::<Result<(), _>>()?;
-        let sample = assemble_sample(&origins, alpha, offset, &law)?;
+        let assemble = if slots[0].source.is_some() { assemble_product } else { assemble_sample };
+        let sample = assemble(&origins, alpha, offset, &law)?;
         let layout_digest = sample.layout.digest(sample.positions.len());
         let ledger = Arc::new(TrustLedger::default());
         let model = PreviewModel::for_frame(Arc::new(sample), offset, &ledger, None)?;
         self.check()?;
         Ok(Arc::new(Frame {
-            playback: Arc::new(Playback { engine: self.clone(), slots, offset, law, policy, pool }),
+            playback: Arc::new(Playback { engine: self.clone(), slots: slots.into(), offset, law, policy, pool }),
             model,
             ledger,
             verified: vec![alpha; origins.len()],
@@ -185,6 +187,10 @@ impl Frame {
         Ok(answer)
     }
 
+    pub fn patch_outcomes(&self) -> impl Iterator<Item = (i64, &DomainTickBuffers)> {
+        self.playback.slots.iter().zip(&self.outcomes).map(|(slot, row)| (slot.patch, row.as_ref()))
+    }
+
     pub fn named_failures(&self) -> BTreeMap<i64, (&str, &str)> {
         self.playback
             .slots
@@ -210,8 +216,19 @@ impl Frame {
     }
 
     pub fn refresh(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool) -> Result<Arc<Self>, String> {
+        self.refresh_at(event, alpha, order, cancelled, None)
+    }
+
+    pub fn refresh_at(
+        &self,
+        event: u64,
+        alpha: f64,
+        order: Refresh,
+        cancelled: &AtomicBool,
+        offset: Option<(f64, String)>,
+    ) -> Result<Arc<Self>, String> {
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        let result = catch_unwind(AssertUnwindSafe(|| self.evaluate(event, alpha, order, cancelled)))
+        let result = catch_unwind(AssertUnwindSafe(|| self.evaluate(event, alpha, order, cancelled, offset)))
             .unwrap_or_else(|panic| Err(cftuv_tick::engine::panic_name(panic.as_ref())));
         if matches!(&result, Err(reason) if reason.contains("INTERNAL:TICK_DOMAIN_PANIC:")) {
             self.session().release();
@@ -219,7 +236,7 @@ impl Frame {
         result
     }
 
-    fn evaluate(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool) -> Result<Arc<Self>, String> {
+    fn evaluate(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool, offset: Option<(f64, String)>) -> Result<Arc<Self>, String> {
         let current = || {
             if event <= self.event || cancelled.load(Ordering::Acquire) {
                 return Err("RUN:PLAYBACK_SUPERSEDED".to_owned());
@@ -230,7 +247,21 @@ impl Frame {
         if !alpha.is_finite() || alpha <= 0.0 {
             return Err("INPUT:WIDTH_NOT_POSITIVE".into());
         }
-        let playback = &self.playback;
+        let rebased = offset.is_some();
+        let playback = if let Some((value, text)) = offset {
+            if !order.commit || !value.is_finite() {
+                return Err("INPUT:OFFSET_REQUIRES_FULL_COMMIT".into());
+            }
+            let mut next = (*self.playback).clone();
+            next.offset = value;
+            next.policy.decal_offset = text;
+            if let Some(reason) = next.policy.unsupported() {
+                return Err(reason.reason());
+            }
+            Arc::new(next)
+        } else {
+            self.playback.clone()
+        };
         let base = &self.model.base;
         let (mut plan, served) = self.plan(alpha, order);
         let text = alpha.to_string();
@@ -252,6 +283,9 @@ impl Frame {
                 })
                 .collect()
         });
+        if let Some(reason) = evaluated.iter().filter_map(|r| r.as_ref().err()).find(|reason| reason.contains("INTERNAL:TICK_DOMAIN_PANIC:")) {
+            return Err(reason.clone());
+        }
         current()?;
         let mut fresh: Vec<FrameInput> = Vec::with_capacity(evaluated.len());
         for entry in evaluated {
@@ -272,20 +306,29 @@ impl Frame {
             plan.edge = composed.edge;
             (composed.sample, self.ticks + 1, self.verified_alpha)
         } else {
-            let sample = assemble_sample(&fresh, alpha, playback.offset, &playback.law)?;
-            let check = self.model.deviation(&sample);
-            plan.trust_events = Arc::make_mut(&mut ledger).advance(&self.model, &check);
+            let sample = if order.commit {
+                let all: Vec<_> = playback.slots.iter().zip(&outcomes).map(|(slot, row)| (slot.patch, slot.id.clone(), row.clone())).collect();
+                assemble_product(&all, alpha, playback.offset, &playback.law)?
+            } else {
+                assemble_sample(&fresh, alpha, playback.offset, &playback.law)?
+            };
+            if rebased {
+                ledger = Arc::new(TrustLedger::default());
+            } else {
+                let check = self.model.deviation(&sample);
+                plan.trust_events = Arc::make_mut(&mut ledger).advance(&self.model, &check);
+            }
             (sample, 0, alpha)
         };
         current()?;
         let layout_digest =
             if Arc::ptr_eq(&sample.layout, &base.layout) { self.layout_digest.clone() } else { sample.layout.digest(sample.positions.len()) };
-        let model = PreviewModel::for_frame(Arc::new(sample), playback.offset, &ledger, Some(&self.model))?;
+        let model = PreviewModel::for_frame(Arc::new(sample), playback.offset, &ledger, (!rebased).then_some(&self.model))?;
         let widths: HashMap<_, _> = playback.slots.iter().zip(&verified).map(|(slot, a)| (slot.patch, *a)).collect();
         plan.unverified = model.base.domains.iter().filter(|d| widths[&d.patch_id] != alpha).count();
         plan.compare(base, &model.base);
         current()?;
-        Ok(Arc::new(Self { playback: playback.clone(), model, ledger, outcomes, verified, event, ticks, verified_alpha, layout_digest, plan }))
+        Ok(Arc::new(Self { playback, model, ledger, outcomes, verified, event, ticks, verified_alpha, layout_digest, plan }))
     }
 }
 #[cfg(test)]

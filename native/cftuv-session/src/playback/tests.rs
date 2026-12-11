@@ -178,3 +178,90 @@ fn analyzer_to_commit_uses_no_transport_and_does_not_mutate_the_accepted_result(
     }
     assert_eq!(histories[0], histories[1]);
 }
+
+fn replay_source(threads: usize) -> History {
+    use cftuv_tick::export::snapshot::analyzer::{analyze, select, SourceBuffers};
+    let input = SourceBuffers {
+        positions: &[0., 0., 0., 2., 0., 0., 2., 2., 0., 0., 2., 0.],
+        edge_vertices: &[0, 1, 1, 2, 2, 3, 3, 0],
+        edge_seams: &[0; 4],
+        loop_vertices: &[0, 1, 2, 3],
+        face_starts: &[0],
+        face_sizes: &[4],
+    };
+    let selected = select(&analyze(input, "quad", None).unwrap(), &[0, 2]).unwrap();
+    let contour = crate::contour::Contour::from_facts(&selected.patches).unwrap();
+    assert!(!contour.preview(0.25, 0.02, &Default::default()).points.is_empty());
+    let mut request = cold();
+    request.request.revision = selected.revision;
+    request.request.request_id = Some(selected.request_id);
+    request.patches = selected.patches;
+    let stop = AtomicBool::new(false);
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(threads).stack_size(8 << 20).build().unwrap());
+    let button = request.build(6, pool, &stop).unwrap().frame;
+    assert_eq!(button.model.base.domains.len(), 1, "{:?}", button.named_failures());
+    let first = button.model.base.frame_buffers();
+    let mut history = Vec::new();
+    let mut frame = button.clone();
+    for (index, alpha) in [0.5, 0.999999, 1., 1.000001, 1., 0.999999, 0.5, 0.5].into_iter().enumerate() {
+        let preview = frame.preview(alpha, true).unwrap();
+        assert!(preview.positions.iter().chain(&preview.uvs).all(|x| x.is_finite()));
+        let commit = index == 7;
+        frame = frame.refresh(index as u64 + 1, alpha, Refresh { commit, ..Default::default() }, &stop).unwrap();
+        let outcomes = frame.outcomes.iter().map(|o| (o.outcome.clone(), o.diagnostics.clone())).collect();
+        history.push((frame.model.base.frame_buffers(), frame.layout_digest.clone(), outcomes));
+    }
+    assert_ne!(history[1].1, history[3].1);
+    assert_eq!(history[1], history[5]);
+    assert_eq!(history[0].0, history[7].0);
+    assert!(frame.outcomes[0].commit_records.is_some());
+    let saved = frame.model.base.frame_buffers();
+    stop.store(true, Ordering::Release);
+    assert!(frame.refresh(9, 0.2, Refresh::default(), &stop).is_err());
+    assert_eq!(frame.model.base.frame_buffers(), saved);
+    assert_eq!(button.model.base.frame_buffers(), first);
+    let stats = frame.session().stats();
+    assert_eq!((stats["decode_calls"], stats["wire_bytes"], stats["warm_replays"]), (0, 0, 0));
+    frame.session().release();
+    assert!(frame.preview(1., false).is_err());
+    history
+}
+
+#[test]
+fn flat_mesh_to_confirmed_frame_needs_neither_python_nor_serialized_domains() {
+    assert_eq!(replay_source(1), replay_source(12));
+}
+
+#[test]
+fn changing_offset_reprices_without_replacing_the_accepted_frame() {
+    let stop = AtomicBool::new(false);
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(2).stack_size(8 << 20).build().unwrap());
+    let original = cold().build(1, pool.clone(), &stop).unwrap().frame;
+    let mut fresh = cold();
+    fresh.offset = 0.005;
+    fresh.policy.decal_offset = "1/200".into();
+    let expected = fresh.build(2, pool, &stop).unwrap().frame;
+    let committed = original.refresh_at(1, 0.25, Refresh { commit: true, ..Default::default() }, &stop, Some((0.005, "1/200".into()))).unwrap();
+    assert_eq!(original.offset(), 0.02);
+    assert_eq!(committed.offset(), 0.005);
+    assert_eq!(committed.model.base.frame_buffers(), expected.model.base.frame_buffers());
+    assert!(Arc::ptr_eq(original.session(), committed.session()));
+    assert_eq!(committed.session().stats()["decode_calls"], 0);
+}
+
+#[test]
+fn a_bad_width_is_local_but_a_panicking_domain_retires_the_generation() {
+    let stop = AtomicBool::new(false);
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(1).stack_size(8 << 20).build().unwrap());
+    let original = cold().build(1, pool, &stop).unwrap().frame;
+    let saved = original.model.base.frame_buffers();
+    let domain = original.playback.slots[0].main.as_ref().unwrap();
+    let result = domain.tick_as::<()>("0.3", &policy(), |_| Err(cftuv_tick::Decline::AtWidth("SAMPLE".into())));
+    assert_eq!(result.unwrap_err(), "AT_WIDTH:SAMPLE");
+    assert_eq!(domain.tick("0.25", &policy()).unwrap().outcome, "MATERIALIZED");
+    let failed = domain.tick_as::<()>("0.25", &policy(), |_| panic!("fixture"));
+    assert!(failed.unwrap_err().contains("INTERNAL:TICK_DOMAIN_PANIC: fixture"));
+    assert!(original.session().check().is_err());
+    assert!(original.preview(0.5, true).is_err());
+    assert_eq!(saved, original.model.base.frame_buffers());
+}

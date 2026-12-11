@@ -25,6 +25,7 @@ pub(super) struct Domain {
     opened: Declined<OpenedWire>,
     drag: Mutex<Drag>,
     panic: OnceLock<String>,
+    from_facts: bool,
 }
 
 impl Domain {
@@ -40,11 +41,11 @@ impl Domain {
                 }
                 Ok(opened)
             });
-        Self { opened, drag: Mutex::default(), panic: OnceLock::new() }
+        Self { opened, drag: Mutex::default(), panic: OnceLock::new(), from_facts: false }
     }
 
     pub(super) fn prepared(value: OpenedWire) -> Self {
-        Self { opened: Ok(value), drag: Mutex::default(), panic: OnceLock::new() }
+        Self { opened: Ok(value), drag: Mutex::default(), panic: OnceLock::new(), from_facts: true }
     }
 
     fn guarded<T>(&self, work: impl FnOnce(&OpenedWire) -> Declined<T>) -> Declined<T> {
@@ -116,6 +117,12 @@ impl DomainHandle {
                 slot.check()?;
                 let domain = slot.domain.get().ok_or_else(|| "RUN:ENGINE_DOMAIN_OPENING".to_owned())?;
                 let answer = work(domain, Some(&session.counters));
+                if domain.from_facts {
+                    if let Some(reason) = domain.panic.get() {
+                        session.release();
+                        return Err(reason.clone());
+                    }
+                }
                 session.check()?;
                 slot.check()?;
                 answer
@@ -194,7 +201,10 @@ impl DomainHandle {
                     }
                     Err(decline) => {
                         let reason = decline.reason();
-                        if decline.sticky() {
+                        if domain.from_facts && matches!(decline, Decline::AtWidth(_)) {
+                            // A different width may still be admissible. Never resume a partially updated memo.
+                            drag.memo = DomainMemo::new();
+                        } else if decline.sticky() {
                             drag.declined = Some(reason.clone());
                         }
                         Err(reason)

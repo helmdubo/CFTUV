@@ -71,6 +71,7 @@ pub struct Request {
     pub slide: Option<[i64; 2]>,
 }
 
+pub mod analyzer;
 mod angular;
 mod chains;
 mod contacts;

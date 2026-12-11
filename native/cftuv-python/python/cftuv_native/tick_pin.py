@@ -214,6 +214,7 @@ HOST_CLOSURE: dict = {
 #: `tests/test_architecture.py` holds this table equal to the crate's dependencies.
 LINKED_CRATES = {
     "cftuv-alpha": ("effective_alpha",),
+    "cftuv-analysis": "Blender input before preparation only. A domain tick consumes no mesh analyzer functions or host graph.",
     "cftuv-angular": ("angular",),
     "cftuv-canon": ("coverage", "clip"),
     "cftuv-clip": ("clip", "materialize_hot"),

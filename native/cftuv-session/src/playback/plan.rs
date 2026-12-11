@@ -91,7 +91,7 @@ impl Frame {
                 *plan.held.entry(self.model.held_name(i, alpha).to_owned()).or_default() += 1;
             }
         }
-        for slot in &self.playback.slots {
+        for slot in self.playback.slots.iter() {
             if slot.requires_export() && served.remove(&slot.patch) {
                 *plan.held.entry("CHART_REACH_RECHECK".into()).or_default() += 1;
             }

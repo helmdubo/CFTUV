@@ -52,6 +52,7 @@ mod domain_view;
 mod preview_deviation;
 mod preview_model;
 mod analysis_packet;
+mod source_mesh;
 mod playback;
 mod splice;
 mod straight_uv;
