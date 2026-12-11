@@ -126,7 +126,7 @@ decal-код (удалён в Фазе 4, остался в истории git);
 лист контактов эффективной alpha (EFFECTIVE_ALPHA), W1 материализации (точная сетка слитых граней, `materialize_w1`) и проверка снапшота воркера EXPORT (`snapshot_check`, доказать чистоту или отказать по имени), целая операция Density fan (`density`) и тик перетаскивания (`cftuv-tick`, пин `cftuv_native/tick_pin.py`; устоявшийся lean-кадр — один вызов `DragFrameV1`, `cftuv/envelope_drag_frame.py`, крюк `CFTUV_DRAG_FRAME=0`) — только Rust (продукт по умолчанию NATIVE; Python — замороженный
 референс и именованный откат); их закреплённые файлы меняет только Rust-сессия (`cftuv_native/pin.py`).
 
-Порядок работ и критерии приёмки — `ROADMAP.md`, раздел «СОСТОЯНИЕ НА 2026-09-30».
+Порядок миграции декалей на Rust и критерии приёмки — [EngineSession v2](engine_session.json).
 
 ---
 
