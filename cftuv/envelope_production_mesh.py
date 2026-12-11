@@ -149,9 +149,10 @@ OUTCOME_DUPLICATE_DECALS = "ADAPTER_DUPLICATE_DECAL_OBJECTS"
 class ProductionWriteError(RuntimeError):
     """Писатель отказал именованным исходом; `outcome` — его имя."""
 
-    def __init__(self, outcome: str, message: str):
+    def __init__(self, outcome: str, message: str, *, restored: bool = False):
         super().__init__(f"{outcome}: {message}")
         self.outcome = outcome
+        self.restored = restored
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,7 +486,7 @@ def _warning_text(patch, missing, flipped):
     return found
 
 
-def resident_mesh_arrays(answer, offset: float, weld_law: tuple) -> MeshArraysV1:
+def resident_mesh_arrays(answer, offset: float, weld_law: tuple, *, revision: str | None = None) -> MeshArraysV1:
     """Full cold or COMMIT frame. All checks and weld numbers describe this very assembly."""
 
     _frame, summary, positions, uvs, owners, topology = answer
@@ -501,7 +502,7 @@ def resident_mesh_arrays(answer, offset: float, weld_law: tuple) -> MeshArraysV1
         ("domains", receipt["domains"]),
         ("skipped", receipt["skipped"]),
         ("warnings", _mesh_warnings(warnings, weld, conflicts, seam, True)),
-        ("source_revision", receipt["revision"]),
+        ("source_revision", revision if not receipt["domains"] and revision is not None else receipt["revision"]),
         ("digest", digest),
         ("decal_topology_law", receipt["topology_law"]),
         ("weld_counters", _weld_counters(weld, conflicts, receipt["folds"], True, receipt["placed"], receipt["unplaced"])),
@@ -1022,14 +1023,15 @@ def _shade_flat(mesh) -> None:
     attribute.data.foreach_set("value", np.ones(len(attribute.data), dtype=bool))
 
 
-def _clear_mesh_in_place(mesh) -> None:
+def _clear_mesh_in_place(mesh, *, remember: bool = True) -> None:
     """Пустая геометрия БЕЗ смены датаблока: слои UV и атрибуты граней уходят вместе с ней.
 
     `clear_geometry` в Blender 4.5 снимает и их (проверено смоком); оставшиеся от иной версии
     снимаются явно, чтобы `_fill_mesh` не наткнулся на слой, не равный новым граням.
     """
 
-    _remember_hotspot(mesh)
+    if remember:
+        _remember_hotspot(mesh)
     mesh.clear_geometry()
     for layer in list(mesh.uv_layers):
         mesh.uv_layers.remove(layer)
@@ -1235,7 +1237,7 @@ def _blank_arrays(arrays: MeshArraysV1) -> MeshArraysV1:
         seam_edges=(), domains=(), skipped=arrays.skipped, warnings=arrays.warnings,
         source_revision=arrays.source_revision, digest=arrays.digest,
         decal_topology_law=arrays.decal_topology_law,
-        weld_counters=arrays.weld_counters,
+        weld_counters=arrays.weld_counters, offset_counters=arrays.offset_counters, seam_counters=arrays.seam_counters,
     )
 
 
@@ -1338,6 +1340,68 @@ def _record_width(mesh, width) -> None:
         mesh[DECAL_WIDTH_PROPERTY] = float(width)
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryMesh:
+    positions: np.ndarray
+    uvs: np.ndarray
+    image: object
+    alpha: float
+    source_revision: str
+    mapping: str
+    marks: np.ndarray | None
+
+    @property
+    def vertex_count(self):
+        return len(self.positions)
+
+    @property
+    def loop_count(self):
+        return len(self.uvs)
+
+
+def capture_history_mesh(decal, image_type):
+    """Read an Undo step whose native session was released. Its UVs are already mapped."""
+
+    from .hotspot_islands import MARK_ATTRIBUTE
+
+    mesh = decal.data
+    if any(len(rows) for rows in (mesh.vertices, mesh.loops, mesh.polygons, mesh.edges)):
+        uvs = _read(mesh.uv_layers[DECAL_UV_LAYER].data, "uv", np.float32, 2).reshape(-1, 2)
+        domains = _read(mesh.attributes[DECAL_DOMAIN_ATTRIBUTE].data, "value", np.int32)
+        owners = _read(mesh.attributes[DECAL_OWNER_ATTRIBUTE].data, "value", np.int32)
+    else:
+        uvs = np.empty((0, 2), np.float32)
+        domains = owners = np.empty(0, np.int32)
+    pairs = _read(mesh.edges, "vertices", np.int32, 2)
+    corners = _read(mesh.loops, "edge_index", np.int32)
+    flags = _read(mesh.edges, "use_seam", np.bool_)
+    seams = pairs.reshape(-1, 2)[flags]
+    image = image_type(
+        _read(mesh.polygons, "loop_start", np.int32),
+        _read(mesh.loops, "vertex_index", np.int32),
+        domains, owners, seams,
+        (memoryview(pairs).cast("B"), memoryview(corners).cast("B"), memoryview(flags).cast("B"), len(seams)),
+    )
+    marks = mesh.attributes.get(MARK_ATTRIBUTE)
+    return _HistoryMesh(
+        _read(mesh.vertices, "co", np.float32, 3).reshape(-1, 3), uvs, image,
+        float(mesh[DECAL_WIDTH_PROPERTY]), str(decal[DECAL_REVISION_PROPERTY]),
+        str(mesh.get(HOTSPOT_MESH_PROPERTY, "")), None if marks is None else _read(marks.data, "value", np.int32),
+    )
+
+
+def _restore_geometry(mesh, rollback):
+    # Never sample marks from partially written faces. The first clear saved
+    # the committed marks. An Undo step carries its final UVs and marks directly.
+    history = isinstance(rollback, _HistoryMesh)
+    rebuild_mesh_from_image(mesh, rollback.positions, rollback.uvs, rollback.image, remember=False, mapped=history)
+    if history and rollback.marks is not None:
+        from .hotspot_islands import MARK_ATTRIBUTE
+
+        marks = mesh.attributes.new(name=MARK_ATTRIBUTE, type="INT", domain="FACE")
+        marks.data.foreach_set("value", rollback.marks)
+
+
 def rewrite_decal_mesh(
     source_obj,
     results,
@@ -1346,6 +1410,7 @@ def rewrite_decal_mesh(
     material_name: str = DEFAULT_DECAL_MATERIAL,
     width: float | None = None,
     arrays: MeshArraysV1 | None = None,
+    rollback=None,
 ) -> ProductionWriteReceiptV1:
     """Заменяет геометрию СУЩЕСТВУЮЩЕГО меша декали НА МЕСТЕ: тот же объект, тот же датаблок меша.
 
@@ -1382,34 +1447,54 @@ def rewrite_decal_mesh(
         warnings.append(
             (None, OUTCOME_MESH_SHARED, f"mesh {mesh.name!r} is shared by {users} objects: all of them changed")
         )
-    _clear_mesh_in_place(mesh)
-    marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
+    material = None
     if not len(mesh.materials):
         material = bpy.data.materials.get(material_name)
         if material is None:
             warnings.append(
                 (None, OUTCOME_MATERIAL_MISSING, f"material {material_name!r} is gone and is not created by the live width")
             )
-        else:
+    hotspot = mesh.get(HOTSPOT_MESH_PROPERTY) if rollback is not None else None
+    _remember_hotspot(mesh)
+    try:
+        _clear_mesh_in_place(mesh, remember=False)
+        marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
+        receipt = _receipt(
+            arrays if arrays.face_count else _blank_arrays(arrays),
+            offset,
+            material_name,
+            object_name=existing.name,
+            replaced=True,
+            mesh=mesh,
+            marked=marked,
+            material_created=False,
+            warnings=warnings,
+            digest=False,  # MESH_DIGEST_OFF_CONFIRM_V1
+        )
+        existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
+        existing[DECAL_SOURCE_PROPERTY] = source_obj.name
+        _record_width(mesh, width)
+        if material is not None:
             mesh.materials.append(material)
-    existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
-    existing[DECAL_SOURCE_PROPERTY] = source_obj.name
-    _record_width(mesh, width)
-    return _receipt(
-        arrays if arrays.face_count else _blank_arrays(arrays),
-        offset,
-        material_name,
-        object_name=existing.name,
-        replaced=True,
-        mesh=mesh,
-        marked=marked,
-        material_created=False,
-        warnings=warnings,
-        digest=False,  # MESH_DIGEST_OFF_CONFIRM_V1
-    )
+        return receipt
+    except Exception as exc:
+        if rollback is None:
+            raise
+        try:
+            _restore_geometry(mesh, rollback)
+            if hotspot is not None:
+                mesh[HOTSPOT_MESH_PROPERTY] = hotspot
+            existing[DECAL_REVISION_PROPERTY] = rollback.source_revision
+            mesh[DECAL_WIDTH_PROPERTY] = float(rollback.alpha)
+        except Exception as failure:
+            raise ProductionWriteError("DECAL_MESH_ROLLBACK_FAILED", f"write {exc!r}, rollback {failure!r}") from failure
+        if isinstance(exc, ProductionWriteError):
+            exc.restored = True
+            raise
+        raise ProductionWriteError("DECAL_MESH_WRITE_FAILED", repr(exc), restored=True) from exc
 
 
-def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
+def rebuild_mesh_from_image(mesh, positions, uvs, image, *, remember: bool = True, mapped: bool = False) -> int:
     """Геометрия СУЩЕСТВУЮЩЕГО меша пересобрана на месте по образу точного прогона (`MeshImageV1`) и его позициям и UV: число реально помеченных швов.
 
     Для точного lean-кадра, чья раскладка не та, что в меше (WIDTH_REFRESH_LEAN_V1), и для отмены после него. Тот же результат, что у `_clear_mesh_in_place` + `_fill_mesh`
@@ -1422,7 +1507,9 @@ def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
         _check_edge_buffers(edges, len(image.face_vertices), len(image.seams))
         if len(uvs) != len(image.face_vertices) or not (len(image.face_domain) == len(image.face_owner) == image.face_count):
             raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent corners, UVs or face attributes")
-    _clear_mesh_in_place(mesh)
+    _clear_mesh_in_place(mesh, remember=remember)
+    if not image.face_count and not len(positions) and not len(uvs):
+        return 0
     vertex_count = int(positions.shape[0])
     mesh.vertices.add(vertex_count)
     _write_positions(mesh, np.ascontiguousarray(positions, dtype=np.float32).reshape(-1))
@@ -1433,7 +1520,8 @@ def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
         attribute.data.foreach_set("value", values)
     marked = edges[3] if edges is not None else _mark_seams(mesh, image.seams, vertex_count)
-    _map_hotspot(mesh)
+    if not mapped:
+        _map_hotspot(mesh)
     return marked
 
 
@@ -1480,6 +1568,9 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
 
     layer = mesh.uv_layers.get(DECAL_UV_LAYER)
     if layer is None:
+        if (not len(positions) and not len(uvs) and (owners is None or not len(owners))
+                and not len(mesh.vertices) and not len(mesh.loops) and not len(mesh.polygons)):
+            return  # A complete refusal has no geometry or UV layer.
         raise ProductionWriteError(OUTCOME_PREVIEW_NO_UV_LAYER, f"mesh {mesh.name!r} has no UV layer {DECAL_UV_LAYER!r}")
     if len(mesh.vertices) * 3 != len(positions) or len(layer.data) * 2 != len(uvs):
         raise ProductionWriteError(
@@ -1540,6 +1631,7 @@ __all__ = (
     "ProductionWriteError",
     "ProductionWriteReceiptV1",
     "build_mesh_arrays",
+    "capture_history_mesh",
     "decal_object_name",
     "find_decal_object",
     "mesh_content_digest",
