@@ -48,6 +48,43 @@ pub struct Resolved {
     pub lifted: Vec<[IBig; 3]>,
 }
 
+/// Optional evidence for the exporting caller when a scale does not exist.
+#[derive(Default)]
+pub struct Search {
+    pub window: Option<(Rat, Rat, Rat)>,
+    pub attempted: Option<(u32, Vec<Trial>)>,
+}
+
+impl Resolved {
+    /// PLANE_PRESERVING_V1 scans coarser scales only on a separate retry. Without a
+    /// winning scale, even the sequence of trials stays identical to the original.
+    /// A previously passing trial then records a restored angle on a torn plane.
+    pub fn preserve_plane(&mut self, faces: &[FaceIn]) {
+        let intact = |points: &[[IBig; 3]]| {
+            crate::affine::plane_normal(points, faces).is_ok_and(|n| crate::affine::is_exact_plane(points, &n))
+        };
+        if intact(&self.snapped) {
+            return;
+        }
+        let mut later = Vec::new();
+        for exponent in (COARSEST_EXPONENT..self.facts.exponent).rev() {
+            let snapped = snap(&self.dyadic, exponent);
+            let restored = restored_count(&snapped, &self.corners.intended);
+            let passed = restored == self.facts.intended_right_corners;
+            later.push(Trial { exponent, restored, passed });
+            if passed {
+                let points = into_big(snapped);
+                if intact(&points) {
+                    self.snapped = points;
+                    self.facts.exponent = exponent;
+                    self.facts.trials.extend(later);
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn rational_of(numerator: u64, denominator: u64) -> Rat {
     Rat::reduced(IBig::from(numerator), UBig::from(denominator))
 }
@@ -237,6 +274,11 @@ fn into_big(snapped: Snapped) -> Vec<[IBig; 3]> {
 ///
 /// Declines (the oracle refuses or raises there): a patch of zero extent, a closed window, a window without a power of two, a search without a scale that restores the intended corners.
 pub fn resolve(positions: &[[f64; 3]], faces: &[FaceIn]) -> Outcome<Resolved> {
+    resolve_recorded(positions, faces, &mut Search::default())
+}
+
+pub fn resolve_recorded(positions: &[[f64; 3]], faces: &[FaceIn], search: &mut Search) -> Outcome<Resolved> {
+    *search = Search::default();
     let mut dyadic: Vec<[Dyadic; 3]> = Vec::with_capacity(positions.len());
     for point in positions {
         let (Some(x), Some(y), Some(z)) = (Dyadic::of(point[0]), Dyadic::of(point[1]), Dyadic::of(point[2])) else {
@@ -257,6 +299,7 @@ pub fn resolve(positions: &[[f64; 3]], faces: &[FaceIn]) -> Outcome<Resolved> {
     let lower = Rat::from_i64(2).mul(&rational_of(AUTHOR_ANGULAR_ERROR.0, AUTHOR_ANGULAR_ERROR.1)).mul(&extent);
     let upper = rational_of(DECAL_DETAIL.0, DECAL_DETAIL.1);
     if lower > upper {
+        search.window = Some((extent, lower, upper));
         return decline(Reason::Grid, "GRID_WINDOW_CLOSED");
     }
     // the last scale 2^e whose step 1/2^e is not below the lower bound: 1/2^e >= lower  <=>  lower.num * 2^e <= lower.den
@@ -271,6 +314,7 @@ pub fn resolve(positions: &[[f64; 3]], faces: &[FaceIn]) -> Outcome<Resolved> {
     }
     exponent -= 1;
     if exponent < COARSEST_EXPONENT {
+        search.window = Some((extent, lower, upper));
         // the step 2^-exponent is above the upper bound 1/100: no power of two in the window
         return decline(Reason::Grid, "NO_POWER_OF_TWO_STEP_IN_WINDOW");
     }
@@ -294,6 +338,7 @@ pub fn resolve(positions: &[[f64; 3]], faces: &[FaceIn]) -> Outcome<Resolved> {
         trial_exponent -= 1;
     }
     let Some((exponent, snapped)) = chosen else {
+        search.attempted = Some((wanted, trials));
         return decline(Reason::Grid, "NO_GRID_SCALE_RESTORES_RELATIONS");
     };
     let restored_total = trials.last().map_or(0, |trial| trial.restored);

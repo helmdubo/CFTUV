@@ -14,6 +14,21 @@ fn corner(found: &[u32; 3]) -> Corner {
 
 /// `Ok(())` when the snap breaks nothing: no vertices made coincident, no non-zero edge collapsed, no new crossing of non-adjacent edges, no intended right corner flattened.
 pub fn check(resolved: &Resolved, faces: &[FaceIn], edge_names: &[String]) -> Outcome<()> {
+    let counts = counts(resolved, faces, edge_names)?;
+    if counts.newly_coincident_vertex_pair_count != 0
+        || counts.collapsed_nonzero_source_edge_count != 0
+        || counts.new_nonadjacent_edge_intersection_count != 0
+        || counts.degenerated_intended_right_corner_count != 0
+    {
+        return decline(Reason::Grid, "SOURCE_SNAP_EMBEDDING_VIOLATED");
+    }
+    Ok(())
+}
+
+pub use cftuv_embedding::Counts;
+
+/// The exporter also renders the original certificate for a violated embedding.
+pub fn counts(resolved: &Resolved, faces: &[FaceIn], edge_names: &[String]) -> Outcome<Counts> {
     let e_min = resolved.e_min;
     let before_denominator = if e_min < 0 { UBig::ONE << (-e_min) as usize } else { UBig::ONE };
     let lift = |value: &IBig| -> Rational {
@@ -45,17 +60,7 @@ pub fn check(resolved: &Resolved, faces: &[FaceIn], edge_names: &[String]) -> Ou
         unclassifiable: resolved.corners.unclassifiable.iter().map(corner).collect(),
     };
     match compute(&input) {
-        Ok(report) => {
-            let counts = report.counts;
-            if counts.newly_coincident_vertex_pair_count != 0
-                || counts.collapsed_nonzero_source_edge_count != 0
-                || counts.new_nonadjacent_edge_intersection_count != 0
-                || counts.degenerated_intended_right_corner_count != 0
-            {
-                return decline(Reason::Grid, "SOURCE_SNAP_EMBEDDING_VIOLATED");
-            }
-            Ok(())
-        }
+        Ok(report) => Ok(report.counts),
         Err(failure) => decline(Reason::Grid, format!("the embedding certificate does not exist: {failure:?}")),
     }
 }
