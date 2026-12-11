@@ -335,6 +335,13 @@ impl OpenedWire {
     }
 }
 
+/// Cold build and COMMIT use the same audit and a fresh certificate history.
+pub fn full_audit(opened: &OpenedWire, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {
+    let mut full = policy.clone();
+    full.full_checks = true;
+    tick_opened(opened, &mut DomainMemo::new(), alpha_text, &full)
+}
+
 /// One tick of an opened wire: [`tick_domain`] of a prepared domain; the refusal of a preparation PREPARE refused, after the run's laws the
 /// tick does not port (declined by name, as for every domain).
 pub fn tick_opened(opened: &OpenedWire, memo: &mut DomainMemo, alpha_text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, Decline> {

@@ -20,6 +20,7 @@ pub mod coverage;
 pub mod covered;
 pub mod diagnostics;
 pub mod domain;
+pub mod export;
 pub mod fact_slopes;
 pub mod frames;
 pub mod hot;
@@ -29,6 +30,7 @@ pub mod materialized;
 pub mod opposition;
 pub mod planar;
 pub mod prefix;
+pub mod prepare;
 pub mod settle;
 pub mod shaped;
 pub mod source;
@@ -38,7 +40,7 @@ pub mod view;
 
 pub use buffers::{AlphaInterval, Certificate, DomainTickBuffers, TICK_BUFFERS_VERSION};
 pub use domain::{COVERAGE_IS_NOT_EXACT, DECAL_OFFSET_OUT_OF_RANGE, STATIONS_PRICE_UNPAID};
-pub use domain::{refused_answer, tick_domain, tick_opened, DomainMemo, OpenedWire, PreparedDomain, TickPolicy};
+pub use domain::{full_audit, refused_answer, tick_domain, tick_opened, DomainMemo, OpenedWire, PreparedDomain, TickPolicy};
 
 /// What a core stage (`view`, `checks`, `buffers`) answers: the value, or the text of why the oracle must answer instead. A tick turns the text
 /// into `Decline::Input` / `Decline::Internal`; the pyo3 readers hand it to Python as the decline string.

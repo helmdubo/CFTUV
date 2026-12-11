@@ -54,8 +54,6 @@ impl Patch {
             surface: None,
             opposed: vec![],
             laws: vec![],
-            shell_counters: vec![],
-            shell_lines: vec![],
         };
         let source = serde_json::from_value(json!({
             "request":"req","domain":"domain","selected":["u","v"],
