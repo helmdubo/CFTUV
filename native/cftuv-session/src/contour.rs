@@ -1,11 +1,12 @@
-//! Binary64 line preview. The fans and first exits come from the seed, only the requested
-//! offsets, subsequent face crossings and display lines depend on the width.
+//! Binary64 line preview. Fans and first exits are fixed for a selection.
+//! Only offsets, subsequent face crossings and display lines depend on the width.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::frame_mesh::Point;
 
+mod facts;
 mod seed;
 
 #[derive(Debug)]
@@ -120,11 +121,11 @@ impl Face {
         sub(self.points[(index + 1) % self.points.len()], self.points[index])
     }
 
-    fn exit(&self, point: Point, direction: Point, entry: usize) -> (f64, Option<Crossing>) {
+    fn exit(&self, point: Point, direction: Point, entry: Option<usize>) -> (f64, Option<Crossing>) {
         let mut best = f64::INFINITY;
         let mut next = None;
         for (index, &origin) in self.points.iter().enumerate() {
-            if index == entry {
+            if Some(index) == entry {
                 continue;
             }
             let edge = self.edge(index);
@@ -170,7 +171,7 @@ impl Contour {
             let Some(turned) = unit(std::array::from_fn(|i| hinge[i] * parallel + inward[i] * perpendicular)) else {
                 return (point, face.normal, true);
             };
-            let (travel, leaving) = following.exit(point, turned, crossing.entry);
+            let (travel, leaving) = following.exit(point, turned, Some(crossing.entry));
             if remaining <= travel {
                 return (along(point, turned, remaining), following.normal, false);
             }
