@@ -135,7 +135,6 @@ KERNEL_CLOSURE: dict = {
     "_annulus_cut.py": "adebb3e51276568cfd9c461f752fa212143736ac67cadaa070a1f1b0d77b223a",
     "_authoring_intent.py": "5e754ae875379f91fc1761b43eeb07bda7f3cea8a9e9a60833008dbe2dd225f0",
     "_corner_treatment.py": "845ac184f2d256d612252448ba78740031673d7d539182dad1361764e1d8510f",
-    "_embedding.py": "632ba4ab5dbaf73186c49f87713d37c3e1e9f97498a8dfe95ad46811c0843cab",
     "_lazy_sympy.py": "9c3db5e3cdd2de820f50e35df8d4a3f9bc29c47a74fd40b9f8a60a08c7022d58",
     "_stretch.py": "081f68290721b7989e4bf31c7c344fbb661a24ee02c2df7acb187b5269a33779",
     "_width_distortion.py": "f26ee66606e10ace04509f962030411637c38f01407b2dcc51f452edd0344a05",
@@ -215,16 +214,20 @@ HOST_CLOSURE: dict = {
 #: `tests/test_architecture.py` holds this table equal to the crate's dependencies.
 LINKED_CRATES = {
     "cftuv-alpha": ("effective_alpha",),
+    "cftuv-angular": ("angular",),
     "cftuv-canon": ("coverage", "clip"),
     "cftuv-clip": ("clip", "materialize_hot"),
     "cftuv-core": ("coverage", "cost.template_record", "materialize_hot.event_table"),
     "cftuv-density": ("density",),
     "cftuv-domain-topology": ("cost.resolve_alphas", "effective_alpha", "skeleton", "density"),
+    "cftuv-embedding": ("snap_embedding",),
+    "cftuv-frame": ("frame",),
     "cftuv-mesh": ("materialize_w1", "materialize_w1.covered_regions"),
     "cftuv-prepared": "the prepared wire: written by the host's writer in the same process (its schema is the tick's input check), no reference of its own",
     "cftuv-radical": ("density",),
     "cftuv-silhouette": ("materialize_hot", "materialize_hot.shaped_tail", "materialize_hot.batch_handle"),
     "cftuv-skeleton": ("skeleton",),
+    "cftuv-snapshot": ("snapshot_check",),
     "cftuv-station": ("chain_station",),
     "cftuv-unfold": ("materialize_hot",),
 }
@@ -233,11 +236,11 @@ LINKED_CRATES = {
 LINKED_OPERATIONS = (
     "materialize_hot", "materialize_hot.shaped_tail", "materialize_hot.event_table", "materialize_hot.batch_handle", "materialize_w1",
     "materialize_w1.covered_regions", "clip", "coverage", "effective_alpha", "skeleton", "density", "cost.template_record", "cost.resolve_alphas",
-    "chain_station",
+    "chain_station", "angular", "frame", "snap_embedding", "snapshot_check",
 )
 
 #: The Rust-product operations among them (`pin.RUST_PRODUCT_OPERATIONS`): available with drift is not available for the tick.
-_PRODUCT_LINKED = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density")
+_PRODUCT_LINKED = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density", "snap_embedding", "snapshot_check")
 
 
 # ---- TICK_PIN_CLOSURE_V1: the closure, read from the text -------------------------------------------------------------------------------------------

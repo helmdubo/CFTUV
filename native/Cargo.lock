@@ -42,6 +42,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cftuv-analysis"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "cftuv-angular"
 version = "0.1.0"
 dependencies = [
@@ -247,16 +256,24 @@ dependencies = [
 name = "cftuv-tick"
 version = "0.1.0"
 dependencies = [
+ "cftuv-angular",
  "cftuv-canon",
  "cftuv-clip",
  "cftuv-core",
+ "cftuv-density",
  "cftuv-domain-topology",
+ "cftuv-frame",
  "cftuv-mesh",
  "cftuv-prepared",
  "cftuv-silhouette",
+ "cftuv-skeleton",
+ "cftuv-snapshot",
  "cftuv-station",
  "cftuv-unfold",
  "lz4_flex",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
  "serde",
  "serde_json",
  "sha2",

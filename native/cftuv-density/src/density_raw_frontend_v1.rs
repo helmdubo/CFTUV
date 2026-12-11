@@ -12,6 +12,7 @@ use crate::density_raw_noise_v1::*;
 use crate::density_raw_result_v1::*;
 use crate::density_raw_types_v1::*;
 use crate::density_result_v1::{binding_result_facts, ResultInvalidV1};
+use crate::farey::PrimitiveVector;
 use crate::geometry::WindowLaw;
 use crate::interval::{rational_cmp, rational_div, rational_mul};
 use crate::profile::{self, span};
@@ -156,7 +157,7 @@ struct Frontend<'c, 'g> {
     limits: DensityOracleLimitsV1,
     law: WindowLaw,
     memo: HashMap<DensityAttemptKeyV1, DensityAttemptReceiptV1>,
-    delta: DensityAttemptMemoSnapshotV1,
+    delta: Option<DensityAttemptMemoSnapshotV1>,
     prices: Vec<DensityPriceArticleV1>,
     shells: Vec<(Vec<IBig>, crate::density_shell_v2::OutcomeBundle)>,
     /// The canonical fans of the spec being computed (`Frontend::canonical_fan`), emptied when a spec starts.
@@ -166,10 +167,11 @@ impl<'c, 'g> Frontend<'c, 'g> {
     fn evaluate(
         &mut self,
         raw: &RawDensitySpecInputV1,
+        natural: Option<&mut NaturalRays>,
     ) -> std::result::Result<RawDensitySpecResultV1, (Failure, RawDensitySpecResultV1)> {
         self.prices.clear();
         self.shells.clear();
-        let result = self.compute(raw);
+        let result = self.compute(raw, natural);
         let mut result = match result {
             Ok(v) => v,
             Err(e) => {
@@ -387,7 +389,11 @@ impl<'c, 'g> Frontend<'c, 'g> {
             .turn_count_feasible(witness.dot_sign, &witness.cosine_squared, count, q)?
             && !self.exact_irrational(fan, count, q, witness)?)
     }
-    fn compute(&mut self, raw: &RawDensitySpecInputV1) -> Result<RawDensitySpecResultV1> {
+    fn compute(
+        &mut self,
+        raw: &RawDensitySpecInputV1,
+        natural: Option<&mut NaturalRays>,
+    ) -> Result<RawDensitySpecResultV1> {
         let _compute = span(profile::COMPUTE);
         self.canonical_fans.clear();
         self.laws.clear_fan_memos();
@@ -565,6 +571,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
             used.get(&(true, count)).copied().unwrap_or(false),
             binding_present,
             &witness,
+            natural,
         )
     }
     fn finish(
@@ -581,6 +588,7 @@ impl<'c, 'g> Frontend<'c, 'g> {
         canonical_used: bool,
         binding_present: bool,
         witness: &TurnWitnessV1,
+        mut natural: Option<&mut NaturalRays>,
     ) -> Result<RawDensitySpecResultV1> {
         let q = raw.selection.q;
         let turn = raw.turn_orientation_sign;
@@ -595,11 +603,18 @@ impl<'c, 'g> Frontend<'c, 'g> {
                 self.laws.rational_direction(source)?,
                 RationalDirectionV1::Rational(_)
             );
+            // Preserve short-circuit order. The same predicate has already produced
+            // the exact primitive covector that a native arrival law can use directly.
             let need = !rational
-                || !matches!(
-                    self.laws.rational_direction(ray)?,
-                    RationalDirectionV1::Rational(_)
-                );
+                || match self.laws.rational_direction(ray)? {
+                    RationalDirectionV1::Rational(vector) => {
+                        if let Some(rays) = &mut natural {
+                            rays.push((needed.len() + 1, vector));
+                        }
+                        false
+                    }
+                    _ => true,
+                };
             needed.push(need);
             reasons.push(if !rational {
                 Some("SOURCE_DIRECTION_IRRATIONAL".into())
@@ -885,7 +900,9 @@ impl<'c, 'g> Frontend<'c, 'g> {
                     authority: bound.authority.clone(),
                     shell_events: bundle,
                 };
-                delta.entries.push(receipt.clone());
+                if let Some(delta) = delta {
+                    delta.entries.push(receipt.clone());
+                }
                 memo.insert(key, receipt);
             }
             result
@@ -1123,6 +1140,27 @@ pub fn evaluate_raw_density_batch_with_memo(
     input: &RawDensityBatchInputV1,
     snapshot: &DensityAttemptMemoSnapshotV1,
 ) -> DensityMemoBatchResultV1 {
+    evaluate_batch(input, snapshot, None)
+}
+
+/// One-based ordinals of rational evaluation rays needing no binding. A whole-fan
+/// authority supersedes them, so only a per-ordinal result carries these rays.
+pub type NaturalRays = Vec<(usize, PrimitiveVector)>;
+
+/// Retain the unbound covectors for in-process PREPARE without changing the wire result.
+pub fn evaluate_raw_density_batch_with_rays(
+    input: &RawDensityBatchInputV1,
+) -> (DensityRawBatchReportV1, Vec<NaturalRays>) {
+    let mut rays = Vec::with_capacity(input.specs.len());
+    let result = evaluate_batch(input, &DensityAttemptMemoSnapshotV1::default(), Some(&mut rays));
+    (result.report, rays)
+}
+
+fn evaluate_batch(
+    input: &RawDensityBatchInputV1,
+    snapshot: &DensityAttemptMemoSnapshotV1,
+    mut retained: Option<&mut Vec<NaturalRays>>,
+) -> DensityMemoBatchResultV1 {
     let invalid = |detail: String| DensityMemoBatchResultV1 {
         report: DensityRawBatchReportV1 {
             results: vec![],
@@ -1163,7 +1201,9 @@ pub fn evaluate_raw_density_batch_with_memo(
         limits: input.limits.clone(),
         law: input.window_law,
         memo,
-        delta: DensityAttemptMemoSnapshotV1::default(),
+        // PREPARE consumes the rays here. Only a host caller needs a second
+        // copy of each receipt (including its expression forest) for export.
+        delta: retained.is_none().then(DensityAttemptMemoSnapshotV1::default),
         prices: vec![],
         shells: vec![],
         canonical_fans: HashMap::new(),
@@ -1173,9 +1213,17 @@ pub fn evaluate_raw_density_batch_with_memo(
         internal_failure: None,
     };
     for (index, spec) in input.specs.iter().enumerate() {
-        match frontend.evaluate(spec) {
+        let mut natural = Vec::new();
+        match frontend.evaluate(spec, retained.as_ref().map(|_| &mut natural)) {
             Ok(result) => {
                 let failed = result.failure.is_some();
+                if let Some(rows) = &mut retained {
+                    rows.push(if failed || result.authority.is_some() {
+                        Vec::new()
+                    } else {
+                        natural
+                    });
+                }
                 report.results.push(result);
                 if failed {
                     break;
@@ -1193,7 +1241,7 @@ pub fn evaluate_raw_density_batch_with_memo(
     }
     DensityMemoBatchResultV1 {
         report,
-        delta: frontend.delta,
+        delta: frontend.delta.unwrap_or_default(),
     }
 }
 
@@ -1289,7 +1337,7 @@ mod canonical_fan_once_tests {
             },
             law: WindowLaw::Voronoi,
             memo: HashMap::new(),
-            delta: DensityAttemptMemoSnapshotV1::default(),
+            delta: None,
             prices: vec![],
             shells: vec![],
             canonical_fans: HashMap::new(),
@@ -1341,7 +1389,7 @@ mod canonical_fan_once_tests {
             },
             law: WindowLaw::Voronoi,
             memo: HashMap::new(),
-            delta: DensityAttemptMemoSnapshotV1::default(),
+            delta: None,
             prices: vec![],
             shells: vec![],
             canonical_fans: HashMap::new(),

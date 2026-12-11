@@ -62,7 +62,7 @@ fn mesh_declined(error: MeshError) -> Decline {
 /// positions are `lift_vertices(points, plane)`: the plane lift of every key of the mesh, in key order.
 pub fn planar_prefix(
     ctx: &mut ExactCtx<'_>,
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     chart_cw: bool,
@@ -88,7 +88,7 @@ pub fn planar_prefix(
 /// (`exact_mesh` runs on the exact plane for both, `_assemble`'s `_on_exact_plane(admission) or clipped`).
 pub fn exact_prefix(
     ctx: &mut ExactCtx<'_>,
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     chart_cw: bool,

@@ -2713,7 +2713,8 @@ def test_every_operation_the_tick_links_declines_the_tick_by_name(monkeypatch):
         ("cost.resolve_alphas", row(cost, "RESOLVE_ALPHAS_FUNCTIONS")),
         ("chain_station", file(next(iter(stations.APPROVED_PINS)))),
     ]
-    cases += [(operation, file(pin.OPERATION_FILES[operation][0])) for operation in ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density")]
+    operations = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density", "angular", "frame", "snap_embedding", "snapshot_check")
+    cases += [(operation, file(pin.OPERATION_FILES[operation][0])) for operation in operations]
     assert {operation for operation, _move in cases} == set(tick_pin.LINKED_OPERATIONS)
     for operation, move in cases:
         with monkeypatch.context() as patch:

@@ -7,21 +7,20 @@ use serde::{Deserialize, Serialize};
 
 type Pair = [String; 2];
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
-enum Endpoint {
+pub enum Endpoint {
     Open,
     Closed,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct Angle {
-    lower: Pair,
-    upper: Pair,
-    lower_kind: Endpoint,
+#[derive(Clone, Deserialize)]
+pub struct Angle {
+    pub lower: Pair,
+    pub upper: Pair,
+    pub lower_kind: Endpoint,
     // Both endpoint kinds prove upper <= ceiling for an open or closed source interval.
-    #[serde(rename = "upper_kind")]
-    _upper_kind: Endpoint,
+    pub upper_kind: Endpoint,
 }
 
 #[derive(Serialize)]
@@ -80,8 +79,28 @@ fn density_q(value: &str) -> Option<u8> {
     }
 }
 
+impl Selection {
+    pub(crate) fn decision(&self) -> (u8, u8, u8, Option<[String; 2]>) {
+        let (q, bucket) = match self.interval_certificate {
+            Certificate::Huber { q, bucket_c, .. } => (q, bucket_c),
+            Certificate::Legacy {
+                upper_bound_integer,
+                ..
+            } => (3, upper_bound_integer),
+        };
+        (
+            q,
+            bucket,
+            self.hidden_count,
+            self.canonical_restoration
+                .as_ref()
+                .map(|value| value.deviation_upper_bound_radians.clone()),
+        )
+    }
+}
+
 impl Angle {
-    pub(crate) fn select(&self, policy: &str, max_subturn: Option<&str>) -> Option<Selection> {
+    fn interval(&self) -> Option<(BigRational, BigRational, bool, Option<Restoration>)> {
         let mut lower = ratio(&self.lower[0], &self.lower[1])?;
         let mut upper = ratio(&self.upper[0], &self.upper[1])?;
         let mut lower_open = self.lower_kind == Endpoint::Open;
@@ -102,6 +121,22 @@ impl Angle {
         } else {
             None
         };
+        Some((lower, upper, lower_open, restoration))
+    }
+
+    /// The corner treatment uses the same restored interval as the selection certificate.
+    pub fn treatment_interval(&self) -> Option<(BigRational, BigRational, bool, bool)> {
+        let (lower, upper, lower_open, restoration) = self.interval()?;
+        Some((
+            lower,
+            upper,
+            lower_open,
+            restoration.is_none() && self.upper_kind == Endpoint::Open,
+        ))
+    }
+
+    pub(crate) fn select(&self, policy: &str, max_subturn: Option<&str>) -> Option<Selection> {
+        let (lower, upper, lower_open, restoration) = self.interval()?;
         let (q, legacy) = match policy {
             "MIN_K_FOR_MAX_SUBTURN_V1" => (3, true),
             "HUBER_EMANATED_COUNT_DENSITY_A_V1" => (density_q(max_subturn?)?, false),

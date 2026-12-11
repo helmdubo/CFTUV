@@ -34,6 +34,7 @@ pub struct ResidentFan {
 }
 
 /// The integer support `(a, b, q)` of one hidden ray (`conveyor._integer_normal`) and whether its law was rescaled.
+#[derive(Clone)]
 pub struct FanSupport {
     pub a: BigInt,
     pub b: BigInt,
@@ -104,10 +105,19 @@ impl ResidentFan {
         };
         let (incoming, outgoing) = (unit(incoming)?, unit(outgoing)?);
         let ends = [
-            Endpoint { support: "incoming", normal: &incoming, tangent_squared: tangent_squared[0].as_ref() },
-            Endpoint { support: "outgoing", normal: &outgoing, tangent_squared: tangent_squared[1].as_ref() },
+            Endpoint {
+                support: "incoming",
+                normal: &incoming,
+                tangent_squared: tangent_squared[0].as_ref(),
+            },
+            Endpoint {
+                support: "outgoing",
+                normal: &outgoing,
+                tangent_squared: tangent_squared[1].as_ref(),
+            },
         ];
-        let fan = AngularFan::assemble(&gram, owner, true, ends, count, orientation, None, None).map_err(|f| (f.outcome, f.detail))?;
+        let fan = AngularFan::assemble(&gram, owner, true, ends, count, orientation, None, None)
+            .map_err(|f| (f.outcome, f.detail))?;
         Ok(ResidentFan { fan, gram, owner })
     }
 
@@ -118,6 +128,16 @@ impl ResidentFan {
 
     pub fn support_ids(&self) -> (&str, &str) {
         (&self.fan.support_ids[0], &self.fan.support_ids[1])
+    }
+
+    /// The boundary turn of a zero-support JOIN or fold miter is at most pi/2.
+    /// The assembly already proved its orientation on this chart.
+    pub fn within_quarter_turn(&self) -> bool {
+        super::dot(
+            &self.gram,
+            &self.fan.incoming.vector,
+            &self.fan.outgoing.vector,
+        ) >= Rat::zero()
     }
 
     pub fn hidden_count(&self) -> usize {
@@ -229,9 +249,16 @@ impl ResidentFan {
         // (the turns of a canonical fan are in units of pi) with the fan's orientation `o`: `left = s J (G x)` and the Gram identity
         // `G J G = det(G) J` give `G R(n) = cos G n + o s sin sqrt(det G) J n`, so the reference's dual-metric rotation with orientation
         // `expected` holds exactly when `expected == o` (the owner sign `s` cancels). The other direction is left to the reference.
-        let uniform = self.fan.exact.turns.iter().enumerate().all(|(index, turn)| {
-            turn * Rat::from_integer(denominator.into()) == Rat::from_integer(BigInt::from(index + 1))
-        });
+        let uniform = self
+            .fan
+            .exact
+            .turns
+            .iter()
+            .enumerate()
+            .all(|(index, turn)| {
+                turn * Rat::from_integer(denominator.into())
+                    == Rat::from_integer(BigInt::from(index + 1))
+            });
         (uniform && expected == self.fan.orientation).then_some(true)
     }
 
@@ -307,10 +334,20 @@ impl ResidentFan {
         count: i32,
         orientation: i8,
     ) -> std::result::Result<ResidentFan, (&'static str, String)> {
-        let invalid = || ("INVALID_OPERANDS", "a synthetic fan operand is not a rational".to_owned());
+        let invalid = || {
+            (
+                "INVALID_OPERANDS",
+                "a synthetic fan operand is not a rational".to_owned(),
+            )
+        };
         let read = |(n, d): &(String, String)| ratio(n, d).ok_or_else(invalid);
         let gram = <&[_; 4]>::try_from(gram).map_err(|_| invalid())?;
-        let gram = [read(&gram[0])?, read(&gram[1])?, read(&gram[2])?, read(&gram[3])?];
+        let gram = [
+            read(&gram[0])?,
+            read(&gram[1])?,
+            read(&gram[2])?,
+            read(&gram[3])?,
+        ];
         let normal = |pair: &[(String, String); 2]| -> std::result::Result<[Rat; 2], (&'static str, String)> { Ok([read(&pair[0])?, read(&pair[1])?]) };
         let tangent = |value: &Option<(String, String)>| value.as_ref().map(read).transpose();
         ResidentFan::synthetic_principal(
@@ -402,7 +439,11 @@ mod tests {
                 ..FanExact::default()
             },
         );
-        ResidentFan { fan, gram, owner: 1 }
+        ResidentFan {
+            fan,
+            gram,
+            owner: 1,
+        }
     }
 
     #[test]

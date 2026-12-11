@@ -5,66 +5,66 @@ use crate::{invalid, stable_id, Chain, Failure, Ids, Index, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
-struct SourceFacts {
-    request: String,
-    profile_policy: Option<String>,
-    max_subturn: Option<String>,
-    domain: Option<String>,
-    selected: Ids,
-    domains: Index<Domain>,
-    uses: Index<Use>,
-    chains: std::sync::Arc<Index<Chain>>,
-    corners: Vec<Corner>,
-    angular_sectors: Index<AngularSector>,
-    junctions: Vec<Junction>,
-    terminals: Vec<Terminal>,
+pub struct SourceFacts {
+    pub request: String,
+    pub profile_policy: Option<String>,
+    pub max_subturn: Option<String>,
+    pub domain: Option<String>,
+    pub selected: Ids,
+    pub domains: Index<Domain>,
+    pub uses: Index<Use>,
+    pub chains: std::sync::Arc<Index<Chain>>,
+    pub corners: Vec<Corner>,
+    pub angular_sectors: Index<AngularSector>,
+    pub junctions: Vec<Junction>,
+    pub terminals: Vec<Terminal>,
 }
 
 #[derive(Deserialize)]
-struct Domain {
-    owner: String,
-    sectors: Vec<[String; 2]>,
+pub struct Domain {
+    pub owner: String,
+    pub sectors: Vec<[String; 2]>,
 }
 
 #[derive(Deserialize)]
-struct Use {
-    domain: String,
-    chain: String,
-    orientation: String,
-    launch: String,
+pub struct Use {
+    pub domain: String,
+    pub chain: String,
+    pub orientation: String,
+    pub launch: String,
 }
 
 #[derive(Deserialize)]
-struct AngularSector {
-    domain: String,
-    uses: Vec<String>,
+pub struct AngularSector {
+    pub domain: String,
+    pub uses: Vec<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Corner {
+    pub id: String,
+    pub vertex: String,
+    pub sector: String,
+    pub angle: Option<Angle>,
 }
 
 #[derive(Deserialize)]
-struct Corner {
-    id: String,
-    vertex: String,
-    sector: String,
-    angle: Option<Angle>,
+pub struct Junction {
+    pub id: String,
+    pub vertex: String,
+    pub kind: String,
+    pub anchor: Option<String>,
+    pub route_kind: String,
+    pub route_pairs: Ids,
+    pub uses: Ids,
 }
 
 #[derive(Deserialize)]
-struct Junction {
-    id: String,
-    vertex: String,
-    kind: String,
-    anchor: Option<String>,
-    route_kind: String,
-    route_pairs: Ids,
-    uses: Ids,
-}
-
-#[derive(Deserialize)]
-struct Terminal {
-    id: String,
-    domain: String,
-    use_id: String,
-    vertex: String,
+pub struct Terminal {
+    pub id: String,
+    pub domain: String,
+    pub use_id: String,
+    pub vertex: String,
 }
 
 #[derive(Serialize)]
@@ -477,9 +477,54 @@ fn attach_interface<'a>(
     (components, edges, lineage)
 }
 
+pub struct ActiveCorner<'a> {
+    pub id: &'a str,
+    pub spec: &'a str,
+    pub selection: &'a str,
+    pub uses: &'a [String],
+    /// Certified denominator, bucket, hidden count and canonical restoration.
+    pub profile: Option<(u8, u8, u8, Option<[String; 2]>)>,
+}
+
 impl Plan {
+    pub(super) fn angular(&self) -> Vec<ActiveCorner<'_>> {
+        self.corners
+            .iter()
+            .map(|corner| ActiveCorner {
+                id: &corner.id,
+                spec: &corner.spec,
+                selection: &corner.selection,
+                uses: &corner.uses,
+                profile: corner.profile.as_ref().map(Selection::decision),
+            })
+            .collect()
+    }
+
     pub(super) fn owner(&self) -> (&str, &str, &str) {
         (&self.request, &self.domain, &self.owner)
+    }
+
+    pub(super) fn active(&self) -> Result<Vec<crate::AlphaSpec>> {
+        if let Some(failure) = self.front_error.as_ref() {
+            return Err(failure.clone());
+        }
+        let mut specs: Vec<_> = self
+            .fronts
+            .iter()
+            .map(|front| crate::AlphaSpec {
+                spec: front.strip.clone(),
+                use_id: front.use_id.clone(),
+                component: front.component.clone(),
+            })
+            .collect();
+        specs.sort_by(|a, b| a.spec.cmp(&b.spec));
+        Ok(specs)
+    }
+
+    pub(super) fn junctions_ready(&self) -> Result<()> {
+        self.junction_error
+            .as_ref()
+            .map_or(Ok(()), |e| Err(e.clone()))
     }
 
     pub(super) fn strip_components(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -490,8 +535,12 @@ impl Plan {
 }
 
 pub(super) fn compile(input: &[u8]) -> Result<Plan> {
-    let mut facts = serde_json::from_slice::<SourceFacts>(input)
+    let facts = serde_json::from_slice::<SourceFacts>(input)
         .map_err(|e| invalid(format!("invalid domain source facts: {e}")))?;
+    from_facts(facts)
+}
+
+pub(super) fn from_facts(mut facts: SourceFacts) -> Result<Plan> {
     facts.corners.sort_by(|a, b| a.id.cmp(&b.id));
     facts.junctions.sort_by(|a, b| a.id.cmp(&b.id));
     facts.compile()
