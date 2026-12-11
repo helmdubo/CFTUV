@@ -92,6 +92,62 @@ fn rebuilt_band_chart_reports_its_own_preparation() {
     assert_eq!(check_history(true, 1), check_history(true, 12));
 }
 
+fn copy_with_rail(revision: &str, x: f64) -> Vec<u8> {
+    use cftuv_tick::view::{view_bytes, ViewFaces, ViewInput, ViewVertex};
+
+    let points = [(0, [0., 0., 0.]), (1, [10., 0., 0.]), (100, [x, 0., 0.]), (101, [0., -1., 0.]), (102, [10., -1., 0.])];
+    let vertices: Vec<_> = points
+        .into_iter()
+        .map(|(id, position)| ViewVertex {
+            key: format!("v:{id}"),
+            position,
+            reference: Some(format!("location:src:host-vertex:{revision}:{id}")),
+        })
+        .collect();
+    view_bytes(&ViewInput {
+        patch_id: 1,
+        revision: "",
+        vertices: &vertices,
+        plane: [0., 0., 1.],
+        source: None,
+        shifts: &Default::default(),
+        faces: ViewFaces::Resident { faces: &[vec![1, 2, 0, 3, 4]], owners: &[27], uvs: &[0.; 10] },
+        interface_chains: &[],
+        boundary_chains: &[],
+    })
+    .unwrap()
+}
+
+#[test]
+fn fixed_copy_participates_in_rail_welding_but_never_in_patch_propagation() {
+    let stop = AtomicBool::new(false);
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(1).stack_size(8 << 20).build().unwrap());
+    let cold = request(false);
+    let revision = cold.request.revision.clone();
+    let start = cold.build(1, pool, &stop).unwrap().frame;
+    let attach = |name: &str, x, boundary| start.with_bevel(1, "bevel-copy:test".into(), copy_with_rail(name, x), boundary, [0., 0., 1.]);
+    assert_eq!(attach("other", 5., vec![2]).err().unwrap(), "INPUT:BEVEL_COPY_MISMATCH");
+    assert_eq!(attach(&revision, 5., vec![5]).err().unwrap(), "INPUT:BEVEL_COPY_BOUNDARY");
+    let both = attach(&revision, 5., vec![0, 1, 2]).unwrap();
+    assert!(!start.has_bevel());
+    assert_eq!(start.model.base.domains.len(), 1);
+    assert_eq!(both.patch_outcomes().count(), 1);
+    assert_eq!(both.model.base.domains.len(), 2);
+    assert_eq!(both.model.base.receipt.as_ref().unwrap().bevel, Some([1, 0, 0]));
+    assert_eq!(both.model.base.domains[0].wall_splits.last().unwrap().3, 0.5);
+    assert_eq!(both.model.base.layout.face_domain.last(), Some(&1));
+    assert_eq!(both.model.base.face_owner.last(), Some(&27));
+    let positions =
+        |sample: &crate::frame_mesh::FrameSample| sample.domains[1].vertices.iter().map(|&i| sample.positions[i]).collect::<Vec<_>>();
+    let lean = both.refresh(1, 0.4, Refresh::default(), &stop).unwrap();
+    assert_eq!(positions(&lean.model.base), positions(&both.model.base));
+    let commit = lean.refresh(2, 0.25, Refresh { commit: true, ..Default::default() }, &stop).unwrap();
+    assert_eq!(commit.model.base.frame_buffers(), both.model.base.frame_buffers());
+    assert_eq!(commit.model.base.receipt.as_ref().unwrap().bevel, Some([1, 0, 0]));
+    let refused = attach(&revision, 12., vec![0, 1, 2]).unwrap();
+    assert_eq!(refused.model.base.receipt.as_ref().unwrap().bevel, Some([0, 1, 0]));
+}
+
 #[test]
 fn a_plane_retry_reports_only_its_own_preparation_even_on_a_second_refusal() {
     let cold = request(false);
