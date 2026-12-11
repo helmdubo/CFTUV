@@ -244,7 +244,7 @@ def run_drag(session, args, report: dict) -> None:
         raise RuntimeError(f"the commit did not land: {scheduler.counters} {scheduler.last_applied}")
     # The width property is single precision: the committed width is the release width as the property holds it.
     report["commit"] = {"width": scheduler.last_applied.alpha, "release_width": path[-1][0], "wall": time.perf_counter() - release_at, "latency": scheduler.last_applied.latency_seconds, "compute": scheduler.last_applied.compute_seconds,
-                        "apply": scheduler.last_applied.apply_seconds}
+                        "apply": scheduler.last_applied.apply_seconds, "preparation": getattr(scheduler, "preparation_outcome", None)}
     live._apply = original_apply
     rows = step_metrics([item for item in events if item[0] != "exact" or item[3] <= release_at], release_at)
     report["exact_events"] = [list(item) for item in events if item[0] == "exact"]

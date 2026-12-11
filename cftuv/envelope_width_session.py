@@ -28,10 +28,13 @@ from .envelope_width_live import (
     begin_coherent_drag,
     begin_gpu_drag,
     begin_live_drag,
+    drop_width_preparation,
     end_live_drag,
+    prepare_width_commit,
     preview_now,
     queue_event_frame,
     request_drag_tick,
+    resume_width_commit,
     resolved_preview_inputs,
     set_preview,
     settle_at_confirm,
@@ -162,10 +165,12 @@ def apply_step(context, runtime: AdjustRuntimeV1, step: WidthStepV1) -> None:
     runtime.last_step = step
     width = canonical_rna_width(step.width)
     if step.phase == PHASE_ACTIVE and step.changed and width != canonical_rna_width(previous):
+        drop_width_preparation(runtime.controller, "WIDTH_CHANGED")
         # LIVE_DRAG_WRITE_COALESCED_V1: в обоих режимах таймер пишет последнюю ширину такта.
         if not queue_event_frame(runtime.controller, width, runtime.offset):
             width_event_preview(runtime.controller, width, runtime.offset)
         request_drag_tick(context, runtime.controller, width)
+        prepare_width_commit(runtime.controller, width)
     set_header(context, step.header)
 
 
@@ -193,18 +198,23 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
         finish_drag(controller, restore=not commit)
         end_live_drag(controller, runtime.session.floor_hits)  # LIVE_DRAG_STREAM_V1: строка журнала перетаскивания в консоль (настройка выключена и пол не держал ширину - ничего)
         if commit:
+            controller.width_resume = None
             # LIVE_DRAG_NO_LINES_AFTER_CONFIRM_V1: калбэк этой записи пишет кадр меша на ширине отпускания и линий не считает, если перетаскивание шло с живым точным мешем.
             # LIVE_DRAG_COHERENT_V1: кадр отпускания - тоже связный (домены за окном не прыгают назад до COMMIT).
             controller.width_confirm_live = getattr(controller, "width_live_drag", None) is not None
+            controller.width_confirm_event = getattr(controller, "width_drag_event", None)
             try:
                 context.scene.hotspotuv_settings.envelope_debug_alpha = width
             finally:
+                controller.width_confirm_event = None
                 controller.width_confirm_live = False
             return "FINISHED"
         set_preview(runtime.controller, None)
+        resume_width_commit(context, controller)
         return "CANCELLED"
     finally:
         controller.width_coherent_drag = False  # LIVE_DRAG_COHERENT_V1 кончается с перетаскиванием: ползунок и кнопка пишут обычный кадр
+        drop_width_preparation(controller, "UNCLAIMED" if commit else "CANCELLED")
 
 
 __all__ = (

@@ -272,7 +272,17 @@ def _before_save(*_args) -> None:
 
 @persistent
 def _before_load(*_args) -> None:
+    _cancel_width_requests()
     _strip_gpu(REMOVED_ON_LOAD)
+
+
+def _cancel_width_requests():
+    manager = getattr(bpy.context, "window_manager", None)
+    controller = getattr(manager, "_cftuv_envelope_debug_session", None)
+    if controller is not None:
+        controller.width_frame_pending = controller.width_resume = controller.width_drag_event = None
+        if controller.width_live is not None:
+            controller.width_live.supersede("HISTORY_CHANGED")
 
 
 @persistent
@@ -280,10 +290,7 @@ def _before_history(*_args) -> None:
     """Undo/Redo: шаг истории не видит узлов перетаскивания (до его применения они сняты)."""
 
     # Отложенная сверка после Undo/Redo может сработать позже таймера кадра.
-    manager = getattr(bpy.context, "window_manager", None)
-    controller = getattr(manager, "_cftuv_envelope_debug_session", None)
-    if controller is not None:
-        controller.width_frame_pending = None
+    _cancel_width_requests()
     _strip_gpu(REMOVED_ON_HISTORY)
 
 

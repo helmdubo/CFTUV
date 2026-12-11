@@ -364,6 +364,8 @@ _WIDTH_COMPUTE_NAMES = frozenset(
         # Хвост потока (`finish_live_run`): массивы меша, образец, модель, сверка и журнал доверия строятся ТАМ, а не на главном потоке;
         # все они значения (неизменяемые образцы, модели, журналы и числа), захваченные `_begin` на главном потоке.
         "finish_live_run",
+        # Журнал неопубликованного COMMIT содержит операции кэшей без объектов Blender.
+        "journal",
         # GC_PAUSED_DURING_WIDTH_TICK_V1: декоратор паузы циклического сборщика на самом `compute` (питоновский, данных Blender не читает; состояние сборщика - процесса).
         "gc_paused_function",
         "trust",
@@ -414,6 +416,13 @@ def test_the_width_live_worker_thread_function_touches_no_blender_data():
     used = {node.id for node in ast.walk(compute) if isinstance(node, ast.Name)}
     used -= {arg.arg for arg in compute.args.args}
     foreign = used - _WIDTH_COMPUTE_NAMES
+    journal = _parse(HOST_PACKAGE / "envelope_publication.py")
+    assert not any(
+        isinstance(item, ast.Name) and item.id == "bpy"
+        or isinstance(item, ast.alias) and item.name == "bpy"
+        or isinstance(item, ast.ImportFrom) and item.module == "bpy"
+        for item in ast.walk(journal)
+    )
     for name in ("density_backend", "uv_policy_id"):
         captured = [node for node in begin.body if isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]

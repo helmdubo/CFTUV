@@ -76,6 +76,7 @@ lean-тактом, а подтверждение всегда COMMIT; сверк
 
 from __future__ import annotations
 
+import os
 import threading
 
 from dataclasses import dataclass, field, replace
@@ -83,6 +84,7 @@ from dataclasses import dataclass, field, replace
 from .envelope_alpha_preview import (
     AlphaPreviewScheduler,
     PreviewCancelled,
+    PreviewRequestV1,
     PreviewUnavailable,
     ThreadedPreviewJob,
 )
@@ -189,6 +191,7 @@ class WidthLiveTargetV1:
     grade: str = REFRESH_COMMIT
     #: LIVE_DRAG_STREAM_V1 (`envelope_width_stream`): потоковый такт живого точного меша (срок сверки не делает его полным, сверка идёт фоном: DRAG_VERIFY_BACKGROUND_V1).
     stream: bool = False
+    destination: tuple | None = field(default=None, kw_only=True, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +216,106 @@ class WidthPreviewStateV1:
 class _JobContextV1:
     record: LastProductionBuildV1
     pooled: bool
+    pause: _PauseV1 | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PauseV1:
+    """Полный ответ до отпускания. Только поток расчёта заполняет журнал и поколение его входов."""
+
+    event: tuple
+    target: WidthLiveTargetV1
+    objects: tuple
+    revision: str
+    refused: frozenset
+    basis: tuple
+    journal: object
+
+
+def _identities(source, decal, material_name):
+    import bpy
+
+    material = bpy.data.materials.get(material_name) if material_name else None
+    return tuple(None if item is None else (item.as_pointer(), item.session_uid)
+                 for item in (source, getattr(source, "data", None), decal, decal.data, material))
+
+
+def _bind_target(record, target, source, decal):
+    return replace(target, destination=(record, _identities(source, decal, "")[:4]))
+
+
+def _destination_problem(record, target, source, decal):
+    if target.destination is None:
+        return None
+    build, objects = target.destination
+    if build is not record:
+        return BUILD_REPLACED
+    if objects != _identities(source, decal, "")[:4]:
+        return "WIDTH_TARGET_REPLACED"
+    return None
+
+
+def _basis(controller):
+    return controller.width_displayed, controller.width_model, controller.width_trust, controller.width_mesh_owner
+
+
+def _pause_inputs(controller, record, event, target, source, decal):
+    from .envelope_production_export import PublicationJournal
+    from .envelope_request_export import _revision_value
+
+    if source.as_pointer() != record.source_object_key or source.data.as_pointer() != record.source_data_key:
+        raise PreviewUnavailable(SOURCE_CHANGED)
+    revision = _revision_value(record.analysis_bundle.source_revision)
+    return _PauseV1(event, target, _identities(source, decal, target.material_name), revision,
+                    controller.byte_check_refused_patches(revision), _basis(controller), PublicationJournal())
+
+
+def _pause_problem(controller, job, target, source, decal):
+    pause = job.context.pause
+    if controller.width_drag_event is not pause.event or controller.width_build is not job.context.record:
+        return BUILD_REPLACED
+    objects = _identities(source, decal, target.material_name)
+    if objects[:4] != pause.objects[:4]:
+        return "WIDTH_TARGET_REPLACED"
+    if _source_digest(controller, source) != (job.context.record.mesh_digest or job.context.record.source_digest):
+        return SOURCE_CHANGED
+    if target_problem(controller, target) or pause.target != target or objects[4] != pause.objects[4]:
+        return "WIDTH_TARGET_CHANGED"
+    if any(now is not old for now, old in zip(_basis(controller), pause.basis)):
+        return "WIDTH_DISPLAY_CHANGED"
+    if controller.byte_check_refused_patches(pause.revision) != pause.refused:
+        return "WIDTH_BYTE_CHECK_CHANGED"
+    if pause.journal.generation is not None and controller.generation != pause.journal.generation:
+        return "WIDTH_GENERATION_CHANGED"
+    return None
+
+
+def drop_width_preparation(controller, reason):
+    scheduler = getattr(controller, "width_live", None)
+    if scheduler is not None and hasattr(scheduler, "drop_preparation"):
+        scheduler.drop_preparation(reason)
+
+
+def prepare_width_commit(controller, width):
+    previous = getattr(controller, "width_drag_event", None)
+    if previous is None or not controller.width_drag_active or os.environ.get("CFTUV_PAUSE_COMMIT") == "0":
+        return
+    event = controller.width_drag_event = (previous[0], previous[1] + 1)
+    record = controller.width_build
+
+    def start():
+        import bpy
+
+        if not controller.width_drag_active or controller.width_drag_event is not event or controller.width_build is not record:
+            raise PreviewUnavailable(BUILD_REPLACED)
+        context = bpy.context
+        problem = width_problem(context)
+        if problem:
+            raise PreviewUnavailable(problem)
+        target = target_of(context.scene.hotspotuv_settings, context.scene.hotspotuv_decal_mesh, record)
+        return _begin(controller, PreviewRequestV1(event[1], width, target, 0.0), event=event)
+
+    scheduler_of(controller).prepare(width, start)
 
 
 # --------------------------------------------------------------------------
@@ -241,6 +344,7 @@ def remember_build(
 ) -> LastProductionBuildV1:
     """Кнопка отработала: запись для живой ширины. Старое превью снимается (оно про прежний прогон)."""
 
+    drop_width_preparation(controller, BUILD_REPLACED)
     controller.width_frame_pending = None
     record = LastProductionBuildV1(
         source_name=str(source_name),
@@ -659,6 +763,7 @@ def retarget(controller, target_name) -> bool:
 
     if controller.width_target == target_name:
         return False
+    drop_width_preparation(controller, "TARGET_CHANGED")
     controller.width_frame_pending = None
     controller.width_target = target_name
     set_preview(controller, None)
@@ -768,20 +873,11 @@ def _source_digest(controller, source_obj) -> str:
     return source_digest_now(controller, source_obj, _current_digest)
 
 
-def _begin(controller, request):
+def _checked_objects(controller, target):
     import bpy
 
-    from .envelope_production_export import ProductionCancelled, run_production
     from .envelope_production_mesh import find_decal_object
-    from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
-    target = request.payload
-    refusal = width_refusal(request.alpha)  # WIDTH_NOT_POSITIVE_REFUSED_AT_PRESS_V1: такт и COMMIT на ширине <= 0 не идут в пул, меш не трогается
-    if refusal:
-        print(f"[CFTUV][WidthLive] {refusal}", flush=True)
-        if target.stream and controller.width_live_drag is not None:
-            controller.width_live_drag.count(controller.width_live_drag.refused, WIDTH_NOT_POSITIVE)
-        raise PreviewUnavailable(WIDTH_NOT_POSITIVE)
     problem = target_problem(controller, target)
     if problem:
         raise PreviewUnavailable(problem)
@@ -792,10 +888,27 @@ def _begin(controller, request):
     decal = find_decal_object(source)
     if decal is None:
         raise PreviewUnavailable(DECAL_GONE)
+    problem = _destination_problem(record, target, source, decal)
+    if problem:
+        raise PreviewUnavailable(problem)
     if _source_digest(controller, source) != (record.mesh_digest or record.source_digest):
         raise PreviewUnavailable(SOURCE_CHANGED)
-    from .envelope_domain_pool import peek_domain_pool
+    return record, source, decal
 
+
+def _begin(controller, request, *, event=None):
+    from .envelope_domain_pool import peek_domain_pool
+    from .envelope_production_export import ProductionCancelled, run_production
+    from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
+
+    target = request.payload
+    refusal = width_refusal(request.alpha)
+    if refusal:
+        print(f"[CFTUV][WidthLive] {refusal}", flush=True)
+        if target.stream and controller.width_live_drag is not None:
+            controller.width_live_drag.count(controller.width_live_drag.refused, WIDTH_NOT_POSITIVE)
+        raise PreviewUnavailable(WIDTH_NOT_POSITIVE)
+    record, source, decal = _checked_objects(controller, target)
     pool = peek_domain_pool(int(target.workers))
     bundle, selected, alpha = record.analysis_bundle, record.selected, float(request.alpha)
     object_key, data_key = record.source_object_key, record.source_data_key
@@ -811,6 +924,8 @@ def _begin(controller, request):
     grade = target.grade
     lean = grade in DRAG_GRADES  # WIDTH_REFRESH_LEAN_V1; инкрементальный такт (WIDTH_REFRESH_INCREMENTAL_V1) - тоже lean-прогон
     ensure_model(controller)  # модель образца на экране есть (миллисекунды numpy): первое обновление после кнопки тоже судит предсказание точным прогоном
+    pause = None if event is None else _pause_inputs(controller, record, event, target, source, decal)
+    journal = None if pause is None else pause.journal
     displayed, previous = controller.width_displayed, controller.width_model
     trust = controller.width_trust
     state = controller.width_incremental  # запись сверки читает главный поток: поток счёта получает её значением
@@ -856,6 +971,7 @@ def _begin(controller, request):
                     embedding_backend=embedding_backend,
                     density_backend=density_backend,
                     lean=lean,
+                    journal=journal,
                     skipped=None if plan is None else plan.served,
                     decal_offset=offset,  # CHORD_BUDGET_FROM_OFFSET_V1: бюджет хорды - от смещения меша цели (ключ образца его уже несёт)
                 )
@@ -877,7 +993,7 @@ def _begin(controller, request):
                 plan=plan,
             )
 
-    return ThreadedPreviewJob(compute, context=_JobContextV1(record, pool is not None))
+    return ThreadedPreviewJob(compute, context=_JobContextV1(record, pool is not None, pause))
 
 
 def _validity(controller, request, job) -> str | None:
@@ -890,8 +1006,30 @@ def _validity(controller, request, job) -> str | None:
     source = bpy.data.objects.get(request.payload.source_name)
     if source is None:
         return SOURCE_GONE
-    if find_decal_object(source) is None:
+    decal = find_decal_object(source)
+    if decal is None:
         return DECAL_GONE
+    pause = getattr(job.context, "pause", None)
+    if pause is not None or request.payload.destination is not None:
+        scene = bpy.context.scene
+        settings = scene.hotspotuv_settings
+        if float(settings.envelope_debug_alpha) != request.alpha:
+            return "WIDTH_RNA_CHANGED"
+        target = target_of(settings, scene.hotspotuv_decal_mesh, controller.width_build)
+        if pause is not None:
+            issue = _pause_problem(controller, job, target, source, decal)
+        else:
+            record = controller.width_build
+            issue = _destination_problem(record, request.payload, source, decal) or target_problem(controller, target)
+            if not issue and _source_digest(controller, source) != (record.mesh_digest or record.source_digest):
+                return SOURCE_CHANGED
+            if not issue and target != request.payload:
+                issue = "WIDTH_TARGET_CHANGED"
+        if issue == "WIDTH_TARGET_CHANGED" and not target_problem(controller, target):
+            scheduler_of(controller).request(request.alpha, _bind_target(controller.width_build, target, source, decal))
+        if issue in ("WIDTH_GENERATION_CHANGED", "WIDTH_BYTE_CHECK_CHANGED", "WIDTH_DISPLAY_CHANGED"):
+            raise PreviewUnavailable(issue)
+        return issue
     if request.payload.grade in DRAG_GRADES and not controller.width_drag_active:
         return LEAN_DRAG_ENDED
     return None
@@ -977,6 +1115,8 @@ def _apply(controller, request, job, live) -> None:
         )
     except ProductionWriteError as exc:
         raise PreviewUnavailable(str(exc)) from exc
+    if getattr(job.context, "pause", None) is not None:
+        job.context.pause.journal.publish()
     note_exact_display(controller, live)
     # Точная запись только что переписала раскладку: владение (тождество, размеры, поколение, отпечаток раскладки) — тут же, пока меш не тронул никто.
     capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample)
@@ -1118,9 +1258,49 @@ def begin_coherent_drag(controller, mesh_settings) -> bool:
     return enabled
 
 
+def _suspend_commit(controller):
+    """Если первый COMMIT ещё не записан, второе перетаскивание должно уметь отмениться именно к нему."""
+
+    controller.width_resume = None
+    scheduler = getattr(controller, "width_live", None)
+    request = getattr(scheduler, "latest_request", None)
+    if request is None or request.payload.grade != REFRESH_COMMIT:
+        return
+    scheduler.supersede("NEW_DRAG")
+    try:
+        record, source, decal = _checked_objects(controller, request.payload)
+    except PreviewUnavailable as exc:
+        scheduler.note_unavailable(str(exc))
+        return
+    controller.width_resume = record, request.alpha, _identities(source, decal, "")[:4]
+
+
+def resume_width_commit(context, controller):
+    saved, controller.width_resume = getattr(controller, "width_resume", None), None
+    if saved is None:
+        return
+    record, width, objects = saved
+    settings = context.scene.hotspotuv_settings
+    if controller.width_build is not record or float(settings.envelope_debug_alpha) != width or width_problem(context):
+        return
+    target = target_of(settings, context.scene.hotspotuv_decal_mesh, record)
+    scheduler = scheduler_of(controller)
+    try:
+        _, source, decal = _checked_objects(controller, target)
+        if objects != _identities(source, decal, "")[:4]:
+            raise PreviewUnavailable("WIDTH_TARGET_REPLACED")
+    except PreviewUnavailable as exc:
+        scheduler.note_unavailable(str(exc))
+        return
+    scheduler.request(width, _bind_target(record, target, source, decal))
+
+
 def begin_live_drag(controller, mesh_settings) -> LiveDragLogV1 | None:
     """Перетаскивание началось: журнал живого точного меша заведён заново, если настройка «Live exact mesh while dragging» включена (иначе `None`)."""
 
+    drop_width_preparation(controller, "NEW_DRAG")
+    _suspend_commit(controller)
+    controller.width_drag_event = (object(), 0)
     controller.width_frame_pending = None
     log = LiveDragLogV1() if getattr(mesh_settings, "drag_live_mesh", False) else None
     if log is not None and controller.width_live is not None:
@@ -1227,6 +1407,9 @@ def schedule_width_live(settings, context) -> None:
         return
     if _field_sync:
         return  # поле подтянуто к ширине меша: пересчитывать то, что в меше уже есть, незачем
+    confirming = getattr(controller, "width_confirm_event", None)
+    if confirming is None:
+        drop_width_preparation(controller, "EXTERNAL_WIDTH")
     if width_problem(context):
         set_preview(controller, None)  # активный объект — не цель записи кнопки: ни заказа, ни чужих линий
         return
@@ -1241,6 +1424,21 @@ def schedule_width_live(settings, context) -> None:
         scheduler.note_unavailable(problem)
         return
     width_event_preview(controller, width, float(mesh_settings.offset))
+    if confirming is not None:
+        from .envelope_production_mesh import find_decal_object
+
+        source = _active_source(context)
+        decal = find_decal_object(source)
+        target = _bind_target(record, target, source, decal)
+
+        def check(job):
+            return _pause_problem(controller, job, target, source, decal)
+
+        if scheduler.adopt(width, target, check) is not None:
+            return
+        if scheduler.preparation_outcome in (BUILD_REPLACED, SOURCE_CHANGED, "WIDTH_TARGET_REPLACED"):
+            scheduler.note_unavailable(scheduler.preparation_outcome)
+            return
     scheduler.request(width, target)
 
 
@@ -1334,6 +1532,7 @@ def reconcile_after_history(context=None) -> None:
     if controller is None:
         return
     set_preview(controller, None)
+    drop_width_preparation(controller, "HISTORY_CHANGED")
     note_history(controller)  # что показывает меш, неизвестно: модель снята (`PREVIEW_HISTORY_STEP`), точный путь заведёт её заново
     record = controller.width_build
     scene = getattr(context, "scene", None)

@@ -28,6 +28,7 @@ from .envelope_production_result import (
     PRODUCTION_SCAN_RECORDS_REUSED,
     ProductionCancelled,
 )
+from .envelope_publication import result_caches
 from .envelope_scan_memo import remember_inputs
 from .envelope_topology_export import metric_law_key
 from .surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
@@ -113,8 +114,7 @@ class _RunInputsV1:
     topology_law: str
     hooks: object
     profile: object
-    #: Что хранилище по содержимому сделало в ЭТОМ прогоне: патчи, чей результат перенесён на ревизию
-    #: прогона, и переносы, которых не вышло (`(патч, причина)`).
+    journal: object = field(default=None, kw_only=True)
     #: `threading.Event` заказа остановки либо `None` (кнопка не отменяется).
     cancel: object = None
     #: Главный переключатель ядра и его идентичность в ключах кэшей: результат одного бэкенда не подменяет результат другого.
@@ -225,7 +225,7 @@ def _entry_with_inputs(run: _RunInputsV1, patch_id, domain_id, selected, inputs)
         ),
         inputs=inputs,
         result_key=key,
-        cached=controller.peek_production_result(key),
+        cached=result_caches(run).peek_production_result(key),
     )
 
 
@@ -255,10 +255,10 @@ def _bound_entry(run: _RunInputsV1, patch_id, domain_id, selected, binding=_NO_B
 
     if binding is _NO_BINDING:
         binding = _binding(run, patch_id, domain_id, selected)
-    key = None if binding is None else run.controller.content_binding(binding)
+    key = None if binding is None else result_caches(run).content_binding(binding)
     if key is None:
         return None
-    cached = run.controller.peek_production_result(("content", key, run.revision, _slot(run)))
+    cached = result_caches(run).peek_production_result(("content", key, run.revision, _slot(run)))
     if cached is None:
         # CONTENT_BOUND_PREPARATION_V1: подготовка из хранилища по привязке - без выгрузки домена и ключа (тот же вход, тот же ключ), только где выгрузка была бы.
         bound = not run.controller.has_patch_metric(run.topology_export, patch_id)
@@ -342,9 +342,9 @@ def _content_entry(run: _RunInputsV1, patch_id, domain_id, selected, export) -> 
         return cold
     binding = _binding(run, patch_id, domain_id, selected)
     if binding is not None:
-        run.controller.bind_content_key(binding, key)
+        result_caches(run).bind_content_key(binding, key)
     cold = replace(cold, content_key=key)
-    cached = run.controller.peek_production_result(("content", key, run.revision, _slot(run)))
+    cached = result_caches(run).peek_production_result(("content", key, run.revision, _slot(run)))
     if cached is not None:
         return replace(cold, export=None, cached=cached, reuse="result")
     return _stored_entry(run, cold, key)
@@ -354,7 +354,7 @@ def _stored_entry(run: _RunInputsV1, cold: _DomainEntryV1, key: str, *, bound: b
     """Домен по ключу содержимого из хранилища: результат (на перенос либо этой ревизии), подготовка либо `cold`. `bound` (по привязке, без выгрузки):
     только перенос с ДРУГОЙ ревизии либо патча; всё прочее - `None`, и домен идёт путём выгрузки, как прежде."""
 
-    controller = run.controller
+    controller = result_caches(run)
     slot = _slot(run)
     result_key = ("content", key, run.revision, slot)
     found = controller.content_store.find(key)
@@ -369,7 +369,7 @@ def _stored_entry(run: _RunInputsV1, cold: _DomainEntryV1, key: str, *, bound: b
         return replace(
             cold, carried=stored, result_key=result_key, labeling=found.labeling, reuse="result"
         )
-    facts = controller.preparation_facts(found.prepared)
+    facts = run.controller.preparation_facts(found.prepared)
     if facts is None or not tightening_is_current_facts(run.topology_export, facts):
         # Карта подготовки сужена под ДРУГУЮ alpha: подготовка устарела (ключ содержимого от alpha не зависит), её убирают,
         # и домен считается заново с тем же ключом - новая подготовка ляжет под него по окончании. Подготовка без снапшота
@@ -416,7 +416,7 @@ def _entry_from_record(run: _RunInputsV1, patch_id, domain_id, selected, record,
         prepared=controller.peek_conveyor_item_by_key(record.prep_key),
         inputs=(record.snapshot, request_at(record, alpha, kernel)),
         result_key=key,
-        cached=controller.peek_production_result(key),
+        cached=result_caches(run).peek_production_result(key),
     )
 
 
@@ -512,6 +512,7 @@ def _scan(run: _RunInputsV1):
     scan = _Scan(run)
     entries = []
     for patch_id in run.patch_ids:
+        _check_cancel(run)
         entry = scan.entry(patch_id)
         if entry is not None:
             entries.append(entry)

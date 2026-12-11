@@ -255,14 +255,15 @@ def schedule_alpha_preview(settings, context) -> None:
     )
     problem = session_problem(controller, target)
     if problem == DENSITY_CHANGED:
-        controller.supersede_preview(problem)
+        if controller.alpha_preview is not None:
+            controller.alpha_preview.supersede(problem)
         settings.envelope_debug_queue_timing = problem
         return
     scheduler = scheduler_of(controller)
     if not problem and not _object_exists(source_name):
         problem = OBJECT_GONE  # после Clear считать некуда: пул не гоняем ради выброшенного результата
     if problem:
-        controller.supersede_preview(problem)
+        scheduler.supersede(problem)  # отказ отладочного GP не снимает заказ меша той же записи RNA
         scheduler.note_unavailable(problem)
         return
     scheduler.request(float(settings.envelope_debug_alpha), target)
