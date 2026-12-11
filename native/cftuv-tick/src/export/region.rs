@@ -168,6 +168,7 @@ impl AttemptFailure {
 pub(super) fn run(
     id: &str,
     bridge: &RegionBridge,
+    before_notches: &RegionBridge,
     ctx: &mut ExactCtx<'_>,
 ) -> Result<Region, AttemptFailure> {
     let options = BuilderOptions {
@@ -202,7 +203,7 @@ pub(super) fn run(
     bridge.drop_creeping_faces(&mut faces);
     let crowded = faces.crowded.map(|count| count as u64);
     let (partition, names) = partition(bridge, faces);
-    let ambiguous = bridge
+    let ambiguous = before_notches
         .diagnostics()
         .map(|d| d.ambiguous.iter().cloned().collect())
         .unwrap_or_default();
@@ -217,7 +218,7 @@ pub(super) fn run(
             .map(|(edge, name)| (edge.clone(), name.clone()))
             .collect(),
         wall_spans: bridge.walls().iter().cloned().collect(),
-        wall_edge_count: bridge.walls().len() as u64,
+        wall_edge_count: before_notches.walls().len() as u64,
         ambiguous_owner_spans: ambiguous,
         degraded_miter_corners: vec![],
         crowded_chains: Some(crowded),
@@ -232,5 +233,5 @@ pub fn prepare_region(
     bridge: &RegionBridge,
     budget: &mut WorkBudget,
 ) -> Result<Region, RegionFailure> {
-    run(id, bridge, &mut Exact::default().ctx(budget)).map_err(AttemptFailure::finish)
+    run(id, bridge, bridge, &mut Exact::default().ctx(budget)).map_err(AttemptFailure::finish)
 }

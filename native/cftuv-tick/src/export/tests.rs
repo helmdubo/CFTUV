@@ -9,6 +9,69 @@ fn identity() -> [Rat; 4] {
 }
 
 #[test]
+fn opening_a_shadow_channel_is_the_last_attempt_on_the_same_budget() {
+    let contours = [
+        contour(&[(0, 0), (10, 0), (10, 10), (0, 10)]),
+        contour(&[(3, 3), (3, 6), (6, 6), (6, 3)]),
+    ];
+    let laws = sources(&contours[0], &[0]);
+    let bridge = RegionBridge::build(&contours, 128.into(), &laws, &[]).unwrap();
+    let input = RegionInput {
+        id: "r",
+        bridge: &bridge,
+        contours: &contours,
+        laws: &laws,
+        inverse_gram: &identity(),
+        scale: &128.into(),
+        fans: &[],
+    };
+    let mut budget = preparation_budget("domain-A");
+    let mut report = RetryReport::default();
+    let region = input.prepare(&mut budget, &mut report).unwrap();
+    assert_eq!(report.channels, 1);
+    assert_eq!(report.refused_channels, 0);
+    assert_eq!(report.creeping_walls, 10);
+    assert_eq!(report.min_distance_micro, 6708204);
+    assert_eq!(region.face_spec_ids.unwrap(), ["S0"]);
+    assert_eq!(region.wall_edge_count, 10);
+    assert!(region.wall_spans.contains(&vec![760, 768, 1016, 1280]));
+    assert!(region.wall_spans.contains(&vec![1032, 1280, 768, 760]));
+    assert_eq!(
+        region.partition.unwrap().polygon_doubled_area,
+        2967488.into()
+    );
+    assert_eq!(budget.articles(), [408, 6, 62, 0, 10, 326]);
+    assert_eq!(budget.superlevel, "12");
+}
+
+#[test]
+fn channels_never_cut_a_hole_that_carries_a_source() {
+    let contours = [
+        contour(&[(0, 0), (10, 0), (10, 10), (0, 10)]),
+        contour(&[(3, 3), (3, 6), (6, 6), (6, 3)]),
+    ];
+    let mut laws = sources(&contours[0], &[0]);
+    laws.extend(sources(&contours[1], &[1]));
+    let bridge = RegionBridge::build(&contours, 128.into(), &laws, &[]).unwrap();
+    let input = RegionInput {
+        id: "r",
+        bridge: &bridge,
+        contours: &contours,
+        laws: &laws,
+        inverse_gram: &identity(),
+        scale: &128.into(),
+        fans: &[],
+    };
+    let mut report = RetryReport::default();
+    assert_eq!(
+        channels::channel_holes(&input, &mut report).unwrap(),
+        contours
+    );
+    assert_eq!(report.channels, 0);
+    assert_eq!(report.refused_channels, 1);
+}
+
+#[test]
 fn t_cut_is_only_inserted_after_stationary_failure_and_costs_are_added() {
     let contours = [contour(&[(0, 0), (2, 0), (4, 0), (4, 3), (0, 3)])];
     let laws = sources(&contours[0], &[0]);

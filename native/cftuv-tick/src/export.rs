@@ -1,4 +1,5 @@
 //! Exact preparation of a complete patch from the typed bridge produced by the source compiler.
+mod channels;
 mod region;
 #[cfg(test)]
 mod tests;
@@ -6,7 +7,7 @@ mod walls;
 
 use crate::{
     planar::Exact,
-    prepare::{compile, CompiledDomain, DomainFacts, TopologyFacts},
+    prepare::{bridge_failure, compile, CompiledDomain, DomainFacts, TopologyFacts},
     Decline, OpenedWire,
 };
 use cftuv_canon::budget::WorkBudget;
@@ -119,7 +120,7 @@ impl RegionInput<'_> {
         *report = RetryReport::default();
         let mut state = Exact::default();
         let mut ctx = state.ctx(budget);
-        match region::run(self.id, self.bridge, &mut ctx) {
+        match region::run(self.id, self.bridge, self.bridge, &mut ctx) {
             Err(AttemptFailure::Incomplete(_)) if !self.bridge.walls().is_empty() => {}
             first => return first.map_err(AttemptFailure::finish),
         }
@@ -130,12 +131,16 @@ impl RegionInput<'_> {
             self.inverse_gram,
             report,
         )?;
-        let mut region = region::run(self.id, &moving, &mut ctx).map_err(AttemptFailure::finish)?;
-        // The number of unmatched edges precedes the insertion of notches.
-        region.wall_edge_count = self.bridge.walls().len() as u64;
-        if let Some(diag) = self.bridge.diagnostics() {
-            region.ambiguous_owner_spans = diag.ambiguous.iter().cloned().collect();
+        match region::run(self.id, &moving, self.bridge, &mut ctx) {
+            Err(AttemptFailure::Incomplete(_))
+                if report.creeping_walls > 0 && self.contours.len() > 1 => {}
+            second => return second.map_err(AttemptFailure::finish),
         }
-        Ok(region)
+        *report = RetryReport::default();
+        let contours = channels::channel_holes(self, report)?;
+        let source = RegionBridge::build(&contours, self.scale.clone(), self.laws, self.fans)
+            .map_err(|message| bridge_failure(self.id, message))?;
+        let cut = walls::creep(&source, &contours, self.laws, self.inverse_gram, report)?;
+        region::run(self.id, &cut, &source, &mut ctx).map_err(AttemptFailure::finish)
     }
 }
