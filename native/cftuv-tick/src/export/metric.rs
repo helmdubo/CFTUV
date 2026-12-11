@@ -10,6 +10,7 @@ use cftuv_prepared::{Admission, Frame, Grid, Identity, SnapshotFacts};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod source;
 #[cfg(test)]
 mod tests;
 
@@ -50,13 +51,17 @@ fn frame_failure(reason: cftuv_frame::Decline) -> MetricFailure {
     }
 }
 
-#[derive(Debug)]
 pub struct Metric {
     pub metric_id: String,
     pub base_scale: i64,
     pub frame: Frame,
     pub grid: Grid,
     pub admission: Admission,
+    pub band: Option<cftuv_domain_topology::Band>,
+    pub chart_ends: Vec<[String; 4]>,
+    pub chart_cycles: BTreeMap<String, Vec<String>>,
+    pub band_is_reach_limited: bool,
+    pub band_reach_cap: Option<Rat>,
 }
 
 struct Scope {
@@ -248,17 +253,81 @@ fn planar(
         frame,
         grid,
         admission,
+        band: None,
+        chart_ends: Vec::new(),
+        chart_cycles: BTreeMap::new(),
+        band_is_reach_limited: false,
+        band_reach_cap: None,
     })
 }
 
 pub fn resolve(
     identity: &Identity,
     snapshot: &SnapshotFacts,
+    triangles: &[Triangle],
+) -> Result<Metric> {
+    resolve_with_law(identity, snapshot, triangles, ScaleLaw::FirstAngleRestoring)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScaleLaw {
+    #[default]
+    FirstAngleRestoring,
+    PlanePreserving,
+}
+
+#[derive(Debug, Clone)]
+pub struct Policy {
+    pub scale_law: ScaleLaw,
+    pub stretch_budget: Rat,
+    pub reach_cap: Option<Rat>,
+    pub selected_chain_use_ids: BTreeSet<String>,
+    pub tightened_after: Option<(Rat, String)>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            scale_law: ScaleLaw::default(),
+            stretch_budget: Rat::reduced(IBig::ONE, 5u32.into()),
+            reach_cap: None,
+            selected_chain_use_ids: BTreeSet::new(),
+            tightened_after: None,
+        }
+    }
+}
+
+pub fn resolve_with_law(
+    identity: &Identity,
+    snapshot: &SnapshotFacts,
+    triangles: &[Triangle],
+    law: ScaleLaw,
+) -> Result<Metric> {
+    resolve_policy(
+        identity,
+        snapshot,
+        triangles,
+        &Policy {
+            scale_law: law,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn resolve_policy(
+    identity: &Identity,
+    snapshot: &SnapshotFacts,
     _triangles: &[Triangle],
+    policy: &Policy,
 ) -> Result<Metric> {
     let scope = source_scope(identity, snapshot)?;
     let input = &scope.input;
-    let source = grid::resolve(&input.positions, &input.faces).map_err(frame_failure)?;
+    let mut search = grid::Search::default();
+    let mut source = grid::resolve_recorded(&input.positions, &input.faces, &mut search)
+        .map_err(|e| source::grid_failure(e, search))?;
+    if policy.scale_law == ScaleLaw::PlanePreserving {
+        source.preserve_plane(&input.faces);
+    }
     embed::check(&source, &input.faces, &input.edge_names).map_err(frame_failure)?;
     let normal = affine::plane_normal(&source.snapped, &input.faces).map_err(frame_failure)?;
     if !affine::is_exact_plane(&source.snapped, &normal) {
@@ -274,5 +343,7 @@ pub fn resolve(
         boundary_overlaps: 0,
         width: None,
     };
-    planar(identity, scope, affine, source.facts.exponent, admission)
+    let mut metric = planar(identity, scope, affine, source.facts.exponent, admission)?;
+    metric.grid.snap_notes = source::snap_notes(&source.facts);
+    Ok(metric)
 }
