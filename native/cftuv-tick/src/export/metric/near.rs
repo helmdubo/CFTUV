@@ -214,19 +214,14 @@ pub(super) fn project(
         return Err(refused(outcome, detail));
     }
     let boundary = edges(&scope.input.faces, true);
-    if let Some(outcome) = projection::violation(
+    projection::check(
         scope,
         &source.snapped,
         normal,
         &projected,
         orientation_sign,
         &boundary,
-    )? {
-        return Err(refused(
-            outcome,
-            "near-planar projection did not preserve the source embedding",
-        ));
-    }
+    )?;
     let divisor = magnitude(&determinant);
     let world = |v: V3| v.map(|x| Rat::reduced(x, scale.clone()));
     let square = IBig::from(squared.clone());

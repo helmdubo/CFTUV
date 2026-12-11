@@ -10,11 +10,13 @@ use cftuv_prepared::{Admission, Frame, Grid, Identity, SnapshotFacts};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arap;
 mod exact;
 mod lift;
 mod near;
 mod projection;
 mod source;
+mod unfold;
 pub(super) use lift::Recipe;
 #[cfg(test)]
 mod tests;
@@ -68,11 +70,16 @@ pub struct Metric {
     pub band_is_reach_limited: bool,
     pub band_reach_cap: Option<Rat>,
     pub(super) recipe: Option<Recipe>,
+    pub opposed: Vec<cftuv_prepared::OpposedTriangle>,
+    pub(super) lift_refusal: Option<cftuv_prepared::SurfaceLift>,
 }
 
 impl Metric {
     pub fn surface(&self, scale: i64) -> Option<cftuv_prepared::SurfaceLift> {
-        self.recipe.as_ref().map(|r| r.surface(scale))
+        self.recipe
+            .as_ref()
+            .map(|r| r.surface(scale))
+            .or_else(|| self.lift_refusal.clone())
     }
 }
 
@@ -272,6 +279,8 @@ fn planar(
         band_is_reach_limited: false,
         band_reach_cap: None,
         recipe: None,
+        opposed: Vec::new(),
+        lift_refusal: None,
     })
 }
 
@@ -342,8 +351,25 @@ pub fn resolve_policy(
     if policy.scale_law == ScaleLaw::PlanePreserving {
         source.preserve_plane(&input.faces);
     }
-    embed::check(&source, &input.faces, &input.edge_names).map_err(frame_failure)?;
-    let normal = affine::plane_normal(&source.snapped, &input.faces).map_err(frame_failure)?;
+    source::check(&scope, &source)?;
+    let unfold = unfold::Input {
+        identity,
+        snapshot,
+        scope: &scope,
+        source: &source,
+        triangles,
+        policy,
+    };
+    let normal = match affine::plane_normal(&source.snapped, &input.faces) {
+        Ok(n) => n,
+        Err(e) if e.reason == Reason::Plane => {
+            return unfold.resolve(
+                "PATCH_PLANE_NORMAL_UNDEFINED",
+                "patch polygons do not define a non-zero plane normal",
+            )
+        }
+        Err(e) => return Err(frame_failure(e)),
+    };
     if !affine::is_exact_plane(&source.snapped, &normal) {
         return match near::project(identity, &scope, &source, &normal, triangles) {
             Err(MetricFailure::Refused { outcome, detail })
@@ -353,7 +379,7 @@ pub fn resolve_policy(
                         | "NEAR_PLANAR_SOURCE_TRIANGLE_FOLDED"
                 ) || outcome.starts_with("NEAR_PLANAR_PROJECTION_") =>
             {
-                Err(Decline::Unsupported(format!("DEVELOPABLE_UNFOLD: {outcome}: {detail}")).into())
+                unfold.resolve(&outcome, &detail)
             }
             result => result,
         };

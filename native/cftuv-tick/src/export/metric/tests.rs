@@ -184,3 +184,170 @@ fn signed_gauss_reduction_uses_lexicographic_ties() {
         assert!(exact::dot(&a, &a) <= exact::dot(&b, &b));
     }
 }
+
+fn faces(raw: &[[f64; 3]], cycles: &[&[usize]]) -> SnapshotFacts {
+    let mut result = SnapshotFacts::default();
+    result.vertices = raw
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (format!("vertex:{}", i + 100), Some(*p)))
+        .collect();
+    for (i, ids) in cycles.iter().enumerate() {
+        let face = SourceFace {
+            face_id: format!("face:{i}"),
+            patch_id: "patch".into(),
+            vertex_cycle: ids.iter().map(|&i| result.vertices[i].0.clone()).collect(),
+            edge_cycle: ids
+                .iter()
+                .enumerate()
+                .map(|(i, &a)| {
+                    let b = ids[(i + 1) % ids.len()];
+                    format!("{}-{}", a.min(b), a.max(b))
+                })
+                .collect(),
+        };
+        result.faces.push((face, [0., 0., 1.]));
+    }
+    result
+}
+
+#[test]
+fn snap_refusal_carries_first_contact_distance_and_full_record() {
+    let (id, _) = quad(0.);
+    let step = 5.7e-6;
+    let snapshot = faces(
+        &[
+            [0., 0., -1.],
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [10., 0., -1.],
+            [3., step, 0.],
+            [13., step, 0.],
+            [13., step, 1.],
+            [3., step, 1.],
+        ],
+        &[&[0, 1, 2, 3], &[4, 5, 6, 7]],
+    );
+    let Some(MetricFailure::Refused { outcome, detail }) = resolve(&id, &snapshot, &[]).err()
+    else {
+        panic!("new contact")
+    };
+    assert_eq!(outcome, "SOURCE_SNAP_NEW_NONADJACENT_EDGE_INTERSECTION");
+    let (line, record) = detail.split_once('\n').unwrap();
+    assert_eq!(line,"SOURCE_SNAP_NEW_NONADJACENT_EDGE_INTERSECTION: 3 contacts after snap to 2^-12; first edge 101-102 × 104-105, 5.7e-06 m apart");
+    assert!(record.starts_with("record: SourceSnapEmbeddingCertificateV1("));
+    assert!(record.contains("source_vertex_count=8, source_edge_count=8"));
+    assert!(
+        record.ends_with("degenerated_intended_right_corner_count=0, exact_pair_test_count=48)")
+    );
+}
+
+#[test]
+fn right_angle_fold_uses_one_chart_and_shared_offset_normals() {
+    let (id, _) = quad(0.);
+    let snapshot = faces(
+        &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        &[&[0, 1, 2], &[1, 0, 3]],
+    );
+    let triangles: Vec<_> = snapshot
+        .faces
+        .iter()
+        .map(|(f, _)| {
+            (
+                format!("t:{}", f.face_id),
+                f.face_id.clone(),
+                f.vertex_cycle.clone().try_into().unwrap(),
+            )
+        })
+        .collect();
+    let metric = resolve(&id, &snapshot, &triangles).unwrap();
+    assert_eq!(
+        metric.admission.planarity.as_deref(),
+        Some("DEVELOPABLE_UNFOLDED")
+    );
+    assert!(metric.frame.plane_normal.is_none());
+    assert_eq!(metric.frame.coordinates[3].2, Rat::from_i64(-131072));
+    let cftuv_prepared::SurfaceLift::Lift(surface) = metric.surface(1).unwrap() else {
+        panic!("expected a lift")
+    };
+    assert!(surface.notes.head[1]
+        .contains("proposal=HINGE proposal_selection=HINGE_ISOMETRIC_ENOUGH_V1"));
+    assert!(surface.notes.head[1]
+        .contains("previous_refusals=['NEAR_PLANAR_WIDTH_DISTORTION_BUDGET_EXCEEDED']"));
+    assert_eq!(
+        surface.triangles[0].normals.unwrap()[0],
+        surface.triangles[1].normals.unwrap()[1]
+    );
+    assert_eq!(
+        surface.notes.after[0][0],
+        "DEVELOPABLE_OFFSET_MIN_GAP_COSINE"
+    );
+}
+
+#[test]
+fn cone_relief_matches_the_step_patch_lattice() {
+    // Source and chart nodes of kernel/tests/developable_factories.py::step_patch.
+    let fixture = [
+        (7, [-91347, 115426, 239279], [64231, 43990]),
+        (9, [-91347, 115426, 203644], [63942, -26953]),
+        (33, [-91347, 85935, 239279], [5556, 44407]),
+        (34, [-91281, 85935, 217028], [4915, -96]),
+        (40, [-91347, 75427, 203644], [-15922, -27090]),
+        (41, [-91347, 75427, 217028], [-16117, -356]),
+        (44, [-91347, 85935, 203644], [5066, -26881]),
+        (46, [-91347, 75427, 212181], [-16056, -10027]),
+        (48, [-91347, 115426, 217028], [63932, -194]),
+        (121, [-91281, 85935, 227788], [5162, 21425]),
+        (242, [-91281, 83477, 217028], [0, 0]),
+        (244, [-91281, 83477, 227788], [246, 21485]),
+        (296, [-91281, 73379, 202179], [-19997, -30052]),
+        (300, [-91281, 73379, 212181], [-20154, -10058]),
+    ];
+    let indices = [
+        [242, 34, 121],
+        [242, 121, 244],
+        [300, 296, 40],
+        [300, 40, 46],
+        [46, 40, 44],
+        [44, 34, 41],
+        [46, 44, 41],
+        [44, 9, 48],
+        [44, 48, 34],
+        [33, 121, 34],
+        [34, 48, 7],
+        [34, 7, 33],
+    ];
+    let mesh = unfold::Mesh {
+        positions: fixture
+            .into_iter()
+            .map(|(id, p, _)| {
+                (
+                    format!("v:{id}"),
+                    p.map(|n| Rat::reduced(n.into(), 4096u32.into())),
+                )
+            })
+            .collect(),
+        triangles: indices
+            .into_iter()
+            .enumerate()
+            .map(|(t, ids)| {
+                (
+                    format!("face{t:03}:t01"),
+                    format!("face{t:03}"),
+                    ids.map(|id| format!("v:{id}")),
+                )
+            })
+            .collect(),
+        source_scale: 4096,
+        budget: Policy::default().stretch_budget,
+        straight: vec![],
+        previous_refusals: vec![],
+    };
+    let chart = unfold::build(&mesh).unwrap();
+    assert_eq!(chart.chart_scale, 8192);
+    assert!(chart.notes.head[1]
+        .contains("proposal=ARAP proposal_selection=ARAP_AFTER_HINGE_REFUSED_V1"));
+    for (id, _, p) in fixture {
+        assert_eq!(chart.nodes[&format!("v:{id}")], p.map(Rat::from_i64));
+    }
+}

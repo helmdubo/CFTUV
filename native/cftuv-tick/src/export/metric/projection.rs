@@ -184,29 +184,60 @@ fn overlaps(points: &[P], a: Tri, b: Tri) -> bool {
     !separates(a, b) && !separates(b, a)
 }
 
-/// Failures of this certificate advance to the unfold rung. Its trace carries the first outcome.
-pub(super) fn violation(
+fn repeated<'a>(points: impl Iterator<Item = &'a P>) -> usize {
+    let mut frequencies = BTreeMap::new();
+    let mut matches = 0;
+    for p in points {
+        let n = frequencies.entry(p).or_insert(0usize);
+        matches += *n;
+        *n += 1;
+    }
+    matches
+}
+
+/// A rejected projection always starts the unfolding rung. Only the first 240 characters of the
+/// predecessor are carried by a failed unfolding, including the original certificate prefix.
+pub(super) fn check(
     scope: &Scope,
     before: &[V3],
     normal: &V3,
     projected: &[P],
     expected: i8,
     boundary: &[Edge],
-) -> Result<Option<&'static str>> {
+) -> Result<()> {
     let lines = loops(&scope.ids, boundary)?;
-    let mut corners = BTreeSet::new();
-    if boundary
+    let fail = |code: &str, reason: String| -> Result<()> {
+        let outcome = format!("NEAR_PLANAR_PROJECTION_{code}");
+        let ids = scope
+            .ids
+            .iter()
+            .take(12)
+            .map(|id| format!("SourceVertexId(value={})", source::repr(id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message=format!("{outcome}: {reason} after projection onto the patch plane\nrecord: NearPlanarProjectionEmbeddingCertificateV1(source_vertex_ids=({ids}), source_chart_dropped_axis=");
+        Err(refused(&outcome, format!("{message:.240}")))
+    };
+    let count = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+    let coincident = repeated(boundary.iter().map(|&[i, _]| &projected[i]));
+    if coincident != 0 {
+        return fail(
+            "BOUNDARY_INJECTIVITY_VIOLATED",
+            format!("{} coincided", count(coincident, "boundary vertex pair")),
+        );
+    }
+    let collapsed = boundary
         .iter()
-        .any(|&[v, _]| !corners.insert(&projected[v]))
-    {
-        return Ok(Some("NEAR_PLANAR_PROJECTION_BOUNDARY_INJECTIVITY_VIOLATED"));
+        .filter(|&&[a, b]| projected[a] == projected[b])
+        .count();
+    if collapsed != 0 {
+        return fail(
+            "NONZERO_BOUNDARY_EDGE_COLLAPSED",
+            format!("{} collapsed", count(collapsed, "boundary edge")),
+        );
     }
-    if boundary.iter().any(|&[a, b]| projected[a] == projected[b]) {
-        return Ok(Some(
-            "NEAR_PLANAR_PROJECTION_NONZERO_BOUNDARY_EDGE_COLLAPSED",
-        ));
-    }
-    let mut overlap = false;
+    let mut overlap = 0;
+    let mut crossings = 0;
     let mut touched = false;
     for (a, b) in pairs(boundary) {
         let after = relation(projected, a, b);
@@ -216,25 +247,34 @@ pub(super) fn violation(
         touched = true;
         let prior = relation_3d(before, a, b);
         if after == Relation::Point && prior == Relation::Apart {
-            return Ok(Some(
-                "NEAR_PLANAR_PROJECTION_NEW_NONADJACENT_EDGE_INTERSECTION",
-            ));
+            crossings += 1;
         }
-        overlap |= after == Relation::Overlap && prior != Relation::Overlap;
+        if after == Relation::Overlap && prior != Relation::Overlap {
+            overlap += 1;
+        }
     }
-    if overlap {
-        return Ok(Some("NEAR_PLANAR_PROJECTION_NEW_COLLINEAR_EDGE_OVERLAP"));
+    if crossings > 0 {
+        return fail(
+            "NEW_NONADJACENT_EDGE_INTERSECTION",
+            count(crossings, "new edge contact"),
+        );
+    }
+    if overlap > 0 {
+        return fail(
+            "NEW_COLLINEAR_EDGE_OVERLAP",
+            count(overlap, "new collinear edge overlap"),
+        );
     }
     let faces = &scope.input.faces;
     let source = source_chart(faces, before, normal, expected);
-    let mismatch = Some("NEAR_PLANAR_PROJECTION_LOOP_ORIENTATION_CHANGED");
+    let mut changed = 0;
     for face in faces {
         let line = cycle(face);
         if area_sign(&source, &line) != expected || area_sign(projected, &line) != expected {
-            return Ok(mismatch);
+            changed += 1;
         }
     }
-    let mut nesting = false;
+    let mut nesting = 0;
     for (i, line) in lines.iter().enumerate() {
         let depth = |p: &[P]| {
             lines
@@ -249,9 +289,17 @@ pub(super) fn violation(
             || area_sign(projected, line) != sign(y)
             || sign(x) != sign(y)
         {
-            return Ok(mismatch);
+            changed += 1;
         }
-        nesting |= x != y;
+        if x != y {
+            nesting += 1;
+        }
+    }
+    if changed > 0 {
+        return fail(
+            "LOOP_ORIENTATION_CHANGED",
+            format!("{} changed orientation", count(changed, "loop")),
+        );
     }
     if touched && lines.len() > 1 {
         let mut parts = vec![0usize; projected.len()];
@@ -260,43 +308,77 @@ pub(super) fn violation(
                 parts[v] = i;
             }
         }
-        if pairs(boundary).any(|(a, b)| {
-            parts[a[0]] != parts[b[0]] && relation(projected, a, b) != Relation::Apart
-        }) {
-            return Ok(Some(
-                "NEAR_PLANAR_PROJECTION_BOUNDARY_COMPONENT_COUNT_CHANGED",
-            ));
+        let mut remaining = lines.len();
+        for (a, b) in pairs(boundary) {
+            let (first, second) = (parts[a[0]], parts[b[0]]);
+            if first != second && relation(projected, a, b) != Relation::Apart {
+                for v in &mut parts {
+                    if *v == second {
+                        *v = first;
+                    }
+                }
+                remaining -= 1;
+            }
+        }
+        if remaining != lines.len() {
+            return fail(
+                "BOUNDARY_COMPONENT_COUNT_CHANGED",
+                format!("boundary components {} -> {remaining}", lines.len()),
+            );
         }
     }
-    if nesting {
-        return Ok(Some("NEAR_PLANAR_PROJECTION_OUTER_HOLE_NESTING_CHANGED"));
+    if nesting > 0 {
+        return fail(
+            "OUTER_HOLE_NESTING_CHANGED",
+            format!("{} changed outer/hole nesting", count(nesting, "loop")),
+        );
     }
     let src = before.iter().position(|v| v != &before[0]);
     let dst = projected.iter().position(|v| v != &projected[0]);
     if src.zip(dst).is_some_and(|(s, d)| s != d) {
-        return Ok(Some(
-            "NEAR_PLANAR_PROJECTION_SOURCE_ANCHOR_IDENTITY_CHANGED",
-        ));
+        return fail(
+            "SOURCE_ANCHOR_IDENTITY_CHANGED",
+            "the anchor vertices of the chart changed".into(),
+        );
     }
     if !same_fans(faces, &source, projected) {
-        return Ok(Some("NEAR_PLANAR_PROJECTION_FAN_IDENTITY_CHANGED"));
+        return fail(
+            "FAN_IDENTITY_CHANGED",
+            "the order of faces around a vertex changed".into(),
+        );
     }
-    if projected.iter().collect::<BTreeSet<_>>().len() != projected.len() {
-        return Ok(Some("NEAR_PLANAR_PROJECTION_VERTEX_INJECTIVITY_VIOLATED"));
+    let duplicate = repeated(projected.iter());
+    if duplicate > 0 {
+        return fail(
+            "VERTEX_INJECTIVITY_VIOLATED",
+            format!("{} coincided", count(duplicate, "vertex pair")),
+        );
     }
     let mut triangles = Vec::new();
+    let mut nonsimple = 0;
     for face in faces {
         if ear_clip(projected, cycle(face), &mut triangles).is_none() {
-            return Ok(Some("NEAR_PLANAR_PROJECTION_FACE_POLYGON_NOT_SIMPLE"));
+            nonsimple += 1;
         }
     }
+    if nonsimple > 0 {
+        return fail(
+            "FACE_POLYGON_NOT_SIMPLE",
+            format!("{} crossed themselves", count(nonsimple, "face")),
+        );
+    }
+    let mut overlap = 0;
     for (i, &tri) in triangles.iter().enumerate() {
-        if triangles[i + 1..]
+        overlap += triangles[i + 1..]
             .iter()
-            .any(|&t| overlaps(projected, tri, t))
-        {
-            return Ok(Some("NEAR_PLANAR_PROJECTION_INTERIOR_OVERLAP"));
-        }
+            .filter(|&&t| overlaps(projected, tri, t))
+            .count();
     }
-    Ok(None)
+    if overlap > 0 {
+        return fail(
+            "INTERIOR_OVERLAP",
+            format!("{} overlapped", count(overlap, "triangle pair")),
+        );
+    }
+    Ok(())
 }

@@ -68,8 +68,8 @@ pub fn prepare_resolved(
         grid: metric.grid,
         station_law,
         laws,
-        surface: None,
-        opposed: Vec::new(),
+        surface: metric.lift_refusal,
+        opposed: metric.opposed,
     };
     Ok(prepare_with_lift(facts, topology, report, metric.recipe)?)
 }
