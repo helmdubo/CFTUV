@@ -275,6 +275,7 @@ class DomainTaskResultV1:
     #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без GIL; `None` - не написан, и исход (имя причины) родитель считает.
     prepared_wire: bytes | None = None
     prepared_wire_outcome: str = ""
+    commit_material: str | None = field(default=None, kw_only=True)
     #: `((ключ, размер), ...)` подготовок, которые воркер положил в память, пока считал эту задачу: зеркало родителя повторяет это.
     stored: tuple = ()
     #: Запись экспорта, если он завершился до production (отказ либо ошибка).

@@ -2158,7 +2158,7 @@ def test_the_tick_crate_links_no_python_and_names_every_decline_scope():
 
 def test_the_frame_batch_is_the_single_tick_on_its_own_pool():
     """TICK_BATCH_THREADS_V1: the batch of a frame (`tick_batch.rs`) is the single tick N times, so the two forms keep ONE set of stickiness rules: the
-    pyo3 `tick` / `coverage_v1` and the batch all run the same detached bodies (`tick_detached`, `coverage_detached`). The batch runs on its own pool
+    pyo3 `tick` / `coverage_v1` and the batch all run the same detached bodies (`tick_with_records`, `coverage_detached`). The batch runs on its own pool
     (`ThreadPoolBuilder`, `install`), never on rayon's global one (a library that ran there would share the threads of the frame), and the lean frame of
     the host reaches it through `tick_frame` in `_dispatch`, before the pool ships anything."""
 
@@ -2169,7 +2169,9 @@ def test_the_frame_batch_is_the_single_tick_on_its_own_pool():
     batch = re.sub(r"//[^\n]*", "", (source / "tick_batch.rs").read_text(encoding="utf-8"))
     assert re.search(r"py\.detach\(\|\| self\.tick_detached\(alpha_text, &policy\)\)", single), "the single tick runs the shared body"
     assert re.search(r"py\.detach\(\|\| self\.coverage_detached\(alpha_text\)\)", single), "the single seam runs the shared body"
-    assert "handle.tick_detached(" in batch and "handle.coverage_detached(" in batch and "tick_domain(" not in batch
+    single_tick = single[single.index("fn tick_detached("):single.index("fn tick_with_records(")]
+    assert "self.tick_with_records(alpha_text, policy)" in single_tick
+    assert "handle.tick_with_records(alpha_text, policy)" in batch and "handle.coverage_detached(" in batch and "tick_domain(" not in batch
     assert "ThreadPoolBuilder::new()" in batch and "pool.install(" in batch
     assert not re.search(r"rayon::(spawn|scope|join)\b|ThreadPoolBuilder::new\(\)[^;]*\.build_global\(", batch), "the batch never uses rayon's global pool"
     export = (HOST_PACKAGE / "envelope_production_export.py").read_text(encoding="utf-8")

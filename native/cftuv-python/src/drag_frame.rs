@@ -85,6 +85,7 @@ impl DragFrameV1 {
             lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
             certificate: crate::tick_domain::certificate_order(),
+            full_checks: false,
         };
         // M3: the tag is what THIS call ticks under, as the batch's; the frame gives only its id
         let tag = Arc::new(FrameTag {

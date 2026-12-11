@@ -10,6 +10,7 @@ pub mod admit;
 pub mod assemble;
 pub mod blake2b;
 pub mod buffers;
+mod commit;
 pub mod cache;
 pub mod certificate;
 pub mod certificate_surface;

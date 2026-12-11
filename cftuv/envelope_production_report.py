@@ -188,7 +188,7 @@ def chord_budget_lines(results) -> list[str]:
     return [f"[CFTUV][Production] CHORD: budget {shown} in effect on {domains} domains (decal offset x 1/4), plans recomputed {memo['MISS']}, from memory {memo['HIT']}"]
 
 
-def receipt_console_lines(receipt, results) -> list[str]:
+def receipt_console_lines(receipt, results, *, profile=None) -> list[str]:
     """Консольная сводка квитанции: каждый пропущенный домен, предупреждения, диагностики, итог."""
 
     lines = [_row_line("REFUSED", *row) for row in receipt.skipped]
@@ -202,6 +202,7 @@ def receipt_console_lines(receipt, results) -> list[str]:
     lines.extend(developable_stretch_lines(results))
     lines.extend(weld_console_lines(getattr(receipt, "weld_counters", ())))
     lines.extend(chord_budget_lines(results))
+    lines.extend(f"[CFTUV][Production] {line}" for line in _commit_tick_reports(profile, reasons=True))
     offset = dict(getattr(receipt, "offset_counters", ()) or ())
     if offset.get(COUNTER_FACES_OFF_PLANE_AFTER_OFFSET):
         lines.append(
@@ -274,6 +275,7 @@ def production_timing_text(run) -> str:
     content = (run.counter(PRODUCTION_CONTENT_RESULT_REUSED) or 0) + (
         run.counter(PRODUCTION_CONTENT_PREPARATION_REUSED) or 0
     )
+    commit = "".join(f" | {line}" for line in _commit_tick_reports(run.profile, reasons=False))
     return (
         f"Decal {kind} {run.wall_seconds:.2f} s | preparations reused {reused}, "
         f"built {builds} | results cached {cached}, computed {computed}"
@@ -281,10 +283,31 @@ def production_timing_text(run) -> str:
         f"{_clip_memo_timing_suffix(run)}"
         f"{_lean_timing_suffix(run)}"
         f"{_tick_timing_suffix(run)}"
+        f"{commit}"
         f"{backend_timing_suffix(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend, density_backend=run.density_backend)}"
         f"{_pool_timing_suffix(run.profile)}"
         f"{_drag_frame_timing_suffix(run)}"
     )
+
+
+def _commit_tick_reports(profile, *, reasons: bool):
+    """Ответы объединённого COMMIT и домены, переданные обычному полному пути."""
+
+    if profile is None:
+        return
+    from .envelope_production_export import _run_counters
+    from .envelope_tick_domain import COUNTER_SNAP_RETRY
+
+    counters = _run_counters(profile)
+    for prefix, label in (("", "COMMIT native route"), (COUNTER_SNAP_RETRY, "snap retry COMMIT native route")):
+        answered = counters.get(prefix + "TICK_COMMIT_ANSWERED", 0)
+        decline_prefix = prefix + "TICK_COMMIT_DECLINED_"
+        declined = {name.removeprefix(decline_prefix): value for name, value in counters.items() if name.startswith(decline_prefix) and value}
+        if answered or declined:
+            text = f"{label}: {answered} answered, {sum(declined.values())} to the regular full path"
+            if reasons and declined:
+                text += " (" + ", ".join(f"{name} x{value}" for name, value in sorted(declined.items())) + ")"
+            yield text
 
 
 def _drag_frame_timing_suffix(run) -> str:

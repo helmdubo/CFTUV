@@ -191,6 +191,7 @@ impl TickDomain {
             lift_law: lift_law.to_owned(),
             decal_offset: decal_offset.to_owned(),
             certificate: crate::tick_domain::certificate_order(),
+            full_checks: false,
         };
         let answer = py.detach(|| self.tick_detached(alpha_text, &policy));
         match answer {
@@ -263,6 +264,10 @@ impl TickDomain {
     }
 
     pub(crate) fn tick_detached(&self, alpha_text: &str, policy: &TickPolicy) -> Result<Vec<u8>, String> {
+        self.tick_with_records(alpha_text, policy).map(|(view, _records)| view)
+    }
+
+    pub(crate) fn tick_with_records(&self, alpha_text: &str, policy: &TickPolicy) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
         let mut state = self.state.lock().map_err(|_| POISONED.to_owned())?;
         if let Some(reason) = &state.declined {
             return Err(reason.clone());
@@ -278,7 +283,10 @@ impl TickDomain {
         // have left half-written is never read again, the decline keeps the domain on the reference
         let ticked = catch_unwind(AssertUnwindSafe(|| tick_opened(prepared, memo, alpha_text, policy)));
         let bytes = match ticked {
-            Ok(answer) => answer.and_then(|buffers| buffers.to_bytes().map_err(Decline::Internal)),
+            Ok(answer) => answer.and_then(|buffers| {
+                let bytes = buffers.to_bytes().map_err(Decline::Internal)?;
+                Ok((bytes, buffers.commit_records))
+            }),
             Err(panic) => Err(Decline::Internal(format!("{PANIC}: {}", panic_text(panic.as_ref())))),
         };
         match bytes {

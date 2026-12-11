@@ -465,7 +465,8 @@ def test_a_small_batch_stays_in_the_parent_and_the_pool_is_not_asked(monkeypatch
     assert {item.placement for item in run.results} == {"parent"}
 
 
-def test_real_workers_reproduce_the_sequential_answer_bit_for_bit(_pool_always):
+def test_real_workers_reproduce_the_sequential_answer_bit_for_bit(_pool_always, monkeypatch):
+    monkeypatch.setenv("CFTUV_COMMIT_TICK", "0")  # проверяем путь шага ширины через воркер
     bundle = quad_row_bundle(ROW)
     expected, _ = _production(bundle, workers=0)
 

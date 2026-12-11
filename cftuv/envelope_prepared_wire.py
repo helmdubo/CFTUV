@@ -770,7 +770,9 @@ def cold_preparation_fields(prepared) -> dict:
     except Exception:  # noqa: BLE001 - без фактов родитель разворачивает пикл, когда факты нужны: ответ тот же
         facts = None
     wire, outcome = wire_and_outcome(prepared)
-    return {"prepared_facts": facts, "prepared_wire": wire, "prepared_wire_outcome": outcome}
+    request = getattr(getattr(prepared, "compilation", None), "decal_request", None)
+    material = getattr(getattr(request, "material_policy_id", None), "value", None)
+    return {"prepared_facts": facts, "prepared_wire": wire, "prepared_wire_outcome": outcome, "commit_material": material}
 
 
 def wire_and_outcome(prepared) -> tuple:
