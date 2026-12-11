@@ -51,6 +51,7 @@ mod snapshot_check;
 mod domain_view;
 mod preview_deviation;
 mod preview_model;
+mod analysis_packet;
 mod playback;
 mod splice;
 mod straight_uv;

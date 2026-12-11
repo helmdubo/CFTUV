@@ -178,7 +178,22 @@ pub fn resolve(
             }
             policy.reach_cap = Some(cap);
             policy.tightened_after = Some((parameters.reach, outcome));
-            solve(&policy)?
+            solve(&policy).map_err(|error| match error {
+                MetricFailure::Refused { outcome, detail } => {
+                    let (asked, after) = policy.tightened_after.as_ref().expect("set above");
+                    let shown = |v: &Rat| format_g6(rat_to_f64(v).expect("bounded policy"));
+                    let cap = policy.reach_cap.as_ref().expect("tightened reach");
+                    refused(
+                        &outcome,
+                        format!(
+                            "[tightened: reach cap {} m -> {} m after {after}] {detail}",
+                            shown(asked),
+                            shown(cap)
+                        ),
+                    )
+                }
+                declined => declined,
+            })?
         }
         result => result?,
     };

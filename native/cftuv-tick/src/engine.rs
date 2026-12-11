@@ -22,7 +22,7 @@ const CLOSED: &str = "RUN:ENGINE_SESSION_RELEASED";
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 struct Slot {
-    digest: [u8; 32],
+    digest: Option<[u8; 32]>,
     wire_bytes: usize,
     live: AtomicBool,
     // Weak handles may keep this small slot allocation after eviction, never the domain.
@@ -107,13 +107,13 @@ impl EngineSession {
             let mut slots = self.table();
             self.check()?;
             if let Some(slot) = slots.get(key) {
-                if digest != slot.digest {
+                if Some(digest) != slot.digest {
                     return Err("INPUT:ENGINE_DOMAIN_KEY_CONFLICT".into());
                 }
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
                 Arc::clone(slot)
             } else {
-                let slot = Arc::new(Slot { digest, wire_bytes: wire.len(), live: AtomicBool::new(true), domain: OnceLock::new() });
+                let slot = Arc::new(Slot { digest: Some(digest), wire_bytes: wire.len(), live: AtomicBool::new(true), domain: OnceLock::new() });
                 slots.insert(key.to_owned(), Arc::clone(&slot));
                 self.counters.opened.fetch_add(1, Ordering::Relaxed);
                 slot
@@ -125,6 +125,32 @@ impl EngineSession {
             self.counters.wire_bytes.fetch_add(wire.len() as u64, Ordering::Relaxed);
             Box::new(Domain::open(wire, Some(&self.source_revision)))
         });
+        self.handle(&slot)
+    }
+
+    /// Transfer an already checked compiler result into a fresh generation.
+    /// Keys are single-assignment: a failed or cancelled scene is discarded as a unit.
+    pub fn insert_prepared(self: &Arc<Self>, key: &str, value: crate::OpenedWire) -> Declined<DomainHandle> {
+        self.check()?;
+        if key.is_empty() {
+            return Err("INPUT:ENGINE_DOMAIN_KEY_EMPTY".into());
+        }
+        if let crate::OpenedWire::Prepared(prepared) = &value {
+            if prepared.wire().identity.source_revision != self.source_revision {
+                return Err("INPUT:ENGINE_SOURCE_REVISION_MISMATCH".into());
+            }
+        }
+        let domain = Domain::prepared(value);
+        let slot = Arc::new(Slot { digest: None, wire_bytes: 0, live: AtomicBool::new(true), domain: OnceLock::from(Box::new(domain)) });
+        {
+            let mut slots = self.table();
+            self.check()?;
+            if slots.contains_key(key) {
+                return Err("INPUT:ENGINE_DOMAIN_KEY_CONFLICT".into());
+            }
+            slots.insert(key.to_owned(), slot.clone());
+            self.counters.opened.fetch_add(1, Ordering::Relaxed);
+        }
         self.handle(&slot)
     }
 

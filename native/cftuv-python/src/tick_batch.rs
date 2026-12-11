@@ -78,7 +78,7 @@ pub(crate) fn checked_threads(threads: usize) -> Result<usize, String> {
 /// (`CancelOrderV1.link`): setting the order sets the flag, and every entry that has not started answers `RUN:CANCELLED`.
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct TickCancelV1 {
-    flag: AtomicBool,
+    pub(crate) flag: AtomicBool,
 }
 
 #[pymethods]

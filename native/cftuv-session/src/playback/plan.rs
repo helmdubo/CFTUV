@@ -91,6 +91,11 @@ impl Frame {
                 *plan.held.entry(self.model.held_name(i, alpha).to_owned()).or_default() += 1;
             }
         }
+        for slot in &self.playback.slots {
+            if slot.requires_export() && served.remove(&slot.patch) {
+                *plan.held.entry("CHART_REACH_RECHECK".into()).or_default() += 1;
+            }
+        }
         if served.len() * 2 < domains.len() {
             return Plan::full("INCREMENTAL_FEW_DOMAINS_SERVED");
         }
@@ -98,7 +103,7 @@ impl Frame {
             let widths: HashMap<_, _> = self.playback.slots.iter().zip(&self.verified).map(|(s, a)| (s.patch, *a)).collect();
             let mut candidates = Vec::new();
             for (i, d) in domains.iter().enumerate() {
-                if !live[i] {
+                if !served.contains(&d.patch_id) {
                     continue;
                 }
                 let last = widths[&d.patch_id];

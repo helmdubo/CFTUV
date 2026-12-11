@@ -19,27 +19,46 @@ fn refusal(row: &DomainTickBuffers) -> &str {
 }
 
 impl Slot {
+    pub(super) fn requires_export(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| source.rebuild)
+    }
+
     pub(super) fn tick(&self, text: &str, policy: &TickPolicy) -> Result<DomainTickBuffers, String> {
+        if let Some(source) = &self.source {
+            if source.rebuild {
+                return source.fresh(text, policy);
+            }
+        }
         let main = self.main.as_ref().ok_or("INPUT:PLAYBACK_UNPREPARED")?;
         let original = main.tick(text, policy).map_err(|e| format!("patch {}: {e}", self.patch))?;
-        let name = refusal(&original);
-        if !matches!(
-            name,
-            "DENSITY_RATIONAL_AUTHORITY_EXHAUSTED" | "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED" | "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE"
-        ) {
-            return Ok(original);
-        }
-        let retry = self.retry.as_ref().ok_or_else(|| format!("PLAYBACK_RETRY_MISSING:{}:{name}", self.patch))?;
-        let mut result = retry.tick(text, policy)?;
-        if result.outcome == "MATERIALIZED" {
-            let named = if name == original.outcome { name.to_owned() } else { format!("{name} ({})", original.outcome) };
-            result.diagnostics.insert(0,format!("SOURCE_SNAP_PLANE_PRESERVED_RETRY_V1: the domain refused as {named} and was rebuilt under the plane-preserving scale law (PLANE_PRESERVING_V1)"));
-        } else {
-            let again = format!("SOURCE_SNAP_PLANE_PRESERVED_RETRY_V1: refused again as {}", refusal(&result));
-            let first = if original.detail.is_empty() { original.outcome.clone() } else { format!("{}: {}", original.outcome, original.detail) };
-            result.detail.push_str(&format!(" [{again}; cause {name}: {first}]"));
-            result.diagnostics.push(format!("{again} (cause {name})"));
-        }
-        Ok(result)
+        resolve(original, |name| {
+            if let (None, Some(source)) = (&self.retry, &self.source) {
+                return source.plane_preserving(text, policy);
+            }
+            let retry = self.retry.as_ref().ok_or_else(|| format!("PLAYBACK_RETRY_MISSING:{}:{name}", self.patch))?;
+            retry.tick(text, policy)
+        })
     }
+}
+
+pub(super) fn resolve(
+    original: DomainTickBuffers,
+    again: impl FnOnce(&str) -> Result<DomainTickBuffers, String>,
+) -> Result<DomainTickBuffers, String> {
+    let name = refusal(&original);
+    if !matches!(name, "DENSITY_RATIONAL_AUTHORITY_EXHAUSTED" | "PLANAR_OWNER_INTERIOR_DIRECTION_REQUIRED" | "SURFACE_OFFSET_NORMAL_OPPOSES_TRIANGLE")
+    {
+        return Ok(original);
+    }
+    let mut result = again(name)?;
+    if result.outcome == "MATERIALIZED" {
+        let named = if name == original.outcome { name.to_owned() } else { format!("{name} ({})", original.outcome) };
+        result.diagnostics.insert(0,format!("SOURCE_SNAP_PLANE_PRESERVED_RETRY_V1: the domain refused as {named} and was rebuilt under the plane-preserving scale law (PLANE_PRESERVING_V1)"));
+    } else {
+        let again = format!("SOURCE_SNAP_PLANE_PRESERVED_RETRY_V1: refused again as {}", refusal(&result));
+        let first = if original.detail.is_empty() { original.outcome.clone() } else { format!("{}: {}", original.outcome, original.detail) };
+        result.detail.push_str(&format!(" [{again}; cause {name}: {first}]"));
+        result.diagnostics.push(format!("{again} (cause {name})"));
+    }
+    Ok(result)
 }

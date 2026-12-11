@@ -11,6 +11,7 @@ use crate::frame_mesh::{assemble_sample, compose_sample, FrameInput, Law};
 use crate::frame_model::{Deviation, PreviewFrame, PreviewModel, TrustLedger};
 use cftuv_tick::{DomainHandle, DomainTickBuffers, EngineSession, TickPolicy};
 
+pub mod cold;
 mod plan;
 mod retry;
 pub use plan::{Plan, Refresh};
@@ -21,6 +22,7 @@ pub struct Seed {
     pub main: Option<String>,
     pub retry: Option<String>,
     pub origin: Arc<DomainTickBuffers>,
+    pub source: Option<cold::Source>,
 }
 
 struct Slot {
@@ -28,6 +30,7 @@ struct Slot {
     id: String,
     main: Option<DomainHandle>,
     retry: Option<DomainHandle>,
+    source: Option<cold::Source>,
 }
 
 pub struct Playback {
@@ -85,7 +88,7 @@ impl StartPlayback for EngineSession {
         let mut origins = Vec::with_capacity(inputs.len());
         let mut seen = std::collections::HashSet::new();
         for seed in inputs {
-            if !seen.insert(seed.patch) || (seed.main.is_none() && !retry::fixed(&seed.origin)) {
+            if !seen.insert(seed.patch) || (seed.main.is_none() && seed.source.is_none() && !retry::fixed(&seed.origin)) {
                 return Err(format!("INPUT:PLAYBACK_UNPREPARED:{}", seed.patch));
             }
             let open = |key: String| self.domain(&key);
@@ -94,6 +97,7 @@ impl StartPlayback for EngineSession {
                 id: seed.id.clone(),
                 main: seed.main.map(open).transpose()?,
                 retry: seed.retry.map(open).transpose()?,
+                source: seed.source,
             });
             origins.push((seed.patch, seed.id, seed.origin));
         }
@@ -206,6 +210,16 @@ impl Frame {
     }
 
     pub fn refresh(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool) -> Result<Arc<Self>, String> {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let result = catch_unwind(AssertUnwindSafe(|| self.evaluate(event, alpha, order, cancelled)))
+            .unwrap_or_else(|panic| Err(cftuv_tick::engine::panic_name(panic.as_ref())));
+        if matches!(&result, Err(reason) if reason.contains("INTERNAL:TICK_DOMAIN_PANIC:")) {
+            self.session().release();
+        }
+        result
+    }
+
+    fn evaluate(&self, event: u64, alpha: f64, order: Refresh, cancelled: &AtomicBool) -> Result<Arc<Self>, String> {
         let current = || {
             if event <= self.event || cancelled.load(Ordering::Acquire) {
                 return Err("RUN:PLAYBACK_SUPERSEDED".to_owned());
@@ -224,7 +238,12 @@ impl Frame {
         policy.full_checks = order.commit;
         let mut outcomes = self.outcomes.clone();
         let mut verified = self.verified.clone();
-        let work = playback.slots.iter().enumerate().filter(|(_, s)| s.main.is_some() && !served.contains(&s.patch)).collect::<Vec<_>>();
+        let work = playback
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| (s.main.is_some() || s.requires_export()) && !served.contains(&s.patch))
+            .collect::<Vec<_>>();
         let evaluated: Vec<_> = self.pool().install(|| {
             work.par_iter()
                 .map(|&(i, slot)| {

@@ -43,6 +43,10 @@ impl Domain {
         Self { opened, drag: Mutex::default(), panic: OnceLock::new() }
     }
 
+    pub(super) fn prepared(value: OpenedWire) -> Self {
+        Self { opened: Ok(value), drag: Mutex::default(), panic: OnceLock::new() }
+    }
+
     fn guarded<T>(&self, work: impl FnOnce(&OpenedWire) -> Declined<T>) -> Declined<T> {
         if let Some(reason) = self.panic.get() {
             return Err(reason.clone());
@@ -139,7 +143,7 @@ impl DomainHandle {
         self.with(|domain, counters| {
             domain.drag(|opened, drag| {
                 let OpenedWire::Prepared(prepared) = opened else { return Ok(()) };
-                if drag.memo.replays() == 0 {
+                if drag.memo.replays() == 0 && matches!(&prepared.wire().program, crate::domain::Program::Encoded(_)) {
                     if let Some(counters) = counters {
                         counters.warm_replays.fetch_add(1, Ordering::Relaxed);
                     }

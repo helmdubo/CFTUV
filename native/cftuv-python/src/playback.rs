@@ -9,8 +9,10 @@ use std::sync::{
 
 use cftuv_session::contour::Contour;
 use cftuv_session::frame_mesh::Law;
+use cftuv_session::playback::cold::ColdRequest;
 use cftuv_session::playback::{Frame, Refresh, Seed, StartPlayback};
 use cftuv_tick::engine::panic_name;
+use cftuv_tick::export::snapshot::Request;
 use cftuv_tick::{AlphaInterval, Certificate, DomainTickBuffers};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -21,6 +23,8 @@ use crate::mesh_assembly::bytes_of;
 use crate::tick_batch::{batch_policy, checked_threads, pool_of};
 
 type PyValue<'py> = Bound<'py, PyAny>;
+type Ratio = Option<[i64; 2]>;
+type Facts = (String, Option<String>, String, Vec<String>, String, Option<u8>, Ratio, Ratio, Ratio);
 type Source<'py> = (Option<String>, Option<String>, PyValue<'py>, Option<Bound<'py, PyBytes>>);
 
 fn slopes(row: &PyValue<'_>, name: &str) -> PyResult<Vec<f64>> {
@@ -86,7 +90,14 @@ fn seed((main, retry, row, data): Source<'_>) -> PyResult<Seed> {
         certificate,
         ..Default::default()
     };
-    Ok(Seed { patch: row.getattr("patch_id")?.extract()?, id: row.getattr("domain_id")?.extract()?, main, retry, origin: Arc::new(origin) })
+    Ok(Seed {
+        patch: row.getattr("patch_id")?.extract()?,
+        id: row.getattr("domain_id")?.extract()?,
+        main,
+        retry,
+        source: None,
+        origin: Arc::new(origin),
+    })
 }
 
 #[pyclass(frozen, module = "cftuv_native._core")]
@@ -125,6 +136,44 @@ impl PlaybackV1 {
         let digest = frame.layout_digest.clone();
         let count = frame.model.base.domains.len();
         Ok((Self { frame, lines: None }, digest, count).into_pyobject(py)?.into_any())
+    }
+
+    #[staticmethod]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(packet, facts, policy, offset, weld, threads, generation, cancel=None))]
+    fn cold_v1<'py>(
+        py: Python<'py>,
+        packet: (&[u8], &[u8]),
+        facts: Facts,
+        policy: (&str, &str, &str, &str),
+        offset: f64,
+        weld: [f64; 7],
+        threads: usize,
+        generation: u64,
+        cancel: Option<&crate::tick_batch::TickCancelV1>,
+    ) -> PyResult<PyValue<'py>> {
+        let (revision, request_id, code_identity, orders, alpha, density, stretch, reach, slide) = facts;
+        let request = Request { revision, request_id, code_identity, orders, alpha, density, stretch, reach, slide };
+        let policy = batch_policy(policy.0, policy.1, policy.2, policy.3, false);
+        let weld = Law { limit: weld[0], pivot: weld[1], residual: weld[2], sine: weld[3], node: weld[4], split: weld[5] != 0., mean: weld[6] != 0. };
+        let pool = checked_threads(threads).and_then(pool_of).map_err(PyValueError::new_err)?;
+        let idle = AtomicBool::new(false);
+        let stop = cancel.map_or(&idle, |token| &token.flag);
+        let scene = py
+            .detach(|| {
+                let patches = crate::analysis_packet::read(packet.0, packet.1)?;
+                ColdRequest { request, patches, policy, offset, weld }.build(generation, pool, stop)
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        let engine = EngineSessionV1 { inner: scene.frame.session().clone() };
+        let answer = frame_answer(py, scene.frame, None, None)?;
+        Ok((engine, answer).into_pyobject(py)?.into_any())
+    }
+
+    fn commit_v1(&self, event: u64, alpha: f64) -> PyResult<FrameJobV1> {
+        self.frame.session().check().map_err(PyRuntimeError::new_err)?;
+        let order = Refresh { stream: false, batch: 0, full: true, commit: true };
+        Ok(FrameJobV1::launch(self.frame.clone(), None, event, alpha, order))
     }
 
     fn with_contour_v1(&self, inputs: &PyValue<'_>) -> PyResult<Self> {
@@ -262,47 +311,52 @@ impl FrameJobV1 {
         if self.cancel.load(Ordering::Acquire) {
             return Err(PyRuntimeError::new_err("RUN:PLAYBACK_SUPERSEDED"));
         }
-        let sample = &frame.model.base;
-        let p = &frame.plan;
-        let summary = PyDict::new(py);
-        summary.set_item("event", frame.event)?;
-        summary.set_item("verification", (frame.ticks, frame.verified_alpha))?;
-        summary.set_item("alpha", sample.alpha)?;
-        summary.set_item("layout_digest", &frame.layout_digest)?;
-        summary.set_item("domains", sample.domains.len())?;
-        summary.set_item("unverified", p.unverified)?;
-        summary.set_item("structure_as_of", frame.structure_as_of(sample.alpha))?;
-        summary.set_item("reason", p.reason)?;
-        summary.set_item("deferred", p.deferred)?;
-        summary.set_item("spliced", p.spliced)?;
-        summary.set_item("fallback", p.fallback)?;
-        summary.set_item("served", p.served)?;
-        summary.set_item("recomputed", p.recomputed)?;
-        summary.set_item("group_size", p.group_size)?;
-        summary.set_item("adopted", p.adopted)?;
-        summary.set_item("edge", p.edge)?;
-        summary.set_item("held", &p.held)?;
-        summary.set_item("checks", &p.checks)?;
-        let mut events = std::collections::BTreeMap::new();
-        for (_, _, outcome) in &p.trust_events {
-            *events.entry(outcome).or_insert(0_usize) += 1;
-        }
-        summary.set_item("trust_events", events)?;
-        summary.set_item("failure_count", frame.outcomes.iter().filter(|row| row.outcome != "MATERIALIZED").count())?;
-        let layout = &sample.layout;
-        let topology = if self.base.layout_digest == frame.layout_digest {
-            None
-        } else {
-            Some((
-                integers(py, &layout.face_starts)?,
-                integers(py, &layout.face_vertices)?,
-                integers(py, &layout.face_domain)?,
-                integers(py, layout.seams.as_flattened())?,
-            ))
-        };
-        let positions = bytes_of(py, sample.positions.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
-        let uvs = bytes_of(py, sample.uvs.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
-        let owners = integers(py, &sample.face_owner)?;
-        Ok(Some((PlaybackV1 { frame, lines: self.lines.clone() }, summary, positions, uvs, owners, topology).into_pyobject(py)?.into_any()))
+        let prior = (frame.plan.reason != "COMMIT").then_some(self.base.layout_digest.as_str());
+        frame_answer(py, frame, self.lines.clone(), prior).map(Some)
     }
+}
+
+fn frame_answer<'py>(py: Python<'py>, frame: Arc<Frame>, lines: Option<Arc<Contour>>, previous: Option<&str>) -> PyResult<PyValue<'py>> {
+    let sample = &frame.model.base;
+    let p = &frame.plan;
+    let summary = PyDict::new(py);
+    summary.set_item("event", frame.event)?;
+    summary.set_item("verification", (frame.ticks, frame.verified_alpha))?;
+    summary.set_item("alpha", sample.alpha)?;
+    summary.set_item("layout_digest", &frame.layout_digest)?;
+    summary.set_item("domains", sample.domains.len())?;
+    summary.set_item("unverified", p.unverified)?;
+    summary.set_item("structure_as_of", frame.structure_as_of(sample.alpha))?;
+    summary.set_item("reason", p.reason)?;
+    summary.set_item("deferred", p.deferred)?;
+    summary.set_item("spliced", p.spliced)?;
+    summary.set_item("fallback", p.fallback)?;
+    summary.set_item("served", p.served)?;
+    summary.set_item("recomputed", p.recomputed)?;
+    summary.set_item("group_size", p.group_size)?;
+    summary.set_item("adopted", p.adopted)?;
+    summary.set_item("edge", p.edge)?;
+    summary.set_item("held", &p.held)?;
+    summary.set_item("checks", &p.checks)?;
+    let mut events = std::collections::BTreeMap::new();
+    for (_, _, outcome) in &p.trust_events {
+        *events.entry(outcome).or_insert(0_usize) += 1;
+    }
+    summary.set_item("trust_events", events)?;
+    summary.set_item("failure_count", frame.outcomes.iter().filter(|row| row.outcome != "MATERIALIZED").count())?;
+    let layout = &sample.layout;
+    let topology = if previous == Some(frame.layout_digest.as_str()) {
+        None
+    } else {
+        Some((
+            integers(py, &layout.face_starts)?,
+            integers(py, &layout.face_vertices)?,
+            integers(py, &layout.face_domain)?,
+            integers(py, layout.seams.as_flattened())?,
+        ))
+    };
+    let positions = bytes_of(py, sample.positions.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
+    let uvs = bytes_of(py, sample.uvs.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
+    let owners = integers(py, &sample.face_owner)?;
+    Ok((PlaybackV1 { frame, lines }, summary, positions, uvs, owners, topology).into_pyobject(py)?.into_any())
 }
