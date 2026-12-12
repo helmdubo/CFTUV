@@ -241,7 +241,7 @@ class HostAnalysis:
 
 
 def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None,
-              cancel=None, rim_cleanup="OFF", classification_faces=None):
+              cancel=None, rim_cleanup="OFF", cover_cuts=False):
     from .analysis_source_buffers import read_source_buffers
     from .bevel_faces import STRIP_BOUNDARIES
     from .envelope_content_key import decal_offset_text, preparation_identity
@@ -291,8 +291,6 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
                 raise PreviewUnavailable("WIDTH_LOOP_CLASSIFICATION_CHANGED")
             values = [saved[row[0]] for row in pending]
         else:
-            if classification_faces is not None:
-                classification_faces.update((row[0], row[1]) for row in pending)
             values = _classify(source_obj, pending)
         depths.extend((row[0], tuple(value)) for row, value in zip(pending, values, strict=True))
         return values
@@ -305,6 +303,15 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
     if face_build is not None:
         plan = face_build.plan
         options["face"] = plan.native_side, sorted(plan.cut_edges)
+        if cover_cuts:
+            from .bevel_native import passive_cuts
+
+            def read_cuts(_patch, faces):
+                # The first scope was rejected. The new scope may need no conformal callback.
+                depths.clear()
+                return sorted(passive_cuts(source_obj, plan, set(faces)))
+
+            options["cover_cuts"] = read_cuts
         if plan.side != STRIP_BOUNDARIES:
             options["scope"] = plan.scope
         elif plan.split is not None:
@@ -325,9 +332,13 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
         from .envelope_face_source import host_meta
 
         try:
+            if retry := answer[1].get("cover_retry"):
+                face_build = face_build.with_cuts(retry[1])
             if bundle.source_revision != face_build.revision:
                 raise PreviewUnavailable("BEVEL_SOURCE_REVISION_CHANGED")
             bundle.face = host_meta(face_build, answer[1].pop("faces"))
+            if retry and bundle.face.sources != face_build.plan.outward_sources:
+                raise PreviewUnavailable("BEVEL_COVER_VIRTUAL_SEAMS_REFUSED: sources changed")
         except Exception:
             native.release()
             raise

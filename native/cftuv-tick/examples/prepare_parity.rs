@@ -21,6 +21,8 @@ use std::{
 
 #[derive(Deserialize)]
 struct Extra {
+    #[serde(default)]
+    section_vertices: BTreeSet<String>,
     record_lineage: BTreeMap<String, BTreeSet<String>>,
     turns: BTreeMap<String, i8>,
     triangles: BTreeMap<String, [String; 3]>,
@@ -60,6 +62,7 @@ fn split(expected: &PreparedDomainV1, extra: Extra) -> (DomainFacts, TopologyFac
 fn topology(mut s: SourceFacts, p: SupportFacts, t: TopologyRemainder, scale: String, extra: Extra) -> TopologyFacts {
     let domain = s.domains.remove(&p.domain).unwrap();
     TopologyFacts {
+        section_vertices: extra.section_vertices,
         base_scale: scale.parse().unwrap(),
         metric_id: p.metric_id,
         selected: s.selected,

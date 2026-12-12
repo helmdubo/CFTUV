@@ -24,8 +24,19 @@ fn blender_threads() -> usize {
     })
 }
 
-pub(crate) fn edge_buffers<'py>(py: Python<'py>, layout: &Layout, vertices: usize) -> PyResult<Bound<'py, PyAny>> {
-    let edges = py.detach(|| layout.edge_buffers(vertices, blender_threads())).map_err(PyRuntimeError::new_err)?;
+pub(crate) fn edge_buffers<'py>(
+    py: Python<'py>, layout: &Layout, vertices: usize, strip_owners: Option<&[i32]>, summary: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (edges, islands) = py.detach(|| {
+        let edges = layout.edge_buffers(vertices, blender_threads())?;
+        let islands = strip_owners.map(|owners| {
+            cftuv_session::playback::strip_groups::with_edges(layout, owners, &edges)
+        }).transpose()?;
+        Ok::<_, String>((edges, islands))
+    }).map_err(PyRuntimeError::new_err)?;
+    if let Some(ids) = islands {
+        summary.set_item("strip_groups", bytes_of(py, ids.into_iter(), i64::to_ne_bytes)?)?;
+    }
     let pairs = bytes_of(py, edges.vertices.as_flattened().iter().copied(), i32::to_ne_bytes)?;
     let corners = bytes_of(py, edges.corners.into_iter(), i32::to_ne_bytes)?;
     Ok((pairs, corners, PyBytes::new(py, &edges.seams), edges.marked).into_pyobject(py)?.into_any())

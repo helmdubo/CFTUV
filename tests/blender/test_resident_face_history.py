@@ -59,6 +59,13 @@ def _press(side, segments):
             history.live.reconcile_after_history()
             assert controller.width_engine is None and "WIDTH_HISTORY_POLICY_CHANGED" in controller.width_live.status_text
             options.strip_sides_only = True
+            mesh = history.mesh.decal_for_build(source, record).data
+            del mesh[history.mesh.BEVEL_HOTSPOT_SIDE_PROPERTY]
+            try:
+                history.live.reconcile_after_history()
+                assert controller.width_engine is None and "WIDTH_HISTORY_POLICY_CHANGED" in controller.width_live.status_text
+            finally:
+                mesh[history.mesh.BEVEL_HOTSPOT_SIDE_PROPERTY] = side
         history.live.reconcile_after_history()
         assert controller.width_engine is not None and not writer.called, controller.width_live.status_text
         assert bevel._mesh_state(source) == before

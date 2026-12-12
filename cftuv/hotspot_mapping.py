@@ -147,6 +147,12 @@ class CornerPlanV1:
     not_two_sided: int
 
 
+class CornerRefused(ValueError):
+    def __init__(self, outcome, detail):
+        self.outcome, self.detail = outcome, detail
+        super().__init__(f"{outcome}: {detail}")
+
+
 def _shared_pairs(slot_group, slot_vertex) -> dict:
     """`{(группа a, группа b): (слоты a, слоты b)}` по общим вершинам шва (a < b)."""
 
@@ -166,7 +172,7 @@ def _shared_pairs(slot_group, slot_vertex) -> dict:
     return shared
 
 
-def corner_plan(loop_vertex, loop_group, seam_mask) -> CornerPlanV1:
+def _reference_corner_plan(loop_vertex, loop_group, seam_mask) -> CornerPlanV1:
     groups, loop_slot_group = np.unique(loop_group, return_inverse=True)
     seam_loops = np.nonzero(seam_mask)[0]
     stride = int(loop_vertex.max(initial=0)) + 1
@@ -222,6 +228,30 @@ def corner_plan(loop_vertex, loop_group, seam_mask) -> CornerPlanV1:
 #: Метки по островам (HOTSPOT_ISLAND_MARKS_V1) строят план на каждую corner-метку меша и один на весь меш (пары шва выделения): 16, а не 4.
 _PLANS: dict = {}
 PLAN_CACHE_SIZE = 16
+
+
+def corner_plan(loop_vertex, loop_group, seam_mask) -> CornerPlanV1:
+    """Build once per topology and mark subset. A bare host can exercise the frozen reference."""
+    from cftuv_envelope.backend import _native
+
+    native, _ = _native()
+    if native is None:
+        return _reference_corner_plan(loop_vertex, loop_group, seam_mask)
+    if not getattr(native, "corner_plan_v1", None):
+        raise CornerRefused("HOTSPOT_CORNER_NATIVE_REQUIRED", "Restart Blender with the updated add-on")
+    try:
+        columns, levels, counts = native.corner_plan_v1(
+            np.asarray(loop_vertex, np.int64).tobytes(), np.asarray(loop_group, np.int64).tobytes(),
+            np.asarray(seam_mask, np.uint8).tobytes(),
+        )
+    except ValueError as exc:
+        raise CornerRefused("HOTSPOT_CORNER_INVALID", str(exc)) from exc
+
+    def decode(row):
+        return tuple(np.frombuffer(v, np.int64) for v in row)
+
+    groups, *fields = decode(columns)
+    return CornerPlanV1(tuple(groups.tolist()), *fields, tuple(map(decode, levels)), *counts)
 
 
 def cached_corner_plan(loop_vertex, loop_group, seam_mask) -> CornerPlanV1:
@@ -361,6 +391,7 @@ __all__ = (
     "COUNTER_SHIFT",
     "COUNTER_UNPAIRED",
     "CornerPlanV1",
+    "CornerRefused",
     "HotspotMappingV1",
     "MAPPING_FORMAT",
     "MAPPING_VERSION",

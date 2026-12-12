@@ -7,11 +7,13 @@ use cftuv_tick::rim::{reduce_turns, Mesh};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-mod section_uv;
-mod turn_uv;
+mod continuity;
+use continuity::Plan;
 
 #[derive(Default)]
 pub struct Turns {
+    /// Strip Border policy also applies when the layout needs no UV edits.
+    pub strip_borders: bool,
     /// Patch -> original junction vertex -> preferred contact direction.
     pub corners: HashMap<i64, HashMap<usize, [f64; 3]>>,
     /// Virtual midpoints of active rails split between two junctions.
@@ -26,9 +28,13 @@ impl Turns {
 type Anchors = HashMap<(i64, usize), [f64; 3]>;
 
 impl Frame {
+    pub fn is_strip_border(&self) -> bool {
+        self.playback.turns.strip_borders
+    }
+
     /// Bind only the cold frame, before it is shared with the worker pool.
     pub fn bind_turns(frame: &mut Arc<Self>, turns: Turns) -> Result<(), String> {
-        if !turns.is_empty() {
+        if !turns.is_empty() || turns.strip_borders {
             let f = Arc::get_mut(frame)
                 .filter(|f| f.event == 0)
                 .ok_or("BEVEL_TURNS_REQUIRE_COLD")?;
@@ -90,8 +96,7 @@ pub struct Display {
 pub struct Gather {
     vertices: Vec<usize>,
     corners: Vec<usize>,
-    joins: Vec<turn_uv::Join>,
-    sections: Vec<section_uv::Arm>,
+    continuity: Plan,
 }
 
 impl Gather {
@@ -102,8 +107,7 @@ impl Gather {
         }
         let positions = gather::<3>(&frame.positions, &self.vertices)?;
         let mut uvs = gather::<2>(&frame.uvs, &self.corners)?;
-        turn_uv::apply(&self.joins, uvs.as_chunks_mut::<2>().0);
-        section_uv::apply(&self.sections, uvs.as_chunks_mut::<2>().0);
+        self.continuity.apply(uvs.as_chunks_mut::<2>().0);
         frame.positions = positions;
         frame.uvs = uvs;
         Ok(())
@@ -185,8 +189,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         rim_enabled.then_some(limits),
         &corners.keys().copied().collect(),
     )?;
-    let joins = turn_uv::plan(&mut reduced.mesh, &reduced.vertex_map, &corners);
-    let sections = section_uv::plan(&mut reduced.mesh, &reduced.vertex_map, &stations, &corners);
+    let continuity = Plan::compile(&mut reduced.mesh, &reduced.vertex_map, &corners, &stations);
     let mut result = Display {
         removed: reduced.removed,
         turns: reduced.turns,
@@ -195,7 +198,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         ..Default::default()
     };
     if result.removed == 0 {
-        if joins.is_empty() && sections.is_empty() {
+        if continuity.is_empty() {
             return Ok(Some(result));
         }
         // A direct triangle can already exist without any vertex reduction.
@@ -214,8 +217,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         .map(|&i| base.positions[i])
         .collect();
     sample.uvs = reduced.loop_map.iter().map(|&i| base.uvs[i]).collect();
-    turn_uv::apply(&joins, &mut sample.uvs);
-    section_uv::apply(&sections, &mut sample.uvs);
+    continuity.apply(&mut sample.uvs);
     sample.face_owner = mesh.owners;
     let mut layout = Layout {
         face_starts: Vec::with_capacity(mesh.f.len()),
@@ -277,8 +279,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
     result.gather = Some(Arc::new(Gather {
         vertices: reduced.vertex_map,
         corners: reduced.loop_map,
-        joins,
-        sections,
+        continuity,
     }));
     frame.session().check()?;
     Ok(Some(result))
@@ -293,8 +294,7 @@ mod tests {
         let map = Gather {
             vertices: vec![0, 2],
             corners: vec![4, 0, 3],
-            joins: Vec::new(),
-            sections: Vec::new(),
+            continuity: Plan::default(),
         };
         let mut frame = PreviewFrame {
             positions: (0..9).map(|i| i as f32).collect(),

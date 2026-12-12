@@ -1,9 +1,11 @@
 """Strip Borders must keep a bisected rail welded and both side strips continuous."""
 
 import sys
+from unittest.mock import patch
 from pathlib import Path
 
 import bmesh
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bevel_both_hotspot as hotspot
@@ -11,6 +13,8 @@ import test_bevel_faces_build as cases
 import test_bevel_strip_boundaries as borders
 
 import cftuv
+from cftuv import envelope_width_mesh_preview as preview, hotspot_blender
+from cftuv.envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, mesh_content_digest
 
 
 def _fixture(shape):
@@ -95,6 +99,23 @@ def _check(obj, target, rails, before, shape, corner, phase):
     host = bmesh.from_edit_mesh(obj.data)
     assert {e.index for e in host.edges if e.seam} == (rails if shape == "marked" else set())
     if corner:
+        controller = cases._controller()
+        display = controller.width_displayed
+        ids = display.image.strip_groups
+        assert ids is not None
+        rebuilt = hotspot_blender.mesh_arrays(target.data)[2]
+        assert np.array_equal(rebuilt, np.frombuffer(ids, np.int64))
+        # A stale binding must fail before even a preview can overwrite the atlas.
+        if phase == "build":
+            digest = mesh_content_digest(target.data)
+            side = target.data[BEVEL_HOTSPOT_SIDE_PROPERTY]
+            assert not preview._mesh_problem(controller, display, target)
+            del target.data[BEVEL_HOTSPOT_SIDE_PROPERTY]
+            try:
+                assert preview._mesh_problem(controller, display, target) == "HOTSPOT_STRIP_LAYOUT_MISMATCH"
+                assert mesh_content_digest(target.data) == digest
+            finally:
+                target.data[BEVEL_HOTSPOT_SIDE_PROPERTY] = side
         record, error = borders.mesh_record(target.data)
         assert record and record.mapping(record.default).mark == hotspot._marks()[1], error
     else:
@@ -128,10 +149,14 @@ def _main():
         # At 70 mm the two wings meet on the bevel and clip the junction.
         settings.envelope_debug_alpha = 0.07 if shape == "wide" else 0.012
         obj, rails, before = _fixture(shape)
-        target = borders._face_press(obj, rails, before, 14)
         for phase in ("build", "width"):
-            if phase == "width":
-                borders._confirm(target)
+            with patch.object(hotspot_blender, "map_mesh_uvs", wraps=hotspot_blender.map_mesh_uvs) as mapped:
+                if phase == "build":
+                    target = borders._face_press(obj, rails, before, 14)
+                else:
+                    borders._confirm(target)
+                if corner:
+                    assert mapped.called and all(call.kwargs.get("strip_groups") is not None for call in mapped.call_args_list)
             failures.extend(_check(obj, target, rails, before, shape, corner, phase))
     assert not failures, failures
     print("BEVEL_STRIP_SECTIONS_BLENDER_OK", flush=True)

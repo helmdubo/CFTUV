@@ -826,6 +826,12 @@ def _mesh_problem(controller, base, decal) -> str:
         return DECAL_OBJECT_REPLACED
     if mesh.as_pointer() != owner.mesh_pointer or mesh.session_uid != owner.mesh_uid:
         return MESH_DATABLOCK_REPLACED
+    if getattr(getattr(base, "image", None), "strip_groups", None) is not None:
+        from .bevel_faces import STRIP_BOUNDARIES
+        from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
+
+        if mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY) != STRIP_BOUNDARIES:
+            return "HOTSPOT_STRIP_LAYOUT_MISMATCH"
     layer = mesh.uv_layers.get(DECAL_UV_LAYER)
     if (
         (layer is None and (base.loop_count or base.vertex_count or owner.polygons or owner.loops or owner.edges))
@@ -895,7 +901,7 @@ def preview_mesh_now(controller, width: float, owners=None, *, playback=None) ->
             drop_model(controller, getattr(exc, "outcome", str(exc)))
             return None
         try:
-            write_preview_geometry(decal.data, xyz, uv, owners)
+            write_preview_geometry(decal.data, xyz, uv, owners, strip_groups=playback.base.image.strip_groups)
         except Exception as exc:
             reason = _recover_write(controller, decal, getattr(exc, "outcome", "DECAL_MESH_WRITE_FAILED"))
             log_of(controller).refuse(reason)
@@ -1098,7 +1104,8 @@ def _lay_down(decal, sample, *, same_layout: bool, write: bool = True) -> int:
         marked = 0
     elif same_layout:
         if hasattr(sample, "seed"):
-            write_preview_geometry(decal.data, sample.positions.reshape(-1), sample.uvs.reshape(-1), sample.image.face_owner)
+            write_preview_geometry(decal.data, sample.positions.reshape(-1), sample.uvs.reshape(-1), sample.image.face_owner,
+                                   strip_groups=sample.image.strip_groups)
         else:
             frame = base_frame(sample)
             write_preview_geometry(decal.data, frame.positions, frame.uvs, sample.image.face_owner)

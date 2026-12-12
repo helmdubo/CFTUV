@@ -54,23 +54,21 @@ def _cube(count, extra_panel):
 
 def _reject_twice(obj, before, target, digest):
     # Force invalid depths even on Blender versions that unwrap this fixture differently.
-    original = envelope_resident.from_mesh
+    def incomplete_cuts(*args):
+        # Leave holes in the patch so the Rust retry needs a second host classification.
+        return {min(original_cuts(*args))}
 
-    def fail_retry(*args, **kwargs):
-        if kwargs["face_build"].plan.cut_edges:
-            raise RuntimeError("SECOND_ANALYSIS_REFUSED")
-        return original(*args, **kwargs)
-
-    with patch.object(envelope_resident, "_classify", return_value=[[1, 0, 0]]), patch.object(
-        envelope_resident, "from_mesh", side_effect=fail_retry
-    ) as calls:
+    original_cuts = bevel_native.passive_cuts
+    with patch.object(envelope_resident, "_classify", side_effect=[[[1, 0, 0]], RuntimeError("SECOND_ANALYSIS_REFUSED")]) as classify, \
+            patch.object(bevel_native, "passive_cuts", side_effect=incomplete_cuts) as cuts, \
+            patch.object(envelope_resident, "from_mesh", wraps=envelope_resident.from_mesh) as calls:
         try:
             bpy.ops.hotspotuv.build_envelope_decal_mesh()
         except RuntimeError as exc:
             assert "SECOND_ANALYSIS_REFUSED" in str(exc), exc
         else:
             raise AssertionError("the second analysis refusal must reach the operator")
-        assert calls.call_count == 2
+        assert calls.call_count == cuts.call_count == 1 and classify.call_count == 2
     assert cases._mesh_state(obj) == before and mesh_content_digest(target.data) == digest
 
 

@@ -567,7 +567,7 @@ def mesh_record(mesh) -> tuple:
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def mesh_arrays(mesh) -> tuple:
+def mesh_arrays(mesh, strip_groups=None) -> tuple:
     """Loop vertices, face sizes and Hotspot groups. Strip Borders respects UV cuts
     inside each owner. Both keeps a whole bevel segment together."""
 
@@ -576,6 +576,11 @@ def mesh_arrays(mesh) -> tuple:
     corner = mesh.attributes.get(".corner_vert")
     vertices = _read(corner.data, "value", np.int32) if corner is not None and corner.domain == "CORNER" else _read(mesh.loops, "vertex_index", np.int32)
     totals = _read(mesh.polygons, "loop_total", np.int32)
+    if strip_groups is not None:
+        ids = np.frombuffer(strip_groups, dtype=np.int64)
+        if len(ids) != len(totals) or mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY) != STRIP_BOUNDARIES:
+            raise CornerRefused("HOTSPOT_STRIP_LAYOUT_MISMATCH", "strip islands do not belong to this mesh")
+        return vertices.astype(np.int64), totals, ids
     group = np.zeros(len(totals), dtype=np.int64)
     for name, scale in (("cftuv_domain", 1 << 20), ("cftuv_owner", 1)):
         attribute = mesh.attributes.get(name)
@@ -729,10 +734,10 @@ def _write_uvs_and_codes(mesh, layer_name, atlas, face_code, counters) -> None:
     LAST_COUNTERS[mesh.session_uid] = counters
 
 
-def map_with_codes(mesh, record, strip, codes, layer_name: str = "UVMap") -> tuple:
+def map_with_codes(mesh, record, strip, codes, layer_name: str = "UVMap", *, strip_groups=None) -> tuple:
     """`(коды граней, числа)`: UV атласа по UV ядра `strip` и кодам граней (`None` - по якорям записи) в слой, коды - в атрибут граней."""
 
-    vertices, totals, group = mesh_arrays(mesh)
+    vertices, totals, group = mesh_arrays(mesh, strip_groups)
     points = groups = None
     tolerance = 0.0
     if codes is None and record.islands:
@@ -757,7 +762,7 @@ def remap_mesh(mesh, old, new, old_codes, new_codes, layer_name: str = "UVMap", 
     return counters
 
 
-def map_mesh_uvs(mesh, layer_name: str = "UVMap") -> dict:
+def map_mesh_uvs(mesh, layer_name: str = "UVMap", *, strip_groups=None) -> dict:
     """UV ядра в слое `layer_name` меша -> UV атласа по записи `cftuv_hotspot` меша (её кладёт кнопка). Числа отображения; они же в `LAST_COUNTERS`.
 
     Читается то, что лежит в меше (float32 UV ядра, вершины углов, домен и владелец граней), поэтому кадр модели, подтверждение и кнопка
@@ -778,7 +783,7 @@ def map_mesh_uvs(mesh, layer_name: str = "UVMap") -> dict:
     kernel = current_atlas(mesh, layer_name)
     try:
         require_bevel_segments(mesh, record)
-        _, counters = map_with_codes(mesh, record, kernel, face_codes(mesh, len(mesh.polygons)), layer_name)
+        _, counters = map_with_codes(mesh, record, kernel, face_codes(mesh, len(mesh.polygons)), layer_name, strip_groups=strip_groups)
     except CornerRefused as exc:
         raise ProductionWriteError(exc.outcome, exc.detail) from exc
     KERNEL_UVS.pop(mesh.session_uid, None)

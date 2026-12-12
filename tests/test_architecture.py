@@ -3567,3 +3567,38 @@ def test_resident_frames_are_computed_without_python_domain_transport():
     for item in ast.walk(tree):
         if isinstance(item, ast.FunctionDef) and item.name in {"advance", "motion_buffers", "_result", "take"}:
             assert not any(isinstance(child, (ast.For, ast.comprehension)) for child in ast.walk(item)), item.name
+
+
+def test_cover_retry_is_an_analysis_decision_and_not_an_exception_parser():
+    for module in ("envelope_resident.py", "envelope_resident_faces.py", "envelope_production_operator.py"):
+        source = (HOST_PACKAGE / module).read_text(encoding="utf-8")
+        assert "InvalidLoopClassification" not in source and "classification_faces" not in source, module
+    source = (REPO_ROOT / "native/cftuv-python/src/source_mesh.rs").read_text(encoding="utf-8")
+    assert "InvalidSource::InvalidLoopClassification(patch)" in source and "cover_cuts.take()" in source
+
+
+def test_hotspot_connectivity_is_native_and_the_bare_host_corner_oracle_is_frozen():
+    import hashlib
+
+    def functions(module):
+        text = (HOST_PACKAGE / module).read_text(encoding="utf-8")
+        return text, {f.name: f for f in ast.parse(text).body if isinstance(f, ast.FunctionDef)}
+
+    text, mapping = functions("hotspot_mapping.py")
+    oracle = "\n".join(ast.get_source_segment(text, mapping[name]) for name in ("_shared_pairs", "_reference_corner_plan"))
+    assert hashlib.sha256(oracle.encode()).hexdigest() == "2543669fe46306a296fc2fa20cff73dbfac0cd4288bdb1784576fb754db35647"
+    _, islands = functions("hotspot_islands.py")
+    _, blender = functions("hotspot_blender.py")
+    for function, entry in ((islands["strip_border_groups"], "strip_groups_v1"),
+                            (mapping["corner_plan"], "corner_plan_v1"),
+                            (blender["mesh_arrays"], "strip_border_groups")):
+        tree = list(ast.walk(function))
+        names = {item.id for item in tree if isinstance(item, ast.Name)}
+        names.update(item.attr for item in tree if isinstance(item, ast.Attribute))
+        names.update(item.value for item in tree if isinstance(item, ast.Constant) and isinstance(item.value, str))
+        assert entry in names, function.name
+        assert not names.intersection({"lexsort", "argsort", "minimum", "bincount", "neighbours", "_shared_pairs", "unique"})
+        assert not any(isinstance(item, ast.While) for item in tree)
+    for node in ast.walk(mapping["corner_plan"]):
+        if isinstance(node, ast.Try):
+            assert "_reference_corner_plan" not in ast.unparse(node)

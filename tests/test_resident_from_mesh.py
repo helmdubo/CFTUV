@@ -163,7 +163,11 @@ def test_virtual_strip_seams_use_the_edge_request_and_reject_mismatched_sources(
     edges = frozenset({0, 2})
     plan = BevelFacesPlanV1(STRIP_BOUNDARIES, frozenset({0}), (0,), cut_edges=edges, outward_sources=edges)
     build = FaceBuildV1(plan, plain.source_revision, manual.source_revision, buffers=_mesh())
-    virtual, _ = make(face_build=build)
+    virtual, run = make(face_build=build)
+    answer = run.resident.answer
+    assert "strip_groups" in answer[1]
+    assert len(answer[1]["strip_groups"]) == 2 * len(answer[4])
+    assert run.resident.display(("strip",)).image.strip_groups is answer[1]["strip_groups"]
     assert virtual.source_revision == manual.source_revision and virtual.request_id == manual.request_id
     assert not build.buffers.edge_seams.any()
     assert virtual.face.sources == edges
@@ -254,3 +258,34 @@ def test_a_failed_timer_or_mesh_write_cannot_strand_a_controller(monkeypatch, ca
     assert "WIDTH_FRAME_WRITE_FAILED: RuntimeError: mesh lost" in capsys.readouterr().out
     assert live.queue_event_frame(b, 0.5, 0.0)
     assert pulse() == 0.0 and calls == [0.4, 0.5] and pulse() is None
+
+
+def test_strip_islands_follow_ownership_without_rewriting_the_layout(monkeypatch):
+    from cftuv import envelope_width_playback as playback, hotspot_islands
+    from cftuv.envelope_playback_seed import FrameSeed
+
+    if not resident.direct("NATIVE"):
+        pytest.skip("requires native strip groups")
+
+    def ints(*items):
+        return np.asarray(items, np.int32).tobytes()
+
+    groups = np.array([0, 0], np.int64).tobytes()
+    edges = (b"", ints(0, 1, 2, 2, 3, 4), bytes(5), 0)
+    topology = (ints(0, 3), ints(0, 1, 2, 0, 2, 3), ints(0, 0), b"")
+    info = {"strip_groups": groups, "edge_buffers": edges}
+    seed = FrameSeed(NS(revision="r"), None, "layout", 0.1, 0.01, 1)
+    frame = playback.complete_display(seed, (None, info, bytes(48), bytes(48), ints(0, 0), topology), ())
+
+    def advance(owners):
+        summary = {"layout_digest": seed.layout, "alpha": 0.2, "domains": 1}
+        data = (None, summary, bytes(48), bytes(48), owners, None)
+        return playback._result(frame, seed, data).sample.image
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hotspot_islands, "strip_border_groups", _forbidden)
+        assert advance(ints(0, 0)).strip_groups is groups
+    changed = advance(ints(0, 1))
+    assert changed.edge_buffers is edges
+    assert np.frombuffer(changed.strip_groups, np.int64).tolist() == [0, 1]
+    assert frame.image.strip_groups is groups

@@ -193,6 +193,8 @@ def _source(context, controller, record, target):
 
         if record.selected != face.sources or history.selected != face.build.plan.selected:
             raise PreviewUnavailable("WIDTH_HISTORY_SELECTION_CHANGED")
+        if decal.data.get(mesh.BEVEL_HOTSPOT_SIDE_PROPERTY) != face.build.plan.side:
+            raise PreviewUnavailable("WIDTH_HISTORY_POLICY_CHANGED")
         check_face_history(context, source, face)
         wings, _ = press_record(face.build, face.copy_patch)
     if decal.data.get(mesh.WINGS_MESH_PROPERTY) != wings:

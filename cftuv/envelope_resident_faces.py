@@ -1,6 +1,5 @@
 """Face presses share the normal resident request. Only Both adds a fixed mesh to the final assembly."""
 
-import re
 from dataclasses import dataclass, replace
 
 from .bevel_copy import BEVEL_COPY_RAIL_SPLIT, BEVEL_COPY_RAIL_SPLIT_MITER_FALLBACK, BEVEL_COPY_RAIL_SPLIT_REFUSED
@@ -23,28 +22,11 @@ def _failures(run):
 
 def analyse_cover_faces(face_build, obj, analyse):
     """A partial selection can leave one wrapped receiving patch with several holes."""
-    from .bevel_native import passive_cuts
-
-    pending = {}
-    try:
-        bundle, sources, run = analyse(face_build, classification_faces=pending)
-    except RuntimeError as exc:
-        # No session exists yet. Limit the retry to the actual conformal callback's failed patch.
-        match = re.fullmatch(r"ANALYSIS_SOURCE_INVALID:InvalidLoopClassification\((\d+)\)", str(exc))
-        if not match or not (faces := pending.get(int(match[1]))):
-            raise
-        cuts = passive_cuts(obj, face_build.plan, set(faces))
-        if not cuts:
-            raise
-        candidate = face_build.with_cuts(cuts)
-        print(f"[CFTUV][BevelFaces] BEVEL_COVER_VIRTUAL_SEAMS {len(cuts)} after {exc}", flush=True)
-        other, edges, retry = analyse(candidate)
-        seed = retry.resident.seed
-        failures = seed.failures
-        if edges != face_build.plan.outward_sources or not seed.count or failures:
-            seed.engine.release()
-            raise RuntimeError(f"BEVEL_COVER_VIRTUAL_SEAMS_REFUSED after {exc}: {failures or 'incomplete wings'}") from exc
-        return candidate, other, edges, retry
+    bundle, sources, run = analyse(face_build, cover_cuts=True)
+    if retry := run.resident.answer[1].get("cover_retry"):
+        patch, cuts = retry
+        print(f"[CFTUV][BevelFaces] BEVEL_COVER_VIRTUAL_SEAMS {len(cuts)} after patch {patch}", flush=True)
+        return replace(bundle.face.build, buffers=face_build.buffers), bundle, sources, run
 
     seed = run.resident.seed
     failures = {reason for reason, _ in seed.failures.values()}

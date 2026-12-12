@@ -172,7 +172,7 @@ impl NativeContoursV1 {
 impl PlaybackV1 {
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None, face=None, rim_cleanup=None, strip_turns=None))]
+    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None, face=None, rim_cleanup=None, strip_turns=None, cover_cuts=None))]
     fn from_mesh_v1<'py>(
         py: Python<'py>,
         name: &str,
@@ -190,6 +190,7 @@ impl PlaybackV1 {
         face: Option<crate::source_mesh::FaceRequest>,
         rim_cleanup: Option<String>,
         strip_turns: Option<crate::source_mesh::StripTurns>,
+        cover_cuts: Option<Py<PyAny>>,
     ) -> PyResult<PyValue<'py>> {
         let (code_identity, orders, alpha, density, stretch, reach, slide) = facts;
         let policy = batch_policy(policy.0, policy.1, policy.2, policy.3, false);
@@ -207,13 +208,13 @@ impl PlaybackV1 {
             .map_err(PyValueError::new_err)?;
         let idle = AtomicBool::new(false);
         let stop = cancel.map_or(&idle, |token| &token.flag);
-        let (scene, lines, metadata, faces, display) = py
+        let (scene, lines, metadata, faces, display, retry) = py
             .detach(|| {
                 catch_unwind(AssertUnwindSafe(|| {
                     if stop.load(Ordering::Acquire) {
                         return Err("RUN:COLD_CANCELLED".to_owned());
                     }
-                    let (inputs, digest, faces, turns) = crate::source_mesh::inputs(
+                    let (inputs, digest, faces, turns, retry) = crate::source_mesh::inputs(
                         name,
                         data,
                         scope.as_deref(),
@@ -221,6 +222,7 @@ impl PlaybackV1 {
                         classify,
                         face,
                         strip_turns,
+                        cover_cuts,
                     )?;
                     let metadata = (
                         digest,
@@ -251,7 +253,15 @@ impl PlaybackV1 {
                     .build(generation, pool, stop)?;
                     Frame::bind_turns(&mut scene.frame, turns)?;
                     let display = rim::project(&scene.frame, rim_cleanup.as_deref())?;
-                    Ok((scene, lines, metadata, faces, display))
+                    if let Some((patch, _)) = &retry {
+                        let failures = scene.frame.named_failures();
+                        if scene.frame.model.base.domains.is_empty() || !failures.is_empty() {
+                            return Err(format!(
+                                "BEVEL_COVER_VIRTUAL_SEAMS_REFUSED after patch {patch}: incomplete wings {failures:?}"
+                            ));
+                        }
+                    }
+                    Ok((scene, lines, metadata, faces, display, retry))
                 }))
                 .unwrap_or_else(|panic| Err(panic_name(panic.as_ref())))
             })
@@ -260,6 +270,9 @@ impl PlaybackV1 {
             inner: scene.frame.session().clone(),
         };
         let answer = frame_answer(py, scene.frame, None, None, display)?;
+        if let Some(retry) = retry {
+            answer.get_item(1)?.set_item("cover_retry", retry)?;
+        }
         if let Some(faces) = faces {
             answer.get_item(1)?.set_item("faces", faces)?;
         }
@@ -766,7 +779,10 @@ fn frame_answer<'py>(
     } else {
         summary.set_item(
             "edge_buffers",
-            crate::mesh_assembly::edge_buffers(py, layout, sample.positions.len())?,
+            crate::mesh_assembly::edge_buffers(
+                py, layout, sample.positions.len(),
+                frame.is_strip_border().then_some(sample.face_owner.as_slice()), &summary,
+            )?,
         )?;
         Some((
             integers(py, &layout.face_starts)?,

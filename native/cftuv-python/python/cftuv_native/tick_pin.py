@@ -631,7 +631,7 @@ def linked_verdict() -> tuple:
 
 # The exact walk reads these host files and no other host paths (including misses).
 # The table of definitions stays authoritative for all other source versions.
-HOST_SOURCE_SHA256 = "f146379a89665dd81bf2a3a2210257630db45de4636765b1fdaf545bf837cdb8"
+HOST_SOURCE_SHA256 = "fd9eab2790654c962885bf54bd42071d699a868d103bcbef6f8a103fcf77f8c3"
 
 
 def _host_source_digest(host_package: str) -> str:

@@ -39,6 +39,7 @@ from .hotspot_mapping import (
     COUNTER_SHIFT,
     MAPPING_FORMAT,
     SEAM_V_TOLERANCE,
+    CornerRefused,
     HotspotMappingV1,
     _frame_to_atlas,
     atlas_uvs,
@@ -89,12 +90,6 @@ COUNTER_REMAPPED = "HOTSPOT_REFRESH_ISLANDS_REMAPPED"
 COUNTER_KEPT = "HOTSPOT_REFRESH_ISLANDS_KEPT"
 HOTSPOT_BEVEL_SEGMENT_LOST = "HOTSPOT_BEVEL_SEGMENT_LOST"
 HOTSPOT_BEVEL_MARK_CONFLICT = "HOTSPOT_BEVEL_MARK_CONFLICT"
-
-
-class CornerRefused(ValueError):
-    def __init__(self, outcome, detail):
-        self.outcome, self.detail = outcome, detail
-        super().__init__(f"{outcome}: {detail}")
 
 
 def encode(mark_id, swap) -> int:
@@ -232,55 +227,19 @@ def face_groups(face_domain, face_owner) -> np.ndarray:
 
 
 def strip_border_groups(group, totals, loop_edge, seams):
-    """Follow continuous strip islands and retain the leading domain for mark anchors."""
-    # A junction triangle stays on one strip. The other strip can have the same
-    # owner and apex but a different U there. Only walk actual non-seam edges.
-    if not group.size:
-        return group
-    order = np.argsort(loop_edge, kind="stable")
-    edge = loop_edge[order]
-    joined = (edge[:-1] == edge[1:]) & ~seams[edge[:-1]]
-    faces = np.repeat(np.arange(group.size), totals)[order]
-    a, b = faces[:-1][joined], faces[1:][joined]
-    same = group[a] == group[b]
-    if not same.all():
-        # A native section joins two strip domains opposite a single panel.
-        # Require both rail intervals to have two uses. Two unrelated seam
-        # flags at the tip of an owner boundary are insufficient.
-        left, right = order[:-1][joined], order[1:][joined]
-        following = loop_next(totals)
-        previous = np.empty_like(following)
-        previous[following] = np.arange(following.size)
-        paired = (edge[:-1] == edge[1:]) & seams[edge[:-1]] & (np.bincount(edge)[edge[:-1]] == 2)
-        opposite = np.full(order.size, -1, dtype=np.int64)
-        domains = group // GROUP_DOMAIN_SCALE
-        opposite[order[:-1][paired]] = domains[faces[1:][paired]]
-        opposite[order[1:][paired]] = domains[faces[:-1][paired]]
-        x, y = domains[a], domains[b]
-        for u, v in ((previous[left], following[right]), (following[left], previous[right])):
-            p, q = opposite[u], opposite[v]
-            same |= ((p >= 0) & (q >= 0) & (p != x) & (q != y) & ((x == y) != (p == q)))
-    a, b = a[same], b[same]
-    root = np.arange(group.size)
-    while a.size:
-        np.minimum.at(root, np.maximum(a, b), np.minimum(a, b))
-        while not np.array_equal(root, root[root]):
-            root = root[root]
-        a, b = root[a], root[b]
-        different = a != b
-        a, b = a[different], b[different]
+    """Read a saved decal through the same Rust planner as a resident frame."""
+    from cftuv_envelope.backend import _native
 
-    # Keep the previous domain/owner ordering for the choice of the first wing.
-    roots = np.flatnonzero(root == np.arange(group.size))
-    roots = roots[np.argsort(group[roots], kind="stable")]
-    domain = group[roots] // GROUP_DOMAIN_SCALE
-    starts = np.flatnonzero(np.r_[True, domain[1:] != domain[:-1]])
-    lengths = np.diff(np.r_[starts, roots.size])
-    if lengths.max() > GROUP_DOMAIN_SCALE:
-        raise CornerRefused("HOTSPOT_ISLAND_LIMIT", "too many strip islands in one domain")
-    ids = np.empty_like(group)
-    ids[roots] = domain * GROUP_DOMAIN_SCALE + np.arange(roots.size) - np.repeat(starts, lengths)
-    return ids[root]
+    native, reason = _native()
+    plan = getattr(native, "strip_groups_v1", None)
+    if plan is None:
+        raise CornerRefused("HOTSPOT_STRIP_NATIVE_REQUIRED", reason or "Restart Blender with the updated add-on")
+    try:
+        data = plan(np.asarray(group, np.int64).tobytes(), np.asarray(totals, np.int32).tobytes(),
+                    np.asarray(loop_edge, np.int32).tobytes(), np.asarray(seams, np.uint8).tobytes())
+    except ValueError as exc:
+        raise CornerRefused("HOTSPOT_STRIP_INVALID", str(exc)) from exc
+    return np.frombuffer(data, np.int64)
 
 
 def loop_next(totals) -> np.ndarray:

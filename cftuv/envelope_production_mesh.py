@@ -344,9 +344,9 @@ class MeshBuffersV1:
 class _ResidentBuffers(MeshBuffersV1):
     """The writer borrows immutable playback bytes. Only readers of the model request its other columns."""
 
-    __slots__ = ("_handle", "_columns", "edge_buffers")
+    __slots__ = ("_handle", "_columns", "edge_buffers", "strip_groups")
 
-    def __init__(self, handle, positions, uvs, owners, topology, edge_buffers):
+    def __init__(self, handle, positions, uvs, owners, topology, edge_buffers, strip_groups=None):
         self._handle, self._columns = handle, None
         starts, vertices, domains, seams = topology
         self.write_arrays = (np.frombuffer(positions, np.float32), np.frombuffer(uvs, np.float32),
@@ -362,6 +362,7 @@ class _ResidentBuffers(MeshBuffersV1):
             raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent positions, corners, UVs or face attributes")
         _check_edge_buffers(edge_buffers, self.loop_count, self.seam_count)
         self.edge_buffers = edge_buffers
+        self.strip_groups = strip_groups
 
     @property
     def vertex_count(self):
@@ -493,7 +494,7 @@ def resident_mesh_arrays(answer, offset: float, weld_law: tuple, *, revision: st
     receipt = summary.get("receipt")
     if receipt is None or topology is None:
         raise ProductionWriteError(OUTCOME_LEAN_ARRAYS, "a committed write requires a complete frame and its reports")
-    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology, summary.get("edge_buffers"))
+    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology, summary.get("edge_buffers"), summary.get("strip_groups"))
     weld = weld_of_answer((None, None, *receipt["weld"]))
     digest, seam, offset_counters, conflicts = report_counters(("", *receipt["reports"]))
     warnings = [item for row in receipt["warnings"] for item in _warning_text(*row)]
@@ -858,7 +859,7 @@ def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, win
         raise
 
 
-def _map_hotspot(mesh) -> None:
+def _map_hotspot(mesh, strip_groups=None) -> None:
     """HOTSPOT_ATLAS_MAPPING_V1: UV ядра, только что записанные в меш, -> UV атласа метки, если у меша есть запись отображения (её кладёт кнопка
     под включённым режимом). Записи нет - ничего не делается, и меш побитово тот же, что без режима. Зовут ВСЕ писатели UV меша декали (кнопка,
     подтверждение, кадры живой ширины), поэтому превью и точный кадр отображаются одной функцией."""
@@ -871,7 +872,7 @@ def _map_hotspot(mesh) -> None:
     if keys is not None and HOTSPOT_MESH_PROPERTY in keys():  # Hotspot - последняя стадия UV: у меша Both - сегменты в метку (BEVEL_FACES_BOTH_HOTSPOT_V1)
         from .hotspot_blender import map_mesh_uvs
 
-        map_mesh_uvs(mesh, DECAL_UV_LAYER)
+        map_mesh_uvs(mesh, DECAL_UV_LAYER, strip_groups=strip_groups)
 
 
 def _validate_existing_mapping(mesh):
@@ -917,7 +918,7 @@ def _fill_mesh(mesh, arrays: MeshArraysV1) -> int:
 
     if getattr(arrays, "buffers", None) is not None:
         marked = _fill_mesh_buffers(mesh, arrays.buffers)
-        _map_hotspot(mesh)
+        _map_hotspot(mesh, getattr(arrays.buffers, "strip_groups", None))
         return marked
     mesh.from_pydata([tuple(item) for item in arrays.positions], [], list(arrays.faces))
     mesh.update()
@@ -1620,7 +1621,7 @@ def rebuild_mesh_from_image(mesh, positions, uvs, image, *, remember: bool = Tru
         attribute.data.foreach_set("value", values)
     marked = edges[3] if edges is not None else _mark_seams(mesh, image.seams, vertex_count)
     if not mapped:
-        _map_hotspot(mesh)
+        _map_hotspot(mesh, getattr(image, "strip_groups", None))
     return marked
 
 
@@ -1652,7 +1653,7 @@ OUTCOME_PREVIEW_NO_UV_LAYER = "PREVIEW_MESH_UV_LAYER_MISSING"
 OUTCOME_PREVIEW_NO_OWNER_ATTRIBUTE = "PREVIEW_MESH_OWNER_ATTRIBUTE_MISSING"
 
 
-def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
+def write_preview_geometry(mesh, positions, uvs, owners=None, *, strip_groups=None) -> None:
     """Позиции и UV превью в СУЩЕСТВУЮЩИЙ меш того же состава: `foreach_set`, без пересоздания геометрии (путь живой ширины).
 
     Единственный писатель превью. Его вызывает только `envelope_width_mesh_preview` (стена `tests/test_architecture.py`), и
@@ -1689,7 +1690,7 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
     _write_uvs(mesh, layer, uvs)
     if attribute is not None:
         attribute.data.foreach_set("value", owners)
-    _map_hotspot(mesh)
+    _map_hotspot(mesh, strip_groups)
     mesh.update()
 
 

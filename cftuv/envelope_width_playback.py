@@ -49,9 +49,15 @@ def _i32(data):
     return np.frombuffer(data, dtype=np.int32)
 
 
+def _image(info, owners, topology):
+    starts, vertices, domains, seams = topology
+    return mesh.MeshImageV1(_i32(starts), _i32(vertices), _i32(domains), _i32(owners),
+                            _i32(seams).reshape(-1, 2), info.get("edge_buffers"), info.get("strip_groups"))
+
+
 def complete_display(seed, data, key):
-    _, info, positions, uvs, owners, (starts, vertices, domains, seams) = data
-    image = mesh.MeshImageV1(_i32(starts), _i32(vertices), _i32(domains), _i32(owners), _i32(seams).reshape(-1, 2), info.get("edge_buffers"))
+    _, info, positions, uvs, owners, topology = data
+    image = _image(info, owners, topology)
     return Display(key, seed.engine.revision, seed.width, seed.layout,
                    _f32(positions).reshape(-1, 3), _f32(uvs).reshape(-1, 2), image, seed, info)
 
@@ -59,10 +65,18 @@ def complete_display(seed, data, key):
 def _result(base, seed, data):
     handle, info, positions, uvs, owners, topology = data
     if topology is not None:
-        starts, vertices, domains, seams = topology
-        image = type(base.image)(_i32(starts), _i32(vertices), _i32(domains), _i32(owners), _i32(seams).reshape(-1, 2), info.get("edge_buffers"))
+        image = _image(info, owners, topology)
     else:
         image = replace(base.image, face_owner=_i32(owners))
+        # The layout digest covers the cuts, but ownership can change independently.
+        if image.strip_groups is not None and not np.array_equal(image.face_owner, base.image.face_owner):
+            from .hotspot_islands import face_groups, strip_border_groups
+
+            _, corners, seams, _ = image.edge_buffers
+            totals = np.diff(image.face_starts, append=len(image.face_vertices))
+            groups = strip_border_groups(face_groups(image.face_domain, image.face_owner), totals,
+                                         _i32(corners), np.frombuffer(seams, np.uint8))
+            image = replace(image, strip_groups=groups.tobytes())
     updated = replace(seed, native=handle, layout=info["layout_digest"], width=info["alpha"], count=info["domains"])
     return AppliedFrame(Display(base.key, base.source_revision, updated.width, updated.layout,
                                 _f32(positions).reshape(-1, 3), _f32(uvs).reshape(-1, 2), image, updated, info))

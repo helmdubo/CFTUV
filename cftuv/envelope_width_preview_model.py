@@ -231,6 +231,7 @@ class MeshImageV1:
     face_owner: object
     seams: object
     edge_buffers: tuple | None = field(default=None, repr=False, compare=False)
+    strip_groups: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def face_count(self) -> int:
@@ -252,6 +253,7 @@ def mesh_image_of(arrays) -> MeshImageV1:
             face_owner=buffers.face_owner_array.astype(np.int32),
             seams=buffers.seams_array.astype(np.int32).reshape(-1, 2),
             edge_buffers=getattr(buffers, "edge_buffers", None),
+            strip_groups=getattr(buffers, "strip_groups", None),
         )
     faces = arrays.faces
     lengths = np.fromiter(map(len, faces), dtype=np.int32, count=len(faces))
