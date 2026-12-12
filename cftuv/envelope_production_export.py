@@ -686,6 +686,7 @@ class ProductionRunV1:
     refresh: str = REFRESH_COMMIT
     frame_id: int | None = field(default=None, kw_only=True, compare=False)
     playback: object = field(default=None, kw_only=True, compare=False, repr=False)
+    resident: object = field(default=None, kw_only=True, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -845,28 +846,15 @@ def run_production(
     decal_offset=None,
     journal: PublicationJournal | None = None,
     prepare_playback: bool = False,
+    resident: bool = False,
 ) -> ProductionRunV1:
-    """Один продуктовый прогон по доменам выделения: сессия, пул, названные исходы.
+    """Сборка по доменам выделения. Резидентная кнопка принимает весь снимок один раз.
 
-    Домен с результатом в кэше не считается, домен с подготовкой считает покрытие и материализацию, холодный — подготовку и материализацию одной задачей.
-    `journal` откладывает изменения кэшей результатов полного COMMIT до `journal.publish()` после записи меша.
-
-    `cancel` (`threading.Event`) — заказ остановки для прогона в фоновом потоке (живая ширина):
-    после его установки пул не берёт новые задачи, родитель не начинает новый домен, а прогон бросает
-    `ProductionCancelled`. `quiesce=False` у такого прогона обязателен: он сам идёт в потоке планировщика
-    превью и не вправе останавливать тот же планировщик из потока счёта; кнопка оставляет `True`.
-
-    `kernel_backend` — ГЛАВНЫЙ переключатель всех стадий ядра; `skeleton_backend`/`embedding_backend` (только API) — порядок одной стадии, `None` — как главный (`stage_orders`).
-
-    `lean=True` — WIDTH_REFRESH_LEAN_V1: обновление БЕЗ работы, нужной только фиксации (воркер не пакует батч, результат не ложится ни в какой кэш). Геометрия, исходы доменов
-    и счётчики материализатора те же побитово; зафиксированный ответ даёт только прогон с `lean=False`. Холодные домены и готовые результаты из хранилища идут полным путём в том же
-    прогоне (профиль называет их число: `PRODUCTION_REFRESH_LEAN_FULL_DOMAINS`), домен на подготовке из хранилища - lean с переносом до вида (CONTENT_LEAN_RELABEL_V1).
-
-    `served` / `skipped` (WIDTH_REFRESH_INCREMENTAL_V1, только с `lean=True`): домены, которых прогон не считает; описание - в шапке модуля `envelope_width_incremental`.
-    `defer_byte_check=True` (кнопка): фоновая проверка первого нажатия ждёт в сессии, вызывающий обязан запустить её после своего хвоста (`_start_byte_check`).
-    `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): от него ядро считает бюджет хорды; оно в ключе и слоте РЕЗУЛЬТАТА, не в ключе подготовки и содержимого.
+    Для эталонного пути journal откладывает публикацию полного результата до записи меша.
+    При quiesce=False вызывающий владеет остановкой расчёта и передаёт cancel.
     """
-
+    if resident and (lean or journal is not None or not prepare_playback or not quiesce):
+        raise ValueError("INPUT:RESIDENT_COLD_POLICY")
     if journal is not None and lean:
         raise ValueError("only a full COMMIT may use a publication journal")
     if uv_policy_id not in ENVELOPE_UV_POLICIES:
@@ -886,7 +874,7 @@ def run_production(
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
     if journal is not None:
         journal.begin(controller, analysis_bundle, source_object_key, source_data_key)
-    pool = _production_pool(domain_pool, workers)
+    pool = None if resident else _production_pool(domain_pool, workers)
 
     def inputs(profile, held=None):
         """Пролог прогона в `profile`: выгрузка топологии с политиками запроса, входы стадии и `_RunInputsV1`; `(прогон, выгрузка сессии до политик)`.
@@ -933,6 +921,10 @@ def run_production(
     profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
     note_frame_declined(profile, declined)
     run, base_export = inputs(profile)
+    if resident:
+        from .envelope_resident import cold
+
+        return cold(run, float(decal_offset or 0.), started)
     return _full_scan_run(run, base_export, laws, pool, (started, builds_before, lazy_before), defer_byte_check, journal, decal_offset if prepare_playback else None)
 
 

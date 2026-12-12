@@ -49,11 +49,18 @@ def _i32(data):
     return np.frombuffer(data, dtype=np.int32)
 
 
+def complete_display(seed, data, key):
+    _, info, positions, uvs, owners, (starts, vertices, domains, seams) = data
+    image = mesh.MeshImageV1(_i32(starts), _i32(vertices), _i32(domains), _i32(owners), _i32(seams).reshape(-1, 2), info.get("edge_buffers"))
+    return Display(key, seed.engine.revision, seed.width, seed.layout,
+                   _f32(positions).reshape(-1, 3), _f32(uvs).reshape(-1, 2), image, seed, info)
+
+
 def _result(base, seed, data):
     handle, info, positions, uvs, owners, topology = data
     if topology is not None:
         starts, vertices, domains, seams = topology
-        image = type(base.image)(_i32(starts), _i32(vertices), _i32(domains), _i32(owners), _i32(seams).reshape(-1, 2))
+        image = type(base.image)(_i32(starts), _i32(vertices), _i32(domains), _i32(owners), _i32(seams).reshape(-1, 2), info.get("edge_buffers"))
     else:
         image = replace(base.image, face_owner=_i32(owners))
     updated = replace(seed, native=handle, layout=info["layout_digest"], width=info["alpha"], count=info["domains"])
@@ -61,7 +68,7 @@ def _result(base, seed, data):
                                 _f32(positions).reshape(-1, 3), _f32(uvs).reshape(-1, 2), image, updated, info))
 
 
-class FrameJob:
+class NativeJob:
     """The scheduler polls a Rust job. No Python thread or bpy access in the worker."""
 
     def __init__(self, ticket, base, seed, event):
@@ -77,9 +84,11 @@ class FrameJob:
                 answer = self.ticket.poll_v1(wait)
                 if answer is None:
                     return False
-                self.value = _result(self.base, self.seed, answer)
+                self.value = self.decode(answer)
             except Exception as exc:  # noqa: BLE001 - named rejection through the scheduler
                 self.error = str(exc)
+                if "INTERNAL:TICK_DOMAIN_PANIC:" in self.error and hasattr(self.seed.engine, "failure"):
+                    self.seed.engine.failure = self.error
             self.finished_at = time.perf_counter()
             self.seconds = self.finished_at - self.started_at
         return True
@@ -106,6 +115,11 @@ class FrameJob:
             deadline = time.perf_counter() + timeout
             while not self.finished and time.perf_counter() < deadline:
                 time.sleep(0.001)
+
+
+class FrameJob(NativeJob):
+    def decode(self, answer):
+        return _result(self.base, self.seed, answer)
 
 
 def seed_of(base):
@@ -153,7 +167,7 @@ def current(controller):
     drag = getattr(controller, "width_playback", None)
     if drag is None or drag.base is not controller.width_displayed:
         return None
-    if drag.seed.engine.released or drag.seed.engine is not controller.width_engine:
+    if drag.seed.engine.released or drag.seed.engine is not controller.width_engine or getattr(drag.seed.engine, "failure", ""):
         return None
     return drag
 
@@ -172,7 +186,7 @@ def begin(controller, offset):
     controller.width_playback = None
     base = getattr(controller, "width_displayed", None)
     seed = seed_of(base)
-    if seed is None or seed.engine.released or seed.engine is not controller.width_engine:
+    if seed is None or seed.engine.released or seed.engine is not controller.width_engine or getattr(seed.engine, "failure", ""):
         return False
     if mesh.gpu_drag_active(controller) or seed.offset != offset or base.key != mesh.sample_key(controller.width_build, offset):
         return False
@@ -183,8 +197,9 @@ def begin(controller, offset):
         from .envelope_width_contour import seed_contour
 
         inputs = resolved_preview_inputs(controller, controller.width_build)
-        packed = None if inputs is None else seed_contour(inputs)
-        if packed is not None:
+        if hasattr(inputs, "lines_v1"):
+            seed = replace(seed, native=seed.native.with_lines_v1(inputs))
+        elif inputs is not None and (packed := seed_contour(inputs)) is not None:
             seed = replace(seed, native=seed.native.with_contour_v1(packed))
     controller.width_playback = Drag(base, seed, bool(controller.width_coherent_drag))
     mesh.log_of(controller).models += 1
@@ -276,6 +291,8 @@ def valid(controller, request, job):
     drag = current(controller)
     if drag is None or job.base is not drag.base or job.seed is not drag.seed:
         return "PLAYBACK_BASE_CHANGED"
+    if getattr(job.seed.engine.native, "generation", None) != getattr(controller, "width_engine_generation", None):
+        return "WIDTH_GENERATION_CHANGED"
     if job.value is None or job.value.sample.info["event"] != job.event or job.value.sample.alpha != request.alpha:
         return "PLAYBACK_EVENT_CHANGED"
     if controller.byte_check_refused_patches(job.seed.engine.revision):

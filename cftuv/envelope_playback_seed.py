@@ -3,7 +3,7 @@
 import os
 from dataclasses import dataclass
 
-from . import envelope_tick_domain as tick
+from .envelope_tick_domain import _module, lift_law, policy_decline, tick_route, tick_side, tick_threads
 from .envelope_engine_session import bind_resident
 from .envelope_production_result import ProductionCancelled
 
@@ -42,7 +42,7 @@ def _prepare(run, entries, batch):
                 )
         if prepared is None:
             continue
-        side = tick.tick_side(run, prepared)
+        side = tick_side(run, prepared)
         data = side.entry()
         if data is None:
             raise ValueError(side.declined or "PLAYBACK_NO_PREPARATION")
@@ -60,7 +60,7 @@ def _seed(module, run, entries, retries, results, offset):
     retry = {}
     for attempt, rows in retries:
         retry.update(_prepare(attempt, rows, batch))
-    threads = tick.tick_threads(run.profile)
+    threads = tick_threads(run.profile)
     engine = bind_resident(module, run, batch, threads, None)
     if engine is None:
         return None
@@ -76,7 +76,7 @@ def _seed(module, run, entries, retries, results, offset):
             if data is None:
                 raise ValueError("PLAYBACK_VIEW_UNAVAILABLE")
         sources.append((key(main, row.patch_id), key(retry, row.patch_id), row, data))
-    policy = run.uv_policy_id, run.topology_law, tick.lift_law(), run.decal_offset or ""
+    policy = run.uv_policy_id, run.topology_law, lift_law(), run.decal_offset or ""
     answer = module.PlaybackV1.seed_v1(engine.native, sources, float(run.alpha), float(offset), weld_law_of(results), policy, threads)
     native, layout, count = answer
     if engine.released or (run.cancel is not None and run.cancel.is_set()):
@@ -91,13 +91,13 @@ def enabled():
 def capture(run, entries, retries, results, offset):
     if run.lean or offset is None or not enabled():
         return None
-    if not hasattr(run.controller, "width_engine_generation") or tick.tick_route(run):
+    if not hasattr(run.controller, "width_engine_generation") or tick_route(run):
         return None
-    module = tick._module()
+    module = _module()
     if getattr(module, "PlaybackV1", None) is None:
         return None
     try:
-        why = tick.policy_decline(run.uv_policy_id, run.topology_law, run.decal_offset, run.profile)
+        why = policy_decline(run.uv_policy_id, run.topology_law, run.decal_offset, run.profile)
         if why or run.controller.byte_check_refused_patches(run.revision):
             raise ValueError(why or "PLAYBACK_SNAPSHOT_CHECK_FAILED")
         with run.profile.measure("PLAYBACK_CAPTURE"):

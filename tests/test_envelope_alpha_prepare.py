@@ -206,6 +206,15 @@ def test_settle_names_preparation_failures_without_publication(failure):
     assert s.counters == before and not h.statuses and not h.applied and not s.busy
 
 
+def test_failed_resident_preparation_preserves_the_named_reason_without_publishing():
+    h = Harness()
+    h.scheduler.prepare(0.3, lambda: FakeJob(finished=True, error=PreviewUnavailable("INTERNAL:TICK_DOMAIN_PANIC:7")))
+    h.scheduler.settle()
+    assert h.scheduler.adopt(0.3, "commit", _ok) is None
+    assert h.scheduler.preparation_outcome == "INTERNAL:TICK_DOMAIN_PANIC:7"
+    assert not h.applied
+
+
 @pytest.mark.parametrize("failure", ["COMPUTE_FAILED", "COMPUTE_CANCELLED", "POLICY_CHANGED"])
 def test_failure_after_confirm_retries_once_without_reordering_the_confirmation(failure):
     job = FakeJob()

@@ -105,7 +105,7 @@ def view_scale_of(context) -> ViewScaleV1 | None:
         return None
     source = bpy.data.objects.get(record.source_name)
     inputs = resolved_preview_inputs(controller, record)
-    centre = None if inputs is None else chain_centroid(inputs)
+    centre = inputs.centroid_v1() if hasattr(inputs, "centroid_v1") else (None if inputs is None else chain_centroid(inputs))
     if source is None or centre is None:
         return None
     world = source.matrix_world @ Vector(centre)
@@ -213,6 +213,9 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
             finally:
                 controller.width_confirm_event = None
                 controller.width_confirm_live = False
+            from .envelope_resident_history import remember_confirmation
+
+            remember_confirmation(controller, width)
             return "FINISHED"
         set_preview(runtime.controller, None)
         resume_width_commit(context, controller)

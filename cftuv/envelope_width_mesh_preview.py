@@ -69,6 +69,7 @@ from .envelope_width_preview_model import (
     LIVE_DRAG_COHERENT_V1,
     PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1,
     DeviationV1,
+    MeshImageV1,
     PreviewModelV1,
     PreviewRefusalV1,
     PreviewSampleV1,
@@ -549,6 +550,13 @@ def note_exact_display(controller, live: LiveRunV1) -> None:
     Владение мешем (`capture_ownership`) записывает тот, кто писал меш, СРАЗУ после записи: здесь меша нет.
     """
 
+    if getattr(live.sample, "seed", None) is not None:
+        live.sample.seed.engine.committed = live.sample
+        controller.width_displayed = live.sample
+        _note_coherent_prior(controller, live.sample)
+        controller.width_trust = controller.width_mesh_preview = controller.width_model = controller.width_model_refusal = None
+        controller.width_incremental = IncrementalStateV1(*live.sample.info["verification"])
+        return
     _record_check(controller, live)
     controller.width_displayed = live.sample
     _note_coherent_prior(controller, live.sample)
@@ -565,6 +573,9 @@ def _note_coherent_prior(controller, sample: PreviewSampleV1) -> None:
     """LIVE_DRAG_COHERENT_V1: точный образец лёг на экран - у его доменов без наклонов сертификата наклон конечной разности с прежним образцом (`finite_difference`), запас обновлён, наклоны связного
     кадра будут посчитаны заново для новой модели (`coherent_now`). Дёшево: массивы трогаются только у доменов без сертификата."""
 
+    if getattr(sample, "seed", None) is not None:
+        controller.width_coherent = controller.width_coherent_finite = controller.width_coherent_prior = None
+        return
     controller.width_coherent_finite, controller.width_coherent_prior = finite_difference(getattr(controller, "width_coherent_prior", None), sample)
     controller.width_coherent = None
 
@@ -585,6 +596,12 @@ def coherent_now(controller):
 def note_button_display(controller, sample: PreviewSampleV1) -> None:
     """Кнопка записала меш: образец на экране, модели ещё нет (её строит первый кадр: `ensure_model`), журнал доверия забыт."""
 
+    note_accepted_display(controller, sample)
+
+
+def note_accepted_display(controller, sample):
+    if getattr(sample, "seed", None) is not None:
+        sample.seed.engine.committed = sample
     controller.width_displayed = sample
     _note_coherent_prior(controller, sample)
     controller.width_model = None
@@ -734,6 +751,13 @@ def capture_ownership(controller, decal, sample, *, written=None) -> MeshOwnersh
     controller.width_layout_generation = generation
     controller.width_mesh_owner = owner
     log_of(controller).layout_generation = generation
+    if written is None and hasattr(sample, "seed"):
+        from .envelope_resident_history import remember_exact
+
+        try:
+            remember_exact(controller, decal, sample)
+        except Exception as exc:
+            log_of(controller).refuse(f"WIDTH_HISTORY_CAPTURE_FAILED:{type(exc).__name__}")
     return owner
 
 
@@ -801,9 +825,9 @@ def _mesh_problem(controller, base, decal) -> str:
         return MESH_DATABLOCK_REPLACED
     layer = mesh.uv_layers.get(DECAL_UV_LAYER)
     if (
-        layer is None
+        (layer is None and (base.loop_count or base.vertex_count or owner.polygons or owner.loops or owner.edges))
         or len(mesh.vertices) != base.vertex_count
-        or len(layer.data) != base.loop_count
+        or (layer is not None and len(layer.data) != base.loop_count)
         or len(mesh.loops) != owner.loops
         or len(mesh.polygons) != owner.polygons
         or len(mesh.edges) != owner.edges
@@ -864,9 +888,14 @@ def preview_mesh_now(controller, width: float, owners=None, *, playback=None) ->
 
         try:
             xyz, uv, summary, lines = motion_buffers(controller, playback, width)
-            write_preview_geometry(decal.data, xyz, uv, owners)
         except (RuntimeError, ProductionWriteError) as exc:
             drop_model(controller, getattr(exc, "outcome", str(exc)))
+            return None
+        try:
+            write_preview_geometry(decal.data, xyz, uv, owners)
+        except Exception as exc:
+            reason = _recover_write(controller, decal, getattr(exc, "outcome", "DECAL_MESH_WRITE_FAILED"))
+            log_of(controller).refuse(reason)
             return None
         controller.width_mesh_owner.holds_base = False
         controller.width_mesh_owner.note_own_write()
@@ -1135,9 +1164,14 @@ def lean_exact_now(controller, live, *, reframe_to: float | None = None) -> str:
         )
     try:
         _lay_down(decal, sample, same_layout=same_layout, write=reframe_to is None)
-    except ProductionWriteError as exc:
-        drop_model(controller, exc.outcome)
-        return exc.outcome
+    except Exception as exc:
+        reason = exc.outcome if isinstance(exc, ProductionWriteError) else "DECAL_MESH_WRITE_FAILED"
+        if hasattr(sample, "seed"):
+            return _recover_write(controller, decal, reason)
+        if not isinstance(exc, ProductionWriteError):
+            raise
+        drop_model(controller, reason)
+        return reason
     if hasattr(sample, "seed"):
         owner = capture_ownership(controller, decal, sample, written=sample.image)
         if owner is None:
@@ -1179,6 +1213,44 @@ def lean_exact_now(controller, live, *, reframe_to: float | None = None) -> str:
     return ""
 
 
+def _recover_write(controller, decal, reason):
+    from .envelope_production_mesh import record_decal_width, restore_geometry
+
+    base = getattr(getattr(controller, "width_engine", None), "committed", None)
+    owner = controller.width_mesh_owner
+    if (base is None or owner is None or owner.sample is not controller.width_displayed
+            or decal.mode != "OBJECT" or decal.as_pointer() != owner.object_pointer or decal.session_uid != owner.object_uid
+            or decal.data.as_pointer() != owner.mesh_pointer or decal.data.session_uid != owner.mesh_uid):
+        drop_model(controller, reason)
+        return reason
+    try:
+        restore_geometry(decal.data, base)
+        record_decal_width(decal.data, base.alpha)
+        note_accepted_display(controller, base)
+        drag = getattr(controller, "width_playback", None)
+        if drag is not None:
+            drag.discard()
+            drag.base, drag.seed = base, base.seed
+        if capture_ownership(controller, decal, base) is None:
+            raise OwnershipShapeMismatch
+    except Exception as exc:
+        drop_model(controller, "DECAL_MESH_ROLLBACK_FAILED")
+        return f"DECAL_MESH_ROLLBACK_FAILED: {reason}, {exc!r}"
+    return reason
+
+
+def restore_committed(controller):
+    """A rejected confirmation may have left the visible mesh at the last drag width."""
+    engine = getattr(controller, "width_engine", None)
+    base = getattr(engine, "committed", None)
+    current = controller.width_displayed
+    if base is None or current is None or getattr(getattr(current, "seed", None), "engine", None) is not engine:
+        return False
+    if current is base and controller.width_mesh_preview is None:
+        return False
+    return _restore_origin(controller, DragOriginV1(base, None, None, None, IncrementalStateV1(0, base.alpha)))
+
+
 def _restore_origin(controller, origin: DragOriginV1) -> bool:
     """Отмена после lean-кадров: меш и состояние сессии - такие, какими были перед первым из них (кадры заменили образец на экране)."""
 
@@ -1194,7 +1266,12 @@ def _restore_origin(controller, origin: DragOriginV1) -> bool:
         return False
     try:
         _lay_down(decal, base, same_layout=bool(current.layout_digest) and current.layout_digest == base.layout_digest)
-    except ProductionWriteError as exc:
+    except Exception as exc:
+        if hasattr(current, "seed"):
+            _recover_write(controller, decal, getattr(exc, "outcome", "DECAL_MESH_WRITE_FAILED"))
+            return controller.width_displayed is base
+        if not isinstance(exc, ProductionWriteError):
+            raise
         drop_model(controller, exc.outcome)
         return False
     controller.width_displayed = base

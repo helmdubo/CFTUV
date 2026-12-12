@@ -1403,7 +1403,7 @@ def capture_history_mesh(decal, image_type):
     )
 
 
-def _restore_geometry(mesh, rollback):
+def restore_geometry(mesh, rollback):
     # Never sample marks from partially written faces. The first clear saved
     # the committed marks. An Undo step carries its final UVs and marks directly.
     history = isinstance(rollback, _HistoryMesh)
@@ -1501,7 +1501,7 @@ def rewrite_decal_mesh(
         try:
             if wings is not None:
                 mesh[WINGS_MESH_PROPERTY] = wings
-            _restore_geometry(mesh, rollback)
+            restore_geometry(mesh, rollback)
             if hotspot is not None:
                 mesh[HOTSPOT_MESH_PROPERTY] = hotspot
             existing[DECAL_REVISION_PROPERTY] = rollback.source_revision

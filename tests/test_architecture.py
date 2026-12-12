@@ -514,6 +514,12 @@ def test_only_the_preview_mesh_glue_writes_the_preview_geometry_and_only_under_t
     glue = "envelope_width_mesh_preview.py"
     assert _callers_of("write_preview_geometry") == {glue: {"preview_mesh_now", "restore_base_mesh", "_lay_down"}}
     assert _callers_of("rebuild_mesh_from_image") == {glue: {"_lay_down"}}
+    assert _callers_of("restore_geometry") == {glue: {"_recover_write"}}
+    assert _callers_of("_recover_write") == {glue: {"preview_mesh_now", "lean_exact_now", "_restore_origin"}}
+    rollback = _functions_of(glue)["_recover_write"]
+    attrs = {node.attr for node in ast.walk(rollback) if isinstance(node, ast.Attribute)}
+    assert {"width_mesh_owner", "sample", "as_pointer", "session_uid", "mesh_uid", "object_uid"} <= attrs
+    assert {"drop_model", "capture_ownership"} <= _called_names(rollback)
     # LIVE_DRAG_ONE_WRITE_V1: `lay_exact_now` - числа образца на экране, когда кадр к курсору не лёг (под той же проверкой владения).
     assert _callers_of("_lay_down") == {glue: {"lean_exact_now", "_restore_origin", "lay_exact_now"}}
     path = HOST_PACKAGE / glue

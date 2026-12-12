@@ -692,7 +692,10 @@ def remember_mesh_islands(mesh) -> None:
     record, _error = mesh_record(mesh)
     if record is None:
         return
-    text = record_to_json(remembered_record(mesh, record))
+    updated = remembered_record(mesh, record)
+    if updated == record:
+        return
+    text = record_to_json(updated)
     if str(mesh[MESH_PROPERTY]) != text:
         mesh[MESH_PROPERTY] = text
 

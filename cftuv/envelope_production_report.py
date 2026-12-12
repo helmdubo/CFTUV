@@ -267,6 +267,8 @@ def production_timing_text(run) -> str:
 
     from .envelope_queue_export import _pool_timing_suffix
 
+    if getattr(run, "resident", None) is not None:
+        return f"Decal cold {run.wall_seconds:.2f} s | Rust {run.resident.seed.engine.threads} threads"
     kind = "cold" if run.cold else "warm"
     reused = run.counter(PRODUCTION_PREPARATION_REUSED)
     builds = run.counter(PRODUCTION_PREPARATION_BUILDS)

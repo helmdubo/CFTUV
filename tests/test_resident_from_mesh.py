@@ -1,0 +1,142 @@
+"""The normal button and width scheduler must not need the reference conveyor."""
+
+import ast
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from cftuv import analysis_source_buffers as source, envelope_resident as resident
+from cftuv import envelope_width_live as live, envelope_width_mesh_preview as preview
+from cftuv.envelope_alpha_preview import PreviewUnavailable
+from cftuv.envelope_debug_session import EnvelopeDebugSessionController
+
+
+def _mesh():
+    return source.SourceBuffers(
+        "quad", np.array([0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 2, 0], dtype=np.float32),
+        np.array([0, 1, 1, 2, 2, 3, 3, 0], dtype=np.int32), np.zeros(4, dtype=np.uint8),
+        np.arange(4, dtype=np.int32), np.zeros(1, dtype=np.int32), np.array([4], dtype=np.int32),
+    )
+
+
+def _forbidden(*args, **kwargs):
+    pytest.fail("a resident operation entered the reference conveyor")
+
+
+@pytest.fixture
+def button(monkeypatch):
+    from cftuv import envelope_production_export as export, envelope_domain_pool as pool
+    from cftuv.envelope_production_result import ProductionDomainResultV1
+
+    if not resident.direct("NATIVE"):
+        pytest.skip("requires PlaybackV1.from_mesh_v1")
+    monkeypatch.setattr(source, "read_source_buffers", lambda obj: _mesh())
+    for owner, name in [(export, "run_production"), (pool, "get_domain_pool"), (pool, "peek_domain_pool"),
+                        (ProductionDomainResultV1, "__init__"), (resident, "cold")]:
+        monkeypatch.setattr(owner, name, _forbidden)
+    monkeypatch.setattr(live, "_identities", lambda *args: (1, 2, 3, 4, None))
+    obj = NS(name="quad")
+    settings = NS(envelope_debug_alpha=0.25, envelope_debug_fan_density="1", envelope_debug_max_stretch=20,
+                  envelope_debug_dissolve_uv_tolerance=0.390625)
+    controller = EnvelopeDebugSessionController()
+    engines = []
+
+    def make(*, face_build=None, cancel=None):
+        bundle, run = resident.from_mesh(controller, obj, [0, 2], settings, NS(offset=0.02), face_build=face_build, cancel=cancel)
+        engines.append(run.resident.seed.engine)
+        return bundle, run
+
+    yield controller, make
+    for engine in engines:
+        if not engine.released:
+            engine.release()
+
+
+@pytest.mark.parametrize("threads", [1, 12])
+def test_direct_button_and_commit_need_neither_pool_nor_python_domains(button, monkeypatch, threads):
+    controller, make = button
+    monkeypatch.setenv("CFTUV_TICK_THREADS", str(threads))
+    bundle, run = make()
+    assert run.results == () and bundle.request_id and run.resident.seed.engine.threads == threads
+    record = live.remember_build(controller, "quad", bundle, run, source_object_key=1, source_data_key=2,
+                                 selected=(0, 2), density="1", stretch_percent=20, width=0.25)
+    key = preview.sample_key(record, 0.02)
+    initial = run.resident.display(key)
+    preview.note_button_display(controller, initial)
+    assert initial.info["domains"] == 1
+    assert "CONVEYOR_ARRIVAL_LAWS" in initial.info["conveyor"]
+    monkeypatch.setattr(live, "_checked_objects", lambda *args: (record, None, None))
+    request = NS(alpha=0.5, payload=NS(grade=live.REFRESH_COMMIT, offset=0.02))
+    job = live._begin(controller, request)
+    job.join()
+    confirmed = job.result()
+    assert not job.valid(controller, 0.5)
+    assert confirmed.sample.alpha == 0.5 and confirmed.sample.info["reason"] == "COMMIT"
+    assert confirmed.arrays.face_count and confirmed.sample.image.edge_buffers
+    assert controller.width_engine.committed is initial
+    assert job.valid(controller, 0.6) == "PLAYBACK_EVENT_CHANGED"
+    old = controller.width_mesh_owner
+    controller.width_mesh_owner = object()
+    assert job.valid(controller, 0.5) == "WIDTH_DISPLAY_CHANGED"
+    controller.width_mesh_owner = old
+    controller.width_engine_generation += 1
+    assert job.valid(controller, 0.5) == "WIDTH_GENERATION_CHANGED"
+    stats = controller.width_engine.native.stats()
+    assert not any(stats[name] for name in ("decode_calls", "wire_bytes", "warm_replays", "repeat_decodes"))
+    held = confirmed.sample.positions.tobytes()
+    controller.width_engine.release()
+    assert held == confirmed.sample.positions.tobytes()
+    assert controller.width_engine.committed is None
+    with pytest.raises(PreviewUnavailable, match="WIDTH_GENERATION_CHANGED"):
+        live._begin(controller, request)
+    controller.width_displayed = None
+    with pytest.raises(PreviewUnavailable, match="WIDTH_NATIVE_FRAME_UNAVAILABLE"):
+        live._begin(controller, request)
+
+
+def test_a_cancelled_source_request_cannot_publish_or_release_an_existing_scene(button):
+    from cftuv.envelope_alpha_preview import CancelOrderV1
+    from cftuv.envelope_production_result import ProductionCancelled
+
+    controller, make = button
+    _, run = make()
+    resident.publish(controller, run.resident)
+    previous = controller.width_engine
+    signal = CancelOrderV1()
+    signal.set()
+    with pytest.raises(ProductionCancelled, match="RUN:COLD_CANCELLED"):
+        make(cancel=signal)
+    assert controller.width_engine is previous and not previous.released
+
+
+def test_scope_revision_is_checked_before_exposing_an_inward_session(button):
+    from cftuv.bevel_faces import INWARD, scope_digest
+
+    _, make = button
+    bundle, _ = make()
+    plan = NS(side=INWARD, scope=(0,), cut_edges=(), outward_sources=())
+    build = NS(plan=plan, revision=bundle.source_revision)
+    with pytest.raises(PreviewUnavailable, match="BEVEL_SOURCE_REVISION_CHANGED"):
+        make(face_build=build)
+    build.revision = replace(bundle.source_revision, digest=scope_digest(bundle.source_revision.digest, plan))
+    scoped, run = make(face_build=build)
+    assert scoped.face.sources == frozenset(range(4))
+    assert run.resident.seed.engine.revision != bundle.source_revision.digest
+    assert scoped.patch_graph.face_to_patch == {0: 0}
+    assert tuple(t.source_face_id for t in scoped.patch_surface.triangles) == (0, 0)
+
+
+def test_resident_width_dispatch_precedes_all_reference_work_and_has_no_transport():
+    path = Path(live.__file__)
+    module = ast.parse(path.read_text(encoding="utf-8"))
+    funcs = {node.name: node for node in module.body if isinstance(node, ast.FunctionDef)}
+    calls = {ast.unparse(node.func): node.lineno for node in ast.walk(funcs["_begin"]) if isinstance(node, ast.Call)}
+    assert calls["_resident_job"] < min(calls["peek_domain_pool"], calls["run_production"])
+    for function in (funcs["_resident_job"], *(node for node in ast.parse(Path(resident.__file__).read_text(encoding="utf-8")).body
+                                              if isinstance(node, ast.FunctionDef) and node.name in {"from_mesh", "commit"})):
+        used = {node.id for node in ast.walk(function) if isinstance(node, ast.Name)}
+        assert used.isdisjoint({"pickle", "json", "run_production", "analysis_packet", "get_domain_pool",
+                                "peek_domain_pool", "build_analysis_bundle", "prepare_domain", "ProductionDomainResultV1"})

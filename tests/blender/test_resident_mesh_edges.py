@@ -10,6 +10,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT / "tests"), str(Path(__file__).parent)]
 
+from test_envelope_debug_bridge import REPO_ROOT  # noqa: E402
+
+assert REPO_ROOT == ROOT
+
 from test_envelope_mesh_numpy_paths import _fingerprint, _same, mesh_module as writer  # noqa: E402
 from cftuv.envelope_debug_session import EnvelopeDebugSessionController  # noqa: E402
 from cftuv.envelope_production_export import run_production  # noqa: E402

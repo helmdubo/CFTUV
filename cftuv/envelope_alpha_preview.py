@@ -254,6 +254,8 @@ class _Preparation:
                 self.value = self.job.result()
             except PreviewCancelled:
                 return "COMPUTE_CANCELLED"
+            except PreviewUnavailable as exc:
+                return str(exc) or "COMPUTE_FAILED"
             except Exception:
                 return "COMPUTE_FAILED"
             self.ready = True
@@ -380,6 +382,10 @@ class AlphaPreviewScheduler:
         slot = self._preparation
         return (self._job is not None or bool(self._draining) or self._discarding is not None
                 or (slot is not None and slot.job is not None and not slot.ready))
+
+    @property
+    def rejected(self) -> bool:
+        return self._phase in (STATUS_FAILED, STATUS_INVALID, STATUS_UNAVAILABLE)
 
     @property
     def status_text(self) -> str:

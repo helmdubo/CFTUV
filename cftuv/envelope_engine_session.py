@@ -105,7 +105,7 @@ def bind_resident(module, run, batch, threads, token):
     if run.cancel is not None and run.cancel.is_set():
         raise ProductionCancelled("ENGINE_SESSION_CANCELLED")
     engine = getattr(controller, "width_engine", None)
-    if engine is None or engine.revision != run.revision:
+    if not isinstance(engine, ResidentDomains) or engine.revision != run.revision:
         release_engine(controller)
         controller.width_engine_generation += 1
         engine = ResidentDomains(module, run.revision, controller.width_engine_generation)

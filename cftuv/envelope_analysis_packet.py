@@ -60,7 +60,7 @@ def _patch(indices, points, patch, surface, node, chains, selection):
             points.extend(point)
 
 
-def analysis_packet(run):
+def analysis_packet(run, selection=None):
     from .envelope_scan_memo import patch_domain_id
 
     topology = run.topology_export
@@ -68,6 +68,8 @@ def analysis_packet(run):
     for patch in run.patch_ids:
         view = topology.patch_view(patch)
         selected = run.selected_by_domain[patch_domain_id(run.revision, patch)]
+        if selection is not None:
+            selection.append((patch, tuple(sorted(selected))))
         _patch(indices, points, patch, view.patch_surface, view.patch_graph.nodes[patch], topology.patch_chains(patch), selected)
     return indices.tobytes(), points.tobytes()
 
