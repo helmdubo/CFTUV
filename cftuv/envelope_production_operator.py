@@ -44,7 +44,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
 from .analysis import build_analysis_bundle
 from .analysis_surface import source_revision_from_bmesh
-from .bevel_faces import BOTH, INWARD, STRIP_BOUNDARIES, plan_console_lines, plan_summary
+from .bevel_faces import BOTH, OUTWARD, STRIP_BOUNDARIES, plan_console_lines, plan_summary
 from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection
 from .bevel_patch_split import split_summary
 from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces, draw_bevel_linked_menu
@@ -203,8 +203,8 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         name="Strip Sides Only",
         default=False,
         description=(
-            "Grow only from the two long sides of each bevel strip. Strip ends and junctions never start a front. "
-            "Cover Faces keeps the selected junction faces in the copy. Rebuild after changing this option"
+            "Start fronts only along the two long sides of each strip. Strip Borders grows both onto the bevel "
+            "and onto adjacent faces. Cover Faces keeps the selected junctions covered. Rebuild after changing this option"
         ),
     )
     face_side: EnumProperty(
@@ -562,7 +562,7 @@ def _resident_press(controller, source_obj, selected, settings, mesh_settings, f
 
         return (*analyse_cover_faces(face_build, source_obj, analyse), analyse)
     bundle, sources, run = analyse(face_build)
-    if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side != INWARD:
+    if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side == OUTWARD:
         from .envelope_resident_faces import retry_strip_sides
 
         face_build, bundle, sources, run = retry_strip_sides(face_build, source_obj, bundle, sources, run, analyse)

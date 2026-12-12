@@ -41,6 +41,7 @@ def _press(side, segments):
     if side == STRIP_BOUNDARIES:
         assert "refused 0" in options.status and "ADAPTER_WELD" not in options.status, options.status
         assert len(record.selected) == 24
+        assert face.build.plan.strip_sides_only and face.build.plan.native_side == STRIP_BOUNDARIES
     assert face.build.plan.selected == selected and record.selected == face.sources
     assert set(face.patch_graph.face_to_patch) == set(face.build.plan.scope)
     assert {t.source_face_id for t in face.patch_surface.triangles} == set(face.build.plan.scope)
@@ -52,6 +53,12 @@ def _press(side, segments):
         history.live.reconcile_after_history()
         assert controller.width_engine is None and "WIDTH_HISTORY_POLICY_CHANGED" in controller.width_live.status_text
         options.face_side = side
+        if side == STRIP_BOUNDARIES:
+            # Even when all ends meet junctions, a changed policy requires a rebuild.
+            options.strip_sides_only = False
+            history.live.reconcile_after_history()
+            assert controller.width_engine is None and "WIDTH_HISTORY_POLICY_CHANGED" in controller.width_live.status_text
+            options.strip_sides_only = True
         history.live.reconcile_after_history()
         assert controller.width_engine is not None and not writer.called, controller.width_live.status_text
         assert bevel._mesh_state(source) == before

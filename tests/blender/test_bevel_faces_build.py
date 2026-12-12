@@ -555,12 +555,12 @@ def _run_the_face_side_row_is_drawn_only_in_face_select_mode():
     _decal_settings().face_side = "STRIP_BOUNDARIES"
     drawn = []
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "strip_sides_only" not in drawn and "rim_cleanup" in drawn, drawn
+    assert drawn.count("strip_sides_only") == 1 and "rim_cleanup" in drawn, drawn
     _decal_settings().face_side = "BOTH"
     bpy.context.tool_settings.mesh_select_mode = (False, True, False)
     drawn.clear()
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "face_side" not in drawn and not any(isinstance(item, tuple) for item in drawn), drawn
+    assert "strip_sides_only" not in drawn and "face_side" not in drawn and not any(isinstance(item, tuple) for item in drawn), drawn
     bpy.ops.object.mode_set(mode="OBJECT")
 
 

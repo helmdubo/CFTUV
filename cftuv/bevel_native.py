@@ -177,7 +177,6 @@ def review(obj):
 def face_plan(obj, side, *, revision=False, strip_sides_only=False):
     borders = side == bf.STRIP_BOUNDARIES
     split, selected, boundary, cuts, source, signature, digest = roles(obj, revision=revision, strip_borders=borders)
-    strip_sides_only = strip_sides_only and not borders
     if side in (bf.BOTH, bf.OUTWARD):
         # The two ends of an open chain are cross sections, not longitudinal sources.
         ends = {e for kind, _, _, start, end in split.topology.rails if kind == "OPEN" for e in (*start, *end)}
@@ -190,8 +189,8 @@ def face_plan(obj, side, *, revision=False, strip_sides_only=False):
             detail = "Review the strip ends and junctions or restore quad strips"
             return replace(plan, refusal="BEVEL_CHAIN_RAILS_UNRESOLVED", detail=detail), source, digest
         if strip_sides_only:
-            # Cut contacts still separate the patches. Only the two sides of
-            # each Rust chain have an active front, including on closed rings.
+            # Keep every cut, including the passive end caps of Strip Borders.
+            # The two rails from Rust restrict the sources, never the receiving faces.
             rails = frozenset(edge for _, a, b, _, _ in split.topology.rails for rail in (a, b) for edge in rail)
             sources = (rails if side == bf.INWARD else rails & boundary) - cuts
             if not sources:

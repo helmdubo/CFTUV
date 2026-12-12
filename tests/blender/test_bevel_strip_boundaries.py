@@ -77,6 +77,73 @@ def _square_strip():
     _manual_build(obj, edges, target, 3)
 
 
+def _check_open_wings(obj, target, perimeter, active):
+    # Probe both incident faces in 3D. A rail must reach the requested width
+    # on the bevel AND on the support. Inactive ends must have neither wing.
+    width = cases._settings().envelope_debug_alpha
+    offset = cases._decal_settings().offset
+    mesh = target.data
+    tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], [tuple(f.vertices) for f in mesh.polygons])
+    for edge in bmesh.from_edit_mesh(obj.data).edges:
+        if edge.index not in perimeter:
+            continue
+        assert len(edge.link_faces) == 2
+        a, b = (v.co for v in edge.verts)
+        middle = (a + b) * 0.5
+        axis = (b - a).normalized()
+        for face in edge.link_faces:
+            delta = face.calc_center_median() - middle
+            inward = (delta - axis * delta.dot(axis)).normalized()
+            for depth in (0.75, 1.5):
+                point = middle + inward * (depth * width)
+                distance = tree.find_nearest(point)[3]
+                covered = edge.index in active and depth < 1
+                assert (distance < 2 * offset) == covered, (edge.index, face.index, depth, width, distance, covered)
+
+
+def _open_strip_with_supports():
+    cases._clean()
+    hotspot._hotspot(False)
+    options = cases._decal_settings()
+    options.offset = 0.001
+    options.rim_cleanup = "OFF"
+    cases._settings().envelope_debug_alpha = 0.012
+    bm = cases._cube()
+    edge, = [e for e in bm.edges if all(v.co.x == v.co.y == 1 for v in e.verts)]
+    bmesh.ops.bevel(bm, geom=[edge], offset=0.12, segments=1, affect="EDGES", material=1, face_strength_mode="NEW")
+    bm.normal_update()
+    obj = cases._object("OpenStripWithSupports", bm)
+    chosen = {f.index for f in obj.data.polygons if f.material_index == 1}
+    assert len(chosen) == 1
+    cases._enter_face_selection(obj, chosen)
+    bm = bmesh.from_edit_mesh(obj.data)
+    strip, = [f for f in bm.faces if f.select]
+    perimeter = {e.index for e in strip.edges}
+    rails = {e.index for e in strip.edges if e.calc_length() > 1}
+    assert len(perimeter) == 4 and len(rails) == 2
+    # Isolate the supporting panels. All four strip edges are unmarked,
+    # including the two short edges next to the top and bottom of the cube.
+    for e in bm.edges:
+        e.seam = e.index not in perimeter
+    bmesh.update_edit_mesh(obj.data, destructive=False)
+    before = cases._mesh_state(obj)
+    for sides_only in (False, True):
+        options.strip_sides_only = sides_only
+        if sides_only:
+            assert "Strip Sides Only" in width_problem(bpy.context)
+        active = rails if sides_only else perimeter
+        target = _face_press(obj, active, before, 3 if sides_only else 5)
+        for phase in ("build", "width"):
+            if phase == "width":
+                _confirm(target)
+            record = cases._controller().width_build
+            assert record.selected == record.analysis_bundle.face.sources == active
+            assert cases._mesh_state(obj) == before
+            _check_open_wings(obj, target, perimeter, active)
+    options.strip_sides_only = False
+    assert "Strip Sides Only" in width_problem(bpy.context)
+
+
 def _partial_cube(isolate):
     cases._settings().envelope_debug_alpha = 0.025
     obj, rails, all_edges, _ = _fixture(2)
@@ -108,6 +175,7 @@ def _face_press(obj, edges, before, domains):
     assert {e.index for e in bmesh.from_edit_mesh(obj.data).edges if e.seam} == seams
     record = cases._controller().width_build
     assert record.selected == edges, (obj.name, record.selected ^ edges)
+    assert record.analysis_bundle.face.build.plan.strip_sides_only == enabled
     assert cases._decal_settings().strip_sides_only == enabled
     assert cases._mesh_state(obj) == before and tuple(bpy.context.tool_settings.mesh_select_mode) == (False, False, True)
     assert not width_problem(bpy.context), width_problem(bpy.context)
@@ -249,7 +317,9 @@ def _run(segments):
         _check_bands(obj, target, segments)
         pressed = mesh_content_digest(target.data)
         options.strip_sides_only = True
-        assert not width_problem(bpy.context), width_problem(bpy.context)
+        assert "Strip Sides Only" in width_problem(bpy.context)
+        # A fully beveled cube has junction contacts at every strip end.
+        # Rebuilding with just the rails still gives the same six bands.
         assert _face_press(obj, edges, before, domains) == target and mesh_content_digest(target.data) == pressed
         _confirm(target)
         _check_bands(obj, target, segments)
@@ -280,6 +350,7 @@ def _main():
     cases._clean()
     _square_strip()
     _marked_triangle()
+    _open_strip_with_supports()
     print("BEVEL_STRIP_BOUNDARIES_BLENDER_OK", flush=True)
 
 

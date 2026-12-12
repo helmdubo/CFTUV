@@ -111,7 +111,11 @@ class BevelFacesPlanV1:
 
     @property
     def native_side(self) -> str:
-        return self.side + "_STRIP" if self.strip_sides_only else self.side
+        # Strip Borders already accepts a subset of the virtual cuts as
+        # active rails. Its native mode grows on both sides of each rail.
+        if self.strip_sides_only and self.side != STRIP_BOUNDARIES:
+            return self.side + "_STRIP"
+        return self.side
 
 
 def _sub(a, b):
@@ -468,7 +472,9 @@ def plan_summary(plan: BevelFacesPlanV1) -> str:
     if plan.side == STRIP_BOUNDARIES:
         head = f"Strip Borders: {len(plan.outward_sources)} edges"
     if plan.strip_sides_only:
-        head += f", strip sides only ({len(plan.outward_sources)} edges)"
+        head += ", strip sides only"
+        if plan.side != STRIP_BOUNDARIES:
+            head += f" ({len(plan.outward_sources)} edges)"
     if plan.split is None:
         return head
     split = plan.split

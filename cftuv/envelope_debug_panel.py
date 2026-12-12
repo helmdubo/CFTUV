@@ -38,8 +38,7 @@ def draw_decal_mesh_rows(layout) -> None:
             row.prop_enum(mesh_settings, "face_side", STRIP_BOUNDARIES)
             if mesh_settings.face_side not in (BOTH, STRIP_BOUNDARIES):
                 layout.label(text=f"Legacy mode — {mesh_settings.face_side.title()}", icon="INFO")
-            if mesh_settings.face_side != STRIP_BOUNDARIES:
-                layout.prop(mesh_settings, "strip_sides_only")
+            layout.prop(mesh_settings, "strip_sides_only")
             row = layout.row(align=True)
         row.operator("hotspotuv.select_bevel_faces", text="Select Bevel", icon="FACESEL")  # BEVEL_SELECT_FACES_V1: в любом режиме выделения
         row.operator("hotspotuv.select_bevel_faces", text="Grow Bevel", icon="SELECT_EXTEND").grow = True  # BEVEL_SELECT_GROW_EXPLICIT_V1
