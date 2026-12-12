@@ -104,7 +104,7 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    fn opposite(&self, side: usize) -> Option<usize> {
+    pub(crate) fn opposite(&self, side: usize) -> Option<usize> {
         match self.edge_sides[self.loop_edges[side]].as_slice() {
             &[a, b] => Some(if side == a { b } else { a }),
             _ => None,

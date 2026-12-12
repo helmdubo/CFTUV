@@ -61,7 +61,7 @@ fn analyze_with_sections(
     original_vertices: usize,
     name: &str,
     scope: Option<&[i32]>,
-    rails: Option<&[i64]>,
+    rails: Option<strip_surface::StripRails<'_>>,
     classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
 ) -> Result<AnalysisBundle, InvalidSource> {
     let source_revision = source.source_revision(name, scope)?;
@@ -84,14 +84,20 @@ fn analyze_with_sections(
         nodes.push(node);
         boundaries.push(loops);
     }
-    classify::resolve(&mesh, &geometry, &mut nodes, rails, classifier)?;
+    classify::resolve(
+        &mesh,
+        &geometry,
+        &mut nodes,
+        rails.map(|r| r.active),
+        classifier,
+    )?;
     for (node, loops) in nodes.iter_mut().zip(boundaries) {
         let basis = geometry::Basis {
             u: node.basis_u,
             v: node.basis_v,
         };
         for (sides, boundary) in loops.iter().zip(&mut node.boundary_loops) {
-            chains::build(&mesh, &geometry, sides, boundary, basis);
+            chains::build(&mesh, &geometry, sides, boundary, basis, rails);
             corners::derive(&mesh, &geometry, sides, boundary, basis);
         }
     }

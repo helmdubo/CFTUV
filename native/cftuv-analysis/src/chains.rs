@@ -113,6 +113,7 @@ fn raw_chains(
     sides: &[usize],
     kind: LoopKind,
     basis: Basis,
+    rails: Option<crate::strip_surface::StripRails<'_>>,
 ) -> Vec<BoundaryChain> {
     let n = sides.len();
     let neighbors: Vec<_> = sides.iter().map(|&s| mesh.neighbor(s)).collect();
@@ -121,6 +122,19 @@ fn raw_chains(
         .collect();
     if splits.is_empty() && kind == LoopKind::Outer {
         splits = geometric_splits(mesh, geom, sides, basis);
+    }
+    if let Some(rails) = rails {
+        let original = splits.len();
+        splits.extend((0..n).filter(|&i| {
+            let prev = (i + n - 1) % n;
+            matches!(neighbors[i], Neighbor::Patch(_))
+                && neighbors[i] == neighbors[prev]
+                && rails.panel_corner(mesh, sides[prev], sides[i])
+        }));
+        if splits.len() != original {
+            splits.sort_unstable();
+            splits.dedup();
+        }
     }
     let single = splits.is_empty();
     if single {
@@ -233,8 +247,9 @@ pub(crate) fn build(
     sides: &[usize],
     boundary: &mut BoundaryLoop,
     basis: Basis,
+    rails: Option<crate::strip_surface::StripRails<'_>>,
 ) {
-    let mut chains = raw_chains(mesh, geom, sides, boundary.kind, basis);
+    let mut chains = raw_chains(mesh, geom, sides, boundary.kind, basis, rails);
     roles::resolve_contacts(&mut chains, mesh.points, basis);
     chains = merge(chains);
     roles::demote_isolated(&mut chains);

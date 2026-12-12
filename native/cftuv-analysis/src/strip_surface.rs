@@ -11,8 +11,38 @@ pub type Section = (usize, usize, usize);
 pub struct StripSurface<'a> {
     base: SourceBuffers<'a>,
     flags: Vec<u8>,
+    opened: BTreeSet<usize>,
     extra: Option<Subdivision>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct StripRails<'a> {
+    pub active: &'a [i64],
+    opened: &'a BTreeSet<usize>,
+}
+
+impl StripRails<'_> {
+    // Opening the contacts joins strips on the junction side only. On the
+    // supporting panel, the two rails still belong to different strips.
+    pub fn panel_corner(self, mesh: &crate::mesh::Mesh<'_>, before: usize, after: usize) -> bool {
+        if self.opened.is_empty()
+            || [before, after].iter().any(|&s| {
+                self.active
+                    .binary_search(&(mesh.loop_edges[s] as i64))
+                    .is_err()
+            })
+        {
+            return false;
+        }
+        let (Some(a), Some(b)) = (mesh.opposite(before), mesh.opposite(after)) else {
+            return false;
+        };
+        let left = mesh.loop_edges[mesh.prev(a)];
+        let right = mesh.loop_edges[mesh.next(b)];
+        left != right && self.opened.contains(&left) && self.opened.contains(&right)
+    }
+}
+
 #[derive(Default)]
 struct Subdivision {
     xyz: Vec<f32>,
@@ -52,7 +82,20 @@ impl<'a> StripSurface<'a> {
         } else {
             Some(Subdivision::split(base, sections, &mut flags)?)
         };
-        Ok(Self { base, flags, extra })
+        let mut contacts: BTreeSet<_> = opened.iter().copied().collect();
+        if let Some(mesh) = &extra {
+            for (i, original) in mesh.halves.iter().enumerate() {
+                if contacts.contains(original) {
+                    contacts.insert(base.edge_seams.len() + i);
+                }
+            }
+        }
+        Ok(Self {
+            base,
+            flags,
+            extra,
+            opened: contacts,
+        })
     }
 
     pub fn source(&self) -> SourceBuffers<'_> {
@@ -88,7 +131,10 @@ impl<'a> StripSurface<'a> {
             self.base.positions.len() / 3,
             name,
             None,
-            Some(active),
+            Some(StripRails {
+                active,
+                opened: &self.opened,
+            }),
             classifier,
         )
     }
