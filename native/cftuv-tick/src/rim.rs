@@ -43,6 +43,8 @@ pub struct Proposal {
     region: String,
     ring_uv: Vec<[f64; 2]>,
     quad_uv: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fan_transition: bool,
 }
 
 fn validate(m: &Mesh, limit: [f64; 2]) -> Result<(), String> {

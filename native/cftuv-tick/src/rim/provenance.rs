@@ -1,5 +1,5 @@
 use super::Proposal;
-use crate::frames::STATION_MODEL_STRIP;
+use crate::frames::{STATION_MODEL_FAN, STATION_MODEL_STRIP};
 use serde::{de::IgnoredAny, Deserialize};
 use std::collections::{HashMap, HashSet};
 // CFCB v1 encodes structs as positional rows.
@@ -97,6 +97,14 @@ fn candidates(domain: i64, batch: &Batch) -> Result<Vec<Proposal>, String> {
     if stations.len() != batch.stations.len() {
         return Err("RIM_STATION_AMBIGUOUS".into());
     }
+    // A fan and the adjacent strip carry different station records at the same
+    // vertex. Check the complete edited footprint, including the far end of q.
+    let fan_keys: HashSet<_> = batch
+        .stations
+        .iter()
+        .filter(|s| s.model == STATION_MODEL_FAN)
+        .map(|s| &s.key)
+        .collect();
     Ok(batch
         .faces
         .iter()
@@ -194,6 +202,7 @@ fn candidates(domain: i64, batch: &Batch) -> Result<Vec<Proposal>, String> {
                 region: region.to_owned(),
                 ring_uv: t.uv.clone(),
                 quad_uv: q.uv.clone(),
+                fan_transition: keys.iter().chain(&q.keys).any(|k| fan_keys.contains(k)),
             })
         })
         .collect())
@@ -316,6 +325,31 @@ mod tests {
             domains: vec![5; 3],
             owners: vec![7; 3],
         }
+    }
+
+    #[test]
+    fn fan_at_far_corner_of_quad_protects_the_transition() {
+        let mut batch = strip();
+        batch.stations.push(
+            serde_json::from_value(json!([
+                "fan",
+                "node:y",
+                "region:4",
+                "claim:8",
+                "2E0",
+                "1E0",
+                STATION_MODEL_FAN,
+                ["corner"]
+            ]))
+            .unwrap(),
+        );
+        let m = mesh();
+        let report =
+            crate::rim::inspect(&m, &[], candidates(5, &batch).unwrap(), 1., [0.2, 0.1]).unwrap();
+        let result = crate::rim::compact(m, report, Default::default()).unwrap();
+        assert_eq!(result.removed, 0);
+        assert_eq!(result.kept["RIM_FAN_TRANSITION"], 1);
+        assert_eq!(result.mesh.uv, mesh().uv);
     }
 
     #[test]

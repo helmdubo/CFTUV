@@ -124,6 +124,9 @@ impl Topology {
             global_node: b,
             global_clip: c,
         });
+        if p.fan_transition {
+            return Err("RIM_FAN_TRANSITION");
+        }
         if [t, q, h]
             .iter()
             .any(|&f| m.owners[f].try_into().ok() != Some(p.owner))

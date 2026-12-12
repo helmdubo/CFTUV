@@ -55,6 +55,10 @@ fn main() {
 
 fn materialize(path: &str, alpha: &str, density: &str) -> Vec<(i64, rim::CommitData)> {
     let src: Source = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    audit_source(src, alpha, density)
+}
+
+fn audit_source(src: Source, alpha: &str, density: &str) -> Vec<(i64, rim::CommitData)> {
     let mut flags = vec![0; src.e.len()];
     for &i in &src.seam {
         flags[i as usize] = 1;
@@ -283,3 +287,7 @@ mod tests {
         reject("CHORD_CONFLICT", |m| m["v"][4] = m["v"][2].clone());
     }
 }
+
+#[cfg(test)]
+#[path = "rim_wedges/fan.rs"]
+mod fan;
