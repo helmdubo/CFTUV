@@ -1555,7 +1555,7 @@ def request_drag_tick(context, controller, width: float) -> bool:
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     if controller is None or settings is None or mesh_settings is None or controller.width_build is None:
         return False
-    # LIVE_DRAG_STREAM_V1: «Live exact mesh while dragging» - потоковый заказ (без паузы, полёт не отменяется, последнее побеждает); иначе прежний заказ «Exact ticks while dragging».
+    # LIVE_DRAG_STREAM_V1: «Live exact mesh while dragging» - потоковый заказ (промежуточные ширины могут объединяться); иначе прежний заказ «Exact ticks while dragging».
     live_mesh = bool(getattr(mesh_settings, "drag_live_mesh", False))
     # Дешёвое - первым: событие мыши приходит десятки раз в секунду, а вопрос «есть ли у активного объекта своя декаль» обходит объекты сцены.
     if not (live_mesh or getattr(mesh_settings, "drag_exact_ticks", False)) or not controller.width_drag_active:
@@ -1575,6 +1575,10 @@ def request_drag_tick(context, controller, width: float) -> bool:
         if log is None:  # настройку включили посреди перетаскивания: журнал с этого шага
             log = controller.width_live_drag = LiveDragLogV1()
             seed_verified(log, controller.width_displayed, controller.width_incremental)
+        if log.coherent:
+            from .envelope_width_playback import coalesce_motion
+
+            coalesce_motion(controller, log, request)
         note_step(log, request, target)
     return True
 
@@ -1683,6 +1687,28 @@ def status_lines(controller) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _draw_drag_options(layout, options, controller):
+    live = bool(getattr(options, "drag_live_mesh", False))
+    coherent = live and getattr(options, "drag_coherent", True)
+    row = layout.row()
+    row.enabled = not live
+    row.prop(options, "drag_exact_ticks")
+    layout.prop(options, "drag_live_mesh")
+    if coherent:
+        layout.label(text="Settle on pause is included in Coherent drag", icon="CHECKMARK")
+    elif live:
+        layout.prop(options, "drag_settle_on_pause")
+    if hasattr(options, "drag_gpu_affine"):
+        row = layout.row()
+        resident = hasattr(getattr(controller, "width_displayed", None), "seed")
+        row.enabled = not resident
+        row.prop(options, "drag_gpu_affine", text="GPU affine drag (inactive in Rust)" if resident else "GPU affine drag")
+    if hasattr(options, "drag_coherent"):
+        row = layout.row()
+        row.enabled = live
+        row.prop(options, "drag_coherent")
+
+
 def draw_decal_width_rows(layout) -> None:
     """Строки ширины в продуктовой секции: поле «Decal width», инструмент и статус.
 
@@ -1710,19 +1736,12 @@ def draw_decal_width_rows(layout) -> None:
                 break
     layout.operator(operator, text=label, icon="ARROW_LEFTRIGHT")
     mesh_settings = getattr(getattr(context, "scene", None), "hotspotuv_decal_mesh", None)
+    controller = _controller_of(context)
     if mesh_settings is not None:
-        layout.prop(mesh_settings, "drag_exact_ticks")
-        layout.prop(mesh_settings, "drag_live_mesh")
-        if getattr(mesh_settings, "drag_live_mesh", False):
-            layout.prop(mesh_settings, "drag_settle_on_pause")  # LIVE_DRAG_SETTLE_ON_PAUSE_V1: только при живом точном меше
-        if hasattr(mesh_settings, "drag_gpu_affine"):
-            layout.prop(mesh_settings, "drag_gpu_affine")  # GPU_AFFINE_DRAG_V1
-        if hasattr(mesh_settings, "drag_coherent"):
-            layout.prop(mesh_settings, "drag_coherent")  # LIVE_DRAG_COHERENT_V1
+        _draw_drag_options(layout, mesh_settings, controller)
     if problem:
         layout.label(text=problem, icon="INFO")
         return
-    controller = None if manager is None else getattr(manager, "_cftuv_envelope_debug_session", None)
     for line in status_lines(controller):
         layout.label(text=line)
 

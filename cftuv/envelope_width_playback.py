@@ -118,8 +118,13 @@ class NativeJob:
 
 
 class FrameJob(NativeJob):
+    drag = None
+
     def decode(self, answer):
-        return _result(self.base, self.seed, answer)
+        value = _result(self.base, self.seed, answer)
+        if self.drag is not None:
+            self.drag.exact_seconds = time.perf_counter() - self.started_at
+        return value
 
 
 def seed_of(base):
@@ -132,6 +137,7 @@ class Drag:
         self.offered = None
         self.serial = base.info["event"] if isinstance(base, Display) else 0
         self.moved = self.started = self.published = 0
+        self.exact_seconds = None
 
     def discard(self):
         if self.offered is not None:
@@ -160,6 +166,7 @@ class Drag:
         _, job = self.offered
         self.offered = None
         job.context = context
+        job.drag = self
         return job
 
 
@@ -212,12 +219,28 @@ def _origin(controller, base):
                                                         controller.width_trust, controller.width_incremental)
 
 
+def coalesce_motion(controller, log, request):
+    """Only coherent resident frames can skip work on widths that cannot be published yet."""
+    from .envelope_width_stream import PREEMPT_REST_SECONDS, SETTLE_PAUSE_SECONDS
+
+    if not log.coherent or not hasattr(getattr(controller.width_build, "analysis_bundle", None), "contours"):
+        return
+    if log.last_step_at is None or request.requested_at - log.last_step_at >= SETTLE_PAUSE_SECONDS:
+        return
+    drag = current(controller)
+    if drag is None or not isinstance(drag.base, Display) or drag.exact_seconds is None:
+        return
+    # Leave room for a complete refresh and another UI turn before the existing settle deadline.
+    if drag.exact_seconds + 2 * PREEMPT_REST_SECONDS <= SETTLE_PAUSE_SECONDS:
+        controller.width_live.defer_pending_stream(request, PREEMPT_REST_SECONDS)
+
+
 def motion_buffers(controller, drag, width):
     scheduler = controller.width_live
     request = None
     if controller.width_drag_active and scheduler is not None and not scheduler.in_flight:
-        latest = scheduler.latest_request
-        if latest is not None and latest.stream and latest.alpha == width:
+        latest = scheduler.due_stream()
+        if latest is not None and latest.alpha == width:
             request = latest
     xyz, uv, summary, lines = drag.advance(width, request, True)
     _origin(controller, drag.base)

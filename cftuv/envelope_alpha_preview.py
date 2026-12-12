@@ -33,7 +33,7 @@
 
 ПОТОК ЗАКАЗОВ (LIVE_DRAG_STREAM_V1, `request(stream=True)`; только когда его заказывают: без потоковых заказов всё выше прежнее побитово).
 Перетаскивание с живым точным мешем заказывает каждое событие мыши потоковым заказом:
-- без паузы: срок — сейчас; опрос полёта чаще (`STREAM_POLL_SECONDS`);
+- срок — сейчас, если Coherent не отложил старт (`defer_pending_stream`), опрос чаще (`STREAM_POLL_SECONDS`);
 - полёт НЕ отменяется новым значением: он доходит до конца, а следующим стартует ПОСЛЕДНЕЕ значение (последнее побеждает);
   промежуточные, замещённые до старта, не считаются вовсе (`coalesced`);
 - результат полёта, после которого приходили только потоковые заказы, ПРИМЕНЯЕТСЯ, хотя значение уже не последнее: это точный ответ
@@ -514,6 +514,18 @@ class AlphaPreviewScheduler:
         self._arm(MIN_DELAY_SECONDS)
         return request
 
+    def defer_pending_stream(self, request, seconds: float) -> None:
+        """Keep only the newest stream order eligible at the supplied offset from the event."""
+        if self._pending is request and request.stream:
+            self._deadline = request.requested_at + seconds
+
+    def due_stream(self) -> PreviewRequestV1 | None:
+        """A motion frame may submit the same job the timer would start."""
+        request = self.latest_request
+        if request is not None and request is self._pending and request.stream and self._clock() >= self._deadline:
+            return request
+        return None
+
     def note_unavailable(self, reason: str) -> None:
         """Именованное «счёта не будет» (нет тёплой сессии и т. п.): строка и счётчик."""
 
@@ -795,7 +807,8 @@ class AlphaPreviewScheduler:
         if self._pending is not None:
             if self._hold is not None and self._clock() >= self._deadline:
                 return self._poll  # срок назрел, но старт придержан: опрос, а не вращение вхолостую
-            return max(MIN_DELAY_SECONDS, min(self._poll, self._deadline - self._clock()))
+            poll = min(self._poll, STREAM_POLL_SECONDS) if self._pending.stream else self._poll
+            return max(MIN_DELAY_SECONDS, min(poll, self._deadline - self._clock()))
         if self._settling is not None:
             return min(self._poll, STREAM_POLL_SECONDS)  # LIVE_DRAG_SETTLE_ON_PAUSE_V1: ждём остановки руки
         if self._preparation is not None and not self._preparation.ready:

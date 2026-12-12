@@ -148,47 +148,39 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         name="Exact ticks while dragging",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, order an exact refresh at the pointer width whenever the hand pauses (WIDTH_REFRESH_INCREMENTAL_V1): "
-            "only the domains the affine certificate does not serve are recomputed, the rest move by the certificate and are verified by a full refresh (WIDTH_REFRESH_LEAN_V1) every few ticks; "
-            "no checks or reports of a commit. Confirming still recomputes and writes the committed result, cancelling restores the mesh bit for bit. Off by default: the worker pool is busy while it runs"
+            "Refresh the exact preview when movement pauses. Live exact mesh takes priority when enabled."
         ),
     )
     drag_live_mesh: BoolProperty(
         name="Live exact mesh while dragging",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, stream exact refreshes (LIVE_DRAG_STREAM_V1): every mouse step orders one, a running refresh is never cancelled, "
-            "the latest width wins and superseded widths are dropped; the mesh shows the exact result of the nearest width and the model moves it to the pointer. "
-            "The structure is verified in the background, a batch of domains inside each tick and more ticks while the hand rests (DRAG_VERIFY_BACKGROUND_V1); the hand never waits for a full verification. "
-            "Confirming still recomputes and writes the committed result, cancelling restores the mesh bit for bit. "
-            "Off by default: field test"
+            "Move the preview with the pointer and refresh the exact mesh in the background. Intermediate widths may be "
+            "skipped. Confirm applies a verified result. Esc restores the original mesh."
         ),
     )
     drag_settle_on_pause: BoolProperty(
         name="Settle topology on pause",
         default=True,
         description=(
-            "With the live exact mesh (LIVE_DRAG_SETTLE_ON_PAUSE_V1): while the hand moves, only model frames move the mesh (its structure stays the one of the last exact refresh); "
-            "exact refreshes still compute in the background, and the newest one is swapped in only when the hand rests (LIVE_DRAG_SETTLE_PENDING until then) or on release"
+            "Keep topology stable during movement. Apply the latest exact mesh when the pointer rests. Coherent drag "
+            "always includes this behavior."
         ),
     )
     drag_gpu_affine: BoolProperty(
         name="GPU affine drag",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, Blender's Geometry Nodes move the decal by the model (GPU_AFFINE_DRAG_V1): every mouse step sets one number on a temporary "
-            "hidden modifier instead of rewriting the mesh from Python. The modifier and its attributes exist only during the drag: confirming and cancelling remove them first, "
-            "and saving, loading or an undo step remove any leftover. Confirming still recomputes and writes the committed result. Off by default: field test"
+            "Move the preview with a temporary Geometry Nodes modifier. Inactive when the resident Rust session supplies "
+            "the frame."
         ),
     )
     drag_coherent: BoolProperty(
         name="Coherent drag",
         default=True,
         description=(
-            "While Adjust Decal Width is dragged, every domain follows the hand (LIVE_DRAG_COHERENT_V1): a domain past the window of its affine certificate is extrapolated, "
-            "a domain without one moves by the difference of its last two exact samples; the frame is approximate near collisions, like the preview lines. "
-            "With the live exact mesh, no exact result lands while the hand moves, and when it rests ONE whole exact frame of the rest width replaces the mesh at once. "
-            "Confirming still recomputes and writes the committed result. On by default; acts only with the live exact mesh"
+            "With Live exact mesh, move all domains together. The preview may approximate collisions. After a 120 ms "
+            "pause the whole frame is replaced once the exact mesh is ready."
         ),
     )
     face_side: EnumProperty(

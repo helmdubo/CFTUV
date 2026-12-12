@@ -16,6 +16,47 @@ from test_resident_history_blender import cftuv, fixture
 from cftuv import envelope_width_mesh_preview as preview
 
 
+def _coherent_release(confirm, return_to_first):
+    """Confirm or cancel with a native job running and a newer width still inside the motion window."""
+    controller = history._press()
+    initial = fixture._digest()
+    options = fixture._decal_settings()
+    options.drag_live_mesh = options.drag_gpu_affine = options.drag_coherent = True
+    options.drag_exact_ticks = False
+    ctx = bpy.context
+    runtime = history.begin_adjust(ctx, (0., 0.), history.ViewScaleV1((0., 0.), .001))
+    assert not isinstance(runtime, str), runtime
+    drag = history.playback.current(controller)
+    assert drag.coherent and not controller.width_gpu_drag
+    scheduler = history.live.scheduler_of(controller)
+
+    def step(kind, x=0):
+        history.apply_step(ctx, runtime, runtime.session.handle(history.WidthEventV1(kind, x)))
+        history.live.flush_event_frame(controller)
+
+    with patch.object(scheduler, "_clock", return_value=1.):
+        step(history.KIND_MOVE, 60)
+        scheduler.step()
+        assert scheduler.in_flight
+        drag.exact_seconds = .01
+        step(history.KIND_MOVE, 75)
+        if return_to_first:
+            step(history.KIND_MOVE, 60)
+        target = scheduler.latest_request.alpha
+        assert scheduler.latest_request.stream and scheduler.due_stream() is None
+        assert drag.started == 1 and drag.moved >= 2
+        step(history.KIND_CONFIRM if confirm else history.KIND_CANCEL)
+        assert history.finish_adjust(ctx, runtime, confirmed=confirm) == ("FINISHED" if confirm else "CANCELLED")
+    fixture._pump()
+    assert controller.width_displayed is controller.width_engine.committed
+    if confirm:
+        assert fixture._width_property(fixture.DECAL) == target == controller.width_displayed.alpha
+        assert fixture._digest() != initial
+    else:
+        assert fixture._digest() == initial
+    print("COHERENT RELEASE OK", confirm, return_to_first)
+
+
 def _pending():
     controller = history._press()
     initial = fixture._digest()
@@ -140,5 +181,8 @@ if __name__ == "__main__":
         for kind in ("owner", "generation", "layout", "decal", "source"):
             _stale_target(kind)
         _other_events()
+        for confirm in (True, False):
+            for return_to_first in (True, False):
+                _coherent_release(confirm, return_to_first)
     finally:
         cftuv.unregister()
