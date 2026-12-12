@@ -1,5 +1,7 @@
-//! Candidate spokes only. COMMIT provenance remains attached to the original triangles.
-//! A consumer must still prove identical oriented tessellation and UVs after grouping.
+//! Optional mesh and error budgets select a bounded, non-equivalent rim simplification.
+//! Neither mode modifies the original COMMIT or the Blender mesh.
+#[path = "rim_wedges/reduction.rs"]
+mod reduction;
 use cftuv_tick::{
     admit::PRODUCT_LIFT_LAW,
     domain::{CertificateOrder, SILHOUETTE_TOPOLOGY, UV_DIRECT_STRIP},
@@ -199,10 +201,14 @@ fn candidates(domain: i64, batch: &Batch) -> Vec<Value> {
 }
 
 fn main() {
-    let [_, path, alpha, density, output]: [String; 5] = std::env::args()
-        .collect::<Vec<_>>()
-        .try_into()
-        .expect("rim_wedges <wall-src.json> <alpha> <density> <output.json>");
+    let args: Vec<_> = std::env::args().collect();
+    assert!(
+        matches!(args.len(), 5 | 8),
+        "rim_wedges <wall-src.json> <alpha> <density> <output.json> [<mesh.json> <max_rim_fraction> <max_uv_fraction>]"
+    );
+    let [_, path, alpha, density, output, extra @ ..] = args.as_slice() else {
+        unreachable!()
+    };
     let src: Source = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let mut flags = vec![0; src.e.len()];
     for &i in &src.seam {
@@ -235,7 +241,7 @@ fn main() {
     let request = Request {
         revision: facts.revision,
         request_id: Some(facts.request_id),
-        alpha,
+        alpha: alpha.clone(),
         density: Some(density.parse().unwrap()),
         reach: Some([1, 2]),
         stretch: Some([21, 50]),
@@ -261,7 +267,17 @@ fn main() {
         let batch = decode(&records.into_bytes().unwrap());
         proposals.extend(candidates(patch.id, &batch));
     }
-    fs::write(output, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let result = if let [mesh, rim, uv] = extra {
+        reduction::select(
+            &fs::read(mesh).unwrap(),
+            proposals,
+            alpha.parse().unwrap(),
+            [rim.parse().unwrap(), uv.parse().unwrap()],
+        )
+    } else {
+        Value::Array(proposals)
+    };
+    fs::write(output, serde_json::to_vec(&result).unwrap()).unwrap();
 }
 
 #[cfg(test)]
