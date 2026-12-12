@@ -321,7 +321,9 @@ impl Frame {
             .filter(|(_, s)| (s.main.is_some() || s.requires_export()) && !served.contains(&s.patch))
             .collect::<Vec<_>>();
         let evaluated: Vec<_> = self.pool().install(|| {
+            // Neighbouring patches can all be expensive. Keep each tick stealable without changing collection order.
             work.par_iter()
+                .with_max_len(1)
                 .map(|&(i, slot)| {
                     current()?;
                     slot.tick(&text, &policy).map(|answer| (i, (slot.patch, slot.id.clone(), Arc::new(answer))))

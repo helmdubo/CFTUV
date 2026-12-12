@@ -69,6 +69,8 @@ fn replay(threads: usize) -> History {
     stop.store(true, Ordering::Release);
     assert!(committed.refresh(11, 1.1, Refresh::default(), &stop).is_err());
     assert_eq!(held, committed.model.base.frame_buffers());
+    let outcomes = committed.outcomes.iter().map(|o| (o.outcome.clone(), o.diagnostics.clone())).collect();
+    history.push((held, committed.layout_digest.clone(), outcomes));
     assert_eq!(original.model.base.frame_buffers(), first);
     let stats = committed.session().stats();
     assert_eq!(stats["decode_calls"], 2);

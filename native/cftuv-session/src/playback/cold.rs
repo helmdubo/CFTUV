@@ -139,6 +139,8 @@ impl ColdRequest {
         let evaluated = pool.install(|| {
             self.patches
                 .into_par_iter()
+                // Leave even the last cluster of expensive patches available to idle workers.
+                .with_max_len(1)
                 .map(|patch| {
                     check()?;
                     let key = snapshot::domain_id(&request.revision, patch.id);
