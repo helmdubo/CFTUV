@@ -415,7 +415,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         mesh_settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
         source_object_key = _runtime_key(source_obj)
         source_data_key = _runtime_key(source_obj.data)
-        from .envelope_resident import direct, from_mesh
+        from .envelope_resident import direct
 
         source_bm.faces.ensure_lookup_table()
         use_mesh = direct(kernel_backend)
@@ -442,16 +442,9 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         try:
             press = lambda item, revision, make: self._press_run(context, controller, (source_object_key, source_data_key), kernel_backend, selected, item, revision, make)  # noqa: E731
             if use_mesh:
-                def analyse(item):
-                    options = {"rim_cleanup": rim} if rim != "OFF" else {}
-                    bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options)
-                    return bundle, selected if item is None else bundle.face.sources, run
-
-                bundle, selected, run = analyse(face_build)
-                if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side != INWARD:
-                    from .envelope_resident_faces import retry_strip_sides
-
-                    face_build, bundle, selected, run = retry_strip_sides(face_build, source_obj, bundle, selected, run, analyse)
+                face_build, bundle, selected, run, analyse = _resident_press(
+                    controller, source_obj, selected, settings, mesh_settings, face_build, rim
+                )
                 mesh_revision = bundle.source_revision if face_build is None else face_build.mesh_revision
             else:
                 bundle, selected, run = press(face_build, source_revision, build)
@@ -553,6 +546,23 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             prepare_playback=True,
         )
         return bundle, selected, run
+
+
+def _resident_press(controller, source_obj, selected, settings, mesh_settings, face_build, rim):
+    from .envelope_resident import from_mesh
+
+    options = {"rim_cleanup": rim} if rim != "OFF" else {}
+
+    def analyse(item):
+        bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options)
+        return bundle, selected if item is None else bundle.face.sources, run
+
+    bundle, sources, run = analyse(face_build)
+    if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side != INWARD:
+        from .envelope_resident_faces import retry_strip_sides
+
+        face_build, bundle, sources, run = retry_strip_sides(face_build, source_obj, bundle, sources, run, analyse)
+    return face_build, bundle, sources, run, analyse
 
 
 def _remember_written(controller, settings, source_obj, source_object_key, source_data_key, bundle,

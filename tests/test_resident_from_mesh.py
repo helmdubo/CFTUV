@@ -125,20 +125,28 @@ def test_a_cancelled_source_request_cannot_publish_or_release_an_existing_scene(
 
 
 def test_scope_revision_is_checked_before_exposing_an_inward_session(button):
-    from cftuv.bevel_faces import INWARD, scope_digest
+    from cftuv.bevel_faces import INWARD, BevelFacesPlanV1, scope_digest
+    from cftuv.bevel_faces_blender import FaceBuildV1
 
     _, make = button
     bundle, _ = make()
-    plan = NS(side=INWARD, scope=(0,), cut_edges=(), outward_sources=())
-    build = NS(plan=plan, revision=bundle.source_revision)
+    plan = BevelFacesPlanV1(INWARD, frozenset({0}), (0,))
+    build = FaceBuildV1(plan, bundle.source_revision, bundle.source_revision)
     with pytest.raises(PreviewUnavailable, match="BEVEL_SOURCE_REVISION_CHANGED"):
         make(face_build=build)
-    build.revision = replace(bundle.source_revision, digest=scope_digest(bundle.source_revision.digest, plan))
+    build = replace(build, revision=replace(bundle.source_revision, digest=scope_digest(bundle.source_revision.digest, plan)))
     scoped, run = make(face_build=build)
     assert scoped.face.sources == frozenset(range(4))
     assert run.resident.seed.engine.revision != bundle.source_revision.digest
     assert scoped.patch_graph.face_to_patch == {0: 0}
     assert tuple(t.source_face_id for t in scoped.patch_surface.triangles) == (0, 0)
+    for ids in (frozenset({0, 2}), frozenset({1, 3})):
+        strict = replace(plan, strip_sides_only=True, outward_sources=ids)
+        revision = replace(bundle.source_revision, digest=scope_digest(bundle.source_revision.digest, strict))
+        assert revision not in (scoped.source_revision, build.revision)
+        build = replace(build, plan=strict, revision=revision)
+        result, _ = make(face_build=build)
+        assert result.face.sources == ids
 
 
 def test_resident_width_dispatch_precedes_all_reference_work_and_has_no_transport():
