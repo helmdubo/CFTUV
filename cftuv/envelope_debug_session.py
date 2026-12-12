@@ -361,17 +361,46 @@ class EnvelopeDebugSessionController:
     def _preview_schedulers(self) -> tuple:
         return tuple(item for item in (self.alpha_preview, self.width_live) if item is not None)
 
-    def quiesce_preview(self, reason: str) -> None:
+    def _restore_cancelled_commit(self, request) -> None:
+        """A policy change or another Build retired the COMMIT before its timer could settle."""
+
+        engine = self.width_engine
+        if request is None or self.width_drag_active or getattr(engine, "committed", None) is None:
+            return
+        from .envelope_production_result import REFRESH_COMMIT
+        from .envelope_width_live import _checked_objects
+        from .envelope_width_mesh_preview import restore_committed
+
+        target = request.payload
+        if getattr(target, "destination", None) is None or target.grade != REFRESH_COMMIT:
+            return
+        if engine.released or engine.native.generation != self.width_engine_generation:
+            return
+        owner = self.width_mesh_owner
+        if owner is None or owner.sample is not self.width_displayed or owner.generation != self.width_layout_generation:
+            return
+        try:
+            # Validate the identities bound at confirmation, using its original policy.
+            _checked_objects(self, target)
+        except (ReferenceError, RuntimeError, ValueError):
+            return
+        restore_committed(self)
+
+    def quiesce_preview(self, reason: str, *, restore: bool = True) -> None:
         """Останавливает фоновые счёты (превью alpha и живая ширина) и ждёт конца их потоков (перед кнопкой)."""
 
+        request = getattr(self.width_live, "latest_request", None) if restore else None
         for scheduler in self._preview_schedulers():
             scheduler.quiesce(reason)
+        self._restore_cancelled_commit(request)
 
-    def supersede_preview(self, reason: str) -> None:
+    def supersede_preview(self, reason: str, *, restore: bool = False) -> None:
         """Снимает заказы превью и просит потоки остановиться, не дожидаясь (калбэки свойств)."""
 
+        request = getattr(self.width_live, "latest_request", None) if restore else None
         for scheduler in self._preview_schedulers():
             scheduler.supersede(reason)
+        self._restore_cancelled_commit(request)
 
     @property
     def build_counts(self) -> dict[str, int]:
@@ -587,7 +616,7 @@ class EnvelopeDebugSessionController:
         переживает, как хранилище по содержимому; полный сброс забывает и её (ядро могло и не загружаться - тогда ей нечего).
         """
 
-        self.quiesce_preview("session cleared")
+        self.quiesce_preview("session cleared", restore=False)
         self._drop_revision_scoped()
         self._content_store.clear()
         if self._preparation_blobs is not None:
@@ -639,7 +668,7 @@ class EnvelopeDebugSessionController:
     def _invalidate_revision_scoped(self) -> None:
         """Смена ревизии источника: кэши ревизии сброшены, хранилище по содержимому и его пиклы живут."""
 
-        self.quiesce_preview("session cleared")  # поток превью читает подготовки сессии: стоп и ожидание, как и при полном сбросе
+        self.quiesce_preview("session cleared", restore=False)  # поток превью читает подготовки сессии: стоп и ожидание, как и при полном сбросе
         self._drop_revision_scoped()
         if self._preparation_blobs is not None:
             self._preparation_blobs.retain(self._content_store.holds)
@@ -1365,7 +1394,7 @@ class EnvelopeDebugSessionController:
     def invalidate_queue_session(self) -> None:
         """Сбрасывает только warm redraw, сохраняя правильно ключённые кэши."""
 
-        self.supersede_preview("warm session dropped")
+        self.supersede_preview("warm session dropped", restore=True)
         self._queue_session = None
 
     def evaluate_staged(
@@ -1642,7 +1671,7 @@ class _WindowManagerSessionAttribute:
         from .envelope_engine_session import release_engine
 
         for controller in self._controllers.values():
-            controller.quiesce_preview("file loaded")
+            controller.quiesce_preview("file loaded", restore=False)
             release_engine(controller)
             controller.width_build = None
             controller.width_preview = None
