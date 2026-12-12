@@ -290,19 +290,18 @@
     "build": "d392f549d96774cb663ffa43bf77398e4668fdf4",
     "resident": "P0–P3.2 в поставке. Приёмка final остаётся открытой.",
     "next": [
-      "B0",
-      "B1"
+      "B6"
     ],
     "parallel": [
       "F1",
       "R3",
       "W02"
     ],
-    "scope": "Новые срезы B предложены по итогам аудита. Сохранять работу по рёбрам и текущий Live Drag."
+    "scope": "Сборка B0–B5 для полевой проверки B6. Прежняя точка сравнения указана в build. Параллельные направления сохраняются."
   },
   "bevel": {
     "id": "CFTUV_BEVEL_FACES_V1",
-    "status": "proposed",
+    "status": "field_candidate",
     "baseline": "d392f549d96774cb663ffa43bf77398e4668fdf4",
     "goal": "Выделять фаски на архитектурных мешах, различать полосы и стыки, строить декаль от выбранных граней. Для фасок использовать Kind = Corner в Hotspot.",
     "audit": {
@@ -323,14 +322,14 @@
     "slices": [
       {
         "id": "B0",
-        "status": "audit_done_tests_pending",
+        "status": "tested",
         "after": [],
         "goal": "Закрепить регрессии выделения, ролей и сборки в тестах.",
         "accept": "Сравнивать выборку с результатом bmesh.ops.bevel и размеченными обычными гранями. Учесть NONE, NEW, AFFECTED, ALL, нулевой и устаревший слой, Join, второй Bevel. Считать лишние и пропущенные грани, ошибки ролей и швов отдельно. Разобрать код отказа закрытого куба, минимальный Offset 0,0001 и проверку Outward без Python patch_graph на рёбрах. При различии номеров cftuv_owner проверить связь с исходной цепочкой внутри каждого домена."
       },
       {
         "id": "B1",
-        "status": "proposed",
+        "status": "field_candidate",
         "after": [
           "B0"
         ],
@@ -339,7 +338,7 @@
       },
       {
         "id": "B2",
-        "status": "proposed",
+        "status": "field_candidate",
         "after": [
           "B1"
         ],
@@ -348,7 +347,7 @@
       },
       {
         "id": "B3",
-        "status": "proposed",
+        "status": "field_candidate",
         "after": [
           "B1"
         ],
@@ -357,7 +356,7 @@
       },
       {
         "id": "B4",
-        "status": "proposed",
+        "status": "field_candidate",
         "after": [
           "B2",
           "B3"
@@ -367,7 +366,7 @@
       },
       {
         "id": "B5",
-        "status": "proposed",
+        "status": "field_candidate",
         "after": [
           "B3"
         ],
@@ -376,7 +375,7 @@
       },
       {
         "id": "B6",
-        "status": "proposed",
+        "status": "field_pending",
         "after": [
           "B4",
           "B5"
@@ -384,6 +383,56 @@
         "goal": "Проверить архитектурные меши в Blender и принять новый путь отдельно от оптимизации контура.",
         "accept": "Окно, арка, углы здания, тонкие панели, разные ширины, триангуляция, открытые полосы и кольца. Проверить Fan Density 0–4, 1 и 12 потоков, UV и швы, смену ширины, Esc, Undo/Redo, повторное открытие и исходный режим рёбер. Измерить время и память. Rim Cleanup для фасок остаётся вне среза."
       }
-    ]
+    ],
+    "semantics": [
+      "Strip — топологический аналог pChain на гранях фаски. У одной цепочки две согласованные стороны, число сегментов поперечного профиля не определяет число цепочек.",
+      "Junction — общая область стыка цепочек. Её граница с каждой цепочкой задаёт разрез для изолированных патчей. Для замкнутой полосы искусственный стык не нужен.",
+      "Патчи ограничивают поле распространения. Все активные источники одного запроса внутри PatchDomain продолжают вычисляться вместе. Вид метки Corner относится к UV всего сегмента фаски."
+    ],
+    "checks": [
+      "tests/blender/test_bevel_recognition.py",
+      "tests/blender/test_bevel_select_faces.py",
+      "tests/blender/test_bevel_chains.py",
+      "tests/blender/test_bevel_review.py",
+      "tests/blender/test_bevel_faces_build.py",
+      "tests/blender/test_bevel_both_hotspot.py",
+      "tests/blender/test_hotspot_live.py",
+      "tests/blender/test_hotspot_markup.py"
+    ],
+    "field": {
+      "workflow": "Select или Grow → Review Bevel → ручные роли при необходимости → Both и Corner. Seam Bevel ставит физические швы отдельно от Build.",
+      "blender_4_5_12": {
+        "rounded_wall.002": {
+          "applied_bevel_segments": [1, 2, 3],
+          "generated_faces": [112, 240, 400],
+          "extra": [0, 0, 0],
+          "missed": [0, 0, 0],
+          "chains": [24, 24, 24],
+          "junctions": [16, 16, 16],
+          "corner_islands": [24, 24, 24],
+          "materialized_of_10": [10, 10, 10],
+          "uv_flipped": [0, 0, 0],
+          "uv_rail_gap": [0, 0, 0],
+          "uv_outside_thickness": [0, 0, 0]
+        },
+        "rounded_wall_noise_top": {
+          "max_width_0.25_candidates": [49, 81, 154],
+          "max_width_0.10_candidates": [81, 154],
+          "provenance": "unknown"
+        },
+        "stress_split": {
+          "test": "tests/blender/test_bevel_both_hotspot.py",
+          "refused_pieces": 3,
+          "flipped_uv_faces": 4
+        }
+      },
+      "limitations": [
+        "Без Hotspot доступны все три стороны. С Hotspot для новых декалей по граням поддерживается Both с Corner. Для односторонних режимов дан именованный отказ. band остаётся ориентиром.",
+        "Неполная полоса и спорная роль требуют уточнения. Для Both нужны восстановимые рельсы. Исходное выделение сохраняется при отказе.",
+        "После изменения топологии Auto сбрасывает все устаревшие ручные роли объекта, включая скрытые. Переназначение работает через Undo.",
+        "Rim Cleanup действует на рёбрах, при сборке по граням выключен без изменения настройки.",
+        "Отдельно проверить UV на сложных торцах и криволинейных стенах. Считать перевороты и выходы по толщине, не скрывать остаточные дефекты."
+      ]
+    }
   }
 }

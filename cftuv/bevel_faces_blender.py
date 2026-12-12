@@ -29,7 +29,6 @@ from .bevel_faces import (
     BevelFacesPlanV1,
     BevelFacesViewV1,
     BevelMeshViewV1,
-    plan_faces,
     scope_digest,
 )
 from .bevel_copy import BevelCopySpecV1, copy_spec
@@ -69,11 +68,11 @@ def face_side_of(context, mesh_settings) -> str | None:
     return str(getattr(mesh_settings, "face_side", BOTH))
 
 
-def read_view(bm) -> BevelFacesViewV1:
+def read_view(bm, *, face_ids=None) -> BevelFacesViewV1:
     """Выделенные грани, их соседи по рёбрам, координаты, номера рёбер выделенных граней и Face Strength выделенных граней."""
 
     bm.faces.ensure_lookup_table()
-    selected = [face for face in bm.faces if face.select]
+    selected = [face for face in bm.faces if (face.select and not face.hide if face_ids is None else face.index in face_ids)]
     faces: dict[int, tuple[int, ...]] = {}
     edge_ids = {}
     for face in selected:
@@ -101,6 +100,7 @@ class FaceBuildV1:
     mesh_revision: SourceRevision
     revision: SourceRevision
     copy: BevelCopySpecV1 | None = None
+    buffers: object = None
 
     def build_bundle(self, bm, obj):
         """Пакет анализа граней `scope`; рёбра разреза - швы только на время анализа."""
@@ -237,16 +237,17 @@ def split_refused_patches(face_build: FaceBuildV1, bm, obj, bundle, selected, ru
 def plan_face_build(bm, obj, side: str) -> FaceBuildV1:
     """План нажатия, отпечаток меша (тот же, что у нажатия по рёбрам) и отпечаток анализа; отказ плана - `BevelFacesRefused`."""
 
-    from .analysis_surface import source_revision_from_bmesh
+    from .bevel_native import face_plan
 
-    bm.faces.ensure_lookup_table()
-    mesh_revision = source_revision_from_bmesh(bm, obj, tuple(face.index for face in bm.faces))
-    view = read_view(bm)
-    plan = plan_faces(view, side, (int(face.index) for face in bm.faces))
+    try:
+        plan, buffers, digest = face_plan(obj, side, revision=True)
+    except (RuntimeError, ValueError) as exc:
+        raise BevelFacesRefused(str(exc).split()[0], str(exc)) from exc
+    mesh_revision = SourceRevision(source_name=buffers.source_name, digest=digest)
     if plan.refusal:
         raise BevelFacesRefused(plan.refusal, plan.detail)
     revision = SourceRevision(source_name=mesh_revision.source_name, digest=scope_digest(mesh_revision.digest, plan))
-    return FaceBuildV1(plan, mesh_revision, revision, copy_spec(view, plan.split) if plan.side == BOTH else None)
+    return FaceBuildV1(plan, mesh_revision, revision, copy_spec(read_view(bm, face_ids=plan.selected), plan.split) if plan.side == BOTH else None, buffers)
 
 
 def read_mesh_view(bm, matrix_world) -> BevelMeshViewV1:

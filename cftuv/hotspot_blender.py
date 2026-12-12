@@ -21,10 +21,14 @@ from dataclasses import replace
 import bpy
 import numpy as np
 
+from .bevel_faces import BOTH
 from .bevel_wings import MESH_PROPERTY as WINGS_PROPERTY
-from .bevel_wings import SEGMENT_ATTRIBUTE, wings_from_json
+from .bevel_wings import OWNER_SHIFT, SEGMENT_ATTRIBUTE, cached_wings_plan, wings_from_json
 from .hotspot_islands import (
     COUNTER_DROPPED,
+    HOTSPOT_BEVEL_CORNER_REQUIRED,
+    HOTSPOT_BEVEL_SEGMENT_LOST,
+    CornerRefused,
     MARK_ATTRIBUTE,
     anchor_tolerance,
     carry_islands,
@@ -53,6 +57,8 @@ MARKUP_NOT_LINKED = "MARKUP_NOT_LINKED"
 HOTSPOT_UV_POLICY_UNSUPPORTED = "HOTSPOT_UV_POLICY_UNSUPPORTED"
 HOTSPOT_MARK_NOT_FOUND = "HOTSPOT_MARK_NOT_FOUND"
 HOTSPOT_MARKUP_REFUSED = "HOTSPOT_MARKUP_REFUSED"
+HOTSPOT_BEVEL_SIDE_UNSUPPORTED = "HOTSPOT_BEVEL_SIDE_UNSUPPORTED"
+SIDE_DETAIL = "Use Both for a Corner mark, or turn Hotspot off for a single side"
 #: Разметка открывается от материала (HOTSPOT_PANEL_EDITOR_V1): материала нет, у него нет картинки, у картинки нет пикселей.
 HOTSPOT_MATERIAL_MISSING = "HOTSPOT_MATERIAL_MISSING"
 HOTSPOT_MATERIAL_HAS_NO_IMAGE = "HOTSPOT_MATERIAL_HAS_NO_IMAGE"
@@ -356,7 +362,7 @@ def decal_material(scene):
     return bpy.data.materials.get(resolve_decal_material_name(mesh_settings.material_name, bpy.data.materials))
 
 
-def resolve_press(scene) -> tuple:
+def resolve_press(scene, face_side=None) -> tuple:
     """`(отображение | None, отказ, подробность)` нажатия: режим выключен - `(None, "", "")`, иначе метка или отказ по имени ДО прогона ядра."""
 
     from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP, stored_uv_policy
@@ -364,6 +370,8 @@ def resolve_press(scene) -> tuple:
     settings = getattr(scene, SETTINGS_ATTRIBUTE, None)
     if settings is None or not settings.enabled:
         return None, "", ""
+    if face_side is not None and face_side != BOTH:
+        return None, HOTSPOT_BEVEL_SIDE_UNSUPPORTED, SIDE_DETAIL
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     policy = stored_uv_policy(mesh_settings)[0] if mesh_settings is not None else ENVELOPE_UV_POLICY_DIRECT_STRIP
     if policy != ENVELOPE_UV_POLICY_DIRECT_STRIP:
@@ -377,15 +385,19 @@ def resolve_press(scene) -> tuple:
     mapping = mapping_for(name, markup, int(settings.mark_id), bool(settings.swap_wings))
     if mapping is None:
         return None, HOTSPOT_MARK_NOT_FOUND, f"markup {name!r} has no mark {int(settings.mark_id)}"
+    if face_side == BOTH and mapping.mark.kind != KIND_CORNER:
+        return None, HOTSPOT_BEVEL_CORNER_REQUIRED, "Select a mark with Kind = Corner for the bevel and both wings"
     return mapping, "", ""
 
 
-def press_record(scene) -> tuple:
+def press_record(scene, face_side=None) -> tuple:
     """`(запись для свойства меша | None, отказ, подробность)`: то, что кнопка кладёт в новый меш (запись v2 без островов, HOTSPOT_ISLAND_MARKS_V1;
     острова прежнего меша декали переносит `carry_record` писателя)."""
 
-    mapping, refusal, detail = resolve_press(scene)
-    return (None if mapping is None else record_to_json(record_of(mapping))), refusal, detail
+    mapping, refusal, detail = resolve_press(scene, face_side)
+    if mapping is None:
+        return None, refusal, detail
+    return record_to_json(replace(record_of(mapping), corner_only=face_side == BOTH)), "", ""
 
 
 def draw_hotspot_rows(layout, context) -> None:
@@ -398,6 +410,15 @@ def draw_hotspot_rows(layout, context) -> None:
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     box = layout.box()
     box.prop(settings, "enabled")
+    face_side = None
+    if getattr(context, "mode", "") == "EDIT_MESH":
+        from .bevel_faces_blender import face_side_of
+        from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, DECAL_REVISION_PROPERTY
+
+        obj = context.active_object
+        face_side = obj.data.get(BEVEL_HOTSPOT_SIDE_PROPERTY) if DECAL_REVISION_PROPERTY in obj.keys() else face_side_of(context, mesh_settings)
+        if face_side is not None:
+            box.label(text="Bevel faces use Both and Kind = Corner" if settings.enabled else "For textured bevels, enable Hotspot and choose Both + Corner", icon="INFO")
     if not settings.enabled or mesh_settings is None:
         return
     # Материал разметки И есть материал декали: метка берётся из текстуры, которую декаль покажет (HOTSPOT_PANEL_EDITOR_V1).
@@ -410,7 +431,7 @@ def draw_hotspot_rows(layout, context) -> None:
     row.scale_y = 1.4
     row.enabled = image is not None
     row.operator("hotspotuv.hotspot_mark_up", text="Mark Up", icon="GREASEPENCIL")
-    mapping, refusal, detail = resolve_press(scene)
+    mapping, refusal, detail = resolve_press(scene, face_side)
     if refusal == MARKUP_NOT_LINKED:  # до первой разметки выбирать нечего: имя отказа кнопки и что сделать
         if image is not None:
             box.label(text=f"{MARKUP_NOT_LINKED}: no marks yet, click Mark Up", icon="INFO")
@@ -478,8 +499,42 @@ def segment_layout(mesh):
 def with_mesh_islands(mesh, record):
     """Запись с видом островов меша: у меша Both острова - сегменты (`segments`), у остальных - стороны pChain."""
 
+    from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
+
     segments = segment_layout(mesh) is not None
+    if record is not None and BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys() and not record.corner_only:
+        return replace(record, segments=segments, corner_only=True)
     return record if record is None or record.segments == segments else replace(record, segments=segments)
+
+
+def require_bevel_segments(mesh, record, topology=None):
+    """Проверка перед записью атласа. В Edit Mode атрибуты недоступны, проверяем после выхода."""
+
+    from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
+
+    if not record.corner_only:
+        return
+    if mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY, BOTH) != BOTH:
+        raise CornerRefused(HOTSPOT_BEVEL_SIDE_UNSUPPORTED, SIDE_DETAIL)
+    layout = segment_layout(mesh)
+    domain, owner = mesh.attributes.get("cftuv_domain"), mesh.attributes.get("cftuv_owner")
+    if layout is not None and all(attr is not None and attr.domain == "FACE" and attr.data_type == "INT"
+                                  and len(attr.data) == len(mesh.polygons) for attr in (domain, owner)):
+        copy, segments = layout
+        domains = _read(domain.data, "value", np.int32)
+        owners = _read(owner.data, "value", np.int32)
+        copied = domains == copy
+        assigned = owners[copied] // OWNER_SHIFT
+        if copied.any() and np.array_equal(segments[copied], assigned) and np.all(segments >= 0) and np.all(np.isin(segments, assigned)):
+            if topology is not None:
+                vertices, totals = topology
+                # После отображения атласа исходное V потеряно. Для голосов юбки важны только рёбра и вершины, общие с копией.
+                rail = np.isin(vertices, vertices[np.repeat(copied, totals)])
+                plan = cached_wings_plan(vertices, np.r_[0, np.cumsum(totals)], domains, owners, rail, copy)
+                if not np.array_equal(segments, plan.face_segment):
+                    raise CornerRefused(HOTSPOT_BEVEL_SEGMENT_LOST, "wing segment disagrees with the bevel copy at the rail")
+            return
+    raise CornerRefused(HOTSPOT_BEVEL_SEGMENT_LOST, "the bevel copy and wings need a valid segment for every face")
 
 
 def mesh_record(mesh) -> tuple:
@@ -614,6 +669,37 @@ def _seam_points(mesh, strip, vertices, totals, group) -> tuple:
     return points, groups, anchor_tolerance(positions)
 
 
+def assignment_codes(mesh, record, vertices, totals, group, *, check_wings=True):
+    """Коды до обновления атласа или смены метки. У Both якоря копии независимы от UV."""
+
+    codes = face_codes(mesh, len(totals))
+    if not record.corner_only:
+        return np.full(len(totals), record.default, dtype=np.int64) if codes is None else codes
+    require_bevel_segments(mesh, record, (vertices, totals) if check_wings else None)
+    if codes is None and record.islands:
+        points, groups, tolerance = _seam_points(mesh, None, vertices, totals, group)
+        return island_codes(record, group, None, points, groups, tolerance)[0]
+    return island_codes(record, group, codes)[0]
+
+
+def check_bevel_mapping(mesh):
+    """Проверить существующие назначения до первой записи позиций, UV или очистки меша."""
+
+    from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, ProductionWriteError
+
+    if MESH_PROPERTY not in mesh.keys():
+        return
+    record, error = mesh_record(mesh)
+    if error and BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys():
+        raise ProductionWriteError(HOTSPOT_MAPPING_RECORD_INVALID, error)
+    if record is None or not record.corner_only:
+        return
+    try:
+        assignment_codes(mesh, record, *mesh_arrays(mesh), check_wings=False)
+    except CornerRefused as exc:
+        raise ProductionWriteError(exc.outcome, exc.detail) from exc
+
+
 def _write_uvs_and_codes(mesh, layer_name, atlas, face_code, counters) -> None:
     store, field = _uv_store(mesh, layer_name)
     store.foreach_set(field, np.asarray(atlas, dtype=np.float32).reshape(-1))
@@ -657,18 +743,27 @@ def map_mesh_uvs(mesh, layer_name: str = "UVMap") -> dict:
     HOTSPOT_ISLAND_MARKS_V1). Запись не читается - UV ядра остаются, исход `HOTSPOT_MAPPING_RECORD_INVALID` назван.
     """
 
+    from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, ProductionWriteError
+
     record, error = mesh_record(mesh)
     if record is None:
+        if BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys():
+            raise ProductionWriteError(HOTSPOT_MAPPING_RECORD_INVALID, error or "missing bevel mapping")
         counters = {HOTSPOT_MAPPING_RECORD_INVALID: 1}
         print(f"[CFTUV][Hotspot] {HOTSPOT_MAPPING_RECORD_INVALID}: mesh {mesh.name!r}: {error or 'no record'}", flush=True)
         LAST_COUNTERS[mesh.session_uid] = counters
         return counters
     kernel = current_atlas(mesh, layer_name)
+    try:
+        require_bevel_segments(mesh, record)
+        _, counters = map_with_codes(mesh, record, kernel, face_codes(mesh, len(mesh.polygons)), layer_name)
+    except CornerRefused as exc:
+        raise ProductionWriteError(exc.outcome, exc.detail) from exc
     KERNEL_UVS.pop(mesh.session_uid, None)
     if len(KERNEL_UVS) >= KERNEL_UVS_SIZE:
         KERNEL_UVS.pop(next(iter(KERNEL_UVS)))
     KERNEL_UVS[mesh.session_uid] = kernel
-    return map_with_codes(mesh, record, kernel, face_codes(mesh, len(mesh.polygons)), layer_name)[1]
+    return counters
 
 
 def remembered_record(mesh, record, layer_name: str = "UVMap"):
@@ -678,6 +773,9 @@ def remembered_record(mesh, record, layer_name: str = "UVMap"):
     codes = face_codes(mesh, len(totals))
     if codes is None:
         return record
+    if record.corner_only:
+        require_bevel_segments(mesh, record)
+        island_codes(record, group, codes)
     if not np.any(codes != record.default):
         return replace(record, islands=())
     strip = recovered_strip(mesh, record, codes, layer_name)
@@ -692,7 +790,12 @@ def remember_mesh_islands(mesh) -> None:
     record, _error = mesh_record(mesh)
     if record is None:
         return
-    updated = remembered_record(mesh, record)
+    try:
+        updated = remembered_record(mesh, record)
+    except CornerRefused as exc:
+        from .envelope_production_mesh import ProductionWriteError
+
+        raise ProductionWriteError(exc.outcome, exc.detail) from exc
     if updated == record:
         return
     text = record_to_json(updated)
@@ -708,8 +811,16 @@ def carry_record(old_mesh, text: str, segments: bool = False) -> str:
     if old is None:
         return text
     new = replace(record_from_json(text), segments=bool(segments))
+    if old.corner_only and not new.segments:
+        # У нажатия по рёбрам нет островов-сегментов. Состояние прежних крыльев его не ограничивает.
+        return text
     markup, _problems = read_markup_text(new.markup)
-    record, dropped = carry_islands(remembered_record(old_mesh, old), new, () if markup is None else markup.marks)
+    try:
+        record, dropped = carry_islands(remembered_record(old_mesh, old), new, () if markup is None else markup.marks)
+    except CornerRefused as exc:
+        from .envelope_production_mesh import ProductionWriteError
+
+        raise ProductionWriteError(exc.outcome, exc.detail) from exc
     if dropped:
         print(f"[CFTUV][Hotspot] {COUNTER_DROPPED}={dropped}: the previous decal mesh used markup {old.markup!r} ({old.width} x {old.height}), the press uses {new.markup!r} ({new.width} x {new.height})", flush=True)
     if record.islands:
@@ -729,6 +840,8 @@ def counter_lines(object_name) -> tuple:
 
 
 __all__ = (
+    "HOTSPOT_BEVEL_SIDE_UNSUPPORTED",
+    "require_bevel_segments",
     "HOTSPOT_IMAGE_HAS_NO_PIXELS",
     "HOTSPOT_MAPPING_RECORD_INVALID",
     "HOTSPOT_MARKUP_REFUSED",
@@ -780,6 +893,8 @@ __all__ = (
     "mesh_arrays",
     "mesh_record",
     "segment_layout",
+    "assignment_codes",
+    "check_bevel_mapping",
     "with_mesh_islands",
     "press_record",
     "recovered_strip",

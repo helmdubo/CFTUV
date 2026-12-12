@@ -171,6 +171,7 @@ name = "cftuv-python"
 version = "0.1.0"
 dependencies = [
  "cftuv-alpha",
+ "cftuv-analysis",
  "cftuv-angular",
  "cftuv-canon",
  "cftuv-clip",

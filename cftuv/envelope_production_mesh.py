@@ -146,6 +146,9 @@ OUTCOME_COLLECTION_REASSERTED = "ADAPTER_DECAL_COLLECTION_REASSERTED"
 OUTCOME_DUPLICATE_DECALS = "ADAPTER_DUPLICATE_DECAL_OBJECTS"
 
 
+BEVEL_HOTSPOT_SIDE_PROPERTY = "cftuv_bevel_hotspot_side"
+
+
 class ProductionWriteError(RuntimeError):
     """Писатель отказал именованным исходом; `outcome` — его имя."""
 
@@ -840,7 +843,7 @@ def mesh_content_digest(mesh) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, wings: str | None = None):
+def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, wings: str | None = None, bevel_side=None):
     """Меш из массивов и число РЕАЛЬНО помеченных швов: `(меш, помечено)`. `hotspot` - запись отображения Hotspot (свойство меша до заливки), `None` - режим выключен;
     `wings` - запись крыльев UV нажатия Both (BEVEL_WINGS_V3), `None` - её нет."""
 
@@ -849,7 +852,13 @@ def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, win
         mesh[HOTSPOT_MESH_PROPERTY] = hotspot
     if wings is not None:
         mesh[WINGS_MESH_PROPERTY] = wings
-    return mesh, _fill_mesh(mesh, arrays)
+    if bevel_side is not None:
+        mesh[BEVEL_HOTSPOT_SIDE_PROPERTY] = bevel_side
+    try:
+        return mesh, _fill_mesh(mesh, arrays)
+    except Exception:
+        bpy.data.meshes.remove(mesh)
+        raise
 
 
 def _map_hotspot(mesh) -> None:
@@ -868,6 +877,14 @@ def _map_hotspot(mesh) -> None:
         map_mesh_uvs(mesh, DECAL_UV_LAYER)
 
 
+def _validate_existing_mapping(mesh):
+    keys = getattr(mesh, "keys", None)
+    if keys is not None and HOTSPOT_MESH_PROPERTY in keys():
+        from .hotspot_blender import check_bevel_mapping
+
+        check_bevel_mapping(mesh)
+
+
 def _remember_hotspot(mesh) -> None:
     """HOTSPOT_ISLAND_MARKS_V1: перед пересборкой граней метки островов (атрибут граней) уходят в запись меша - новые грани найдут их по якорям шва.
     Записи нет - ничего (меш побитово тот же, что без режима)."""
@@ -876,6 +893,7 @@ def _remember_hotspot(mesh) -> None:
     if keys is not None and HOTSPOT_MESH_PROPERTY in keys():
         from .hotspot_blender import remember_mesh_islands
 
+        _validate_existing_mapping(mesh)
         remember_mesh_islands(mesh)
 
 
@@ -1287,6 +1305,7 @@ def write_decal_object(
     arrays: MeshArraysV1 | None = None,
     hotspot: str | None = None,
     wings: str | None = None,
+    bevel_side: str | None = None,
     rim_cleanup: bool = False,
     digest: bool = True,
 ) -> ProductionWriteReceiptV1:
@@ -1340,7 +1359,7 @@ def write_decal_object(
                         material_created=False, warnings=warnings, digest=digest)
     if existing is None:
         _drop_stale_mesh(name)
-    mesh, marked = _build_mesh(name, arrays, hotspot if rim_cleanup else _carry_hotspot(existing, hotspot, wings), wings)
+    mesh, marked = _build_mesh(name, arrays, hotspot if rim_cleanup else _carry_hotspot(existing, hotspot, wings), wings, bevel_side)
     material_created = _material_slot(mesh, material_name)
     if existing is None:
         decal = _link_child(source_obj, name, mesh)
@@ -1628,6 +1647,7 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
             raise ProductionWriteError(
                 OUTCOME_PREVIEW_NO_OWNER_ATTRIBUTE, f"mesh {mesh.name!r} has no face attribute {DECAL_OWNER_ATTRIBUTE!r} of {len(owners)} faces"
             )
+    _validate_existing_mapping(mesh)
     _write_positions(mesh, positions)
     _write_uvs(mesh, layer, uvs)
     if attribute is not None:

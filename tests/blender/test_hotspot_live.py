@@ -284,11 +284,20 @@ def _check_discard_edit_mode_stale(low):
 
 
 def _check_both():
+    from cftuv import hotspot_blender as hotspot, hotspot_islands
+    from cftuv.hotspot_mapping import HotspotMappingV1
+
     B.T._clean()
     B._markup()
-    B._hotspot(True, 0)
+    B._hotspot(False)
     cube, cube_bevel = B._source("cube")
-    B._press(cube, cube_bevel)
+    mesh, _, _ = B._press(cube, cube_bevel)
+    # Состояние ранее сохранённой сцены Both без флага нового нажатия.
+    del mesh["cftuv_bevel_hotspot_side"]
+    legacy = hotspot_islands.record_of(HotspotMappingV1(B.TEXT, B._marks()[0], B.SIZE, B.SIZE))
+    mesh[hotspot.MESH_PROPERTY] = hotspot_islands.record_to_json(legacy)
+    hotspot.map_mesh_uvs(mesh)
+    assert not hotspot.mesh_record(mesh)[0].corner_only
     B._hotspot(True, 1)
     wall, wall_bevel = B._source("columns")
     B._press(wall, wall_bevel)
@@ -308,6 +317,11 @@ def _check_both():
     bpy.ops.ed.undo_push(message="Mark Up Both")
     pre = [_state(name) for name in decals]
     timings = []
+    problems, line = _edit(mark=1, kind="trim", band=0)
+    assert not problems and "HOTSPOT_BEVEL_CORNER_REQUIRED" in line, line
+    assert all(_same(_state(name), state) for name, state in zip(decals, pre))
+    problems, line = _edit(mark=1, kind="corner", band=16)
+    assert not problems and "HOTSPOT_BEVEL_CORNER_REQUIRED" not in line, line
     problems, line = _edit(mark=0, y=320)  # trim куба
     assert problems == () and "1 decal(s) previewed" in line and f"unchanged {len(decals) - 1}" in line, line
     timings.append(("trim moved", _ms(line)))
@@ -344,9 +358,8 @@ def main():
     _check_both()
     for line in SUMMARY:
         print("[HotspotLiveTest]", line, flush=True)
-    from cftuv.envelope_domain_pool import shutdown_domain_pool
-
-    shutdown_domain_pool()
+    if (pool := sys.modules.get("cftuv.envelope_domain_pool")) is not None:
+        pool.shutdown_domain_pool()
     print("HOTSPOT_LIVE_BLENDER_OK", flush=True)
 
 

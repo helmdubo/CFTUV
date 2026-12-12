@@ -50,12 +50,15 @@ from .hotspot_blender import (
     read_material_markup,
     remap_mesh,
     remembered_record,
+    assignment_codes,
     split_decal_targets,
     with_mesh_islands,
 )
 from .hotspot_islands import (
     COUNTER_EXPANDED,
     COUNTER_SELECTED,
+    HOTSPOT_BEVEL_CORNER_REQUIRED,
+    CornerRefused,
     MARK_ATTRIBUTE,
     NO_MARK,
     assign,
@@ -71,6 +74,7 @@ from .hotspot_islands import (
     unmapped_record,
 )
 from .hotspot_mapping import COUNTER_UNPAIRED, MESH_PROPERTY
+from .hotspot_markup import KIND_CORNER
 
 HOTSPOT_NOT_A_DECAL_MESH = "HOTSPOT_NOT_A_DECAL_MESH"
 HOTSPOT_NOT_IN_EDIT_MODE = "HOTSPOT_NOT_IN_EDIT_MODE"
@@ -155,8 +159,14 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
         selected[:] = np.asarray(faces, dtype=bool)
     if not selected.any():
         return None, (HOTSPOT_SELECTION_EMPTY, "select faces of the decal")
-    old_codes = face_codes(mesh, len(totals))
-    old_codes = np.full(len(totals), record.default, dtype=np.int64) if old_codes is None else old_codes
+    try:
+        old_codes = assignment_codes(mesh, record, _vertices, totals, group)
+        if record.corner_only:
+            if mark.kind != KIND_CORNER:
+                return None, (HOTSPOT_BEVEL_CORNER_REQUIRED, "Choose a Corner mark for this bevel segment")
+            record.require_corners(np.unique(old_codes).tolist(), markup)
+    except CornerRefused as exc:
+        return None, (exc.outcome, exc.detail)
     kernel = build_strip(mesh, record, old_codes)
     numbers = {}
     if kernel is None:

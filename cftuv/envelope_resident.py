@@ -258,7 +258,7 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
     generation = controller.width_engine_generation + 1
     profile = EnvelopeDebugProfileBuilderV1(source_obj.name, PRODUCTION_BUILD_KIND)
     with profile.measure("RESIDENT_SOURCE_READ"):
-        mesh = read_source_buffers(source_obj)
+        mesh = getattr(face_build, "buffers", None) or read_source_buffers(source_obj)
         data = tuple(column.tobytes() for column in (
             mesh.positions, mesh.edge_vertices, mesh.edge_seams, mesh.loop_vertices, mesh.face_starts, mesh.face_sizes,
         ))

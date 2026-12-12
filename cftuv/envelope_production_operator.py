@@ -48,6 +48,7 @@ from .bevel_faces import BOTH, plan_console_lines, plan_summary
 from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection
 from .bevel_patch_split import split_summary
 from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces
+from .bevel_review import HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole, close_review
 from .bevel_copy import (
     BEVEL_COPY_RAIL_SPLIT,
     BEVEL_COPY_RAIL_SPLIT_MITER_FALLBACK,
@@ -329,7 +330,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
             # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (непрочитанный режим UV, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
-            hotspot, refusal, detail = press_record(context.scene)
+            face_side = face_side_of(context, mesh_settings)
+            hotspot, refusal, detail = press_record(context.scene, face_side=face_side)
             if refusal:
                 mesh_settings.status = f"Failed: {refusal}"
                 print(f"[CFTUV][Hotspot] {refusal}: {detail}", flush=True)
@@ -337,7 +339,6 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 return {"CANCELLED"}
             source_bm = bmesh.from_edit_mesh(source_obj.data)
             source_bm.edges.ensure_lookup_table()
-            face_side = face_side_of(context, mesh_settings)  # BEVEL_FACES_INWARD_OUTWARD_V1: режим граней без режима рёбер - нажатие по граням бевела
             face = None
             if face_side is None:
                 selected = [edge.index for edge in source_bm.edges if edge.select]
@@ -406,12 +407,12 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
 
         source_bm.faces.ensure_lookup_table()
         use_mesh = direct(kernel_backend)
-        rim = getattr(mesh_settings, "rim_cleanup", "OFF")
+        rim = "OFF" if face_build is not None else getattr(mesh_settings, "rim_cleanup", "OFF")
         if rim != "OFF":
             from .envelope_request_policy import stored_uv_policy
             from .hotspot_islands import record_from_json
 
-            if (not use_mesh or face_build is not None or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP
+            if (not use_mesh or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP
                     or (hotspot and any(mark.kind != "trim" for mark in record_from_json(hotspot).marks))):
                 mesh_settings.status = "Rim Cleanup requires Rust, edge selection and Straight strips (optional Hotspot trim)"
                 self.report({"WARNING"}, mesh_settings.status)
@@ -458,7 +459,6 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         try:
             wings, wings_off = _note_both(face_build, bundle, run, mesh_settings) if both else (None, "")
             offset = float(mesh_settings.offset)
-            # Массивы строятся один раз: их же читает образец превью ширины (`envelope_width_mesh_preview`), а писатель берёт готовые.
             arrays = resident.arrays() if resident else build_mesh_arrays(run.results, offset)
             receipt = write_decal_object(
                 source_obj,
@@ -469,6 +469,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 arrays=arrays,
                 hotspot=hotspot,
                 wings=wings,
+                **({"bevel_side": face_build.plan.side} if face_build is not None else {}),
                 **({"rim_cleanup": True} if rim != "OFF" else {}),
                 digest=False,  # MESH_DIGEST_OFF_BUTTON_V1: отпечаток записанного меша в продукте никто не читает
             )
@@ -614,7 +615,7 @@ def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str
     return text + (f" | {wings_off}" if wings_off else "")
 
 
-_CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel)
+_CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 
 
 def fold_scene_settings() -> int:
@@ -691,6 +692,7 @@ def unregister_production_operator() -> None:
     from .envelope_width_modal import unregister_width_tools
     from .hotspot_panel import unregister_hotspot
 
+    close_review()
     prewarm = sys.modules.get(f"{__package__}.envelope_pool_prewarm")
     if prewarm is not None:
         prewarm.cancel_pool_prewarm()

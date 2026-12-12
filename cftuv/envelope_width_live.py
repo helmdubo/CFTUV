@@ -951,6 +951,13 @@ def _source_digest(controller, source_obj) -> str:
 
     from .envelope_source_check import source_digest_now
 
+    record = getattr(controller, "width_build", None)
+    face = getattr(getattr(record, "analysis_bundle", None), "face", None)
+    if face is not None:
+        from .bevel_native import roles_unchanged
+
+        if not roles_unchanged(source_obj, face.build.plan):
+            raise PreviewUnavailable("BEVEL_ROLES_CHANGED_REBUILD")
     return source_digest_now(controller, source_obj, _current_digest)
 
 

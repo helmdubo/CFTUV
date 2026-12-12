@@ -1,26 +1,4 @@
-"""Декаль от выделенных граней бевела (BEVEL_FACES_INWARD_OUTWARD_V1): сторона, разрез «узел | полоса», именованные исходы.
-
-Чистый Python, без Blender: вход - локальный вид меша (циклы вершин выделенных граней и их соседей по рёбрам, координаты, номера рёбер,
-значения атрибута Face Strength), выход - план анализа. Адаптер Blender (`bevel_faces_blender`) только читает bmesh и строит пакет анализа.
-
-ПРАВИЛО ВЛАДЕЛЬЦА: обе стороны считаются «как будто другой части нет».
-- INWARD: анализ ТОЛЬКО выделенных граней. Граница выделения становится открытой границей меша; полосы и узлы разведены разрезом
-  «узел | полоса», который существует только внутри анализа (меш владельца не получает ни шва, ни атрибута). Каждый патч (полоса или узел)
-  заливается от всей своей границы внутрь; у разреза «узел | полоса» источники - обе стороны.
-- OUTWARD: анализ ТОЛЬКО невыделенных граней; источники - рёбра, которые оставляет выделение. Разбиение не нужно и не считается.
-- BOTH (по умолчанию, BEVEL_FACES_BOTH_V3, заменяет V1 с заливкой граней бевела ядром и V2 с крыльями двух систем): анализ и источники - те же, что у OUTWARD;
-  выделенные грани не заливаются, а КОПИРУЮТСЯ над собой (`bevel_copy`: те же вершины и грани, смещение декали), и копия сваривается
-  с внешней декалью по вершинам рельса. Разбиение «узел | полоса» считается, но в анализ не идёт: по нему строятся только UV копии
-  (сегменты, `bevel_wings`); неразрешённые грани копируются тоже (их UV продолжает соседнюю полосу), их число - событие.
-
-РАЗБИЕНИЕ «узел | полоса» (BEVEL_NODE_STRIP_SPLIT_V1), порядок источников:
-1. есть атрибут `__mod_weightednormals_faceweight` (модификатор Bevel с Face Strength, любой режим кроме None): узел - выделенная грань
-   со значением != 0, полоса - со значением 0. Геометрия считается тоже; расхождение - событие `BEVEL_CLASS_DISAGREES` с числом граней;
-2. атрибута нет - геометрическая эвристика (`BEVEL_SPLIT_GEOMETRIC`, колонки профиля в духе Unbevel: путь по квадам от ребра с
-   плоской гранью A до ребра с плоской гранью B, рельсы вдоль A x B), каждый отброс колонки - именованное событие;
-3. грани, которые ни один путь не разрешил чисто (не полоса и не узел при полосе), - именованный отказ `BEVEL_SPLIT_UNRESOLVED`:
-   они уходят из анализа и названы числом, а не молчат.
-"""
+"""Bevel contracts and Python reference cases. Blender uses the Rust analyzer through bevel_native."""
 
 from __future__ import annotations
 
@@ -90,6 +68,17 @@ class BevelFacesViewV1:
 
 
 @dataclass(frozen=True, slots=True)
+class BevelTopology:
+    """Face chains and shared junctions. Each contact names both groups and all their common edges."""
+
+    chains: tuple[frozenset[int], ...]
+    junctions: tuple[frozenset[int], ...]
+    contacts: tuple[tuple[int, int, tuple[int, ...]], ...]
+    interrupted: tuple[int, ...]
+    rails: tuple[tuple[str, tuple, tuple, tuple, tuple], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class BevelSplitV1:
     """Разбиение выделения: полосы, узлы, неразрешённые грани, источник и события (имя, число)."""
 
@@ -98,6 +87,7 @@ class BevelSplitV1:
     unresolved: frozenset[int]
     source: str
     events: tuple[tuple[str, int], ...] = ()
+    topology: BevelTopology | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +103,7 @@ class BevelFacesPlanV1:
     refusal: str = ""
     detail: str = ""
     events: tuple[tuple[str, int], ...] = field(default=())
+    role_signature: bytes = b""
 
 
 def _sub(a, b):
@@ -400,49 +391,36 @@ def seam_edges(view: BevelFacesViewV1, classified: "BevelSelectionV1 | None" = N
 def plan_faces(view: BevelFacesViewV1, side: str, all_faces) -> BevelFacesPlanV1:
     """План нажатия по граням: грани анализа, разрез, источники OUTWARD и именованный отказ, если считать нечего."""
 
+    split = split_bevel_faces(view)
+    return plan_from_roles(side, frozenset(view.selected), all_faces, outward_sources(view), cut_edges(view, split), split)
+
+
+def plan_from_roles(side, selected, all_faces, boundary, cuts, split) -> BevelFacesPlanV1:
+    """Keep the user's scope independent of automatic discovery and physical seams."""
+
     if side not in FACE_SIDES:
         raise ValueError(f"unknown face side {side!r}")
-    selected = frozenset(int(item) for item in view.selected)
     if not selected:
         return BevelFacesPlanV1(side, selected, (), refusal=BEVEL_FACES_EMPTY_SELECTION, detail="select the bevel faces")
-    if side == BOTH:
-        return _plan_both(view, selected, all_faces)
-    if side == OUTWARD:
-        scope = tuple(sorted(int(item) for item in all_faces if int(item) not in selected))
-        if not scope:
-            return BevelFacesPlanV1(side, selected, (), refusal=BEVEL_FACES_NOTHING_OUTSIDE, detail="every face is selected")
-        sources = outward_sources(view)
-        if not sources:
-            return BevelFacesPlanV1(side, selected, scope, refusal=BEVEL_FACES_NO_SOURCE, detail="the selection leaves no edge to the other faces")
-        return BevelFacesPlanV1(side, selected, scope, outward_sources=sources)
-    split = split_bevel_faces(view)
     events = ((split.source, len(selected)), *split.events)
     if split.unresolved:
         events = (*events, (BEVEL_SPLIT_UNRESOLVED, len(split.unresolved)))
+    if side in (BOTH, OUTWARD):
+        scope = tuple(sorted(int(i) for i in all_faces if i not in selected))
+        if not scope:
+            return BevelFacesPlanV1(side, selected, (), refusal=BEVEL_FACES_NOTHING_OUTSIDE, detail="every face is selected")
+        if not boundary:
+            return BevelFacesPlanV1(side, selected, scope, refusal=BEVEL_FACES_NO_SOURCE, detail="the selection leaves no edge to the other faces")
+        if side == OUTWARD:
+            return BevelFacesPlanV1(side, selected, scope, outward_sources=boundary)
+        return BevelFacesPlanV1(side, selected, scope, outward_sources=boundary, split=split, events=events)
     scope = tuple(sorted(selected - split.unresolved))
     if not scope:
         return BevelFacesPlanV1(
             side, selected, (), split=split, events=events, refusal=BEVEL_SPLIT_UNRESOLVED,
-            detail=f"no selected face splits into strip and node faces ({len(selected)} faces); add Face Strength to the Bevel modifier",
+            detail=f"no selected face splits into strip and node faces ({len(selected)} faces); review the bevel roles",
         )
-    return BevelFacesPlanV1(side, selected, scope, cut_edges=cut_edges(view, split), split=split, events=events)
-
-
-def _plan_both(view: BevelFacesViewV1, selected: frozenset[int], all_faces) -> BevelFacesPlanV1:
-    """BOTH: анализ и источники - как у OUTWARD (невыделенные грани, рёбра, которые оставляет выделение); разбиение - только для UV копии.
-    Невыделенных граней нет - отказ `BEVEL_FACES_NOTHING_OUTSIDE` (внешней части нет, а копия без неё - не декаль Both)."""
-
-    scope = tuple(sorted(int(item) for item in all_faces if int(item) not in selected))
-    if not scope:
-        return BevelFacesPlanV1(BOTH, selected, (), refusal=BEVEL_FACES_NOTHING_OUTSIDE, detail="every face is selected: Both grows outward from the selection")
-    sources = outward_sources(view)
-    if not sources:
-        return BevelFacesPlanV1(BOTH, selected, scope, refusal=BEVEL_FACES_NO_SOURCE, detail="the selection leaves no edge to the other faces")
-    split = split_bevel_faces(view)
-    events = ((split.source, len(selected)), *split.events)
-    if split.unresolved:
-        events = (*events, (BEVEL_SPLIT_UNRESOLVED, len(split.unresolved)))
-    return BevelFacesPlanV1(BOTH, selected, scope, outward_sources=sources, split=split, events=events)
+    return BevelFacesPlanV1(side, selected, scope, cut_edges=cuts, split=split, events=events)
 
 
 def scope_digest(base_digest: str, plan: BevelFacesPlanV1) -> str:
@@ -1107,7 +1085,10 @@ def selection_line(name: str, selection: BevelSelectionV1) -> str:
     else:
         text = f"{name}: {selection.outcome} {len(selection.strip)} strip / {len(selection.node)} node"
     if selection.source == BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS:
-        text += " - set the Bevel Face Strength mode to All for the exact answer"
+        text += " - review the roles. Setting Face Strength mode to All on a new bevel provides extra evidence"
+    uncertain = dict(selection.events).get("BEVEL_REVIEW_NEEDED")
+    if uncertain:
+        text += f" | {uncertain} uncertain, check with Review Bevel"
     return text
 
 

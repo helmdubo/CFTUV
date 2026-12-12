@@ -5,6 +5,7 @@
 //! decode, an unknown opcode) is a `ValueError` with the core's own message.
 
 mod angular;
+mod bevel;
 mod cold_reply;
 mod commit_store;
 mod engine_session;
@@ -1317,6 +1318,7 @@ pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(bevel::bevel_faces_v1, module)?)?;
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
     module.add("REGION_BRIDGE_SCHEMA", 1)?;

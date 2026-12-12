@@ -29,14 +29,19 @@ def draw_decal_mesh_rows(layout) -> None:
     )
     active = getattr(bpy.context, "active_object", None)
     select_mode = tuple(getattr(getattr(bpy.context, "tool_settings", None), "mesh_select_mode", (False, True, False)))
+    face_mode = getattr(active, "mode", "") == "EDIT" and select_mode[2] and not select_mode[1]
     if getattr(active, "mode", "") == "EDIT":
         row = layout.row(align=True)
-        if select_mode[2] and not select_mode[1]:
+        if face_mode:
             row.prop(mesh_settings, "face_side", expand=True)  # BEVEL_FACES_INWARD_OUTWARD_V1: только в режиме граней
             row = layout.row(align=True)
         row.operator("hotspotuv.select_bevel_faces", text="Select Bevel", icon="FACESEL")  # BEVEL_SELECT_FACES_V1: в любом режиме выделения
         row.operator("hotspotuv.select_bevel_faces", text="Grow Bevel", icon="SELECT_EXTEND").grow = True  # BEVEL_SELECT_GROW_EXPLICIT_V1
         row.operator("hotspotuv.seam_bevel", text="Seam Bevel", icon="EDGESEL")  # BEVEL_SEAM_MARK_V1
+        if face_mode:
+            from .bevel_review import draw_bevel_review
+
+            draw_bevel_review(layout)
     draw_decal_width_rows(layout)
     row = layout.row(align=True)
     row.prop(mesh_settings, "offset")
@@ -47,8 +52,11 @@ def draw_decal_mesh_rows(layout) -> None:
             text="", results_are_suggestions=True,
         )
     layout.prop(mesh_settings, "uv_policy_id")
-    layout.prop(mesh_settings, "rim_cleanup", text="Rim Cleanup (Exp.)")
-    if getattr(mesh_settings, "rim_cleanup", "OFF") != "OFF":
+    if not face_mode:
+        layout.prop(mesh_settings, "rim_cleanup", text="Rim Cleanup (Exp.)")
+    if face_mode and getattr(mesh_settings, "rim_cleanup", "OFF") != "OFF":
+        layout.label(text="Rim Cleanup applies to edge builds only", icon="INFO")
+    elif getattr(mesh_settings, "rim_cleanup", "OFF") != "OFF":
         layout.label(text="Applies on Build and width confirmation", icon="INFO")
         if mesh_settings.rim_cleanup == "LIMIT":
             layout.label(text="Large silhouette and UV changes possible", icon="ERROR")

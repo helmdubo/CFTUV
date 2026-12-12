@@ -31,7 +31,7 @@ from bpy.app.handlers import persistent
 
 from .envelope_production_mesh import DECAL_UV_LAYER
 from .hotspot_blender import _uv_store, current_atlas, mesh_record, read_markup_text
-from .hotspot_islands import COUNTER_KEPT, COUNTER_REMAPPED, MARK_ATTRIBUTE, record_is_current
+from .hotspot_islands import COUNTER_KEPT, COUNTER_REMAPPED, MARK_ATTRIBUTE, CornerRefused, record_is_current
 from .hotspot_mapping import MESH_PROPERTY
 from .hotspot_markup import WHOLE_TEXTURE_MARK_ID
 from .hotspot_refresh import HOTSPOT_REFRESH_SKIPPED_MARKUP_INVALID, decal_targets, refresh_mesh
@@ -205,6 +205,9 @@ def _preview_mesh(mesh, source, markup, skipped: dict, stale: list):
     record, _error = mesh_record(mesh)
     try:
         counters = None if record is None or record_is_current(record, markup) else refresh_mesh(mesh, record, markup, source)
+    except CornerRefused as exc:
+        skipped.setdefault(exc.outcome, []).append(mesh.name)
+        return ""
     except Exception as exc:  # noqa: BLE001 - показ не роняет инструмент: меш назад в снимок, причина по имени
         _restore(mesh, snap)
         skipped[HOTSPOT_MARKUP_LIVE_FAILED].append(f"{mesh.name}: {type(exc).__name__}: {exc}")
