@@ -118,9 +118,10 @@ def _read(obj, mode, width, revision=False, *, adjacent=None):
     return answer, frozenset(np.flatnonzero(flags == 1).tolist()), bool(strength), source, _signature(mesh, linear, hidden, strength, overrides)
 
 
-def select_proposal(obj, grow, max_width):
+def select_proposal(obj, grow, max_width, *, selected_profiles=False):
+    mode = "GROW" if grow else "SELECT_PROFILES" if selected_profiles else "SELECT"
     (strip, node, unknown, _, _, events, trusted, _, _), selected, has_strength, _, _ = _read(
-        obj, "GROW" if grow else "SELECT", max_width
+        obj, mode, max_width
     )
     source = bf.BEVEL_SELECT_GEOMETRIC
     if has_strength:

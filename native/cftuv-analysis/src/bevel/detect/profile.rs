@@ -12,6 +12,7 @@ pub(in crate::bevel) struct Profile {
     pub(in crate::bevel) supports: [usize; 2],
     pub(super) offset: f64,
     pub(super) hinted: bool,
+    pub(in crate::bevel) continuous_wall: bool,
 }
 
 impl Geometry<'_> {
@@ -104,7 +105,25 @@ impl Geometry<'_> {
         }
         let (offset, hinted) = self.setback(rails, supports)?;
         let width = faces.iter().map(|&f| self.rail(f).width).sum();
+        // A varying-radius wall can have a symmetric middle with equal
+        // setbacks. Look one chord beyond both supports before using a pick
+        // as permission to exceed the search limit.
+        let continues = |support: usize, rail: Edge, f: usize, turn: f64| {
+            self.candidates[support].is_some_and(|outer| {
+                let chord = self.rail(f).width;
+                outer.rails.contains(&rail)
+                    && (outer.width - chord).abs() <= 0.02 * chord
+                    && outer.rails.iter().any(|e| {
+                        let a = self.turns[e];
+                        *e != rail && a * turn > 0. && a.abs() <= turn.abs()
+                    })
+            })
+        };
+        let continuous_wall = n > 1
+            && continues(supports[0], rails[0], faces[0], start)
+            && continues(supports[1], rails[n], faces[n - 1], end);
         Some(Profile {
+            continuous_wall,
             row: Row {
                 faces: faces.to_vec(),
                 width,

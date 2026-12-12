@@ -25,8 +25,8 @@ class HOTSPOTUV_OT_SelectBevelFaces(bpy.types.Operator):
     bl_label = "Select Bevel Faces"
     bl_description = (
         "Select the bevel faces (strips and nodes) of every mesh in Edit Mode: using local geometry and Face Strength. "
-        "The whole mesh is scanned, the current selection is ignored; Shift-click extends it. "
-        "Grow (the Grow Bevel button) instead takes the selected faces as seeds: only their bevel group is selected"
+        "The default scan also completes wider multi-segment profiles picked in Face Select mode. "
+        "Shift-click extends the selection. Grow Bevel follows only the selected bevel groups"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -37,14 +37,13 @@ class HOTSPOTUV_OT_SelectBevelFaces(bpy.types.Operator):
     )
     grow: BoolProperty(
         name="Grow From Selection",
-        description="BEVEL_SELECT_GROW_EXPLICIT_V1: the selected faces are seeds and only their bevel group is selected (the seeds stay "
-                    "selected); off - the whole mesh is scanned and the selection is ignored",
+        description="Grow from the selected faces and keep the seeds selected. Turn off to scan the whole mesh",
         default=False, options={"SKIP_SAVE"},
     )
     max_width: FloatProperty(
         name="Max Bevel Width",
         description="Whole-mesh search limit in scene units. Symmetric multi-segment profiles use the setback from the original edge. "
-                    "Other rows use band width. Grow Bevel measures from the selected faces",
+                    "Set this explicitly to limit picked profiles too. Grow Bevel measures from the selected faces",
         default=BEVEL_SELECT_MAX_WIDTH, min=1e-4, soft_max=1.0, subtype="DISTANCE",
     )
 
@@ -58,15 +57,12 @@ class HOTSPOTUV_OT_SelectBevelFaces(bpy.types.Operator):
             self.extend = True
         return self.execute(context)
 
-    def _select(self, obj):
-        """Предложение для объекта: «Grow» - от выделенных граней (семян), иначе весь меш; режим явный (BEVEL_SELECT_GROW_EXPLICIT_V1)."""
-
-        return bevel_native.select_proposal(obj, self.grow, self.max_width)
-
     def execute(self, context):
         objects = [obj for obj in getattr(context, "objects_in_mode_unique_data", ()) if obj.type == "MESH"] or [context.active_object]
         try:
-            found = [(obj, self._select(obj)) for obj in objects]
+            hints = context.tool_settings.mesh_select_mode[2] and not self.properties.is_property_set("max_width")
+            found = [(obj, bevel_native.select_proposal(obj, self.grow, self.max_width, selected_profiles=hints))
+                     for obj in objects]
         except (RuntimeError, ValueError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}

@@ -250,6 +250,31 @@ pub(super) fn resolve(
         (mode == "GROW").then_some(selected),
         (mode == "ROLES").then_some(selected),
     );
+    if mode == "SELECT_PROFILES" && !selected.is_empty() {
+        // Only an inverse-fit row may exceed the automatic width limit.
+        // Add it after the global search so its width cannot recruit other
+        // rows or turn a neighboring panel into a junction.
+        for p in &d.profiles {
+            let row = &p.row.faces;
+            if row.len() < 2
+                || !row.iter().any(|f| selected.contains(f))
+                || p.supports.iter().any(|f| selected.contains(f))
+                || row.iter().any(|f| {
+                    d.strip.contains(f)
+                        || d.node.contains(f)
+                        || input.overrides.get(*f).is_some_and(|&role| role != 0)
+                })
+            {
+                continue;
+            }
+            if p.continuous_wall {
+                event(&mut d.events, "BEVEL_SELECTED_PROFILE_WALL_CONTINUES", 1);
+                continue;
+            }
+            d.strip.extend(row);
+            event(&mut d.events, "BEVEL_SELECTED_PROFILE_OVER_WIDTH", 1);
+        }
+    }
     let mut out = Report::default();
     if mode == "ROLES" {
         let columns = columns(mesh, selected);

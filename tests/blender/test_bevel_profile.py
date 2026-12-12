@@ -9,7 +9,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bevel_chains import _select
-from test_bevel_faces_build import _clean, _cube, _mesh_state
+from test_bevel_faces_build import _clean, _cube, _enter_face_selection, _mesh_state, _object
 from test_bevel_recognition import _bevel, _edit
 
 import cftuv
@@ -69,6 +69,53 @@ def _without_seams():
         bpy.ops.object.mode_set(mode="OBJECT")
 
 
+def _wide_profiles():
+    _clean()
+    bm = _cube()
+    # Three parallel, disconnected bevels on one solid, with no material,
+    # seam or Face Strength hint. Keep the generated faces as ground truth.
+    edges = [e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) > 1
+             and not all(v.co.x > 0 and v.co.y > 0 for v in e.verts)]
+    assert len(edges) == 3
+    generated = bmesh.ops.bevel(
+        bm, geom=edges, offset=0.30, offset_type="OFFSET", segments=3, profile=0.5,
+        affect="EDGES", clamp_overlap=True, face_strength_mode="NONE",
+    )["faces"]
+    bm.normal_update()
+    bm.faces.index_update()
+    profiles = {}
+    for face in generated:
+        p = face.calc_center_median()
+        profiles.setdefault((p.x > 0, p.y > 0), set()).add(face.index)
+    first, second, control = (profiles[key] for key in ((False, False), (True, False), (False, True)))
+    assert len(first) == len(second) == len(control) == 3
+    obj = _object("WideProfiles", bm)
+    seeds = {min(first), min(second)}
+    _enter_face_selection(obj, seeds)
+    bm = bmesh.from_edit_mesh(obj.data)
+    assert {f.index for f in bm.faces if f.select and not f.hide} == seeds
+    assert bpy.ops.hotspotuv.select_bevel_faces() == {"FINISHED"}
+    selected = {f.index for f in bm.faces if f.select}
+    assert selected == first | second, (seeds, selected, profiles)
+
+    # Passing the default explicitly is a hard cap, even with valid seeds.
+    _select(obj, seeds)
+    before = _mesh_state(obj)
+    assert bpy.ops.hotspotuv.select_bevel_faces(max_width=0.25) == {"CANCELLED"}
+    assert _mesh_state(obj) == before
+    # A supporting panel next to a wide profile cannot relax the default.
+    support = next(f.index for f in bm.faces if f.normal.y < -0.999)
+    for picked in ({support}, seeds | {support}, {f.index for f in bm.faces}):
+        _select(obj, picked)
+        before = _mesh_state(obj)
+        assert bpy.ops.hotspotuv.select_bevel_faces() == {"CANCELLED"}
+        assert _mesh_state(obj) == before
+    _select(obj, set())
+    assert bpy.ops.hotspotuv.select_bevel_faces(max_width=0.31) == {"FINISHED"}
+    assert {f.index for f in bm.faces if f.select} == first | second | control
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def _three_way_miters():
     _clean()
     bm = _cube()
@@ -113,6 +160,7 @@ def _main():
     cftuv.register()
     _three_way_miters()
     _without_seams()
+    _wide_profiles()
     _clean()
     obj, bm, truth = _wall()
     adjacent = {e.index: {f.index for f in e.link_faces} & truth for e in bm.edges}

@@ -174,7 +174,10 @@ pub struct Report {
 pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &'static str> {
     let strip_borders = mode == "STRIP_BOUNDARIES";
     let mode = if strip_borders { "ROLES" } else { mode };
-    if !matches!(mode, "SELECT" | "GROW" | "ROLES") || !max_width.is_finite() || max_width <= 0.0 {
+    if !matches!(mode, "SELECT" | "SELECT_PROFILES" | "GROW" | "ROLES")
+        || !max_width.is_finite()
+        || max_width <= 0.0
+    {
         return Err("BEVEL_INVALID_REQUEST");
     }
     let mut mesh = Mesh::read(&input)?;

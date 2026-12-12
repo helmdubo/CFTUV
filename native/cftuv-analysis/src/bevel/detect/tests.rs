@@ -132,6 +132,28 @@ fn distant_profiles_keep_independent_width_limits() {
 }
 
 #[test]
+fn symmetric_middle_of_a_curved_wall_has_no_isolated_setbacks() {
+    // Equal-length chords, mirrored turn sequence in the middle, but both
+    // outer faces continue the bend. A plain pick cannot prove a wide bevel.
+    let mut points = vec![[0., 0.]];
+    let mut heading = 0_f64;
+    for turn in [0., 4.6, 8.5, 11., 12., 12., 11., 8.5, 6.5] {
+        heading += turn;
+        let [x, y] = *points.last().unwrap();
+        let (s, c) = heading.to_radians().sin_cos();
+        points.push([x + 0.56 * c, y + 0.56 * s]);
+    }
+    let wall = extrusion(&points, false);
+    let g = Geometry::new(&wall);
+    let p = &g.profiles[g.profile_of[&4]];
+    assert_eq!(p.row.faces, [2, 3, 4, 5, 6]);
+    assert!(p.continuous_wall);
+    let m = corner(3, 0.08);
+    let g = Geometry::new(&m);
+    assert!(!g.profiles[g.profile_of[&2]].continuous_wall);
+}
+
+#[test]
 fn a_closed_cylinder_cannot_be_a_row() {
     let points = (0..32)
         .map(|i| {

@@ -1118,7 +1118,12 @@ def selection_line(name: str, selection: BevelSelectionV1) -> str:
         text = f"{name}: {selection.outcome} {len(selection.strip)} strip / {len(selection.node)} node"
     if selection.source == BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS:
         text += " - review the roles. Setting Face Strength mode to All on a new bevel provides extra evidence"
-    uncertain = dict(selection.events).get("BEVEL_REVIEW_NEEDED")
+    events = dict(selection.events)
+    if events.get("BEVEL_SELECTED_PROFILE_OVER_WIDTH"):
+        text += f" | wider profiles from selection {events['BEVEL_SELECTED_PROFILE_OVER_WIDTH']}"
+    elif selection.outcome == BEVEL_SELECT_NONE_FOUND and events.get("BEVEL_PROFILE_OVER_WIDTH"):
+        text += " | profiles exceed Max Bevel Width. Pick a bevel face and use Grow Bevel"
+    uncertain = events.get("BEVEL_REVIEW_NEEDED")
     if uncertain:
         text += f" | {uncertain} uncertain, check with Review Bevel"
     return text
