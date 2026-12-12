@@ -57,6 +57,12 @@ impl Measure {
 
 impl Geometry<'_> {
     fn probe(&self, f: usize) -> Option<Row> {
+        if let Some(&id) = self.profile_of.get(&f) {
+            return Some(self.profiles[id].row.clone());
+        }
+        if self.supports.contains(&f) {
+            return None;
+        }
         let c = self.candidates[f]?;
         if c.short
             || (self.diameter[f] <= 6.0 * c.width
@@ -65,7 +71,9 @@ impl Geometry<'_> {
             return None;
         }
         let band = self.band(f, |n| {
-            self.candidates[n].is_some_and(|p| !p.short && p.width <= 2.0 * c.width)
+            !self.supports.contains(&n)
+                && !self.profile_of.contains_key(&n)
+                && self.candidates[n].is_some_and(|p| !p.short && p.width <= 2.0 * c.width)
         });
         self.rows(&band, f64::INFINITY, &mut Events::new())
             .into_iter()
@@ -73,28 +81,39 @@ impl Geometry<'_> {
     }
 
     fn reference(&self, seed: usize) -> Option<Row> {
-        if let Some(row) = self.probe(seed) {
-            return Some(row);
+        let mut fallback = self.probe(seed);
+        if self.profile_of.contains_key(&seed) || self.supports.contains(&seed) {
+            return fallback;
         }
+        // A miter cell can look like a tiny independent chamfer. Prefer
+        // the nearest complete profile which can span that cell.
         let mut ring = BTreeSet::from([seed]);
         let mut seen = ring.clone();
-        for _ in 0..3 {
+        for depth in 1..=5 {
             ring = ring
                 .into_iter()
                 .flat_map(|f| self.neighbours(f))
                 .filter_map(|(_, other)| {
-                    (self.visible(other) && seen.insert(other)).then_some(other)
+                    (self.visible(other) && !self.supports.contains(&other) && seen.insert(other))
+                        .then_some(other)
                 })
                 .collect();
             if let Some(row) = ring
                 .iter()
-                .filter_map(|&f| self.probe(f))
+                .filter_map(|f| self.profile_of.get(f).map(|&i| &self.profiles[i].row))
+                .filter(|r| r.faces.len() >= 4 && self.diameter[seed] <= r.width)
                 .min_by(|a, b| a.width.total_cmp(&b.width))
             {
-                return Some(row);
+                return Some(row.clone());
+            }
+            if depth <= 3 && fallback.is_none() {
+                fallback = ring
+                    .iter()
+                    .filter_map(|&f| self.probe(f))
+                    .min_by(|a, b| a.width.total_cmp(&b.width));
             }
         }
-        None
+        fallback
     }
 
     fn scope(&self, seed: usize, limit: f64) -> Vec<usize> {
@@ -241,7 +260,7 @@ pub(super) fn from_seeds(g: &Geometry, seeds: &[usize]) -> Detection {
             }
         }
         let limit = 2.5 * reference.width;
-        let found = Found::scan(g, limit, &g.scope(seed, limit));
+        let found = Found::scan(g, limit, &g.scope(seed, limit), true);
         found.grow(g, seed, reference.measure(), &mut result);
         for (name, count) in found.events {
             *result.events.entry(name).or_default() += count;

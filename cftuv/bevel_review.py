@@ -134,6 +134,12 @@ def _preview(context):
             text += f" | BEVEL_MANUAL_ROLE {events['BEVEL_MANUAL_ROLE']}"
         if events["BEVEL_INTERRUPTED_STRIP"]:
             text += " | Incomplete strip"
+        if events["BEVEL_CHAIN_BRANCH"]:
+            text += " | Branched strip"
+        if events["BEVEL_PROFILE_CONFLICT"]:
+            text += " | Supporting panel selected"
+        if events["BEVEL_INTERNAL_SEAM_PRESERVED"]:
+            text += f" | Internal seams kept {events['BEVEL_INTERNAL_SEAM_PRESERVED']}"
     return points, text
 
 

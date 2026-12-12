@@ -229,6 +229,18 @@ pub(super) fn resolve(
     mut d: Detection,
     mode: &str,
 ) -> Report {
+    let mut conflicts = Faces::new();
+    if mode == "ROLES" {
+        // The user's selection is the entire edit scope. Include the other
+        // segments only as evidence for the interruption check, even on
+        // profiles that exceed the whole-mesh search limit.
+        for p in &d.profiles {
+            if p.row.faces.iter().any(|f| selected.contains(f)) {
+                d.strip.extend(&p.row.faces);
+                conflicts.extend(p.supports.iter().filter(|f| selected.contains(f)));
+            }
+        }
+    }
     recover_end_quads(mesh, &mut d);
     let trusted = marked(
         mesh,
@@ -283,6 +295,12 @@ pub(super) fn resolve(
         if mesh.hidden[i] || (mode == "ROLES" && !selected.contains(&i)) {
             continue;
         }
+        if manual == 0 && conflicts.contains(&i) && !trusted.contains(&i) {
+            d.strip.remove(&i);
+            d.node.remove(&i);
+            d.ambiguous.insert(i);
+            event(&mut d.events, "BEVEL_PROFILE_CONFLICT", 1);
+        }
         if invalid.contains(&i) {
             d.strip.remove(&i);
             d.node.remove(&i);
@@ -321,6 +339,18 @@ pub(super) fn resolve(
     }
     if mode == "ROLES" {
         topology::build(mesh, &mut out, selected, &mut d);
+        for (&e, faces) in &mesh.table {
+            if let &[a, b] = faces.as_slice() {
+                if mesh.seams.get(mesh.ids[&e]) == Some(&1)
+                    && included.contains(&a)
+                    && included.contains(&b)
+                    && d.strip.contains(&a)
+                    && d.strip.contains(&b)
+                {
+                    event(&mut d.events, "BEVEL_INTERNAL_SEAM_PRESERVED", 1);
+                }
+            }
+        }
         event(
             &mut d.events,
             "BEVEL_STRIP_CHAINS",

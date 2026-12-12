@@ -178,6 +178,7 @@ mod tests {
         Mesh {
             coords,
             hidden: vec![false; faces.len()],
+            seams: vec![],
             faces,
             table,
             ids,

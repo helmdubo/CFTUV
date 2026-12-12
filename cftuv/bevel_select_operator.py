@@ -43,8 +43,8 @@ class HOTSPOTUV_OT_SelectBevelFaces(bpy.types.Operator):
     )
     max_width: FloatProperty(
         name="Max Bevel Width",
-        description="Whole-mesh geometric guess only: the widest bevel band (scene units); a wider band of narrow faces is a wall or a "
-                    "ledge. Grown from seeds, the width comes from the seed's own bevel",
+        description="Whole-mesh search limit in scene units. Symmetric multi-segment profiles use the setback from the original edge. "
+                    "Other rows use band width. Grow Bevel measures from the selected faces",
         default=BEVEL_SELECT_MAX_WIDTH, min=1e-4, soft_max=1.0, subtype="DISTANCE",
     )
 
@@ -107,7 +107,7 @@ class HOTSPOTUV_OT_SeamBevel(bpy.types.Operator):
         "Mark UV seams around the selected bevel faces: the selection boundary (rails, node edges to the original faces) and every "
         "node | strip edge, so each node becomes its own patch and the rail seams meet the node seams at junction points. "
         "Inspect the shared strip and junction roles with Review Bevel before marking. "
-        "Existing seams are kept"
+        "Existing seams are kept. If the selection cuts a strip or includes a detected support, start from one bevel face and use Grow Bevel"
     )
     bl_options = {"REGISTER", "UNDO"}
 

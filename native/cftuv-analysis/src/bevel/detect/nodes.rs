@@ -10,7 +10,7 @@ impl Found {
             .keys()
             .chain(self.node.keys())
             .flat_map(|&f| g.neighbours(f))
-            .filter_map(|(_, n)| (!self.taken(n) && g.visible(n)).then_some(n))
+            .filter_map(|(_, n)| (!self.taken(n) && g.node_candidate(n)).then_some(n))
             .collect()
     }
 
@@ -58,7 +58,7 @@ impl Found {
                 }
                 if cluster.contains(&n)
                     || g.diameter[n] > limit
-                    || !g.visible(n)
+                    || !g.node_candidate(n)
                     || !g.turns.get(&e).is_some_and(|a| a.abs() >= MIN_TURN)
                 {
                     continue;
@@ -126,7 +126,7 @@ impl Found {
                 if g.mesh.faces[f].len() == 4 && self.contacts(g, f).len() == 3 {
                     if let Some((_, n)) = g.neighbours(f).find(|&(e, n)| {
                         !self.taken(n)
-                            && g.visible(n)
+                            && g.node_candidate(n)
                             && g.diameter[n] <= limit
                             && g.mesh.faces[n].len() == 4
                             && self.contacts(g, n).len() == 3

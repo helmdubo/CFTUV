@@ -6,7 +6,10 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod grow;
+mod miters;
 mod nodes;
+mod profile;
+pub(super) use profile::Profile;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -24,14 +27,18 @@ struct Candidate {
     tapered: bool,
 }
 
-struct Row {
-    faces: Vec<usize>,
+#[derive(Clone)]
+pub(super) struct Row {
+    pub(super) faces: Vec<usize>,
     width: f64,
     turn: f64,
 }
 
 struct Geometry<'a> {
     mesh: &'a Mesh,
+    profiles: Vec<Profile>,
+    profile_of: BTreeMap<usize, usize>,
+    supports: BTreeSet<usize>,
     normal: Vec<Option<Point>>,
     diameter: Vec<f64>,
     turns: BTreeMap<Edge, f64>,
@@ -47,6 +54,9 @@ impl<'a> Geometry<'a> {
     fn new(mesh: &'a Mesh) -> Self {
         let mut g = Self {
             mesh,
+            profiles: Vec::new(),
+            profile_of: BTreeMap::new(),
+            supports: BTreeSet::new(),
             normal: Vec::new(),
             diameter: Vec::new(),
             turns: BTreeMap::new(),
@@ -113,6 +123,7 @@ impl<'a> Geometry<'a> {
             );
         }
         g.candidates = (0..mesh.faces.len()).map(|f| g.candidate(f)).collect();
+        g.index_profiles();
         g
     }
 
@@ -132,6 +143,10 @@ impl<'a> Geometry<'a> {
         !self.mesh.hidden[f]
             && self.normal[f].is_some()
             && edges(&self.mesh.faces[f]).all(|e| self.mesh.table[&e].len() <= 2)
+    }
+
+    fn node_candidate(&self, f: usize) -> bool {
+        !self.supports.contains(&f) && !self.profile_of.contains_key(&f) && self.visible(f)
     }
 
     fn candidate(&self, f: usize) -> Option<Candidate> {
@@ -192,7 +207,7 @@ impl Found {
         self.strip.contains_key(&f) || self.node.contains_key(&f)
     }
 
-    fn scan(g: &Geometry, max_width: f64, scope: &[usize]) -> Self {
+    fn scan(g: &Geometry, max_width: f64, scope: &[usize], seeded: bool) -> Self {
         let mut found = Self {
             rows: Vec::new(),
             strip: BTreeMap::new(),
@@ -202,7 +217,31 @@ impl Found {
         let mut full = BTreeSet::new();
         let mut pieces = BTreeSet::new();
         let mut through = BTreeSet::new();
+        let mut rows = Vec::new();
         for &f in scope {
+            if let Some(&id) = g.profile_of.get(&f) {
+                let profile = &g.profiles[id];
+                if profile.row.faces[0] == f {
+                    let width = if seeded || profile.row.faces.len() == 1 {
+                        profile.row.width
+                    } else {
+                        profile.offset
+                    };
+                    if width <= max_width * 1.0001 {
+                        rows.push(profile.row.clone());
+                        count(&mut found.events, "BEVEL_PROFILE_RESTORED");
+                        if profile.hinted {
+                            count(&mut found.events, "BEVEL_PROFILE_SEAM_HINT");
+                        }
+                    } else {
+                        count(&mut found.events, "BEVEL_PROFILE_OVER_WIDTH");
+                    }
+                }
+                continue;
+            }
+            if g.supports.contains(&f) {
+                continue;
+            }
             let Some(c) = g.candidates[f] else { continue };
             through.extend(c.rails.into_iter().filter(|e| g.through.contains(e)));
             if c.width <= max_width {
@@ -215,7 +254,6 @@ impl Found {
                 count(&mut found.events, "BEVEL_FACE_WIDER_THAN_MAX");
             }
         }
-        let mut rows = Vec::new();
         while let Some(start) = full.pop_first() {
             let band = g.band(start, |f| full.contains(&f));
             for f in &band {
@@ -301,6 +339,7 @@ impl Found {
             count(&mut found.events, "BEVEL_ROW_INSIDE_JUNCTION");
             false
         });
+        found.complete_miters(g);
         if !through.is_empty() {
             found
                 .events
@@ -317,7 +356,12 @@ pub(super) fn detect(mesh: &Mesh, max_width: f64, seeds: Option<&[usize]>) -> De
         restore_clamped_strips(&g, &mut result);
         return result;
     }
-    let found = Found::scan(&g, max_width, &(0..mesh.faces.len()).collect::<Vec<_>>());
+    let found = Found::scan(
+        &g,
+        max_width,
+        &(0..mesh.faces.len()).collect::<Vec<_>>(),
+        false,
+    );
     let mut result = Detection {
         strip: found.strip.into_keys().collect(),
         node: found.node.into_keys().collect(),
@@ -340,6 +384,7 @@ pub(super) fn detect(mesh: &Mesh, max_width: f64, seeds: Option<&[usize]>) -> De
         }
     }
     restore_clamped_strips(&g, &mut result);
+    result.profiles = g.profiles;
     result
 }
 

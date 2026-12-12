@@ -47,6 +47,7 @@ fn run(
     mode: &str,
     max_width: f64,
     revision: Option<Revision<'_>>,
+    seams: &[u8],
 ) -> Result<(Report, Option<String>), &'static str> {
     let (xyz, edges, loops, sizes, flags, strength, overrides) = data;
     let edges = read(edges, i32::from_ne_bytes)?;
@@ -77,6 +78,7 @@ fn run(
             loops: &loops,
             sizes: &sizes,
             flags,
+            seams,
             strength: &read(strength, i32::from_ne_bytes)?,
             overrides: &read(overrides, i32::from_ne_bytes)?,
         },
@@ -86,16 +88,20 @@ fn run(
     Ok((report, digest))
 }
 
-#[pyfunction]
+#[pyfunction(signature = (data, mode, max_width, revision, seams=None))]
 pub(crate) fn bevel_faces_v1(
     py: Python<'_>,
     data: Columns<'_>,
     mode: &str,
     max_width: f64,
     revision: Option<Revision<'_>>,
+    seams: Option<&[u8]>,
 ) -> PyResult<ResultRows> {
-    let result =
-        py.detach(|| catch_unwind(AssertUnwindSafe(|| run(data, mode, max_width, revision))));
+    let result = py.detach(|| {
+        catch_unwind(AssertUnwindSafe(|| {
+            run(data, mode, max_width, revision, seams.unwrap_or_default())
+        }))
+    });
     match result {
         Ok(Ok((r, digest))) => Ok((
             r.strips,

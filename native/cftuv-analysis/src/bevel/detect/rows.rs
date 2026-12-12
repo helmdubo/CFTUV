@@ -91,6 +91,36 @@ impl Geometry<'_> {
                 .all(|&f| (self.rail(f).width - chord).abs() <= 0.05 * chord)
     }
 
+    // A uniform tessellation continuing through a support has no profile
+    // endpoint there. Splitting at a widest chord must not turn rounding
+    // noise into isolated bevel faces. Check beyond an earlier split too.
+    fn continuous_arc(&self, faces: &[usize], turns: &[f64]) -> bool {
+        let n = faces.len();
+        let bend = turns[1];
+        let same = |a: f64| (a - bend).abs() <= 0.02 * bend.abs();
+        let c = self.rail(faces[0]);
+        let chord = |p: Candidate| (p.width - c.width).abs() <= 0.02 * c.width;
+        if n == 1 {
+            return same(turns[0])
+                && c.rails.iter().any(|&e| {
+                    self.other(faces[0], e)
+                        .and_then(|f| self.candidates[f])
+                        .is_some_and(|p| {
+                            chord(p)
+                                && p.rails.contains(&e)
+                                && p.rails.iter().all(|r| same(self.turns[r]))
+                        })
+                });
+        }
+        bend.abs() >= FLAT
+            && (same(turns[0]) || same(turns[n]))
+            && [turns[0], turns[n]]
+                .into_iter()
+                .all(|a| same(a) || same(2.0 * a))
+            && turns[1..n].iter().all(|&a| same(a))
+            && faces.iter().all(|&f| chord(self.rail(f)))
+    }
+
     fn accept(
         &self,
         row: &[usize],
@@ -119,6 +149,10 @@ impl Geometry<'_> {
             let total: f64 = turns.iter().sum();
             let w = |i: usize| self.rail(faces[i]).width;
             let mut split = None;
+            if self.continuous_arc(faces, turns) {
+                count(events, "BEVEL_CONTINUOUS_ARC");
+                continue;
+            }
             if n > 1 {
                 // An adjacent reveal may be narrower than a chord. Removing
                 // just one side must yield a unique tangent-supported arc.

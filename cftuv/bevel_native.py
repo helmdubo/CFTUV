@@ -103,17 +103,18 @@ def _read(obj, mode, width, revision=False, *, adjacent=None):
         xyz.tobytes(), source.edge_vertices.tobytes(), source.loop_vertices.tobytes(),
         source.face_sizes.tobytes(), flags.tobytes(), strength, overrides,
     )
-    extra = (source.source_name, source.positions.tobytes(), source.edge_seams.tobytes(), source.face_starts.tobytes()) if revision else None
+    seams = source.edge_seams.tobytes()
+    extra = (source.source_name, source.positions.tobytes(), seams, source.face_starts.tobytes()) if revision else None
     if adjacent is not None:
         # Retry only a refused receiving patch. Reuse the mesh columns and
         # change the temporary role mask, never the user's Edit Mode selection.
         original, failed_faces = adjacent
-        strips, nodes, *_ = native(data, "SELECT", width, None)
+        strips, nodes, *_ = native(data, "SELECT", width, None, seams)
         expanded = original | (failed_faces & (set(strips) | set(nodes)))
         flags &= 2
         flags[list(expanded)] |= 1
         data = (*data[:4], flags.tobytes(), strength, overrides)
-    answer = native(data, mode, width, extra)
+    answer = native(data, mode, width, extra, seams)
     return answer, frozenset(np.flatnonzero(flags == 1).tolist()), bool(strength), source, _signature(mesh, linear, hidden, strength, overrides)
 
 
@@ -196,8 +197,12 @@ def face_plan(obj, side, *, revision=False, strip_sides_only=False):
 
 
 def selection_problem(split):
+    if any(name == "BEVEL_PROFILE_CONFLICT" for name, _ in split.events):
+        return "BEVEL_PROFILE_CONFLICT", "The selection includes a supporting panel. Select one bevel face and use Grow Bevel"
     if split.unresolved:
         return "BEVEL_SPLIT_UNRESOLVED", f"Review {len(split.unresolved)} unresolved or excluded faces before applying"
     if split.topology.interrupted:
         return "BEVEL_INTERRUPTED_STRIP", "The selection cuts through a bevel strip. Grow the strip or review the adjacent faces"
+    if any(kind == "BRANCHED" for kind, *_ in split.topology.rails):
+        return "BEVEL_CHAIN_RAILS_UNRESOLVED", "A strip branches at a junction. Review strip and junction roles before applying"
     return None

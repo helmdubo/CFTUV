@@ -19,6 +19,7 @@ struct Detection {
     node: Faces,
     ambiguous: Faces,
     events: Events,
+    profiles: Vec<detect::Profile>,
 }
 
 struct Mesh {
@@ -27,6 +28,7 @@ struct Mesh {
     table: BTreeMap<Edge, Vec<usize>>,
     ids: BTreeMap<Edge, usize>,
     hidden: Vec<bool>,
+    seams: Vec<u8>,
 }
 
 fn edge(a: usize, b: usize) -> Edge {
@@ -78,6 +80,7 @@ pub struct Input<'a> {
     pub loops: &'a [i32],
     pub sizes: &'a [i32],
     pub flags: &'a [u8],
+    pub seams: &'a [u8],
     pub strength: &'a [i32],
     pub overrides: &'a [i32],
 }
@@ -89,6 +92,7 @@ impl Mesh {
             || input.edge_vertices.len() % 2 != 0
             || input.xyz.iter().any(|x| !x.is_finite())
             || input.flags.len() != count
+            || (!input.seams.is_empty() && input.seams.len() != input.edge_vertices.len() / 2)
             || (!input.strength.is_empty() && input.strength.len() != count)
             || (!input.overrides.is_empty() && input.overrides.len() != count)
         {
@@ -137,6 +141,7 @@ impl Mesh {
             faces,
             table,
             ids,
+            seams: input.seams.to_vec(),
             hidden: input.flags.iter().map(|&x| x & 2 != 0).collect(),
         })
     }
@@ -206,6 +211,7 @@ mod checks {
                     loops: &loops,
                     sizes: &[3, 3, 3],
                     flags,
+                    seams: &[],
                     strength: &[0, 16384, 16384],
                     overrides: roles,
                 },
@@ -247,6 +253,7 @@ mod checks {
                 loops: &[0, 1, -1],
                 sizes: &[3],
                 flags: &[1],
+                seams: &[],
                 strength: &[],
                 overrides: &[],
             },

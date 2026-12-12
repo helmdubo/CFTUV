@@ -391,6 +391,7 @@
     ],
     "checks": [
       "tests/blender/test_bevel_recognition.py",
+      "tests/blender/test_bevel_profile.py",
       "tests/blender/test_bevel_select_faces.py",
       "tests/blender/test_bevel_chains.py",
       "tests/blender/test_bevel_strip_sides.py",

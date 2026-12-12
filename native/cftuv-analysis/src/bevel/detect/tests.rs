@@ -11,6 +11,7 @@ fn mesh(coords: Vec<Point>, faces: Vec<Vec<usize>>) -> Mesh {
     Mesh {
         coords,
         hidden: vec![false; faces.len()],
+        seams: vec![],
         faces,
         table,
         ids,
@@ -218,4 +219,67 @@ fn a_flat_inset_and_a_returning_ledge_do_not_make_a_bevel() {
         assert!(found.strip.is_empty() && found.ambiguous.is_empty());
         assert_eq!(found.events[event], 1);
     }
+}
+
+#[test]
+fn inverse_profile_is_atomic_under_the_search_limit_and_seams_are_optional() {
+    let mut m = corner(6, 0.02);
+    let wanted = (1..=6).collect::<BTreeSet<_>>();
+    for outer in [false, true] {
+        m.seams = vec![0; m.ids.len()];
+        m.seams[m.ids[&edge(2, 3)]] = u8::from(outer);
+        m.seams[m.ids[&edge(6, 7)]] = 1;
+        let full = detect(&m, 0.04, None);
+        assert_eq!(full.strip, wanted);
+        assert_eq!(full.events.contains_key("BEVEL_PROFILE_SEAM_HINT"), outer);
+        let small = detect(&m, 0.03, None);
+        assert!(small.strip.is_empty());
+        assert_eq!(small.events["BEVEL_PROFILE_OVER_WIDTH"], 1);
+        for seed in 1..=6 {
+            assert_eq!(detect(&m, 0.03, Some(&[seed])).strip, wanted);
+        }
+    }
+}
+
+#[test]
+fn ordinary_subdivisions_of_a_sharp_corner_are_not_a_fillet() {
+    let m = extrusion(
+        &[[-1., 0.], [-0.1, 0.], [0., 0.], [0., 0.1], [0., 1.]],
+        false,
+    );
+    assert!(detect(&m, 0.25, None).strip.is_empty());
+    assert!(detect(&m, 0.25, Some(&[1])).strip.is_empty());
+}
+
+#[test]
+fn grow_uses_band_units_for_its_local_limit_even_at_an_acute_corner() {
+    let bend = 168_f64.to_radians();
+    let mut points = vec![[-1., 0.]];
+    for i in 0..=6 {
+        let a = bend * i as f64 / 6.;
+        points.push([0.02 * a.sin(), 0.02 * (1. - a.cos())]);
+    }
+    let &[x, y] = points.last().unwrap();
+    points.push([x + bend.cos(), y + bend.sin()]);
+    let m = extrusion(&points, false);
+    let want = (1..=6).collect::<BTreeSet<_>>();
+    assert_eq!(detect(&m, 0.25, None).strip, want);
+    assert_eq!(detect(&m, 0.01, Some(&[4])).strip, want);
+}
+
+#[test]
+fn a_uniform_wall_does_not_split_into_single_chamfers() {
+    let points = (0..=9)
+        .map(|i| {
+            let a = (i as f64 * 6.).to_radians();
+            [a.cos(), a.sin()]
+        })
+        .collect::<Vec<_>>();
+    let m = extrusion(&points, false);
+    for limit in [0.15, 1.] {
+        let d = detect(&m, limit, None);
+        assert!(d.strip.is_empty() && d.node.is_empty());
+        assert_eq!(d.events["BEVEL_CONTINUOUS_ARC"], 1);
+    }
+    assert!(detect(&m, 1., Some(&[3])).strip.is_empty());
 }
