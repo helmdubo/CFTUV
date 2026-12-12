@@ -71,6 +71,13 @@ if __name__ == "__main__":
         "cftuv.envelope_native_preparation", "cftuv_envelope.wavefront.conveyor",
     }
 
+    if os.environ["CFTUV_NATIVE_PINS"] == "auto":
+        # The native button checks the offset in contracts.metric only.
+        blocked.update({
+            "cftuv_envelope.contracts.analysis", "cftuv_envelope.contracts.geometry_batch",
+            "cftuv_envelope.contracts.plan", "cftuv_envelope.contracts.envelopes",
+        })
+
     class RejectTransport:
         def find_spec(self, fullname, path=None, target=None):
             if fullname in blocked:

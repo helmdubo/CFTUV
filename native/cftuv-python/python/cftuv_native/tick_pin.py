@@ -12,7 +12,8 @@ tick is the AND of everything its answer depends on (`verdict`, `status`):
   names the add-on's lean path reads). A file another linked operation pins whole is walked through but not digested here (its own pin holds it). The
   digests are a function of the text alone (the same on every interpreter and platform) and name files by their path in the tree, so the add-on's installed
   package name does not move them (TICK_PIN_PACKAGE_FREE_V1). Under the whole-reference verdict (`pin.certified`: the installed kernel IS the tree the build
-  embeds and certified) the kernel closure is not walked; the host closure is always walked (the host is outside the certified tree).
+  embeds and certified) the kernel closure is not walked. The host is verified separately against complete source files, falling back
+  to the host closure on any difference.
 * TICK_PIN_LINKED_V1 - the verdicts of every operation whose Rust the tick crate links (`LINKED_OPERATIONS`, from `native/cftuv-tick/Cargo.toml`): where
   such a verdict is not `available` the cold press runs that stage's Python while the tick would run its Rust; for the Rust-product operations the drift
   of their reference counts too (the tick mirrors more of their files than the stage's Rust does).
@@ -628,6 +629,22 @@ def linked_verdict() -> tuple:
 # ---- the verdict -------------------------------------------------------------------------------------------------------------------------------
 
 
+# The exact walk reads these host files and no other host paths (including misses).
+# The table of definitions stays authoritative for all other source versions.
+HOST_SOURCE_SHA256 = "f146379a89665dd81bf2a3a2210257630db45de4636765b1fdaf545bf837cdb8"
+
+
+def _host_source_digest(host_package: str) -> str:
+    root = _host_tree(host_package).root
+    digest = hashlib.sha256(repr((HOST_ROOTS, sorted(HOST_CLOSURE.items()))).encode())
+    for name in sorted(HOST_CLOSURE):
+        source = pin.read_source(root, name)
+        if source is None:
+            return ""
+        digest.update(hashlib.sha256(source).digest())
+    return digest.hexdigest()
+
+
 def _closure_verdict(host_package: str) -> tuple:
     """`(("tick_domain.host", status), ("tick_domain", status))` rows of the closures that moved; once per process and host package."""
 
@@ -637,7 +654,10 @@ def _closure_verdict(host_package: str) -> tuple:
         rows = []
         try:
             certified = pin.certified()
-            host, kernel = closure_digests(host_package, kernel=not certified)
+            if certified and host_package == "cftuv" and _host_source_digest(host_package) == HOST_SOURCE_SHA256:
+                host, kernel = HOST_CLOSURE, None
+            else:
+                host, kernel = closure_digests(host_package, kernel=not certified)
         except (ImportError, OSError, SyntaxError, UnicodeDecodeError, pin.NativePortStale) as error:
             rows.append((OPERATION, f"unreadable({type(error).__name__}: {str(error)[:120]})"))
         else:
@@ -682,6 +702,8 @@ def main(argv=None) -> int:
     host, kernel = closure_digests(arguments[0] if arguments else "cftuv")
     _printed("KERNEL_CLOSURE", kernel)
     _printed("HOST_CLOSURE", host)
+    if host == HOST_CLOSURE:
+        print(f'HOST_SOURCE_SHA256 = "{_host_source_digest(arguments[0] if arguments else "cftuv")}"')
     return 0
 
 

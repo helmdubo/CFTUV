@@ -2574,6 +2574,55 @@ def test_the_closures_the_drag_tick_mirrors_stay_at_their_pin():
     assert not set(tick_pin.KERNEL_CLOSURE) & tick_pin.linked_files(), "a file a linked operation pins whole is held by its own pin, not twice"
 
 
+def test_exact_tick_walk_reads_only_the_host_files_covered_by_the_shortcut(monkeypatch):
+    pin, tick = _tick_pin_package()
+    root = tick._host_tree("cftuv").root
+    reads = set()
+    original = pin.read_source
+
+    def observe(directory, name):
+        if directory == root:
+            reads.add(name)
+        return original(directory, name)
+
+    monkeypatch.setattr(pin, "read_source", observe)
+    host, kernel = tick.closure_digests("cftuv", kernel=False)
+    assert kernel is None and host == tick.HOST_CLOSURE
+    assert reads == set(host), "a probe outside the source digest (even a miss) invalidates the shortcut"
+    assert tick._host_source_digest("cftuv") == tick.HOST_SOURCE_SHA256, "review the exact closure before renewing HOST_SOURCE_SHA256"
+
+
+def test_tick_host_source_shortcut_checks_edits_and_does_not_replace_exact_mode(monkeypatch):
+    pin, tick = _tick_pin_package()
+    calls = []
+    exact = tick.closure_digests
+
+    def record(package, kernel):
+        calls.append(kernel)
+        return exact(package, kernel)
+
+    monkeypatch.setattr(tick, "closure_digests", record)
+    monkeypatch.setattr(pin, "certified", lambda: True)
+    assert tick._closure_verdict("cftuv") == () and not calls
+    original = pin.read_source
+    name = "envelope_view_bytes.py"
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {name: "\n# metadata only\n"}))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == () and calls == [False]
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {name: "\ndef _float_rows(rows):\n    return rows\n"}))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == ((tick.HOST_OPERATION, f"stale({name})"),)
+    assert calls == [False, False]
+    monkeypatch.setattr(pin, "read_source", lambda root, path: None if path == name else original(root, path))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") and calls[-1] is False
+    monkeypatch.setattr(pin, "read_source", original)
+    monkeypatch.setattr(pin, "certified", lambda: False)
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == () and calls[-1] is True
+    pin.refresh()
+
+
 def _below_the_floor(pin, tick_pin) -> None:
     """Below the floor of the ports (`pin.MINIMUM_PYTHON`; the host suite also runs on 3.10) the tick's pin names the floor (`unsupported_python`), and
     the checks of its verdicts belong to a supported interpreter: the live shapes the linked tables pin differ by interpreter (3.10 repeats an inherited
