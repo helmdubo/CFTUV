@@ -1589,3 +1589,51 @@ def replace_chains(result, chains):
         for number, chain in enumerate(chains)
     )
     return replace(result, batch=new)
+
+
+def test_selection_is_independent_of_order_and_of_the_lowered_face_fronts():
+    edges = writer.selection_key((8, 4), None)
+    assert edges == writer.selection_key((4, 8), None)
+    assert edges != writer.selection_key((4,), None)
+    face = SimpleNamespace(plan=SimpleNamespace(selected={4, 8}))
+    assert edges != writer.selection_key((4, 8), face)
+    assert writer.selection_key((1,), face) == writer.selection_key((2, 3), face)
+
+
+def test_unkeyed_decal_and_overlapping_selections_are_independent(fake_bpy, row_results):
+    source = _source(fake_bpy)
+    objects = fake_bpy.data.objects
+
+    def build(edges, results=row_results):
+        key = None if edges is None else writer.selection_key(edges, None)
+        receipt = write_decal_object(source, results, offset=0.0, material_name="M", selection=key)
+        assert not receipt.warnings
+        return objects.get(receipt.object_name)
+
+    legacy = build(None)
+    old_mesh = legacy.data
+    first = build((1, 2))
+    second = build((2, 3))
+    second_mesh = second.data
+    assert len(_decal_objects(fake_bpy)) == 3
+    assert build((2, 1)) is first
+    assert writer.find_decal_object(source) is first
+    assert build((3, 4), ()) is None
+    assert legacy.data is old_mesh and second.data is second_mesh
+    assert build((1, 2), ()) is first and not first.data.polygons
+    assert legacy.data is old_mesh and second.data is second_mesh
+
+
+def test_reused_source_name_does_not_transfer_another_parents_decal(fake_bpy, row_results):
+    source = _source(fake_bpy, "Original")
+    key = writer.selection_key((8, 9), None)
+    options = dict(offset=0.0, material_name="M", selection=key)
+    first = write_decal_object(source, row_results, **options)
+    decal = fake_bpy.data.objects.get(first.object_name)
+    mesh = decal.data
+    source.name = fake_bpy.data.objects.rename(source.name, "Renamed")
+    other = _source(fake_bpy, "Original")
+    second = write_decal_object(other, row_results, **options)
+    assert not second.replaced and second.object_name != decal.name
+    assert decal.parent is source and decal.data is mesh
+    assert write_decal_object(source, row_results, **options).object_name == decal.name

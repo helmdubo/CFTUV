@@ -1,4 +1,4 @@
-"""Писатель продуктового меша: `GeometryBatchV1` доменов -> ОДИН объект Blender.
+"""Писатель продуктового меша: `GeometryBatchV1` доменов одного выделения -> один объект Blender.
 
 Адаптер ОТОБРАЖАЕТ контракт и не чинит геометрию (AGENTS.md): позиции, UV,
 владельцы и цепи берутся из батча как есть. Хосту принадлежит ровно одно
@@ -6,7 +6,7 @@
 (борьба с z-fighting; прежний декаль-режим держал 0.02), материал слота и имя
 объекта. Всё остальное — запись фактов.
 
-ФОРМА РЕЗУЛЬТАТА. Один объект `<исходный>.CFTUV_Decal`, потомок исходного с
+ФОРМА РЕЗУЛЬТАТА. На каждое выделение один потомок `<исходный>.CFTUV_Decal[.NNN]` с
 единичным локальным преобразованием (позиции батча — в локальных координатах
 источника, и родитель переводит их в мир сам), ВСЕ домены в одном меше. Грани —
 многоугольники ЛЮБОЙ длины от трёх: под законом топологии `QUAD_STRIPS_V1` это
@@ -35,16 +35,11 @@
 (`use_seam`): это ровно те рёбра, на которых UV разрывны. Туда же — рёбра сваренной складки
 между доменами, где UV двух граней разные. Решение хоста, не ядра.
 
-ПЕРЕСБОРКА ИДЕМПОТЕНТНА. Свой объект ищется по МАРКЕРУ, а не по имени: имя
-объекта Blender режет до 63 байт и дописывает `.001` при коллизии, поэтому
-`decal.name != ожидаемое` — штатный случай (длинное имя источника), и поиск по
-имени создавал бы новый объект на каждом нажатии. Свой — объект с маркером
-`cftuv_source_revision`, чей родитель этот источник либо чья метка
-`cftuv_source_object` называет его. Он получает НОВЫЙ меш (старый удаляется, если
-им никто не пользуется); объект, потомки, материал и ручные настройки остаются.
-Родитель и коллекция при пересборке восстанавливаются, а уход называется. Объект
-с ожидаемым именем БЕЗ маркера не трогается — именованный отказ
-`DECAL_OBJECT_NAME_TAKEN`.
+ПЕРЕСБОРКА. Родитель и ключ выделения определяют объект. Имя может меняться
+при переименовании и коллизиях. Одинаковые индексы у рёбер и граней дают
+разные ключи. Повторное нажатие заменяет меш своей декали и сохраняет другие,
+в том числе ранее созданные без ключа. Живая ширина привязана к объекту
+последней сборки и её номеру.
 
 НИЧЕГО НЕ ПРОПАДАЕТ МОЛЧА. Домен, который не удалось записать (отказ продуктового
 пути, пустой батч, нечисловая позиция или UV, отсутствующая нормаль, вершина грани
@@ -109,6 +104,8 @@ from .envelope_production_view import (
 )
 
 DECAL_OBJECT_SUFFIX = ".CFTUV_Decal"
+DECAL_SELECTION_PROPERTY = "cftuv_decal_selection"
+DECAL_BUILD_PROPERTY = "cftuv_decal_build"
 DECAL_UV_LAYER = "UVMap"
 DECAL_DOMAIN_ATTRIBUTE = "cftuv_domain"
 DECAL_OWNER_ATTRIBUTE = "cftuv_owner"
@@ -1081,35 +1078,30 @@ def _is_cftuv_decal(item) -> bool:
     return item.type == "MESH" and DECAL_REVISION_PROPERTY in item.keys()
 
 
-def _find_decal(source_obj, name: str):
-    """`(объект, предупреждения)`: наш объект ЭТОГО источника по МАРКЕРУ, а не по имени.
+def selection_key(selected, face_build):
+    """Identify the Blender selection before it is lowered to front sources."""
+    faces = face_build is not None
+    indices = face_build.plan.selected if faces else selected
+    rows = np.asarray(sorted(indices), dtype="<i4")
+    return ("faces:" if faces else "edges:") + hashlib.blake2s(rows, digest_size=16).hexdigest()
 
-    Имя объекта Blender режет до 63 байт и дописывает `.001` при коллизии, поэтому
-    `decal.name != name` — штатный случай, и поиск по имени при каждом нажатии
-    плодил бы новый объект. Свой объект — тот, у кого есть маркер
-    `cftuv_source_revision` и либо родитель — этот источник, либо метка
-    `cftuv_source_object` с его именем (источник мог быть переименован: родитель
-    переживает переименование). Из нескольких берётся тот, чьё имя совпало, иначе
-    первый по имени; остальные не трогаются и называются предупреждением.
-    Чужой (без маркера) объект с ожидаемым именем не перезаписывается: отказ.
-    """
 
-    mine = sorted(
-        (
-            item
-            for item in bpy.data.objects
-            if _is_cftuv_decal(item)
-            and (
-                item.parent == source_obj
-                or (
-                    DECAL_SOURCE_PROPERTY in item.keys()
-                    and item[DECAL_SOURCE_PROPERTY] == source_obj.name
-                )
-            )
-        ),
-        key=lambda item: item.name,
-    )
-    warnings = []
+def _belongs_to(item, source):
+    if not _is_cftuv_decal(item):
+        return False
+    if item.parent is not None:
+        return item.parent == source
+    return DECAL_SOURCE_PROPERTY in item.keys() and item[DECAL_SOURCE_PROPERTY] == source.name
+
+
+def _order(item):
+    value = item[DECAL_BUILD_PROPERTY] if DECAL_BUILD_PROPERTY in item.keys() else 0
+    return value if isinstance(value, int) else 0
+
+
+def _find_decal(source_obj, name, selection=None, *, siblings=None):
+    """Build matches a persisted selection. Unscoped lookup returns the last build."""
+    mine = siblings if siblings is not None else [o for o in bpy.data.objects if _belongs_to(o, source_obj)]
     if not mine:
         taken = bpy.data.objects.get(name)
         if taken is not None and not _is_cftuv_decal(taken):
@@ -1118,19 +1110,38 @@ def _find_decal(source_obj, name: str):
                 f"object {name!r} exists and was not built by CFTUV "
                 f"(no {DECAL_REVISION_PROPERTY} marker); it is left untouched",
             )
-        return None, warnings
-    chosen = next((item for item in mine if item.name == name), mine[0])
+        return None, []
+    if selection is None:
+        current = max(mine, key=_order)
+        if DECAL_SELECTION_PROPERTY in current.keys():
+            selection = current[DECAL_SELECTION_PROPERTY]
+    if selection is not None:
+        mine = [o for o in mine if DECAL_SELECTION_PROPERTY in o.keys() and o[DECAL_SELECTION_PROPERTY] == selection]
+        if not mine:
+            return None, []
+    mine = sorted(mine, key=lambda o: (-_order(o), o.name != name, o.name))
+    chosen = mine[0]
+    warnings = []
     if len(mine) > 1:
-        others = ", ".join(item.name for item in mine if item != chosen)
-        warnings.append(
-            (
-                None,
-                OUTCOME_DUPLICATE_DECALS,
-                f"{len(mine)} decal objects of {source_obj.name!r}; rebuilt "
-                f"{chosen.name!r}, left untouched: {others}",
-            )
-        )
+        others = ", ".join(item.name for item in mine[1:])
+        warnings.append((
+            None, OUTCOME_DUPLICATE_DECALS,
+            f"{len(mine)} decal objects of {source_obj.name!r}; rebuilt "
+            f"{chosen.name!r}, left untouched: {others}",
+        ))
     return chosen, warnings
+
+
+def _build_destination(source, name, selection):
+    siblings = [o for o in bpy.data.objects if _belongs_to(o, source)]
+    decal, warnings = _find_decal(source, name, selection, siblings=siblings)
+    return decal, warnings, 1 + max(map(_order, siblings), default=0)
+
+
+def _record_selection(decal, selection, order):
+    if selection is not None:
+        decal[DECAL_SELECTION_PROPERTY] = selection
+        decal[DECAL_BUILD_PROPERTY] = order
 
 
 def _collections_of(item) -> tuple:
@@ -1260,15 +1271,29 @@ def _blank_arrays(arrays: MeshArraysV1) -> MeshArraysV1:
 
 
 def find_decal_object(source_obj):
-    """Объект декали этого источника (по маркеру, как при пересборке) либо `None`; ничего не создаёт."""
+    """Last built child, including a renamed object or a Blender numeric suffix."""
+    return _find_decal(source_obj, decal_object_name(source_obj.name))[0]
 
-    # The exact-name match always wins. Only a writer needs the list of duplicate warnings.
-    name = decal_object_name(source_obj.name)
-    item = bpy.data.objects.get(name)
-    if item is not None and _is_cftuv_decal(item) and (item.parent == source_obj or item.get(DECAL_SOURCE_PROPERTY) == source_obj.name):
-        return item
-    found, _warnings = _find_decal(source_obj, name)
-    return found
+
+def decal_binding(name):
+    """A missing output must never redirect a live session to another child."""
+    obj = bpy.data.objects.get(name or "")
+    return (obj.name, obj.session_uid, _order(obj)) if obj is not None else ("", None, None)
+
+
+def decal_for_build(source, record):
+    binding = getattr(record, "decal_binding", None)
+    if binding is None:
+        return find_decal_object(source)
+    name, uid, order = binding
+    if uid is None:
+        return None
+    decal = bpy.data.objects.get(name)
+    if decal is None or decal.session_uid != uid:
+        decal = next((o for o in bpy.data.objects if o.session_uid == uid), None)
+    if decal is not None and _belongs_to(decal, source) and _order(decal) == order:
+        return decal
+    return None
 
 
 def _require_compatible_topology(results) -> None:
@@ -1308,6 +1333,7 @@ def write_decal_object(
     bevel_side: str | None = None,
     rim_cleanup: bool = False,
     digest: bool = True,
+    selection: str | None = None,
 ) -> ProductionWriteReceiptV1:
     """Записывает все MATERIALIZED домены одним объектом `<исходный>.CFTUV_Decal`.
 
@@ -1317,7 +1343,7 @@ def write_decal_object(
     декали, `_carry_hotspot`), и его UV - UV атласа метки;
     `None` (режим выключен) - меш без свойства, побитово тот же, что без режима.
 
-    Повторный вызов заменяет меш объекта (идемпотентно: тот же вход — тот же
+    Повторный вызов для того же выделения заменяет его меш (тот же вход — тот же
     дайджест, один объект, один материал); объект ищется по маркеру, а не по
     имени (имя Blender режет до 63 байт). Пустой результат НЕ создаёт объекта, а
     у существующего заменяет меш пустым: устаревший декаль не должен выдавать себя
@@ -1336,7 +1362,9 @@ def write_decal_object(
     arrays = build_mesh_arrays(results, offset) if arrays is None else arrays
     _require_reports(arrays)
     name = decal_object_name(source_obj.name)
-    existing, warnings = _find_decal(source_obj, name)
+    existing, warnings, order = _build_destination(source_obj, name, selection)
+    if existing is not None:
+        name = existing.name
     if rim_cleanup:
         hotspot = _carry_hotspot(existing, hotspot, wings)
         _require_rim_trim(hotspot)
@@ -1353,6 +1381,7 @@ def write_decal_object(
         warnings = warnings + _swap_mesh(existing, empty, name)
         existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
         existing[DECAL_SOURCE_PROPERTY] = source_obj.name
+        _record_selection(existing, selection, order)
         _record_width(existing.data, width)
         return _receipt(blank, offset, material_name, object_name=existing.name,
                         replaced=True, mesh=existing.data, marked=0,
@@ -1368,6 +1397,7 @@ def write_decal_object(
         decal = existing
     decal[DECAL_REVISION_PROPERTY] = arrays.source_revision
     decal[DECAL_SOURCE_PROPERTY] = source_obj.name
+    _record_selection(decal, selection, order)
     _record_width(mesh, width)
     return _receipt(arrays, offset, material_name, object_name=decal.name,
                     replaced=existing is not None, mesh=mesh, marked=marked,
@@ -1465,6 +1495,7 @@ def rewrite_decal_mesh(
     width: float | None = None,
     arrays: MeshArraysV1 | None = None,
     rollback=None,
+    record=None,
     rim_cleanup: bool = False,
 ) -> ProductionWriteReceiptV1:
     """Заменяет геометрию СУЩЕСТВУЮЩЕГО меша декали НА МЕСТЕ: тот же объект, тот же датаблок меша.
@@ -1483,7 +1514,10 @@ def rewrite_decal_mesh(
 
     arrays = build_mesh_arrays(results, offset) if arrays is None else arrays
     _require_reports(arrays)
-    existing, warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
+    if record is None:
+        existing, warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
+    else:
+        existing, warnings = decal_for_build(source_obj, record), []
     if existing is None:
         raise ProductionWriteError(
             OUTCOME_DECAL_MISSING, "no decal object of this source: press Build Decal Mesh"
@@ -1697,6 +1731,9 @@ __all__ = (
     "capture_history_mesh",
     "decal_object_name",
     "find_decal_object",
+    "decal_binding",
+    "decal_for_build",
+    "selection_key",
     "mesh_content_digest",
     "rebuild_mesh_from_image",
     "record_decal_width",

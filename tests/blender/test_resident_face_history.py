@@ -76,7 +76,7 @@ def _reject_modified_step(controller, side):
             original = strength.value
             strength.value = 0 if original else FACE_STRENGTH_WEAK
             history.live.reconcile_after_history()
-            assert "WIDTH_HISTORY_FACE_PLAN_CHANGED" in controller.width_live.status_text, controller.width_live.status_text
+            assert "BEVEL_ROLES_CHANGED_REBUILD" in controller.width_live.status_text, controller.width_live.status_text
             strength.value = original
         if side == BOTH:
             data = decal.data

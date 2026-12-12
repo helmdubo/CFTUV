@@ -77,7 +77,9 @@ from .envelope_production_mesh import (
     DEFAULT_DECAL_OFFSET,
     ProductionWriteError,
     build_mesh_arrays,
+    decal_binding,
     resolve_decal_material_name,
+    selection_key,
     write_decal_object,
 )
 from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_UV_POLICY_DIRECT_STRIP
@@ -416,7 +418,6 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         source_object_key = _runtime_key(source_obj)
         source_data_key = _runtime_key(source_obj.data)
         from .envelope_resident import direct
-
         source_bm.faces.ensure_lookup_table()
         use_mesh = direct(kernel_backend)
         rim = "OFF" if face_build is not None else getattr(mesh_settings, "rim_cleanup", "OFF")
@@ -476,6 +477,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 material_name=resolve_decal_material_name(mesh_settings.material_name, bpy.data.materials),
                 width=float(settings.envelope_debug_alpha),
                 arrays=arrays,
+                selection=selection_key(selected, face_build),
                 hotspot=hotspot,
                 wings=wings,
                 **({"bevel_side": face_build.plan.side} if face_build is not None else {}),
@@ -584,6 +586,7 @@ def _remember_written(controller, settings, source_obj, source_object_key, sourc
         skeleton_backend=run.skeleton_backend,
         embedding_backend=run.embedding_backend,
         mesh_digest=mesh_revision.digest,
+        decal_binding=decal_binding(receipt.object_name),
     )
     key = sample_key(record, offset)
     if resident:

@@ -115,7 +115,8 @@ def test_validity_rechecks_source_and_mesh_identity_after_the_worker_finishes(mo
     from cftuv.envelope_production_result import REFRESH_LEAN
 
     source = object()
-    monkeypatch.setitem(sys.modules, "bpy", SimpleNamespace(data=SimpleNamespace(objects={"source": source})))
+    context = SimpleNamespace(scene=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "bpy", SimpleNamespace(context=context, data=SimpleNamespace(objects={"source": source})))
     monkeypatch.setattr(meshes, "find_decal_object", lambda source: object())
     record = SimpleNamespace(mesh_digest="R")
     job = playback.FrameJob(None, None, None, 1)

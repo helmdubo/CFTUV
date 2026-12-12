@@ -856,7 +856,7 @@ def _mesh_problem(controller, base, decal) -> str:
 def _decal_of(controller):
     import bpy
 
-    from .envelope_production_mesh import find_decal_object
+    from .envelope_production_mesh import decal_for_build
 
     record = controller.width_build
     source = None if record is None else bpy.data.objects.get(record.source_name)
@@ -865,7 +865,7 @@ def _decal_of(controller):
         decal = bpy.data.objects.get(owner.object_name)
         if decal is not None and decal.as_pointer() == owner.object_pointer and decal.session_uid == owner.object_uid and decal.parent == source:
             return decal
-    return None if source is None else find_decal_object(source)
+    return None if source is None else decal_for_build(source, record)
 
 
 def preview_mesh_now(controller, width: float, owners=None, *, playback=None) -> PreviewMeshStateV1 | None:

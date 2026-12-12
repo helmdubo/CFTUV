@@ -234,7 +234,8 @@ class _World:
             active_object=self.objects["row"],
         )
 
-    def _rewrite(self, source, results, *, offset, material_name, width, arrays=None):
+    def _rewrite(self, source, results, *, offset, material_name, width, record, arrays=None):
+        assert record is self.controller.width_build
         self.written.append((tuple(results), offset, material_name, width))
         self.decal.data[production_mesh.DECAL_WIDTH_PROPERTY] = width
         arrays = production_mesh.build_mesh_arrays(results, offset) if arrays is None else arrays

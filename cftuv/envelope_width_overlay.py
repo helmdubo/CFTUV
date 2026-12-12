@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import bpy
 
-from .envelope_production_mesh import decal_object_name
+from .envelope_production_mesh import decal_for_build
 
 #: Цвет линий превью (оранжевый: отличим от слоёв отладки и от самой декали).
 LINE_COLOR = (1.0, 0.62, 0.1, 1.0)
@@ -46,10 +46,10 @@ def line_segments(polylines):
     return segments
 
 
-def _belongs(active, source_name: str) -> bool:
+def _belongs(active, source, record) -> bool:
     """Оверлей показан, пока активного объекта нет либо это источник превью либо его декаль."""
 
-    return active is None or active.name in (source_name, decal_object_name(source_name))
+    return active is None or active == source or active == decal_for_build(source, record)
 
 
 def _batch_for(controller, state):
@@ -78,7 +78,7 @@ def _draw() -> None:
         if state is None:
             return
         source = bpy.data.objects.get(state.source_name)
-        if source is None or not _belongs(bpy.context.view_layer.objects.active, state.source_name):
+        if source is None or not _belongs(bpy.context.view_layer.objects.active, source, controller.width_build):
             controller.width_preview = None  # объект сменился или исчез: превью про другой объект
             return
         _draw_lines(controller, state, source)

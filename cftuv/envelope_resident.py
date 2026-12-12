@@ -376,11 +376,11 @@ def external_snapshot(decal, revision):
     return image
 
 
-def check_external(source, before):
-    from .envelope_production_mesh import find_decal_object
+def check_external(source, before, record=None):
+    from .envelope_production_mesh import decal_for_build
     from .envelope_resident_history import _expected
 
-    decal = find_decal_object(source)
+    decal = decal_for_build(source, record)
     if decal is None or decal.parent != source:
         raise PreviewUnavailable("WIDTH_TARGET_REPLACED")
     now = external_snapshot(decal, before.source_revision)

@@ -174,7 +174,7 @@ def _source(context, controller, record, target):
     source = live._active_source(context)
     if history is None or source is None or source.name != record.source_name:
         raise PreviewUnavailable("WIDTH_HISTORY_NO_TARGET")
-    decal = mesh.find_decal_object(source)
+    decal = mesh.decal_for_build(source, record)
     if (decal is None or decal.parent != source or decal.mode != "OBJECT" or decal.data.users != 1
             or context.active_object not in (source, decal) or bpy.data.objects.get(source.name) != source
             or decal.get(mesh.DECAL_SOURCE_PROPERTY) != source.name

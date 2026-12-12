@@ -170,6 +170,7 @@ class LastProductionBuildV1:
     #: Отпечаток МЕША источника при кнопке (с ним шаг сверяет меш сейчас). Пусто - тот же, что `source_digest`; у нажатия по граням бевела
     #: отпечаток анализа другой (BEVEL_FACES_INWARD_OUTWARD_V1: грани и разрез в нём), а меш - тот же.
     mesh_digest: str = field(default="", kw_only=True)
+    decal_binding: tuple | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -344,6 +345,7 @@ def remember_build(
     embedding_backend: str | None = None,
     density_backend: str | None = None,
     mesh_digest: str = "",
+    decal_binding=None,
 ) -> LastProductionBuildV1:
     """Кнопка отработала: запись для живой ширины. Старое превью снимается (оно про прежний прогон)."""
 
@@ -378,6 +380,7 @@ def remember_build(
         embedding_backend=None if embedding_backend is None else str(embedding_backend),
         density_backend=run.density_backend if density_backend is None else density_backend,
         uv_policy_id=run.uv_policy_id,
+        decal_binding=decal_binding,
         mesh_digest="" if str(mesh_digest) == bundle.source_revision.digest else str(mesh_digest),
     )
     controller.width_build = record
@@ -786,17 +789,18 @@ def active_target(context):
         DECAL_REVISION_PROPERTY,
         DECAL_SOURCE_PROPERTY,
         ProductionWriteError,
-        find_decal_object,
+        decal_for_build,
     )
 
     source = _active_source(context)
     if source is None:
         return None, None
+    record = getattr(_controller_of(context), "width_build", None)
     try:
-        decal = find_decal_object(source)
+        decal = decal_for_build(source, record if record and record.source_name == source.name else None)
     except ProductionWriteError:
         return source.name, None  # чужой объект занял имя декали: отказ назовёт сама кнопка сборки
-    if decal is None:
+    if decal is None or getattr(context, "active_object", source) not in (source, decal):
         return source.name, None
     keys = decal.keys()
     return source.name, DecalProbeV1(
@@ -908,7 +912,7 @@ def sync_width_field(context=None) -> bool:
 
     import bpy
 
-    from .envelope_production_mesh import DECAL_WIDTH_PROPERTY, find_decal_object
+    from .envelope_production_mesh import DECAL_WIDTH_PROPERTY, decal_for_build
 
     global _field_sync
     context = bpy.context if context is None else context
@@ -919,7 +923,7 @@ def sync_width_field(context=None) -> bool:
     scheduler = controller.width_live
     if scheduler is not None and scheduler.busy:
         return False
-    decal = find_decal_object(_active_source(context))
+    decal = decal_for_build(_active_source(context), controller.width_build)
     mesh = None if decal is None else decal.data
     if mesh is None or DECAL_WIDTH_PROPERTY not in mesh.keys():
         return False
@@ -975,7 +979,7 @@ def _source_digest(controller, source_obj) -> str:
 def _checked_objects(controller, target):
     import bpy
 
-    from .envelope_production_mesh import find_decal_object
+    from .envelope_production_mesh import decal_for_build
 
     problem = target_problem(controller, target)
     if problem:
@@ -984,7 +988,7 @@ def _checked_objects(controller, target):
     source = bpy.data.objects.get(record.source_name)
     if source is None:
         raise PreviewUnavailable(SOURCE_GONE)
-    decal = find_decal_object(source)
+    decal = decal_for_build(source, record)
     if decal is None:
         raise PreviewUnavailable(DECAL_GONE)
     problem = _destination_problem(record, target, source, decal)
@@ -1147,7 +1151,7 @@ def _begin(controller, request, *, event=None):
 def _validity(controller, request, job) -> str | None:
     import bpy
 
-    from .envelope_production_mesh import find_decal_object
+    from .envelope_production_mesh import decal_for_build
 
     from .envelope_resident import CommitJob
 
@@ -1160,7 +1164,7 @@ def _validity(controller, request, job) -> str | None:
     source = bpy.data.objects.get(request.payload.source_name)
     if source is None:
         return SOURCE_GONE
-    decal = find_decal_object(source)
+    decal = decal_for_build(source, controller.width_build)
     if decal is None:
         return DECAL_GONE
     pause = getattr(job.context, "pause", None)
@@ -1299,7 +1303,7 @@ def _apply(controller, request, job, live) -> None:
         else:
             from .envelope_resident import check_external
 
-            check_external(source, rollback)
+            check_external(source, rollback, controller.width_build)
     try:
         receipt = rewrite_decal_mesh(
             source,
@@ -1308,16 +1312,17 @@ def _apply(controller, request, job, live) -> None:
             material_name=target.material_name,
             width=float(request.alpha),
             arrays=live.arrays,
+            record=controller.width_build,
             **({"rollback": rollback} if rollback is not None else {}),
             **({"rim_cleanup": True} if resident and "rim_removed" in live.sample.info else {}),
         )
     except ProductionWriteError as exc:
         if isinstance(rollback, playback.Display) and exc.restored:
-            from .envelope_production_mesh import find_decal_object
+            from .envelope_production_mesh import decal_for_build
             from .envelope_width_mesh_preview import note_accepted_display
 
             note_accepted_display(controller, rollback)
-            capture_ownership(controller, find_decal_object(source), rollback)
+            capture_ownership(controller, decal_for_build(source, controller.width_build), rollback)
         raise PreviewUnavailable(str(exc)) from exc
     if not resident:
         if getattr(job.context, "pause", None) is not None:
@@ -1444,12 +1449,12 @@ def _decal_maps_hotspot(controller) -> bool:
     import bpy
 
     from .bevel_wings import MESH_PROPERTY as WINGS_PROPERTY
-    from .envelope_production_mesh import find_decal_object
+    from .envelope_production_mesh import decal_for_build
     from .hotspot_mapping import MESH_PROPERTY
 
     record = getattr(controller, "width_build", None)
     source = None if record is None else bpy.data.objects.get(record.source_name)
-    decal = None if source is None else find_decal_object(source)
+    decal = None if source is None else decal_for_build(source, record)
     data = None if decal is None else decal.data
     return data is not None and (data.get(MESH_PROPERTY) is not None or data.get(WINGS_PROPERTY) is not None)
 
@@ -1664,10 +1669,10 @@ def schedule_width_live(settings, context) -> None:
         return
     width_event_preview(controller, width, float(mesh_settings.offset))
     if confirming is not None or hasattr(getattr(record, "analysis_bundle", None), "contours"):
-        from .envelope_production_mesh import find_decal_object
+        from .envelope_production_mesh import decal_for_build
 
         source = _active_source(context)
-        decal = find_decal_object(source)
+        decal = decal_for_build(source, record)
         target = _bind_target(record, target, source, decal)
     if confirming is not None:
         def check(job):
@@ -1783,7 +1788,7 @@ def reconcile_after_history(context=None) -> None:
 
     import bpy
 
-    from .envelope_production_mesh import DECAL_WIDTH_PROPERTY, find_decal_object
+    from .envelope_production_mesh import DECAL_WIDTH_PROPERTY, decal_for_build
 
     context = bpy.context if context is None else context
     controller = _controller_of(context)
@@ -1808,7 +1813,7 @@ def reconcile_after_history(context=None) -> None:
     if record is None or settings is None or mesh_settings is None or width_problem(context):
         return
     source = bpy.data.objects.get(record.source_name)
-    decal = None if source is None else find_decal_object(source)
+    decal = None if source is None else decal_for_build(source, record)
     mesh = None if decal is None else decal.data
     if mesh is None or DECAL_WIDTH_PROPERTY not in mesh.keys():
         return
