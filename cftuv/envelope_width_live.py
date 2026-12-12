@@ -602,23 +602,35 @@ class _FrameTimers:
 
     def __init__(self):
         self.pending = []
-        self.pulse = self._pulse  # Blender identifies a registered callable by object identity.
+        self.pulse = None
 
     def register(self, function, first_interval):
         import bpy
 
         timers = bpy.app.timers
-        if not timers.is_registered(self.pulse):
+        if self.pulse is None or not timers.is_registered(self.pulse):
             self.pending.clear()  # Blender drops nonpersistent timers on file load.
-            timers.register(self.pulse, first_interval=first_interval)
+
+            def pulse():
+                if pulse is self.pulse:
+                    return self._pulse()
+                return None
+
+            timers.register(pulse, first_interval=first_interval)
+            self.pulse = pulse
         self.pending.append(function)
+        registered = self.pulse
+        return lambda: registered is self.pulse and timers.is_registered(registered)
 
     def _pulse(self):
         if not self.pending:
             return None
         pending, self.pending = self.pending, []
         for function in pending:
-            function()
+            try:
+                function()
+            except Exception as exc:  # noqa: BLE001 - one controller must not starve other windows
+                print(f"[CFTUV][WidthLive] WIDTH_FRAME_WRITE_FAILED: {type(exc).__name__}: {exc}", flush=True)
         return 0.0
 
 
@@ -636,14 +648,18 @@ def queue_event_frame(controller, width: float, offset: float) -> bool:
     if log is not None:
         log.frame_events += 1
     pending = getattr(controller, "width_frame_pending", None)
-    controller.width_frame_pending = (float(width), float(offset))
-    if pending is not None:
+    frame = (float(width), float(offset))
+    scheduled = getattr(controller, "width_frame_scheduled", None)
+    if pending is not None and (scheduled is None or scheduled()):
+        controller.width_frame_pending = frame
         if log is not None:
             log.frames_coalesced += 1  # кадр прежней ширины не писался: его заменила эта
         return True
     # После отмены или синхронной записи старый таймер может дожить до следующей очереди той же ширины.
     ticket = controller.width_frame_ticket = object()
-    FRAME_TIMERS.register(lambda: flush_event_frame(controller, ticket), 0.0)
+    controller.width_frame_pending = None
+    controller.width_frame_scheduled = FRAME_TIMERS.register(lambda: flush_event_frame(controller, ticket), 0.0)
+    controller.width_frame_pending = frame
     return True
 
 
@@ -989,10 +1005,6 @@ def _resident_job(controller, request, event, record, source, decal):
 
 
 def _begin(controller, request, *, event=None):
-    from .envelope_domain_pool import peek_domain_pool
-    from .envelope_production_export import ProductionCancelled, run_production
-    from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
-
     target = request.payload
     refusal = width_refusal(request.alpha)
     if refusal:
@@ -1003,6 +1015,10 @@ def _begin(controller, request, *, event=None):
     record, source, decal = _checked_objects(controller, target)
     if hasattr(record.analysis_bundle, "contours"):
         return _resident_job(controller, request, event, record, source, decal)
+
+    from .envelope_domain_pool import peek_domain_pool
+    from .envelope_production_export import ProductionCancelled, run_production
+    from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget
 
     pool = None if getattr(controller.width_displayed, "seed", None) is not None else peek_domain_pool(int(target.workers))
     bundle, selected, alpha = record.analysis_bundle, record.selected, float(request.alpha)
@@ -1301,6 +1317,11 @@ class _BpyTimers:
         import bpy
 
         bpy.app.timers.register(function, first_interval=first_interval)
+
+    def unregister(self, function):
+        import bpy
+
+        bpy.app.timers.unregister(function)
 
     def is_registered(self, function):
         import bpy
@@ -1607,6 +1628,10 @@ def schedule_width_live(settings, context) -> None:
             return
         if scheduler.preparation_outcome in (BUILD_REPLACED, SOURCE_CHANGED, "WIDTH_TARGET_REPLACED"):
             scheduler.note_unavailable(scheduler.preparation_outcome)
+            return
+        if hasattr(record.analysis_bundle, "contours"):
+            # The modal confirm is final. Only a changing RNA slider needs the quiet interval.
+            scheduler.request(width, target, immediate=True)
             return
     scheduler.request(width, target)
 

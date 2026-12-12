@@ -160,19 +160,14 @@ from .envelope_production_scan import (  # noqa: F401 - переэкспорт: 
     released,
 )
 from .envelope_production_task import (  # noqa: F401 - переэкспорт: имена прежние
-    cold_task,
-    _domain_of_preparation,
-    _solve_cold_production_task,
-    prepare_for_production,
-    prepare_for_production_recorded,
+    cold_task, _domain_of_preparation, _solve_cold_production_task,
+    prepare_for_production, prepare_for_production_recorded,
     produce_domain,
     solve_cold_production_task,
     solve_production_task,
 )
 from .envelope_publication import PublicationJournal, result_caches
 from .envelope_snap_retry import retry_snap_lottery
-from .envelope_production_stream import plan as plan_streamed
-from .envelope_byte_check_background import PendingByteCheckV1, deferred_domains, launch as launch_byte_check
 from .envelope_snapshot_byte_check import finish_press, resolve_plan
 from .envelope_scan_memo import remember_inputs
 from .envelope_tick_domain import frame_settled, parent_tick, tick_frame
@@ -275,6 +270,7 @@ def _adopt_cold(run: _RunInputsV1, entry: _DomainEntryV1, reply, placement):
     родитель с названным `placement`.
     """
 
+    from .envelope_byte_check_background import deferred_domains
     from .envelope_export_input import replay_export_records
     from .envelope_request_export import EnvelopeHostAdapterError
 
@@ -806,6 +802,8 @@ def _dispatch_work(run: _RunInputsV1, work, pool):
 def _scan_and_dispatch(run: _RunInputsV1, pool):
     """`(записи доменов, {домен: результат}, {домен: отказ входа})`: скан и пул. На холодной сессии с пулом и большой партией скан остатка идёт ЗА пулом (SCAN_BEHIND_THE_POOL_V1, `envelope_production_stream`), иначе - прежний путь."""
 
+    from .envelope_production_stream import plan as plan_streamed
+
     streamed = None if run.journal is not None else plan_streamed(run, pool)
     if streamed is not None:
         with run.profile.measure("PRODUCTION_DOMAINS_WALL"):
@@ -958,6 +956,8 @@ def _start_byte_check(controller, run: _RunInputsV1, pool, entries, defer: bool)
 
     `defer` (SNAPSHOT_BYTE_CHECK_LAUNCH_AFTER_BUTTON_V1, кнопка): задача не стартует внутри прогона, а ждёт в сессии (`hold_byte_check_launch`) до конца хвоста кнопки (`launch_pending_byte_check`, оператор зовёт её в `finally`).
     """
+
+    from .envelope_byte_check_background import PendingByteCheckV1, launch as launch_byte_check
 
     if defer:
         controller.hold_byte_check_launch(PendingByteCheckV1(run, pool, entries))

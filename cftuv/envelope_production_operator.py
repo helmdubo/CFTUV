@@ -35,6 +35,8 @@ BMesh-шагом внутренний memfile-шаг с декалью; один
 
 from __future__ import annotations
 
+import sys
+
 import bmesh
 import bpy
 from bpy.app.handlers import persistent
@@ -77,8 +79,6 @@ from .envelope_production_mesh import (
     resolve_decal_material_name,
     write_decal_object,
 )
-from .envelope_pool_prewarm import cancel_pool_prewarm, schedule_pool_prewarm
-from .envelope_press_pool import settle_press_spawn, spawn_for_press
 from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .envelope_source_preflight import reject_source, zero_length_edge_refusal, zero_length_refusal_in_faces
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
@@ -306,9 +306,15 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             print(f"[CFTUV][DecalMesh] {refusal}", flush=True)
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
-        from .envelope_resident import direct
+        from .envelope_resident import reference_reason
 
-        spawn = None if direct(kernel_backend) else spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
+        spawn = None
+        reason = reference_reason(kernel_backend)
+        if reason:
+            from .envelope_press_pool import settle_press_spawn, spawn_for_press
+
+            print(f"[CFTUV][Production] {reason}: reference conveyor", flush=True)
+            spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
             # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (непрочитанный режим UV, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
             hotspot, refusal, detail = press_record(context.scene)
@@ -644,9 +650,11 @@ def register_production_operator() -> None:
         bpy.app.handlers.load_post.append(_fold_after_load)
     if not bpy.app.timers.is_registered(_fold_once):
         bpy.app.timers.register(_fold_once, first_interval=0.0)
-    from .envelope_resident import direct
+    from .envelope_resident import reference_reason
 
-    if not direct("NATIVE"):
+    if reference_reason(DEFAULT_KERNEL_BACKEND) in {"RESIDENT_DISABLED", "REFERENCE_REQUESTED"}:
+        from .envelope_pool_prewarm import schedule_pool_prewarm
+
         schedule_pool_prewarm()
 
 
@@ -656,7 +664,9 @@ def unregister_production_operator() -> None:
     from .envelope_width_modal import unregister_width_tools
     from .hotspot_panel import unregister_hotspot
 
-    cancel_pool_prewarm()
+    prewarm = sys.modules.get(f"{__package__}.envelope_pool_prewarm")
+    if prewarm is not None:
+        prewarm.cancel_pool_prewarm()
     bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     unregister_width_tools()
     unregister_hotspot()

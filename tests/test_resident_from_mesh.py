@@ -26,6 +26,18 @@ def _forbidden(*args, **kwargs):
     pytest.fail("a resident operation entered the reference conveyor")
 
 
+def test_incompatible_native_build_and_explicit_reference_are_distinct(monkeypatch):
+    for name in ("CFTUV_PLAYBACK", "CFTUV_ENGINE_SESSION", "CFTUV_RESIDENT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(resident.tick, "_module", lambda: NS(PlaybackV1=NS()))
+    assert resident.reference_reason("NATIVE") == "NATIVE_SESSION_UNAVAILABLE"
+    assert resident.reference_reason("PYTHON") == "REFERENCE_REQUESTED"
+    monkeypatch.setattr(resident.tick, "_module", lambda: NS(PlaybackV1=NS(from_mesh_v1=_forbidden)))
+    assert resident.direct("NATIVE")
+    monkeypatch.setenv("CFTUV_RESIDENT", "0")
+    assert resident.reference_reason("NATIVE") == "RESIDENT_DISABLED"
+
+
 @pytest.fixture
 def button(monkeypatch):
     from cftuv import envelope_production_export as export, envelope_domain_pool as pool
@@ -169,8 +181,44 @@ def test_frame_timer_reuses_the_next_blender_turn_without_mixing_controllers_or_
     assert pulse() is None
     scheduled.clear()
     assert live.queue_event_frame(a, 0.8, 0.02)
+    abandoned, = scheduled
     scheduled.clear()  # File load discards the timer without invoking it.
     b.width_drag_active = True
     assert live.queue_event_frame(b, 0.9, 0.02)
-    assert scheduled == [pulse] and pulse() == 0.0
+    assert abandoned() is None and pulse() is None
+    pulse, = scheduled
+    assert pulse() == 0.0
     assert calls[3:] == [("b", 0.9)] and pulse() is None
+    assert live.queue_event_frame(a, 0.95, 0.02)  # the same controller was pending at file load
+    assert pulse() == 0.0 and calls[-1] == ("a", 0.95)
+
+
+def test_a_failed_timer_or_mesh_write_cannot_strand_a_controller(monkeypatch, capsys):
+    import sys
+
+    scheduled, calls = [], []
+
+    def register(fn, first_interval):
+        raise RuntimeError("registration failed")
+
+    def preview(c, width, offset):
+        if c is a:
+            raise RuntimeError("mesh lost")
+        calls.append(width)
+
+    timers = NS(register=register, is_registered=lambda fn: fn in scheduled)
+    monkeypatch.setitem(sys.modules, "bpy", NS(app=NS(timers=timers)))
+    monkeypatch.setattr(live, "FRAME_TIMERS", live._FrameTimers())
+    monkeypatch.setattr(live, "width_event_preview", preview)
+    a, b = NS(width_drag_active=True), NS(width_drag_active=True)
+    with pytest.raises(RuntimeError, match="registration failed"):
+        live.queue_event_frame(a, 0.2, 0.0)
+    assert a.width_frame_pending is None
+    timers.register = lambda fn, first_interval: scheduled.append(fn)
+    assert live.queue_event_frame(a, 0.3, 0.0)
+    assert live.queue_event_frame(b, 0.4, 0.0)
+    pulse, = scheduled
+    assert pulse() == 0.0 and calls == [0.4] and a.width_frame_pending is None and b.width_frame_pending is None
+    assert "WIDTH_FRAME_WRITE_FAILED: RuntimeError: mesh lost" in capsys.readouterr().out
+    assert live.queue_event_frame(b, 0.5, 0.0)
+    assert pulse() == 0.0 and calls == [0.4, 0.5] and pulse() is None

@@ -97,6 +97,9 @@ class FakeTimers:
         self.registered.append(function)
         self.first_intervals.append(first_interval)
 
+    def unregister(self, function):
+        self.registered.remove(function)
+
     def is_registered(self, function) -> bool:
         return function in self.registered
 
@@ -177,6 +180,26 @@ class Harness:
 # --------------------------------------------------------------------------
 # 1-2. Заказ, пауза, слияние
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("already_armed", [False, True])
+def test_confirm_can_start_on_the_next_turn_without_losing_plain_request_semantics(already_armed):
+    h = Harness()
+    if already_armed:
+        h.scheduler.request(0.2)
+        assert h.timers.first_intervals == [h.scheduler._debounce]
+    request = h.scheduler.request(0.3, immediate=True)
+    assert not request.stream and not h.begun
+    assert len(h.timers.registered) == 1 and h.timers.first_intervals[-1] < h.scheduler._debounce
+    h.step()
+    assert h.begun == [request]
+    slider = h.scheduler.request(0.4)
+    assert h.jobs[0].cancelled and not slider.stream
+    h.jobs[0].finished = True
+    h.step()
+    assert h.begun == [request] and not h.applied
+    h.at(1).step()
+    assert h.begun == [request, slider] and not h.applied
 
 
 @pytest.mark.parametrize("commit_in_flight", [False, True])

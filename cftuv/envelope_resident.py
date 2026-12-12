@@ -13,10 +13,18 @@ from .envelope_alpha_preview import PreviewUnavailable
 from .envelope_playback_seed import FrameSeed, enabled
 
 
+def reference_reason(backend):
+    if backend != "NATIVE":
+        return "REFERENCE_REQUESTED"
+    if not enabled() or os.environ.get("CFTUV_RESIDENT") == "0":
+        return "RESIDENT_DISABLED"
+    if not hasattr(getattr(tick._module(), "PlaybackV1", None), "from_mesh_v1"):
+        return "NATIVE_SESSION_UNAVAILABLE"
+    return ""
+
+
 def direct(backend):
-    if backend != "NATIVE" or not enabled() or os.environ.get("CFTUV_RESIDENT") == "0":
-        return False
-    return hasattr(getattr(tick._module(), "PlaybackV1", None), "from_mesh_v1")
+    return not reference_reason(backend)
 
 
 @dataclass(slots=True)

@@ -66,6 +66,7 @@ KERNEL_BACKEND_NATIVE = "NATIVE"
 #: `test_every_backend_default_of_the_host_is_the_one_named_constant`); у стадии собственного умолчания нет — её порядок по умолчанию это главный переключатель.
 #: Литерал `"PYTHON"` в умолчании параметра — дефект.
 DEFAULT_KERNEL_BACKEND = KERNEL_BACKEND_NATIVE
+DEFAULT_POOL_WORKERS = min(12, os.cpu_count() or 1)  # POOL_DEFAULT_12_V1, shared with the reference settings
 #: Имя свойства главного переключателя в `HOTSPOTUV_DecalMeshSettings`.
 SETTING_NAME = "kernel_backend"
 #: Ключ УДАЛЁННОЙ настройки стадии скелета: в сценах, сохранённых до единого переключателя, он ещё лежит индексом пункта (`PYTHON` = 0, `NATIVE` = 1).

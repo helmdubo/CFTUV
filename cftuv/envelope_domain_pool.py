@@ -83,7 +83,7 @@ from dataclasses import dataclass, field, fields, replace
 from operator import attrgetter
 
 from .envelope_gc_pause import freeze_loaded_worker, gc_paused
-from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, resolve_density_backend, settle_stage_orders
+from .envelope_kernel_backend import DEFAULT_KERNEL_BACKEND, DEFAULT_POOL_WORKERS, resolve_density_backend, settle_stage_orders
 from .envelope_pool_affinity import AFFINITY_NOT_EVALUATED, apply_worker_affinity
 from .envelope_slots_pickle import dumps as slots_dumps
 from .envelope_cold_reply import cold_reply_payload, native_codec, snapshot_reply_fields
@@ -96,10 +96,6 @@ from .envelope_worker_store import STORE, PreparationLruV1, PreparationMissing, 
 
 #: Меньше двух воркеров — это последовательный путь, пула не заводится.
 MIN_POOL_WORKERS = 2
-
-#: Умолчание настройки: ни одного воркера сверх числа логических ядер (считается при импорте). Предел 12 (POOL_DEFAULT_12_V1) - число физических ядер
-#: машины владельца; около 280 МБ пика на воркер. Настройка сцены `envelope_debug_workers` остаётся за владельцем: умолчание действует, где она не записана.
-DEFAULT_POOL_WORKERS = min(12, os.cpu_count() or 1)
 
 #: Сколько ждать готовности воркера (импорт ядра и sympy на холодном диске).
 READY_TIMEOUT_SECONDS = 60.0

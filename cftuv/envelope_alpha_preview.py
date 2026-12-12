@@ -478,16 +478,16 @@ class AlphaPreviewScheduler:
         self._arm(MIN_DELAY_SECONDS)
         return request
 
-    def request(self, alpha: float, payload=None, *, stream: bool = False) -> PreviewRequestV1:
+    def request(self, alpha: float, payload=None, *, stream: bool = False, immediate: bool = False) -> PreviewRequestV1:
         """Новое значение: запись и сдвиг срока. Микросекунды, ничего не считает.
 
         `stream` (LIVE_DRAG_STREAM_V1): без паузы, полёт не отменяется, его результат применится как ближайший.
         """
 
         self.drop_preparation("SUPERSEDED")
-        return self._request(alpha, payload, stream)
+        return self._request(alpha, payload, stream, immediate)
 
-    def _request(self, alpha: float, payload, stream: bool) -> PreviewRequestV1:
+    def _request(self, alpha: float, payload, stream: bool, immediate: bool = False) -> PreviewRequestV1:
         now = self._clock()
         if not self._ordinary_busy():
             self._burst_dropped = 0
@@ -501,11 +501,11 @@ class AlphaPreviewScheduler:
         self._pending = request
         if not stream:
             self._last_plain = self._sequence
-            self._deadline = now + self._debounce
+            self._deadline = now if immediate else now + self._debounce
             if self._job is not None:
                 self._job.cancel()
             self._set_phase(STATUS_COMPUTING)
-            self._arm()
+            self._arm(MIN_DELAY_SECONDS if immediate else None, expedite=immediate)
             return request
         if self._adopted is not None:
             self._job.cancel()
@@ -520,9 +520,13 @@ class AlphaPreviewScheduler:
         self._counts["unavailable"] += 1
         self._set_phase(STATUS_UNAVAILABLE, reason)
 
-    def _arm(self, first_interval: float | None = None) -> None:
-        if not self._timers.is_registered(self._callback):
-            self._timers.register(self._callback, first_interval=self._debounce if first_interval is None else first_interval)
+    def _arm(self, first_interval: float | None = None, *, expedite: bool = False) -> None:
+        if self._timers.is_registered(self._callback):
+            # A pending exact tick may have armed the ordinary slider delay before confirmation.
+            if not expedite or not hasattr(self._timers, "unregister"):
+                return
+            self._timers.unregister(self._callback)
+        self._timers.register(self._callback, first_interval=self._debounce if first_interval is None else first_interval)
 
     # ------------------------------------------------------------------
     # Шаг таймера
