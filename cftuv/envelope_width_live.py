@@ -1225,6 +1225,23 @@ def _apply_lean(controller, request, job, live) -> None:
     tag_view3d_redraw()
 
 
+def _committed_image(arrays, sample):
+    """Prove the two columns used by ownership against this write, even after a layout change."""
+
+    if getattr(arrays, "assembly", None) != "playback" or arrays.buffers is None:
+        return None
+    import numpy as np
+
+    buffers, image = arrays.buffers, sample.image
+    # _fill_mesh_buffers writes these int32 views. The last start is the
+    # exclusive end added by the writer and is never sent to Blender.
+    if (arrays.vertex_count != sample.vertex_count or arrays.loop_count != sample.loop_count
+            or not np.array_equal(buffers.face_starts[:-1].view(np.int32), image.face_starts)
+            or not np.array_equal(buffers.face_vertices.view(np.int32), image.face_vertices)):
+        return None
+    return image
+
+
 @gc_paused_function  # точное применение на главном потоке (COMMIT и lean-кадр): GC_PAUSED_DURING_WIDTH_TICK_V1
 def _apply(controller, request, job, live) -> None:
     from . import envelope_width_playback as playback
@@ -1288,7 +1305,8 @@ def _apply(controller, request, job, live) -> None:
         job.context.record.analysis_bundle.history = None
     note_exact_display(controller, live)
     # Точная запись только что переписала раскладку: владение (тождество, размеры, поколение, отпечаток раскладки) — тут же, пока меш не тронул никто.
-    capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample)
+    written = _committed_image(live.arrays, live.sample) if resident else None
+    capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample, written=written)
     mesh_settings = getattr(bpy.context.scene, "hotspotuv_decal_mesh", None)
     if mesh_settings is not None:
         mesh_settings.status = receipt_status_text(receipt)

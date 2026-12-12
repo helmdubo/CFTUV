@@ -287,7 +287,9 @@ def _restore(context, controller, record):
             if issue := job.valid(controller, width):
                 raise PreviewUnavailable(issue)
             preview.note_accepted_display(controller, sample)
-            owner = preview.capture_ownership(controller, decal, sample)
+            # job.valid just rechecked the stored mesh and step. No new
+            # write occurred, so the same history proof remains current.
+            owner = preview.capture_ownership(controller, decal, sample, record_history=False)
             if owner is not None:
                 owner.own_writes = 0  # No write. Even the first external depsgraph update invalidates the frame.
         else:

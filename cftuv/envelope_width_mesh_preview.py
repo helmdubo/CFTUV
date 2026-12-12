@@ -701,14 +701,15 @@ def _image_layout(image) -> bytes:
     return digest.digest()
 
 
-def capture_ownership(controller, decal, sample, *, written=None) -> MeshOwnershipV1 | None:
+def capture_ownership(controller, decal, sample, *, written=None, record_history=True) -> MeshOwnershipV1 | None:
     """Точный путь записал меш декали `decal` под образец `sample`: владение (тождество, размеры, поколение, отпечаток раскладки) в сессию.
 
     Зовёт тот, кто писал меш, СРАЗУ после записи (кнопка и применение живой ширины: тест архитектуры). Сбой чтения называется
     (`PREVIEW_MESH_OWNERSHIP_CAPTURE_FAILED:<тип>`) и владения не оставляет: кадр тогда молчит, названный `PREVIEW_MESH_OWNERSHIP_UNKNOWN`.
 
-    `written` (OWNERSHIP_LAYOUT_FROM_IMAGE_V1, lean-кадр живой ширины) - образ, по которому раскладка меша только что записана (пересборка) либо с которым она равна по отпечатку раскладки
+    `written` (OWNERSHIP_LAYOUT_FROM_IMAGE_V1, lean-кадр или COMMIT) - образ, по которому раскладка меша только что записана (пересборка) либо с которым она равна по отпечатку раскладки
     образца: отпечаток считается по нему, а не читается из меша обратно; размеры меша - те же, что у образа, иначе владения нет (`PREVIEW_MESH_OWNERSHIP_CAPTURE_FAILED:OwnershipShapeMismatch`).
+    История фиксирует точные записи независимо от источника отпечатка. Кадр перетаскивания и уже проверенный шаг Undo не создают записи.
     """
 
     controller.width_mesh_owner = None
@@ -751,7 +752,7 @@ def capture_ownership(controller, decal, sample, *, written=None) -> MeshOwnersh
     controller.width_layout_generation = generation
     controller.width_mesh_owner = owner
     log_of(controller).layout_generation = generation
-    if written is None and hasattr(sample, "seed"):
+    if record_history and hasattr(sample, "seed"):
         from .envelope_resident_history import remember_exact
 
         try:
@@ -1173,14 +1174,14 @@ def lean_exact_now(controller, live, *, reframe_to: float | None = None) -> str:
         drop_model(controller, reason)
         return reason
     if hasattr(sample, "seed"):
-        owner = capture_ownership(controller, decal, sample, written=sample.image)
+        owner = capture_ownership(controller, decal, sample, written=sample.image, record_history=False)
         if owner is None:
             drop_model(controller, OWNERSHIP_UNKNOWN)
             return OWNERSHIP_UNKNOWN
         owner.holds_base = reframe_to is None
         return ""
     note_exact_display(controller, live)
-    owner = capture_ownership(controller, decal, sample, written=sample.image)
+    owner = capture_ownership(controller, decal, sample, written=sample.image, record_history=False)
     if owner is not None and same_layout and reframe_to is not None:
         owner.holds_base = False  # числа образца не писались: меш держит прежний кадр, его тут же заменит кадр к курсору
     _gpu_after_exact(controller, decal)
