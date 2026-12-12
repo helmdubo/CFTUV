@@ -33,6 +33,7 @@ pub mod opposition;
 pub mod planar;
 pub mod prefix;
 pub mod prepare;
+pub mod rim;
 pub mod settle;
 pub mod shaped;
 pub mod source;

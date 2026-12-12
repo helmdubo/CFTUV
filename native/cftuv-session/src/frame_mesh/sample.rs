@@ -11,7 +11,7 @@ mod bevel;
 pub type FrameInput = (i64, String, Arc<DomainTickBuffers>);
 
 /// Reports belong to one exact sample. Geometry and local mappings stay in the model itself.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MeshReceipt {
     /// Only Both. Inserted rail vertices, refused splits and miter fallbacks.
     pub bevel: Option<[usize; 3]>,

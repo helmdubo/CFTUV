@@ -1024,6 +1024,8 @@ def test_the_module_never_merges_by_distance():
 class _Layout:
     def __init__(self):
         self.calls = []
+        self.properties_enabled = {}
+        self.enabled = True
 
     def separator(self):
         self.calls.append(("separator",))
@@ -1032,9 +1034,13 @@ class _Layout:
         self.calls.append(("operator", idname, kwargs["text"]))
 
     def row(self, **_kwargs):
-        return self
+        row = _Layout()
+        row.calls = self.calls
+        row.properties_enabled = self.properties_enabled
+        return row
 
     def prop(self, _data, name, **_kwargs):
+        self.properties_enabled[name] = self.enabled
         self.calls.append(("prop", name))
 
     def prop_search(self, data, name, search_data, search_property, **kwargs):
@@ -1120,18 +1126,19 @@ def test_the_width_rows_are_disabled_and_name_the_reason_when_the_active_object_
 
     draw_decal_mesh_rows(closed)
 
-    assert closed.enabled is False
+    assert closed.properties_enabled["envelope_debug_alpha"] is False
+    assert closed.properties_enabled["rim_cleanup"] is True
     assert ("prop", "envelope_debug_alpha") in closed.calls  # поле на месте, но недоступно
     assert ("operator", "hotspotuv.adjust_decal_width", "Adjust Decal Width") in closed.calls
     assert ("label", "Build Decal Mesh first for B") in closed.calls
 
     monkeypatch.setattr(envelope_width_live, "width_problem", lambda _context: "")
     opened = _Layout()
-    opened.enabled = False
 
     draw_decal_mesh_rows(opened)
 
-    assert opened.enabled is True
+    assert opened.properties_enabled["envelope_debug_alpha"] is True
+    assert opened.properties_enabled["rim_cleanup"] is True
     assert not [item for item in opened.calls if item[0] == "label"]
 
 

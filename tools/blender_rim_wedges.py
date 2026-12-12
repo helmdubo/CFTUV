@@ -177,9 +177,12 @@ def run():
     mesh_settings.offset = .005
     settings.envelope_debug_max_stretch = 42
     settings.envelope_debug_dissolve_uv_tolerance = .390625
+    mode = {(.005, .00390625): 'STRICT', (.02, .01): 'MODERATE',
+            (.05, .01): 'STRONG', (.2, .1): 'LIMIT'}.get((rim, uv))
     report = []
     cases = [(.25, d) for d in range(5)] + [(w, 1) for w in (.05, .1, .125, .15, .175, .2, .2239, .3, .35, .4)]
     for width, density in cases:
+        mesh_settings.rim_cleanup = 'OFF'
         host.select_edges(obj, 'seam')
         settings.envelope_debug_alpha = width
         settings.envelope_debug_fan_density = str(density)
@@ -210,8 +213,32 @@ def run():
                       triangles=len(trial.loop_triangles), trims=4, quads=measurements)
         report.append(result)
         print('RIM_CHECK', width, density, len(accepted), result['kept'], flush=True)
-        bpy.data.meshes.remove(trial)
         assert mesh_content_digest(mesh) == digest
+        if mode:
+            mesh_settings.rim_cleanup = mode
+            host.select_edges(obj, 'seam')
+            if bpy.ops.hotspotuv.build_envelope_decal_mesh() != {'FINISHED'}:
+                raise RuntimeError(f'{mode} build failed')
+            actual = find_decal_object(obj).data
+            result['mode'] = mode
+            result['final_digest'] = mesh_content_digest(actual)
+            assert result['final_digest'] == mesh_content_digest(trial)
+            actual.calc_loop_triangles()
+            assert [t.vertices[:] for t in actual.loop_triangles] == [t.vertices[:] for t in trial.loop_triangles]
+            sample = bpy.context.window_manager._cftuv_envelope_debug_session.width_displayed
+            assert sample.info['rim_removed'] == len(accepted)
+            handle = sample.seed.native
+            (xyz, tex, _, _), job = handle.advance_v1(sample.alpha, True, (1, False, 0, True))
+            assert len(xyz) == 12 * len(actual.vertices) and len(tex) == 8 * len(actual.loops)
+            lean = job.poll_v1(True)
+            assert 'rim_removed' not in lean[1]
+            if accepted:
+                assert lean[5] is not None and len(lean[2]) == 12 * len(row['v'])
+            exact = lean[0].commit_v1(2, sample.alpha, rim_cleanup=mode).poll_v1(True)
+            assert exact[1]['layout_digest'] == sample.layout_digest
+            assert exact[2] == sample.positions.tobytes() and exact[3] == sample.uvs.tobytes()
+            assert exact[4] == sample.image.face_owner.tobytes()
+        bpy.data.meshes.remove(trial)
     assert len({r['source_digest'] for r in report[:5]}) == 1
     assert all(len(r['removed']) + r['kept'] == 23 and r['removed'] == report[1]['removed'] for r in report[:5])
     assert all(r['removed_vertices'] == report[1]['removed_vertices'] for r in report[:5])

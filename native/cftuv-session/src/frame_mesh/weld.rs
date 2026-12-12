@@ -136,7 +136,7 @@ pub struct WeldAnswer {
 }
 
 /// A published full frame keeps only these numbers in addition to the model's own weld data.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct WeldReport {
     pub groups: usize,
     pub merged: usize,

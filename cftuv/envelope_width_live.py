@@ -1289,6 +1289,7 @@ def _apply(controller, request, job, live) -> None:
             width=float(request.alpha),
             arrays=live.arrays,
             **({"rollback": rollback} if rollback is not None else {}),
+            **({"rim_cleanup": True} if resident and "rim_removed" in live.sample.info else {}),
         )
     except ProductionWriteError as exc:
         if isinstance(rollback, playback.Display) and exc.restored:
@@ -1314,6 +1315,8 @@ def _apply(controller, request, job, live) -> None:
     mesh_settings = getattr(bpy.context.scene, "hotspotuv_decal_mesh", None)
     if mesh_settings is not None:
         mesh_settings.status = receipt_status_text(receipt)
+        if resident and "rim_removed" in live.sample.info:
+            mesh_settings.status += resident.rim_status()
         timing = f"Rust COMMIT {job.seconds:.3f} s" if resident else production_timing_text(run)
         mesh_settings.timing = (
             f"{timing} | {receipt.faces} faces, {receipt.vertices} vertices"

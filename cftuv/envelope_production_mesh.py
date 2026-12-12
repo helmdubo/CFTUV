@@ -1261,6 +1261,22 @@ def _require_compatible_topology(results) -> None:
                 raise ProductionWriteError(outcome, f"{operation}: patch {item.patch_id}: {detail}")
 
 
+def _require_rim_trim(text):
+    if text is None:
+        return
+    from .hotspot_islands import NO_MARK, record_from_json
+
+    try:
+        record = record_from_json(text)
+        codes = {record.default, *(island.code for island in record.islands)}
+        for code in codes - {NO_MARK}:
+            mapping = record.mapping(code)
+            if mapping is None or mapping.mark.kind != "trim":
+                raise ProductionWriteError("RIM_REQUIRES_TRIM", "Switch Rim Cleanup off for Hotspot corner islands")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ProductionWriteError("RIM_MAPPING_INVALID", str(exc)) from exc
+
+
 def write_decal_object(
     source_obj,
     results,
@@ -1271,6 +1287,7 @@ def write_decal_object(
     arrays: MeshArraysV1 | None = None,
     hotspot: str | None = None,
     wings: str | None = None,
+    rim_cleanup: bool = False,
     digest: bool = True,
 ) -> ProductionWriteReceiptV1:
     """Записывает все MATERIALIZED домены одним объектом `<исходный>.CFTUV_Decal`.
@@ -1301,6 +1318,9 @@ def write_decal_object(
     _require_reports(arrays)
     name = decal_object_name(source_obj.name)
     existing, warnings = _find_decal(source_obj, name)
+    if rim_cleanup:
+        hotspot = _carry_hotspot(existing, hotspot, wings)
+        _require_rim_trim(hotspot)
     if existing is not None:
         warnings = warnings + _reassert_placement(existing, source_obj)
     if not arrays.face_count:
@@ -1320,7 +1340,7 @@ def write_decal_object(
                         material_created=False, warnings=warnings, digest=digest)
     if existing is None:
         _drop_stale_mesh(name)
-    mesh, marked = _build_mesh(name, arrays, _carry_hotspot(existing, hotspot, wings), wings)
+    mesh, marked = _build_mesh(name, arrays, hotspot if rim_cleanup else _carry_hotspot(existing, hotspot, wings), wings)
     material_created = _material_slot(mesh, material_name)
     if existing is None:
         decal = _link_child(source_obj, name, mesh)
@@ -1426,6 +1446,7 @@ def rewrite_decal_mesh(
     width: float | None = None,
     arrays: MeshArraysV1 | None = None,
     rollback=None,
+    rim_cleanup: bool = False,
 ) -> ProductionWriteReceiptV1:
     """Заменяет геометрию СУЩЕСТВУЮЩЕГО меша декали НА МЕСТЕ: тот же объект, тот же датаблок меша.
 
@@ -1475,6 +1496,8 @@ def rewrite_decal_mesh(
         wings = rollback.wings if isinstance(rollback, _HistoryMesh) else mesh.get(WINGS_MESH_PROPERTY)
     _remember_hotspot(mesh)
     try:
+        if rim_cleanup:
+            _require_rim_trim(mesh.get(HOTSPOT_MESH_PROPERTY))
         _clear_mesh_in_place(mesh, remember=False)
         marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
         receipt = _receipt(

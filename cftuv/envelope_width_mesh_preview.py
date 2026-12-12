@@ -312,6 +312,7 @@ def sample_key(record, offset: float) -> tuple:
 
     from .envelope_request_policy import normalize_envelope_fan_density
 
+    rim = getattr(getattr(record, "analysis_bundle", None), "rim_cleanup", "OFF")
     return (
         str(record.source_name),
         str(record.source_digest),
@@ -322,6 +323,7 @@ def sample_key(record, offset: float) -> tuple:
         str(normalize_envelope_fan_density(record.density)),
         int(record.stretch_percent),
         float(record.dissolve_percent),
+        *((("RIM_V1", rim),) if rim != "OFF" else ()),
         float(offset),
         int(record.invalidation_count),
     )

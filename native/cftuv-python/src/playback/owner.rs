@@ -3,16 +3,37 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use cftuv_session::playback::Frame;
+use cftuv_session::playback::{rim, Frame};
 
 pub(super) struct FrameOwner {
     frame: Option<Arc<Frame>>,
     answered_commit: AtomicBool,
+    pub(super) gather: Option<Arc<rim::Gather>>,
+    visible_layout: Option<String>,
 }
 
 impl FrameOwner {
     pub(super) fn new(frame: Arc<Frame>) -> Arc<Self> {
-        Arc::new(Self { frame: Some(frame), answered_commit: AtomicBool::new(false) })
+        Self::display(frame, None)
+    }
+
+    pub(super) fn display(frame: Arc<Frame>, display: Option<rim::Display>) -> Arc<Self> {
+        let (gather, visible_layout) = match display {
+            Some(r) if r.removed != 0 => (r.gather, Some(r.digest)),
+            _ => (None, None),
+        };
+        Arc::new(Self {
+            frame: Some(frame),
+            answered_commit: AtomicBool::new(false),
+            gather,
+            visible_layout,
+        })
+    }
+
+    pub(super) fn visible_layout(&self) -> &str {
+        self.visible_layout
+            .as_deref()
+            .unwrap_or(&self.layout_digest)
     }
 
     pub(super) fn commit_answered(&self) {
@@ -24,7 +45,9 @@ impl Deref for FrameOwner {
     type Target = Frame;
 
     fn deref(&self) -> &Frame {
-        self.frame.as_deref().expect("only final drop takes the frame")
+        self.frame
+            .as_deref()
+            .expect("only final drop takes the frame")
     }
 }
 
@@ -44,8 +67,14 @@ impl Drop for FrameOwner {
         if !*self.answered_commit.get_mut() || std::thread::panicking() {
             return;
         }
-        let Some(frame) = self.frame.take().and_then(Arc::into_inner) else { return };
-        if frame.session().check().is_err() || BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        let Some(frame) = self.frame.take().and_then(Arc::into_inner) else {
+            return;
+        };
+        if frame.session().check().is_err()
+            || BUSY
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+        {
             return;
         }
         let permit = Permit;
@@ -75,14 +104,47 @@ mod tests {
 
     #[test]
     fn last_owner_defers_one_commit_and_releases_synchronously_when_busy_or_closed() {
-        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap());
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap(),
+        );
         let engine = Arc::new(EngineSession::new("test".into(), 1, 0));
         let make = || {
-            let origin = Arc::new(DomainTickBuffers { outcome: "SOURCE_T_VERTEX".into(), ..Default::default() });
-            let seed = Seed { patch: 0, id: "test".into(), main: None, retry: None, source: None, origin };
-            let policy = crate::tick_batch::batch_policy(UV_DIRECT_STRIP, SILHOUETTE_TOPOLOGY, PRODUCT_LIFT_LAW, "", false);
-            let law = Law { limit: 4., pivot: 1e-9, residual: 1e-9, sine: 1e-2, node: 1e-6, split: true, mean: true };
-            FrameOwner::new(engine.playback(vec![seed], 0.25, 0.02, law, policy, pool.clone()).unwrap())
+            let origin = Arc::new(DomainTickBuffers {
+                outcome: "SOURCE_T_VERTEX".into(),
+                ..Default::default()
+            });
+            let seed = Seed {
+                patch: 0,
+                id: "test".into(),
+                main: None,
+                retry: None,
+                source: None,
+                origin,
+            };
+            let policy = crate::tick_batch::batch_policy(
+                UV_DIRECT_STRIP,
+                SILHOUETTE_TOPOLOGY,
+                PRODUCT_LIFT_LAW,
+                "",
+                false,
+            );
+            let law = Law {
+                limit: 4.,
+                pivot: 1e-9,
+                residual: 1e-9,
+                sine: 1e-2,
+                node: 1e-6,
+                split: true,
+                mean: true,
+            };
+            FrameOwner::new(
+                engine
+                    .playback(vec![seed], 0.25, 0.02, law, policy, pool.clone())
+                    .unwrap(),
+            )
         };
         let unmarked = make();
         let frame = make();

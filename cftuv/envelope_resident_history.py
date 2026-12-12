@@ -264,6 +264,7 @@ def _restore(context, controller, record):
     bundle, run = resident.from_mesh(
         controller, source, sorted(record.selected), scene.hotspotuv_settings, scene.hotspotuv_decal_mesh,
         classifications=previous.classifications, face_build=None if previous.face is None else previous.face.build,
+        **({"rim_cleanup": previous.rim_cleanup} if previous.rim_cleanup != "OFF" else {}),
     )
     candidate = run.resident
     engine = candidate.seed.engine

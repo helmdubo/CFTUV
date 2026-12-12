@@ -12,6 +12,7 @@ use crate::frame_model::{Deviation, PreviewFrame, PreviewModel, TrustLedger};
 use cftuv_tick::{DomainHandle, DomainTickBuffers, EngineSession, TickPolicy};
 
 pub mod cold;
+pub mod rim;
 mod plan;
 mod retry;
 pub use plan::{Plan, Refresh};

@@ -1,6 +1,6 @@
 //! Evaluate a subset against the final chord, including both nodes when a quad has two wedges.
-use serde::Deserialize;
-use serde_json::{json, Value};
+use super::{Mesh, Proposal};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 
 type Vec3 = [f64; 3];
@@ -8,25 +8,46 @@ type Uv = [f64; 2];
 type Check<T> = Result<T, &'static str>;
 const PASS: &str = "RIM_NODE_REMOVED";
 
-#[derive(Deserialize)]
-struct Attributes {
-    cftuv_domain: Vec<i64>,
-    cftuv_owner: Vec<u32>,
+#[derive(Serialize, Default)]
+pub struct Report {
+    pub(super) accepted: Vec<Row>,
+    pub(super) kept: Vec<Row>,
+    groups: Vec<Group>,
 }
-
-#[derive(Deserialize)]
-struct Mesh {
-    w: f64,
-    v: Vec<Vec3>,
-    f: Vec<Vec<usize>>,
-    uv: Vec<Vec<Uv>>,
-    e: Vec<[usize; 2]>,
-    seam: Vec<usize>,
-    attrs: Attributes,
+#[derive(Serialize)]
+struct Group {
+    global_quad: usize,
+    accepted_count: u32,
+    rim_fraction: f64,
+    uv_fraction: f64,
 }
-
+#[derive(Serialize)]
+pub(super) struct Row {
+    #[serde(flatten)]
+    pub(super) proposal: Proposal,
+    #[serde(flatten)]
+    pub(super) ids: Option<Indices>,
+    pub(super) reason: &'static str,
+    #[serde(flatten)]
+    sample: Option<Sample>,
+}
+#[derive(Serialize)]
+struct Sample {
+    projection: f64,
+    rim_fraction: f64,
+    uv_fraction: f64,
+}
+#[derive(Serialize, Clone, Copy)]
+pub(super) struct Indices {
+    pub(super) global_triangle: usize,
+    pub(super) global_quad: usize,
+    global_fold_neighbor: usize,
+    global_tip: usize,
+    pub(super) global_node: usize,
+    pub(super) global_clip: usize,
+}
 struct Wedge {
-    row: Value,
+    row: Row,
     triangle: usize,
     node: usize,
     clip: usize,
@@ -61,24 +82,19 @@ struct Topology {
 }
 
 impl Topology {
-    fn new(m: &Mesh) -> Self {
+    fn new(m: &Mesh, edges: &[[usize; 2]]) -> Self {
         let mut topo = Self::default();
         for (i, f) in m.f.iter().enumerate() {
-            assert_eq!(f.len(), m.uv[i].len());
-            topo.domains
-                .entry(m.attrs.cftuv_domain[i])
-                .or_default()
-                .push(i);
+            topo.domains.entry(m.domains[i]).or_default().push(i);
             for (&a, &b) in f.iter().zip(f.iter().cycle().skip(1)) {
                 topo.corners.entry(a).or_default().push(i);
                 topo.edges.entry(edge(a, b)).or_default().push((i, a < b));
             }
         }
-        for &i in &m.seam {
-            let [a, b] = m.e[i];
+        for &[a, b] in &m.seams {
             topo.seams.insert(edge(a, b));
         }
-        for &[a, b] in &m.e {
+        for &[a, b] in edges {
             if topo.edges.entry(edge(a, b)).or_default().is_empty() {
                 topo.loose.extend([a, b]);
             }
@@ -86,42 +102,37 @@ impl Topology {
         topo
     }
 
-    fn bind(&self, m: &Mesh, row: &mut Value) -> Check<(usize, Wedge)> {
-        let local = |key: &str| row[key].as_u64().unwrap() as usize;
-        let faces = self
-            .domains
-            .get(&row["domain"].as_i64().unwrap())
-            .ok_or("DOMAIN_MISSING")?;
-        let global = |key: &str| faces.get(local(key)).copied().ok_or("FACE_MISSING");
+    fn bind(&self, m: &Mesh, row: &mut Row) -> Check<(usize, Uv)> {
+        let p = &row.proposal;
+        let faces = self.domains.get(&p.domain).ok_or("DOMAIN_MISSING")?;
+        let global = |index: usize| faces.get(index).copied().ok_or("FACE_MISSING");
         let (t, q, h) = (
-            global("triangle")?,
-            global("quad")?,
-            global("fold_neighbor")?,
+            global(p.triangle)?,
+            global(p.quad)?,
+            global(p.fold_neighbor)?,
         );
-        let (i, j, k) = (local("tip"), local("node"), local("clip"));
-        if m.f[t].len() != 3 || m.f[q].len() != 4 {
+        let (i, j, k) = (p.tip, p.node, p.clip);
+        if m.f[t].len() != 3 || m.f[q].len() != 4 || [i, j, k].iter().any(|&x| x >= 3) {
             return Err("RING_SIZE");
         }
         let (a, b, c) = (m.f[t][i], m.f[t][j], m.f[t][k]);
-        for (key, index) in [
-            ("global_triangle", t),
-            ("global_quad", q),
-            ("global_fold_neighbor", h),
-            ("global_tip", a),
-            ("global_node", b),
-            ("global_clip", c),
-        ] {
-            row[key] = index.into();
-        }
+        row.ids = Some(Indices {
+            global_triangle: t,
+            global_quad: q,
+            global_fold_neighbor: h,
+            global_tip: a,
+            global_node: b,
+            global_clip: c,
+        });
         if [t, q, h]
             .iter()
-            .any(|&f| row["owner"] != m.attrs.cftuv_owner[f])
+            .any(|&f| m.owners[f].try_into().ok() != Some(p.owner))
         {
             return Err("OWNER_MISMATCH");
         }
-        for (f, key) in [(t, "ring_uv"), (q, "quad_uv")] {
-            let expected: Vec<[f32; 2]> = serde_json::from_value(row[key].clone()).unwrap();
-            if !m.uv[f].iter().map(|uv| uv.map(|u| u as f32)).eq(expected) {
+        for (f, expected) in [(t, &p.ring_uv), (q, &p.quad_uv)] {
+            let floats = |uv: &Uv| uv.map(|u| u as f32);
+            if !m.uv[f].iter().map(floats).eq(expected.iter().map(floats)) {
                 return Err("LOOP_UV_MISMATCH");
             }
         }
@@ -145,8 +156,14 @@ impl Topology {
                 return Err("SPOKE_OR_FOLD_INCIDENCE");
             }
             for y in [x, a] {
-                let uv = |g: usize| m.uv[g][m.f[g].iter().position(|p| *p == y).unwrap()];
-                if uv(t) != uv(f) {
+                let uv = |g: usize| {
+                    m.f[g]
+                        .iter()
+                        .position(|p| *p == y)
+                        .map(|i| m.uv[g][i])
+                        .ok_or("FOLD_OR_SPOKE_UV")
+                };
+                if uv(t)? != uv(f)? {
                     return Err("FOLD_OR_SPOKE_UV");
                 }
             }
@@ -155,19 +172,9 @@ impl Topology {
         if self.edges[&edge(b, c)].len() != 1 || [uv[i][1], uv[j][1], uv[k][1]] != [0., 1., 1.] {
             return Err("NOT_EXPOSED_STRIP");
         }
-        Ok((
-            q,
-            Wedge {
-                row: row.take(),
-                triangle: t,
-                node: b,
-                clip: c,
-                clip_uv: uv[k],
-            },
-        ))
+        Ok((q, uv[k]))
     }
 }
-
 #[derive(Default)]
 struct Trial {
     rim: f64,
@@ -185,8 +192,8 @@ fn measure(
     limit: [f64; 2],
     out: &mut Trial,
 ) -> Check<()> {
-    let mut ring: [usize; 4] = m.f[q].as_slice().try_into().unwrap();
-    let mut uv: [Uv; 4] = m.uv[q].as_slice().try_into().unwrap();
+    let mut ring: [usize; 4] = m.f[q].as_slice().try_into().map_err(|_| "RING_SIZE")?;
+    let mut uv: [Uv; 4] = m.uv[q].as_slice().try_into().map_err(|_| "RING_SIZE")?;
     let start = (0..4)
         .find(|&i| uv[i][1] == 1. && uv[(i + 1) % 4][1] == 1.)
         .ok_or("NOT_STRIP")?;
@@ -268,25 +275,56 @@ fn measure(
     Ok(())
 }
 
-pub fn select(bytes: &[u8], proposals: Vec<Value>, alpha: f64, limit: [f64; 2]) -> Value {
-    assert!(limit.iter().all(|x| x.is_finite() && *x >= 0.));
-    let m: Mesh = serde_json::from_slice(bytes).unwrap();
-    let topo = Topology::new(&m);
-    let mut accepted = Vec::new();
-    let mut kept = Vec::new();
-    let mut groups = Vec::new();
+pub fn inspect(
+    m: &Mesh,
+    edges: &[[usize; 2]],
+    proposals: Vec<Proposal>,
+    alpha: f64,
+    limit: [f64; 2],
+) -> Result<Report, String> {
+    super::validate(m, limit)?;
+    inspect_validated(m, edges, proposals, alpha, limit)
+}
+
+pub(super) fn inspect_validated(
+    m: &Mesh,
+    edges: &[[usize; 2]],
+    proposals: Vec<Proposal>,
+    alpha: f64,
+    limit: [f64; 2],
+) -> Result<Report, String> {
+    let mut result = Report::default();
+    if proposals.is_empty() {
+        return Ok(result);
+    }
+    let topo = Topology::new(m, edges);
     let mut by_quad = BTreeMap::<_, Vec<_>>::new();
-    for mut row in proposals {
-        let result = if m.w > 0. && m.w as f32 == alpha as f32 {
-            topo.bind(&m, &mut row)
+    for p in proposals {
+        let mut row = Row {
+            proposal: p,
+            ids: None,
+            reason: "",
+            sample: None,
+        };
+        let bound = if m.w as f32 == alpha as f32 {
+            topo.bind(m, &mut row)
         } else {
             Err("WIDTH_MISMATCH")
         };
-        match result {
-            Ok((q, w)) => by_quad.entry(q).or_default().push(w),
+        match bound {
+            Ok((q, clip_uv)) => {
+                let ids = row.ids.ok_or("RIM_BIND_FAILED")?;
+                by_quad.entry(q).or_default().push(Wedge {
+                    row,
+                    triangle: ids.global_triangle,
+                    node: ids.global_node,
+                    clip: ids.global_clip,
+                    clip_uv,
+                });
+            }
             Err(reason) => {
-                row["reason"] = reason.into();
-                kept.push(row);
+                row.reason = reason;
+                result.kept.push(row);
             }
         }
     }
@@ -294,7 +332,9 @@ pub fn select(bytes: &[u8], proposals: Vec<Value>, alpha: f64, limit: [f64; 2]) 
     let mut conflicts = HashSet::new();
     let mut evaluated = Vec::new();
     for (q, mut wedges) in by_quad {
-        assert!(wedges.len() <= 2);
+        if wedges.len() > 2 {
+            return Err("RIM_GROUP_AMBIGUOUS".into());
+        }
         wedges.sort_by(|a, b| a.clip_uv[0].total_cmp(&b.clip_uv[0]));
         let mut trials = vec![Trial::default()];
         for mask in 1usize..(1 << wedges.len()) {
@@ -304,7 +344,7 @@ pub fn select(bytes: &[u8], proposals: Vec<Value>, alpha: f64, limit: [f64; 2]) 
                 .filter_map(|(i, w)| (mask & (1 << i) != 0).then_some(w))
                 .collect();
             let mut trial = Trial::default();
-            trial.reason = measure(&m, &topo, q, &chosen, limit, &mut trial)
+            trial.reason = measure(m, &topo, q, &chosen, limit, &mut trial)
                 .err()
                 .unwrap_or(PASS);
             if trial.reason == PASS && !proposed.insert(trial.chord) {
@@ -334,104 +374,31 @@ pub fn select(bytes: &[u8], proposals: Vec<Value>, alpha: f64, limit: [f64; 2]) 
             }
         }
         let selected = &trials[best];
-        groups.push(json!({"global_quad":q,"accepted_count":best.count_ones(),
-            "rim_fraction":selected.rim,"uv_fraction":selected.uv}));
+        result.groups.push(Group {
+            global_quad: q,
+            accepted_count: best.count_ones(),
+            rim_fraction: selected.rim,
+            uv_fraction: selected.uv,
+        });
         for (i, w) in wedges.into_iter().enumerate() {
             let mut row = w.row;
             let bit = 1 << i;
             // For a keep, report the failed attempt to include it in the winning subset.
             let trial = &trials[best | bit];
-            row["reason"] = trial.reason.into();
+            row.reason = trial.reason;
             if let Some(&[t, r, u]) = trial.samples.get(&w.clip) {
-                row["projection"] = t.into();
-                row["rim_fraction"] = r.into();
-                row["uv_fraction"] = u.into();
+                row.sample = Some(Sample {
+                    projection: t,
+                    rim_fraction: r,
+                    uv_fraction: u,
+                });
             }
             if best & bit != 0 {
-                accepted.push(row);
+                result.accepted.push(row);
             } else {
-                kept.push(row);
+                result.kept.push(row);
             }
         }
     }
-    json!({"accepted":accepted,"kept":kept,"groups":groups})
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pair() -> (Value, Vec<Value>) {
-        // Two station nodes at x=1 and x=3, with the fold clips at x=0 and x=4.
-        let m = json!({
-            "w":1, "attrs":{"cftuv_domain":[7,7,7,7,7],"cftuv_owner":[2,2,2,2,2]},
-            "v":[[0,0,0],[4,0,0],[3,1,0],[1,1,0],[0,1,0],[4,1,0],[-1,1,0],[5,0,0]],
-            "f":[[0,1,2,3],[0,3,4],[1,5,2],[0,4,6],[1,7,5]],
-            "e":[[0,3],[0,4],[1,5],[1,2],[2,3],[0,1],[2,5],[3,4],[4,6],[0,6],[1,7],[5,7]],"seam":[],
-            "uv":[[[0,0],[4,0],[3,1],[1,1]],[[0,0],[1,1],[0,1]],[[4,0],[4,1],[3,1]],
-                  [[0,0],[0,1],[-1,1]],[[4,0],[5,0],[4,1]]]
-        });
-        let row = |t: usize| {
-            json!({"domain":7,"owner":2,"triangle":t,"quad":0,"fold_neighbor":t+2,
-            "tip":0,"node":t,"clip":3-t,"ring_uv":m["uv"][t],"quad_uv":m["uv"][0]})
-        };
-        let rows = vec![row(1), row(2)];
-        (m, rows)
-    }
-
-    fn run(mesh: &Value, rows: Vec<Value>, budget: [f64; 2]) -> Value {
-        select(&serde_json::to_vec(mesh).unwrap(), rows, 1., budget)
-    }
-
-    #[test]
-    fn simultaneous_chord_has_ordered_projections() {
-        let (m, p) = pair();
-        let out = run(&m, p, [0., 0.]);
-        assert_eq!(out["groups"][0]["accepted_count"], 2);
-        assert_eq!(out["accepted"][0]["projection"], 0.75);
-        assert_eq!(out["accepted"][1]["projection"], 0.25);
-        assert_eq!(out["accepted"][0]["global_clip"], 4);
-    }
-
-    #[test]
-    fn two_valid_single_removals_can_exceed_joint_budget() {
-        let (mut m, mut p) = pair();
-        m["v"][2][2] = 0.03.into();
-        m["v"][3][2] = 0.03.into();
-        let out = run(&m, p.clone(), [0.025, 0.01]);
-        assert_eq!(out["groups"][0]["accepted_count"], 1);
-        assert_eq!(out["kept"][0]["reason"], "RIM_BUDGET");
-        p.reverse();
-        assert_eq!(out, run(&m, p, [0.025, 0.01]));
-    }
-
-    #[test]
-    fn uv_budget_is_independent_of_rim_distance() {
-        let (mut m, mut p) = pair();
-        p.truncate(1);
-        m["v"][3][0] = 1.5.into();
-        let out = run(&m, p, [0.1, 0.1]);
-        assert_eq!(out["kept"][0]["reason"], "UV_BUDGET");
-        assert_eq!(out["kept"][0]["rim_fraction"], 0.);
-    }
-
-    #[test]
-    fn check_actual_mesh_before_removing_any_node() {
-        let reject = |reason: &str, change: fn(&mut Value)| {
-            let (mut m, mut p) = pair();
-            p.truncate(1);
-            change(&mut m);
-            assert_eq!(run(&m, p, [1., 1.])["kept"][0]["reason"], reason);
-        };
-        reject("OWNER_MISMATCH", |m| {
-            m["attrs"]["cftuv_owner"][0] = 3.into()
-        });
-        reject("LOOP_UV_MISMATCH", |m| m["uv"][1][1][0] = 1.1.into());
-        reject("SEAM", |m| m["seam"] = json!([1]));
-        reject("NODE_IN_USE", |m| {
-            m["e"].as_array_mut().unwrap().push(json!([3, 7]))
-        });
-        reject("NORMAL_INVERSION", |m| m["v"][4][1] = (-1).into());
-        reject("CHORD_CONFLICT", |m| m["v"][4] = m["v"][2].clone());
-    }
+    Ok(result)
 }

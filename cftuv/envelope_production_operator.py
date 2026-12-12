@@ -144,6 +144,19 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
             "Adjust Decal Width keeps the UV layout used by that Build"
         ),
     )
+    rim_cleanup: EnumProperty(
+        name="Rim Cleanup",
+        items=(
+            ("OFF", "Off", "Keep the original strip boundary"),
+            ("STRICT", "Strict", "Small corrections up to 0.5% of strip width"),
+            ("MODERATE", "Moderate", "Allow contour changes up to 2% of strip width"),
+            ("STRONG", "Strong", "Allow contour changes up to 5% of strip width"),
+            ("LIMIT", "Limit", "Test only. Allow up to 20% of strip width. Can visibly distort the silhouette and trim"),
+        ),
+        default="OFF",
+        description="Experimental. Remove redundant outer vertices on straight strips. "
+                    "Applies on Build and width confirmation. Live previews may show the original topology",
+    )
     drag_exact_ticks: BoolProperty(
         name="Exact ticks while dragging",
         default=False,
@@ -393,6 +406,16 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
 
         source_bm.faces.ensure_lookup_table()
         use_mesh = direct(kernel_backend)
+        rim = getattr(mesh_settings, "rim_cleanup", "OFF")
+        if rim != "OFF":
+            from .envelope_request_policy import stored_uv_policy
+            from .hotspot_islands import record_from_json
+
+            if (not use_mesh or face_build is not None or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP
+                    or (hotspot and any(mark.kind != "trim" for mark in record_from_json(hotspot).marks))):
+                mesh_settings.status = "Rim Cleanup requires Rust, edge selection and Straight strips (optional Hotspot trim)"
+                self.report({"WARNING"}, mesh_settings.status)
+                return {"CANCELLED"}
         if use_mesh:
             source_revision = build = None
         elif face_build is None:
@@ -407,7 +430,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             press = lambda item, revision, make: self._press_run(context, controller, (source_object_key, source_data_key), kernel_backend, selected, item, revision, make)  # noqa: E731
             if use_mesh:
                 def analyse(item):
-                    bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item)
+                    options = {"rim_cleanup": rim} if rim != "OFF" else {}
+                    bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options)
                     return bundle, selected if item is None else bundle.face.sources, run
 
                 bundle, selected, run = analyse(face_build)
@@ -445,6 +469,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 arrays=arrays,
                 hotspot=hotspot,
                 wings=wings,
+                **({"rim_cleanup": True} if rim != "OFF" else {}),
                 digest=False,  # MESH_DIGEST_OFF_BUTTON_V1: отпечаток записанного меша в продукте никто не читает
             )
         except ProductionWriteError as exc:
@@ -463,6 +488,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             print(f"[CFTUV][WidthLive] the build was not remembered: {type(exc).__name__}: {exc}", flush=True)
         # Строка и уровень отчёта — по КВИТАНЦИИ: пропуск писателя (`ADAPTER_*`) и мягкая находка стоят в них наравне с отказом продуктового пути.
         mesh_settings.status = receipt_status_text(receipt) + ("" if face_build is None else f" | {plan_summary(face_build.plan)}")
+        if resident and rim != "OFF":
+            mesh_settings.status += resident.rim_status()
         if both:  # BEVEL_FACES_BOTH_V3: копия и внешняя часть, отказ внешней части по имени, деления рёбер рельса, вершины рельса без пары, крылья не строятся - всё названо
             mesh_settings.status += _both_status(face_build, arrays, receipt, wings_off, split)
         retired = _retired_uv_mode(mesh_settings)

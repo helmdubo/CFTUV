@@ -62,6 +62,10 @@ class Complete:
     def display(self, key):
         return playback.complete_display(self.seed, self.answer, key)
 
+    def rim_status(self):
+        info = self.answer[1]
+        return f" | Rim: {info['rim_removed']} vertices removed" if "rim_removed" in info else ""
+
     def lines(self):
         from .envelope_scan_memo import patch_domain_id
         from .envelope_stretch_lines import format_stretches, stretch_rows
@@ -69,6 +73,8 @@ class Complete:
         info = self.answer[1]
         yield (f"[CFTUV][Production] Rust session {self.seed.engine.native.session_id}, "
                f"{self.seed.engine.threads} threads, {info['domains']} materialized, {info['failure_count']} refused")
+        if "rim_removed" in info:
+            yield f"[CFTUV][Rim] RIM_NODE_REMOVED={info['rim_removed']} kept={info['rim_kept']}"
         for name, patches in info["diagnostics"].items():
             shown = sorted(set(patches))
             tail = ", ".join(str(item) for item in shown[:12])
@@ -196,14 +202,16 @@ def commit(controller, alpha, key, context):
 
     event = base.info["event"] + 1
     offset = float(key[-2])
+    rim = getattr(getattr(context.record, "analysis_bundle", None), "rim_cleanup", "OFF")
+    options = {"rim_cleanup": rim} if rim != "OFF" else {}
     if base.key != key:
         from .envelope_width_mesh_preview import sample_key
 
         if base.key != sample_key(context.record, seed.offset):
             raise PreviewUnavailable("WIDTH_POLICY_CHANGED")
-        ticket = seed.native.commit_v1(event, alpha, (offset, decal_offset_text(offset) or ""))
+        ticket = seed.native.commit_v1(event, alpha, (offset, decal_offset_text(offset) or ""), **options)
     else:
-        ticket = seed.native.commit_v1(event, alpha)
+        ticket = seed.native.commit_v1(event, alpha, **options)
     job = CommitJob(ticket, base, seed, event)
     job.key, job.offset, job.owner = key, offset, controller.width_mesh_owner
     job.displayed = controller.width_displayed
@@ -219,6 +227,7 @@ class HostAnalysis:
     classifications: tuple = ()
     history: object = None
     face: object = None
+    rim_cleanup: str = "OFF"
 
     @property
     def patch_graph(self):
@@ -229,7 +238,7 @@ class HostAnalysis:
         return self.face.patch_surface
 
 
-def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None, cancel=None):
+def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None, cancel=None, rim_cleanup="OFF"):
     from .analysis_source_buffers import read_source_buffers
     from .envelope_content_key import decal_offset_text, preparation_identity
     from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
@@ -283,6 +292,10 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
         return values
 
     options = {}
+    if rim_cleanup != "OFF":
+        if face_build is not None or uv != ENVELOPE_UV_POLICY_DIRECT_STRIP:
+            raise PreviewUnavailable("RIM_REQUIRES_EDGE_STRIP")
+        options["rim_cleanup"] = rim_cleanup
     if face_build is not None:
         plan = face_build.plan
         options.update(scope=plan.scope, face=(plan.side, sorted(plan.cut_edges)))
@@ -296,7 +309,7 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
         native.release()
         raise PreviewUnavailable("RUN:COLD_SUPERSEDED")
     digest, request_id, added, completed = metadata
-    bundle = HostAnalysis(SourceRevision(mesh.source_name, digest), contours, request_id, tuple(depths))
+    bundle = HostAnalysis(SourceRevision(mesh.source_name, digest), contours, request_id, tuple(depths), rim_cleanup=rim_cleanup)
     if face_build is not None:
         from .envelope_face_source import host_meta
 
