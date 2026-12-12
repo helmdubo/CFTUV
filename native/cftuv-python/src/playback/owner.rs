@@ -19,7 +19,7 @@ impl FrameOwner {
 
     pub(super) fn display(frame: Arc<Frame>, display: Option<rim::Display>) -> Arc<Self> {
         let (gather, visible_layout) = match display {
-            Some(r) if r.removed != 0 => (r.gather, Some(r.digest)),
+            Some(r) if r.sample.is_some() => (r.gather, Some(r.digest)),
             _ => (None, None),
         };
         Arc::new(Self {

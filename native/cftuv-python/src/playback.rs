@@ -675,7 +675,7 @@ fn frame_answer<'py>(
     summary.set_item("alpha", sample.alpha)?;
     let digest = display
         .as_ref()
-        .filter(|r| r.removed > 0)
+        .filter(|r| r.sample.is_some())
         .map_or(&frame.layout_digest, |r| &r.digest);
     summary.set_item("layout_digest", digest)?;
     if let Some(r) = &display {

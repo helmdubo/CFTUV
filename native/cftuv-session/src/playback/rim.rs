@@ -4,11 +4,14 @@ use super::Frame;
 use crate::frame_mesh::{half_edges, off_plane, FrameSample, Layout};
 use crate::frame_model::PreviewFrame;
 use cftuv_tick::rim::{reduce_turns, Mesh};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// Patch -> original mesh vertex IDs at the junctions of selected rails.
-pub type Turns = HashMap<i64, HashSet<usize>>;
+mod turn_uv;
+
+/// Patch -> original junction vertex -> preferred contact direction.
+pub type Turns = HashMap<i64, HashMap<usize, [f64; 3]>>;
+type Anchors = HashMap<(i64, usize), [f64; 3]>;
 
 impl Frame {
     /// Bind only the cold frame, before it is shared with the worker pool.
@@ -23,8 +26,8 @@ impl Frame {
     }
 }
 
-fn anchors(frame: &Frame) -> Result<HashSet<(i64, usize)>, String> {
-    let mut ids = HashSet::new();
+fn anchors(frame: &Frame) -> Result<Anchors, String> {
+    let mut ids = Anchors::new();
     if frame.playback.turns.is_empty() {
         return Ok(ids);
     }
@@ -48,8 +51,8 @@ fn anchors(frame: &Frame) -> Result<HashSet<(i64, usize)>, String> {
             else {
                 continue;
             };
-            if set.contains(&id) {
-                ids.insert((d.patch_id, global));
+            if let Some(&direction) = set.get(&id) {
+                ids.insert((d.patch_id, global), direction);
             }
         }
     }
@@ -70,6 +73,7 @@ pub struct Display {
 pub struct Gather {
     vertices: Vec<usize>,
     corners: Vec<usize>,
+    joins: Vec<turn_uv::Join>,
 }
 
 impl Gather {
@@ -79,7 +83,8 @@ impl Gather {
             return Ok(());
         }
         let positions = gather::<3>(&frame.positions, &self.vertices)?;
-        let uvs = gather::<2>(&frame.uvs, &self.corners)?;
+        let mut uvs = gather::<2>(&frame.uvs, &self.corners)?;
+        turn_uv::apply(&self.joins, uvs.as_chunks_mut::<2>().0);
         frame.positions = positions;
         frame.uvs = uvs;
         Ok(())
@@ -155,7 +160,13 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         .filter(|d| d.wall_splits.is_empty() && d.alpha == base.alpha)
         .filter_map(|d| Some((d.patch_id, d.origin.commit_records.as_ref()?)))
         .collect::<Vec<_>>();
-    let reduced = reduce_turns(mesh, &records, rim_enabled.then_some(limits), &corners)?;
+    let mut reduced = reduce_turns(
+        mesh,
+        &records,
+        rim_enabled.then_some(limits),
+        &corners.keys().copied().collect(),
+    )?;
+    let joins = turn_uv::plan(&mut reduced.mesh, &reduced.vertex_map, &corners);
     let mut result = Display {
         removed: reduced.removed,
         turns: reduced.turns,
@@ -164,7 +175,12 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         ..Default::default()
     };
     if result.removed == 0 {
-        return Ok(Some(result));
+        if joins.is_empty() {
+            return Ok(Some(result));
+        }
+        // A direct triangle can already exist without any vertex reduction.
+        reduced.vertex_map = (0..base.positions.len()).collect();
+        reduced.loop_map = (0..base.uvs.len()).collect();
     }
     let mesh = reduced.mesh;
     let mut sample = base.as_ref().clone();
@@ -178,6 +194,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         .map(|&i| base.positions[i])
         .collect();
     sample.uvs = reduced.loop_map.iter().map(|&i| base.uvs[i]).collect();
+    turn_uv::apply(&joins, &mut sample.uvs);
     sample.face_owner = mesh.owners;
     let mut layout = Layout {
         face_starts: Vec::with_capacity(mesh.f.len()),
@@ -239,6 +256,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
     result.gather = Some(Arc::new(Gather {
         vertices: reduced.vertex_map,
         corners: reduced.loop_map,
+        joins,
     }));
     frame.session().check()?;
     Ok(Some(result))
@@ -253,6 +271,7 @@ mod tests {
         let map = Gather {
             vertices: vec![0, 2],
             corners: vec![4, 0, 3],
+            joins: Vec::new(),
         };
         let mut frame = PreviewFrame {
             positions: (0..9).map(|i| i as f32).collect(),

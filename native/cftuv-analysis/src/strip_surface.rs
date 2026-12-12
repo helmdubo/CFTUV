@@ -1,6 +1,7 @@
 //! Read-only mesh for Strip Borders. A transverse cut separates consecutive
 //! junctions away from the turn. Both halves share the same edge midpoint,
 //! including with the supporting panel on the other side of a rail.
+pub mod turn_uv;
 use crate::SourceBuffers;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

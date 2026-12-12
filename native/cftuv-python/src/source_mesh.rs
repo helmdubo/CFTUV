@@ -172,22 +172,9 @@ pub(crate) fn inputs(
         MetricFailure::Refused { outcome, detail } => format!("{outcome}: {detail}"),
         MetricFailure::Declined(reason) => reason.reason(),
     })?;
-    // Only vertices between two opened contacts on an original triangular
-    // junction authorize a direct corner. A fan on any other surface is unrelated.
-    let mut turns = Turns::new();
-    if !opened.is_empty() {
-        let contacts: std::collections::HashSet<_> = opened.into_iter().collect();
-        for f in &bundle.patch_surface.faces {
-            if f.vertex_cycle.len() != 3 || source.face_sizes.get(f.face_id) != Some(&3) {
-                continue;
-            }
-            for (i, &v) in f.vertex_cycle.iter().enumerate() {
-                if contacts.contains(&f.edge_cycle[i]) && contacts.contains(&f.edge_cycle[(i + 2) % 3]) {
-                    turns.entry(f.patch_id as i64).or_default().insert(v);
-                }
-            }
-        }
-    }
+    let turns = cftuv_analysis::strip_surface::turn_uv::preferences(
+        &bundle.patch_surface, &opened, &active, source.face_sizes,
+    );
     let metadata = face.map(|_| {
         let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, host_faces(&node.face_indices))).collect();
         let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, host_face(t.source_face_id))).collect();
