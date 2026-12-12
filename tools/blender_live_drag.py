@@ -124,18 +124,23 @@ def _set_switches(mesh_settings, args) -> None:
     mesh_settings.drag_exact_ticks = args.live == "ticks"  # the previous switch "Exact ticks while dragging" (debounced, cancelled by the hand)
 
 
+def _stream_report():
+    try:
+        from cftuv.envelope_width_stream import report
+    except ImportError:  # A/B against a tree without LIVE_DRAG_STREAM_V1
+        return None
+    return report
+
+
 def run_drag(session, args, report: dict) -> None:
     import bpy
 
     import cftuv.envelope_width_live as live
+    from cftuv import envelope_width_adjust as adjust
     from cftuv.envelope_width_adjust import PHASE_CONFIRMED
-    from cftuv.envelope_width_session import ViewScaleV1, begin_adjust, finish_adjust
+    from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
 
-    try:
-        from cftuv.envelope_width_stream import report as stream_report
-    except ImportError:  # a tree without LIVE_DRAG_STREAM_V1 (the base of the A/B): no live-drag log
-        stream_report = None
-
+    stream_report = _stream_report()
     controller, context = session.controller, bpy.context
     _set_switches(session.mesh_settings, args)
     scheduler = live.scheduler_of(controller)
@@ -166,6 +171,7 @@ def run_drag(session, args, report: dict) -> None:
     base = float(session.settings.envelope_debug_alpha)
     report["cold_width"] = base
     path = drag_path(base, args.steps, args.span, args.release)
+    canonical = getattr(adjust, "canonical_rna_width", float)  # A/B against earlier trees
     runtime = begin_adjust(context, (0.0, 0.0), ViewScaleV1((0.0, 0.0), 1e-3))
     if isinstance(runtime, str):
         raise RuntimeError(f"the drag did not start: {runtime}")
@@ -176,17 +182,20 @@ def run_drag(session, args, report: dict) -> None:
         live.FRAME_TIMERS = SimpleNamespace(register=lambda function, first_interval: frame_timers.append(function))
 
     evaluate_costs: list = []
+    initial_frames = evaluated_frames = getattr(controller.width_preview_log, "frames", 0)
 
     def turn():
-        written = bool(frame_timers)
+        nonlocal evaluated_frames
         while frame_timers:
             started = time.perf_counter()
             frame_timers.pop(0)()
             frame_costs.append(time.perf_counter() - started)
-        if args.evaluate == "on" and (written or not coalesce):
+        frames = getattr(controller.width_preview_log, "frames", 0)
+        if args.evaluate == "on" and frames != evaluated_frames:
             started = time.perf_counter()
             bpy.context.view_layer.update()  # what the redraw after this turn evaluates (the GPU batch itself is not built headless)
             evaluate_costs.append(time.perf_counter() - started)
+        evaluated_frames = frames
 
     costs, samples, clock, previous = [], [], time.perf_counter(), base
     for width, pause in path:
@@ -196,18 +205,21 @@ def run_drag(session, args, report: dict) -> None:
         burst = max(1, int(args.burst))
         for index in range(burst):  # a high-poll mouse: several events before the loop turns, the last at the step width
             event_width = width if index + 1 == burst else previous + (width - previous) * (index + 1) / burst
-            if not (coalesce and live.queue_event_frame(controller, event_width, runtime.offset)):
-                live.width_event_preview(controller, event_width, runtime.offset)
-            if live.request_drag_tick(context, controller, event_width):
-                events.append(("step", scheduler._sequence, event_width, time.perf_counter()))
+            sequence = scheduler._sequence
+            if coalesce:
+                apply_step(context, runtime, adjust.WidthStepV1(adjust.PHASE_ACTIVE, event_width, True, ""))
             else:
-                events.append(("step", -1, event_width, time.perf_counter()))
+                live.width_event_preview(controller, canonical(event_width), runtime.offset)
+                live.request_drag_tick(context, controller, canonical(event_width))
+            order = scheduler._sequence if scheduler._sequence != sequence else -1
+            events.append(("step", order, canonical(event_width), time.perf_counter()))
         previous = width
         costs.append(time.perf_counter() - started)
         samples.append((clock, started, costs[-1]))  # when the event was due, when the main loop got to it (late: a step of the scheduler or waiting for the GIL), its cost
     drive_until(scheduler, time.perf_counter() + args.dwell, turn)
     report["frame_write_cost"] = drag_ticks.stats(frame_costs)  # the coalesced frame writes on the loop turns (on: the events above cost the order only)
-    report["frame_writes"] = len(frame_costs)
+    report["frame_writes"] = evaluated_frames - initial_frames
+    report["frame_callbacks"] = len(frame_costs)
     report["evaluate_cost"] = drag_ticks.stats(evaluate_costs)
     release_at = time.perf_counter()
     report["release_at"] = release_at
@@ -223,6 +235,8 @@ def run_drag(session, args, report: dict) -> None:
     finished = SimpleNamespace(session=SimpleNamespace(width=path[-1][0], phase=PHASE_CONFIRMED, floor_hits=0), controller=controller, start_width=base, offset=runtime.offset)
     report["counters_at_release"] = str(scheduler.counters)
     assert finish_adjust(context, finished, confirmed=True) == "FINISHED"
+    if hasattr(adjust, "canonical_rna_width"):
+        assert float(session.settings.envelope_debug_alpha) == canonical(path[-1][0])
     commit_sequence = scheduler._sequence  # the COMMIT order is the last order of the drag
     scheduler.settle()
     report["counters_after_commit"] = str(scheduler.counters)
@@ -230,7 +244,7 @@ def run_drag(session, args, report: dict) -> None:
         raise RuntimeError(f"the commit did not land: {scheduler.counters} {scheduler.last_applied}")
     # The width property is single precision: the committed width is the release width as the property holds it.
     report["commit"] = {"width": scheduler.last_applied.alpha, "release_width": path[-1][0], "wall": time.perf_counter() - release_at, "latency": scheduler.last_applied.latency_seconds, "compute": scheduler.last_applied.compute_seconds,
-                        "apply": scheduler.last_applied.apply_seconds}
+                        "apply": scheduler.last_applied.apply_seconds, "preparation": getattr(scheduler, "preparation_outcome", None)}
     live._apply = original_apply
     rows = step_metrics([item for item in events if item[0] != "exact" or item[3] <= release_at], release_at)
     report["exact_events"] = [list(item) for item in events if item[0] == "exact"]

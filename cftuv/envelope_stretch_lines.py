@@ -35,26 +35,30 @@ def _percent_up(value: float) -> float:
 def developable_stretches(results) -> list[tuple]:
     """`(patch_id, domain_id, растяжение %, бюджет %, карта)` каждого домена-развёртки, по номеру патча."""
 
+    return stretch_rows((item.patch_id, item.domain_id, line) for item in results for line in item.diagnostics)
+
+
+def stretch_rows(diagnostics) -> list[tuple]:
     found = []
-    for item in results:
-        for line in item.diagnostics:
-            if not line.startswith(DEVELOPABLE_DIAGNOSTIC):
-                continue
-            numbers = _NUMBERS.search(line)
-            if numbers is None:
-                continue
-            band, budget = float(numbers.group(1)), float(numbers.group(2))
-            stretch = max(0.0, math.sqrt(max(band, 1.0)) - 1.0) * 100.0
-            found.append(
-                (item.patch_id, item.domain_id, _percent_up(stretch), budget * 100.0, numbers.group(3))
-            )
+    for patch, domain, line in diagnostics:
+        if not line.startswith(DEVELOPABLE_DIAGNOSTIC):
+            continue
+        numbers = _NUMBERS.search(line)
+        if numbers is None:
+            continue
+        band, budget = float(numbers.group(1)), float(numbers.group(2))
+        stretch = max(0.0, math.sqrt(max(band, 1.0)) - 1.0) * 100.0
+        found.append((patch, domain, _percent_up(stretch), budget * 100.0, numbers.group(3)))
     return sorted(found, key=lambda row: (row[0], str(row[1])))
 
 
 def developable_stretch_lines(results) -> list[str]:
     """Строка на каждый домен-развёртку; при нескольких — ещё итог с наибольшим растяжением."""
 
-    rows = developable_stretches(results)
+    return format_stretches(developable_stretches(results))
+
+
+def format_stretches(rows) -> list[str]:
     lines = [
         f"[CFTUV][Production] STRETCH patch {patch} (domain ...{str(domain)[-6:]}): "
         f"stretch <= {stretch:.1f} % (budget {budget:g} %, chart {chart})"

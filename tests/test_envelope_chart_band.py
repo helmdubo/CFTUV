@@ -593,6 +593,7 @@ def _content_run(controller, alpha):
         skeleton_id="PYTHON",
         embedding_backend="PYTHON",
         density_backend="PYTHON",
+        resident_frames=False,
         registered=[],
         scan_records={},
     )

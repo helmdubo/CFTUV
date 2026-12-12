@@ -402,7 +402,7 @@ def _run_the_button_is_drawn_in_edit_mode_in_every_select_mode():
 
         def __getattr__(self, name):
             def call(*args, **_kwargs):
-                if name == "prop" and len(args) > 1:
+                if name in ("prop", "prop_enum") and len(args) > 1:
                     self.log.append(args[1])
                 if name == "operator" and args:
                     self.log.append(args[0])
@@ -455,11 +455,10 @@ def _whole_mesh_faces(obj):
 def _press_seeds(obj, seeds, **kwargs):
     """Семена выделены в режиме граней, нажатие; `(результат, предложение, выделение после)`."""
 
-    from cftuv.bevel_faces_blender import read_mesh_view
-    from cftuv.bevel_seed import select_from_seeds
+    from cftuv.bevel_native import select_proposal as select
 
     _enter([obj], faces=seeds)
-    selection = select_from_seeds(read_mesh_view(bmesh.from_edit_mesh(obj.data), obj.matrix_world))
+    selection = select(obj, True, 0.25)
     result = bpy.ops.hotspotuv.select_bevel_faces(grow=True, **kwargs)
     return result, selection, _state(obj)[0]
 
@@ -506,14 +505,9 @@ def _run_a_seed_that_is_not_a_bevel_face_keeps_the_selection():
 
 
 def _run_a_seed_on_the_wall_leaves_the_source_chamfer_out():
-    """Стена поля: семена - каждая полоса обода посередине стены по очереди. Группа - бевел стены с точностью 1.0 (своя фаска торца
-    исходного меша не взята); полнота не ниже поиска по всему мешу (с допуском одной грани) у большинства семян. Остаток - семя,
-    чей ряд на шумном верху в 3 сегмента сам частичный (одна грань с поворотом ~19 градусов): рост упирается в стык по имени
-    (`BEVEL_SEED_OFFSET_MISMATCH`) - записан в сводку."""
+    """Every rim seed must find the entire Blender-generated bevel, excluding the original chamfer."""
 
-    from cftuv import bevel_faces as bf
-    from cftuv import bevel_seed as bs
-    from cftuv.bevel_faces_blender import read_mesh_view
+    from cftuv.bevel_native import select_proposal as select
 
     for noise in (0.0, 0.03):
         for segments in (1, 2, 3):
@@ -521,28 +515,24 @@ def _run_a_seed_on_the_wall_leaves_the_source_chamfer_out():
             name = f"seed_wall_n{noise}_s{segments}"
             obj = _wall_bevel(name, noise, segments, 0.03)
             truth = _truth(obj)
-            bm = bmesh.new()
-            bm.from_mesh(obj.data)
-            view = read_mesh_view(bm, obj.matrix_world)
-            bm.free()
-            _whole_precision, whole_recall = _score(bf.select_bevel_faces(view).faces, truth)
             rim = [polygon.index for polygon in obj.data.polygons if polygon.index in truth and len(polygon.vertices) == 4
                    and 0.5 < polygon.center.x < 1.5 and polygon.center.z > WALL_HEIGHT - 0.05]
-            recalls = []
+            assert rim
+            _enter([obj], faces=())
+            bm = bmesh.from_edit_mesh(obj.data)
+            bm.faces.ensure_lookup_table()
+            whole = select(obj, False, 0.25)
+            assert whole.faces == truth, (name, whole.faces ^ truth)
             for seed in rim:
-                selection = bs.select_from_seeds(view, {seed})
-                if selection.outcome == bs.BEVEL_SEED_NOT_BEVEL:  # кусок у торца шумного верха, не ставший рядом от семени, - по имени
-                    continue
-                precision, recall = _score(selection.faces | selection.seeds, truth)
-                assert selection.outcome == bs.BEVEL_SELECT_FROM_SEED and precision == 1.0, (name, seed, selection.outcome, precision)
-                recalls.append(recall)
-            kept = sum(recall >= whole_recall - 1.0 / len(truth) - 1e-9 for recall in recalls)
-            SUMMARY.append(f"{name}: {len(recalls)}/{len(rim)} seeds grown, P 1.0, R min {min(recalls)} max {max(recalls)}, "
-                           f"{kept}/{len(recalls)} at whole-mesh R {whole_recall}")
-            assert 2 * len(recalls) > len(rim) and 2 * kept > len(recalls), (name, len(rim), recalls, whole_recall)
-            result, selection, after = _press_seeds(obj, (rim[recalls.index(max(recalls))],))
-            assert "FINISHED" in result and after == selection.faces | selection.seeds and after <= truth, name
+                bpy.ops.mesh.select_all(action="DESELECT")
+                bm.faces[seed].select_set(True)
+                selection = select(obj, True, 0.25)
+                assert selection.seeds == {seed} and selection.faces == truth, (name, seed, selection.faces ^ truth)
+            result = bpy.ops.hotspotuv.select_bevel_faces(grow=True)
+            assert "FINISHED" in result and _state(obj)[0] == truth, name
+            SUMMARY.append(f"{name}: {len(rim)}/{len(rim)} seeds, {len(truth)} faces, all exact")
             bpy.ops.object.mode_set(mode="OBJECT")
+
 
 def _run_seam_bevel_joins_the_rails_and_the_nodes():
     """BEVEL_SEAM_MARK_V1: весь бевел двух кубов (All, 2 сегмента) - швы ровно граница выделения и рёбра «узел | полоса» по атрибуту;
@@ -645,9 +635,8 @@ def _main():
     _run_seam_bevel_isolates_the_wall_end_top_corner_nodes_without_face_strength()
     for line in SUMMARY:
         print("[BevelSelectTest]", line, flush=True)
-    from cftuv.envelope_domain_pool import shutdown_domain_pool
-
-    shutdown_domain_pool()
+    if (pool := sys.modules.get("cftuv.envelope_domain_pool")) is not None:
+        pool.shutdown_domain_pool()
     print("BEVEL_SELECT_FACES_BLENDER_OK", flush=True)
 
 

@@ -26,10 +26,10 @@ from .bevel_faces import (
     FACE_STRENGTH_ATTRIBUTE,
     INWARD,
     OUTWARD,
+    STRIP_BOUNDARIES,
     BevelFacesPlanV1,
     BevelFacesViewV1,
     BevelMeshViewV1,
-    plan_faces,
     scope_digest,
 )
 from .bevel_copy import BevelCopySpecV1, copy_spec
@@ -46,9 +46,10 @@ from .bevel_patch_split import (
 from .surface_ir import SourceRevision
 
 FACE_SIDE_ITEMS = (
-    (BOTH, "Both", "Selected bevel faces and the faces around them: a copy of the bevel faces, offset like the decal, welded to the decal that grows outward by the decal width from the bevel edge; one UV island per bevel segment, its centre line at V 0.5"),
+    (BOTH, "Cover Faces", "Cover selected bevel faces and weld them to the decal growing outward from their perimeter"),
     (INWARD, "Inward", "Selected bevel faces: every strip and node is filled from its whole boundary inward, as if the other faces were absent"),
     (OUTWARD, "Outward", "Faces around the selection: the edges the selected bevel faces leave are the sources, as if the selection were absent"),
+    (STRIP_BOUNDARIES, "Strip Borders", "Grow on both sides of strip rails and turn across junction corners. Strip-to-junction contacts never start a front"),
 )
 
 
@@ -69,11 +70,11 @@ def face_side_of(context, mesh_settings) -> str | None:
     return str(getattr(mesh_settings, "face_side", BOTH))
 
 
-def read_view(bm) -> BevelFacesViewV1:
+def read_view(bm, *, face_ids=None) -> BevelFacesViewV1:
     """Выделенные грани, их соседи по рёбрам, координаты, номера рёбер выделенных граней и Face Strength выделенных граней."""
 
     bm.faces.ensure_lookup_table()
-    selected = [face for face in bm.faces if face.select]
+    selected = [face for face in bm.faces if (face.select and not face.hide if face_ids is None else face.index in face_ids)]
     faces: dict[int, tuple[int, ...]] = {}
     edge_ids = {}
     for face in selected:
@@ -101,6 +102,7 @@ class FaceBuildV1:
     mesh_revision: SourceRevision
     revision: SourceRevision
     copy: BevelCopySpecV1 | None = None
+    buffers: object = None
 
     def build_bundle(self, bm, obj):
         """Пакет анализа граней `scope`; рёбра разреза - швы только на время анализа."""
@@ -132,7 +134,7 @@ class FaceBuildV1:
     def sources(self, bundle) -> frozenset[int]:
         """Рёбра-источники: OUTWARD и BOTH - рёбра, которые оставляет выделение; INWARD - вся граница каждого патча анализа."""
 
-        if self.plan.side in (OUTWARD, BOTH):
+        if self.plan.strip_sides_only or self.plan.side in (OUTWARD, BOTH, STRIP_BOUNDARIES):
             found = self.plan.outward_sources
         else:
             found = frozenset(
@@ -234,19 +236,28 @@ def split_refused_patches(face_build: FaceBuildV1, bm, obj, bundle, selected, ru
     return face_build, bundle, selected, run, split
 
 
-def plan_face_build(bm, obj, side: str) -> FaceBuildV1:
+def plan_face_build(bm, obj, side: str, *, strip_sides_only=False) -> FaceBuildV1:
     """План нажатия, отпечаток меша (тот же, что у нажатия по рёбрам) и отпечаток анализа; отказ плана - `BevelFacesRefused`."""
 
-    from .analysis_surface import source_revision_from_bmesh
+    from .bevel_native import face_plan
 
-    bm.faces.ensure_lookup_table()
-    mesh_revision = source_revision_from_bmesh(bm, obj, tuple(face.index for face in bm.faces))
-    view = read_view(bm)
-    plan = plan_faces(view, side, (int(face.index) for face in bm.faces))
+    try:
+        plan, buffers, digest = face_plan(obj, side, revision=True, strip_sides_only=strip_sides_only)
+    except (RuntimeError, ValueError) as exc:
+        raise BevelFacesRefused(str(exc).split()[0], str(exc)) from exc
     if plan.refusal:
         raise BevelFacesRefused(plan.refusal, plan.detail)
-    revision = SourceRevision(source_name=mesh_revision.source_name, digest=scope_digest(mesh_revision.digest, plan))
-    return FaceBuildV1(plan, mesh_revision, revision, copy_spec(view, plan.split) if plan.side == BOTH else None)
+    if plan.side == STRIP_BOUNDARIES:
+        digest, effective = digest
+    else:
+        effective = scope_digest(digest, plan)
+    mesh_revision = SourceRevision(source_name=buffers.source_name, digest=digest)
+    revision = SourceRevision(source_name=buffers.source_name, digest=effective)
+    copy = None
+    if plan.side == BOTH:
+        rails = plan.outward_sources if plan.strip_sides_only else None
+        copy = copy_spec(read_view(bm, face_ids=plan.selected), plan.split, source_edges=rails)
+    return FaceBuildV1(plan, mesh_revision, revision, copy, buffers)
 
 
 def read_mesh_view(bm, matrix_world) -> BevelMeshViewV1:

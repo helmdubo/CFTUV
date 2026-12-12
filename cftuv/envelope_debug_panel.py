@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .bevel_faces import BOTH, STRIP_BOUNDARIES
 from .envelope_alpha_preview_gp import draw_alpha_preview_row
 from .envelope_kernel_backend import draw_kernel_backend_row
 from .envelope_width_live import draw_decal_width_rows
@@ -29,26 +30,44 @@ def draw_decal_mesh_rows(layout) -> None:
     )
     active = getattr(bpy.context, "active_object", None)
     select_mode = tuple(getattr(getattr(bpy.context, "tool_settings", None), "mesh_select_mode", (False, True, False)))
+    face_mode = getattr(active, "mode", "") == "EDIT" and select_mode[2] and not select_mode[1]
     if getattr(active, "mode", "") == "EDIT":
         row = layout.row(align=True)
-        if select_mode[2] and not select_mode[1]:
-            row.prop(mesh_settings, "face_side", expand=True)  # BEVEL_FACES_INWARD_OUTWARD_V1: только в режиме граней
+        if face_mode:
+            row.prop_enum(mesh_settings, "face_side", BOTH)
+            row.prop_enum(mesh_settings, "face_side", STRIP_BOUNDARIES)
+            if mesh_settings.face_side not in (BOTH, STRIP_BOUNDARIES):
+                layout.label(text=f"Legacy mode — {mesh_settings.face_side.title()}", icon="INFO")
+            layout.prop(mesh_settings, "strip_sides_only")
             row = layout.row(align=True)
         row.operator("hotspotuv.select_bevel_faces", text="Select Bevel", icon="FACESEL")  # BEVEL_SELECT_FACES_V1: в любом режиме выделения
         row.operator("hotspotuv.select_bevel_faces", text="Grow Bevel", icon="SELECT_EXTEND").grow = True  # BEVEL_SELECT_GROW_EXPLICIT_V1
         row.operator("hotspotuv.seam_bevel", text="Seam Bevel", icon="EDGESEL")  # BEVEL_SEAM_MARK_V1
+        if face_mode:
+            from .bevel_review import draw_bevel_review
+
+            draw_bevel_review(layout)
     draw_decal_width_rows(layout)
     row = layout.row(align=True)
     row.prop(mesh_settings, "offset")
+    from .hotspot_blender import draw_hotspot_rows, selected_decal
+
     hotspot = getattr(bpy.context.scene, "hotspotuv_hotspot", None)
-    if not getattr(hotspot, "enabled", False):  # Hotspot включён - материал выбирается в его строках (HOTSPOT_PANEL_EDITOR_V1)
+    if not getattr(hotspot, "enabled", False) and selected_decal(bpy.context) is None:  # Hotspot включён - материал выбирается в его строках (HOTSPOT_PANEL_EDITOR_V1)
         row.prop_search(
             mesh_settings, "material_name", bpy.data, "materials",
             text="", results_are_suggestions=True,
         )
     layout.prop(mesh_settings, "uv_policy_id")
-    from .hotspot_blender import draw_hotspot_rows
-
+    edge_build = not face_mode or mesh_settings.face_side == STRIP_BOUNDARIES
+    if edge_build:
+        layout.prop(mesh_settings, "rim_cleanup", text="Rim Cleanup (Exp.)")
+    if not edge_build and getattr(mesh_settings, "rim_cleanup", "OFF") != "OFF":
+        layout.label(text="Rim Cleanup applies to edges and Strip Borders", icon="INFO")
+    elif getattr(mesh_settings, "rim_cleanup", "OFF") != "OFF":
+        layout.label(text="Applies on Build and width confirmation", icon="INFO")
+        if mesh_settings.rim_cleanup == "LIMIT":
+            layout.label(text="Large silhouette and UV changes possible", icon="ERROR")
     draw_hotspot_rows(layout, bpy.context)  # HOTSPOT_MARKUP_V1: необязательный режим разметки
     draw_kernel_backend_row(layout, mesh_settings)
     if mesh_settings.status:

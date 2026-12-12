@@ -1316,17 +1316,31 @@ def test_a_quarantined_domain_keeps_its_contour_and_a_patch_outside_the_model_is
 
 
 def test_a_drag_event_goes_through_the_one_event_preview_and_the_header_follows(monkeypatch):
-    from cftuv.envelope_width_adjust import KIND_MOVE, WidthAdjustSessionV1, WidthEventV1
+    from cftuv.envelope_width_adjust import KIND_MOVE, WidthAdjustSessionV1, WidthEventV1, canonical_rna_width
     from cftuv.envelope_width_session import AdjustRuntimeV1, apply_step
+    from test_envelope_alpha_preview import FakeTimers
 
     world = _contour_world(monkeypatch)
     controller = world.controller
+    preview.begin_drag(controller)
+    timers = FakeTimers()
+    monkeypatch.setattr(world.live, "FRAME_TIMERS", timers)
     start = world.base.alpha
     session = WidthAdjustSessionV1(start, pivot=(0.0, 0.0), start_mouse=(10.0, 0.0), metres_per_pixel=1.0)
     runtime = AdjustRuntimeV1(session, controller, 0.02, start)
-    context = SimpleNamespace(area=None)
+    headers = []
+    context = SimpleNamespace(area=SimpleNamespace(header_text_set=headers.append))
 
+    apply_step(context, runtime, session.handle(WidthEventV1(KIND_MOVE, 10.02, 0.0)))
     apply_step(context, runtime, session.handle(WidthEventV1(KIND_MOVE, 10.0 + 0.15, 0.0)))  # 0.40: стена придержана
+    assert len(headers) == 2 and headers[-1] == runtime.last_step.header
+    assert len(timers.registered) == 1 and world.mesh.updated == 0 and world.skips == []
+    timers.fire()
+    assert world.mesh.updated == 1 and controller.width_mesh_preview.alpha == canonical_rna_width(0.4)
+    assert controller.width_preview.preview.width == controller.width_mesh_preview.alpha
     assert controller.width_mesh_preview.held_patches == (1,) and world.skips == [frozenset({0})]
     apply_step(context, runtime, session.handle(WidthEventV1(KIND_MOVE, 10.0 + 0.15, 0.0)))  # ширина та же: ни кадра, ни линий
-    assert len(world.skips) == 1
+    assert not timers.registered and len(world.skips) == 1
+    apply_step(context, runtime, session.handle(WidthEventV1(KIND_MOVE, 10.65, 0.0)))  # модель не двигает ни один патч
+    timers.fire()
+    assert world.skips == [frozenset({0}), frozenset()] and controller.width_preview.preview.width == canonical_rna_width(0.9)

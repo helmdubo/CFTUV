@@ -235,12 +235,20 @@ tick_opposition_judge_v1 = getattr(_core, "tick_opposition_judge_v1", None)  # O
 # reference ticks every domain.
 TICK_DOMAIN_SCHEMA = getattr(_core, "TICK_DOMAIN_SCHEMA", 0)
 TickDomain = getattr(_core, "TickDomain", None)
+ENGINE_SESSION_SCHEMA = getattr(_core, "ENGINE_SESSION_SCHEMA", 0)
+EngineSessionV1 = getattr(_core, "EngineSessionV1", None)
+PlaybackV1 = getattr(_core, "PlaybackV1", None)
+bevel_faces_v1 = getattr(_core, "bevel_faces_v1", None)
+strip_groups_v1 = getattr(_core, "strip_groups_v1", None)
+corner_plan_v1 = getattr(_core, "corner_plan_v1", None)
+CommitRecordV1 = getattr(_core, "CommitRecordV1", None)
 tick_domain_open_v1 = getattr(_core, "tick_domain_open_v1", None)
 tick_domain_known_values = getattr(_core, "tick_domain_known_values", None)
 # TICK_BATCH_THREADS_V1: the ticks of every domain of a frame as one crossing on a pool of threads (`envelope_tick_domain.tick_frame`); an older wheel answers 0
 # and every domain is ticked as before.
 TICK_BATCH_SCHEMA = getattr(_core, "TICK_BATCH_SCHEMA", 0)
 tick_batch_v1 = getattr(_core, "tick_batch_v1", None)
+tick_commit_batch_v1 = getattr(_core, "tick_commit_batch_v1", None)
 tick_coverage_batch_v1 = getattr(_core, "tick_coverage_batch_v1", None)
 # THREAD-1a2 (schema 2): the run's cancel flag the batch reads without the GIL, and the run's policy declined before anything is opened
 TickCancelV1 = getattr(_core, "TickCancelV1", None)

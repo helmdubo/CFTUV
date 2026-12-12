@@ -1,4 +1,8 @@
 use crate::{chart::Chart, Index};
+use cftuv_core::{
+    num::{magnitude_le_bytes, to_sign_le_bytes},
+    rat::Rat as Exact,
+};
 use num_bigint::BigInt as Int;
 use num_integer::Integer;
 use num_rational::BigRational as Rat;
@@ -21,7 +25,54 @@ struct Facts {
     points: Index<[RatioWire; 2]>,
 }
 
-pub(super) struct Refusal(&'static str, String);
+pub(super) struct Refusal(pub(super) &'static str, pub(super) String);
+
+/// Source coordinates before the evaluation binding and before any refinement.
+pub struct Metric<'a> {
+    pub base_scale: i64,
+    pub band: bool,
+    pub gram: &'a [Exact; 4],
+    pub coordinates: &'a [(String, Exact, Exact)],
+}
+
+pub struct StraightAssignment {
+    pub ordinal: i64,
+    pub vertex: String,
+    pub projection: Exact,
+    pub selected: i64,
+    pub node: (i64, i64),
+}
+
+pub struct StraightChain {
+    pub id: String,
+    pub span: i64,
+    pub start: (i64, i64),
+    pub direction: (i64, i64),
+    pub assignments: Vec<StraightAssignment>,
+}
+
+pub struct StraightBinding {
+    pub power: u32,
+    pub chains: Vec<StraightChain>,
+}
+
+pub(crate) fn big(value: &Exact) -> Rat {
+    use num_bigint::Sign::{Minus, Plus};
+    let (negative, limbs) = to_sign_le_bytes(value.numerator());
+    Rat::new_raw(
+        Int::from_bytes_le(if negative { Minus } else { Plus }, &limbs),
+        Int::from_bytes_le(Plus, &magnitude_le_bytes(value.denominator())),
+    )
+}
+
+fn narrow(n: &Int) -> Result<i64> {
+    n.to_i64()
+        .ok_or_else(|| Refusal::invalid("straight-chain coordinate outside lattice range"))
+}
+
+fn small_pair([x, y]: &Node) -> Result<(i64, i64)> {
+    Ok((narrow(x)?, narrow(y)?))
+}
 impl Refusal {
     fn invalid(detail: &str) -> Self {
         Self("EvaluationGeometryBindingInvalid", detail.to_owned())
@@ -38,7 +89,10 @@ pub(super) struct Binding {
     pub(super) chart: Chart,
     pub(super) source: Chart,
     pub(super) gram: [Rat; 4],
-    pub(super) response: Value,
+    pub(super) response: Option<Value>,
+    pub(super) straight: Option<StraightBinding>,
+    pub(super) scale: Int,
+    pub(super) residual: Rat,
 }
 
 fn ratio(wire: &RatioWire) -> Result<Rat> {
@@ -303,19 +357,56 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
     }
     let [g00, g01, g10, g11] = &facts.gram;
     let gram = [ratio(g00)?, ratio(g01)?, ratio(g10)?, ratio(g11)?];
-    let mut source = Index::new();
-    let mut base = Index::new();
-    for (id, [x, y]) in facts.points {
-        let p = [ratio(&x)?, ratio(&y)?];
-        base.insert(
-            id.clone(),
-            p.each_ref().map(|v| half_up(&(v * &base_scale))),
-        );
-        source.insert(id, p);
+    let source = facts
+        .points
+        .into_iter()
+        .map(|(id, [x, y])| Ok((id, [ratio(&x)?, ratio(&y)?])))
+        .collect::<Result<_>>()?;
+    bind_chart(chains, base_scale, facts.band, gram, source, true)
+}
+
+pub(super) fn on_metric(chains: &Index<Vec<String>>, metric: Metric<'_>) -> Result<Binding> {
+    if metric.base_scale <= 0 {
+        return Err(Refusal::invalid(
+            "invalid evaluation geometry lattice scale",
+        ));
     }
+    let mut source = Index::new();
+    for (id, x, y) in metric.coordinates {
+        if source.insert(id.clone(), [big(x), big(y)]).is_some() {
+            return Err(Refusal::invalid("duplicate evaluation geometry vertex"));
+        }
+    }
+    bind_chart(
+        chains,
+        metric.base_scale.into(),
+        metric.band,
+        metric.gram.each_ref().map(big),
+        source,
+        false,
+    )
+}
+
+fn bind_chart(
+    chains: &Index<Vec<String>>,
+    base_scale: Int,
+    band: bool,
+    gram: [Rat; 4],
+    source: Index<Pair>,
+    export: bool,
+) -> Result<Binding> {
+    let base = source
+        .iter()
+        .map(|(id, p)| {
+            (
+                id.clone(),
+                p.each_ref().map(|v| half_up(&(v * &base_scale))),
+            )
+        })
+        .collect();
     let chains = chains
         .iter()
-        .filter(|(_, ids)| !facts.band || ids.iter().all(|v| source.contains_key(v)))
+        .filter(|(_, ids)| !band || ids.iter().all(|v| source.contains_key(v)))
         .map(|(id, ids)| Chain::read(id, ids, &source, &base))
         .collect::<Result<Vec<_>>>()?;
     let v2 = !chains.is_empty();
@@ -326,6 +417,10 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
     let mut internals = Index::new();
     let mut bindings = Index::new();
     let mut deficits = Index::new();
+    let mut straight = (v2 && !export).then(|| StraightBinding {
+        power,
+        chains: Vec::with_capacity(chains.len()),
+    });
     for (chain, rows) in chains.iter().zip(&assignments) {
         for id in chain.ids {
             memberships.entry(id.clone()).or_default().insert(chain.id);
@@ -341,6 +436,27 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
             }
         }
         let endpoint = &chain.span * &factor;
+        if let Some(typed) = &mut straight {
+            typed.chains.push(StraightChain {
+                id: chain.id.to_owned(),
+                span: narrow(&endpoint)?,
+                start: small_pair(&chain.start)?,
+                direction: small_pair(&chain.direction)?,
+                assignments: rows
+                    .iter()
+                    .map(|row| {
+                        Ok(StraightAssignment {
+                            ordinal: row.ordinal as i64,
+                            vertex: row.vertex.clone(),
+                            projection: crate::bridge::exact_ratio(&row.projection),
+                            selected: narrow(&row.selected)?,
+                            node: small_pair(&row.assigned)?,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            });
+            continue;
+        }
         if power > 0 {
             let previous = &endpoint / 2u8;
             let capacity = Int::from(chain.ids.len() - 1);
@@ -377,6 +493,11 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
         };
         let offset = delta(&assigned_point, &p);
         residual = residual.max(offset[0].abs()).max(offset[1].abs());
+        if !export {
+            raw_chart.insert(id.clone(), p);
+            chart.insert(id, assigned_point);
+            continue;
+        }
         let wire = pair(&assigned_point);
         if v2 {
             let chains = memberships.get(&id).cloned().unwrap_or_default();
@@ -395,12 +516,15 @@ pub(super) fn bind(chains: &Index<Vec<String>>, input: &[u8]) -> Result<Binding>
         raw_chart.insert(id.clone(), p);
         chart.insert(id, assigned_point);
     }
-    let response = json!({"outcome":"EXACT","power":v2.then_some(power),"vertices":vertices,"authorities":authorities,
-        "chains":bindings,"deficits":deficits,"residual":r(&residual)});
+    let response = export.then(|| json!({"outcome":"EXACT","power":v2.then_some(power),"vertices":vertices,"authorities":authorities,
+        "chains":bindings,"deficits":deficits,"residual":r(&residual)}));
     Ok(Binding {
         chart: Chart(chart),
         source: Chart(raw_chart),
         gram,
         response,
+        straight,
+        scale,
+        residual,
     })
 }

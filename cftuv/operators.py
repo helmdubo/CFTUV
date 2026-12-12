@@ -37,7 +37,7 @@ from .debug import (
     is_gp_debug_object,
 )
 from .envelope_debug_panel import draw_envelope_debug_box
-from .envelope_domain_pool import DEFAULT_POOL_WORKERS
+from .envelope_kernel_backend import DEFAULT_POOL_WORKERS
 from .envelope_request_policy import (
     DEFAULT_ENVELOPE_FAN_DENSITY, DEFAULT_ENVELOPE_MAX_STRETCH_PERCENT, ENVELOPE_DISSOLVE_UV_PROPERTY, ENVELOPE_FAN_DENSITY_ITEMS,
     ENVELOPE_MAX_STRETCH_PERCENT_RANGE, envelope_dissolve_uv_slide, envelope_stretch_budget,

@@ -23,15 +23,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .envelope_gc_pause import gc_paused_function
-from .envelope_width_adjust import PHASE_CONFIRMED, WidthAdjustSessionV1, WidthStepV1
+from .envelope_width_adjust import PHASE_ACTIVE, PHASE_CONFIRMED, WidthAdjustSessionV1, WidthStepV1, canonical_rna_width
 from .envelope_width_live import (
     begin_coherent_drag,
     begin_gpu_drag,
     begin_live_drag,
+    drop_width_preparation,
     end_live_drag,
+    prepare_width_commit,
     preview_now,
     queue_event_frame,
     request_drag_tick,
+    resume_width_commit,
     resolved_preview_inputs,
     set_preview,
     settle_at_confirm,
@@ -102,7 +105,7 @@ def view_scale_of(context) -> ViewScaleV1 | None:
         return None
     source = bpy.data.objects.get(record.source_name)
     inputs = resolved_preview_inputs(controller, record)
-    centre = None if inputs is None else chain_centroid(inputs)
+    centre = inputs.centroid_v1() if hasattr(inputs, "centroid_v1") else (None if inputs is None else chain_centroid(inputs))
     if source is None or centre is None:
         return None
     world = source.matrix_world @ Vector(centre)
@@ -139,7 +142,12 @@ def begin_adjust(context, mouse, view: ViewScaleV1) -> AdjustRuntimeV1 | str:
     begin_gpu_drag(controller, mesh_settings)  # GPU_AFFINE_DRAG_V1: кадры модели этого перетаскивания показывают узлы Blender (настройка выключена - как прежде)
     begin_coherent_drag(controller, mesh_settings)  # LIVE_DRAG_COHERENT_V1: за рукой идёт каждый домен, точный меш - одним кадром на остановке (настройка выключена - как прежде)
     live = begin_live_drag(controller, mesh_settings)  # LIVE_DRAG_STREAM_V1: журнал живого точного меша этого перетаскивания (настройка выключена - `None`)
-    if live is None:
+    from . import envelope_width_playback as playback
+
+    use_native = playback.begin(controller, runtime.offset)
+    if live is None and use_native:
+        playback.initial_contour(controller, controller.width_playback, start)
+    elif live is None:
         # Начальное превью на стартовой ширине: линии видны сразу, ещё до первого движения, и только там, где меш модели не движется.
         preview_now(controller, start, runtime.offset, moving_now(controller, start))
     else:
@@ -158,12 +166,16 @@ def set_header(context, text: str | None) -> None:
 def apply_step(context, runtime: AdjustRuntimeV1, step: WidthStepV1) -> None:
     """Итог события: превью на новой ширине (только если она изменилась) и заголовок."""
 
+    previous = runtime.start_width if runtime.last_step is None else runtime.last_step.width
     runtime.last_step = step
-    if step.changed:
-        # LIVE_DRAG_WRITE_COALESCED_V1: при живом точном меше кадр пишет таймер, один раз на такт главного цикла по самой поздней ширине; иначе - событие, как прежде.
-        if not queue_event_frame(runtime.controller, step.width, runtime.offset):
-            width_event_preview(runtime.controller, step.width, runtime.offset)
-        request_drag_tick(context, runtime.controller, step.width)
+    width = canonical_rna_width(step.width)
+    if step.phase == PHASE_ACTIVE and step.changed and width != canonical_rna_width(previous):
+        drop_width_preparation(runtime.controller, "WIDTH_CHANGED")
+        # LIVE_DRAG_WRITE_COALESCED_V1: в обоих режимах таймер пишет последнюю ширину такта.
+        if not queue_event_frame(runtime.controller, width, runtime.offset):
+            width_event_preview(runtime.controller, width, runtime.offset)
+        request_drag_tick(context, runtime.controller, width)
+        prepare_width_commit(runtime.controller, width)
     set_header(context, step.header)
 
 
@@ -180,8 +192,8 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
     """
 
     set_header(context, None)
-    width = runtime.session.width
-    commit = confirmed and runtime.session.phase == PHASE_CONFIRMED and width != runtime.start_width
+    width = canonical_rna_width(runtime.session.width)
+    commit = confirmed and runtime.session.phase == PHASE_CONFIRMED and width != canonical_rna_width(runtime.start_width)
     controller = runtime.controller
     if commit:
         settle_at_confirm(controller)  # LIVE_DRAG_SETTLE_AT_CONFIRM_V1: посчитанный и ждавший остановки руки такт ложится до COMMIT, пока перетаскивание ещё идёт
@@ -191,18 +203,29 @@ def finish_adjust(context, runtime: AdjustRuntimeV1, *, confirmed: bool) -> str:
         finish_drag(controller, restore=not commit)
         end_live_drag(controller, runtime.session.floor_hits)  # LIVE_DRAG_STREAM_V1: строка журнала перетаскивания в консоль (настройка выключена и пол не держал ширину - ничего)
         if commit:
+            controller.width_resume = None
             # LIVE_DRAG_NO_LINES_AFTER_CONFIRM_V1: калбэк этой записи пишет кадр меша на ширине отпускания и линий не считает, если перетаскивание шло с живым точным мешем.
             # LIVE_DRAG_COHERENT_V1: кадр отпускания - тоже связный (домены за окном не прыгают назад до COMMIT).
             controller.width_confirm_live = getattr(controller, "width_live_drag", None) is not None
+            controller.width_confirm_event = getattr(controller, "width_drag_event", None)
             try:
                 context.scene.hotspotuv_settings.envelope_debug_alpha = width
             finally:
+                controller.width_confirm_event = None
                 controller.width_confirm_live = False
+            from .envelope_resident_history import remember_confirmation
+
+            remember_confirmation(controller, width)
             return "FINISHED"
         set_preview(runtime.controller, None)
+        resume_width_commit(context, controller)
         return "CANCELLED"
     finally:
-        controller.width_coherent_drag = False  # LIVE_DRAG_COHERENT_V1 кончается с перетаскиванием: ползунок и кнопка пишут обычный кадр
+        controller.width_coherent_drag = False  # LIVE_DRAG_COHERENT_V1 заканчивается с перетаскиванием
+        from .envelope_width_playback import end
+
+        end(controller)
+        drop_width_preparation(controller, "UNCLAIMED" if commit else "CANCELLED")
 
 
 __all__ = (

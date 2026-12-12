@@ -93,6 +93,9 @@ pub struct Run<'a> {
     pub alpha_text: &'a str,
     pub topology_law: &'a str,
     pub uv_policy_id: &'a str,
+    pub full_checks: bool,
+    pub lift_law: &'a str,
+    pub decal_offset: &'a str,
 }
 
 /// TICK_VIEW_PATCH_ID_FROM_WIRE_V1: the host's patch number of the owner patch (`host-patch:<revision>:<n>`, the number written as `str(int)`
@@ -109,7 +112,7 @@ pub fn host_patch_id(owner_patch_id: &str) -> Result<i64, Decline> {
 }
 
 /// `request.silhouette_uv_slide` off the wire's request laws (`Fraction`).
-fn uv_slide(wire: &PreparedDomainV1) -> Result<Rat, Decline> {
+fn uv_slide(wire: &PreparedDomainV1<impl Sized>) -> Result<Rat, Decline> {
     match wire.plan.laws.iter().find(|(name, _)| name == "silhouette_uv_slide") {
         Some((_, Law::Value(Value::Frac(slide)))) => Ok(slide.clone()),
         Some((_, Law::Value(Value::Int(slide)))) => Ok(Rat::from_int(slide.clone())),
@@ -196,7 +199,7 @@ pub struct Certify<'a> {
 /// `chord` is the request's ([`Chord`]); `certify` orders the drag certificate (`crate::certificate`).
 #[allow(clippy::too_many_arguments)]
 pub fn planar_answer(
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     mut budget: WorkBudget,
@@ -237,12 +240,12 @@ pub fn planar_answer(
 }
 
 /// `chart_orientation is COORDINATE_CW_MATCHES_OWNER_PATCH`: the chart's orientation reverses the rings.
-pub(crate) fn chart_cw(wire: &PreparedDomainV1) -> bool {
+pub(crate) fn chart_cw(wire: &PreparedDomainV1<impl Sized>) -> bool {
     wire.frame.chart_orientation == "COORDINATE_CW_MATCHES_OWNER_PATCH"
 }
 
 /// The wire writes `domain._source_normal` (zeros without a face); the answer's field is the product's (`None` then): zeros are declined.
-pub(crate) fn check_source_normal(wire: &PreparedDomainV1) -> Result<(), Decline> {
+pub(crate) fn check_source_normal(wire: &PreparedDomainV1<impl Sized>) -> Result<(), Decline> {
     #[allow(clippy::float_cmp)]
     if wire.frame.source_normal.is_none_or(|normal| normal.iter().all(|axis| *axis == 0.0)) {
         return declined("the owner patch has no source normal on the wire (the answer names None, the audit zeros)");
@@ -251,7 +254,7 @@ pub(crate) fn check_source_normal(wire: &PreparedDomainV1) -> Result<(), Decline
 }
 
 /// `host_positions_of(snapshot)`: the host position of every source vertex by id (`None`: the host has none).
-pub(crate) fn host_positions(wire: &PreparedDomainV1) -> HashMap<&str, Option<[f64; 3]>> {
+pub(crate) fn host_positions(wire: &PreparedDomainV1<impl Sized>) -> HashMap<&str, Option<[f64; 3]>> {
     wire.snapshot.vertices.iter().map(|(id, position)| (id.as_str(), *position)).collect()
 }
 
@@ -350,7 +353,7 @@ pub(crate) struct Stage<'p> {
 /// the answer of a built domain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(
-    wire: &PreparedDomainV1,
+    wire: &PreparedDomainV1<impl Sized>,
     facts: &MaterializeFacts,
     coverage: &DomainCoverage,
     (mut budget, mut exact): (WorkBudget, Exact),
@@ -523,7 +526,7 @@ pub(crate) fn finish(
         }
     };
     let done = Materialized {
-        rows: &shaped.rows,
+        rows: shaped.rows,
         mesh,
         offset_normals,
         counters,
@@ -534,7 +537,13 @@ pub(crate) fn finish(
         step_path: String::new(),
         clip_memo: clip_memo.to_owned(),
     };
-    answer(&domain, done)
+    let commit = run.full_checks.then(|| crate::commit::Source {
+        identity: [&wire.identity.source_revision, &wire.identity.decal_request_id, &wire.identity.patch_domain_id,
+                   run.alpha_text, run.uv_policy_id, run.topology_law, run.lift_law, run.decal_offset],
+        models: frames.iter().map(|frame| frame.station_model).collect(),
+        cuts: &table.cuts,
+    });
+    answer(&domain, done, commit)
 }
 
 #[cfg(test)]

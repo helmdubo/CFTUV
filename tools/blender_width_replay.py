@@ -167,6 +167,12 @@ def _schedulers(controller):
 def _step_timers(controller, spent):
     """Один шаг каждой зарегистрированной функции планировщиков (то, что сделал бы главный цикл); миллисекунды в `spent`."""
 
+    if getattr(controller, "width_frame_pending", None) is not None:
+        from cftuv.envelope_width_live import flush_event_frame
+
+        started = time.perf_counter()
+        flush_event_frame(controller)
+        spent.append((time.perf_counter() - started) * 1000.0)
     for scheduler in _schedulers(controller):
         if bpy.app.timers.is_registered(scheduler._callback):
             started = time.perf_counter()
@@ -178,7 +184,7 @@ def _settle(controller, *, timeout=600.0):
     """Таймеры шагают, пока планировщик не опустеет."""
 
     started = time.perf_counter()
-    while any(item.busy for item in _schedulers(controller)):
+    while getattr(controller, "width_frame_pending", None) is not None or any(item.busy for item in _schedulers(controller)):
         assert time.perf_counter() - started < timeout, "schedulers did not settle"
         _step_timers(controller, [])
         time.sleep(0.005)
@@ -220,17 +226,17 @@ def _early_drag(runtime, base, args, result):
     events, stalls, first_mesh, count = [], [], None, 0
     while count < EARLY_EVENTS:
         tick = time.perf_counter()
-        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, base * 0.003 * (count % 8), 0.0)))
+        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, base * (1.0 + 0.003 * (count % 8)), 0.0)))
         elapsed = (time.perf_counter() - tick) * 1000.0
         events.append(elapsed)
-        if controller.width_mesh_preview is not None and first_mesh is None:
-            first_mesh = time.perf_counter() - started
         spent = []
         _step_timers(controller, spent)
+        if controller.width_mesh_preview is not None and first_mesh is None:
+            first_mesh = time.perf_counter() - started
         stalls.append(max([elapsed, *spent]))
         count += 1
         _pace(args, tick)
-    apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, 0.0, 0.0)))  # рука вернулась к исходной ширине
+    apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, base, 0.0)))  # рука вернулась к исходной ширине
     _settle(controller)
     result["early_drag"] = {
         "events": count,
@@ -251,20 +257,23 @@ def _drag(runtime, base, args, result):
 
     controller = _controller()
     events, frames, timers, stalls, live, held = [], [], [], [], [], []
+    turns = []
     values = _path(base, args.up, args.frames)
     for width in values:
         tick = time.perf_counter()
-        # Один пиксель — один метр, мышь стартует на оси: радиус события = смещение ширины от стартовой.
-        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, width - base, 0.0)))
+        # Положительный радиус старта позволяет пройти ниже базы без отражения у центра.
+        step = runtime.session.handle(WidthEventV1(KIND_MOVE, width, 0.0))
+        apply_step(bpy.context, runtime, step)
         elapsed = (time.perf_counter() - tick) * 1000.0
         events.append(elapsed)
+        spent = []
+        _step_timers(controller, spent)
+        turns.append((time.perf_counter() - tick) * 1000.0)
         state = controller.width_mesh_preview
         if state is not None:
             frames.append(state.seconds * 1000.0)
             live.append(state.live)
             held.append(state.held)
-        spent = []
-        _step_timers(controller, spent)
         timers.extend(spent)
         stalls.append(max([elapsed, *spent]))
         _pace(args, tick)
@@ -273,6 +282,7 @@ def _drag(runtime, base, args, result):
         "with_mesh": len(frames),
         "frame_ms": _stats(frames),
         "event_ms": _stats(events),
+        "turn_ms": _stats(turns),
         "timer_ms_max": round(max(timers), 3) if timers else 0.0,
         "stall_ms_max": round(max(stalls), 3),
         "live_domains": [min(live), max(live)] if live else [],
@@ -465,7 +475,7 @@ def _replay(obj, base, args, result):
 
     before, before_arrays = _digest(obj.name), _mesh_arrays(obj.name)  # меш кнопки: отмена обязана вернуть его побитово
     entered = time.perf_counter()
-    runtime = begin_adjust(bpy.context, (0.0, 0.0), ViewScaleV1((0.0, 0.0), 1.0))
+    runtime = begin_adjust(bpy.context, (base, 0.0), ViewScaleV1((0.0, 0.0), 1.0))
     entry_ms = (time.perf_counter() - entered) * 1000.0
     assert not isinstance(runtime, str), runtime
     cert = _early_drag(runtime, base, args, result)
@@ -524,6 +534,7 @@ def main() -> None:
         controller.clear()
         controller.width_live = None
         settings.envelope_debug_alpha = base
+        base = float(settings.envelope_debug_alpha)
         result = {"alpha": base}
         report["meshes"][name] = result
         try:

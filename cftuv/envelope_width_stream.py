@@ -92,6 +92,7 @@ class LiveDragLogV1:
     reframes: int = 0
     #: `{патч: ширина последнего точного счёта домена}` (DRAG_VERIFY_BACKGROUND_V1).
     verified: dict = field(default_factory=dict)
+    native_structure: tuple | None = None
     #: Ключ образца, к которому относится журнал сверки (`PreviewSampleV1.key`).
     key: object = None
     verify_outcomes: dict = field(default_factory=dict)
@@ -142,7 +143,7 @@ class LiveDragLogV1:
 def seed_verified(log: LiveDragLogV1, displayed, state) -> None:
     """Начало перетаскивания: домены образца на экране сверены на ширине его последнего полного счёта (запись сверки `IncrementalStateV1`, если на экране инкрементальный образец, иначе ширина образца)."""
 
-    if displayed is None:
+    if displayed is None or hasattr(displayed, "seed"):
         return
     alpha = float(state.verified_alpha) if state is not None and state.ticks > 0 else float(displayed.alpha)
     log.verified = {item.patch_id: alpha for item in displayed.domains}
@@ -277,6 +278,11 @@ def pointer_after(log: LiveDragLogV1 | None, request) -> float | None:
 def unverified_at(log: LiveDragLogV1, displayed, width: float) -> int:
     """Сколько доменов образца на экране не посчитаны точно на ширине `width`."""
 
+    if log.native_structure is not None and log.native_structure[0] == width:
+        return log.native_structure[1]
+    if hasattr(displayed, "seed"):
+        return displayed.info["unverified"] if width == displayed.alpha else displayed.info["domains"]
+
     return sum(1 for item in displayed.domains if log.verified.get(item.patch_id) != width)
 
 
@@ -314,6 +320,8 @@ def structure_as_of(log: LiveDragLogV1) -> tuple:
 
     if log.cursor is None:
         return (0, None)
+    if log.native_structure is not None and log.native_structure[0] == log.cursor:
+        return log.native_structure[1:]
     others = [width for width in log.verified.values() if width != log.cursor]
     return (len(others), None if not others else max(others, key=lambda width: abs(width - log.cursor)))
 

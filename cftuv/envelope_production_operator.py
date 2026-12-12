@@ -35,6 +35,8 @@ BMesh-шагом внутренний memfile-шаг с декалью; один
 
 from __future__ import annotations
 
+import sys
+
 import bmesh
 import bpy
 from bpy.app.handlers import persistent
@@ -42,10 +44,11 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
 from .analysis import build_analysis_bundle
 from .analysis_surface import source_revision_from_bmesh
-from .bevel_faces import BOTH, plan_console_lines, plan_summary
-from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection, split_refused_patches
+from .bevel_faces import BOTH, OUTWARD, STRIP_BOUNDARIES, plan_console_lines, plan_summary
+from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection
 from .bevel_patch_split import split_summary
-from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces
+from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces, draw_bevel_linked_menu
+from .bevel_review import HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole, close_review
 from .bevel_copy import (
     BEVEL_COPY_RAIL_SPLIT,
     BEVEL_COPY_RAIL_SPLIT_MITER_FALLBACK,
@@ -74,11 +77,11 @@ from .envelope_production_mesh import (
     DEFAULT_DECAL_OFFSET,
     ProductionWriteError,
     build_mesh_arrays,
+    decal_binding,
     resolve_decal_material_name,
+    selection_key,
     write_decal_object,
 )
-from .envelope_pool_prewarm import cancel_pool_prewarm, schedule_pool_prewarm
-from .envelope_press_pool import settle_press_spawn, spawn_for_press
 from .envelope_request_policy import ENVELOPE_PRODUCT_UV_POLICY_ITEMS, ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .envelope_source_preflight import reject_source, zero_length_edge_refusal, zero_length_refusal_in_faces
 from .envelope_width_adjust import WIDTH_NOT_POSITIVE, width_refusal
@@ -144,51 +147,64 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
             "Adjust Decal Width keeps the UV layout used by that Build"
         ),
     )
+    rim_cleanup: EnumProperty(
+        name="Rim Cleanup",
+        items=(
+            ("OFF", "Off", "Keep the original strip boundary"),
+            ("STRICT", "Strict", "Small corrections up to 0.5% of strip width"),
+            ("MODERATE", "Moderate", "Allow contour changes up to 2% of strip width"),
+            ("STRONG", "Strong", "Allow contour changes up to 5% of strip width"),
+            ("LIMIT", "Limit", "Test only. Allow up to 20% of strip width. Can visibly distort the silhouette and trim"),
+        ),
+        default="OFF",
+        description="Experimental. Remove redundant outer vertices on straight strips. "
+                    "Applies on Build and width confirmation. Live previews may show the original topology",
+    )
     drag_exact_ticks: BoolProperty(
         name="Exact ticks while dragging",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, order an exact refresh at the pointer width whenever the hand pauses (WIDTH_REFRESH_INCREMENTAL_V1): "
-            "only the domains the affine certificate does not serve are recomputed, the rest move by the certificate and are verified by a full refresh (WIDTH_REFRESH_LEAN_V1) every few ticks; "
-            "no checks or reports of a commit. Confirming still recomputes and writes the committed result, cancelling restores the mesh bit for bit. Off by default: the worker pool is busy while it runs"
+            "Refresh the exact preview when movement pauses. Live exact mesh takes priority when enabled."
         ),
     )
     drag_live_mesh: BoolProperty(
         name="Live exact mesh while dragging",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, stream exact refreshes (LIVE_DRAG_STREAM_V1): every mouse step orders one, a running refresh is never cancelled, "
-            "the latest width wins and superseded widths are dropped; the mesh shows the exact result of the nearest width and the model moves it to the pointer. "
-            "The structure is verified in the background, a batch of domains inside each tick and more ticks while the hand rests (DRAG_VERIFY_BACKGROUND_V1); the hand never waits for a full verification. "
-            "Confirming still recomputes and writes the committed result, cancelling restores the mesh bit for bit. "
-            "Off by default: field test"
+            "Move the preview with the pointer and refresh the exact mesh in the background. Intermediate widths may be "
+            "skipped. Confirm applies a verified result. Esc restores the original mesh."
         ),
     )
     drag_settle_on_pause: BoolProperty(
         name="Settle topology on pause",
         default=True,
         description=(
-            "With the live exact mesh (LIVE_DRAG_SETTLE_ON_PAUSE_V1): while the hand moves, only model frames move the mesh (its structure stays the one of the last exact refresh); "
-            "exact refreshes still compute in the background, and the newest one is swapped in only when the hand rests (LIVE_DRAG_SETTLE_PENDING until then) or on release"
+            "Keep topology stable during movement. Apply the latest exact mesh when the pointer rests. Coherent drag "
+            "always includes this behavior."
         ),
     )
     drag_gpu_affine: BoolProperty(
         name="GPU affine drag",
         default=False,
         description=(
-            "While Adjust Decal Width is dragged, Blender's Geometry Nodes move the decal by the model (GPU_AFFINE_DRAG_V1): every mouse step sets one number on a temporary "
-            "hidden modifier instead of rewriting the mesh from Python. The modifier and its attributes exist only during the drag: confirming and cancelling remove them first, "
-            "and saving, loading or an undo step remove any leftover. Confirming still recomputes and writes the committed result. Off by default: field test"
+            "Move the preview with a temporary Geometry Nodes modifier. Inactive when the resident Rust session supplies "
+            "the frame."
         ),
     )
     drag_coherent: BoolProperty(
         name="Coherent drag",
         default=True,
         description=(
-            "While Adjust Decal Width is dragged, every domain follows the hand (LIVE_DRAG_COHERENT_V1): a domain past the window of its affine certificate is extrapolated, "
-            "a domain without one moves by the difference of its last two exact samples; the frame is approximate near collisions, like the preview lines. "
-            "With the live exact mesh, no exact result lands while the hand moves, and when it rests ONE whole exact frame of the rest width replaces the mesh at once. "
-            "Confirming still recomputes and writes the committed result. On by default; acts only with the live exact mesh"
+            "With Live exact mesh, move all domains together. The preview may approximate collisions. After a 120 ms "
+            "pause the whole frame is replaced once the exact mesh is ready."
+        ),
+    )
+    strip_sides_only: BoolProperty(
+        name="Strip Sides Only",
+        default=False,
+        description=(
+            "Start fronts only along the two long sides of each strip. Strip Borders grows both onto the bevel "
+            "and onto adjacent faces. Cover Faces keeps the selected junctions covered. Rebuild after changing this option"
         ),
     )
     face_side: EnumProperty(
@@ -196,9 +212,8 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         items=FACE_SIDE_ITEMS,
         default=BOTH,
         description=(
-            "Build Decal Mesh in Face Select mode (BEVEL_FACES_INWARD_OUTWARD_V1, BEVEL_FACES_BOTH_V3): Both (default) copies the selected bevel faces "
-            "offset like the decal and welds the copy to the decal that grows outward by the decal width, one mesh, one UV island per bevel segment; Inward fills the selected bevel faces, "
-            "Outward the faces around them; edge selection is unchanged"
+            "Cover Faces copies the selected bevel and grows outward. Strip Borders grows from the rails "
+            "of each strip and turns across junction corners. Rebuild after switching modes"
         ),
     )
     status: StringProperty(name="Decal Mesh Status", default="")
@@ -306,10 +321,31 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             print(f"[CFTUV][DecalMesh] {refusal}", flush=True)
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
-        spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
+        from .envelope_resident import reference_reason
+
+        spawn = None
+        reason = reference_reason(kernel_backend)
+        face_side = face_side_of(context, mesh_settings)
+        if reason and face_side is not None and (face_side == STRIP_BOUNDARIES or mesh_settings.strip_sides_only):
+            option = "Strip Borders" if face_side == STRIP_BOUNDARIES else "Strip Sides Only"
+            mesh_settings.status = f"BEVEL_STRIP_NATIVE_REQUIRED: {option} requires the Rust session"
+            self.report({"ERROR"}, mesh_settings.status)
+            return {"CANCELLED"}
+        if reason:
+            from .envelope_worker_python import reference_refusal
+
+            failure = reference_refusal(reason)
+            if failure:
+                mesh_settings.status = f"Failed: {failure}"
+                self.report({"ERROR"}, failure)
+                return {"CANCELLED"}
+            from .envelope_press_pool import settle_press_spawn, spawn_for_press
+
+            print(f"[CFTUV][Production] {reason}: reference conveyor", flush=True)
+            spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
             # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (непрочитанный режим UV, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
-            hotspot, refusal, detail = press_record(context.scene)
+            hotspot, refusal, detail = press_record(context.scene, face_side=face_side)
             if refusal:
                 mesh_settings.status = f"Failed: {refusal}"
                 print(f"[CFTUV][Hotspot] {refusal}: {detail}", flush=True)
@@ -317,7 +353,6 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 return {"CANCELLED"}
             source_bm = bmesh.from_edit_mesh(source_obj.data)
             source_bm.edges.ensure_lookup_table()
-            face_side = face_side_of(context, mesh_settings)  # BEVEL_FACES_INWARD_OUTWARD_V1: режим граней без режима рёбер - нажатие по граням бевела
             face = None
             if face_side is None:
                 selected = [edge.index for edge in source_bm.edges if edge.select]
@@ -346,13 +381,14 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 _watch_byte_check(controller, context.scene.name)
             return result
         finally:
-            settle_press_spawn(spawn)  # SPAWNED_POOL_SETTLED_AT_PRESS_END_V1: невзятые процессы - по политике тёплого пула
+            if spawn is not None:
+                settle_press_spawn(spawn)  # SPAWNED_POOL_SETTLED_AT_PRESS_END_V1: невзятые процессы - по политике тёплого пула
 
     def _plan_faces(self, mesh_settings, source_obj, source_bm, side):
         """План нажатия по граням бевела (BEVEL_FACES_INWARD_OUTWARD_V1) либо `None`: отказ плана назван в статусе и консоли."""
 
         try:
-            face_build = plan_face_build(source_bm, source_obj, side)  # отпечаток меша нажатия берёт он, один раз
+            face_build = plan_face_build(source_bm, source_obj, side, strip_sides_only=mesh_settings.strip_sides_only)
         except BevelFacesRefused as exc:
             mesh_settings.status = f"Failed: {exc.outcome}"
             print(f"[CFTUV][BevelFaces] REFUSED {exc}", flush=True)
@@ -381,8 +417,20 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         mesh_settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
         source_object_key = _runtime_key(source_obj)
         source_data_key = _runtime_key(source_obj.data)
+        from .envelope_resident import direct
         source_bm.faces.ensure_lookup_table()
-        if face_build is None:
+        use_mesh = direct(kernel_backend)
+        rim = getattr(mesh_settings, "rim_cleanup", "OFF") if face_build is None or face_build.plan.side == STRIP_BOUNDARIES else "OFF"
+        if rim != "OFF":
+            from .envelope_request_policy import stored_uv_policy
+
+            if not use_mesh or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP:
+                mesh_settings.status = "Rim Cleanup requires Rust and Straight strips with edges or Strip Borders"
+                self.report({"WARNING"}, mesh_settings.status)
+                return {"CANCELLED"}
+        if use_mesh:
+            source_revision = build = None
+        elif face_build is None:
             face_indices = tuple(face.index for face in source_bm.faces)
             source_revision = mesh_revision = source_revision_from_bmesh(source_bm, source_obj, face_indices)
             build = lambda: build_analysis_bundle(source_bm, face_indices, source_obj, source_revision)  # noqa: E731 - отпечаток уже взят выше: второй раз его не берут
@@ -392,10 +440,18 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         split = None
         try:
             press = lambda item, revision, make: self._press_run(context, controller, (source_object_key, source_data_key), kernel_backend, selected, item, revision, make)  # noqa: E731
-            bundle, selected, run = press(face_build, source_revision, build)
-            if face_build is not None and face_build.plan.side == BOTH:  # BOTH_PATCH_SPLIT_V1: отказанный патч внешней части - куски
+            if use_mesh:
+                face_build, bundle, selected, run, analyse = _resident_press(
+                    controller, source_obj, selected, settings, mesh_settings, face_build, rim
+                )
+                mesh_revision = bundle.source_revision if face_build is None else face_build.mesh_revision
+            else:
+                bundle, selected, run = press(face_build, source_revision, build)
                 analyse = lambda item: press(item, item.revision, lambda: item.build_bundle(source_bm, source_obj))  # noqa: E731
-                face_build, bundle, selected, run, split = split_refused_patches(face_build, source_bm, source_obj, bundle, selected, run, analyse)
+            if face_build is not None and face_build.plan.side == BOTH:  # BOTH_PATCH_SPLIT_V1: отказанный патч внешней части - куски
+                from .envelope_resident_faces import split_refused_faces
+
+                face_build, bundle, selected, run, split = split_refused_faces(face_build, source_bm, source_obj, bundle, selected, run, analyse)
         except Exception as exc:  # noqa: BLE001 - причина идёт владельцу
             outcome = getattr(exc, "outcome", None)  # отказ хоста или граней - по имени исхода, иное исключение - по типу
             mesh_settings.status = f"Failed: {getattr(outcome, 'value', outcome)}" if outcome else f"Decal mesh failed: {type(exc).__name__}"
@@ -407,11 +463,11 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             else:
                 restore_face_selection(source_obj, face_build.plan.selected)
         both = face_build is not None and face_build.plan.side == BOTH and face_build.copy is not None
-        wings, wings_off = _note_both(face_build, bundle, run, mesh_settings) if both else (None, "")
+        resident = getattr(run, "resident", None)
         try:
+            wings, wings_off = _note_both(face_build, bundle, run, mesh_settings) if both else (None, "")
             offset = float(mesh_settings.offset)
-            # Массивы строятся один раз: их же читает образец превью ширины (`envelope_width_mesh_preview`), а писатель берёт готовые.
-            arrays = build_mesh_arrays(run.results, offset)
+            arrays = resident.arrays() if resident else build_mesh_arrays(run.results, offset)
             receipt = write_decal_object(
                 source_obj,
                 run.results,
@@ -419,44 +475,31 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                 material_name=resolve_decal_material_name(mesh_settings.material_name, bpy.data.materials),
                 width=float(settings.envelope_debug_alpha),
                 arrays=arrays,
+                selection=selection_key(selected, face_build),
                 hotspot=hotspot,
                 wings=wings,
+                **({"bevel_side": face_build.plan.side} if face_build is not None else {}),
+                **({"rim_cleanup": True} if rim != "OFF" else {}),
                 digest=False,  # MESH_DIGEST_OFF_BUTTON_V1: отпечаток записанного меша в продукте никто не читает
             )
         except ProductionWriteError as exc:
+            if resident:
+                resident.seed.engine.release()
             mesh_settings.status = f"Decal mesh not written: {exc.outcome}"
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         # Запись для живой ширины: пакет анализа, выделение, плотность и допуск этого нажатия. Меш уже записан:
         # сбой записи не отменяет кнопку, а называется строкой консоли, и ширина тогда не живая до следующего нажатия.
         try:
-            record = remember_build(
-                controller,
-                source_obj.name,
-                bundle,
-                run,
-                source_object_key=source_object_key,
-                source_data_key=source_data_key,
-                selected=selected,
-                density=settings.envelope_debug_fan_density,
-                stretch_percent=int(settings.envelope_debug_max_stretch),
-                dissolve_percent=float(settings.envelope_debug_dissolve_uv_tolerance),
-                width=float(settings.envelope_debug_alpha),
-                kernel_backend=run.kernel_backend,
-                skeleton_backend=run.skeleton_backend,
-                embedding_backend=run.embedding_backend,
-                mesh_digest=mesh_revision.digest,
-            )
-            sample = build_sample(run.results, arrays, sample_key(record, offset), float(settings.envelope_debug_alpha))
-            note_button_display(controller, sample)
-            # Владение мешем (тождество, размеры, поколение раскладки, её отпечаток) — тут же после записи: превью меша принадлежит только ему.
-            capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), sample)
-            schedule_idle_preparation(controller, record)  # WIDTH_PREVIEW_INPUTS_DEFERRED_V1: пути линий превью строит простой после нажатия, а не кнопка
+            _remember_written(controller, settings, source_obj, source_object_key, source_data_key, bundle,
+                              selected, mesh_revision, run, offset, arrays, receipt)
         except Exception as exc:  # noqa: BLE001 - живая ширина не ломает кнопку
             controller.width_build = None
             print(f"[CFTUV][WidthLive] the build was not remembered: {type(exc).__name__}: {exc}", flush=True)
         # Строка и уровень отчёта — по КВИТАНЦИИ: пропуск писателя (`ADAPTER_*`) и мягкая находка стоят в них наравне с отказом продуктового пути.
         mesh_settings.status = receipt_status_text(receipt) + ("" if face_build is None else f" | {plan_summary(face_build.plan)}")
+        if resident and rim != "OFF":
+            mesh_settings.status += resident.rim_status()
         if both:  # BEVEL_FACES_BOTH_V3: копия и внешняя часть, отказ внешней части по имени, деления рёбер рельса, вершины рельса без пары, крылья не строятся - всё названо
             mesh_settings.status += _both_status(face_build, arrays, receipt, wings_off, split)
         retired = _retired_uv_mode(mesh_settings)
@@ -464,7 +507,8 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             f"{production_timing_text(run)} | "
             f"{receipt.faces} faces, {receipt.vertices} vertices"
         )
-        for line in (*backend_console_lines(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend), *receipt_console_lines(receipt, run.results), *counter_lines(receipt.object_name), *wing_counter_lines(receipt.object_name)):
+        backend_lines = resident.lines() if resident else backend_console_lines(run.results, run.kernel_backend, run.skeleton_backend, run.embedding_backend)
+        for line in (*backend_lines, *receipt_console_lines(receipt, run.results), *counter_lines(receipt.object_name), *wing_counter_lines(receipt.object_name)):
             print(line, flush=True)
         unresolved = face_build is not None and face_build.plan.split is not None and face_build.plan.split.unresolved
         self.report(
@@ -499,8 +543,65 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             defer_byte_check=True,
             # CHORD_BUDGET_FROM_OFFSET_V1: смещение меша декали - и бюджет хорды материализации (ключ результата, не подготовки)
             decal_offset=getattr(mesh_settings, "offset", None),
+            prepare_playback=True,
         )
         return bundle, selected, run
+
+
+def _resident_press(controller, source_obj, selected, settings, mesh_settings, face_build, rim):
+    from .envelope_resident import from_mesh
+
+    options = {"rim_cleanup": rim} if rim != "OFF" else {}
+
+    def analyse(item, **extra):
+        bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options, **extra)
+        return bundle, selected if item is None else bundle.face.sources, run
+
+    if face_build is not None and face_build.plan.side == BOTH:
+        from .envelope_resident_faces import analyse_cover_faces
+
+        return (*analyse_cover_faces(face_build, source_obj, analyse), analyse)
+    bundle, sources, run = analyse(face_build)
+    if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side == OUTWARD:
+        from .envelope_resident_faces import retry_strip_sides
+
+        face_build, bundle, sources, run = retry_strip_sides(face_build, source_obj, bundle, sources, run, analyse)
+    return face_build, bundle, sources, run, analyse
+
+
+def _remember_written(controller, settings, source_obj, source_object_key, source_data_key, bundle,
+                      selected, mesh_revision, run, offset, arrays, receipt):
+    resident = getattr(run, "resident", None)
+    record = remember_build(
+        controller,
+        source_obj.name,
+        bundle,
+        run,
+        source_object_key=source_object_key,
+        source_data_key=source_data_key,
+        selected=selected,
+        density=settings.envelope_debug_fan_density,
+        stretch_percent=int(settings.envelope_debug_max_stretch),
+        dissolve_percent=float(settings.envelope_debug_dissolve_uv_tolerance),
+        width=float(settings.envelope_debug_alpha),
+        kernel_backend=run.kernel_backend,
+        skeleton_backend=run.skeleton_backend,
+        embedding_backend=run.embedding_backend,
+        mesh_digest=mesh_revision.digest,
+        decal_binding=decal_binding(receipt.object_name),
+    )
+    key = sample_key(record, offset)
+    if resident:
+        sample = resident.display(key)
+    else:
+        from .envelope_playback_seed import attach
+
+        sample = build_sample(run.results, arrays, key, float(settings.envelope_debug_alpha))
+        attach(sample, run)
+    note_button_display(controller, sample)
+    # Владение мешем (тождество, размеры, поколение раскладки, её отпечаток) — тут же после записи: превью меша принадлежит только ему.
+    capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), sample)
+    schedule_idle_preparation(controller, record)  # WIDTH_PREVIEW_INPUTS_DEFERRED_V1: пути линий превью строит простой после нажатия, а не кнопка
 
 
 def _retired_uv_mode(mesh_settings) -> str:
@@ -520,7 +621,13 @@ def _note_both(face_build, bundle, run, mesh_settings) -> tuple:
     """BEVEL_FACES_BOTH_V2: копия граней бевела - домен сборки меша этого нажатия (номер патча за пакетом), до первых массивов; `(запись крыльев, исход отказа крыльев)`."""
 
     copy_patch = 1 + max((int(patch) for patch in bundle.patch_graph.nodes), default=-1)
-    note_copy(copy_result(face_build.copy, copy_patch, bundle.source_revision), (result.domain_id for result in run.results))
+    copy = copy_result(face_build.copy, copy_patch, bundle.source_revision)
+    if getattr(run, "resident", None):
+        from .envelope_resident_faces import attach
+
+        attach(run.resident, copy)
+    else:
+        note_copy(copy, (result.domain_id for result in run.results))
     return wings_press_record(face_build, copy_patch)
 
 
@@ -539,7 +646,7 @@ def _both_status(face_build, arrays, receipt, wings_off: str, split=None) -> str
     return text + (f" | {wings_off}" if wings_off else "")
 
 
-_CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel)
+_CLASSES = (HOTSPOTUV_DecalMeshSettings, HOTSPOTUV_OT_BuildEnvelopeDecalMesh, HOTSPOTUV_OT_SelectBevelFaces, HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole)
 
 
 def fold_scene_settings() -> int:
@@ -596,12 +703,20 @@ def register_production_operator() -> None:
     register_width_tools()
     bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     bpy.types.VIEW3D_MT_edit_mesh.append(_draw_decal_mesh_menu)
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.remove(draw_bevel_linked_menu)
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.append(draw_bevel_linked_menu)
     register_hotspot()  # HOTSPOT_MARKUP_V1: режим Hotspot панели декали
     if _fold_after_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_fold_after_load)
     if not bpy.app.timers.is_registered(_fold_once):
         bpy.app.timers.register(_fold_once, first_interval=0.0)
-    schedule_pool_prewarm()  # воркеры пула стартуют заранее: первое нажатие не платит за их запуск (фоновый Blender не прогревает)
+    from .envelope_resident import reference_reason
+    from .envelope_worker_python import transport_available
+
+    if reference_reason(DEFAULT_KERNEL_BACKEND) in {"RESIDENT_DISABLED", "REFERENCE_REQUESTED"} and transport_available():
+        from .envelope_pool_prewarm import schedule_pool_prewarm
+
+        schedule_pool_prewarm()
 
 
 def unregister_production_operator() -> None:
@@ -610,7 +725,11 @@ def unregister_production_operator() -> None:
     from .envelope_width_modal import unregister_width_tools
     from .hotspot_panel import unregister_hotspot
 
-    cancel_pool_prewarm()
+    close_review()
+    prewarm = sys.modules.get(f"{__package__}.envelope_pool_prewarm")
+    if prewarm is not None:
+        prewarm.cancel_pool_prewarm()
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.remove(draw_bevel_linked_menu)
     bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     unregister_width_tools()
     unregister_hotspot()

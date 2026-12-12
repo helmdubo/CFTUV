@@ -26,9 +26,9 @@ PRODUCTION_PREPARATION_UNPICKLE_CPU_US = "PRODUCTION_PREPARATION_UNPICKLE_CPU_US
 class LazyPreparationV1:
     """Пикл подготовки, ключ этого пикла в памяти воркеров, факты карт-полос и (после разворота) живой объект."""
 
-    __slots__ = ("blob", "key", "facts", "wire", "tick", "live", "cache_key")
+    __slots__ = ("blob", "key", "facts", "wire", "tick", "live", "cache_key", "commit_material")
 
-    def __init__(self, blob: bytes, key: str, facts, wire: bytes | None = None) -> None:
+    def __init__(self, blob: bytes, key: str, facts, wire: bytes | None = None, *, commit_material=None) -> None:
         self.blob = blob
         #: Ключ пикла в памяти воркеров (`envelope_worker_store.blob_key`); пусто - подготовка не запоминается.
         self.key = key
@@ -37,6 +37,7 @@ class LazyPreparationV1:
         #: PREPARED_DOMAIN_WIRE_V1: та же подготовка проводом `PreparedDomainV1` (`envelope_prepared_wire`), который Rust читает без Python и без GIL;
         #: `None` - воркер его не написал (причину родитель считает по имени, `record_wire_outcomes`), пикл остаётся запасным путём.
         self.wire = wire
+        self.commit_material = commit_material
         #: TICK_DOMAIN_NATIVE_V1: тиковая сторона подготовки (`envelope_tick_domain.DomainTickV1`: нативная ручка либо запомненный отказ), её ставит
         #: первый lean-тик родителя по проводу; `None` - тика ещё не было.
         self.tick = None

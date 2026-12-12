@@ -12,6 +12,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Callable, Hashable, TYPE_CHECKING
 
 from .envelope_chart_band import band_facts_of, policy_alpha, tightened_export
@@ -19,7 +20,6 @@ from .envelope_content_store import ContentStoreV1
 from .envelope_lazy_preparation import LazyPreparationV1
 from .envelope_production_result import LeanResultError
 from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
-from .envelope_domain_pool import shutdown_domain_pool
 from .envelope_scan_memo import ScanMemoV1
 from .envelope_snapshot_check import SNAPSHOT_CHECK_COUNTERS, budget_key, refusal_reason
 from .envelope_identity_held import IdentityHeldDict
@@ -217,64 +217,102 @@ class _WorkerExportHooks:
 class EnvelopeDebugSessionController:
     """Explicit SourceRevision-scoped cache owner for one WindowManager."""
 
-    def __init__(self) -> None:
-        self._source_state_by_object: dict[
-            Hashable, tuple[Hashable, str]
-        ] = {}
-        self._analysis_bundle_cache: dict[
-            tuple[Hashable, str], AnalysisBundle
-        ] = {}
-        self._topology_export_cache: dict[str, EnvelopeTopologyExportV1] = {}
-        self._patch_metric_cache: dict[
-            tuple[str, str, object],
-            EnvelopePatchMetricExportV1 | _CachedMetricFailure,
-        ] = {}
-        self._domain_geometry_cache: dict[
-            tuple[str, str, object], EnvelopeDomainGeometryExportV1
-        ] = {}
-        self._compiled_envelope_cache: dict[
-            CompiledEnvelopeCacheKeyV1, object
-        ] = {}
+    # The direct resident path owns its data in the native engine. Only the
+    # Python conveyor needs these caches, each on its first use.
+    @cached_property
+    def _source_state_by_object(self) -> dict[Hashable, tuple[Hashable, str]]:
+        return {}
+
+    @cached_property
+    def _analysis_bundle_cache(self) -> dict[tuple[Hashable, str], AnalysisBundle]:
+        return {}
+
+    @cached_property
+    def _topology_export_cache(self) -> dict[str, EnvelopeTopologyExportV1]:
+        return {}
+
+    @cached_property
+    def _patch_metric_cache(self) -> dict[tuple[str, str, object], EnvelopePatchMetricExportV1 | _CachedMetricFailure]:
+        return {}
+
+    @cached_property
+    def _domain_geometry_cache(self) -> dict[tuple[str, str, object], EnvelopeDomainGeometryExportV1]:
+        return {}
+
+    @cached_property
+    def _compiled_envelope_cache(self) -> dict[CompiledEnvelopeCacheKeyV1, object]:
+        return {}
+
+    @cached_property
+    def _conveyor_preparation_cache(self) -> IdentityHeldDict:
         # Подготовка очереди alpha-НЕЗАВИСИМА (ядро доказало это побитовым
         # совпадением скелета при alpha 0.25 и 0.5), поэтому ключ её и не
         # содержит: только ревизия источника, домен и выделенные рёбра домена.
-        self._conveyor_preparation_cache: dict[
-            tuple[str, str, frozenset[int], tuple[str, ...]], object
-        ] = IdentityHeldDict()  # HELD_BY_IDENTITY_INDEX_V1: `holds(подготовка)` за O(1), без обхода значений на каждую вытесненную запись хранилища
-        self._queue_session: QueueSessionStateV1 | None = None
+        return IdentityHeldDict()
+
+    @cached_property
+    def _stage_inputs_memo(self) -> StageInputsMemoV1:
         # Пролог продуктового прогона (сцена топологии, перечень доменов, `DecalRequestId`) по `(ревизия, выделение)`:
         # ширина, плотность и допуски его не меняют, а считался он на каждом шаге. Живёт, пока жива ревизия.
-        self._stage_inputs_memo = StageInputsMemoV1()
+        return StageInputsMemoV1()
+
+    @cached_property
+    def _scan_memo(self) -> ScanMemoV1:
         # Входы доменов продуктового прогона по `(ревизия, выделение, политика)`: ширина меняет в них одно поле запроса.
-        self._scan_memo = ScanMemoV1()
+        return ScanMemoV1()
+
+    @cached_property
+    def _band_chart_cap(self) -> dict[tuple, object]:
         # Суженная досягаемость последней разрешённой полосы домена (`None` - карта под досягаемостью запроса) по ключу
         # `(ревизия, домен, допуск, ключ полосы)`. Суженная карта зависит от alpha, а подготовка - нет по построению:
         # смена досягаемости убирает подготовки домена из кэша сессии (`_note_band_chart`).
-        self._band_chart_cap: dict[tuple, object] = {}
+        return {}
+
+    @cached_property
+    def _production_result_cache(self) -> OrderedDict[tuple, object]:
         # Результаты продуктового пути по доменам: функция подготовки (её ключ), alpha и
         # законов, поэтому тот же ключ даёт тот же ответ без единого покрытия. Вытеснение
         # — по давности обращения, предел - по сцене (`production_result_limit`).
-        self._production_result_cache: OrderedDict[tuple, object] = OrderedDict()
-        # Наибольшее число доменов одного продуктового прогона этой ревизии (`note_sweep`): от него предел кэша результатов.
-        self._sweep_domains = 0
+        return OrderedDict()
+
+    @cached_property
+    def _content_store(self) -> ContentStoreV1:
         # Подготовки и результаты продуктового пути ПО СОДЕРЖИМОМУ домена: смена ревизии источника их не
         # сбрасывает (правка меша пересчитывает только домены, чьё содержимое изменилось), а `clear()` —
         # полный сброс — сбрасывает. Ключи и перенос на ревизию — `envelope_content_store`.
-        self._content_store = ContentStoreV1(on_forget=self._forget_preparation_blob)
+        return ContentStoreV1(on_forget=self._forget_preparation_blob)
+
+    @cached_property
+    def _content_bindings(self) -> dict[tuple, str]:
         # Ключ содержимого домена по `(ревизия, домен, выделение, плотность, допуск)`: ключ — функция входа
         # домена, а вход при этих пяти один, поэтому повторное нажатие не строит ни вход, ни ключ заново.
         # Привязка живёт, пока жива ревизия.
-        self._content_bindings: dict[tuple, str] = {}
+        return {}
+
+    @cached_property
+    def _snapshot_issues(self) -> OrderedDict[tuple[int, object], tuple[object, tuple]]:
+        # Замечания проверки снапшота домена по тождеству снапшота и допуску растяжения запроса: от alpha они
+        # не зависят, а запрос к снапшоту собирается на КАЖДОМ нажатии. Запись держит сам снапшот (занятое
+        # тождество не уходит другому).
+        return OrderedDict()
+
+    @cached_property
+    def _cache_build_counts(self) -> dict[tuple[str, object], int]:
+        return {}
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("EnvelopeDebugSessionController is process-local")
+
+    def __init__(self) -> None:
+        self._queue_session: QueueSessionStateV1 | None = None
+        # Наибольшее число доменов одного продуктового прогона этой ревизии (`note_sweep`): от него предел кэша результатов.
+        self._sweep_domains = 0
         # SNAPSHOT_BYTE_CHECK_FIRST_PRESS_IN_BACKGROUND_V1: фоновая проверка первого нажатия (задача) и домены, чьи байты она не приняла: `{домен: (ревизия, патч, отказ)}`;
-        # следующее действие отказывает их (`_scan`). Домен несёт ревизию, поэтому пометки живут, пока жива ревизия. (Ниже хранилища по содержимому: оно отказывает контроллеру в сериализации первым.)
+        # следующее действие отказывает их (`_scan`). Домен несёт ревизию, поэтому пометки живут, пока жива ревизия.
         self._byte_check_job = None
         self._byte_check_pending = None  # SNAPSHOT_BYTE_CHECK_LAUNCH_AFTER_BUTTON_V1: запуск, отложенный до конца кнопки (`PendingByteCheckV1`)
         self._byte_check_refusals: dict[str, tuple] = {}
         self._byte_check_lock = threading.Lock()
-        # Замечания проверки снапшота домена по тождеству снапшота и допуску растяжения запроса: от alpha они
-        # не зависят, а запрос к снапшоту собирается на КАЖДОМ нажатии. Запись держит сам снапшот (занятое
-        # тождество не уходит другому).
-        self._snapshot_issues: OrderedDict[tuple[int, object], tuple[object, tuple]] = OrderedDict()
         # Пиклы подготовок для воркеров пула (покрытие кэшированных подготовок
         # считается в них): живут и чистятся вместе с кэшем подготовок.
         self._preparation_blobs = None
@@ -289,13 +327,14 @@ class EnvelopeDebugSessionController:
             "COMPILED_ENVELOPE": 0,
             "CONVEYOR_PREPARATION": 0,
         }
-        self._cache_build_counts: dict[tuple[str, object], int] = {}
         self._invalidation_count = 0
         #: DRAG_FRAME_FAST_LANE_V1 (`envelope_drag_frame`): поколение того, что скан шага ширины читает у сессии (метрики, геометрии, подготовки,
         #: результаты, привязки ключей, пометки фоновой проверки, выгрузка топологии): каждая запись в них его двигает, и кадр, снятый при
         #: другом поколении, не берётся. Снятый кадр (`DragFrameCaptureV1`) либо `None`; номера патчей, чей повтор лотереи привязки кадр уже видел.
         self._generation = 0
         self.drag_frame = None
+        self.width_engine = None
+        self.width_engine_generation = 0
         self.drag_frame_retry_patches = frozenset()
         #: Планировщик фонового превью alpha (`envelope_alpha_preview_gp.scheduler_of`) либо `None`,
         #: пока ползунок ничего не заказывал. Его поток считает на подготовках этой сессии, поэтому
@@ -323,6 +362,9 @@ class EnvelopeDebugSessionController:
         self.width_live_drag = None
         #: Идёт запись ширины подтверждения живого перетаскивания (LIVE_DRAG_NO_LINES_AFTER_CONFIRM_V1): её калбэк пишет меш без линий.
         self.width_confirm_live = False
+        self.width_drag_event = None  # (идентичность перетаскивания, номер перемены ширины)
+        self.width_confirm_event = None  # только на время единственной записи RNA
+        self.width_resume = None  # вытесненное подтверждение на случай отмены следующего перетаскивания
         #: `(ширина, сдвиг)` кадра события руки, который ещё не записан (LIVE_DRAG_WRITE_COALESCED_V1: пишет таймер, один раз на такт главного цикла) либо `None`.
         self.width_frame_pending = None
         #: GPU_AFFINE_DRAG_V1 (`envelope_width_gpu_drag`): перетаскивание идёт с настройкой «GPU affine drag» и что поставлено на объект декали (`GpuRigV1`) либо `None`.
@@ -337,6 +379,7 @@ class EnvelopeDebugSessionController:
     def reset_width_mesh_preview(self) -> None:
         """Образцы, модель, журнал доверия, владение мешем и состояние кадра превью меша забыты (ревизия сменилась, сессия сброшена, файл загружен)."""
 
+        self.width_playback = self.width_playback_stats = None
         self.width_displayed = None
         self.width_model = None
         self.width_model_refusal = None
@@ -355,17 +398,46 @@ class EnvelopeDebugSessionController:
     def _preview_schedulers(self) -> tuple:
         return tuple(item for item in (self.alpha_preview, self.width_live) if item is not None)
 
-    def quiesce_preview(self, reason: str) -> None:
+    def _restore_cancelled_commit(self, request) -> None:
+        """A policy change or another Build retired the COMMIT before its timer could settle."""
+
+        engine = self.width_engine
+        if request is None or self.width_drag_active or getattr(engine, "committed", None) is None:
+            return
+        from .envelope_production_result import REFRESH_COMMIT
+        from .envelope_width_live import _checked_objects
+        from .envelope_width_mesh_preview import restore_committed
+
+        target = request.payload
+        if getattr(target, "destination", None) is None or target.grade != REFRESH_COMMIT:
+            return
+        if engine.released or engine.native.generation != self.width_engine_generation:
+            return
+        owner = self.width_mesh_owner
+        if owner is None or owner.sample is not self.width_displayed or owner.generation != self.width_layout_generation:
+            return
+        try:
+            # Validate the identities bound at confirmation, using its original policy.
+            _checked_objects(self, target)
+        except (ReferenceError, RuntimeError, ValueError):
+            return
+        restore_committed(self)
+
+    def quiesce_preview(self, reason: str, *, restore: bool = True) -> None:
         """Останавливает фоновые счёты (превью alpha и живая ширина) и ждёт конца их потоков (перед кнопкой)."""
 
+        request = getattr(self.width_live, "latest_request", None) if restore else None
         for scheduler in self._preview_schedulers():
             scheduler.quiesce(reason)
+        self._restore_cancelled_commit(request)
 
-    def supersede_preview(self, reason: str) -> None:
+    def supersede_preview(self, reason: str, *, restore: bool = False) -> None:
         """Снимает заказы превью и просит потоки остановиться, не дожидаясь (калбэки свойств)."""
 
+        request = getattr(self.width_live, "latest_request", None) if restore else None
         for scheduler in self._preview_schedulers():
             scheduler.supersede(reason)
+        self._restore_cancelled_commit(request)
 
     @property
     def build_counts(self) -> dict[str, int]:
@@ -509,7 +581,8 @@ class EnvelopeDebugSessionController:
         вытесняет из 256 записей хранилища три четверти доменов, и первый шаг ширины перепикливал их все (~6 с родителя).
         """
 
-        if self._preparation_blobs is not None and not self._conveyor_preparation_cache.holds(prepared):
+        cache = vars(self).get("_conveyor_preparation_cache")
+        if self._preparation_blobs is not None and (cache is None or not cache.holds(prepared)):
             self._preparation_blobs.discard(prepared)
 
     @property
@@ -566,6 +639,10 @@ class EnvelopeDebugSessionController:
         старт воркеров посреди перетаскивания стоил бы секунд.
         """
 
+        from .envelope_worker_python import transport_available
+
+        if not transport_available():
+            return None
         from .envelope_domain_pool import peek_domain_pool
         from .envelope_queue_pool import SliderCoveragePool
 
@@ -581,9 +658,11 @@ class EnvelopeDebugSessionController:
         переживает, как хранилище по содержимому; полный сброс забывает и её (ядро могло и не загружаться - тогда ей нечего).
         """
 
-        self.quiesce_preview("session cleared")
+        self.quiesce_preview("session cleared", restore=False)
         self._drop_revision_scoped()
-        self._content_store.clear()
+        store = vars(self).get("_content_store")
+        if store is not None:
+            store.clear()
         if self._preparation_blobs is not None:
             self._preparation_blobs.clear()
         embedding = sys.modules.get("cftuv_envelope._embedding")
@@ -591,20 +670,21 @@ class EnvelopeDebugSessionController:
             embedding.clear_embedding_memo()
 
     def _drop_revision_scoped(self) -> None:
-        self._source_state_by_object.clear()
-        self._analysis_bundle_cache.clear()
-        self._topology_export_cache.clear()
-        self._patch_metric_cache.clear()
-        self._domain_geometry_cache.clear()
-        self._compiled_envelope_cache.clear()
-        self._conveyor_preparation_cache.clear()
-        self._band_chart_cap.clear()
-        self._production_result_cache.clear()
+        from .envelope_engine_session import release_engine
+
+        release_engine(self)
+        # Read the instance directly so resetting a resident session never
+        # calls a cache factory. Keep existing objects alive for their users.
+        for name in (
+            "_source_state_by_object", "_analysis_bundle_cache", "_topology_export_cache",
+            "_patch_metric_cache", "_domain_geometry_cache", "_compiled_envelope_cache",
+            "_conveyor_preparation_cache", "_band_chart_cap", "_production_result_cache",
+            "_stage_inputs_memo", "_scan_memo", "_snapshot_issues", "_content_bindings",
+        ):
+            cache = vars(self).get(name)
+            if cache is not None:
+                cache.clear()
         self._sweep_domains = 0
-        self._stage_inputs_memo.clear()
-        self._scan_memo.clear()
-        self._snapshot_issues.clear()
-        self._content_bindings.clear()
         self._queue_session = None
         self._drop_byte_check()
         self.width_build = None
@@ -614,6 +694,8 @@ class EnvelopeDebugSessionController:
         self.width_drag_origin = None
         self.width_live_drag = None
         self.width_confirm_live = False
+        self.width_drag_event = self.width_confirm_event = None
+        self.width_resume = None
         self.width_frame_pending = None
         self.width_gpu_drag = False
         self.width_gpu_rig = None  # остаток на объекте (если был) снимают запись файла, загрузка и начало следующего перетаскивания (`GPU_DRAG_REMOVED_*`)
@@ -628,10 +710,14 @@ class EnvelopeDebugSessionController:
     def _invalidate_revision_scoped(self) -> None:
         """Смена ревизии источника: кэши ревизии сброшены, хранилище по содержимому и его пиклы живут."""
 
-        self.quiesce_preview("session cleared")  # поток превью читает подготовки сессии: стоп и ожидание, как и при полном сбросе
+        self.quiesce_preview("session cleared", restore=False)  # поток превью читает подготовки сессии: стоп и ожидание, как и при полном сбросе
         self._drop_revision_scoped()
         if self._preparation_blobs is not None:
-            self._preparation_blobs.retain(self._content_store.holds)
+            store = vars(self).get("_content_store")
+            if store is None:
+                self._preparation_blobs.clear()
+            else:
+                self._preparation_blobs.retain(store.holds)
 
     def _prepare_source(
         self,
@@ -1354,7 +1440,7 @@ class EnvelopeDebugSessionController:
     def invalidate_queue_session(self) -> None:
         """Сбрасывает только warm redraw, сохраняя правильно ключённые кэши."""
 
-        self.supersede_preview("warm session dropped")
+        self.supersede_preview("warm session dropped", restore=True)
         self._queue_session = None
 
     def evaluate_staged(
@@ -1372,7 +1458,6 @@ class EnvelopeDebugSessionController:
         developable_stretch_budget=None,
         chart_reach_cap=None, silhouette_uv_slide=None,
     ):
-        from .envelope_domain_pool import get_domain_pool
         from .envelope_queue_export import (
             ENVELOPE_DEBUG_ENGINE_QUEUE,
             evaluate_envelope_queue_staged,
@@ -1380,7 +1465,6 @@ class EnvelopeDebugSessionController:
         from .envelope_request_export import (
             evaluate_envelope_debug_staged as _evaluate,
         )
-        from .envelope_worker_python import read_worker_python
 
         self.quiesce_preview("Envelope debug build")
         topology_export = self.get_topology_export(
@@ -1470,7 +1554,7 @@ class EnvelopeDebugSessionController:
             topology_export=topology_export,
             domain_snapshot_provider=snapshot_provider,
             preparation_provider=preparation_provider,
-            domain_pool=get_domain_pool(workers, read_worker_python()),
+            domain_pool=_diagnostic_pool(workers, profile),
             cached_preparation=cached_preparation,
             preparation_blobs=self.preparation_blobs,
             preparation_adopter=preparation_adopter,
@@ -1478,6 +1562,22 @@ class EnvelopeDebugSessionController:
             export_adopter=hooks.export_adopter,
             density=density,
         )
+
+
+def _diagnostic_pool(workers, profile):
+    from .envelope_worker_python import read_worker_python, transport_available
+
+    if transport_available():
+        from .envelope_domain_pool import get_domain_pool
+
+        return get_domain_pool(workers, read_worker_python())
+    if int(workers) >= 2:
+        from .envelope_queue_export import POOL_UNAVAILABLE
+
+        if profile is not None:
+            profile.set_counter(POOL_UNAVAILABLE, 1)
+        print("[CFTUV][Debug] DIAGNOSTIC_TRANSPORT_UNAVAILABLE: running sequentially", flush=True)
+    return None
 
 
 def remember_queue_session(
@@ -1628,8 +1728,11 @@ class _WindowManagerSessionAttribute:
         в новом файле может совпасть: устаревшее превью нарисовалось бы на чужом объекте.
         """
 
+        from .envelope_engine_session import release_engine
+
         for controller in self._controllers.values():
-            controller.quiesce_preview("file loaded")
+            controller.quiesce_preview("file loaded", restore=False)
+            release_engine(controller)
             controller.width_build = None
             controller.width_preview = None
             controller.width_target = None
@@ -1657,6 +1760,14 @@ def register_window_manager_session_attribute() -> None:
         WINDOW_MANAGER_SESSION_ATTRIBUTE,
         _WindowManagerSessionAttribute(),
     )
+
+
+def shutdown_domain_pool() -> None:
+    """Stop workers only if this add-on instance has loaded the pool."""
+
+    pool = sys.modules.get(f"{__package__}.envelope_domain_pool")
+    if pool is not None:
+        pool.shutdown_domain_pool()
 
 
 def unregister_window_manager_session_attribute() -> None:

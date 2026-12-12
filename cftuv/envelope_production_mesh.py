@@ -1,4 +1,4 @@
-"""Писатель продуктового меша: `GeometryBatchV1` доменов -> ОДИН объект Blender.
+"""Писатель продуктового меша: `GeometryBatchV1` доменов одного выделения -> один объект Blender.
 
 Адаптер ОТОБРАЖАЕТ контракт и не чинит геометрию (AGENTS.md): позиции, UV,
 владельцы и цепи берутся из батча как есть. Хосту принадлежит ровно одно
@@ -6,7 +6,7 @@
 (борьба с z-fighting; прежний декаль-режим держал 0.02), материал слота и имя
 объекта. Всё остальное — запись фактов.
 
-ФОРМА РЕЗУЛЬТАТА. Один объект `<исходный>.CFTUV_Decal`, потомок исходного с
+ФОРМА РЕЗУЛЬТАТА. На каждое выделение один потомок `<исходный>.CFTUV_Decal[.NNN]` с
 единичным локальным преобразованием (позиции батча — в локальных координатах
 источника, и родитель переводит их в мир сам), ВСЕ домены в одном меше. Грани —
 многоугольники ЛЮБОЙ длины от трёх: под законом топологии `QUAD_STRIPS_V1` это
@@ -35,16 +35,11 @@
 (`use_seam`): это ровно те рёбра, на которых UV разрывны. Туда же — рёбра сваренной складки
 между доменами, где UV двух граней разные. Решение хоста, не ядра.
 
-ПЕРЕСБОРКА ИДЕМПОТЕНТНА. Свой объект ищется по МАРКЕРУ, а не по имени: имя
-объекта Blender режет до 63 байт и дописывает `.001` при коллизии, поэтому
-`decal.name != ожидаемое` — штатный случай (длинное имя источника), и поиск по
-имени создавал бы новый объект на каждом нажатии. Свой — объект с маркером
-`cftuv_source_revision`, чей родитель этот источник либо чья метка
-`cftuv_source_object` называет его. Он получает НОВЫЙ меш (старый удаляется, если
-им никто не пользуется); объект, потомки, материал и ручные настройки остаются.
-Родитель и коллекция при пересборке восстанавливаются, а уход называется. Объект
-с ожидаемым именем БЕЗ маркера не трогается — именованный отказ
-`DECAL_OBJECT_NAME_TAKEN`.
+ПЕРЕСБОРКА. Родитель и ключ выделения определяют объект. Имя может меняться
+при переименовании и коллизиях. Одинаковые индексы у рёбер и граней дают
+разные ключи. Повторное нажатие заменяет меш своей декали и сохраняет другие,
+в том числе ранее созданные без ключа. Живая ширина привязана к объекту
+последней сборки и её номеру.
 
 НИЧЕГО НЕ ПРОПАДАЕТ МОЛЧА. Домен, который не удалось записать (отказ продуктового
 пути, пустой батч, нечисловая позиция или UV, отсутствующая нормаль, вершина грани
@@ -70,7 +65,7 @@ from cftuv_envelope.mesh_glue import glue_domains
 
 from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP
 from .bevel_copy import copy_for, split_rails
-from .bevel_wings import MESH_PROPERTY as WINGS_MESH_PROPERTY
+from .bevel_wings import MESH_PROPERTY as WINGS_MESH_PROPERTY, SEGMENT_ATTRIBUTE
 from .hotspot_mapping import MESH_PROPERTY as HOTSPOT_MESH_PROPERTY
 from .envelope_production_weld import (
     COUNTER_SEAM_CLIP_VERTICES,
@@ -109,6 +104,8 @@ from .envelope_production_view import (
 )
 
 DECAL_OBJECT_SUFFIX = ".CFTUV_Decal"
+DECAL_SELECTION_PROPERTY = "cftuv_decal_selection"
+DECAL_BUILD_PROPERTY = "cftuv_decal_build"
 DECAL_UV_LAYER = "UVMap"
 DECAL_DOMAIN_ATTRIBUTE = "cftuv_domain"
 DECAL_OWNER_ATTRIBUTE = "cftuv_owner"
@@ -146,12 +143,16 @@ OUTCOME_COLLECTION_REASSERTED = "ADAPTER_DECAL_COLLECTION_REASSERTED"
 OUTCOME_DUPLICATE_DECALS = "ADAPTER_DUPLICATE_DECAL_OBJECTS"
 
 
+BEVEL_HOTSPOT_SIDE_PROPERTY = "cftuv_bevel_hotspot_side"
+
+
 class ProductionWriteError(RuntimeError):
     """Писатель отказал именованным исходом; `outcome` — его имя."""
 
-    def __init__(self, outcome: str, message: str):
+    def __init__(self, outcome: str, message: str, *, restored: bool = False):
         super().__init__(f"{outcome}: {message}")
         self.outcome = outcome
+        self.restored = restored
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +218,10 @@ class MeshArraysV1:
     tick_entries: int = field(default=0, compare=False, repr=False)
 
     def __getattr__(self, name):
+        if name in _RESIDENT_COLUMNS:
+            value = self.buffers.columns()[name]
+            object.__setattr__(self, name, value)
+            return value
         if name not in _LAZY_ARRAYS:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
         value = getattr(self.buffers, name)()
@@ -253,6 +258,7 @@ class MeshArraysV1:
 
 #: Поля `MeshArraysV1`, которые у массивов с буферами разворачиваются при первом чтении.
 _LAZY_ARRAYS = frozenset(("positions", "faces", "uvs", "face_domain", "face_owner", "seam_edges", "domain_vertex_index"))
+_RESIDENT_COLUMNS = frozenset(("domain_keys", "domain_loop_counts", "domain_tokens", "domain_partners", "domain_wall_splits"))
 
 
 class MeshBuffersV1:
@@ -335,6 +341,61 @@ class MeshBuffersV1:
         return tuple(tuple(flat[a:b]) for a, b in zip(starts, starts[1:]))
 
 
+class _ResidentBuffers(MeshBuffersV1):
+    """The writer borrows immutable playback bytes. Only readers of the model request its other columns."""
+
+    __slots__ = ("_handle", "_columns", "edge_buffers", "strip_groups")
+
+    def __init__(self, handle, positions, uvs, owners, topology, edge_buffers, strip_groups=None):
+        self._handle, self._columns = handle, None
+        starts, vertices, domains, seams = topology
+        self.write_arrays = (np.frombuffer(positions, np.float32), np.frombuffer(uvs, np.float32),
+                             np.frombuffer(domains, np.int32), np.frombuffer(owners, np.int32))
+        self.face_vertices = np.frombuffer(vertices, np.uint32)
+        self.seams_array = np.frombuffer(seams, np.uint32).reshape(-1, 2)
+        self.face_starts = np.empty(len(starts) // 4 + 1, dtype=np.uint32)
+        self.face_starts[:-1] = np.frombuffer(starts, np.uint32)
+        self.face_starts[-1] = len(self.face_vertices)
+        self.face_starts.flags.writeable = False
+        xyz, uv, patches, claim = self.write_arrays
+        if len(xyz) % 3 or len(uv) != 2 * len(self.face_vertices) or not (len(patches) == len(claim) == self.face_count):
+            raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent positions, corners, UVs or face attributes")
+        _check_edge_buffers(edge_buffers, self.loop_count, self.seam_count)
+        self.edge_buffers = edge_buffers
+        self.strip_groups = strip_groups
+
+    @property
+    def vertex_count(self):
+        return len(self.write_arrays[0]) // 3
+
+    @property
+    def loop_count(self):
+        return len(self.face_vertices)
+
+    def columns(self):
+        if self._columns is None:
+            values = self._handle.domains_v1()
+            self.index_array = np.frombuffer(values.pop("index"), np.uint32)
+            self.vertex_starts = (0, *np.cumsum(values.pop("vertex_counts"), dtype=np.int64).tolist())
+            self._columns = values
+        return self._columns
+
+    def __getattr__(self, name):
+        if name in ("index_array", "vertex_starts"):
+            self.columns()
+        elif name in ("positions_array", "uvs_array"):
+            positions, uvs = self._handle.exact_v1()
+            self.positions_array = np.frombuffer(positions, np.float64).reshape(-1, 3)
+            self.uvs_array = np.frombuffer(uvs, np.float64).reshape(-1, 2)
+        elif name in ("face_domain_array", "face_owner_array"):
+            values = self.write_arrays[2 if name == "face_domain_array" else 3].astype(np.int64)
+            values.flags.writeable = False
+            setattr(self, name, values)
+        else:
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
+
+
 @dataclass(frozen=True, slots=True)
 class ProductionWriteReceiptV1:
     """Квитанция записи: что лежит в объекте и что названо пропущенным."""
@@ -400,26 +461,65 @@ def _domain_view(result):
 def _domain_warnings(result) -> list:
     """Мягкие находки записанного домена: источник нормали неизвестен, ядро насчитало вывернутые."""
 
-    found = []
     source = getattr(result, "source_normal", None)
-    if source is None or not any(source):
+    flipped = dict(result.counters).get(OUTCOME_FLIPPED_VS_SOURCE, 0)
+    return _warning_text(result.patch_id, source is None or not any(source), flipped)
+
+
+def _warning_text(patch, missing, flipped):
+    found = []
+    if missing:
         found.append(
             (
-                result.patch_id,
+                patch,
                 OUTCOME_SOURCE_NORMAL_UNKNOWN,
                 "no source face normal: the side of the offset is not checked",
             )
         )
-    flipped = dict(result.counters).get(OUTCOME_FLIPPED_VS_SOURCE, 0)
     if flipped:
         found.append(
             (
-                result.patch_id,
+                patch,
                 OUTCOME_FLIPPED_VS_SOURCE,
                 f"{flipped} faces are wound against the source face",
             )
         )
     return found
+
+
+def resident_mesh_arrays(answer, offset: float, weld_law: tuple, *, revision: str | None = None) -> MeshArraysV1:
+    """Full cold or COMMIT frame. All checks and weld numbers describe this very assembly."""
+
+    _frame, summary, positions, uvs, owners, topology = answer
+    receipt = summary.get("receipt")
+    if receipt is None or topology is None:
+        raise ProductionWriteError(OUTCOME_LEAN_ARRAYS, "a committed write requires a complete frame and its reports")
+    buffers = _ResidentBuffers(receipt["columns"], positions, uvs, owners, topology, summary.get("edge_buffers"), summary.get("strip_groups"))
+    weld = weld_of_answer((None, None, *receipt["weld"]))
+    digest, seam, offset_counters, conflicts = report_counters(("", *receipt["reports"]))
+    warnings = [item for row in receipt["warnings"] for item in _warning_text(*row)]
+    arrays = object.__new__(MeshArraysV1)
+    for name, value in (
+        ("domains", receipt["domains"]),
+        ("skipped", receipt["skipped"]),
+        ("warnings", _mesh_warnings(warnings, weld, conflicts, seam, True)),
+        ("source_revision", revision if not receipt["domains"] and revision is not None else receipt["revision"]),
+        ("digest", digest),
+        ("decal_topology_law", receipt["topology_law"]),
+        ("weld_counters", _weld_counters(weld, conflicts, receipt["folds"], True, receipt["placed"], receipt["unplaced"])),
+        ("offset_counters", offset_counters),
+        ("seam_counters", seam),
+        ("wall_means", weld.means),
+        ("weld_law", tuple(weld_law)),
+        ("reports", True),
+        ("offset", float(offset)),
+        ("bevel_copy", None),
+        ("buffers", buffers),
+        ("assembly", "playback"),
+        ("tick_entries", len(receipt["domains"])),
+    ):
+        object.__setattr__(arrays, name, value)
+    return arrays
 
 
 def build_mesh_arrays(results, offset: float, *, reports: bool = True, digest: bool = True, frame: tuple | None = None) -> MeshArraysV1:
@@ -522,7 +622,7 @@ def _native_mesh_arrays(ordered, offset: float, reports: bool, digest: bool = Tr
         ("source_revision", next((text for text in revisions if text), "")),
         ("digest", digest),
         ("decal_topology_law", ",".join(sorted(item for item in laws if item))),
-        ("weld_counters", _weld_counters(weld, conflicts, folds, reports, wall_splits, unplaced)),
+        ("weld_counters", _weld_counters(weld, conflicts, folds, reports, sum(map(len, wall_splits)), unplaced)),
         ("offset_counters", offset_counters),
         ("seam_counters", seam),
         ("domain_keys", tuple((result.patch_id, result.domain_id) for result in pending)),
@@ -577,10 +677,10 @@ def _frame_answer(pending, offset: float, reports: bool, digest: bool, frame: tu
     return (None, "", 0) if answer is None else (answer, FRAME_MESH_OPERATION, ticked)
 
 
-def _weld_counters(weld, conflicts: int, folds: int, reports: bool, wall_splits=(), unplaced: int = 0) -> tuple:
+def _weld_counters(weld, conflicts: int, folds: int, reports: bool, placed: int, unplaced: int) -> tuple:
     return (
         *weld.counters,
-        (COUNTER_WALL_EDGES_SPLIT, sum(len(item) for item in wall_splits)),
+        (COUNTER_WALL_EDGES_SPLIT, placed),
         (COUNTER_WALL_SPLITS_UNPLACED, unplaced),
         *(((OUTCOME_WELD_HALF_EDGE_CONFLICT, conflicts),) if reports else ()),
         (COUNTER_WELD_SEAMS_MARKED, folds),
@@ -671,7 +771,7 @@ def _reference_mesh_arrays(ordered, offset: float, reports: bool, with_digest: b
         source_revision=revision,
         digest=digest,
         decal_topology_law=",".join(sorted(item for item in laws if item)),
-        weld_counters=_weld_counters(weld, conflicts, len(folds), reports, wall_splits, unplaced),
+        weld_counters=_weld_counters(weld, conflicts, len(folds), reports, sum(map(len, wall_splits)), unplaced),
         offset_counters=offset_counters,
         seam_counters=seam,
         domain_keys=tuple(domain_keys),
@@ -741,7 +841,7 @@ def mesh_content_digest(mesh) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, wings: str | None = None):
+def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, wings: str | None = None, bevel_side=None):
     """Меш из массивов и число РЕАЛЬНО помеченных швов: `(меш, помечено)`. `hotspot` - запись отображения Hotspot (свойство меша до заливки), `None` - режим выключен;
     `wings` - запись крыльев UV нажатия Both (BEVEL_WINGS_V3), `None` - её нет."""
 
@@ -750,10 +850,16 @@ def _build_mesh(name: str, arrays: MeshArraysV1, hotspot: str | None = None, win
         mesh[HOTSPOT_MESH_PROPERTY] = hotspot
     if wings is not None:
         mesh[WINGS_MESH_PROPERTY] = wings
-    return mesh, _fill_mesh(mesh, arrays)
+    if bevel_side is not None:
+        mesh[BEVEL_HOTSPOT_SIDE_PROPERTY] = bevel_side
+    try:
+        return mesh, _fill_mesh(mesh, arrays)
+    except Exception:
+        bpy.data.meshes.remove(mesh)
+        raise
 
 
-def _map_hotspot(mesh) -> None:
+def _map_hotspot(mesh, strip_groups=None) -> None:
     """HOTSPOT_ATLAS_MAPPING_V1: UV ядра, только что записанные в меш, -> UV атласа метки, если у меша есть запись отображения (её кладёт кнопка
     под включённым режимом). Записи нет - ничего не делается, и меш побитово тот же, что без режима. Зовут ВСЕ писатели UV меша декали (кнопка,
     подтверждение, кадры живой ширины), поэтому превью и точный кадр отображаются одной функцией."""
@@ -766,7 +872,15 @@ def _map_hotspot(mesh) -> None:
     if keys is not None and HOTSPOT_MESH_PROPERTY in keys():  # Hotspot - последняя стадия UV: у меша Both - сегменты в метку (BEVEL_FACES_BOTH_HOTSPOT_V1)
         from .hotspot_blender import map_mesh_uvs
 
-        map_mesh_uvs(mesh, DECAL_UV_LAYER)
+        map_mesh_uvs(mesh, DECAL_UV_LAYER, strip_groups=strip_groups)
+
+
+def _validate_existing_mapping(mesh):
+    keys = getattr(mesh, "keys", None)
+    if keys is not None and HOTSPOT_MESH_PROPERTY in keys():
+        from .hotspot_blender import check_bevel_mapping
+
+        check_bevel_mapping(mesh)
 
 
 def _remember_hotspot(mesh) -> None:
@@ -777,6 +891,7 @@ def _remember_hotspot(mesh) -> None:
     if keys is not None and HOTSPOT_MESH_PROPERTY in keys():
         from .hotspot_blender import remember_mesh_islands
 
+        _validate_existing_mapping(mesh)
         remember_mesh_islands(mesh)
 
 
@@ -801,9 +916,9 @@ def _fill_mesh(mesh, arrays: MeshArraysV1) -> int:
     плоская заливка, рёбра), и те же числа (float64 -> float32 тем же округлением к ближайшему, что у `foreach_set` по питоновским `float`).
     """
 
-    if arrays.buffers is not None:
+    if getattr(arrays, "buffers", None) is not None:
         marked = _fill_mesh_buffers(mesh, arrays.buffers)
-        _map_hotspot(mesh)
+        _map_hotspot(mesh, getattr(arrays.buffers, "strip_groups", None))
         return marked
     mesh.from_pydata([tuple(item) for item in arrays.positions], [], list(arrays.faces))
     mesh.update()
@@ -830,26 +945,53 @@ def _fill_mesh(mesh, arrays: MeshArraysV1) -> int:
 
 
 def _fill_mesh_buffers(mesh, buffers: MeshBuffersV1) -> int:
-    """`_fill_mesh` по буферам нативной сборки (шаги `Mesh.from_pydata` Blender 4.5 без рёбер, затем `update`, слой UV, атрибуты граней, швы): число помеченных швов."""
+    """Запись нативных буферов в пустой меш. Возвращает число помеченных швов."""
 
-    vertex_count, face_count = buffers.vertex_count, buffers.face_count
+    vertex_count = buffers.vertex_count
     mesh.vertices.add(vertex_count)
-    mesh.loops.add(int(buffers.face_vertices.shape[0]))
-    mesh.polygons.add(face_count)
     xyz, uv, domains, owners = buffers.write_arrays
     _write_positions(mesh, xyz)
-    mesh.polygons.foreach_set("loop_start", buffers.face_starts[:-1].view(np.int32))
-    _write_corners(mesh, buffers.face_vertices.view(np.int32))
-    _shade_flat(mesh)
-    if face_count:
-        mesh.update(calc_edges=True, calc_edges_loose=False)
-    mesh.update()
+    edges = getattr(buffers, "edge_buffers", None)
+    _write_topology(mesh, buffers.face_starts[:-1].view(np.int32), buffers.face_vertices.view(np.int32), edges, buffers.seam_count)
     layer = mesh.uv_layers.new(name=DECAL_UV_LAYER)
     _write_uvs(mesh, layer, uv)
     for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, domains), (DECAL_OWNER_ATTRIBUTE, owners)):
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
         attribute.data.foreach_set("value", values)
-    return _mark_seams(mesh, buffers.seams_array, vertex_count)
+    return edges[3] if edges is not None else _mark_seams(mesh, buffers.seams_array, vertex_count)
+
+
+def _check_edge_buffers(edges, loops, requested):
+    if edges is None:
+        raise ProductionWriteError("FRAME_EDGES_MISSING", "a complete frame requires edge and corner indices")
+    pairs, corners, flags, marked = edges
+    if len(pairs) != 8 * len(flags) or len(corners) != 4 * loops or not 0 <= marked <= min(len(flags), requested):
+        raise ProductionWriteError("FRAME_EDGE_SHAPE_MISMATCH", "inconsistent edge, corner or seam counts")
+
+
+def _write_topology(mesh, starts, vertices, edges, requested):
+    if edges is not None:
+        pairs, corners, flags, _marked = edges
+        mesh.edges.add(len(flags))
+    mesh.loops.add(len(vertices))
+    mesh.polygons.add(len(starts))
+    mesh.polygons.foreach_set("loop_start", starts)
+    _write_corners(mesh, vertices)
+    _shade_flat(mesh)
+    if edges is not None:
+        for name, domain, kind, collection, prop, packed in (
+            (".edge_verts", "EDGE", "INT32_2D", mesh.edges, "vertices", pairs),
+            (".corner_edge", "CORNER", "INT", mesh.loops, "edge_index", corners),
+        ):
+            attr = mesh.attributes.get(name)
+            values = np.frombuffer(packed, np.int32)
+            if attr is not None and attr.domain == domain and attr.data_type == kind:
+                attr.data.foreach_set("value", values)
+            else:
+                collection.foreach_set(prop, values)
+        if requested:
+            mesh.edges.foreach_set("use_seam", np.frombuffer(flags, np.bool_))
+    mesh.update(calc_edges=edges is None and len(starts) > 0, calc_edges_loose=False)
 
 
 def _write_positions(mesh, flat) -> None:
@@ -897,14 +1039,15 @@ def _shade_flat(mesh) -> None:
     attribute.data.foreach_set("value", np.ones(len(attribute.data), dtype=bool))
 
 
-def _clear_mesh_in_place(mesh) -> None:
+def _clear_mesh_in_place(mesh, *, remember: bool = True) -> None:
     """Пустая геометрия БЕЗ смены датаблока: слои UV и атрибуты граней уходят вместе с ней.
 
     `clear_geometry` в Blender 4.5 снимает и их (проверено смоком); оставшиеся от иной версии
     снимаются явно, чтобы `_fill_mesh` не наткнулся на слой, не равный новым граням.
     """
 
-    _remember_hotspot(mesh)
+    if remember:
+        _remember_hotspot(mesh)
     mesh.clear_geometry()
     for layer in list(mesh.uv_layers):
         mesh.uv_layers.remove(layer)
@@ -936,35 +1079,30 @@ def _is_cftuv_decal(item) -> bool:
     return item.type == "MESH" and DECAL_REVISION_PROPERTY in item.keys()
 
 
-def _find_decal(source_obj, name: str):
-    """`(объект, предупреждения)`: наш объект ЭТОГО источника по МАРКЕРУ, а не по имени.
+def selection_key(selected, face_build):
+    """Identify the Blender selection before it is lowered to front sources."""
+    faces = face_build is not None
+    indices = face_build.plan.selected if faces else selected
+    rows = np.asarray(sorted(indices), dtype="<i4")
+    return ("faces:" if faces else "edges:") + hashlib.blake2s(rows, digest_size=16).hexdigest()
 
-    Имя объекта Blender режет до 63 байт и дописывает `.001` при коллизии, поэтому
-    `decal.name != name` — штатный случай, и поиск по имени при каждом нажатии
-    плодил бы новый объект. Свой объект — тот, у кого есть маркер
-    `cftuv_source_revision` и либо родитель — этот источник, либо метка
-    `cftuv_source_object` с его именем (источник мог быть переименован: родитель
-    переживает переименование). Из нескольких берётся тот, чьё имя совпало, иначе
-    первый по имени; остальные не трогаются и называются предупреждением.
-    Чужой (без маркера) объект с ожидаемым именем не перезаписывается: отказ.
-    """
 
-    mine = sorted(
-        (
-            item
-            for item in bpy.data.objects
-            if _is_cftuv_decal(item)
-            and (
-                item.parent == source_obj
-                or (
-                    DECAL_SOURCE_PROPERTY in item.keys()
-                    and item[DECAL_SOURCE_PROPERTY] == source_obj.name
-                )
-            )
-        ),
-        key=lambda item: item.name,
-    )
-    warnings = []
+def _belongs_to(item, source):
+    if not _is_cftuv_decal(item):
+        return False
+    if item.parent is not None:
+        return item.parent == source
+    return DECAL_SOURCE_PROPERTY in item.keys() and item[DECAL_SOURCE_PROPERTY] == source.name
+
+
+def _order(item):
+    value = item[DECAL_BUILD_PROPERTY] if DECAL_BUILD_PROPERTY in item.keys() else 0
+    return value if isinstance(value, int) else 0
+
+
+def _find_decal(source_obj, name, selection=None, *, siblings=None):
+    """Build matches a persisted selection. Unscoped lookup returns the last build."""
+    mine = siblings if siblings is not None else [o for o in bpy.data.objects if _belongs_to(o, source_obj)]
     if not mine:
         taken = bpy.data.objects.get(name)
         if taken is not None and not _is_cftuv_decal(taken):
@@ -973,19 +1111,38 @@ def _find_decal(source_obj, name: str):
                 f"object {name!r} exists and was not built by CFTUV "
                 f"(no {DECAL_REVISION_PROPERTY} marker); it is left untouched",
             )
-        return None, warnings
-    chosen = next((item for item in mine if item.name == name), mine[0])
+        return None, []
+    if selection is None:
+        current = max(mine, key=_order)
+        if DECAL_SELECTION_PROPERTY in current.keys():
+            selection = current[DECAL_SELECTION_PROPERTY]
+    if selection is not None:
+        mine = [o for o in mine if DECAL_SELECTION_PROPERTY in o.keys() and o[DECAL_SELECTION_PROPERTY] == selection]
+        if not mine:
+            return None, []
+    mine = sorted(mine, key=lambda o: (-_order(o), o.name != name, o.name))
+    chosen = mine[0]
+    warnings = []
     if len(mine) > 1:
-        others = ", ".join(item.name for item in mine if item != chosen)
-        warnings.append(
-            (
-                None,
-                OUTCOME_DUPLICATE_DECALS,
-                f"{len(mine)} decal objects of {source_obj.name!r}; rebuilt "
-                f"{chosen.name!r}, left untouched: {others}",
-            )
-        )
+        others = ", ".join(item.name for item in mine[1:])
+        warnings.append((
+            None, OUTCOME_DUPLICATE_DECALS,
+            f"{len(mine)} decal objects of {source_obj.name!r}; rebuilt "
+            f"{chosen.name!r}, left untouched: {others}",
+        ))
     return chosen, warnings
+
+
+def _build_destination(source, name, selection):
+    siblings = [o for o in bpy.data.objects if _belongs_to(o, source)]
+    decal, warnings = _find_decal(source, name, selection, siblings=siblings)
+    return decal, warnings, 1 + max(map(_order, siblings), default=0)
+
+
+def _record_selection(decal, selection, order):
+    if selection is not None:
+        decal[DECAL_SELECTION_PROPERTY] = selection
+        decal[DECAL_BUILD_PROPERTY] = order
 
 
 def _collections_of(item) -> tuple:
@@ -1110,15 +1267,34 @@ def _blank_arrays(arrays: MeshArraysV1) -> MeshArraysV1:
         seam_edges=(), domains=(), skipped=arrays.skipped, warnings=arrays.warnings,
         source_revision=arrays.source_revision, digest=arrays.digest,
         decal_topology_law=arrays.decal_topology_law,
-        weld_counters=arrays.weld_counters,
+        weld_counters=arrays.weld_counters, offset_counters=arrays.offset_counters, seam_counters=arrays.seam_counters,
     )
 
 
 def find_decal_object(source_obj):
-    """Объект декали этого источника (по маркеру, как при пересборке) либо `None`; ничего не создаёт."""
+    """Last built child, including a renamed object or a Blender numeric suffix."""
+    return _find_decal(source_obj, decal_object_name(source_obj.name))[0]
 
-    found, _warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
-    return found
+
+def decal_binding(name):
+    """A missing output must never redirect a live session to another child."""
+    obj = bpy.data.objects.get(name or "")
+    return (obj.name, obj.session_uid, _order(obj)) if obj is not None else ("", None, None)
+
+
+def decal_for_build(source, record):
+    binding = getattr(record, "decal_binding", None)
+    if binding is None:
+        return find_decal_object(source)
+    name, uid, order = binding
+    if uid is None:
+        return None
+    decal = bpy.data.objects.get(name)
+    if decal is None or decal.session_uid != uid:
+        decal = next((o for o in bpy.data.objects if o.session_uid == uid), None)
+    if decal is not None and _belongs_to(decal, source) and _order(decal) == order:
+        return decal
+    return None
 
 
 def _require_compatible_topology(results) -> None:
@@ -1127,6 +1303,20 @@ def _require_compatible_topology(results) -> None:
         for outcome, operation, _count, detail in getattr(record, "domain_topology_refusals", ()):
             if outcome in {"NATIVE_UNAVAILABLE", "NATIVE_PORT_STALE", "NATIVE_UNSUPPORTED_PYTHON"}:
                 raise ProductionWriteError(outcome, f"{operation}: patch {item.patch_id}: {detail}")
+
+
+def _require_rim_mapping(text):
+    if text is None:
+        return
+    from .hotspot_islands import record_from_json
+
+    try:
+        record = record_from_json(text)
+        codes = {record.default, *(island.code for island in record.islands)}
+        if not all(record.known(code) for code in codes):
+            raise ProductionWriteError("RIM_MAPPING_INVALID", "the active Hotspot mark is missing from the decal record")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ProductionWriteError("RIM_MAPPING_INVALID", str(exc)) from exc
 
 
 def write_decal_object(
@@ -1139,7 +1329,10 @@ def write_decal_object(
     arrays: MeshArraysV1 | None = None,
     hotspot: str | None = None,
     wings: str | None = None,
+    bevel_side: str | None = None,
+    rim_cleanup: bool = False,
     digest: bool = True,
+    selection: str | None = None,
 ) -> ProductionWriteReceiptV1:
     """Записывает все MATERIALIZED домены одним объектом `<исходный>.CFTUV_Decal`.
 
@@ -1149,7 +1342,7 @@ def write_decal_object(
     декали, `_carry_hotspot`), и его UV - UV атласа метки;
     `None` (режим выключен) - меш без свойства, побитово тот же, что без режима.
 
-    Повторный вызов заменяет меш объекта (идемпотентно: тот же вход — тот же
+    Повторный вызов для того же выделения заменяет его меш (тот же вход — тот же
     дайджест, один объект, один материал); объект ищется по маркеру, а не по
     имени (имя Blender режет до 63 байт). Пустой результат НЕ создаёт объекта, а
     у существующего заменяет меш пустым: устаревший декаль не должен выдавать себя
@@ -1168,7 +1361,17 @@ def write_decal_object(
     arrays = build_mesh_arrays(results, offset) if arrays is None else arrays
     _require_reports(arrays)
     name = decal_object_name(source_obj.name)
-    existing, warnings = _find_decal(source_obj, name)
+    existing, warnings, order = _build_destination(source_obj, name, selection)
+    if existing is not None:
+        name = existing.name
+        if getattr(existing, "mode", "OBJECT") == "EDIT":
+            raise ProductionWriteError(
+                OUTCOME_DECAL_IN_EDIT_MODE,
+                f"{name!r} is also in Edit mode. Enter Edit mode with just the source to rebuild it.",
+            )
+    if rim_cleanup:
+        hotspot = _carry_hotspot(existing, hotspot, wings)
+        _require_rim_mapping(hotspot)
     if existing is not None:
         warnings = warnings + _reassert_placement(existing, source_obj)
     if not arrays.face_count:
@@ -1182,13 +1385,14 @@ def write_decal_object(
         warnings = warnings + _swap_mesh(existing, empty, name)
         existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
         existing[DECAL_SOURCE_PROPERTY] = source_obj.name
+        _record_selection(existing, selection, order)
         _record_width(existing.data, width)
         return _receipt(blank, offset, material_name, object_name=existing.name,
                         replaced=True, mesh=existing.data, marked=0,
                         material_created=False, warnings=warnings, digest=digest)
     if existing is None:
         _drop_stale_mesh(name)
-    mesh, marked = _build_mesh(name, arrays, _carry_hotspot(existing, hotspot, wings), wings)
+    mesh, marked = _build_mesh(name, arrays, hotspot if rim_cleanup else _carry_hotspot(existing, hotspot, wings), wings, bevel_side)
     material_created = _material_slot(mesh, material_name)
     if existing is None:
         decal = _link_child(source_obj, name, mesh)
@@ -1197,6 +1401,7 @@ def write_decal_object(
         decal = existing
     decal[DECAL_REVISION_PROPERTY] = arrays.source_revision
     decal[DECAL_SOURCE_PROPERTY] = source_obj.name
+    _record_selection(decal, selection, order)
     _record_width(mesh, width)
     return _receipt(arrays, offset, material_name, object_name=decal.name,
                     replaced=existing is not None, mesh=mesh, marked=marked,
@@ -1208,6 +1413,83 @@ def _record_width(mesh, width) -> None:
         mesh[DECAL_WIDTH_PROPERTY] = float(width)
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryMesh:
+    positions: np.ndarray
+    uvs: np.ndarray
+    image: object
+    alpha: float
+    source_revision: str
+    mapping: str
+    marks: np.ndarray | None
+    wings: str | None
+    segments: np.ndarray | None
+
+    @property
+    def vertex_count(self):
+        return len(self.positions)
+
+    @property
+    def loop_count(self):
+        return len(self.uvs)
+
+
+def capture_history_mesh(decal, image_type):
+    """Read an Undo step whose native session was released. Its UVs are already mapped."""
+
+    from .hotspot_islands import MARK_ATTRIBUTE
+
+    mesh = decal.data
+    if any(len(rows) for rows in (mesh.vertices, mesh.loops, mesh.polygons, mesh.edges)):
+        uvs = _read(mesh.uv_layers[DECAL_UV_LAYER].data, "uv", np.float32, 2).reshape(-1, 2)
+        domains = _read(mesh.attributes[DECAL_DOMAIN_ATTRIBUTE].data, "value", np.int32)
+        owners = _read(mesh.attributes[DECAL_OWNER_ATTRIBUTE].data, "value", np.int32)
+    else:
+        uvs = np.empty((0, 2), np.float32)
+        domains = owners = np.empty(0, np.int32)
+    pairs = _read(mesh.edges, "vertices", np.int32, 2)
+    corners = _read(mesh.loops, "edge_index", np.int32)
+    flags = _read(mesh.edges, "use_seam", np.bool_)
+    seams = pairs.reshape(-1, 2)[flags]
+    image = image_type(
+        _read(mesh.polygons, "loop_start", np.int32),
+        _read(mesh.loops, "vertex_index", np.int32),
+        domains, owners, seams,
+        (memoryview(pairs).cast("B"), memoryview(corners).cast("B"), memoryview(flags).cast("B"), len(seams)),
+    )
+    marks = mesh.attributes.get(MARK_ATTRIBUTE)
+    wings = mesh.get(WINGS_MESH_PROPERTY)
+    segments = mesh.attributes.get(SEGMENT_ATTRIBUTE)
+    if wings is not None and not isinstance(wings, str):
+        raise ProductionWriteError("BEVEL_WINGS_RECORD_INVALID", "the saved wings property is not text")
+    if segments is None:
+        if wings is not None and len(mesh.polygons):
+            raise ProductionWriteError("FRAME_SEGMENTS_MISSING", "no segment attribute on the saved Both mesh")
+    elif (wings is None or segments.domain != "FACE" or segments.data_type != "INT"
+          or len(segments.data) != len(mesh.polygons)):
+        raise ProductionWriteError("FRAME_SEGMENT_SHAPE_MISMATCH", "expected one integer segment per Both face")
+    return _HistoryMesh(
+        _read(mesh.vertices, "co", np.float32, 3).reshape(-1, 3), uvs, image,
+        float(mesh[DECAL_WIDTH_PROPERTY]), str(decal[DECAL_REVISION_PROPERTY]),
+        str(mesh.get(HOTSPOT_MESH_PROPERTY, "")), None if marks is None else _read(marks.data, "value", np.int32),
+        wings, None if segments is None else _read(segments.data, "value", np.int32),
+    )
+
+
+def restore_geometry(mesh, rollback):
+    # Never sample marks from partially written faces. The first clear saved
+    # the committed marks. An Undo step carries its final UVs and marks directly.
+    history = isinstance(rollback, _HistoryMesh)
+    rebuild_mesh_from_image(mesh, rollback.positions, rollback.uvs, rollback.image, remember=False, mapped=history)
+    if history:
+        from .hotspot_islands import MARK_ATTRIBUTE
+
+        for name, values in ((SEGMENT_ATTRIBUTE, rollback.segments), (MARK_ATTRIBUTE, rollback.marks)):
+            if values is not None:
+                attribute = mesh.attributes.new(name=name, type="INT", domain="FACE")
+                attribute.data.foreach_set("value", values)
+
+
 def rewrite_decal_mesh(
     source_obj,
     results,
@@ -1216,6 +1498,9 @@ def rewrite_decal_mesh(
     material_name: str = DEFAULT_DECAL_MATERIAL,
     width: float | None = None,
     arrays: MeshArraysV1 | None = None,
+    rollback=None,
+    record=None,
+    rim_cleanup: bool = False,
 ) -> ProductionWriteReceiptV1:
     """Заменяет геометрию СУЩЕСТВУЮЩЕГО меша декали НА МЕСТЕ: тот же объект, тот же датаблок меша.
 
@@ -1233,7 +1518,10 @@ def rewrite_decal_mesh(
 
     arrays = build_mesh_arrays(results, offset) if arrays is None else arrays
     _require_reports(arrays)
-    existing, warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
+    if record is None:
+        existing, warnings = _find_decal(source_obj, decal_object_name(source_obj.name))
+    else:
+        existing, warnings = decal_for_build(source_obj, record), []
     if existing is None:
         raise ProductionWriteError(
             OUTCOME_DECAL_MISSING, "no decal object of this source: press Build Decal Mesh"
@@ -1252,34 +1540,61 @@ def rewrite_decal_mesh(
         warnings.append(
             (None, OUTCOME_MESH_SHARED, f"mesh {mesh.name!r} is shared by {users} objects: all of them changed")
         )
-    _clear_mesh_in_place(mesh)
-    marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
+    material = None
     if not len(mesh.materials):
         material = bpy.data.materials.get(material_name)
         if material is None:
             warnings.append(
                 (None, OUTCOME_MATERIAL_MISSING, f"material {material_name!r} is gone and is not created by the live width")
             )
-        else:
+    hotspot = wings = None
+    if rollback is not None:
+        hotspot = mesh.get(HOTSPOT_MESH_PROPERTY)
+        wings = rollback.wings if isinstance(rollback, _HistoryMesh) else mesh.get(WINGS_MESH_PROPERTY)
+    _remember_hotspot(mesh)
+    try:
+        if rim_cleanup:
+            _require_rim_mapping(mesh.get(HOTSPOT_MESH_PROPERTY))
+        _clear_mesh_in_place(mesh, remember=False)
+        marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
+        receipt = _receipt(
+            arrays if arrays.face_count else _blank_arrays(arrays),
+            offset,
+            material_name,
+            object_name=existing.name,
+            replaced=True,
+            mesh=mesh,
+            marked=marked,
+            material_created=False,
+            warnings=warnings,
+            digest=False,  # MESH_DIGEST_OFF_CONFIRM_V1
+        )
+        existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
+        existing[DECAL_SOURCE_PROPERTY] = source_obj.name
+        _record_width(mesh, width)
+        if material is not None:
             mesh.materials.append(material)
-    existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
-    existing[DECAL_SOURCE_PROPERTY] = source_obj.name
-    _record_width(mesh, width)
-    return _receipt(
-        arrays if arrays.face_count else _blank_arrays(arrays),
-        offset,
-        material_name,
-        object_name=existing.name,
-        replaced=True,
-        mesh=mesh,
-        marked=marked,
-        material_created=False,
-        warnings=warnings,
-        digest=False,  # MESH_DIGEST_OFF_CONFIRM_V1
-    )
+        return receipt
+    except Exception as exc:
+        if rollback is None:
+            raise
+        try:
+            if wings is not None:
+                mesh[WINGS_MESH_PROPERTY] = wings
+            restore_geometry(mesh, rollback)
+            if hotspot is not None:
+                mesh[HOTSPOT_MESH_PROPERTY] = hotspot
+            existing[DECAL_REVISION_PROPERTY] = rollback.source_revision
+            mesh[DECAL_WIDTH_PROPERTY] = float(rollback.alpha)
+        except Exception as failure:
+            raise ProductionWriteError("DECAL_MESH_ROLLBACK_FAILED", f"write {exc!r}, rollback {failure!r}") from failure
+        if isinstance(exc, ProductionWriteError):
+            exc.restored = True
+            raise
+        raise ProductionWriteError("DECAL_MESH_WRITE_FAILED", repr(exc), restored=True) from exc
 
 
-def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
+def rebuild_mesh_from_image(mesh, positions, uvs, image, *, remember: bool = True, mapped: bool = False) -> int:
     """Геометрия СУЩЕСТВУЮЩЕГО меша пересобрана на месте по образу точного прогона (`MeshImageV1`) и его позициям и UV: число реально помеченных швов.
 
     Для точного lean-кадра, чья раскладка не та, что в меше (WIDTH_REFRESH_LEAN_V1), и для отмены после него. Тот же результат, что у `_clear_mesh_in_place` + `_fill_mesh`
@@ -1287,23 +1602,26 @@ def rebuild_mesh_from_image(mesh, positions, uvs, image) -> int:
     (здание: 3.7 мс против 18.4; сверка с `_fill_mesh` по всем массивам меша - `tests/blender/test_envelope_mesh_numpy_paths.py`). Датаблок, объект и материал остаются теми же.
     """
 
-    _clear_mesh_in_place(mesh)
+    edges = getattr(image, "edge_buffers", None)
+    if edges is not None:
+        _check_edge_buffers(edges, len(image.face_vertices), len(image.seams))
+        if len(uvs) != len(image.face_vertices) or not (len(image.face_domain) == len(image.face_owner) == image.face_count):
+            raise ProductionWriteError("FRAME_BUFFER_SHAPE_MISMATCH", "inconsistent corners, UVs or face attributes")
+    _clear_mesh_in_place(mesh, remember=remember)
+    if not image.face_count and not len(positions) and not len(uvs):
+        return 0
     vertex_count = int(positions.shape[0])
     mesh.vertices.add(vertex_count)
     _write_positions(mesh, np.ascontiguousarray(positions, dtype=np.float32).reshape(-1))
-    mesh.loops.add(int(image.face_vertices.shape[0]))
-    mesh.polygons.add(image.face_count)
-    mesh.polygons.foreach_set("loop_start", image.face_starts)
-    _write_corners(mesh, image.face_vertices)
-    _shade_flat(mesh)  # как `from_pydata` (его умолчание): гладкая заливка граней не нужна
-    mesh.update(calc_edges=bool(image.face_count), calc_edges_loose=False)
+    _write_topology(mesh, image.face_starts, image.face_vertices, edges, len(image.seams))
     layer = mesh.uv_layers.new(name=DECAL_UV_LAYER)
     _write_uvs(mesh, layer, np.ascontiguousarray(uvs, dtype=np.float32).reshape(-1))
     for attribute_name, values in ((DECAL_DOMAIN_ATTRIBUTE, image.face_domain), (DECAL_OWNER_ATTRIBUTE, image.face_owner)):
         attribute = mesh.attributes.new(name=attribute_name, type="INT", domain="FACE")
         attribute.data.foreach_set("value", values)
-    marked = _mark_seams(mesh, image.seams, vertex_count)
-    _map_hotspot(mesh)
+    marked = edges[3] if edges is not None else _mark_seams(mesh, image.seams, vertex_count)
+    if not mapped:
+        _map_hotspot(mesh, getattr(image, "strip_groups", None))
     return marked
 
 
@@ -1335,7 +1653,7 @@ OUTCOME_PREVIEW_NO_UV_LAYER = "PREVIEW_MESH_UV_LAYER_MISSING"
 OUTCOME_PREVIEW_NO_OWNER_ATTRIBUTE = "PREVIEW_MESH_OWNER_ATTRIBUTE_MISSING"
 
 
-def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
+def write_preview_geometry(mesh, positions, uvs, owners=None, *, strip_groups=None) -> None:
     """Позиции и UV превью в СУЩЕСТВУЮЩИЙ меш того же состава: `foreach_set`, без пересоздания геометрии (путь живой ширины).
 
     Единственный писатель превью. Его вызывает только `envelope_width_mesh_preview` (стена `tests/test_architecture.py`), и
@@ -1350,6 +1668,9 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
 
     layer = mesh.uv_layers.get(DECAL_UV_LAYER)
     if layer is None:
+        if (not len(positions) and not len(uvs) and (owners is None or not len(owners))
+                and not len(mesh.vertices) and not len(mesh.loops) and not len(mesh.polygons)):
+            return  # A complete refusal has no geometry or UV layer.
         raise ProductionWriteError(OUTCOME_PREVIEW_NO_UV_LAYER, f"mesh {mesh.name!r} has no UV layer {DECAL_UV_LAYER!r}")
     if len(mesh.vertices) * 3 != len(positions) or len(layer.data) * 2 != len(uvs):
         raise ProductionWriteError(
@@ -1364,11 +1685,12 @@ def write_preview_geometry(mesh, positions, uvs, owners=None) -> None:
             raise ProductionWriteError(
                 OUTCOME_PREVIEW_NO_OWNER_ATTRIBUTE, f"mesh {mesh.name!r} has no face attribute {DECAL_OWNER_ATTRIBUTE!r} of {len(owners)} faces"
             )
+    _validate_existing_mapping(mesh)
     _write_positions(mesh, positions)
     _write_uvs(mesh, layer, uvs)
     if attribute is not None:
         attribute.data.foreach_set("value", owners)
-    _map_hotspot(mesh)
+    _map_hotspot(mesh, strip_groups)
     mesh.update()
 
 
@@ -1410,11 +1732,16 @@ __all__ = (
     "ProductionWriteError",
     "ProductionWriteReceiptV1",
     "build_mesh_arrays",
+    "capture_history_mesh",
     "decal_object_name",
     "find_decal_object",
+    "decal_binding",
+    "decal_for_build",
+    "selection_key",
     "mesh_content_digest",
     "rebuild_mesh_from_image",
     "record_decal_width",
+    "resident_mesh_arrays",
     "rewrite_decal_mesh",
     "resolve_decal_material_name",
     "write_decal_object",

@@ -218,7 +218,7 @@ pub struct Mesh {
 }
 
 /// BATCH_HANDLE_NATIVE_V1: the records of a batch as native rows, every decline of the records already taken ([`collect`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BatchRows {
     texts: Vec<Arc<str>>,
     pub frames: Vec<Frame>,
@@ -239,6 +239,14 @@ fn text_at(texts: &[Arc<str>], key: Key) -> Result<&str, Decline> {
 }
 
 impl BatchRows {
+    pub(crate) fn index_bytes(&self) -> usize {
+        let shared: usize = self.texts.iter().map(|text| text.len() + 2 * std::mem::size_of::<usize>()).sum();
+        shared + self.texts.capacity() * std::mem::size_of::<Arc<str>>()
+            + self.regions.capacity() * std::mem::size_of::<(u32, Vec<usize>)>()
+            + self.regions.iter().map(|(_, ids)| ids.capacity() * std::mem::size_of::<usize>()).sum::<usize>()
+            + self.region_last.capacity() * 2 * std::mem::size_of::<(u32, usize)>()
+    }
+
     /// The text of a key of the rows (every key of a row was read when the rows were made).
     pub fn text(&self, key: Key) -> Result<&str, Decline> {
         text_at(&self.texts, key)

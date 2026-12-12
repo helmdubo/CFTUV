@@ -40,6 +40,7 @@ from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
 from .envelope_drag_frame import capture_drag_frame, drag_frame_production, drag_laws, forget_drag_frame, note_frame_declined
 from .envelope_frame_tally import EntryTallyV1, entry_tally, lean_counter_totals, run_counter_totals
 from .envelope_host_labels import record_host_tokens
+from .envelope_playback_seed import capture as capture_playback, enabled as playback_enabled
 from .envelope_kernel_backend import (
     DEFAULT_KERNEL_BACKEND,
     PreparationRefused,
@@ -159,18 +160,14 @@ from .envelope_production_scan import (  # noqa: F401 - переэкспорт: 
     released,
 )
 from .envelope_production_task import (  # noqa: F401 - переэкспорт: имена прежние
-    cold_task,
-    _domain_of_preparation,
-    _solve_cold_production_task,
-    prepare_for_production,
-    prepare_for_production_recorded,
+    cold_task, _domain_of_preparation, _solve_cold_production_task,
+    prepare_for_production, prepare_for_production_recorded,
     produce_domain,
     solve_cold_production_task,
     solve_production_task,
 )
+from .envelope_publication import PublicationJournal, result_caches
 from .envelope_snap_retry import retry_snap_lottery
-from .envelope_production_stream import plan as plan_streamed
-from .envelope_byte_check_background import PendingByteCheckV1, deferred_domains, launch as launch_byte_check
 from .envelope_snapshot_byte_check import finish_press, resolve_plan
 from .envelope_scan_memo import remember_inputs
 from .envelope_tick_domain import frame_settled, parent_tick, tick_frame
@@ -189,7 +186,7 @@ def _remember(run: _RunInputsV1, key, result) -> None:
     """Результат — в кэш сессии; исключение внутри домена не кэшируется (оно не ответ)."""
 
     if key is not None and result.outcome != OUTCOME_DOMAIN_RAISED:
-        run.controller.remember_production_result(key, result)
+        result_caches(run).remember_production_result(key, result)
 
 
 def _produce_cold_in_parent(run: _RunInputsV1, entry, inputs, placement):
@@ -273,6 +270,7 @@ def _adopt_cold(run: _RunInputsV1, entry: _DomainEntryV1, reply, placement):
     родитель с названным `placement`.
     """
 
+    from .envelope_byte_check_background import deferred_domains
     from .envelope_export_input import replay_export_records
     from .envelope_request_export import EnvelopeHostAdapterError
 
@@ -308,7 +306,8 @@ def _adopt_cold(run: _RunInputsV1, entry: _DomainEntryV1, reply, placement):
         prepared = reply.prepared
         if prepared is None and reply.prepared_blob is not None:
             # Подготовка пришла пиклом воркера: родитель держит пикл и факты, а живой объект разворачивает там, где он нужен (`live_preparation`).
-            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts, reply.prepared_wire)
+            prepared = LazyPreparationV1(reply.prepared_blob, reply.prepared_key, reply.prepared_facts, reply.prepared_wire,
+                                         commit_material=getattr(reply, "commit_material", None))
         # Домен, чей скелет нативное ядро отказало по имени, приходит отказом без подготовки: в кэш сессии кладут то, что есть.
         if prepared is not None:
             cached = run.controller.get_conveyor_item(
@@ -358,7 +357,7 @@ def _register_content(run: _RunInputsV1, entry: _DomainEntryV1, request, result)
     )
     if prepared is None:
         return
-    store = controller.content_store
+    store = result_caches(run).content_store
     known = store.find(entry.content_key)
     cap = lambda item: tightened_cap_of_facts(controller.preparation_facts(item) or ())  # noqa: E731 - факты, а не разворот; без снапшота - карт нет
     if known is not None and cap(known.prepared) != cap(prepared):
@@ -377,7 +376,7 @@ def _finish_ready(run: _RunInputsV1, item: _DomainEntryV1, result):
     причина и домен, посчитанный заново с нуля: устаревший ответ не отдаётся.
     """
 
-    controller = run.controller
+    controller = result_caches(run)
     # WIDTH_REFRESH_LEAN_V1: lean-результат НЕ ложится ни в кэш результатов сессии, ни в хранилище по содержимому (оба отказывают ему `LeanResultError`):
     # у него нет батча, и ответом, который отдают другому нажатию, он быть не вправе. Зафиксированный ответ даёт прогон полным путём (COMMIT).
     # CONTENT_LEAN_RELABEL_V1: lean-домен на подготовке из хранилища перенесён на прогон ещё до вида (`produce_domain(relabel=...)`), учёт переноса ниже - тот же.
@@ -544,6 +543,8 @@ def _dispatch(run: _RunInputsV1, ready, cold, domain_pool):
     from .envelope_queue_pool import _run_tasks, _ship_preparations, _worth_the_pool
 
     controller = run.controller
+    if getattr(run, "journal", None) is not None and run.topology_export.snapshot_byte_check.defer and any(item.export is not None for item in cold):
+        raise ProductionCancelled("SNAPSHOT_BYTE_CHECK_DEFERRED: cold exports require a foreground COMMIT")
     triples = [
         (item.patch_id, item.domain_id, item.prepared if item.carried is None else item.carried)
         for item in tick_frame(run, ready)  # TICK_BATCH_THREADS_V1: на нативном маршруте (по умолчанию, TICK_DOMAIN_NATIVE_DEFAULT_V1) lean-домены кадра - один пакетный тик, отвеченные пулу не уходят
@@ -679,6 +680,9 @@ class ProductionRunV1:
     topology_law: str = field(default=PRODUCTION_TOPOLOGY_LAW, kw_only=True)
     #: Класс обновления (`REFRESH_COMMIT` | `REFRESH_LEAN` = WIDTH_REFRESH_LEAN_V1): lean-прогон заказывает путь без работы, нужной только фиксации.
     refresh: str = REFRESH_COMMIT
+    frame_id: int | None = field(default=None, kw_only=True, compare=False)
+    playback: object = field(default=None, kw_only=True, compare=False, repr=False)
+    resident: object = field(default=None, kw_only=True, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -798,7 +802,9 @@ def _dispatch_work(run: _RunInputsV1, work, pool):
 def _scan_and_dispatch(run: _RunInputsV1, pool):
     """`(записи доменов, {домен: результат}, {домен: отказ входа})`: скан и пул. На холодной сессии с пулом и большой партией скан остатка идёт ЗА пулом (SCAN_BEHIND_THE_POOL_V1, `envelope_production_stream`), иначе - прежний путь."""
 
-    streamed = plan_streamed(run, pool)
+    from .envelope_production_stream import plan as plan_streamed
+
+    streamed = None if run.journal is not None else plan_streamed(run, pool)
     if streamed is not None:
         with run.profile.measure("PRODUCTION_DOMAINS_WALL"):
             return streamed.execute()
@@ -836,31 +842,23 @@ def run_production(
     skipped=None,
     defer_byte_check: bool = False,
     decal_offset=None,
+    journal: PublicationJournal | None = None,
+    prepare_playback: bool = False,
+    resident: bool = False,
 ) -> ProductionRunV1:
-    """Один продуктовый прогон по доменам выделения: сессия, пул, названные исходы.
+    """Сборка по доменам выделения. Резидентная кнопка принимает весь снимок один раз.
 
-    Домен с результатом в кэше сессии не считается вовсе; домен с подготовкой в кэше
-    считает только покрытие и материализацию; холодный домен — подготовку и
-    материализацию одной задачей. Счётчики сборок контроллера в профиле
-    (`PRODUCTION_*_BUILDS`) и счётчики кэша результатов — доказательство повторного
-    использования, а не секунды.
-
-    `cancel` (`threading.Event`) — заказ остановки для прогона в фоновом потоке (живая ширина):
-    после его установки пул не берёт новые задачи, родитель не начинает новый домен, а прогон бросает
-    `ProductionCancelled`. `quiesce=False` у такого прогона обязателен: он сам идёт в потоке планировщика
-    превью и не вправе останавливать тот же планировщик из потока счёта; кнопка оставляет `True`.
-
-    `kernel_backend` — ГЛАВНЫЙ переключатель всех стадий ядра; `skeleton_backend`/`embedding_backend` (только API) — порядок одной стадии, `None` — как главный (`stage_orders`).
-
-    `lean=True` — WIDTH_REFRESH_LEAN_V1: обновление БЕЗ работы, нужной только фиксации (воркер не пакует батч, результат не ложится ни в какой кэш). Геометрия, исходы доменов
-    и счётчики материализатора те же побитово; зафиксированный ответ даёт только прогон с `lean=False`. Холодные домены и готовые результаты из хранилища идут полным путём в том же
-    прогоне (профиль называет их число: `PRODUCTION_REFRESH_LEAN_FULL_DOMAINS`), домен на подготовке из хранилища - lean с переносом до вида (CONTENT_LEAN_RELABEL_V1).
-
-    `served` / `skipped` (WIDTH_REFRESH_INCREMENTAL_V1, только с `lean=True`): домены, которых прогон не считает; описание - в шапке модуля `envelope_width_incremental`.
-    `defer_byte_check=True` (кнопка): фоновая проверка первого нажатия ждёт в сессии, вызывающий обязан запустить её после своего хвоста (`_start_byte_check`).
-    `decal_offset` (метры, `None` - опорное; CHORD_BUDGET_FROM_OFFSET_V1): от него ядро считает бюджет хорды; оно в ключе и слоте РЕЗУЛЬТАТА, не в ключе подготовки и содержимого.
+    Для эталонного пути journal откладывает публикацию полного результата до записи меша.
+    При quiesce=False вызывающий владеет остановкой расчёта и передаёт cancel.
     """
+    from .envelope_worker_python import transport_available
 
+    if not resident and not transport_available():
+        raise RuntimeError("DIAGNOSTIC_TRANSPORT_UNAVAILABLE")
+    if resident and (lean or journal is not None or not prepare_playback or not quiesce):
+        raise ValueError("INPUT:RESIDENT_COLD_POLICY")
+    if journal is not None and lean:
+        raise ValueError("only a full COMMIT may use a publication journal")
     if uv_policy_id not in ENVELOPE_UV_POLICIES:
         raise ValueError(f"unknown UV policy {uv_policy_id!r}")
     if topology_law not in PRODUCTION_TOPOLOGY_LAWS:
@@ -876,7 +874,9 @@ def run_production(
     builds_before, lazy_before = controller.build_counts, controller.lazy_unpickled
     density_backend = resolve_density_backend(kernel_backend, density_backend)
     selected = frozenset(int(item) for item in selected_physical_edge_ids)
-    pool = _production_pool(domain_pool, workers)
+    if journal is not None:
+        journal.begin(controller, analysis_bundle, source_object_key, source_data_key)
+    pool = None if resident else _production_pool(domain_pool, workers)
 
     def inputs(profile, held=None):
         """Пролог прогона в `profile`: выгрузка топологии с политиками запроса, входы стадии и `_RunInputsV1`; `(прогон, выгрузка сессии до политик)`.
@@ -903,8 +903,10 @@ def run_production(
             controller, analysis_bundle, topology_export, revision, tuple(patch_ids), selected_by_domain, alpha, str(float(alpha)), request_id, density,
             uv_policy_id, topology_law, controller.worker_export_hooks(topology_export, profile), profile, cancel=cancel, backend=kernel_backend,
             skeleton_backend=skeleton_backend, embedding_backend=embedding_backend, density_backend=density_backend, lean=lean,
+            journal=None if journal is None else journal.stage(controller),
             served={patch: result for patch, result in dict(served or {}).items() if patch not in refused_by_byte_check},
             skipped=frozenset(int(item) for item in (skipped or ())) - refused_by_byte_check, decal_offset=offset_text,
+            resident_frames=prepare_playback and not lean and kernel_backend == "NATIVE" and playback_enabled(),
         )
         return run, base_export
 
@@ -921,14 +923,28 @@ def run_production(
     profile = EnvelopeDebugProfileBuilderV1(source_name, PRODUCTION_BUILD_KIND)
     note_frame_declined(profile, declined)
     run, base_export = inputs(profile)
+    if resident:
+        from .envelope_resident import cold
+
+        return cold(run, float(decal_offset or 0.), started)
+    return _full_scan_run(run, base_export, laws, pool, (started, builds_before, lazy_before), defer_byte_check, journal, decal_offset if prepare_playback else None)
+
+
+def _full_scan_run(run, base_export, laws, pool, before, defer_byte_check, journal, playback_offset=None):
+    controller = run.controller
     forget_drag_frame(controller)  # полный путь двигает тиковые стороны и кэши: кадр снимается заново по его итогу
     entries, done, refused = _scan_and_dispatch(run, pool)
     cold = any(item.is_cold for item in entries)
     seen: list = []
     results = retry_snap_lottery(run, entries, _domain_results(entries, done, refused), pool, scan=_scan, dispatch=_dispatch, collect=_domain_results, seen=seen)
-    produced = _production_run(run, entries, results, cold, started, builds_before, lazy_before)
+    seed = capture_playback(run, entries, seen, results, playback_offset)
+    produced = _production_run(run, entries, results, cold, *before, playback=seed)
     capture_drag_frame(controller, run, base_export, laws, entries, seen, produced)
-    _start_byte_check(controller, run, pool, entries, defer_byte_check)
+    if journal is None:
+        _start_byte_check(controller, run, pool, entries, defer_byte_check)
+    else:
+        _check_cancel(run)
+        journal.seal(run)
     return produced
 
 
@@ -944,6 +960,8 @@ def _start_byte_check(controller, run: _RunInputsV1, pool, entries, defer: bool)
 
     `defer` (SNAPSHOT_BYTE_CHECK_LAUNCH_AFTER_BUTTON_V1, кнопка): задача не стартует внутри прогона, а ждёт в сессии (`hold_byte_check_launch`) до конца хвоста кнопки (`launch_pending_byte_check`, оператор зовёт её в `finally`).
     """
+
+    from .envelope_byte_check_background import PendingByteCheckV1, launch as launch_byte_check
 
     if defer:
         controller.hold_byte_check_launch(PendingByteCheckV1(run, pool, entries))
@@ -963,7 +981,7 @@ def selected_by_patch_of(run: _RunInputsV1, entries) -> tuple:
     )
 
 
-def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before, held: tuple | None = None) -> ProductionRunV1:
+def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_before, lazy_before, held: tuple | None = None, *, playback=None) -> ProductionRunV1:
     """Счётчики прогона в профиль и итог `ProductionRunV1`.
 
     `held` - `(EntryTallyV1, selected_by_patch)` записей прогона, сложенные заранее (кадр перетаскивания: его записи между шагами те же)."""
@@ -982,6 +1000,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         profile.set_counter(PRODUCTION_REFRESH_INCREMENTAL_RECOMPUTED, len(entries) - rebased)
     return ProductionRunV1(
         results=tuple(results),
+        playback=playback,
         revision=run.revision,
         cold=cold,
         profile=profile.snapshot(),
@@ -995,6 +1014,7 @@ def _production_run(run: _RunInputsV1, entries, results, cold, started, builds_b
         decal_offset=run.decal_offset,
         topology_law=run.topology_law,
         refresh=REFRESH_INCREMENTAL if rebased or omitted else (REFRESH_LEAN if run.lean else REFRESH_COMMIT),
+        frame_id=run.frame_id,
     )
 
 
@@ -1055,6 +1075,7 @@ __all__ = (
     "ProductionDomainResultV1",
     "ProductionInputV1",
     "ProductionRunV1",
+    "PublicationJournal",
     "deferred_result",
     "developable_stretch_lines",
     "diagnostic_summary_lines",

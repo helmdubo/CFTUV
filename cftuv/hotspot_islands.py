@@ -29,7 +29,8 @@ UV возвращает и Undo в Edit Mode, которое свойств ID �
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -38,6 +39,7 @@ from .hotspot_mapping import (
     COUNTER_SHIFT,
     MAPPING_FORMAT,
     SEAM_V_TOLERANCE,
+    CornerRefused,
     HotspotMappingV1,
     _frame_to_atlas,
     atlas_uvs,
@@ -86,6 +88,8 @@ FALLBACK_COUNTERS = (COUNTER_FALLBACK_SAME_KIND, COUNTER_FALLBACK_CORNER_TO_TRIM
 COUNTER_MARKS_CHANGED = "HOTSPOT_REFRESH_MARKS_CHANGED"
 COUNTER_REMAPPED = "HOTSPOT_REFRESH_ISLANDS_REMAPPED"
 COUNTER_KEPT = "HOTSPOT_REFRESH_ISLANDS_KEPT"
+HOTSPOT_BEVEL_SEGMENT_LOST = "HOTSPOT_BEVEL_SEGMENT_LOST"
+HOTSPOT_BEVEL_MARK_CONFLICT = "HOTSPOT_BEVEL_MARK_CONFLICT"
 
 
 def encode(mark_id, swap) -> int:
@@ -143,6 +147,14 @@ class HotspotRecordV2:
         table.update({mark.id: mark for mark in marks})
         return replace(self, marks=tuple(table[key] for key in sorted(table)))
 
+    def require_segment_marks(self, codes=()):
+        if not self.segments:
+            return
+        used = {self.default, *(item.code for item in self.islands), *codes}
+        for code in sorted(used):
+            if not self.known(code):
+                raise CornerRefused(HOTSPOT_BEVEL_MARK_CONFLICT, f"segment mark {decode(code)[0]} is missing from the record")
+
 
 def record_of(mapping: HotspotMappingV1) -> HotspotRecordV2:
     """Запись кнопки: метка по умолчанию и её строка таблицы, островов нет."""
@@ -172,6 +184,7 @@ def record_to_json(record: HotspotRecordV2) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+@lru_cache(maxsize=2)
 def record_from_json(text: str) -> HotspotRecordV2:
     """Запись v2 либо v1 (одна метка) как v2 без островов; иное - `ValueError`. Метка по умолчанию обязана быть в таблице."""
 
@@ -179,7 +192,11 @@ def record_from_json(text: str) -> HotspotRecordV2:
     if not isinstance(data, dict) or data.get("format") != MAPPING_FORMAT:
         raise ValueError(f"not a {MAPPING_FORMAT} record")
     if data.get("version") == 1:
-        return record_of(mapping_from_json(text))
+        mapping = mapping_from_json(text)
+        # V1 preserves raw JSON fields. A frozen mark must not share a list or dict.
+        if any(isinstance(getattr(mapping.mark, field.name), (list, dict)) for field in fields(mapping.mark)):
+            raise ValueError("v1 hotspot mark fields must be scalars")
+        return record_of(mapping)
     if data.get("version") != RECORD_VERSION:
         raise ValueError(f"{MAPPING_FORMAT} version {data.get('version')!r} is not 1 or {RECORD_VERSION}")
     width, height = data["texture"]
@@ -207,6 +224,22 @@ def unmapped_record(markup_name: str, width: int, height: int) -> HotspotRecordV
 
 def face_groups(face_domain, face_owner) -> np.ndarray:
     return np.asarray(face_domain, dtype=np.int64) * GROUP_DOMAIN_SCALE + np.asarray(face_owner, dtype=np.int64)
+
+
+def strip_border_groups(group, totals, loop_edge, seams):
+    """Read a saved decal through the same Rust planner as a resident frame."""
+    from cftuv_envelope.backend import _native
+
+    native, reason = _native()
+    plan = getattr(native, "strip_groups_v1", None)
+    if plan is None:
+        raise CornerRefused("HOTSPOT_STRIP_NATIVE_REQUIRED", reason or "Restart Blender with the updated add-on")
+    try:
+        data = plan(np.asarray(group, np.int64).tobytes(), np.asarray(totals, np.int32).tobytes(),
+                    np.asarray(loop_edge, np.int32).tobytes(), np.asarray(seams, np.uint8).tobytes())
+    except ValueError as exc:
+        raise CornerRefused("HOTSPOT_STRIP_INVALID", str(exc)) from exc
+    return np.frombuffer(data, np.int64)
 
 
 def loop_next(totals) -> np.ndarray:
@@ -333,8 +366,16 @@ def island_codes(record: HotspotRecordV2, face_group, face_codes=None, points=No
         group_code, counters[COUNTER_MIXED] = _group_majority(face_index, np.asarray(face_codes, dtype=np.int64), unique.shape[0])
     else:
         by_group, counters[COUNTER_UNMATCHED] = match_islands(record.islands, points, groups, tolerance) if record.islands else ({}, 0)
+        if record.segments and len(by_group) > len(record.islands) - counters[COUNTER_UNMATCHED]:
+            raise CornerRefused(HOTSPOT_BEVEL_MARK_CONFLICT, "one previous assignment matches several bevel segments")
         group_code = np.array([by_group.get(group, record.default) for group in unique.tolist()], dtype=np.int64)
     counters[COUNTER_OFF_DEFAULT] = int(np.count_nonzero(group_code != record.default))
+    if record.segments:
+        if counters[COUNTER_MIXED]:
+            raise CornerRefused(HOTSPOT_BEVEL_MARK_CONFLICT, "a bevel segment has multiple assignments")
+        if counters[COUNTER_UNMATCHED]:
+            raise CornerRefused(HOTSPOT_BEVEL_SEGMENT_LOST, "a marked bevel segment could not be matched to the rebuilt copy")
+        record.require_segment_marks(np.unique(group_code).tolist())
     return group_code[face_index], counters
 
 
@@ -353,12 +394,13 @@ def map_islands(uvs, loop_vertex, loop_group, loop_code, record: HotspotRecordV2
     loop_group = np.asarray(loop_group, dtype=np.int64)
     loop_code = np.asarray(loop_code, dtype=np.int64)
     codes = np.unique(loop_code)
+    if record.segments:
+        record.require_segment_marks(codes.tolist())
+        return _map_segments(uvs, loop_group, loop_code, codes, record, {COUNTER_MARK_MISSING: 0})
     lost = np.isin(loop_code, codes[~np.array([record.known(code) for code in codes.tolist()], dtype=bool)])
     counters = {COUNTER_MARK_MISSING: int(np.unique(loop_group[lost]).shape[0])}
     loop_code = np.where(lost, record.default, loop_code)
     codes = np.unique(loop_code)
-    if record.segments:
-        return _map_segments(uvs, loop_group, loop_code, codes, record, counters)
     if codes.shape[0] == 1 and int(codes[0]) != NO_MARK:
         atlas, numbers = atlas_uvs(uvs, loop_vertex, loop_group, record.mapping(int(codes[0])))
         _merge(counters, numbers)
@@ -557,17 +599,18 @@ def carry_islands(old: HotspotRecordV2, new: HotspotRecordV2, fresh=()) -> tuple
 
     if (old.markup, old.width, old.height, old.segments) != (new.markup, new.width, new.height, new.segments):
         return new, len(old.islands)  # острова сегментов Both и стороны pChain друг на друга не переносятся: якоря разные
-    islands = tuple(island for island in old.islands if island.code != new.default)
-    wanted = {decode(island.code)[0] for island in islands} - {mark.id for mark in new.marks} - {None}
-    fresh_by_id = {mark.id: mark for mark in fresh}
-    marks = [fresh_by_id.get(mark_id) or old.mark(mark_id) for mark_id in sorted(wanted)]
-    return replace(new.with_marks([mark for mark in marks if mark is not None]), islands=islands), 0
-
-
-def refresh_marks(record: HotspotRecordV2, markup) -> HotspotRecordV2:
-    """Таблица записи по текущей разметке: каждая метка, что в разметке есть, - её прямоугольник; ушедшая из разметки остаётся снимком."""
-
-    return record.with_marks([mark for mark in (markup.mark(item.id) for item in record.marks) if mark is not None])
+    old.require_segment_marks()
+    table = {mark.id: mark for mark in (*old.marks, *fresh, *new.marks)}
+    islands, marks = [], {}
+    for island in old.islands:
+        mark_id, swap = decode(island.code)
+        mark = table.get(mark_id)
+        code = code_for(mark, swap) if mark is not None else island.code
+        if code != new.default:
+            islands.append(replace(island, code=code))
+            if mark is not None:
+                marks[mark_id] = mark
+    return replace(new.with_marks(marks.values()), islands=tuple(islands)), 0
 
 
 # --------------------------------------------------------------------------
@@ -628,6 +671,7 @@ def refresh_record(record: HotspotRecordV2, markup, face_group, codes) -> tuple:
     codes = np.asarray(codes, dtype=np.int64)
     face_group = np.asarray(face_group, dtype=np.int64)
     used = sorted(set(np.unique(codes).tolist()) | {int(record.default)} | {int(island.code) for island in record.islands})
+    record.require_segment_marks(used)
     table: dict = {}
     code_map: dict = {}
     counters = dict.fromkeys(FALLBACK_COUNTERS, 0)
@@ -647,7 +691,8 @@ def refresh_record(record: HotspotRecordV2, markup, face_group, codes) -> tuple:
     values = np.array([code_map[key] for key in sorted(code_map)], dtype=np.int64)
     new_codes = values[np.searchsorted(keys, codes)] if codes.shape[0] else codes.copy()
     islands = tuple(replace(island, code=code_map[int(island.code)]) for island in record.islands)
-    fresh = HotspotRecordV2(record.markup, int(markup.width), int(markup.height), code_map[int(record.default)], tuple(table[key] for key in sorted(table)), islands, record.segments)
+    fresh = replace(record, width=int(markup.width), height=int(markup.height), default=code_map[int(record.default)],
+                    marks=tuple(table[key] for key in sorted(table)), islands=islands)
     return fresh, new_codes, counters
 
 
@@ -746,6 +791,9 @@ def labels_text(labels) -> str:
 
 
 __all__ = (
+    "HOTSPOT_BEVEL_SEGMENT_LOST",
+    "HOTSPOT_BEVEL_MARK_CONFLICT",
+    "CornerRefused",
     "ANCHORS_PER_ISLAND",
     "COUNTER_FALLBACK_CORNER_TO_TRIM",
     "COUNTER_FALLBACK_SAME_KIND",
@@ -789,6 +837,7 @@ __all__ = (
     "decode",
     "encode",
     "face_groups",
+    "strip_border_groups",
     "island_anchors",
     "island_codes",
     "loop_next",
@@ -797,7 +846,6 @@ __all__ = (
     "record_from_json",
     "record_of",
     "record_to_json",
-    "refresh_marks",
     "paired_corner_groups",
     "remap_atlas",
     "remember_islands",

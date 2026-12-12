@@ -47,6 +47,7 @@ fn materialized() -> DomainTickBuffers {
             vertex_floor_widths: vec![],
         }),
         view: Some(b"CFVB-the-view-bytes".to_vec()),
+        commit_records: None,
     }
 }
 

@@ -249,14 +249,14 @@ def _run_five_changes(*, workers):
     state = controller.width_preview
     width = float(settings.envelope_debug_alpha)
     assert state is not None and state.preview.method == PREVIEW_BINARY64_V1
-    assert abs(state.preview.width - width) < 1e-12
+    assert state.preview.width == width
     assert state.source_name == SOURCE and state.serial == 5
     # Модель из сертификата образца кнопки (AFFINE_DRAG_CERTIFICATE_V1) построена первым событием ползунка: каждое событие — кадр
     # настоящего меша, и оба патча шва движутся, поэтому линий нет, а каждый пропущенный путь назван (PREVIEW_CONTOUR_ONLY_WHERE_MODEL_HELD_V1).
     frame = controller.width_mesh_preview
     assert controller.width_model is not None, controller.width_model_refusal
     assert frame is not None and frame.outcome == PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1 and frame.serial == 5, frame
-    assert abs(frame.alpha - width) < 1e-12 and frame.held == 0 and len(frame.moving) == frame.live == 2, frame
+    assert frame.alpha == width and frame.held == 0 and len(frame.moving) == frame.live == 2, frame
     assert state.preview.lines == 0 and state.preview.outcome(PREVIEW_CONTOUR_ONLY_WHERE_MODEL_HELD_V1) == 2, state.preview.outcomes
     # Без модели тот же шов на той же ширине — линия с каждой стороны: пропуск не теряет путей, которые надо рисовать.
     full = compute_width_preview(resolved_preview_inputs(controller, record), width, lift=float(_decal_settings().offset))
@@ -353,7 +353,8 @@ def _status_lines():
 def _modal(width_events, *, confirm):
     """Модальный инструмент без интерфейса: автомат и исполнение те же, что у оператора."""
 
-    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_MOVE, WidthEventV1
+    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_MOVE, WidthEventV1, canonical_rna_width
+    from cftuv.envelope_width_live import flush_event_frame
     from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
 
     view = ViewScaleV1(pivot=(100.0, 100.0), metres_per_pixel=0.002)
@@ -365,14 +366,16 @@ def _modal(width_events, *, confirm):
     for x in width_events:
         step = runtime.session.handle(WidthEventV1(KIND_MOVE, x, 100.0))
         apply_step(bpy.context, runtime, step)
+        flush_event_frame(controller)  # в фоновом Blender таймеры не срабатывают
         widths.append(step.width)
-        assert controller.width_preview.preview.width == step.width  # превью следует за рукой
+        assert controller.width_preview.preview.width == canonical_rna_width(step.width)
     closing = runtime.session.handle(WidthEventV1(KIND_CONFIRM if confirm else KIND_CANCEL))
     apply_step(bpy.context, runtime, closing)
     return runtime, widths, finish_adjust(bpy.context, runtime, confirmed=confirm)
 
 
 def _run_the_modal_tool_drags_the_preview_and_the_buttons_answer_follows_only_a_confirm():
+    from cftuv.envelope_width_adjust import canonical_rna_width
     from cftuv.envelope_width_preview_model import PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1
 
     source = _fresh()
@@ -397,12 +400,12 @@ def _run_the_modal_tool_drags_the_preview_and_the_buttons_answer_follows_only_a_
     runtime, widths, result = _modal((220.0, 260.0, 300.0, 340.0), confirm=True)
     final = runtime.session.width
     assert result == "FINISHED" and final == widths[-1] and final > start
-    assert float(settings.envelope_debug_alpha) == float(final) or abs(float(settings.envelope_debug_alpha) - final) < 1e-6
+    assert float(settings.envelope_debug_alpha) == canonical_rna_width(final)
     scheduler = _scheduler()
     assert scheduler.counters.requested == 1, scheduler.counters
     # Точный счёт ещё не применён: меш — кадр модели на итоговой ширине, запись ширины меша — кнопки.
     frame = controller.width_mesh_preview
-    assert frame is not None and frame.outcome == PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1 and abs(frame.alpha - final) < 1e-6, frame
+    assert frame is not None and frame.outcome == PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1 and frame.alpha == float(settings.envelope_debug_alpha), frame
     assert _digest() != before and _width_property(DECAL) == start
     assert controller.width_preview is not None
     _pump()
@@ -453,6 +456,70 @@ def _mesh_arrays(name):
     return co, uv
 
 
+def _model_counts(controller):
+    from cftuv import envelope_width_playback
+
+    if controller.width_model is not None:
+        return controller.width_model.modelled_domains, controller.width_model.domain_count
+    return envelope_width_playback.model_counts(controller)
+
+
+def _run_coalesced_frames_and_canonical_widths():
+    from unittest.mock import patch
+
+    from cftuv import envelope_production_mesh as mesh, envelope_width_live as live
+    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_DIGIT, KIND_MOVE, KIND_POINT, WidthEventV1, canonical_rna_width
+    from cftuv.envelope_width_preview_model import build_model, evaluate
+    from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
+
+    view = ViewScaleV1((0.0, 0.0), 0.001)
+    _press(_fresh())
+    runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
+    controller = runtime.controller
+    before = _digest()
+    oracle = build_model(controller.width_displayed)
+    timers = []
+    with patch.object(live.FRAME_TIMERS, "register", side_effect=lambda callback, delay: timers.append(callback)), \
+            patch.object(mesh, "write_preview_geometry", wraps=mesh.write_preview_geometry) as writer:
+        for tick in range(3):
+            for x in range(4 * tick + 1, 4 * tick + 5):
+                apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, x)))
+            assert len(timers) == 1 and writer.call_count == tick
+            width = canonical_rna_width(runtime.session.width)
+            direct = evaluate(oracle, width)
+            assert timers.pop()() is None and writer.call_count == tick + 1
+            assert controller.width_mesh_preview.alpha == controller.width_preview.preview.width == width
+            co, uv = _mesh_arrays(DECAL)
+            assert co.tobytes() == direct.positions.tobytes() and uv.tobytes() == direct.uvs.tobytes(), tick
+        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, 13)))
+        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_CANCEL)))
+        assert len(timers) == 1 and writer.call_count == 3
+        assert finish_adjust(bpy.context, runtime, confirmed=False) == "CANCELLED"
+        assert writer.call_count == 4 and _digest() == before  # только восстановление базы
+        assert timers.pop()() is None and writer.call_count == 4 and _digest() == before
+    print("COALESCED: 12 movements, 3 mesh writes, positions and UVs bitwise equal to direct frames, one restore")
+
+    for mode, events, expected in (
+        ("Ctrl", [WidthEventV1(KIND_MOVE, 7, ctrl=True)], 0.26),
+        ("Shift", [WidthEventV1(KIND_MOVE, 7, shift=True)], 0.2507),
+        (".121", [WidthEventV1(KIND_POINT), *(WidthEventV1(KIND_DIGIT, char=d) for d in "121")], 0.121),
+    ):
+        _press(_fresh())
+        runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
+        controller = runtime.controller
+        for event in events:
+            apply_step(bpy.context, runtime, runtime.session.handle(event))
+        live.flush_event_frame(controller)
+        shown = controller.width_mesh_preview.alpha
+        assert controller.width_preview.preview.width == shown == canonical_rna_width(expected), mode
+        apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_CONFIRM)))
+        assert finish_adjust(bpy.context, runtime, confirmed=True) == "FINISHED"
+        assert float(_settings().envelope_debug_alpha) == shown == controller.width_mesh_preview.alpha, mode
+        _pump()
+        assert controller.width_displayed.alpha == _width_property(DECAL) == shown, mode
+        print(f"CANONICAL {mode}: preview, RNA and exact mesh agree at {shown!r}")
+
+
 def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result_replaces_it():
     """ПРЕВЬЮ МЕША (`PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1`): настоящий меш двигается между точными пересчётами, и точный меш потом тот же, что у кнопки.
 
@@ -465,7 +532,8 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
 
     import numpy as np
 
-    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_MOVE, WidthEventV1
+    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_MOVE, WidthEventV1, canonical_rna_width
+    from cftuv.envelope_width_live import flush_event_frame
     from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
 
     source = _fresh()
@@ -488,15 +556,15 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     entry_seconds = time.perf_counter() - entered
     assert not isinstance(runtime, str), runtime
-    model = controller.width_model
-    assert model is not None, controller.width_model_refusal
-    assert model.modelled_domains >= 1
+    counts = _model_counts(controller)
+    assert counts is not None, controller.width_model_refusal
+    assert counts[0] >= 1
     assert controller.width_live is None or (controller.width_live.counters.requested == 0 and not controller.width_live.busy), "the tool entry orders nothing"
     assert _digest() == before and _datablock_counts() == blocks
     assert _width_property(DECAL) == start
     assert any(line.startswith("Preview model (affine certificate") for line in _status_lines())
     print(
-        f"PREVIEW MODEL {model.modelled_domains}/{model.domain_count} domains, {model.own_bytes} B (+{model.base.nbytes} B base), tool entry {entry_seconds * 1000:.1f} ms"
+        f"PREVIEW MODEL {counts[0]}/{counts[1]} domains, tool entry {entry_seconds * 1000:.1f} ms"
     )
 
     # 2. Перетаскивание: каждый кадр двигает меш; всё остальное на месте.
@@ -504,10 +572,13 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     for offset in (0.002, 0.004, 0.006, 0.008, 0.004, 0.0):
         step = runtime.session.handle(WidthEventV1(KIND_MOVE, offset, 0.0))
         apply_step(bpy.context, runtime, step)
+        flush_event_frame(controller)
+        assert controller.width_preview_log.frames == len(frames) + 1
         state = controller.width_mesh_preview
         assert state is not None and state.outcome == "PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1", state
-        frames.append((step.width, _mesh_arrays(DECAL)))
-    assert abs(frames[0][0] - (start + 0.002)) < 1e-9 and abs(frames[-1][0] - start) < 1e-9
+        assert state.alpha == canonical_rna_width(step.width)
+        frames.append((state.alpha, _mesh_arrays(DECAL)))
+    assert frames[0][0] == canonical_rna_width(start + 0.002) and frames[-1][0] == start
     moving = [width for width, (co, _uv) in frames[:-1] if not np.array_equal(co, still[0])]
     assert len(moving) == 5, "every frame of the drag moves the real mesh"
     assert np.array_equal(frames[-1][1][0], still[0]) and np.array_equal(frames[-1][1][1], still[1]), "the base width is the base mesh, bitwise"
@@ -518,6 +589,7 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     assert (controller.width_live is None or controller.width_live.counters.requested == 0), "no exact order during the drag"
     step = runtime.session.handle(WidthEventV1(KIND_MOVE, 0.006, 0.0))
     apply_step(bpy.context, runtime, step)
+    flush_event_frame(controller)
     assert any("PREVIEW_MESH_FROM_AFFINE_CERTIFICATE_V1 preview (exact affine certificate" in line for line in _status_lines())
     preview_co, preview_uv = _mesh_arrays(DECAL)
     assert controller.width_mesh_preview.seconds < 0.03, controller.width_mesh_preview.seconds
@@ -525,13 +597,17 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     # 3. Отмена: побитово. Затем настоящее подтверждение: меш точный и равен холодной кнопке; превью против точного — числом.
     closing = runtime.session.handle(WidthEventV1(KIND_CANCEL))
     apply_step(bpy.context, runtime, closing)
+    assert controller.width_preview_log.frames == 7  # шесть движений и ещё одно после возврата к базе
     assert finish_adjust(bpy.context, runtime, confirmed=False) == "CANCELLED"
+    assert controller.width_frame_pending is None and controller.width_preview_log.frames == 7  # базу восстанавливает отмена, без дополнительного кадра
     assert _digest() == before and controller.width_mesh_preview is None
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     for offset in (0.002, 0.004, 0.006):
         step = runtime.session.handle(WidthEventV1(KIND_MOVE, offset, 0.0))
         apply_step(bpy.context, runtime, step)
+        flush_event_frame(controller)
     again = _mesh_arrays(DECAL)
+    assert controller.width_preview_log.frames == 10
     assert np.array_equal(again[0], preview_co) and np.array_equal(again[1], preview_uv), "the same width gives the same frame"
     closing = runtime.session.handle(WidthEventV1(KIND_CONFIRM))
     apply_step(bpy.context, runtime, closing)
@@ -540,7 +616,7 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     _pump_all()
     exact_co, exact_uv = _mesh_arrays(DECAL)
     final = float(settings.envelope_debug_alpha)
-    assert abs(final - (start + 0.006)) < 1e-6  # ползунок — float32
+    assert final == canonical_rna_width(start + 0.006)
     deviation = float(np.max(np.abs(exact_co - preview_co))), float(np.max(np.abs(exact_uv - preview_uv)))
     print(f"PREVIEW vs EXACT at width {final:.4f}: max position {deviation[0]:.3e} m, max uv {deviation[1]:.3e}")
     assert deviation[0] < 1e-4 and deviation[1] < 1e-4, deviation
@@ -556,17 +632,18 @@ def _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result
     _pump_all()
     runtime = begin_adjust(bpy.context, (0.0, 0.0), view)
     _pump_all()
-    assert controller.width_model is not None
+    assert _model_counts(controller) is not None
     decal = bpy.data.objects[DECAL]
     decal["cftuv_source_revision"] = str(decal["cftuv_source_revision"]) + "-edited"
     step = runtime.session.handle(WidthEventV1(KIND_MOVE, 0.002, 0.0))
     apply_step(bpy.context, runtime, step)
+    flush_event_frame(controller)
     assert controller.width_model is None and controller.width_mesh_preview is None
     assert any("PREVIEW_MODEL_DROPPED:PREVIEW_MESH_NOT_THE_BASE" in line for line in _status_lines()), _status_lines()
     log = controller.width_preview_log
     assert log.dropped == {"PREVIEW_MODEL_DROPPED:PREVIEW_MESH_NOT_THE_BASE": 1}, log.dropped
     # Моделей две, затравок нет: образец кнопки на входе инструмента и подтверждённый точный результат.
-    assert earlier["frames"] >= 12 and earlier["models"] >= 2 and earlier["checks"] >= 1, earlier
+    assert earlier["frames"] == 11 and earlier["models"] >= 2 and earlier["checks"] >= 1, earlier  # 7 + 3 движения + калбэк подтверждения
     assert earlier["max_position_error"] < 1e-4 and earlier["domains_refuted"] == 0, earlier
     closing = runtime.session.handle(WidthEventV1(KIND_CANCEL))
     apply_step(bpy.context, runtime, closing)
@@ -596,19 +673,13 @@ def _lean_tick(width, *, forced):
 
     from cftuv import envelope_width_live as live_module
 
-    real = live_module.lean_exact_now
+    from contextlib import nullcontext
+    from unittest.mock import patch
+    from cftuv import envelope_width_mesh_preview as mesh
 
-    def relaid(control, run):
-        if forced:
-            run = dataclasses.replace(run, sample=dataclasses.replace(run.sample, layout_digest="forced: another layout"))
-        return real(control, run)
-
-    live_module.lean_exact_now = relaid
-    try:
+    with patch.object(mesh, "same_layout_of", return_value=False) if forced else nullcontext():
         assert live_module.request_drag_tick(bpy.context, _controller(), width)
         _pump_all()
-    finally:
-        live_module.lean_exact_now = real
 
 
 def _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it():
@@ -626,7 +697,8 @@ def _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it()
 
     import numpy as np
 
-    from cftuv.envelope_width_adjust import KIND_MOVE, WidthEventV1
+    from cftuv.envelope_width_adjust import KIND_MOVE, WidthEventV1, canonical_rna_width
+    from cftuv.envelope_width_live import flush_event_frame
     from cftuv.envelope_width_mesh_preview import finish_drag
     from cftuv.envelope_width_session import apply_step, finish_adjust
 
@@ -636,18 +708,19 @@ def _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it()
     controller, runtime = _lean_tool()
     settings = _settings()
     start = float(settings.envelope_debug_alpha)
-    assert controller.width_model is not None, "the tool entry built the model from the certificate of the button's sample"
+    assert _model_counts(controller) is not None, "the tool entry built the model from the certificate of the button's sample"
     assert controller.width_displayed.arrays_digest, "the button's sample carries the arrays digest"
     origin = controller.width_displayed
     blocks, cached = _datablock_counts(), controller.production_result_count
     step = runtime.session.handle(WidthEventV1(KIND_MOVE, 0.004, 0.0))
     apply_step(bpy.context, runtime, step)
+    flush_event_frame(controller)
     assert controller.width_live is not None and controller.width_live.counters.requested == 1, "the pause of the hand orders an exact tick"
     _pump_all()
     assert controller.width_live.counters.applied == 1 and controller.width_live.counters.failed == 0
-    assert controller.width_displayed is not origin and controller.width_displayed.alpha == step.width
+    assert controller.width_displayed is not origin and controller.width_displayed.alpha == canonical_rna_width(step.width)
     assert controller.width_mesh_preview is not None and controller.width_mesh_preview.outcome == "WIDTH_REFRESH_LEAN_V1"
-    assert _width_property(DECAL) == step.width and _datablock_counts() == blocks
+    assert _width_property(DECAL) == canonical_rna_width(step.width) and _datablock_counts() == blocks
     assert controller.production_result_count == cached, "a lean result is stored in no cache"
     assert any(line.startswith("Mesh WIDTH_REFRESH_LEAN_V1: exact geometry at width") for line in _status_lines()), _status_lines()
     assert _decal_settings().status.startswith("WIDTH_REFRESH_LEAN_V1: exact geometry at width"), _decal_settings().status
@@ -851,17 +924,19 @@ def _tool_ready(*, undo=False):
     runtime = begin_adjust(bpy.context, (0.0, 0.0), ViewScaleV1(pivot=(0.0, 0.0), metres_per_pixel=1.0))
     assert not isinstance(runtime, str), runtime
     _pump_all()
-    assert controller.width_model is not None and controller.width_mesh_owner is not None, controller.width_model_refusal
+    assert _model_counts(controller) is not None and controller.width_mesh_owner is not None, controller.width_model_refusal
     bpy.context.view_layer.update()
-    assert controller.width_model is not None, "the depsgraph report of our own write must not drop the model"
+    assert _model_counts(controller) is not None, "the depsgraph report of our own write must not drop the model"
     return controller, runtime
 
 
 def _drag_frame(runtime, offset):
     from cftuv.envelope_width_adjust import KIND_MOVE, WidthEventV1
+    from cftuv.envelope_width_live import flush_event_frame
     from cftuv.envelope_width_session import apply_step
 
     apply_step(bpy.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, offset, 0.0)))
+    flush_event_frame(runtime.controller)
 
 
 def _dropped_names(controller):
@@ -907,12 +982,12 @@ def _run_the_preview_mesh_belongs_only_to_the_mesh_the_exact_path_wrote():
     for offset in (0.002, 0.004, 0.006):
         _drag_frame(runtime, offset)
         bpy.context.view_layer.update()
-    assert controller.width_model is not None and controller.width_preview_log.dropped == {} and controller.width_preview_log.frames == 3
+    assert _model_counts(controller) is not None and controller.width_preview_log.dropped == {} and controller.width_preview_log.frames == 3
     closing = runtime.session.handle(WidthEventV1(KIND_CANCEL))
     apply_step(bpy.context, runtime, closing)
     assert finish_adjust(bpy.context, runtime, confirmed=False) == "CANCELLED"
     bpy.context.view_layer.update()
-    assert controller.width_model is not None and controller.width_preview_log.dropped == {}
+    assert _model_counts(controller) is not None and controller.width_preview_log.dropped == {}
     assert controller.width_layout_generation >= 1 and controller.width_preview_log.layout_generation == controller.width_layout_generation
 
     # b. Другой датаблок с теми же счётчиками, раскладкой и пользовательскими свойствами (копия): тождество его не признаёт, записи нет.
@@ -987,13 +1062,16 @@ def _run_the_preview_mesh_belongs_only_to_the_mesh_the_exact_path_wrote():
     _the_exact_path_recovers_and_owns_the_mesh_again(controller, runtime, start)
 
     # f. Undo/Redo: шаг истории снимает модель (строго), сцена целая, точный путь заводит всё заново.
+    from cftuv.envelope_width_live import queue_event_frame
     from cftuv.envelope_width_modal import _reconcile_once
 
     controller, runtime = _tool_ready(undo=True)
     bpy.ops.ed.undo_push(message="Adjust Decal Width")
     _drag_frame(runtime, 0.004)
     assert controller.width_mesh_preview is not None
+    assert queue_event_frame(controller, start + 0.005, runtime.offset)
     assert bpy.ops.ed.undo() == {"FINISHED"}
+    assert controller.width_frame_pending is None  # до отложенной сверки истории
     _assert_scene_links_only_live_objects()
     bpy.context.view_layer.update()
     _walk_every_datablock()
@@ -1018,6 +1096,7 @@ def _run_the_preview_mesh_belongs_only_to_the_mesh_the_exact_path_wrote():
 
 
 def _run_timer_writes_keep_the_scene_and_the_undo_history_consistent():
+    from cftuv.envelope_width_adjust import canonical_rna_width
     from cftuv.envelope_width_live import reconcile_after_history
 
     source = _fresh()
@@ -1064,19 +1143,19 @@ def _run_timer_writes_keep_the_scene_and_the_undo_history_consistent():
         f"AFTER REDO: slider {float(settings.envelope_debug_alpha)}, mesh width {_width_property(DECAL)}, "
         f"mesh width is stale {stale}, geometry is the applied one {_digest() == applied}"
     )
-    assert abs(float(settings.envelope_debug_alpha) - 0.31) < 1e-6
+    assert float(settings.envelope_debug_alpha) == canonical_rna_width(0.31)
     reconcile_after_history()
     assert _controller().width_preview is None and _controller().width_model is None  # шаг истории снимает модель
     assert _scheduler().busy == stale  # расхождение заказывает точный пересчёт, равенство — нет
     _pump()
     _walk_every_datablock()
     assert _digest() == applied
-    assert abs(_width_property(DECAL) - float(settings.envelope_debug_alpha)) < 1e-6
+    assert _width_property(DECAL) == float(settings.envelope_debug_alpha)
     assert _scheduler().counters.failed == 0
     # Дальше ползунок снова работает: ещё один заказ применяется.
     settings.envelope_debug_alpha = 0.36
     _pump()
-    assert abs(_width_property(DECAL) - float(settings.envelope_debug_alpha)) < 1e-6
+    assert _width_property(DECAL) == float(settings.envelope_debug_alpha)
     _walk_every_datablock()
     print("UNDO timer-applied width writes: datablocks unchanged, undo/redo clean, history reconciled")
 
@@ -1132,6 +1211,7 @@ def _view_context():
 
 
 def _run_the_tool_belongs_to_the_active_objects_own_decal():
+    from cftuv.envelope_width_adjust import canonical_rna_width
     from cftuv.envelope_width_live import follow_active_object, preview_now, sync_width_field, width_problem
     from cftuv.envelope_width_modal import HOTSPOTUV_OT_AdjustDecalWidth, _after_depsgraph, _sync_once
     from cftuv.envelope_width_session import ViewScaleV1, begin_adjust, poll_problem
@@ -1148,7 +1228,7 @@ def _run_the_tool_belongs_to_the_active_objects_own_decal():
     assert width_problem(bpy.context) == "" and poll(_view_context())
     settings.envelope_debug_alpha = 0.33
     _pump()
-    assert abs(_width_property(DECAL) - 0.33) < 1e-6
+    assert _width_property(DECAL) == canonical_rna_width(0.33)
 
     # Новая ширина на A ещё в пути, а активным становится B без декали: превью снято, заказ A не пропал.
     settings.envelope_debug_alpha = 0.36
@@ -1171,7 +1251,7 @@ def _run_the_tool_belongs_to_the_active_objects_own_decal():
     settings.envelope_debug_alpha = 0.5  # поле чужого объекта: ничего не заказывается, чужих линий нет
     assert _scheduler().counters.requested == requested and controller.width_preview is None
     _pump()  # заказ A (0.36) доехал до ЕГО декали, а 0.5 на B никуда не ушло
-    assert abs(_width_property(DECAL) - 0.36) < 1e-6, _width_property(DECAL)
+    assert _width_property(DECAL) == canonical_rna_width(0.36), _width_property(DECAL)
     digest_a = _digest()
     assert name_b + ".CFTUV_Decal" not in bpy.data.objects
     assert _scheduler().counters.applied == 2 and _scheduler().counters.requested == requested
@@ -1180,7 +1260,7 @@ def _run_the_tool_belongs_to_the_active_objects_own_decal():
     # Сборка на B открывает инструмент для B и закрывает для A (запись кнопки одна на окно).
     decal_b = _build_on(twin)
     assert width_problem(bpy.context) == "" and poll(_view_context())
-    assert abs(_width_property(decal_b.name) - 0.5) < 1e-6
+    assert _width_property(decal_b.name) == 0.5
     _activate(source)
     _after_depsgraph()
     _drop_sync_timer()
@@ -1189,7 +1269,7 @@ def _run_the_tool_belongs_to_the_active_objects_own_decal():
         f"Build Decal Mesh first for {name_a}: the build session of this window belongs to {name_b}"
     ), problem_a
     assert not poll(_view_context()) and begin_adjust(bpy.context, (200.0, 100.0), view) == problem_a
-    assert abs(_width_property(DECAL) - 0.36) < 1e-6
+    assert _width_property(DECAL) == canonical_rna_width(0.36)
 
     # Вернулись к B: поле подтягивается к ширине ЕГО меша (ползунок ушёл, пока был A), пересчёт не заказан.
     settings.envelope_debug_alpha = 0.9
@@ -1198,7 +1278,7 @@ def _run_the_tool_belongs_to_the_active_objects_own_decal():
     assert controller.width_target == name_b
     before = (controller.width_live.counters.requested, _width_property(decal_b.name))
     assert sync_width_field(bpy.context) is True
-    assert abs(float(settings.envelope_debug_alpha) - 0.5) < 1e-6
+    assert float(settings.envelope_debug_alpha) == 0.5
     assert (controller.width_live.counters.requested, _width_property(decal_b.name)) == before
     _drop_sync_timer()
 
@@ -1309,6 +1389,7 @@ def _main():
     finally:
         envelope_queue_pool.COVERAGE_POOL_MIN_BYTES = original
     _run_the_modal_tool_drags_the_preview_and_the_buttons_answer_follows_only_a_confirm()
+    _run_coalesced_frames_and_canonical_widths()
     _run_the_preview_mesh_follows_the_hand_inside_the_model_and_the_exact_result_replaces_it()
     _run_the_preview_mesh_belongs_only_to_the_mesh_the_exact_path_wrote()
     _run_exact_ticks_while_dragging_replace_the_mesh_and_the_cancel_returns_it()

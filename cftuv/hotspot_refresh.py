@@ -38,6 +38,7 @@ from .hotspot_blender import (
     read_markup_text,
     remap_mesh,
     remembered_record,
+    assignment_codes,
 )
 from .hotspot_island_ops import build_strip, remap_path
 from .hotspot_islands import (
@@ -45,6 +46,7 @@ from .hotspot_islands import (
     COUNTER_MARKS_CHANGED,
     COUNTER_REMAPPED,
     FALLBACK_COUNTERS,
+    CornerRefused,
     changed_islands,
     known_codes,
     record_is_current,
@@ -115,8 +117,7 @@ def plan_mesh(mesh, record, markup) -> tuple:
     """`(новая запись, коды до, коды после, числа)` декали или `None` - менять нечего (запись и коды те же)."""
 
     _vertices, totals, group = mesh_arrays(mesh)
-    codes = face_codes(mesh, len(totals))
-    codes = known_codes(record, np.full(len(totals), record.default, dtype=np.int64) if codes is None else codes)
+    codes = known_codes(record, assignment_codes(mesh, record, _vertices, totals, group))
     fresh, new_codes, counters = refresh_record(record, markup, group, codes)
     if fresh == record and np.array_equal(new_codes, codes):
         return None
@@ -171,7 +172,12 @@ def refresh_decals(context, text_name: str) -> tuple:
         if mesh.is_editmode:
             skipped[HOTSPOT_REFRESH_SKIPPED_EDIT_MODE].append(mesh.name)
             continue
-        counters = refresh_mesh(mesh, record, markup, objects[0].parent)
+        try:
+            counters = refresh_mesh(mesh, record, markup, objects[0].parent)
+        except CornerRefused as exc:
+            skipped.setdefault(exc.outcome, []).append(mesh.name)
+            _log(f"{mesh.name}: {exc}")
+            continue
         if counters is None:
             unchanged += 1
             continue
@@ -179,7 +185,7 @@ def refresh_decals(context, text_name: str) -> tuple:
         _log(f"{mesh.name}: " + ", ".join(f"{key}={value}" for key, value in counters.items()))
     line = status_line(text_name, done, unchanged, skipped, left)
     settings = getattr(context.scene, SETTINGS_ATTRIBUTE, None)
-    if settings is not None and done:
+    if settings is not None and (done or any(skipped.values())):
         settings.apply_note = line[:400]
     _log(line)
     return ("WARNING" if any(skipped.values()) else "INFO"), line, bool(done)

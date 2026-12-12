@@ -10,7 +10,7 @@ use cftuv_prepared::*;
 use cftuv_tick::TickPolicy;
 
 use super::{checked_threads, pool_of, run_grouped, tick_all, Slot, Stop, TickCancelV1, Ticked, MAX_TICK_THREADS};
-use crate::tick_domain::{TickDomain, POISONED};
+use crate::tick_domain::TickDomain;
 
 fn rat(numerator: i64, denominator: i64) -> Rat {
     Rat::new(IBig::from(numerator), IBig::from(denominator)).unwrap()
@@ -156,6 +156,7 @@ fn policy(offset: &str) -> TickPolicy {
         decal_offset: offset.into(),
         // TICK_CERTIFICATE_FLAT_V1: the verification of a step hit is the one order of the certificate the tick declines (a kept decline before any work)
         certificate: cftuv_tick::domain::CertificateOrder { verify: true, ..cftuv_tick::domain::CertificateOrder::DEFAULT },
+        full_checks: false,
     }
 }
 
@@ -254,14 +255,15 @@ fn a_panic_is_the_named_decline_of_its_entry_and_the_others_run_on() {
 fn a_panic_under_the_handle_lock_is_a_named_decline_and_never_a_hang() {
     let answered = wire(2, 6, 15);
     let (poisoned, healthy) = (TickDomain::open_detached(&answered), TickDomain::open_detached(&answered));
-    poisoned.poison_for_test();
+    let reason = poisoned.domain.coverage("0.25", |_, _| panic!("while holding drag")).unwrap_err();
+    assert_eq!(reason, "INTERNAL:TICK_DOMAIN_PANIC: while holding drag");
     for threads in [1, 4] {
         let ticked = answers(tick_all(&[Slot::Handle(&poisoned), Slot::Handle(&healthy)], "0.25", &policy(""), threads, None).unwrap());
-        assert_eq!((ticked[0].0.is_none(), ticked[0].1.as_str(), ticked[0].2.as_str()), (true, POISONED, POISONED));
+        assert_eq!((ticked[0].0.is_none(), &ticked[0].1, &ticked[0].2), (true, &reason, &reason));
         assert!(ticked[1].0.is_some());
     }
-    assert_eq!(poisoned.stats_detached(), Err(POISONED.to_owned()));
-    assert_eq!(poisoned.coverage_detached("0.25").unwrap_err(), POISONED);
+    assert_eq!(poisoned.stats_detached(), Ok((0, 1, 0)));
+    assert_eq!(poisoned.coverage_detached("0.25").unwrap_err(), reason);
     assert_eq!(healthy.stats_detached(), Ok((2, 1, 2)));
 }
 
@@ -274,8 +276,12 @@ fn a_cancelled_entry_answers_run_cancelled_and_touches_nothing_of_its_handle() {
     let mut entries = slots(&handles);
     entries.extend(wires.iter().map(|bytes| Slot::Wire(bytes)));
     for threads in [1, 4] {
-        for answer in tick_all(&entries, "0.25", &policy(""), threads, Some(&cancel)).unwrap() {
-            assert_eq!((answer.opened.is_none(), answer.bytes, answer.reason.as_str(), answer.kept.as_str()), (true, None, "RUN:CANCELLED", ""));
+        for full_checks in [false, true] {
+            let policy = TickPolicy { full_checks, ..policy("") };
+            for answer in tick_all(&entries, "0.25", &policy, threads, Some(&cancel)).unwrap() {
+                assert!(answer.records.is_none());
+                assert_eq!((answer.opened.is_none(), answer.bytes, answer.reason.as_str(), answer.kept.as_str()), (true, None, "RUN:CANCELLED", ""));
+            }
         }
     }
     assert_eq!(super::CANCELLED, "CANCELLED");
@@ -348,6 +354,37 @@ fn the_thread_count_is_checked() {
     assert!(checked_threads(MAX_TICK_THREADS + 1).is_err());
     assert_eq!(checked_threads(1), Ok(1));
     assert!(run_grouped(0, &[1u8], |entry| *entry, || false, |entry| *entry).is_err());
+}
+
+#[test]
+fn resident_aliases_share_drag_but_the_full_audit_ignores_its_sticky_transition() {
+    use std::sync::Arc;
+    use cftuv_tick::EngineSession;
+
+    let bytes = wire(2, 1, 1 << 23);
+    let session = Arc::new(EngineSession::new("rev-1".into(), 17, 4096));
+    let first = TickDomain { domain: session.open("main", &bytes).unwrap() };
+    let other = TickDomain { domain: session.open("main", &bytes).unwrap() };
+    assert_eq!(first.domain.group_id(), other.domain.group_id());
+    let aliases = [Slot::Handle(&first), Slot::Handle(&other)];
+    let drag = policy("");
+    let audit = TickPolicy { full_checks: true, ..policy("3/4") };
+    let expected = answers(tick_all(&[Slot::Wire(&bytes)], "0.5", &audit, 1, None).unwrap()).remove(0);
+    assert!(expected.0.is_some(), "fresh full audit should give a named offset refusal");
+    let declined = answers(tick_all(&aliases, "0.25", &drag, 12, None).unwrap());
+    assert_eq!(declined[0], declined[1]);
+    assert!(declined[0].2.contains("NOT_PORTED:CERTIFICATE"));
+    let stats = first.stats_detached().unwrap();
+    assert_eq!(stats, (1, 1, 0));
+    for threads in [1, 12] {
+        let actual = answers(tick_all(&aliases, "0.5", &audit, threads, None).unwrap());
+        assert_eq!(actual, vec![expected.clone(), expected.clone()]);
+        assert_eq!(other.stats_detached().unwrap(), stats);
+    }
+    assert_eq!(session.stats()["decode_calls"], 1);
+    session.release();
+    let late = answers(tick_all(&aliases, "0.5", &audit, 12, None).unwrap());
+    assert!(late.iter().all(|(data, reason, kept)| data.is_none() && reason == "RUN:ENGINE_SESSION_RELEASED" && kept.is_empty()));
 }
 
 #[test]

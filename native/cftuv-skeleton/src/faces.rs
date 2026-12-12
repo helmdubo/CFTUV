@@ -1,5 +1,8 @@
 //! Assemble the owner faces directly on the exact nodes of the completed wavefront.
 mod crowded;
+mod refusal;
+pub use refusal::FaceError;
+use refusal::{FaceResult, Report};
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -83,8 +86,12 @@ fn fronts(polygon: &Polygon) -> SkelResult<Vec<Front>> {
     Ok(result)
 }
 
-fn neighbours(polygon: &Polygon) -> SkelResult<HashMap<EdgeKey, (EdgeKey, EdgeKey)>> {
+fn neighbours(
+    polygon: &Polygon,
+    report: Report,
+) -> FaceResult<HashMap<EdgeKey, (EdgeKey, EdgeKey)>> {
     let mut neighbours = HashMap::new();
+    let mut repeated = BTreeSet::new();
     for lp in &polygon.loops {
         let mut ring = vec![];
         for (i, &p) in lp.points.iter().enumerate() {
@@ -99,9 +106,14 @@ fn neighbours(polygon: &Polygon) -> SkelResult<HashMap<EdgeKey, (EdgeKey, EdgeKe
                 ring[(i + 1) % ring.len()].clone(),
             );
             if neighbours.insert(key.clone(), pair).is_some() {
-                return Err(decline("TWO_EDGES_SHARE_ONE_SPAN"));
+                repeated.insert(key.clone());
             }
         }
+    }
+    if !repeated.is_empty() {
+        return Err(report.named("TWO_EDGES_SHARE_ONE_SPAN", || {
+            refusal::duplicate_keys(&repeated)
+        }));
     }
     Ok(neighbours)
 }
@@ -172,29 +184,60 @@ impl<'a> ChainGraph<'a> {
         }
     }
 
-    fn simple_path(&self) -> SkelResult<Vec<usize>> {
-        let [head] = self.heads.as_slice() else {
-            return Err(decline("FACE_CHAIN_ENDPOINTS"));
-        };
-        if self.tails.len() != 1 {
-            return Err(decline("FACE_CHAIN_ENDPOINTS"));
+    fn simple_path(&self, front: &Front, report: Report) -> FaceResult<Vec<usize>> {
+        let (a, b) = (front.start, front.end);
+        if self.places.is_empty() {
+            return Err(report.named("FACE_HAS_NO_SKELETON_NODE", || {
+                format!("ребро {a:?} -> {b:?} без узлов")
+            }));
         }
-        let mut path = vec![*head];
+        let outcome = "FACE_CHAIN_DOES_NOT_CLOSE";
+        if self.heads.len() != 1 || self.tails.len() != 1 {
+            return Err(report.refuse("FACE_CHAIN_ENDPOINTS", outcome, || {
+                format!(
+                    "ребро {a:?} -> {b:?}: концов цепочки {} и {}, нужно по 1",
+                    self.heads.len(),
+                    self.tails.len()
+                )
+            }));
+        }
+        let head = self.heads[0];
+        let mut path = vec![head];
         let mut visited = vec![false; self.places.len()];
-        visited[*head] = true;
-        let mut at = *head;
+        visited[head] = true;
+        let mut at = head;
         loop {
             let mut choices = self.links[at].iter().copied().filter(|&i| !visited[i]);
             let Some(next) = choices.next() else { break };
             if choices.next().is_some() {
-                return Err(decline("FACE_CHAIN_BRANCH"));
+                return Err(report.refuse("FACE_CHAIN_BRANCH", outcome, || {
+                    format!(
+                        "ребро {a:?} -> {b:?}: развилка после {} точек из {}",
+                        path.len(),
+                        self.places.len()
+                    )
+                }));
             }
             visited[next] = true;
             path.push(next);
             at = next;
         }
-        if path.len() != self.places.len() || !self.tails.contains(&at) {
-            return Err(decline("FACE_CHAIN_DOES_NOT_CLOSE"));
+        if path.len() != self.places.len() {
+            return Err(report.named(outcome, || {
+                format!(
+                    "ребро {a:?} -> {b:?}: цепочка {} точек из {}",
+                    path.len(),
+                    self.places.len()
+                )
+            }));
+        }
+        if !self.tails.contains(&at) {
+            return Err(report.named(outcome, || {
+                format!(
+                    "ребро {a:?} -> {b:?}: цепочка из {} точек кончилась не у предшествующего ребра",
+                    path.len()
+                )
+            }));
         }
         Ok(path)
     }
@@ -227,9 +270,9 @@ fn orientation(ctx: &mut ExactCtx<'_>, a: &Point, b: &Point, c: &Point) -> SkelR
     })
 }
 
-fn contour_crosses(ctx: &mut ExactCtx<'_>, p: &[Point]) -> SkelResult<bool> {
+fn contour_crossings(ctx: &mut ExactCtx<'_>, p: &[Point]) -> SkelResult<Vec<(usize, usize)>> {
     let n = p.len();
-    let mut crossing = false;
+    let mut crossing = vec![];
     for i in 0..n {
         let a = &p[i];
         let b = &p[(i + 1) % n];
@@ -242,7 +285,7 @@ fn contour_crosses(ctx: &mut ExactCtx<'_>, p: &[Point]) -> SkelResult<bool> {
             if orientation(ctx, c, d, a)? * orientation(ctx, c, d, b)? < 0
                 && orientation(ctx, a, b, c)? * orientation(ctx, a, b, d)? < 0
             {
-                crossing = true;
+                crossing.push((i, j));
             }
         }
     }
@@ -254,14 +297,43 @@ pub fn build_faces(
     polygon: &Polygon,
     skeleton: &Skeleton,
 ) -> SkelResult<Faces> {
+    assemble(ctx, polygon, skeleton, Report::Decline).map_err(|error| match error {
+        FaceError::Stage(why) => why,
+        FaceError::Refused { outcome, .. } => decline(outcome),
+    })
+}
+
+/// Domain preparation retains the witnesses of an unsuccessful proof for the final refusal.
+pub fn partition_faces(
+    ctx: &mut ExactCtx<'_>,
+    polygon: &Polygon,
+    skeleton: &Skeleton,
+) -> Result<Faces, FaceError> {
+    assemble(ctx, polygon, skeleton, Report::Detail)
+}
+
+fn assemble(
+    ctx: &mut ExactCtx<'_>,
+    polygon: &Polygon,
+    skeleton: &Skeleton,
+    report: Report,
+) -> FaceResult<Faces> {
     if skeleton.outcome != SkeletonOutcome::Exact {
-        return Err(decline("SKELETON_IS_NOT_EXACT"));
+        return Err(report.named("SKELETON_IS_NOT_EXACT", || {
+            skeleton.outcome.value().to_string()
+        }));
     }
-    let neighbours = neighbours(polygon)?;
+    let neighbours = neighbours(polygon, report)?;
     let mut nodes: HashMap<&EdgeKey, Vec<&SkeletonNode>> = HashMap::new();
     for n in &skeleton.nodes {
         if n.kind == EventKind::Multiway {
-            validate_multiway_node(n)?;
+            validate_multiway_node(n).map_err(|e| match e {
+                SkelError::Value(detail) if report == Report::Detail => FaceError::Refused {
+                    outcome: "MULTIWAY_NODE_INCIDENCE_UNAVAILABLE",
+                    detail,
+                },
+                other => other.into(),
+            })?;
             for incidence in &n.incidences {
                 for k in incidence {
                     nodes.entry(k).or_default().push(n);
@@ -286,9 +358,10 @@ pub fn build_faces(
         .collect();
     let mut graphs = Vec::with_capacity(moving_fronts.len());
     for front in &moving_fronts {
-        let owned = nodes
-            .get(&front.key)
-            .ok_or_else(|| decline("FACE_HAS_NO_SKELETON_NODE"))?;
+        let owned = nodes.get(&front.key).map_or(&[][..], Vec::as_slice);
+        if owned.is_empty() && report == Report::Decline {
+            return Err(decline("FACE_HAS_NO_SKELETON_NODE").into());
+        }
         let (previous, following) = &neighbours[&front.key];
         graphs.push(ChainGraph::new(&front.key, owned, previous, following));
     }
@@ -300,11 +373,12 @@ pub fn build_faces(
             &moving_fronts,
             &graphs,
             &neighbours,
+            report,
         )?
     } else {
         let mut faces = Vec::with_capacity(graphs.len());
         for (front, graph) in moving_fronts.iter().zip(&graphs) {
-            faces.push(graph.face(&graph.simple_path()?, front, ctx));
+            faces.push(graph.face(&graph.simple_path(front, report)?, front, ctx));
         }
         (faces, [0; 4])
     };
@@ -312,24 +386,7 @@ pub fn build_faces(
     for face in &faces {
         doubled_area = doubled_area.add(&face.doubled_area);
     }
-    for face in &faces {
-        if contour_crosses(ctx, &face.points)? {
-            return Err(decline("FACE_CONTOUR_IS_NOT_SIMPLE"));
-        }
-    }
-    for face in &faces {
-        if exact::sign(ctx, &face.doubled_area, SIGN_FILTER_BITS)? <= 0 {
-            return Err(decline("FACE_IS_NOT_POSITIVE"));
-        }
-    }
-    if !doubled_area
-        .sub(&SqrtSum::rational(&Rat::from_int(
-            polygon_doubled_area.clone(),
-        )))
-        .is_zero()
-    {
-        return Err(decline("FACE_AREA_DOES_NOT_REPRODUCE_POLYGON"));
-    }
+    refusal::check_boundaries(ctx, &faces, &doubled_area, &polygon_doubled_area, report)?;
     Ok(Faces {
         faces,
         doubled_area,

@@ -153,6 +153,7 @@ fn policy() -> TickPolicy {
         decal_offset: String::new(),
         // the verification of a step hit is the order the tick declines by name before any work (NOT_PORTED_CERTIFICATE): the tests below lean on it
         certificate: CertificateOrder { verify: true, ..CertificateOrder::DEFAULT },
+        full_checks: false,
     }
 }
 
@@ -794,6 +795,11 @@ fn the_station_table_pays_its_recorded_price_as_a_priced_memo_hit() {
     assert!(reason.starts_with("AT_WIDTH:UNSUPPORTED:STATIONS_PRICE_UNPAID: RUST_DOMAIN_WORK_BUDGET_V1: the exact work budget of MATERIALIZE"), "{reason}");
     assert!(reason.contains("cannot pay the recorded price 2 of the chain station table"), "{reason}");
     assert!(unpaid.sticky());
+    // COMMIT's separate MATERIALIZE transaction can pay the same station table
+    // after a coverage that left a single article on the preparation's budget.
+    let full = TickPolicy { full_checks: true, ..policy() };
+    let full_decline = tick_domain(&short(after_coverage + 1), &mut DomainMemo::new(), "0.25", &full).unwrap_err();
+    assert_eq!(full_decline, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     let fits = tick_domain(&short(after_coverage + 2), &mut DomainMemo::new(), "0.25", &policy()).unwrap_err();
     assert_eq!(fits, Decline::Unsupported(NOT_PORTED_CERTIFICATE.into()));
     // a price with nested priced values is not ported yet: named
@@ -976,4 +982,25 @@ fn the_memo_mirrors_the_references_entry_limit_oldest_first() {
     memo.store_entry(MemoEntry::Stations);
     assert_eq!(memo.entries().last(), Some(&MemoEntry::Stations));
     assert_eq!(memo.entries().len(), MEMO_ENTRY_LIMIT);
+}
+
+#[test]
+fn a_resident_program_is_shared_without_replay_across_audit_and_drag() {
+    let mut value = domain();
+    value.program.geometry = None;
+    value.program.operand = TopologyOperand::Sources;
+    let reference = PreparedDomain::checked(value.clone()).unwrap();
+    let typed = PreparedDomain::resident(value.map_program(|bytes| bytes.replay().unwrap())).unwrap();
+    let mut drag = DomainMemo::new();
+    let mut commit = DomainMemo::new();
+    assert!(std::ptr::eq(drag.program(&typed).unwrap(), commit.program(&typed).unwrap()));
+    for memo in [&mut drag, &mut commit] {
+        for width in [rat(1, 2048), rat(1, 1024), rat(1, 2048)] {
+            let actual = memo.coverage_at(&typed, &width).unwrap();
+            let expected = DomainMemo::new().coverage_at(&reference, &width).unwrap();
+            assert_eq!(texts(&actual), texts(&expected));
+            assert_eq!(actual.budget.unwrap().articles(), expected.budget.unwrap().articles());
+        }
+        assert_eq!(memo.replays(), 0);
+    }
 }

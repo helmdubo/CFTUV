@@ -213,14 +213,14 @@ def _colour(rail_edges, chains, events) -> dict:
     return colour
 
 
-def _strip_frames(coords, rings, table, component, selected, events):
+def _strip_frames(coords, rings, table, component, selected, events, rail_keys=None):
     """Кадры колонок одной полосы: список `(грани кадра, {(грань, вершина): (U, S)})` по кускам перекладин (путь или кольцо)."""
 
     rails = []
     for face in sorted(component):
         for key in _edges(rings[face]):
             others = [item for item in table.get(key, ()) if item != face]
-            if len(others) == 1 and others[0] not in selected:
+            if len(others) == 1 and others[0] not in selected and (rail_keys is None or key in rail_keys):
                 rails.append((key, face))
     columns: dict = {}
     for key, face in rails:
@@ -575,7 +575,7 @@ def _planar(coords, faces, rings):
     return {vertex: (float((np.asarray(coords[vertex]) - centre) @ first), float((np.asarray(coords[vertex]) - centre) @ second)) for vertex in vertices}
 
 
-def copy_spec(view, split) -> BevelCopySpecV1:
+def copy_spec(view, split, *, source_edges=None) -> BevelCopySpecV1:
     """Копия выделенных граней вида `view` (`bevel_faces.BevelFacesViewV1`) по разбиению `split` (полосы и узлы): топология, нормали, UV в метрах."""
 
     events: dict = {}
@@ -608,13 +608,23 @@ def copy_spec(view, split) -> BevelCopySpecV1:
         else:
             normals.append((x / length, y / length, z / length))
     _count(events, BEVEL_COPY_NORMAL_DEGENERATE, degenerate)
-    boundary = frozenset(
-        local[vertex] for face, cycle in rings.items() if face not in selected for vertex in cycle if vertex in local
-    )
+    if source_edges is None:
+        boundary = frozenset(
+            local[vertex] for face, cycle in rings.items() if face not in selected for vertex in cycle if vertex in local
+        )
+    else:
+        # A passive junction is copied, but its free perimeter needs no wing or rail split.
+        boundary = frozenset(local[v] for edge, i in view.edge_ids.items() if i in source_edges for v in edge)
     frames = []
     strip = {int(face) for face in split.strip} & selected
-    for component in _components(strip, table, rings):
-        frames.extend(_strip_frames(coords, rings, table, component, selected, events))
+    groups = split.topology.chains if getattr(split, "topology", None) is not None else _components(strip, table, rings)
+    keys = {index: edge for edge, index in view.edge_ids.items()} if getattr(split, "topology", None) else None
+    for index, component in enumerate(groups):
+        rail_keys = None
+        if keys is not None:
+            _, left, right, _, _ = split.topology.rails[index]
+            rail_keys = {keys[i] for i in (*left, *right)}
+        frames.extend(_strip_frames(coords, rings, table, component, selected, events, rail_keys))
     lengths = _orient(frames, rings, coords, events)
     corner: dict = {}
     frame_of: dict = {}

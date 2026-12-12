@@ -48,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -126,9 +127,10 @@ def wings_to_json(record: WingsRecordV3) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+@lru_cache(maxsize=2)
 def wings_from_json(text: str) -> WingsRecordV3:
     data = json.loads(text)
-    if data.get("format") != WINGS_FORMAT or data.get("version") != WINGS_VERSION:
+    if not isinstance(data, dict) or data.get("format") != WINGS_FORMAT or data.get("version") != WINGS_VERSION:
         raise ValueError(f"not a {WINGS_FORMAT} v{WINGS_VERSION} record")
     return WingsRecordV3(int(data["copy"]))
 
@@ -739,7 +741,7 @@ def parts_summary(copy_faces: int, built, skipped) -> str:
     for _patch, _domain, outcome, _detail in skipped:
         refused[outcome] = refused.get(outcome, 0) + 1
     done = len(tuple(built))
-    text = f"both: copy {int(copy_faces)} faces, outward {done}/{done + sum(refused.values())}"
+    text = f"copy {int(copy_faces)} faces, outside {done}/{done + sum(refused.values())}"
     if refused:
         text += " refused (" + ", ".join(f"{name} {count}" for name, count in sorted(refused.items())) + ")"
     return text

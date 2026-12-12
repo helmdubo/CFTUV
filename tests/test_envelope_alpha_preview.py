@@ -97,6 +97,9 @@ class FakeTimers:
         self.registered.append(function)
         self.first_intervals.append(first_interval)
 
+    def unregister(self, function):
+        self.registered.remove(function)
+
     def is_registered(self, function) -> bool:
         return function in self.registered
 
@@ -177,6 +180,54 @@ class Harness:
 # --------------------------------------------------------------------------
 # 1-2. Заказ, пауза, слияние
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("already_armed", [False, True])
+def test_confirm_can_start_on_the_next_turn_without_losing_plain_request_semantics(already_armed):
+    h = Harness()
+    if already_armed:
+        h.scheduler.request(0.2)
+        assert h.timers.first_intervals == [h.scheduler._debounce]
+    request = h.scheduler.request(0.3, immediate=True)
+    assert not request.stream and not h.begun
+    assert len(h.timers.registered) == 1 and h.timers.first_intervals[-1] < h.scheduler._debounce
+    h.step()
+    assert h.begun == [request]
+    slider = h.scheduler.request(0.4)
+    assert h.jobs[0].cancelled and not slider.stream
+    h.jobs[0].finished = True
+    h.step()
+    assert h.begun == [request] and not h.applied
+    h.at(1).step()
+    assert h.begun == [request, slider] and not h.applied
+
+
+@pytest.mark.parametrize("commit_in_flight", [False, True])
+def test_finish_drag_retires_its_tick_and_keeps_an_external_commit(commit_in_flight):
+    from cftuv import envelope_width_mesh_preview as preview
+    from cftuv.envelope_production_result import REFRESH_COMMIT, REFRESH_LEAN
+
+    h = Harness()
+    commit = types.SimpleNamespace(grade=REFRESH_COMMIT)
+    lean = types.SimpleNamespace(grade=REFRESH_LEAN)
+    controller = types.SimpleNamespace(width_live=h.scheduler)
+    if commit_in_flight:
+        h.scheduler.request(0.3, commit)
+        h.at(0.2).step()
+        h.scheduler.request(0.4, lean, stream=True)
+    else:
+        h.scheduler.request(0.4, lean)
+        h.at(0.2).step()
+        h.scheduler.request(0.3, commit)
+    preview.finish_drag(controller, restore=False)
+    assert h.jobs[0].cancelled is (not commit_in_flight)
+    h.jobs[0].finished = True
+    h.at(1).step()
+    if not commit_in_flight:
+        assert h.begun[-1].payload is commit
+        h.jobs[-1].finished = True
+        h.step()
+    assert h.applied == [(0.3, ("scene", 0.3))] and not h.scheduler.busy
 
 
 def test_a_change_only_records_the_order_and_arms_the_timer_once():

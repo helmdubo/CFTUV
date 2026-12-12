@@ -4,24 +4,29 @@
 mod alphas;
 pub use alphas::{sympy_sqrt_class, unit_covector, AlphaSpec, Resolution};
 mod binding;
-mod chart;
+pub use binding::{Metric, StraightAssignment, StraightBinding, StraightChain};
 mod bridge;
-pub use bridge::RegionBridge;
+mod chart;
+pub use bridge::{ArrivalFan, ArrivalLaw, BridgeDiagnostics, RegionBridge};
 mod owned;
 pub use owned::{BoundGeometry, DomainPreparation, SourcePreparation, StripInstances};
 mod plan;
 mod supports;
 pub use supports::{
-    pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, DensityCorner, FanSupport, PreparedSupports, Ray,
-    ResidentFan, SupportText,
+    pi_rational_ray, principal_subturn_feasible, principal_turn_over_pi, DensityCorner, FanSupport,
+    PreparedSupports, Ray, ResidentFan, SupportText,
 };
 mod profile;
 mod topology;
 
-pub use plan::compile_json;
+pub use plan::{
+    compile_json, ActiveCorner, AngularSector, Corner, Domain, Junction, SourceFacts, Terminal, Use,
+};
+pub use profile::{Angle, Endpoint};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+pub use supports::{Declaration, Face as ChartFace, Facts as SupportFacts, TopologyRemainder};
 
 type Ids = BTreeSet<String>;
 type Index<T> = BTreeMap<String, T>;
@@ -53,38 +58,38 @@ struct Input {
 }
 
 #[derive(Deserialize)]
-struct Chain {
-    vertices: Vec<String>,
-    edges: Vec<String>,
-    closed: bool,
-    lineage: Ids,
+pub struct Chain {
+    pub vertices: Vec<String>,
+    pub edges: Vec<String>,
+    pub closed: bool,
+    pub lineage: Ids,
 }
 
 #[derive(Deserialize)]
-struct ChainUse {
-    chain: String,
-    domain: String,
-    loop_id: Option<String>,
-    reverse: bool,
+pub struct ChainUse {
+    pub chain: String,
+    pub domain: String,
+    pub loop_id: Option<String>,
+    pub reverse: bool,
 }
 
 #[derive(Copy, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "UPPERCASE")]
-enum LoopKind {
+pub enum LoopKind {
     Outer,
     Hole,
 }
 
 #[derive(Deserialize)]
-struct BoundaryLoop {
-    domain: String,
-    kind: LoopKind,
-    uses: Vec<String>,
+pub struct BoundaryLoop {
+    pub domain: String,
+    pub kind: LoopKind,
+    pub uses: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-enum TargetKind {
+pub enum TargetKind {
     Edges,
     Use,
     Loop,
@@ -92,32 +97,32 @@ enum TargetKind {
 }
 
 #[derive(Deserialize)]
-struct Constraint {
-    id: String,
-    domain: String,
-    barrier: bool,
-    kind: TargetKind,
-    ids: Vec<String>,
+pub struct Constraint {
+    pub id: String,
+    pub domain: String,
+    pub barrier: bool,
+    pub kind: TargetKind,
+    pub ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct Band {
-    support: Ids,
-    sides: Vec<BandSide>,
+pub struct Band {
+    pub support: Ids,
+    pub sides: Vec<BandSide>,
 }
 
 #[derive(Deserialize)]
-struct BandSide {
-    edge: String,
-    start: String,
-    end: String,
-    role: BandRole,
-    use_id: Option<String>,
+pub struct BandSide {
+    pub edge: String,
+    pub start: String,
+    pub end: String,
+    pub role: BandRole,
+    pub use_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum BandRole {
+pub enum BandRole {
     Rim,
     OriginalBoundary,
     ReachWall,
@@ -137,24 +142,24 @@ impl BandRole {
 }
 
 #[derive(Debug, Serialize)]
-struct Segment {
-    id: String,
-    support: String,
-    start: String,
-    end: String,
-    edge: String,
-    chains: Ids,
-    loops: Ids,
-    uses: Ids,
-    constraints: Ids,
-    lineage: Ids,
+pub struct Segment {
+    pub id: String,
+    pub support: String,
+    pub start: String,
+    pub end: String,
+    pub edge: String,
+    pub chains: Ids,
+    pub loops: Ids,
+    pub uses: Ids,
+    pub constraints: Ids,
+    pub lineage: Ids,
 }
 
 #[derive(Debug, Serialize)]
-struct OrientedLoop {
-    id: String,
-    segments: Vec<Segment>,
-    concave: Ids,
+pub struct OrientedLoop {
+    pub id: String,
+    pub segments: Vec<Segment>,
+    pub concave: Ids,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -166,9 +171,9 @@ struct Geometry {
 }
 
 #[derive(Clone, Debug, Serialize)]
-struct Failure {
-    outcome: &'static str,
-    detail: String,
+pub struct Failure {
+    pub outcome: &'static str,
+    pub detail: String,
 }
 
 fn invalid(detail: impl Into<String>) -> Failure {

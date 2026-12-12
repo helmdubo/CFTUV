@@ -45,6 +45,7 @@ fn lean() -> DomainTickBuffers {
             vertex_floor_widths: vec![f64::NEG_INFINITY, 0.02],
         }),
         view: Some(b"CFVB-synthetic".to_vec()),
+        commit_records: None,
     }
 }
 

@@ -39,7 +39,6 @@ from .envelope_production_result import (
 )
 from .envelope_request_policy import ENVELOPE_UV_POLICIES
 from .envelope_snap_retry import snap_scale_notes
-from .envelope_worker_store import prepared_of
 from .surface_ir import HOST_NEAR_PLANAR_LIFT_POLICY
 
 #: PRODUCTION_EMPTY_BATCH_REFUSED_V1: материализованный домен без граней либо вершин (ширина <= 0: огибающая пуста) - отказ по имени, а не нормаль плоскости (у развёртки её нет: PRODUCTION_DOMAIN_RAISED).
@@ -338,6 +337,7 @@ def solve_production_task(task):
     """
 
     from .envelope_domain_pool import DomainTaskResultV1
+    from .envelope_worker_store import prepared_of
 
     production = task.production
     payload = prepared_of(production, retain=not production.carried)

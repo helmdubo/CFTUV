@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Host tests also run individually in a clean checkout, before any test has loaded the kernel.
+if str(ROOT / "kernel" / "src") not in sys.path:
+    sys.path.insert(1, str(ROOT / "kernel" / "src"))
+
 # SNAPSHOT_BYTE_CHECK_SAMPLED_V1: на кнопке продукта круг кодека над снапшотом идёт на выборке, а тесты (как CI и полевые ворота) проверяют каждый домен
 # целиком. Значение, заданное снаружи (`sample` для проверки выборки), уважается.
 os.environ.setdefault("CFTUV_SNAPSHOT_BYTE_CHECK", "all")

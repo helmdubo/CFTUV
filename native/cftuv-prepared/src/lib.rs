@@ -58,9 +58,9 @@ use cftuv_core::sqrt_sum::SqrtSum;
 
 /// The whole prepared domain.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PreparedDomainV1 {
+pub struct PreparedDomainV1<P = CoverageProgram> {
     pub identity: Identity,
-    pub program: CoverageProgram,
+    pub program: P,
     pub regions: Vec<Region>,
     pub frame: Frame,
     pub plan: PlanFacts,
@@ -68,6 +68,21 @@ pub struct PreparedDomainV1 {
     pub recovery: Option<Recovery>,
     /// The MATERIALIZE section (`None` on an older wire).
     pub materialize: Option<MaterializeFacts>,
+}
+
+impl<P> PreparedDomainV1<P> {
+    /// Move the domain without copying its geometry. Only the byte-backed variant is serializable.
+    pub fn map_program<R>(self, convert: impl FnOnce(P) -> R) -> PreparedDomainV1<R> {
+        let Self { identity, program, regions, frame, plan, snapshot, recovery, materialize } = self;
+        PreparedDomainV1 { identity, program: convert(program), regions, frame, plan, snapshot, recovery, materialize }
+    }
+}
+
+impl MaterializeFacts {
+    /// Apply the same structural checks to a typed preparation as the wire reader does.
+    pub fn validate(&self) -> Result<(), String> {
+        materialize::check(self)
+    }
 }
 
 /// PREPARED_WIRE_REFUSAL_V1: a preparation PREPARE refused, as the domain's answer reads it (`admit_domain(prepared, None, None)`).

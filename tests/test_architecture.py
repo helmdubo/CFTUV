@@ -364,6 +364,8 @@ _WIDTH_COMPUTE_NAMES = frozenset(
         # Хвост потока (`finish_live_run`): массивы меша, образец, модель, сверка и журнал доверия строятся ТАМ, а не на главном потоке;
         # все они значения (неизменяемые образцы, модели, журналы и числа), захваченные `_begin` на главном потоке.
         "finish_live_run",
+        # Журнал неопубликованного COMMIT содержит операции кэшей без объектов Blender.
+        "journal",
         # GC_PAUSED_DURING_WIDTH_TICK_V1: декоратор паузы циклического сборщика на самом `compute` (питоновский, данных Blender не читает; состояние сборщика - процесса).
         "gc_paused_function",
         "trust",
@@ -414,6 +416,13 @@ def test_the_width_live_worker_thread_function_touches_no_blender_data():
     used = {node.id for node in ast.walk(compute) if isinstance(node, ast.Name)}
     used -= {arg.arg for arg in compute.args.args}
     foreign = used - _WIDTH_COMPUTE_NAMES
+    journal = _parse(HOST_PACKAGE / "envelope_publication.py")
+    assert not any(
+        isinstance(item, ast.Name) and item.id == "bpy"
+        or isinstance(item, ast.alias) and item.name == "bpy"
+        or isinstance(item, ast.ImportFrom) and item.module == "bpy"
+        for item in ast.walk(journal)
+    )
     for name in ("density_backend", "uv_policy_id"):
         captured = [node for node in begin.body if isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
@@ -505,6 +514,12 @@ def test_only_the_preview_mesh_glue_writes_the_preview_geometry_and_only_under_t
     glue = "envelope_width_mesh_preview.py"
     assert _callers_of("write_preview_geometry") == {glue: {"preview_mesh_now", "restore_base_mesh", "_lay_down"}}
     assert _callers_of("rebuild_mesh_from_image") == {glue: {"_lay_down"}}
+    assert _callers_of("restore_geometry") == {glue: {"_recover_write"}}
+    assert _callers_of("_recover_write") == {glue: {"preview_mesh_now", "lean_exact_now", "_restore_origin"}}
+    rollback = _functions_of(glue)["_recover_write"]
+    attrs = {node.attr for node in ast.walk(rollback) if isinstance(node, ast.Attribute)}
+    assert {"width_mesh_owner", "sample", "as_pointer", "session_uid", "mesh_uid", "object_uid"} <= attrs
+    assert {"drop_model", "capture_ownership"} <= _called_names(rollback)
     # LIVE_DRAG_ONE_WRITE_V1: `lay_exact_now` - числа образца на экране, когда кадр к курсору не лёг (под той же проверкой владения).
     assert _callers_of("_lay_down") == {glue: {"lean_exact_now", "_restore_origin", "lay_exact_now"}}
     path = HOST_PACKAGE / glue
@@ -2158,7 +2173,7 @@ def test_the_tick_crate_links_no_python_and_names_every_decline_scope():
 
 def test_the_frame_batch_is_the_single_tick_on_its_own_pool():
     """TICK_BATCH_THREADS_V1: the batch of a frame (`tick_batch.rs`) is the single tick N times, so the two forms keep ONE set of stickiness rules: the
-    pyo3 `tick` / `coverage_v1` and the batch all run the same detached bodies (`tick_detached`, `coverage_detached`). The batch runs on its own pool
+    pyo3 `tick` / `coverage_v1` and the batch all run the same detached bodies (`tick_with_records`, `coverage_detached`). The batch runs on its own pool
     (`ThreadPoolBuilder`, `install`), never on rayon's global one (a library that ran there would share the threads of the frame), and the lean frame of
     the host reaches it through `tick_frame` in `_dispatch`, before the pool ships anything."""
 
@@ -2169,7 +2184,9 @@ def test_the_frame_batch_is_the_single_tick_on_its_own_pool():
     batch = re.sub(r"//[^\n]*", "", (source / "tick_batch.rs").read_text(encoding="utf-8"))
     assert re.search(r"py\.detach\(\|\| self\.tick_detached\(alpha_text, &policy\)\)", single), "the single tick runs the shared body"
     assert re.search(r"py\.detach\(\|\| self\.coverage_detached\(alpha_text\)\)", single), "the single seam runs the shared body"
-    assert "handle.tick_detached(" in batch and "handle.coverage_detached(" in batch and "tick_domain(" not in batch
+    single_tick = single[single.index("fn tick_detached("):single.index("fn tick_with_records(")]
+    assert "self.tick_with_records(alpha_text, policy)" in single_tick
+    assert "handle.tick_with_records(alpha_text, policy)" in batch and "handle.coverage_detached(" in batch and "tick_domain(" not in batch
     assert "ThreadPoolBuilder::new()" in batch and "pool.install(" in batch
     assert not re.search(r"rayon::(spawn|scope|join)\b|ThreadPoolBuilder::new\(\)[^;]*\.build_global\(", batch), "the batch never uses rayon's global pool"
     export = (HOST_PACKAGE / "envelope_production_export.py").read_text(encoding="utf-8")
@@ -2557,6 +2574,55 @@ def test_the_closures_the_drag_tick_mirrors_stay_at_their_pin():
     assert not set(tick_pin.KERNEL_CLOSURE) & tick_pin.linked_files(), "a file a linked operation pins whole is held by its own pin, not twice"
 
 
+def test_exact_tick_walk_reads_only_the_host_files_covered_by_the_shortcut(monkeypatch):
+    pin, tick = _tick_pin_package()
+    root = tick._host_tree("cftuv").root
+    reads = set()
+    original = pin.read_source
+
+    def observe(directory, name):
+        if directory == root:
+            reads.add(name)
+        return original(directory, name)
+
+    monkeypatch.setattr(pin, "read_source", observe)
+    host, kernel = tick.closure_digests("cftuv", kernel=False)
+    assert kernel is None and host == tick.HOST_CLOSURE
+    assert reads == set(host), "a probe outside the source digest (even a miss) invalidates the shortcut"
+    assert tick._host_source_digest("cftuv") == tick.HOST_SOURCE_SHA256, "review the exact closure before renewing HOST_SOURCE_SHA256"
+
+
+def test_tick_host_source_shortcut_checks_edits_and_does_not_replace_exact_mode(monkeypatch):
+    pin, tick = _tick_pin_package()
+    calls = []
+    exact = tick.closure_digests
+
+    def record(package, kernel):
+        calls.append(kernel)
+        return exact(package, kernel)
+
+    monkeypatch.setattr(tick, "closure_digests", record)
+    monkeypatch.setattr(pin, "certified", lambda: True)
+    assert tick._closure_verdict("cftuv") == () and not calls
+    original = pin.read_source
+    name = "envelope_view_bytes.py"
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {name: "\n# metadata only\n"}))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == () and calls == [False]
+    monkeypatch.setattr(pin, "read_source", _appended(pin, {name: "\ndef _float_rows(rows):\n    return rows\n"}))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == ((tick.HOST_OPERATION, f"stale({name})"),)
+    assert calls == [False, False]
+    monkeypatch.setattr(pin, "read_source", lambda root, path: None if path == name else original(root, path))
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") and calls[-1] is False
+    monkeypatch.setattr(pin, "read_source", original)
+    monkeypatch.setattr(pin, "certified", lambda: False)
+    pin.refresh()
+    assert tick._closure_verdict("cftuv") == () and calls[-1] is True
+    pin.refresh()
+
+
 def _below_the_floor(pin, tick_pin) -> None:
     """Below the floor of the ports (`pin.MINIMUM_PYTHON`; the host suite also runs on 3.10) the tick's pin names the floor (`unsupported_python`), and
     the checks of its verdicts belong to a supported interpreter: the live shapes the linked tables pin differ by interpreter (3.10 repeats an inherited
@@ -2702,7 +2768,8 @@ def test_every_operation_the_tick_links_declines_the_tick_by_name(monkeypatch):
         ("cost.resolve_alphas", row(cost, "RESOLVE_ALPHAS_FUNCTIONS")),
         ("chain_station", file(next(iter(stations.APPROVED_PINS)))),
     ]
-    cases += [(operation, file(pin.OPERATION_FILES[operation][0])) for operation in ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density")]
+    operations = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density", "angular", "frame", "snap_embedding", "snapshot_check")
+    cases += [(operation, file(pin.OPERATION_FILES[operation][0])) for operation in operations]
     assert {operation for operation, _move in cases} == set(tick_pin.LINKED_OPERATIONS)
     for operation, move in cases:
         with monkeypatch.context() as patch:
@@ -3481,3 +3548,57 @@ def test_the_import_time_sympy_rule_sees_what_it_names():
     )
     assert _import_time_sympy(ast.parse(spoiled)) == [1, 2, 3, 5, 9, 10, 11]
     assert _import_time_sympy(ast.parse(honest)) == []
+
+def test_resident_frames_are_computed_without_python_domain_transport():
+    """A Blender frame is a request and immutable buffers. The engine runs without a Python host."""
+    engine = REPO_ROOT / "native" / "cftuv-session"
+    manifest = (engine / "Cargo.toml").read_text(encoding="utf-8")
+    assert "pyo3" not in manifest and "cftuv-python" not in manifest
+    for path in (engine / "src").rglob("*.rs"):
+        source = re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8"))
+        assert not re.search(r"\b(pyo3|serde_json|pickle|PyObject)\b|\bPython\s*(::|<)", source), path
+
+    adapter = REPO_ROOT / "cftuv" / "envelope_width_playback.py"
+    tree = ast.parse(adapter.read_text(encoding="utf-8"))
+    forbidden = {"pickle", "json", "DomainSampleV1", "ProductionDomainResultV1", "tick_domain", "build_model", "compose_sample"}
+    names = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
+    names.update(item.attr for item in ast.walk(tree) if isinstance(item, ast.Attribute))
+    assert not names.intersection(forbidden)
+    for item in ast.walk(tree):
+        if isinstance(item, ast.FunctionDef) and item.name in {"advance", "motion_buffers", "_result", "take"}:
+            assert not any(isinstance(child, (ast.For, ast.comprehension)) for child in ast.walk(item)), item.name
+
+
+def test_cover_retry_is_an_analysis_decision_and_not_an_exception_parser():
+    for module in ("envelope_resident.py", "envelope_resident_faces.py", "envelope_production_operator.py"):
+        source = (HOST_PACKAGE / module).read_text(encoding="utf-8")
+        assert "InvalidLoopClassification" not in source and "classification_faces" not in source, module
+    source = (REPO_ROOT / "native/cftuv-python/src/source_mesh.rs").read_text(encoding="utf-8")
+    assert "InvalidSource::InvalidLoopClassification(patch)" in source and "cover_cuts.take()" in source
+
+
+def test_hotspot_connectivity_is_native_and_the_bare_host_corner_oracle_is_frozen():
+    import hashlib
+
+    def functions(module):
+        text = (HOST_PACKAGE / module).read_text(encoding="utf-8")
+        return text, {f.name: f for f in ast.parse(text).body if isinstance(f, ast.FunctionDef)}
+
+    text, mapping = functions("hotspot_mapping.py")
+    oracle = "\n".join(ast.get_source_segment(text, mapping[name]) for name in ("_shared_pairs", "_reference_corner_plan"))
+    assert hashlib.sha256(oracle.encode()).hexdigest() == "2543669fe46306a296fc2fa20cff73dbfac0cd4288bdb1784576fb754db35647"
+    _, islands = functions("hotspot_islands.py")
+    _, blender = functions("hotspot_blender.py")
+    for function, entry in ((islands["strip_border_groups"], "strip_groups_v1"),
+                            (mapping["corner_plan"], "corner_plan_v1"),
+                            (blender["mesh_arrays"], "strip_border_groups")):
+        tree = list(ast.walk(function))
+        names = {item.id for item in tree if isinstance(item, ast.Name)}
+        names.update(item.attr for item in tree if isinstance(item, ast.Attribute))
+        names.update(item.value for item in tree if isinstance(item, ast.Constant) and isinstance(item.value, str))
+        assert entry in names, function.name
+        assert not names.intersection({"lexsort", "argsort", "minimum", "bincount", "neighbours", "_shared_pairs", "unique"})
+        assert not any(isinstance(item, ast.While) for item in tree)
+    for node in ast.walk(mapping["corner_plan"]):
+        if isinstance(node, ast.Try):
+            assert "_reference_corner_plan" not in ast.unparse(node)

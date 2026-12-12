@@ -12,7 +12,8 @@ tick is the AND of everything its answer depends on (`verdict`, `status`):
   names the add-on's lean path reads). A file another linked operation pins whole is walked through but not digested here (its own pin holds it). The
   digests are a function of the text alone (the same on every interpreter and platform) and name files by their path in the tree, so the add-on's installed
   package name does not move them (TICK_PIN_PACKAGE_FREE_V1). Under the whole-reference verdict (`pin.certified`: the installed kernel IS the tree the build
-  embeds and certified) the kernel closure is not walked; the host closure is always walked (the host is outside the certified tree).
+  embeds and certified) the kernel closure is not walked. The host is verified separately against complete source files, falling back
+  to the host closure on any difference.
 * TICK_PIN_LINKED_V1 - the verdicts of every operation whose Rust the tick crate links (`LINKED_OPERATIONS`, from `native/cftuv-tick/Cargo.toml`): where
   such a verdict is not `available` the cold press runs that stage's Python while the tick would run its Rust; for the Rust-product operations the drift
   of their reference counts too (the tick mirrors more of their files than the stage's Rust does).
@@ -135,7 +136,6 @@ KERNEL_CLOSURE: dict = {
     "_annulus_cut.py": "adebb3e51276568cfd9c461f752fa212143736ac67cadaa070a1f1b0d77b223a",
     "_authoring_intent.py": "5e754ae875379f91fc1761b43eeb07bda7f3cea8a9e9a60833008dbe2dd225f0",
     "_corner_treatment.py": "845ac184f2d256d612252448ba78740031673d7d539182dad1361764e1d8510f",
-    "_embedding.py": "632ba4ab5dbaf73186c49f87713d37c3e1e9f97498a8dfe95ad46811c0843cab",
     "_lazy_sympy.py": "9c3db5e3cdd2de820f50e35df8d4a3f9bc29c47a74fd40b9f8a60a08c7022d58",
     "_stretch.py": "081f68290721b7989e4bf31c7c344fbb661a24ee02c2df7acb187b5269a33779",
     "_width_distortion.py": "f26ee66606e10ace04509f962030411637c38f01407b2dcc51f452edd0344a05",
@@ -149,7 +149,7 @@ KERNEL_CLOSURE: dict = {
     "contracts/plan.py": "ae1d593e3d43939289051091bb82f3e260c82ae77e8e80ae062c3c70843e54c4",
     "contracts/surface.py": "94003f789c2809b5c1f74752e8fb1a58205adcf2c2586b55e7c8e001d1ac7367",
     "domain_preparation.py": "1b5f5c97653e45d13b903f311656293ee3059f473be161224237154255a0d2ef",
-    "ids.py": "d5514daeeea6e2cc01c66711d05def322a8967aa78ddf5c6238b6bbd60f4c2f8",
+    "ids.py": "1d700d06c582f355f2b40359e97846297f8284c87031a646a39c26a98ba907a7",
     "materialize/admit.py": "7633f2171b091a3d5f3ce95d65045ac86785ed577d05e151987b7924af191cfd",
     "materialize/audit.py": "853b7a82dabca689ea3b0e34b3a982852a9187f2a4845bdcec94d9301c350ff9",
     "materialize/batch_readers.py": "e4f6a5c843a0fea1452fe5d03abd1cbafb17aa77ec1d9d5dadf95fd3d2d45c0a",
@@ -189,13 +189,14 @@ KERNEL_CLOSURE: dict = {
 #: `{file: digest}` of the host closure, by file (TICK_PIN_CLOSURE_V1).
 HOST_CLOSURE: dict = {
     "envelope_batch_pack.py": "fbbdf01d382db87748d78430fac84f1c54f5a2d83e2606722f0a19113d5d95be",
+    "envelope_commit_result.py": "9f7e6c607300a06405afd7215062a642bfc17acc4b3fce2354594dbffddf796b",
     "envelope_content_store.py": "a2e30591f7b407d0b8dd2573d4c4400f6a1c9016b9954e7d5a48a5dd0a0ba45b",
     "envelope_frame_tally.py": "012530384991fab9fe7ab02bc55751e96470f220e0703f1a73e12712e5d33058",
     "envelope_host_labels.py": "c9a482d59726ed86d7351bf37fc41a4973d7a17df14adf6c0a5eff4c4d374213",
     "envelope_kernel_backend.py": "f21ad7dfb9192328bf6d68bab19fe5fde82d96b1aa3195cbc4b521270d082b62",
     "envelope_mesh_assembly.py": "28e5724733593e0d7a5bc50b20542beb2e81e5e4d70602674508859c0ba908d4",
     "envelope_production_export.py": "9d3793abe8066b3b1abc3428a3850bb494cbedb61f863973c57688a53e4a3ff2",
-    "envelope_production_result.py": "67f75cb076d61a88b1dd1e70728a896ef27e13b07e45a61da0860358cccf2977",
+    "envelope_production_result.py": "1c615e97ce8a54e2bada0b6cb53d40af8d99ebd8033366fd08854b7f8f9a1ffb",
     "envelope_production_task.py": "5c41cc1fb787c7cda11daf1773428654e024c7be10ed2c7e5d2123fd7cc88edd",
     "envelope_production_view.py": "25fb7f3cac776bb15386676aa9bca6af391300e1532981165d8ef8803cd68699",
     "envelope_production_weld.py": "7fd99f0af0ca4a6150edffc5844e2709ca31cd6c996bc6bb67119a7925cbc7a4",
@@ -214,16 +215,21 @@ HOST_CLOSURE: dict = {
 #: `tests/test_architecture.py` holds this table equal to the crate's dependencies.
 LINKED_CRATES = {
     "cftuv-alpha": ("effective_alpha",),
+    "cftuv-analysis": "Blender input before preparation only. A domain tick consumes no mesh analyzer functions or host graph.",
+    "cftuv-angular": ("angular",),
     "cftuv-canon": ("coverage", "clip"),
     "cftuv-clip": ("clip", "materialize_hot"),
     "cftuv-core": ("coverage", "cost.template_record", "materialize_hot.event_table"),
     "cftuv-density": ("density",),
     "cftuv-domain-topology": ("cost.resolve_alphas", "effective_alpha", "skeleton", "density"),
+    "cftuv-embedding": ("snap_embedding",),
+    "cftuv-frame": ("frame",),
     "cftuv-mesh": ("materialize_w1", "materialize_w1.covered_regions"),
     "cftuv-prepared": "the prepared wire: written by the host's writer in the same process (its schema is the tick's input check), no reference of its own",
     "cftuv-radical": ("density",),
     "cftuv-silhouette": ("materialize_hot", "materialize_hot.shaped_tail", "materialize_hot.batch_handle"),
     "cftuv-skeleton": ("skeleton",),
+    "cftuv-snapshot": ("snapshot_check",),
     "cftuv-station": ("chain_station",),
     "cftuv-unfold": ("materialize_hot",),
 }
@@ -232,11 +238,11 @@ LINKED_CRATES = {
 LINKED_OPERATIONS = (
     "materialize_hot", "materialize_hot.shaped_tail", "materialize_hot.event_table", "materialize_hot.batch_handle", "materialize_w1",
     "materialize_w1.covered_regions", "clip", "coverage", "effective_alpha", "skeleton", "density", "cost.template_record", "cost.resolve_alphas",
-    "chain_station",
+    "chain_station", "angular", "frame", "snap_embedding", "snapshot_check",
 )
 
 #: The Rust-product operations among them (`pin.RUST_PRODUCT_OPERATIONS`): available with drift is not available for the tick.
-_PRODUCT_LINKED = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density")
+_PRODUCT_LINKED = ("materialize_w1", "clip", "coverage", "effective_alpha", "skeleton", "density", "snap_embedding", "snapshot_check")
 
 
 # ---- TICK_PIN_CLOSURE_V1: the closure, read from the text -------------------------------------------------------------------------------------------
@@ -623,6 +629,22 @@ def linked_verdict() -> tuple:
 # ---- the verdict -------------------------------------------------------------------------------------------------------------------------------
 
 
+# The exact walk reads these host files and no other host paths (including misses).
+# The table of definitions stays authoritative for all other source versions.
+HOST_SOURCE_SHA256 = "fd9eab2790654c962885bf54bd42071d699a868d103bcbef6f8a103fcf77f8c3"
+
+
+def _host_source_digest(host_package: str) -> str:
+    root = _host_tree(host_package).root
+    digest = hashlib.sha256(repr((HOST_ROOTS, sorted(HOST_CLOSURE.items()))).encode())
+    for name in sorted(HOST_CLOSURE):
+        source = pin.read_source(root, name)
+        if source is None:
+            return ""
+        digest.update(hashlib.sha256(source).digest())
+    return digest.hexdigest()
+
+
 def _closure_verdict(host_package: str) -> tuple:
     """`(("tick_domain.host", status), ("tick_domain", status))` rows of the closures that moved; once per process and host package."""
 
@@ -632,7 +654,10 @@ def _closure_verdict(host_package: str) -> tuple:
         rows = []
         try:
             certified = pin.certified()
-            host, kernel = closure_digests(host_package, kernel=not certified)
+            if certified and host_package == "cftuv" and _host_source_digest(host_package) == HOST_SOURCE_SHA256:
+                host, kernel = HOST_CLOSURE, None
+            else:
+                host, kernel = closure_digests(host_package, kernel=not certified)
         except (ImportError, OSError, SyntaxError, UnicodeDecodeError, pin.NativePortStale) as error:
             rows.append((OPERATION, f"unreadable({type(error).__name__}: {str(error)[:120]})"))
         else:
@@ -677,6 +702,8 @@ def main(argv=None) -> int:
     host, kernel = closure_digests(arguments[0] if arguments else "cftuv")
     _printed("KERNEL_CLOSURE", kernel)
     _printed("HOST_CLOSURE", host)
+    if host == HOST_CLOSURE:
+        print(f'HOST_SOURCE_SHA256 = "{_host_source_digest(arguments[0] if arguments else "cftuv")}"')
     return 0
 
 

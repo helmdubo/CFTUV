@@ -21,8 +21,52 @@ CPython, на котором то же ядро быстрее (замер в `D
 from __future__ import annotations
 
 import os
+from functools import cache
+from hashlib import sha256
+from pathlib import Path
 
 PREFERENCE_NAME = "worker_python"
+
+# Optional diagnostic package. Workers bootstrap from this same directory.
+TRANSPORT_MODULES = (
+    "envelope_cold_reply.py",
+    "envelope_domain_pool.py",
+    "envelope_pool_environment.py",
+    "envelope_pool_pipes.py",
+    "envelope_pool_placement.py",
+    "envelope_pool_prewarm.py",
+    "envelope_press_pool.py",
+    "envelope_production_stream.py",
+)
+
+
+@cache
+def transport_available() -> bool:
+    """The package is installed as a unit before Blender starts."""
+    root = Path(__file__).parent
+    if not all((root / name).is_file() for name in TRANSPORT_MODULES):
+        return False
+    try:
+        expected = (root / "_transport_sha256.txt").read_bytes()
+    except FileNotFoundError:
+        return True  # Source checkout, no release stamp.
+    except OSError:
+        return False
+    try:
+        digest = sha256()
+        for name in sorted(TRANSPORT_MODULES):
+            digest.update(sha256((root / name).read_bytes()).digest())
+    except OSError:
+        return False
+    return expected == (digest.hexdigest() + "\n").encode("ascii")
+
+
+def reference_refusal(reason: str) -> str:
+    if not reason or transport_available():
+        return ""
+    if reason == "NATIVE_SESSION_UNAVAILABLE":
+        return reason
+    return f"DIAGNOSTIC_TRANSPORT_UNAVAILABLE: {reason}"
 
 
 def install_worker_python_preference() -> bool:
@@ -98,6 +142,9 @@ def read_worker_python() -> str:
 def draw_worker_python_row(layout) -> None:
     """Строка настройки в панели: предпочтения аддона не видны из сцены."""
 
+    if not transport_available():
+        layout.label(text="Queue runs locally without worker package")
+        return
     preferences = _preferences()
     if preferences is not None and hasattr(preferences, PREFERENCE_NAME):
         layout.prop(preferences, PREFERENCE_NAME)

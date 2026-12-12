@@ -32,12 +32,12 @@ from cftuv.hotspot_islands import (
     record_from_json,
     record_of,
     record_to_json,
-    refresh_marks,
     paired_corner_groups,
     remap_atlas,
     remember_islands,
     seam_points,
     selection_text,
+    strip_border_groups,
     strip_from_atlas,
     unmapped_record,
     unwarp_paired,
@@ -89,6 +89,51 @@ class _Decal:
 
     def group(self, domain, owner):
         return domain * GROUP_DOMAIN_SCALE + owner
+
+
+@pytest.fixture
+def native_islands():
+    from cftuv_envelope.backend import _native
+
+    native, _ = _native()
+    if native is None:
+        pytest.skip("Rust island connectivity is covered by cftuv-session without PyO3")
+    assert native.strip_groups_v1 and native.corner_plan_v1
+    return native
+
+
+def test_strip_border_components_respect_cuts_owners_and_anchor_domains(native_islands):
+    # Faces 0, 3, 1 form one arm. Face 2 shares a cut with 1, face 4
+    # touches 2 but belongs to another owner, 5 starts another domain.
+    group = face_groups([7, 7, 7, 7, 7, 8], [2, 2, 2, 2, 1, 2])
+    edges = np.array([[0, 1, 2], [4, 5, 6], [6, 7, 8], [2, 3, 4], [8, 9, 10], [10, 11, 12]])
+    seams = np.zeros(13, dtype=bool)
+    seams[6] = True
+    ids = strip_border_groups(group, np.full(6, 3), edges.ravel(), seams)
+    assert ids[0] == ids[3] == ids[1]
+    assert len(set(ids)) == 4
+    assert ids[4] < ids[0] < ids[5]
+    assert np.array_equal(ids // GROUP_DOMAIN_SCALE, group // GROUP_DOMAIN_SCALE)
+    seams[6] = False
+    assert len(set(strip_border_groups(group, np.full(6, 3), edges.ravel(), seams))) == 3
+
+
+def test_strip_border_crosses_owners_only_at_a_continuous_three_domain_section(native_islands):
+    # The two rails 0 and 1 meet at a shared vertex. Edge 2 crosses the
+    # panel, edge 3 separates strip domains, edges 4..7 are free.
+    edges = np.array([[0, 2, 4], [2, 1, 5], [3, 0, 6], [1, 3, 7]])
+    seams = np.array([True, True] + [False] * 6)
+
+    def groups(domains, rows=edges):
+        group = face_groups(domains, np.arange(len(rows)))
+        return strip_border_groups(group, np.full(len(rows), 3), rows.ravel(), seams)
+
+    a, b, c, d = groups([4, 4, 7, 8])
+    assert a == b and c == d and a != c
+    assert len(set(groups([4, 4, 7, 7]))) == 4
+    assert len(set(groups([4, 4], edges[:2]))) == 2
+    seams[2] = True
+    assert len(set(groups([4, 4, 7, 8]))) == 3
 
 
 def test_codes_carry_mark_and_swap_and_a_trim_mark_has_no_wings():
@@ -331,11 +376,12 @@ def test_the_press_carries_the_island_marks_of_the_same_markup_and_drops_them_by
     assert carry_islands(old, same)[0].islands == (), "an island whose mark is the new default is the default"
 
 
-def test_refresh_takes_the_rectangles_of_the_current_markup_and_keeps_a_gone_mark_as_its_snapshot():
+def test_refresh_updates_unused_rectangles_and_replaces_a_gone_mark_by_kind():
     record = _record(TRIM)
     moved = HotspotMarkV1(1, "edge", "corner", 0, 200, 1024, 96, "+y", 12)
-    refreshed = refresh_marks(record, HotspotMarkupV1(1024, 512, "sheet.png", (TRIM, moved)))
-    assert refreshed.mark(1) == moved and refreshed.mark(2) == OTHER and refreshed.mark(0) == TRIM
+    refreshed, codes, counts = refresh_record(record, _sheet(TRIM, moved), [3], [code_for(OTHER, False)])
+    assert refreshed.mark(1) == moved and refreshed.mark(2) is None and refreshed.mark(0) == TRIM
+    assert codes.tolist() == [record.default] and counts[COUNTER_FALLBACK_SAME_KIND] == 1
 
 
 ALPHA = 0.4  # станции шва фикстуры: u = длина ряда / 0.4 у обеих сторон, каждая от своего начала (A от вершины 0, B от вершины 2)
@@ -540,3 +586,55 @@ def test_a_record_is_current_only_when_every_mark_of_its_table_is_unchanged_in_t
     assert not record_is_current(record, HotspotMarkupV1(2048, 512, "", (TRIM, CORNER, OTHER))), "another texture size"
     whole, _codes, _counters = refresh_record(record, _sheet(), np.zeros(1, dtype=np.int64), np.full(1, record.default))
     assert record_is_current(whole, _sheet()) and not record_is_current(whole, _sheet(OTHER)), "the pseudo-mark gives way to a real mark"
+
+
+def test_strip_groups_require_native_and_planner_errors_have_named_outcomes(monkeypatch):
+    from types import SimpleNamespace
+    from cftuv_envelope import backend
+    from cftuv.hotspot_mapping import CornerRefused, corner_plan
+
+    monkeypatch.setattr(backend, "_native", lambda: (None, "no extension"))
+    with pytest.raises(CornerRefused, match="HOTSPOT_STRIP_NATIVE_REQUIRED"):
+        strip_border_groups([], [], [], [])
+    module = SimpleNamespace()
+    monkeypatch.setattr(backend, "_native", lambda: (module, ""))
+    with pytest.raises(CornerRefused, match="HOTSPOT_CORNER_NATIVE_REQUIRED"):
+        corner_plan([], [], [])
+
+    def fail(*args):
+        raise ValueError("invalid column")
+
+    module.corner_plan_v1 = module.strip_groups_v1 = fail
+    with pytest.raises(CornerRefused, match="HOTSPOT_CORNER_INVALID"):
+        corner_plan([0], [0], [True])
+    with pytest.raises(CornerRefused, match="HOTSPOT_STRIP_INVALID"):
+        strip_border_groups([], [], [], [])
+
+
+def test_rust_wing_plan_matches_oracle_for_mixed_marks_and_cycles(native_islands):
+    from dataclasses import fields
+    from cftuv.hotspot_mapping import _reference_corner_plan, corner_plan
+
+    rng = np.random.default_rng(1312)
+    for n in (0, 1, 7, 64, 550):
+        vertices = rng.integers(0, 29, n, dtype=np.int64)
+        groups = rng.integers(-2, 12, n, dtype=np.int64)
+        for mask in (np.zeros(n, bool), rng.random(n) < 0.7):
+            expected = _reference_corner_plan(vertices, groups, mask)
+            found = corner_plan(vertices, groups, mask)
+            for field in fields(expected):
+                key = field.name
+                if key != "levels":
+                    assert np.array_equal(getattr(found, key), getattr(expected, key)), key
+            for a, b in zip(expected.levels, found.levels, strict=True):
+                for left, right in zip(a, b, strict=True):
+                    np.testing.assert_array_equal(left, right)
+
+
+def test_rust_island_planners_reject_inconsistent_columns(native_islands):
+    with pytest.raises(ValueError, match="HOTSPOT_COLUMN_SIZE"):
+        native_islands.corner_plan_v1(b"a", b"", b"")
+    with pytest.raises(ValueError, match="CORNER_PLAN_COLUMNS"):
+        native_islands.corner_plan_v1(bytes(8), b"", b"")
+    with pytest.raises(ValueError, match="STRIP_EDGE_INDEX"):
+        native_islands.strip_groups_v1(bytes(8), np.int32(3).tobytes(), bytes(12), b"")

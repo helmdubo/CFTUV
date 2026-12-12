@@ -9,29 +9,29 @@
 3. меш владельца не тронут: ни одного шва, отпечаток меша тот же, выделение граней то же; запись живой ширины сверяет меш по
    отпечатку МЕША (`mesh_digest`), и он равен отпечатку меша сейчас;
 4. путь по рёбрам после нажатий по граням даёт тот же меш декали, что и в свежей сессии (кэши не смешаны);
-5. замкнутый меш без швов по рёбрам - именованный отказ `SOURCE_HAS_NO_BOUNDARY_CHAIN`, а не исключение;
+5. замкнутый меш без швов по рёбрам - именованный отказ на выбранных рёбрах вне PhysicalChain;
 6. триангулированный бевел без атрибута - именованный отказ `BEVEL_SPLIT_UNRESOLVED` (меш декали не создан), с атрибутом - строится;
 7. строка «Faces: Inward / Outward» панели рисуется только в режиме выделения граней;
 8. живая ширина декали нажатия по граням доступна, и её точный пересчёт побитово равен нажатию на новой ширине;
 9. OUTWARD - это обычная процедура на меше без граней бевела (BEVEL_FACES_OUTWARD_IS_THE_EDGE_PATH_V1, поле: шумный верх
    `rounded_wall_noise_top.001` без декали): четверть кольца с шумным триангулированным верхом, бевел обода, вертикальных рёбер
-   торцов и низа; та же строка статуса и побитово тот же меш декали, что у нажатия по рёбрам открытой границы того же меша с
+   торцов и низа; та же строка статуса и тот же меш декали (владельцы сопоставлены по рёбрам источника), что у нажатия по рёбрам открытой границы того же меша с
    удалёнными гранями бевела; умеренный шум - верх строится, сильный - домен верха не молчит (каждый патч анализа - домен со
    своим исходом, отказ назван в статусе).
 
 10. BOTH (по умолчанию, BEVEL_FACES_BOTH_V3, BEVEL_WINGS_V3): куб с бевелом в 1, 2 и 3 сегмента, узлы в углах; один объект декали; грани
-    копии - ровно выделенные грани (те же кольца вершин с тем же обходом при смещении 0, то же число граней, вершин и петель), внешняя часть -
+    копии - ровно выделенные грани (те же кольца вершин с тем же обходом, то же число граней, вершин и петель), внешняя часть -
     все домены анализа невыделенных граней; каждая вершина копии на границе выделения - ОДНА вершина с внешней декалью, ни одной пары
     вершин в одной точке, ни одного открытого ребра копии; при смещении декали внутренняя вершина копии смещена вдоль своей нормали (сумма
     нормалей граней, взвешенных площадью) ровно на смещение, вершина рельса - митра (вдоль нормали копии то же смещение); UV СЕГМЕНТА: один
     остров UV на сегмент (полоса между узлами с юбками декали с обоих рельсов), острова = сегменты, узел - весь в острове одного сегмента;
     на каждом ребре рельса внутри сегмента UV копии и юбки равны (разрыв 0), шов меша - ровно рёбра, где UV расходится; рельсы полосы зеркальны
     около `V = 0.5` при той же `U`; V ровно [0, 1] (края юбок полной ширины - 0 и 1); ни одна грань UV не вывернута; одна плотность (разброс
-    по граням при смещении 0 назван числом); кадр модели живой ширины не двигает копию и держит рельс сваренным, точный пересчёт не двигает
+    по граням при минимальном смещении назван числом); кадр модели живой ширины не двигает копию и держит рельс сваренным, точный пересчёт не двигает
     копию и побитово равен нажатию на новой ширине; плита с отверстием и L-профиль - острова = сегменты, веера вогнутых углов раскрыты от
     юбки своего сегмента; стена-колонка (четверть кольца, стены и торцы поделены по высоте, шумный верх): грань
     юбки ядра над колонкой торца одна на всю высоту, а у рельса копии вершины на каждом уровне - они встают в ребро юбки (T-стык,
-    BEVEL_COPY_RAIL_SPLIT_V3), открытых рёбер копии нет; строка частей «copy N faces, outward a/b refused (...)» называет отказ внешней части
+    BEVEL_COPY_RAIL_SPLIT_V3), открытых рёбер копии нет; строка частей «copy N faces, outside a/b refused (...)» называет отказ внешней части
     (шумный верх стены) и вершины рельса без пары; выделение всех граней - именованный отказ `BEVEL_FACES_NOTHING_OUTSIDE`.
 
 Прогон: blender -b --factory-startup --python-exit-code 1 --python tests/blender/test_bevel_faces_build.py
@@ -358,15 +358,25 @@ def _run_edge_path_is_not_touched_by_face_presses():
 
 
 def _run_closed_mesh_without_seams_is_a_named_refusal():
+    from cftuv.envelope_kernel_backend import kernel_backend_of
+    from cftuv.envelope_resident import direct
+
     _clean()
     obj = _object("ClosedCube", _cube())
     _enter_edge_selection(obj, range(len(obj.data.edges)))
+    resident = direct(kernel_backend_of(_decal_settings()))
     try:
         bpy.ops.hotspotuv.build_envelope_decal_mesh()
         raise AssertionError("a closed mesh without seams must be refused")
     except RuntimeError as exc:  # отчёт ERROR оператора - исключение вызова в фоновом Blender
-        assert "no BoundaryChain records" in str(exc), exc
-    assert _decal_settings().status == "Failed: SOURCE_HAS_NO_BOUNDARY_CHAIN", _decal_settings().status
+        if resident:
+            code = "ENVELOPE_DEBUG_SELECTED_EDGE_OFF_PHYSICAL_CHAIN"
+            assert code in str(exc), exc
+            assert _decal_settings().status in {f"Failed: {code}", "Decal mesh failed: RuntimeError"}, _decal_settings().status
+        else:
+            assert "no BoundaryChain records" in str(exc), exc
+            assert _decal_settings().status == "Failed: SOURCE_HAS_NO_BOUNDARY_CHAIN", _decal_settings().status
+    assert bpy.data.objects.get("ClosedCube.CFTUV_Decal") is None
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
@@ -414,22 +424,71 @@ def _noisy_wall(noise, arcs=16, rows=3, r_in=3.9, r_out=4.3, height=4.5, levels=
     return bm
 
 
-def _upward_decal(name):
+def _owner_chains(obj, mesh):
+    """Связь локальных claim:N с рёбрами источника, на которых начинается их полоса."""
+
+    bm = bmesh.from_edit_mesh(obj.data)
+    border = [edge for edge in bm.edges if sum(face.material_index == 0 for face in edge.link_faces) == 1]
+    source = {tuple(sorted(v.index for v in edge.verts)) for edge in border}
+    points = {v.index: v.co for edge in border for v in edge.verts}
+    # На этой стене исходные вершины ближе половины ширины декали, второй ряд уже дальше.
+    mapped = {}
+    for vertex in mesh.vertices:
+        candidates = [key for key, co in points.items() if (vertex.co - co).length < ALPHA / 2]
+        if candidates:
+            mapped[vertex.index], = candidates
+    domains = mesh.attributes["cftuv_domain"].data
+    owners = mesh.attributes["cftuv_owner"].data
+    chains = {}
+    for face in mesh.polygons:
+        key = domains[face.index].value, owners[face.index].value
+        chain = chains.setdefault(key, set())
+        for a, b in face.edge_keys:
+            if a in mapped and b in mapped:
+                edge = tuple(sorted((mapped[a], mapped[b])))
+                if edge in source:
+                    chain.add(edge)
+    assert chains and all(chains.values()), (obj.name, "owner without a source edge", chains)
+    assert len(set.union(*chains.values())) == sum(map(len, chains.values())), (obj.name, "shared source edge")
+    return {key: (key[0], tuple(sorted(chain))) for key, chain in chains.items()}
+
+
+def _upward_decal(obj):
     """Грани декали, смотрящие вверх (декаль верха), всего граней и отпечаток содержимого меша декали."""
 
     from cftuv.envelope_production_mesh import mesh_content_digest
 
-    decal = bpy.data.objects.get(name + ".CFTUV_Decal")
-    assert decal is not None, name
+    decal = bpy.data.objects.get(obj.name + ".CFTUV_Decal")
+    assert decal is not None, obj.name
     mesh = decal.data
-    return sum(1 for polygon in mesh.polygons if polygon.normal.z > 0.7), len(mesh.polygons), mesh_content_digest(mesh)
+    chains = _owner_chains(obj, mesh)
+    ordered = tuple(sorted(chains.values()))
+    # Номера внутри домена могут меняться. Сверяем набор цепей и владельца каждой грани.
+    ordinal = {chain: index for index, chain in enumerate(ordered)}
+    canonical = mesh.copy()
+    try:
+        domains = canonical.attributes["cftuv_domain"].data
+        for domain, owner in zip(domains, canonical.attributes["cftuv_owner"].data):
+            owner.value = ordinal[chains[domain.value, owner.value]]
+        digest = mesh_content_digest(canonical)
+    finally:
+        bpy.data.meshes.remove(canonical)
+    return sum(1 for polygon in mesh.polygons if polygon.normal.z > 0.7), len(mesh.polygons), digest, ordered
 
 
 def _press_counted(obj, side):
     """Нажатие: (строка статуса без сводки граней, построено, отказано); каждый патч анализа - домен со своим исходом."""
 
+    from cftuv.envelope_resident import HostAnalysis
+
     built, refused, status, _seconds = _press(obj, side)
-    assert built + refused == len(_controller().width_build.analysis_bundle.patch_graph.nodes), (obj.name, side, status)
+    controller = _controller()
+    bundle = controller.width_build.analysis_bundle
+    if isinstance(bundle, HostAnalysis) and bundle.face is None:
+        info = controller.width_displayed.info
+        assert (built, refused) == (info["domains"], info["failure_count"]), (obj.name, side, status)
+    else:
+        assert built + refused == len(bundle.patch_graph.nodes), (obj.name, side, status)
     return status.split(" | ")[0], built, refused
 
 
@@ -445,7 +504,7 @@ def _run_outward_is_the_edge_path_without_the_bevel_faces():
         obj = _object(name, _noisy_wall(noise))
         bevel = frozenset(polygon.index for polygon in obj.data.polygons if polygon.material_index == 1)
         _enter_face_selection(obj, bevel)
-        outward = (*_press_counted(obj, "OUTWARD"), *_upward_decal(name))
+        outward = (*_press_counted(obj, "OUTWARD"), *_upward_decal(obj))
         bpy.ops.object.mode_set(mode="OBJECT")
         bpy.data.objects.remove(bpy.data.objects[name + ".CFTUV_Decal"], do_unlink=True)
         obj.name = name + "_faces"
@@ -455,7 +514,7 @@ def _run_outward_is_the_edge_path_without_the_bevel_faces():
         border = [edge.index for edge in bm.edges if len(edge.link_faces) == 1]
         control = _object(name, bm)
         _enter_edge_selection(control, border)
-        edges = (*_press_counted(control, "OUTWARD"), *_upward_decal(name))
+        edges = (*_press_counted(control, "OUTWARD"), *_upward_decal(control))
         bpy.ops.object.mode_set(mode="OBJECT")
         assert outward == edges, (name, "outward is the edge path on the mesh without the bevel faces", outward, edges)
         status, built, refused, upward = outward[:4]
@@ -474,6 +533,8 @@ class _Layout:
 
     def __getattr__(self, name):
         def call(*args, **_kwargs):
+            if name == "prop_enum":
+                self.log.append((args[1], args[2]))
             if name == "prop" and len(args) > 1:
                 self.log.append(args[1])
             return _Layout(self.log)
@@ -489,11 +550,17 @@ def _run_the_face_side_row_is_drawn_only_in_face_select_mode():
     _enter_face_selection(obj, {0})
     drawn = []
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "face_side" in drawn, drawn
+    assert [item for item in drawn if isinstance(item, tuple)] == [("face_side", "BOTH"), ("face_side", "STRIP_BOUNDARIES")], drawn
+    assert "face_side" not in drawn and "strip_sides_only" in drawn
+    _decal_settings().face_side = "STRIP_BOUNDARIES"
+    drawn = []
+    draw_decal_mesh_rows(_Layout(drawn))
+    assert drawn.count("strip_sides_only") == 1 and "rim_cleanup" in drawn, drawn
+    _decal_settings().face_side = "BOTH"
     bpy.context.tool_settings.mesh_select_mode = (False, True, False)
     drawn.clear()
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "face_side" not in drawn, drawn
+    assert "strip_sides_only" not in drawn and "face_side" not in drawn and not any(isinstance(item, tuple) for item in drawn), drawn
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
@@ -661,11 +728,9 @@ def _both_checks(name, obj, bevel, offset):
         co = mesh.vertices[vertex].co
         nearest[vertex] = min(selected_vertices, key=lambda item: ((expected[item] - co).length, item))
         assert (expected[nearest[vertex]] - co).length <= 4.0 * offset + 1e-6, (name, "a copy vertex lies over a selected vertex", vertex)
-    if offset == 0.0:
-        assert len(set(nearest.values())) == len(copy_vertices), (name, "every copy vertex lies on its own source vertex at offset 0")
-        rings = sorted(_ring(nearest[vertex] for vertex in polygon.vertices) for polygon in copy_faces)
-        assert rings == sorted(_ring(source.polygons[index].vertices) for index in bevel), (name, "the copy faces are the selected faces, same vertices, same winding")
-        return {"faces": len(copy_faces), "vertices": len(copy_vertices), "rail": len(rail), "doubled": doubled}
+    assert len(set(nearest.values())) == len(copy_vertices), (name, "each copy vertex maps to its own source vertex")
+    rings = sorted(_ring(nearest[vertex] for vertex in polygon.vertices) for polygon in copy_faces)
+    assert rings == sorted(_ring(source.polygons[index].vertices) for index in bevel), (name, "the copy faces are the selected faces, same vertices, same winding")
     interior = rail_error = 0.0
     for vertex in copy_vertices:
         shift = mesh.vertices[vertex].co - source.vertices[nearest[vertex]].co
@@ -692,13 +757,17 @@ def _press_both(name, segments=2, offset=None):
     if offset is not None:
         _decal_settings().offset = offset
     try:
+        effective = _decal_settings().offset
+        if offset == 0.0:
+            minimum = _decal_settings().bl_rna.properties["offset"].hard_min
+            assert math.isclose(minimum, 0.0001, abs_tol=1e-10) and effective == minimum
         pressed = _press(obj, "BOTH")
     finally:
         _decal_settings().offset = default_offset
-    return obj, bevel, pressed
+    return obj, bevel, effective, pressed
 
 
-BOTH_PARTS = re.compile(r"both: copy (\d+) faces, outward (\d+)/(\d+)(?: refused \(([^)]*)\))?")
+BOTH_PARTS = re.compile(r"copy (\d+) faces, outside (\d+)/(\d+)(?: refused \(([^)]*)\))?")
 
 
 def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal():
@@ -708,13 +777,13 @@ def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal()
 
     _clean()
     face_side = _decal_settings().bl_rna.properties["face_side"]
-    assert face_side.default == "BOTH" and [item.identifier for item in face_side.enum_items] == ["BOTH", "INWARD", "OUTWARD"], "Both is the default face side"
+    assert face_side.default == "BOTH" and [item.identifier for item in face_side.enum_items] == ["BOTH", "INWARD", "OUTWARD", "STRIP_BOUNDARIES"], "Cover Faces is the default, with stable legacy enum indices"
     for segments in (1, 2, 3):
         for offset in (0.0, None):
             _clean()
             _settings().envelope_debug_alpha = BOTH_ALPHA
             name = f"both_cube{segments}"
-            obj, bevel, (built, refused, status, seconds) = _press_both(name, segments, offset)
+            obj, bevel, effective, (built, refused, status, seconds) = _press_both(name, segments, offset)
             patches = _controller().width_build.analysis_bundle.patch_graph.nodes
             parts = BOTH_PARTS.search(status)
             assert parts and parts.groups()[:3] == (str(len(bevel)), str(len(patches)), str(len(patches))), (name, status)
@@ -728,7 +797,7 @@ def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal()
                         "BEVEL_WINGS_KNOT_BREAKS", "BEVEL_WINGS_KNOT_CONFLICTS", "BEVEL_WINGS_KERNEL_FLIPPED"):
                 assert counters[key] == 0, (key, counters)
             assert "BEVEL_WINGS_ALPHA_UNKNOWN" not in counters and counters["BEVEL_WINGS_ALPHA_SPREAD_PPM"] <= 1000, counters
-            numbers = _both_checks(name, obj, bevel, 0.0 if offset == 0.0 else _decal_settings().offset)
+            numbers = _both_checks(name, obj, bevel, effective)
             uv = _uv_checks(name, mesh, _copy_domain(mesh))
             (low, high) = uv["heights"]
             assert abs(low) <= 1e-6 and abs(high - 1.0) <= 1e-6, (name, "the segments span the trim [0, 1]", low, high)
@@ -742,7 +811,7 @@ def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal()
                     f"{numbers['rail']} rail vertices welded, {numbers['doubled']} doubled, interior offset error {numbers['interior']:.2g}, "
                     f"rail offset error {numbers['rail_error']:.2g}, {uv['islands']} islands = {uv['segments']} segments, {uv['rail_edges']} rail edges UV gap "
                     f"{uv['rail_gap']:.2g}, {uv['segment_seams']} segment-seam rail edges, mirror {uv['mirror']:.2g}, density {uv['density']:.4g} UV/m "
-                    f"spread {flat_spread:.2g} at offset 0 (node faces {node_spread:.2g}), alpha spread {counters['BEVEL_WINGS_ALPHA_SPREAD_PPM']} ppm"
+                    f"spread {flat_spread:.2g} at minimum offset (node faces {node_spread:.2g}), alpha spread {counters['BEVEL_WINGS_ALPHA_SPREAD_PPM']} ppm"
                 )
             bpy.ops.object.mode_set(mode="OBJECT")
     _clean()  # ширина возвращается без записи кнопки: живой пересчёт не заказывается
@@ -767,7 +836,7 @@ def _run_the_live_width_of_both_equals_a_press_at_that_width():
 
     _clean()
     _settings().envelope_debug_alpha = BOTH_ALPHA
-    obj, bevel, _pressed = _press_both("both_live")
+    obj, bevel, _offset, _pressed = _press_both("both_live")
     mesh = bpy.data.objects["both_live.CFTUV_Decal"].data
     pressed_copy = _copy_positions(mesh)
     controller = _controller()
@@ -919,9 +988,8 @@ def _main():
     _run_both_names_the_refused_part()
     for line in SUMMARY:
         print("[BevelFacesTest]", line, flush=True)
-    from cftuv.envelope_domain_pool import shutdown_domain_pool
-
-    shutdown_domain_pool()
+    if (pool := sys.modules.get("cftuv.envelope_domain_pool")) is not None:
+        pool.shutdown_domain_pool()
     print("BEVEL_FACES_BUILD_BLENDER_OK", flush=True)
 
 

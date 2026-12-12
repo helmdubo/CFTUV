@@ -91,6 +91,57 @@ struct FanFacts {
 }
 
 impl PreparedSupports {
+    /// Retain the exact ray arithmetic through the final conversion to a polygon support.
+    pub fn fan_arrival(
+        &self,
+        fan: &super::ResidentFan,
+        name: &str,
+        vertex: &str,
+        inverse: &[cftuv_core::rat::Rat; 4],
+        bound: &[(i32, [BigInt; 2])],
+    ) -> std::result::Result<crate::ArrivalFan, &'static str> {
+        let (_, binding) = self.geometry.support_inputs()?;
+        let point = binding
+            .chart
+            .point(vertex)
+            .map_err(|_| "ANGULAR_ANCHOR_MISSING")?;
+        let mut supports =
+            fan.arrival_supports(point, &inverse.each_ref().map(crate::binding::big), bound)?;
+        if self.facts.orientation_sign < 0 {
+            supports.reverse();
+        }
+        Ok(crate::ArrivalFan {
+            name: name.into(),
+            point: point.clone(),
+            supports,
+        })
+    }
+
+    /// Arrival laws in envelope-spec order, with extents for partial line classes.
+    pub fn strip_arrivals(&self, strips: &[crate::AlphaSpec]) -> Result<Vec<crate::ArrivalLaw>> {
+        let (_, binding) = self.geometry.support_inputs().map_err(invalid)?;
+        let mut laws = Vec::new();
+        for spec in strips {
+            for row in self.rows(&spec.use_id, false)? {
+                let start = binding.chart.point(&row.chart_start)?;
+                let end = binding.chart.point(&row.chart_end)?;
+                let w = covector(&binding.gram, &row.normal.vector);
+                let (plain, [x, y, c, speed]) = read_law(&w, &row.normal.squared, start)
+                    .ok_or_else(|| invalid("degenerate strip support normal"))?;
+                let ratio = speed / (&x * &x + &y * &y);
+                laws.push(crate::ArrivalLaw {
+                    name: spec.spec.clone(),
+                    n: [x, y],
+                    c,
+                    ratio,
+                    span: Some([start.clone(), end.clone()]),
+                    rescaled: !plain,
+                });
+            }
+        }
+        Ok(laws)
+    }
+
     fn strip_rows(&self, use_id: &str, source: bool) -> Result<Vec<StripLaw>> {
         let (_, binding) = self.geometry.support_inputs().map_err(invalid)?;
         let chart = if source {

@@ -270,13 +270,13 @@ def _append(editor, mark: HotspotMarkV1):
 # --------------------------------------------------------------------------
 
 
-def prepare_markup(scene) -> tuple:
+def prepare_markup(scene, context=None) -> tuple:
     """Материал декали и его картинка -> датаблок разметки (создан и связан, если не было) -> черновик. `(картинка | None, отказ, подробность)`.
 
     Непринятый черновик ДРУГОЙ разметки не затирается (`MARKUP_DRAFT_UNSAVED`); непринятый черновик ЭТОЙ же разметки остаётся как есть.
     """
 
-    material, image, refusal, detail, _candidates = scene_material_image(scene)
+    material, image, refusal, detail, _candidates = scene_material_image(scene, context)
     if image is None:
         return None, refusal, detail
     editor = editor_of(scene)
@@ -533,7 +533,7 @@ class HOTSPOTUV_OT_HotspotMarkUp(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        image, refusal, detail = prepare_markup(context.scene)
+        image, refusal, detail = prepare_markup(context.scene, context)
         if image is not None:
             refusal, detail = open_mini_editor(context, image), "no new window could be opened"
         if refusal:

@@ -4,9 +4,9 @@
 //! `base + alpha * slope` of every cut point. Every number of that form comes from this run: the signs and values of the trace, the
 //! clipped contour, the face's line and the prime universe. The oracle divides `-sqrt(q)` by `v(cur) - v(next)` with the universe on a
 //! fork of the coverage budget whose price is discarded, so its answer is the canonical value and its only observable cost is a
-//! refusal by exhaustion. Here the same division is the conjugation plan of the divisor ([`exact::conjugation_plan`]): no budget, no
-//! memory write. It answers only where the oracle cannot pay anything: every `squarefree_split` the oracle would ask (the radicand of
-//! `sqrt(q)` and every prime of the plan) is already in the memory the coverage left. Anything else, and every case where the oracle
+//! refusal by exhaustion. Here the same division uses the conjugation plan of the divisor ([`exact::conjugation_plan`]) or, outside
+//! the line universe, the oracle's full division on a private copy of the coverage memory with a zero budget. Both require every
+//! split and prime support to be known already. Anything else, and every case where the oracle
 //! returns `None` (a front on a vertex, a face of fewer than three points, a contour that disagrees), is a named [`Yield`]: the
 //! host runs the oracle itself, unchanged.
 
@@ -67,12 +67,22 @@ fn known_root(memory: &CanonMemory, q: &Rat) -> Result<SqrtSum, Yield> {
     Ok(SqrtSum::from_terms_unchecked(vec![term]))
 }
 
-/// `_divide_with_prime_universe(numerator, denominator, universe)` when every prime of its loop is in the memory as `(1, p)`.
-fn known_quotient(memory: &CanonMemory, products: &mut ProductMemo, numerator: &SqrtSum, denominator: &SqrtSum, universe: &[UBig]) -> Result<SqrtSum, Yield> {
+/// `_divide_with_prime_universe(numerator, denominator, universe)` when the coverage has paid for all its memory requests.
+fn known_quotient(memory: &CanonMemory, replay: &mut Option<CanonMemory>, products: &mut ProductMemo, numerator: &SqrtSum, denominator: &SqrtSum, universe: &[UBig]) -> Result<SqrtSum, Yield> {
     if denominator.is_zero() {
         return Err("ZERO_DIVISOR");
     }
-    let plan = exact::conjugation_plan(denominator, universe, products).ok_or("DIVISOR_OUTSIDE_THE_UNIVERSE")?;
+    let Some(plan) = exact::conjugation_plan(denominator, universe, products) else {
+        // A vertex may contain radicals absent from the lines. Coverage divided by this same divisor on the crossing edge.
+        // Replay its exact fallback on the original operands. Even a hit touches the LRU, so isolate it once per partition.
+        let mut ctx = exact::ExactCtx {
+            memory: replay.get_or_insert_with(|| memory.clone()),
+            budget: &mut cftuv_canon::WorkBudget::bounded(0),
+            counts: &mut Default::default(),
+            products,
+        };
+        return exact::divide_with_prime_universe(&mut ctx, numerator, denominator, universe).map_err(|_| "DIVISOR_OUTSIDE_THE_UNIVERSE");
+    };
     for prime in &plan.primes {
         match memory.squarefree_known(prime) {
             Some((outside, inside)) if outside == UBig::ONE && inside == *prime => {}
@@ -115,6 +125,7 @@ pub fn record_template(memory: &CanonMemory, products: &mut ProductMemo, partiti
         return Err("TRACES_INCOMPLETE");
     }
     let mut template = Vec::with_capacity(faces.len());
+    let mut replay = None;
     for ((face, out), trace) in faces.iter().zip(outs).zip(traces) {
         let line = face.line().ok_or("FACE_WITHOUT_LINE")?;
         let (points, signs) = (face.points(), &trace.signs);
@@ -172,7 +183,7 @@ pub fn record_template(memory: &CanonMemory, products: &mut ProductMemo, partiti
                 (SqrtSum::zero(), None)
             } else {
                 let divisor = trace.values[current].sub(&trace.values[following]);
-                let share = known_quotient(memory, products, &negative_root, &divisor, universe)?;
+                let share = known_quotient(memory, &mut replay, products, &negative_root, &divisor, universe)?;
                 (share, Some(arrival_limits(alpha, &line.q, &trace.values[current], &trace.values[following])?))
             };
             let slope = (x1.sub(x0).mul(&share, products), y1.sub(y0).mul(&share, products));
@@ -245,6 +256,27 @@ mod tests {
                 assert!(low < 1.5 && 1.5 < high);
             }
         }
+    }
+
+    #[test]
+    fn a_divisor_outside_the_line_universe_reuses_the_exact_coverage_division() {
+        // x = alpha cuts the two sides of (0,0), (sqrt(3),3), (0,6). The line's q=1 supplies no prime 3.
+        let root = SqrtSum::from_terms(vec![Term { radicand: UBig::from(3u8), coef: Coef::fraction(rat(1, 1)) }]).unwrap();
+        let face = Face::new(
+            vec![point(0, 0), (root.clone(), point(0, 3).1), point(0, 6)],
+            Some(Line { a: rat(1, 1), b: rat(0, 1), c: rat(0, 1), q: rat(1, 1) }),
+        );
+        let (template, _) = recorded(&Partition::new(true, vec![face]), &rat(1, 1));
+        let template = template.expect("the coverage already divided by both signed roots");
+        let TemplateFace::Cut(items) = &template[0] else { panic!("the triangle is cut") };
+        let cuts: Vec<_> = items.iter().filter_map(|item| match item {
+            TemplateItem::Cut(cut) => Some((&cut.base, &cut.slope)),
+            TemplateItem::Kept(_) => None,
+        }).collect();
+        assert_eq!(cuts, vec![(&point(0, 0), &(point(1, 0).0, root.clone())), (&point(0, 6), &(point(1, 0).0, root.neg()))]);
+
+        // Without the coverage's memory even the first prime-support request would cost work.
+        assert_eq!(known_quotient(&CanonMemory::new(), &mut None, &mut ProductMemo::new(), &point(1, 0).0, &root, &[]), Err("DIVISOR_OUTSIDE_THE_UNIVERSE"));
     }
 
     #[test]

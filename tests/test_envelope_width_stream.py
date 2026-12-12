@@ -607,7 +607,60 @@ def test_the_mesh_frames_of_the_hand_are_coalesced_to_one_write_per_main_loop_ti
     assert not live.queue_event_frame(controller, 0.253, OFFSET)  # не перетаскивание: событие пишет само, как прежде
     controller.width_drag_active = True
     controller.width_live_drag = None
-    assert not live.queue_event_frame(controller, 0.253, OFFSET)  # без живого меша - как прежде
+    assert live.queue_event_frame(controller, 0.253, OFFSET)
+    assert timers[2]() is None and world.reframes == [0.2515, 0.253]
+    assert (log.frame_events, log.frame_writes, log.frames_coalesced) == (4, 1, 2)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_a_late_timer_cannot_take_the_next_drags_frame_even_at_the_same_width(monkeypatch, enabled, confirmed):
+    from cftuv.envelope_width_adjust import KIND_CANCEL, KIND_CONFIRM, KIND_MOVE, WidthEventV1, canonical_rna_width
+    from cftuv.envelope_width_session import ViewScaleV1, apply_step, begin_adjust, finish_adjust
+
+    world, controller = _live_world(monkeypatch, enabled=enabled)
+    view = ViewScaleV1((0.0, 0.0), 1.0)
+    runtime = begin_adjust(world.context, (0.0, 0.0), view)
+    monkeypatch.setattr("cftuv.envelope_width_session.request_drag_tick", lambda *args: False)
+    apply_step(world.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, 0.002, 0.0)))
+    width = canonical_rna_width(runtime.session.width)
+    old = live.FRAME_TIMERS.pending[-1]  # individual ticket callback inside the shared Blender timer
+    apply_step(world.context, runtime, runtime.session.handle(WidthEventV1(KIND_CONFIRM if confirmed else KIND_CANCEL)))
+    assert finish_adjust(world.context, runtime, confirmed=confirmed) == ("FINISHED" if confirmed else "CANCELLED")
+    assert controller.width_frame_pending is None
+    begin_adjust(world.context, (0.0, 0.0), view)
+    assert live.queue_event_frame(controller, width, OFFSET)
+    current = live.FRAME_TIMERS.pending[-1]
+    assert current is not old and old() is None and world.reframes == []
+    world.fake.timers.fire()
+    assert world.reframes == [width]
+    assert current() is None and world.reframes == [width]
+
+
+@pytest.mark.parametrize("replace_build", [False, True])
+def test_a_new_build_or_retarget_discards_queued_mesh_and_lines_before_the_next_event(monkeypatch, replace_build):
+    world, controller = _live_world(monkeypatch, enabled=False)
+    writes = []
+    monkeypatch.setattr(live, "width_event_preview", world.event_preview)
+    monkeypatch.setattr(live, "preview_mesh_now", lambda session, width, owners=None: writes.append(("mesh", width)))
+    monkeypatch.setattr(live, "preview_now", lambda session, width, offset, skip: writes.append(("lines", width)))
+    width = 0.251
+    assert live.queue_event_frame(controller, width, OFFSET)
+    old = live.FRAME_TIMERS.pending[-1]  # individual ticket callback inside the shared Blender timer
+    if replace_build:
+        live.remember_build(
+            controller, "row", world.bundle, world.run, source_object_key="object", source_data_key="mesh",
+            selected=world.record.selected, density="1", stretch_percent=20, width=0.25,
+        )
+    else:
+        assert live.retarget(controller, "other")
+        assert live.retarget(controller, "row")
+    assert controller.width_frame_pending is None and writes == []
+    assert live.queue_event_frame(controller, width, OFFSET)
+    assert live.queue_event_frame(controller, width, OFFSET)
+    assert old() is None and writes == []
+    world.fake.timers.fire()
+    assert writes == [("mesh", width), ("lines", width)]
 
 
 def test_a_frame_written_now_at_the_pending_width_cancels_the_pending_write(monkeypatch):

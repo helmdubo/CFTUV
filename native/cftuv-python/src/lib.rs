@@ -5,7 +5,11 @@
 //! decode, an unknown opcode) is a `ValueError` with the core's own message.
 
 mod angular;
+mod bevel;
+mod hotspot;
 mod cold_reply;
+mod commit_store;
+mod engine_session;
 mod batch_checks;
 mod batch_handle;
 mod certificate;
@@ -25,6 +29,7 @@ mod embedding;
 mod identity_cache;
 mod frame;
 mod content_key;
+mod contour;
 mod graph_facts;
 mod graph_pack;
 mod assemble_hot;
@@ -48,6 +53,9 @@ mod snapshot_check;
 mod domain_view;
 mod preview_deviation;
 mod preview_model;
+mod analysis_packet;
+mod source_mesh;
+mod playback;
 mod splice;
 mod straight_uv;
 mod shaped_tail;
@@ -1311,6 +1319,9 @@ pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
 
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(bevel::bevel_faces_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(hotspot::strip_groups_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(hotspot::corner_plan_v1, module)?)?;
     module.add("DOMAIN_SOURCE_PLAN_SCHEMA", 2)?;
     module.add("DOMAIN_PREPARATION_SCHEMA", 1)?;
     module.add("REGION_BRIDGE_SCHEMA", 1)?;
@@ -1381,6 +1392,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(tick_admit::tick_opposition_judge_v1, module)?)?;
     // TICK_DOMAIN_NATIVE_V1: one domain's drag tick as one crossing over its wire (cftuv-tick); a decline hands the domain to the reference
     module.add("TICK_DOMAIN_SCHEMA", tick_domain::TICK_DOMAIN_SCHEMA)?;
+    module.add("ENGINE_SESSION_SCHEMA", 1)?;
+    module.add_class::<engine_session::EngineSessionV1>()?;
+    module.add_class::<playback::PlaybackV1>()?;
+    module.add_class::<commit_store::CommitRecordV1>()?;
     module.add_class::<tick_domain::TickDomain>()?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_open_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_domain::tick_domain_known_values, module)?)?;
@@ -1389,6 +1404,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // TICK_BATCH_THREADS_V1: the ticks of every domain of a frame as one crossing, on a dedicated pool of threads
     module.add("TICK_BATCH_SCHEMA", tick_batch::TICK_BATCH_SCHEMA)?;
     module.add_function(wrap_pyfunction!(tick_batch::tick_batch_v1, module)?)?;
+    module.add_function(wrap_pyfunction!(tick_batch::tick_commit_batch_v1, module)?)?;
     module.add_function(wrap_pyfunction!(tick_batch::tick_coverage_batch_v1, module)?)?;
     // THREAD-1a2: the run's cancel flag read without the GIL; the run's policy declined before anything is opened
     module.add_class::<tick_batch::TickCancelV1>()?;

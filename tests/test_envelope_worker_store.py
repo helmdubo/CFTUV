@@ -80,8 +80,9 @@ def _no_pool_outlives_the_module():
 
 @pytest.fixture
 def _pool_always(monkeypatch):
-    """Малая партия остаётся в родителе (порог); тесту нужен именно пул."""
+    """Шаги ширины в тестах обмена должны пройти через воркеры."""
 
+    monkeypatch.setenv("CFTUV_COMMIT_TICK", "0")
     monkeypatch.setattr(envelope_queue_pool, "COVERAGE_POOL_MIN_BYTES", 0)
 
 
