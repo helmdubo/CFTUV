@@ -346,7 +346,7 @@ mod tests {
         let m = mesh();
         let report =
             crate::rim::inspect(&m, &[], candidates(5, &batch).unwrap(), 1., [0.2, 0.1]).unwrap();
-        let result = crate::rim::compact(m, report, Default::default()).unwrap();
+        let result = crate::rim::compact(m, report, vec![], Default::default()).unwrap();
         assert_eq!(result.removed, 0);
         assert_eq!(result.kept["RIM_FAN_TRANSITION"], 1);
         assert_eq!(result.mesh.uv, mesh().uv);
@@ -357,7 +357,7 @@ mod tests {
         let m = mesh();
         let report =
             crate::rim::inspect(&m, &[], candidates(5, &strip()).unwrap(), 1., [0., 0.]).unwrap();
-        let result = crate::rim::compact(m, report, Default::default()).unwrap();
+        let result = crate::rim::compact(m, report, vec![], Default::default()).unwrap();
         assert_eq!(result.removed, 1);
         assert_eq!(result.mesh.f, [vec![0, 2, 3, 1], vec![4, 0, 1, 5]]);
         assert_eq!(result.mesh.seams, [[0, 2], [4, 0]]);

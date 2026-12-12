@@ -3,9 +3,58 @@
 use super::Frame;
 use crate::frame_mesh::{half_edges, off_plane, FrameSample, Layout};
 use crate::frame_model::PreviewFrame;
-use cftuv_tick::rim::{reduce, Mesh};
-use std::collections::{BTreeMap, HashMap};
+use cftuv_tick::rim::{reduce_turns, Mesh};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+/// Patch -> original mesh vertex IDs at the junctions of selected rails.
+pub type Turns = HashMap<i64, HashSet<usize>>;
+
+impl Frame {
+    /// Bind only the cold frame, before it is shared with the worker pool.
+    pub fn bind_turns(frame: &mut Arc<Self>, turns: Turns) -> Result<(), String> {
+        if !turns.is_empty() {
+            let f = Arc::get_mut(frame)
+                .filter(|f| f.event == 0)
+                .ok_or("BEVEL_TURNS_REQUIRE_COLD")?;
+            Arc::make_mut(&mut f.playback).turns = Arc::new(turns);
+        }
+        Ok(())
+    }
+}
+
+fn anchors(frame: &Frame) -> Result<HashSet<(i64, usize)>, String> {
+    let mut ids = HashSet::new();
+    if frame.playback.turns.is_empty() {
+        return Ok(ids);
+    }
+    let prefix = format!(
+        "location:src:host-vertex:{}:",
+        frame.session().source_revision()
+    );
+    for d in &frame.model.base.domains {
+        let Some(set) = frame.playback.turns.get(&d.patch_id) else {
+            continue;
+        };
+        let view =
+            crate::frame_mesh::parse_view(d.origin.view.as_deref().ok_or("BEVEL_TURN_VIEW")?)?;
+        for (&r, &global) in view.refs.iter().zip(&d.vertices) {
+            let Some(index) = r.checked_sub(1) else {
+                continue;
+            };
+            let Some(id) = view.texts[index as usize]
+                .strip_prefix(&prefix)
+                .and_then(|v| v.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            if set.contains(&id) {
+                ids.insert((d.patch_id, global));
+            }
+        }
+    }
+    Ok(ids)
+}
 
 #[derive(Default)]
 pub struct Display {
@@ -13,6 +62,8 @@ pub struct Display {
     pub gather: Option<Arc<Gather>>,
     pub kept: BTreeMap<String, usize>,
     pub removed: usize,
+    pub turns: usize,
+    pub rim_enabled: bool,
     pub digest: String,
 }
 
@@ -49,8 +100,12 @@ fn gather<const N: usize>(input: &[f32], ids: &[usize]) -> Result<Vec<f32>, Stri
 }
 
 pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, String> {
+    let rim_enabled = !matches!(mode, None | Some("OFF"));
+    if !rim_enabled && frame.playback.turns.is_empty() {
+        return Ok(None);
+    }
     let limits = match mode {
-        None | Some("OFF") => return Ok(None),
+        None | Some("OFF") => [0., 0.],
         Some("STRICT") => [0.005, 0.00390625],
         Some("MODERATE") => [0.02, 0.01],
         Some("STRONG") => [0.05, 0.01],
@@ -59,8 +114,12 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
     };
     frame.session().check()?;
     let base = &frame.model.base;
-    if frame.has_bevel() || base.receipt.is_none() {
+    if frame.has_bevel() || (rim_enabled && base.receipt.is_none()) {
         return Err("INPUT:RIM_REQUIRES_EXACT_STRIP".into());
+    }
+    let corners = anchors(frame)?;
+    if !rim_enabled && corners.is_empty() {
+        return Ok(None);
     }
     let layout = &base.layout;
     let mut faces = Vec::with_capacity(layout.face_starts.len());
@@ -96,9 +155,11 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         .filter(|d| d.wall_splits.is_empty() && d.alpha == base.alpha)
         .filter_map(|d| Some((d.patch_id, d.origin.commit_records.as_ref()?)))
         .collect::<Vec<_>>();
-    let reduced = reduce(mesh, &records, limits)?;
+    let reduced = reduce_turns(mesh, &records, rim_enabled.then_some(limits), &corners)?;
     let mut result = Display {
         removed: reduced.removed,
+        turns: reduced.turns,
+        rim_enabled,
         kept: reduced.kept,
         ..Default::default()
     };
@@ -167,10 +228,12 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         *u = local[*a][*u].ok_or("RIM_WELD_ANCHOR")?;
         *v = local[*b][*v].ok_or("RIM_WELD_ANCHOR")?;
     }
-    let receipt = Arc::make_mut(sample.receipt.as_mut().ok_or("RIM_MISSING_RECEIPT")?);
-    receipt.reports.1 = off_plane(&sample.positions, &rings)?;
-    if half_edges(&rings) != receipt.reports.2 {
-        return Err("RIM_WINDING_CONFLICT".into());
+    if let Some(receipt) = sample.receipt.as_mut() {
+        let receipt = Arc::make_mut(receipt);
+        receipt.reports.1 = off_plane(&sample.positions, &rings)?;
+        if half_edges(&rings) != receipt.reports.2 {
+            return Err("RIM_WINDING_CONFLICT".into());
+        }
     }
     result.sample = Some(Arc::new(sample));
     result.gather = Some(Arc::new(Gather {

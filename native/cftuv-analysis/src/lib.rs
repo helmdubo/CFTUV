@@ -44,7 +44,14 @@ pub fn analyze_with_classifier(
     scope: Option<&[i32]>,
     classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
 ) -> Result<AnalysisBundle, InvalidSource> {
-    analyze_with_sections(source, source.positions.len() / 3, name, scope, classifier)
+    analyze_with_sections(
+        source,
+        source.positions.len() / 3,
+        name,
+        scope,
+        None,
+        classifier,
+    )
 }
 
 /// Projected bevel sections share the ordinary graph and classifier. For
@@ -54,6 +61,7 @@ fn analyze_with_sections(
     original_vertices: usize,
     name: &str,
     scope: Option<&[i32]>,
+    rails: Option<&[i64]>,
     classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
 ) -> Result<AnalysisBundle, InvalidSource> {
     let source_revision = source.source_revision(name, scope)?;
@@ -76,7 +84,7 @@ fn analyze_with_sections(
         nodes.push(node);
         boundaries.push(loops);
     }
-    classify::resolve(&mesh, &geometry, &mut nodes, classifier)?;
+    classify::resolve(&mesh, &geometry, &mut nodes, rails, classifier)?;
     for (node, loops) in nodes.iter_mut().zip(boundaries) {
         let basis = geometry::Basis {
             u: node.basis_u,

@@ -74,15 +74,20 @@ impl<'a> StripSurface<'a> {
     pub fn analyze(
         &self,
         name: &str,
+        active: &[i64],
         classifier: impl FnOnce(
             &[crate::Unclassified<'_>],
         ) -> Result<Vec<Vec<usize>>, crate::InvalidSource>,
     ) -> Result<crate::AnalysisBundle, crate::InvalidSource> {
+        if !active.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err(crate::InvalidSource::EdgeCount);
+        }
         crate::analyze_with_sections(
             self.source(),
             self.base.positions.len() / 3,
             name,
             None,
+            Some(active),
             classifier,
         )
     }

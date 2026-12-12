@@ -18,9 +18,9 @@ from cftuv.bevel_faces_blender import FaceBuildV1
 from cftuv.bevel_wings import MESH_PROPERTY, SEGMENT_ATTRIBUTE
 
 
-def _press(side):
+def _press(side, segments):
     bevel._clean()
-    source = bevel._modifier_bevel(history.fixture.SOURCE, "cube", 2, True)
+    source = bevel._modifier_bevel(history.fixture.SOURCE, "cube", segments, True)
     bpy.context.view_layer.objects.active = source
     source.select_set(True)
     selected = frozenset(face.index for face in source.data.polygons if face.material_index == 1)
@@ -99,8 +99,8 @@ def _reject_modified_step(controller, side):
         assert controller.width_engine is not None and not writer.called, controller.width_live.status_text
 
 
-def _test(side):
-    controller = _press(side)
+def _test(side, segments=2):
+    controller = _press(side, segments)
     fixture = history.fixture
     initial = fixture._digest(), _proof()
     history._drag(controller, True)
@@ -126,6 +126,7 @@ if __name__ == "__main__":
         with patch.object(FaceBuildV1, "build_bundle", side_effect=AssertionError("Python analysis")) as reference:
             for mode in (INWARD, OUTWARD, BOTH, STRIP_BOUNDARIES):
                 _test(mode)
+            _test(STRIP_BOUNDARIES, segments=1)
             assert not reference.called
     finally:
         history.cftuv.unregister()

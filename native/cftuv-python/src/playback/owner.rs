@@ -30,6 +30,17 @@ impl FrameOwner {
         })
     }
 
+    // The checked frame keeps the very same sample and only rebases its
+    // trust ledger. Preserve the visible corner layout across that handoff.
+    pub(super) fn checked(&self, frame: Arc<Frame>) -> Arc<Self> {
+        Arc::new(Self {
+            frame: Some(frame),
+            answered_commit: AtomicBool::new(false),
+            gather: self.gather.clone(),
+            visible_layout: self.visible_layout.clone(),
+        })
+    }
+
     pub(super) fn visible_layout(&self) -> &str {
         self.visible_layout
             .as_deref()

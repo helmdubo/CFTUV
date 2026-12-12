@@ -1,12 +1,14 @@
-//! Experimental final-mesh strip simplification. Only full COMMIT rows authorize
-//! removal. The lean mesh supplies actual loop order, UVs and offset positions.
+//! Final-mesh strip simplification. COMMIT rows authorize ordinary rim removal.
+//! Explicit triangular junction anchors also permit local turns on lean frames.
 mod provenance;
 mod reduction;
+mod turn;
 pub use crate::commit::CommitData;
 pub use provenance::proposals;
 pub use reduction::{inspect, Report};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+pub use turn::reduce_turns;
 
 #[derive(Debug)]
 pub struct Mesh {
@@ -23,6 +25,7 @@ pub struct Mesh {
 pub struct Reduction {
     pub mesh: Mesh,
     pub removed: usize,
+    pub turns: usize,
     pub kept: BTreeMap<String, usize>,
     /// For a changed layout, new vertex/loop index -> original index.
     pub vertex_map: Vec<usize>,
@@ -79,7 +82,14 @@ pub fn reduce(
     records: &[(i64, &CommitData)],
     limit: [f64; 2],
 ) -> Result<Reduction, String> {
-    validate(&mesh, limit)?;
+    reduce_turns(mesh, records, Some(limit), &HashSet::new())
+}
+
+fn ordinary(
+    mesh: &Mesh,
+    records: &[(i64, &CommitData)],
+    limit: [f64; 2],
+) -> Result<(Report, BTreeMap<String, usize>), String> {
     let mut wanted: HashSet<_> = mesh
         .uv
         .iter()
@@ -113,25 +123,28 @@ pub fn reduce(
     if !wanted.is_empty() {
         kept.insert("RIM_MISSING_COMMIT".into(), wanted.len());
     }
-    let report = reduction::inspect_validated(&mesh, &[], proposals_all, mesh.w, limit)?;
-    compact(mesh, report, kept)
+    let report = reduction::inspect_validated(mesh, &[], proposals_all, mesh.w, limit)?;
+    Ok((report, kept))
 }
 
 fn compact(
     mut mesh: Mesh,
     report: Report,
+    pairs: Vec<turn::Pair>,
     mut kept: BTreeMap<String, usize>,
 ) -> Result<Reduction, String> {
     for row in report.kept {
         *kept.entry(row.reason.to_owned()).or_default() += 1;
     }
-    let removed = report.accepted.len();
+    let turns = pairs.len();
+    let removed = report.accepted.len() + turns;
     let mut vertex_map = Vec::new();
     let mut loop_map = Vec::new();
     if removed == 0 {
         return Ok(Reduction {
             mesh,
             removed,
+            turns,
             kept,
             vertex_map,
             loop_map,
@@ -148,16 +161,25 @@ fn compact(
             Some(start)
         })
         .collect();
-    for row in report.accepted {
+    let ordinary = report.accepted.into_iter().map(|row| {
         let id = row.ids.ok_or("RIM_BIND_FAILED")?;
-        let t = id.global_triangle;
-        let k = row.proposal.clip;
+        Ok::<_, &str>(turn::Pair {
+            discard: id.global_triangle,
+            node: id.global_node,
+            clip: id.global_clip,
+            corner: row.proposal.clip,
+        })
+    });
+    for pair in ordinary.chain(pairs.into_iter().map(Ok)) {
+        let turn::Pair {
+            discard: t,
+            node,
+            clip,
+            corner: k,
+        } = pair?;
         if !drop.insert(t)
             || replace
-                .insert(
-                    id.global_node,
-                    (id.global_clip, mesh.uv[t][k], starts[t] + k),
-                )
+                .insert(node, (clip, mesh.uv[t][k], starts[t] + k))
                 .is_some()
         {
             return Err("RIM_REPLACEMENT_CONFLICT".into());
@@ -210,6 +232,7 @@ fn compact(
     Ok(Reduction {
         mesh,
         removed,
+        turns,
         kept,
         vertex_map,
         loop_map,

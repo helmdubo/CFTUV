@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
 use cftuv_analysis::strip_surface::{Section, StripSurface};
+use cftuv_session::playback::rim::Turns;
 
 pub(crate) type StripTurns = (Vec<usize>, Vec<Section>);
 pub(crate) type FaceRequest = (String, Vec<usize>);
@@ -56,7 +57,7 @@ pub(crate) fn inputs(
     classify: Option<Py<PyAny>>,
     face: Option<FaceRequest>,
     strip_turns: Option<StripTurns>,
-) -> Result<(Selection, String, Option<FaceMetadata>), String> {
+) -> Result<(Selection, String, Option<FaceMetadata>, Turns), String> {
     let (xyz, edges, seams, loops, starts, sizes) = data;
     let positions = column(xyz, f32::from_ne_bytes)?;
     let edge_vertices = column(edges, i32::from_ne_bytes)?;
@@ -74,7 +75,9 @@ pub(crate) fn inputs(
     let mut flags;
     let mut revision = None;
     let mut surface = None;
-    if strip_turns.is_some() && !face.as_ref().is_some_and(|(side, _)| side == "STRIP_BOUNDARIES") {
+    let explicit_turns = strip_turns.is_some();
+    let (opened, sections) = strip_turns.unwrap_or_default();
+    if explicit_turns && !face.as_ref().is_some_and(|(side, _)| side == "STRIP_BOUNDARIES") {
         return Err("BEVEL_STRIP_BOUNDARIES_INVALID".into());
     }
     if let Some((side, cuts)) = &face {
@@ -82,11 +85,10 @@ pub(crate) fn inputs(
             if scope.is_some() || selected.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1])
                 || !selected.windows(2).all(|p| p[0] < p[1])
                 || selected.iter().any(|&id| id < 0 || cuts.binary_search(&(id as usize)).is_err())
-                || (strip_turns.is_none() && selected.len() != cuts.len())
+                || (!explicit_turns && selected.len() != cuts.len())
             {
                 return Err("BEVEL_STRIP_BOUNDARIES_INVALID".into());
             }
-            let (opened, sections) = strip_turns.unwrap_or_default();
             surface = Some(StripSurface::new(source, cuts, &opened, &sections)?);
         } else {
             revision = Some(face_revision(source, name, scope, side, cuts, selected)?);
@@ -130,8 +132,9 @@ pub(crate) fn inputs(
             InvalidSource::InvalidLoopClassification(id)
         })
     };
+    let active = surface.as_ref().map(|s| s.active_edges(selected)).unwrap_or_default();
     let mut bundle = match &surface {
-        Some(turns) => turns.analyze(name, classifier),
+        Some(turns) => turns.analyze(name, &active, classifier),
         None => cftuv_analysis::analyze_with_classifier(source, name, scope, classifier),
     }
     .map_err(|e| error.unwrap_or_else(|| format!("ANALYSIS_SOURCE_INVALID:{e:?}")))?;
@@ -158,8 +161,8 @@ pub(crate) fn inputs(
     } else {
         selected
     };
-    let selection = if let Some(s) = &surface {
-        select_rails(&bundle, &s.active_edges(chosen))
+    let selection = if surface.is_some() {
+        select_rails(&bundle, &active)
     } else if face.as_ref().is_some_and(|(side, _)| side.ends_with("_STRIP")) {
         select_rails(&bundle, chosen)
     } else {
@@ -169,10 +172,26 @@ pub(crate) fn inputs(
         MetricFailure::Refused { outcome, detail } => format!("{outcome}: {detail}"),
         MetricFailure::Declined(reason) => reason.reason(),
     })?;
+    // Only vertices between two opened contacts on an original triangular
+    // junction authorize a direct corner. A fan on any other surface is unrelated.
+    let mut turns = Turns::new();
+    if !opened.is_empty() {
+        let contacts: std::collections::HashSet<_> = opened.into_iter().collect();
+        for f in &bundle.patch_surface.faces {
+            if f.vertex_cycle.len() != 3 || source.face_sizes.get(f.face_id) != Some(&3) {
+                continue;
+            }
+            for (i, &v) in f.vertex_cycle.iter().enumerate() {
+                if contacts.contains(&f.edge_cycle[i]) && contacts.contains(&f.edge_cycle[(i + 2) % 3]) {
+                    turns.entry(f.patch_id as i64).or_default().insert(v);
+                }
+            }
+        }
+    }
     let metadata = face.map(|_| {
         let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, host_faces(&node.face_indices))).collect();
         let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, host_face(t.source_face_id))).collect();
         (sources, patches, triangles)
     });
-    Ok((selection, bundle.source_revision.digest, metadata))
+    Ok((selection, bundle.source_revision.digest, metadata, turns))
 }

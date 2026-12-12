@@ -359,3 +359,31 @@ fn uncertain_loop_depths_require_a_total_valid_reply_before_publishing_any_chain
         );
     }
 }
+
+#[test]
+fn strip_neighbors_retain_their_chains_but_only_receiving_tubes_need_uv_depths() {
+    let source = Source::tube(false, 1.);
+    let surface =
+        cftuv_analysis::strip_surface::StripSurface::new(source.rows(), &[], &[], &[]).unwrap();
+    let unused = surface
+        .analyze("tube", &[], |_| panic!("passive tube"))
+        .unwrap();
+    for ring in &unused.patch_graph.nodes[0].boundary_loops {
+        assert_eq!(ring.kind, LoopKind::Inactive);
+        assert_eq!(ring.classification, LoopClassification::Inactive);
+        assert!(!ring.normalized_chains.is_empty());
+    }
+    let edge = source.edges.iter().position(|e| *e == [0, 1]).unwrap() as i64;
+    assert_eq!(
+        surface.analyze("tube", &[edge], |_| Ok(vec![vec![0, 0]])),
+        Err(InvalidSource::InvalidLoopClassification(0))
+    );
+    let active = surface
+        .analyze("tube", &[edge], |_| Ok(vec![vec![0, 1]]))
+        .unwrap();
+    assert_eq!(active.source_revision, unused.source_revision);
+    assert_eq!(
+        active.patch_graph.nodes[0].boundary_loops[1].kind,
+        LoopKind::Hole
+    );
+}

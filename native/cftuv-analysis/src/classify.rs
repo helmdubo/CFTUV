@@ -54,6 +54,7 @@ pub(crate) fn resolve(
     mesh: &Mesh<'_>,
     geom: &Geometry,
     nodes: &mut [PatchNode],
+    rails: Option<&[i64]>,
     classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
 ) -> Result<(), InvalidSource> {
     let mut pending = Vec::new();
@@ -66,6 +67,19 @@ pub(crate) fn resolve(
                 ring.kind = kind;
                 ring.depth = usize::from(kind == LoopKind::Hole);
                 ring.classification = origin;
+            }
+        } else if rails.is_some_and(|ids| {
+            node.boundary_loops
+                .iter()
+                .flat_map(|l| &l.edge_indices)
+                .all(|&edge| ids.binary_search(&(edge as i64)).is_err())
+        }) {
+            // Strip Borders splits chains at each change of source status.
+            // Keep every opposite seam and its incidences for normalization,
+            // but never request a conformal map for an unused support.
+            for ring in &mut node.boundary_loops {
+                ring.kind = LoopKind::Inactive;
+                ring.classification = LoopClassification::Inactive;
             }
         } else {
             pending.push(node.patch_id);

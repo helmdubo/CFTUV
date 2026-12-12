@@ -90,7 +90,9 @@ fn virtual_sections_keep_a_warped_panels_diagonal_and_physical_edges() {
     };
     let surface = StripSurface::new(base, &[1, 3], &[], &[(1, 1, 2), (2, 2, 3)]).unwrap();
     let bundle = surface
-        .analyze("turn", |_| panic!("unexpected multi-loop patch"))
+        .analyze("turn", &surface.active_edges(&[1, 3]), |_| {
+            panic!("unexpected multi-loop patch")
+        })
         .unwrap();
     let triangles = &bundle.patch_surface.triangles;
     let panel = &bundle.patch_surface.faces[0];

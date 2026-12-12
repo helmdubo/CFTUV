@@ -213,7 +213,7 @@ impl PlaybackV1 {
                     if stop.load(Ordering::Acquire) {
                         return Err("RUN:COLD_CANCELLED".to_owned());
                     }
-                    let (inputs, digest, faces) = crate::source_mesh::inputs(
+                    let (inputs, digest, faces, turns) = crate::source_mesh::inputs(
                         name,
                         data,
                         scope.as_deref(),
@@ -241,7 +241,7 @@ impl PlaybackV1 {
                     };
                     let patches = inputs.patches;
                     let lines = Arc::new(Contour::from_facts(&patches)?);
-                    let scene = ColdRequest {
+                    let mut scene = ColdRequest {
                         request,
                         patches,
                         policy,
@@ -249,6 +249,7 @@ impl PlaybackV1 {
                         weld,
                     }
                     .build(generation, pool, stop)?;
+                    Frame::bind_turns(&mut scene.frame, turns)?;
                     let display = rim::project(&scene.frame, rim_cleanup.as_deref())?;
                     Ok((scene, lines, metadata, faces, display))
                 }))
@@ -484,7 +485,7 @@ impl PlaybackV1 {
         let events = frame.plan.trust_events.clone();
         Ok((
             Self {
-                frame: FrameOwner::new(frame),
+                frame: self.frame.checked(frame),
                 lines: None,
             },
             check,
@@ -678,8 +679,13 @@ fn frame_answer<'py>(
         .map_or(&frame.layout_digest, |r| &r.digest);
     summary.set_item("layout_digest", digest)?;
     if let Some(r) = &display {
-        summary.set_item("rim_removed", r.removed)?;
-        summary.set_item("rim_kept", &r.kept)?;
+        if r.rim_enabled {
+            summary.set_item("rim_removed", r.removed - r.turns)?;
+            summary.set_item("rim_kept", &r.kept)?;
+        }
+        if r.turns != 0 {
+            summary.set_item("bevel_turns", r.turns)?;
+        }
     }
     summary.set_item(
         "domains",

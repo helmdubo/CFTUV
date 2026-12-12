@@ -68,6 +68,17 @@ fn sites(patch: &PatchFacts) -> Result<Vec<Site>> {
                     .vertices
                     .last()
                     .ok_or_else(|| invalid("empty incident chain"))?;
+                // Refining a single closed chain can expose its original
+                // geometric corner as the closing cut. It is the same ordered
+                // pair of uses at the very same vertex, not a second sector.
+                if closed && next == chain[0] {
+                    let source = boundary.chains[prev].source;
+                    if boundary.chains[next].vertices.first() == Some(&anchor)
+                        && boundary.corners.contains(&[source, source, anchor])
+                    {
+                        continue;
+                    }
+                }
                 result.push(Site {
                     key: reference(prev),
                     cut: true,
@@ -348,4 +359,43 @@ pub fn angles(
         );
     }
     Ok(counters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::snapshot::{Chain, Loop};
+
+    #[test]
+    fn a_geometric_corner_and_the_closing_cut_share_one_site() {
+        let mut patch = PatchFacts::default();
+        let chains = (0..4)
+            .map(|i| Chain {
+                source: 0,
+                source_closed: true,
+                neighbour: "PATCH".into(),
+                closed: false,
+                vertices: vec![i, (i + 1) % 4],
+                edges: vec![i],
+            })
+            .collect();
+        patch.loops.push(Loop {
+            kind: "HOLE".into(),
+            chains,
+            corners: vec![[0, 0, 0]],
+        });
+        let result = sites(&patch).unwrap();
+        assert_eq!(result.len(), 4);
+        assert!(!result[0].cut);
+        assert_eq!(result[0].incoming, Some((0, 0, 3)));
+        assert_eq!(result[0].outgoing, Some((0, 0, 0)));
+        assert_eq!(
+            result.iter().map(|s| s.anchor).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        patch.loops[0].corners.clear();
+        let cuts = sites(&patch).unwrap();
+        assert_eq!(cuts.len(), 4);
+        assert!(cuts.iter().all(|s| s.cut));
+    }
 }

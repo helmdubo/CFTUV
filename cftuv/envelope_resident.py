@@ -73,6 +73,8 @@ class Complete:
         info = self.answer[1]
         yield (f"[CFTUV][Production] Rust session {self.seed.engine.native.session_id}, "
                f"{self.seed.engine.threads} threads, {info['domains']} materialized, {info['failure_count']} refused")
+        if "bevel_turns" in info:
+            yield f"[CFTUV][BevelFaces] BEVEL_JUNCTION_DIRECT_TRIANGLE={info['bevel_turns']}"
         if "rim_removed" in info:
             yield f"[CFTUV][Rim] RIM_NODE_REMOVED={info['rim_removed']} kept={info['rim_kept']}"
         for name, patches in info["diagnostics"].items():

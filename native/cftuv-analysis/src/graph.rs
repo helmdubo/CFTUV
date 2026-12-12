@@ -61,6 +61,8 @@ pub struct SeamEdge {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopKind {
+    /// A passive strip neighbour has no propagation field to orient.
+    Inactive,
     Outer,
     Hole,
 }
@@ -68,6 +70,7 @@ pub enum LoopKind {
 impl LoopKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Inactive => "INACTIVE",
             Self::Outer => "OUTER",
             Self::Hole => "HOLE",
         }
@@ -76,6 +79,7 @@ impl LoopKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopClassification {
+    Inactive,
     SingleBoundary,
     ProjectedNesting,
     InteriorSelfSeam,

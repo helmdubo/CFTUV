@@ -48,6 +48,7 @@ pub struct Playback {
     policy: TickPolicy,
     pool: Arc<ThreadPool>,
     bevel: Option<Arc<BevelCopy>>,
+    turns: Arc<rim::Turns>,
 }
 
 pub struct Frame {
@@ -129,7 +130,7 @@ impl StartPlayback for EngineSession {
         let model = PreviewModel::for_frame(Arc::new(sample), offset, &ledger, None)?;
         self.check()?;
         Ok(Arc::new(Frame {
-            playback: Arc::new(Playback { engine: self.clone(), slots: slots.into(), offset, law, policy, pool, bevel: None }),
+            playback: Arc::new(Playback { engine: self.clone(), slots: slots.into(), offset, law, policy, pool, bevel: None, turns: Arc::default() }),
             model,
             ledger,
             verified: vec![alpha; origins.len()],

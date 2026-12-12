@@ -250,6 +250,9 @@ fn resolve_selection(
     let request_id = typed("decal-request", &revision, &[Names(&physical)]);
     slice(bundle, &mut patches)?;
     patches.retain(|p| !p.selected.is_empty());
+    if patches.iter().any(|p| p.loops.iter().any(|l| l.kind == "INACTIVE")) {
+        return Err(invalid("BEVEL_INACTIVE_PATCH_SELECTED"));
+    }
     Ok(Selection {
         revision,
         request_id,
