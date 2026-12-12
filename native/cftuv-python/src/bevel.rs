@@ -23,6 +23,11 @@ type Groups = (
     Vec<(String, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>)>,
 );
 type Revision<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
+#[derive(IntoPyObject)]
+pub(crate) enum Digests {
+    Base(String),
+    Borders((String, String)),
+}
 type ResultRows = (
     Vec<usize>,
     Vec<usize>,
@@ -32,7 +37,7 @@ type ResultRows = (
     Vec<(&'static str, usize)>,
     bool,
     Groups,
-    Option<String>,
+    Option<Digests>,
 );
 
 fn read<const N: usize, T>(bytes: &[u8], decode: fn([u8; N]) -> T) -> Result<Vec<T>, &'static str> {
@@ -48,29 +53,11 @@ fn run(
     max_width: f64,
     revision: Option<Revision<'_>>,
     seams: &[u8],
-) -> Result<(Report, Option<String>), &'static str> {
+) -> Result<(Report, Option<Digests>), &'static str> {
     let (xyz, edges, loops, sizes, flags, strength, overrides) = data;
     let edges = read(edges, i32::from_ne_bytes)?;
     let loops = read(loops, i32::from_ne_bytes)?;
     let sizes = read(sizes, i32::from_ne_bytes)?;
-    let digest = if let Some((name, positions, seams, starts)) = revision {
-        let source = cftuv_analysis::SourceBuffers {
-            positions: &read(positions, f32::from_ne_bytes)?,
-            edge_vertices: &edges,
-            edge_seams: seams,
-            loop_vertices: &loops,
-            face_starts: &read(starts, i32::from_ne_bytes)?,
-            face_sizes: &sizes,
-        };
-        Some(
-            source
-                .source_revision(name, None)
-                .map_err(|_| "BEVEL_SOURCE_INVALID")?
-                .digest,
-        )
-    } else {
-        None
-    };
     let report = analyze(
         Input {
             xyz: &read(xyz, f64::from_ne_bytes)?,
@@ -85,6 +72,37 @@ fn run(
         mode,
         max_width,
     )?;
+    let digest = if let Some((name, positions, seams, starts)) = revision {
+        let source = cftuv_analysis::SourceBuffers {
+            positions: &read(positions, f32::from_ne_bytes)?,
+            edge_vertices: &edges,
+            edge_seams: seams,
+            loop_vertices: &loops,
+            face_starts: &read(starts, i32::from_ne_bytes)?,
+            face_sizes: &sizes,
+        };
+        let revision = |mesh: cftuv_analysis::SourceBuffers<'_>| {
+            mesh.source_revision(name, None)
+                .map(|r| r.digest)
+                .map_err(|_| "BEVEL_SOURCE_INVALID")
+        };
+        let base = revision(source)?;
+        if mode == "STRIP_BOUNDARIES" {
+            let mut flags = seams.to_vec();
+            for &edge in &report.boundary {
+                *flags.get_mut(edge).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
+            }
+            let effective = revision(cftuv_analysis::SourceBuffers {
+                edge_seams: &flags,
+                ..source
+            })?;
+            Some(Digests::Borders((base, effective)))
+        } else {
+            Some(Digests::Base(base))
+        }
+    } else {
+        None
+    };
     Ok((report, digest))
 }
 

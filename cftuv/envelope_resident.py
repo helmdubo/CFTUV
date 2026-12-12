@@ -240,6 +240,7 @@ class HostAnalysis:
 
 def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None, cancel=None, rim_cleanup="OFF"):
     from .analysis_source_buffers import read_source_buffers
+    from .bevel_faces import STRIP_BOUNDARIES
     from .envelope_content_key import decal_offset_text, preparation_identity
     from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
     from .envelope_production_export import ProductionRunV1
@@ -293,12 +294,14 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
 
     options = {}
     if rim_cleanup != "OFF":
-        if face_build is not None or uv != ENVELOPE_UV_POLICY_DIRECT_STRIP:
+        if (face_build is not None and face_build.plan.side != STRIP_BOUNDARIES) or uv != ENVELOPE_UV_POLICY_DIRECT_STRIP:
             raise PreviewUnavailable("RIM_REQUIRES_EDGE_STRIP")
         options["rim_cleanup"] = rim_cleanup
     if face_build is not None:
         plan = face_build.plan
-        options.update(scope=plan.scope, face=(plan.native_side, sorted(plan.cut_edges)))
+        options["face"] = plan.native_side, sorted(plan.cut_edges)
+        if plan.side != STRIP_BOUNDARIES:
+            options["scope"] = plan.scope
         selected = sorted(plan.outward_sources)
     with profile.measure("RESIDENT_COLD"), _cold_token(cancel) as flag:
         native, answer, contours, metadata = tick._module().PlaybackV1.from_mesh_v1(

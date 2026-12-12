@@ -1,4 +1,4 @@
-"""Undo, Redo and fault injection on the three native bevel face modes."""
+"""Undo, Redo and fault injection on all native bevel face modes."""
 
 from pathlib import Path
 import sys
@@ -13,7 +13,7 @@ assert REPO_ROOT == ROOT
 import test_resident_history_blender as history
 import test_bevel_faces_build as bevel
 from cftuv import envelope_resident_history as restore
-from cftuv.bevel_faces import BOTH, FACE_STRENGTH_ATTRIBUTE, FACE_STRENGTH_WEAK, INWARD, OUTWARD
+from cftuv.bevel_faces import BOTH, FACE_STRENGTH_ATTRIBUTE, FACE_STRENGTH_WEAK, INWARD, OUTWARD, STRIP_BOUNDARIES
 from cftuv.bevel_faces_blender import FaceBuildV1
 from cftuv.bevel_wings import MESH_PROPERTY, SEGMENT_ATTRIBUTE
 
@@ -30,6 +30,7 @@ def _press(side):
     bevel._settings().envelope_debug_alpha = bevel.ALPHA
     options = bevel._decal_settings()
     options.kernel_backend, options.face_side = "NATIVE", side
+    options.strip_sides_only = side == STRIP_BOUNDARIES
     options.drag_live_mesh = options.drag_gpu_affine = False
     before = bevel._mesh_state(source)
     assert bpy.ops.hotspotuv.build_envelope_decal_mesh(True) == {"FINISHED"}
@@ -70,7 +71,7 @@ def _reject_modified_step(controller, side):
         history.live.reconcile_after_history()
         assert "WIDTH_HISTORY_SELECTION_CHANGED" in controller.width_live.status_text, controller.width_live.status_text
         polygon.select = not polygon.select
-        if side in (INWARD, BOTH):
+        if side in (INWARD, BOTH, STRIP_BOUNDARIES):
             index = min(controller.width_build.analysis_bundle.face.build.plan.selected)
             strength = source.data.attributes[FACE_STRENGTH_ATTRIBUTE].data[index]
             original = strength.value
@@ -120,7 +121,7 @@ if __name__ == "__main__":
     history.cftuv.register()
     try:
         with patch.object(FaceBuildV1, "build_bundle", side_effect=AssertionError("Python analysis")) as reference:
-            for mode in (INWARD, OUTWARD, BOTH):
+            for mode in (INWARD, OUTWARD, BOTH, STRIP_BOUNDARIES):
                 _test(mode)
             assert not reference.called
     finally:

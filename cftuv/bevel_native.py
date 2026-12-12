@@ -133,9 +133,9 @@ def select_proposal(obj, grow, max_width):
     return bf.BevelSelectionV1(outcome, source, frozenset(strip), frozenset(node), tuple(events), selected if grow else frozenset())
 
 
-def roles(obj, *, revision=False, adjacent=None):
+def roles(obj, *, revision=False, adjacent=None, strip_borders=False):
     (strip, node, unknown, boundary, cuts, events, trusted, topology, digest), selected, _, source, signature = _read(
-        obj, "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision, adjacent=adjacent
+        obj, bf.STRIP_BOUNDARIES if strip_borders else "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision, adjacent=adjacent
     )
     chains, junctions, contacts, interrupted, rails = topology
     split = bf.BevelSplitV1(
@@ -170,18 +170,20 @@ def review(obj):
 
 
 def face_plan(obj, side, *, revision=False, strip_sides_only=False):
-    split, selected, boundary, cuts, source, signature, digest = roles(obj, revision=revision)
+    borders = side == bf.STRIP_BOUNDARIES
+    split, selected, boundary, cuts, source, signature, digest = roles(obj, revision=revision, strip_borders=borders)
+    strip_sides_only = strip_sides_only and not borders
     if side in (bf.BOTH, bf.OUTWARD):
         # The two ends of an open chain are cross sections, not longitudinal sources.
         ends = {e for kind, _, _, start, end in split.topology.rails if kind == "OPEN" for e in (*start, *end)}
         boundary = boundary.difference(ends)
     plan = bf.plan_from_roles(side, selected, range(len(source.face_sizes)), boundary, cuts, split)
-    if not plan.refusal:
-        problem = selection_problem(split)
-        if not problem and (side == bf.BOTH or strip_sides_only) and any(pair[0] not in ("OPEN", "RING") for pair in split.topology.rails):
-            problem = "BEVEL_CHAIN_RAILS_UNRESOLVED", "Review the strip ends and junctions or restore quad strips"
-        if problem:
+    if not plan.refusal or (borders and selected):
+        if problem := selection_problem(split):
             return bf.BevelFacesPlanV1(side, selected, (), refusal=problem[0], detail=problem[1]), source, digest
+        if (side == bf.BOTH or strip_sides_only) and any(pair[0] not in ("OPEN", "RING") for pair in split.topology.rails):
+            detail = "Review the strip ends and junctions or restore quad strips"
+            return replace(plan, refusal="BEVEL_CHAIN_RAILS_UNRESOLVED", detail=detail), source, digest
         if strip_sides_only:
             # Cut contacts still separate the patches. Only the two sides of
             # each Rust chain have an active front, including on closed rings.

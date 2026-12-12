@@ -812,7 +812,14 @@ def active_target(context):
 
 def _strip_policy_problem(record, mesh_settings):
     face = getattr(getattr(record, "analysis_bundle", None), "face", None)
-    if face is not None and face.build.plan.strip_sides_only != getattr(mesh_settings, "strip_sides_only", False):
+    if face is None:
+        return ""
+    from .bevel_faces import STRIP_BOUNDARIES
+
+    plan = face.build.plan
+    if plan.side != getattr(mesh_settings, "face_side", plan.side):
+        return POLICY_CHANGED.format(name="Face mode")
+    if plan.side != STRIP_BOUNDARIES and plan.strip_sides_only != getattr(mesh_settings, "strip_sides_only", False):
         return POLICY_CHANGED.format(name="Strip Sides Only")
     return ""
 

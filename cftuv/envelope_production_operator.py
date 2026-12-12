@@ -44,10 +44,10 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
 from .analysis import build_analysis_bundle
 from .analysis_surface import source_revision_from_bmesh
-from .bevel_faces import BOTH, INWARD, plan_console_lines, plan_summary
+from .bevel_faces import BOTH, INWARD, STRIP_BOUNDARIES, plan_console_lines, plan_summary
 from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection
 from .bevel_patch_split import split_summary
-from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces
+from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces, draw_bevel_linked_menu
 from .bevel_review import HOTSPOTUV_OT_ReviewBevel, HOTSPOTUV_OT_BevelRole, close_review
 from .bevel_copy import (
     BEVEL_COPY_RAIL_SPLIT,
@@ -204,7 +204,7 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         default=False,
         description=(
             "Grow only from the two long sides of each bevel strip. Strip ends and junctions never start a front. "
-            "Both keeps the selected junction faces in the copy. Rebuild after changing this option"
+            "Cover Faces keeps the selected junction faces in the copy. Rebuild after changing this option"
         ),
     )
     face_side: EnumProperty(
@@ -212,9 +212,8 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         items=FACE_SIDE_ITEMS,
         default=BOTH,
         description=(
-            "Build Decal Mesh in Face Select mode (BEVEL_FACES_INWARD_OUTWARD_V1, BEVEL_FACES_BOTH_V3): Both (default) copies the selected bevel faces "
-            "offset like the decal and welds the copy to the decal that grows outward by the decal width, one mesh, one UV island per bevel segment; Inward fills the selected bevel faces, "
-            "Outward the faces around them; edge selection is unchanged"
+            "Cover Faces copies the selected bevel and grows outward. Strip Borders builds from the perimeter "
+            "of each strip, including contacts with junctions. Rebuild after switching modes"
         ),
     )
     status: StringProperty(name="Decal Mesh Status", default="")
@@ -327,7 +326,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         spawn = None
         reason = reference_reason(kernel_backend)
         face_side = face_side_of(context, mesh_settings)
-        if reason and face_side is not None and mesh_settings.strip_sides_only:
+        if reason and face_side not in (None, STRIP_BOUNDARIES) and mesh_settings.strip_sides_only:
             mesh_settings.status = "BEVEL_STRIP_NATIVE_REQUIRED: Strip Sides Only requires the Rust session"
             self.report({"ERROR"}, mesh_settings.status)
             return {"CANCELLED"}
@@ -420,12 +419,12 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         from .envelope_resident import direct
         source_bm.faces.ensure_lookup_table()
         use_mesh = direct(kernel_backend)
-        rim = "OFF" if face_build is not None else getattr(mesh_settings, "rim_cleanup", "OFF")
+        rim = getattr(mesh_settings, "rim_cleanup", "OFF") if face_build is None or face_build.plan.side == STRIP_BOUNDARIES else "OFF"
         if rim != "OFF":
             from .envelope_request_policy import stored_uv_policy
 
             if not use_mesh or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP:
-                mesh_settings.status = "Rim Cleanup requires Rust, edge selection and Straight strips"
+                mesh_settings.status = "Rim Cleanup requires Rust and Straight strips with edges or Strip Borders"
                 self.report({"WARNING"}, mesh_settings.status)
                 return {"CANCELLED"}
         if use_mesh:
@@ -699,6 +698,8 @@ def register_production_operator() -> None:
     register_width_tools()
     bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     bpy.types.VIEW3D_MT_edit_mesh.append(_draw_decal_mesh_menu)
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.remove(draw_bevel_linked_menu)
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.append(draw_bevel_linked_menu)
     register_hotspot()  # HOTSPOT_MARKUP_V1: режим Hotspot панели декали
     if _fold_after_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_fold_after_load)
@@ -723,6 +724,7 @@ def unregister_production_operator() -> None:
     prewarm = sys.modules.get(f"{__package__}.envelope_pool_prewarm")
     if prewarm is not None:
         prewarm.cancel_pool_prewarm()
+    bpy.types.VIEW3D_MT_edit_mesh_select_linked.remove(draw_bevel_linked_menu)
     bpy.types.VIEW3D_MT_edit_mesh.remove(_draw_decal_mesh_menu)
     unregister_width_tools()
     unregister_hotspot()

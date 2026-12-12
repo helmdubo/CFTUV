@@ -402,7 +402,7 @@ def _run_the_button_is_drawn_in_edit_mode_in_every_select_mode():
 
         def __getattr__(self, name):
             def call(*args, **_kwargs):
-                if name == "prop" and len(args) > 1:
+                if name in ("prop", "prop_enum") and len(args) > 1:
                     self.log.append(args[1])
                 if name == "operator" and args:
                     self.log.append(args[0])

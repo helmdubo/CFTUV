@@ -329,6 +329,26 @@ def test_a_profile_without_nodes_is_one_strip_column(segments):
     assert split.strip == selected and not split.node and not split.unresolved
 
 
+def test_strip_borders_include_both_sides_and_open_ends_but_no_internal_profile_edge():
+    coords, faces, selected = _fold(4)
+    view = _view(coords, faces, selected)
+    plan = bf.plan_faces(view, bf.STRIP_BOUNDARIES, faces)
+    assert not plan.refusal and plan.scope == tuple(faces) and plan.selected == selected
+    assert len(plan.cut_edges) == 10 and plan.outward_sources == plan.cut_edges
+    assert plan.native_side == bf.STRIP_BOUNDARIES and not plan.strip_sides_only
+    assert ("BEVEL_STRIP_BOUNDARIES", 10) in plan.events
+    assert all(view.edge_ids[frozenset((2*i, 2*i + 1))] not in plan.cut_edges for i in (2, 3, 4))
+    with pytest.raises(ValueError, match="virtual seams"):
+        bf.scope_digest("m", plan)
+
+
+def test_strip_borders_require_at_least_one_known_strip():
+    split = bf.BevelSplitV1(frozenset(), frozenset({1}), frozenset(), bf.BEVEL_SPLIT_FACE_STRENGTH)
+    plan = bf.plan_from_roles(bf.STRIP_BOUNDARIES, split.node, range(2), frozenset(), frozenset(), split)
+    assert plan.refusal == "BEVEL_STRIP_NO_SOURCE"
+    assert not plan.outward_sources and not plan.cut_edges
+
+
 def test_the_scope_digest_follows_the_side_the_faces_and_the_cut():
     view, kinds = _cube_view()
     inward = bf.plan_faces(view, bf.INWARD, kinds)
@@ -801,7 +821,7 @@ def test_both_is_the_first_face_side_and_analyses_exactly_what_outward_analyses(
     assert not plan.cut_edges, "Both cuts nothing: the bevel faces are not analysed"
     assert plan.split == inward.split and plan.events == inward.events
     assert bf.scope_digest("mesh", plan) not in {bf.scope_digest("mesh", inward), bf.scope_digest("mesh", outward)}
-    assert bf.plan_summary(plan).startswith("faces both: 20 selected, 12 strip / 8 node")
+    assert bf.plan_summary(plan).startswith("Cover Faces: 20 selected, 12 strip / 8 node")
 
 
 def test_both_names_a_selection_without_outside_faces_and_keeps_unresolved_faces_as_an_event():

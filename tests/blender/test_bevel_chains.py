@@ -67,8 +67,11 @@ def _ring():
     kind, a, b, start, end = graph.rails[0]
     assert kind == "RING" and len(a) == len(b) == 16 and not start and not end
     assert plan.outward_sources == set(a + b)
+    borders = plan_face_build(edit, obj, "STRIP_BOUNDARIES").plan
+    assert borders.cut_edges == borders.outward_sources == set(a + b)
+    assert set(borders.scope) == {f.index for f in edit.faces}
     _select(obj, ids - {min(ids)})
-    for side in ("INWARD", "OUTWARD", "BOTH"):
+    for side in ("INWARD", "OUTWARD", "BOTH", "STRIP_BOUNDARIES"):
         partial, _, _ = face_plan(obj, side)
         assert partial.refusal == "BEVEL_INTERRUPTED_STRIP", (side, partial)
     assert bpy.ops.hotspotuv.seam_bevel() == {"CANCELLED"}

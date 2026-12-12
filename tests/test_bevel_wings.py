@@ -193,9 +193,9 @@ def test_the_wing_record_roundtrips_and_refuses_another_version():
 
 
 def test_the_parts_line_names_the_copy_and_every_refused_outward_domain():
-    assert bw.parts_summary(48, (0, 1, 2), ()) == "both: copy 48 faces, outward 3/3"
+    assert bw.parts_summary(48, (0, 1, 2), ()) == "copy 48 faces, outside 3/3"
     skipped = ((3, "d3", "DEVELOPABLE_CHART_SELF_OVERLAP", ""), (4, "d4", "DEVELOPABLE_CHART_SELF_OVERLAP", ""), (5, "d5", "ADAPTER_X", ""))
-    assert bw.parts_summary(7, (0,), skipped) == "both: copy 7 faces, outward 1/4 refused (ADAPTER_X 1, DEVELOPABLE_CHART_SELF_OVERLAP 2)"
+    assert bw.parts_summary(7, (0,), skipped) == "copy 7 faces, outside 1/4 refused (ADAPTER_X 1, DEVELOPABLE_CHART_SELF_OVERLAP 2)"
 
 
 def test_a_fan_of_its_own_kernel_chart_unfolds_from_the_skirt_of_its_segment():

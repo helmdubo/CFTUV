@@ -26,6 +26,7 @@ from .bevel_faces import (
     FACE_STRENGTH_ATTRIBUTE,
     INWARD,
     OUTWARD,
+    STRIP_BOUNDARIES,
     BevelFacesPlanV1,
     BevelFacesViewV1,
     BevelMeshViewV1,
@@ -45,9 +46,10 @@ from .bevel_patch_split import (
 from .surface_ir import SourceRevision
 
 FACE_SIDE_ITEMS = (
-    (BOTH, "Both", "Selected bevel faces and the faces around them: a copy of the bevel faces, offset like the decal, welded to the decal that grows outward by the decal width from the bevel edge; one UV island per bevel segment, its centre line at V 0.5"),
+    (BOTH, "Cover Faces", "Cover selected bevel faces and weld them to the decal growing outward from their perimeter"),
     (INWARD, "Inward", "Selected bevel faces: every strip and node is filled from its whole boundary inward, as if the other faces were absent"),
     (OUTWARD, "Outward", "Faces around the selection: the edges the selected bevel faces leave are the sources, as if the selection were absent"),
+    (STRIP_BOUNDARIES, "Strip Borders", "Grow on both sides of each strip border, including ends at junctions, as if the edges were selected seams. Mesh borders have one side"),
 )
 
 
@@ -132,7 +134,7 @@ class FaceBuildV1:
     def sources(self, bundle) -> frozenset[int]:
         """Рёбра-источники: OUTWARD и BOTH - рёбра, которые оставляет выделение; INWARD - вся граница каждого патча анализа."""
 
-        if self.plan.strip_sides_only or self.plan.side in (OUTWARD, BOTH):
+        if self.plan.strip_sides_only or self.plan.side in (OUTWARD, BOTH, STRIP_BOUNDARIES):
             found = self.plan.outward_sources
         else:
             found = frozenset(
@@ -243,10 +245,14 @@ def plan_face_build(bm, obj, side: str, *, strip_sides_only=False) -> FaceBuildV
         plan, buffers, digest = face_plan(obj, side, revision=True, strip_sides_only=strip_sides_only)
     except (RuntimeError, ValueError) as exc:
         raise BevelFacesRefused(str(exc).split()[0], str(exc)) from exc
-    mesh_revision = SourceRevision(source_name=buffers.source_name, digest=digest)
     if plan.refusal:
         raise BevelFacesRefused(plan.refusal, plan.detail)
-    revision = SourceRevision(source_name=mesh_revision.source_name, digest=scope_digest(mesh_revision.digest, plan))
+    if plan.side == STRIP_BOUNDARIES:
+        digest, effective = digest
+    else:
+        effective = scope_digest(digest, plan)
+    mesh_revision = SourceRevision(source_name=buffers.source_name, digest=digest)
+    revision = SourceRevision(source_name=buffers.source_name, digest=effective)
     copy = None
     if plan.side == BOTH:
         rails = plan.outward_sources if plan.strip_sides_only else None

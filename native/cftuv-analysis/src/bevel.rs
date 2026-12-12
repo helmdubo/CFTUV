@@ -167,6 +167,8 @@ pub struct Report {
 }
 
 pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &'static str> {
+    let strip_borders = mode == "STRIP_BOUNDARIES";
+    let mode = if strip_borders { "ROLES" } else { mode };
     if !matches!(mode, "SELECT" | "GROW" | "ROLES") || !max_width.is_finite() || max_width <= 0.0 {
         return Err("BEVEL_INVALID_REQUEST");
     }
@@ -191,7 +193,20 @@ pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &
     if let Some(flags) = hidden {
         mesh.hidden = flags;
     }
-    Ok(roles::resolve(&mesh, &input, &selected, detected, mode))
+    let mut report = roles::resolve(&mesh, &input, &selected, detected, mode);
+    if strip_borders {
+        // A single strip incidence includes both contacts and open mesh ends.
+        // No longitudinal axis is needed, even for a square strip.
+        let strips: Faces = report.strips.iter().copied().collect();
+        report.boundary.clear();
+        for (edge, faces) in &mesh.table {
+            if faces.iter().filter(|f| strips.contains(*f)).count() == 1 {
+                report.boundary.push(mesh.ids[edge]);
+            }
+        }
+        report.boundary.sort_unstable();
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -242,6 +257,10 @@ mod checks {
         assert_eq!(r.topology.contacts, [(0, 0, vec![0])]);
         assert_eq!(r.cuts, [0]);
         assert_eq!(r.boundary, [2]);
+        let borders = request(&[1, 1, 0], &[1, 2, 0], "STRIP_BOUNDARIES");
+        assert_eq!(borders.boundary, [0, 1, 2]);
+        let strips = request(&[1, 1, 0], &[1, 1, 0], "STRIP_BOUNDARIES");
+        assert_eq!(strips.boundary, [1, 2, 3, 4]);
     }
 
     #[test]

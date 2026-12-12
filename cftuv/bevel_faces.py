@@ -12,7 +12,8 @@ FACE_STRENGTH_ATTRIBUTE = "__mod_weightednormals_faceweight"
 BOTH = "BOTH"
 INWARD = "INWARD"
 OUTWARD = "OUTWARD"
-FACE_SIDES = (BOTH, INWARD, OUTWARD)
+STRIP_BOUNDARIES = "STRIP_BOUNDARIES"
+FACE_SIDES = (BOTH, INWARD, OUTWARD, STRIP_BOUNDARIES)
 
 #: Закон ревизии анализа по граням: меняется, если меняется то, что входит в отпечаток.
 BEVEL_REVISION_LAW = "BEVEL_FACES_SCOPE_V1"
@@ -397,6 +398,9 @@ def plan_faces(view: BevelFacesViewV1, side: str, all_faces) -> BevelFacesPlanV1
     """План нажатия по граням: грани анализа, разрез, источники OUTWARD и именованный отказ, если считать нечего."""
 
     split = split_bevel_faces(view)
+    if side == STRIP_BOUNDARIES:
+        boundary = frozenset(view.edge_ids[e] for e, faces in _edge_faces(view).items() if len(split.strip.intersection(faces)) == 1)
+        return plan_from_roles(side, frozenset(view.selected), all_faces, boundary, (), split)
     return plan_from_roles(side, frozenset(view.selected), all_faces, outward_sources(view), cut_edges(view, split), split)
 
 
@@ -410,6 +414,15 @@ def plan_from_roles(side, selected, all_faces, boundary, cuts, split) -> BevelFa
     events = ((split.source, len(selected)), *split.events)
     if split.unresolved:
         events = (*events, (BEVEL_SPLIT_UNRESOLVED, len(split.unresolved)))
+    if side == STRIP_BOUNDARIES:
+        if split.unresolved:
+            return BevelFacesPlanV1(side, selected, (), refusal=BEVEL_SPLIT_UNRESOLVED, detail="Review unresolved bevel faces before applying")
+        if not boundary:
+            return BevelFacesPlanV1(side, selected, (), refusal="BEVEL_STRIP_NO_SOURCE", detail="Select at least one complete bevel strip")
+        return BevelFacesPlanV1(
+            side, selected, tuple(all_faces), cut_edges=boundary, outward_sources=boundary, split=split,
+            events=(*events, ("BEVEL_STRIP_BOUNDARIES", len(boundary))),
+        )
     if side in (BOTH, OUTWARD):
         scope = tuple(sorted(int(i) for i in all_faces if i not in selected))
         if not scope:
@@ -431,6 +444,8 @@ def plan_from_roles(side, selected, all_faces, boundary, cuts, split) -> BevelFa
 def scope_digest(base_digest: str, plan: BevelFacesPlanV1) -> str:
     """Отпечаток входа анализа по граням: отпечаток меша, закон, сторона, грани анализа и рёбра разреза (шов в отпечатке - разрез)."""
 
+    if plan.side == STRIP_BOUNDARIES:
+        raise ValueError("Strip Borders uses the mesh revision with virtual seams")
     digest = sha256()
     digest.update(f"{base_digest}|{BEVEL_REVISION_LAW}|{plan.native_side}|".encode("ascii"))
     digest.update(("scope:" + ",".join(map(str, plan.scope)) + ";").encode("ascii"))
@@ -443,7 +458,10 @@ def scope_digest(base_digest: str, plan: BevelFacesPlanV1) -> str:
 def plan_summary(plan: BevelFacesPlanV1) -> str:
     """Короткая строка панели: сторона, грани, полосы и узлы, неразрешённые."""
 
-    head = f"faces {plan.side.lower()}: {len(plan.selected)} selected"
+    name = "Cover Faces" if plan.side == BOTH else f"faces {plan.side.lower()}"
+    head = f"{name}: {len(plan.selected)} selected"
+    if plan.side == STRIP_BOUNDARIES:
+        head = f"Strip Borders: {len(plan.outward_sources)} edges"
     if plan.strip_sides_only:
         head += f", strip sides only ({len(plan.outward_sources)} edges)"
     if plan.split is None:
@@ -1146,6 +1164,7 @@ __all__ = (
     "BevelSelectionV1",
     "BevelSplitV1",
     "FACE_SIDES",
+    "STRIP_BOUNDARIES",
     "FACE_STRENGTH_ATTRIBUTE",
     "FACE_STRENGTH_STRONG",
     "FACE_STRENGTH_WEAK",

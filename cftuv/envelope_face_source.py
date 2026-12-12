@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from itertools import chain
 from typing import NamedTuple
 
-from .bevel_faces import BOTH, OUTWARD
+from .bevel_faces import BOTH, OUTWARD, STRIP_BOUNDARIES
 from .bevel_faces_blender import FaceBuildV1, face_side_of
 from .envelope_alpha_preview import PreviewUnavailable
 
@@ -88,7 +88,7 @@ def check_face_history(context, source, face):
     plan = face.build.plan
     edit = source.mode == "EDIT"
     side = face_side_of(context, options) if edit else options.face_side
-    if side != plan.side or options.strip_sides_only != plan.strip_sides_only:
+    if side != plan.side or (side != STRIP_BOUNDARIES and options.strip_sides_only != plan.strip_sides_only):
         raise PreviewUnavailable("WIDTH_HISTORY_POLICY_CHANGED")
     try:
         current, _, _ = face_plan(source, side, strip_sides_only=plan.strip_sides_only)

@@ -155,4 +155,13 @@ class HOTSPOTUV_OT_SeamBevel(bpy.types.Operator):
         return {"FINISHED"}
 
 
-__all__ = ("HOTSPOTUV_OT_SeamBevel", "HOTSPOTUV_OT_SelectBevelFaces")
+def draw_bevel_linked_menu(self, _context):
+    layout = self.layout
+    layout.separator()
+    layout.operator_context = "INVOKE_REGION_WIN"
+    operator = HOTSPOTUV_OT_SelectBevelFaces.bl_idname
+    layout.operator(operator, text="Select Bevel", icon="FACESEL").grow = False
+    layout.operator(operator, text="Grow Bevel", icon="SELECT_EXTEND").grow = True
+
+
+__all__ = ("HOTSPOTUV_OT_SeamBevel", "HOTSPOTUV_OT_SelectBevelFaces", "draw_bevel_linked_menu")

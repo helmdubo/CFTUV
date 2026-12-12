@@ -741,7 +741,7 @@ def parts_summary(copy_faces: int, built, skipped) -> str:
     for _patch, _domain, outcome, _detail in skipped:
         refused[outcome] = refused.get(outcome, 0) + 1
     done = len(tuple(built))
-    text = f"both: copy {int(copy_faces)} faces, outward {done}/{done + sum(refused.values())}"
+    text = f"copy {int(copy_faces)} faces, outside {done}/{done + sum(refused.values())}"
     if refused:
         text += " refused (" + ", ".join(f"{name} {count}" for name, count in sorted(refused.items())) + ")"
     return text

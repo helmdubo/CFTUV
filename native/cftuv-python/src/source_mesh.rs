@@ -70,7 +70,16 @@ pub(crate) fn inputs(
     let mut flags;
     let mut revision = None;
     if let Some((side, cuts)) = &face {
-        revision = Some(face_revision(source, name, scope, side, cuts, selected)?);
+        if side == "STRIP_BOUNDARIES" {
+            // Keep the same revision and tie breaks as an ordinary seam build.
+            if scope.is_some() || cuts.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1])
+                || !cuts.iter().map(|&id| id as i64).eq(selected.iter().copied())
+            {
+                return Err("BEVEL_STRIP_BOUNDARIES_INVALID".into());
+            }
+        } else {
+            revision = Some(face_revision(source, name, scope, side, cuts, selected)?);
+        }
         flags = seams.to_vec();
         for &id in cuts {
             *flags.get_mut(id).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
@@ -96,8 +105,10 @@ pub(crate) fn inputs(
     })
     .map_err(|e| error.unwrap_or_else(|| format!("ANALYSIS_SOURCE_INVALID:{e:?}")))?;
     let mut sources = Vec::new();
-    let chosen = if let Some(digest) = revision {
+    if let Some(digest) = revision {
         bundle.source_revision.digest = digest;
+    }
+    let chosen = if face.is_some() {
         if face.as_ref().is_some_and(|(side, _)| side == "INWARD") {
             for node in &bundle.patch_graph.nodes {
                 for boundary in &node.boundary_loops {

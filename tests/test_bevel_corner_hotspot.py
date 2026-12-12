@@ -25,7 +25,7 @@ def _record(mark=CORNER, swap=False):
     return replace(islands.record_of(_mapping(mark, swap)), segments=True)
 
 
-@pytest.mark.parametrize("side", ["BOTH", "INWARD", "OUTWARD", None])
+@pytest.mark.parametrize("side", ["BOTH", "INWARD", "OUTWARD", "STRIP_BOUNDARIES", None])
 def test_build_accepts_either_kind_and_preserves_the_missing_mark_refusal(monkeypatch, side):
     monkeypatch.setattr(hotspot, "read_material_markup", lambda _: ("Sheet", SHEET, ()))
     settings = SimpleNamespace(enabled=False, mark_id=TRIM.id, swap_wings=True)
@@ -258,8 +258,8 @@ def test_both_meshes_with_and_without_side_metadata_use_segments_on_first_assign
     hotspot.require_bevel_segments(mesh, legacy)
 
 
-@pytest.mark.parametrize("side", ["INWARD", "OUTWARD"])
-def test_single_sided_bevel_without_wings_uses_regular_islands(side):
+@pytest.mark.parametrize("side", ["INWARD", "OUTWARD", "STRIP_BOUNDARIES"])
+def test_bevel_without_wings_uses_regular_islands(side):
     mesh = {writer.BEVEL_HOTSPOT_SIDE_PROPERTY: side}
     record = hotspot.with_mesh_islands(mesh, _record())
     assert not record.segments

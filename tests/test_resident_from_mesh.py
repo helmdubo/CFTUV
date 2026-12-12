@@ -149,6 +149,30 @@ def test_scope_revision_is_checked_before_exposing_an_inward_session(button):
         assert result.face.sources == ids
 
 
+def test_virtual_strip_seams_use_the_edge_request_and_reject_mismatched_sources(button, monkeypatch):
+    from cftuv.bevel_faces import STRIP_BOUNDARIES, BevelFacesPlanV1
+    from cftuv.bevel_faces_blender import FaceBuildV1
+
+    _, make = button
+    plain, _ = make()
+    marked = _mesh()
+    marked.edge_seams[[0, 2]] = 1
+    monkeypatch.setattr(source, "read_source_buffers", lambda obj: marked)
+    manual, _ = make()
+    assert manual.source_revision != plain.source_revision
+    edges = frozenset({0, 2})
+    plan = BevelFacesPlanV1(STRIP_BOUNDARIES, frozenset({0}), (0,), cut_edges=edges, outward_sources=edges)
+    build = FaceBuildV1(plan, plain.source_revision, manual.source_revision, buffers=_mesh())
+    virtual, _ = make(face_build=build)
+    assert virtual.source_revision == manual.source_revision and virtual.request_id == manual.request_id
+    assert not build.buffers.edge_seams.any()
+    assert virtual.face.sources == edges
+    with pytest.raises(PreviewUnavailable, match="BEVEL_SOURCE_REVISION_CHANGED"):
+        make(face_build=replace(build, revision=plain.source_revision))
+    with pytest.raises(RuntimeError, match="BEVEL_STRIP_BOUNDARIES_INVALID"):
+        make(face_build=replace(build, plan=replace(plan, outward_sources=frozenset({0}))))
+
+
 def test_resident_width_dispatch_precedes_all_reference_work_and_has_no_transport():
     path = Path(live.__file__)
     module = ast.parse(path.read_text(encoding="utf-8"))

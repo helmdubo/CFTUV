@@ -31,7 +31,7 @@
     копию и побитово равен нажатию на новой ширине; плита с отверстием и L-профиль - острова = сегменты, веера вогнутых углов раскрыты от
     юбки своего сегмента; стена-колонка (четверть кольца, стены и торцы поделены по высоте, шумный верх): грань
     юбки ядра над колонкой торца одна на всю высоту, а у рельса копии вершины на каждом уровне - они встают в ребро юбки (T-стык,
-    BEVEL_COPY_RAIL_SPLIT_V3), открытых рёбер копии нет; строка частей «copy N faces, outward a/b refused (...)» называет отказ внешней части
+    BEVEL_COPY_RAIL_SPLIT_V3), открытых рёбер копии нет; строка частей «copy N faces, outside a/b refused (...)» называет отказ внешней части
     (шумный верх стены) и вершины рельса без пары; выделение всех граней - именованный отказ `BEVEL_FACES_NOTHING_OUTSIDE`.
 
 Прогон: blender -b --factory-startup --python-exit-code 1 --python tests/blender/test_bevel_faces_build.py
@@ -533,6 +533,8 @@ class _Layout:
 
     def __getattr__(self, name):
         def call(*args, **_kwargs):
+            if name == "prop_enum":
+                self.log.append((args[1], args[2]))
             if name == "prop" and len(args) > 1:
                 self.log.append(args[1])
             return _Layout(self.log)
@@ -548,11 +550,17 @@ def _run_the_face_side_row_is_drawn_only_in_face_select_mode():
     _enter_face_selection(obj, {0})
     drawn = []
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "face_side" in drawn, drawn
+    assert [item for item in drawn if isinstance(item, tuple)] == [("face_side", "BOTH"), ("face_side", "STRIP_BOUNDARIES")], drawn
+    assert "face_side" not in drawn and "strip_sides_only" in drawn
+    _decal_settings().face_side = "STRIP_BOUNDARIES"
+    drawn = []
+    draw_decal_mesh_rows(_Layout(drawn))
+    assert "strip_sides_only" not in drawn and "rim_cleanup" in drawn, drawn
+    _decal_settings().face_side = "BOTH"
     bpy.context.tool_settings.mesh_select_mode = (False, True, False)
     drawn.clear()
     draw_decal_mesh_rows(_Layout(drawn))
-    assert "face_side" not in drawn, drawn
+    assert "face_side" not in drawn and not any(isinstance(item, tuple) for item in drawn), drawn
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
@@ -759,7 +767,7 @@ def _press_both(name, segments=2, offset=None):
     return obj, bevel, effective, pressed
 
 
-BOTH_PARTS = re.compile(r"both: copy (\d+) faces, outward (\d+)/(\d+)(?: refused \(([^)]*)\))?")
+BOTH_PARTS = re.compile(r"copy (\d+) faces, outside (\d+)/(\d+)(?: refused \(([^)]*)\))?")
 
 
 def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal():
@@ -769,7 +777,7 @@ def _run_both_is_the_default_one_welded_mesh_of_the_copy_and_the_outward_decal()
 
     _clean()
     face_side = _decal_settings().bl_rna.properties["face_side"]
-    assert face_side.default == "BOTH" and [item.identifier for item in face_side.enum_items] == ["BOTH", "INWARD", "OUTWARD"], "Both is the default face side"
+    assert face_side.default == "BOTH" and [item.identifier for item in face_side.enum_items] == ["BOTH", "INWARD", "OUTWARD", "STRIP_BOUNDARIES"], "Cover Faces is the default, with stable legacy enum indices"
     for segments in (1, 2, 3):
         for offset in (0.0, None):
             _clean()
