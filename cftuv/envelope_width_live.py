@@ -1016,6 +1016,10 @@ def _begin(controller, request, *, event=None):
     if hasattr(record.analysis_bundle, "contours"):
         return _resident_job(controller, request, event, record, source, decal)
 
+    from .envelope_worker_python import transport_available
+
+    if not transport_available():
+        raise PreviewUnavailable("DIAGNOSTIC_TRANSPORT_UNAVAILABLE")
     from .envelope_domain_pool import peek_domain_pool
     from .envelope_production_export import ProductionCancelled, run_production
     from .envelope_request_policy import envelope_dissolve_uv_slide, envelope_stretch_budget

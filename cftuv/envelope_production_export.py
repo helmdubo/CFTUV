@@ -851,6 +851,10 @@ def run_production(
     Для эталонного пути journal откладывает публикацию полного результата до записи меша.
     При quiesce=False вызывающий владеет остановкой расчёта и передаёт cancel.
     """
+    from .envelope_worker_python import transport_available
+
+    if not resident and not transport_available():
+        raise RuntimeError("DIAGNOSTIC_TRANSPORT_UNAVAILABLE")
     if resident and (lean or journal is not None or not prepare_playback or not quiesce):
         raise ValueError("INPUT:RESIDENT_COLD_POLICY")
     if journal is not None and lean:

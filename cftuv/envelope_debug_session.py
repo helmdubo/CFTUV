@@ -639,6 +639,10 @@ class EnvelopeDebugSessionController:
         старт воркеров посреди перетаскивания стоил бы секунд.
         """
 
+        from .envelope_worker_python import transport_available
+
+        if not transport_available():
+            return None
         from .envelope_domain_pool import peek_domain_pool
         from .envelope_queue_pool import SliderCoveragePool
 
@@ -1454,7 +1458,6 @@ class EnvelopeDebugSessionController:
         developable_stretch_budget=None,
         chart_reach_cap=None, silhouette_uv_slide=None,
     ):
-        from .envelope_domain_pool import get_domain_pool
         from .envelope_queue_export import (
             ENVELOPE_DEBUG_ENGINE_QUEUE,
             evaluate_envelope_queue_staged,
@@ -1462,7 +1465,6 @@ class EnvelopeDebugSessionController:
         from .envelope_request_export import (
             evaluate_envelope_debug_staged as _evaluate,
         )
-        from .envelope_worker_python import read_worker_python
 
         self.quiesce_preview("Envelope debug build")
         topology_export = self.get_topology_export(
@@ -1552,7 +1554,7 @@ class EnvelopeDebugSessionController:
             topology_export=topology_export,
             domain_snapshot_provider=snapshot_provider,
             preparation_provider=preparation_provider,
-            domain_pool=get_domain_pool(workers, read_worker_python()),
+            domain_pool=_diagnostic_pool(workers, profile),
             cached_preparation=cached_preparation,
             preparation_blobs=self.preparation_blobs,
             preparation_adopter=preparation_adopter,
@@ -1560,6 +1562,22 @@ class EnvelopeDebugSessionController:
             export_adopter=hooks.export_adopter,
             density=density,
         )
+
+
+def _diagnostic_pool(workers, profile):
+    from .envelope_worker_python import read_worker_python, transport_available
+
+    if transport_available():
+        from .envelope_domain_pool import get_domain_pool
+
+        return get_domain_pool(workers, read_worker_python())
+    if int(workers) >= 2:
+        from .envelope_queue_export import POOL_UNAVAILABLE
+
+        if profile is not None:
+            profile.set_counter(POOL_UNAVAILABLE, 1)
+        print("[CFTUV][Debug] DIAGNOSTIC_TRANSPORT_UNAVAILABLE: running sequentially", flush=True)
+    return None
 
 
 def remember_queue_session(

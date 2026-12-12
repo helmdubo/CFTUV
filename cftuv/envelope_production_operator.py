@@ -303,6 +303,13 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         spawn = None
         reason = reference_reason(kernel_backend)
         if reason:
+            from .envelope_worker_python import reference_refusal
+
+            failure = reference_refusal(reason)
+            if failure:
+                mesh_settings.status = f"Failed: {failure}"
+                self.report({"ERROR"}, failure)
+                return {"CANCELLED"}
             from .envelope_press_pool import settle_press_spawn, spawn_for_press
 
             print(f"[CFTUV][Production] {reason}: reference conveyor", flush=True)
@@ -643,8 +650,9 @@ def register_production_operator() -> None:
     if not bpy.app.timers.is_registered(_fold_once):
         bpy.app.timers.register(_fold_once, first_interval=0.0)
     from .envelope_resident import reference_reason
+    from .envelope_worker_python import transport_available
 
-    if reference_reason(DEFAULT_KERNEL_BACKEND) in {"RESIDENT_DISABLED", "REFERENCE_REQUESTED"}:
+    if reference_reason(DEFAULT_KERNEL_BACKEND) in {"RESIDENT_DISABLED", "REFERENCE_REQUESTED"} and transport_available():
         from .envelope_pool_prewarm import schedule_pool_prewarm
 
         schedule_pool_prewarm()
