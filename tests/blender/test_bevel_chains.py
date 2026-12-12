@@ -142,7 +142,7 @@ def _reopen_with_overrides():
         obj = bpy.data.objects[name]
         mesh = bpy.data.objects[name + ".CFTUV_Decal"].data
         record, error = mesh_record(mesh)
-        assert record and record.corner_only and not error, error
+        assert record and record.segments and not error, error
         assert digest == mesh_content_digest(mesh)
         bpy.ops.object.select_all(action="DESELECT")
         cases._enter_face_selection(obj, ids)

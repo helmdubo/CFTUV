@@ -107,7 +107,7 @@ def _main():
         mesh = _press(obj, side, rails, before)
 
     record, error = mesh_record(mesh)
-    assert record and record.corner_only and record.segments and not error, error
+    assert record and record.segments and record.mapping(record.default).mark.kind == "corner" and not error, error
     _, copies, outside, copied_verts, outside_verts = cases._parts(mesh, cases._copy_domain(mesh))
     assert len(copies) == len(selected) and outside and len(copied_verts & outside_verts) == 4
     owners = mesh.attributes["cftuv_owner"].data

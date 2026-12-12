@@ -26,7 +26,6 @@ from .bevel_wings import MESH_PROPERTY as WINGS_PROPERTY
 from .bevel_wings import OWNER_SHIFT, SEGMENT_ATTRIBUTE, cached_wings_plan, wings_from_json
 from .hotspot_islands import (
     COUNTER_DROPPED,
-    HOTSPOT_BEVEL_CORNER_REQUIRED,
     HOTSPOT_BEVEL_SEGMENT_LOST,
     CornerRefused,
     MARK_ATTRIBUTE,
@@ -57,8 +56,6 @@ MARKUP_NOT_LINKED = "MARKUP_NOT_LINKED"
 HOTSPOT_UV_POLICY_UNSUPPORTED = "HOTSPOT_UV_POLICY_UNSUPPORTED"
 HOTSPOT_MARK_NOT_FOUND = "HOTSPOT_MARK_NOT_FOUND"
 HOTSPOT_MARKUP_REFUSED = "HOTSPOT_MARKUP_REFUSED"
-HOTSPOT_BEVEL_SIDE_UNSUPPORTED = "HOTSPOT_BEVEL_SIDE_UNSUPPORTED"
-SIDE_DETAIL = "Use Both for a Corner mark, or turn Hotspot off for a single side"
 #: Разметка открывается от материала (HOTSPOT_PANEL_EDITOR_V1): материала нет, у него нет картинки, у картинки нет пикселей.
 HOTSPOT_MATERIAL_MISSING = "HOTSPOT_MATERIAL_MISSING"
 HOTSPOT_MATERIAL_HAS_NO_IMAGE = "HOTSPOT_MATERIAL_HAS_NO_IMAGE"
@@ -251,11 +248,11 @@ def pick_backdrop(candidates, first, markup) -> tuple:
     return (first if action else None), refusal, detail
 
 
-def scene_material_image(scene) -> tuple:
+def scene_material_image(scene, context=None) -> tuple:
     """`(материал, картинка | None, отказ, подробность, кандидаты)` разметки сцены: материал декали и его картинка-подложка (выбор подложки в
     мини-окне, иначе картинка разметки, иначе первая; размер - размер разметки, HOTSPOT_BACKDROP_V1)."""
 
-    material = decal_material(scene)
+    material = decal_material(scene, context)
     settings = getattr(scene, SETTINGS_ATTRIBUTE, None)
     _name, markup, _problems = read_material_markup(material)
     image, refusal, detail, candidates = resolve_material_image(material, getattr(settings, "image_name", ""), "" if markup is None else markup.image)
@@ -324,7 +321,9 @@ def pick_idle_line(mode: str, active_decal: bool) -> str:
     """Строка панели, когда выбор метки ничего не применил: что выбрано и почему ничего не тронуто."""
 
     if mode == "EDIT_MESH":
-        why = "no faces of the decal selected" if active_decal else "Edit Mode is not on a decal"
+        if active_decal:
+            return "No UV changes, no faces of the decal selected. Use Select by Mark."
+        why = "Edit Mode is not on a decal"
     elif mode == "OBJECT":
         why = "no decal selected"
     else:
@@ -351,42 +350,58 @@ def mark_items(markup) -> list:
 # --------------------------------------------------------------------------
 
 
-def decal_material(scene):
+def selected_decal(context):
+    """Only a selected decal supplies its own material. Source editing always uses Build settings."""
+    from .envelope_production_mesh import DECAL_REVISION_PROPERTY
+
+    obj = getattr(context, "active_object", None)
+    if obj is None or obj.type != "MESH" or DECAL_REVISION_PROPERTY not in obj.keys():
+        return None
+    if context.mode == "EDIT_MESH" or (context.mode == "OBJECT" and obj.select_get()):
+        return obj
+    return None
+
+
+def decal_material(scene, context=None):
     """Материал декали сцены (настройка «Decal Material» кнопки) либо `None`, если его ещё нет."""
 
     from .envelope_production_mesh import resolve_decal_material_name
 
+    target = selected_decal(context)
+    if target is not None:
+        return target.active_material
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     if mesh_settings is None:
         return None
     return bpy.data.materials.get(resolve_decal_material_name(mesh_settings.material_name, bpy.data.materials))
 
 
-def resolve_press(scene, face_side=None) -> tuple:
+def resolve_press(scene, face_side=None, *, context=None, choice=None) -> tuple:
     """`(отображение | None, отказ, подробность)` нажатия: режим выключен - `(None, "", "")`, иначе метка или отказ по имени ДО прогона ядра."""
 
     from .envelope_request_policy import ENVELOPE_UV_POLICY_DIRECT_STRIP, stored_uv_policy
 
     settings = getattr(scene, SETTINGS_ATTRIBUTE, None)
-    if settings is None or not settings.enabled:
+    target = selected_decal(context)
+    if settings is None or (target is None and not settings.enabled):
         return None, "", ""
-    if face_side is not None and face_side != BOTH:
-        return None, HOTSPOT_BEVEL_SIDE_UNSUPPORTED, SIDE_DETAIL
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     policy = stored_uv_policy(mesh_settings)[0] if mesh_settings is not None else ENVELOPE_UV_POLICY_DIRECT_STRIP
-    if policy != ENVELOPE_UV_POLICY_DIRECT_STRIP:
+    if policy != ENVELOPE_UV_POLICY_DIRECT_STRIP and target is None:
         return None, HOTSPOT_UV_POLICY_UNSUPPORTED, f"Hotspot maps Straight strips only; the stored UV layout {policy!r} is not one; set UV layout to Straight strips"
-    name, markup, problems = read_material_markup(decal_material(scene))
+    material = decal_material(scene) if context is None else decal_material(scene, context)
+    name, markup, problems = read_material_markup(material)
     if markup is None or problems:
         first = problems[0].name if problems else MARKUP_NOT_LINKED
         refusal = first if first in (MARKUP_NOT_LINKED, MARKUP_TEXT_MISSING) else HOTSPOT_MARKUP_REFUSED
         detail = problems[0].detail if refusal == first and problems else "; ".join(problem.text() for problem in problems)
         return None, refusal, detail
-    mapping = mapping_for(name, markup, int(settings.mark_id), bool(settings.swap_wings))
+    mark_id, swap = choice if choice is not None else (int(settings.mark_id), bool(settings.swap_wings))
+    if target is not None and mark_id < 0:
+        return None, "", ""
+    mapping = mapping_for(name, markup, mark_id, swap)
     if mapping is None:
-        return None, HOTSPOT_MARK_NOT_FOUND, f"markup {name!r} has no mark {int(settings.mark_id)}"
-    if face_side == BOTH and mapping.mark.kind != KIND_CORNER:
-        return None, HOTSPOT_BEVEL_CORNER_REQUIRED, "Select a mark with Kind = Corner for the bevel and both wings"
+        return None, HOTSPOT_MARK_NOT_FOUND, f"markup {name!r} has no mark {mark_id}"
     return mapping, "", ""
 
 
@@ -397,7 +412,7 @@ def press_record(scene, face_side=None) -> tuple:
     mapping, refusal, detail = resolve_press(scene, face_side)
     if mapping is None:
         return None, refusal, detail
-    return record_to_json(replace(record_of(mapping), corner_only=face_side == BOTH)), "", ""
+    return record_to_json(record_of(mapping)), "", ""
 
 
 def draw_hotspot_rows(layout, context) -> None:
@@ -409,50 +424,51 @@ def draw_hotspot_rows(layout, context) -> None:
         return
     mesh_settings = getattr(scene, "hotspotuv_decal_mesh", None)
     box = layout.box()
-    box.prop(settings, "enabled")
-    face_side = None
-    if getattr(context, "mode", "") == "EDIT_MESH":
-        from .bevel_faces_blender import face_side_of
-        from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, DECAL_REVISION_PROPERTY
-
-        obj = context.active_object
-        face_side = obj.data.get(BEVEL_HOTSPOT_SIDE_PROPERTY) if DECAL_REVISION_PROPERTY in obj.keys() else face_side_of(context, mesh_settings)
-        if face_side is not None:
-            box.label(text="Bevel faces use Both and Kind = Corner" if settings.enabled else "For textured bevels, enable Hotspot and choose Both + Corner", icon="INFO")
-    if not settings.enabled or mesh_settings is None:
-        return
+    target = selected_decal(context)
+    if target is None:
+        box.prop(settings, "enabled")
+        if not settings.enabled or mesh_settings is None:
+            return
+    else:
+        box.label(text=f"Hotspot · {target.name}")
     # Материал разметки И есть материал декали: метка берётся из текстуры, которую декаль покажет (HOTSPOT_PANEL_EDITOR_V1).
-    box.prop_search(mesh_settings, "material_name", bpy.data, "materials", text="Material", results_are_suggestions=True)
+    from .hotspot_island_ops import draw_island_rows, panel_choice
+
+    if target is None:
+        box.prop_search(mesh_settings, "material_name", bpy.data, "materials", text="Material", results_are_suggestions=True)
+    else:
+        box.label(text=target.active_material.name if target.active_material else "No decal material", icon="MATERIAL")
     # Текстура-подложка выбирается в самом мини-окне (HOTSPOT_BACKDROP_V1); здесь - только отказ, если подложки нет вовсе.
-    _material, image, image_refusal, image_detail, _candidates = scene_material_image(scene)
-    if image is None:
+    _material, image, image_refusal, image_detail, _candidates = scene_material_image(scene, context)
+    if image is None and target is None:
         _refusal_rows(box, image_refusal, image_detail)
     row = box.row()
     row.scale_y = 1.4
     row.enabled = image is not None
     row.operator("hotspotuv.hotspot_mark_up", text="Mark Up", icon="GREASEPENCIL")
-    mapping, refusal, detail = resolve_press(scene, face_side)
+    mark_id, swap = panel_choice(context)
+    mapping, refusal, detail = resolve_press(scene, context=context, choice=(mark_id, swap))
     if refusal == MARKUP_NOT_LINKED:  # до первой разметки выбирать нечего: имя отказа кнопки и что сделать
         if image is not None:
             box.label(text=f"{MARKUP_NOT_LINKED}: no marks yet, click Mark Up", icon="INFO")
+        else:
+            box.label(text="Add an image to the decal material to create marks", icon="INFO")
         return
     # HOTSPOT_APPLY_ON_PICK_V1: выбор метки и Swap wings - операторы (один шаг Undo), они же кладут метку на выделение; кнопки Apply нет.
-    _name, markup, _problems = read_material_markup(decal_material(scene))
+    _name, markup, _problems = read_material_markup(_material)
     row = box.row(align=True)
-    row.label(text="Mark")
-    row.menu(MARKS_MENU, text=mark_label(markup, settings.mark_id))
-    if mapping is not None and mapping.mark.kind == KIND_CORNER:
-        swap = bool(settings.swap_wings)
+    filtering = target is not None and context.mode == "EDIT_MESH" and not target.data.total_face_sel
+    row.label(text="Select by Mark" if filtering else "Mark")
+    row.menu(MARKS_MENU, text="Choose mark" if mark_id < 0 else mark_label(markup, mark_id))
+    if not filtering and mapping is not None and mapping.mark.kind == KIND_CORNER:
         box.operator("hotspotuv.hotspot_swap_wings", text="Swap wings", icon="CHECKBOX_HLT" if swap else "CHECKBOX_DEHLT", depress=swap)
-    if settings.apply_note:
+    if settings.apply_note and target is None:
         box.label(text=settings.apply_note[:200], icon="INFO")
     if refusal and refusal != image_refusal:
         _refusal_rows(box, refusal, detail)
     elif mapping is not None:
         mark = mapping.mark
         box.label(text=f"{mark.kind} {mark.w} x {mark.h} px, up {mark.up}, texture {mapping.width} x {mapping.height}")
-    from .hotspot_island_ops import draw_island_rows
-
     draw_island_rows(box, context)  # HOTSPOT_ISLAND_MARKS_V1: метка выделенных островов готовой декали
 
 
@@ -501,9 +517,11 @@ def with_mesh_islands(mesh, record):
 
     from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
 
-    segments = segment_layout(mesh) is not None
-    if record is not None and BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys() and not record.corner_only:
-        return replace(record, segments=segments, corner_only=True)
+    # Тип островов задаёт геометрия. Удаление атрибута сегментов у Both
+    # должно попасть в проверку целостности, даже если метка ещё не назначена.
+    segments = WINGS_PROPERTY in mesh.keys() or (
+        BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys() and mesh[BEVEL_HOTSPOT_SIDE_PROPERTY] == BOTH
+    )
     return record if record is None or record.segments == segments else replace(record, segments=segments)
 
 
@@ -512,10 +530,10 @@ def require_bevel_segments(mesh, record, topology=None):
 
     from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
 
-    if not record.corner_only:
+    if not record.segments:
         return
     if mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY, BOTH) != BOTH:
-        raise CornerRefused(HOTSPOT_BEVEL_SIDE_UNSUPPORTED, SIDE_DETAIL)
+        raise CornerRefused(HOTSPOT_BEVEL_SEGMENT_LOST, "the wing record disagrees with the bevel side")
     layout = segment_layout(mesh)
     domain, owner = mesh.attributes.get("cftuv_domain"), mesh.attributes.get("cftuv_owner")
     if layout is not None and all(attr is not None and attr.domain == "FACE" and attr.data_type == "INT"
@@ -673,7 +691,7 @@ def assignment_codes(mesh, record, vertices, totals, group, *, check_wings=True)
     """Коды до обновления атласа или смены метки. У Both якоря копии независимы от UV."""
 
     codes = face_codes(mesh, len(totals))
-    if not record.corner_only:
+    if not record.segments:
         return np.full(len(totals), record.default, dtype=np.int64) if codes is None else codes
     require_bevel_segments(mesh, record, (vertices, totals) if check_wings else None)
     if codes is None and record.islands:
@@ -692,7 +710,7 @@ def check_bevel_mapping(mesh):
     record, error = mesh_record(mesh)
     if error and BEVEL_HOTSPOT_SIDE_PROPERTY in mesh.keys():
         raise ProductionWriteError(HOTSPOT_MAPPING_RECORD_INVALID, error)
-    if record is None or not record.corner_only:
+    if record is None or not record.segments:
         return
     try:
         assignment_codes(mesh, record, *mesh_arrays(mesh), check_wings=False)
@@ -773,7 +791,7 @@ def remembered_record(mesh, record, layer_name: str = "UVMap"):
     codes = face_codes(mesh, len(totals))
     if codes is None:
         return record
-    if record.corner_only:
+    if record.segments:
         require_bevel_segments(mesh, record)
         island_codes(record, group, codes)
     if not np.any(codes != record.default):
@@ -811,8 +829,7 @@ def carry_record(old_mesh, text: str, segments: bool = False) -> str:
     if old is None:
         return text
     new = replace(record_from_json(text), segments=bool(segments))
-    if old.corner_only and not new.segments:
-        # У нажатия по рёбрам нет островов-сегментов. Состояние прежних крыльев его не ограничивает.
+    if old.segments != new.segments:
         return text
     markup, _problems = read_markup_text(new.markup)
     try:
@@ -840,7 +857,6 @@ def counter_lines(object_name) -> tuple:
 
 
 __all__ = (
-    "HOTSPOT_BEVEL_SIDE_UNSUPPORTED",
     "require_bevel_segments",
     "HOTSPOT_IMAGE_HAS_NO_PIXELS",
     "HOTSPOT_MAPPING_RECORD_INVALID",
@@ -907,5 +923,6 @@ __all__ = (
     "resolve_material_image",
     "resolve_press",
     "scene_material_image",
+    "selected_decal",
     "write_markup_text",
 )

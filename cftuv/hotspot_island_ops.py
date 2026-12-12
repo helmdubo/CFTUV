@@ -20,6 +20,8 @@ Hotspot - UV островов выделения сразу ложатся в м
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import bmesh
 import bpy
 import numpy as np
@@ -43,6 +45,7 @@ from .hotspot_blender import (
     face_codes,
     map_with_codes,
     mark_items,
+    linked_markup_name,
     mesh_arrays,
     mesh_record,
     pick_idle_line,
@@ -51,13 +54,13 @@ from .hotspot_blender import (
     remap_mesh,
     remembered_record,
     assignment_codes,
+    selected_decal,
     split_decal_targets,
     with_mesh_islands,
 )
 from .hotspot_islands import (
     COUNTER_EXPANDED,
     COUNTER_SELECTED,
-    HOTSPOT_BEVEL_CORNER_REQUIRED,
     CornerRefused,
     MARK_ATTRIBUTE,
     NO_MARK,
@@ -68,13 +71,12 @@ from .hotspot_islands import (
     map_islands,
     record_to_json,
     labels_text,
-    refresh_marks,
+    refresh_record,
     selection_labels,
     selection_text,
     unmapped_record,
 )
 from .hotspot_mapping import COUNTER_UNPAIRED, MESH_PROPERTY
-from .hotspot_markup import KIND_CORNER
 
 HOTSPOT_NOT_A_DECAL_MESH = "HOTSPOT_NOT_A_DECAL_MESH"
 HOTSPOT_NOT_IN_EDIT_MODE = "HOTSPOT_NOT_IN_EDIT_MODE"
@@ -105,13 +107,38 @@ def decal_state(context) -> tuple:
     return obj, record, "", ""
 
 
-def resolve_mark(context, record) -> tuple:
+def panel_choice(context):
+    """Read a finished decal's mark without overwriting the next Build choice."""
+    settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
+    default = int(settings.mark_id), bool(settings.swap_wings)
+    target = selected_decal(context)
+    if target is None:
+        return default
+    if context.mode == "EDIT_MESH":
+        bm = bmesh.from_edit_mesh(target.data)
+        layer = bm.faces.layers.int.get(MARK_ATTRIBUTE)
+        if not target.data.total_face_sel:
+            match = settings.filter_markup == linked_markup_name(target.active_material)
+            return (int(settings.filter_mark_id) if match else -1), False
+        if layer is None:
+            return -1, False
+        face = bm.faces.active
+        if face is None or not face.select:
+            face = next((f for f in bm.faces if f.select), None)
+        code = face[layer] if face is not None else NO_MARK
+    else:
+        record, _ = mesh_record(target.data)
+        code = record.default if record is not None else NO_MARK
+    return (-1, False) if code == NO_MARK else decode(code)
+
+
+def resolve_mark(context, record, choice=None) -> tuple:
     """`(метка | None, swap, имя разметки, разметка, отказ, подробность)`: метка панели из разметки материала декали; у декали с записью - той же
     разметки и того же размера текстуры."""
 
     scene = context.scene
     settings = getattr(scene, SETTINGS_ATTRIBUTE)
-    name, markup, problems = read_material_markup(decal_material(scene))
+    name, markup, problems = read_material_markup(decal_material(scene, context))
     if markup is None or problems:
         first = problems[0] if problems else None
         return None, False, name, None, (first.name if first else HOTSPOT_MARKUP_MISMATCH), (first.detail if first else "the decal material has no markup")
@@ -120,10 +147,11 @@ def resolve_mark(context, record) -> tuple:
             f"the decal is mapped with markup {record.markup!r} ({record.width} x {record.height}), the panel material links {name!r} "
             f"({markup.width} x {markup.height}): pick the decal's material or rebuild"
         )
-    mark = markup.mark(int(settings.mark_id))
+    mark_id, swap = choice if choice is not None else (int(settings.mark_id), bool(settings.swap_wings))
+    mark = markup.mark(mark_id)
     if mark is None:
-        return None, False, name, markup, HOTSPOT_MARK_NOT_FOUND, f"markup {name!r} has no mark {int(settings.mark_id)}"
-    return mark, bool(settings.swap_wings), name, markup, "", ""
+        return None, False, name, markup, HOTSPOT_MARK_NOT_FOUND, f"markup {name!r} has no mark {mark_id}"
+    return mark, swap, name, markup, "", ""
 
 
 def build_strip(mesh, record, codes):
@@ -161,10 +189,6 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
         return None, (HOTSPOT_SELECTION_EMPTY, "select faces of the decal")
     try:
         old_codes = assignment_codes(mesh, record, _vertices, totals, group)
-        if record.corner_only:
-            if mark.kind != KIND_CORNER:
-                return None, (HOTSPOT_BEVEL_CORNER_REQUIRED, "Choose a Corner mark for this bevel segment")
-            record.require_corners(np.unique(old_codes).tolist(), markup)
     except CornerRefused as exc:
         return None, (exc.outcome, exc.detail)
     kernel = build_strip(mesh, record, old_codes)
@@ -174,8 +198,13 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
     else:
         strip = kernel
     groups, expanded = chosen_islands(group, selected, mark.kind, _vertices, np.repeat(group, totals), strip[:, 1], record.segments)
-    new = refresh_marks(record, markup).with_marks([mark])
-    new_codes = assign(old_codes, group, groups, code_for(mark, swap))
+    new, base_codes, _changes = refresh_record(record, markup, group, old_codes)
+    new = new.with_marks([mark])
+    code = code_for(mark, swap)
+    new_codes = assign(base_codes, group, groups, code)
+    if faces is not None and selected.all():
+        # Object Mode replaces the decal default. Only Edit Mode needs island overrides.
+        new = replace(new, default=code, islands=())
     if kernel is None:
         counters = remap_mesh(mesh, record, new, old_codes, new_codes, DECAL_UV_LAYER, strip)
     else:
@@ -217,12 +246,12 @@ def _refusal(refusal, detail) -> tuple:
     return "WARNING", line
 
 
-def apply_selected_faces(context) -> tuple:
+def apply_selected_faces(context, choice=None) -> tuple:
     """Edit Mode на декали (HOTSPOT_APPLY_ON_PICK_V1): метка панели островам выделенных граней - `(уровень отчёта, строка)`."""
 
     obj, record, refusal, detail = decal_state(context)
     if not refusal:
-        mark, swap, name, markup, refusal, detail = resolve_mark(context, record)
+        mark, swap, name, markup, refusal, detail = resolve_mark(context, record, choice)
     if refusal:
         return _refusal(refusal, detail)
     record = unmapped_record(name, markup.width, markup.height) if record is None else record
@@ -242,14 +271,14 @@ def apply_selected_faces(context) -> tuple:
     return "INFO", line
 
 
-def apply_selected_decals(context, decals, skipped) -> tuple:
+def apply_selected_decals(context, decals, skipped, choice=None) -> tuple:
     """Object Mode (HOTSPOT_OBJECT_APPLY_V1): метка всем островам каждой выделенной декали - `(уровень отчёта, строка)`; не декали - счёт
     HOTSPOT_NOT_A_DECAL_MESH по именам, декаль с отказом (запись, другая разметка) - по имени, остальные всё равно получают метку."""
 
     skip = f"{HOTSPOT_NOT_A_DECAL_MESH}={len(skipped)}" + (f" ({', '.join(skipped)[:160]})" if skipped else "")
     done, refused, mark, swap = [], [], None, False
     for obj in decals:
-        mask, counters, mark_used, swap = apply_to_decal(context, obj)
+        mask, counters, mark_used, swap = apply_to_decal(context, obj, choice)
         if mask is None:
             refused.append((obj.name, *counters))
             continue
@@ -265,10 +294,10 @@ def apply_selected_decals(context, decals, skipped) -> tuple:
         + (f"; refused {len(refused)}: {refusals}" if refused else "")
     )
     print(f"[CFTUV][Hotspot] {line}", flush=True)
-    return ("WARNING" if skipped or refused else "INFO"), line
+    return ("WARNING" if refused else "INFO"), line
 
 
-def apply_panel_mark(context) -> tuple:
+def apply_panel_mark(context, choice=None) -> tuple:
     """Метка панели только что выбрана (HOTSPOT_APPLY_ON_PICK_V1): `(уровень отчёта | "", строка)`. Цель - `pick_target`: грани выделения
     декали в Edit Mode, все острова выделенных декалей в Object Mode; иначе ничего не трогается и уровень пуст - метка ждёт кнопку сборки."""
 
@@ -279,9 +308,9 @@ def apply_panel_mark(context) -> tuple:
     decals, skipped = split_decal_targets(context.selected_objects, DECAL_REVISION_PROPERTY) if mode == "OBJECT" else ((), ())
     target = pick_target(mode, active_decal, faces, len(decals))
     if target == PICK_FACES:
-        return apply_selected_faces(context)
+        return apply_selected_faces(context, choice)
     if target == PICK_DECALS:
-        return apply_selected_decals(context, decals, skipped)
+        return apply_selected_decals(context, decals, skipped, choice)
     return "", pick_idle_line(mode, active_decal)
 
 
@@ -289,7 +318,7 @@ def apply_panel_mark(context) -> tuple:
 _BUSY = {"apply": False}
 
 
-def _picked(operator, context) -> set:
+def _picked(operator, context, choice) -> set:
     """Общий хвост выбора метки и Swap wings: применить к выделению (один шаг Undo оператора), строка - в панель и в отчёт."""
 
     settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
@@ -298,7 +327,14 @@ def _picked(operator, context) -> set:
         return {"CANCELLED"}
     _BUSY["apply"] = True
     try:
-        level, line = apply_panel_mark(context)
+        level, line = apply_panel_mark(context, choice)
+        target = selected_decal(context)
+        if target is None:
+            settings.mark_id = choice[0]
+            settings.swap_wings = choice[1]
+        elif not level and context.mode == "EDIT_MESH":
+            settings.filter_markup = linked_markup_name(target.active_material)
+            settings.filter_mark_id = choice[0]
     finally:
         _BUSY["apply"] = False
     settings.apply_note = line[:400]
@@ -312,15 +348,15 @@ class HOTSPOTUV_OT_HotspotPickMark(bpy.types.Operator):
     bl_label = "Pick Mark"
     bl_description = (
         "Use this mark. Edit Mode on a decal: the islands of the selected faces take it at once (whole pChain sides, corner marks: both sides "
-        "of the seam; a Both decal: whole bevel segments). Object Mode: every island of every selected decal. Nothing of that selected: the next Build Decal Mesh uses it"
+        "of the seam; a Both decal: whole bevel segments). With no faces selected, choose a mark for Select by Mark. Object Mode: all selected decals. On the source: the next build"
     )
     bl_options = {"UNDO", "INTERNAL"}
 
     mark_id: IntProperty(name="Mark ID", min=0)
 
     def execute(self, context):
-        getattr(context.scene, SETTINGS_ATTRIBUTE).mark_id = int(self.mark_id)
-        return _picked(self, context)
+        _mark_id, swap = panel_choice(context)
+        return _picked(self, context, (int(self.mark_id), swap))
 
 
 class HOTSPOTUV_OT_HotspotSwapWings(bpy.types.Operator):
@@ -330,9 +366,10 @@ class HOTSPOTUV_OT_HotspotSwapWings(bpy.types.Operator):
     bl_options = {"UNDO", "INTERNAL"}
 
     def execute(self, context):
-        settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
-        settings.swap_wings = not settings.swap_wings
-        return _picked(self, context)
+        mark_id, swap = panel_choice(context)
+        if mark_id < 0:
+            return {"CANCELLED"}
+        return _picked(self, context, (mark_id, not swap))
 
 
 class HOTSPOTUV_MT_HotspotMarks(bpy.types.Menu):
@@ -340,13 +377,13 @@ class HOTSPOTUV_MT_HotspotMarks(bpy.types.Menu):
     bl_label = "Mark"
 
     def draw(self, context):
-        settings = getattr(context.scene, SETTINGS_ATTRIBUTE)
-        _name, markup, _problems = read_material_markup(decal_material(context.scene))
+        mark_id, _swap = panel_choice(context)
+        _name, markup, _problems = read_material_markup(decal_material(context.scene, context))
         for _key, label, _description, value in mark_items(markup):
             if value < 0:
                 self.layout.label(text=label, icon="INFO")
                 continue
-            current = value == int(settings.mark_id)
+            current = value == mark_id
             self.layout.operator(HOTSPOTUV_OT_HotspotPickMark.bl_idname, text=label, icon="RADIOBUT_ON" if current else "RADIOBUT_OFF").mark_id = value
 
 
@@ -354,16 +391,18 @@ def remap_name(counters) -> str:
     return next((name for name in (HOTSPOT_REMAP_FROM_BUILD, HOTSPOT_REMAP_BY_SEAM_ARC, HOTSPOT_REMAP_BY_INVERSION) if name in counters), "")
 
 
-def apply_to_decal(context, obj) -> tuple:
+def apply_to_decal(context, obj, choice=None) -> tuple:
     """Object Mode: метка панели всем граням декали `obj` - `(маска | None, числа | (отказ, подробность), метка, swap)`; та же функция и пути,
     что у Edit Mode (пары corner по топологии шва, сторона без пары - одно крыло)."""
 
     record, error = mesh_record(obj.data)
     if error:
         return None, (HOTSPOT_MAPPING_RECORD_INVALID, error), None, False
-    mark, swap, name, markup, refusal, detail = resolve_mark(context, record)
+    mark, swap, name, markup, refusal, detail = resolve_mark(context, record, choice)
     if refusal:
         return None, (refusal, detail), None, False
+    if record is None and linked_markup_name(obj.active_material) != name:
+        return None, (HOTSPOT_MARKUP_MISMATCH, "the decal material uses a different markup"), None, False
     record = unmapped_record(name, markup.width, markup.height) if record is None else record
     mask, counters = apply_to_selection(obj.data, record, markup, mark, swap, obj.parent, faces=np.ones(len(obj.data.polygons), dtype=bool))
     return mask, counters, mark, swap
@@ -383,7 +422,9 @@ class HOTSPOTUV_OT_HotspotSelectMark(bpy.types.Operator):
             return _refused(self, refusal, detail)
         bm = bmesh.from_edit_mesh(obj.data)
         layer = bm.faces.layers.int.get(MARK_ATTRIBUTE)
-        wanted = int(getattr(context.scene, SETTINGS_ATTRIBUTE).mark_id)
+        wanted, _swap = panel_choice(context)
+        if wanted < 0:
+            return _refused(self, HOTSPOT_MARK_NOT_FOUND, "choose a mark to select")
         mask = np.array([layer is not None and decode(face[layer])[0] == wanted for face in bm.faces], dtype=bool)
         faces = _select_faces(obj.data, mask)
         self.report({"INFO"}, f"mark {wanted}: {faces} face(s) selected")
@@ -472,6 +513,7 @@ __all__ = (
     "HOTSPOT_REMAP_BY_SEAM_ARC",
     "HOTSPOT_REMAP_FROM_BUILD",
     "HOTSPOT_SELECTION_EMPTY",
+    "panel_choice",
     "apply_panel_mark",
     "apply_selected_decals",
     "apply_selected_faces",

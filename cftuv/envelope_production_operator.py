@@ -423,11 +423,9 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         rim = "OFF" if face_build is not None else getattr(mesh_settings, "rim_cleanup", "OFF")
         if rim != "OFF":
             from .envelope_request_policy import stored_uv_policy
-            from .hotspot_islands import record_from_json
 
-            if (not use_mesh or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP
-                    or (hotspot and any(mark.kind != "trim" for mark in record_from_json(hotspot).marks))):
-                mesh_settings.status = "Rim Cleanup requires Rust, edge selection and Straight strips (optional Hotspot trim)"
+            if not use_mesh or stored_uv_policy(mesh_settings)[0] != ENVELOPE_UV_POLICY_DIRECT_STRIP:
+                mesh_settings.status = "Rim Cleanup requires Rust, edge selection and Straight strips"
                 self.report({"WARNING"}, mesh_settings.status)
                 return {"CANCELLED"}
         if use_mesh:

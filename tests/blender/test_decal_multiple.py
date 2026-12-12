@@ -182,12 +182,91 @@ def _run_multiple():
     _reopen_and_rebuild(source, first, second, third, top)
 
 
+def _run_mark_materials():
+    from cftuv.hotspot_blender import decal_material, link_markup, mesh_record, press_record, write_markup_text
+    from cftuv.hotspot_island_ops import panel_choice
+    from cftuv.hotspot_markup import HotspotMarkV1, HotspotMarkupV1
+
+    bevel._clean()
+    scene = bpy.context.scene
+    settings = scene.hotspotuv_hotspot
+    settings.enabled = False
+    source = bevel._modifier_bevel("Mapped", "cube", 2, True)
+    faces = {face.index for face in source.data.polygons if face.material_index == 1}
+    for edge in source.data.edges:
+        edge.use_seam = True
+    edge = next(e.index for e in source.data.edges if all(source.data.vertices[i].co.z == 1.0 for i in e.vertices))
+    bevel._settings().envelope_debug_alpha = bevel.BOTH_ALPHA
+    bevel._enter_face_selection(source, faces)
+    first = _build(source, "FaceDecal")
+    for name, index in (("FaceDecal", 4), ("EdgeDecal", 7)):
+        marks = (HotspotMarkV1(index, "floor", "trim", 0, 0, 1024, 128, "+y"),
+                 HotspotMarkV1(index + 1, "wall", "corner", 0, 256, 1024, 256, "+y", 32))
+        material = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+        assert not write_markup_text(name, HotspotMarkupV1(1024, 1024, name, marks))
+        link_markup(material, name)
+    settings.enabled, settings.mark_id, settings.swap_wings = True, 8, False
+    bevel._decal_settings().rim_cleanup = "MODERATE"
+    bevel._enter_edge_selection(source, [edge])
+    second = _build(source, "EdgeDecal")
+    _confirm(second)
+    saved = _state(second), second.data["cftuv_hotspot"]
+    future = press_record(scene)
+    assert future[0] and not future[1]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    first.select_set(True)
+    bpy.context.view_layer.objects.active = first
+    assert decal_material(scene, bpy.context) == first.active_material
+    settings.enabled = False
+    assert panel_choice(bpy.context) == (-1, False)
+    for mark_id in (4, 5):
+        assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=mark_id) == {"FINISHED"}
+        record, error = mesh_record(first.data)
+        assert not error and record.markup == "FaceDecal" and record.default == 2 * mark_id and not record.islands
+        assert panel_choice(bpy.context) == (mark_id, False)
+    assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+    assert panel_choice(bpy.context) == (5, True)
+    assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=5) == {"FINISHED"}
+    assert panel_choice(bpy.context) == (5, True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="DESELECT")
+    assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=5) == {"FINISHED"}
+    assert panel_choice(bpy.context) == (5, False)
+    assert bpy.ops.hotspotuv.hotspot_select_mark() == {"FINISHED"} and first.data.total_face_sel
+    assert panel_choice(bpy.context) == (5, True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert press_record(scene) == (None, "", "")
+    settings.enabled = True
+    assert press_record(scene) == future and (_state(second), second.data["cftuv_hotspot"]) == saved
+    # Blender silently ignores Object.data replacement when both the decal
+    # and its parent are still in Edit mode.
+    bevel._enter_face_selection(source, faces)
+    settings.mark_id = 4
+    bevel._decal_settings().material_name = "FaceDecal"
+    assert first.mode == "EDIT"
+    try:
+        result = bpy.ops.hotspotuv.build_envelope_decal_mesh()
+    except RuntimeError:
+        result = {"CANCELLED"}
+    assert result == {"CANCELLED"} and "DECAL_OBJECT_IN_EDIT_MODE" in bevel._decal_settings().status
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert mesh_record(first.data)[0].default == 11
+    bpy.ops.object.select_all(action="DESELECT")
+    bevel._enter_face_selection(source, faces)
+    assert _build(source, "FaceDecal") == first
+    record, error = mesh_record(first.data)
+    assert not error and not record.islands and record.default == 8, (first.mode, error, record, settings.mark_id, settings.enabled)
+    assert (_state(second), second.data["cftuv_hotspot"]) == saved
+
+
 def _main():
     import cftuv
 
     cftuv.register()
     try:
         _run_multiple()
+        _run_mark_materials()
     finally:
         if (pool := sys.modules.get("cftuv.envelope_domain_pool")) is not None:
             pool.shutdown_domain_pool()

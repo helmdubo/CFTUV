@@ -46,8 +46,10 @@ def draw_decal_mesh_rows(layout) -> None:
     draw_decal_width_rows(layout)
     row = layout.row(align=True)
     row.prop(mesh_settings, "offset")
+    from .hotspot_blender import draw_hotspot_rows, selected_decal
+
     hotspot = getattr(bpy.context.scene, "hotspotuv_hotspot", None)
-    if not getattr(hotspot, "enabled", False):  # Hotspot включён - материал выбирается в его строках (HOTSPOT_PANEL_EDITOR_V1)
+    if not getattr(hotspot, "enabled", False) and selected_decal(bpy.context) is None:  # Hotspot включён - материал выбирается в его строках (HOTSPOT_PANEL_EDITOR_V1)
         row.prop_search(
             mesh_settings, "material_name", bpy.data, "materials",
             text="", results_are_suggestions=True,
@@ -61,8 +63,6 @@ def draw_decal_mesh_rows(layout) -> None:
         layout.label(text="Applies on Build and width confirmation", icon="INFO")
         if mesh_settings.rim_cleanup == "LIMIT":
             layout.label(text="Large silhouette and UV changes possible", icon="ERROR")
-    from .hotspot_blender import draw_hotspot_rows
-
     draw_hotspot_rows(layout, bpy.context)  # HOTSPOT_MARKUP_V1: необязательный режим разметки
     draw_kernel_backend_row(layout, mesh_settings)
     if mesh_settings.status:

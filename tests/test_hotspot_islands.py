@@ -32,7 +32,6 @@ from cftuv.hotspot_islands import (
     record_from_json,
     record_of,
     record_to_json,
-    refresh_marks,
     paired_corner_groups,
     remap_atlas,
     remember_islands,
@@ -331,11 +330,12 @@ def test_the_press_carries_the_island_marks_of_the_same_markup_and_drops_them_by
     assert carry_islands(old, same)[0].islands == (), "an island whose mark is the new default is the default"
 
 
-def test_refresh_takes_the_rectangles_of_the_current_markup_and_keeps_a_gone_mark_as_its_snapshot():
+def test_refresh_updates_unused_rectangles_and_replaces_a_gone_mark_by_kind():
     record = _record(TRIM)
     moved = HotspotMarkV1(1, "edge", "corner", 0, 200, 1024, 96, "+y", 12)
-    refreshed = refresh_marks(record, HotspotMarkupV1(1024, 512, "sheet.png", (TRIM, moved)))
-    assert refreshed.mark(1) == moved and refreshed.mark(2) == OTHER and refreshed.mark(0) == TRIM
+    refreshed, codes, counts = refresh_record(record, _sheet(TRIM, moved), [3], [code_for(OTHER, False)])
+    assert refreshed.mark(1) == moved and refreshed.mark(2) is None and refreshed.mark(0) == TRIM
+    assert codes.tolist() == [record.default] and counts[COUNTER_FALLBACK_SAME_KIND] == 1
 
 
 ALPHA = 0.4  # станции шва фикстуры: u = длина ряда / 0.4 у обеих сторон, каждая от своего начала (A от вершины 0, B от вершины 2)

@@ -4,7 +4,7 @@
 `test_bevel_faces_build`; разметка - текст в памяти (трим `+y` и corner `-y`, текстура 2048 x 2048), материал декали ссылается на неё.
 
 1. Hotspot выключен - меш Both побитово тот же, что без разметки вовсе (V3), и у него есть атрибут сегмента;
-2. Hotspot включён, Trim и односторонние режимы отклонены. Corner / Corner со Swap: те же вершины и грани, что у нажатия без Hotspot; острова Hotspot (группы
+2. Hotspot включён, Trim и Corner при каждом режиме бевела. Both с Trim, Corner и Corner со Swap: те же вершины и грани, что у нажатия без Hotspot; острова Hotspot (группы
    `mesh_arrays`) = сегменты; UV меша = отображение UV крыльев нажатия без Hotspot рамкой сегмента (`map_islands`), побитово; швы - те же,
    что у V3, и ровно рёбра разрыва UV; острова UV (по непрерывности) = те же, что у V3; на рельсе внутри сегмента разрыв 0; вывернутых
    граней UV 0; у куба каждый остров в прямоугольнике своей метки (у стены - число углов за толщиной метки: юбка шире полосы трима,
@@ -90,13 +90,15 @@ def _state(mesh):
     )
 
 
-def _press(obj, bevel):
+def _press(obj, bevel, side="BOTH"):
     if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     for item in bpy.context.view_layer.objects:  # декаль, выделенная для метки, не входит в Edit Mode источника
         item.select_set(False)
     T._enter_face_selection(obj, bevel)
-    built, refused, status, seconds = T._press(obj, "BOTH")
+    built, refused, status, seconds = T._press(obj, side)
+    if side != "BOTH":
+        assert built and not refused, status
     bpy.ops.object.mode_set(mode="OBJECT")
     return bpy.data.objects[obj.name + ".CFTUV_Decal"].data, status, seconds
 
@@ -121,7 +123,7 @@ def _segment_checks(name, mesh, off, strict_rect, named_folds=False):
     positions, vertices, totals, atlas, seams = _state(mesh)
     assert np.array_equal(positions, off[0]) and np.array_equal(vertices, off[1]) and np.array_equal(totals, off[2]), (name, "the same mesh as without Hotspot")
     record, error = mesh_record(mesh)
-    assert record is not None and record.segments and record.corner_only, (name, error, "a Both mesh reads its islands as Corner segments")
+    assert record is not None and record.segments, (name, error, "a Both mesh reads its islands as segments")
     _vertices, _totals, group = mesh_arrays(mesh)
     copy = T._copy_domain(mesh)
     domain = _read(mesh.attributes["cftuv_domain"].data, "value", np.int32)
@@ -156,7 +158,6 @@ def _segment_checks(name, mesh, off, strict_rect, named_folds=False):
     across = along = 0  # метки обеих строк - горизонтальные полосы: поперёк - y, вдоль - x (за длиной метка повторяется, wrap)
     for code in np.unique(codes).tolist():
         mark = record.mapping(code).mark
-        assert mark.kind == "corner"
         pixels = atlas[np.repeat(codes, totals) == code].astype(np.float64) * SIZE
         across += int(np.count_nonzero((pixels[:, 1] < mark.y - 1e-2) | (pixels[:, 1] > mark.y + mark.h + 1e-2)))
         along += int(np.count_nonzero((pixels[:, 0] < mark.x - 1e-2) | (pixels[:, 0] > mark.x + mark.w + 1e-2)))
@@ -166,24 +167,77 @@ def _segment_checks(name, mesh, off, strict_rect, named_folds=False):
             "seams": len(seams), "rail_gap": rail_gap, "flipped": flipped, "across": across, "along": along, "loops": int(atlas.shape[0])}
 
 
-def _check_refused_builds(obj, bevel, mesh):
-    from cftuv.envelope_production_mesh import mesh_content_digest
+def _late_marks(obj, side):
+    """Выбор в Object Mode на независимой копии декали, собранной без Hotspot."""
 
-    before = mesh_content_digest(mesh)
-    T._enter_face_selection(obj, bevel)
-    for mark, side, refusal in ((0, "BOTH", "HOTSPOT_BEVEL_CORNER_REQUIRED"), (1, "INWARD", "HOTSPOT_BEVEL_SIDE_UNSUPPORTED"),
-                                (1, "OUTWARD", "HOTSPOT_BEVEL_SIDE_UNSUPPORTED")):
-        _hotspot(True, mark)
-        T._decal_settings().face_side = side
-        try:
-            result = bpy.ops.hotspotuv.build_envelope_decal_mesh()
-        except RuntimeError as exc:
-            assert refusal in str(exc), str(exc)
+    from cftuv.hotspot_blender import face_codes, mesh_record
+    from cftuv.hotspot_islands import code_for
+
+    original = bpy.data.objects[obj.name + ".CFTUV_Decal"]
+    before = _state(original.data)[3]
+    decal = original.copy()
+    decal.data = original.data.copy()
+    bpy.context.scene.collection.objects.link(decal)
+    for item in bpy.context.view_layer.objects:
+        item.select_set(False)
+    bpy.context.view_layer.objects.active = decal
+    decal.select_set(True)
+    mesh = decal.data
+    late = {}
+    for mark in _marks()[:2]:
+        assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=mark.id) == {"FINISHED"}
+        record, error = mesh_record(mesh)
+        assert record and record.segments == (side == "BOTH"), (side, error, bpy.context.scene.hotspotuv_hotspot.apply_note)
+        assert np.all(face_codes(mesh, len(mesh.polygons)) == code_for(mark, False)), (side, mark)
+        late[mark.id] = _state(mesh)[3]
+        assert not np.array_equal(late[mark.id], before), (side, mark)
+        assert original.data.get("cftuv_hotspot") is None and np.array_equal(_state(original.data)[3], before)
+    if side == "BOTH":
+        assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+        late["swap"] = _state(mesh)[3]
+        previous = mesh["cftuv_hotspot"]
+        segments = mesh.attributes["cftuv_bevel_segment"]
+        copy = T._copy_domain(mesh)
+        skirt = next(i for i, domain in enumerate(mesh.attributes["cftuv_domain"].data) if domain.value != copy)
+        segments.data[skirt].value = next(item.value for item in segments.data if item.value != segments.data[skirt].value)
+        for missing in (False, True):
+            if missing:
+                mesh.attributes.remove(segments)
+            assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=0) == {"FINISHED"}
+            assert "HOTSPOT_BEVEL_SEGMENT_LOST" in bpy.context.scene.hotspotuv_hotspot.apply_note
+            assert mesh["cftuv_hotspot"] == previous and np.array_equal(_state(mesh)[3], late["swap"])
+    bpy.data.objects.remove(decal, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+    return late
+
+
+def _run_one_sided(side):
+    from cftuv.hotspot_blender import mesh_record
+
+    T._clean()
+    _markup()
+    _hotspot(False)
+    obj, bevel = _source("cube")
+    T._settings().envelope_debug_alpha = T.ALPHA
+    mesh, _, _ = _press(obj, bevel, side)
+    off = _state(mesh)
+    late = _late_marks(obj, side)
+    for mark in _marks()[:2]:
+        _hotspot(True, mark.id)
+        mesh, status, _ = _press(obj, bevel, side)
+        record, error = mesh_record(mesh)
+        assert record and not record.segments and record.mapping(record.default).mark == mark, (side, status, error)
+        state = _state(mesh)
+        assert all(np.array_equal(a, b) for a, b in zip(off[:3], state[:3])) and off[4] == state[4]
+        np.testing.assert_allclose(state[3], late[mark.id], rtol=0, atol=1e-6)
+        pixels = state[3].astype(np.float64) * SIZE
+        if mark.kind == "trim":
+            np.testing.assert_allclose(pixels, (mark.x, mark.y) + off[3] * mark.h, rtol=0, atol=1e-3)
         else:
-            assert result == {"CANCELLED"}
-        assert refusal in T._decal_settings().status
-        assert mesh_content_digest(bpy.data.objects[obj.name + ".CFTUV_Decal"].data) == before
-    bpy.ops.object.mode_set(mode="OBJECT")
+            distance = np.abs(pixels[:, 1] - (mark.y + mark.h / 2))
+            np.testing.assert_allclose(distance, np.abs(off[3][:, 1]) * (mark.h / 2), rtol=0, atol=1e-3)
+    _hotspot(False)
+    T._clean()
 
 
 def _run_both_under_hotspot(kind):
@@ -200,12 +254,20 @@ def _run_both_under_hotspot(kind):
     assert mesh.get("cftuv_hotspot") is None and mesh.attributes.get("cftuv_bevel_segment") is not None, "Hotspot off: no mapping record"
     T._uv_checks(f"{kind} off", mesh, T._copy_domain(mesh), strict_islands=kind == "cube", trim_tolerance=0.0 if kind == "cube" else 0.5)
     assert mesh.get("cftuv_bevel_hotspot_side") == "BOTH"
-    _check_refused_builds(obj, bevel, mesh)
-    for mark_id, swap, label in ((1, False, "corner"), (1, True, "corner swapped")):
+    late = _late_marks(obj, "BOTH") if kind == "cube" else None
+    for mark_id, swap, label in ((0, False, "trim"), (1, False, "corner"), (1, True, "corner swapped")):
         _hotspot(True, mark_id, swap)
         mesh, status, seconds = _press(obj, bevel)
         assert "BEVEL_WINGS_OFF" not in status, (kind, status, "Both never turns its segments off under Hotspot")
         numbers = _segment_checks(f"{kind} {label}", mesh, off, strict_rect=kind == "cube")
+        if late is not None:
+            atlas = _state(mesh)[3]
+            np.testing.assert_allclose(atlas, late["swap" if swap else mark_id], rtol=0, atol=1e-6)
+            mark = _marks()[mark_id]
+            across = off[3][:, 1] if mark.up == "+y" or swap else 1 - off[3][:, 1]
+            np.testing.assert_allclose(atlas[:, 1] * SIZE, mark.y + across * mark.h, rtol=0, atol=1e-3)
+            if swap:
+                np.testing.assert_allclose((atlas + late[1]) * SIZE, np.broadcast_to((mark.w, 2 * mark.y + mark.h), atlas.shape), rtol=0, atol=1e-3)
         assert numbers["uv_islands"] == off_islands, (kind, label, "the UV islands of V3", numbers, off_islands)
         SUMMARY.append(
             f"{kind} {label}: {seconds:.2f} s, {numbers['hotspot_islands']} hotspot islands for {numbers['segments']} segments "
@@ -266,14 +328,16 @@ def _run_island_marks_and_live_width():
     domain = _read(mesh.attributes["cftuv_domain"].data, "value", np.int32)
     face = int(np.flatnonzero(domain == copy)[0])
     before = _state(mesh)[3].copy()
-    codes, _, _ = _pick(decal, face, trim.id)
-    assert codes is None and "HOTSPOT_BEVEL_CORNER_REQUIRED" in bpy.context.scene.hotspotuv_hotspot.apply_note
-    assert np.array_equal(_state(decal.data)[3], before)
-    codes, group, counters = _pick(decal, face, corner.id)  # декаль без Hotspot: остров - весь сегмент
+    codes, group, counters = _pick(decal, face, trim.id)
     island = group == group[face]
-    assert np.all(codes[island] == code_for(corner, False)) and np.all(codes[~island] == NO_MARK), "an unmapped Both decal takes the mark per segment"
+    assert np.all(codes[island] == code_for(trim, False)) and np.all(codes[~island] == NO_MARK), "an unmapped Both decal takes the mark per segment"
     loops = np.repeat(island, _state(mesh)[2])
-    assert np.array_equal(_state(decal.data)[3][~loops], before[~loops]), "the other segments keep their wing UVs"
+    trimmed = _state(decal.data)[3]
+    np.testing.assert_allclose(trimmed[loops, 1] * SIZE, trim.y + before[loops, 1] * trim.h, rtol=0, atol=1e-3)
+    assert np.array_equal(trimmed[~loops], before[~loops]), "the other segments keep their wing UVs"
+    codes, _, _ = _pick(decal, face, corner.id)
+    assert np.all(codes[island] == code_for(corner, False)) and np.all(codes[~island] == NO_MARK)
+    assert np.array_equal(_state(mesh)[3][~loops], before[~loops])
     unmapped_faces = int(island.sum())
 
     _hotspot(True, corner.id)
@@ -281,16 +345,17 @@ def _run_island_marks_and_live_width():
     decal = bpy.data.objects[obj.name + ".CFTUV_Decal"]
     _vertices, totals, group = mesh_arrays(mesh)
     before = _state(mesh)[3].copy()
-    codes, group, counters = _pick(decal, face, trim.id)
-    assert "HOTSPOT_BEVEL_CORNER_REQUIRED" in bpy.context.scene.hotspotuv_hotspot.apply_note
-    assert np.array_equal(_state(decal.data)[3], before) and np.all(codes == code_for(corner, False))
     codes, group, counters = _pick(decal, face, other.id)
     island = group == group[face]
     assert np.all(codes[island] == code_for(other, False)) and np.all(codes[~island] == code_for(corner, False)), "the mark lies on the whole segment"
+    assert counters.get("HOTSPOT_CORNER_PAIR_EXPANDED", 0) == 0 and counters["HOTSPOT_ISLANDS_SELECTED"] == 1, counters
+    codes, group, counters = _pick(decal, face, trim.id)
+    assert np.all(codes[island] == code_for(trim, False)) and np.all(codes[~island] == code_for(corner, False))
     assert island.sum() > np.count_nonzero(island & (domain == copy)), "the segment island takes its skirts too"
     assert counters.get("HOTSPOT_CORNER_PAIR_EXPANDED", 0) == 0 and counters["HOTSPOT_ISLANDS_SELECTED"] == 1, counters
     loops = np.repeat(island, totals)
     after = _state(decal.data)[3]
+    np.testing.assert_allclose(after[loops], trimmed[loops], rtol=0, atol=1e-6)
     assert np.array_equal(after[~loops], before[~loops]) and not np.array_equal(after[loops], before[loops]), "only the picked segment moved"
     path = next(name for name in counters if name.startswith("HOTSPOT_REMAP_"))
     # Живая ширина: метка острова держится (якоря - центры граней копии), точный пересчёт = нажатию на этой ширине.
@@ -304,7 +369,7 @@ def _run_island_marks_and_live_width():
     live_codes = face_codes(live_mesh, len(live_totals))
     picked = live_group == live_group[face]
     assert live_counters.get("HOTSPOT_ISLAND_MARK_UNMATCHED", 0) == 0, live_counters
-    assert np.all(live_codes[picked] == code_for(other, False)) and np.all(live_codes[~picked] == code_for(corner, False)), "the segment mark survives the live width"
+    assert np.all(live_codes[picked] == code_for(trim, False)) and np.all(live_codes[~picked] == code_for(corner, False)), "the segment mark survives the live width"
     live, live_state = mesh_content_digest(live_mesh), _state(live_mesh)
     T._controller().clear()
     _hotspot(True, corner.id)  # выбор метки острова стал и меткой следующей кнопки (HOTSPOT_APPLY_ON_PICK_V1): кнопка - с меткой живой ширины
@@ -452,6 +517,8 @@ def _main():
     settings = T._settings()
     settings.envelope_debug_alpha = T.ALPHA
     settings.envelope_debug_workers = 0
+    _run_one_sided("INWARD")
+    _run_one_sided("OUTWARD")
     _run_both_under_hotspot("cube")
     _run_both_under_hotspot("columns")
     _run_island_marks_and_live_width()

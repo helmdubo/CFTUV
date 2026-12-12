@@ -54,14 +54,16 @@ def test_commit_without_candidates_and_lean_tick_are_unchanged(playback_scene): 
 
 
 def test_cleanup_checks_active_island_marks_including_ones_carried_from_a_previous_build():
-    from cftuv.envelope_production_mesh import ProductionWriteError, _require_rim_trim
+    from cftuv.envelope_production_mesh import ProductionWriteError, _require_rim_mapping
     from cftuv.hotspot_islands import HotspotRecordV2, IslandMarkV1, record_to_json
     from cftuv.hotspot_markup import HotspotMarkV1
 
     trim = HotspotMarkV1(0, "strip", "trim", 0, 0, 1024, 128, "+y", 0)
     corner = HotspotMarkV1(1, "fold", "corner", 0, 128, 1024, 128, "+y", 16)
     table = (trim, corner)
-    _require_rim_trim(record_to_json(HotspotRecordV2("test", 1024, 1024, 0, table)))
+    _require_rim_mapping(record_to_json(HotspotRecordV2("test", 1024, 1024, 0, table)))
     override = IslandMarkV1(10, 2, ((1., 0., 0.),))
-    with pytest.raises(ProductionWriteError, match="RIM_REQUIRES_TRIM"):
-        _require_rim_trim(record_to_json(HotspotRecordV2("test", 1024, 1024, 0, table, (override,))))
+    _require_rim_mapping(record_to_json(HotspotRecordV2("test", 1024, 1024, 0, table, (override,))))
+    _require_rim_mapping(record_to_json(HotspotRecordV2("test", 1024, 1024, 2, table)))
+    with pytest.raises(ProductionWriteError, match="RIM_MAPPING_INVALID"):
+        _require_rim_mapping(record_to_json(HotspotRecordV2("test", 1024, 1024, 0, (trim,), (override,))))

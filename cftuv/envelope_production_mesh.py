@@ -1304,18 +1304,16 @@ def _require_compatible_topology(results) -> None:
                 raise ProductionWriteError(outcome, f"{operation}: patch {item.patch_id}: {detail}")
 
 
-def _require_rim_trim(text):
+def _require_rim_mapping(text):
     if text is None:
         return
-    from .hotspot_islands import NO_MARK, record_from_json
+    from .hotspot_islands import record_from_json
 
     try:
         record = record_from_json(text)
         codes = {record.default, *(island.code for island in record.islands)}
-        for code in codes - {NO_MARK}:
-            mapping = record.mapping(code)
-            if mapping is None or mapping.mark.kind != "trim":
-                raise ProductionWriteError("RIM_REQUIRES_TRIM", "Switch Rim Cleanup off for Hotspot corner islands")
+        if not all(record.known(code) for code in codes):
+            raise ProductionWriteError("RIM_MAPPING_INVALID", "the active Hotspot mark is missing from the decal record")
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ProductionWriteError("RIM_MAPPING_INVALID", str(exc)) from exc
 
@@ -1365,9 +1363,14 @@ def write_decal_object(
     existing, warnings, order = _build_destination(source_obj, name, selection)
     if existing is not None:
         name = existing.name
+        if getattr(existing, "mode", "OBJECT") == "EDIT":
+            raise ProductionWriteError(
+                OUTCOME_DECAL_IN_EDIT_MODE,
+                f"{name!r} is also in Edit mode. Enter Edit mode with just the source to rebuild it.",
+            )
     if rim_cleanup:
         hotspot = _carry_hotspot(existing, hotspot, wings)
-        _require_rim_trim(hotspot)
+        _require_rim_mapping(hotspot)
     if existing is not None:
         warnings = warnings + _reassert_placement(existing, source_obj)
     if not arrays.face_count:
@@ -1550,7 +1553,7 @@ def rewrite_decal_mesh(
     _remember_hotspot(mesh)
     try:
         if rim_cleanup:
-            _require_rim_trim(mesh.get(HOTSPOT_MESH_PROPERTY))
+            _require_rim_mapping(mesh.get(HOTSPOT_MESH_PROPERTY))
         _clear_mesh_in_place(mesh, remember=False)
         marked = _fill_mesh(mesh, arrays) if arrays.face_count else 0
         receipt = _receipt(

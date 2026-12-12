@@ -297,7 +297,7 @@ def _check_both():
     legacy = hotspot_islands.record_of(HotspotMappingV1(B.TEXT, B._marks()[0], B.SIZE, B.SIZE))
     mesh[hotspot.MESH_PROPERTY] = hotspot_islands.record_to_json(legacy)
     hotspot.map_mesh_uvs(mesh)
-    assert not hotspot.mesh_record(mesh)[0].corner_only
+    assert hotspot.mesh_record(mesh)[0].segments
     B._hotspot(True, 1)
     wall, wall_bevel = B._source("columns")
     B._press(wall, wall_bevel)
@@ -317,11 +317,18 @@ def _check_both():
     bpy.ops.ed.undo_push(message="Mark Up Both")
     pre = [_state(name) for name in decals]
     timings = []
-    problems, line = _edit(mark=1, kind="trim", band=0)
-    assert not problems and "HOTSPOT_BEVEL_CORNER_REQUIRED" in line, line
-    assert all(_same(_state(name), state) for name, state in zip(decals, pre))
+    problems, line = _edit(mark=1, kind="trim", band=0, y=1088)
+    assert not problems and f"{len(decals) - 1} decal(s) previewed" in line, line
+    assert _same(_state(decals[0]), pre[0])
+    for name, previous in zip(decals[1:], pre[1:]):
+        record, error = mesh_record(bpy.data.objects[name].data)
+        assert record and record.segments and record.mark(1).kind == "trim", error
+        np.testing.assert_allclose(_state(name)[0], previous[0] + (0, 64 / B.SIZE), rtol=0, atol=1e-6)
     problems, line = _edit(mark=1, kind="corner", band=16)
-    assert not problems and "HOTSPOT_BEVEL_CORNER_REQUIRED" not in line, line
+    assert not problems and f"{len(decals) - 1} decal(s) previewed" in line, line
+    assert all(mesh_record(bpy.data.objects[name].data)[0].mark(1).kind == "corner" for name in decals[1:])
+    problems, line = _edit(mark=1, y=1024)
+    assert not problems and all(_same(_state(name), state) for name, state in zip(decals, pre)), line
     problems, line = _edit(mark=0, y=320)  # trim куба
     assert problems == () and "1 decal(s) previewed" in line and f"unchanged {len(decals) - 1}" in line, line
     timings.append(("trim moved", _ms(line)))
@@ -332,6 +339,10 @@ def _check_both():
     problems, line = _edit(mark=1, up="+y")  # Swap-подобный разворот стрелки corner
     assert problems == () and f"{len(decals) - 1} decal(s) previewed" in line, line
     timings.append(("corner flipped", _ms(line)))
+    problems, line = _edit(mark=0, kind="corner", band=16)
+    assert not problems and "1 decal(s) previewed" in line, line
+    assert mesh_record(bpy.data.objects[decals[0]].data)[0].mark(0).kind == "corner"
+    np.testing.assert_allclose(_state(decals[0])[0], pre[0][0] + (0, 256 / B.SIZE), rtol=0, atol=1e-6)
     live = [_state(name) for name in decals]
     assert all(not _same(a, b) for a, b in zip(live, pre))
     restored, note = _close(B.TEXT, decals)

@@ -373,6 +373,11 @@ def _check_island_marks(kernel):
     _decal_edit(high)
     _hotspot(True, 1, True)
     counters = _apply()
+    from cftuv.hotspot_island_ops import panel_choice
+
+    assert panel_choice(bpy.context) == (1, False), "an island ignores the next Build's swap"
+    _apply(op="hotspot_swap_wings")
+    assert panel_choice(bpy.context) == (1, True)
     assert counters["HOTSPOT_ISLANDS_SELECTED"] == 2 and counters["HOTSPOT_CORNER_PAIR_EXPANDED"] == 1 and counters["HOTSPOT_CORNER_WING_UNPAIRED"] == 0, counters
     atlas, strip, _domain = _current()
     seam = np.abs(strip[:, 1]) <= 1e-7

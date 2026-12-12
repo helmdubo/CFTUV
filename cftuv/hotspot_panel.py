@@ -1,7 +1,7 @@
 """Настройки режима Hotspot (HOTSPOT_MARKUP_V1, HOTSPOT_PANEL_EDITOR_V1): переключатель, картинка материала, метка, крылья; регистрация режима и
 редактора разметки (hotspot_editor). Строки панели - `hotspot_blender.draw_hotspot_rows`.
 
-Материал разметки - материал декали панели (`hotspotuv_decal_mesh.material_name`): своего поля материала у режима нет, поэтому метка всегда
+При сборке используется материал панели, при смене метки готовой декали — её собственный материал. Метка всегда
 берётся из текстуры, которую декаль покажет. Картинку-подложку выбирают в самом мини-окне (HOTSPOT_BACKDROP_V1), `image_name` её помнит. Метка `mark_id` -
 метка по умолчанию нажатия кнопки; выбирают её меню панели, и сам выбор кладёт её на выделение готовой декали (HOTSPOT_APPLY_ON_PICK_V1,
 `hotspot_island_ops`). У свойств здесь нет обратных вызовов `update`/`set` - их выставляют только операторы выбора: Undo/Redo, загрузка файла,
@@ -20,11 +20,13 @@ class HOTSPOTUV_HotspotSettings(bpy.types.PropertyGroup):
     enabled: BoolProperty(
         name="Hotspot",
         default=False,
-        description="Map the decal UVs into one mark of the hotspot markup of the decal material (Straight strips only). Off: the decal is exactly as without Hotspot",
+        description="Apply a Trim or Corner mark when building a decal. You can also pick a mark on the finished decal later",
     )
     image_name: StringProperty(name="Image", description="Backdrop image last picked in the Mark Up window: the next Mark Up opens it")
     mark_id: IntProperty(name="Mark ID", default=0, min=0, description="Mark of the press (every island); picking it in the panel also maps the selected islands of a decal")
     swap_wings: BoolProperty(name="Swap wings", default=False, description="Corner marks: exchange which side of the seam takes which half of the butterfly")
+    filter_markup: StringProperty(options={"SKIP_SAVE"})
+    filter_mark_id: IntProperty(default=-1, min=-1, options={"SKIP_SAVE"})
     apply_note: StringProperty(name="Last pick", description="What the last pick of a mark (or Swap wings) did to the selection")
 
 
