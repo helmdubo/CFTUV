@@ -231,6 +231,41 @@ def face_groups(face_domain, face_owner) -> np.ndarray:
     return np.asarray(face_domain, dtype=np.int64) * GROUP_DOMAIN_SCALE + np.asarray(face_owner, dtype=np.int64)
 
 
+def strip_border_groups(group, totals, loop_edge, seams):
+    """Split each owner at the UV cuts made by the kernel, keeping the domain for mark anchors."""
+    # A junction triangle stays on one strip. The other strip can have the same
+    # owner and apex but a different U there. Only walk actual non-seam edges.
+    if not group.size:
+        return group
+    order = np.argsort(loop_edge, kind="stable")
+    edge = loop_edge[order]
+    joined = (edge[:-1] == edge[1:]) & ~seams[edge[:-1]]
+    faces = np.repeat(np.arange(group.size), totals)[order]
+    a, b = faces[:-1][joined], faces[1:][joined]
+    same = group[a] == group[b]
+    a, b = a[same], b[same]
+    root = np.arange(group.size)
+    while a.size:
+        np.minimum.at(root, np.maximum(a, b), np.minimum(a, b))
+        while not np.array_equal(root, root[root]):
+            root = root[root]
+        a, b = root[a], root[b]
+        different = a != b
+        a, b = a[different], b[different]
+
+    # Keep the previous domain/owner ordering for the choice of the first wing.
+    roots = np.flatnonzero(root == np.arange(group.size))
+    roots = roots[np.argsort(group[roots], kind="stable")]
+    domain = group[roots] // GROUP_DOMAIN_SCALE
+    starts = np.flatnonzero(np.r_[True, domain[1:] != domain[:-1]])
+    lengths = np.diff(np.r_[starts, roots.size])
+    if lengths.max() > GROUP_DOMAIN_SCALE:
+        raise CornerRefused("HOTSPOT_ISLAND_LIMIT", "too many strip islands in one domain")
+    ids = np.empty_like(group)
+    ids[roots] = domain * GROUP_DOMAIN_SCALE + np.arange(roots.size) - np.repeat(starts, lengths)
+    return ids[root]
+
+
 def loop_next(totals) -> np.ndarray:
     """Следующий угол той же грани у каждого угла (за последним - первый)."""
 
@@ -826,6 +861,7 @@ __all__ = (
     "decode",
     "encode",
     "face_groups",
+    "strip_border_groups",
     "island_anchors",
     "island_codes",
     "loop_next",

@@ -27,7 +27,8 @@ import bpy
 import numpy as np
 from bpy.props import IntProperty
 
-from .envelope_production_mesh import DECAL_REVISION_PROPERTY, DECAL_UV_LAYER
+from .bevel_faces import STRIP_BOUNDARIES
+from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, DECAL_REVISION_PROPERTY, DECAL_UV_LAYER
 from .hotspot_blender import (
     HOTSPOT_APPLY_REENTERED,
     HOTSPOT_MAPPING_RECORD_INVALID,
@@ -51,6 +52,7 @@ from .hotspot_blender import (
     pick_idle_line,
     pick_target,
     read_material_markup,
+    recovered_strip,
     remap_mesh,
     remembered_record,
     assignment_codes,
@@ -77,6 +79,7 @@ from .hotspot_islands import (
     unmapped_record,
 )
 from .hotspot_mapping import COUNTER_UNPAIRED, MESH_PROPERTY
+from .hotspot_markup import KIND_CORNER
 
 HOTSPOT_NOT_A_DECAL_MESH = "HOTSPOT_NOT_A_DECAL_MESH"
 HOTSPOT_NOT_IN_EDIT_MODE = "HOTSPOT_NOT_IN_EDIT_MODE"
@@ -129,6 +132,10 @@ def panel_choice(context):
     else:
         record, _ = mesh_record(target.data)
         code = record.default if record is not None else NO_MARK
+        # Edit Mode can override every face while keeping the original Build default.
+        codes = face_codes(target.data, len(target.data.polygons))
+        if codes is not None and codes.size and np.all(codes == codes[0]):
+            code = int(codes[0])
     return (-1, False) if code == NO_MARK else decode(code)
 
 
@@ -193,10 +200,14 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
         return None, (exc.outcome, exc.detail)
     kernel = build_strip(mesh, record, old_codes)
     numbers = {}
-    if kernel is None:
-        strip, numbers = exact_strip(mesh, record, old_codes, source, DECAL_UV_LAYER)
-    else:
+    if kernel is not None:
         strip = kernel
+    elif mark.kind == KIND_CORNER and mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY) == STRIP_BOUNDARIES:
+        # Keep the aligned U of each arm after reopening a file. Rebuilding its
+        # arc from zero would discard the junction offset on every Swap.
+        strip = recovered_strip(mesh, record, old_codes, DECAL_UV_LAYER)
+    else:
+        strip, numbers = exact_strip(mesh, record, old_codes, source, DECAL_UV_LAYER)
     groups, expanded = chosen_islands(group, selected, mark.kind, _vertices, np.repeat(group, totals), strip[:, 1], record.segments)
     new, base_codes, _changes = refresh_record(record, markup, group, old_codes)
     new = new.with_marks([mark])

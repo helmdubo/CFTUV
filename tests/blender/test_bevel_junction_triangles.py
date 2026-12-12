@@ -2,10 +2,12 @@
 
 import math
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import bmesh
+import bpy
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bevel_both_hotspot as hotspot
@@ -13,6 +15,7 @@ import test_bevel_faces_build as cases
 import test_bevel_strip_boundaries as borders
 
 import cftuv
+from cftuv.hotspot_blender import KERNEL_UVS
 
 
 def _uv_contact(face, apex, end, uvs, seams):
@@ -122,6 +125,49 @@ def _source_seams(obj):
     return {e.index for e in bmesh.from_edit_mesh(obj.data).edges if e.seam}
 
 
+def _check_paired_rails(mesh, mark):
+    # The raw V=0 edges are the longitudinal rails. Check both ends of
+    # every piece, including the middle of strips bounded by two junctions.
+    layer = mesh.uv_layers.active.data
+    kernel = KERNEL_UVS[mesh.session_uid]
+    middle = (mark.y + mark.h / 2) / hotspot.SIZE
+    pairs = defaultdict(list)
+    for f in mesh.polygons:
+        loops = list(f.loop_indices)
+        for i, j in zip(loops, loops[1:] + loops[:1]):
+            if max(abs(kernel[i, 1]), abs(kernel[j, 1])) > 1e-6:
+                continue
+            a, b = mesh.loops[i].vertex_index, mesh.loops[j].vertex_index
+            edge = tuple(sorted((a, b)))
+            row = [layer[k].uv.copy() for k in ((i, j) if a < b else (j, i))]
+            side = sum(layer[k].uv.y - middle for k in loops)
+            pairs[edge].append((row, side))
+    assert len(pairs) >= 24
+    for edge, sides in pairs.items():
+        (first, left), (second, right) = sides
+        assert left * right < 0, (edge, "wings on the same side")
+        for a, b in zip(first, second):
+            assert abs(a.y - middle) < 1e-6 and (a - b).length < 1e-6, (edge, a, b)
+
+
+def _swap_after_reload(target, mark):
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = target
+    target.select_set(True)
+    mesh = target.data
+    KERNEL_UVS.pop(mesh.session_uid, None)
+    before = hotspot._state(mesh)[3]
+    assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+    # A half turn about the start of the centre line preserves the U offset
+    # of each detached junction arm even without the original build cache.
+    pivot = ((mark.x + mark.w if mark.up == "-y" else mark.x), mark.y + mark.h / 2)
+    after = hotspot._state(mesh)[3]
+    np.testing.assert_allclose(after, 2 * np.array(pivot) / hotspot.SIZE - before, rtol=0, atol=2e-6)
+    assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+    np.testing.assert_allclose(hotspot._state(mesh)[3], before, rtol=0, atol=2e-6)
+
+
 def _main():
     cftuv.register()
     settings = cases._settings()
@@ -148,10 +194,15 @@ def _main():
             record, error = borders.mesh_record(target.data)
             assert record and record.mapping(record.default).mark == hotspot._marks()[mark], error
         attached = _check_sections(obj, target.data, unequal=unequal)
+        if mark in (1, 2):
+            _check_paired_rails(target.data, hotspot._marks()[mark])
         borders._confirm(target)
         after = _check_sections(obj, target.data, unequal=unequal)
         assert after == attached, ("UV contact changed during width drag", attached, after)
         assert cases._mesh_state(obj) == before and _source_seams(obj) == seams
+        if mark in (1, 2):
+            _check_paired_rails(target.data, hotspot._marks()[mark])
+            _swap_after_reload(target, hotspot._marks()[mark])
     print("BEVEL_JUNCTION_TRIANGLES_BLENDER_OK", flush=True)
 
 

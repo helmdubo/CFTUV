@@ -21,7 +21,7 @@ from dataclasses import replace
 import bpy
 import numpy as np
 
-from .bevel_faces import BOTH
+from .bevel_faces import BOTH, STRIP_BOUNDARIES
 from .bevel_wings import MESH_PROPERTY as WINGS_PROPERTY
 from .bevel_wings import OWNER_SHIFT, SEGMENT_ATTRIBUTE, cached_wings_plan, wings_from_json
 from .hotspot_islands import (
@@ -42,6 +42,7 @@ from .hotspot_islands import (
     remember_islands,
     seam_points,
     segment_points,
+    strip_border_groups,
     strip_from_atlas,
     unwarp_paired,
 )
@@ -567,9 +568,10 @@ def mesh_record(mesh) -> tuple:
 
 
 def mesh_arrays(mesh) -> tuple:
-    """`(вершины углов, число углов граней, группа грани)` меша декали: группа - `домен * 2^20 + владелец` (сторона шва отображения, остров);
-    у меша Both грань сегмента - группа сегмента `домен копии * 2^20 + сегмент` (BEVEL_FACES_BOTH_HOTSPOT_V1: копия и юбки сегмента - один
-    остров), грань юбки без сегмента остаётся своей группой."""
+    """Loop vertices, face sizes and Hotspot groups. Strip Borders respects UV cuts
+    inside each owner. Both keeps a whole bevel segment together."""
+
+    from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY
 
     corner = mesh.attributes.get(".corner_vert")
     vertices = _read(corner.data, "value", np.int32) if corner is not None and corner.domain == "CORNER" else _read(mesh.loops, "vertex_index", np.int32)
@@ -583,6 +585,8 @@ def mesh_arrays(mesh) -> tuple:
     if layout is not None:
         copy, segment = layout
         group = np.where(segment >= 0, copy * (1 << 20) + segment, group)
+    elif mesh.get(BEVEL_HOTSPOT_SIDE_PROPERTY) == STRIP_BOUNDARIES:
+        group = strip_border_groups(group, totals, _read(mesh.loops, "edge_index", np.int32), _read(mesh.edges, "use_seam", np.bool_))
     return vertices.astype(np.int64), totals, group
 
 

@@ -240,6 +240,45 @@ def _run_one_sided(side):
     T._clean()
 
 
+def _run_strip_borders_object_swap_after_edit():
+    from cftuv.hotspot_blender import face_codes, mesh_record
+    from cftuv.hotspot_island_ops import panel_choice
+    from cftuv.hotspot_islands import code_for
+
+    T._clean()
+    _markup()
+    _hotspot(True, 0)
+    obj, bevel = _source("cube")
+    T._settings().envelope_debug_alpha = 0.025
+    mesh, _, _ = _press(obj, bevel, "STRIP_BOUNDARIES")
+    decal = bpy.data.objects[obj.name + ".CFTUV_Decal"]
+    trim, corner = _marks()[:2]
+    _decal_edit_select(decal, range(len(mesh.polygons)))
+    assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=corner.id) == {"FINISHED"}
+    assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    record, error = mesh_record(mesh)
+    assert record and not record.segments and record.default == code_for(trim, False), error
+    assert np.all(face_codes(mesh, len(mesh.polygons)) == code_for(corner, True))
+    assert panel_choice(bpy.context) == (corner.id, True)
+    before = _state(mesh)[3]
+    assert bpy.ops.hotspotuv.hotspot_swap_wings() == {"FINISHED"}
+    assert panel_choice(bpy.context) == (corner.id, False)
+    assert np.all(face_codes(mesh, len(mesh.polygons)) == code_for(corner, False))
+    assert not np.array_equal(before, _state(mesh)[3]), "the first Object Mode swap must change the UVs"
+
+    # A mixed assignment still shows the decal default, independent of the Build preset.
+    _decal_edit_select(decal, [0])
+    assert bpy.ops.hotspotuv.hotspot_pick_mark(mark_id=trim.id) == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert set(face_codes(mesh, len(mesh.polygons))) == {code_for(trim, False), code_for(corner, False)}
+    assert panel_choice(bpy.context) == (corner.id, False)
+    settings = bpy.context.scene.hotspotuv_hotspot
+    assert (settings.mark_id, settings.swap_wings) == (trim.id, False)
+    _hotspot(False)
+    T._clean()
+
+
 def _run_both_under_hotspot(kind):
     from cftuv.envelope_production_mesh import mesh_content_digest
 
@@ -519,6 +558,7 @@ def _main():
     settings.envelope_debug_workers = 0
     _run_one_sided("INWARD")
     _run_one_sided("OUTWARD")
+    _run_strip_borders_object_swap_after_edit()
     _run_both_under_hotspot("cube")
     _run_both_under_hotspot("columns")
     _run_island_marks_and_live_width()

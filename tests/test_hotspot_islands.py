@@ -37,6 +37,7 @@ from cftuv.hotspot_islands import (
     remember_islands,
     seam_points,
     selection_text,
+    strip_border_groups,
     strip_from_atlas,
     unmapped_record,
     unwarp_paired,
@@ -88,6 +89,22 @@ class _Decal:
 
     def group(self, domain, owner):
         return domain * GROUP_DOMAIN_SCALE + owner
+
+
+def test_strip_border_components_respect_cuts_owners_and_anchor_domains():
+    # Faces 0, 3, 1 form one arm. Face 2 shares a cut with 1, face 4
+    # touches 2 but belongs to another owner, 5 starts another domain.
+    group = face_groups([7, 7, 7, 7, 7, 8], [2, 2, 2, 2, 1, 2])
+    edges = np.array([[0, 1, 2], [4, 5, 6], [6, 7, 8], [2, 3, 4], [8, 9, 10], [10, 11, 12]])
+    seams = np.zeros(13, dtype=bool)
+    seams[6] = True
+    ids = strip_border_groups(group, np.full(6, 3), edges.ravel(), seams)
+    assert ids[0] == ids[3] == ids[1]
+    assert len(set(ids)) == 4
+    assert ids[4] < ids[0] < ids[5]
+    assert np.array_equal(ids // GROUP_DOMAIN_SCALE, group // GROUP_DOMAIN_SCALE)
+    seams[6] = False
+    assert len(set(strip_border_groups(group, np.full(6, 3), edges.ravel(), seams))) == 3
 
 
 def test_codes_carry_mark_and_swap_and_a_trim_mark_has_no_wings():
