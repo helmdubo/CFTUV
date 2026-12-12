@@ -282,6 +282,25 @@ fn right_angle_fold_uses_one_chart_and_shared_offset_normals() {
         surface.notes.after[0][0],
         "DEVELOPABLE_OFFSET_MIN_GAP_COSINE"
     );
+
+    // The virtual station keeps the same unit normal on all of its incident
+    // triangles. Other vertices still use their original angle-weighted fan.
+    let section = resolve_sections(
+        &id,
+        &snapshot,
+        &triangles,
+        &Policy::default(),
+        BTreeMap::from([(snapshot.vertices[0].0.clone(), [0., 3., 4.])]),
+    )
+    .unwrap();
+    let cftuv_prepared::SurfaceLift::Lift(adjusted) = section.surface(1).unwrap() else {
+        panic!("expected a lift")
+    };
+    for (i, corner) in [0, 1].into_iter().enumerate() {
+        let mut expected = surface.triangles[i].normals.unwrap();
+        expected[corner] = [0., 0.6, 0.8];
+        assert_eq!(adjusted.triangles[i].normals.unwrap(), expected);
+    }
 }
 
 #[test]

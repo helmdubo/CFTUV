@@ -107,6 +107,24 @@ def test_strip_border_components_respect_cuts_owners_and_anchor_domains():
     assert len(set(strip_border_groups(group, np.full(6, 3), edges.ravel(), seams))) == 3
 
 
+def test_strip_border_crosses_owners_only_at_a_continuous_three_domain_section():
+    # The two rails 0 and 1 meet at a shared vertex. Edge 2 crosses the
+    # panel, edge 3 separates strip domains, edges 4..7 are free.
+    edges = np.array([[0, 2, 4], [2, 1, 5], [3, 0, 6], [1, 3, 7]])
+    seams = np.array([True, True] + [False] * 6)
+
+    def groups(domains, rows=edges):
+        group = face_groups(domains, np.arange(len(rows)))
+        return strip_border_groups(group, np.full(len(rows), 3), rows.ravel(), seams)
+
+    a, b, c, d = groups([4, 4, 7, 8])
+    assert a == b and c == d and a != c
+    assert len(set(groups([4, 4, 7, 7]))) == 4
+    assert len(set(groups([4, 4], edges[:2]))) == 2
+    seams[2] = True
+    assert len(set(groups([4, 4, 7, 8]))) == 3
+
+
 def test_codes_carry_mark_and_swap_and_a_trim_mark_has_no_wings():
     assert decode(encode(7, True)) == (7, True) and decode(encode(7, False)) == (7, False)
     assert code_for(TRIM, True) == code_for(TRIM, False) == encode(0, False)

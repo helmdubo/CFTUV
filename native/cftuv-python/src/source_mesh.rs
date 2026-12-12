@@ -161,7 +161,7 @@ pub(crate) fn inputs(
     } else {
         selected
     };
-    let selection = if surface.is_some() {
+    let mut selection = if surface.is_some() {
         select_rails(&bundle, &active)
     } else if face.as_ref().is_some_and(|(side, _)| side.ends_with("_STRIP")) {
         select_rails(&bundle, chosen)
@@ -172,9 +172,27 @@ pub(crate) fn inputs(
         MetricFailure::Refused { outcome, detail } => format!("{outcome}: {detail}"),
         MetricFailure::Declined(reason) => reason.reason(),
     })?;
-    let turns = cftuv_analysis::strip_surface::turn_uv::preferences(
-        &bundle.patch_surface, &opened, &active, source.face_sizes,
-    );
+    if let Some(strip) = &surface {
+        let mut normals = strip.section_normals(&bundle.patch_surface, &active);
+        for patch in &mut selection.patches {
+            if let Some(group) = normals.remove(&patch.id) {
+                patch.section_normals = group;
+            }
+        }
+    }
+    let turns = Turns {
+        corners: cftuv_analysis::strip_surface::turn_uv::preferences(
+            &bundle.patch_surface, &opened, &active, source.face_sizes,
+        ),
+        sections: selection.patches.iter().flat_map(|p| p.section_normals.keys().map(|&id| id as usize)).collect(),
+    };
+    if !turns.sections.is_empty() {
+        for patch in &mut selection.patches {
+            patch.section_vertices = patch.vertices.iter()
+                .filter_map(|&(id, _)| turns.sections.contains(&(id as usize)).then_some(id))
+                .collect();
+        }
+    }
     let metadata = face.map(|_| {
         let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, host_faces(&node.face_indices))).collect();
         let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, host_face(t.source_face_id))).collect();

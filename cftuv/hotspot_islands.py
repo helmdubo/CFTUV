@@ -232,7 +232,7 @@ def face_groups(face_domain, face_owner) -> np.ndarray:
 
 
 def strip_border_groups(group, totals, loop_edge, seams):
-    """Split each owner at the UV cuts made by the kernel, keeping the domain for mark anchors."""
+    """Follow continuous strip islands and retain the leading domain for mark anchors."""
     # A junction triangle stays on one strip. The other strip can have the same
     # owner and apex but a different U there. Only walk actual non-seam edges.
     if not group.size:
@@ -243,6 +243,23 @@ def strip_border_groups(group, totals, loop_edge, seams):
     faces = np.repeat(np.arange(group.size), totals)[order]
     a, b = faces[:-1][joined], faces[1:][joined]
     same = group[a] == group[b]
+    if not same.all():
+        # A native section joins two strip domains opposite a single panel.
+        # Require both rail intervals to have two uses. Two unrelated seam
+        # flags at the tip of an owner boundary are insufficient.
+        left, right = order[:-1][joined], order[1:][joined]
+        following = loop_next(totals)
+        previous = np.empty_like(following)
+        previous[following] = np.arange(following.size)
+        paired = (edge[:-1] == edge[1:]) & seams[edge[:-1]] & (np.bincount(edge)[edge[:-1]] == 2)
+        opposite = np.full(order.size, -1, dtype=np.int64)
+        domains = group // GROUP_DOMAIN_SCALE
+        opposite[order[:-1][paired]] = domains[faces[1:][paired]]
+        opposite[order[1:][paired]] = domains[faces[:-1][paired]]
+        x, y = domains[a], domains[b]
+        for u, v in ((previous[left], following[right]), (following[left], previous[right])):
+            p, q = opposite[u], opposite[v]
+            same |= ((p >= 0) & (q >= 0) & (p != x) & (q != y) & ((x == y) != (p == q)))
     a, b = a[same], b[same]
     root = np.arange(group.size)
     while a.size:

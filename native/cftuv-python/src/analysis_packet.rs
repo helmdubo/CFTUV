@@ -74,6 +74,8 @@ impl Packet<'_> {
     fn patch(&mut self) -> Input<PatchFacts> {
         Ok(PatchFacts {
             id: self.id()?,
+            section_vertices: Vec::new(),
+            section_normals: Default::default(),
             selected: self.list(Self::id)?,
             vertices: self.list(|p| Ok((p.id()?, p.point()?)))?,
             edges: self.list(|p| Ok((p.id()?, [p.id()?, p.id()?])))?,

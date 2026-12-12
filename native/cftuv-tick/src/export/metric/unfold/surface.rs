@@ -61,7 +61,10 @@ pub(super) fn attach(
         }
     }
     for (vertex, v) in &mut sums {
-        let Some(n) = unit(*v) else {
+        // A virtual cut through one strip face must not introduce two
+        // independent offset planes at the same rail station.
+        let contribution = scope.section_normals.get(vertex).copied().unwrap_or(*v);
+        let Some(n) = unit(contribution) else {
             metric.lift_refusal = Some(refusal(format!(
                 "the angle-weighted normal of vertex {vertex} is zero"
             )));

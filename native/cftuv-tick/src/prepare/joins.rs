@@ -46,7 +46,7 @@ fn planned(table: &mut StationTable, uses: &Uses, relations: &Relations, counts:
             Treatment::ZeroMiter => table.density_zero_miters.push(vertex.clone()),
             Treatment::SharpBevel => counts.sharp += 1,
             Treatment::UnprovenBevel => counts.unproven += 1,
-            Treatment::Angular | Treatment::Join => {}
+            Treatment::Angular | Treatment::Join | Treatment::SectionMiter => {}
         }
         if corner.treatment != Treatment::Join {
             continue;

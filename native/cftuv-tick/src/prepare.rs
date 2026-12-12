@@ -55,6 +55,7 @@ pub struct TopologyFacts {
     pub source_lineage: BTreeMap<String, BTreeSet<String>>,
     pub record_lineage: BTreeMap<String, BTreeSet<String>>,
     pub corners: Vec<Corner>,
+    pub section_vertices: BTreeSet<String>,
     pub angular_sectors: BTreeMap<String, AngularSector>,
     /// Owner-side rotation sign by sector.
     pub turns: BTreeMap<String, i8>,
@@ -74,6 +75,7 @@ pub struct TopologyFacts {
 enum Treatment {
     Join,
     FoldMiter,
+    SectionMiter,
     ZeroMiter,
     SharpBevel,
     UnprovenBevel,

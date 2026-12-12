@@ -3,6 +3,10 @@
 #[derive(Clone, Debug, Default)]
 pub struct PatchFacts {
     pub id: i64,
+    /// Virtual points on active straight rails, including the adjacent panel.
+    pub section_vertices: Vec<i64>,
+    /// Original face normals at active rail midpoints introduced by strip sections.
+    pub section_normals: std::collections::BTreeMap<i64, [f64; 3]>,
     pub vertices: Vec<(i64, [f64; 3])>,
     pub edges: Vec<(i64, [i64; 2])>,
     pub faces: Vec<Face>,
@@ -128,6 +132,9 @@ fn project(patch: &PatchFacts, request: &Request) -> Result<(SnapshotInput, poli
         laws: Vec::new(),
     };
     let source = surface::project(patch, revision, &mut input)?;
+    input.topology.section_vertices = patch.section_vertices.iter()
+        .map(|id| format!("host-vertex:{revision}:{id}"))
+        .collect();
     let selected = chains::project(patch, &source, &mut input)?;
     let parameters = policy::Parameters::read(request)?;
     parameters.apply(&mut input, request, selected);
@@ -156,11 +163,16 @@ pub fn resolve(
         tightened_after: None,
     };
     let solve = |policy: &metric::Policy| {
-        metric::resolve_policy(
+        metric::resolve_sections(
             &input.identity,
             &input.snapshot,
             &input.topology.triangles,
             policy,
+            patch
+                .section_normals
+                .iter()
+                .map(|(id, &normal)| (format!("host-vertex:{}:{id}", request.revision), normal))
+                .collect(),
         )
     };
     let metric = match solve(&policy) {

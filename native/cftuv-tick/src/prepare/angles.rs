@@ -115,6 +115,11 @@ fn decide(
     {
         return Ok(Treatment::Join);
     }
+    // A split of one host edge has no physical opening angle. Rounding or
+    // flattening the adjacent panel can nevertheless give it a reflex site.
+    if hi <= half && topology.section_vertices.contains(&relation.vertex) {
+        return Ok(Treatment::SectionMiter);
+    }
     if hi <= half && folded(&facts.snapshot, rings, &relation.vertex) == Some(true) {
         return Ok(Treatment::FoldMiter);
     }
@@ -138,6 +143,7 @@ pub(super) struct Angular {
     pub shell_lines: Vec<String>,
     mitered: usize,
     folded: usize,
+    sections: usize,
     zero: usize,
     sharp: usize,
     unproven: usize,
@@ -169,6 +175,7 @@ impl Angular {
             ("CANONICAL_FAN_RAYS_LAW_REFUSED", self.refused),
             ("FAN_NARROW_BAND_REFUSED", self.narrow),
             ("FOLD_MITERED_CORNERS", self.folded),
+            ("STRIP_SECTION_MITERED_CORNERS", self.sections),
             ("DENSITY_ZERO_MITERED_CORNERS", self.zero),
             ("DENSITY_ZERO_SHARP_BEVELS", self.sharp),
             ("DENSITY_ZERO_UNPROVEN_BEVELS", self.unproven),
@@ -244,7 +251,7 @@ impl Miter<'_> {
         let fan = supports
             .resident_fan(first, last, vertex, false, 0, orientation, None, None)
             .map_err(|(outcome, detail)| geometry_failure(Failure { outcome, detail }))?;
-        if matches!(treatment, Treatment::Join | Treatment::FoldMiter) && !fan.within_quarter_turn() {
+        if matches!(treatment, Treatment::Join | Treatment::FoldMiter | Treatment::SectionMiter) && !fan.within_quarter_turn() {
             return Err(geometry_failure(Failure {
                 outcome: "REFERENCE_CERTIFIED_PREDICATE_UNDECIDABLE",
                 detail: "direction binding certificate is not proven: привязка: сертификат не доказан (BINDING_INSIDE_OWN_ORDINAL_WINDOW)".into(),
@@ -286,12 +293,13 @@ pub(super) fn compile(
                 treatment,
             },
         );
+        angular.sections += usize::from(treatment == Treatment::SectionMiter);
         angular.folded += usize::from(treatment == Treatment::FoldMiter);
         angular.zero += usize::from(treatment == Treatment::ZeroMiter);
         angular.sharp += usize::from(treatment == Treatment::SharpBevel);
         angular.unproven += usize::from(treatment == Treatment::UnprovenBevel);
         let orientation = *topology.turns.get(&relation.sector).ok_or_else(unclear)?;
-        if hidden == 0 || matches!(treatment, Treatment::Join | Treatment::FoldMiter | Treatment::ZeroMiter) {
+        if hidden == 0 || matches!(treatment, Treatment::Join | Treatment::FoldMiter | Treatment::SectionMiter | Treatment::ZeroMiter) {
             angular.mitered += 1;
             miters.push(Miter {
                 spec: corner.spec,

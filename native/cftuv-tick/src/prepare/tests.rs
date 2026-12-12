@@ -243,6 +243,16 @@ fn a_reflex_corner_has_one_fan_shared_by_its_incident_strips() {
 }
 
 #[test]
+fn a_virtual_rail_midpoint_uses_a_miter_even_with_density_enabled() {
+    let (facts, mut topology) = reflex(2, -1);
+    topology.section_vertices.insert("v3".into());
+    let compiled = compile(facts, topology).unwrap();
+    assert!(compiled.retry_inputs().2.is_empty());
+    assert!(compiled.counters.iter()
+        .any(|(name, n)| name == "CONVEYOR_STRIP_SECTION_MITERED_CORNERS" && *n == 1));
+}
+
+#[test]
 fn a_fold_miter_still_checks_the_turn_and_quarter_turn_bound_after_binding() {
     for (fourth, sign, reason) in [
         (2, -1, None),

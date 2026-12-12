@@ -4,7 +4,7 @@ use super::{Anchors, Mesh};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-type Uses = HashMap<[usize; 2], Vec<(usize, usize)>>;
+pub(super) type Uses = HashMap<[usize; 2], Vec<(usize, usize)>>;
 
 pub(super) struct Join {
     apex: usize,
@@ -27,7 +27,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 // Move an entire connected UV island, never just one quad. A second path
 // back to the junction means this is not an isolated end of a strip.
-fn island(
+pub(super) fn island(
     m: &Mesh,
     edges: &Uses,
     cuts: &HashSet<[usize; 2]>,
@@ -286,6 +286,7 @@ mod tests {
                 vertices: (0..7).collect(),
                 corners: (0..11).collect(),
                 joins,
+                sections: vec![],
             };
             gather.preview(&mut frame).unwrap();
             let (uv, _) = frame.uvs.as_chunks::<2>();

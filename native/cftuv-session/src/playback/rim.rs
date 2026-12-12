@@ -4,13 +4,25 @@ use super::Frame;
 use crate::frame_mesh::{half_edges, off_plane, FrameSample, Layout};
 use crate::frame_model::PreviewFrame;
 use cftuv_tick::rim::{reduce_turns, Mesh};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+mod section_uv;
 mod turn_uv;
 
-/// Patch -> original junction vertex -> preferred contact direction.
-pub type Turns = HashMap<i64, HashMap<usize, [f64; 3]>>;
+#[derive(Default)]
+pub struct Turns {
+    /// Patch -> original junction vertex -> preferred contact direction.
+    pub corners: HashMap<i64, HashMap<usize, [f64; 3]>>,
+    /// Virtual midpoints of active rails split between two junctions.
+    pub sections: HashSet<usize>,
+}
+
+impl Turns {
+    fn is_empty(&self) -> bool {
+        self.corners.is_empty() && self.sections.is_empty()
+    }
+}
 type Anchors = HashMap<(i64, usize), [f64; 3]>;
 
 impl Frame {
@@ -26,19 +38,21 @@ impl Frame {
     }
 }
 
-fn anchors(frame: &Frame) -> Result<Anchors, String> {
+fn anchors(frame: &Frame) -> Result<(Anchors, HashSet<usize>), String> {
+    let mut sections = HashSet::new();
     let mut ids = Anchors::new();
     if frame.playback.turns.is_empty() {
-        return Ok(ids);
+        return Ok((ids, sections));
     }
     let prefix = format!(
         "location:src:host-vertex:{}:",
         frame.session().source_revision()
     );
     for d in &frame.model.base.domains {
-        let Some(set) = frame.playback.turns.get(&d.patch_id) else {
+        let set = frame.playback.turns.corners.get(&d.patch_id);
+        if set.is_none() && frame.playback.turns.sections.is_empty() {
             continue;
-        };
+        }
         let view =
             crate::frame_mesh::parse_view(d.origin.view.as_deref().ok_or("BEVEL_TURN_VIEW")?)?;
         for (&r, &global) in view.refs.iter().zip(&d.vertices) {
@@ -51,12 +65,15 @@ fn anchors(frame: &Frame) -> Result<Anchors, String> {
             else {
                 continue;
             };
-            if let Some(&direction) = set.get(&id) {
+            if frame.playback.turns.sections.contains(&id) {
+                sections.insert(global);
+            }
+            if let Some(&direction) = set.and_then(|s| s.get(&id)) {
                 ids.insert((d.patch_id, global), direction);
             }
         }
     }
-    Ok(ids)
+    Ok((ids, sections))
 }
 
 #[derive(Default)]
@@ -74,6 +91,7 @@ pub struct Gather {
     vertices: Vec<usize>,
     corners: Vec<usize>,
     joins: Vec<turn_uv::Join>,
+    sections: Vec<section_uv::Arm>,
 }
 
 impl Gather {
@@ -85,6 +103,7 @@ impl Gather {
         let positions = gather::<3>(&frame.positions, &self.vertices)?;
         let mut uvs = gather::<2>(&frame.uvs, &self.corners)?;
         turn_uv::apply(&self.joins, uvs.as_chunks_mut::<2>().0);
+        section_uv::apply(&self.sections, uvs.as_chunks_mut::<2>().0);
         frame.positions = positions;
         frame.uvs = uvs;
         Ok(())
@@ -122,8 +141,8 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
     if frame.has_bevel() || (rim_enabled && base.receipt.is_none()) {
         return Err("INPUT:RIM_REQUIRES_EXACT_STRIP".into());
     }
-    let corners = anchors(frame)?;
-    if !rim_enabled && corners.is_empty() {
+    let (corners, stations) = anchors(frame)?;
+    if !rim_enabled && corners.is_empty() && stations.is_empty() {
         return Ok(None);
     }
     let layout = &base.layout;
@@ -167,6 +186,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         &corners.keys().copied().collect(),
     )?;
     let joins = turn_uv::plan(&mut reduced.mesh, &reduced.vertex_map, &corners);
+    let sections = section_uv::plan(&mut reduced.mesh, &reduced.vertex_map, &stations, &corners);
     let mut result = Display {
         removed: reduced.removed,
         turns: reduced.turns,
@@ -175,7 +195,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         ..Default::default()
     };
     if result.removed == 0 {
-        if joins.is_empty() {
+        if joins.is_empty() && sections.is_empty() {
             return Ok(Some(result));
         }
         // A direct triangle can already exist without any vertex reduction.
@@ -195,6 +215,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         .collect();
     sample.uvs = reduced.loop_map.iter().map(|&i| base.uvs[i]).collect();
     turn_uv::apply(&joins, &mut sample.uvs);
+    section_uv::apply(&sections, &mut sample.uvs);
     sample.face_owner = mesh.owners;
     let mut layout = Layout {
         face_starts: Vec::with_capacity(mesh.f.len()),
@@ -257,6 +278,7 @@ pub fn project(frame: &Frame, mode: Option<&str>) -> Result<Option<Display>, Str
         vertices: reduced.vertex_map,
         corners: reduced.loop_map,
         joins,
+        sections,
     }));
     frame.session().check()?;
     Ok(Some(result))
@@ -272,6 +294,7 @@ mod tests {
             vertices: vec![0, 2],
             corners: vec![4, 0, 3],
             joins: Vec::new(),
+            sections: Vec::new(),
         };
         let mut frame = PreviewFrame {
             positions: (0..9).map(|i| i as f32).collect(),

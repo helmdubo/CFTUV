@@ -86,6 +86,7 @@ impl Metric {
 
 struct Scope {
     ids: Vec<String>,
+    section_normals: BTreeMap<String, [f64; 3]>,
     source_normal: [f64; 3],
     input: Input,
 }
@@ -146,6 +147,7 @@ fn source_scope(identity: &Identity, snapshot: &SnapshotFacts) -> Result<Scope> 
     }
     Ok(Scope {
         ids,
+        section_normals: BTreeMap::new(),
         source_normal,
         input: Input {
             positions,
@@ -344,7 +346,18 @@ pub fn resolve_policy(
     triangles: &[Triangle],
     policy: &Policy,
 ) -> Result<Metric> {
-    let scope = source_scope(identity, snapshot)?;
+    resolve_sections(identity, snapshot, triangles, policy, BTreeMap::new())
+}
+
+pub(super) fn resolve_sections(
+    identity: &Identity,
+    snapshot: &SnapshotFacts,
+    triangles: &[Triangle],
+    policy: &Policy,
+    section_normals: BTreeMap<String, [f64; 3]>,
+) -> Result<Metric> {
+    let mut scope = source_scope(identity, snapshot)?;
+    scope.section_normals = section_normals;
     let input = &scope.input;
     let mut search = grid::Search::default();
     let mut source = grid::resolve_recorded(&input.positions, &input.faces, &mut search)
