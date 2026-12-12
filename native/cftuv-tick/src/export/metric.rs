@@ -397,5 +397,8 @@ pub fn resolve_policy(
     };
     let mut metric = planar(identity, &scope, affine, source.facts.exponent, admission)?;
     metric.grid.snap_notes = source::snap_notes(&source.facts);
+    if policy.reach_cap.is_some() && !policy.selected_chain_use_ids.is_empty() {
+        source::preserve_hosts(&mut metric, &scope.input.positions, snapshot)?;
+    }
     Ok(metric)
 }

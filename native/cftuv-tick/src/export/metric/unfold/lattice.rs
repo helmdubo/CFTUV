@@ -1,7 +1,7 @@
 use super::*;
 use cftuv_core::num::bit_length;
 
-fn snap(value: &Rat) -> Rat {
+pub(in crate::export::metric) fn snap(value: &Rat) -> Rat {
     let (n, d) = (value.numerator(), IBig::from(value.denominator().clone()));
     Rat::from_int(exact::floor(&((n << 1usize) + &d), &(&d << 1usize)))
 }

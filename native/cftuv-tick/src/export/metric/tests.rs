@@ -353,6 +353,140 @@ fn cone_relief_matches_the_step_patch_lattice() {
 }
 
 #[test]
+fn refine_the_plane_chart_only_if_double_rounding_would_split_a_host_vertex() {
+    let (id, _) = quad(0.);
+    let z = 31. / (64. * 16384.);
+    let plane = |d: f64| {
+        faces(
+            &[
+                [0., 0., z],
+                [0.25, 0., z],
+                [0.5, 0.1875, z],
+                [-d, 2.375 - d, z],
+            ],
+            &[&[0, 1, 2, 3]],
+        )
+    };
+    let policy = Policy {
+        reach_cap: Some(Rat::from_i64(2)),
+        selected_chain_use_ids: BTreeSet::from(["rim".into()]),
+        ..Default::default()
+    };
+    let old = resolve(&id, &plane(z), &[]).unwrap();
+    assert_eq!(old.base_scale, 16384);
+    let fixed = resolve_policy(&id, &plane(z), &[], &policy).unwrap();
+    assert_eq!(fixed.base_scale, 32768);
+    assert_eq!(fixed.grid.window_step, old.grid.window_step);
+    assert!(fixed
+        .grid
+        .snap_notes
+        .last()
+        .unwrap()
+        .starts_with("PLANAR_HOST_LIFT_REFINED_V1"));
+    let unchanged = resolve_policy(&id, &plane(0.), &[], &policy).unwrap();
+    assert_eq!(unchanged.base_scale, old.base_scale);
+    assert!(unchanged.grid.snap_notes.is_empty());
+}
+
+fn quad_ring(
+    id: &Identity,
+    snapshot: &mut SnapshotFacts,
+    cycles: &[(&str, &[usize])],
+) -> Vec<Triangle> {
+    let mut triangles = Vec::new();
+    for (face, _) in &snapshot.faces {
+        let v = &face.vertex_cycle;
+        for (i, tri) in [[0, 1, 2], [0, 2, 3]].into_iter().enumerate() {
+            triangles.push((
+                format!("{}:{i}", face.face_id),
+                face.face_id.clone(),
+                tri.map(|j| v[j].clone()),
+            ));
+        }
+    }
+    for &(name, cycle) in cycles {
+        let vertices: Vec<_> = cycle
+            .iter()
+            .map(|&i| snapshot.vertices[i].0.clone())
+            .collect();
+        let edges: Vec<_> = (0..cycle.len())
+            .map(|i| {
+                let (a, b) = (cycle[i], cycle[(i + 1) % cycle.len()]);
+                let edge = format!("{}-{}", a.min(b), a.max(b));
+                snapshot.edges.push((
+                    edge.clone(),
+                    vertices[i].clone(),
+                    vertices[(i + 1) % cycle.len()].clone(),
+                ));
+                edge
+            })
+            .collect();
+        snapshot.chains.push(cftuv_prepared::Chain {
+            chain_id: name.into(),
+            closed: true,
+            vertices,
+            edges,
+        });
+        snapshot.uses.push(cftuv_prepared::ChainUse {
+            use_id: name.into(),
+            chain_id: name.into(),
+            owner_patch_id: id.owner_patch_id.clone(),
+            patch_domain_id: id.patch_domain_id.clone(),
+            loop_id: Some(name.into()),
+            orientation: "A_START_TO_END".into(),
+        });
+    }
+    triangles
+}
+
+#[test]
+fn a_folded_wall_preserves_both_rims_in_one_uncut_chart() {
+    let (id, _) = quad(0.);
+    let vertices: Vec<_> = (0..16)
+        .map(|i| {
+            let x = (i % 4) as f64;
+            [x, (i / 4) as f64, (x - 1.).max(0.)]
+        })
+        .collect();
+    // Fold a grid with its middle square removed. No seam should bridge the window.
+    let quads = [0, 1, 2, 4, 6, 8, 9, 10].map(|i| [i, i + 1, i + 5, i + 4]);
+    let mut snapshot = faces(&vertices, &quads.each_ref().map(|q| q.as_slice()));
+    let triangles = quad_ring(
+        &id,
+        &mut snapshot,
+        &[
+            ("outer", &[0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4]),
+            ("inner", &[5, 9, 10, 6]),
+        ],
+    );
+    let policy = Policy {
+        reach_cap: Some(Rat::from_i64(2)),
+        selected_chain_use_ids: BTreeSet::from(["outer".into(), "inner".into()]),
+        ..Default::default()
+    };
+    let metric = resolve_policy(&id, &snapshot, &triangles, &policy).unwrap();
+    assert!(metric.band.is_none());
+    for single in ["inner", "outer"] {
+        let one = Policy {
+            selected_chain_use_ids: BTreeSet::from([single.into()]),
+            ..policy.clone()
+        };
+        let chosen = resolve_policy(&id, &snapshot, &triangles, &one).unwrap();
+        assert!(chosen.band.is_none());
+        assert_eq!(chosen.frame.coordinates, metric.frame.coordinates);
+    }
+    let recipe = metric.recipe.as_ref().unwrap();
+    assert_eq!(recipe.ids.len(), 16);
+    assert_eq!(recipe.boundary.len(), 16);
+    let Some(cftuv_prepared::SurfaceLift::Lift(surface)) = metric.surface(metric.base_scale) else {
+        panic!("missing lift")
+    };
+    assert_eq!(surface.triangles.len(), 16);
+    assert!(surface.notes.head[1].contains("proposal_selection=HINGE_CLOSED_WINDOW_V1"));
+    assert!(surface.notes.head[1].contains("PERIODIC_CUT_REQUIRED"));
+}
+
+#[test]
 fn complete_column_cut_opens_two_chart_edges_but_shares_one_physical_normal() {
     use cftuv_domain_topology::BandRole;
     let (id, _) = quad(0.);
@@ -369,46 +503,18 @@ fn complete_column_cut_opens_two_chart_edges_but_shares_one_physical_normal() {
         ],
         &[&[0, 1, 5, 4], &[1, 2, 6, 5], &[2, 3, 7, 6], &[3, 0, 4, 7]],
     );
-    let mut triangles = Vec::new();
-    for (face, _) in &snapshot.faces {
-        let v = &face.vertex_cycle;
-        for (i, tri) in [[0, 1, 2], [0, 2, 3]].into_iter().enumerate() {
-            triangles.push((
-                format!("{}:{i}", face.face_id),
-                face.face_id.clone(),
-                tri.map(|j| v[j].clone()),
-            ));
-        }
-    }
-    for (name, cycle) in [("top", [4, 7, 6, 5]), ("bottom", [0, 1, 2, 3])] {
-        let vertices = cycle.map(|i| snapshot.vertices[i].0.clone());
-        let edges: Vec<_> = (0..4)
-            .map(|i| {
-                let (a, b) = (cycle[i], cycle[(i + 1) % 4]);
-                let edge = format!("{}-{}", a.min(b), a.max(b));
-                snapshot.edges.push((
-                    edge.clone(),
-                    vertices[i].clone(),
-                    vertices[(i + 1) % 4].clone(),
-                ));
-                edge
-            })
-            .collect();
-        snapshot.chains.push(cftuv_prepared::Chain {
-            chain_id: name.into(),
-            closed: true,
-            vertices: vertices.into(),
-            edges,
-        });
-        snapshot.uses.push(cftuv_prepared::ChainUse {
-            use_id: name.into(),
-            chain_id: name.into(),
-            owner_patch_id: id.owner_patch_id.clone(),
-            patch_domain_id: id.patch_domain_id.clone(),
-            loop_id: Some(name.into()),
-            orientation: "A_START_TO_END".into(),
-        });
-    }
+    let triangles = quad_ring(
+        &id,
+        &mut snapshot,
+        &[("top", &[4, 7, 6, 5]), ("bottom", &[0, 1, 2, 3])],
+    );
+    let both = Policy {
+        reach_cap: Some(Rat::from_i64(2)),
+        selected_chain_use_ids: BTreeSet::from(["top".into(), "bottom".into()]),
+        ..Default::default()
+    };
+    assert!(matches!(resolve_policy(&id,&snapshot,&triangles,&both),
+        Err(MetricFailure::Refused{outcome,..}) if outcome=="PERIODIC_CUT_PATH_UNAVAILABLE"));
     assert!(
         matches!(resolve(&id,&snapshot,&triangles), Err(MetricFailure::Refused{outcome,..}) if outcome=="PERIODIC_CUT_REQUIRED")
     );

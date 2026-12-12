@@ -51,11 +51,13 @@ mod lattice;
 mod proposal;
 mod stretch;
 mod surface;
+mod window;
 use crate::covered::format_g;
 use cftuv_core::num::lcm;
 use cftuv_frame::dyadic::Dyadic;
 use cftuv_prepared::Stretch;
 pub(super) use hinge::{fan_order, topology, Topology};
+pub(super) use lattice::snap;
 
 type Coordinates = BTreeMap<String, [Rat; 2]>;
 
@@ -105,6 +107,16 @@ fn integers(chart: &Coordinates) -> (Vec<exact::P>, IBig) {
     (points, IBig::from(common))
 }
 
+impl Proposal {
+    fn exact(&self) -> Result<Coordinates> {
+        let mut exact = Coordinates::new();
+        for (v, &[x, y]) in &self.coordinates {
+            exact.insert(v.clone(), [fraction(x)?, fraction(y)?]);
+        }
+        Ok(exact)
+    }
+}
+
 struct Candidate {
     raw: Stretch,
     exact: Coordinates,
@@ -113,10 +125,10 @@ struct Candidate {
 
 impl Candidate {
     fn measure(mesh: &Mesh, topology: &Topology, proposal: &Proposal) -> Result<Self> {
-        let mut exact = Coordinates::new();
-        for (v, &[x, y]) in &proposal.coordinates {
-            exact.insert(v.clone(), [fraction(x)?, fraction(y)?]);
-        }
+        Self::from_coordinates(mesh, topology, proposal.exact()?)
+    }
+
+    fn from_coordinates(mesh: &Mesh, topology: &Topology, exact: Coordinates) -> Result<Self> {
         let raw = stretch::measure(mesh, &exact)?;
         let overlap = stretch::overlaps(mesh, topology, &exact);
         Ok(Self {
@@ -252,6 +264,10 @@ pub(super) fn build(mesh: &Mesh) -> Result<Chart> {
     let classes = fans::classify(mesh, &topology)?;
     let candidate = Candidate::measure(mesh, &topology, &hinge)?;
     let selected = proposal::select(mesh, &topology, &classes, &hinge, candidate)?;
+    describe(&classes, selected)
+}
+
+fn describe(classes: &fans::Classes, selected: Selection) -> Result<Chart> {
     let Selection {
         accepted,
         arap,
@@ -427,6 +443,18 @@ impl Input<'_> {
             Err(e) => return Err(e),
         };
         data.previous_refusals.push(outcome.clone());
+        if outcome == "PERIODIC_CUT_REQUIRED" {
+            // A failed optional proposal must still allow the regular periodic cut.
+            match window::try_whole(&data) {
+                Ok(Some(chart)) => return Ok(Development::Whole(data, chart)),
+                Ok(None) => {}
+                Err(MetricFailure::Refused { outcome, .. }) => data.previous_refusals.push(outcome),
+                Err(MetricFailure::Declined(Decline::Unsupported(reason))) => {
+                    data.previous_refusals.push(reason)
+                }
+                Err(e) => return Err(e),
+            }
+        }
         match band::build(self.identity, self.snapshot, self.policy, &data) {
             Ok(Some(band)) => Ok(Development::Band(band)),
             Ok(None) => Err(refused(&outcome, detail)),

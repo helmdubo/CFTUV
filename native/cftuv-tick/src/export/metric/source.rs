@@ -14,6 +14,63 @@ pub(super) fn snap_notes(grid: &cftuv_frame::GridFacts) -> Vec<String> {
     vec![format!("SOURCE_SNAP_PLANE_PRESERVED_SCALE_V1: source scale {scale} (step 1/{scale}) chosen over {} finer scale(s) that restore the intended right angles but tear the patch plane (skipped_scales=[{}], reason=RELATIONS_RESTORED_PLANE_TORN, trials={})",skipped.len(),skipped.join(","),grid.trials.len())]
 }
 
+// The exact plane has two snaps. Even if each is within budget, their sum
+// can keep a source vertex off its host and split a shared seam at offset.
+// Try one finer chart only when it brings every vertex within the original
+// source step. Internal straight-chain stations have their own binder.
+pub(super) fn preserve_hosts(
+    metric: &mut Metric,
+    positions: &[[f64; 3]],
+    snapshot: &SnapshotFacts,
+) -> Result<()> {
+    if snapshot
+        .chains
+        .iter()
+        .any(|c| !c.closed && c.vertices.len() > 2)
+    {
+        return Ok(());
+    }
+    let Some(finer) = metric.base_scale.checked_mul(2) else {
+        return Ok(());
+    };
+    let frame = &metric.frame;
+    let Some(step) = &metric.grid.window_step else {
+        return Ok(());
+    };
+    let limit = step.mul(step);
+    let fits = |scale: i64| -> Result<bool> {
+        let s = Rat::from_i64(scale);
+        for ((_, u, v), host) in frame.coordinates.iter().zip(positions) {
+            let (x, y) = (u.mul(&s), v.mul(&s));
+            if x.is_integer() && y.is_integer() {
+                continue;
+            }
+            let a = unfold::divide(&unfold::snap(&x), &s)?;
+            let b = unfold::divide(&unfold::snap(&y), &s)?;
+            let mut distance = Rat::zero();
+            for (k, h) in host.iter().enumerate() {
+                let q = frame.origin[k]
+                    .add(&frame.basis_a[k].mul(&a))
+                    .add(&frame.basis_b[k].mul(&b));
+                let d = q.sub(&unfold::fraction(*h)?);
+                distance = distance.add(&d.mul(&d));
+            }
+            if distance > limit {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if !fits(metric.base_scale)? && fits(finer)? {
+        metric.grid.snap_notes.push(format!(
+            "PLANAR_HOST_LIFT_REFINED_V1: chart scale {} -> {finer} to keep every source vertex within one source cell",
+            metric.base_scale
+        ));
+        metric.base_scale = finer;
+    }
+    Ok(())
+}
+
 pub(super) fn grid_failure(error: cftuv_frame::Decline, search: grid::Search) -> MetricFailure {
     if error.reason == Reason::Frame && error.detail.contains("non-zero basis A") {
         return unavailable("source vertices do not define a non-zero basis A");

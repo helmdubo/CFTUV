@@ -1,7 +1,7 @@
 //! Predicate order of the projection embedding certificate used by the curvature ladder.
 use super::{exact::*, *};
 
-fn loops(ids: &[String], boundary: &[Edge]) -> Result<Vec<Vec<usize>>> {
+pub(super) fn loops(ids: &[String], boundary: &[Edge]) -> Result<Vec<Vec<usize>>> {
     let mut incoming = vec![0usize; ids.len()];
     let mut outgoing = vec![Vec::new(); ids.len()];
     for &[a, b] in boundary {
@@ -42,7 +42,7 @@ fn loops(ids: &[String], boundary: &[Edge]) -> Result<Vec<Vec<usize>>> {
     Ok(result)
 }
 
-fn inside(points: &[P], v: usize, line: &[usize]) -> bool {
+pub(super) fn inside(points: &[P], v: usize, line: &[usize]) -> bool {
     let p = &points[v];
     let mut odd = false;
     for (i, &a) in line.iter().enumerate() {
