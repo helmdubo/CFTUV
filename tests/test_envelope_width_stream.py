@@ -624,14 +624,16 @@ def test_a_late_timer_cannot_take_the_next_drags_frame_even_at_the_same_width(mo
     monkeypatch.setattr("cftuv.envelope_width_session.request_drag_tick", lambda *args: False)
     apply_step(world.context, runtime, runtime.session.handle(WidthEventV1(KIND_MOVE, 0.002, 0.0)))
     width = canonical_rna_width(runtime.session.width)
-    old = world.fake.timers.registered[-1]
+    old = live.FRAME_TIMERS.pending[-1]  # individual ticket callback inside the shared Blender timer
     apply_step(world.context, runtime, runtime.session.handle(WidthEventV1(KIND_CONFIRM if confirmed else KIND_CANCEL)))
     assert finish_adjust(world.context, runtime, confirmed=confirmed) == ("FINISHED" if confirmed else "CANCELLED")
     assert controller.width_frame_pending is None
     begin_adjust(world.context, (0.0, 0.0), view)
     assert live.queue_event_frame(controller, width, OFFSET)
-    current = world.fake.timers.registered[-1]
+    current = live.FRAME_TIMERS.pending[-1]
     assert current is not old and old() is None and world.reframes == []
+    world.fake.timers.fire()
+    assert world.reframes == [width]
     assert current() is None and world.reframes == [width]
 
 
@@ -644,7 +646,7 @@ def test_a_new_build_or_retarget_discards_queued_mesh_and_lines_before_the_next_
     monkeypatch.setattr(live, "preview_now", lambda session, width, offset, skip: writes.append(("lines", width)))
     width = 0.251
     assert live.queue_event_frame(controller, width, OFFSET)
-    old = world.fake.timers.registered[-1]
+    old = live.FRAME_TIMERS.pending[-1]  # individual ticket callback inside the shared Blender timer
     if replace_build:
         live.remember_build(
             controller, "row", world.bundle, world.run, source_object_key="object", source_data_key="mesh",

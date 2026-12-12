@@ -140,3 +140,37 @@ def test_resident_width_dispatch_precedes_all_reference_work_and_has_no_transpor
         used = {node.id for node in ast.walk(function) if isinstance(node, ast.Name)}
         assert used.isdisjoint({"pickle", "json", "run_production", "analysis_packet", "get_domain_pool",
                                 "peek_domain_pool", "build_analysis_bundle", "prepare_domain", "ProductionDomainResultV1"})
+
+
+def test_frame_timer_reuses_the_next_blender_turn_without_mixing_controllers_or_old_tickets(monkeypatch):
+    import sys
+
+    scheduled = []
+    timers = NS(register=lambda fn, first_interval: scheduled.append(fn), is_registered=lambda fn: fn in scheduled)
+    monkeypatch.setitem(sys.modules, "bpy", NS(app=NS(timers=timers)))
+    monkeypatch.setattr(live, "FRAME_TIMERS", live._FrameTimers())
+    calls = []
+    monkeypatch.setattr(live, "width_event_preview", lambda c, width, offset: calls.append((c.name, width)))
+    a = NS(name="a", width_drag_active=True)
+    b = NS(name="b", width_drag_active=True)
+    for width in (0.1, 0.2, 0.3, 0.4):
+        assert live.queue_event_frame(a, width, 0.02)
+    assert live.queue_event_frame(b, 0.8, 0.02)
+    pulse, = scheduled
+    assert pulse() == 0.0
+    assert calls == [("a", 0.4), ("b", 0.8)]
+    assert live.queue_event_frame(a, 0.5, 0.02)
+    a.width_frame_pending = None
+    assert live.queue_event_frame(a, 0.6, 0.02)
+    assert live.queue_event_frame(b, 0.7, 0.02)
+    b.width_drag_active = False
+    assert scheduled == [pulse] and pulse() == 0.0
+    assert calls[2:] == [("a", 0.6)]
+    assert pulse() is None
+    scheduled.clear()
+    assert live.queue_event_frame(a, 0.8, 0.02)
+    scheduled.clear()  # File load discards the timer without invoking it.
+    b.width_drag_active = True
+    assert live.queue_event_frame(b, 0.9, 0.02)
+    assert scheduled == [pulse] and pulse() == 0.0
+    assert calls[3:] == [("b", 0.9)] and pulse() is None

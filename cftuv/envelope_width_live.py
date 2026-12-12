@@ -598,12 +598,28 @@ def live_drag_mesh_only(controller) -> bool:
 
 
 class _FrameTimers:
-    """`bpy.app.timers` для слива кадра события (лениво; инструмент замера подменяет его и сливает сам)."""
+    """Keep the same Blender timer until the first idle turn. Tickets still belong to individual controllers."""
+
+    def __init__(self):
+        self.pending = []
+        self.pulse = self._pulse  # Blender identifies a registered callable by object identity.
 
     def register(self, function, first_interval):
         import bpy
 
-        bpy.app.timers.register(function, first_interval=first_interval)
+        timers = bpy.app.timers
+        if not timers.is_registered(self.pulse):
+            self.pending.clear()  # Blender drops nonpersistent timers on file load.
+            timers.register(self.pulse, first_interval=first_interval)
+        self.pending.append(function)
+
+    def _pulse(self):
+        if not self.pending:
+            return None
+        pending, self.pending = self.pending, []
+        for function in pending:
+            function()
+        return 0.0
 
 
 FRAME_TIMERS = _FrameTimers()
