@@ -137,13 +137,17 @@ def roles(obj, *, revision=False, adjacent=None, strip_borders=False):
     (strip, node, unknown, boundary, cuts, events, trusted, topology, digest), selected, _, source, signature = _read(
         obj, bf.STRIP_BOUNDARIES if strip_borders else "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision, adjacent=adjacent
     )
-    chains, junctions, contacts, interrupted, rails = topology
+    chains, junctions, contacts, interrupted, rails, *turns = topology
+    if strip_borders and not turns:
+        raise RuntimeError("BEVEL_TURNS_NATIVE_REQUIRED Restart Blender with the updated Rust module")
+    opened, bisected = turns or ((), ())
     split = bf.BevelSplitV1(
         frozenset(strip), frozenset(node), frozenset(unknown),
         bf.BEVEL_SPLIT_FACE_STRENGTH if trusted else bf.BEVEL_SPLIT_GEOMETRIC, tuple(events),
         bf.BevelTopology(tuple(map(frozenset, chains)), tuple(map(frozenset, junctions)),
                          tuple((s, j, tuple(edges)) for s, j, edges in contacts), tuple(interrupted),
-                         tuple((kind, tuple(a), tuple(b), tuple(start), tuple(end)) for kind, a, b, start, end in rails)),
+                         tuple((kind, tuple(a), tuple(b), tuple(start), tuple(end)) for kind, a, b, start, end in rails),
+                         tuple(opened), tuple(bisected)),
     )
     return split, selected, frozenset(boundary), frozenset(cuts), source, signature, digest
 

@@ -228,7 +228,8 @@ pub(super) fn resolve(
     selected: &Faces,
     mut d: Detection,
     mode: &str,
-) -> Report {
+    strip_borders: bool,
+) -> Result<Report, &'static str> {
     let mut conflicts = Faces::new();
     if mode == "ROLES" {
         // The user's selection is the entire edit scope. Include the other
@@ -367,7 +368,11 @@ pub(super) fn resolve(
             out.topology.interrupted.len(),
         );
     }
-    out.boundary.sort_unstable();
     out.events = d.events;
-    out
+    if strip_borders {
+        turns::plan(mesh, &mut out, &d.strip, &d.node)?;
+    } else {
+        out.boundary.sort_unstable();
+    }
+    Ok(out)
 }

@@ -6,6 +6,7 @@ mod rails;
 mod roles;
 type RailPair = (String, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>);
 mod topology;
+mod turns;
 pub use topology::Topology;
 
 type Point = [f64; 3];
@@ -162,6 +163,10 @@ pub struct Report {
     pub unresolved: Vec<usize>,
     pub boundary: Vec<usize>,
     pub cuts: Vec<usize>,
+    /// Strip Borders only. Clear these contact seams on the analysis copy.
+    pub opened: Vec<usize>,
+    /// (source face, longitudinal entry edge, opposite longitudinal edge).
+    pub bisected: Vec<(usize, usize, usize)>,
     pub events: Events,
     pub strength: bool,
 }
@@ -193,20 +198,7 @@ pub fn analyze(input: Input<'_>, mode: &str, max_width: f64) -> Result<Report, &
     if let Some(flags) = hidden {
         mesh.hidden = flags;
     }
-    let mut report = roles::resolve(&mesh, &input, &selected, detected, mode);
-    if strip_borders {
-        // A single strip incidence includes both contacts and open mesh ends.
-        // No longitudinal axis is needed, even for a square strip.
-        let strips: Faces = report.strips.iter().copied().collect();
-        report.boundary.clear();
-        for (edge, faces) in &mesh.table {
-            if faces.iter().filter(|f| strips.contains(*f)).count() == 1 {
-                report.boundary.push(mesh.ids[edge]);
-            }
-        }
-        report.boundary.sort_unstable();
-    }
-    Ok(report)
+    roles::resolve(&mesh, &input, &selected, detected, mode, strip_borders)
 }
 
 #[cfg(test)]
@@ -258,7 +250,9 @@ mod checks {
         assert_eq!(r.cuts, [0]);
         assert_eq!(r.boundary, [2]);
         let borders = request(&[1, 1, 0], &[1, 2, 0], "STRIP_BOUNDARIES");
-        assert_eq!(borders.boundary, [0, 1, 2]);
+        assert_eq!(borders.boundary, [1, 2]);
+        assert_eq!(borders.cuts, [0]);
+        assert!(borders.opened.is_empty() && borders.bisected.is_empty());
         let strips = request(&[1, 1, 0], &[1, 1, 0], "STRIP_BOUNDARIES");
         assert_eq!(strips.boundary, [1, 2, 3, 4]);
     }

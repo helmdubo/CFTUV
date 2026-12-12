@@ -38,6 +38,9 @@ def _press(side):
     controller = bevel._controller()
     record = controller.width_build
     face = record.analysis_bundle.face
+    if side == STRIP_BOUNDARIES:
+        assert "refused 0" in options.status and "ADAPTER_WELD" not in options.status, options.status
+        assert len(record.selected) == 24
     assert face.build.plan.selected == selected and record.selected == face.sources
     assert set(face.patch_graph.face_to_patch) == set(face.build.plan.scope)
     assert {t.source_face_id for t in face.patch_surface.triangles} == set(face.build.plan.scope)

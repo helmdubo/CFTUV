@@ -1,5 +1,6 @@
 """Face presses share the normal resident request. Only Both adds a fixed mesh to the final assembly."""
 
+import re
 from dataclasses import dataclass, replace
 
 from .bevel_copy import BEVEL_COPY_RAIL_SPLIT, BEVEL_COPY_RAIL_SPLIT_MITER_FALLBACK, BEVEL_COPY_RAIL_SPLIT_REFUSED
@@ -18,6 +19,41 @@ def _failures(run):
     # The split policy reads only refusals. Leave materialized domains in the session.
     failed = run.resident.seed.failures
     return replace(run, results=tuple(_Failure(patch, *result) for patch, result in failed.items()))
+
+
+def analyse_cover_faces(face_build, obj, analyse):
+    """A partial selection can leave one wrapped receiving patch with several holes."""
+    from .bevel_native import passive_cuts
+
+    pending = {}
+    try:
+        bundle, sources, run = analyse(face_build, classification_faces=pending)
+    except RuntimeError as exc:
+        # No session exists yet. Limit the retry to the actual conformal callback's failed patch.
+        match = re.fullmatch(r"ANALYSIS_SOURCE_INVALID:InvalidLoopClassification\((\d+)\)", str(exc))
+        if not match or not (faces := pending.get(int(match[1]))):
+            raise
+        cuts = passive_cuts(obj, face_build.plan, set(faces))
+        if not cuts:
+            raise
+        candidate = face_build.with_cuts(cuts)
+        print(f"[CFTUV][BevelFaces] BEVEL_COVER_VIRTUAL_SEAMS {len(cuts)} after {exc}", flush=True)
+        other, edges, retry = analyse(candidate)
+        seed = retry.resident.seed
+        failures = seed.failures
+        if edges != face_build.plan.outward_sources or not seed.count or failures:
+            seed.engine.release()
+            raise RuntimeError(f"BEVEL_COVER_VIRTUAL_SEAMS_REFUSED after {exc}: {failures or 'incomplete wings'}") from exc
+        return candidate, other, edges, retry
+
+    seed = run.resident.seed
+    failures = {reason for reason, _ in seed.failures.values()}
+    if face_build.plan.strip_sides_only or (not seed.count and failures and failures <= {
+        "DEVELOPABLE_SUPPORT_NOT_A_DISK", "DEVELOPABLE_STRETCH_BUDGET_EXCEEDED",
+        "DEVELOPABLE_BAND_SUPPORT_DISCONNECTED", "PERIODIC_CUT_BISECTOR_DEVIATION_EXCEEDED",
+    }):
+        return retry_strip_sides(face_build, obj, bundle, sources, run, analyse)
+    return face_build, bundle, sources, run
 
 
 def retry_strip_sides(face_build, obj, bundle, selected, run, analyse):

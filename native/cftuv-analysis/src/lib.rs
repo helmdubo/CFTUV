@@ -14,6 +14,7 @@ mod graph;
 mod mesh;
 mod partition;
 mod roles;
+pub mod strip_surface;
 pub mod surface;
 
 pub use classify::Unclassified;
@@ -43,10 +44,27 @@ pub fn analyze_with_classifier(
     scope: Option<&[i32]>,
     classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
 ) -> Result<AnalysisBundle, InvalidSource> {
+    analyze_with_sections(source, source.positions.len() / 3, name, scope, classifier)
+}
+
+/// Projected bevel sections share the ordinary graph and classifier. For
+/// supporting faces retain the original tessellation up to edge subdivision.
+fn analyze_with_sections(
+    source: SourceBuffers<'_>,
+    original_vertices: usize,
+    name: &str,
+    scope: Option<&[i32]>,
+    classifier: impl FnOnce(&[Unclassified<'_>]) -> Result<Vec<Vec<usize>>, InvalidSource>,
+) -> Result<AnalysisBundle, InvalidSource> {
     let source_revision = source.source_revision(name, scope)?;
     let mut mesh = mesh::Mesh::new(source)?;
     let patches = mesh.partition(scope)?;
-    let patch_surface = surface::build(source, &mesh.face_to_patch, &mesh.loop_edges)?;
+    let patch_surface = surface::build_with_sections(
+        source,
+        &mesh.face_to_patch,
+        &mesh.loop_edges,
+        original_vertices,
+    )?;
     let geometry = geometry::Geometry::new(&mesh, &patch_surface);
     let mut used = vec![false; source.loop_vertices.len()];
     let mut nodes = Vec::with_capacity(patches.len());

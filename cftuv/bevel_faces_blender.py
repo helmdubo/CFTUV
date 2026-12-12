@@ -49,7 +49,7 @@ FACE_SIDE_ITEMS = (
     (BOTH, "Cover Faces", "Cover selected bevel faces and weld them to the decal growing outward from their perimeter"),
     (INWARD, "Inward", "Selected bevel faces: every strip and node is filled from its whole boundary inward, as if the other faces were absent"),
     (OUTWARD, "Outward", "Faces around the selection: the edges the selected bevel faces leave are the sources, as if the selection were absent"),
-    (STRIP_BOUNDARIES, "Strip Borders", "Grow on both sides of each strip border, including ends at junctions, as if the edges were selected seams. Mesh borders have one side"),
+    (STRIP_BOUNDARIES, "Strip Borders", "Grow on both sides of strip rails and turn across junction corners. Strip-to-junction contacts never start a front"),
 )
 
 

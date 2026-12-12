@@ -212,8 +212,8 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
         items=FACE_SIDE_ITEMS,
         default=BOTH,
         description=(
-            "Cover Faces copies the selected bevel and grows outward. Strip Borders builds from the perimeter "
-            "of each strip, including contacts with junctions. Rebuild after switching modes"
+            "Cover Faces copies the selected bevel and grows outward. Strip Borders grows from the rails "
+            "of each strip and turns across junction corners. Rebuild after switching modes"
         ),
     )
     status: StringProperty(name="Decal Mesh Status", default="")
@@ -326,8 +326,9 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         spawn = None
         reason = reference_reason(kernel_backend)
         face_side = face_side_of(context, mesh_settings)
-        if reason and face_side not in (None, STRIP_BOUNDARIES) and mesh_settings.strip_sides_only:
-            mesh_settings.status = "BEVEL_STRIP_NATIVE_REQUIRED: Strip Sides Only requires the Rust session"
+        if reason and face_side is not None and (face_side == STRIP_BOUNDARIES or mesh_settings.strip_sides_only):
+            option = "Strip Borders" if face_side == STRIP_BOUNDARIES else "Strip Sides Only"
+            mesh_settings.status = f"BEVEL_STRIP_NATIVE_REQUIRED: {option} requires the Rust session"
             self.report({"ERROR"}, mesh_settings.status)
             return {"CANCELLED"}
         if reason:
@@ -552,10 +553,14 @@ def _resident_press(controller, source_obj, selected, settings, mesh_settings, f
 
     options = {"rim_cleanup": rim} if rim != "OFF" else {}
 
-    def analyse(item):
-        bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options)
+    def analyse(item, **extra):
+        bundle, run = from_mesh(controller, source_obj, selected, settings, mesh_settings, face_build=item, **options, **extra)
         return bundle, selected if item is None else bundle.face.sources, run
 
+    if face_build is not None and face_build.plan.side == BOTH:
+        from .envelope_resident_faces import analyse_cover_faces
+
+        return (*analyse_cover_faces(face_build, source_obj, analyse), analyse)
     bundle, sources, run = analyse(face_build)
     if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side != INWARD:
         from .envelope_resident_faces import retry_strip_sides

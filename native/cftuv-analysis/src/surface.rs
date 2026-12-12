@@ -88,6 +88,20 @@ pub fn build(
     face_to_patch: &[Option<usize>],
     loop_edges: &[usize],
 ) -> Result<PatchSurface, InvalidSource> {
+    build_with_sections(
+        source,
+        face_to_patch,
+        loop_edges,
+        source.positions.len() / 3,
+    )
+}
+
+pub(crate) fn build_with_sections(
+    source: SourceBuffers<'_>,
+    face_to_patch: &[Option<usize>],
+    loop_edges: &[usize],
+    original_vertices: usize,
+) -> Result<PatchSurface, InvalidSource> {
     source.validate()?;
     if face_to_patch.len() != source.face_sizes.len() {
         return Err(InvalidSource::FaceCount);
@@ -125,12 +139,25 @@ pub fn build(
             }
             incident[edge].push(face_id);
         }
-        let normal = polygon_normal(positions, cycle);
-        if !normal.iter().all(|v| v.is_finite()) {
-            return Err(InvalidSource::Tessellation(face_id));
-        }
         cuts.clear();
-        tessellate::fill(positions, cycle, normal, &mut cuts);
+        let normal = if positions.len() > original_vertices
+            && cycle.iter().any(|&v| v as usize >= original_vertices)
+            && cycle
+                .iter()
+                .zip(cycle.iter().cycle().skip(1))
+                .all(|(&a, &b)| {
+                    (a as usize) < original_vertices || (b as usize) < original_vertices
+                }) {
+            tessellate::subdivide(positions, cycle, original_vertices, &mut cuts)
+                .ok_or(InvalidSource::Tessellation(face_id))?
+        } else {
+            let normal = polygon_normal(positions, cycle);
+            if !normal.iter().all(|v| v.is_finite()) {
+                return Err(InvalidSource::Tessellation(face_id));
+            }
+            tessellate::fill(positions, cycle, normal, &mut cuts);
+            normal
+        };
         let first = triangles.len();
         for &cut in &cuts {
             let vertex_ids = cut.map(|i| cycle[i] as usize);

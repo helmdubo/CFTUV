@@ -1,10 +1,13 @@
 //! Borrow immutable Python bytes until detach returns. Only decoded host arrays
 //! and owned analyzer data may enter the worker pool.
 use cftuv_tick::export::metric::MetricFailure;
-use cftuv_tick::export::snapshot::analyzer::{analyze_with_classifier, select, select_rails, InvalidSource, Selection, SourceBuffers};
+use cftuv_tick::export::snapshot::analyzer::{select, select_rails, InvalidSource, Selection, SourceBuffers};
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
+use cftuv_analysis::strip_surface::{Section, StripSurface};
+
+pub(crate) type StripTurns = (Vec<usize>, Vec<Section>);
 pub(crate) type FaceRequest = (String, Vec<usize>);
 pub(crate) type FaceMetadata = (Vec<i64>, Vec<(usize, Vec<usize>)>, Vec<(usize, usize)>);
 
@@ -52,6 +55,7 @@ pub(crate) fn inputs(
     selected: &[i64],
     classify: Option<Py<PyAny>>,
     face: Option<FaceRequest>,
+    strip_turns: Option<StripTurns>,
 ) -> Result<(Selection, String, Option<FaceMetadata>), String> {
     let (xyz, edges, seams, loops, starts, sizes) = data;
     let positions = column(xyz, f32::from_ne_bytes)?;
@@ -69,40 +73,67 @@ pub(crate) fn inputs(
     };
     let mut flags;
     let mut revision = None;
+    let mut surface = None;
+    if strip_turns.is_some() && !face.as_ref().is_some_and(|(side, _)| side == "STRIP_BOUNDARIES") {
+        return Err("BEVEL_STRIP_BOUNDARIES_INVALID".into());
+    }
     if let Some((side, cuts)) = &face {
         if side == "STRIP_BOUNDARIES" {
-            // Keep the same revision and tie breaks as an ordinary seam build.
-            if scope.is_some() || cuts.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1])
-                || !cuts.iter().map(|&id| id as i64).eq(selected.iter().copied())
+            if scope.is_some() || selected.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1])
+                || !selected.windows(2).all(|p| p[0] < p[1])
+                || selected.iter().any(|&id| id < 0 || cuts.binary_search(&(id as usize)).is_err())
+                || (strip_turns.is_none() && selected.len() != cuts.len())
             {
                 return Err("BEVEL_STRIP_BOUNDARIES_INVALID".into());
             }
+            let (opened, sections) = strip_turns.unwrap_or_default();
+            surface = Some(StripSurface::new(source, cuts, &opened, &sections)?);
         } else {
             revision = Some(face_revision(source, name, scope, side, cuts, selected)?);
+            flags = seams.to_vec();
+            for &id in cuts {
+                *flags.get_mut(id).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
+            }
+            source.edge_seams = &flags;
         }
-        flags = seams.to_vec();
-        for &id in cuts {
-            *flags.get_mut(id).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
-        }
-        source.edge_seams = &flags;
     }
     // The synchronous callback runs on the thread that called from_mesh_v1, before Rayon starts.
+    let host_face = |id| surface.as_ref().map_or(id, |s| s.original_face(id));
+    let host_faces = |faces: &[usize]| {
+        if surface.is_none() {
+            return faces.to_vec();
+        }
+        let mut ids: Vec<_> = faces.iter().copied().map(host_face).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
     let mut error = None;
-    let mut bundle = analyze_with_classifier(source, name, scope, |missing| {
+    let classifier = |missing: &[cftuv_analysis::Unclassified<'_>]| {
         let id = missing[0].patch_id;
         let callback = classify.ok_or(InvalidSource::UnprovenLoopClassification(id))?;
         let pending: Vec<_> = missing
             .iter()
             .map(|p| {
-                let rows: Vec<_> = p.loops.iter().map(|l| (&l.vert_indices, &l.edge_indices, &l.side_face_indices)).collect();
-                (p.patch_id, p.face_indices, rows, p.basis_u, p.basis_v)
+                let rows = p.loops.iter().map(|l| match &surface {
+                    Some(s) => s.host_loop(l),
+                    None => Ok((l.vert_indices.clone(), l.edge_indices.clone(), l.side_face_indices.clone())),
+                }).collect::<Result<Vec<_>, _>>().map_err(|reason| {
+                    error = Some(reason.to_owned());
+                    InvalidSource::InvalidLoopClassification(p.patch_id)
+                })?;
+                Ok((p.patch_id, host_faces(p.face_indices), rows, p.basis_u, p.basis_v))
             })
-            .collect();
+            .collect::<Result<_, InvalidSource>>()?;
         Python::attach(|py| callback.bind(py).call1((pending,))?.extract::<Vec<Vec<usize>>>()).map_err(|failure| {
             error = Some(format!("BLENDER_LOOP_CLASSIFICATION_FAILED:{failure}"));
             InvalidSource::InvalidLoopClassification(id)
         })
-    })
+    };
+    let mut bundle = match &surface {
+        Some(turns) => turns.analyze(name, classifier),
+        None => cftuv_analysis::analyze_with_classifier(source, name, scope, classifier),
+    }
     .map_err(|e| error.unwrap_or_else(|| format!("ANALYSIS_SOURCE_INVALID:{e:?}")))?;
     let mut sources = Vec::new();
     if let Some(digest) = revision {
@@ -127,7 +158,9 @@ pub(crate) fn inputs(
     } else {
         selected
     };
-    let selection = if face.as_ref().is_some_and(|(side, _)| side.ends_with("_STRIP")) {
+    let selection = if let Some(s) = &surface {
+        select_rails(&bundle, &s.active_edges(chosen))
+    } else if face.as_ref().is_some_and(|(side, _)| side.ends_with("_STRIP")) {
         select_rails(&bundle, chosen)
     } else {
         select(&bundle, chosen)
@@ -137,8 +170,8 @@ pub(crate) fn inputs(
         MetricFailure::Declined(reason) => reason.reason(),
     })?;
     let metadata = face.map(|_| {
-        let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, node.face_indices)).collect();
-        let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, t.source_face_id)).collect();
+        let patches = bundle.patch_graph.nodes.into_iter().map(|node| (node.patch_id, host_faces(&node.face_indices))).collect();
+        let triangles = bundle.patch_surface.triangles.iter().map(|t| (t.triangle_id, host_face(t.source_face_id))).collect();
         (sources, patches, triangles)
     });
     Ok((selection, bundle.source_revision.digest, metadata))

@@ -172,7 +172,7 @@ impl NativeContoursV1 {
 impl PlaybackV1 {
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None, face=None, rim_cleanup=None))]
+    #[pyo3(signature=(name, data, selected, facts, policy, offset, weld, threads, generation, scope=None, cancel=None, classify=None, face=None, rim_cleanup=None, strip_turns=None))]
     fn from_mesh_v1<'py>(
         py: Python<'py>,
         name: &str,
@@ -189,6 +189,7 @@ impl PlaybackV1 {
         classify: Option<Py<PyAny>>,
         face: Option<crate::source_mesh::FaceRequest>,
         rim_cleanup: Option<String>,
+        strip_turns: Option<crate::source_mesh::StripTurns>,
     ) -> PyResult<PyValue<'py>> {
         let (code_identity, orders, alpha, density, stretch, reach, slide) = facts;
         let policy = batch_policy(policy.0, policy.1, policy.2, policy.3, false);
@@ -219,6 +220,7 @@ impl PlaybackV1 {
                         &selected,
                         classify,
                         face,
+                        strip_turns,
                     )?;
                     let metadata = (
                         digest,

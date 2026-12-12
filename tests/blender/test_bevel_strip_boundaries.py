@@ -5,6 +5,7 @@ from pathlib import Path
 
 import bmesh
 import bpy
+from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bevel_both_hotspot as hotspot
@@ -56,7 +57,8 @@ def _fixture(segments):
         bmesh.update_edit_mesh(obj.data, destructive=False)
     before = cases._mesh_state(obj)
     assert before[1] == (0 if segments else 1) and before[2] == selected
-    return obj, {e.index for e in perimeter}, before
+    perimeter = {e.index for e in perimeter}
+    return obj, perimeter - contacts, perimeter, before
 
 
 def _square_strip():
@@ -77,7 +79,7 @@ def _square_strip():
 
 def _partial_cube(isolate):
     cases._settings().envelope_debug_alpha = 0.025
-    obj, all_edges, _ = _fixture(2)
+    obj, rails, all_edges, _ = _fixture(2)
     bm = bmesh.from_edit_mesh(obj.data)
     # One vertical strip and the junction at its upper end. The lower junction is unselected.
     centers = {f.index: f.calc_center_median() for f in bm.faces if f.select}
@@ -93,16 +95,17 @@ def _partial_cube(isolate):
     _select(obj, chosen)
     before = cases._mesh_state(obj)
     assert before[2] == chosen
-    # With no other seams the rest of the cube is a single receiving patch.
-    domains = 5 if isolate else 2
-    target = _face_press(obj, edges, before, domains)
-    _manual_build(obj, edges, target, domains)
+    # Neither the selected junction nor the unselected end is a source.
+    assert len(edges & rails) == 2
+    _face_press(obj, edges & rails, before, 3 if isolate else None)
 
 
 def _face_press(obj, edges, before, domains):
     enabled = cases._decal_settings().strip_sides_only
+    seams = {e.index for e in bmesh.from_edit_mesh(obj.data).edges if e.seam}
     built, refused, status, _ = cases._press(obj, SIDE)
-    assert (built, refused) == (domains, 0), (obj.name, status)
+    assert built and not refused and (domains is None or built == domains), (obj.name, status)
+    assert {e.index for e in bmesh.from_edit_mesh(obj.data).edges if e.seam} == seams
     record = cases._controller().width_build
     assert record.selected == edges, (obj.name, record.selected ^ edges)
     assert cases._decal_settings().strip_sides_only == enabled
@@ -134,6 +137,86 @@ def _manual_build(obj, edges, target, domains):
     print("STRIP_BOUNDARIES", obj.name, len(edges), domains, actual, flush=True)
 
 
+def _components(vertices, *, boundary=False):
+    unseen = set(vertices)
+    while unseen:
+        todo = [unseen.pop()]
+        group = set()
+        while todo:
+            v = todo.pop()
+            group.add(v)
+            for e in v.link_edges:
+                other = e.other_vert(v)
+                if other in unseen and (not boundary or e.is_boundary):
+                    unseen.remove(other)
+                    todo.append(other)
+        yield group
+
+
+def _check_triangle_coverage(obj, decal):
+    tree = BVHTree.FromBMesh(decal)
+    offset = cases._decal_settings().offset
+    width = cases._settings().envelope_debug_alpha
+    triangles = [f for f in bmesh.from_edit_mesh(obj.data).faces if len(f.verts) == 3]
+    assert len(triangles) == 8
+    for tri in triangles:
+        center = tri.calc_center_median()
+        # No transverse sources, and no copied junction face.
+        for point in (center, *((e.verts[0].co + e.verts[1].co) * 0.5 for e in tri.edges)):
+            assert tree.find_nearest(point)[3] > width * 0.5, (tri.index, tuple(point))
+        # Sample inside the triangle, well beyond the offset, on each corner bisector.
+        for v in tri.verts:
+            point = v.co + (center - v.co).normalized() * (0.8 * width)
+            distance = tree.find_nearest(point)[3]
+            assert distance < 1.5 * offset, (tri.index, tuple(point), distance)
+
+
+def _check_bands(obj, target, segments):
+    assert cases._decal_settings().offset > 0
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(target.data)
+        assert not any(e.is_wire for e in bm.edges)
+        for v in bm.verts:
+            assert v.is_manifold, (obj.name, "non-manifold", tuple(v.co))
+            if v.is_boundary:
+                assert sum(e.is_boundary for e in v.link_edges) == 2, (obj.name, tuple(v.co))
+        # Each original panel is surrounded by a single annulus. A gap across the
+        # strip opens it into a disk, even if both lips of the gap are manifold.
+        bands = list(_components(bm.verts))
+        assert len(bands) == 6, (obj.name, "bands", len(bands))
+        for band in bands:
+            loops = list(_components((v for v in band if v.is_boundary), boundary=True))
+            assert len(loops) == 2, (obj.name, "boundary loops", len(loops))
+        if segments == 1:
+            _check_triangle_coverage(obj, bm)
+    finally:
+        bm.free()
+
+
+def _marked_triangle():
+    # A manually selected bevel with both longitudinal and transverse seams,
+    # without a Face Strength hint or a material separating it from the panels.
+    cases._clean()
+    obj = cases._modifier_bevel("MarkedTriangle", "cube", 1, False)
+    selected = {f.index for f in obj.data.polygons if f.material_index == 1}
+    cases._enter_face_selection(obj, selected)
+    bm = bmesh.from_edit_mesh(obj.data)
+    for f in bm.faces:
+        f.material_index = 0
+    for e in bm.edges:
+        e.seam = True
+    bmesh.update_edit_mesh(obj.data, destructive=False)
+    rails = {e.index for e in bm.edges if sum(f.index in selected for f in e.link_faces) == 1}
+    assert len(rails) == 24
+    before = cases._mesh_state(obj)
+    cases._decal_settings().offset = 0.001
+    for width in (0.012, 0.035):
+        cases._settings().envelope_debug_alpha = width
+        target = _face_press(obj, rails, before, 14)
+        _check_bands(obj, target, 1)
+
+
 def _run(segments):
     cases._clean()
     options = cases._decal_settings()
@@ -141,8 +224,10 @@ def _run(segments):
     cases._settings().envelope_debug_alpha = 0.025
     options.rim_cleanup = "MODERATE" if segments is None else "OFF"
     hotspot._hotspot(segments in (3, 6), 1 if segments == 6 else 0)
-    obj, edges, before = _fixture(segments)
-    domains = 6 + 12 + 8 if segments else 3  # panels, strips, junctions
+    obj, edges, perimeter, before = _fixture(segments)
+    domains = (14 if segments == 1 else 30) if segments else 3  # six panels and either eight turns or 24 sectors
+    if segments:
+        assert len(edges) == 24
     if segments == 1:
         built, refused, status, _ = cases._press(obj, "BOTH")
         assert built and not refused and find_decal_object(obj).data.get("cftuv_bevel_wings"), status
@@ -150,36 +235,42 @@ def _run(segments):
     if segments == 6:
         # An existing Seam Bevel may already have marked the entire perimeter.
         for edge in bmesh.from_edit_mesh(obj.data).edges:
-            edge.seam = edge.index in edges
+            edge.seam = edge.index in perimeter
         bmesh.update_edit_mesh(obj.data, destructive=False)
         before = cases._mesh_state(obj)
     target = _face_press(obj, edges, before, domains)
     if segments == 6:
-        assert cases._controller().width_build.source_digest == before[0]
+        assert cases._controller().width_build.mesh_digest == before[0]
         record, error = mesh_record(target.data)
         assert record and not record.segments and record.mapping(record.default).mark == hotspot._marks()[1], error
     if segments is None:
         assert cases._controller().width_build.analysis_bundle.rim_cleanup == "MODERATE"
     if segments == 3:
+        _check_bands(obj, target, segments)
         pressed = mesh_content_digest(target.data)
         options.strip_sides_only = True
         assert not width_problem(bpy.context), width_problem(bpy.context)
         assert _face_press(obj, edges, before, domains) == target and mesh_content_digest(target.data) == pressed
         _confirm(target)
+        _check_bands(obj, target, segments)
         assert cases._mesh_state(obj) == before
         live = mesh_content_digest(target.data)
         record, error = mesh_record(target.data)
         assert record and not record.segments and record.mapping(record.default).mark == hotspot._marks()[0], error
         cases._controller().clear()
         assert _face_press(obj, edges, before, domains) == target and mesh_content_digest(target.data) == live
-    _manual_build(obj, edges, target, domains)
+    if segments:
+        _check_bands(obj, target, segments)
+    else:
+        _manual_build(obj, edges, target, domains)
 
 
 def _main():
     cftuv.register()
     cases._settings().envelope_debug_workers = 0
+    cases._decal_settings().offset = 0.005
     hotspot._markup()
-    for segments in (1, 3, 6, None):
+    for segments in (1, 2, 3, 4, 5, 6, None):
         _run(segments)
     cases._clean()
     cases._decal_settings().rim_cleanup = "OFF"
@@ -188,6 +279,7 @@ def _main():
     _partial_cube(isolate=False)
     cases._clean()
     _square_strip()
+    _marked_triangle()
     print("BEVEL_STRIP_BOUNDARIES_BLENDER_OK", flush=True)
 
 

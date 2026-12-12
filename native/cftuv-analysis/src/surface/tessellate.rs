@@ -3,6 +3,49 @@
 
 use super::vector::{cross, dot, sub};
 
+/// A section inserts isolated midpoints on the perimeter of an adjacent
+/// panel. Clipping ears on that new polygon could pick a collinear triangle
+/// or change the diagonal of a twisted quad. Split its original triangles
+/// instead, keeping loop indices (and therefore physical edge provenance).
+pub(super) fn subdivide(
+    positions: &[[f32; 3]],
+    cycle: &[i32],
+    original_vertices: usize,
+    out: &mut Vec<[usize; 3]>,
+) -> Option<[f32; 3]> {
+    let indices: Vec<_> = (0..cycle.len())
+        .filter(|&i| (cycle[i] as usize) < original_vertices)
+        .collect();
+    if indices.len() < 3 {
+        return None;
+    }
+    let original: Vec<_> = indices.iter().map(|&i| cycle[i]).collect();
+    let normal = super::polygon_normal(positions, &original);
+    if !normal.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    fill(positions, &original, normal, out);
+    for triangle in out.iter_mut() {
+        *triangle = triangle.map(|i| indices[i]);
+    }
+    for (mid, &id) in cycle.iter().enumerate() {
+        if (id as usize) < original_vertices {
+            continue;
+        }
+        let a = (mid + cycle.len() - 1) % cycle.len();
+        let b = (mid + 1) % cycle.len();
+        let (t, k) = out.iter().enumerate().find_map(|(t, tri)| {
+            (0..3)
+                .find(|&k| tri[k] == a && tri[(k + 1) % 3] == b)
+                .map(|k| (t, k))
+        })?;
+        let opposite = out[t][(k + 2) % 3];
+        out[t] = [a, mid, opposite];
+        out.push([mid, b, opposite]);
+    }
+    Some(normal)
+}
+
 pub(super) fn fill(
     positions: &[[f32; 3]],
     cycle: &[i32],

@@ -238,7 +238,8 @@ class HostAnalysis:
         return self.face.patch_surface
 
 
-def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None, cancel=None, rim_cleanup="OFF"):
+def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None,
+              cancel=None, rim_cleanup="OFF", classification_faces=None):
     from .analysis_source_buffers import read_source_buffers
     from .bevel_faces import STRIP_BOUNDARIES
     from .envelope_content_key import decal_offset_text, preparation_identity
@@ -288,6 +289,8 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
                 raise PreviewUnavailable("WIDTH_LOOP_CLASSIFICATION_CHANGED")
             values = [saved[row[0]] for row in pending]
         else:
+            if classification_faces is not None:
+                classification_faces.update((row[0], row[1]) for row in pending)
             values = _classify(source_obj, pending)
         depths.extend((row[0], tuple(value)) for row, value in zip(pending, values, strict=True))
         return values
@@ -302,6 +305,9 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
         options["face"] = plan.native_side, sorted(plan.cut_edges)
         if plan.side != STRIP_BOUNDARIES:
             options["scope"] = plan.scope
+        elif plan.split is not None:
+            topology = plan.split.topology
+            options["strip_turns"] = topology.opened, topology.bisected
         selected = sorted(plan.outward_sources)
     with profile.measure("RESIDENT_COLD"), _cold_token(cancel) as flag:
         native, answer, contours, metadata = tick._module().PlaybackV1.from_mesh_v1(

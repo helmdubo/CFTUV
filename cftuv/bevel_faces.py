@@ -77,6 +77,8 @@ class BevelTopology:
     contacts: tuple[tuple[int, int, tuple[int, ...]], ...]
     interrupted: tuple[int, ...]
     rails: tuple[tuple[str, tuple, tuple, tuple, tuple], ...]
+    opened: tuple[int, ...] = ()
+    bisected: tuple[tuple[int, int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,8 +401,11 @@ def plan_faces(view: BevelFacesViewV1, side: str, all_faces) -> BevelFacesPlanV1
 
     split = split_bevel_faces(view)
     if side == STRIP_BOUNDARIES:
-        boundary = frozenset(view.edge_ids[e] for e, faces in _edge_faces(view).items() if len(split.strip.intersection(faces)) == 1)
-        return plan_from_roles(side, frozenset(view.selected), all_faces, boundary, (), split)
+        boundary = frozenset(
+            view.edge_ids[e] for e, faces in _edge_faces(view).items()
+            if len(split.strip.intersection(faces)) == 1 and split.node.isdisjoint(faces)
+        )
+        return plan_from_roles(side, frozenset(view.selected), all_faces, boundary, cut_edges(view, split), split)
     return plan_from_roles(side, frozenset(view.selected), all_faces, outward_sources(view), cut_edges(view, split), split)
 
 
@@ -420,7 +425,7 @@ def plan_from_roles(side, selected, all_faces, boundary, cuts, split) -> BevelFa
         if not boundary:
             return BevelFacesPlanV1(side, selected, (), refusal="BEVEL_STRIP_NO_SOURCE", detail="Select at least one complete bevel strip")
         return BevelFacesPlanV1(
-            side, selected, tuple(all_faces), cut_edges=boundary, outward_sources=boundary, split=split,
+            side, selected, tuple(all_faces), cut_edges=boundary.union(cuts), outward_sources=boundary, split=split,
             events=(*events, ("BEVEL_STRIP_BOUNDARIES", len(boundary))),
         )
     if side in (BOTH, OUTWARD):

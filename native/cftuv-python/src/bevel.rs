@@ -21,6 +21,8 @@ type Groups = (
     Vec<(usize, usize, Vec<usize>)>,
     Vec<usize>,
     Vec<(String, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>)>,
+    Vec<usize>,
+    Vec<cftuv_analysis::strip_surface::Section>,
 );
 type Revision<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
 #[derive(IntoPyObject)]
@@ -88,14 +90,17 @@ fn run(
         };
         let base = revision(source)?;
         if mode == "STRIP_BOUNDARIES" {
-            let mut flags = seams.to_vec();
-            for &edge in &report.boundary {
-                *flags.get_mut(edge).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
-            }
-            let effective = revision(cftuv_analysis::SourceBuffers {
-                edge_seams: &flags,
-                ..source
-            })?;
+            let mut cuts = report.boundary.clone();
+            cuts.extend_from_slice(&report.cuts);
+            cuts.sort_unstable();
+            cuts.dedup();
+            let surface = cftuv_analysis::strip_surface::StripSurface::new(
+                source,
+                &cuts,
+                &report.opened,
+                &report.bisected,
+            )?;
+            let effective = revision(surface.source())?;
             Some(Digests::Borders((base, effective)))
         } else {
             Some(Digests::Base(base))
@@ -135,6 +140,8 @@ pub(crate) fn bevel_faces_v1(
                 r.topology.contacts,
                 r.topology.interrupted,
                 r.topology.rails,
+                r.opened,
+                r.bisected,
             ),
             digest,
         )),
