@@ -48,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -126,9 +127,10 @@ def wings_to_json(record: WingsRecordV3) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+@lru_cache(maxsize=2)
 def wings_from_json(text: str) -> WingsRecordV3:
     data = json.loads(text)
-    if data.get("format") != WINGS_FORMAT or data.get("version") != WINGS_VERSION:
+    if not isinstance(data, dict) or data.get("format") != WINGS_FORMAT or data.get("version") != WINGS_VERSION:
         raise ValueError(f"not a {WINGS_FORMAT} v{WINGS_VERSION} record")
     return WingsRecordV3(int(data["copy"]))
 

@@ -29,7 +29,8 @@ UV возвращает и Undo в Edit Mode, которое свойств ID �
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -172,6 +173,7 @@ def record_to_json(record: HotspotRecordV2) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+@lru_cache(maxsize=2)
 def record_from_json(text: str) -> HotspotRecordV2:
     """Запись v2 либо v1 (одна метка) как v2 без островов; иное - `ValueError`. Метка по умолчанию обязана быть в таблице."""
 
@@ -179,7 +181,11 @@ def record_from_json(text: str) -> HotspotRecordV2:
     if not isinstance(data, dict) or data.get("format") != MAPPING_FORMAT:
         raise ValueError(f"not a {MAPPING_FORMAT} record")
     if data.get("version") == 1:
-        return record_of(mapping_from_json(text))
+        mapping = mapping_from_json(text)
+        # V1 preserves raw JSON fields. A frozen mark must not share a list or dict.
+        if any(isinstance(getattr(mapping.mark, field.name), (list, dict)) for field in fields(mapping.mark)):
+            raise ValueError("v1 hotspot mark fields must be scalars")
+        return record_of(mapping)
     if data.get("version") != RECORD_VERSION:
         raise ValueError(f"{MAPPING_FORMAT} version {data.get('version')!r} is not 1 or {RECORD_VERSION}")
     width, height = data["texture"]
