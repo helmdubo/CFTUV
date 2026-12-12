@@ -71,7 +71,7 @@ def roles_unchanged(obj, plan):
         return False
 
 
-def _read(obj, mode, width, revision=False):
+def _read(obj, mode, width, revision=False, *, adjacent=None):
     import bmesh
 
     from .analysis_source_buffers import _read as column, read_source_buffers
@@ -104,6 +104,15 @@ def _read(obj, mode, width, revision=False):
         source.face_sizes.tobytes(), flags.tobytes(), strength, overrides,
     )
     extra = (source.source_name, source.positions.tobytes(), source.edge_seams.tobytes(), source.face_starts.tobytes()) if revision else None
+    if adjacent is not None:
+        # Retry only a refused receiving patch. Reuse the mesh columns and
+        # change the temporary role mask, never the user's Edit Mode selection.
+        original, failed_faces = adjacent
+        strips, nodes, *_ = native(data, "SELECT", width, None)
+        expanded = original | (failed_faces & (set(strips) | set(nodes)))
+        flags &= 2
+        flags[list(expanded)] |= 1
+        data = (*data[:4], flags.tobytes(), strength, overrides)
     answer = native(data, mode, width, extra)
     return answer, frozenset(np.flatnonzero(flags == 1).tolist()), bool(strength), source, _signature(mesh, linear, hidden, strength, overrides)
 
@@ -123,9 +132,9 @@ def select_proposal(obj, grow, max_width):
     return bf.BevelSelectionV1(outcome, source, frozenset(strip), frozenset(node), tuple(events), selected if grow else frozenset())
 
 
-def roles(obj, *, revision=False):
+def roles(obj, *, revision=False, adjacent=None):
     (strip, node, unknown, boundary, cuts, events, trusted, topology, digest), selected, _, source, signature = _read(
-        obj, "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision
+        obj, "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision, adjacent=adjacent
     )
     chains, junctions, contacts, interrupted, rails = topology
     split = bf.BevelSplitV1(
@@ -138,6 +147,18 @@ def roles(obj, *, revision=False):
     return split, selected, frozenset(boundary), frozenset(cuts), source, signature, digest
 
 
+def passive_cuts(obj, plan, failed_faces):
+    split, expanded, boundary, cuts, *_ = roles(obj, adjacent=(plan.selected, failed_faces))
+    if expanded == plan.selected or selection_problem(split):
+        return frozenset()
+    if any(row[0] not in ("OPEN", "RING") for row in split.topology.rails):
+        return frozenset()
+    sides = {e for _, a, b, _, _ in split.topology.rails for rail in (a, b) for e in rail}
+    if not plan.outward_sources <= sides:
+        return frozenset()
+    return (boundary | cuts) - plan.outward_sources - plan.cut_edges
+
+
 def review(obj):
     split = roles(obj)[0]
     # Ambiguous candidates were intentionally left out by Select. Review is
@@ -147,7 +168,7 @@ def review(obj):
     return replace(split, unresolved=split.unresolved | candidates)
 
 
-def face_plan(obj, side, *, revision=False):
+def face_plan(obj, side, *, revision=False, strip_sides_only=False):
     split, selected, boundary, cuts, source, signature, digest = roles(obj, revision=revision)
     if side in (bf.BOTH, bf.OUTWARD):
         # The two ends of an open chain are cross sections, not longitudinal sources.
@@ -156,10 +177,21 @@ def face_plan(obj, side, *, revision=False):
     plan = bf.plan_from_roles(side, selected, range(len(source.face_sizes)), boundary, cuts, split)
     if not plan.refusal:
         problem = selection_problem(split)
-        if not problem and side == bf.BOTH and any(pair[0] not in ("OPEN", "RING") for pair in split.topology.rails):
+        if not problem and (side == bf.BOTH or strip_sides_only) and any(pair[0] not in ("OPEN", "RING") for pair in split.topology.rails):
             problem = "BEVEL_CHAIN_RAILS_UNRESOLVED", "Review the strip ends and junctions or restore quad strips"
         if problem:
             return bf.BevelFacesPlanV1(side, selected, (), refusal=problem[0], detail=problem[1]), source, digest
+        if strip_sides_only:
+            # Cut contacts still separate the patches. Only the two sides of
+            # each Rust chain have an active front, including on closed rings.
+            rails = frozenset(edge for _, a, b, _, _ in split.topology.rails for rail in (a, b) for edge in rail)
+            sources = (rails if side == bf.INWARD else rails & boundary) - cuts
+            if not sources:
+                return replace(plan, refusal="BEVEL_STRIP_NO_SOURCE", detail="Select a complete bevel strip with exposed sides"), source, digest
+            events = (*plan.events, ("BEVEL_STRIP_SIDES_ONLY", len(sources)))
+            if missing := len(rails - sources):
+                events = (*events, ("BEVEL_STRIP_NO_RECEIVING_FACE", missing))
+            plan = replace(plan, strip_sides_only=True, outward_sources=sources, events=events)
     return replace(plan, role_signature=signature), source, digest
 
 

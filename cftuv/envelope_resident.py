@@ -298,7 +298,7 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
         options["rim_cleanup"] = rim_cleanup
     if face_build is not None:
         plan = face_build.plan
-        options.update(scope=plan.scope, face=(plan.side, sorted(plan.cut_edges)))
+        options.update(scope=plan.scope, face=(plan.native_side, sorted(plan.cut_edges)))
         selected = sorted(plan.outward_sources)
     with profile.measure("RESIDENT_COLD"), _cold_token(cancel) as flag:
         native, answer, contours, metadata = tick._module().PlaybackV1.from_mesh_v1(

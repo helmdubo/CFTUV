@@ -393,6 +393,7 @@
       "tests/blender/test_bevel_recognition.py",
       "tests/blender/test_bevel_select_faces.py",
       "tests/blender/test_bevel_chains.py",
+      "tests/blender/test_bevel_strip_sides.py",
       "tests/blender/test_bevel_review.py",
       "tests/blender/test_bevel_faces_build.py",
       "tests/blender/test_bevel_both_hotspot.py",
@@ -401,6 +402,14 @@
     ],
     "field": {
       "workflow": "Select или Grow → Review Bevel → ручные роли при необходимости → Both и Corner. Seam Bevel ставит физические швы отдельно от Build.",
+      "strip_sides_only": {
+        "status": "field_candidate",
+        "default": false,
+        "sides": ["BOTH", "OUTWARD", "INWARD"],
+        "sources": "Только продольные стороны Strip. Открытые торцы и Junction пассивны. В Both выбранные грани Junction остаются в копии.",
+        "recovery": "При полном отказе внешних доменов пробовать виртуальные швы соседних фасок. Повтор принимается только с тем же набором источников и без отказов.",
+        "checks": ["tests/blender/test_bevel_strip_sides.py", "tests/test_resident_faces.py", "cftuv-tick::export::snapshot::analyzer::tests::strip_rails"]
+      },
       "blender_4_5_12": {
         "rounded_wall.002": {
           "applied_bevel_segments": [1, 2, 3],

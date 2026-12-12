@@ -1,5 +1,6 @@
 """The face adapter must retain only the final session and publish the fixed copy once."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,32 @@ def test_failure_during_reanalysis_releases_the_old_epoch_once(monkeypatch):
     with pytest.raises(ValueError, match="BEVEL_SOURCE_REVISION_CHANGED"):
         faces.split_refused_faces(build, None, None, None, (), first, failed)
     assert released == ["first"]
+
+
+@pytest.mark.parametrize("count, failures, sources, accept", [
+    (2, {}, {7, 11}, True),
+    (1, {5: ("PARTIAL", "failed")}, {7, 11}, False),
+    (2, {}, {7, 11, 99}, False),
+    (0, {3: ("RETRY", "failed")}, {7, 11}, False),
+])
+def test_strip_retry_requires_all_wings_from_the_original_rails(monkeypatch, count, failures, sources, accept):
+    from cftuv import bevel_native
+
+    released = []
+    old = _run(released, "original", {0: ("CHART", "unfold")})
+    new = _run(released, "new", failures)
+    old.resident.seed = replace(old.resident.seed, count=0)
+    new.resident.seed = replace(new.resident.seed, count=count)
+    original = SimpleNamespace(patch_graph=SimpleNamespace(nodes={0: SimpleNamespace(face_indices=(10, 11))}))
+    build = SimpleNamespace(plan="strip", with_cuts=lambda edges: "isolated" if edges == {9} else None)
+    monkeypatch.setattr(bevel_native, "passive_cuts", lambda obj, plan, ids: {9} if plan == "strip" and ids == {10, 11} else set())
+    result = faces.retry_strip_sides(build, None, original, {7, 11}, old, lambda item: ("retry", sources, new))
+    if accept:
+        assert result == ("isolated", "retry", sources, new)
+        assert released == ["original"]
+    else:
+        assert result == (build, original, {7, 11}, old)
+        assert released == ["new"]
 
 
 def test_copy_alone_stays_in_mesh_columns_and_out_of_materialized_counts():

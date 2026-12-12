@@ -20,6 +20,40 @@ def _failures(run):
     return replace(run, results=tuple(_Failure(patch, *result) for patch, result in failed.items()))
 
 
+def retry_strip_sides(face_build, obj, bundle, selected, run, analyse):
+    """When no wing could be built, try the neighbouring bevels as passive seams once."""
+    from .bevel_native import passive_cuts
+
+    original = face_build, bundle, selected, run
+    seed = run.resident.seed
+    if seed.count:
+        return original
+    failed = seed.failures
+    if not failed:
+        return original
+    faces = {i for patch in failed for i in bundle.patch_graph.nodes[patch].face_indices}
+    try:
+        cuts = passive_cuts(obj, face_build.plan, faces)
+        if not cuts:
+            return original
+        candidate = face_build.with_cuts(cuts)
+        other, sources, retry = analyse(candidate)
+    except (RuntimeError, ValueError) as exc:
+        if "COLD_SUPERSEDED" in str(exc):
+            seed.engine.release()
+            raise
+        print(f"[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS_REFUSED {exc}", flush=True)
+        return original
+    if not retry.resident.seed.count or retry.resident.seed.failures or sources != selected:
+        retry.resident.seed.engine.release()
+        print("[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS_REFUSED incomplete wings", flush=True)
+        return original
+    seed.engine.release()
+    reasons = sorted({value[0] for value in failed.values()})
+    print(f"[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS {len(cuts)} after {reasons}", flush=True)
+    return candidate, other, sources, retry
+
+
 def split_refused_faces(face_build, bm, obj, bundle, selected, run, analyse):
     """Use the same split policy, preserving the final session and retiring rejected rounds."""
 

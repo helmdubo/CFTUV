@@ -44,7 +44,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
 from .analysis import build_analysis_bundle
 from .analysis_surface import source_revision_from_bmesh
-from .bevel_faces import BOTH, plan_console_lines, plan_summary
+from .bevel_faces import BOTH, INWARD, plan_console_lines, plan_summary
 from .bevel_faces_blender import FACE_SIDE_ITEMS, BevelFacesRefused, face_side_of, plan_face_build, restore_face_selection
 from .bevel_patch_split import split_summary
 from .bevel_select_operator import HOTSPOTUV_OT_SeamBevel, HOTSPOTUV_OT_SelectBevelFaces
@@ -197,6 +197,14 @@ class HOTSPOTUV_DecalMeshSettings(bpy.types.PropertyGroup):
             "pause the whole frame is replaced once the exact mesh is ready."
         ),
     )
+    strip_sides_only: BoolProperty(
+        name="Strip Sides Only",
+        default=False,
+        description=(
+            "Grow only from the two long sides of each bevel strip. Strip ends and junctions never start a front. "
+            "Both keeps the selected junction faces in the copy. Rebuild after changing this option"
+        ),
+    )
     face_side: EnumProperty(
         name="Faces",
         items=FACE_SIDE_ITEMS,
@@ -316,6 +324,11 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
 
         spawn = None
         reason = reference_reason(kernel_backend)
+        face_side = face_side_of(context, mesh_settings)
+        if reason and face_side is not None and mesh_settings.strip_sides_only:
+            mesh_settings.status = "BEVEL_STRIP_NATIVE_REQUIRED: Strip Sides Only requires the Rust session"
+            self.report({"ERROR"}, mesh_settings.status)
+            return {"CANCELLED"}
         if reason:
             from .envelope_worker_python import reference_refusal
 
@@ -330,7 +343,6 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
             spawn = spawn_for_press(settings.envelope_debug_workers)  # POOL_SPAWNED_AT_PRESS_V1: до метки, отпечатка меша, плана граней и анализа; один исход на нажатие (SPAWN_OUTCOME_NAMED_V1)
         try:
             # HOTSPOT_MARKUP_V1: метка разрешается до анализа и пула; отказ (непрочитанный режим UV, нет разметки, метки, непринятая разметка) - по имени, меш не тронут.
-            face_side = face_side_of(context, mesh_settings)
             hotspot, refusal, detail = press_record(context.scene, face_side=face_side)
             if refusal:
                 mesh_settings.status = f"Failed: {refusal}"
@@ -374,7 +386,7 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
         """План нажатия по граням бевела (BEVEL_FACES_INWARD_OUTWARD_V1) либо `None`: отказ плана назван в статусе и консоли."""
 
         try:
-            face_build = plan_face_build(source_bm, source_obj, side)  # отпечаток меша нажатия берёт он, один раз
+            face_build = plan_face_build(source_bm, source_obj, side, strip_sides_only=mesh_settings.strip_sides_only)
         except BevelFacesRefused as exc:
             mesh_settings.status = f"Failed: {exc.outcome}"
             print(f"[CFTUV][BevelFaces] REFUSED {exc}", flush=True)
@@ -436,6 +448,10 @@ class HOTSPOTUV_OT_BuildEnvelopeDecalMesh(bpy.types.Operator):
                     return bundle, selected if item is None else bundle.face.sources, run
 
                 bundle, selected, run = analyse(face_build)
+                if face_build is not None and face_build.plan.strip_sides_only and face_build.plan.side != INWARD:
+                    from .envelope_resident_faces import retry_strip_sides
+
+                    face_build, bundle, selected, run = retry_strip_sides(face_build, source_obj, bundle, selected, run, analyse)
                 mesh_revision = bundle.source_revision if face_build is None else face_build.mesh_revision
             else:
                 bundle, selected, run = press(face_build, source_revision, build)

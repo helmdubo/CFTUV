@@ -34,6 +34,7 @@ def draw_decal_mesh_rows(layout) -> None:
         row = layout.row(align=True)
         if face_mode:
             row.prop(mesh_settings, "face_side", expand=True)  # BEVEL_FACES_INWARD_OUTWARD_V1: только в режиме граней
+            layout.prop(mesh_settings, "strip_sides_only")
             row = layout.row(align=True)
         row.operator("hotspotuv.select_bevel_faces", text="Select Bevel", icon="FACESEL")  # BEVEL_SELECT_FACES_V1: в любом режиме выделения
         row.operator("hotspotuv.select_bevel_faces", text="Grow Bevel", icon="SELECT_EXTEND").grow = True  # BEVEL_SELECT_GROW_EXPLICIT_V1

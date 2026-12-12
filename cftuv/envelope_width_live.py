@@ -806,11 +806,22 @@ def active_target(context):
     )
 
 
+def _strip_policy_problem(record, mesh_settings):
+    face = getattr(getattr(record, "analysis_bundle", None), "face", None)
+    if face is not None and face.build.plan.strip_sides_only != getattr(mesh_settings, "strip_sides_only", False):
+        return POLICY_CHANGED.format(name="Strip Sides Only")
+    return ""
+
+
 def width_problem(context) -> str:
     """Почему ширина недоступна активному объекту контекста (пусто — доступна): единый вопрос кнопки, поля, клавиши."""
 
     name, decal = active_target(context)
-    return availability_problem(_controller_of(context), name, decal)
+    controller = _controller_of(context)
+    problem = availability_problem(controller, name, decal)
+    if problem:
+        return problem
+    return _strip_policy_problem(controller.width_build, getattr(getattr(context, "scene", None), "hotspotuv_decal_mesh", None))
 
 
 def retarget(controller, target_name) -> bool:
@@ -1142,6 +1153,8 @@ def _validity(controller, request, job) -> str | None:
 
     if controller.width_build is not job.context.record:
         return BUILD_REPLACED
+    if issue := _strip_policy_problem(controller.width_build, getattr(bpy.context.scene, "hotspotuv_decal_mesh", None)):
+        return issue
     if isinstance(job, CommitJob) and (issue := job.valid(controller, request.alpha)):
         return issue
     source = bpy.data.objects.get(request.payload.source_name)

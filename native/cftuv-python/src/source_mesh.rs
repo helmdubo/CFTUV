@@ -1,22 +1,37 @@
 //! Borrow immutable Python bytes until detach returns. Only decoded host arrays
 //! and owned analyzer data may enter the worker pool.
 use cftuv_tick::export::metric::MetricFailure;
-use cftuv_tick::export::snapshot::analyzer::{analyze_with_classifier, select, InvalidSource, Selection, SourceBuffers};
+use cftuv_tick::export::snapshot::analyzer::{analyze_with_classifier, select, select_rails, InvalidSource, Selection, SourceBuffers};
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
 pub(crate) type FaceRequest = (String, Vec<usize>);
 pub(crate) type FaceMetadata = (Vec<i64>, Vec<(usize, Vec<usize>)>, Vec<(usize, usize)>);
 
-fn face_revision(source: SourceBuffers<'_>, name: &str, scope: Option<&[i32]>, side: &str, cuts: &[usize]) -> Result<String, String> {
+fn face_revision(
+    source: SourceBuffers<'_>,
+    name: &str,
+    scope: Option<&[i32]>,
+    side: &str,
+    cuts: &[usize],
+    selected: &[i64],
+) -> Result<String, String> {
     let scope = scope.ok_or("BEVEL_SCOPE_MISSING")?;
-    if !matches!(side, "BOTH" | "INWARD" | "OUTWARD") || scope.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1]) {
+    let base_side = side.strip_suffix("_STRIP").unwrap_or(side);
+    if !matches!(base_side, "BOTH" | "INWARD" | "OUTWARD") || scope.is_empty() || !cuts.windows(2).all(|p| p[0] < p[1]) {
         return Err("BEVEL_SCOPE_INVALID".into());
     }
     let base = source.source_revision(name, None).map_err(|e| format!("ANALYSIS_SOURCE_INVALID:{e:?}"))?;
     let scope = scope.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
     let cuts = cuts.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
-    let text = format!("{}|BEVEL_FACES_SCOPE_V1|{side}|scope:{scope};cuts:{cuts};", base.digest);
+    let mut text = format!("{}|BEVEL_FACES_SCOPE_V1|{side}|scope:{scope};cuts:{cuts};", base.digest);
+    if base_side != side {
+        if !selected.windows(2).all(|p| p[0] < p[1]) {
+            return Err("BEVEL_RAILS_INVALID".into());
+        }
+        let rails = selected.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        text.push_str(&format!("rails:{rails};"));
+    }
     Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
 }
 
@@ -55,7 +70,7 @@ pub(crate) fn inputs(
     let mut flags;
     let mut revision = None;
     if let Some((side, cuts)) = &face {
-        revision = Some(face_revision(source, name, scope, side, cuts)?);
+        revision = Some(face_revision(source, name, scope, side, cuts, selected)?);
         flags = seams.to_vec();
         for &id in cuts {
             *flags.get_mut(id).ok_or("BEVEL_CUT_EDGE_UNKNOWN")? = 1;
@@ -101,7 +116,12 @@ pub(crate) fn inputs(
     } else {
         selected
     };
-    let selection = select(&bundle, chosen).map_err(|e| match e {
+    let selection = if face.as_ref().is_some_and(|(side, _)| side.ends_with("_STRIP")) {
+        select_rails(&bundle, chosen)
+    } else {
+        select(&bundle, chosen)
+    }
+    .map_err(|e| match e {
         MetricFailure::Refused { outcome, detail } => format!("{outcome}: {detail}"),
         MetricFailure::Declined(reason) => reason.reason(),
     })?;

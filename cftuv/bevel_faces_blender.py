@@ -132,7 +132,7 @@ class FaceBuildV1:
     def sources(self, bundle) -> frozenset[int]:
         """Рёбра-источники: OUTWARD и BOTH - рёбра, которые оставляет выделение; INWARD - вся граница каждого патча анализа."""
 
-        if self.plan.side in (OUTWARD, BOTH):
+        if self.plan.strip_sides_only or self.plan.side in (OUTWARD, BOTH):
             found = self.plan.outward_sources
         else:
             found = frozenset(
@@ -234,20 +234,24 @@ def split_refused_patches(face_build: FaceBuildV1, bm, obj, bundle, selected, ru
     return face_build, bundle, selected, run, split
 
 
-def plan_face_build(bm, obj, side: str) -> FaceBuildV1:
+def plan_face_build(bm, obj, side: str, *, strip_sides_only=False) -> FaceBuildV1:
     """План нажатия, отпечаток меша (тот же, что у нажатия по рёбрам) и отпечаток анализа; отказ плана - `BevelFacesRefused`."""
 
     from .bevel_native import face_plan
 
     try:
-        plan, buffers, digest = face_plan(obj, side, revision=True)
+        plan, buffers, digest = face_plan(obj, side, revision=True, strip_sides_only=strip_sides_only)
     except (RuntimeError, ValueError) as exc:
         raise BevelFacesRefused(str(exc).split()[0], str(exc)) from exc
     mesh_revision = SourceRevision(source_name=buffers.source_name, digest=digest)
     if plan.refusal:
         raise BevelFacesRefused(plan.refusal, plan.detail)
     revision = SourceRevision(source_name=mesh_revision.source_name, digest=scope_digest(mesh_revision.digest, plan))
-    return FaceBuildV1(plan, mesh_revision, revision, copy_spec(read_view(bm, face_ids=plan.selected), plan.split) if plan.side == BOTH else None, buffers)
+    copy = None
+    if plan.side == BOTH:
+        rails = plan.outward_sources if plan.strip_sides_only else None
+        copy = copy_spec(read_view(bm, face_ids=plan.selected), plan.split, source_edges=rails)
+    return FaceBuildV1(plan, mesh_revision, revision, copy, buffers)
 
 
 def read_mesh_view(bm, matrix_world) -> BevelMeshViewV1:

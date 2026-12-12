@@ -9,7 +9,9 @@ use super::token::{
 use super::{
     chains::canonical, invalid, refused, Chain, Face, Loop, Neighbour, PatchFacts, Result, Triangle,
 };
-pub use cftuv_analysis::{analyze, analyze_with_classifier, AnalysisBundle, InvalidSource, SourceBuffers};
+pub use cftuv_analysis::{
+    analyze, analyze_with_classifier, AnalysisBundle, InvalidSource, SourceBuffers,
+};
 
 #[derive(Debug)]
 pub struct Selection {
@@ -112,6 +114,57 @@ fn physical_chains(patches: &[PatchFacts]) -> Result<BTreeMap<Key, Uses>> {
 }
 
 pub fn select(bundle: &AnalysisBundle, requested: &[i64]) -> Result<Selection> {
+    resolve_selection(bundle, requested, false)
+}
+
+/// A strip rail ends at the first excluded edge, even on a straight physical seam.
+pub fn select_rails(bundle: &AnalysisBundle, requested: &[i64]) -> Result<Selection> {
+    resolve_selection(bundle, requested, true)
+}
+
+/// Keep all boundary runs and their source lineage. Both uses of a seam split at
+/// the same vertices, including when a closed run crosses the storage origin.
+fn split_rails(boundary: &mut Loop, rails: &BTreeSet<i64>) -> Result<()> {
+    for chain in std::mem::take(&mut boundary.chains) {
+        let n = chain.edges.len();
+        let mut cuts: Vec<_> = (usize::from(!chain.closed)..n)
+            .filter(|&i| {
+                rails.contains(&chain.edges[i]) != rails.contains(&chain.edges[(i + n - 1) % n])
+            })
+            .collect();
+        if cuts.is_empty() {
+            boundary.chains.push(chain);
+            continue;
+        }
+        canonical(&chain)?;
+        if chain.closed {
+            cuts.push(cuts[0] + n);
+        } else {
+            cuts.insert(0, 0);
+            cuts.push(n);
+        }
+        for span in cuts.windows(2) {
+            let (a, b) = (span[0], span[1]);
+            boundary.chains.push(Chain {
+                source: chain.source,
+                source_closed: chain.source_closed,
+                closed: false,
+                neighbour: chain.neighbour.clone(),
+                vertices: (a..=b)
+                    .map(|i| chain.vertices[if chain.closed { i % n } else { i }])
+                    .collect(),
+                edges: (a..b).map(|i| chain.edges[i % n]).collect(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn resolve_selection(
+    bundle: &AnalysisBundle,
+    requested: &[i64],
+    rails_only: bool,
+) -> Result<Selection> {
     let rev = &bundle.source_revision;
     let source = rev.source_name.trim();
     if source.is_empty() || rev.digest.trim().is_empty() {
@@ -146,12 +199,22 @@ pub fn select(bundle: &AnalysisBundle, requested: &[i64]) -> Result<Selection> {
             ..Default::default()
         })
         .collect::<Vec<_>>();
+    if rails_only {
+        for boundary in patches.iter_mut().flat_map(|patch| &mut patch.loops) {
+            split_rails(boundary, &requested)?;
+        }
+    }
     let groups = physical_chains(&patches)?;
     let mut selected = BTreeSet::<i64>::new();
     let mut completed = 0;
     for (_, edges, _) in groups.keys() {
         if edges.iter().any(|e| requested.contains(e)) {
-            completed += usize::from(edges.iter().any(|e| !requested.contains(e)));
+            if edges.iter().any(|e| !requested.contains(e)) {
+                if rails_only {
+                    return Err(invalid("a strip rail crosses its source boundary"));
+                }
+                completed += 1;
+            }
             selected.extend(edges);
         }
     }
@@ -311,6 +374,90 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn strip_rails_split_both_uses_of_a_straight_seam_before_projection() {
+        use crate::export::snapshot::{resolve, Request, ScaleLaw};
+        let bundle = analyze(
+            SourceBuffers {
+                positions: &[
+                    0., 0., 0., 1., 0., 0., 2., 0., 0., 0., 1., 0., 1., 1., 0., 2., 1., 0., 0., 2.,
+                    0., 1., 2., 0., 2., 2., 0.,
+                ],
+                edge_vertices: &[
+                    0, 1, 1, 2, 2, 5, 5, 8, 8, 7, 7, 6, 6, 3, 3, 0, 3, 4, 4, 5, 1, 4, 4, 7,
+                ],
+                edge_seams: &[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0],
+                loop_vertices: &[0, 1, 4, 3, 1, 2, 5, 4, 3, 4, 7, 6, 4, 5, 8, 7],
+                face_starts: &[0, 4, 8, 12],
+                face_sizes: &[4; 4],
+            },
+            "strip",
+            None,
+        )
+        .unwrap();
+        let default = select(&bundle, &[8]).unwrap();
+        assert_eq!((default.added, default.completed), (1, 1));
+        assert!(default.patches.iter().all(|p| p.selected == [8, 9]));
+        let rails = select_rails(&bundle, &[8]).unwrap();
+        assert_eq!((rails.added, rails.completed), (0, 0));
+        assert_eq!(rails.patches.len(), 2);
+        let request = Request {
+            revision: rails.revision.clone(),
+            request_id: Some(rails.request_id),
+            alpha: "0.1".into(),
+            density: Some(2),
+            orders: vec!["NATIVE".into(); 4],
+            code_identity: "test".into(),
+            ..Default::default()
+        };
+        let mut sides = BTreeSet::new();
+        for patch in rails.patches {
+            assert_eq!(patch.selected, [8]);
+            let (input, _) = resolve(&patch, &request, ScaleLaw::default(), false).unwrap();
+            assert_eq!(input.topology.selected.len(), 1);
+            let used = input
+                .snapshot
+                .uses
+                .iter()
+                .find(|u| input.topology.selected.contains(&u.use_id))
+                .unwrap();
+            let source = input
+                .snapshot
+                .chains
+                .iter()
+                .find(|c| c.chain_id == used.chain_id)
+                .unwrap();
+            assert_eq!(source.edges, [format!("host-edge:{}:8", rails.revision)]);
+            sides.insert(used.orientation.clone());
+        }
+        assert_eq!(sides.len(), 2);
+    }
+
+    #[test]
+    fn strip_rails_keep_the_wrapped_run_of_a_closed_boundary_whole() {
+        let mut boundary = Loop {
+            kind: "HOLE".into(),
+            corners: vec![],
+            chains: vec![Chain {
+                source: 2,
+                source_closed: true,
+                closed: true,
+                neighbour: "PATCH".into(),
+                vertices: vec![10, 11, 12, 13],
+                edges: vec![0, 1, 2, 3],
+            }],
+        };
+        split_rails(&mut boundary, &BTreeSet::from([0, 3])).unwrap();
+        assert_eq!(boundary.chains.len(), 2);
+        assert_eq!(boundary.chains[0].edges, [1, 2]);
+        assert_eq!(boundary.chains[1].edges, [3, 0]);
+        assert_eq!(boundary.chains[1].vertices, [13, 10, 11]);
+        assert!(boundary
+            .chains
+            .iter()
+            .all(|c| c.source == 2 && c.source_closed && !c.closed));
     }
 
     #[test]

@@ -104,6 +104,11 @@ class BevelFacesPlanV1:
     detail: str = ""
     events: tuple[tuple[str, int], ...] = field(default=())
     role_signature: bytes = b""
+    strip_sides_only: bool = False
+
+    @property
+    def native_side(self) -> str:
+        return self.side + "_STRIP" if self.strip_sides_only else self.side
 
 
 def _sub(a, b):
@@ -427,9 +432,11 @@ def scope_digest(base_digest: str, plan: BevelFacesPlanV1) -> str:
     """Отпечаток входа анализа по граням: отпечаток меша, закон, сторона, грани анализа и рёбра разреза (шов в отпечатке - разрез)."""
 
     digest = sha256()
-    digest.update(f"{base_digest}|{BEVEL_REVISION_LAW}|{plan.side}|".encode("ascii"))
+    digest.update(f"{base_digest}|{BEVEL_REVISION_LAW}|{plan.native_side}|".encode("ascii"))
     digest.update(("scope:" + ",".join(map(str, plan.scope)) + ";").encode("ascii"))
     digest.update(("cuts:" + ",".join(map(str, sorted(plan.cut_edges))) + ";").encode("ascii"))
+    if plan.strip_sides_only:
+        digest.update(("rails:" + ",".join(map(str, sorted(plan.outward_sources))) + ";").encode("ascii"))
     return digest.hexdigest()
 
 
@@ -437,6 +444,8 @@ def plan_summary(plan: BevelFacesPlanV1) -> str:
     """Короткая строка панели: сторона, грани, полосы и узлы, неразрешённые."""
 
     head = f"faces {plan.side.lower()}: {len(plan.selected)} selected"
+    if plan.strip_sides_only:
+        head += f", strip sides only ({len(plan.outward_sources)} edges)"
     if plan.split is None:
         return head
     split = plan.split
