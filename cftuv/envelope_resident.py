@@ -231,9 +231,8 @@ class HostAnalysis:
 
 def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, classifications=None, face_build=None, cancel=None):
     from .analysis_source_buffers import read_source_buffers
-    from .envelope_content_key import decal_offset_text
+    from .envelope_content_key import decal_offset_text, preparation_identity
     from .envelope_debug_profile import EnvelopeDebugProfileBuilderV1
-    from .envelope_native_preparation import _identity
     from .envelope_production_export import ProductionRunV1
     from .envelope_production_mesh import WELD_LAW, WELD_LAW_MEAN_LEVEL, ENVELOPE_UV_POLICY_DIRECT_STRIP
     from .envelope_production_result import PRODUCTION_BUILD_KIND, PRODUCTION_TOPOLOGY_LAW
@@ -265,7 +264,7 @@ def from_mesh(controller, source_obj, selected, settings, mesh_settings, *, clas
     weld = WELD_LAW_MEAN_LEVEL if uv == ENVELOPE_UV_POLICY_DIRECT_STRIP else WELD_LAW
     orders = ("NATIVE",) * 4
     facts = (
-        repr(_identity(orders)), orders, str(float(settings.envelope_debug_alpha)),
+        repr(preparation_identity(orders)), orders, str(float(settings.envelope_debug_alpha)),
         normalize_envelope_fan_density(settings.envelope_debug_fan_density),
         ratio(envelope_stretch_budget(settings.envelope_debug_max_stretch)), None,
         ratio(envelope_dissolve_uv_slide(settings.envelope_debug_dissolve_uv_tolerance)),

@@ -357,6 +357,17 @@ def code_identity() -> tuple[str, str]:
     )
 
 
+def preparation_identity(options) -> tuple:
+    """Shared identity for a native request and a replayable production preparation."""
+
+    from cftuv_envelope.backend import stage_identity
+    from .envelope_kernel_backend import stage_orders
+
+    master, skeleton, embedding, density = options
+    orders = stage_orders(master, skeleton, embedding, density_backend=density)
+    return (code_identity(), stage_identity(master), orders.as_arguments(), tuple(orders.as_keywords().items()))
+
+
 def execution_identity(backend=DEFAULT_KERNEL_BACKEND, skeleton_backend=None, embedding_backend=None, *, density_backend=None) -> tuple[str, str, str]:
     """`(отпечаток ядра, отпечаток хоста, идентичность бэкенда)`: отпечаток кода процесса и бэкенды всех стадий, которыми считают (`None` у стадии - как главный переключатель `backend`)."""
 
@@ -624,5 +635,6 @@ __all__ = (
     "execution_identity",
     "offset_key",
     "package_fingerprint",
+    "preparation_identity",
     "result_slot",
 )

@@ -5,16 +5,7 @@ from dataclasses import dataclass, field, fields, replace
 from cftuv_envelope.codec import AnalysisSnapshotCodecV1, DecalRequestCodecV1
 from cftuv_envelope.wavefront.conveyor import ConveyorPreparationV1
 
-from .envelope_content_key import code_identity
-from .envelope_kernel_backend import stage_orders
-
-
-def _identity(options):
-    from cftuv_envelope.backend import stage_identity
-
-    master, skeleton, embedding, density = options
-    orders = stage_orders(master, skeleton, embedding, density_backend=density)
-    return (code_identity(), stage_identity(master), orders.as_arguments(), tuple(orders.as_keywords().items()))
+from .envelope_content_key import preparation_identity as _identity
 
 
 @dataclass(frozen=True, slots=True, eq=False)
