@@ -7,6 +7,7 @@ from pathlib import Path
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import _enter_edge_selection  # noqa: E402
 import test_bevel_faces_build as bevel  # noqa: E402
 from test_envelope_decal_width_live import _modal, _pump_all  # noqa: E402
 
@@ -107,7 +108,7 @@ def _reopen_and_rebuild(source, first, second, third, top):
         siblings = _state(first), _state(third)
         bpy.ops.ed.undo_push(message="Initialize")
         bpy.ops.ed.undo_push(message="Three decals")
-        bevel._enter_edge_selection(source, [top])
+        _enter_edge_selection(source, [top])
         assert _build(source, "EdgeDecal") == second, "selection identity was lost on reload"
         assert set(source.children) == {first, second, third}
         assert (_state(first), _state(third)) == siblings
@@ -156,7 +157,7 @@ def _run_multiple():
     _confirm(first)
     saved = _state(first)
 
-    bevel._enter_edge_selection(source, [top])
+    _enter_edge_selection(source, [top])
     second = _build(source, "EdgeDecal")
     assert first != second, "a different selection replaced the bevel decal"
     assert _state(first) == saved
@@ -169,7 +170,7 @@ def _run_multiple():
     assert _state(first) == saved
     second_saved = _state(second)
 
-    bevel._enter_edge_selection(source, [bottom])
+    _enter_edge_selection(source, [bottom])
     third = _build(source, "EdgeDecal")
     assert third not in (first, second), "two seams with the same material need distinct decals"
     assert _state(first) == saved and _state(second) == second_saved
@@ -207,7 +208,7 @@ def _run_mark_materials():
         link_markup(material, name)
     settings.enabled, settings.mark_id, settings.swap_wings = True, 8, False
     bevel._decal_settings().rim_cleanup = "MODERATE"
-    bevel._enter_edge_selection(source, [edge])
+    _enter_edge_selection(source, [edge])
     second = _build(source, "EdgeDecal")
     _confirm(second)
     saved = _state(second), second.data["cftuv_hotspot"]

@@ -5,6 +5,7 @@ Run building-domain-test.blend with --python-exit-code 1 --python tools/blender_
 The limits apply to this experiment only. The original scene and installed add-on are untouched.
 """
 import json
+import os
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -13,6 +14,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
+os.environ["CFTUV_SNAPSHOT_BYTE_CHECK"] = "all"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import blender_tree_ab as host

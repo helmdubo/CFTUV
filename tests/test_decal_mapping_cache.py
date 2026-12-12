@@ -26,6 +26,9 @@ def _clear_records():
 def test_both_and_hotspot_decode_each_property_once_across_preview_writes(monkeypatch):
     both = _Both()
     mesh = _BothMesh(both)
+    # Preview starts from an existing Both mesh. Keep the JSON caches cold.
+    segments = mesh.attributes.new(wings.SEGMENT_ATTRIBUTE, "INT", "FACE")
+    segments.data.foreach_set("value", both.plan.face_segment)
     mesh.uv_layers["UVMap"].name = "UVMap"
     mesh.update = lambda: None
     positions = both.positions.astype(np.float32).reshape(-1)
@@ -60,6 +63,11 @@ def test_both_and_hotspot_decode_each_property_once_across_preview_writes(monkey
     assert hotspot.segment_layout(mesh)[0] == COPY + 1
     mesh[wings.MESH_PROPERTY] = "[]"
     assert bevel_wings_blender.map_mesh_wings(mesh) == {bevel_wings_blender.BEVEL_WINGS_RECORD_INVALID: 1}
+    assert hotspot.segment_layout(mesh) is None
+    assert hotspot.mesh_record(mesh)[0].segments
+    with pytest.raises(writer.ProductionWriteError, match=islands.HOTSPOT_BEVEL_SEGMENT_LOST):
+        writer.write_preview_geometry(mesh, positions, uvs)
+    del mesh[wings.MESH_PROPERTY]
     assert not hotspot.mesh_record(mesh)[0].segments
     mesh[hotspot.MESH_PROPERTY] = "{"
     assert hotspot.mesh_record(mesh)[0] is None

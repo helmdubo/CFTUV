@@ -9,6 +9,10 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import REPO_ROOT  # noqa: E402
+
+assert REPO_ROOT == Path(__file__).resolve().parents[2]
+
 from test_bevel_faces_build import _clean, _cube, _enter_face_selection, _mesh_state, _modifier_bevel, _object  # noqa: E402
 
 import cftuv  # noqa: E402

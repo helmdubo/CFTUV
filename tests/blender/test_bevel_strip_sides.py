@@ -8,6 +8,10 @@ import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import REPO_ROOT
+
+assert REPO_ROOT == Path(__file__).resolve().parents[2]
+
 import test_bevel_both_hotspot as hotspot
 import test_bevel_faces_build as cases
 from test_bevel_chains import _select

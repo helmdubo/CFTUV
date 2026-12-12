@@ -9,6 +9,10 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import REPO_ROOT
+
+assert REPO_ROOT == Path(__file__).resolve().parents[2]
+
 import test_bevel_faces_build as cases
 import test_resident_history_blender as history
 from test_bevel_both_hotspot import _state
