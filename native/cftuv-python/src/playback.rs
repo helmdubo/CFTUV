@@ -22,6 +22,9 @@ use crate::engine_session::EngineSessionV1;
 use crate::mesh_assembly::bytes_of;
 use crate::tick_batch::{batch_policy, checked_threads, pool_of};
 
+mod owner;
+use owner::FrameOwner;
+
 type PyValue<'py> = Bound<'py, PyAny>;
 type Ratio = Option<[i64; 2]>;
 type PolicyFacts = (String, Vec<String>, String, Option<u8>, Ratio, Ratio, Ratio);
@@ -103,7 +106,7 @@ fn seed((main, retry, row, data): Source<'_>) -> PyResult<Seed> {
 
 #[pyclass(frozen, module = "cftuv_native._core")]
 pub struct PlaybackV1 {
-    frame: Arc<Frame>,
+    frame: Arc<FrameOwner>,
     lines: Option<Arc<Contour>>,
 }
 
@@ -239,7 +242,7 @@ impl PlaybackV1 {
         let frame = py.detach(|| engine.inner.playback(inputs, alpha, offset, law, domain_policy, pool)).map_err(PyRuntimeError::new_err)?;
         let digest = frame.layout_digest.clone();
         let count = frame.model.base.domains.len();
-        Ok((Self { frame, lines: None }, digest, count).into_pyobject(py)?.into_any())
+        Ok((Self { frame: FrameOwner::new(frame), lines: None }, digest, count).into_pyobject(py)?.into_any())
     }
 
     #[staticmethod]
@@ -316,7 +319,7 @@ impl PlaybackV1 {
             d.worst_ratio,
         );
         let events = frame.plan.trust_events.clone();
-        Ok((Self { frame, lines: None }, check, events).into_pyobject(py)?.into_any())
+        Ok((Self { frame: FrameOwner::new(frame), lines: None }, check, events).into_pyobject(py)?.into_any())
     }
 
     #[pyo3(signature=(alpha, coherent, order=None, render=true))]
@@ -373,11 +376,11 @@ struct FrameJobV1 {
     lines: Option<Arc<Contour>>,
     cancel: Arc<AtomicBool>,
     answer: Mutex<Receiver<Answer>>,
-    base: Arc<Frame>,
+    base: Arc<FrameOwner>,
 }
 
 impl FrameJobV1 {
-    fn launch(base: Arc<Frame>, lines: Option<Arc<Contour>>, event: u64, alpha: f64, order: Refresh, offset: Option<(f64, String)>) -> Self {
+    fn launch(base: Arc<FrameOwner>, lines: Option<Arc<Contour>>, event: u64, alpha: f64, order: Refresh, offset: Option<(f64, String)>) -> Self {
         let (send, recv) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -422,7 +425,11 @@ impl FrameJobV1 {
             return Err(PyRuntimeError::new_err("RUN:PLAYBACK_SUPERSEDED"));
         }
         let prior = (frame.plan.reason != "COMMIT").then_some(self.base.layout_digest.as_str());
-        frame_answer(py, frame, self.lines.clone(), prior).map(Some)
+        let answer = frame_answer(py, frame, self.lines.clone(), prior)?;
+        if prior.is_none() {
+            self.base.commit_answered();
+        }
+        Ok(Some(answer))
     }
 }
 
@@ -508,5 +515,5 @@ fn frame_answer<'py>(py: Python<'py>, frame: Arc<Frame>, lines: Option<Arc<Conto
     let positions = bytes_of(py, sample.positions.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
     let uvs = bytes_of(py, sample.uvs.as_flattened().iter().map(|x| *x as f32), f32::to_ne_bytes)?;
     let owners = integers(py, &sample.face_owner)?;
-    Ok((PlaybackV1 { frame, lines }, summary, positions, uvs, owners, topology).into_pyobject(py)?.into_any())
+    Ok((PlaybackV1 { frame: FrameOwner::new(frame), lines }, summary, positions, uvs, owners, topology).into_pyobject(py)?.into_any())
 }
