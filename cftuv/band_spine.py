@@ -153,6 +153,8 @@ def _resolve_spine_axis(chain: BoundaryChain, basis_u: Vector, basis_v: Vector) 
 
 
 def _build_band_cap_path_groups(chain_count: int, side_pair: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+    """Split a loop into two contiguous non-side paths between the selected SIDE chains."""
+
     if chain_count < 4 or len(side_pair) != 2:
         return ()
     side_a_index, side_b_index = side_pair

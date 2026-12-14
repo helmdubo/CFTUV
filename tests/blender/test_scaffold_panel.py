@@ -1,0 +1,462 @@
+"""Legacy keeps its controls. Both Scaffold buttons pass an explicit policy."""
+
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import bpy
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT.parent / "SCAFFOLD")]
+import cftuv  # noqa: E402
+
+
+def _controls():
+    from cftuv import envelope_wall_cut as bridge, operators
+
+    buttons = []
+
+    def draw(idname, *, text="", **kwargs):
+        operator = SimpleNamespace()
+        if idname == "hotspotuv.unwrap_scaffold":
+            buttons.append((text, operator))
+        return operator
+
+    ui = MagicMock()
+    ui.operator.side_effect = draw
+    ui.column.return_value = ui.row.return_value = ui.split.return_value = ui.box.return_value = ui
+    with patch.object(bridge, "_scaffold") as loader:
+        operators.HOTSPOTUV_PT_Panel.draw(SimpleNamespace(layout=ui), bpy.context)
+        loader.assert_not_called()
+    for call in ui.prop.call_args_list:
+        assert hasattr(*call.args[:2]), call
+    props = {c.args[1] for c in ui.prop.call_args_list}
+    ops = {c.args[0] for c in ui.operator.call_args_list}
+    ctx = bpy.context
+    edit = ctx.mode == "EDIT_MESH"
+    assert ("hotspotuv.structure_overlay" in ops) == (ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
+    assert {"target_texel_density", "texture_size", "uv_scale", "uv_range_limit", "uv_mapping_mode"} <= props
+    assert {"hotspotuv.build_envelope_decal_mesh", "hotspotuv.clean_non_manifold_edges"} <= ops
+    assert any(call.args[:2] == (ctx.scene.hotspotuv_hotspot, "enabled") for call in ui.prop.call_args_list)
+    if ctx.scene.hotspotuv_hotspot.enabled:
+        assert "hotspotuv.hotspot_mark_up" in ops
+    edge_mode = edit and ctx.tool_settings.mesh_select_mode[1]
+    assert ("hotspotuv.move_wall_cut" in ops) == edge_mode
+    if edit:
+        assert {"hotspotuv.select_bevel_faces", "hotspotuv.seam_bevel"} <= ops
+        if ctx.tool_settings.mesh_select_mode[2]:
+            assert {"hotspotuv.review_bevel", "hotspotuv.bevel_role"} <= ops
+    assert not props.intersection({
+        "uv_structural_rows", "uv_constrained_fill", "uv_respect_bevels", "uv_join_bevels", "uv_strip_rows",
+    })
+    assert ("hotspotuv.inspect_uv_graph" in ops) == (
+        ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD" and ctx.mode == "OBJECT")
+    if ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode == "LEGACY":
+        assert {"straighten_strips", "phase1_make_seams_by_sharp"} <= props
+        assert ("uv_height_mode" in props) == edge_mode
+        assert "hotspotuv.solve_phase1_preview" in ops and "hotspotuv.scaffold_mark" not in ops
+        assert not buttons
+        return []
+    assert not props.intersection({"straighten_strips", "phase1_make_seams_by_sharp", "uv_height_mode"})
+    assert "hotspotuv.solve_phase1_preview" not in ops
+    assert ("hotspotuv.scaffold_mark" in ops) == edit
+    assert [(label, op.straighten_strips) for label, op in buttons] == [
+        ("Unwrap", False), ("Unwrap + Straighten Strips", True),
+    ]
+    return [vars(op) for _, op in buttons]
+
+
+def _maps(mesh):
+    return [(layer.name, layer.active_render, [tuple(p.vector) for p in layer.uv], [p.value for p in layer.pin])
+            for layer in mesh.uv_layers]
+
+
+def _overlay(mesh):
+    from cftuv import bevel_native, envelope_wall_cut as bridge, scaffold_overlay as overlay
+
+    toggle = bpy.ops.hotspotuv.structure_overlay
+    source = bpy.context.active_object
+    neighbor = next(o for o in bpy.context.visible_objects if o != source and o.type == "MESH")
+    assert source.select_get() and not neighbor.select_get()
+    neighbor.select_set(True)
+    before = (_maps(mesh), mesh.uv_layers.active_index, list(mesh.attributes.keys()),
+              [(e.use_seam, e.select) for e in mesh.edges], set(bpy.data.objects), set(bpy.data.materials))
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")), \
+            patch.object(bridge, "solve_rows") as solve, \
+            patch.object(overlay, "_geometry", wraps=overlay._geometry) as geometry:
+        assert toggle() == {"FINISHED"}
+        solve.assert_not_called()
+    view = overlay._active
+    assert source.hide_get() and neighbor.select_get() and not neighbor.hide_get()
+    assert overlay._MASK in bpy.context.view_layer
+    with bpy.context.temp_override(active_object=None):
+        assert toggle.poll() and view.current(bpy.context)
+    overlay._before_save()
+    assert not source.hide_get() and source.select_get() and overlay._MASK not in bpy.context.view_layer
+    overlay._after_save()
+    assert source.hide_get() and overlay._active is view
+    assert view.counts == {"Patches": 6, "pChains": 24, "Spines": 0, "Openings": 0}
+    assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
+    assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
+    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
+    obj, base, graph, binding, names = geometry.call_args.args
+    assert len(view.labels) == len(names) == 24
+    assert {text for text, _, _ in view.labels} == set(names.values())
+    assert all(layers == {"pChains"} for _, _, layers in view.labels)
+    uses = [u for loop in graph.loops for u in loop.uses]
+    a, b = uses[:2]
+    rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
+    cross, = (u for u in uses if u.chain_id == b.chain_id and u.id != b.id)
+    sections = (SimpleNamespace(start=a, end=b), SimpleNamespace(start=rib, end=cross))
+    path = SimpleNamespace(uses=(a, b), deviations=(b,), ribs=(rib,))
+    other = SimpleNamespace(uses=(a, b), deviations=(), ribs=(rib,))
+    opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
+    graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
+    points, _, labels = overlay._geometry(obj, base, graph, binding, names)
+    memberships = {text: layers for text, _, layers in labels}
+    assert len(memberships) == len(labels) == len(uses)
+    for use in (a, b):
+        assert memberships[names[use.id]] == {"pChains", "Spines", "Openings"}
+    for use in (rib, cross):
+        assert memberships[names[use.id]] == {"pChains", "Spines"}
+    for start in range(0, len(points["Line"]), 8):
+        corners = points["Line"][start:start + 8]
+        assert all(corners[i - 1] is corners[i] for i in range(0, 8, 2))
+    assert len(points["Rim"]) == 4 and all(p is points["Line"][i] for i, p in enumerate(points["Rim"]))
+    for key, use in (("Spine", a), ("Deviation", b), ("Rib", rib), ("Cross", cross)):
+        start = 2 * uses.index(use)
+        assert len(points[key]) == 2
+        assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
+    assert points["Spine"] != points["Rib"][::-1]
+    with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
+        try:
+            toggle(layer="Quilts")
+            raise AssertionError("Missing quilt rejection")
+        except RuntimeError as exc:
+            assert "NO_QUILTS" in str(exc)
+        assert overlay._active is view and "Quilts" in view.hidden and view.quilts is None
+    with patch.object(overlay.scaffold_graph, "quilt_faces", wraps=overlay.scaffold_graph.quilt_faces) as solve:
+        assert toggle(layer="Quilts") == {"FINISHED"}
+        assert view.counts["Quilts"] == len(set(view.quilts["color"])) > 0
+        assert len(view.quilts["pos"]) == len(view.quilts["color"]) == 3 * len(mesh.loop_triangles)
+        assert view.masked and source.hide_get() and neighbor.select_get()
+        assert toggle(layer="Quilts") == toggle(layer="Quilts") == {"FINISHED"}
+        solve.assert_called_once()
+    with patch.object(overlay, "_inspect") as inspect:
+        for name in ("pChains", "Patches", "pChains"):
+            assert toggle(layer=name) == {"FINISHED"}
+        assert view.hidden == {"Patches"} and overlay._active is view
+        _controls()
+        assert toggle() == {"FINISHED"}
+        inspect.assert_not_called()
+    assert overlay._active is None and all(fn not in hooks for hooks, fn in overlay._hooks())
+    assert overlay._MASK not in bpy.context.view_layer
+    assert source.select_get() and not source.hide_get() and bpy.context.active_object == source
+    assert neighbor.select_get() and not neighbor.hide_get()
+    neighbor.select_set(False)
+    assert before == (_maps(mesh), mesh.uv_layers.active_index, list(mesh.attributes.keys()),
+                      [(e.use_seam, e.select) for e in mesh.edges], set(bpy.data.objects), set(bpy.data.materials))
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
+        assert toggle() == {"FINISHED"}
+        mesh.update()
+        bpy.context.view_layer.update()
+        assert overlay._active is None and source.select_get() and not source.hide_get()
+        source.select_set(False)
+        assert toggle() == {"FINISHED"} and source.hide_get()
+        settings = bpy.context.scene.hotspotuv_decal_mesh
+        settings.uv_mapping_mode = "LEGACY"
+        bpy.context.view_layer.update()
+        assert overlay._active is None and not source.hide_get() and not source.select_get()
+        settings.uv_mapping_mode = "SCAFFOLD"
+        source.select_set(True)
+    with patch.object(overlay, "_inspect", side_effect=RuntimeError("TEST_INSPECT_FAILED")):
+        try:
+            toggle()
+        except RuntimeError as exc:
+            assert "TEST_INSPECT_FAILED" in str(exc)
+        else:
+            raise AssertionError("The injected inspection error was lost")
+        assert overlay._active is None and source.select_get() and not source.hide_get()
+
+
+def _run():
+    from cftuv.scaffold_uv_marks import HOTSPOTUV_PT_ScaffoldRefine as refine
+
+    uv = bpy.context.scene.hotspotuv_decal_mesh
+    assert uv.uv_mapping_mode == "LEGACY" and uv.uv_structural_rows and uv.uv_constrained_fill
+    _controls()
+    prop = bpy.ops.hotspotuv.unwrap_scaffold.get_rna_type().properties["straighten_strips"]
+    assert prop.is_hidden and prop.is_skip_save
+    uv.uv_mapping_mode = "SCAFFOLD"
+    uv.uv_height_mode = "NEAREST"
+    _controls()
+
+    assert bpy.ops.mesh.primitive_cube_add() == {"FINISHED"}
+    mesh = bpy.context.object.data
+    mesh.uv_layers.new(name="Lightmap")
+    mesh.uv_layers.active_index = 1
+    mesh.uv_layers[0].active_render = True
+    mesh.uv_layers.active.pin[0].value = True
+    seams = [e.use_seam for e in mesh.edges]
+    before_redraw = _maps(mesh)
+    attributes = list(mesh.attributes.keys())
+    uv.uv_respect_bevels = True
+    uv.uv_join_bevels = True
+    _controls()
+    assert [e.use_seam for e in mesh.edges] == seams and list(mesh.attributes.keys()) == attributes
+    assert _maps(mesh) == before_redraw and mesh.uv_layers.active_index == 1
+    uv.uv_respect_bevels = False
+    before = _maps(mesh)
+    uv.uv_mapping_mode = "LEGACY"
+    assert bpy.ops.hotspotuv.solve_phase1_preview.poll()
+    uv.uv_mapping_mode = "SCAFFOLD"
+    assert _maps(mesh) == before and mesh.uv_layers.active_index == 1
+    try:
+        bpy.ops.hotspotuv.unwrap_scaffold()
+    except RuntimeError as exc:
+        assert "SCAFFOLD_UV_INVALID_STRUCTURE TOPOLOGY_PATCH_OUTER_LOOP_COUNT" in str(exc), exc
+    else:
+        raise AssertionError("The closed cube needs seams before unwrapping")
+    assert _maps(mesh) == before and mesh.uv_layers.active_index == 1
+    for edge in mesh.edges:
+        edge.use_seam = True
+    assert bpy.ops.object.mode_set(mode="EDIT") == {"FINISHED"}
+    bpy.context.tool_settings.mesh_select_mode = (False, True, False)
+    assert not bpy.ops.hotspotuv.unwrap_scaffold.poll()
+    uv.uv_mapping_mode = "LEGACY"
+    _controls()
+    assert bpy.ops.hotspotuv.move_wall_cut.poll()
+    ctx = SimpleNamespace(mode=bpy.context.mode, space_data=SimpleNamespace(mode="UV"), scene=bpy.context.scene)
+    assert not refine.poll(ctx)
+    uv.uv_mapping_mode = "SCAFFOLD"
+    _controls()
+    assert refine.poll(ctx)
+    ctx.space_data.mode = "VIEW"
+    assert not refine.poll(ctx)
+    bpy.context.tool_settings.mesh_select_mode = (False, False, True)
+    bpy.context.scene.hotspotuv_hotspot.enabled = True
+    for mode in ("LEGACY", "SCAFFOLD"):
+        uv.uv_mapping_mode = mode
+        _controls()
+    bpy.context.scene.hotspotuv_hotspot.enabled = False
+    bpy.context.tool_settings.mesh_select_mode = (False, True, False)
+    assert bpy.ops.object.mode_set(mode="OBJECT") == {"FINISHED"}
+    assert uv.uv_height_mode == "NEAREST"
+    _overlay(mesh)
+
+    from cftuv import envelope_wall_cut as bridge
+
+    # A late failure must also undo creation of the new map, with the
+    # original render map, selection and seam flags intact.
+    before = _maps(mesh)
+    selection = [(edge.use_seam, edge.select) for edge in mesh.edges]
+    with patch.object(bridge, "rows_status", side_effect=ValueError("TEST_LAYOUT_FAILED")):
+        try:
+            bpy.ops.hotspotuv.unwrap_scaffold()
+        except RuntimeError as exc:
+            assert "TEST_LAYOUT_FAILED" in str(exc), exc
+        else:
+            raise AssertionError("The injected post-layout error was lost")
+    assert bpy.context.mode == "OBJECT" and mesh.uv_layers.active_index == 1
+    assert _maps(mesh) == before
+    assert [(edge.use_seam, edge.select) for edge in mesh.edges] == selection
+
+    with patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
+        for enabled in (False, True):
+            uv.uv_structural_rows = enabled
+            before = _maps(mesh)
+            assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+            assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
+            assert solve.call_args.kwargs["enabled"] is enabled
+            uv.uv_mapping_mode = "LEGACY"
+            assert _maps(mesh)[:-1] == before and mesh.uv_layers.active_index == len(before)
+            uv.uv_mapping_mode = "SCAFFOLD"
+        assert solve.call_count == 2
+    _buttons(mesh)
+    _automatic_bevels()
+
+
+def _buttons(mesh):
+    from cftuv import envelope_wall_cut as bridge, bevel_native, bevel_faces as bf
+
+    uv = bpy.context.scene.hotspotuv_decal_mesh
+    settings = bpy.context.scene.hotspotuv_settings
+    uv.uv_mapping_mode = "SCAFFOLD"
+    uv.uv_height_mode = "OFF"
+    uv.uv_structural_rows = uv.uv_constrained_fill = uv.uv_strip_rows = False
+    uv.uv_respect_bevels = uv.uv_join_bevels = False
+
+    def state():
+        return (uv.uv_mapping_mode, uv.uv_height_mode, uv.uv_structural_rows, uv.uv_constrained_fill,
+                uv.uv_strip_rows, uv.uv_respect_bevels, uv.uv_join_bevels, settings.straighten_strips,
+                settings.target_texel_density, settings.texture_size, settings.uv_scale, settings.uv_range_limit,
+                [(edge.use_seam, edge.select) for edge in mesh.edges])
+
+    api = bridge._scaffold(bands=True)
+    with patch.object(bridge, "_scaffold", return_value=api), \
+            patch.object(api, "features", wraps=api.features) as features, \
+            patch.object(api, "layout", wraps=api.layout) as layout, \
+            patch.object(api, "stage", wraps=api.stage) as stage, \
+            patch.object(bridge, "solve_rows", wraps=bridge.solve_rows) as solve:
+        for expected, button in zip((False, True), _controls(), strict=True):
+            settings.straighten_strips = not expected
+            before, scene = _maps(mesh), state()
+            with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")):
+                assert bpy.ops.hotspotuv.unwrap_scaffold(**button) == {"FINISHED"}
+            assert state() == scene and _maps(mesh)[:-1] == before
+            assert features.call_args.kwargs["straighten_strips"] is expected
+            assert layout.call_args.kwargs["mode"] == "NEAREST"
+            assert solve.call_args.kwargs["enabled"] is True
+            assert stage.call_args.kwargs["constrained"] is True
+            assert stage.call_args.kwargs["strip_rows"] is expected
+            assert "reset_free" not in stage.call_args.kwargs
+
+        # A scripted call with no property must not reuse the last button.
+        with patch.object(bevel_native, "whole_mesh_roles") as read:
+            assert bpy.ops.hotspotuv.unwrap_scaffold() == {"FINISHED"}
+            read.assert_not_called()
+        assert layout.call_args.kwargs["mode"] == "OFF"
+        assert not solve.call_args.kwargs["enabled"] and not features.call_args.kwargs["straighten_strips"]
+        assert "constrained" not in stage.call_args.kwargs
+
+    # Do not read rejected native evidence a second time as a G4 request.
+    previous = _maps(mesh)[-3][2]
+    strength = mesh.attributes.new(bf.FACE_STRENGTH_ATTRIBUTE, "INT", "FACE")
+    values = (0,) + (bf.FACE_STRENGTH_STRONG,) * (len(mesh.polygons) - 1)
+    strength.data.foreach_set("value", values)
+    with patch.object(api, "read", wraps=api.read) as read, patch.object(bridge, "_scaffold", return_value=api):
+        assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+        assert read.call_args.kwargs["include_face_strength"] is False
+    assert _maps(mesh)[-1][2] == previous
+    assert tuple(row.value for row in mesh.attributes[bf.FACE_STRENGTH_ATTRIBUTE].data) == values
+
+
+def _automatic_bevels():
+    from cftuv import bevel_faces as bf, bevel_native as native, scaffold_bevel as bevel
+
+    assert bpy.ops.mesh.primitive_grid_add(x_subdivisions=3, y_subdivisions=3) == {"FINISHED"}
+    obj = bpy.context.active_object
+    mesh = obj.data
+    cuts = frozenset(mesh.loops[i].edge_index for i in mesh.polygons[0].loop_indices)
+    network = bf.BevelTopology((frozenset({0}), frozenset({1})), (frozenset({2}),),
+                               ((0, 0, (1,)), (1, 0, (2,))), (), ())
+    split = bf.BevelSplitV1(frozenset({0, 1}), frozenset({2}), frozenset(),
+                            bf.BEVEL_SPLIT_GEOMETRIC, topology=network)
+    roles = native.WholeMeshRoles(split, cuts, frozenset(), frozenset(), bf.BEVEL_SELECT_GEOMETRIC, {})
+    partial = replace(roles, split=replace(split, topology=replace(network, contacts=network.contacts[:1])))
+
+    def candidate(proposal, warnings=None):
+        with patch.object(native, "whole_mesh_roles", return_value=proposal):
+            return bevel.query(obj, True, warnings if warnings is not None else [])
+
+    assert candidate(roles) == (roles, True)
+    assert candidate(replace(roles, ambiguous=frozenset({3}))) == (None, False)
+    assert candidate(replace(roles, split=replace(split, unresolved=frozenset({3})))) == (None, False)
+    assert candidate(partial) == (None, False)
+    assert candidate(replace(partial, overrides={0: 1})) == (None, False)
+    assert candidate(replace(partial, overrides={1: -1})) == (None, False)
+    trusted = replace(partial, source=bf.BEVEL_SELECT_FACE_STRENGTH)
+    assert candidate(trusted) == (trusted, False)
+    marked = replace(partial, overrides={1: 1})
+    assert candidate(marked) == (marked, False)
+
+    # A disconnected first strip can be dropped without losing contacts on
+    # the second. Neither a missing cut nor an interrupted strip is safe.
+    def face_edges(f):
+        return frozenset(mesh.loops[k].edge_index for k in mesh.polygons[f].loop_indices)
+
+    last = len(mesh.polygons) - 1
+    orphan = face_edges(last)
+    shared = tuple(face_edges(0) & face_edges(1))
+    assert len(shared) == 1 and not orphan.intersection(cuts)
+    rails = (("OPEN", tuple(orphan), (), (), ()), ("OPEN", tuple(cuts), (), (), ()))
+    topo = replace(network, chains=(frozenset({last}), frozenset({0})), junctions=(frozenset({1}),),
+                   contacts=((1, 0, shared),), rails=rails)
+    part = replace(split, topology=topo, strip=frozenset({0, last}), node=frozenset({1}))
+    mixed = replace(roles, split=part, boundary=(cuts | orphan).difference(shared), cuts=frozenset(shared))
+    subset, inferred = candidate(mixed)
+    assert inferred and subset.split.strip == {0} and subset.split.topology.chains == (frozenset({0}),)
+    assert subset.split.topology.rails == rails[1:] and subset.split.topology.contacts == ((0, 0, shared),)
+    assert subset.cuts == mixed.cuts and subset.boundary == cuts.difference(shared)
+    warnings = []
+    subset, inferred = candidate(replace(mixed, overrides={0: 1}), warnings)
+    assert not inferred and warnings and subset.split.strip == {0}
+    both = replace(mixed, overrides={last: 1})
+    assert candidate(both) == (both, False)
+    assert candidate(replace(mixed, cuts=frozenset())) == (None, False)
+    for change in (dict(interrupted=(0,)), dict(opened=(0,)), dict(bisected=((0, 1, 2),))):
+        assert candidate(replace(mixed, split=replace(part, topology=replace(topo, **change)))) == (None, False)
+
+    def unwrap(proposal):
+        before = _maps(mesh)
+        seams = [e.use_seam for e in mesh.edges]
+        with patch.object(native, "whole_mesh_roles", return_value=proposal) as query:
+            assert bpy.ops.hotspotuv.unwrap_scaffold(straighten_strips=False) == {"FINISHED"}
+            query.assert_called_once_with(obj)
+        assert [e.use_seam for e in mesh.edges] == seams
+        assert _maps(mesh)[:-1] == before
+        return _maps(mesh)[-1][2]
+
+    with patch.object(bevel, "prepare") as prepare:
+        plain = unwrap(partial)
+        prepare.assert_not_called()
+    with patch.object(bevel, "bind", side_effect=ValueError("BEVEL_BIND_PATCH_SPLIT")) as bind:
+        assert unwrap(roles) == plain
+        bind.assert_called_once()
+        before = _maps(mesh)
+        try:
+            unwrap(trusted)
+        except RuntimeError as exc:
+            assert "BEVEL_BIND_PATCH_SPLIT" in str(exc)
+        else:
+            raise AssertionError("Explicit bevel evidence must keep its binding error")
+        assert _maps(mesh) == before
+    binding = SimpleNamespace(contacts=network.contacts, strips=network.chains, junctions=network.junctions)
+    from cftuv import envelope_wall_cut as bridge
+    api = bridge._scaffold(bevels=True, join_bevels=True)
+    with (patch.object(bevel, "bind", return_value=binding),
+          patch.object(bridge, "_scaffold", return_value=api),
+          patch.object(api, "plan_quilts", wraps=api.plan_quilts) as plans,
+          patch.object(api, "join", side_effect=ValueError("BEVEL_JOIN_PARTIAL_SIDE")) as join):
+        assert unwrap(roles) == plain
+        join.assert_called_once()
+        plans.assert_called_once()
+
+
+def _undo_overlay():
+    from cftuv import scaffold_overlay as overlay
+
+    ctx = bpy.context
+    if ctx.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.mesh.primitive_cube_add()
+    for edge in ctx.active_object.data.edges:
+        edge.use_seam = True
+    ctx.scene.hotspotuv_decal_mesh.uv_mapping_mode = "SCAFFOLD"
+    ctx.view_layer.update()
+    bpy.ops.ed.undo_push(message="Visible")
+    assert bpy.ops.hotspotuv.structure_overlay() == {"FINISHED"}
+    for step in (1, 2):
+        ctx.scene["test_overlay_step"] = step
+        ctx.view_layer.update()
+        assert overlay._active and ctx.view_layer.objects.active.hide_get()
+        bpy.ops.ed.undo_push(message=str(step))
+    for command, step in ((bpy.ops.ed.undo, 1), (bpy.ops.ed.undo, None), (bpy.ops.ed.redo, 1)):
+        assert command() == {"FINISHED"}
+        ctx.view_layer.update()
+        assert ctx.scene.get("test_overlay_step") == step
+        assert overlay._active is None and overlay._MASK not in ctx.view_layer
+        assert ctx.active_object.select_get() and not ctx.active_object.hide_get()
+
+
+if __name__ == "__main__":
+    assert bpy.app.background and "--factory-startup" in sys.argv and not bpy.data.filepath
+    cftuv.register()
+    try:
+        _run()
+        _undo_overlay()
+    finally:
+        cftuv.unregister()
+    print("SCAFFOLD_PANEL_BLENDER_OK")

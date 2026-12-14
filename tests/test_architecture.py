@@ -978,9 +978,7 @@ def test_no_orphan_modules_in_host_package():
     """Модуль без единой входящей ссылки — мёртвый код, удаляйте его.
 
     Этот тест пойман на реальном случае: `cftuv/band_operator.py` (447 строк)
-    жил в дереве, хотя `docs/cftuv_cleanup_decisions.md` объявлял его удалённым,
-    а `docs/cftuv_cleanup_inventory.md` — что его возвращение считается
-    регрессией. Проза не смогла это удержать, проверка может.
+    пережил объявленное удаление. История сохранилась в Git на 35146aec.
     """
 
     modules = {
@@ -1217,31 +1215,6 @@ MODULE_LINE_ALLOWANCE = {
     # `direction_payload`, 399 строк) ушёл в `envelope_angular_relations.py` (шов `angular`), в большом файле остался псевдоним прежнего имени и вызов. Число опущено до
     # фактического: храповик затягивается там, где освободилось место. Блокер HOST_REQUEST_EXPORT_COMPLEXITY по-прежнему открыт.
     "cftuv/envelope_request_export.py": 2410,
-    # 2913 -> 3055. +142 за движок QUEUE в панели: EnumProperty движка,
-    # строка тайминга, чекбокс слоёв очереди, update-callback ползунка alpha
-    # (лёгкий путь без единой компиляции) и запоминание тёплой сессии. Панель
-    # Envelope Debug при этом вынесена из `draw` отдельной функцией, и предел
-    # самой длинной функции файла упал с 228 до 208 строк.
-    # 3055 -> 3044. −11: файл стоял РОВНО на своём потолке, и чекбокс видимости
-    # нового слоя отказа было некуда положить. Оплачено переносом двух функций
-    # туда, где живут их данные: сборка строки сводки — в
-    # `envelope_debug_profile.stage_summary_text`, запоминание тёплой сессии
-    # очереди — в `envelope_debug_session.remember_queue_session`. Оператор
-    # остался вызывающим, а не владельцем этих правил.
-    # 3044 -> 2018. −1026: Фаза 4 удалила legacy decal-путь целиком — оператор
-    # `HOTSPOTUV_OT_GenerateDecals` («Decal Seams»), пятнадцать decal-свойств
-    # сцены и их блок панели. Число опущено до фактического: строгий лимит
-    # нового кода файл превышает на 18 строк, и запись уйдёт вместе с ними.
-    # 2018 -> 2016. Ручка числа воркеров пула доменов оплачена удалением
-    # мёртвого `_envelope_debug_outcome_value` и неиспользуемого импорта;
-    # импорт политики запроса сведён в одну строку — 2014.
-    # 2014 -> 2031. +17 за ручку «Max stretch» (допуск растяжения развёртки запроса, STRETCH-BUDGET-POLICY): целочисленное
-    # свойство с границами панели (+11), импорт политики запроса списком (+6), допуск в вызове построения (+3), помощник
-    # `_live_session` и фабрика `_request_policy_update` на обе ручки запроса (две копии поиска сессии по девять строк
-    # заменены одним помощником — −3 нетто). Ради потолка ничего не склеено. Число поднято осознанно, до фактического.
-    # 2031 -> 2015. −16: калбэк ползунка alpha стал заказом фонового превью (`envelope_alpha_preview_gp`), а прежний
-    # синхронный счёт и перерисовка ушли вместе с `update_queue_alpha`. Число опущено до фактического.
-    "cftuv/operators.py": 2015,
     # 2000 -> 2029. +29 сверх общего потолка куплены осознанно (CANCELLED_REPLIES_READ_BY_THE_NEXT_RUN_V1): долг воркера (`owed`), побудка (`_Wake`), сторож отмены
     # прогона и чтение долга следующим читателем (прогон и шаг простоя) живут рядом с протоколом труб, который они продолжают; вынос в соседний модуль потребовал бы
     # импорта частных имён протокола. Число - фактическое.
@@ -1410,7 +1383,6 @@ FUNCTION_LINE_ALLOWANCE = {
     "cftuv/solve_planning.py": 128,
     "kernel/src/cftuv_envelope/interactions/resolved_coverage.py": 122,
     "cftuv/band_spine.py": 122,
-    "cftuv/frontier_place.py": 121,
 }
 
 
@@ -1553,10 +1525,8 @@ def test_large_binary_count_does_not_grow():
     )
 
 
-# Столько документов в дереве после уборки `docs/agent_execution/envelope_v1/`
-# и восьми документов legacy decal-конвейеров (Фаза 4).
-# Число не круглое намеренно: круглое приглашает «ну ещё один до сотни».
-KNOWN_MARKDOWN_COUNT = 62
+# После CLEAN-2 в рабочем дереве осталось 40 документов.
+KNOWN_MARKDOWN_COUNT = 40
 
 
 def _markdown_in_worktree() -> tuple[str, ...]:
@@ -3141,6 +3111,8 @@ def test_every_third_party_import_is_declared_for_ci():
     declared = _declared_requirements()
     known = declared | _BLENDER_PROVIDED | _NATIVE_EXTENSION | {name for name, parent in _BROUGHT_BY.items() if parent in declared}
     found = _third_party_imports([HOST_PACKAGE, TESTS, TOOLS, KERNEL_SOURCE, REPO_ROOT / "kernel" / "tests", REPO_ROOT / "kernel" / "tools"])
+    # The sibling checkout is optional. Only one guarded loader may reference it.
+    assert found.pop("scaffold_core", set()) == {"cftuv/envelope_wall_cut.py"}
     missing = {name: sorted(files)[:3] for name, files in found.items() if name not in known}
 
     assert not missing, (
@@ -3148,6 +3120,18 @@ def test_every_third_party_import_is_declared_for_ci():
         f"(workflow его не поставит, и сбор тестов упадёт ModuleNotFoundError): {missing}"
     )
     assert {"numpy", "sympy", "pytest"} <= declared, "tests/requirements.txt потерял зависимость, которую импортирует хост"
+
+
+def test_scaffold_is_optional_and_confined_to_the_wall_cut_loader():
+    tree = _parse(HOST_PACKAGE / "envelope_wall_cut.py")
+    loader, = (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_scaffold")
+    guarded, = (node for node in loader.body if isinstance(node, ast.Try))
+    assert any(isinstance(h.type, ast.Name) and h.type.id == "ImportError" for h in guarded.handlers)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split(".")[0] != "scaffold_core" for alias in node.names)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "scaffold_core":
+            assert node in guarded.body
 
 
 def test_the_pure_kernel_asks_for_nothing_but_sympy():

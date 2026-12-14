@@ -1082,7 +1082,10 @@ def _is_cftuv_decal(item) -> bool:
 def selection_key(selected, face_build):
     """Identify the Blender selection before it is lowered to front sources."""
     faces = face_build is not None
-    indices = face_build.plan.selected if faces else selected
+    return element_selection_key(face_build.plan.selected if faces else selected, faces=faces)
+
+
+def element_selection_key(indices, *, faces):
     rows = np.asarray(sorted(indices), dtype="<i4")
     return ("faces:" if faces else "edges:") + hashlib.blake2s(rows, digest_size=16).hexdigest()
 
@@ -1136,6 +1139,17 @@ def _find_decal(source_obj, name, selection=None, *, siblings=None):
 def _build_destination(source, name, selection):
     siblings = [o for o in bpy.data.objects if _belongs_to(o, source)]
     decal, warnings = _find_decal(source, name, selection, siblings=siblings)
+    if decal is not None and selection is not None:
+        from .envelope_decal_reopen import check_rebuild
+        from .envelope_wall_records import FOLLOW
+
+        if FOLLOW in decal.keys():
+            raise ProductionWriteError("WALL_CUT_LINKED_DECAL", "Use Move Wall UV Cut for the linked decal.")
+
+        try:
+            check_rebuild(source, decal, selection)
+        except ValueError as exc:
+            raise ProductionWriteError("REBUILD_BINDING_CHANGED", str(exc)) from exc
     return decal, warnings, 1 + max(map(_order, siblings), default=0)
 
 
@@ -1569,8 +1583,11 @@ def rewrite_decal_mesh(
             warnings=warnings,
             digest=False,  # MESH_DIGEST_OFF_CONFIRM_V1
         )
-        existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
-        existing[DECAL_SOURCE_PROPERTY] = source_obj.name
+        # Keep the Build labels on a reopened object. Blender may undo the mesh
+        # without rolling back a later, asynchronous edit of its Object properties.
+        if getattr(record, "reopened", None) is None:
+            existing[DECAL_REVISION_PROPERTY] = arrays.source_revision
+            existing[DECAL_SOURCE_PROPERTY] = source_obj.name
         _record_width(mesh, width)
         if material is not None:
             mesh.materials.append(material)
@@ -1584,7 +1601,8 @@ def rewrite_decal_mesh(
             restore_geometry(mesh, rollback)
             if hotspot is not None:
                 mesh[HOTSPOT_MESH_PROPERTY] = hotspot
-            existing[DECAL_REVISION_PROPERTY] = rollback.source_revision
+            if getattr(record, "reopened", None) is None:
+                existing[DECAL_REVISION_PROPERTY] = rollback.source_revision
             mesh[DECAL_WIDTH_PROPERTY] = float(rollback.alpha)
         except Exception as failure:
             raise ProductionWriteError("DECAL_MESH_ROLLBACK_FAILED", f"write {exc!r}, rollback {failure!r}") from failure

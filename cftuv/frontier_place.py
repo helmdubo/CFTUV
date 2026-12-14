@@ -70,14 +70,6 @@ class _ResolvedFrameSegment:
     target_span: float
 
 
-def _band_cross_role(spine_axis: FrameRole) -> FrameRole:
-    if spine_axis == FrameRole.H_FRAME:
-        return FrameRole.V_FRAME
-    if spine_axis == FrameRole.V_FRAME:
-        return FrameRole.H_FRAME
-    return FrameRole.FREE
-
-
 def _resolve_band_uv_axes(
     node: PatchNode,
     graph: Optional[PatchGraph],
@@ -587,73 +579,6 @@ def _placement_normalized_stations(placement: ScaffoldChainPlacement) -> list[fl
     return stations
 
 
-def _sample_cubic_bezier_point(p0: Vector, p1: Vector, p2: Vector, p3: Vector, t: float) -> Vector:
-    omt = 1.0 - t
-    return (
-        p0 * (omt * omt * omt)
-        + p1 * (3.0 * omt * omt * t)
-        + p2 * (3.0 * omt * t * t)
-        + p3 * (t * t * t)
-    )
-
-
-def _sample_cubic_bezier_polyline(
-    p0: Vector,
-    p1: Vector,
-    p2: Vector,
-    p3: Vector,
-    sample_count: int,
-) -> list[Vector]:
-    sample_count = max(sample_count, 2)
-    return [
-        _sample_cubic_bezier_point(p0, p1, p2, p3, float(index) / float(sample_count - 1))
-        for index in range(sample_count)
-    ]
-
-
-def _resample_polyline_by_edge_lengths(polyline_points: list[Vector], edge_lengths: list[float]) -> Optional[list[Vector]]:
-    if not polyline_points:
-        return None
-    if not edge_lengths:
-        return [polyline_points[0].copy()]
-
-    distances = [0.0]
-    for index in range(1, len(polyline_points)):
-        distances.append(distances[-1] + (polyline_points[index] - polyline_points[index - 1]).length)
-    total_polyline_length = distances[-1]
-    if total_polyline_length <= 1e-8:
-        return None
-
-    target_distances = [0.0]
-    total_target_length = 0.0
-    for edge_length in edge_lengths:
-        total_target_length += max(edge_length, 0.0)
-        target_distances.append(total_target_length)
-    if total_polyline_length + 1e-5 < total_target_length:
-        return None
-
-    resampled = []
-    source_index = 1
-    for target_distance in target_distances:
-        while source_index < len(distances) and distances[source_index] < target_distance:
-            source_index += 1
-        if source_index >= len(distances):
-            resampled.append(polyline_points[-1].copy())
-            continue
-        prev_distance = distances[source_index - 1]
-        next_distance = distances[source_index]
-        if next_distance - prev_distance <= 1e-8:
-            resampled.append(polyline_points[source_index].copy())
-            continue
-        factor = (target_distance - prev_distance) / (next_distance - prev_distance)
-        resampled.append(polyline_points[source_index - 1].lerp(polyline_points[source_index], factor))
-
-    if resampled:
-        resampled[0] = polyline_points[0].copy()
-        resampled[-1] = polyline_points[-1].copy()
-    return resampled
-
-
 def _build_guided_free_chain_from_one_end(
     node: PatchNode,
     ordered_source_points: list[SourcePoint],
@@ -874,18 +799,6 @@ def _frame_uv_from_axis_cross(role: FrameRole, axis_value: float, cross_value: f
     return Vector((cross_value, axis_value))
 
 
-def _placement_axis_span(placement: ScaffoldChainPlacement) -> float:
-    if len(placement.points) < 2:
-        return 0.0
-    start_uv = placement.points[0][1]
-    end_uv = placement.points[-1][1]
-    if placement.frame_role == FrameRole.H_FRAME:
-        return abs(end_uv.x - start_uv.x)
-    if placement.frame_role == FrameRole.V_FRAME:
-        return abs(end_uv.y - start_uv.y)
-    return (end_uv - start_uv).length
-
-
 def _frame_anchor_source_score(
     anchor: ChainAnchor,
     graph: PatchGraph,
@@ -968,7 +881,6 @@ def _resolve_frame_segment(
 
     if start_uv is not None and end_uv is not None:
         fixed_anchor = start_anchor
-        adjustable_anchor = end_anchor
         fixed_uv = start_uv.copy()
         adjustable_uv = end_uv.copy()
         if start_anchor is not None and end_anchor is not None and graph is not None and placed_chains_map is not None:
@@ -976,7 +888,6 @@ def _resolve_frame_segment(
             end_score = _frame_anchor_source_score(end_anchor, graph, placed_chains_map)
             if end_score > start_score:
                 fixed_anchor = end_anchor
-                adjustable_anchor = start_anchor
                 fixed_uv = end_uv.copy()
                 adjustable_uv = start_uv.copy()
 

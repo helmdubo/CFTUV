@@ -186,7 +186,7 @@ This is reachability rescue, NOT a new solve mode.
   `viable > role > ingress > patch_fit > anchor > closure_risk > local_score > tie_length`
 - `local_score` remains as subordinate refinement and `FRONTIER_MINIMUM_SCORE` threshold gate
 - Rescue paths remain separate from main rank during this phase
-- Row / Column drift diagnostics stay outside the main frontier rank; the dedicated next-step plan is `docs/cftuv_alignment_drift_roadmap.md`
+- Row / Column drift diagnostics stay outside the main frontier rank
 - Secondary closure seam with only cross-patch anchor must be rank-demoted during early patch ingress,
   otherwise it can outrun same-patch H/V carriers and collapse tube/ring cuts
 
@@ -411,7 +411,6 @@ Decision: OK / Investigate
 ## Section 4. Lattice Research Notes
 
 This section is reference-only for future research. Not active in runtime.
-Canonical implementation boundary for this topic now lives in `docs/cftuv_alignment_drift_roadmap.md`.
 
 ### Terminology
 

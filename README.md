@@ -38,7 +38,8 @@ form — it is the reason `AGENTS.md` can stay short.
 | File | When to read |
 |------|-------------|
 | `AGENTS.md` | Always. The only mandatory read, ~145 lines |
-| `ROADMAP.md` | Phase plan for collapsing to a single decal engine (legacy removed in Phase 4) |
+| [EngineSession](engine_session.json) | Current Rust migration plan and acceptance criteria |
+| [ROADMAP.md](ROADMAP.md) | Historical field benchmark and archive references |
 | `ACCEPTANCE.md` | What the owner checks in Blender |
 | `DECISIONS.md` | Why things are the way they are, one line per decision |
 

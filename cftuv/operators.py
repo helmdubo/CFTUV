@@ -460,12 +460,12 @@ def _build_debug_settings(settings: HOTSPOTUV_Settings) -> dict:
     }
 
 
-def _refresh_debug_layers(context, patch_graph, source_obj, scaffold_map=None):
-    """Refresh all visible debug layers from the same current PatchGraph."""
+def _refresh_debug_layers(context, analysis_bundle, source_obj, scaffold_map=None):
+    """Use topology and surface triangles from the same analysis revision."""
     dbg_settings = _build_debug_settings(context.scene.hotspotuv_settings)
-    create_visualization(patch_graph, source_obj, dbg_settings)
+    create_visualization(analysis_bundle, source_obj, dbg_settings)
     if scaffold_map is not None:
-        create_frontier_visualization(patch_graph, scaffold_map, source_obj, dbg_settings)
+        create_frontier_visualization(analysis_bundle, scaffold_map, source_obj, dbg_settings)
 
 
 def _find_screen_override():
@@ -815,7 +815,7 @@ def _restore_mode_and_selection(obj, original_mode, selected_face_indices):
 
 
 def _build_solve_state(context, make_seams_by_sharp=False):
-    """Полный solve state: PatchGraph + SolverGraph + SolvePlan + UVSettings."""
+    """Return the analysis bundle with the solver graph, plan and UV settings."""
     obj, bm, analysis_bundle, original_mode, sel = _prepare_patch_graph(
         context,
         require_selection=True,
@@ -829,7 +829,7 @@ def _build_solve_state(context, make_seams_by_sharp=False):
         straighten_enabled=settings.straighten_strips,
     )
     solve_plan = plan_solve_phase1(patch_graph, solver_graph)
-    return obj, bm, patch_graph, solver_graph, solve_plan, settings, original_mode, sel
+    return obj, bm, analysis_bundle, solver_graph, solve_plan, settings, original_mode, sel
 
 
 # ============================================================
@@ -841,7 +841,7 @@ def _enter_debug_mode(context, obj):
     s = context.scene.hotspotuv_settings
 
     try:
-        obj, bm, patch_graph, _om, _sel = _prepare_patch_graph(
+        obj, _bm, analysis_bundle, _om, _sel = _prepare_patch_graph(
             context, require_selection=not (obj.mode == 'OBJECT')
         )
     except ValueError:
@@ -852,7 +852,7 @@ def _enter_debug_mode(context, obj):
     bpy.ops.object.mode_set(mode='OBJECT')
 
     dbg_settings = _build_debug_settings(s)
-    gp_obj = create_visualization(patch_graph, obj, dbg_settings)
+    gp_obj = create_visualization(analysis_bundle, obj, dbg_settings)
 
     obj.hide_viewport = True
     bpy.ops.object.select_all(action='DESELECT')
@@ -862,6 +862,7 @@ def _enter_debug_mode(context, obj):
     s.dbg_active = True
     s.dbg_source_object = obj.name
 
+    patch_graph = analysis_bundle.patch_graph
     report = format_patch_graph_report(patch_graph, mesh_name=obj.name)
     _print_console_report(
         'CFTUV PatchGraph Analyze',
@@ -886,7 +887,7 @@ def _enter_debug_mode(context, obj):
             scaffold_report.summary,
             show_lines=bool(s.dbg_verbose_console),
         )
-        create_frontier_visualization(patch_graph, scaffold_map, obj, dbg_settings)
+        create_frontier_visualization(analysis_bundle, scaffold_map, obj, dbg_settings)
     except Exception as exc:
         print(f"[CFTUV][Analyze] Scaffold failed: {exc}")
 
@@ -1073,8 +1074,8 @@ class HOTSPOTUV_OT_FlowDebug(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj, _bm, pg, sg, sp, _s, om, sel = _build_solve_state(context)
-            report = format_solve_plan_report(pg, sg, sp, mesh_name=obj.name)
+            obj, _bm, bundle, sg, sp, _s, om, sel = _build_solve_state(context)
+            report = format_solve_plan_report(bundle.patch_graph, sg, sp, mesh_name=obj.name)
             _print_console_report('CFTUV Flow Debug', report.lines, report.summary)
             self.report({"INFO"}, report.summary)
             return {"FINISHED"}
@@ -1102,16 +1103,16 @@ class HOTSPOTUV_OT_ScaffoldDebug(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj, _bm, pg, _sg, sp, settings, om, sel = _build_solve_state(context)
-            scaffold_map = _build_scaffold_map_with_straighten(pg, sp, settings)
-            report = format_root_scaffold_report(pg, scaffold_map, mesh_name=obj.name)
+            obj, _bm, bundle, _sg, sp, settings, om, sel = _build_solve_state(context)
+            scaffold_map = _build_scaffold_map_with_straighten(bundle.patch_graph, sp, settings)
+            report = format_root_scaffold_report(bundle.patch_graph, scaffold_map, mesh_name=obj.name)
             _print_console_report('CFTUV Scaffold Debug', report.lines, report.summary)
 
             # Frontier path visualization поверх существующего GP
             s = context.scene.hotspotuv_settings
             source_name = s.dbg_source_object
             if source_name and source_name in bpy.data.objects:
-                _refresh_debug_layers(context, pg, bpy.data.objects[source_name], scaffold_map)
+                _refresh_debug_layers(context, bundle, bpy.data.objects[source_name], scaffold_map)
 
             self.report({"INFO"}, report.summary)
             return {"FINISHED"}
@@ -1139,15 +1140,15 @@ class HOTSPOTUV_OT_SaveRegressionSnapshot(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj, bm, pg, _sg, sp, settings, om, sel = _build_solve_state(context)
-            scaffold_map = _build_scaffold_map_with_straighten(pg, sp, settings)
+            obj, bm, bundle, _sg, sp, settings, om, sel = _build_solve_state(context)
+            scaffold_map = _build_scaffold_map_with_straighten(bundle.patch_graph, sp, settings)
             patch_graph_report = format_patch_graph_snapshot_report(
-                pg,
+                bundle.patch_graph,
                 mesh_name=obj.name,
             )
             report = format_regression_snapshot_report(
                 bm,
-                pg,
+                bundle.patch_graph,
                 sp,
                 scaffold_map,
                 mesh_name=obj.name,
@@ -1217,7 +1218,6 @@ class HOTSPOTUV_OT_FrontierReplay(bpy.types.Operator):
 
         # В debug mode mesh скрыт, активен GP — нужно переключиться
         source_name = s.dbg_source_object if s.dbg_active else ""
-        need_restore_debug = False
 
         try:
             if source_name and source_name in bpy.data.objects:
@@ -1230,17 +1230,16 @@ class HOTSPOTUV_OT_FrontierReplay(bpy.types.Operator):
                 bpy.ops.object.select_all(action='DESELECT')
                 source_obj.select_set(True)
                 context.view_layer.objects.active = source_obj
-                need_restore_debug = True
 
-            obj, _bm, pg, _sg, sp, settings, om, sel = _build_solve_state(context)
-            scaffold_map = _build_scaffold_map_with_straighten(pg, sp, settings)
+            obj, _bm, bundle, _sg, sp, settings, om, sel = _build_solve_state(context)
+            scaffold_map = _build_scaffold_map_with_straighten(bundle.patch_graph, sp, settings)
             _restore_mode_and_selection(obj, om, sel)
 
             # Frontier visualization
             target_name = source_name or obj.name
             if target_name in bpy.data.objects:
                 target_obj = bpy.data.objects[target_name]
-                _refresh_debug_layers(context, pg, target_obj, scaffold_map)
+                _refresh_debug_layers(context, bundle, target_obj, scaffold_map)
 
                 # Прячем mesh
                 target_obj.hide_viewport = True
@@ -1295,7 +1294,7 @@ class HOTSPOTUV_OT_SolvePhase1Preview(bpy.types.Operator):
     def execute(self, context):
         try:
             scene_settings = context.scene.hotspotuv_settings
-            obj, bm, pg, _sg, sp, settings, om, sel = _build_solve_state(
+            obj, bm, bundle, _sg, sp, settings, om, sel = _build_solve_state(
                 context,
                 make_seams_by_sharp=bool(scene_settings.phase1_make_seams_by_sharp),
             )
@@ -1303,7 +1302,7 @@ class HOTSPOTUV_OT_SolvePhase1Preview(bpy.types.Operator):
                 context,
                 obj,
                 bm,
-                pg,
+                bundle.patch_graph,
                 settings,
                 sp,
                 keep_pins=not _clear_pins_after_phase1_enabled(context),
@@ -1311,8 +1310,8 @@ class HOTSPOTUV_OT_SolvePhase1Preview(bpy.types.Operator):
             s = context.scene.hotspotuv_settings
             source_name = s.dbg_source_object
             if source_name and source_name in bpy.data.objects:
-                scaffold_map = _build_scaffold_map_with_straighten(pg, sp, settings)
-                _refresh_debug_layers(context, pg, bpy.data.objects[source_name], scaffold_map)
+                scaffold_map = _build_scaffold_map_with_straighten(bundle.patch_graph, sp, settings)
+                _refresh_debug_layers(context, bundle, bpy.data.objects[source_name], scaffold_map)
             summary = (
                 f"Phase1 quilts:{stats.get('quilts', 0)} "
                 f"roots:{stats.get('supported_roots', 0)} "
@@ -1683,67 +1682,6 @@ class HOTSPOTUV_OT_ClearEnvelopeDebug(bpy.types.Operator):
 
 
 # ============================================================
-# LEGACY OPERATORS — DISABLED
-# Будут пересобраны на ScaffoldMap в Phase 5.
-# ============================================================
-
-class HOTSPOTUV_OT_UnwrapFaces(bpy.types.Operator):
-    bl_idname = "hotspotuv.unwrap_faces"
-    bl_label = "UV Unwrap Faces"
-    bl_description = "[DISABLED] Pending rebuild on ScaffoldMap pipeline (Phase 5)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    def execute(self, context):
-        self.report(
-            {"WARNING"},
-            "UV Unwrap Faces is disabled — pending rebuild on chain-first pipeline"
-        )
-        return {"CANCELLED"}
-
-
-class HOTSPOTUV_OT_ManualDock(bpy.types.Operator):
-    bl_idname = "hotspotuv.manual_dock"
-    bl_label = "Manual Dock Islands"
-    bl_description = "[DISABLED] Pending rebuild on ScaffoldMap pipeline (Phase 5)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    def execute(self, context):
-        self.report(
-            {"WARNING"},
-            "Manual Dock is disabled — pending rebuild on chain-first pipeline"
-        )
-        return {"CANCELLED"}
-
-
-class HOTSPOTUV_OT_SelectSimilar(bpy.types.Operator):
-    bl_idname = "hotspotuv.select_similar"
-    bl_label = "Select Similar Islands"
-    bl_description = "[DISABLED] Pending rebuild on ScaffoldMap pipeline (Phase 5)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    def execute(self, context):
-        self.report(
-            {"WARNING"},
-            "Select Similar is disabled — pending rebuild"
-        )
-        return {"CANCELLED"}
-
-
-class HOTSPOTUV_OT_StackSimilar(bpy.types.Operator):
-    bl_idname = "hotspotuv.stack_similar"
-    bl_label = "Stack Similar Islands"
-    bl_description = "[DISABLED] Pending rebuild on ScaffoldMap pipeline (Phase 5)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    def execute(self, context):
-        self.report(
-            {"WARNING"},
-            "Stack Similar is disabled — pending rebuild"
-        )
-        return {"CANCELLED"}
-
-
-# ============================================================
 # PANEL
 # ============================================================
 
@@ -1773,16 +1711,37 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
         col.prop(s, "uv_scale")
         col.prop(s, "uv_range_limit")
 
-        # --- Preview ---
         layout.separator()
         col = layout.column(align=True)
-        col.label(text="Preview:")
-        row = col.row(align=True)
-        row.prop(s, "phase1_make_seams_by_sharp", text="")
-        row.prop(s, "straighten_strips", text="", icon="SNAP_EDGE")
-        row.operator(
-            "hotspotuv.solve_phase1_preview", text="Solve Phase 1 Preview", icon="UV"
-        )
+        uv = context.scene.hotspotuv_decal_mesh
+        col.label(text="UV Mapping")
+        col.row(align=True).prop(uv, "uv_mapping_mode", expand=True)
+        scaffold = uv.uv_mapping_mode == "SCAFFOLD"
+        if not scaffold:
+            row = col.row(align=True)
+            row.prop(s, "phase1_make_seams_by_sharp", text="")
+            row.prop(s, "straighten_strips", text="", icon="SNAP_EDGE")
+            row.operator(
+                "hotspotuv.solve_phase1_preview", text="Solve Phase 1 Preview", icon="UV"
+            )
+            if context.mode == "EDIT_MESH" and context.tool_settings.mesh_select_mode[1]:
+                height = col.split(factor=0.42, align=True)
+                height.label(text="Wall Cut Height")
+                height.prop(uv, "uv_height_mode", text="")
+        else:
+            col.operator("hotspotuv.unwrap_scaffold", text="Unwrap", icon="UV").straighten_strips = False
+            col.operator(
+                "hotspotuv.unwrap_scaffold", text="Unwrap + Straighten Strips", icon="SNAP_EDGE"
+            ).straighten_strips = True
+            if context.mode == "OBJECT":
+                col.operator("hotspotuv.inspect_uv_graph", icon="NODETREE")
+            from .scaffold_overlay import draw_panel
+            draw_panel(col, context)
+            if context.mode == "EDIT_MESH":
+                from .scaffold_uv_marks import draw_marks
+                draw_marks(col, context)
+            elif context.mode != "OBJECT":
+                col.label(text="Switch to Object Mode to unwrap", icon="INFO")
         col.operator(
             "hotspotuv.clean_non_manifold_edges",
             text="Clean Non-Manifold Edges",
@@ -1791,33 +1750,6 @@ class HOTSPOTUV_PT_Panel(bpy.types.Panel):
 
         # --- Envelope Debug ---
         draw_envelope_debug_box(layout, s)
-
-        # --- Face Tools (disabled) ---
-        layout.separator()
-        col = layout.column(align=True)
-        col.label(text="Face Tools:")
-        row = col.row(align=True)
-        row.enabled = False
-        row.operator("hotspotuv.unwrap_faces", text="UV Unwrap Faces", icon="UV")
-
-        # --- Edge Tools (disabled) ---
-        layout.separator()
-        col = layout.column(align=True)
-        col.label(text="Edge Tools:")
-        row = col.row(align=True)
-        row.enabled = False
-        row.operator("hotspotuv.manual_dock", text="Manual Dock Islands", icon="SNAP_ON")
-
-        # --- Utility Tools (disabled) ---
-        layout.separator()
-        col = layout.column(align=True)
-        col.label(text="Utility Tools:")
-        row = col.row(align=True)
-        row.enabled = False
-        row.operator("hotspotuv.select_similar", text="Select Similar", icon="RESTRICT_SELECT_OFF")
-        row = col.row(align=True)
-        row.enabled = False
-        row.operator("hotspotuv.stack_similar", text="Stack Similar", icon="ALIGN_CENTER")
 
         # --- Debug ---
         layout.separator()
@@ -1948,11 +1880,6 @@ classes = (
     HOTSPOTUV_OT_BuildExactReferenceEnvelopeDebug,
     HOTSPOTUV_OT_BuildEnvelopeDebug,
     HOTSPOTUV_OT_ClearEnvelopeDebug,
-    # Legacy stubs (disabled)
-    HOTSPOTUV_OT_UnwrapFaces,
-    HOTSPOTUV_OT_ManualDock,
-    HOTSPOTUV_OT_SelectSimilar,
-    HOTSPOTUV_OT_StackSimilar,
     # Panel
     HOTSPOTUV_PT_Panel,
 )

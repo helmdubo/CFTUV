@@ -70,13 +70,18 @@ def _controller_of(context):
     return None if manager is None else getattr(manager, "_cftuv_envelope_debug_session", None)
 
 
-def poll_problem(context) -> str:
-    """Почему инструмент недоступен активному объекту (пусто — доступен): у него нет своей свежей декали.
+def poll_problem(context, *, restore=False) -> str:
+    """Only invoking the tool may rebuild a saved session. UI polling stays read-only."""
+    problem = width_problem(context)
+    if not problem:
+        return ""
+    from .envelope_decal_reopen import can_reopen, reopen_problem
 
-    Ответ один на кнопку, поле, клавишу и калбэк ползунка: `envelope_width_live.width_problem`.
-    """
-
-    return width_problem(context)
+    if not can_reopen(context, _controller_of(context)):
+        return problem
+    if not restore:
+        return ""
+    return reopen_problem(context) or width_problem(context)
 
 
 def window_region(area):
@@ -124,10 +129,21 @@ def view_scale_of(context) -> ViewScaleV1 | None:
 def begin_adjust(context, mouse, view: ViewScaleV1) -> AdjustRuntimeV1 | str:
     """Запись перетаскивания либо строка причины отказа (инструмент недоступен)."""
 
-    problem = poll_problem(context)
+    problem = poll_problem(context, restore=True)
     if problem:
         return problem
     controller = _controller_of(context)
+    record = getattr(controller, "width_build", None)
+    if getattr(record, "reopened", None):
+        from .envelope_decal_reopen import check_resumed
+        from .envelope_production_mesh import decal_for_build
+        from .envelope_width_live import _active_source
+
+        source = _active_source(context)
+        try:
+            check_resumed(record, source, decal_for_build(source, record))
+        except Exception as exc:
+            return f"REOPEN_VALIDATION_FAILED {exc}"
     settings = context.scene.hotspotuv_settings
     mesh_settings = context.scene.hotspotuv_decal_mesh
     start = float(settings.envelope_debug_alpha)

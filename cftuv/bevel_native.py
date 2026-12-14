@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import blake2s
 
 import numpy as np
@@ -71,7 +71,7 @@ def roles_unchanged(obj, plan):
         return False
 
 
-def _read(obj, mode, width, revision=False, *, adjacent=None):
+def _columns(obj, selected_faces):
     import bmesh
 
     from .analysis_source_buffers import _read as column, read_source_buffers
@@ -87,7 +87,12 @@ def _read(obj, mode, width, revision=False, *, adjacent=None):
     source = read_source_buffers(obj)
     mesh = obj.data
     hidden = column(mesh.polygons, "hide", np.bool_)
-    selected = column(mesh.polygons, "select", np.bool_)
+    if selected_faces is None:
+        selected = column(mesh.polygons, "select", np.bool_)
+    else:
+        # Reopened decals and whole-mesh queries do not use Blender's current selection.
+        selected = np.zeros(len(hidden), dtype=np.bool_)
+        selected[list(selected_faces)] = True
     flags = selected.astype(np.uint8) | (hidden.astype(np.uint8) << 1)
     # Translation cancels on all measurements. Keep local float32 precision
     # on large architectural objects placed far from the world origin.
@@ -103,7 +108,18 @@ def _read(obj, mode, width, revision=False, *, adjacent=None):
         xyz.tobytes(), source.edge_vertices.tobytes(), source.loop_vertices.tobytes(),
         source.face_sizes.tobytes(), flags.tobytes(), strength, overrides,
     )
-    seams = source.edge_seams.tobytes()
+    return native, data, flags, source.edge_seams.tobytes(), source, _signature(mesh, linear, hidden, strength, overrides)
+
+
+def _with_selection(data, flags, faces):
+    # Only this query's private flags change. Keep visibility and reuse every mesh column.
+    flags &= 2
+    flags[list(faces)] |= 1
+    return (*data[:4], flags.tobytes(), *data[5:])
+
+
+def _read(obj, mode, width, revision=False, *, adjacent=None, selected_faces=None):
+    native, data, flags, seams, source, signature = _columns(obj, selected_faces)
     extra = (source.source_name, source.positions.tobytes(), seams, source.face_starts.tobytes()) if revision else None
     if adjacent is not None:
         # Retry only a refused receiving patch. Reuse the mesh columns and
@@ -111,11 +127,15 @@ def _read(obj, mode, width, revision=False, *, adjacent=None):
         original, failed_faces = adjacent
         strips, nodes, *_ = native(data, "SELECT", width, None, seams)
         expanded = original | (failed_faces & (set(strips) | set(nodes)))
-        flags &= 2
-        flags[list(expanded)] |= 1
-        data = (*data[:4], flags.tobytes(), strength, overrides)
+        data = _with_selection(data, flags, expanded)
     answer = native(data, mode, width, extra, seams)
-    return answer, frozenset(np.flatnonzero(flags == 1).tolist()), bool(strength), source, _signature(mesh, linear, hidden, strength, overrides)
+    return answer, frozenset(np.flatnonzero(flags == 1).tolist()), bool(data[5]), source, signature
+
+
+def _selection_source(has_strength, trusted):
+    if not has_strength:
+        return bf.BEVEL_SELECT_GEOMETRIC
+    return bf.BEVEL_SELECT_FACE_STRENGTH if trusted else bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS
 
 
 def select_proposal(obj, grow, max_width, *, selected_profiles=False):
@@ -123,9 +143,7 @@ def select_proposal(obj, grow, max_width, *, selected_profiles=False):
     (strip, node, unknown, _, _, events, trusted, _, _), selected, has_strength, _, _ = _read(
         obj, mode, max_width
     )
-    source = bf.BEVEL_SELECT_GEOMETRIC
-    if has_strength:
-        source = bf.BEVEL_SELECT_FACE_STRENGTH if trusted else bf.BEVEL_SELECT_FACE_STRENGTH_AMBIGUOUS
+    source = _selection_source(has_strength, trusted)
     outcome = BEVEL_SELECT_FROM_SEED if grow else source
     if not strip and not node:
         outcome = BEVEL_SEED_NOT_BEVEL if grow else bf.BEVEL_SELECT_NONE_FOUND
@@ -134,10 +152,8 @@ def select_proposal(obj, grow, max_width, *, selected_profiles=False):
     return bf.BevelSelectionV1(outcome, source, frozenset(strip), frozenset(node), tuple(events), selected if grow else frozenset())
 
 
-def roles(obj, *, revision=False, adjacent=None, strip_borders=False):
-    (strip, node, unknown, boundary, cuts, events, trusted, topology, digest), selected, _, source, signature = _read(
-        obj, bf.STRIP_BOUNDARIES if strip_borders else "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision, adjacent=adjacent
-    )
+def _decode_roles(answer, strip_borders=False):
+    strip, node, unknown, boundary, cuts, events, trusted, topology, digest = answer
     chains, junctions, contacts, interrupted, rails, *turns = topology
     if strip_borders and not turns:
         raise RuntimeError("BEVEL_TURNS_NATIVE_REQUIRED Restart Blender with the updated Rust module")
@@ -150,7 +166,48 @@ def roles(obj, *, revision=False, adjacent=None, strip_borders=False):
                          tuple((kind, tuple(a), tuple(b), tuple(start), tuple(end)) for kind, a, b, start, end in rails),
                          tuple(opened), tuple(bisected)),
     )
-    return split, selected, frozenset(boundary), frozenset(cuts), source, signature, digest
+    return split, frozenset(boundary), frozenset(cuts), digest
+
+
+def roles(obj, *, revision=False, adjacent=None, strip_borders=False, selected_faces=None):
+    answer, selected, _, source, signature = _read(
+        obj, bf.STRIP_BOUNDARIES if strip_borders else "ROLES", bf.BEVEL_SELECT_MAX_WIDTH, revision,
+        adjacent=adjacent, selected_faces=selected_faces,
+    )
+    split, boundary, cuts, digest = _decode_roles(answer, strip_borders)
+    return split, selected, boundary, cuts, source, signature, digest
+
+
+@dataclass(frozen=True, slots=True)
+class WholeMeshRoles:
+    split: bf.BevelSplitV1
+    boundary: frozenset[int]
+    cuts: frozenset[int]
+    ambiguous: frozenset[int]
+    source: str
+    overrides: dict[int, int]
+
+
+def whole_mesh_roles(obj) -> WholeMeshRoles:
+    """Select without seeds, then evaluate Seam Bevel on that selection without writing to Blender."""
+    if obj.mode != "OBJECT":
+        raise ValueError("BEVEL_OBJECT_MODE_REQUIRED")
+    native, data, flags, seams, _, _ = _columns(obj, ())
+    width = bf.BEVEL_SELECT_MAX_WIDTH
+    proposal = native(data, "SELECT", width, None, seams)
+    strip, node, unknown, _, _, _, trusted, *_ = proposal
+    if strip or node:
+        data = _with_selection(data, flags, (*strip, *node))
+        answer = native(data, "ROLES", width, None, seams)
+    else:
+        # SELECT already has empty topology and cuts. Keep its diagnostics,
+        # but unselected candidates belong to review only.
+        answer = (strip, node, (), *proposal[3:])
+    split, boundary, cuts, _ = _decode_roles(answer)
+    values = np.frombuffer(data[6], np.int32)
+    overrides = {i: int(values[i]) for i in np.flatnonzero(values).tolist()}
+    return WholeMeshRoles(split, boundary, cuts, frozenset(unknown) - split.strip - split.node,
+                          _selection_source(bool(data[5]), trusted), overrides)
 
 
 def passive_cuts(obj, plan, failed_faces):
@@ -174,9 +231,11 @@ def review(obj):
     return replace(split, unresolved=split.unresolved | candidates)
 
 
-def face_plan(obj, side, *, revision=False, strip_sides_only=False):
+def face_plan(obj, side, *, revision=False, strip_sides_only=False, selected_faces=None):
     borders = side == bf.STRIP_BOUNDARIES
-    split, selected, boundary, cuts, source, signature, digest = roles(obj, revision=revision, strip_borders=borders)
+    split, selected, boundary, cuts, source, signature, digest = roles(
+        obj, revision=revision, strip_borders=borders, selected_faces=selected_faces,
+    )
     if side in (bf.BOTH, bf.OUTWARD):
         # The two ends of an open chain are cross sections, not longitudinal sources.
         ends = {e for kind, _, _, start, end in split.topology.rails if kind == "OPEN" for e in (*start, *end)}

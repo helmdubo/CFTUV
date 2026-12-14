@@ -29,6 +29,7 @@ import bpy
 import numpy as np
 from bpy.app.handlers import persistent
 
+from .envelope_decal_reopen import MAPPING
 from .envelope_production_mesh import DECAL_UV_LAYER
 from .hotspot_blender import _uv_store, current_atlas, mesh_record, read_markup_text
 from .hotspot_islands import COUNTER_KEPT, COUNTER_REMAPPED, MARK_ATTRIBUTE, CornerRefused, record_is_current
@@ -64,6 +65,8 @@ class LiveSnapshot:
     written: str = ""
     written_uv: np.ndarray | None = None
     inputs: tuple | None = None
+    mapping: str | None = None
+    written_mapping: str | None = None
 
 
 #: Сессия живого показа: разметка, снимки по `session_uid` меша, текст последнего показа и его строка.
@@ -94,7 +97,9 @@ def _take(mesh) -> LiveSnapshot | None:
         attribute.data.foreach_get("value", codes)
     record, _error = mesh_record(mesh)
     marks = () if record is None else tuple(int(mark.id) for mark in record.marks)
-    return LiveSnapshot(mesh.name, len(mesh.polygons), current_atlas(mesh, DECAL_UV_LAYER).copy(), codes, str(mesh[MESH_PROPERTY]), marks)
+    digest = mesh.get(MAPPING)
+    return LiveSnapshot(mesh.name, len(mesh.polygons), current_atlas(mesh, DECAL_UV_LAYER).copy(), codes,
+                        str(mesh[MESH_PROPERTY]), marks, mapping=digest if isinstance(digest, str) else None)
 
 
 def _inputs(snap: LiveSnapshot, markup) -> tuple | None:
@@ -115,6 +120,8 @@ def _holds(mesh, snap: LiveSnapshot) -> bool:
     record, uv = (snap.written, snap.written_uv) if snap.written else (snap.record, snap.uv)
     if mesh is None or str(mesh.get(MESH_PROPERTY, "")) != record or (len(mesh.loops), len(mesh.polygons)) != (snap.uv.shape[0], snap.faces):
         return False
+    if snap.mapping is not None and mesh.get(MAPPING) != (snap.written_mapping if snap.written else snap.mapping):
+        return False
     return uv is not None and np.array_equal(current_atlas(mesh, DECAL_UV_LAYER), uv)
 
 
@@ -132,6 +139,10 @@ def _restore(mesh, snap: LiveSnapshot) -> None:
             attribute = mesh.attributes.new(name=MARK_ATTRIBUTE, type="INT", domain="FACE")
         attribute.data.foreach_set("value", snap.codes)
     mesh[MESH_PROPERTY] = snap.record
+    # Restore only our previous digest. Recomputing here would sign unrelated seam edits.
+    if snap.mapping is not None and mesh.get(MAPPING) != snap.mapping:
+        mesh[MAPPING] = snap.mapping
+    snap.written_mapping = None
     snap.written, snap.written_uv, snap.inputs = "", None, None
     mesh.update()
 
@@ -215,6 +226,8 @@ def _preview_mesh(mesh, source, markup, skipped: dict, stale: list):
     if counters is None:
         return "unchanged"
     snap.written, snap.written_uv, snap.inputs = str(mesh[MESH_PROPERTY]), current_atlas(mesh, DECAL_UV_LAYER).copy(), _inputs(snap, markup)
+    if snap.mapping is not None:
+        snap.written_mapping = mesh.get(MAPPING)
     return counters
 
 

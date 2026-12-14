@@ -1,15 +1,8 @@
 # CFTUV Architecture
-## Current implementation state and design decisions
+## UV solver reference
 
----
-
-## Purpose
-
-This is the detailed architecture document. Read `AGENTS.md` first.
-Open this when your task requires understanding pipeline internals,
-IR design, entity model, or current architectural debt.
-
----
+For current project rules see [AGENTS.md](../AGENTS.md).
+For active decal work see [EngineSession](../engine_session.json).
 
 ## Module Responsibilities
 
@@ -68,7 +61,7 @@ Also lives in `model.py`. Working runtime IR:
 
 ### 3. Transient Planning IR
 
-Lives in `solve.py` (target: `solve_planning.py`):
+`solve_records.py` defines the records used by `solve_planning.py`.
 - `PatchCertainty` — per-patch solvability + root score
 - `AttachmentCandidate` — scored seam relation between two patches
 - `SolverGraph` — all candidates + components
@@ -202,11 +195,11 @@ These do NOT coincide:
 operators.py
   → validate_solver_input_mesh()
   → build_patch_graph()                    # analysis.py
-  → build_solver_graph()                   # solve.py: scoring, components
-  → plan_solve_phase1()                    # solve.py: quilt plans, closure cuts
+  → build_solver_graph()                   # solve_planning.py
+  → plan_solve_phase1()                    # solve_planning.py
   → build_straighten_structural_support()  # analysis.py: structural fingerprints + shape policy
-  → build_root_scaffold_map()             # solve.py: chain frontier builder (STRAIGHTEN-aware)
-  → transfer scaffold to UV               # solve.py: pin + write UV loops
+  → build_root_scaffold_map()             # solve_frontier.py
+  → transfer scaffold to UV               # solve_transfer.py
   → bpy.ops.uv.unwrap(CONFORMAL)          # Blender: relax with pinned scaffold
 ```
 
@@ -320,86 +313,3 @@ Reporting is now policy-driven and must not be treated as raw runtime trace dump
 - `quilt_index` is a stable quilt id from planning and may contain gaps after orphan-quilt merge; report formatter must preserve it verbatim
 
 ---
-
-## Current Architectural Debt
-
-### 1. solve.py is a 6500-line monolith
-
-Contains planning, frontier, transfer, diagnostics, reporting, and ~60 dataclasses.
-**P1 (decompose) is the blocking priority.** See `cftuv_solve_decomposition_plan.md`.
-
-### 2. No trim sheet abstraction
-
-CFTUV does constrained UV layout but doesn't know about trim atlas positions.
-H_FRAME chain gets UV direction but not target atlas row.
-**P4 addresses this with minimal data layer in model.py.**
-
-### 3. Two rescue paths are a symptom
-
-`tree_ingress`, `closure_follow` exist because main frontier
-scoring doesn't cover all valid production cases.
-**P3 collects instrumentation data; P5 revises scoring based on evidence.**
-
-### 4. Pin policy — RESOLVED (P6)
-
-`PatchPinMap` is now the single source of truth for pin decisions.
-`solve_pin_policy.py` owns `build_patch_pin_map()` and `preview_chain_pin_decision()`.
-`solve_transfer.py` reads the map; frontier can preview decisions before commit.
-Circular dependency reduced: scoring can now query pin impact via `preview_chain_pin_decision`.
-
-### 5. Temporary UV side-effect in analysis
-
-`_classify_loops_outer_hole()` uses temporary UV unwrap for OUTER/HOLE
-classification of multi-loop patches. Intentionally retained for
-wrapped/cylindrical geometry. Must remain localized.
-
-### 6. No closure/row-column correction pass
-
-Tree-only quilt solve is correct but can accumulate:
-- Span drift on non-tree closure seams
-- Cross-axis scatter in geometrically collinear H/V chains
-
-These are two related but distinct problems, both needing diagnostics-first
-approach. Not solved by returning to UV cycle sewing.
-Canonical next-step boundary now lives in `docs/cftuv_alignment_drift_roadmap.md`.
-
----
-
-## Priorities (Agreed)
-
-| # | Task | Status | Blocks |
-|---|------|--------|--------|
-| P1 | Decompose solve.py → sibling modules | ✓ Done | Everything |
-| P2 | AGENTS.md self-contained rewrite | ✓ Done | Agent onboarding |
-| P3 | Rescue/scoring instrumentation | ✓ Done | P5 |
-| P4 | Minimal trim abstraction in model.py | Pending | Future solve direction |
-| P5 | Scoring revision based on data | ✓ Done | — |
-| P6 | Pin policy extraction | ✓ Done | — |
-| P7 | Structural Token System (Phase 1) | ✓ Done | P8 |
-
-P7 delivered: `structural_tokens.py` as generic fingerprint layer,
-`shape_classify.py` for BAND/MIX policy + STRAIGHTEN interpretation,
-frontier integration, and `band_spine.py` for BAND SIDE/CAP section-based placement.
-Current BAND support also covers isolated closed border loops that survive geometric split.
-Next shape work (`CABLE`, `CYLINDER`) should reuse:
-- shape-first admission in `analysis_shape_support.py`
-- analysis-owned runtime artifact generation
-- section-based strip/tube parametrization
-and must not depend on patch-neighbor presence to enter straighten runtime.
-Future phases: junction enrichment (Phase 2), decal producer (Phase 3).
-Alignment / drift follow-up is tracked separately in `docs/cftuv_alignment_drift_roadmap.md`.
-
----
-
-## Entry Points For New Agents
-
-1. Read `AGENTS.md` (mandatory)
-2. Read this file (if task needs pipeline/IR understanding)
-3. Look at code:
-   - `analysis.py → build_patch_graph()`
-   - `solve.py → build_solver_graph()`
-   - `solve.py → plan_solve_phase1()`
-   - `solve.py → build_root_scaffold_map()`
-   - `solve.py → execute_phase1_preview()`
-   - `operators.py → _prepare_patch_graph()`
-4. If decomposition done, look at `solve_frontier.py` instead of `solve.py`

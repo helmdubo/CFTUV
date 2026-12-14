@@ -4,11 +4,11 @@ from mathutils import Vector
 
 try:
     from .constants import GP_DEBUG_PREFIX
-    from .model import FrameRole, LoopKind, PatchGraph, PatchType
+    from .model import FrameRole, LoopKind, PatchType
     from .surface_ir import AnalysisBundle, AnalysisSchemaError
 except ImportError:
     from constants import GP_DEBUG_PREFIX
-    from model import FrameRole, LoopKind, PatchGraph, PatchType
+    from model import FrameRole, LoopKind, PatchType
     from surface_ir import AnalysisBundle, AnalysisSchemaError
 
 
@@ -120,23 +120,6 @@ def _chain_replay_length(chain):
     if chain.is_closed:
         total += (points[0] - points[-1]).length
     return total
-
-
-def _loop_enabled(loop, settings_dict):
-    loop_kind = _enum_value(loop.kind)
-    if loop_kind == LoopKind.HOLE.value:
-        return settings_dict.get('loops_holes', True)
-    return settings_dict.get('loops_boundary', True)
-
-
-def _chain_enabled(chain, settings_dict):
-    role = _enum_value(chain.frame_role)
-    key = {
-        FrameRole.H_FRAME.value: 'frame_h',
-        FrameRole.V_FRAME.value: 'frame_v',
-        FrameRole.FREE.value: 'frame_free',
-    }.get(role)
-    return settings_dict.get(key, True) if key else True
 
 
 def _get_or_create_gp_object(source_obj):
@@ -624,7 +607,7 @@ def _surface_triangles(analysis_bundle, patch_id):
     )
 
 
-def _create_patch_mesh(graph: PatchGraph, source_obj):
+def _create_patch_mesh(graph: AnalysisBundle, source_obj):
     mesh_name = GP_DEBUG_PREFIX + 'Mesh_' + source_obj.name
 
     if mesh_name in bpy.data.objects:
@@ -710,7 +693,7 @@ def apply_layer_visibility(gp_data, dbg_settings):
         bpy.data.collections[_LABEL_COLLECTION_NAME].hide_viewport = not labels_visible
 
 
-def create_visualization(graph: PatchGraph, source_obj, settings_dict=None):
+def create_visualization(graph: AnalysisBundle, source_obj, settings_dict=None):
     settings_dict = settings_dict or {}
 
     gp_obj = _get_or_create_gp_object(source_obj)
@@ -892,7 +875,7 @@ def _draw_patch_fill(batch, gp_frame, analysis_bundle, patch_id, mat_idx):
         batch.add(gp_frame, list(triangle), mat_idx, line_width=1, cyclic=True)
 
 
-def create_frontier_visualization(graph: PatchGraph, scaffold_map, source_obj, settings_dict=None):
+def create_frontier_visualization(graph: AnalysisBundle, scaffold_map, source_obj, settings_dict=None):
     """Анимированная визуализация scaffold build — покадровый replay frontier.
 
     Каждый кадр аккумулятивный: frame N показывает chains шагов 0..N.

@@ -28,6 +28,7 @@ import numpy as np
 from bpy.props import IntProperty
 
 from .bevel_faces import STRIP_BOUNDARIES
+from .envelope_decal_reopen import mapping_current, note_mapping
 from .envelope_production_mesh import BEVEL_HOTSPOT_SIDE_PROPERTY, DECAL_REVISION_PROPERTY, DECAL_UV_LAYER
 from .hotspot_blender import (
     HOTSPOT_APPLY_REENTERED,
@@ -216,6 +217,7 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
     if faces is not None and selected.all():
         # Object Mode replaces the decal default. Only Edit Mode needs island overrides.
         new = replace(new, default=code, islands=())
+    verified = mapping_current(mesh)
     if kernel is None:
         counters = remap_mesh(mesh, record, new, old_codes, new_codes, DECAL_UV_LAYER, strip)
     else:
@@ -223,6 +225,8 @@ def apply_to_selection(mesh, record, markup, mark, swap, source=None, faces=None
     counters.update(numbers)
     counters[remap_path(kernel is not None, numbers.get(COUNTER_UNWARPED, 0))] = 1
     mesh[MESH_PROPERTY] = record_to_json(remembered_record(mesh, new, DECAL_UV_LAYER))
+    if verified:
+        note_mapping(mesh)
     counters[COUNTER_SELECTED], counters[COUNTER_EXPANDED] = int(groups.shape[0]), expanded
     LAST_COUNTERS[mesh.session_uid] = counters
     mesh.update()
