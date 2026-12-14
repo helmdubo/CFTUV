@@ -1,0 +1,20 @@
+{
+  "clean_2_complete": true,
+  "clean_3_complete": true,
+  "documents_archived": 3,
+  "task_routes_checked": 40,
+  "missing_route_targets": 0,
+  "g0_unchanged": true,
+  "source_oracle_unchanged": true,
+  "layer_4_phase_exception_removed": true,
+  "tests_passed": 1076,
+  "tests_skipped": 4,
+  "tests_expected_failure": 1,
+  "blender_operator_checks_passed": 71,
+  "field_meshes_compared": 5,
+  "field_writer_checks": 31,
+  "field_metrics_changed_excluding_timing": 0,
+  "preexisting_residuals_above_limit": 4,
+  "source_seams_changed": 0,
+  "foreign_loops_changed": 0
+}
