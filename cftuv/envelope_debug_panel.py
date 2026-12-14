@@ -47,6 +47,17 @@ def draw_decal_mesh_rows(layout) -> None:
             from .bevel_review import draw_bevel_review
 
             draw_bevel_review(layout)
+        if select_mode[1]:
+            cut = layout.row()
+            cut.operator_context = "INVOKE_DEFAULT"
+            cut.operator("hotspotuv.move_wall_cut", text="Move Wall UV Cut…", icon="UV")
+    elif getattr(active, "mode", "") == "OBJECT" and getattr(active, "type", "") == "MESH":
+        from .envelope_wall_records import RECORDS
+
+        if RECORDS in active.data:
+            row = layout.row()
+            row.operator_context = "INVOKE_DEFAULT"
+            row.operator("hotspotuv.separate_wall_copy", text="Separate Wall Copy…", icon="DUPLICATE")
     draw_decal_width_rows(layout)
     row = layout.row(align=True)
     row.prop(mesh_settings, "offset")

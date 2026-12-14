@@ -1,5 +1,6 @@
 """Face presses share the normal resident request. Only Both adds a fixed mesh to the final assembly."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from .bevel_copy import BEVEL_COPY_RAIL_SPLIT, BEVEL_COPY_RAIL_SPLIT_MITER_FALLBACK, BEVEL_COPY_RAIL_SPLIT_REFUSED
@@ -20,26 +21,44 @@ def _failures(run):
     return replace(run, results=tuple(_Failure(patch, *result) for patch, result in failed.items()))
 
 
+@contextmanager
+def _retire_on_error(run):
+    # Before _resident_press returns its caller has no handle to retire on failure.
+    engine = run.resident.seed.engine
+    try:
+        yield
+    except Exception:
+        if not engine.released:
+            engine.release()
+        raise
+
+
 def analyse_cover_faces(face_build, obj, analyse):
     """A partial selection can leave one wrapped receiving patch with several holes."""
     bundle, sources, run = analyse(face_build, cover_cuts=True)
-    if retry := run.resident.answer[1].get("cover_retry"):
-        patch, cuts = retry
-        print(f"[CFTUV][BevelFaces] BEVEL_COVER_VIRTUAL_SEAMS {len(cuts)} after patch {patch}", flush=True)
-        return replace(bundle.face.build, buffers=face_build.buffers), bundle, sources, run
+    with _retire_on_error(run):
+        if retry := run.resident.answer[1].get("cover_retry"):
+            patch, cuts = retry
+            print(f"[CFTUV][BevelFaces] BEVEL_COVER_VIRTUAL_SEAMS {len(cuts)} after patch {patch}", flush=True)
+            return replace(bundle.face.build, buffers=face_build.buffers), bundle, sources, run
 
-    seed = run.resident.seed
-    failures = {reason for reason, _ in seed.failures.values()}
-    if face_build.plan.strip_sides_only or (not seed.count and failures and failures <= {
-        "DEVELOPABLE_SUPPORT_NOT_A_DISK", "DEVELOPABLE_STRETCH_BUDGET_EXCEEDED",
-        "DEVELOPABLE_BAND_SUPPORT_DISCONNECTED", "PERIODIC_CUT_BISECTOR_DEVIATION_EXCEEDED",
-    }):
-        return retry_strip_sides(face_build, obj, bundle, sources, run, analyse)
+        seed = run.resident.seed
+        failures = {reason for reason, _ in seed.failures.values()}
+        if face_build.plan.strip_sides_only or (not seed.count and failures and failures <= {
+            "DEVELOPABLE_SUPPORT_NOT_A_DISK", "DEVELOPABLE_STRETCH_BUDGET_EXCEEDED",
+            "DEVELOPABLE_BAND_SUPPORT_DISCONNECTED", "PERIODIC_CUT_BISECTOR_DEVIATION_EXCEEDED",
+        }):
+            return _retry_strip_sides(face_build, obj, bundle, sources, run, analyse)
     return face_build, bundle, sources, run
 
 
 def retry_strip_sides(face_build, obj, bundle, selected, run, analyse):
     """When no wing could be built, try the neighbouring bevels as passive seams once."""
+    with _retire_on_error(run):
+        return _retry_strip_sides(face_build, obj, bundle, selected, run, analyse)
+
+
+def _retry_strip_sides(face_build, obj, bundle, selected, run, analyse):
     from .bevel_native import passive_cuts
 
     original = face_build, bundle, selected, run
@@ -58,18 +77,18 @@ def retry_strip_sides(face_build, obj, bundle, selected, run, analyse):
         other, sources, retry = analyse(candidate)
     except (RuntimeError, ValueError) as exc:
         if "COLD_SUPERSEDED" in str(exc):
-            seed.engine.release()
             raise
         print(f"[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS_REFUSED {exc}", flush=True)
         return original
-    if not retry.resident.seed.count or retry.resident.seed.failures or sources != selected:
-        retry.resident.seed.engine.release()
-        print("[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS_REFUSED incomplete wings", flush=True)
-        return original
-    seed.engine.release()
-    reasons = sorted({value[0] for value in failed.values()})
-    print(f"[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS {len(cuts)} after {reasons}", flush=True)
-    return candidate, other, sources, retry
+    with _retire_on_error(retry):
+        if not retry.resident.seed.count or retry.resident.seed.failures or sources != selected:
+            retry.resident.seed.engine.release()
+            print("[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS_REFUSED incomplete wings", flush=True)
+            return original
+        seed.engine.release()
+        reasons = sorted({value[0] for value in failed.values()})
+        print(f"[CFTUV][BevelFaces] BEVEL_STRIP_VIRTUAL_SEAMS {len(cuts)} after {reasons}", flush=True)
+        return candidate, other, sources, retry
 
 
 def split_refused_faces(face_build, bm, obj, bundle, selected, run, analyse):

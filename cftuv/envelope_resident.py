@@ -230,6 +230,7 @@ class HostAnalysis:
     history: object = None
     face: object = None
     rim_cleanup: str = "OFF"
+    legacy_output: tuple | None = None
 
     @property
     def patch_graph(self):

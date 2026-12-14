@@ -31,6 +31,7 @@ try:
     from .analysis_frame_runs import _build_patch_graph_loop_frame_results
     from .analysis_junctions import _build_junction_run_refs_by_corner, _build_patch_graph_junctions
     from .band_spine import (
+        _build_band_cap_path_groups,
         _orient_side_pair,
         _resample_polyline,
         build_band_spine_from_groups,
@@ -64,6 +65,7 @@ except ImportError:
     from analysis_frame_runs import _build_patch_graph_loop_frame_results
     from analysis_junctions import _build_junction_run_refs_by_corner, _build_patch_graph_junctions
     from band_spine import (
+        _build_band_cap_path_groups,
         _orient_side_pair,
         _resample_polyline,
         build_band_spine_from_groups,
@@ -253,33 +255,6 @@ def _chain_polyline_length(chain) -> float:
         (chain.vert_cos[index + 1] - chain.vert_cos[index]).length
         for index in range(len(chain.vert_cos) - 1)
     )
-
-
-def _build_band_cap_path_groups(chain_count: int, side_pair: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
-    """Split a loop into two contiguous non-side paths between the selected SIDE chains."""
-
-    if chain_count < 4 or len(side_pair) != 2:
-        return ()
-    side_a_index, side_b_index = side_pair
-    if side_a_index == side_b_index:
-        return ()
-
-    forward_span = (side_b_index - side_a_index) % chain_count
-    backward_span = (side_a_index - side_b_index) % chain_count
-    if forward_span <= 1 or backward_span <= 1:
-        return ()
-
-    forward_group = tuple(
-        (side_a_index + offset) % chain_count
-        for offset in range(1, forward_span)
-    )
-    backward_group = tuple(
-        (side_b_index + offset) % chain_count
-        for offset in range(1, backward_span)
-    )
-    if not forward_group or not backward_group:
-        return ()
-    return (forward_group, backward_group)
 
 
 def _pick_band_side_pair(
@@ -1280,10 +1255,10 @@ def _derive_patch_structural_summary(graph, frame_runs_by_loop, run_structural_r
                 if raw_outer_free_count > 0 or inherited_spine_count > 0 or single_sided_inherited_support:
                     band_requires_intervention = True
                     band_intervention_reject_reason = ""
-                elif raw_outer_hv_resolved and runtime_role_pattern_ok and mesh_border_chain_count >= 2:
+                elif raw_outer_hv_resolved and mesh_border_chain_count >= 2:
                     band_requires_intervention = False
                     band_intervention_reject_reason = "border_anchored_hv_frame"
-                elif raw_outer_hv_resolved and runtime_role_pattern_ok:
+                elif raw_outer_hv_resolved:
                     band_requires_intervention = False
                     band_intervention_reject_reason = "already_resolved_hv_frame"
                 else:

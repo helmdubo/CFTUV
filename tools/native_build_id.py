@@ -75,6 +75,13 @@ def tree_parts(native_root: Path = NATIVE_ROOT) -> dict:
     return {"id": module.compose(rust, shim, reference), "rust": rust, "shim": shim, "reference": reference}
 
 
+def installed_parts():
+    """Identify the loaded wheel and the exact extension file to package."""
+    import cftuv_native
+
+    return cftuv_native.native_build_parts(), Path(cftuv_native._core.__file__).resolve()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true", help="напечатать JSON")
@@ -83,12 +90,11 @@ def main(argv=None) -> int:
     tree = tree_parts()
     report = {"tree": tree, "installed": None, "match": None}
     try:
-        import cftuv_native
+        installed, _ = installed_parts()
     except ModuleNotFoundError as error:
         if error.name != "cftuv_native":
             raise
     else:
-        installed = cftuv_native.native_build_parts()
         report["installed"] = installed
         report["match"] = {name: installed.get(name) == tree[name] for name in ("rust", "shim", "reference", "id")}
     if arguments.json:

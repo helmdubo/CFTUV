@@ -1,0 +1,415 @@
+"""Object Mode inspection of Scaffold Pass 1. No mesh edits or analysis in draw callbacks."""
+
+from colorsys import hsv_to_rgb
+
+import bpy
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+from . import envelope_wall_cut as bridge, scaffold_graph, scaffold_uv_operator as uv
+
+# Each style belongs to one eye. Width zero means translucent triangles.
+_LAYERS = {
+    "Quilts": (),
+    "Patches": ("Rect", "Strip", "Junction"),
+    "pChains": ("Line", "Turns", "Unknown"),
+    "Spines": ("Spine", "Deviation", "Rib", "Cross"),
+    "Openings": ("Reveal", "Rim"),
+}
+# Legend icon, RGBA and width in screen pixels.
+_STYLE = {
+    "Rect": ("DOT", (.68, .76, .8, .42), 0),
+    "Strip": ("COLLECTION_COLOR_05", (.12, .55, .98, .65), 0),
+    "Junction": ("COLLECTION_COLOR_06", (.72, .28, 1., .78), 0),
+    "Line": ("COLLECTION_COLOR_05", (.14, .75, 1., 1.), 2),
+    "Turns": ("COLLECTION_COLOR_07", (1., .32, .69, 1.), 2),
+    "Unknown": ("DOT", (.72, .72, .72, 1.), 2),
+    "Spine": ("COLLECTION_COLOR_03", (1., .88, .14, 1.), 5),
+    "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 5),
+    "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
+    "Cross": ("COLLECTION_COLOR_02", (1., .64, .36, 1.), 2),
+    "Reveal": ("COLLECTION_COLOR_04", (.08, .85, .42, .56), 0),
+    "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 4),
+}
+_active = None
+_MASK = "_cftuv_structure_mask_v1"
+
+
+def _loop_segments(loop, facts, coords, inside, pad):
+    # Inset one oriented patch loop at a time. Its two incident pChains share
+    # the same corner, even where their roles differ. The twin has its own loop.
+    ids, ends = [], []
+    for use in loop.uses:
+        run = facts[use.chain_id].source_vertex_run[::use.orientation_sign]
+        ids.extend(int(v[1:]) for v in run[:-1])
+        ends.append(len(ids))
+    if not ids:
+        return
+    shifts = []
+    for i, a in enumerate(ids):
+        b = ids[(i + 1) % len(ids)]
+        edge = (coords[b] - coords[a]).normalized()
+        side = coords[inside[a, b]] - coords[a]
+        side -= edge * edge.dot(side)
+        shifts.append(side * min(.16, pad / max(side.length, 1e-12)))
+    line = [coords[v] + (shifts[i - 1] + shifts[i]) * .5 for i, v in enumerate(ids)]
+    line.append(line[0])
+    start = 0
+    for end in ends:
+        yield [p for i in range(start, end) for p in (line[i], line[i + 1])]
+        start = end
+
+
+def _geometry(obj, base, graph, binding, names):
+    """Use the original oriented occurrences, including the two readings of a shared edge."""
+    mesh, top = obj.data, base.topology_snapshot
+    coords = [v.co.copy() for v in mesh.vertices]
+    points = {key: [] for key in _STYLE}
+    roles = {s.loop.patch_id: "Rect" for s in graph.loops
+             if s.rectangular and len(top.patches[s.loop.patch_id].loop_ids) == 1}
+    if binding:
+        roles.update((s.patch.id, "Strip") for s in binding.strips)
+        roles.update((p.id, "Junction") for p in binding.junctions)
+    holes = [o for o in graph.openings if o.status == "THROUGH_OPENING"]
+    faces = {int(f[1:]): role for pid, role in roles.items() for f in top.patches[pid].source_face_ids}
+    reveals = {int(f[1:]) for o in holes for p in o.reveals for f in p.source_face_ids}
+    inside = {}
+    for tri in mesh.loop_triangles:
+        a, b, c = tri.vertices
+        inside[a, b], inside[b, c], inside[c, a] = c, a, b
+        face = tri.polygon_index
+        if face in faces:
+            points[faces[face]].extend((coords[a], coords[b], coords[c]))
+        if face in reveals:
+            points["Reveal"].extend((coords[a], coords[b], coords[c]))
+
+    pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .003
+    colors = {"LINE": "Line", "SIDE_TURNS": "Turns", "NOT_ONE_SURFACE_LINE": "Turns"}
+    paths = [s for s in graph.spines if len(s.uses) > 1]
+    # A rib can also belong to another spine. Prioritize the spine on that occurrence only.
+    highlights = {u.id: "Cross" for s in graph.spine_sections for u in (s.start, s.end)}
+    highlights.update((u.id, "Rib") for s in paths for u in s.ribs)
+    highlights.update((u.id, "Spine") for s in paths for u in s.uses)
+    highlights.update((u.id, "Deviation") for s in paths for u in s.deviations)
+    rims = {u.id for o in holes for pair in o.sides for u in pair}
+    labels = []
+    for loop in graph.loops:
+        lines = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad)
+        for use, status, segments in zip(loop.uses, loop.side_status, lines, strict=True):
+            style = colors.get(status, "Unknown")
+            points[style].extend(segments)
+            layers = {"pChains"}
+            if use.id in highlights:
+                points[highlights[use.id]].extend(segments)
+                layers.add("Spines")
+            if use.id in rims:
+                points["Rim"].extend(segments)
+                layers.add("Openings")
+            labels.append((names[use.id], segments, frozenset(layers)))
+
+    counts = {"Patches": len(roles), "pChains": len(top.patch_chains), "Spines": len(paths), "Openings": len(holes)}
+    labels.sort(key=lambda item: -len(item[2]))
+    return points, counts, labels
+
+
+def _quilt_triangles(mesh, ownership):
+    """One flat colour per accepted island, using Blender's source tessellation."""
+    if ownership.keys() != set(range(len(mesh.polygons))):
+        raise ValueError("SCAFFOLD_QUILT_COVERAGE")
+    # Space neighbouring colours around the hue circle without a palette limit.
+    colors = {key: (*hsv_to_rgb((.55 + i * .61803398875) % 1, .63, .68), 1.)
+              for i, key in enumerate(sorted(set(ownership.values())))}
+    coords = [v.co.copy() for v in mesh.vertices]
+    positions, rgba = [], []
+    for tri in mesh.loop_triangles:
+        positions.extend(coords[i] for i in tri.vertices)
+        rgba.extend([colors[ownership[tri.polygon_index]]] * 3)
+    tree = BVHTree.FromPolygons(coords, [t.vertices[:] for t in mesh.loop_triangles], all_triangles=True)
+    return {"pos": positions, "color": rgba}, len(colors), tree
+
+
+def _inspect(context):
+    def read(roles, _inferred, warnings):
+        api = bridge._scaffold(inspection=True, graph=True)
+        base, _, binding = uv._relations(context, api, roles, True, warnings)
+        graph = api.inspect(base, binding)
+        names = api.chain_labels(base.topology_snapshot)
+        return (*_geometry(context.active_object, base, graph, binding, names), warnings)
+
+    return uv.with_bevel_roles(context, True, read)
+
+
+def _restore(layer):
+    marker = layer.get(_MASK)
+    if marker is None:
+        return
+    obj, selected = marker["source"], marker["selected"]
+    del layer[_MASK]
+    if obj is not None and layer.objects.get(obj.name) == obj:
+        obj.hide_set(False, view_layer=layer)
+        if selected and layer.objects.active == obj:
+            obj.select_set(True, view_layer=layer)
+
+
+@bpy.app.handlers.persistent
+def _recover(*_args):
+    # Undo and recovery files can contain a hidden Base after the overlay closed.
+    for scene in bpy.data.scenes:
+        for layer in scene.view_layers:
+            if _MASK in layer:
+                _restore(layer)
+
+
+def recovery_handlers(enable):
+    h = bpy.app.handlers
+    for hooks in (h.undo_post, h.redo_post, h.load_post):
+        if enable and _recover not in hooks:
+            hooks.append(_recover)
+        elif not enable and _recover in hooks:
+            hooks.remove(_recover)
+
+
+class _Overlay:
+    def __init__(self, context, points, counts, labels):
+        self.obj, self.layer = context.active_object, context.view_layer
+        self.mesh = self.obj.data
+        self.selected = self.obj.select_get(view_layer=self.layer)
+        self.masked = False
+        self.labels, self.quilts, self.surface = labels, None, None
+        self.points, self.counts = points, counts
+        self.hidden, self.batches = {"Quilts"}, {}
+        self.error = ""
+        space = bpy.types.SpaceView3D
+        self.handle = space.draw_handler_add(self.draw, (False,), "WINDOW", "POST_VIEW")
+        try:
+            self.text_handle = space.draw_handler_add(self.draw, (True,), "WINDOW", "POST_PIXEL")
+        except Exception:
+            space.draw_handler_remove(self.handle, "WINDOW")
+            raise
+
+    def toggle(self, context, layer):
+        if layer == "Quilts" and self.quilts is None:
+            faces = scaffold_graph.quilt_faces(context)
+            self.quilts, self.counts[layer], tree = _quilt_triangles(self.mesh, faces)
+            diagonal = (Vector(self.obj.bound_box[6]) - Vector(self.obj.bound_box[0])).length
+            self.surface = tree, diagonal * .0004
+        self.hidden.symmetric_difference_update((layer,))
+
+    def current(self, context):
+        return (context.mode == "OBJECT" and context.view_layer == self.layer
+                and self.layer.objects.active == self.obj and self.obj.data == self.mesh
+                and context.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
+
+    def mask_source(self, hide):
+        if self.masked == hide:
+            return
+        if hide:
+            self.layer[_MASK] = {"source": self.obj, "selected": self.selected}
+            self.masked = True
+            self.obj.hide_set(True, view_layer=self.layer)
+        else:
+            self.masked = False
+            _restore(self.layer)
+
+    def draw(self, text=False):
+        ctx = bpy.context
+        if self.error or not ctx.space_data.overlay.show_overlays:
+            return
+        try:
+            if self.masked and self.current(ctx) and (
+                    not ctx.space_data.local_view or self.obj.local_view_get(ctx.space_data)):
+                if text:
+                    from . import scaffold_overlay_labels
+                    surface = None if "Quilts" in self.hidden else self.surface
+                    scaffold_overlay_labels.draw(ctx, self.obj, self.labels, self.hidden, surface)
+                else:
+                    self._draw(ctx)
+        except Exception as exc:
+            self.error = f"Structure overlay failed: {exc}"
+            print(f"[CFTUV] {self.error}", flush=True)
+            bpy.app.timers.register(lambda: close() if _active is self else None)
+
+    def _draw(self, ctx):
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+
+        state = gpu.state
+        depth, mask, blend = state.depth_test_get(), state.depth_mask_get(), state.blend_get()
+        with gpu.matrix.push_pop():
+            gpu.matrix.multiply_matrix(self.obj.matrix_world)
+            try:
+                state.depth_test_set("LESS_EQUAL")
+                filled = "Quilts" not in self.hidden
+                if filled:
+                    if "Quilts" not in self.batches:
+                        shader = gpu.shader.from_builtin("SMOOTH_COLOR")
+                        self.batches["Quilts"] = shader, batch_for_shader(shader, "TRIS", self.quilts)
+                    shader, batch = self.batches["Quilts"]
+                    state.depth_mask_set(True)
+                    state.blend_set("NONE")
+                    # Bias only fill depth so coplanar inset lines stay legible.
+                    with gpu.matrix.push_pop_projection():
+                        proj = gpu.matrix.get_projection_matrix()
+                        if ctx.region_data.is_perspective:
+                            proj[2][3] *= .9995
+                        else:
+                            proj[2][3] += abs(proj[2][2]) * self.obj.dimensions.length * .0004
+                        gpu.matrix.load_projection_matrix(proj)
+                        shader.bind()
+                        batch.draw(shader)
+                state.depth_mask_set(False)
+                state.blend_set("ALPHA")
+                for layer, styles in _LAYERS.items():
+                    if layer in self.hidden:
+                        continue
+                    for key in styles:
+                        if not self.points[key] or (filled and not _STYLE[key][2]):
+                            continue
+                        _, color, width = _STYLE[key]
+                        if key not in self.batches:
+                            shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR" if width else "UNIFORM_COLOR")
+                            batch = batch_for_shader(shader, "LINES" if width else "TRIS", {"pos": self.points[key]})
+                            self.batches[key] = shader, batch
+                        shader, batch = self.batches[key]
+                        shader.bind()
+                        if width:
+                            shader.uniform_float("viewportSize", (ctx.region.width, ctx.region.height))
+                            shader.uniform_float("lineWidth", width * ctx.preferences.system.pixel_size)
+                        shader.uniform_float("color", color)
+                        batch.draw(shader)
+            finally:
+                state.blend_set(blend)
+                state.depth_mask_set(mask)
+                state.depth_test_set(depth)
+
+
+def _redraw():
+    for area in getattr(bpy.context.screen, "areas", ()):
+        if area.type == "VIEW_3D":
+            area.tag_redraw()
+
+
+def close(*_args):
+    global _active
+    view, _active = _active, None
+    for hooks, fn in _hooks():
+        if fn in hooks:
+            hooks.remove(fn)
+    if view is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(view.handle, "WINDOW")
+        bpy.types.SpaceView3D.draw_handler_remove(view.text_handle, "WINDOW")
+        try:
+            view.mask_source(False)
+        except ReferenceError:
+            pass  # The object or its view layer was deleted.
+        _redraw()
+
+
+def _before_save(*_args):
+    if _active:
+        _active.mask_source(False)
+
+
+def _after_save(*_args):
+    if _active:
+        _active.mask_source(True)
+
+
+def _updated(_scene, depsgraph):
+    if _active is None or scaffold_graph.inspecting:
+        return
+    try:
+        if (not _active.current(bpy.context)
+                or (_active.masked and not _active.obj.hide_get(view_layer=_active.layer))
+                or any(u.is_updated_geometry and u.id.original in (_active.obj, _active.mesh)
+                       for u in depsgraph.updates)):
+            close()
+    except ReferenceError:
+        close()
+
+
+def _hooks():
+    h = bpy.app.handlers
+    hooks = [(h.load_pre, close), (h.undo_pre, close), (h.redo_pre, close), (h.depsgraph_update_post, _updated),
+             (h.save_pre, _before_save), (h.save_post, _after_save)]
+    if hasattr(h, "save_post_fail"):
+        hooks.append((h.save_post_fail, _after_save))
+    return hooks
+
+
+class HOTSPOTUV_OT_StructureOverlay(bpy.types.Operator):
+    bl_idname = "hotspotuv.structure_overlay"
+    bl_label = "Structure Overlay"
+    bl_description = "Temporarily hide the active mesh and inspect its structure. Close to restore the mesh"
+
+    layer: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        if _active is not None and _active.current(context):
+            return True  # In the viewport context a hidden active object reads as None.
+        obj = context.active_object
+        return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH"
+                and context.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD"
+                and obj.visible_get())
+
+    def execute(self, context):
+        global _active
+        if self.layer:
+            if _active is None or self.layer not in _LAYERS:
+                return {"CANCELLED"}
+            try:
+                _active.toggle(context, self.layer)
+            except Exception as exc:
+                self.report({"ERROR"}, f"Structure layer failed: {exc}")
+                return {"CANCELLED"}
+        elif _active is not None and _active.current(context):
+            close()
+        else:
+            close()
+            try:
+                points, counts, labels, warnings = _inspect(context)
+                _active = _Overlay(context, points, counts, labels)
+                _active.mask_source(True)
+                for hooks, fn in _hooks():
+                    hooks.append(fn)
+            except Exception as exc:
+                close()
+                self.report({"ERROR"}, f"Structure overlay failed: {exc}")
+                return {"CANCELLED"}
+            if warnings:
+                self.report({"WARNING"}, " | ".join(warnings))
+        _redraw()
+        return {"FINISHED"}
+
+
+def draw_panel(layout, context):
+    active = _active is not None and _active.current(context)
+    op = HOTSPOTUV_OT_StructureOverlay.bl_idname
+    layout.operator(op, icon="OVERLAY", depress=active)
+    if not active:
+        return
+    if _active.error:
+        layout.label(text=_active.error, icon="ERROR")
+    if context.space_data and not context.space_data.overlay.show_overlays:
+        layout.label(text="Enable viewport overlays", icon="INFO")
+    box = layout.box()
+    for name, styles in _LAYERS.items():
+        row = box.row(align=True)
+        count = _active.counts.get(name)
+        filled = "Quilts" not in _active.hidden
+        row.enabled = count != 0 and not (name == "Patches" and filled)
+        icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
+        label = "Classified Patches" if name == "Patches" else name
+        if count is not None:
+            label += f"  ·  {count}"
+        row.operator(op, text=label, icon=icon).layer = name
+        if not row.enabled or not styles:
+            continue
+        legend = (box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+                  if len(styles) > 3 else box.row(align=True))
+        legend.enabled = name not in _active.hidden
+        legend.scale_y = .8
+        for key in styles:
+            if _active.points[key] and (not filled or _STYLE[key][2]):
+                legend.label(text="Via belt" if key == "Deviation" else key, icon=_STYLE[key][0])

@@ -1,0 +1,220 @@
+current_phase: G5a
+
+canonical_docs:
+  architecture: G0.md
+  agent_router: AGENTS.md
+  anti_over_editing: SKILL.md
+
+phase_allowed_dirs:
+  G1:
+    - scaffold_core/core
+    - scaffold_core/layer_0_source
+    - scaffold_core/layer_1_topology
+    - scaffold_core/pipeline
+    - scaffold_core/tests
+  G2:
+    - scaffold_core/core
+    - scaffold_core/layer_0_source
+    - scaffold_core/layer_1_topology
+    - scaffold_core/layer_2_geometry
+    - scaffold_core/pipeline
+    - scaffold_core/tests
+  G3:
+    - scaffold_core/core
+    - scaffold_core/layer_0_source
+    - scaffold_core/layer_1_topology
+    - scaffold_core/layer_2_geometry
+    - scaffold_core/layer_3_relations
+    - scaffold_core/pipeline
+    - scaffold_core/tests
+  G5a:
+    - scaffold_core/core
+    - scaffold_core/layer_0_source
+    - scaffold_core/layer_1_topology
+    - scaffold_core/layer_2_geometry
+    - scaffold_core/layer_3_relations
+    - scaffold_core/layer_4_features
+    - scaffold_core/layer_5_runtime
+    - scaffold_core/user_filters
+    - scaffold_core/pipeline
+    - scaffold_core/tests
+
+phase_forbidden_dirs:
+  G1:
+    - scaffold_core/layer_2_geometry
+    - scaffold_core/layer_3_relations
+    - scaffold_core/layer_4_features
+    - scaffold_core/layer_5_runtime
+    - scaffold_core/api
+    - scaffold_core/ui
+  G2:
+    - scaffold_core/layer_3_relations
+    - scaffold_core/layer_4_features
+    - scaffold_core/layer_5_runtime
+    - scaffold_core/api
+    - scaffold_core/ui
+  G3:
+    - scaffold_core/layer_4_features
+    - scaffold_core/layer_5_runtime
+    - scaffold_core/api
+    - scaffold_core/ui
+  G5a:
+    - scaffold_core/api
+    - scaffold_core/ui
+
+task_routes:
+  architecture:
+    - G0.md
+  active_roadmap:
+    - docs/plans/uv_tracer_revision_plan.md
+    - AGENTS.md
+  planning_workflow:
+    - AGENTS.md
+    - docs/agent_rules/planning_workflow.md
+    - docs/context_map.yaml
+  codex_workflow:
+    - AGENTS.md
+    - docs/agent_rules/codex_workflow.md
+    - docs/agent_rules/codex_subagents.md
+    - docs/agent_rules/minimal_patch_protocol.md
+  codex_subagents:
+    - AGENTS.md
+    - docs/agent_rules/codex_subagents.md
+    - docs/agent_rules/codex_workflow.md
+  codex_prompt_library:
+    - docs/agent_rules/codex_prompt_library.md
+    - docs/agent_rules/codex_subagents.md
+  dense_slice:
+    - AGENTS.md
+    - docs/agent_rules/planning_workflow.md
+    - docs/agent_rules/codex_subagents.md
+    - docs/context_map.yaml
+  cftuv_migration:
+    - docs/migration/cftuv_lessons.md
+    - docs/migration/cftuv_bridge.md
+    - docs/architecture/design_decisions.md
+    - docs/reference/cftuv/README.md
+    - docs/reference/cftuv/AGENTS.md
+  cftuv_source_oracle:
+    - docs/migration/cftuv_bridge.md
+    - docs/reference/cftuv/README.md
+    - docs/reference/cftuv/AGENTS.md
+  cftuv_algorithm_card:
+    - docs/migration/cftuv_bridge.md
+    - docs/agent_rules/codex_subagents.md
+    - docs/reference/cftuv/AGENTS.md
+  cftuv_parity:
+    - docs/migration/cftuv_parity_fixtures.md
+    - docs/migration/cftuv_lessons.md
+  blender_regression:
+    - docs/agent_rules/blender_boundaries.md
+    - docs/agent_rules/testing_rules.md
+    - dev/tools/blender_smoke/README.md
+    - docs/agent_rules/codex_workflow.md
+  design_decisions:
+    - docs/architecture/design_decisions.md
+  segmentation_shell_policy:
+    - docs/architecture/segmentation_shell_policy.md
+  g1_topology:
+    - docs/phases/G1_topology_snapshot.md
+    - docs/layers/layer_1_topology.md
+    - docs/architecture/segmentation_shell_policy.md
+  g2_geometry:
+    - docs/phases/G2_geometry_facts.md
+    - G0.md
+  g3_relations:
+    - docs/phases/G3_derived_relations.md
+    - G0.md
+  g4a_features:
+    - docs/phases/G4a_strip_feature.md
+    - G0.md
+  g5a_runtime:
+    - docs/phases/G5a_skeleton_runtime.md
+    - docs/agent_rules/blender_boundaries.md
+    - docs/agent_rules/import_boundaries.md
+  user_filters:
+    - G0.md
+    - docs/phases/G5a_skeleton_runtime.md
+    - docs/agent_rules/import_boundaries.md
+  source_snapshot:
+    - docs/layers/layer_0_source.md
+  imports:
+    - docs/agent_rules/import_boundaries.md
+  bug_fix:
+    - docs/agent_rules/minimal_patch_protocol.md
+  testing:
+    - docs/agent_rules/testing_rules.md
+  blender_io:
+    - docs/agent_rules/blender_boundaries.md
+  overengineering:
+    - docs/agent_rules/anti_overengineering.md
+  file_tree:
+    - AGENTS.md
+    - README.md
+  chain_refinement:
+    - docs/layers/layer_1_topology.md
+    - docs/architecture/design_decisions.md
+    - docs/architecture/segmentation_shell_policy.md
+  continuation:
+    - docs/phases/G3_derived_relations.md
+    - docs/agent_handoff.md
+    - docs/architecture/design_decisions.md
+  patch_chain_endpoint_relations:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/layers/layer_1_topology.md
+    - docs/agent_handoff.md
+  endpoint_relations:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  patch_chain:
+    - docs/layers/layer_1_topology.md
+    - docs/architecture/segmentation_shell_policy.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  loop_corner:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/layers/layer_1_topology.md
+    - docs/agent_handoff.md
+  scaffold_node:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  scaffold_graph:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  scaffold_continuity_component:
+    - G0.md
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  side_surface_continuity_evidence:
+    - G0.md
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  surface_flow_compatibility_evidence:
+    - G0.md
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  scaffold_junction:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_handoff.md
+  scaffold_graph_overlay:
+    - docs/phases/G3_derived_relations.md
+    - docs/architecture/design_decisions.md
+    - docs/agent_rules/blender_boundaries.md
+    - docs/agent_handoff.md
+
+layer_order:
+  - layer_0_source
+  - layer_1_topology
+  - layer_2_geometry
+  - layer_3_relations
+  - layer_4_features
+  - layer_5_runtime

@@ -171,6 +171,8 @@ class LastProductionBuildV1:
     #: отпечаток анализа другой (BEVEL_FACES_INWARD_OUTWARD_V1: грани и разрез в нём), а меш - тот же.
     mesh_digest: str = field(default="", kw_only=True)
     decal_binding: tuple | None = field(default=None, kw_only=True)
+    # Exact saved labels validated by reopen. Renames keep the original Build labels until rebuild.
+    reopened: tuple | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         settle_stage_orders(self, "kernel_backend")
@@ -346,6 +348,7 @@ def remember_build(
     density_backend: str | None = None,
     mesh_digest: str = "",
     decal_binding=None,
+    reopened=None,
 ) -> LastProductionBuildV1:
     """Кнопка отработала: запись для живой ширины. Старое превью снимается (оно про прежний прогон)."""
 
@@ -381,6 +384,7 @@ def remember_build(
         density_backend=run.density_backend if density_backend is None else density_backend,
         uv_policy_id=run.uv_policy_id,
         decal_binding=decal_binding,
+        reopened=reopened,
         mesh_digest="" if str(mesh_digest) == bundle.source_revision.digest else str(mesh_digest),
     )
     controller.width_build = record
@@ -803,11 +807,11 @@ def active_target(context):
     if decal is None or getattr(context, "active_object", source) not in (source, decal):
         return source.name, None
     keys = decal.keys()
-    return source.name, DecalProbeV1(
-        decal.name,
-        str(decal[DECAL_SOURCE_PROPERTY]) if DECAL_SOURCE_PROPERTY in keys else "",
-        str(decal[DECAL_REVISION_PROPERTY]) if DECAL_REVISION_PROPERTY in keys else "",
-    )
+    label = str(decal[DECAL_SOURCE_PROPERTY]) if DECAL_SOURCE_PROPERTY in keys else ""
+    revision = str(decal[DECAL_REVISION_PROPERTY]) if DECAL_REVISION_PROPERTY in keys else ""
+    if getattr(record, "reopened", None) == (label, revision) and record.source_name == source.name:
+        label = source.name
+    return source.name, DecalProbeV1(decal.name, label, revision)
 
 
 def _strip_policy_problem(record, mesh_settings):
@@ -1015,6 +1019,13 @@ def _resident_job(controller, request, event, record, source, decal):
         if (display is not None or target.grade in DRAG_GRADES or controller.width_mesh_owner is not None
                 or not getattr(controller, "width_model_refusal", None) or not getattr(controller.width_engine, "committed", None)):
             raise PreviewUnavailable("WIDTH_NATIVE_FRAME_UNAVAILABLE")
+        if getattr(record, "reopened", None):
+            from .envelope_decal_reopen import check_resumed
+
+            try:
+                check_resumed(record, source, decal)
+            except Exception as exc:
+                raise PreviewUnavailable(f"REOPEN_VALIDATION_FAILED {exc}") from exc
         rollback = resident.external_snapshot(decal, controller.width_engine.revision)
     key = sample_key(record, float(target.offset))
     objects = _identities(source, decal, "")[:4]
@@ -1341,7 +1352,13 @@ def _apply(controller, request, job, live) -> None:
     note_exact_display(controller, live)
     # Точная запись только что переписала раскладку: владение (тождество, размеры, поколение, отпечаток раскладки) — тут же, пока меш не тронул никто.
     written = _committed_image(live.arrays, live.sample) if resident else None
-    capture_ownership(controller, bpy.data.objects.get(receipt.object_name or ""), live.sample, written=written)
+    decal = bpy.data.objects.get(receipt.object_name or "")
+    capture_ownership(controller, decal, live.sample, written=written)
+    if resident and decal is not None:
+        from .envelope_decal_reopen import RECIPE, note_commit
+
+        if RECIPE in decal.keys():
+            note_commit(decal.data, target.offset)
     mesh_settings = getattr(bpy.context.scene, "hotspotuv_decal_mesh", None)
     if mesh_settings is not None:
         mesh_settings.status = receipt_status_text(receipt)
@@ -1772,12 +1789,22 @@ def draw_decal_width_rows(layout) -> None:
                 label += f" ({item.to_string()})"
                 break
     layout.operator(operator, text=label, icon="ARROW_LEFTRIGHT")
+    from .envelope_decal_reopen import RECIPE
+
+    obj = getattr(context, "active_object", None)
+    if obj is not None and obj.mode == "OBJECT" and RECIPE in obj.keys():
+        row = layout.row()
+        row.operator_context = "INVOKE_DEFAULT"
+        row.operator("hotspotuv.rebind_decal", text="Rebind Decal…", icon="LINKED")
     mesh_settings = getattr(getattr(context, "scene", None), "hotspotuv_decal_mesh", None)
     controller = _controller_of(context)
     if mesh_settings is not None:
         _draw_drag_options(layout, mesh_settings, controller)
     if problem:
-        layout.label(text=problem, icon="INFO")
+        from .envelope_decal_reopen import can_reopen
+
+        message = "Adjust Decal Width to resume this saved decal" if can_reopen(context, controller) else problem
+        layout.label(text=message, icon="INFO")
         return
     for line in status_lines(controller):
         layout.label(text=line)

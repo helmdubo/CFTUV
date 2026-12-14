@@ -25,6 +25,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
+from .envelope_decal_reopen import mapping_current, note_mapping
 from .envelope_production_mesh import DECAL_UV_LAYER
 from .hotspot_blender import (
     COUNTER_UNWARPED,
@@ -139,10 +140,13 @@ def refresh_mesh(mesh, record, markup, source=None) -> dict | None:
         strip, numbers = exact_strip(mesh, record, old_codes, source, DECAL_UV_LAYER)
     else:
         strip = kernel
+    verified = mapping_current(mesh)
     counters.update(remap_mesh(mesh, record, fresh, old_codes, new_codes, DECAL_UV_LAYER, strip, transfer=kernel is None))
     counters.update(numbers)
     counters[remap_path(kernel is not None, numbers.get(COUNTER_UNWARPED, 0))] = 1
     mesh[MESH_PROPERTY] = record_to_json(remembered_record(mesh, fresh, DECAL_UV_LAYER))
+    if verified:
+        note_mapping(mesh)
     counters[COUNTER_REMAPPED], counters[COUNTER_KEPT] = changed_islands(before, current_atlas(mesh, DECAL_UV_LAYER), np.repeat(group, totals))
     LAST_COUNTERS[mesh.session_uid] = counters
     mesh.update()

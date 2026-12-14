@@ -1134,22 +1134,6 @@ def _attach_quilt_seam_relation_profiles(
         }
     return quilts
 
-def _choose_root_loop(node: PatchNode) -> int:
-    best_loop_index = -1
-    best_score = (-1, -1, -1)
-    for loop_index, boundary_loop in enumerate(node.boundary_loops):
-        frame_count = sum(1 for chain in boundary_loop.chains if chain.frame_role in {FrameRole.H_FRAME, FrameRole.V_FRAME})
-        corner_count = len(boundary_loop.corners)
-        derived_bonus = 1 if frame_count <= 0 and corner_count >= 4 else 0
-        if frame_count <= 0 and not derived_bonus:
-            continue
-        outer_bonus = 1 if boundary_loop.kind == LoopKind.OUTER else 0
-        score = (outer_bonus, frame_count, derived_bonus)
-        if score > best_score:
-            best_score = score
-            best_loop_index = loop_index
-    return best_loop_index
-
 
 def _attachment_candidate_preference_key(candidate: AttachmentCandidate) -> AttachmentCandidatePreference:
     return AttachmentCandidatePreference(
@@ -1217,50 +1201,6 @@ def _chain_polyline_length(chain: Optional[BoundaryChain]) -> float:
         for index in range(len(chain.vert_cos) - 1)
     )
 
-def _find_seam_junction_hv_strength(graph, seam, patch_a_id, patch_b_id):
-    """Ищет сильнейшую H/V chain pair на junction vertices seam.
-    
-    Не требует direct neighbor — только shared vertex на seam.
-    Возвращает (frame_continuation, owner_loop, owner_chain, target_loop, target_chain) или None.
-    """
-    shared_verts = set(seam.shared_vert_indices)
-    node_a = graph.nodes.get(patch_a_id)
-    node_b = graph.nodes.get(patch_b_id)
-    if node_a is None or node_b is None:
-        return None
-
-    def _hv_chains_touching(node, vert_set):
-        results = []
-        for li, loop in enumerate(node.boundary_loops):
-            if loop.kind != LoopKind.OUTER:
-                continue
-            for ci, chain in enumerate(loop.chains):
-                if chain.frame_role not in (FrameRole.H_FRAME, FrameRole.V_FRAME):
-                    continue
-                touch = set()
-                if chain.start_vert_index in vert_set:
-                    touch.add(chain.start_vert_index)
-                if chain.end_vert_index in vert_set:
-                    touch.add(chain.end_vert_index)
-                if touch:
-                    results.append((li, ci, chain, touch))
-        return results
-
-    chains_a = _hv_chains_touching(node_a, shared_verts)
-    chains_b = _hv_chains_touching(node_b, shared_verts)
-    
-    best = None
-    best_strength = -1.0
-    for li_a, ci_a, ca, verts_a in chains_a:
-        for li_b, ci_b, cb, verts_b in chains_b:
-            if not (verts_a & verts_b):
-                continue
-            strength = _frame_continuation_strength(ca.frame_role, cb.frame_role)
-            if strength > best_strength:
-                best_strength = strength
-                best = (strength, li_a, ci_a, li_b, ci_b)
-    
-    return best
 
 def _closure_cut_support_class(
     fixed_endpoint_count: int,

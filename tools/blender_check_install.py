@@ -43,6 +43,8 @@ def _fingerprint(root: str) -> str:
         return "<нет каталога>"
     digest = hashlib.sha256()
     for current, directories, files in os.walk(root):
+        if current == root and os.path.basename(root) == "scaffold_core" and "tests" in directories:
+            directories.remove("tests")
         directories[:] = sorted(item for item in directories if item != "__pycache__")
         for name in sorted(files):
             if not name.endswith(".py"):
@@ -99,6 +101,8 @@ def main() -> None:
 
     print("\n=== аддон ===")
     addon = _probe("cftuv", "панели и операторы")
+    scaffold = _probe("cftuv.scaffold_core" if addon and os.path.isdir(os.path.join(
+        os.path.dirname(addon.__file__), "scaffold_core")) else "scaffold_core", "структуры и развёртка UV")
     if addon is not None:
         try:
             from cftuv.envelope_request_export import (
@@ -117,7 +121,7 @@ def main() -> None:
     # `python3 tools/blender_check_install.py --fingerprint` в репозитории.
     # Расхождение = копия из другой ветки либо скопирована частично. Ровно так
     # правка углового сертификата один раз оказалась «установлена», не будучи ею.
-    for label, module in (("cftuv_envelope", kernel), ("cftuv", addon)):
+    for label, module in (("cftuv_envelope", kernel), ("scaffold_core", scaffold), ("cftuv", addon)):
         if module is None:
             continue
         _line("ОК ", f"{label}: {_fingerprint(os.path.dirname(module.__file__))}")
@@ -169,6 +173,7 @@ elif "--fingerprint" in sys.argv:
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for label, relative in (
         ("cftuv_envelope", "kernel/src/cftuv_envelope"),
+        ("scaffold_core", "scaffold/scaffold_core"),
         ("cftuv", "cftuv"),
     ):
         print(f"  {label}: {_fingerprint(os.path.join(here, relative))}")

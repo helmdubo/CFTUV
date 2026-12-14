@@ -845,7 +845,11 @@ def _mesh_problem(controller, base, decal) -> str:
     if DECAL_WIDTH_PROPERTY not in mesh.keys() or float(mesh[DECAL_WIDTH_PROPERTY]) != base.alpha:
         return MESH_NOT_THE_BASE
     if DECAL_REVISION_PROPERTY not in decal.keys() or str(decal[DECAL_REVISION_PROPERTY]) != base.source_revision:
-        return MESH_NOT_THE_BASE
+        from .envelope_production_mesh import DECAL_SOURCE_PROPERTY
+
+        saved = getattr(getattr(controller, "width_build", None), "reopened", None)
+        if saved is None or saved != (decal.get(DECAL_SOURCE_PROPERTY), decal.get(DECAL_REVISION_PROPERTY)):
+            return MESH_NOT_THE_BASE
     started = time.perf_counter()
     if started - owner.verified_at >= owner.recheck_after():
         layout = _read_layout(mesh, owner.corner_scratch, owner.start_scratch)

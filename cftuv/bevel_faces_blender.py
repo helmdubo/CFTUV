@@ -236,13 +236,15 @@ def split_refused_patches(face_build: FaceBuildV1, bm, obj, bundle, selected, ru
     return face_build, bundle, selected, run, split
 
 
-def plan_face_build(bm, obj, side: str, *, strip_sides_only=False) -> FaceBuildV1:
+def plan_face_build(bm, obj, side: str, *, strip_sides_only=False, selected_faces=None) -> FaceBuildV1:
     """План нажатия, отпечаток меша (тот же, что у нажатия по рёбрам) и отпечаток анализа; отказ плана - `BevelFacesRefused`."""
 
     from .bevel_native import face_plan
 
     try:
-        plan, buffers, digest = face_plan(obj, side, revision=True, strip_sides_only=strip_sides_only)
+        plan, buffers, digest = face_plan(
+            obj, side, revision=True, strip_sides_only=strip_sides_only, selected_faces=selected_faces,
+        )
     except (RuntimeError, ValueError) as exc:
         raise BevelFacesRefused(str(exc).split()[0], str(exc)) from exc
     if plan.refusal:

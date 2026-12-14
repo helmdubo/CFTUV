@@ -1,0 +1,371 @@
+"""Coordinate a local Scaffold quilt and its explicitly linked CFTUV edge decal in one Edit Mode operation."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+import math
+import uuid
+
+from . import envelope_decal_reopen as saved
+from . import envelope_production_mesh as mesh
+from . import envelope_wall_records as records
+from . import mesh_identity
+
+
+def _source(context):
+    import bmesh
+    from .envelope_decal_rebind import local_editable
+
+    obj = context.active_object
+    if (obj is None or obj.type != "MESH" or obj.mode != "EDIT" or not context.tool_settings.mesh_select_mode[1]
+            or mesh.DECAL_REVISION_PROPERTY in obj.keys() or len(context.objects_in_mode) != 1):
+        raise ValueError("WALL_CUT_EDIT_ONE_SOURCE")
+    if obj.data.users != 1 or not local_editable(obj) or not local_editable(obj.data):
+        raise ValueError("WALL_CUT_SHARED_DATA")
+    bm = bmesh.from_edit_mesh(obj.data)
+    if not bm.loops.layers.uv.active and not hasattr(bm.loops.layers, "bool"):
+        raise ValueError("WALL_CUT_CREATE_UV_MAP_FIRST")
+    for items in (bm.verts, bm.edges, bm.faces):
+        items.index_update()
+        items.ensure_lookup_table()
+    indices = tuple(e.index for e in bm.edges if e.select)
+    if not indices or any(bm.edges[i].hide or not bm.edges[i].seam for i in indices):
+        raise ValueError("WALL_CUT_SELECT_SEAM")
+    return obj, bm, indices
+
+
+def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False, graph=False, bands=False):
+    """Keep optional Scaffold entry points behind one guarded loader."""
+    inspection = inspection or graph
+    try:
+        from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
+        from scaffold_core.pipeline.structural_identity import build_structural_identity
+        from scaffold_core.pipeline.wall_cut import plan_wall_cut
+        from scaffold_core.pipeline import passes
+        from scaffold_core.pipeline.height_layout import make_height_layout, resolve_height_axis
+        from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+        from scaffold_core.layer_4_features.model import FeatureOptions
+        from scaffold_core.user_filters.model import FilterOptions
+        from scaffold_core.layer_5_runtime.uv_transfer import staged_quilt_uvs
+        from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
+        api = SimpleNamespace(read=read_source_mesh_from_blender, identify=build_structural_identity,
+                              plan=plan_wall_cut, stage=staged_quilt_uvs, passes=passes, solve=run_skeleton_solve,
+                              features=FeatureOptions, filters=FilterOptions, layout=make_height_layout,
+                              axis=resolve_height_axis, quality=measure_uv_quality)
+        if not (bands or bevels or marks or inspection):
+            return api
+        from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+        from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs
+        api.plan_quilts, api.solve_quilts = plan_quilts, solve_quilts
+        api.measure, api.check_walls = measure_quilt_uvs, check_wall_uvs
+        if not (bevels or marks or inspection):
+            return api
+        from scaffold_core.layer_5_runtime import uv_marks
+        from scaffold_core.layer_5_runtime.uv_transfer import write_mark_uvs
+        api.marks, api.write_marks = uv_marks, write_mark_uvs
+        if not (bevels or inspection):
+            return api
+        from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
+        from scaffold_core.pipeline.bevel_binding import bind_bevels
+        api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
+        if not (join_bevels or inspection):
+            return api
+        from scaffold_core.pipeline.bevel_joins import joined_strip_guides, plan_bevel_joins
+        from scaffold_core.layer_5_runtime.uv_transfer import refine_joined_uvs
+        api.join = plan_bevel_joins
+        api.guides, api.refine_joined = joined_strip_guides, refine_joined_uvs
+        if not inspection:
+            return api
+        from scaffold_core.pipeline.inspection import inspect_chain_structure
+        api.inspect = inspect_chain_structure
+        if not graph:
+            return api
+        from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
+        api.uv_graph, api.chain_labels = build_uv_graph, patch_chain_labels
+        return api
+    except ImportError as exc:
+        if graph:
+            raise ValueError("SCAFFOLD_UV_GRAPH_UNAVAILABLE") from exc
+        if inspection:
+            raise ValueError("SCAFFOLD_INSPECTION_UNAVAILABLE") from exc
+        if marks:
+            raise ValueError("SCAFFOLD_UV_MARKS_UNAVAILABLE") from exc
+        if join_bevels:
+            raise ValueError("SCAFFOLD_BEVEL_JOIN_UNAVAILABLE") from exc
+        raise ValueError("SCAFFOLD_BEVEL_UNAVAILABLE" if bevels else "WALL_CUT_SCAFFOLD_UNAVAILABLE") from exc
+
+
+def solve_rows(api, plan, *, enabled):
+    result, notes = api.solve_quilts(plan, structural_rows=enabled)
+    return result, result.row_diagnostics if enabled else None, notes
+
+
+def rows_status(notes):
+    if notes is None:
+        return ""
+    codes = [note.partition(" ")[0] for note in notes]
+    aligned = codes.count("ROW_ALIGNED")
+    straight = codes.count("ROW_ALREADY_ALIGNED")
+    skipped = len(notes) - aligned - straight
+    for note in notes:
+        print(f"[CFTUV][Scaffold] {note}")
+    if not notes:
+        return " | No rows to adjust"
+    return f" | Rows: {aligned} adjusted, {straight} already straight, {skipped} skipped"
+
+
+def height_settings(context):
+    from .model import UVSettings
+
+    mode = context.scene.hotspotuv_decal_mesh.uv_height_mode
+    settings = UVSettings.from_blender_settings(context.scene.hotspotuv_settings)
+    return mode, settings.final_scale
+
+
+def _metric_source(obj):
+    from mathutils import Vector
+
+    scaffold = _scaffold()
+
+    linear = obj.matrix_world.to_3x3()
+    if not math.isfinite(linear.determinant()) or not linear.determinant():
+        raise ValueError("WALL_CUT_INVALID_TRANSFORM")
+    source = scaffold.read(SimpleNamespace(object=obj))
+    # Use one metric for the wall angles and lengths, even with non-uniform
+    # scale. World translation cannot affect either and loses local precision.
+    vertices = {key: replace(v, position=tuple(linear @ Vector(v.position))) for key, v in source.vertices.items()}
+    return replace(source, vertices=vertices, selected_face_ids=tuple(source.faces), checksum=None)
+
+
+_IDENTITY = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+
+
+def _plan(obj, bm, indices, *, mode="OFF", source=None):
+    scaffold = _scaffold()
+    source = source if source is not None else _metric_source(obj)
+    up = (0., 0., 1.) if mode == "OFF" else scaffold.axis(source, mode=mode, matrix_world=_IDENTITY)
+    plan = scaffold.plan(source, [f"e{i}" for i in indices], world_up=up)
+    identity = mesh_identity._identity(obj.data, bm, create=True)
+    namespace, column, _ = identity
+    index = scaffold.identify(source, plan.context.topology_snapshot, namespace,
+                              {f"v{i}": vid for i, vid in enumerate(column.tolist())})
+    wall = records.describe(plan, index)
+    if (not set(indices).issubset(wall.cut) or set(plan.result.patch_by_source_face) != {f"f{i}" for i in wall.faces}
+            or any(bm.faces[i].hide for i in wall.faces)):
+        raise ValueError("WALL_CUT_INCOMPLETE_SCOPE")
+    return plan.result, wall, identity
+
+
+def _follower(source, previous):
+    token = previous and previous["token"]
+    if not token:
+        return None
+    matches = [o for o in source.children if o.get(records.FOLLOW) == token]
+    if len(matches) != 1:
+        raise ValueError("WALL_CUT_FOLLOWER_MISSING_OR_DUPLICATED")
+    obj = matches[0]
+    if (obj.parent_type != "OBJECT" or obj.constraints or obj.animation_data is not None
+            or not obj.matrix_basis.is_identity or not obj.matrix_parent_inverse.is_identity):
+        raise ValueError("WALL_CUT_FOLLOWER_TRANSFORMED")
+    binding = saved._decode(obj.get(saved.RECIPE))["binding"]
+    if (binding["domain"] != "EDGE" or sorted(binding["keys"]) != previous["edges"]
+            or binding["mesh_id"] != source.data.get(mesh_identity.MESH_ID)):
+        raise ValueError("WALL_CUT_FOLLOWER_CHANGED")
+    return obj
+
+
+def _check_destination(source, wall, existing, binding):
+    import bpy
+
+    marker = mesh.element_selection_key(wall.cut, faces=False)
+    for obj in bpy.data.objects:
+        if obj == existing or not mesh._belongs_to(obj, source):
+            continue
+        current = obj.get(mesh.DECAL_SELECTION_PROPERTY)
+        if isinstance(current, str) and current.startswith("faces:"):
+            continue
+        if current == marker:
+            raise ValueError("WALL_CUT_SELECTION_OCCUPIED")
+        if saved.RECIPE in obj.keys():
+            try:
+                other = saved._decode(obj[saved.RECIPE])["binding"]
+            except ValueError as exc:
+                raise ValueError("WALL_CUT_DESTINATION_UNVERIFIED") from exc
+            if other["domain"] == "EDGE" and sorted(other["keys"]) == sorted(binding["keys"]):
+                raise ValueError("WALL_CUT_SELECTION_OCCUPIED")
+
+
+def _verify_uv(bm, wall, *, check_border=False):
+    layer = bm.loops.layers.uv.active
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    # The placement gate precedes free fill and float32 storage. Measure the
+    # actual chart while both the UV and decal transactions can still abort.
+    report = _scaffold().quality(
+        (0, tri[0].face.index, tuple(tuple(loop.vert.co) for loop in tri),
+         tuple(tuple(loop[layer].uv) for loop in tri))
+        for tri in bm.calc_loop_triangles() if tri[0].face.index in wall.faces
+    ).get(0)
+    if (report is None or report.source_degenerate or report.collapsed
+            or report.triangle_count != sum(len(bm.faces[i].loops) - 2 for i in wall.faces)):
+        raise ValueError("WALL_CUT_COLLAPSED_FACE")
+    if report.flipped or report.overlaps:
+        raise ValueError("WALL_CUT_UV_FOLDED" if report.flipped else "WALL_CUT_UV_OVERLAP")
+    if check_border:
+        scope = set(wall.faces)
+        for fid in scope:
+            for loop in bm.faces[fid].loops:
+                for other in loop.edge.link_loops:
+                    if other.face.index in scope:
+                        continue
+                    a, b = other, other.link_loop_next
+                    if a.vert != loop.vert:
+                        a, b = b, a
+                    if (tuple(loop[layer].uv) == tuple(a[layer].uv)
+                            and tuple(loop.link_loop_next[layer].uv) == tuple(b[layer].uv)):
+                        raise ValueError("WALL_CUT_OUTER_EDGE_JOINED")
+    for chain in wall.chains:
+        for i in chain:
+            edge = bm.edges[i]
+            if not edge.seam or len(edge.link_faces) != 2:
+                raise ValueError("WALL_CUT_SEAM_CHANGED")
+            for vertex in edge.verts:
+                a, b = [loop[layer].uv for f in edge.link_faces for loop in f.loops if loop.vert == vertex]
+                if not math.isfinite((a - b).length) or ((a - b).length > 1e-6) != (chain == wall.cut):
+                    raise ValueError("WALL_CUT_UV_MISMATCH")
+
+
+def _write_records(data, namespace, rows):
+    value = records.encoded(namespace, rows)
+    data[records.RECORDS] = value
+    if data.get(records.RECORDS) != value:
+        raise ValueError("WALL_CUT_SAVE_FAILED")
+
+
+@contextmanager
+def _editing(obj, bm, identity):
+    import bmesh
+
+    data = obj.data
+    groups = {bmesh.types.BMVert: bm.verts, bmesh.types.BMEdge: bm.edges, bmesh.types.BMFace: bm.faces}
+    history = [(groups[type(v)], v.index) for v in bm.select_history]
+    active = bm.faces.active.index if bm.faces.active else None
+    old = data.get(records.RECORDS)
+    namespace, column, fresh = identity
+    if fresh:
+        mesh_identity._install(data, bm, namespace, column)
+
+    def restore_selection():
+        bm.select_history.clear()
+        for group, index in history:
+            group.ensure_lookup_table()
+            bm.select_history.add(group[index])
+        bm.faces.ensure_lookup_table()
+        bm.faces.active = bm.faces[active] if active is not None else None
+        bmesh.update_edit_mesh(data, destructive=False)
+
+    try:
+        yield restore_selection
+    except Exception:
+        if old is None and records.RECORDS in data:
+            del data[records.RECORDS]
+        elif old is not None and data.get(records.RECORDS) != old:
+            data[records.RECORDS] = old
+        if fresh:
+            layers = bm.verts.layers.int
+            layers.remove(layers[mesh_identity.VERTEX_ID])
+            del data[mesh_identity.MESH_ID]
+            del data[mesh_identity.HIGH_WATER]
+        restore_selection()
+        raise
+
+
+def _include_mesh_record_in_undo():
+    # A BMesh undo step alone restores UVs but not Mesh ID properties. A new
+    # datablock makes Blender include a memfile in that same step, as it does
+    # when publishing a decal. Never retain the temporary ID or push twice.
+    import bpy
+
+    bpy.data.meshes.remove(bpy.data.meshes.new(".cftuv_wall_undo"))
+
+
+def _commit(context, source, bm, result, wall, identity, create_decal, layout=None):
+    from .envelope_wall_decal import prepare_wall_decal
+
+    ids = identity[1].tolist()
+    rows = records.read_records(source.data, wall.namespace)
+    previous = records.previous_wall(rows, wall, bm, ids)
+    existing = _follower(source, previous)
+    token = previous["token"] if previous else ""
+    stage = None
+    try:
+        with _editing(source, bm, identity) as restore_selection:
+            binding = mesh_identity.capture(source, wall.cut, None)
+            if existing or create_decal:
+                _check_destination(source, wall, existing, binding)
+                token = token or uuid.uuid4().hex
+                stage = prepare_wall_decal(context, source, wall.cut, existing, binding)
+            with _scaffold().stage(context, result, preserve_flags=True, layout=layout) as info:
+                _verify_uv(bm, wall, check_border=layout is not None)
+                if stage:
+                    child = stage.publish()
+                    if existing is None:
+                        child[records.FOLLOW] = token
+                    if child.get(records.FOLLOW) != token:
+                        raise ValueError("WALL_CUT_LINK_FAILED")
+                rows = records.updated(rows, wall, bm, ids, binding, token)
+                _write_records(source.data, wall.namespace, rows)
+                restore_selection()
+                if not stage:
+                    _include_mesh_record_in_undo()
+    except Exception:
+        if stage:
+            stage.rollback()
+        raise
+    if stage:
+        stage.finish()
+    return stage, info.get("layout")
+
+
+def move(context, *, create_decal):
+    from .envelope_production_operator import _session
+    from .envelope_resident_history import detach
+
+    source, bm, indices = _source(context)
+    controller = _session(context)
+    if controller.width_drag_active or (controller.width_live is not None and controller.width_live.busy):
+        raise ValueError("REOPEN_WIDTH_BUSY")
+    mode, scale = height_settings(context)
+    metric = _metric_source(source)
+    result, wall, identity = _plan(source, bm, indices, mode=mode, source=metric)
+    layout = _scaffold().layout(metric, result, mode=mode, matrix_world=_IDENTITY, scale=scale)
+    stage, info = _commit(context, source, bm, result, wall, identity, create_decal, layout)
+
+    warnings = stage.warnings if stage else []
+    current = controller.width_build
+    if stage and current and current.decal_binding and current.decal_binding[1] == mesh_identity._token(stage.decal):
+        try:
+            detach(controller, forget=True)
+        except Exception as exc:
+            warnings.append(f"WALL_CUT_SESSION_RELEASE {exc}")
+        finally:
+            controller.width_build = None
+    status = f"Wall UV updated on {len(wall.faces)} faces, linked decals updated: {int(stage is not None)}"
+    return status + layout_status(info), warnings
+
+
+def layout_status(info):
+    if not info:
+        return ""
+    fallback = next((d for d in info["diagnostics"] if d.startswith("HEIGHT_AXIS_")), None)
+    axis = f"WORLD ({fallback})" if fallback else info["mode"]
+    summary = f" | {axis} | {info['aligned']} aligned, {info['unsupported']} centered"
+    turned = sum(note.startswith("HEIGHT_STRIP_TURNED ") for note in info["diagnostics"])
+    if turned:
+        summary += f", {turned} turned upright"
+    if info["aligned"]:
+        summary += f" | largest V offset {info['max_error']:.5g}"
+    return summary
+

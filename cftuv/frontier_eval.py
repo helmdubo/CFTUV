@@ -14,6 +14,7 @@ try:
         _cf_determine_direction_for_role,
         _cf_place_chain,
         _default_role_direction,
+        _frame_anchor_source_score,
         _normalize_direction,
         _resolve_straighten_axis,
         _snap_direction_to_role,
@@ -81,6 +82,7 @@ except ImportError:
         _cf_determine_direction_for_role,
         _cf_place_chain,
         _default_role_direction,
+        _frame_anchor_source_score,
         _normalize_direction,
         _resolve_straighten_axis,
         _snap_direction_to_role,
@@ -387,25 +389,8 @@ def _cf_preview_frame_dual_anchor_rectification(
     if start_anchor.source_kind != PlacementSourceKind.SAME_PATCH or end_anchor.source_kind != PlacementSourceKind.SAME_PATCH:
         return DualAnchorRectificationPreview(start_anchor=start_anchor, end_anchor=end_anchor)
 
-    def _anchor_source_score(anchor: ChainAnchor) -> int:
-        source_chain = graph.get_chain(*anchor.source_ref)
-        if source_chain is None:
-            return 0
-        placed_source = placed_chains_map.get(anchor.source_ref)
-        source_role = placed_source.frame_role if placed_source is not None else source_chain.frame_role
-        score = 0
-        if anchor.source_kind == PlacementSourceKind.CROSS_PATCH:
-            score += 4
-        elif anchor.source_kind == PlacementSourceKind.SAME_PATCH:
-            score += 2
-        if source_role in {FrameRole.H_FRAME, FrameRole.V_FRAME}:
-            score += 2
-        if len(source_chain.vert_cos) <= 2:
-            score += 1
-        return score
-
-    start_score = _anchor_source_score(start_anchor)
-    end_score = _anchor_source_score(end_anchor)
+    start_score = _frame_anchor_source_score(start_anchor, graph, placed_chains_map)
+    end_score = _frame_anchor_source_score(end_anchor, graph, placed_chains_map)
     keep_start = start_score >= end_score
     fixed_anchor = start_anchor if keep_start else end_anchor
     adjustable_anchor = end_anchor if keep_start else start_anchor

@@ -208,7 +208,13 @@ def test_a_retired_uniform_scene_is_named_in_the_status_the_console_and_the_repo
     build = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_build_and_write")
     source = ast.unparse(build)
     assert source.count("retired = _retired_uv_mode(mesh_settings)") == 1
-    assert "'WARNING' if unresolved or retired else" in source
+    level, = [node for node in ast.walk(build) if isinstance(node, ast.IfExp)
+              and any(isinstance(name, ast.Name) and name.id == "retired" for name in ast.walk(node.test))]
+    report = compile(ast.Expression(level), "report_level", "eval")
+    for warning, unresolved in ((False, False), (True, False), (False, True)):
+        scope = dict(warning=warning, unresolved=unresolved, retired=retired,
+                     receipt=None, receipt_report_level=lambda _: "INFO")
+        assert eval(report, scope) == ("WARNING" if warning or unresolved or retired else "INFO")
 
 
 # --------------------------------------------------------------------------

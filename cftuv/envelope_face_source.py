@@ -79,7 +79,7 @@ def host_meta(face_build, faces) -> FaceSource:
     return FaceSource(face_build, frozenset(sources), _Graph(nodes), surface)
 
 
-def check_face_history(context, source, face):
+def check_face_history(context, source, face, *, selected_faces=None):
     """Recheck the face selection and Face Strength, neither of which is a mesh revision column."""
 
     from .bevel_native import face_plan
@@ -91,7 +91,7 @@ def check_face_history(context, source, face):
     if side != plan.side or options.strip_sides_only != plan.strip_sides_only:
         raise PreviewUnavailable("WIDTH_HISTORY_POLICY_CHANGED")
     try:
-        current, _, _ = face_plan(source, side, strip_sides_only=plan.strip_sides_only)
+        current, _, _ = face_plan(source, side, strip_sides_only=plan.strip_sides_only, selected_faces=selected_faces)
     except (RuntimeError, ValueError) as exc:
         raise PreviewUnavailable("WIDTH_HISTORY_FACE_PLAN_CHANGED") from exc
     if current.selected != plan.selected:

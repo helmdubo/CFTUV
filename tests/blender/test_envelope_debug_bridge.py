@@ -20,7 +20,7 @@ from pathlib import Path
 os.environ["CFTUV_SNAPSHOT_BYTE_CHECK"] = "all"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-for _path in (REPO_ROOT, REPO_ROOT / "kernel" / "src"):
+for _path in (REPO_ROOT, REPO_ROOT / "kernel" / "src", REPO_ROOT / "scaffold"):
     if str(_path) in sys.path:
         sys.path.remove(str(_path))
     sys.path.insert(0, str(_path))

@@ -175,10 +175,11 @@ def _source(context, controller, record, target):
     if history is None or source is None or source.name != record.source_name:
         raise PreviewUnavailable("WIDTH_HISTORY_NO_TARGET")
     decal = mesh.decal_for_build(source, record)
+    reopened = getattr(record, "reopened", None)
     if (decal is None or decal.parent != source or decal.mode != "OBJECT" or decal.data.users != 1
             or context.active_object not in (source, decal) or bpy.data.objects.get(source.name) != source
-            or decal.get(mesh.DECAL_SOURCE_PROPERTY) != source.name
-            or decal.get(mesh.DECAL_REVISION_PROPERTY) != history.revision
+            or (decal.get(mesh.DECAL_SOURCE_PROPERTY), decal.get(mesh.DECAL_REVISION_PROPERTY))
+            not in ((source.name, history.revision), reopened)
             or _identities(source, decal) != history.identities):
         raise PreviewUnavailable("WIDTH_HISTORY_OWNERSHIP_LOST")
     if not history.identities[-1] or history.identities[-1][0][0] != target.material_name:
@@ -186,6 +187,17 @@ def _source(context, controller, record, target):
     if live._source_digest(controller, source) != (record.mesh_digest or record.source_digest):
         raise PreviewUnavailable("WIDTH_HISTORY_SOURCE_CHANGED")
     face = record.analysis_bundle.face
+    restored = None
+    if reopened is not None:
+        from .envelope_decal_reopen import RECIPE, _decode
+        from .mesh_identity import resolve
+
+        try:
+            restored = frozenset(resolve(source, _decode(decal.get(RECIPE))["binding"]))
+        except ValueError as exc:
+            raise PreviewUnavailable("WIDTH_HISTORY_SELECTION_CHANGED") from exc
+        if restored != history.selected:
+            raise PreviewUnavailable("WIDTH_HISTORY_SELECTION_CHANGED")
     wings = None
     if face is not None:
         from .bevel_wings_blender import press_record
@@ -195,11 +207,11 @@ def _source(context, controller, record, target):
             raise PreviewUnavailable("WIDTH_HISTORY_SELECTION_CHANGED")
         if decal.data.get(mesh.BEVEL_HOTSPOT_SIDE_PROPERTY) != face.build.plan.side:
             raise PreviewUnavailable("WIDTH_HISTORY_POLICY_CHANGED")
-        check_face_history(context, source, face)
+        check_face_history(context, source, face, selected_faces=restored)
         wings, _ = press_record(face.build, face.copy_patch)
     if decal.data.get(mesh.WINGS_MESH_PROPERTY) != wings:
         raise PreviewUnavailable("WIDTH_HISTORY_WINGS_CHANGED")
-    if face is not None:
+    if face is not None or restored is not None:
         return source, decal
     if source.mode == "EDIT":
         import bmesh

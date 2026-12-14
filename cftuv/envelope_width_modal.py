@@ -46,6 +46,7 @@ from .envelope_width_live import (
     follow_active_object,
     note_depsgraph,
     reconcile_after_history,
+    settle_width_live,
     strip_gpu_everywhere,
     sync_width_field,
 )
@@ -139,7 +140,7 @@ class HOTSPOTUV_OT_AdjustDecalWidth(bpy.types.Operator):
         return True
 
     def invoke(self, context, event):
-        problem = poll_problem(context)
+        problem = poll_problem(context, restore=True)
         if problem:  # клавиша и вызов из Python: та же причина строкой, а не молчаливый отказ
             self.report({"WARNING"}, problem)
             return {"CANCELLED"}
@@ -270,6 +271,15 @@ def _strip_gpu(reason: str) -> None:
 def _before_save(*_args) -> None:
     """Запись файла (и Ctrl+S, и «Save As»): узлы перетаскивания в файл не попадают; замороженное собирается здесь (GC_NO_IDLE_COLLECT_V1)."""
 
+    controller = getattr(bpy.context.window_manager, "_cftuv_envelope_debug_session", None)
+    if (controller is not None and controller.width_engine is not None and not controller.width_drag_active
+            and controller.width_live is not None and controller.width_live.busy):
+        # Enter can precede the COMMIT timer. Do not serialize an intermediate drag frame.
+        try:
+            settle_width_live(controller)
+        except TimeoutError as exc:
+            controller.quiesce_preview("WIDTH_SAVE_TIMEOUT")
+            print(f"[CFTUV][WidthLive] WIDTH_SAVE_TIMEOUT {exc}", flush=True)
     _strip_gpu(REMOVED_ON_SAVE)
     collect_frozen_now()
 

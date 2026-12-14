@@ -28,7 +28,7 @@ function Fail($message) {
 Write-Host ""
 Write-Host "=== репозиторий ===" -ForegroundColor Cyan
 Write-Host "  $repo"
-foreach ($needed in @("cftuv", "kernel\src\cftuv_envelope")) {
+foreach ($needed in @("cftuv", "scaffold\scaffold_core", "kernel\src\cftuv_envelope")) {
     if (-not (Test-Path (Join-Path $repo $needed))) {
         Fail "в репозитории нет $needed — скрипт запущен не оттуда"
     }
@@ -82,11 +82,16 @@ $scriptsDir   = Join-Path $chosen.FullName "scripts"
 $stagingRoot  = Join-Path $scriptsDir (".cftuv_staging\" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $addonTarget  = Join-Path $addons "cftuv"
 $kernelTarget = Join-Path $modules "cftuv_envelope"
+$scaffoldTarget = Join-Path $modules "scaffold_core"
+if ((Test-Path -LiteralPath $scaffoldTarget) -and -not (Test-Path -LiteralPath (Join-Path $scaffoldTarget "_install_stamp.txt"))) {
+    Fail "Unmanaged scaffold_core installation at $scaffoldTarget"
+}
 
 Write-Host ""
 Write-Host "=== занятые файлы ===" -ForegroundColor Cyan
 foreach ($held in @(
     @{ label = "the installed cftuv add-on";      path = $addonTarget },
+    @{ label = "the installed scaffold_core";     path = $scaffoldTarget },
     @{ label = "the installed cftuv_envelope kernel"; path = $kernelTarget }
 )) {
     $locked = Get-LockedFiles $held.path
@@ -122,8 +127,14 @@ function Stage($sourcePath, $label) {
     # Копия во временный каталог рядом с аддонами; `__pycache__` от прежней версии не переживает копирование исходников и
     # выглядит как «поведение застряло».
     New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
-    Copy-Item -Recurse -Force $sourcePath $stagingRoot
     $staged = Join-Path $stagingRoot (Split-Path -Leaf $sourcePath)
+    if ($label -eq "scaffold_core") {
+        New-Item -ItemType Directory -Path $staged | Out-Null
+        Get-ChildItem -LiteralPath $sourcePath | Where-Object { $_.Name -notin @("tests", "__pycache__") } |
+            Copy-Item -Destination $staged -Recurse -Force
+    } else {
+        Copy-Item -Recurse -Force $sourcePath $stagingRoot
+    }
     Get-ChildItem $staged -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force
     Write-Host "  собрано в стороне: $label -> $staged"
@@ -134,6 +145,7 @@ Write-Host ""
 Write-Host "=== сборка в стороне ===" -ForegroundColor Cyan
 $sources = @(
     @{ label = "cftuv";          source = Join-Path $repo "cftuv";                     target = $addonTarget },
+    @{ label = "scaffold_core";  source = Join-Path $repo "scaffold\scaffold_core";     target = $scaffoldTarget },
     @{ label = "cftuv_envelope"; source = Join-Path $repo "kernel\src\cftuv_envelope"; target = $kernelTarget }
 )
 foreach ($item in $sources) {
@@ -173,10 +185,7 @@ foreach ($item in $sources) {
 Write-Host ""
 Write-Host "=== подмена ===" -ForegroundColor Cyan
 try {
-    $swap = Install-Directories @(
-        @{ Staged = $sources[0].staged; Target = $sources[0].target },
-        @{ Staged = $sources[1].staged; Target = $sources[1].target }
-    ) (Join-Path $stagingRoot "old")
+    $swap = Install-Directories $sources (Join-Path $stagingRoot "old")
 } catch {
     $reason = $_.Exception.Message
     Remove-Staging $stagingRoot | Out-Null
