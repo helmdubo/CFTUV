@@ -360,7 +360,11 @@ def test_the_lean_arrays_skip_the_domain_warnings_that_only_the_receipt_of_a_com
     tree = ast.parse(other[0].read_text(encoding="utf-8"))
     readers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and "arrays.warnings" in ast.unparse(node)]
     assert [node.name for node in readers] == ["_candidate"]
-    assert "arrays, wings = prepare_rebind(" in ast.unparse(readers[0])
+    assignment, = [stmt for stmt in readers[0].body if isinstance(stmt, ast.Assign)
+                   and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)
+                   and stmt.value.func.id == "prepare_rebind"]
+    target, = assignment.targets
+    assert isinstance(target, ast.Tuple) and [item.id for item in target.elts[-2:]] == ["arrays", "wings"]
     with pytest.raises(mesh.ProductionWriteError, match=mesh.OUTCOME_LEAN_ARRAYS):
         mesh.resident_mesh_arrays((None, {}, None, None, None, None), OFFSET, ())
 
