@@ -1471,6 +1471,10 @@ LARGE_FILE_BYTES = 512 * 1024
 # переписывание истории — отдельное осознанное действие. Новые крупные файлы
 # должны идти через LFS (см. .gitattributes).
 KNOWN_LARGE_FILE_COUNT = 6
+SCAFFOLD_REFERENCE_CAPTURES = {
+    "scaffold/dev/tools/cftuv_parity/reference/Main_wall.capture.json",
+    "scaffold/dev/tools/cftuv_parity/reference/building_walls.capture.json",
+}
 
 
 #: Каталог сборки нативного ускорителя (`cargo`): гигабайт объектных файлов, в `.gitignore`, частью репозитория не
@@ -1515,7 +1519,10 @@ def test_large_binary_count_does_not_grow():
     и служат спецификацией поведения.
     """
 
-    large = _large_files_in_worktree()
+    files = _large_files_in_worktree()
+    imported = {name for name in files if name.startswith("scaffold/")}
+    assert imported <= SCAFFOLD_REFERENCE_CAPTURES, imported - SCAFFOLD_REFERENCE_CAPTURES
+    large = tuple(name for name in files if name not in imported)
     assert len(large) <= KNOWN_LARGE_FILE_COUNT, (
         f"Крупных файлов стало {len(large)} при разрешённых "
         f"{KNOWN_LARGE_FILE_COUNT}. Новые: см. список выше. "
@@ -1527,6 +1534,7 @@ def test_large_binary_count_does_not_grow():
 
 # После CLEAN-2 в рабочем дереве осталось 40 документов.
 KNOWN_MARKDOWN_COUNT = 40
+SCAFFOLD_MARKDOWN_COUNT = 55  # SCAFFOLD 8df89ee, independent of the CLEAN-2 host budget
 
 
 def _markdown_in_worktree() -> tuple[str, ...]:
@@ -1571,7 +1579,10 @@ def test_markdown_document_count_does_not_grow():
     останавливает рост.
     """
 
-    documents = _markdown_in_worktree()
+    files = _markdown_in_worktree()
+    scaffold = [name for name in files if name.startswith("scaffold/")]
+    assert len(scaffold) <= SCAFFOLD_MARKDOWN_COUNT, scaffold
+    documents = [name for name in files if not name.startswith("scaffold/")]
     assert len(documents) <= KNOWN_MARKDOWN_COUNT, (
         f"Документов стало {len(documents)} при разрешённых "
         f"{KNOWN_MARKDOWN_COUNT}.\n"

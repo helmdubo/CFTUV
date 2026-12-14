@@ -121,15 +121,13 @@ def main():
     if not (SCAFFOLD / "scaffold_core/pipeline/quilt_plan.py").is_file():
         raise RuntimeError("Missing SCAFFOLD source in this checkout")
     sys.path.insert(0, str(modules))
-    import cftuv_native
     spec = importlib.util.spec_from_file_location("native_build_id", HOST / "tools/native_build_id.py")
     identity = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(identity)
     expected = identity.tree_parts()
-    got = cftuv_native.native_build_parts()
+    got, binary = identity.installed_parts()
     if not all(got.get(k) == v for k,v in expected.items()):
         raise RuntimeError(f"native module not built for this source: {expected} != {got}")
-    binary = Path(cftuv_native._core.__file__).resolve()
     if binary.parent != (modules / "cftuv_native").resolve() or binary.name != "_core.pyd":
         raise RuntimeError(f"unexpected binary: {binary}")
 
