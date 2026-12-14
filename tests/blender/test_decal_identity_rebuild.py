@@ -8,11 +8,13 @@ import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import REPO_ROOT  # noqa: E402
 import test_decal_reopen as reopen  # noqa: E402
 from cftuv import mesh_identity  # noqa: E402
 
 
 def _run():
+    assert Path(mesh_identity.__file__).resolve().is_relative_to(REPO_ROOT)
     source, bottom, top = reopen._make()
     decals = (bottom, top)
     before = [reopen._state(obj) for obj in decals]

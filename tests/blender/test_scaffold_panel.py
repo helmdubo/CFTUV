@@ -8,14 +8,15 @@ from unittest.mock import MagicMock, patch
 
 import bpy
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT.parent / "SCAFFOLD")]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_envelope_debug_bridge import REPO_ROOT  # noqa: E402
 import cftuv  # noqa: E402
 
 
 def _controls():
     from cftuv import envelope_wall_cut as bridge, operators
 
+    assert Path(bridge._scaffold().passes.__file__).resolve().is_relative_to(REPO_ROOT / "scaffold")
     buttons = []
 
     def draw(idname, *, text="", **kwargs):

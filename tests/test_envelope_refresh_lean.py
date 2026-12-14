@@ -330,8 +330,7 @@ def test_the_lean_arrays_keep_the_geometry_counters_the_reports_do_not_touch(row
 @pytest.mark.parametrize("backend", ["NATIVE", "PYTHON"])
 def test_the_lean_arrays_skip_the_domain_warnings_that_only_the_receipt_of_a_committed_write_reads(row, monkeypatch, backend):
     """LEAN_DOMAIN_WARNINGS_SKIPPED_V1: the soft findings of the domains (~13 ms of the lean tail on `cover008`) are not looked for without
-    reports; the geometry is the same. Pinned why that is safe: the warnings of mesh arrays are read by the receipt alone (`_receipt`,
-    `_blank_arrays`), every writer that makes a receipt refuses lean arrays first (`_require_reports`), and no other module reads them."""
+    reports; the geometry is the same. Receipt writers reject lean arrays. Rebinding reads only a full resident answer."""
 
     import ast
     from pathlib import Path
@@ -356,7 +355,14 @@ def test_the_lean_arrays_skip_the_domain_warnings_that_only_the_receipt_of_a_com
     writers = [node for node in functions if node.name not in readers and any(isinstance(item, ast.Call) and ast.unparse(item.func) in readers for item in ast.walk(node))]
     assert {node.name for node in writers} == {"write_decal_object", "rewrite_decal_mesh"}
     assert all("_require_reports(arrays)" in ast.unparse(node) for node in writers)
-    assert [path.name for path in source.parent.glob("*.py") if path != source and "arrays.warnings" in path.read_text(encoding="utf-8")] == []
+    other = [path for path in source.parent.glob("*.py") if path != source and "arrays.warnings" in path.read_text(encoding="utf-8")]
+    assert other == [source.with_name("envelope_decal_rebind.py")]
+    tree = ast.parse(other[0].read_text(encoding="utf-8"))
+    readers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and "arrays.warnings" in ast.unparse(node)]
+    assert [node.name for node in readers] == ["_candidate"]
+    assert "arrays, wings = prepare_rebind(" in ast.unparse(readers[0])
+    with pytest.raises(mesh.ProductionWriteError, match=mesh.OUTCOME_LEAN_ARRAYS):
+        mesh.resident_mesh_arrays((None, {}, None, None, None, None), OFFSET, ())
 
 
 # --------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""JOIN-2. Run in factory-startup Blender with the sibling SCAFFOLD package on sys.path."""
+"""JOIN-2. Exercise the SCAFFOLD package from this checkout in factory-startup Blender."""
 
 import math
 import sys
@@ -10,7 +10,7 @@ import bpy
 from mathutils import Matrix
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT.parent / "SCAFFOLD")]
+sys.path[:0] = [str(ROOT), str(ROOT / "kernel" / "src"), str(ROOT / "scaffold")]
 import cftuv  # noqa: E402
 
 

@@ -23,6 +23,7 @@ name: Host addon suite
 on:
   push:
     paths:
+      - "scaffold/**"
       - "cftuv/**"
       - "tests/**"
       - "tools/**"
@@ -34,6 +35,7 @@ on:
       - ".github/workflows/host-suite.yml"
   pull_request:
     paths:
+      - "scaffold/**"
       - "cftuv/**"
       - "tests/**"
       - "tools/**"
@@ -86,6 +88,9 @@ jobs:
       # и с понятным сообщением, до того как утонут в общем прогоне.
       - name: Architecture invariants
         run: python -m pytest tests/test_architecture.py -q -p no:cacheprovider
+
+      - name: SCAFFOLD topology, relations and UV solve
+        run: python -m pytest scaffold/scaffold_core/tests -q -p no:cacheprovider
 
       # Три процесса pytest-xdist на файл (`--dist loadfile`: каждый файл целиком в одном процессе, как в однопроцессном прогоне): раннер 4 vCPU, набор шёл одним процессом по ~8.5-10 минут.
       # Это не только скорость этой задачи: она держит слоты параллельных задач аккаунта (20), а нативный дифференциал (18 ножек) ждёт слота за ней. Локально: 7:06 -> 4:04, те же 1914+ тестов зелёные.

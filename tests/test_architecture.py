@@ -3111,7 +3111,7 @@ def test_every_third_party_import_is_declared_for_ci():
     declared = _declared_requirements()
     known = declared | _BLENDER_PROVIDED | _NATIVE_EXTENSION | {name for name, parent in _BROUGHT_BY.items() if parent in declared}
     found = _third_party_imports([HOST_PACKAGE, TESTS, TOOLS, KERNEL_SOURCE, REPO_ROOT / "kernel" / "tests", REPO_ROOT / "kernel" / "tools"])
-    # The sibling checkout is optional. Only one guarded loader may reference it.
+    # The UV package ships in this checkout. Only its guarded host adapter imports it.
     assert found.pop("scaffold_core", set()) == {"cftuv/envelope_wall_cut.py"}
     missing = {name: sorted(files)[:3] for name, files in found.items() if name not in known}
 
@@ -3122,7 +3122,12 @@ def test_every_third_party_import_is_declared_for_ci():
     assert {"numpy", "sympy", "pytest"} <= declared, "tests/requirements.txt потерял зависимость, которую импортирует хост"
 
 
-def test_scaffold_is_optional_and_confined_to_the_wall_cut_loader():
+def test_scaffold_is_in_tree_and_confined_to_the_guarded_host_loader():
+    from importlib.util import find_spec
+
+    package = REPO_ROOT / "scaffold" / "scaffold_core"
+    assert Path(find_spec("scaffold_core").origin).resolve() == package / "__init__.py"
+    assert (package / "pipeline" / "quilt_plan.py").is_file()
     tree = _parse(HOST_PACKAGE / "envelope_wall_cut.py")
     loader, = (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_scaffold")
     guarded, = (node for node in loader.body if isinstance(node, ast.Try))
