@@ -22,8 +22,9 @@ from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
-from scaffold_core.tests.fixtures.run_corner_sheets import make_folded_cut_corner_source
+from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_cut_corner_source
 from scaffold_core.tests.test_belt_openings import _window
+from scaffold_core.tests.test_bridged_corners import _context as _paired_corners
 from scaffold_core.tests.test_bevel_joins import _cross, _curved_belt
 from scaffold_core.tests.test_loop_sides import _window as _wall_with_hole
 from scaffold_core.tests.test_structural_rows import _notch
@@ -64,6 +65,20 @@ def _check(graph, context, result):
     assert all(len(n["attrs"]["members"]) > 1 for n in nodes.values() if n["kind"] == "Spine")
     projected = {n["attrs"]["run_id"] for n in nodes.values() if "run_id" in n["attrs"]}
     runs = [run for c in result.constraints for run in c.runs]
+    by_use = {n["attrs"]["patch_chain_id"]: n["attrs"] for n in nodes.values() if n["kind"] == "pChain"}
+    for uid, side in by_use.items():
+        covered = side.get("run_coverage")
+        if not covered:
+            assert not any(r.patch_chain_id == uid for r in runs)
+            continue
+        assert covered["total"] == len(side["source_edge_ids"])
+        assert covered["applied"] == sum(len(s["segments"]) for s in covered["spans"] if s["status"] == "APPLIED")
+        assert sorted(i for s in covered["spans"] for i in s["segments"]) == list(range(covered["total"]))
+        for span in covered["spans"]:
+            if span["status"] != "NO_RUN":
+                assert dict(scope="RUN", kind=span["kind"], status=span["status"]) in side["constraint_status"]
+                edges = tuple(side["source_edge_ids"][i] for i in span["segments"])
+                assert any(r.patch_chain_id == uid and set(r.source_edge_ids) == set(edges) for r in runs)
     assert len(projected) + sum(n["attrs"].get("oblique_runs", 0) for n in nodes.values()) == len(runs)
     assert all(run.run_id in projected for run in runs
                if run.issues or run.kind != "OBLIQUE" or run.delta_a is not None or run.delta_b is not None)
@@ -73,6 +88,42 @@ def _check(graph, context, result):
     assert {n["attrs"]["chain_id"] for n in nodes.values() if n["state"] == "CUT"} == set(result.uv_cut_chain_ids)
     assert {n["attrs"]["chain_id"] for n in nodes.values() if n["state"] == "JOIN"} == result.stitched_chain_ids
     return nodes
+
+
+def test_local_bridge_is_evidence_even_when_the_layout_skips_it():
+    context = _paired_corners(rows=4)
+    result = run_skeleton_solve(context)
+    graph = build_uv_graph(context, None, result)
+    nodes = _check(graph, context, result)
+    sides = [n["attrs"] for n in nodes.values() if n["kind"] == "pChain"
+             and "BRIDGED_CORNERS" in n["attrs"]["patch_traits"] and len(n["attrs"]["source_edge_ids"]) == 4]
+    assert len(sides) == 2
+    for side in sides:
+        coverage = side["run_coverage"]
+        assert coverage["applied"] == 3 and coverage["total"] == 4
+        bridge, = [s for s in coverage["spans"] if "BRIDGE" in s["relations"]]
+        assert bridge["status"] == "SKIPPED" and bridge["kind"] == "OBLIQUE"
+        edge, = bridge["segments"]
+        assert side["source_edge_ids"][edge] in ("e_c1_3_c1_4", "e_c0_3_c0_4")
+        assert not side["structure_roles"]
+
+
+@pytest.mark.parametrize("mid", [(3.5, 1.5, 0.), (4., 1., 0.)])
+def test_folded_run_distinguishes_free_interior_and_missing_direction(mid):
+    points = dict(a=(0., 0., 0.), b=(4., 0., 0.), c=(4., 1., 0.), mid=mid, d=(3., 2., 0.),
+                  g=(0., 2., 0.), a_up=(0., 0., 1.), g_up=(0., 2., 1.))
+    source = _sheet("folded_mid", points, {"f0": ("a", "b", "c", "mid", "d", "g"),
+                                          "f_flap": ("a", "g", "g_up", "a_up")})
+    context = run_pass_1_relations(run_pass_0(source))
+    result = run_skeleton_solve(context)
+    nodes = _check(build_uv_graph(context, None, result), context, result)
+    side, = [n["attrs"] for n in nodes.values() if n["kind"] == "pChain"]
+    i = side["source_edge_ids"].index("e_c_mid")
+    span, = [s for s in side["run_coverage"]["spans"] if i in s["segments"]]
+    if mid == points["c"]:
+        assert span["status"] == "NO_RUN"
+    else:
+        assert span["kind"] == "BRIDGE" and span["status"] == "APPLIED" and span["endpoints_only"]
 
 
 def _check_lattice(lattice, nodes, top, result):

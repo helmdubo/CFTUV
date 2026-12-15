@@ -18,10 +18,11 @@ from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_5_runtime.constraints import run_transfer_status
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
+from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding, bevel_chain_roles
-from scaffold_core.pipeline.chain_plane import oriented_segments
+from scaffold_core.pipeline.chain_plane import oriented_segments, start_offset
 from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -168,7 +169,7 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                                   (rel.continues, "Continues"), (rel.ambiguous, "Ambiguous"),
                                   (rel.common_support, "Common support"), (rel.orthogonal, "Orthogonal"),
                                   (rel.parallel, "Parallel"), (rel.across_bevel, "Across bevel"),
-                                  (rel.through_opening, "Through opening"), (rel.ribs, "Rib")):
+                                  (rel.through_opening, "Through opening"), (rel.ribs, "Local rib")):
                 for target in targets:
                     _ref(node, ids[target], role)
         members = [ids[use.id] for use in loop.uses]
@@ -397,18 +398,25 @@ def _decisions(plan, result, ids, nodes, add):
 
 
 def _constraints(context, result, ids, nodes, add, quality):
+    transfers = {}
+    pins = {(p.vertex_id, p.patch_id): p for p in result.vertices if p.pinned}
+    ladders = {island.ladder_pins[0].patch_id: ladder_transfer_status(island, pins)
+               for island in result.constraints if island.ladder_pins}
     features = {}
     if context.feature_snapshot:
         for i, feature in enumerate(context.feature_snapshot.constraints, 1):
             key = f"feature{i}"
             features[feature.patch_id] = key
+            attrs = dict(feature_id=feature.id, target_lengths=feature.target_lengths, patch_id=feature.patch_id)
+            transfer = state = "REQUESTED"
+            if feature.kind.value == "STRAIGHT_LADDER" and feature.patch_id in ladders:
+                attrs["transfer"] = transfer = ladders[feature.patch_id]
+                state = transfer if transfer in {"APPLIED", "REJECTED"} else "OBSERVED"
             for uid in feature.patch_chain_ids:
-                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", feature.kind.value, "REQUESTED")
-            add(key, "Constraint", feature.kind.value, feature.patch_id, "REQUESTED",
-                dict(feature_id=feature.id, target_lengths=feature.target_lengths, patch_id=feature.patch_id),
+                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", feature.kind.value, transfer)
+            add(key, "Constraint", feature.kind.value, feature.patch_id, state, attrs,
                 [(ids[u], "Feature side") for u in feature.patch_chain_ids])
 
-    pins = {(p.vertex_id, p.patch_id): p for p in result.vertices if p.pinned}
     for i, island in enumerate(result.constraints, 1):
         readback = quality.get(island.island_id, {})
         released = set(readback.get("released_runs", ()))
@@ -417,7 +425,8 @@ def _constraints(context, result, ids, nodes, add, quality):
         for j, run in enumerate(island.runs, 1):
             side = nodes[ids[run.patch_chain_id]]["attrs"]
             transfer = ("RELEASED_BY_REFINEMENT" if run.run_id in released
-                        else run_transfer_status(run, pins, island))
+                        else run_transfer_status(run, pins, island, ladder_status=ladders.get(run.start.patch_id)))
+            transfers[run.run_id] = island.frame, run, transfer
             _constraint_status(side, "RUN", run.released_kind or run.kind, transfer)
             if island.profile_grid_pinned:
                 side["transfer"] = "PROFILE_RAIL_RECTANGLE"
@@ -448,25 +457,33 @@ def _constraints(context, result, ids, nodes, add, quality):
             if state == "APPLIED" and run.kind in ("SHARED_A", "SHARED_B"):
                 attrs["scope"] = f"Shared {run.kind[-1]} only · skeleton before UV transfer"
             key = f"run{i}.{j}"
-            runs[run.run_id] = key
+            runs[run.run_id] = key, run
             add(key, "Constraint", f"{run.kind} · {_edge_label(run.source_edge_ids)}",
                 f"{run.axis_role or '—'} · {island.frame}", state, attrs, inputs)
 
         for axis, rows in (("A", island.rows_a), ("B", island.rows_b)):
             for j, row in enumerate(rows, 1):
+                key, support = runs[row.run_id]
                 target = pins.get((row.vertex_id, row.patch_id))
                 target_pinned = target is not None and target.source not in ("LADDER_TIE", "PROFILE_GRID")
-                supported = nodes[runs[row.run_id]]["state"] == "APPLIED"
-                detail = "Already aligned" if row.already_aligned else "Aligned"
-                add(f"row{i}.{axis}.{j}", "Constraint", f"Row {axis} · {row.edge_id}",
-                    detail if supported and target_pinned else "Skeleton only · support or target released",
-                    "APPLIED" if supported and target_pinned else "OBSERVED",
+                kind = f"SHARED_{axis}"
+                supported = support.kind == kind and nodes[key]["state"] == "APPLIED"
+                state, detail = "OBSERVED", "Skeleton only · support or target released"
+                if supported and target_pinned:
+                    anchor = pins[support.start.vertex_id, support.start.patch_id]
+                    index = 0 if axis == "A" else 1
+                    if abs(target.uv[index] - anchor.uv[index]) <= RESIDUAL_TOLERANCE:
+                        state, detail = "APPLIED", "Already aligned" if row.already_aligned else "Aligned"
+                    else:
+                        state, detail = "REJECTED", "Target pin off row"
+                _constraint_status(nodes[ids[support.patch_chain_id]]["attrs"], "ROW", kind, state)
+                add(f"row{i}.{axis}.{j}", "Constraint", f"Row {axis} · {row.edge_id}", detail, state,
                     dict(axis=axis, face_id=row.face_id, extension_edge_id=row.extension_edge_id,
                          edge_id=row.edge_id, vertex_id=row.vertex_id, source_vertex_id=row.source_vertex_id,
                          patch_id=row.patch_id, left=row.left, right=row.right, already_aligned=row.already_aligned,
                          scope="Structural skeleton row before UV transfer", target_pinned=target_pinned,
                          supported=supported),
-                    [(runs[row.run_id], "Row")])
+                    [(key, "Row")])
 
         applied = {k for k in island.applied_ladder_keys if k in pins and pins[k].source == "LADDER_TIE"}
         for j, tie in enumerate(island.ladder_ties, 1):
@@ -474,6 +491,49 @@ def _constraints(context, result, ids, nodes, add, quality):
                 "APPLIED" if tie.key in applied else "REQUESTED",
                 dict(key=tie.key, partner=tie.partner, corners=tie.corners, t=tie.t, along_index=tie.along_index),
                 [(features[tie.key[1]], "Ladder")])
+    return transfers
+
+
+def _run_support(context, ids, nodes, transfers):
+    """Local G3 contacts coexist with G5 transfers. Neither implies a compound path."""
+    g3, top = context.relation_snapshot, context.topology_snapshot
+    contacts = defaultdict(set)
+    for corner in g3.run_corner_relations:
+        if corner.kind.value == "RIGHT":
+            contacts[corner.first_directional_evidence_id].add("RIGHT")
+            contacts[corner.second_directional_evidence_id].add("RIGHT")
+    for corner in g3.run_bridged_corner_relations:
+        contacts[corner.arriving_directional_evidence_id].add("BRIDGED_SIDE")
+        contacts[corner.bridge_directional_evidence_id].add("BRIDGE")
+        contacts[corner.leaving_directional_evidence_id].add("BRIDGED_SIDE")
+    by_use = defaultdict(list)
+    for piece in g3.patch_chain_directional_evidence:
+        by_use[piece.patch_chain_id].append(piece)
+    for uid in ids:
+        attrs = nodes[ids[uid]]["attrs"]
+        use = top.patch_chains[uid]
+        sign, count = use.orientation_sign, len(attrs["source_edge_ids"])
+        facts = context.geometry_facts.chain_facts.get(use.chain_id)
+        offset = start_offset(top, use, facts.source_vertex_run[::sign] if facts else (), count)
+        # Segment slots survive repeated edge IDs, reversal and a rotated closed seam.
+        order = list(range(count))[::sign]
+        slots = {k: i for i, k in enumerate(order[offset:] + order[:offset])}
+        spans, applied = [], set()
+        for piece in by_use[uid]:
+            frame, run, status = transfers.get(piece.id, (None, None, "NO_RUN"))
+            kind = (run.released_kind or run.kind) if run else None
+            indices = [slots[k] for k in piece.segment_indices[::sign]]
+            if status == "APPLIED":
+                applied.update(indices)
+            spans.append(dict(segments=indices, frame=frame, kind=kind, status=status,
+                              relations=sorted(contacts[piece.id])))
+            if (status == "APPLIED" and kind in ("BRIDGE", "SHARED_A", "SHARED_B")
+                    and len(indices) > 1 and not run.stations):
+                spans[-1]["endpoints_only"] = True
+        missing = sorted(set(slots.values()).difference(i for s in spans for i in s["segments"]))
+        if missing:
+            spans.append(dict(segments=missing, frame=None, kind=None, status="NO_RUN", relations=[]))
+        attrs["run_coverage"] = dict(applied=len(applied), total=count, spans=sorted(spans, key=lambda s: s["segments"]))
 
 
 def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, result: SolveResult, *,
@@ -520,7 +580,8 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
                 node["attrs"]["self_seams"] = _plain(by_chain[node["attrs"]["chain_id"]])
     if quilt_plan:
         _decisions(quilt_plan, result, ids, nodes, add)
-    _constraints(context, result, ids, nodes, add, quality or {})
+    transfers = _constraints(context, result, ids, nodes, add, quality or {})
+    _run_support(context, ids, nodes, transfers)
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))
     graph = dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)

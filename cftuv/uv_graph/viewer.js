@@ -268,11 +268,28 @@
     add(overview, 'h1', '', label(n));
     if (edge) add(overview, 'p', 'edge-ids', n.attrs.source_edge_ids.join(' · '));
     if (n.detail) add(overview, 'p', '', n.detail);
-    const {structure_roles, constraint_status, ...details} = n.attrs;
+    const {structure_roles, constraint_status, run_coverage, ...details} = n.attrs;
     if (edge && structure_roles) {
       add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
-      const stages = {PLAN: 'Plan', FEATURE: 'Feature', RUN: 'Run transfer'};
+      if (details.patch_traits?.length) add(overview, 'p', '', 'Patch · ' + details.patch_traits.map(readable).join(' · '));
+      if (run_coverage) {
+        const {applied, total, spans} = run_coverage;
+        add(overview, 'p', '', 'Segments in applied runs · ' + applied + '/' + total);
+        const list = add(overview, 'details');
+        list.open = spans.length <= 4;
+        add(list, 'summary', '', 'Local relations and transfers');
+        for (const span of spans) {
+          const ids = span.segments.map(i => details.source_edge_ids[i]);
+          const line = add(list, 'div');
+          add(line, 'div', 'edge-ids', ids.join(' · '));
+          if (span.relations.length) add(line, 'div', '', 'G3 · ' + span.relations.map(readable).join(' · '));
+          add(line, 'small', '', [span.frame, span.kind, span.status].filter(Boolean).map(readable).join(' · '));
+          if (span.endpoints_only) add(line, 'div', '', 'Only the endpoints are constrained by this run.');
+        }
+      }
+      const stages = {PLAN: 'Plan', FEATURE: 'Feature', RUN: 'Run transfer', ROW: 'Row'};
       for (const {scope, kind, status} of constraint_status) {
+        if (run_coverage && scope === 'RUN') continue;
         add(overview, 'p', '', [stages[scope], readable(kind), readable(status)].join(' · '));
       }
       if (constraint_status.some(c => c.status === 'APPLIED')) {

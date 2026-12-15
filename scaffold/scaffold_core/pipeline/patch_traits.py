@@ -9,6 +9,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import replace
 from math import isclose, pi
 from typing import TYPE_CHECKING
@@ -16,6 +17,8 @@ from typing import TYPE_CHECKING
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.ids import PatchChainId, PatchId
 from scaffold_core.layer_2_geometry.measures import EPSILON, add, cross, dot, length, normalize, scale, subtract
+from scaffold_core.layer_3_relations.model import RunCornerKind
+from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 from scaffold_core.layer_4_features.build import (
     STRIP_OPPOSITE_PAIRS, strip_candidates, strip_is_rail_pair, strip_long_sides_curved,
 )
@@ -25,6 +28,7 @@ from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.surface_paths import _corners
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure
@@ -113,6 +117,82 @@ def _outline(context, sides, relations, evidence, ambiguities):
                                          basis="PARALLEL_BASES" if planar else "SURFACE_TRAPEZOID")
             return
     ambiguities.append(sides.reason)
+
+
+def _matches_bridge(bridge, arriving, leaving, first, last):
+    return (bridge.arriving_directional_evidence_id == arriving.id
+            and bridge.leaving_directional_evidence_id == leaving.id
+            and bridge.arriving_corner_id == first.id and bridge.leaving_corner_id == last.id)
+
+
+def _bridge_pair(sides, top, by_use, corners, bridges):
+    """Read both ends of the common use, even when it spans several runs."""
+    rows = []
+    for use in sides.uses:
+        parts = sorted(by_use[use.id], key=lambda e: e.segment_indices)
+        edges = top.chains[use.chain_id].source_edge_ids
+        if (not parts or any(e.patch_id != use.patch_id or e.loop_id != use.loop_id
+                             or e.parent_chain_id != use.chain_id or e.orientation_sign != use.orientation_sign
+                             or e.position_in_loop != use.position_in_loop or not e.source_edge_ids
+                             or len(e.segment_indices) != len(e.source_edge_ids) for e in parts)
+                or tuple(k for e in parts for k in e.source_edge_ids) != edges
+                or [k for e in parts for k in e.segment_indices] != list(range(len(edges)))):
+            return None
+        rows.append(parts[::use.orientation_sign])
+    contacts = [corners.get((rows[i - 1][-1].id, row[0].id)) for i, row in enumerate(rows)]
+    if any(not c or c.vertex_ids != (u.start_vertex_id,) for c, u in zip(contacts, sides.uses)):
+        return None
+
+    by_run = {b.bridge_directional_evidence_id: b for b in bridges}
+    for i, common in enumerate(rows):
+        before, after, opposite = rows[i - 1], rows[(i + 1) % 4], rows[i - 2]
+        if len(before) < 2 or len(after) < 2 or set(by_run) != {before[-1].id, after[0].id}:
+            continue
+        first, last, right, left = contacts[i:] + contacts[:i]
+        if right.kind is not RunCornerKind.RIGHT or left.kind is not RunCornerKind.RIGHT:
+            continue
+        incoming = corners.get((before[-2].id, before[-1].id))
+        outgoing = corners.get((after[0].id, after[1].id))
+        turns = (incoming, first, last, outgoing)
+        if (any(not c or c.kind is not RunCornerKind.OTHER for c in turns)
+                or len({c.id for c in (*turns, right, left)}) != 6
+                or set(before[-1].source_edge_ids).intersection(after[0].source_edge_ids)):
+            continue
+        pair = by_run[before[-1].id], by_run[after[0].id]
+        if (not _matches_bridge(pair[0], before[-2], common[0], incoming, first)
+                or not _matches_bridge(pair[1], common[-1], after[1], last, outgoing)):
+            continue
+        return dict(loop=sides.loop.id, common=common[0].patch_chain_id,
+                    transverse=(before[-1].patch_chain_id, after[0].patch_chain_id),
+                    opposite=opposite[0].patch_chain_id,
+                    bridge_source_edge_ids=(before[-1].source_edge_ids, after[0].source_edge_ids),
+                    bridge_ids=tuple(b.id for b in pair), right_corner_ids=(left.id, right.id))
+    return None
+
+
+def _bridged_corners(g3, top, loops):
+    if not g3.run_bridged_corner_relations:
+        return {}
+    runs, by_use, by_loop = {}, defaultdict(list), defaultdict(list)
+    for run in g3.patch_chain_directional_evidence:
+        runs[run.id] = run
+        by_use[run.patch_chain_id].append(run)
+    for bridge in g3.run_bridged_corner_relations:
+        run = runs.get(bridge.bridge_directional_evidence_id)
+        if run:
+            by_loop[run.loop_id].append(bridge)
+    junctions = {j.id: j for j in g3.run_endpoint_junctions}
+    records = _corners(g3, runs, junctions)
+    corners = {_arriving_leaving(cs[0]): cs[0] for cs in records.values() if len(cs) == 1}
+    result = {}
+    for lid, pair in by_loop.items():
+        sides = loops.get(lid)
+        if (sides and sides.status == "FOUR_SIDED" and len(pair) == 2 and pair[0].id != pair[1].id
+                and all(b.patch_id == sides.loop.patch_id for b in pair)):
+            data = _bridge_pair(sides, top, by_use, corners, pair)
+            if data:
+                result[lid] = data
+    return result
 
 
 def _strip(candidate, sides, evidence, ambiguities):
@@ -232,6 +312,7 @@ def patch_traits(
     if relations is None:
         relations = chain_relations(context, structure, binding)
     loops = {s.loop.id: s for s in structure.loops}
+    bridged = _bridged_corners(g3, top, loops)
     readings = {r.patch_id: r.readings for r in g3.patch_quad_ladder_relations}
     features = context.feature_snapshot
     if features:
@@ -264,6 +345,8 @@ def patch_traits(
                 evidence["PLANAR_WITH_OPENINGS"] = dict(outer=outer.loop.id,
                                                         openings=relations[outer.uses[0].id].opening_loops)
             _outline(context, outer, relations, evidence, ambiguities)
+            if outer.loop.id in bridged:
+                evidence["BRIDGED_CORNERS"] = bridged[outer.loop.id]
             if pid in strips:
                 _strip(strips[pid], outer, evidence, ambiguities)
         profiles = []

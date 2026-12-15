@@ -103,6 +103,10 @@ def _overlay_traits(overlay, obj, base, graph, names):
     points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
     assert counts["Patches"] == counts["PatchTotal"] == 6
     assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
+    traits[next(iter(patches))] = dict(tags=("BRIDGED_CORNERS", "PLANAR"))
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    assert counts["Bridged corners"] == 1 and counts["Planar"] == 2
+    assert len(points["Bridged corners"]) == 6 and not points["Trapezoid"]
 
 
 def _overlay_surface_lines(overlay, obj, base, graph, traits, names):

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from scaffold_core.layer_5_runtime.axis_solve import AxisRow
+from scaffold_core.layer_5_runtime.axis_solve import AxisRow, RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.quilt_ladders import LadderTie
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, IslandSkeleton
 
@@ -110,7 +110,28 @@ class IslandConstraints:
     reference_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
 
 
-def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> str:
+def _matches_offset(start, pin, offset):
+    return all(abs(pin.uv[i] - start.uv[i] - offset[i]) <= RESIDUAL_TOLERANCE for i in (0, 1))
+
+
+def ladder_transfer_status(island: IslandConstraints, pins) -> str:
+    """An isolated layout places every profile site, including those between run ends."""
+    sites = island.ladder_pins
+    if not sites:
+        return "SKIPPED"
+    active = [pins.get((s.vertex_id, s.patch_id)) for s in sites]
+    if island.profile_grid_pinned or any(p and p.source != "LADDER" for p in active):
+        return "REPLACED"
+    if not all(active):
+        return "PARTIAL" if any(active) else "RELEASED"
+    for site, pin in zip(sites, active):
+        offset = site.uv[0] - sites[0].uv[0], site.uv[1] - sites[0].uv[1]
+        if not _matches_offset(active[0], pin, offset):
+            return "REJECTED"
+    return "APPLIED"
+
+
+def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints, *, ladder_status=None) -> str:
     """Which run constraints survive in the pins sent to the fill.
 
     A solved coordinate can still guide a sliding refinement. Its presence
@@ -124,7 +145,9 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> 
         return "REJECTED"
     if run.kind == "FREE":
         return "FREE"
-    if run.kind not in ("SHARED_A", "SHARED_B", "LADDER", "BRIDGE"):
+    if run.kind == "LADDER":
+        return ladder_status or ladder_transfer_status(island, pins)
+    if run.kind not in ("SHARED_A", "SHARED_B", "BRIDGE"):
         return "SKIPPED"
     sites = (run.start, *run.stations, run.end)
     active = [pins.get((s.vertex_id, s.patch_id)) if s is not None else None for s in sites]
@@ -136,11 +159,21 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> 
         measured = all(end.vertex_id is not None and end.a is not None and end.b is not None
                        for end in (run.start, run.end))
         return "RELEASED" if measured else "SKIPPED"
-    if run.kind == "BRIDGE" and not (run.delta_a_available and run.delta_b_available):
-        return "SKIPPED"
+    if run.kind == "BRIDGE":
+        if not (run.delta_a_available and run.delta_b_available):
+            return "SKIPPED"
+        # Pins include an island translation. The solved vector already absorbs
+        # permissible equation drift, which the submitted deltas do not.
+        vector = run.end.a - run.start.a, run.end.b - run.start.b
+        if not _matches_offset(active[0], active[-1], vector):
+            return "REJECTED"
+        for site, pin in zip(run.stations, active[1:-1]):
+            offset = site.bridge_offset or (site.fraction * vector[0], site.fraction * vector[1])
+            if not _matches_offset(active[0], pin, offset):
+                return "REJECTED"
     if run.kind in ("SHARED_A", "SHARED_B"):
         axis = 0 if run.kind == "SHARED_A" else 1
-        if any(abs(p.uv[axis] - active[0].uv[axis]) > 1e-5 for p in active):
+        if not all(abs(p.uv[axis] - active[0].uv[axis]) <= RESIDUAL_TOLERANCE for p in active):
             return "REJECTED"
     return "APPLIED"
 
