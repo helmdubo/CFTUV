@@ -148,7 +148,7 @@ def _flips(uv, triangles):
             yield i
 
 
-def _improved(before, after):
+def _improved(before, after, *, strict_stretch=False):
     if after.source_degenerate != before.source_degenerate or after.flipped or after.collapsed:
         return False
     if before.flipped or before.collapsed:
@@ -158,6 +158,8 @@ def _improved(before, after):
         return False
     if not before.valid and after.valid:
         return True
+    if strict_stretch:
+        return after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
     return (after.stretch_max <= before.stretch_max * 1.001 and
             after.stretch_p95 <= before.stretch_p95 * 1.001)
 
@@ -264,7 +266,20 @@ def _reverse_runs(snapshot, sites):
     return {key for group in ends.values() if len(set(group.values())) > 1 for key in group}
 
 
-def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces, base):
+def _local(xyz, triangles, uv, targets, free, base, *, strict_stretch=False):
+    # Preserve the surrounding graph down to Blender rounding. Reimposing
+    # equality on hard pins can turn roundoff into conflicting anchors.
+    solved = solve_conformal(xyz, triangles, uv, density=1., shape_faces=targets,
+                             anchors={i: p for i, p in enumerate(uv) if i not in free},
+                             shape_steps=4, shape_weight=12., proximity=0.01)
+    if not solved.reason:
+        placed = tuple(map(_stored, solved.uv))
+        if _improved(base, _score(xyz, triangles, placed), strict_stretch=strict_stretch):
+            return placed
+    return None
+
+
+def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base):
     protected = set(guides)
     spans = (defaultdict(set), defaultdict(set)) if snapshot.frame == "FRAME_FREE" else None
     groups = _groups(snapshot, sites, triangles, protected, spans)
@@ -276,9 +291,20 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces, base):
     anchors, slopes = _slope_anchors(xyz, faces, uv, (u, v), spans, protected) if spans else ({}, ())
     # A valid free chart with no solved direction may have arbitrary
     # orientation. Its raw A/B names cannot fix a direction in this frame.
-    if base.valid and (not supported or not slopes and not any(
+    if base.valid and (not pins or not slopes and not any(
             abs(uv[i][a] - uv[g[0]][a]) > 1.e-5
             for a, lines in enumerate((u, v)) for g in lines for i in g)):
+        # A satisfied skeleton can still enclose a badly stretched triangle.
+        # Preserve all pins, rows and already satisfied height guides.
+        if pins and base.exceeds_guide_budget and base.worst_face is not None:
+            locked = {sites.get((p.patch_id, p.vertex_id)) for p in pins}
+            tri = set(triangles[base.worst_face])
+            aligned = [(i, j) for i, j in guides if uv[i][0] == uv[j][0] or uv[i][1] == uv[j][1]]
+            free = tri.difference(locked, *u, *v, *aligned)
+            if None not in locked and free:
+                placed = _local(xyz, triangles, uv, (base.worst_face,), free, base, strict_stretch=True)
+                if placed:
+                    return placed, "LOCAL_FREE"
         return None, "UNCHANGED"
     # An isolated inversion with an otherwise satisfied skeleton needs no
     # change of gauge. Hold its surroundings fixed during the local step.
@@ -286,16 +312,9 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces, base):
     if bad and not slopes and not base.collapsed:
         free = {i for k in bad for i in triangles[k]}
         if not any(i in free for line in u + v for i in line):
-            # The entire graph of shared coordinates is fixed here, down to
-            # Blender rounding. Reimposing those equations on hard pins would
-            # turn harmless float32 differences into conflicting anchors.
-            local = solve_conformal(xyz, triangles, uv, density=1., shape_faces=bad,
-                                     anchors={i: p for i, p in enumerate(uv) if i not in free},
-                                     shape_steps=4, shape_weight=12., proximity=0.01)
-            if not local.reason:
-                placed = tuple(map(_stored, local.uv))
-                if _improved(base, _score(xyz, triangles, placed)):
-                    return placed, "LOCAL"
+            placed = _local(xyz, triangles, uv, bad, free, base)
+            if placed:
+                return placed, "LOCAL"
     if not (u or v):
         return None, "NO_AXES"
     if guides:
@@ -379,7 +398,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
     for f, i, j in getattr(layout, "axis_edges", ()):
         support[f].append((i, j))
     original, base_info = layout(uv) if layout else (uv, {})
-    supported = {p.island_id for p in result.vertices if p.pinned}
+    supported = defaultdict(list)
+    for pin in result.vertices:
+        if pin.pinned:
+            supported[pin.island_id].append(pin)
     trial, diagnostics, checks = dict(uv), {}, {}
     releases, repairs = {}, {}
     conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.rail_frame_conflicts}
@@ -427,7 +449,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                             marked.append((f, i, j))
             else:
                 base = _score(points, tris, initial)
-                trial_args = points, tris, initial, sites, guides, island in supported, polygons, base
+                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
                 # licenses a retry when the current UV actually folds over.
@@ -502,7 +524,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 releases[island] = tuple(_released_runs(snapshot, sites, seed, fixed, placed=stored))
                 for f in charts[island]:
                     output[f] = tuple(fixed[index[f, i]] for i in range(len(faces[f])))
-            elif not _improved(before, _score(points, tris, stored)):
+            elif not _improved(before, _score(points, tris, stored),
+                               strict_stretch=diagnostics[island] == "LOCAL_FREE"):
                 rejected[island] = "STORED_QUALITY"
         current = uv_sites(shape, [p for f in faces for p in output[f]])
         changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}

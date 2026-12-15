@@ -89,6 +89,46 @@ def test_invalid_layout_never_writes_the_attempt():
     assert diagnostics == {"i": "LAYOUT_REFUSED HEIGHT_CUT_COLLISION"}
 
 
+def _stretched():
+    result, faces, _, tris, seed = _case()
+    result.constraints[0].runs = ()
+    result.vertices = tuple(Record(island_id="i", pinned=True, patch_id="p", vertex_id=str(i))
+                            for i in (0, 1, 3))
+    points = ((0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.))
+    seed["f0"] = ((0., 0.), (1., 0.), (.0625, 1.), (0., 1.))
+    return result, faces, points, tris, seed
+
+
+def test_stretched_fill_moves_only_free_occurrences():
+    result, faces, xyz, tris, seed = _stretched()
+    out, _, report = fill.refine_quilts(result, faces, xyz, tris, seed, None)
+    assert report == {"i": "LOCAL_FREE"}
+    assert all(out["f0"][i] == seed["f0"][i] for i in (0, 1, 3))
+    after = fill._score(xyz, tris["f0"], out["f0"])
+    assert after.valid and not after.exceeds_guide_budget
+    assert fill._score(xyz, tris["f0"], seed["f0"]).worst_face == 1
+
+
+def test_stretched_fill_protects_pins_guides_and_ambiguous_sites():
+    result, faces, xyz, tris, seed = _stretched()
+
+    def layout(data):
+        return data, {}
+
+    layout.axis_edges = (("f0", 2, 3),)
+    assert fill.refine_quilts(result, faces, xyz, tris, seed, layout) == (seed, {}, {})
+    result.vertices += (Record(island_id="i", pinned=True, patch_id="p", vertex_id="2"),)
+    assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
+    result.vertex_by_face_corner.clear()
+    assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
+
+
+def test_local_stretch_win_must_survive_layout():
+    *args, seed = _stretched()
+    assert fill.refine_quilts(*args, seed, lambda data: (seed, {})) == (
+        seed, {}, {"i": "STORED_QUALITY"})
+
+
 def test_actual_cut_is_preserved_after_layout():
     result, faces, xyz, tris, seed = _case()
     faces["f1"] = (2, 1, 3)

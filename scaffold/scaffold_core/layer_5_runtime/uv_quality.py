@@ -141,6 +141,11 @@ class IslandQuality:
     stretch_max: float
     stretches: tuple[float, ...] = field(repr=False, compare=False, default=())
     overlap_pairs: frozenset[frozenset[_Id]] = field(repr=False, compare=False, default=frozenset())
+    worst_face: _Id | None = field(repr=False, compare=False, default=None)
+
+    @property
+    def exceeds_guide_budget(self) -> bool:
+        return self.stretch_p95 > 1.30 or self.stretch_max > 2.0
 
     def improves_wall(self, previous: Iterable[IslandQuality]) -> bool:
         """Only overlaps within a patch of this very fill may survive refinement."""
@@ -188,6 +193,7 @@ def _measure(rows, track_pairs) -> IslandQuality:
     source_degenerate = flipped = collapsed = 0
     invalid = set()
     stretches, boxes = [], []
+    peak, worst = 0., None
     for face, xyz, uv in rows:
         area = source_area(xyz)
         if not area:
@@ -214,6 +220,8 @@ def _measure(rows, track_pairs) -> IslandQuality:
         c, d = (c - a * projection) / height, (d - b * projection) / height
         sigma = (hypot(a + d, b - c) + hypot(a - d, b + c)) / 2
         stretches.append(max(1.0, sigma * sigma * area / abs(signed)))
+        if stretches[-1] > peak:
+            peak, worst = stretches[-1], face
         boxes.append(((min(u), max(u)), (min(v), max(v)), face, uv, min(edges)))
 
     pairs = set()
@@ -226,7 +234,7 @@ def _measure(rows, track_pairs) -> IslandQuality:
     stretches.sort()
     return IslandQuality(
         len(rows), source_degenerate, flipped, collapsed, overlaps, frozenset(invalid),
-        _p95(stretches), stretches[-1] if stretches else 0.0, tuple(stretches), frozenset(pairs),
+        _p95(stretches), peak, tuple(stretches), frozenset(pairs), worst,
     )
 
 

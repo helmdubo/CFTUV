@@ -159,7 +159,7 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
     if auto_guides:
         if not after.valid:
             raise ValueError("INVALID_EMBEDDING")
-        if after.stretch_p95 > 1.30 or after.stretch_max > 2.0:
+        if after.exceeds_guide_budget:
             raise ValueError(f"STRETCH_BUDGET p95={after.stretch_p95:.4g} max={after.stretch_max:.4g}")
         if abs(sum(area(answer, tri) for tri in triangles) / reference_area - 1) > 1.e-5:
             raise ValueError("DENSITY_BUDGET")
