@@ -49,7 +49,7 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, dot, float32_radius, length, normalize, subtract,
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
-from scaffold_core.layer_4_features.model import FeatureConstraintKind
+from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
@@ -146,6 +146,7 @@ class Island:
 class IslandAssembly:
     islands: tuple[Island, ...]
     decisions: tuple[StitchDecision, ...]
+    transfer_refusals: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         owners = {p: island.id for island in self.islands for p in island.patch_ids}
@@ -159,7 +160,7 @@ class IslandAssembly:
 
     def __reduce__(self):
         # Rebuild the read-only index after pickle, never persist a second membership.
-        return type(self), (self.islands, self.decisions)
+        return type(self), (self.islands, self.decisions, self.transfer_refusals)
 
 
 @dataclass(frozen=True)
@@ -264,7 +265,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
 
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
-    placements, invalid_transitions = _initial_placements(context, rigidity, transitions)
+    placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
     # Tree-edge priority: rigid seams first (plan Slice P), so a planar patch
     # joins through a hinge the rigid frame can cross whenever it has one,
     # and warped n-gons or bent hinges only fill in what is left; longest
@@ -390,7 +391,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
         for index, root in enumerate(sorted(members))
     )
-    return IslandAssembly(islands, tuple(decisions))
+    return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
 
 
 def _tree_parents(roots, tree):
@@ -763,17 +764,26 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
     topology = context.topology_snapshot
     position = {str(vertex_id): vertex.position for vertex_id, vertex in source.vertices.items()}
     transitions = {t.patch_id: t for t in transitions}
-    placements, invalid = {}, set()
+    placements, invalid, refusals = {}, set(), {}
     for patch_id, patch in topology.patches.items():
         key = str(patch_id)
         chart = None
-        if key in transitions:
-            chart = develop_transition(source, topology, transitions[key])
+        transition = transitions.get(key)
+        window = transition and isinstance(transition.reading, WindowProfile)
+        rigid = key in rigidity.planar_patch_ids and key not in rigidity.warped_patch_ids
+        # The ordinary rigid frame has precedence. A small bend can be
+        # detectable in the profile while still inside its planarity budget.
+        if transition and not (window and rigid):
+            chart = develop_transition(source, topology, transition)
             if chart is None:
-                invalid.add(key)
+                refusals[key] = "METRIC_OR_WINDING"
+                # A window is an optional proof on a flexible wall. Without
+                # it one attachment is still legal, never a bridge.
+                if not window:
+                    invalid.add(key)
                 placements[key] = None
                 continue
-        elif key not in rigidity.planar_patch_ids or key in rigidity.warped_patch_ids:
+        elif not rigid:
             placements[key] = None
             continue
         normal = (0., 0., 1.) if chart else normalize(rigidity.normal_by_patch[key])
@@ -787,7 +797,10 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
                 sites.append(tuple((vertices[i], position[vertices[i]]) for i in (i0, i1, i2)))
         placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
                                      [key] * len(triangles), sites, {key: chart} if chart else {})
-    return placements, invalid
+        if window and chart and _overlaps(placements[key], triangles, internal=True):
+            refusals[key] = "SELF_OVERLAP"
+            placements[key] = None
+    return placements, invalid, refusals
 
 
 def _rail_basis(part, patch, neighbour, chain, context, rigidity):
@@ -880,7 +893,8 @@ def _contact_error(a, b):
     return sum(pivot + max(float32_radius(xyz) for _, xyz in tri) for tri in (a, b))
 
 
-def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, sites=None, bounds=None) -> bool:
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, sites=None, bounds=None,
+              *, internal=False) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -922,6 +936,8 @@ def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, s
         seen: set = set()
         for key in cells(triangle):
             for index in grid.get(key, ()):
+                if internal and placed[index][0] >= other:
+                    continue
                 if index not in seen:
                     seen.add(index)
                     first_triangle = placed[index][1]

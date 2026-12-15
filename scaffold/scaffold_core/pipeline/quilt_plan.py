@@ -119,6 +119,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     scopes.extend(p.scope for p in (*cycles, *refined))
     assembly = build_islands(context, transitions=structure.transitions if structure else ())
+    notes.extend(f"FRAME_TRANSFER_REFUSED {key} {reason}" for key, reason in assembly.transfer_refusals)
     topology = compile_quilt_topology(context.topology_snapshot, assembly)
     joined = check_bevel_joins(topology, binding, notes=notes) if binding else frozenset()
     parts = tuple(part for cut in cuts for part in cut.validate(topology))

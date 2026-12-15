@@ -84,7 +84,7 @@ def build_feature_snapshot(
         for instance in instances
         if instance.status is FeatureInstanceStatus.ACCEPTED
     ) + ladders
-    transitions, transfer_notes = frame_transitions(topology, relations, source, bevels)
+    transitions, transfer_notes = frame_transitions(topology, geometry, relations, source, bevels)
     return FeatureSnapshot(
         options=options,
         candidates=candidates,

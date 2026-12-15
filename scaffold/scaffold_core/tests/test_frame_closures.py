@@ -182,7 +182,8 @@ def test_immutable_membership_roundtrips_with_the_plan():
     restored = pickle.loads(pickle.dumps(plan))
     assert restored.topology == plan.topology
     assembly = restored.topology.assembly
-    assert set(asdict(assembly)) == {"islands", "decisions"}
+    assert set(asdict(assembly)) == {"islands", "decisions", "transfer_refusals"}
+    assert assembly.transfer_refusals == ()
     assert assembly.island_by_patch_id == {p: q.id for q in assembly.islands for p in q.patch_ids}
     with pytest.raises(TypeError):
         assembly.island_by_patch_id["patch:seed:f0"] = "other"

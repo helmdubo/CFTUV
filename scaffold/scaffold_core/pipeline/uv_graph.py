@@ -18,6 +18,7 @@ from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
@@ -416,6 +417,36 @@ def _decisions(plan, result, ids, nodes, add):
         add(f"proposal{i}", "Constraint", scope.kind, scope.shell_id, state, attrs, inputs)
 
 
+def _frame_transfers(transitions, assembly, ids, nodes, add):
+    """An accepted chart does not imply every contact carried its frame."""
+    if not transitions:
+        return
+    developed = {p for q in assembly.islands if q.frame for p, _ in q.frame.developments}
+    refused = dict(assembly.transfer_refusals)
+    contacts = {u: d for d in assembly.decisions for u in (d.first_patch_chain_id, d.second_patch_chain_id)}
+    for i, t in enumerate(transitions, 1):
+        state = "APPLIED" if t.patch_id in developed else "OBSERVED"
+        attrs = dict(feature_id=t.id, origin=t.origin, patch_id=t.patch_id, target_lengths=t.target_lengths,
+                     rail_a_supports=t.rail_a_supports, rail_b_supports=t.rail_b_supports, contacts=[])
+        if t.patch_id in refused:
+            state = "REJECTED"
+            attrs["reason"] = refused[t.patch_id]
+        if isinstance(t.reading, WindowProfile):
+            attrs.update(hole_loop_ids=t.reading.hole_loop_ids, rail_a=t.reading.rail_a_patch_chain_ids,
+                         rail_b=t.reading.rail_b_patch_chain_ids)
+        for uid in t.patch_chain_ids:
+            d = contacts.get(uid)
+            status = state
+            if d and not d.accepted:
+                status = "REJECTED"
+            elif state == "APPLIED" and not (d and d.overlap_checked and d.closure is None):
+                status = "OBSERVED"
+            _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", t.kind.value, status)
+            attrs["contacts"].append(dict(side=uid, transfer=status, stitch=d.outcome.value if d else None))
+        add(f"transfer{i}", "Constraint", t.kind.value, t.patch_id, state, attrs,
+            [(ids[u], "Feature side") for u in t.patch_chain_ids])
+
+
 def _constraints(context, result, ids, nodes, add, quality):
     transfers = {}
     pins = {(p.vertex_id, p.patch_id): p for p in result.vertices if p.pinned}
@@ -423,15 +454,7 @@ def _constraints(context, result, ids, nodes, add, quality):
                for island in result.constraints if island.ladder_pins}
     features = {}
     if context.feature_snapshot:
-        developed = {p for q in result.assembly.islands if q.frame for p, _ in q.frame.developments}
-        for i, t in enumerate(context.feature_snapshot.transitions, 1):
-            state = "APPLIED" if t.patch_id in developed else "OBSERVED"
-            for uid in t.patch_chain_ids:
-                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", t.kind.value, state)
-            attrs = dict(feature_id=t.id, origin=t.origin, patch_id=t.patch_id, target_lengths=t.target_lengths,
-                         rail_a_supports=t.rail_a_supports, rail_b_supports=t.rail_b_supports)
-            add(f"transfer{i}", "Constraint", t.kind.value, t.patch_id, state, attrs,
-                [(ids[u], "Feature side") for u in t.patch_chain_ids])
+        _frame_transfers(context.feature_snapshot.transitions, result.assembly, ids, nodes, add)
         for i, feature in enumerate(context.feature_snapshot.constraints, 1):
             key = f"feature{i}"
             features[feature.patch_id] = key

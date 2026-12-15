@@ -234,11 +234,29 @@ class FeatureConstraint:
     side_patch_chain_ids: tuple[tuple[PatchChainId, ...], ...] = ()
 
 
+@dataclass(frozen=True)
+class WindowProfile:
+    """Two open profiles across a perforated patch, both walked from rail A to rail B.
+
+    Each rail lists the exterior support first, then whole supports of
+    the same orientation on hole boundaries. The PatchChain carries the
+    loop identity. The two profiles can have unequal lengths.
+    """
+
+    rail_a_patch_chain_ids: tuple[PatchChainId, ...]
+    rail_b_patch_chain_ids: tuple[PatchChainId, ...]
+    end_a_patch_chain_ids: tuple[PatchChainId, ...]
+    end_b_patch_chain_ids: tuple[PatchChainId, ...]
+    end_a_vertex_ids: tuple[SourceVertexId, ...]
+    end_b_vertex_ids: tuple[SourceVertexId, ...]
+    hole_loop_ids: tuple[BoundaryLoopId, ...]
+
+
 @dataclass(frozen=True, kw_only=True)
 class Transition(FeatureConstraint):
-    """Conditional frame transport across two whole rails, never a pin or join request."""
+    """Conditional frame transport across whole supports, never a pin or join request."""
 
-    reading: PatchQuadLadderReading
+    reading: PatchQuadLadderReading | WindowProfile
     rail_a_supports: tuple[PatchId, ...]
     rail_b_supports: tuple[PatchId, ...]
     origin: str
