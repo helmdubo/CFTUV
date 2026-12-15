@@ -16,16 +16,17 @@ def _checked(pipeline):
     return pipeline
 
 
-def _relations(context, api, roles, automatic, warnings, review=None):
+def _relations(context, api, roles, automatic, warnings, review=None, source=None):
     # Exactly one source of bevel evidence. Never interpret the same Blender
     # attribute a second time as an instruction to join UV islands.
-    source = api.read(context, include_face_strength=False)
+    if source is None:
+        source = api.read(context, include_face_strength=False)
     if not source.faces or len(source.selected_face_ids) != len(source.faces):
         raise ValueError("SCAFFOLD_UV_EXPECTED_WHOLE_MESH")
     if roles is not None:
         from . import scaffold_bevel
         source, added = scaffold_bevel.prepare(api, source, roles)
-    first = _checked(api.passes.run_pass_0(source))
+    first = _checked(review.prepare(api, source) if review else api.passes.run_pass_0(source))
     base = _checked(api.passes.run_pass_1_relations(first))
     if roles is None:
         return base, "", None
@@ -173,14 +174,19 @@ def _unwrap(context, straighten_strips, trace):
     except ValueError as exc:
         raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM") from exc
 
+    original = None
+
     def read(roles, _inferred, warnings):
+        nonlocal original
         join = roles is not None and (automatic or options.uv_join_bevels)
         api = bridge._scaffold(bevels=roles is not None, join_bevels=join, bands=True)
         review = None
         if automatic and join and hasattr(roles, "split"):
             from .scaffold_bevel import RoleReview
             review = RoleReview(mesh, roles)
-        base, status, binding = _relations(context, api, roles, automatic, warnings, review)
+            if original is None:
+                original = api.read(context, include_face_strength=False)
+        base, status, binding = _relations(context, api, roles, automatic, warnings, review, original)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
         pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))

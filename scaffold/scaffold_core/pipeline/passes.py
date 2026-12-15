@@ -29,10 +29,27 @@ from scaffold_core.user_filters.model import FilterOptions
 def run_pass_0(source_snapshot: SourceMeshSnapshot) -> PipelineContext:
     """Run G2 Pass 0: source snapshot to topology and geometry facts."""
 
+    return _finish_pass_0(source_snapshot, *_topology(source_snapshot))
+
+
+def prepare_inferred_joins(source_snapshot: SourceMeshSnapshot, components):
+    """Stop before G2 only on a valid topology with no viable inferred component."""
+    from scaffold_core.pipeline.bevel_joins import inferred_join_refusals
+
+    topology, seconds = _topology(source_snapshot)
+    failures = inferred_join_refusals(source_snapshot, topology, components)
+    if failures and not DiagnosticReport(validate_topology(topology)).has_blocking:
+        return None, failures
+    return _finish_pass_0(source_snapshot, topology, seconds), ()
+
+
+def _topology(source_snapshot):
     topology_started = perf_counter()
     topology_snapshot = build_topology_snapshot(source_snapshot)
-    topology_seconds = perf_counter() - topology_started
+    return topology_snapshot, perf_counter() - topology_started
 
+
+def _finish_pass_0(source_snapshot, topology_snapshot, topology_seconds):
     geometry_started = perf_counter()
     geometry_facts = build_geometry_facts(source_snapshot, topology_snapshot)
     geometry_seconds = perf_counter() - geometry_started

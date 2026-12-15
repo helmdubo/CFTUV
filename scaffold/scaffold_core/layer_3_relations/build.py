@@ -70,7 +70,7 @@ def build_relation_snapshot(
     patch_adjacencies: dict[str, PatchAdjacency] = {}
     for chain_id in topology.chains:
         uses = chain_patch_chain_incidence.get(chain_id, ())
-        if not _is_normal_patch_adjacency(uses):
+        if not is_normal_patch_adjacency(uses):
             continue
 
         first_use, second_use = uses
@@ -199,7 +199,7 @@ def build_relation_snapshot(
     )
 
 
-def _is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
+def is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
     return len(uses) == 2 and uses[0].patch_id != uses[1].patch_id
 
 

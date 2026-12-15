@@ -164,6 +164,24 @@ class RoleReview:
         self.accepted = []
         self.failures = []
 
+    def prepare(self, api, source):
+        """Only discard a whole set of independently refuted, inferred joins."""
+        if self.roles.ambiguous or _authored(self.roles):
+            return api.passes.run_pass_0(source)
+        parts = [self.roles]
+        if len(self.groups) > 1:
+            lookup = _scope_index(self.mesh, self.roles)
+            if lookup is None:
+                return api.passes.run_pass_0(source)
+            parts = [_subset(self.mesh, self.roles, strips, nodes, lookup) for strips, nodes in self.groups]
+            if None in parts:
+                return api.passes.run_pass_0(source)
+        components = [_binding_arguments(part) for part in parts]
+        first, failures = api.passes.prepare_inferred_joins(source, components)
+        if failures:
+            raise LocalRefusals(None, failures)
+        return first
+
     def _review(self, api, error, pipeline=None):
         if len(self.groups) < 2 or not str(error).startswith(_LOCAL_FAILURE):
             raise error
@@ -368,8 +386,7 @@ def prepare(api, source, roles):
     return source, len(missing)
 
 
-def bind(api, base, roles, index=None):
-    """Translate source IDs only. A mismatch must fail before any UV write."""
+def _binding_arguments(roles):
     topology = roles.split.topology
 
     def faces(groups):
@@ -378,14 +395,18 @@ def bind(api, base, roles, index=None):
     def edges(indices):
         return tuple(f"e{i}" for i in indices)
 
-    return api.bind_bevels(
-        base, strips=faces(topology.chains), junctions=faces(topology.junctions),
-        index=index,
+    return dict(
+        strips=faces(topology.chains), junctions=faces(topology.junctions),
         authored_faces=frozenset(f"f{i}" for i in _authored(roles)),
         rails=tuple((kind, edges(a), edges(b), edges(start), edges(end))
                     for kind, a, b, start, end in topology.rails),
         contacts=tuple((s, j, edges(shared)) for s, j, shared in topology.contacts),
     )
+
+
+def bind(api, base, roles, index=None):
+    """Translate source IDs only. A mismatch must fail before any UV write."""
+    return api.bind_bevels(base, index=index, **_binding_arguments(roles))
 
 
 def status(binding, roles, added):

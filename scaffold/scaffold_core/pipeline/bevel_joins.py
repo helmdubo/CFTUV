@@ -13,11 +13,15 @@ from math import cos, radians
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
+from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE
-from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles
+from scaffold_core.pipeline.bevel_binding import (
+    BevelBinding, BevelChainKind, bevel_chain_roles, exact_patches, patch_owners,
+)
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.surface_paths import paired_sections
@@ -140,6 +144,56 @@ def _junction_owner(junction, choices, supports, context, fans):
     return min(choices)[2], f"{_JOIN_RULE}: junction fallback ({reason})"
 
 
+def _coverage_error(required, covered, *, missing_contacts=False):
+    if missing_contacts or covered != required:
+        return ValueError("BEVEL_JOIN_INCOMPLETE uncovered contacts or seams")
+    return None
+
+
+def inferred_join_refusals(source, topology, components):
+    """Prove rejection of every connected proposal or defer the entire review.
+
+    A strip can only decide its own seams. Even granting it every incident
+    adjacency cannot cover a junction's seam to an ordinary patch.
+    """
+    owner = patch_owners(source, topology)
+    incident = defaultdict(set)
+    incidence = build_chain_patch_chain_incidence_index(topology)
+    for chain, uses in incidence.items():
+        if is_normal_patch_adjacency(uses):
+            for use in uses:
+                incident[use.patch_id].add(chain)
+    bind_errors, join_errors = [], []
+    for request in components:
+        strips, junctions, rails = request["strips"], request["junctions"], request["rails"]
+        if not strips or not junctions or len(rails) != len(strips) or request.get("authored_faces"):
+            return ()
+        if {j for _, j, _ in request["contacts"]} != set(range(len(junctions))):
+            return ()  # A standalone junction does not request any seam.
+        try:
+            patches = tuple(exact_patches(strips + junctions, owner))
+        except ValueError as exc:
+            if not str(exc).startswith("BEVEL_BIND_PATCH_SPLIT "):
+                return ()
+            bind_errors.append(exc)
+            continue
+        # A border is legal at a free end, never on a rail. Leave missing
+        # or compound sides to binding and the ordered checks in the planner.
+        roles = {p.id for p in patches}
+        for patch, (kind, a, b, _, _) in zip(patches, rails):
+            sides = {frozenset(topology.chains[c].source_edge_ids) for c in incident[patch.id]
+                     if any(u.patch_id not in roles for u in incidence[c])}
+            if kind != "OPEN" or not {frozenset(a), frozenset(b)} <= sides:
+                return ()
+        possible = {c for p in patches[:len(strips)] for c in incident[p.id]}
+        required = {c for p in patches for c in incident[p.id]}
+        error = _coverage_error(required, possible)
+        if error is None:
+            return ()
+        join_errors.append(error)
+    return tuple(bind_errors + join_errors)
+
+
 def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> PipelineContext:
     """Supply a separate set of user directives without changing the source classification."""
     filters, topology = context.filter_snapshot, context.topology_snapshot
@@ -215,8 +269,9 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> Pipelin
                 # When both rails may join, the stitch tree can keep either.
                 if not same and classes[neighbor] is PatchClass.HORIZONTAL:
                     supports[owner][neighbor].append((strip.patch.id, rail.opposite, contact.use))
-    if contacts or choices.keys() != junctions or decisions.keys() != adjacent.keys():
-        raise ValueError("BEVEL_JOIN_INCOMPLETE uncovered contacts or seams")
+    incomplete = bool(contacts) or choices.keys() != junctions
+    if error := _coverage_error(adjacent.keys(), decisions.keys(), missing_contacts=incomplete):
+        raise error
     geometry = context.geometry_facts
     fans, reasons = defaultdict(Counter), {}
     if geometry and choices:

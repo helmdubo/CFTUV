@@ -175,7 +175,7 @@ def bevel_chain_roles(context: PipelineContext, binding: BevelBinding) -> tuple[
     return tuple(roles)
 
 
-def _exact_patches(groups, owner):
+def exact_patches(groups, owner):
     used = set()
     for i, faces in enumerate(groups):
         if not isinstance(faces, frozenset) or not faces or not faces <= owner.keys():
@@ -298,12 +298,7 @@ class BevelIndex:
     uses: dict
 
 
-def bevel_index(context: PipelineContext) -> BevelIndex:
-    """Index face, edge and ladder ownership once, before validating individual scopes."""
-
-    source, topology, relations = context.source_snapshot, context.topology_snapshot, context.relation_snapshot
-    if source is None or topology is None or relations is None:
-        raise ValueError("BEVEL_BIND_CONTEXT requires pass 1")
+def patch_owners(source, topology):
     owner = {}
     for patch in topology.patches.values():
         for face in patch.source_face_ids:
@@ -313,7 +308,17 @@ def bevel_index(context: PipelineContext) -> BevelIndex:
     selected = selected_face_ids(source)
     if owner.keys() != set(selected) or not owner.keys() <= source.faces.keys():
         raise ValueError("BEVEL_BIND_SCOPE patch coverage differs from selection")
-    incidence = selected_edge_incidence(source, selected)
+    return owner
+
+
+def bevel_index(context: PipelineContext) -> BevelIndex:
+    """Index face, edge and ladder ownership once, before validating individual scopes."""
+
+    source, topology, relations = context.source_snapshot, context.topology_snapshot, context.relation_snapshot
+    if source is None or topology is None or relations is None:
+        raise ValueError("BEVEL_BIND_CONTEXT requires pass 1")
+    owner = patch_owners(source, topology)
+    incidence = selected_edge_incidence(source, selected_face_ids(source))
     adjacent = {e: tuple(owner[f].id for f in faces) for e, faces in incidence.items()}
     readings, uses = defaultdict(list), defaultdict(list)
     for relation in relations.patch_quad_ladder_relations:
@@ -338,7 +343,7 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
     if index is None:
         index = bevel_index(context)
     topology = context.topology_snapshot
-    patches = tuple(_exact_patches(strips + junctions, index.owner))
+    patches = tuple(exact_patches(strips + junctions, index.owner))
     bevel_ids = {p.id for p in patches}
     adjacent = {e: index.adjacent[e] for p in patches for f in p.source_face_ids
                 for e in context.source_snapshot.faces[f].edge_ids}
