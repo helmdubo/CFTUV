@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from math import atan2, dist, frexp, fsum, hypot, tau
+from math import atan2, dist, frexp, fsum, hypot, isfinite, log, tau
 from struct import Struct
 
 from scaffold_core.layer_2_geometry.measures import (
@@ -189,14 +189,15 @@ def _restore_orientation(points, triangles, initial, *, keep_middle=False):
             _develop_tip(points, tri, area, placed, keep_middle)
 
 
-def _develop_tip(points, tri, area, placed, keep_middle):
+def _develop_tip(points, tri, area, placed, keep_middle, *, movable=None):
     """Release a failed automatic station using the opposite edge as a support.
 
     Use the longest source edge for conditioning. Develop only its third site,
     with the original winding and intrinsic along-edge and height ratios. A
     site is already shared by its entire sewn fan. Never cross a cut here.
     """
-    order = sorted(range(3), key=lambda j: dist(points[tri[j-2]], points[tri[j-1]]), reverse=True)
+    order = ([tri.index(movable)] if movable is not None else
+             sorted(range(3), key=lambda j: dist(points[tri[j-2]], points[tri[j-1]]), reverse=True))
     for k in order[:2]:
         i, j, tip = tri[k-2], tri[k-1], tri[k]
         x, y, z = points[i], points[j], points[tip]
@@ -234,11 +235,8 @@ def _preserves_overlap(tris, uv, trial, before, after):
     return not new or overlap_area(tris, trial, new) <= overlap_area(tris, uv, old)
 
 
-def _precision_target(points, tris, quality, snapshot, sites, pins, guides):
+def _uncertain_tip(points, tri):
     """A long diagonal can put a tessellation tip inside source rounding error."""
-    if not quality.exceeds_guide_budget or quality.worst_face is None:
-        return None
-    tri = tris[quality.worst_face]
     k = max(range(3), key=lambda k: dist(points[tri[k-2]], points[tri[k-1]]))
     a, b, m = tri[k-2], tri[k-1], tri[k]
     area = source_area([points[i] for i in tri])
@@ -254,17 +252,32 @@ def _precision_target(points, tris, quality, snapshot, sites, pins, guides):
 
     if area * length(normal) > (radius(m) + max(radius(a), radius(b))) * length(edge):
         return None
+    return m
+
+
+def _precision_target(points, tris, quality, snapshot, sites, pins, guides, banks=()):
+    if not quality.exceeds_guide_budget or quality.worst_face is None:
+        return None
+    tri = tris[quality.worst_face]
+    m = _uncertain_tip(points, tri)
+    if m is None:
+        return None
     locked = defaultdict(list)
     for pin in pins:
         locked[sites.get((pin.patch_id, pin.vertex_id))].append(pin)
     groups = _groups(snapshot, sites, tris)
-    if None in locked or groups is None:
+    if None in locked or groups is None or any(None in run.stations for run in snapshot.runs):
         return None
     protected = {i for line in (*groups[0], *groups[1], *guides) for i in line}
-    if m in protected:
-        return None
-    if m not in locked:
-        return tri, area, ()
+    protected.update(banks)
+    protected.update(sites.get((end.patch_id, end.vertex_id)) for run in snapshot.runs
+                     for end in (run.start, run.end) if end)
+    # Tied maxima cannot designate a unique rail by tessellation order.
+    tied = len(quality.stretches) > 1 and quality.stretches[-2] == quality.stretch_max
+    if tied or m not in locked:
+        protected.update(locked)
+        protected.update(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs for s in run.stations)
+        return (), protected
     # Reconstruct only intermediate pins of one proven rail. The two end
     # pins, any other guide and the transverse coordinate must stay fixed.
     claims = Counter(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs for s in run.stations)
@@ -279,18 +292,59 @@ def _precision_target(points, tris, quality, snapshot, sites, pins, guides):
             continue
         if all(i not in protected and claims[i] == len(locked[i]) == 1 and locked[i][0].source == "STATION"
                and station.bridge_offset is None for i, station in zip(line[1:-1], run.stations)):
-            return tri, area, tuple(zip(line, (0., *(s.fraction for s in run.stations), 1.)))
+            return tuple(zip(line, (0., *(s.fraction for s in run.stations), 1.))), protected
     return None
 
 
+def _precision_fans(points, tris, trial, protected, before):
+    """Test each possible support against every triangle sharing the moving site."""
+    fans = defaultdict(list)
+    targets = []
+    for tri in tris:
+        for i in tri:
+            fans[i].append(tri)
+        if _uncertain_tip(points, tri) is not None:
+            quality = _score(points, [tri], trial)
+            if quality.exceeds_guide_budget:
+                targets.append((quality.stretch_max, tri))
+    for _, tri in sorted(targets, key=lambda item: (-item[0], sorted(points[j] for j in item[1]))):
+        best = None
+        area = source_area([points[i] for i in tri])
+        for i in tri:
+            if i in protected:
+                continue
+            local = fans[i]
+            old = _score(points, local, trial)
+            saved = trial[i]
+            try:
+                _develop_tip(points, tri, area, trial, False, movable=i)
+            except OverflowError:
+                continue
+            if not all(map(isfinite, trial[i])):
+                trial[i] = saved
+                continue
+            new = _score(points, local, trial)
+            position, trial[i] = trial[i], saved
+            if (new.flipped or new.collapsed or new.source_degenerate or new.stretch_max >= old.stretch_max
+                    or not new.overlap_pairs <= old.overlap_pairs
+                    or sum(s > before.stretch_p95 for s in new.stretches)
+                    > sum(s > before.stretch_p95 for s in old.stretches)):
+                continue
+            gain = fsum(map(log, old.stretches)) - fsum(map(log, new.stretches))
+            if gain > 0 and (best is None or gain > best[0]):
+                best = gain, i, position
+        if best:
+            trial[best[1]] = best[2]
+
+
 def _restore_precision(points, tris, stored, target, before):
-    tri, area, rail = target
+    rail, protected = target
     trial = list(stored)
     if rail:
         a, b = stored[rail[0][0]], stored[rail[-1][0]]
         axis = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
         across = [stored[i][1-axis] for i, _ in rail]
-        if max(across) - min(across) > max(map(_step, across)):
+        if any(i in protected for i, _ in rail[1:-1]) or max(across) - min(across) > max(map(_step, across)):
             return None
         step = b[axis] - a[axis]
         for i, fraction in rail[1:-1]:
@@ -301,7 +355,7 @@ def _restore_precision(points, tris, stored, target, before):
                for (i, _), (j, _) in zip(rail, rail[1:])):
             return None
     else:
-        _develop_tip(points, tri, area, trial, False)
+        _precision_fans(points, tris, trial, protected, before)
     after = _score(points, tris, trial)
     if (not after.flipped and not after.collapsed
             and after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
@@ -610,7 +664,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     if paths and None not in locked and groups is not None:
                         locked.update(i for line in groups[0] + groups[1] for i in line)
                         locked.update(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs
-                                      if run.kind in ("SHARED_A", "SHARED_B") for s in run.stations)
+                                      if run.kind in ("SHARED_A", "SHARED_B") for s in run.stations if s)
                         slit_data[island] = points, tris, [corners[n] for n in reps], index, paths, locked, guides
                 trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
                 candidate, reason = _trial(snapshot, *trial_args)
@@ -625,7 +679,9 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         candidate, reason = _trial(relaxed, *trial_args)
                         reason += f" RAIL_REVERSAL_RELEASED {len(blocked)}"
                 if candidate is None and island in supported:
-                    target = _precision_target(points, tris, base, snapshot, sites, supported[island], guides)
+                    banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
+                             for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)
+                    target = _precision_target(points, tris, base, snapshot, sites, supported[island], guides, banks)
                     if target:
                         precision[island] = target
                         if reason == "UNCHANGED":

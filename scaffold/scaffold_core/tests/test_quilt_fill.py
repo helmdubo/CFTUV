@@ -190,6 +190,70 @@ def test_precision_only_does_not_authorize_moving_an_endpoint_on_a_coarser_grid(
     assert report == {"i": "STORED_QUALITY"}
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("guard", ["free", "guide", "oblique", "unresolved"])
+def test_independent_thin_ears_share_a_support_without_moving_the_guides(reverse, guard):
+    height = 2.**-24
+    xyz = ((0., 1., 0.), (1., 1.-height, 0.), (2., 1., 0.), (2., 2., 0.),
+           (3., 1.-height, 0.), (4., 1., 0.))
+    uv = [(x, y) for x, y, _ in xyz]
+    uv[1] = 1. + 2.**-10, 1. - height
+    uv[4] = 3. - 2.**-11, 1. - height
+    tris = [(0, 1, 2), (2, 4, 5), (0, 2, 3), (2, 5, 3)]
+    if reverse:
+        tris.reverse()
+    snapshot = Record(runs=(), rows_a=(), rows_b=())
+    sites = {("p", i): i for i in range(6)}
+    pins = [Record(patch_id="p", vertex_id=i) for i in (0, 2, 3, 5)]
+    before = fill._score(xyz, tris, uv)
+    if guard in ("oblique", "unresolved"):
+        snapshot.runs = (Record(kind="OBLIQUE", start=Record(patch_id="p", vertex_id=4),
+                                end=Record(patch_id="p", vertex_id=5),
+                                stations=(None,) if guard == "unresolved" else ()),)
+    target = fill._precision_target(xyz, tris, before, snapshot, sites, pins, [(4, 5)] if guard == "guide" else [])
+    if guard == "unresolved":
+        assert target is None
+        return
+    out, after = fill._restore_precision(xyz, tris, uv, target, before)
+    assert after.valid and after.stretch_max < before.stretch_max
+    assert {i for i in range(6) if out[i] != uv[i]} == ({1, 4} if guard == "free" else {1})
+    assert out[1][0] == 1.
+    if guard == "free":
+        assert out[4][0] == 3. and after.stretch_max <= 2.
+
+
+def test_precision_never_repositions_a_station_on_a_slit():
+    result, _, points, tri, seed = _station_chart()
+    result.self_seam_edges = (SelfSeamEdge("slit", "e", "p", ("v1", "v0"), ("f0", None), slit=True),)
+    out, _, report = fill.refine_quilts(result, {"f0": (0, 1, 2, 3)}, points, tri, seed, None)
+    assert out == seed and "LOCAL_PRECISION" not in report.get("i", "")
+
+
+def test_tied_precision_peaks_never_choose_a_rail_by_face_order():
+    h = 2.**-24
+    xyz = ((0., 1., 0.), (1., 1.-h, 0.), (2., 1., 0.), (2., 2., 0.),
+           (3., 1.-h, 0.), (4., 1., 0.))
+    uv = [(x + (2.**-10 if i in (1, 4) else 0.), y) for i, (x, y, _) in enumerate(xyz)]
+    tris = [(0, 1, 2), (2, 4, 5), (0, 2, 3), (2, 5, 3)]
+    pins = [Record(patch_id="p", vertex_id=i) for i in (0, 2, 3, 4)]
+    snapshot = Record(runs=(), rows_a=(), rows_b=())
+    for order in [tris, tris[::-1]]:
+        before = fill._score(xyz, order, uv)
+        target = fill._precision_target(xyz, order, before, snapshot, {("p", i): i for i in range(6)}, pins, [(3, 4)])
+        out, after = fill._restore_precision(xyz, order, uv, target, before)
+        assert after.stretch_max <= 2.
+        assert {i for i in range(6) if out[i] != uv[i]} == {1, 5}
+
+
+def test_unrepresentable_precision_candidate_cannot_poison_the_other_support():
+    xyz = ((0., 1., 0.), (1./256., 1.-2.**-24, 0.), (1., 1., 0.))
+    tris = [(0, 1, 2)]
+    uv = list(map(fill._stored, [(0., 0.), (1.e37, 0.), (1.e37, 1.e36)]))
+    baseline = fill._score(xyz, tris, uv)
+    out, after = fill._restore_precision(xyz, tris, uv, ((), {0}), baseline)
+    assert after.valid and after.stretch_max < baseline.stretch_max and out[2] == uv[2]
+
+
 def _slit(height=.4):
     result, _, _, _, _ = _case()
     result.constraints[0].runs = ()
