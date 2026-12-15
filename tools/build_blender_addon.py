@@ -30,6 +30,37 @@ _unregister_addon = unregister
 _runtime_added = False
 
 
+def _verify_installation():
+    import hashlib
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).parent
+    name = "cftuv/_build.json"
+    try:
+        manifest = json.loads((root / "_build.json").read_bytes())
+        files = manifest["files"]
+        if not isinstance(files, dict):
+            raise ValueError("invalid file list")
+        # The bootstrap contains this fingerprint, so its own file hash is added last.
+        bootstrap = files.pop("cftuv/__init__.py")
+        fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        if fingerprint != "__CFTUV_MANIFEST_SHA256__":
+            raise ValueError("wrong build manifest")
+        files["cftuv/__init__.py"] = bootstrap
+        for name, expected in files.items():
+            if name.startswith("cftuv/_runtime/") and not name.startswith("cftuv/_runtime/cftuv_"):
+                continue
+            data = (root / name.removeprefix("cftuv/")).read_bytes()
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError("SHA-256 mismatch")
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise RuntimeError(
+            f"CFTUV_INSTALL_INCOMPLETE: {name} ({exc}). "
+            "Close all Blender instances and reinstall the ZIP into a clean add-on folder."
+        ) from exc
+
+
 def _detach_runtime():
     global _runtime_added
     if _runtime_added and _runtime in _sys.path:
@@ -39,6 +70,7 @@ def _detach_runtime():
 
 def register():
     global _runtime_added
+    _verify_installation()
     if _runtime not in _sys.path:
         _sys.path.insert(0, _runtime)
         _runtime_added = True
@@ -59,6 +91,17 @@ def unregister():
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def seal_addon(entries, manifest):
+    """Bind the ZIP bootstrap to exactly this build, including the list of packaged files."""
+    init = PREFIX + "__init__.py"
+    manifest["files"] = {k: sha(v) for k, v in entries.items() if k != init}
+    fingerprint = sha(json.dumps(manifest, sort_keys=True).encode())
+    entries[init] += BOOT.replace("__CFTUV_MANIFEST_SHA256__", fingerprint).encode()
+    compile(entries[init], init, "exec")
+    manifest["files"][init] = sha(entries[init])
+    entries[PREFIX + "_build.json"] = json.dumps(manifest, sort_keys=True, indent=2).encode()
 
 
 def git(root, *args):
@@ -142,9 +185,7 @@ def main():
             workspace[dest] = sha(data)
             if prefix in (PREFIX, PREFIX+"scaffold_core/"):
                 data = private_scaffold(data, dest)
-            if dest == "cftuv/__init__.py":
-                data += BOOT.encode()
-            if sha(data) != workspace[dest]:
+            if dest == "cftuv/__init__.py" or sha(data) != workspace[dest]:
                 rewritten.append(dest)
             compile(data, dest, "exec")
             entries[dest] = data
@@ -166,9 +207,8 @@ def main():
         raise RuntimeError("unexpected archive path lengths")
     manifest = dict(target="Blender 4.5 / CPython 3.11 / Windows x64", source_hash=source_hash,
                     commit=base, scaffold_tree=sc_tree, inputs="working tree, see source_map for packaged bytes",
-                    native=expected, source_map=workspace, adapted=rewritten,
-                    files={k:sha(v) for k,v in entries.items()})
-    entries[PREFIX + "_build.json"] = json.dumps(manifest,sort_keys=True,indent=2).encode()
+                    native=expected, source_map=workspace, adapted=rewritten)
+    seal_addon(entries, manifest)
     temporary = output / (package.stem + ".temp.zip")
     with ZipFile(temporary, "w") as out:
         for key in sorted(entries):
