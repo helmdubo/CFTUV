@@ -12,6 +12,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from math import dist, isclose, isfinite
 
+SELF_SEAM_REL_TOLERANCE = 1e-5
+
 
 @dataclass(frozen=True)
 class SelfSeamEdge:
@@ -127,7 +129,7 @@ def measure_self_seams(result, uv_by_corner=None) -> tuple[SelfSeamMeasurement, 
             status = "INVALID_UV"
         elif None in lengths:
             status = "PENDING_FILL" if uv_by_corner is None else "MISSING_UV"
-        elif isclose(*lengths, rel_tol=1e-5):
+        elif isclose(*lengths, rel_tol=SELF_SEAM_REL_TOLERANCE):
             status = "MATCH"
         else:
             status = "MISMATCH"

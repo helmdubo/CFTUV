@@ -11,11 +11,50 @@ from types import SimpleNamespace
 import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill, uv_quality, uv_transfer
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, overlap_area
+from scaffold_core.layer_5_runtime.uv_quality import bank_step, measure_uv_quality, overlap_area
 from scaffold_core.layer_5_runtime.uv_transfer import check_wall_uvs, measure_quilt_uvs
 
 XYZ = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
 UV = ((0., 0.), (1., 0.), (0., 1.))
+
+
+def test_bank_step_stops_before_a_flip_and_reserves_the_storage_margin():
+    tris = [(0, 1, 2)]
+    assert bank_step(XYZ, tris, UV, 2, (0., -1.), 2., 0.) == .25
+    assert bank_step(XYZ, tris, UV, 2, (0., -1.), 2., .125) == .1875
+    assert bank_step(XYZ, tris, UV, 2, (0., -1.), 2., .75) == 0.
+    boundary = UV[:2] + ((0., .5),)
+    assert bank_step(XYZ, tris, boundary, 2, (0., 1.), 2., 0.) == 1.
+    assert bank_step(XYZ, tris, boundary, 2, (1., .5), 2., 0.) == 0.
+    assert bank_step(XYZ, tris, boundary, 2, (0., 0.), 2., 0.) == 0.
+    near = UV[:2] + ((0., .5 + ulp(.5)),)
+    assert bank_step(XYZ, tris, near, 2, (0., -.5 + ulp(.5)), 2., 0.) == ulp(.5)
+
+
+@pytest.mark.parametrize("scale,offset", [(1., 2**40), (1e-12, 0.), (1e12, 0.)])
+def test_bank_step_in_a_sloping_source_frame_matches_measured_stretch(scale, offset):
+    xyz = ((2., 1., 3.), (2., 4., 7.), (2., 3., 14.))
+    uv = [(offset + u*scale, -offset + v*scale) for u, v in ((0., 0.), (0., 1.), (-1., 2.))]
+    goal = offset - 2*scale, -offset + 3*scale
+    t = bank_step(xyz, [(2, 0, 1)], uv, 2, goal, 2., 0.)
+    assert t == pytest.approx((1 + sqrt(17)) / 8)
+    # Read the same fraction at unit scale so that a large offset cannot
+    # round the contact point back into the disk.
+    placed = ((0., 0.), (0., 1.), (-1. - t, 2. + t))
+    assert measure_uv_quality([(0, 0, xyz, placed)])[0].stretch_max == pytest.approx(2.)
+
+
+def test_bank_step_intersects_incident_disks_and_rejects_invalid_starts():
+    xyz, uv = XYZ + ((1., 1., 0.),), UV + ((1., 1.),)
+    tris = [(0, 1, 2), (3, 2, 1)]
+    for order in (iter(tris), reversed(tris)):
+        assert bank_step(xyz, order, uv, 2, (0., 3.), 2., 0.) == pytest.approx(sqrt(.5) / 2)
+    for y in (-1., 0., 3.):
+        assert bank_step(XYZ, tris[:1], UV[:2] + ((0., y),), 2, UV[2], 2., 0.) == 0.
+    assert bank_step(XYZ, tris[:1], UV, 2, UV[2], 2., 0.) == 0.
+    assert bank_step(XYZ, tris[:1], UV, 2, UV[1], 0., 0.) == 0.
+    assert bank_step(XYZ, tris[:1], UV, 2, UV[1], 2., nan) == 0.
+    assert bank_step((XYZ[0],) * 3, tris[:1], UV, 2, UV[1], 2., 0.) == 0.
 
 
 def test_contact_is_allowed_and_islands_can_stack():
@@ -103,10 +142,10 @@ def test_fewer_scored_overlap_pairs_can_cover_more_area():
     uv, before, small = score((0., .75, -.75))
     trial, after, large = score((0., 0., -1.))
     assert after.overlap_pairs < before.overlap_pairs and (small, large) == (1 / 16, .5)
-    assert not quilt_fill._preserves_overlap(tris, uv, trial, before, after)
-    assert not quilt_fill._preserves_overlap(tris, trial, uv, after, before)
+    assert not uv_quality.preserves_overlap(tris, uv, trial, before, after)
+    assert not uv_quality.preserves_overlap(tris, trial, uv, after, before)
     reduced, fewer, _ = score((0., .75, -1.))
-    assert quilt_fill._preserves_overlap(tris, uv, reduced, before, fewer)
+    assert uv_quality.preserves_overlap(tris, uv, reduced, before, fewer)
 
 
 def test_thin_neighbours_agree_on_a_long_shared_diagonal():

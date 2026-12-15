@@ -1,0 +1,165 @@
+"""
+Layer: 5 - Runtime
+
+Rules:
+- A slit has one shared root and two distinct walks on one patch.
+- Only free bank sites may move. Use intrinsic distances along the same
+  path for both sides, and test the actual float32 sites before acceptance.
+- The transfer rechecks the partition across the other quilts.
+"""
+
+from collections import Counter, defaultdict
+from math import atan2, dist, fsum, hypot, tau
+from statistics import median
+
+from scaffold_core.layer_2_geometry.measures import (
+    cross, direction_roundoff, dot, float32_radius, length, subtract,
+)
+from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE
+from scaffold_core.layer_5_runtime.uv_quality import (
+    bank_step, preserves_overlap, score_chart, storage_step, stored_uv,
+)
+
+
+def _saddle(points, tris, root):
+    angles = []
+    for tri in tris:
+        r = tri.index(root)
+        ends = points[tri[r-1]], points[tri[r-2]]
+        a, b = (subtract(p, points[root]) for p in ends)
+        error = sum(direction_roundoff(dist(p, points[root]), float32_radius(p) + float32_radius(points[root]))
+                    for p in ends)
+        angles.append(atan2(length(cross(a, b)), dot(a, b)) - error)
+    return fsum(angles) > tau
+
+
+def _separate(origin, u, v, radius, *, station=False):
+    x, y = origin[0] + radius*u, origin[1] + radius*v
+    sx, sy = storage_step(x), storage_step(y)
+    gap = max(storage_step(radius), abs(v)*sx + abs(u)*sy)
+    if station:
+        # Quantize the displacement on the coarser projected axis.
+        # Otherwise independent rounding can shorten just one bank.
+        step, normal = (sx, abs(v)) if abs(u)*sx > abs(v)*sy else (sy, abs(u))
+        offset = round(gap*normal/step) * step
+        if normal and offset >= storage_step(radius)*normal:
+            gap = offset/normal
+    return (x-v*gap, y+u*gap), (x+v*gap, y-u*gap)
+
+
+def _terminal(points, tris, trial, incident, previous, pair, goals, limit):
+    """Each bank has its own stretch bound. Compare the last physical edge."""
+    start = tuple(trial[i] for i in pair)
+    steps = []
+    for i, goal in zip(pair, goals):
+        margin = hypot(*(storage_step(max(abs(a), abs(b))) for a, b in zip(trial[i], goal)))
+        local = (tris[k] for k in incident[i])
+        steps.append(bank_step(points, local, trial, i, goal, limit, margin))
+
+    def placed(fractions):
+        return tuple(stored_uv(tuple(a+t*(b-a) for a, b in zip(p, goal)))
+                     for p, goal, t in zip(start, goals, fractions))
+
+    def mismatch(ends):
+        a, b = (dist(trial[k], end) for k, end in zip(previous, ends))
+        return abs(a-b)
+
+    return min((start, placed(steps), placed([min(steps)]*2)), key=mismatch)
+
+
+def _allowed(old, new, base):
+    return (not (new.flipped or new.collapsed or new.source_degenerate)
+            and new.stretch_max <= base.stretch_max
+            and sum(s > base.stretch_p95 for s in new.stretches)
+            <= sum(s > base.stretch_p95 for s in old.stretches))
+
+
+def _stations(points, tris, trial, root, banks, base):
+    """Redistribute free intermediate pairs only between agreed endpoints."""
+    walk = [(root, root), *banks]
+    lengths = [dist(points[a], points[b]) for (a, _), (b, _) in zip(walk, banks)]
+    if not all(lengths):
+        return
+    x, y = trial[root]
+    a, b = (trial[k] for k in banks[-1])
+    dx, dy = (a[0]+b[0])*.5-x, (a[1]+b[1])*.5-y
+    radius = hypot(dx, dy)
+    if not radius:
+        return
+
+    def error():
+        for (i, j), (k, m) in zip(walk, banks):
+            left, right = dist(trial[i], trial[k]), dist(trial[j], trial[m])
+            yield abs(left-right)/max(left, right) if min(left, right) else float("inf")
+
+    saved = {i: trial[i] for pair in banks[:-1] for i in pair}
+    old = score_chart(points, tris, trial)
+    loss = tuple(error())
+    total, arc = fsum(lengths), 0.
+    for segment, (i, j) in zip(lengths, banks[:-1]):
+        arc += segment
+        pair = _separate((x, y), dx/radius, dy/radius, radius*(arc/total), station=True)
+        trial[i], trial[j] = map(stored_uv, pair)
+    new = score_chart(points, tris, trial)
+    changed = tuple(error())
+    def mismatches(errors):
+        return sum(e > SELF_SEAM_REL_TOLERANCE for e in errors)
+
+    if (not _allowed(old, new, base) or not new.overlap_pairs <= old.overlap_pairs
+            or mismatches(changed) > mismatches(loss)
+            or any(trial[i] == trial[j] for i, j in banks)
+            or median(new.stretches) > median(old.stretches)
+            or fsum(new.stretches) >= fsum(old.stretches)
+            or fsum(changed) >= fsum(loss) or max(changed) > max(loss)):
+        for i, point in saved.items():
+            trial[i] = point
+
+
+def refine_slits(points, tris, uv, paths, locked, base):
+    """Separate crossed banks only at a saddle, preserving the stored UV cut."""
+    if not base.overlaps or base.flipped or base.collapsed:
+        return None
+    incident = defaultdict(set)
+    for k, tri in enumerate(tris):
+        for i in tri:
+            incident[i].add(k)
+    trial = list(uv)
+    claims = Counter(i for _, banks in paths for pair in banks for i in pair)
+    fixed = locked | {root for root, _ in paths} | {i for i in claims if claims[i] != 1}
+    for root, banks in paths:
+        if not banks or not _saddle(points, (tris[k] for k in incident[root]), root):
+            continue
+        x, y = uv[root]
+        for n, (i, j) in enumerate(banks):
+            touched = incident[i] | incident[j]
+            if i in fixed or j in fixed or not touched.intersection(base.invalid_faces):
+                continue
+            a, b = uv[i][0]-x, uv[i][1]-y
+            c, d = uv[j][0]-x, uv[j][1]-y
+            if a*d <= b*c:
+                continue
+            radius = (hypot(a, b) + hypot(c, d)) / 2
+            norm = hypot(a+c, b+d)
+            goals = _separate((x, y), (a+c)/norm, (b+d)/norm, radius)
+            local = [tris[k] for k in touched]
+            old = score_chart(points, local, trial)
+            trial[i], trial[j] = map(stored_uv, goals)
+            if _allowed(old, score_chart(points, local, trial), base):
+                if n and n+1 == len(banks) and not any(k in fixed for pair in banks for k in pair):
+                    indices = {k for pair in banks for site in pair for k in incident[site]}
+                    _stations(points, [tris[k] for k in indices], trial, root, banks, base)
+                continue
+            trial[i], trial[j] = uv[i], uv[j]
+            if n+1 == len(banks) and incident[i].isdisjoint(incident[j]):
+                previous = banks[n-1] if n else (root, root)
+                trial[i], trial[j] = _terminal(points, tris, trial, incident, previous, (i, j),
+                                                goals, base.stretch_p95)
+                if not _allowed(old, score_chart(points, local, trial), base):
+                    trial[i], trial[j] = uv[i], uv[j]
+    if trial != uv:
+        after = score_chart(points, tris, trial)
+        if (after.overlaps <= base.overlaps and not after.flipped and not after.collapsed
+                and after.stretch_p95 <= base.stretch_p95 and after.stretch_max <= base.stretch_max
+                and preserves_overlap(tris, uv, trial, base, after, strict=True)):
+            return trial
+    return None

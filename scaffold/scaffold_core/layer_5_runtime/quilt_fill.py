@@ -13,22 +13,18 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from math import atan2, dist, frexp, fsum, hypot, isfinite, log, tau
-from struct import Struct
+from math import dist, fsum, hypot, log
 
 from scaffold_core.layer_2_geometry.measures import (
-    cross, direction_roundoff, dot, float32_half_widths, float32_radius, length, subtract,
+    cross, dot, float32_half_widths, length, subtract,
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, overlap_area, source_area, uv_sites
-
-_F32 = Struct("ff")
-
-
-def _stored(pair):
-    return _F32.unpack(_F32.pack(*pair))
+from scaffold_core.layer_5_runtime.slit_fill import refine_slits
+from scaffold_core.layer_5_runtime.uv_quality import (
+    preserves_overlap, score_chart as _score, source_area, storage_step as _step, stored_uv as _stored, uv_sites,
+)
 
 
 def _groups(snapshot, sites, triangles, protected=None, spans=None):
@@ -140,11 +136,6 @@ def _slope_anchors(xyz, faces, uv, groups, spans, protected):
     return anchors, slopes
 
 
-def _score(xyz, triangles, uv):
-    rows = ((0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri)) for i, tri in enumerate(triangles))
-    return measure_uv_quality(rows, track_pairs=True)[0]
-
-
 def _flips(uv, triangles):
     for i, tri in enumerate(triangles):
         (a, b), (u, v), (x, y) = (uv[j] for j in tri)
@@ -217,22 +208,6 @@ def _develop_tip(points, tri, area, placed, keep_middle, *, movable=None):
         height = max(area / length2, rounding / (du * du + dv * dv))
         placed[tip] = _stored((u - dv * height, v + du * height))
         return
-
-
-def _step(value):
-    return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
-
-
-def _preserves_overlap(tris, uv, trial, before, after):
-    """Removing many small crossings cannot pay for a larger total overlap."""
-    if not after.overlaps:
-        return True
-    if not after.overlap_pairs <= before.overlap_pairs:
-        return False
-    changed = {k for k, tri in enumerate(tris) if any(uv[i] != trial[i] for i in tri)}
-    old, new = (tuple(p for p in q.overlap_pairs if not changed.isdisjoint(p))
-                for q in (before, after))
-    return not new or overlap_area(tris, trial, new) <= overlap_area(tris, uv, old)
 
 
 def _uncertain_tip(points, tri):
@@ -328,9 +303,6 @@ def _precision_fans(points, tris, trial, protected, before):
                 _develop_tip(points, tri, area, trial, False, movable=i)
             except OverflowError:
                 continue
-            if not all(map(isfinite, trial[i])):
-                trial[i] = saved
-                continue
             new = _score(points, local, trial)
             position, trial[i] = trial[i], saved
             if (new.flipped or new.collapsed or new.source_degenerate or new.stretch_max >= old.stretch_max
@@ -367,64 +339,8 @@ def _restore_precision(points, tris, stored, target, before):
     after = _score(points, tris, trial)
     if (not after.flipped and not after.collapsed
             and after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
-            and _preserves_overlap(tris, stored, trial, before, after)):
+            and preserves_overlap(tris, stored, trial, before, after)):
         return trial, after
-    return None
-
-
-def _slit_fill(points, tris, uv, paths, locked, base):
-    """Separate crossed banks only at a saddle, preserving the stored UV cut."""
-    if not base.overlaps or base.flipped or base.collapsed:
-        return None
-    incident = defaultdict(set)
-    for k, tri in enumerate(tris):
-        for i in tri:
-            incident[i].add(k)
-    trial = list(uv)
-    claims = Counter(i for _, banks in paths for pair in banks for i in pair)
-    for root, banks in paths:
-        angles = []
-        for k in incident[root]:
-            tri = tris[k]
-            r = tri.index(root)
-            ends = points[tri[r-1]], points[tri[r-2]]
-            a, b = (subtract(p, points[root]) for p in ends)
-            error = sum(direction_roundoff(dist(p, points[root]), float32_radius(p) + float32_radius(points[root]))
-                        for p in ends)
-            angles.append(atan2(length(cross(a, b)), dot(a, b)) - error)
-        if fsum(angles) <= tau:
-            continue
-        x, y = uv[root]
-        for i, j in banks:
-            touched = incident[i] | incident[j]
-            if (claims[i] != 1 or claims[j] != 1 or i in locked or j in locked
-                    or not touched.intersection(base.invalid_faces)):
-                continue
-            a, b = uv[i][0]-x, uv[i][1]-y
-            c, d = uv[j][0]-x, uv[j][1]-y
-            if a*d <= b*c:
-                continue
-            # Retain mean radius. One stored step on each side of the
-            # bisector keeps both occurrences separate at any map scale.
-            radius = (hypot(a, b) + hypot(c, d)) / 2
-            norm = hypot(a+c, b+d)
-            u, v = (a+c) / norm, (b+d) / norm
-            cx, cy = x + radius*u, y + radius*v
-            gap = max(_step(radius), abs(v)*_step(cx) + abs(u)*_step(cy))
-            local = [tris[k] for k in touched]
-            old = _score(points, local, trial)
-            trial[i], trial[j] = _stored((cx-v*gap, cy+u*gap)), _stored((cx+v*gap, cy-u*gap))
-            new = _score(points, local, trial)
-            if (new.flipped or new.collapsed or new.source_degenerate or new.stretch_max > base.stretch_max
-                    or sum(s > base.stretch_p95 for s in new.stretches)
-                    > sum(s > base.stretch_p95 for s in old.stretches)):
-                trial[i], trial[j] = uv[i], uv[j]
-    if trial != uv:
-        after = _score(points, tris, trial)
-        if (after.overlaps < base.overlaps and not after.flipped and not after.collapsed
-                and after.stretch_p95 <= base.stretch_p95 and after.stretch_max <= base.stretch_max
-                and _preserves_overlap(tris, uv, trial, base, after)):
-            return trial
     return None
 
 
@@ -668,11 +584,11 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                             for (f, i), j in index.items()}
                     paths = tuple(slit_paths(slits[island], keys))
                     locked = {sites.get((p.patch_id, p.vertex_id)) for p in supported.get(island, ())}
+                    locked.update(sites.get((s.patch_id, s.vertex_id)) if s else None for run in snapshot.runs
+                                  if run.kind in ("SHARED_A", "SHARED_B") for s in (run.start, *run.stations, run.end))
                     groups = _groups(snapshot, sites, tris)
                     if paths and None not in locked and groups is not None:
                         locked.update(i for line in groups[0] + groups[1] for i in line)
-                        locked.update(sites.get((s.patch_id, s.vertex_id)) for run in snapshot.runs
-                                      if run.kind in ("SHARED_A", "SHARED_B") for s in run.stations if s)
                         slit_data[island] = points, tris, [corners[n] for n in reps], index, paths, locked, guides
                 trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
                 candidate, reason = _trial(snapshot, *trial_args)
@@ -790,7 +706,11 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             if stored[i][0] == stored[j][0] or stored[i][1] == stored[j][1]:
                 locked.update((i, j))
         quality = measured.get(island) or _score(points, tris, stored)
-        fixed = _slit_fill(points, tris, stored, paths, locked, quality)
+        try:
+            fixed = refine_slits(points, tris, stored, paths, locked, quality)
+        except OverflowError:
+            diagnostics[island] = f"SLIT_FLOAT32_OVERFLOW {diagnostics.get(island, 'BASE_FILL')}"
+            continue
         if fixed is None:
             continue
         proposals[island] = {f: tuple(fixed[index[f, i]] for i in range(len(faces[f]))) for f in charts[island]}
@@ -807,6 +727,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}
         for island in (proposals.keys() & changed) or set(proposals):
             del proposals[island]
+            diagnostics[island] = f"SLIT_CUT_CHANGED {diagnostics.get(island, 'BASE_FILL')}"
     # A layout may rotate the entire chart. Only emit actual U/V constraints
     # in its final frame. Never infer a guide from coincident UVs alone.
     if (proposals or active.intersection(repairs)) and hasattr(layout, "measure"):

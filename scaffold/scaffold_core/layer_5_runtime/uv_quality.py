@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from math import fsum, hypot, isfinite, ulp
+from struct import Struct
+from math import frexp, fsum, hypot, isfinite, sqrt, ulp
 from typing import Iterable
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract
@@ -24,12 +25,80 @@ _Triangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV]]
 _RELATIVE_EPS = 1e-12
 
 
+_F32 = Struct("ff")
+
+
+def stored_uv(pair):
+    u, v = _F32.unpack(_F32.pack(*pair))
+    if not (isfinite(u) and isfinite(v)):
+        raise OverflowError("FLOAT32_OVERFLOW")
+    return u, v
+
+
+def storage_step(value):
+    return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
+
+
+def score_chart(xyz, triangles, uv):
+    rows = ((0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri)) for i, tri in enumerate(triangles))
+    return measure_uv_quality(rows, track_pairs=True)[0]
+
+
+def preserves_overlap(tris, uv, trial, before, after, *, strict=False):
+    """Removing many small crossings cannot pay for a larger total overlap."""
+    if not after.overlaps:
+        return True
+    if not after.overlap_pairs <= before.overlap_pairs:
+        return False
+    changed = {k for k, tri in enumerate(tris) if any(uv[i] != trial[i] for i in tri)}
+    old, new = (tuple(p for p in q.overlap_pairs if not changed.isdisjoint(p))
+                for q in (before, after))
+    start, end = overlap_area(tris, uv, old), overlap_area(tris, trial, new)
+    return end < start if strict else end <= start
+
+
 def source_area(xyz):
     """Double area in the source metric, zero for a degenerate triangle."""
     x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
     z = subtract(xyz[2], xyz[1])
     area = length(cross(x, y))
     return area if area > _RELATIVE_EPS * max(dot(x, x), dot(y, y), dot(z, z)) else 0.
+
+
+def bank_step(points, triangles, uv, site, goal, limit, margin) -> float:
+    """Fraction of the segment to goal inside every incident stretch disk."""
+    x, y = uv[site]
+    u, v = goal[0] - x, goal[1] - y
+    aa = u*u + v*v
+    if not aa or limit <= 1. or margin < 0. or not all(map(isfinite, (aa, limit, margin))):
+        return 0.
+    step = 1.
+    for tri in triangles:
+        n = tri.index(site)
+        a, b = tri[n-2], tri[n-1]
+        edge = subtract(points[b], points[a])
+        area = source_area((points[a], points[b], points[site]))
+        if not area:
+            return 0.
+        base = dot(edge, edge)
+        foot = dot(edge, subtract(points[site], points[a])) / base
+        height = area / base
+        dx, dy = uv[b][0] - uv[a][0], uv[b][1] - uv[a][1]
+        # In units of the fixed base, condition <= K and positive winding
+        # place the apex in a disk above its projected source foot.
+        rise = height * (limit + 1/limit) / 2
+        radius = hypot(dx, dy) * height * (limit - 1/limit) / 2 - margin
+        px = x - uv[a][0] - foot*dx + rise*dy
+        py = y - uv[a][1] - foot*dy - rise*dx
+        distance = hypot(px, py)
+        if radius <= 0. or distance > radius:
+            return 0.
+        bb = u*px + v*py
+        slack = (radius - distance) * (radius + distance)
+        root = sqrt(bb*bb + aa*slack)
+        # Rationalize the outward exit near the boundary.
+        step = min(step, slack / (root + bb) if bb > 0. else (root - bb) / aa)
+    return step
 
 
 def overlap_area(tris, uv, pairs) -> float:

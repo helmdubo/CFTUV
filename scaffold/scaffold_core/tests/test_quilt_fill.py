@@ -12,7 +12,7 @@ import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill as fill
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge
-from scaffold_core.layer_5_runtime.uv_quality import uv_sites
+from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, overlap_area, uv_sites
 
 
 def _case():
@@ -302,12 +302,44 @@ def test_saddle_slit_retains_two_occurrences_and_an_unmoved_tip():
     assert out["f0"][1] != out["f3"][2]
     assert all(v[0] == (0., 0.) for v in out.values())
     def quality(data):
-        return fill.measure_uv_quality((0, f, [xyz[i] for i in vs], data[f]) for f, vs in faces.items())[0]
+        return measure_uv_quality((0, f, [xyz[i] for i in vs], data[f]) for f, vs in faces.items())[0]
     assert quality(seed).overlaps and quality(out).valid
     assert quality(out).stretch_max <= quality(seed).stretch_max
 
 
-@pytest.mark.parametrize("guard", ["pin", "guide", "planar", "two_walks", "other_side"])
+@pytest.mark.parametrize("scale", [.125, 1., 256.])
+def test_partial_slit_step_can_reduce_area_without_removing_the_pair(scale):
+    result, faces, xyz, tri, seed = _slit(.3)
+    seed["f3"] = (*seed["f3"][:2], (1., .1))
+    seed = {f: tuple((x*scale, y*scale) for x, y in row) for f, row in seed.items()}
+    out, _, report = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    assert report["i"].startswith("LOCAL_SLIT_BANKS")
+    tris = [(0, i+1, i+2) for i in range(4)]
+
+    def quality(data):
+        uv = [(0., 0.)] + [data[f][1] for f in faces] + [data["f3"][2]]
+        q = fill._score(xyz + [xyz[1]], tris, uv)
+        assert q.overlaps == 1 and not (q.flipped or q.collapsed)
+        return q, overlap_area(tris, uv, q.overlap_pairs)
+
+    before, old_area = quality(seed)
+    after, new_area = quality(out)
+    assert after.overlap_pairs == before.overlap_pairs
+    assert after.stretch_max <= before.stretch_max
+    assert 0 < new_area < old_area
+    assert all(out[f][0] == seed[f][0] for f in faces)
+    assert out["f0"][1] != out["f3"][2]
+
+
+def test_slit_refuses_a_goal_outside_the_storage_grid():
+    result, faces, xyz, tri, _ = _slit()
+    rim = [(3e38, -2e38), (0, 3e38), (-3e38, 0), (0, -3e38), (3e38, 2e38)]
+    seed = {f: ((0., 0.), fill._stored(rim[i]), fill._stored(rim[i+1])) for i, f in enumerate(faces)}
+    out, _, report = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    assert out == seed and "SLIT_FLOAT32_OVERFLOW" in report["i"]
+
+
+@pytest.mark.parametrize("guard", ["pin", "guide", "planar", "two_walks", "other_side", "unresolved"])
 def test_a_slit_cannot_override_its_support(guard):
     result, faces, xyz, tri, seed = _slit(0 if guard == "planar" else .4)
     def layout(data):
@@ -320,6 +352,10 @@ def test_a_slit_cannot_override_its_support(guard):
         result.self_seam_edges = (SelfSeamEdge("tube", "e", "p", ("v1", "v0"), ("f3", "f0")),)
     if guard == "other_side":
         seed["f3"] = (*seed["f3"][:2], (.6, -.1))
+    if guard == "unresolved":
+        result.constraints[0].runs = (Record(kind="SHARED_B", run_id="r", stations=(None,),
+                                            start=Record(patch_id="p", vertex_id="0"),
+                                            end=Record(patch_id="p", vertex_id="f0")),)
     out, _, report = fill.refine_quilts(result, faces, xyz, tri, seed, layout)
     assert out == seed and "SLIT_BANKS" not in report.get("i", "")
 
