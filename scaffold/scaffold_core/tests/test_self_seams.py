@@ -12,6 +12,7 @@ import pytest
 
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source, make_quad_grid_with_inner_seam_source
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_surface_run_occurrences import _solve
 
@@ -74,6 +75,27 @@ def test_arbitrary_cuts_between_panels_do_not_require_equal_uv_lengths():
     _, result = _solve(_ring())
     assert result.uv_cut_chain_ids
     assert measure_self_seams(result) == measure_self_seams(result, {}) == ()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_one_patch_chain_walks_two_edges_out_and_back(reverse):
+    grid = make_quad_grid_source(3, 3)
+    mark, = make_quad_grid_with_inner_seam_source().marks
+    mesh = replace(grid, marks=(mark, replace(mark, target_id="e10")))
+    if reverse:
+        faces = {k: replace(f, vertex_ids=f.vertex_ids[:1] + f.vertex_ids[:0:-1], edge_ids=f.edge_ids[::-1])
+                 for k, f in reversed(mesh.faces.items())}
+        mesh = replace(mesh, faces=faces, selected_face_ids=mesh.selected_face_ids[::-1])
+    _, result = _solve(mesh)
+    assert len(result.self_seam_edges) == 2
+    assert {e.source_edge_id: set(e.faces) for e in result.self_seam_edges} == {
+        "e1": {"f0", "f1"}, "e10": {"f3", "f4"}}
+    corners = {(f, v): (0., float(v[-1])) for edge in result.self_seam_edges
+               for f in edge.faces for v in edge.vertices}
+    assert all(m.status == "MATCH" for m in measure_self_seams(result, corners))
+    corners["f0", "v1_0"] = (1., 0.)
+    assert {m.source_edge_id: m.status for m in measure_self_seams(result, corners)} == {
+        "e1": "MISMATCH", "e10": "MATCH"}
 
 
 @pytest.mark.parametrize("scale", (1.e-10, 1.e-3, 1., 1.e6))

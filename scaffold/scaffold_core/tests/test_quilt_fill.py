@@ -11,6 +11,7 @@ from types import SimpleNamespace as Record
 import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill as fill
+from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge
 from scaffold_core.layer_5_runtime.uv_quality import uv_sites
 
 
@@ -127,6 +128,109 @@ def test_local_stretch_win_must_survive_layout():
     *args, seed = _stretched()
     assert fill.refine_quilts(*args, seed, lambda data: (seed, {})) == (
         seed, {}, {"i": "STORED_QUALITY"})
+
+
+def _station_chart():
+    result, faces, _, tri, seed = _case()
+    # One thin ear of an n-gon. Intermediate stations have lost precision
+    # along a rail that was far from the origin when written to Blender.
+    step = 2.**-23
+    points = ((0., 1., 0.), (1., 1. - step/2, 0.), (2., 1., 0.), (3., 2., 0.))
+    seed["f0"] = ((0., 1.), (1. + 2.**-12, 1. - step/2), (2., 1.), (3., 2.))
+    run, = result.constraints[0].runs
+    run.stations[0].fraction = .5
+    run.stations[0].bridge_offset = None
+    run.issues, run.unmeasured = (), False
+    result.vertices = tuple(Record(island_id="i", pinned=True, patch_id="p", vertex_id=str(i),
+                                   source="STATION" if i == 1 else "RUN_END") for i in range(4))
+    return result, faces, points, tri, seed
+
+
+def test_precision_uses_the_final_storage_grid_and_keeps_the_tip_height():
+    result, faces, points, tri, seed = _station_chart()
+    def layout(data):
+        return {"f0": tuple((-y, x + 8.) for x, y in data["f0"])}, {}
+    out, _, report = fill.refine_quilts(result, faces, points, tri, seed, layout)
+    expected = list(layout(seed)[0]["f0"])
+    expected[1] = (expected[1][0], 9.)
+    assert out["f0"] == tuple(expected)
+    assert report["i"].startswith("LOCAL_PRECISION")
+    assert fill._score(points, tri["f0"], out["f0"]).valid
+
+
+@pytest.mark.parametrize("stop", ["authored", "guide", "real_slope", "far_slope", "offset", "shared"])
+def test_precision_preserves_independent_constraints_and_measured_slope(stop):
+    result, faces, points, tri, seed = _station_chart()
+    def layout(data):
+        return data, {}
+    if stop == "authored":
+        result.vertices[1].source = "RUN_END"
+    elif stop == "guide":
+        layout.axis_edges = (("f0", 0, 1),)
+    elif stop == "offset":
+        result.constraints[0].runs[0].stations[0].bridge_offset = (1., .1)
+    elif stop == "shared":
+        result.constraints[0].runs *= 2
+    else:
+        points = points[:1] + ((1., fill._stored((.999, 0.))[0], 0.),) + points[2:]
+        if stop == "far_slope":
+            points = tuple((x, y, 100000.) for x, y, z in points)
+    out, _, report = fill.refine_quilts(result, faces, points, tri, seed, layout)
+    assert out == seed and "LOCAL_PRECISION" not in report.get("i", "")
+
+
+def test_precision_only_does_not_authorize_moving_an_endpoint_on_a_coarser_grid():
+    args = _station_chart()
+
+    def layout(data):
+        return {"f0": tuple(fill._stored((x, y+8.)) for x, y in data["f0"])}, {}
+
+    out, _, report = fill.refine_quilts(*args, layout)
+    assert out == layout(args[-1])[0]
+    assert report == {"i": "STORED_QUALITY"}
+
+
+def _slit(height=.4):
+    result, _, _, _, _ = _case()
+    result.constraints[0].runs = ()
+    result.self_seam_edges = (SelfSeamEdge("slit", "e", "p", ("v1", "v0"), ("f3", "f0"), slit=True),)
+    xyz = [(0, 0, 0), (1, 0, height), (0, 1, -height), (-1, 0, height), (0, -1, -height)]
+    faces = {f"f{i}": (0, i+1, (i+1) % 4 + 1) for i in range(4)}
+    result.patch_by_source_face = dict.fromkeys(faces, "p")
+    result.vertex_by_face_corner = {(f, f"v{i}"): f if i == 1 else str(i) for f, vs in faces.items() for i in vs}
+    tri = dict.fromkeys(faces, ((0, 1, 2),))
+    ring = [(1., 0.), (0., 1.), (-1., 0.), (0., -1.), (.6, .1)]
+    uv = {f: ((0., 0.), ring[i], ring[i+1]) for i, f in enumerate(faces)}
+    return result, faces, xyz, tri, uv
+
+
+def test_saddle_slit_retains_two_occurrences_and_an_unmoved_tip():
+    result, faces, xyz, tri, seed = _slit()
+    out, _, report = fill.refine_quilts(result, faces, xyz, tri, seed, None)
+    assert report["i"].startswith("LOCAL_SLIT_BANKS")
+    assert out["f0"][1] != out["f3"][2]
+    assert all(v[0] == (0., 0.) for v in out.values())
+    def quality(data):
+        return fill.measure_uv_quality((0, f, [xyz[i] for i in vs], data[f]) for f, vs in faces.items())[0]
+    assert quality(seed).overlaps and quality(out).valid
+    assert quality(out).stretch_max <= quality(seed).stretch_max
+
+
+@pytest.mark.parametrize("guard", ["pin", "guide", "planar", "two_walks", "other_side"])
+def test_a_slit_cannot_override_its_support(guard):
+    result, faces, xyz, tri, seed = _slit(0 if guard == "planar" else .4)
+    def layout(data):
+        return data, {}
+    if guard == "pin":
+        result.vertices = (Record(island_id="i", patch_id="p", vertex_id="f3", pinned=True),)
+    if guard == "guide":
+        layout.axis_edges = (("f0", 0, 1),)
+    if guard == "two_walks":
+        result.self_seam_edges = (SelfSeamEdge("tube", "e", "p", ("v1", "v0"), ("f3", "f0")),)
+    if guard == "other_side":
+        seed["f3"] = (*seed["f3"][:2], (.6, -.1))
+    out, _, report = fill.refine_quilts(result, faces, xyz, tri, seed, layout)
+    assert out == seed and "SLIT_BANKS" not in report.get("i", "")
 
 
 def test_actual_cut_is_preserved_after_layout():
@@ -255,8 +359,9 @@ def test_tip_development_does_not_transfer_collapse_to_an_adjacent_triangle():
     start = tuple(map(fill._stored, ((0., 0.), (1., 0.), (2., 0.), (0., 1.), (.5, -.10000001))))
     before = fill._score(xyz, triangles, start)
     assert before.collapsed == 1
-    fixed = fill._best_orientation(xyz, triangles, start, before)
+    fixed, measured = fill._best_orientation(xyz, triangles, start, before)
     final = fill._score(xyz, triangles, fixed)
+    assert measured == final
     assert final.valid and final.stretch_max < 4
 
 

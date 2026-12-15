@@ -20,6 +20,7 @@ class SelfSeamEdge:
     patch_id: str
     vertices: tuple[str, str]
     faces: tuple[str | None, str | None]
+    slit: bool = False
 
 
 @dataclass(frozen=True)
@@ -32,22 +33,67 @@ class SelfSeamMeasurement:
 
 
 def self_seam_edges(context) -> tuple[SelfSeamEdge, ...]:
-    """G2 side faces follow the physical segment order on both walks."""
+    """Pair physical edge uses, including a single pChain returning along a slit."""
     uses = defaultdict(list)
     for side in context.topology_snapshot.patch_chains.values():
         uses[side.chain_id].append(side)
     geometry = context.geometry_facts
     edges = []
     for chain_id, pair in sorted(uses.items()):
-        if len(pair) != 2 or pair[0].patch_id != pair[1].patch_id:
+        if len(pair) > 2 or pair[0].patch_id != pair[-1].patch_id:
             continue
         pair.sort(key=lambda s: -s.orientation_sign)
-        sides = [geometry.patch_chain_facts[s.id].segment_side_face_ids for s in pair]
-        for index, segment in enumerate(geometry.chain_facts[chain_id].segments):
-            faces = tuple(side[index] if index < len(side) else None for side in sides)
-            vertices = segment.start_source_vertex_id, segment.end_source_vertex_id
-            edges.append(SelfSeamEdge(chain_id, segment.source_edge_id, pair[0].patch_id, vertices, faces))
+        banks = defaultdict(list)
+        for use in pair:
+            side = geometry.patch_chain_facts[use.id].segment_side_face_ids
+            for index, segment in enumerate(geometry.chain_facts[chain_id].segments):
+                vertices = segment.start_source_vertex_id, segment.end_source_vertex_id
+                banks[segment.source_edge_id].append((vertices, side[index] if index < len(side) else None))
+        for edge_id, readings in banks.items():
+            if len(readings) != 2:
+                continue
+            (vertices, first), (other, second) = readings
+            if len(pair) == 1 and vertices != other[::-1]:
+                continue
+            edges.append(SelfSeamEdge(chain_id, edge_id, pair[0].patch_id, vertices, (first, second),
+                                      slit=len(pair) == 1))
     return tuple(edges)
+
+
+def slit_paths(edges, corners):
+    """Return a common tip and ordered pairs from a single out-and-back walk.
+
+    The first bank follows polygon winding away from the shared tip. Two
+    independent pChains on a closed tube never qualify as a slit.
+    """
+    paths = defaultdict(list)
+    for edge in edges:
+        if edge.slit:
+            paths[edge.chain_id].append(edge)
+    for path in paths.values():
+        banks, previous = [], None
+        for edge in reversed(path):
+            a, b = edge.vertices
+            left, right = edge.faces
+            if any((f, v) not in corners for f in edge.faces for v in edge.vertices):
+                break
+            if corners[left, b][1] != a:
+                left, right = right, left
+            if corners[left, b][1] != a or corners[right, a][1] != b:
+                break
+            start = corners[left, b][0], corners[right, b][0]
+            if previous is None:
+                if start[0] != start[1]:
+                    break
+                root = start[0]
+            elif previous != start:
+                break
+            previous = corners[left, a][0], corners[right, a][0]
+            if previous[0] == previous[1] or root in previous:
+                break
+            banks.append(previous)
+        else:
+            yield root, banks
 
 
 def measure_self_seams(result, uv_by_corner=None) -> tuple[SelfSeamMeasurement, ...]:

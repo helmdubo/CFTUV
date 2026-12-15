@@ -1,5 +1,6 @@
 """Build a separate whole-object Scaffold UV map without changing scene settings."""
 
+from collections import Counter
 from dataclasses import replace
 
 import bpy
@@ -144,9 +145,9 @@ def _verify(api, mesh, plan, result, info, notes, trace):
         error.quality = records
         raise error
     info["self_seams"] = api.read_self_seams(mesh, result)
-    for reading in info["self_seams"]:
-        if reading["final"] != "MATCH":
-            print("[CFTUV][Scaffold] SELF_SEAM_LENGTH", reading)
+    discrepancies = Counter(r["final"] for r in info["self_seams"] if r["final"] != "MATCH")
+    if discrepancies:
+        print("[CFTUV][Scaffold] SELF_SEAM_LENGTH", dict(discrepancies))
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
                       max_island_p95=max(q.stretch_p95 for q in quality.values()))

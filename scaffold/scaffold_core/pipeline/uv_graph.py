@@ -306,6 +306,7 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
     cuts = set(result.uv_cut_chain_ids)
     self_seams = {j.matched_chain_id for j in context.relation_snapshot.scaffold_junctions
                   if j.kind.value == "SELF_SEAM"}
+    self_seams.update(edge.chain_id for edge in result.self_seam_edges)
     focus = None
     priority = -1
     for i, chain in enumerate(dict.fromkeys((*decisions, *result.uv_cut_chain_ids)), 1):
