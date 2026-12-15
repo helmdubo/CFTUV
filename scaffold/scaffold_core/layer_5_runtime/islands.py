@@ -2,10 +2,11 @@
 Layer: 5 - Runtime
 
 Rules:
-- Island assembly: spanning tree of Level A stitch decisions.
+- Island assembly: a spanning tree for transport plus proven rigid closures.
 - Would-be-interior vertices use raw Layer 2 angle sums; chain endpoints
   with remaining cut incidence are excluded (T-junction rule, G5a).
-- SEAM_SELF never stitches; non-tree seams stay cut.
+- SEAM_SELF never stitches. A non-tree seam needs a closure proof in the
+  completed tree's frame before the skeleton solve.
 - Rigid seams enter the tree first (plan Slice P): a straight hinge or a
   coplanar join between planar, unwarped patches, so the rigid island
   frame reaches every patch it can; longest seam first in each group.
@@ -27,13 +28,12 @@ Rules:
 - An island is a quilt: the patches that lie together in UV, known as data
   before any unwrap. The over filter of user options (scaffold_core
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
-  SPLIT seam is refused before the gate; a JOIN seam is accepted without the
-  angle-defect gate and enters the tree after every other seam, longest
-  first. A JOIN between two rigid parts over a rigid seam keeps the overlap
-  gate; any other JOIN cannot be checked for overlap and joins, keeping the
-  larger rigid part's frame for later checks.
+  SPLIT stays open. JOIN bypasses the measured angle gate for tree edges
+  only, ordered last, longest first. Two rigid parts over a rigid seam
+  retain the overlap gate. Where that check is unavailable the larger
+  part's frame is kept and a later closure requires a complete frame.
 - The UV cut set (uv_cut_chain_ids) is every Chain whose source edges are
-  walked on two sides by the patch uses and that the tree did not stitch:
+  walked on two sides by the patch uses and that the quilt did not stitch:
   seams between quilts, seams left cut inside a quilt, every SEAM_SELF Chain
   and every slit seam inside one patch; mesh borders are cuts anyway.
 - Read-only over lower layers; no UV or semantic roles here.
@@ -41,14 +41,18 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from math import atan2, cos, pi, sin
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from math import atan2, cos, dist, isfinite, pi, sin
+from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
-from scaffold_core.layer_3_relations.direction_families import SHARED_CHAIN_HINGE_MAX_RUNS
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, float32_radius, length, normalize, subtract
+from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
-from scaffold_core.user_filters.model import SeamDirectiveKind
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
 STITCH_BEVEL_LADDER_REASON = "a bevel strip is laid by itself"
@@ -58,7 +62,32 @@ STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
-OVERLAP_TOLERANCE = 1e-6  # relative to the selection extent; shared edges only touch
+OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
+
+
+class StitchOutcome(str, Enum):
+    TREE = "TREE"
+    CLOSURE = "CLOSURE"
+    CYCLE = "CYCLE"
+    SPLIT = "SPLIT"
+    OVERLAP = "OVERLAP"
+    FRAME_BARRIER = "FRAME_BARRIER"
+    GATE = "GATE"
+    SELF_SEAM = "SELF_SEAM"
+    LADDER = "LADDER"
+    LEAVING_STRIP = "LEAVING_STRIP"
+
+
+@dataclass(frozen=True)
+class FrameClosure:
+    """Pre-solve residuals of returning along the tree to the same seam."""
+
+    reason: str
+    rotation_error: float | None = None
+    normal_error: float | None = None
+    station_gaps: tuple[tuple[str, float], ...] = ()
+    drift: float | None = None
+    tree_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -68,23 +97,67 @@ class StitchDecision:
     second_patch_id: str
     accepted: bool
     reason: str
-    vertex_defects: Mapping[str, float] = field(default_factory=dict)
+    outcome: StitchOutcome
+    adjacency_id: str
+    first_patch_chain_id: str
+    second_patch_chain_id: str
+    shared_length: float
+    signed_angle_radians: float | None
+    directive: SeamDirective | None
+    directive_history: tuple[SeamDirectiveChange, ...]
+    gate_accepted: bool
+    gate_reason: str
+    gate_vertex_ids: tuple[str, ...]
+    gate_bypassed: bool
+    measured_defects: tuple[tuple[str, float], ...]
+    overlap_checked: bool = False
+    overlap_patch_ids: tuple[str, ...] = ()
+    contact_roundoff: float = 0.
+    blocked_by: tuple[str, ...] = ()
+    closure: FrameClosure | None = None
+
+    @property
+    def original_directive(self) -> SeamDirective | None:
+        return self.directive_history[0].before if self.directive_history else self.directive
+
+    @property
+    def vertex_defects(self) -> Mapping[str, float]:
+        return MappingProxyType(dict(self.measured_defects))
 
 
 @dataclass(frozen=True)
 class Island:
-    """A quilt: patches that lie together in UV, joined by its stitched (tree) seams."""
+    """All sewn seams identify shared stations. Only tree edges transport the frame."""
 
     id: str
     patch_ids: tuple[str, ...]
     stitched_chain_ids: tuple[str, ...]
+    closure_chain_ids: tuple[str, ...] = ()
+
+    @property
+    def tree_chain_ids(self) -> tuple[str, ...]:
+        closed = set(self.closure_chain_ids)
+        return tuple(chain for chain in self.stitched_chain_ids if chain not in closed)
 
 
 @dataclass(frozen=True)
 class IslandAssembly:
     islands: tuple[Island, ...]
     decisions: tuple[StitchDecision, ...]
-    island_by_patch_id: Mapping[str, str]
+
+    def __post_init__(self):
+        owners = {p: island.id for island in self.islands for p in island.patch_ids}
+        if len(owners) != sum(len(island.patch_ids) for island in self.islands):
+            raise ValueError("QUILT_DUPLICATE_PATCH")
+        object.__setattr__(self, "_owners", MappingProxyType(owners))
+
+    @property
+    def island_by_patch_id(self) -> Mapping[str, str]:
+        return self._owners
+
+    def __reduce__(self):
+        # Rebuild the read-only index after pickle, never persist a second membership.
+        return type(self), (self.islands, self.decisions)
 
 
 @dataclass(frozen=True)
@@ -112,21 +185,19 @@ def seam_rigidity(context: Any) -> SeamRigidity:
 
     geometry = context.geometry_facts
     evidence = context.relation_snapshot.patch_chain_directional_evidence
-    run_count_by_patch_chain: dict[str, int] = {}
+    runs_by_use = defaultdict(list)
     for e in evidence:
-        run_count_by_patch_chain[str(e.patch_chain_id)] = run_count_by_patch_chain.get(str(e.patch_chain_id), 0) + 1
+        runs_by_use[e.patch_chain_id].append(e)
     uses_by_chain: dict[str, list[str]] = {}
     for pc in context.topology_snapshot.patch_chains.values():
         uses_by_chain.setdefault(str(pc.chain_id), []).append(str(pc.id))
     return SeamRigidity(
         planar_patch_ids=frozenset(_planar_patch_ids(geometry)),
         warped_patch_ids=frozenset(_warped_patch_ids(geometry, evidence)),
-        # The Layer 3 straight-hinge rule (plan Slice L1): every use of the
-        # Chain carries at most one directional run.
         straight_chain_ids=frozenset(
             chain_id
             for chain_id, uses in uses_by_chain.items()
-            if all(run_count_by_patch_chain.get(use, 0) <= SHARED_CHAIN_HINGE_MAX_RUNS for use in uses)
+            if is_straight_hinge(geometry, chain_id, (runs_by_use[use] for use in uses))
         ),
         normal_by_patch={str(patch_id): facts.normal for patch_id, facts in geometry.patch_facts.items()},
     )
@@ -167,7 +238,7 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
 
 
 def build_islands(context: Any) -> IslandAssembly:
-    """Assemble islands via a spanning tree of accepted stitches."""
+    """Choose a transport tree, then prove its compatible closures without UVs."""
 
     topology = context.topology_snapshot
     relations = context.relation_snapshot
@@ -192,7 +263,6 @@ def build_islands(context: Any) -> IslandAssembly:
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
     placements = _initial_placements(context, rigidity)
-    overlap_tolerance = OVERLAP_TOLERANCE * _selection_extent(source)
     # Tree-edge priority: rigid seams first (plan Slice P), so a planar patch
     # joins through a hinge the rigid frame can cross whenever it has one,
     # and warped n-gons or bent hinges only fill in what is left; longest
@@ -203,102 +273,141 @@ def build_islands(context: Any) -> IslandAssembly:
         relations.patch_adjacencies.values(),
         key=lambda item: _tree_edge_priority(item, rigidity, topology, directive_by_adjacency),
     )
+    history = defaultdict(list)
+    for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
+        history[(change.before or change.after).seam].append(change)
     gate_by_adjacency = {
-        str(adjacency.id): _gate(
-            source,
-            topology,
-            str(adjacency.chain_id),
-            angle_by_source_vertex,
-            cut_chains_by_vertex,
-            border_vertices,
-        )
-        for adjacency in adjacencies
-        if str(adjacency.chain_id) not in self_seam_chain_ids
-        and adjacency.first_patch_id != adjacency.second_patch_id
-        and str(adjacency.id) not in directive_by_adjacency
+        str(a.id): _gate(source, topology, str(a.chain_id), angle_by_source_vertex, cut_chains_by_vertex, border_vertices)
+        for a in adjacencies
     }
-    leaving_patch_ids = _leaving_strip_patch_ids(context, adjacencies, gate_by_adjacency, rigidity)
+    candidates = {
+        str(a.id): gate_by_adjacency[str(a.id)] for a in adjacencies
+        if str(a.chain_id) not in self_seam_chain_ids and a.first_patch_id != a.second_patch_id
+        and str(a.id) not in directive_by_adjacency
+    }
+    leaving_patch_ids = _leaving_strip_patch_ids(context, adjacencies, candidates, rigidity)
     # A ladder patch is laid by itself unless the filter joins it to its quilt.
     joined_patch_ids = {
-        str(patch_id)
-        for adjacency in adjacencies
-        if str(adjacency.id) in directive_by_adjacency
-        and directive_by_adjacency[str(adjacency.id)].kind is SeamDirectiveKind.JOIN
-        for patch_id in (adjacency.first_patch_id, adjacency.second_patch_id)
+        str(patch_id) for d in directive_by_adjacency.values() if d.kind is SeamDirectiveKind.JOIN
+        for patch_id in (d.first_patch_id, d.second_patch_id)
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
     for adjacency in adjacencies:
         chain_id = str(adjacency.chain_id)
         first = str(adjacency.first_patch_id)
         second = str(adjacency.second_patch_id)
-        if chain_id in self_seam_chain_ids or first == second:
-            decisions.append(StitchDecision(chain_id, first, second, False, "SEAM_SELF always splits"))
-            continue
         directive = directive_by_adjacency.get(str(adjacency.id))
-        if directive is not None and directive.kind is SeamDirectiveKind.SPLIT:
-            decisions.append(StitchDecision(
-                chain_id, first, second, False, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
-            ))
-            continue
-        if directive is not None:
-            if find(first) == find(second):
-                decisions.append(StitchDecision(chain_id, first, second, False, STITCH_NON_TREE_REASON))
-                continue
-            joined, placement, refusal = _join_placements(
-                placements[find(first)], placements[find(second)],
-                chain_id, first, second, rigidity, context.geometry_facts, overlap_tolerance, by_filter=True,
-            )
-            if not joined:
-                decisions.append(StitchDecision(chain_id, first, second, False, refusal))
-                continue
-            root = min(find(first), find(second))
-            parents[max(find(first), find(second))] = root
-            placements[root] = placement
-            decisions.append(StitchDecision(
-                chain_id, first, second, True, STITCH_JOIN_BY_FILTER_PREFIX + directive.rule
-            ))
-            continue
-        accepted, reason, defects = gate_by_adjacency[str(adjacency.id)]
-        if first in ladder_patch_ids or second in ladder_patch_ids:
-            decisions.append(StitchDecision(chain_id, first, second, False, STITCH_BEVEL_LADDER_REASON, defects))
-        elif accepted and (first in leaving_patch_ids or second in leaving_patch_ids):
-            decisions.append(StitchDecision(chain_id, first, second, False, STITCH_LEAVING_STRIP_REASON, defects))
-        elif accepted and find(first) != find(second):
-            joined, placement, refusal = _join_placements(
-                placements[find(first)], placements[find(second)],
-                chain_id, first, second, rigidity, context.geometry_facts, overlap_tolerance,
-            )
-            if not joined:
-                decisions.append(StitchDecision(chain_id, first, second, False, refusal, defects))
-                continue
-            root = min(find(first), find(second))
-            parents[max(find(first), find(second))] = root
-            placements[root] = placement
-            decisions.append(StitchDecision(chain_id, first, second, True, reason, defects))
-        elif accepted:
-            decisions.append(StitchDecision(chain_id, first, second, False, STITCH_NON_TREE_REASON, defects))
+        passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
+        checked, overlap = False, ()
+        roundoff = []
+        if chain_id in self_seam_chain_ids or first == second:
+            outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
+        elif directive and directive.kind is SeamDirectiveKind.SPLIT:
+            outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
+        elif not directive and (first in ladder_patch_ids or second in ladder_patch_ids):
+            outcome, reason = StitchOutcome.LADDER, STITCH_BEVEL_LADDER_REASON
+        elif not directive and not passed:
+            outcome, reason = StitchOutcome.GATE, gate_reason
+        elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
+            outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
+        elif find(first) == find(second):
+            # The final tree must still have a verifiable common frame.
+            outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
         else:
-            decisions.append(StitchDecision(chain_id, first, second, False, reason, defects))
+            placement, reason, checked, overlap = _join_placements(
+                placements[find(first)], placements[find(second)],
+                chain_id, first, second, rigidity, context.geometry_facts, roundoff, by_filter=bool(directive),
+            )
+            if reason:
+                outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
+            else:
+                root = min(find(first), find(second))
+                parents[max(find(first), find(second))] = root
+                placements[root] = placement
+                outcome = StitchOutcome.TREE
+                reason = STITCH_JOIN_BY_FILTER_PREFIX + directive.rule if directive else gate_reason
+        decisions.append(StitchDecision(
+            chain_id=chain_id, first_patch_id=first, second_patch_id=second,
+            accepted=outcome is StitchOutcome.TREE, reason=reason, outcome=outcome,
+            adjacency_id=str(adjacency.id), first_patch_chain_id=str(adjacency.first_patch_chain_id),
+            second_patch_chain_id=str(adjacency.second_patch_chain_id),
+            shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
+            directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
+            gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
+            gate_bypassed=directive is not None or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER),
+            measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
+            contact_roundoff=max(roundoff, default=0.),
+        ))
 
     members: dict[str, list[str]] = {}
     for patch_id in sorted(parents, key=str):
         members.setdefault(find(patch_id), []).append(patch_id)
-    stitched_by_root: dict[str, list[str]] = {}
+    tree = defaultdict(list)
+    sewn = set()
+    for d in decisions:
+        if d.accepted:
+            tree[d.first_patch_id].append((d.second_patch_id, d.chain_id))
+            tree[d.second_patch_id].append((d.first_patch_id, d.chain_id))
+            sewn.add(d.chain_id)
+    paths = _tree_parents(members, tree)
+    closures = defaultdict(list)
+    for i, d in enumerate(decisions):
+        if d.outcome is not StitchOutcome.CYCLE:
+            continue
+        root = find(d.first_patch_id)
+        path = _tree_path(paths, d.first_patch_id, d.second_patch_id)
+        passed, gate_reason, _, tested = _gate(
+            source, topology, d.chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn
+        )
+        proof = _closure(context, rigidity, placements[root], len(members[root]), d, passed)
+        accepted = proof.reason == "CLOSED"
+        if accepted:
+            sewn.add(d.chain_id)
+            closures[root].append(d.chain_id)
+        decisions[i] = replace(
+            d, accepted=accepted, outcome=StitchOutcome.CLOSURE if accepted else StitchOutcome.CYCLE,
+            reason="compatible rigid frame closure" if accepted else STITCH_NON_TREE_REASON,
+            blocked_by=() if accepted else path,
+            gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested, gate_bypassed=False,
+            overlap_checked=proof.reason != "NO_SHARED_RIGID_FRAME", closure=replace(proof, tree_path=path),
+        )
+
+    stitched_by_root = defaultdict(list)
     for decision in decisions:
         if decision.accepted:
-            stitched_by_root.setdefault(find(decision.first_patch_id), []).append(decision.chain_id)
-    islands: list[Island] = []
-    island_by_patch: dict[str, str] = {}
-    for index, root in enumerate(sorted(members)):
-        island_id = f"island:{index}"
-        islands.append(Island(
-            id=island_id,
-            patch_ids=tuple(members[root]),
-            stitched_chain_ids=tuple(sorted(stitched_by_root.get(root, ()))),
-        ))
-        for patch_id in members[root]:
-            island_by_patch[patch_id] = island_id
-    return IslandAssembly(tuple(islands), tuple(decisions), island_by_patch)
+            stitched_by_root[find(decision.first_patch_id)].append(decision.chain_id)
+    islands = tuple(
+        Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])), tuple(sorted(closures[root])))
+        for index, root in enumerate(sorted(members))
+    )
+    return IslandAssembly(islands, tuple(decisions))
+
+
+def _tree_parents(roots, tree):
+    """Root each accepted tree once so tracing a cycle only walks its own path."""
+    parents = {}
+    for root in roots:
+        parents[root] = (0, None, None)
+        stack = [root]
+        while stack:
+            p = stack.pop()
+            for child, chain_id in tree[p]:
+                if child not in parents:
+                    parents[child] = (parents[p][0] + 1, p, chain_id)
+                    stack.append(child)
+    return parents
+
+
+def _tree_path(parents, first, second):
+    left, right = [], []
+    while first != second:
+        if parents[first][0] >= parents[second][0]:
+            _, first, chain = parents[first]
+            left.append(chain)
+        else:
+            _, second, chain = parents[second]
+            right.append(chain)
+    return (*left, *reversed(right))
 
 
 def _leaving_strip_patch_ids(context, adjacencies, gate_by_adjacency, rigidity: SeamRigidity) -> set[str]:
@@ -369,9 +478,7 @@ def _directives_by_adjacency(context, adjacencies) -> dict:
     filters = getattr(context, "filter_snapshot", None)
     if filters is None or not filters.directives:
         return {}
-    by_seam = {
-        (str(d.chain_id), frozenset((str(d.first_patch_id), str(d.second_patch_id)))): d for d in filters.directives
-    }
+    by_seam = {d.seam: d for d in filters.directives}
     result = {}
     for adjacency in adjacencies:
         key = (str(adjacency.chain_id), frozenset((str(adjacency.first_patch_id), str(adjacency.second_patch_id))))
@@ -385,7 +492,7 @@ def _stitched_chain_ids(assembly: IslandAssembly) -> frozenset[str]:
 
 
 def uv_cut_chain_ids(topology, assembly: IslandAssembly) -> tuple[str, ...]:
-    """Chains that are UV cuts: a source edge walked on two sides by the patch uses, not stitched by the tree.
+    """Chains that are UV cuts: a source edge walked on two sides by the patch uses, not sewn by the quilt.
 
     That is every seam between two quilts, every seam left cut inside a quilt
     (non-tree, refused), every SEAM_SELF Chain and every slit seam inside one
@@ -417,24 +524,82 @@ def compile_quilt_topology(topology, assembly: IslandAssembly) -> QuiltTopology:
     )
 
 
-def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices):
+def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn=frozenset()):
     chain = topology.chains[_key(topology.chains, chain_id)]
     interior, endpoints = _chain_vertex_split(source, chain)
-    candidates = set(interior)
-    for endpoint in endpoints:
-        other_cuts = cut_chains_by_vertex.get(endpoint, set()) - {chain_id}
-        if not other_cuts and endpoint not in border_vertices:
-            candidates.add(endpoint)
-    defects: dict[str, float] = {}
-    for source_vertex_id in sorted(candidates):
-        angle = angle_by_source_vertex.get(source_vertex_id)
-        if angle is None:
-            return False, f"missing angle data at {source_vertex_id}", {}
-        defects[source_vertex_id] = 2.0 * pi - angle
-    failing = {key: value for key, value in defects.items() if abs(value) > STITCH_DEFECT_TOLERANCE}
-    if failing:
-        return False, "angle defect exceeds stitch limit", failing
-    return True, "all would-be interior vertices have near-zero defect", defects
+    # T-junctions still expose their measured defect while another seam keeps
+    # them on the boundary. Closing the last seam must actually test it.
+    vertices = set(interior) | set(endpoints)
+    tested = tuple(sorted(set(interior) | {
+        v for v in endpoints if v not in border_vertices and not (cut_chains_by_vertex.get(v, set()) - {chain_id} - sewn)
+    }))
+    defects = {
+        v: (pi if v in border_vertices else 2.0 * pi) - angle_by_source_vertex[v]
+        for v in sorted(vertices) if v in angle_by_source_vertex
+    }
+    measured = tuple(defects.items())
+    for v in tested:
+        if v not in defects or not isfinite(defects[v]):
+            return False, f"missing angle data at {v}", measured, tested
+        if abs(defects[v]) > STITCH_DEFECT_TOLERANCE:
+            return False, "angle defect exceeds stitch limit", measured, tested
+    return True, "all would-be interior vertices have near-zero defect", measured, tested
+
+
+def _closure(context, rigidity, part, member_count, d, angles_ok):
+    """Test a redundant seam in the unchanged, overlap-checked tree frame.
+
+    Every rigid merge tests all triangles across the two parts. A lost or
+    partial frame cannot inherit that proof. The closure moves no triangle.
+    """
+    first, second, chain = d.first_patch_id, d.second_patch_id, d.chain_id
+    if part is None or len(part.rotation_by_patch) != member_count:
+        return FrameClosure("NO_SHARED_RIGID_FRAME")
+    if not is_rigid_seam(rigidity, chain, first, second):
+        return FrameClosure("NON_RIGID_SEAM")
+    uses = context.topology_snapshot.patch_chains
+    if uses[d.first_patch_chain_id].orientation_sign == uses[d.second_patch_chain_id].orientation_sign:
+        return FrameClosure("INCOMPATIBLE_WINDING")
+    geometry = context.geometry_facts
+    facts = geometry.chain_facts[chain]
+    if not facts.segments or any(not s.length > EPSILON for s in facts.segments):
+        return FrameClosure("DEGENERATE_SEAM")
+    rotations, offsets = part.rotation_by_patch, part.offset_by_patch
+    expected = unfold_rotation(rigidity, geometry, chain, first, second, rotations[first])
+    # Frobenius distance divided by sqrt(2) equals 2 sin(turn / 2).
+    turn = (sum(dist(a, b) ** 2 for a, b in zip(expected, rotations[second])) / 2) ** 0.5
+    normals = [rotate(rotations[p], normalize(rigidity.normal_by_patch[p])) for p in (first, second)]
+    normal_error = dist(*normals)
+    gaps = []
+    for vertex in facts.source_vertex_run:
+        point = context.source_snapshot.vertices[vertex].position
+        gap = dist(*(_place(rotations[p], offsets[p], point) for p in (first, second)))
+        gaps.append((str(vertex), gap))
+    # Bound transverse drift by both incident faces. The length of a slit
+    # alone can exceed the entire perimeter of a long, narrow tube.
+    source = context.source_snapshot
+    span = facts.length
+    for side in (d.first_patch_chain_id, d.second_patch_chain_id):
+        faces = geometry.patch_chain_facts[side].segment_side_face_ids
+        if len(faces) != len(facts.segments) or None in faces:
+            return FrameClosure("MISSING_SIDE_FACE")
+        for segment, face in zip(facts.segments, faces):
+            a = source.vertices[segment.start_source_vertex_id].position
+            b = source.vertices[segment.end_source_vertex_id].position
+            axis = normalize(subtract(b, a))
+            depth = max(length(cross(axis, subtract(source.vertices[v].position, a)))
+                        for v in source.faces[face].vertex_ids)
+            span = min(span, depth)
+    drift = RESIDUAL_TOLERANCE_PER_SPAN * span
+    if not angles_ok:
+        reason = "ANGLE_CONFLICT"
+    elif not (turn <= STITCH_DEFECT_TOLERANCE and normal_error <= STITCH_DEFECT_TOLERANCE):
+        reason = "INCOMPATIBLE_TRANSFORM"
+    elif len(gaps) != len(facts.segments) + 1 or not all(gap <= drift for _, gap in gaps):
+        reason = "STATION_GAP"
+    else:
+        reason = "CLOSED"
+    return FrameClosure(reason, turn, normal_error, tuple(gaps), drift)
 
 
 def _planar_patch_ids(geometry) -> set[str]:
@@ -547,6 +712,8 @@ class _Placement:
     offset_by_patch: dict
     normal: tuple
     triangles: list
+    triangle_patches: list[str] = field(default_factory=list)
+    source_sites: list = field(default_factory=list)
 
 
 def _initial_placements(context, rigidity: SeamRigidity) -> dict:
@@ -560,19 +727,22 @@ def _initial_placements(context, rigidity: SeamRigidity) -> dict:
             continue
         normal = normalize(rigidity.normal_by_patch[key])
         u, v = _plane_basis(normal)
-        triangles = []
+        triangles, sites = [], []
         for face_id in patch.source_face_ids:
-            points = [position[str(vertex_id)] for vertex_id in source.faces[face_id].vertex_ids]
+            vertices = source.faces[face_id].vertex_ids
+            points = [position[str(vertex_id)] for vertex_id in vertices]
             for i0, i1, i2 in _ear_clip([(dot(point, u), dot(point, v)) for point in points]):
                 triangles.append((points[i0], points[i1], points[i2]))
-        placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles)
+                sites.append(tuple((vertices[i], points[i]) for i in (i0, i1, i2)))
+        placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
+                                     [key] * len(triangles), sites)
     return placements
 
 
 def _join_placements(
-    first_part, second_part, chain_id, first, second, rigidity, geometry, tolerance, by_filter=False
+    first_part, second_part, chain_id, first, second, rigidity, geometry, roundoff, by_filter=False
 ):
-    """(joined, placement of the joined part, refusal reason).
+    """Return the merged placement, refusal reason, overlap check flag and witnesses.
 
     A part without rigid patches joins freely and the joined part keeps the
     other side's placement. Two rigid parts join only over a rigid seam, and
@@ -585,15 +755,16 @@ def _join_placements(
     """
 
     if first_part is None or second_part is None:
-        return True, first_part if second_part is None else second_part, ""
+        return first_part if second_part is None else second_part, "", False, ()
     if (
         not is_rigid_seam(rigidity, chain_id, first, second)
         or first not in first_part.rotation_by_patch
         or second not in second_part.rotation_by_patch
     ):
         if by_filter:
-            return True, first_part if len(first_part.triangles) >= len(second_part.triangles) else second_part, ""
-        return False, None, STITCH_FRAME_BARRIER
+            larger = first_part if len(first_part.triangles) >= len(second_part.triangles) else second_part
+            return larger, "", False, ()
+        return None, STITCH_FRAME_BARRIER, False, ()
     if len(second_part.triangles) > len(first_part.triangles):
         first_part, second_part, first, second = second_part, first_part, second, first
     child_rotation = unfold_rotation(
@@ -607,16 +778,34 @@ def _join_placements(
     moved_triangles = [
         tuple(_place(turn, shift, point) for point in triangle) for triangle in second_part.triangles
     ]
-    if _overlaps(first_part, moved_triangles, tolerance):
-        return False, None, "would overlap the island"
+    witness = []
+    if _overlaps(first_part, moved_triangles, witness=witness, sites=second_part.source_sites, bounds=roundoff):
+        a, b = witness
+        pair = first_part.triangle_patches[a], second_part.triangle_patches[b]
+        return None, "would overlap the island", True, pair
     for patch_id, patch_rotation in second_part.rotation_by_patch.items():
         first_part.rotation_by_patch[patch_id] = compose(turn, patch_rotation)
         first_part.offset_by_patch[patch_id] = _place(turn, shift, second_part.offset_by_patch[patch_id])
     first_part.triangles.extend(moved_triangles)
-    return True, first_part, ""
+    first_part.triangle_patches.extend(second_part.triangle_patches)
+    first_part.source_sites.extend(second_part.source_sites)
+    return first_part, "", True, ()
 
 
-def _overlaps(part: _Placement, moved_triangles, tolerance) -> bool:
+def _contact_error(a, b):
+    """Bound two vectors from one source station, in mesh units.
+
+    Each vector subtracts the station and one endpoint. Rigid placement
+    preserves the radius. Unrelated triangles have no shared support.
+    """
+    shared = set(a).intersection(b)
+    if not shared:
+        return 0.
+    pivot = min(float32_radius(xyz) for _, xyz in shared)
+    return sum(pivot + max(float32_radius(xyz) for _, xyz in tri) for tri in (a, b))
+
+
+def _overlaps(part: _Placement, moved_triangles, tolerance=None, witness=None, sites=None, bounds=None) -> bool:
     u, v = _plane_basis(part.normal)
 
     def flat(triangle):
@@ -627,16 +816,15 @@ def _overlaps(part: _Placement, moved_triangles, tolerance) -> bool:
         return False
     moved_low = tuple(min(point[i] for triangle in moved for point in triangle) for i in range(2))
     moved_high = tuple(max(point[i] for triangle in moved for point in triangle) for i in range(2))
-    low = tuple(value - tolerance for value in moved_low)
-    high = tuple(value + tolerance for value in moved_high)
+    low, high = moved_low, moved_high
     placed = []
-    for triangle in part.triangles:
+    for index, triangle in enumerate(part.triangles):
         flat_triangle = flat(triangle)
         if all(
             max(point[i] for point in flat_triangle) >= low[i] and min(point[i] for point in flat_triangle) <= high[i]
             for i in range(2)
         ):
-            placed.append(flat_triangle)
+            placed.append((index, flat_triangle))
     if not placed:
         return False
     cell = max(high[0] - low[0], high[1] - low[1]) / 32.0 or 1.0
@@ -652,16 +840,29 @@ def _overlaps(part: _Placement, moved_triangles, tolerance) -> bool:
         return [(x, y) for x in x_range for y in y_range]
 
     grid: dict = {}
-    for index, triangle in enumerate(placed):
+    for index, (_, triangle) in enumerate(placed):
         for key in cells(triangle):
             grid.setdefault(key, []).append(index)
-    for triangle in moved:
+    for other, triangle in enumerate(moved):
         seen: set = set()
         for key in cells(triangle):
             for index in grid.get(key, ()):
                 if index not in seen:
                     seen.add(index)
-                    if _triangles_overlap(placed[index], triangle, tolerance):
+                    first_triangle = placed[index][1]
+                    limit = tolerance
+                    span = min(max(dist(t[i-1], t[i]) for i in range(3)) for t in (first_triangle, triangle))
+                    if limit is None:
+                        limit = OVERLAP_TOLERANCE * span
+                    if _triangles_overlap(first_triangle, triangle, limit):
+                        if sites and bounds is not None:
+                            error = _contact_error(part.source_sites[placed[index][0]], sites[other])
+                            if (0 < error <= RESIDUAL_TOLERANCE_PER_SPAN * span
+                                    and not _triangles_overlap(first_triangle, triangle, limit + error)):
+                                bounds.append(error)
+                                continue
+                        if witness is not None:
+                            witness.extend((placed[index][0], other))
                         return True
     return False
 
@@ -718,13 +919,6 @@ def _ear_clip(points) -> list[tuple[int, int, int]]:
             break
     triangles.extend((remaining[0], remaining[i], remaining[i + 1]) for i in range(1, len(remaining) - 1))
     return triangles
-
-
-def _selection_extent(source) -> float:
-    points = [vertex.position for vertex in source.vertices.values()]
-    if not points:
-        return 1.0
-    return max(max(point[i] for point in points) - min(point[i] for point in points) for i in range(3)) or 1.0
 
 
 def _plane_basis(normal):

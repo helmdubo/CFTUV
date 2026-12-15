@@ -170,7 +170,10 @@ def test_arch_foot_chain_no_longer_joins_front_and_cap_in_one_family(arch_relati
 
     assert families_with_front_and_cap(arch_relations) == 0
     _old_shortcut(monkeypatch)
-    assert families_with_front_and_cap(_context(_load_capture("artist_arch_bevel.json")).relation_snapshot) == 2
+    # Even forcing the old shortcut cannot create a physical 3D hinge.
+    forced = _context(_load_capture("artist_arch_bevel.json")).relation_snapshot
+    assert all(len(_runs_of_chain(forced, chain)) == 1 for chain in ARCH_FOOT_CHAINS)
+    assert families_with_front_and_cap(forced) == 0
 
 
 # --- strip folded like a bevel profile, flat end cap -------------------------------------------
@@ -335,7 +338,7 @@ def _two_pieces(piece):
 
 
 @pytest.mark.parametrize("reshape", (_unresolved, _two_pieces))
-def test_a_straight_chain_stays_one_chord_run_whatever_one_side_says(reshape) -> None:
+def test_a_straight_chain_respects_each_occurrences_piece_boundaries(reshape) -> None:
     source = make_stepped_seam_source(stepped=False)
     topology = build_topology_snapshot(source)
     geometry = build_geometry_facts(source, topology)
@@ -348,10 +351,11 @@ def test_a_straight_chain_stays_one_chord_run_whatever_one_side_says(reshape) ->
     runs = build_chain_directional_runs(topology, geometry, relations)
     evidence = build_patch_chain_directional_evidence(topology, runs, relations)
 
-    (run,) = [run for run in runs if str(run.parent_chain_id) == STRAIGHT_CHAIN]
-    assert run.id == f"directional_run:{STRAIGHT_CHAIN}:0"
-    assert run.direction == geometry.chain_facts[run.parent_chain_id].chord_direction
     seam_evidence = [item for item in evidence if str(item.parent_chain_id) == STRAIGHT_CHAIN]
-    assert len({str(item.patch_chain_id) for item in seam_evidence}) == 2
-    assert all(item.directional_run_id == run.id for item in seam_evidence)
-    assert not any(":split:" in item.id for item in runs)
+    (straight,) = [item for item in seam_evidence if item.patch_chain_id != forced_use]
+    assert straight.directional_run_id == f"directional_run:{STRAIGHT_CHAIN}:0"
+    assert straight.shape_kind is PatchChainShapeKind.SURFACE_LINE
+    assert straight.segment_indices == (0, 1, 2)
+    forced = [item for item in seam_evidence if item.patch_chain_id == forced_use]
+    assert sorted(item.segment_indices for item in forced) == [piece.segment_indices for piece in reshape(forced_piece)]
+    assert {item.shape_kind for item in forced} == {piece.kind for piece in reshape(forced_piece)}

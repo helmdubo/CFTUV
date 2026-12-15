@@ -199,7 +199,7 @@ def _local_context(context, seam, patches, chains, cycle):
     split = SeamDirective(seam.chain_id, seam.first_patch_id, seam.second_patch_id, SeamDirectiveKind.SPLIT,
                           "user-selected wall cut")
     directives = tuple(d for d in filters.directives if d.chain_id in chains and d.chain_id != seam.chain_id)
-    return replace(local, filter_snapshot=replace(filters, directives=(*directives, split))), rim
+    return replace(local, filter_snapshot=filters.with_directives("wall_cut", (*directives, split))), rim
 
 
 def _validate(result, chain, patches, chains):

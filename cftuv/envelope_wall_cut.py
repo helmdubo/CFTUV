@@ -57,7 +57,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         if not (bands or bevels or marks or inspection):
             return api
         from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
-        from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs
+        from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams
+        api.read_self_seams = read_self_seams
         api.plan_quilts, api.solve_quilts = plan_quilts, solve_quilts
         api.measure, api.check_walls = measure_quilt_uvs, check_wall_uvs
         if not (bevels or marks or inspection):
@@ -68,7 +69,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         if not (bevels or inspection):
             return api
         from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
-        from scaffold_core.pipeline.bevel_binding import bind_bevels
+        from scaffold_core.pipeline.bevel_binding import bevel_index, bind_bevels
+        api.bevel_index = bevel_index
         api.mark, api.mark_kind, api.bind_bevels = SourceMark, SourceMarkKind, bind_bevels
         if not (join_bevels or inspection):
             return api
@@ -78,7 +80,7 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.guides, api.refine_joined = joined_strip_guides, refine_joined_uvs
         if not inspection:
             return api
-        from scaffold_core.pipeline.inspection import inspect_chain_structure
+        from scaffold_core.pipeline.chain_structure import inspect_chain_structure
         api.inspect = inspect_chain_structure
         if not graph:
             return api

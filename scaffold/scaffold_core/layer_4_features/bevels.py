@@ -39,6 +39,7 @@ from scaffold_core.layer_4_features.model import (
     BevelInstance,
     BevelJunctionContact,
     BevelStripEnd,
+    BoundBevelRole,
     FeatureConstraint,
     FeatureConstraintKind,
     FeatureInstanceStatus,
@@ -73,6 +74,7 @@ def ladder_constraints(
     relations: RelationSnapshot,
     geometry: GeometryFactSnapshot,
     options: FeatureOptions,
+    straight_sides=frozenset(),
 ) -> tuple[tuple[FeatureConstraint, ...], tuple[Diagnostic, ...]]:
     """One STRAIGHT_LADDER per accepted bevel strip by mark with an open reading and no shared use.
 
@@ -124,7 +126,8 @@ def ladder_constraints(
             elif reading.shared_patch_chain_ids:
                 ladder, note = None, NOT_LAID_SHARED_USE
             elif all(
-                len(uses) == 1 and shapes_by_use.get(uses[0]) == [PatchChainShapeKind.SURFACE_LINE]
+                frozenset(uses) in straight_sides
+                or len(uses) == 1 and shapes_by_use.get(uses[0]) == [PatchChainShapeKind.SURFACE_LINE]
                 for uses in (reading.rail_a_patch_chain_ids, reading.rail_b_patch_chain_ids)
             ):
                 ladder, note = None, NOT_LAID_DEVELOPS
@@ -255,16 +258,26 @@ def bevel_instances(
     topology: SurfaceModel,
     relations: RelationSnapshot,
     source: SourceMeshSnapshot | None,
+    bound_roles: tuple[BoundBevelRole, ...] = (),
 ) -> tuple[tuple[BevelInstance, ...], tuple[Diagnostic, ...]]:
     """Bevel strips and junctions by mark (Rule A) or by structure (Rule B), in patch order."""
 
     if source is None:
         return (), ()
     mesh = _BevelMesh(topology, relations, source)
+    bound = {role.patch_id: role for role in bound_roles}
     found: dict[PatchId, tuple[BevelInstance, str | None]] = {}
     unmarked: list[PatchId] = []
     for patch_id in mesh.patch_ids:
         marks = {mesh.mark(face_id) for face_id in topology.patches[patch_id].source_face_ids}
+        role = bound.get(patch_id)
+        if role is not None:
+            if marks != {None}:
+                raise ValueError(f"BEVEL_BIND_DUPLICATE_SOURCE {patch_id}")
+            record = (_bevel_record(patch_id, FeatureKind.BEVEL_JUNCTION, role.source)
+                      if role.reading_index is None else _strip_record(mesh, patch_id, role.source, role.reading_index))
+            found[patch_id] = record, None
+            continue
         if marks == {None}:
             unmarked.append(patch_id)
             continue

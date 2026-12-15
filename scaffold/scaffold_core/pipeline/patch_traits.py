@@ -27,7 +27,7 @@ from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relatio
 from scaffold_core.pipeline.context import PipelineContext
 
 if TYPE_CHECKING:
-    from scaffold_core.pipeline.inspection import ChainStructure
+    from scaffold_core.pipeline.chain_structure import ChainStructure
 
 
 def _plane(context, patch):

@@ -132,6 +132,18 @@ class SurfaceFlowCompatibilityRule(str, Enum):
 
 
 @dataclass(frozen=True)
+class SegmentDihedral:
+    """Normals on the two uses and rotation around the first use's oriented edge."""
+
+    source_edge_id: SourceEdgeId
+    axis: Vector3
+    first_normal: Vector3 | None
+    second_normal: Vector3 | None
+    signed_angle_radians: float | None
+    angle_error_radians: float = 0.0
+
+
+@dataclass(frozen=True)
 class PatchAdjacency:
     id: str
     first_patch_id: PatchId
@@ -142,6 +154,8 @@ class PatchAdjacency:
     shared_length: float
     signed_angle_radians: float
     dihedral_kind: DihedralKind
+    segment_dihedrals: tuple[SegmentDihedral, ...] = ()
+    dihedral_status: str = "UNMEASURED"
 
 
 @dataclass(frozen=True)
@@ -167,6 +181,7 @@ class ChainDirectionalRun:
     is_closed: bool
     confidence: float
     evidence: tuple[Evidence, ...] = ()
+    patch_chain_ids: tuple[PatchChainId, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,8 @@ class PatchChainDirectionalEvidence:
     direction: Vector3
     confidence: float
     evidence: tuple[Evidence, ...] = ()
+    shape_kind: PatchChainShapeKind | None = None
+    shape_relation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -593,12 +610,10 @@ class PatchChainShapeRelation:
     """Evidence-only shape record for one piece of one PatchChain use.
 
     A piece is a maximal part of the Chain between surface corners on this
-    side. Its one reader is the per-use chord shortcut of ChainDirectionalRuns
-    (chain shape Stage B); it does not itself create, split, merge or
-    re-identify runs, families, rails, junctions or Layer 1 entities.
-    segment_indices and the start/end source vertex ids follow the Chain's
-    segment order (rotated to the use's start for a closed chain), not the
-    use's direction.
+    side. Chain refinement reads the intervals and carries the piece's
+    identity and kind onto that use's directional evidence. Segment
+    indices and source vertex ids follow the underlying Chain. On a closed
+    walk the first interval can begin at a real corner or the cut.
     """
 
     id: str
@@ -618,6 +633,8 @@ class PatchChainShapeRelation:
     law_error_max: float
     confidence: float
     evidence: tuple[Evidence, ...] = ()
+    # Interior fan turns and absolute angular error bounds in segment order.
+    measured_turns: tuple[tuple[float, float], ...] = ()
 
 
 class RunCornerKind(str, Enum):
@@ -750,6 +767,14 @@ class PatchQuadLadderRelation:
 
 
 @dataclass(frozen=True)
+class RelationObservations:
+    """Read-only projections for inspectors, not inputs to feature or quilt selection."""
+    scaffold_graph: ScaffoldGraph | None = None
+    scaffold_continuity_components: tuple[ScaffoldContinuityComponent, ...] = ()
+    scaffold_traces: tuple[ScaffoldTrace, ...] = ()
+
+
+@dataclass(frozen=True)
 class RelationSnapshot:
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
     chain_continuations: tuple[ChainContinuationRelation, ...] = ()
@@ -760,7 +785,6 @@ class RelationSnapshot:
     patch_chain_endpoint_relations: tuple[PatchChainEndpointRelation, ...] = ()
     scaffold_nodes: tuple[ScaffoldNode, ...] = ()
     scaffold_edges: tuple[ScaffoldEdge, ...] = ()
-    scaffold_graph: ScaffoldGraph | None = None
     scaffold_junctions: tuple[ScaffoldJunction, ...] = ()
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
@@ -769,12 +793,24 @@ class RelationSnapshot:
     surface_flow_compatibility_evidence: tuple[SurfaceFlowCompatibilityEvidence, ...] = ()
     scaffold_node_incident_edge_relations: tuple[ScaffoldNodeIncidentEdgeRelation, ...] = ()
     shared_chain_patch_chain_relations: tuple[SharedChainPatchChainRelation, ...] = ()
-    scaffold_continuity_components: tuple[ScaffoldContinuityComponent, ...] = ()
     connected_direction_families: tuple[ConnectedDirectionFamily, ...] = ()
-    scaffold_traces: tuple[ScaffoldTrace, ...] = ()
     scaffold_rails: tuple[ScaffoldRail, ...] = ()
     alignment_classes: tuple[AlignmentClass, ...] = ()
     patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)
     patch_chain_shape_relations: tuple[PatchChainShapeRelation, ...] = ()
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
+    observations: RelationObservations = RelationObservations()
+
+    # Preserve the read API used by existing external inspection scripts.
+    @property
+    def scaffold_graph(self):
+        return self.observations.scaffold_graph
+
+    @property
+    def scaffold_continuity_components(self):
+        return self.observations.scaffold_continuity_components
+
+    @property
+    def scaffold_traces(self):
+        return self.observations.scaffold_traces

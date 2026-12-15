@@ -15,10 +15,14 @@ Rules:
 
 from __future__ import annotations
 
+from math import pi
+
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
+from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot
+from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error
 from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
@@ -30,6 +34,7 @@ from scaffold_core.layer_4_features.model import (
     FeatureOptions,
     FeatureSnapshot,
     FeatureSuppressionReason,
+    StripSection,
     StripSide,
 )
 
@@ -46,6 +51,7 @@ def build_feature_snapshot(
     relations: RelationSnapshot,
     options: FeatureOptions = FeatureOptions(),
     source: SourceMeshSnapshot | None = None,
+    bound_bevel_roles=(),
 ) -> FeatureSnapshot:
     """Run every feature rule, then resolve and constrain its candidates.
 
@@ -59,9 +65,13 @@ def build_feature_snapshot(
     passes it.
     """
 
-    candidates = strip_candidates(topology, geometry, relations)
-    bevels, bevel_diagnostics = bevel_instances(topology, relations, source)
-    ladders, ladder_diagnostics = ladder_constraints(bevels, relations, geometry, options)
+    bevels, bevel_diagnostics = bevel_instances(topology, relations, source, bound_bevel_roles)
+    junctions = {b.patch_id for b in bevels if b.kind is FeatureKind.BEVEL_JUNCTION
+                 and b.status is FeatureInstanceStatus.ACCEPTED}
+    candidates = strip_candidates(topology, geometry, relations, junctions)
+    straight_sides = {frozenset(side.patch_chain_ids) for c in candidates for side in c.sides
+                      if len(side.sections) > 1 and side.is_surface_line}
+    ladders, ladder_diagnostics = ladder_constraints(bevels, relations, geometry, options, straight_sides)
     laid_by_ladder = {constraint.patch_id for constraint in ladders}
     instances = tuple(
         _laid_as_bevel_strip(instance) if instance.patch_id in laid_by_ladder else instance
@@ -105,42 +115,71 @@ def strip_candidates(
     topology: SurfaceModel,
     geometry: GeometryFactSnapshot,
     relations: RelationSnapshot,
+    junctions=frozenset(),
 ) -> tuple[FeatureCandidate, ...]:
-    """Patches with exactly one boundary loop of exactly four PatchChain uses.
-
-    Per use: 3D Chain length, whether the use is exactly one SURFACE_LINE
-    piece, and the Chain's chord area vector as the use walks the loop.
-    """
+    """One loop, four logical sides. A split side needs a complete ladder and a straight T contact."""
 
     pieces_by_use: dict[str, list] = {}
     for piece in relations.patch_chain_shape_relations:
         pieces_by_use.setdefault(str(piece.patch_chain_id), []).append(piece)
+    ladders = {l.patch_id: l.readings for l in relations.patch_quad_ladder_relations}
+    opposite = {}
+    for adj in relations.patch_adjacencies.values():
+        a, b = adj.first_patch_chain_id, adj.second_patch_chain_id
+        opposite[a], opposite[b] = topology.patch_chains[b], topology.patch_chains[a]
+    continuations = {frozenset((c.first_patch_chain_id, c.second_patch_chain_id))
+                     for family in relations.connected_direction_families for c in family.crossing_records
+                     if c.kind == "IN_PATCH_GEODESIC"}
+    fans = {(f.patch_id, f.vertex_id): f for f in geometry.local_face_fan_facts.values()}
     candidates = []
     for patch_id in sorted(topology.patches, key=str):
         patch = topology.patches[patch_id]
         if len(patch.loop_ids) != 1:
             continue
         loop = topology.loops[patch.loop_ids[0]]
-        if len(loop.patch_chain_ids) != STRIP_SIDE_COUNT:
+        if len(loop.patch_chain_ids) < STRIP_SIDE_COUNT:
             continue
         uses = sorted(
             (topology.patch_chains[pc_id] for pc_id in loop.patch_chain_ids),
             key=lambda pc: pc.position_in_loop,
         )
+        groups = [(pc,) for pc in uses]
+        if len(groups) > STRIP_SIDE_COUNT:
+            groups = _ladder_sides(uses, ladders.get(patch_id, ()))
+            if not groups:
+                continue
         sides = []
-        for pc in uses:
+        for group in groups:
+            pc = group[0]
             facts = geometry.chain_facts[pc.chain_id]
-            pieces = pieces_by_use.get(str(pc.id), ())
+            sections = []
+            station = 0.
+            line = True
+            for use in group:
+                peer = opposite.get(use.id)
+                pieces = pieces_by_use.get(str(use.id), ())
+                edges = topology.chains[use.chain_id].source_edge_ids[::use.orientation_sign]
+                line &= len(pieces) == 1 and pieces[0].kind is PatchChainShapeKind.SURFACE_LINE
+                end = station + geometry.chain_facts[use.chain_id].length
+                sections.append(StripSection(use.id, use.chain_id, edges, peer.id if peer else None,
+                                             peer.patch_id if peer else None, station, end))
+                station = end
+            if len(group) > 1 and (not line or not _straight_contacts(
+                    group, opposite, fans, continuations, geometry, junctions)):
+                break
             sides.append(
                 StripSide(
                     patch_chain_id=pc.id,
                     chain_id=pc.chain_id,
                     position_in_loop=pc.position_in_loop,
-                    length=facts.length,
-                    is_surface_line=len(pieces) == 1 and pieces[0].kind is PatchChainShapeKind.SURFACE_LINE,
-                    chord_area_vector=_use_chord_area_vector(facts, pc),
+                    length=station,
+                    is_surface_line=line,
+                    chord_area_vector=_use_chord_area_vector(facts, pc) if len(group) == 1 else None,
+                    sections=tuple(sections),
                 )
             )
+        if len(sides) != STRIP_SIDE_COUNT:
+            continue
         candidates.append(
             FeatureCandidate(
                 id=f"feature_candidate:strip:{patch_id}",
@@ -151,6 +190,43 @@ def strip_candidates(
             )
         )
     return tuple(candidates)
+
+
+def _ladder_sides(uses, readings):
+    """Swapping the two readings may swap rails and ends, never the four boundaries."""
+    partitions = {
+        frozenset(map(frozenset, (r.rail_a_patch_chain_ids, r.rail_b_patch_chain_ids,
+                                  r.end_a_patch_chain_ids, r.end_b_patch_chain_ids)))
+        for r in readings if not r.is_closed and not r.shared_patch_chain_ids
+    }
+    if len(partitions) != 1:
+        return ()
+    parts, = partitions
+    by_id = {u: part for part in parts for u in part}
+    if len(parts) != 4 or set(by_id) != {u.id for u in uses}:
+        return ()
+    starts = [i for i, u in enumerate(uses) if by_id[u.id] != by_id[uses[i - 1].id]]
+    if len(starts) != 4:
+        return ()
+    return tuple((uses + uses)[i:j] for i, j in zip(starts, starts[1:] + [starts[0] + len(uses)]))
+
+
+def _straight_contacts(group, opposite, fans, continuations, geometry, junctions):
+    for a, b in zip(group, group[1:]):
+        x, y = opposite.get(a.id), opposite.get(b.id)
+        fan = fans.get((a.patch_id, b.start_vertex_id))
+        if (not x or not y or x.patch_id == y.patch_id or {x.patch_id, y.patch_id} & junctions
+                or a.orientation_sign == x.orientation_sign or b.orientation_sign == y.orientation_sign
+                or a.end_vertex_id != b.start_vertex_id or frozenset((a.id, b.id)) not in continuations
+                or not fan or not roundoff_match(abs(fan.interior_angle_sum - pi), fan.angle_error_radians)):
+            return False
+        # A fold can be straight intrinsically and still turn in space.
+        left = geometry.chain_facts[a.chain_id].segments[-1 if a.orientation_sign > 0 else 0]
+        right = geometry.chain_facts[b.chain_id].segments[0 if b.orientation_sign > 0 else -1]
+        delta = subtract(scale(left.direction, a.orientation_sign), scale(right.direction, b.orientation_sign))
+        if not roundoff_match(length(delta), segment_error(left) + segment_error(right)):
+            return False
+    return True
 
 
 def _use_chord_area_vector(facts, pc) -> tuple[float, float, float] | None:
@@ -275,7 +351,7 @@ def resolve_strip(candidate: FeatureCandidate, options: FeatureOptions) -> Featu
 
 
 def strip_constraint(instance: FeatureInstance, candidate: FeatureCandidate) -> FeatureConstraint:
-    """The rectangle: four uses in loop order, the mean length of each opposite pair, the rails and the free ends.
+    """Four loop sides, the mean length of each opposite pair, the rails and the free ends.
 
     An end that is one surface line is laid straight; one that is not is
     free: only its end points are laid, as the rails' ends.
@@ -288,7 +364,9 @@ def strip_constraint(instance: FeatureInstance, candidate: FeatureCandidate) -> 
         kind=FeatureConstraintKind.STRAIGHT_STRIP,
         instance_id=instance.id,
         patch_id=candidate.patch_id,
-        patch_chain_ids=tuple(side.patch_chain_id for side in sides),
+        patch_chain_ids=tuple(pc for side in sides for pc in side.patch_chain_ids),
+        side_patch_chain_ids=(tuple(side.patch_chain_ids for side in sides)
+                              if any(len(s.sections) > 1 for s in sides) else ()),
         target_lengths=tuple(
             (sides[first].length + sides[second].length) / 2.0 for first, second in STRIP_OPPOSITE_PAIRS
         ),

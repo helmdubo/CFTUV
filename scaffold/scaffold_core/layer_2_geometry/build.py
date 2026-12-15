@@ -35,12 +35,15 @@ from scaffold_core.layer_2_geometry.measures import (
     angle_between,
     average,
     cross,
+    direction_roundoff,
     dot,
+    float32_half_widths,
     length,
     max_line_distance,
     max_plane_distance,
     normalize,
     plane_tilt,
+    polygon_vector_error,
     polyline_plane_normal,
     polyline_chord_area_vector,
     scale,
@@ -64,8 +67,10 @@ def build_geometry_facts(
     """Build raw G2 geometry facts for a topology snapshot."""
 
     diagnostics: list[Diagnostic] = []
+    widths = {v: float32_half_widths(p.position) for v, p in source.vertices.items()}
+    radii = {v: length(w) for v, w in widths.items()}
     patch_facts = {
-        patch.id: _build_patch_geometry_facts(source, patch, diagnostics)
+        patch.id: _build_patch_geometry_facts(source, patch, diagnostics, widths)
         for patch in topology.patches.values()
     }
     chain_facts = {
@@ -87,8 +92,8 @@ def build_geometry_facts(
         )
         for vertex in topology.vertices.values()
     }
-    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology, corner_angles)
-    patch_chain_facts = _build_patch_chain_geometry_facts(source, topology, chain_facts)
+    local_face_fan_facts = _build_local_face_fan_geometry_facts(source, topology, corner_angles, radii)
+    patch_chain_facts = _build_patch_chain_geometry_facts(source, topology, chain_facts, patch_facts)
     return GeometryFactSnapshot(
         patch_facts=patch_facts,
         chain_facts=chain_facts,
@@ -119,6 +124,7 @@ def _build_patch_chain_geometry_facts(
     source: SourceMeshSnapshot,
     topology: SurfaceModel,
     chain_facts: dict[ChainId, ChainGeometryFacts],
+    patch_facts: dict[PatchId, PatchGeometryFacts],
 ) -> dict[PatchChainId, PatchChainGeometryFacts]:
     face_to_patch_id = {
         source_face_id: patch.id
@@ -126,7 +132,8 @@ def _build_patch_chain_geometry_facts(
         for source_face_id in patch.source_face_ids
     }
     edge_incidence = _selected_edge_incidence(source, tuple(face_to_patch_id))
-    face_normals: dict[SourceFaceId, Vector3] = {}
+    face_normals = {f: item for p in topology.patches.values()
+                    for f, item in zip(p.source_face_ids, patch_facts[p.id].face_normals)}
     facts: dict[PatchChainId, PatchChainGeometryFacts] = {}
     for patch_chain in topology.patch_chains.values():
         chain = topology.chains.get(patch_chain.chain_id)
@@ -151,9 +158,7 @@ def _build_patch_chain_geometry_facts(
             if side_face_id is None:
                 side_normals.append(None)
                 continue
-            if side_face_id not in face_normals:
-                face_normals[side_face_id] = _face_fan_area_normal(source, (side_face_id,))[1]
-            normal = face_normals[side_face_id]
+            normal, _ = face_normals[side_face_id]
             side_normals.append(normal if length(normal) > EPSILON else None)
         tilts = (
             tuple(
@@ -174,6 +179,7 @@ def _build_patch_chain_geometry_facts(
             tilt_max=max(tilts) if tilts else None,
             segment_side_face_ids=tuple(side_face_ids),
             segment_side_normals=tuple(side_normals),
+            segment_side_normal_errors=tuple(face_normals[f][1] if f is not None else pi for f in side_face_ids),
         )
     return facts
 
@@ -240,19 +246,24 @@ def _build_patch_geometry_facts(
     source: SourceMeshSnapshot,
     patch: Patch,
     diagnostics: list[Diagnostic],
+    widths: dict[SourceVertexId, Vector3],
 ) -> PatchGeometryFacts:
     total_area = 0.0
     normal_accumulator = (0.0, 0.0, 0.0)
     centroid_accumulator = (0.0, 0.0, 0.0)
     fallback_points: list[Vector3] = []
+    face_normals = []
+    error = (0.0, 0.0, 0.0)
 
     for source_face_id in patch.source_face_ids:
         face_points = _face_points(source, source_face_id)
         fallback_points.extend(face_points)
         if len(face_points) < 3:
+            face_normals.append(((0.0, 0.0, 0.0), pi))
             continue
         first = face_points[0]
         face_area = 0.0
+        face_vector = (0.0, 0.0, 0.0)
         for index in range(1, len(face_points) - 1):
             area, area_vector, triangle_centroid = triangle_area_normal_centroid(
                 first,
@@ -260,6 +271,7 @@ def _build_patch_geometry_facts(
                 face_points[index + 1],
             )
             face_area += area
+            face_vector = add(face_vector, area_vector)
             total_area += area
             normal_accumulator = add(normal_accumulator, area_vector)
             centroid_accumulator = add(centroid_accumulator, scale(triangle_centroid, area))
@@ -267,6 +279,10 @@ def _build_patch_geometry_facts(
             length(subtract(face_points[(index + 1) % len(face_points)], face_points[index]))
             for index in range(len(face_points))
         )
+        ids = source.faces[source_face_id].vertex_ids
+        face_error = polygon_vector_error(face_points, tuple(widths[v] for v in ids))
+        error = add(error, face_error)
+        face_normals.append((normalize(face_vector), direction_roundoff(length(face_vector), length(face_error))))
         if perimeter > EPSILON and face_area <= FACE_NEAR_ZERO_AREA_RATIO * perimeter * perimeter:
             diagnostics.append(
                 Diagnostic(
@@ -296,6 +312,8 @@ def _build_patch_geometry_facts(
             normal=(0.0, 0.0, 0.0),
             centroid=average(tuple(fallback_points)),
             area_vector_length=0.0,
+            normal_error_radians=pi,
+            face_normals=tuple(face_normals),
         )
 
     return PatchGeometryFacts(
@@ -304,6 +322,9 @@ def _build_patch_geometry_facts(
         normal=normalize(normal_accumulator),
         centroid=scale(centroid_accumulator, 1.0 / total_area),
         area_vector_length=0.5 * length(normal_accumulator),  # the cross products are twice the areas
+        normal_error_radians=direction_roundoff(length(normal_accumulator), length(error)),
+        area_vector_error=scale(error, 0.5),
+        face_normals=tuple(face_normals),
     )
 
 
@@ -614,6 +635,7 @@ def _build_local_face_fan_geometry_facts(
     source: SourceMeshSnapshot,
     topology: SurfaceModel,
     corner_angles: dict[SourceFaceId, tuple[float, ...]],
+    radii: dict[SourceVertexId, float],
 ) -> dict[str, LocalFaceFanGeometryFacts]:
     face_to_patch_id = {
         source_face_id: patch.id
@@ -621,6 +643,15 @@ def _build_local_face_fan_geometry_facts(
         for source_face_id in patch.source_face_ids
     }
     selected_face_ids = tuple(face_to_patch_id)
+    corner_errors = {}
+    for face_id in corner_angles:
+        ids = source.faces[face_id].vertex_ids
+        edge_errors = tuple(
+            direction_roundoff(length(subtract(source.vertices[b].position, source.vertices[a].position)),
+                               radii[a] + radii[b])
+            for a, b in zip(ids, ids[1:] + ids[:1])
+        )
+        corner_errors[face_id] = tuple(edge_errors[i - 1] + error for i, error in enumerate(edge_errors))
     edge_incidence = _selected_edge_incidence(source, selected_face_ids)
     boundary_mark_edge_ids = _marked_patch_boundary_edge_ids(source)
     edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]] = defaultdict(list)
@@ -669,6 +700,9 @@ def _build_local_face_fan_geometry_facts(
                         source_vertex_id,
                         component_face_ids,
                         corner_angles,
+                    ),
+                    angle_error_radians=_source_vertex_angle_sum(
+                        source, source_vertex_id, component_face_ids, corner_errors,
                     ),
                 )
 

@@ -356,7 +356,12 @@ def _automatic_bevels():
     assert candidate(replace(roles, ambiguous=frozenset({3}))) == (None, False)
     assert candidate(replace(roles, split=replace(split, unresolved=frozenset({3})))) == (None, False)
     assert candidate(partial) == (None, False)
-    assert candidate(replace(partial, overrides={0: 1})) == (None, False)
+    try:
+        candidate(replace(partial, overrides={0: 1}))
+    except ValueError as exc:
+        assert "BEVEL_BIND_AUTHORED_SCOPE" in str(exc)
+    else:
+        raise AssertionError("An unprojectable authored strip must retain its failure")
     assert candidate(replace(partial, overrides={1: -1})) == (None, False)
     trusted = replace(partial, source=bf.BEVEL_SELECT_FACE_STRENGTH)
     assert candidate(trusted) == (trusted, False)

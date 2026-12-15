@@ -185,8 +185,8 @@ def join_marked_rails(runs, line_of, signs, length_by_line, rail_uses_by_patch, 
     STRAIGHT_LADDER) says that rail is straight, where Layer 3 may have cut
     it into several lines because its arc is coarse. use_end_sources gives
     each use's two end source vertices (Layer 1 PatchChain start and end
-    vertex). The signed runs of each such use are ordered by their first
-    Chain segment (Layer 3 segment indices), rotated so that the run that
+    vertex). The signed runs of each use follow the Layer 3 walk, reversed
+    for a negative use to recover Chain order, rotated so the run that
     starts at one of the use's ends comes first (a closed use cut by a
     SEAM_SELF opens where its cut is, G0 DD-47). A run is joined to the next
     when the next starts where it ends walking the Chain forward
@@ -212,9 +212,11 @@ def join_marked_rails(runs, line_of, signs, length_by_line, rail_uses_by_patch, 
     stretches: list[tuple[str, list]] = []
     for patch_id in sorted(rail_uses_by_patch):
         for use in rail_uses_by_patch[patch_id]:
-            members = sorted(runs_by_use.get(use, ()), key=lambda e: (e.segment_indices[0], e.id))
+            members = runs_by_use.get(use, ())
             if not members:
                 continue
+            if members[0].orientation_sign == -1:
+                members = members[::-1]
             ends = use_end_sources[use]
             first_index = next((i for i, e in enumerate(members) if _forward_start(e) in ends), 0)
             members = members[first_index:] + members[:first_index]

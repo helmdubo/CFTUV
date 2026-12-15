@@ -13,7 +13,9 @@ from math import isclose, isfinite
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind, PatchChain
+from scaffold_core.layer_2_geometry.measures import float32_radius
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
 from scaffold_core.pipeline.chain_plane import chain_geometry_problem
 from scaffold_core.pipeline.context import PipelineContext
@@ -30,6 +32,8 @@ class LoopSides:
     status: str
     rectangular: bool
     reason: str
+    angle_errors: tuple[float, ...]
+    length_errors: tuple[float, ...]
 
 
 def _side_status(chain, facts, use, pieces):
@@ -52,18 +56,32 @@ def _side_status(chain, facts, use, pieces):
     if (pieces[0].surface_turn_max <= DEFAULT_FLOAT_EPSILON
             and abs(pieces[0].surface_turning_total) <= DEFAULT_FLOAT_EPSILON):
         return "LINE"
-    return "SIDE_TURNS"
+    piece = pieces[0]
+    if len(piece.measured_turns) != len(facts.segments) - 1:
+        return "SIDE_TURNS"
+    matches = [roundoff_match(abs(a), e) for a, e in piece.measured_turns]
+    matches.append(roundoff_match(abs(piece.surface_turning_total), sum(e for _, e in piece.measured_turns)))
+    if False in matches:
+        return "SIDE_TURNS"
+    return "UNCERTAIN" if None in matches else "LINE"
 
 
-def _rectangle(side_status, angles, lengths):
+def _rectangle(side_status, angles, lengths, angle_errors, length_errors):
     if "NOT_ONE_SURFACE_LINE" in side_status:
         return "NOT_ONE_SURFACE_LINE"
-    if any(not isclose(lengths[i], lengths[i + 2], rel_tol=DEFAULT_FLOAT_EPSILON) for i in (0, 1)):
-        return "OPPOSITE_LENGTH_MISMATCH"
+    for i in (0, 1):
+        scale = max(lengths[i], lengths[i + 2])
+        match = roundoff_match(abs(lengths[i] - lengths[i + 2]) / scale,
+                               (length_errors[i] + length_errors[i + 2]) / scale)
+        if not match:
+            return "UNCERTAIN" if match is None else "OPPOSITE_LENGTH_MISMATCH"
     # G3 tolerates small bends and shear. Only roundoff is admissible here.
-    if not any(all(abs(a - right) <= DEFAULT_FLOAT_EPSILON for a in angles)
-               for right in RIGHT_CORNER_ANGLES):
+    right = min(RIGHT_CORNER_ANGLES, key=lambda r: max(abs(a - r) for a in angles))
+    matches = tuple(roundoff_match(abs(a - right), e) for a, e in zip(angles, angle_errors))
+    if False in matches:
         return "NOT_ALL_RIGHT"
+    if None in matches:
+        return "UNCERTAIN"
     if "SIDE_TURNS" in side_status:
         return "SIDE_TURNS"
     return "SURFACE_RECTANGLE"
@@ -74,12 +92,17 @@ def _measure(context, loop, fans, shapes):
     uses = tuple(top.patch_chains[k] for k in loop.patch_chain_ids if k in top.patch_chains)
     facts = tuple(context.geometry_facts.chain_facts.get(u.chain_id) for u in uses)
     lengths = tuple(f.length if f and isfinite(f.length) else None for f in facts)
-    angles = tuple(fans.get((u.patch_id, u.start_vertex_id)) for u in uses)
+    corners = tuple(fans.get((u.patch_id, u.start_vertex_id)) for u in uses)
+    angles = tuple(f.interior_angle_sum if f else None for f in corners)
+    angle_errors = tuple(f.angle_error_radians if f else 0.0 for f in corners)
+    length_errors = tuple(sum(float32_radius(s.start_position) + float32_radius(s.end_position)
+                              for s in f.segments) if f else 0.0 for f in facts)
     status = tuple(_side_status(top.chains.get(u.chain_id), f, u, shapes.get(u.id, ()))
                    for u, f in zip(uses, facts))
 
     def unresolved(reason):
-        return LoopSides(loop, uses, (), angles, lengths, status, "UNRESOLVED", False, reason)
+        return LoopSides(loop, uses, (), angles, lengths, status, "UNRESOLVED", False, reason,
+                         angle_errors, length_errors)
 
     if (loop.kind is BoundaryLoopKind.DEGRADED or not uses or len(uses) != len(loop.patch_chain_ids)
             or any(u.patch_id != loop.patch_id or u.loop_id != loop.id or u.position_in_loop != i
@@ -87,7 +110,8 @@ def _measure(context, loop, fans, shapes):
                    for i, u in enumerate(uses))):
         return unresolved("LOOP_INCOMPLETE")
     if len(uses) != 4:
-        return LoopSides(loop, uses, (), angles, lengths, status, "OTHER_ARITY", False, "NOT_FOUR_USES")
+        return LoopSides(loop, uses, (), angles, lengths, status, "OTHER_ARITY", False, "NOT_FOUR_USES",
+                         angle_errors, length_errors)
     if len({u.start_vertex_id for u in uses}) != 4:
         return unresolved("REPEATED_CORNER")
     for side in status:
@@ -96,8 +120,9 @@ def _measure(context, loop, fans, shapes):
     if None in angles:
         return unresolved("FAN_UNRESOLVED")
     pairs = ((uses[0], uses[2]), (uses[1], uses[3]))
-    reason = _rectangle(status, angles, lengths)
-    return LoopSides(loop, uses, pairs, angles, lengths, status, "FOUR_SIDED", reason == "SURFACE_RECTANGLE", reason)
+    reason = _rectangle(status, angles, lengths, angle_errors, length_errors)
+    return LoopSides(loop, uses, pairs, angles, lengths, status, "FOUR_SIDED", reason == "SURFACE_RECTANGLE", reason,
+                     angle_errors, length_errors)
 
 
 def loop_sides(context: PipelineContext) -> tuple[LoopSides, ...]:
@@ -108,7 +133,7 @@ def loop_sides(context: PipelineContext) -> tuple[LoopSides, ...]:
     for fan in context.geometry_facts.local_face_fan_facts.values():
         key = fan.patch_id, fan.vertex_id
         angle = fan.interior_angle_sum
-        fans[key] = angle if key not in fans and isfinite(angle) and angle > 0 else None
+        fans[key] = fan if key not in fans and isfinite(angle) and angle > 0 else None
     shapes = defaultdict(list)
     if context.relation_snapshot is not None:
         for piece in context.relation_snapshot.patch_chain_shape_relations:

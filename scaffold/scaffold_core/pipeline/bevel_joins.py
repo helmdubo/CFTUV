@@ -19,7 +19,7 @@ from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.surface_paths import paired_sections
 from scaffold_core.user_filters.model import (
     RULE_VERTICAL_APART_FROM_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
@@ -87,6 +87,25 @@ def _whole_side(topology, adjacent, patch, records):
     return side, seam
 
 
+def _whole_slot(topology, adjacent, strip, records, logical_sides, *, free_end=False):
+    """A compound side must cover a complete ladder slot proved by L4."""
+    if not records:
+        raise ValueError(f"BEVEL_JOIN_MISSING_SIDE {strip.patch.id}")
+    pieces = tuple(_whole_side(topology, adjacent, strip.patch, (r,)) for r in records
+                   if not free_end or r.opposite is not None)
+    edges = tuple(e for r in records for e in r.edge_ids)
+    reading = strip.reading
+    pair = ((reading.end_a_source_edge_ids, reading.end_b_source_edge_ids) if free_end else
+            (reading.rail_a_source_edge_ids, reading.rail_b_source_edge_ids))
+    if not any(edges in (side, side[::-1]) for side in pair):
+        raise ValueError(f"BEVEL_JOIN_PARTIAL_SIDE {strip.patch.id}")
+    if len(records) > 1:
+        uses = tuple(r.use.id for r in records)
+        if uses not in logical_sides and uses[::-1] not in logical_sides:
+            raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {strip.patch.id}")
+    return pieces
+
+
 def _corner_space(context, fans, junction, support, pair):
     """An isometric opening needs a gap at the one shared rail/contact vertex."""
     geometry, topology = context.geometry_facts, context.topology_snapshot
@@ -126,11 +145,12 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> Pipelin
     filters, topology = context.filter_snapshot, context.topology_snapshot
     if filters is None or topology is None or context.relation_snapshot is None or not filters.patch_classes:
         raise ValueError("BEVEL_JOIN_CONTEXT requires classified pass 3")
-    junctions = {p.id for p in binding.junctions}
+    junctions = {p.id for p in binding.joined_junctions}
     bevels = junctions | {s.patch.id for s in binding.strips}
     if not bevels:
         return context
-    classes = {c.patch_id: c.patch_class for c in filters.patch_classes if not c.is_bevel}
+    classes = {c.patch_id: c.patch_class for c in filters.patch_classes
+               if not c.is_bevel and c.patch_class is not PatchClass.UNRESOLVED}
     adjacent = {}
     for a in context.relation_snapshot.patch_adjacencies.values():
         if a.first_patch_id in bevels or a.second_patch_id in bevels:
@@ -146,30 +166,39 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> Pipelin
             slots[record.strip_index, record.slot].append(record)
     decisions, choices, bridges = {}, defaultdict(list), []
     supports = defaultdict(lambda: defaultdict(list))
+    logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
+                     for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
     for i, strip in enumerate(binding.strips):
         if strip.reading.is_closed:
             raise ValueError(f"BEVEL_JOIN_CLOSED {strip.patch.id}")
-        rails, seams = zip(*(_whole_side(topology, adjacent, strip.patch, slots[i, slot])
-                             for slot in ("RAIL_A", "RAIL_B")))
-        owners = [rail.opposite.patch_id for rail in rails]
-        if (any(rail.role is not BevelChainKind.STRIP_SIDE for rail in rails)
-                or any(p in bevels or p not in classes for p in owners)):
+        sides = [_whole_slot(topology, adjacent, strip, slots[i, slot], logical_sides)
+                 for slot in ("RAIL_A", "RAIL_B")]
+        if any(r.role is not BevelChainKind.STRIP_SIDE or r.opposite.patch_id in bevels
+               or r.opposite.patch_id not in classes for side in sides for r, _ in side):
             raise ValueError(f"BEVEL_JOIN_OWNER {strip.patch.id}")
-        same = classes[owners[0]] == classes[owners[1]]
-        if same and classes[owners[0]] is PatchClass.VERTICAL:
-            bridges.append((owners, seams))
-        for seam, owner in zip(seams, owners):
-            decisions[seam.chain_id] = same or classes[owner] is PatchClass.HORIZONTAL
+        votes = [{classes[r.opposite.patch_id] for r, _ in side} for side in sides]
+        if any(len(v) != 1 for v in votes):
+            raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {strip.patch.id}")
+        same = votes[0] == votes[1]
+        # Only a two-owner bridge can prove an alternate path for a cycle cut.
+        if same and PatchClass.VERTICAL in votes[0] and all(len(side) == 1 for side in sides):
+            bridges.append(([side[0][0].opposite.patch_id for side in sides],
+                            [side[0][1] for side in sides]))
+        for side, vote in zip(sides, votes):
+            for _, seam in side:
+                decisions[seam.chain_id] = same or PatchClass.HORIZONTAL in vote
         for end in ("START", "END"):
             records = slots[i, end]
             if not records:
                 raise ValueError(f"BEVEL_JOIN_MISSING_END {strip.patch.id} {end}")
             if all(r.opposite is None for r in records):
                 continue
+            if all(r.role is BevelChainKind.FREE_END for r in records):
+                for _, seam in _whole_slot(topology, adjacent, strip, records, logical_sides, free_end=True):
+                    decisions[seam.chain_id] = False
+                continue
             side, seam = _whole_side(topology, adjacent, strip.patch, records)
             decisions[seam.chain_id] = False
-            if side.role is BevelChainKind.FREE_END:
-                continue
             # The join policy requires a single reciprocal terminal per strip/junction pair.
             pair = contacts.pop((i, side.junction_index), ())
             if side.role is not BevelChainKind.STRIP_END or len(pair) != 1:
@@ -180,7 +209,9 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> Pipelin
                 raise ValueError(f"BEVEL_JOIN_CONTACT {seam.chain_id}")
             owner = contact.use.patch_id
             choices[owner].append((not same, -seam.shared_length, seam.chain_id))
-            for rail, neighbor in zip(rails, owners):
+            for rail_sides in sides:
+                rail, _ = rail_sides[0 if end == "START" else -1]
+                neighbor = rail.opposite.patch_id
                 # When both rails may join, the stitch tree can keep either.
                 if not same and classes[neighbor] is PatchClass.HORIZONTAL:
                     supports[owner][neighbor].append((strip.patch.id, rail.opposite, contact.use))
@@ -209,7 +240,7 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding) -> Pipelin
         kind = SeamDirectiveKind.JOIN if join and chain not in cuts else SeamDirectiveKind.SPLIT
         rule = _UPRIGHT_RULE if chain in cuts else reasons.get(chain, _JOIN_RULE)
         directives.append(SeamDirective(chain, a.first_patch_id, a.second_patch_id, kind, rule))
-    return replace(context, filter_snapshot=replace(filters, directives=tuple(directives)))
+    return replace(context, filter_snapshot=filters.with_directives("bevel_joins", tuple(directives)))
 
 
 def check_bevel_joins(result: QuiltTopology, binding: BevelBinding) -> frozenset[str]:
@@ -218,12 +249,12 @@ def check_bevel_joins(result: QuiltTopology, binding: BevelBinding) -> frozenset
     islands = result.assembly.island_by_patch_id
     degree = Counter()
     for strip in binding.strips:
-        if not any(rail[0].use.chain_id in sewn for rail in (strip.rail_a, strip.rail_b)):
+        if not any(r.use.chain_id in sewn for rail in (strip.rail_a, strip.rail_b) for r in rail):
             raise ValueError(f"BEVEL_JOIN_DETACHED {strip.patch.id}")
         for end in (strip.start, strip.end):
             if end and end[0].opposite and end[0].use.chain_id in sewn:
                 degree[end[0].opposite.patch_id] += 1
-    if degree != Counter(p.id for p in binding.junctions):
+    if degree != Counter(p.id for p in binding.joined_junctions):
         raise ValueError("BEVEL_JOIN_JUNCTION expected one sewn contact per junction")
     strips = {s.patch.id for s in binding.strips}
     return frozenset(islands[p] for seam in result.assembly.decisions
@@ -299,7 +330,12 @@ def _wall_profile_conflict(facts, a, b, rows, i):
     return tuple(walls), tuple(profiles), tuple(supports)
 
 
-def plan_belt_cut(plan: PipelineContext, binding: BevelBinding) -> BeltCut | None:
+def provisional_belt_cuts(plan: PipelineContext):
+    return frozenset(d.chain_id for d in plan.filter_snapshot.directives
+                     if d.rule == _UPRIGHT_RULE and d.kind is SeamDirectiveKind.SPLIT)
+
+
+def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> BeltCut | None:
     """Propose detaching one end together with both bevels before the solve.
 
     Only a reciprocally completed belt can have deviations on both closed spines.
@@ -307,7 +343,9 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding) -> BeltCut | Non
     """
     filters = plan.filter_snapshot
     directives = {d.chain_id: d for d in filters.directives}
-    cuts = {d.chain_id for d in filters.directives if d.rule == _UPRIGHT_RULE and d.kind is SeamDirectiveKind.SPLIT}
+    cuts = provisional_belt_cuts(plan)
+    if opening is not None:
+        cuts = cuts.intersection((opening,))
     if not cuts:
         return None
     if len(cuts) != 1:
@@ -317,7 +355,8 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding) -> BeltCut | Non
     previous, = cuts
     joins = {d.chain_id for d in filters.directives if d.kind is SeamDirectiveKind.JOIN}
     up = normalize(filters.options.world_up)
-    graph = inspect_chain_structure(plan, binding)
+    if graph is None:
+        graph = inspect_chain_structure(plan, binding)
     candidates = []
     for a, b, rows in paired_sections(graph):
         if not (a.status == b.status == "CLOSED" and a.deviations and b.deviations and len(rows) >= 6):
@@ -364,7 +403,7 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding) -> BeltCut | Non
             d = replace(d, kind=SeamDirectiveKind.JOIN, rule=_JOIN_RULE)
         updated.append(d)
     cut = next(u.chain_id for u in uses if u.chain_id in added)
-    return BeltCut(replace(plan, filter_snapshot=replace(filters, directives=tuple(updated))),
+    return BeltCut(replace(plan, filter_snapshot=filters.with_directives("belt_cut", tuple(updated))),
                    cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), heads,
                    outer, rails, *evidence)
 
@@ -374,12 +413,18 @@ def _guide_sides(context, result, strip):
     topology, geometry = context.topology_snapshot, context.geometry_facts
     owner = topology.patches[strip.patch_id]
     uses = strip.patch_chain_ids
-    if (strip.rail_pair not in (0, 1) or len(uses) != 4 or len(owner.loop_ids) != 1
-            or topology.loops[owner.loop_ids[0]].patch_chain_ids != uses):
+    groups = strip.side_patch_chain_ids or tuple((u,) for u in uses)
+    if (strip.rail_pair not in (0, 1) or len(groups) != 4 or len(owner.loop_ids) != 1
+            or any(not g for g in groups) or tuple(u for g in groups for u in g) != uses):
         raise ValueError("STRIP_GUIDE_LOOP")
+    loop = topology.loops[owner.loop_ids[0]].patch_chain_ids
+    if uses[0] not in loop or loop[loop.index(uses[0]):] + loop[:loop.index(uses[0])] != uses:
+        raise ValueError("STRIP_GUIDE_LOOP")
+    groups = groups[strip.rail_pair:] + groups[:strip.rail_pair]
     sides, seen = [], set()
+    sites, side = set(), []
     first = tail = None
-    for key in uses[strip.rail_pair:] + uses[:strip.rail_pair]:
+    for key in (u for g in groups for u in g):
         use = topology.patch_chains[key]
         chain = geometry.chain_facts[use.chain_id]
         ids = chain.source_vertex_run
@@ -401,7 +446,7 @@ def _guide_sides(context, result, strip):
         tail = ids[-1]
         # Without a loop tessellation there is no proof that straightening
         # three sites of the same polygon leaves its triangles nondegenerate.
-        sites = set(ids)
+        sites.update(ids)
         if any(len(sites.intersection(context.source_snapshot.faces[f].vertex_ids)) >= 3
                for f in owner.source_face_ids):
             raise ValueError("STRIP_GUIDE_FACE_COLLAPSE_RISK")
@@ -412,7 +457,10 @@ def _guide_sides(context, result, strip):
                     or a not in poly.vertex_ids
                     or poly.vertex_ids[(poly.vertex_ids.index(a) + 1) % len(poly.vertex_ids)] != b):
                 raise ValueError("STRIP_GUIDE_SIDE")
-        sides.append(steps)
+        side.extend(steps)
+        if key == groups[len(sides)][-1]:
+            sides.append(tuple(side))
+            sites, side = set(), []
     if tail != first:
         raise ValueError("STRIP_GUIDE_LOOP")
     return tuple(sides)

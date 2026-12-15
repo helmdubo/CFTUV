@@ -24,6 +24,14 @@ _Triangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV]]
 _RELATIVE_EPS = 1e-12
 
 
+def source_area(xyz):
+    """Double area in the source metric, zero for a degenerate triangle."""
+    x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
+    z = subtract(xyz[2], xyz[1])
+    area = length(cross(x, y))
+    return area if area > _RELATIVE_EPS * max(dot(x, x), dot(y, y), dot(z, z)) else 0.
+
+
 def uv_sites(faces, uv):
     """Flat corner representatives. Only a continuous two-sided edge joins fans."""
     parent = list(range(len(uv)))
@@ -181,12 +189,11 @@ def _measure(rows, track_pairs) -> IslandQuality:
     invalid = set()
     stretches, boxes = [], []
     for face, xyz, uv in rows:
-        x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
-        area = length(cross(x, y))
-        z = subtract(xyz[2], xyz[1])
-        if area <= _RELATIVE_EPS * max(dot(x, x), dot(y, y), dot(z, z)):
+        area = source_area(xyz)
+        if not area:
             source_degenerate += 1
             continue
+        x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
         u, v = zip(*uv)
         a, b = u[1] - u[0], v[1] - v[0]
         c, d = u[2] - u[0], v[2] - v[0]

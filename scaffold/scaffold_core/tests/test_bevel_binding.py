@@ -14,7 +14,7 @@ from scaffold_core.layer_0_source import blender_io
 from scaffold_core.layer_0_source.marks import SourceFaceStrength, SourceMark, SourceMarkKind
 from scaffold_core.pipeline import bevel_binding
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
-from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source, make_quad_ring_source
 from scaffold_core.tests.test_blender_io import _fake_context, _with_face_attribute
@@ -37,6 +37,22 @@ REQUEST = dict(
     rails=(RAILS,),
     contacts=((0, 1, ("e13", "e1")), (0, 0, ("e8", "e18"))),
 )
+
+
+def test_bound_roles_enter_l4_once_with_their_exact_reading_and_origin():
+    ctx = _grid()
+    binding = bind_bevels(ctx, **REQUEST, authored_faces=frozenset(("f1", "f3")))
+    second = run_pass_2_features(replace(ctx, bound_bevel_roles=binding.feature_roles))
+    roles = {r.patch_id: r for r in second.feature_snapshot.bevels}
+    strip, = binding.strips
+    node, inferred = binding.junctions
+    assert set(roles) == {strip.patch.id, node.id, inferred.id}
+    assert roles[strip.patch.id].source.value == roles[node.id].source.value == "BOUND_AUTHORED"
+    assert roles[inferred.id].source.value == "BOUND_INFERRED"
+    assert [c.strip_patch_id for c in roles[node.id].joined_strips] == [strip.patch.id]
+    assert roles[strip.patch.id].rail_a_patch_chain_ids == strip.reading.rail_a_patch_chain_ids
+    assert roles[strip.patch.id].rail_b_patch_chain_ids == strip.reading.rail_b_patch_chain_ids
+    assert not second.feature_snapshot.constraints
 
 
 @pytest.mark.parametrize("swap", (False, True))

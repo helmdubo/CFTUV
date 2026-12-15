@@ -123,7 +123,7 @@ def _candidates(context, seams, rules):
                 yield band
 
 
-def plan_slope_bands(context: PipelineContext) -> tuple[PipelineContext, tuple[SlopeBand, ...]]:
+def plan_slope_bands(context: PipelineContext, *, reserved=frozenset()) -> tuple[PipelineContext, tuple[SlopeBand, ...]]:
     """Replace only the competing class cuts, leaving overlapping proposals unresolved."""
     filters = context.filter_snapshot
     if not filters or not filters.options.world_up or not filters.directives:
@@ -137,10 +137,10 @@ def plan_slope_bands(context: PipelineContext) -> tuple[PipelineContext, tuple[S
     bands, diagnostics = [], []
     for b in proposals:
         scope = (b.centre_patch_id, *b.patch_ids)
-        if any(counts[p] > 1 for p in scope):
+        if any(p in reserved or counts[p] > 1 for p in scope):
             diagnostics.append(Diagnostic(
                 "SLOPE_BAND_AMBIGUOUS", DiagnosticSeverity.INFO,
-                "Competing pitched bands share a patch. Original cuts retained.",
+                "Competing proposals share a patch. Original cuts retained.",
                 "pipeline.slope_bands", scope, {"rail_paths": b.rail_paths},
             ))
             continue
@@ -153,7 +153,8 @@ def plan_slope_bands(context: PipelineContext) -> tuple[PipelineContext, tuple[S
                       if b.centre_patch_id in (a.first_patch_id, a.second_patch_id)
                       else "Pitched band cuts a redundant transverse contact")
             rules[k] = SeamDirective(k, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, reason)
-    snapshot = replace(filters, directives=tuple(rules.values()), diagnostics=filters.diagnostics + tuple(diagnostics))
+    snapshot = filters.with_directives("slope_bands", tuple(rules.values()))
+    snapshot = replace(snapshot, diagnostics=filters.diagnostics + tuple(diagnostics))
     return replace(context, filter_snapshot=snapshot, diagnostics=context.diagnostics.extend(diagnostics)), tuple(bands)
 
 
@@ -191,9 +192,9 @@ def check_slope_frames(bands: tuple[SlopeBand, ...], result: SolveResult) -> Non
     """Validate the solved frames without reconsidering cuts or orientation supports."""
     if not bands:
         return
-    if result.axis_parallel_violations or result.seam_length_mismatches:
-        raise ValueError("SLOPE_BAND_INVALID_SKELETON")
     affected = {result.assembly.island_by_patch_id.get(p) for b in bands for p in (b.centre_patch_id, *b.patch_ids)}
+    if result.has_invalid_skeleton(affected):
+        raise ValueError("SLOPE_BAND_INVALID_SKELETON")
     frames = {s.island_id: s for s in result.skeletons}
     if any(i not in frames or frames[i].node_frame_mismatches or frames[i].rail_frame_conflicts for i in affected):
         raise ValueError("SLOPE_BAND_FRAME_CONFLICT")

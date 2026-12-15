@@ -15,14 +15,20 @@ from scaffold_core.pipeline import bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins, plan_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import plan_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
 from scaffold_core.user_filters.model import FilterOptions, PatchClass, SeamDirectiveKind
 
 
-def _corner(up=(0, 0, 1), cuts=()):
-    context = _context(make_corner_bevel_source(rows=3, marked=False), *cuts)
+def _corner(up=(0, 0, 1), cuts=(), turn=0):
+    source = make_corner_bevel_source(rows=3, marked=False)
+    if turn:
+        points = dict(source.vertices)
+        points["p1_1"] = replace(points["p1_1"], position=(.2 + turn, 1, 0))
+        source = replace(source, vertices=points)
+    context = _context(source, *cuts)
     binding = bind_bevels(
         context, strips=(frozenset(("f1", "f4", "f7")),), junctions=(), contacts=(),
         rails=(("OPEN", ("e0", "e10", "e17"), ("e4", "e13", "e20"), ("e6",), ("e21",)),),
@@ -100,12 +106,16 @@ def test_two_sides_only_bridge_same_class_surfaces(up, both):
         check_bevel_joins(replace(result, stitched_chain_ids=frozenset()), binding)
 
 
-def test_junction_is_a_leaf_and_closing_a_cycle_does_not_require_both_rails():
-    ctx, binding = _cross()
+@pytest.mark.parametrize("profile,closed", [((), True), (((1, 1, .4),), False)])
+def test_junction_is_a_leaf_and_only_a_proven_cycle_sews_both_rails(profile, closed):
+    ctx, binding = _cross(profile=profile)
     plan = plan_bevel_joins(ctx, binding)
     assert plan == plan_bevel_joins(ctx, replace(binding, contacts=binding.contacts[::-1]))
     result = run_skeleton_solve(plan)
-    assert len(result.stitched_chain_ids) == 8
+    island, = result.assembly.islands
+    assert len(island.tree_chain_ids) == 8
+    assert len(island.closure_chain_ids) == int(closed)
+    assert len(result.stitched_chain_ids) == 8 + int(closed)
     assert len(check_bevel_joins(result, binding)) == 1
     contacts = {c.sides[0].use.chain_id for c in binding.contacts}
     assert contacts & result.stitched_chain_ids == {"chain:e10"}
@@ -205,12 +215,78 @@ def test_ordinary_end_stays_cut_and_an_unrelated_user_directive_survives():
     assert directives.keys() == {"chain:e1", "chain:e5", "chain:e6", cut.chain_id}
 
 
+@pytest.mark.parametrize("cuts", [(), ("e1",), ("e1", "e11")])
+def test_t_splits_preserve_all_sections_of_a_single_straight_rail(cuts):
+    ctx, binding = _corner(cuts=cuts)
+    strip, = binding.strips
+    candidate, = [c for c in ctx.feature_snapshot.candidates if c.patch_id == strip.patch.id]
+    assert len(candidate.sides) == 4
+    side, = [s for s in candidate.sides if strip.rail_a[0].use.id in s.patch_chain_ids]
+    assert len(side.sections) == len(cuts) + 1
+    assert len({s.neighbour_patch_id for s in side.sections}) == len(side.sections)
+    assert side.sections[0].start == 0 and side.sections[-1].end == 3
+    assert all(a.end == b.start for a, b in zip(side.sections, side.sections[1:]))
+    assert {e for s in side.sections for e in s.source_edge_ids} == {"e0", "e10", "e17"}
+    plan = plan_bevel_joins(ctx, binding)
+    result = run_skeleton_solve(plan)
+    assert result.stitched_chain_ids & {s.use.chain_id for s in strip.rail_a} == {s.chain_id for s in side.sections}
+    assert check_bevel_joins(result, binding)
+
+
+@pytest.mark.parametrize("cuts", [(), ("e14",), ("e14", "e21")])
+def test_free_end_sections_stay_cut_at_neighbouring_t_junctions(cuts):
+    from scaffold_core.pipeline.quilt_plan import plan_quilts
+
+    base = _context(make_quad_grid_source(4, 4), "e6", "e9", "e18", "e27", "e26", "e28", "e13", "e22",
+                    "e1", "e31", "e8", "e36", *cuts)
+    faces = frozenset(("f5", "f6", "f9", "f10"))
+    rails = ("OPEN", ("e6", "e9"), ("e26", "e28"), ("e13", "e22"), ("e18", "e27"))
+    binding = bind_bevels(base, strips=(faces,), junctions=(), contacts=(), authored_faces=faces, rails=(rails,))
+    ctx = run_pass_3_filters(run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles)),
+                             FilterOptions((0., 0., 1.)))
+    roles = bevel_chain_roles(ctx, binding)
+    assert len(roles) == 4 + len(cuts)
+    plan = plan_quilts(plan_bevel_joins(ctx, binding), binding)
+    assert {r.use.chain_id for r in roles if r.role is BevelChainKind.FREE_END} <= set(plan.topology.uv_cut_chain_ids)
+    assert {r.use.chain_id for r in roles if r.role is BevelChainKind.STRIP_SIDE} <= set(plan.topology.stitched_chain_ids)
+
+
 def test_two_uses_on_one_rail_do_not_authorize_a_partial_stitch():
     ctx, binding = _corner(cuts=("e1",))  # split the surface across rail A
     sides = [r for r in bevel_chain_roles(ctx, binding) if r.slot == "RAIL_A"]
     assert [r.edge_ids for r in sides] == [("e0",), ("e10", "e17")]
+    strip, = binding.strips
     with pytest.raises(ValueError, match="BEVEL_JOIN_PARTIAL_SIDE"):
+        plan_bevel_joins(ctx, replace(binding, strips=(replace(strip, rail_a=strip.rail_a[:1]),)))
+
+
+def test_real_turn_cannot_be_hidden_by_a_ladder_reading():
+    ctx, binding = _corner(cuts=("e1",), turn=.001)
+    assert not any(c.patch_id == binding.strips[0].patch.id for c in ctx.feature_snapshot.candidates)
+    with pytest.raises(ValueError, match="BEVEL_JOIN_INCOMPATIBLE_SIDE"):
         plan_bevel_joins(ctx, binding)
+
+
+def test_an_isolated_junction_is_kept_as_a_role_without_claiming_an_attachment():
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+
+    points = {f"v{x}_{y}": (float(x), float(y), 0.) for x in (0, 1, 2, 3, 5, 6) for y in (0, 1)}
+    source = _mesh("standalone node", points, [
+        (f"v{x}_0", f"v{x+1}_0", f"v{x+1}_1", f"v{x}_1") for x in (0, 1, 2, 5)
+    ])
+    base = _context(source, "e1", "e5")
+    binding = bind_bevels(base, strips=(frozenset({"f1"}),), junctions=(frozenset({"f3"}),),
+                          rails=(("OPEN", ("e1",), ("e5",), ("e4",), ("e6",)),),
+                          contacts=(), authored_faces=frozenset({"f1", "f3"}))
+    features = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles))
+    ctx = run_pass_3_filters(features, FilterOptions((0, 0, 1)))
+    node, = binding.junctions
+    assert not binding.joined_junctions
+    assert any(b.patch_id == node.id and b.kind.value == "BEVEL_JUNCTION" for b in ctx.feature_snapshot.bevels)
+    plan = plan_quilts(plan_bevel_joins(ctx, binding), binding)
+    assert plan.topology.stitched_chain_ids == {"chain:e1", "chain:e5"}
+    assert all(node.id not in scope.patch_ids for scope in plan.scopes)
+    assert len([r for r in bevel_chain_roles(ctx, binding) if r.use.patch_id == node.id]) >= 1
 
 
 def test_planner_requires_the_exact_reciprocal_junction_use(monkeypatch):
@@ -237,7 +313,9 @@ def test_missing_or_ambiguous_roles_and_user_conflict_refuse_before_solve():
     with pytest.raises(ValueError, match="BEVEL_JOIN_MISSING_END"):
         plan_bevel_joins(ctx, replace(binding, strips=(replace(strip, end=()),)))
     filters = ctx.filter_snapshot
-    cut, = filters.directives
+    assert not filters.directives
+    assert next(r for r in filters.patch_classes if r.patch_id == strip.patch.id).patch_class is PatchClass.UNRESOLVED
+    cut, = (d for d in plan_bevel_joins(ctx, binding).filter_snapshot.directives if d.kind is SeamDirectiveKind.SPLIT)
     with pytest.raises(ValueError, match="BEVEL_JOIN_CONFLICT"):
         plan_bevel_joins(replace(ctx, filter_snapshot=replace(filters, directives=(replace(cut, rule="user"),))), binding)
     ctx, binding = _cross()
@@ -377,7 +455,9 @@ def test_curved_walls_choose_the_same_end_before_solve_for_all_four_provisional_
     with pytest.raises(ValueError, match="BELT_CUT_CLUSTER_CHANGED"):
         proposal.validate(replace(after, uv_cut_chain_ids=before.uv_cut_chain_ids))
     with pytest.raises(ValueError, match="BELT_CUT_CLUSTER_CHANGED"):
-        proposal.validate(replace(after, assembly=replace(after.assembly, island_by_patch_id={})))
+        proposal.validate(replace(after, assembly=replace(after.assembly, islands=())))
+    with pytest.raises((TypeError, ValueError), match="island_by_patch_id"):
+        replace(after.assembly, island_by_patch_id={})
 
 
 @pytest.mark.parametrize("lean,bend,inner", [

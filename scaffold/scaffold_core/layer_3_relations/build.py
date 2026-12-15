@@ -9,14 +9,13 @@ Rules:
 
 from __future__ import annotations
 
-from math import atan2
+from math import atan2, cos, fsum, sin
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
-from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
-from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, length, scale
 from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
@@ -28,7 +27,9 @@ from scaffold_core.layer_3_relations.direction_families import (
     connected_direction_family_diagnostics,
 )
 from scaffold_core.layer_3_relations.loop_corners import build_loop_corners
-from scaffold_core.layer_3_relations.model import DihedralKind, PatchAdjacency, RelationSnapshot
+from scaffold_core.layer_3_relations.model import (
+    DihedralKind, PatchAdjacency, RelationObservations, RelationSnapshot, SegmentDihedral,
+)
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
     build_patch_chain_vertex_incidence_index,
@@ -39,6 +40,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
 from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_3_relations.run_corners import (
     build_run_bridged_corner_relations,
     build_run_corner_relations,
@@ -50,9 +52,6 @@ from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaff
 from scaffold_core.layer_3_relations.scaffold_junctions import build_scaffold_junctions
 from scaffold_core.layer_3_relations.scaffold_nodes import build_scaffold_nodes
 from scaffold_core.layer_3_relations.scaffold_rails import build_scaffold_traces_and_rails
-
-
-ANGLE_TOLERANCE_RADIANS = 1.0e-6
 
 
 def build_relation_snapshot(
@@ -76,7 +75,6 @@ def build_relation_snapshot(
 
         first_use, second_use = uses
         adjacency = _build_patch_adjacency(
-            topology,
             geometry,
             chain_id,
             first_use,
@@ -177,7 +175,7 @@ def build_relation_snapshot(
         patch_chain_endpoint_relations=patch_chain_endpoint_relations,
         scaffold_nodes=scaffold_nodes,
         scaffold_edges=scaffold_edges,
-        scaffold_graph=scaffold_graph,
+        observations=RelationObservations(scaffold_graph, scaffold_continuity_components, scaffold_traces),
         scaffold_junctions=scaffold_junctions,
         run_endpoint_junctions=run_endpoint_junctions,
         run_corner_relations=run_corner_relations,
@@ -186,14 +184,12 @@ def build_relation_snapshot(
         surface_flow_compatibility_evidence=surface_flow_compatibility_evidence,
         scaffold_node_incident_edge_relations=scaffold_node_incident_edge_relations,
         shared_chain_patch_chain_relations=shared_chain_patch_chain_relations,
-        scaffold_continuity_components=scaffold_continuity_components,
         connected_direction_families=connected_direction_families,
-        scaffold_traces=scaffold_traces,
         scaffold_rails=scaffold_rails,
         alignment_classes=alignment_classes,
         patch_axes=patch_axes,
         patch_chain_shape_relations=patch_chain_shape_relations,
-        # Pure topology; nothing in Layers 3-5 reads it yet (Slice AE-1).
+        # Shared topological readings for strip, bevel and profile planning.
         patch_quad_ladder_relations=build_patch_quad_ladder_relations(topology, source),
         diagnostics=connected_direction_family_diagnostics(
             connected_direction_families,
@@ -208,21 +204,49 @@ def _is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
 
 
 def _build_patch_adjacency(
-    topology: SurfaceModel,
     geometry: GeometryFactSnapshot,
     chain_id: ChainId,
     first_use: PatchChain,
     second_use: PatchChain,
 ) -> PatchAdjacency:
-    first_normal = geometry.patch_facts[first_use.patch_id].normal
-    second_normal = geometry.patch_facts[second_use.patch_id].normal
-    edge_direction = _chain_pair_direction(topology, geometry, first_use, second_use)
-    if length(first_normal) == 0.0 or length(second_normal) == 0.0 or length(edge_direction) == 0.0:
-        signed_angle = 0.0
-        dihedral_kind = DihedralKind.UNDEFINED
+    chain = geometry.chain_facts[chain_id]
+    samples = []
+    signed_angle, dihedral_kind = 0.0, DihedralKind.UNDEFINED
+    if first_use.orientation_sign != -second_use.orientation_sign:
+        status = "UNPAIRED"
     else:
-        signed_angle = _signed_angle(first_normal, second_normal, edge_direction)
-        dihedral_kind = _dihedral_kind(signed_angle)
+        # G2 stores both sides in the same physical segment order. The
+        # first use supplies the winding even for a ring with no chord.
+        a = geometry.patch_chain_facts.get(first_use.id)
+        b = geometry.patch_chain_facts.get(second_use.id)
+        for i, segment in enumerate(chain.segments):
+            axis = scale(segment.direction, first_use.orientation_sign)
+            n1 = a.segment_side_normals[i] if a and i < len(a.segment_side_normals) else None
+            n2 = b.segment_side_normals[i] if b and i < len(b.segment_side_normals) else None
+            angle = _signed_angle(n1, n2, axis) if n1 and n2 else None
+            # For a coplanarity test use the same measured projection axis
+            # on both sides. A perturbation of equal normals moves both together.
+            error = sum(direction_roundoff(length(cross(axis, normal)), 2 * sin(side.segment_side_normal_errors[i] / 2))
+                        for side, normal in ((a, n1), (b, n2))
+                        if normal and i < len(side.segment_side_normal_errors))
+            samples.append(SegmentDihedral(segment.source_edge_id, axis, n1, n2, angle, error))
+        angles = [s.signed_angle_radians for s in samples]
+        if not angles or None in angles:
+            status = "INCOMPLETE"
+        else:
+            flat = [roundoff_match(abs(s.signed_angle_radians), s.angle_error_radians) for s in samples]
+            kinds = {_dihedral_kind(angle, coplanar) for angle, coplanar in zip(angles, flat)}
+            if len(kinds) != 1:
+                status = "MIXED"
+            else:
+                # Preserve the measured turn on a poorly resolved face.
+                # Only LOCAL can authorize a transport or coplanar link.
+                status = "UNCERTAIN" if None in flat else "LOCAL"
+                dihedral_kind, = kinds
+                signed_angle = atan2(
+                    fsum(s.length * sin(t) for s, t in zip(chain.segments, angles)),
+                    fsum(s.length * cos(t) for s, t in zip(chain.segments, angles)),
+                )
     adjacency_id = f"adjacency:{chain_id}:{first_use.patch_id}:{second_use.patch_id}"
 
     return PatchAdjacency(
@@ -232,46 +256,31 @@ def _build_patch_adjacency(
         chain_id=chain_id,
         first_patch_chain_id=first_use.id,
         second_patch_chain_id=second_use.id,
-        shared_length=geometry.chain_facts[chain_id].length,
+        shared_length=chain.length,
         signed_angle_radians=signed_angle,
         dihedral_kind=dihedral_kind,
+        segment_dihedrals=tuple(samples),
+        dihedral_status=status,
     )
-
-
-def _patch_chain_direction(
-    topology: SurfaceModel,
-    geometry: GeometryFactSnapshot,
-    use: PatchChain,
-) -> Vector3:
-    start_vertex_id, end_vertex_id = patch_chain_vertices(topology, use.id)
-    start = geometry.vertex_facts[start_vertex_id].position
-    end = geometry.vertex_facts[end_vertex_id].position
-    return normalize(subtract(end, start))
-
-
-def _chain_pair_direction(
-    topology: SurfaceModel,
-    geometry: GeometryFactSnapshot,
-    first_use: PatchChain,
-    second_use: PatchChain,
-) -> Vector3:
-    first_direction = _patch_chain_direction(topology, geometry, first_use)
-    second_direction = _patch_chain_direction(topology, geometry, second_use)
-    return normalize(subtract(first_direction, second_direction))
 
 
 def _signed_angle(
     first_normal: Vector3,
     second_normal: Vector3,
     edge_direction: Vector3,
-) -> float:
-    sine = dot(cross(first_normal, second_normal), edge_direction)
-    cosine = dot(first_normal, second_normal)
+) -> float | None:
+    # Compare the two normals in the plane normal to the edge. A warped
+    # polygon's measured face normal need not be perpendicular to it.
+    a, b = cross(edge_direction, first_normal), cross(edge_direction, second_normal)
+    if min(length(a), length(b)) <= EPSILON:
+        return None
+    sine = dot(cross(a, b), edge_direction)
+    cosine = dot(a, b)
     return atan2(sine, cosine)
 
 
-def _dihedral_kind(signed_angle: float) -> DihedralKind:
-    if abs(signed_angle) <= ANGLE_TOLERANCE_RADIANS:
+def _dihedral_kind(signed_angle: float, coplanar: bool | None) -> DihedralKind:
+    if coplanar:
         return DihedralKind.COPLANAR
     if signed_angle > 0.0:
         return DihedralKind.CONVEX

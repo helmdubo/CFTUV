@@ -20,17 +20,18 @@ Rules:
   the filter has something to say: SPLIT when their classes differ, JOIN
   when they agree and one of them is a bevel patch by mark. Every other seam
   is left to the structure.
-- Reads Layers 1-4 read-only and never imports Layer 5. The class depends
-  only on the angle between a normal and the up line, so rotating the mesh
-  and the up vector together changes nothing.
+- At the binary32 uncertainty interval use face normals and independent
+  neighbours. A conflict cannot create a seam directive.
+- Reads Layers 1-4 read-only and never imports Layer 5.
 """
 
 from __future__ import annotations
 
-from math import acos, degrees
+from math import acos, degrees, ulp
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
+from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     FeatureInstanceStatus,
@@ -63,27 +64,80 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
     angle_by_patch = {
         str(patch_id): _angle_to_up(geometry, patch_id, up) for patch_id in topology.patches
     }
+    limit = options.horizontal_angle_degrees
+    errors = {p: _angle_error(geometry.patch_facts[p], up, a) if a is not None else 0.0
+              for p, a in angle_by_patch.items()}
 
-    def by_normal(patch_id: str) -> PatchClass:
+    def near_limit(angle, error):
+        return 0.0 < limit < 90.0 and abs(angle - limit) <= error + 4 * ulp(90.0)
+
+    uncertain = {p for p, a in angle_by_patch.items() if a is not None and near_limit(a, errors[p])}
+    neighbours = {p: set() for p in uncertain}
+    links = {p: set() for p in uncertain}
+    for seam in relations.patch_adjacencies.values():
+        a, b = str(seam.first_patch_id), str(seam.second_patch_id)
+        for p, q in ((a, b), (b, a)):
+            if p not in uncertain or q in bevel_ids or angle_by_patch.get(q) is None:
+                continue
+            if q not in uncertain:
+                neighbours[p].add(q)
+            elif (p not in bevel_ids and seam.dihedral_kind is DihedralKind.COPLANAR
+                  and seam.dihedral_status == "LOCAL"):
+                links[p].add(q)
+
+    # Subdividing a planar patch must not give its halves incompatible
+    # classes. Pool independent evidence only along proved coplanar seams.
+    support = {}
+    for seed in sorted(uncertain):
+        if seed in support:
+            continue
+        group, stack = {seed}, [seed]
+        while stack:
+            more = links[stack.pop()] - group
+            group.update(more)
+            stack.extend(more)
+        peers = tuple(sorted({q for p in group for q in neighbours[p]}))
+        votes = {angle_by_patch[p] <= limit for p in peers}
+        normals = [item for p in group for item in geometry.patch_facts[p].face_normals]
+        faces = [(degrees(acos(min(1., abs(dot(n, up))))), degrees(e))
+                 for n, e in normals if length(n) > EPSILON]
+        votes.update(a <= limit for a, e in faces if not near_limit(a, e))
+        spread = (min(a for a, _ in faces), max(a for a, _ in faces)) if faces else None
+        vote = next(iter(votes)) if len(votes) == 1 and len(faces) == len(normals) else None
+        for p in group:
+            support[p] = peers, vote, spread
+
+    def by_normal(patch_id: str) -> PatchClassRecord:
         angle = angle_by_patch[patch_id]
+        bevel = patch_id in bevel_ids
+        error = errors[patch_id]
         if angle is None:
             diagnostics.append(_diagnostic(
                 "FILTER_PATCH_NORMAL_DEGENERATE",
                 f"patch normal is degenerate, classed VERTICAL: {patch_id}",
                 patch_id,
             ))
-            return PatchClass.VERTICAL
-        return PatchClass.HORIZONTAL if angle <= options.horizontal_angle_degrees else PatchClass.VERTICAL
+            return PatchClassRecord(patch_id, PatchClass.VERTICAL, PatchClassRule.BY_NORMAL, None, bevel)
+        if not near_limit(angle, error):
+            kind = PatchClass.HORIZONTAL if angle <= limit else PatchClass.VERTICAL
+            return PatchClassRecord(patch_id, kind, PatchClassRule.BY_NORMAL, angle, bevel, error)
+
+        peers, vote, spread = support[patch_id]
+        rule = PatchClassRule.BY_LOCAL_SUPPORT
+        if vote is None:
+            kind, rule = PatchClass.UNRESOLVED, PatchClassRule.UNRESOLVED
+            diagnostics.append(_diagnostic(
+                "FILTER_PATCH_CLASS_UNRESOLVED",
+                f"angle interval crosses the class boundary without compatible support: {patch_id}", patch_id,
+            ))
+        else:
+            kind = PatchClass.HORIZONTAL if vote else PatchClass.VERTICAL
+        return PatchClassRecord(patch_id, kind, rule, angle, bevel, error, spread, peers)
 
     records: dict[str, PatchClassRecord] = {}
     for patch_id in sorted(angle_by_patch):
         if patch_id not in bevel_ids:
-            records[patch_id] = PatchClassRecord(
-                patch_id=patch_id,
-                patch_class=by_normal(patch_id),
-                rule=PatchClassRule.BY_NORMAL,
-                angle_degrees=angle_by_patch[patch_id],
-            )
+            records[patch_id] = by_normal(patch_id)
     for patch_id in sorted(strips):
         bevel = strips[patch_id]
         surfaces = {
@@ -96,13 +150,17 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
             surfaces = (_adjacent_patch_ids(relations, patch_id) - bevel_ids) & set(records)
             rule = PatchClassRule.BEVEL_STRIP_BY_ADJACENT_PATCHES
         if surfaces:
-            horizontal = any(records[s].patch_class is PatchClass.HORIZONTAL for s in surfaces)
+            classes = {records[s].patch_class for s in surfaces}
+            kind = (PatchClass.HORIZONTAL if PatchClass.HORIZONTAL in classes
+                    else PatchClass.UNRESOLVED if PatchClass.UNRESOLVED in classes else PatchClass.VERTICAL)
             records[patch_id] = PatchClassRecord(
                 patch_id=bevel.patch_id,
-                patch_class=PatchClass.HORIZONTAL if horizontal else PatchClass.VERTICAL,
+                patch_class=kind,
                 rule=rule,
                 angle_degrees=angle_by_patch.get(patch_id),
                 is_bevel=True,
+                angle_error_degrees=errors[patch_id],
+                supporting_patch_ids=tuple(sorted(surfaces)),
             )
         else:
             diagnostics.append(_diagnostic(
@@ -110,23 +168,25 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
                 f"bevel strip has no rail or adjacent patch that is not a bevel, classed by its normal: {patch_id}",
                 patch_id,
             ))
-            records[patch_id] = PatchClassRecord(
-                bevel.patch_id, by_normal(patch_id), PatchClassRule.BY_NORMAL, angle_by_patch.get(patch_id), True
-            )
+            records[patch_id] = by_normal(patch_id)
     for patch_id in sorted(junctions):
         bevel = junctions[patch_id]
         joined = {str(contact.strip_patch_id) for contact in bevel.joined_strips} & set(strips)
         horizontal = sum(1 for s in joined if records[s].patch_class is PatchClass.HORIZONTAL)
-        vertical = len(joined) - horizontal
+        vertical = sum(1 for s in joined if records[s].patch_class is PatchClass.VERTICAL)
         if joined:
+            kind = (PatchClass.HORIZONTAL if 2 * horizontal >= len(joined)
+                    else PatchClass.VERTICAL if 2 * vertical > len(joined) else PatchClass.UNRESOLVED)
             records[patch_id] = PatchClassRecord(
                 patch_id=bevel.patch_id,
-                patch_class=PatchClass.HORIZONTAL if horizontal >= vertical else PatchClass.VERTICAL,
+                patch_class=kind,
                 rule=PatchClassRule.BEVEL_JUNCTION_BY_STRIPS,
                 angle_degrees=angle_by_patch.get(patch_id),
                 is_bevel=True,
+                angle_error_degrees=errors[patch_id],
+                supporting_patch_ids=tuple(sorted(joined)),
             )
-            if horizontal == vertical:
+            if 2 * horizontal == len(joined) and horizontal == vertical:
                 diagnostics.append(_diagnostic(
                     "FILTER_BEVEL_JUNCTION_TIE",
                     f"bevel junction joins as many horizontal as vertical strips, classed HORIZONTAL: {patch_id}",
@@ -139,14 +199,14 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
                 f"bevel junction joins no bevel strip, classed by its normal: {patch_id}",
                 patch_id,
             ))
-            records[patch_id] = PatchClassRecord(
-                bevel.patch_id, by_normal(patch_id), PatchClassRule.BY_NORMAL, angle_by_patch.get(patch_id), True
-            )
+            records[patch_id] = by_normal(patch_id)
 
     directives: list[SeamDirective] = []
     for adjacency in sorted(relations.patch_adjacencies.values(), key=lambda item: str(item.id)):
         first, second = str(adjacency.first_patch_id), str(adjacency.second_patch_id)
         if first == second or first not in records or second not in records:
+            continue
+        if PatchClass.UNRESOLVED in (records[first].patch_class, records[second].patch_class):
             continue
         if records[first].patch_class is not records[second].patch_class:
             kind, rule = SeamDirectiveKind.SPLIT, RULE_VERTICAL_APART_FROM_HORIZONTAL
@@ -205,6 +265,24 @@ def _adjacent_patch_ids(relations, patch_id: str) -> set[str]:
 # such as a band around a cross; a half cylinder keeps about 0.64).
 # Relative, so it does not depend on the mesh's size.
 DEGENERATE_NORMAL_RATIO = 1e-3
+
+
+def _angle_error(facts, up, angle):
+    """Intersect the 3D angular bound with a bound on inclination alone."""
+    error = degrees(facts.normal_error_radians)
+    if error == 0:
+        return error
+    vector = tuple(x * facts.area_vector_length for x in facts.normal)
+    bounds = facts.area_vector_error
+    smallest = length(tuple(max(0., abs(x) - e) for x, e in zip(vector, bounds)))
+    if not smallest:
+        return error
+    largest = length(tuple(abs(x) + e for x, e in zip(vector, bounds)))
+    height = abs(dot(up, vector))
+    delta = dot(tuple(map(abs, up)), bounds)
+    low = degrees(acos(min(1., (height + delta) / smallest)))
+    high = degrees(acos(min(1., max(0., height - delta) / largest)))
+    return min(error, max(angle - low, high - angle))
 
 
 def _angle_to_up(geometry, patch_id, up) -> float | None:

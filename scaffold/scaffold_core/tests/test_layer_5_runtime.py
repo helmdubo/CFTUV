@@ -29,7 +29,7 @@ from scaffold_core.layer_0_source.snapshot import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.layer_5_runtime.islands import IslandAssembly
+from scaffold_core.layer_5_runtime.islands import Island, IslandAssembly
 from scaffold_core.layer_5_runtime.pins import PinnedVertex, SolveResult, _station_pins, run_skeleton_solve
 from scaffold_core.layer_5_runtime.uv_transfer import write_pinned_uvs
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
@@ -265,7 +265,16 @@ def test_artist_multiseam_band_rims_open_into_ordered_island_rails() -> None:
     ]
 
     assert len(rims) == 2
-    assert {frozenset(segment.ordered_member_directional_evidence_ids) for segment in island_rails} == rims
+    assert {frozenset(segment.ordered_member_directional_evidence_ids) for segment in island_rails
+            if len(segment.ordered_station_member_ids) > 1} == rims
+    # Each sewn vertical hinge now also contributes a two-use station.
+    evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    hinges = [segment for segment in island_rails if len(segment.ordered_station_member_ids) == 1]
+    assert len(hinges) == 5
+    for segment in hinges:
+        first, second = (evidence[member] for member in segment.ordered_member_directional_evidence_ids)
+        assert first.parent_chain_id == second.parent_chain_id in result.stitched_chain_ids
+        assert first.orientation_sign == -second.orientation_sign
     assert all(segment.is_ordered for segment in island_rails)
     assert result.rail_frame_conflicts == ()
 
@@ -1327,7 +1336,7 @@ def test_frame_free_island_takes_lines_and_in_line_signs_from_its_rails(monkeypa
     def cut_with_one_sign_flipped(*args):
         segments = []
         for segment in real_cut(*args):
-            if segment.is_ordered and len(segment.ordered_member_directional_evidence_ids) > 1:
+            if segment.is_ordered and len(segment.ordered_station_member_ids) > 1:
                 first = segment.ordered_member_directional_evidence_ids[0]
                 signs = dict(segment.orientation_sign_by_member)
                 signs[first] = -signs[first]
@@ -1961,6 +1970,10 @@ def test_joining_stitched_sides_does_not_turn_the_frame_free_islands_of_the_cube
     from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
     from scaffold_core.pipeline.passes import run_pass_3_filters
     from scaffold_core.user_filters.model import FilterOptions
+    from scaffold_core.layer_3_relations import direction_families
+
+    # Exercise the join itself where there is no prior G3 shared station.
+    monkeypatch.setattr(direction_families, "_shared_chain_crossings", lambda *args: ())
 
     source = load_source_snapshot(DATA / "bevel_cases" / "a_cube_s3.capture.json")
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=None))
@@ -1995,8 +2008,7 @@ def test_a_stitched_chain_whose_sides_overlap_only_in_part_is_not_joined(monkeyp
     def stitched_by_force(context):
         assembly = real_build(context)
         patches = tuple(sorted(p for island in assembly.islands for p in island.patch_ids))
-        return IslandAssembly((Island("island:0", patches, (folded,)),), assembly.decisions,
-                              {p: "island:0" for p in patches})
+        return IslandAssembly((Island("island:0", patches, (folded,)),), assembly.decisions)
 
     monkeypatch.setattr(pins_module, "build_islands", stitched_by_force)
     context = run_pass_1_relations(run_pass_0(make_folded_strip_with_cap_source()))
@@ -2148,9 +2160,7 @@ def test_uv_write_never_borrows_a_pin_from_another_patch(monkeypatch, mode: str)
     # The 32-gon caps of artist_cyl32 are their own islands. Their loops used
     # to take the band's rim pins (another island), which laid each cap onto
     # the band's rim row. A loop without a pin of its own stays unpinned and
-    # untouched for U > Unwrap. Since plan Slice Z each cap pins the ends of
-    # its four axis runs (the cross coordinate comes from the cap's frame), so
-    # 64 -> 48 rim corners are left without a pin of their own.
+    # untouched for U > Unwrap. A curve in the cap frame has no axis runs.
     source = _load_capture("artist_cyl32.json")
     result = _solve(source)
     own_pins = {(vertex.source_vertex_id, vertex.patch_id) for vertex in result.vertices}
@@ -2161,11 +2171,9 @@ def test_uv_write_never_borrows_a_pin_from_another_patch(monkeypatch, mode: str)
         for face_id, vertex_id in written
         if (vertex_id, result.patch_by_source_face[face_id]) not in own_pins
     ]
-    assert len(without_own_pin) == 48  # the cap rim corners off the cap axis runs
+    assert len(without_own_pin) == 64
     band = max(result.assembly.islands, key=lambda island: len(island.patch_ids))
-    assert Counter(v.island_id for v in result.vertices if v.island_id != band.id) == {
-        island.id: 8 for island in result.assembly.islands if island.id != band.id
-    }
+    assert all(v.island_id == band.id for v in result.vertices)
     for corner in without_own_pin:
         assert written[corner].pin_uv is False and written[corner].uv is None, corner
 
@@ -2181,7 +2189,7 @@ def test_uv_write_never_borrows_a_pin_inside_the_island(monkeypatch, mode: str) 
         source_vertex_id="v1", island_id="island:0", patch_id="P", uv=(1.0, 2.0), pinned=True, vertex_id="vertex:v1"
     )
     result = SolveResult(
-        assembly=IslandAssembly(islands=(), decisions=(), island_by_patch_id={"P": "island:0", "Q": "island:0"}),
+        assembly=IslandAssembly(islands=(Island("island:0", ("P", "Q"), ()),), decisions=()),
         skeletons=(),
         vertices=(pin,),
         residual_max=0.0,

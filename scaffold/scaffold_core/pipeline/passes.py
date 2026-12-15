@@ -113,6 +113,7 @@ def run_pass_2_features(context: PipelineContext, options: FeatureOptions = Feat
         context.relation_snapshot,
         options,
         source=context.source_snapshot,
+        bound_bevel_roles=context.bound_bevel_roles,
     )
     features_seconds = perf_counter() - features_started
 

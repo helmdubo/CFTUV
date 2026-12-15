@@ -1,5 +1,7 @@
 """Build a separate whole-object Scaffold UV map without changing scene settings."""
 
+from dataclasses import replace
+
 import bpy
 from mathutils import Vector
 
@@ -14,10 +16,10 @@ def _checked(pipeline):
     return pipeline
 
 
-def _relations(context, api, roles, automatic, warnings):
+def _relations(context, api, roles, automatic, warnings, review=None):
     # Exactly one source of bevel evidence. Never interpret the same Blender
     # attribute a second time as an instruction to join UV islands.
-    source = api.read(context, include_face_strength=False) if automatic or roles is not None else api.read(context)
+    source = api.read(context, include_face_strength=False)
     if not source.faces or len(source.selected_face_ids) != len(source.faces):
         raise ValueError("SCAFFOLD_UV_EXPECTED_WHOLE_MESH")
     if roles is not None:
@@ -27,7 +29,15 @@ def _relations(context, api, roles, automatic, warnings):
     base = _checked(api.passes.run_pass_1_relations(first))
     if roles is None:
         return base, "", None
-    binding = scaffold_bevel.bind(api, base, roles)
+    if review is not None:
+        binding = review.bind(api, base)
+    elif automatic:
+        review = scaffold_bevel.RoleReview(context.active_object.data, roles)
+        binding = review.bind(api, base)
+        review.finish()
+    else:
+        binding = scaffold_bevel.bind(api, base, roles)
+    base = replace(base, bound_bevel_roles=getattr(binding, "feature_roles", ()))
     if roles.ambiguous:
         warnings.append(f"{len(roles.ambiguous)} ambiguous bevel faces skipped")
     return base, scaffold_bevel.status(binding, roles, added), binding
@@ -63,14 +73,9 @@ def with_bevel_roles(context, automatic, action, *, trace=None):
     try:
         return action(roles, inferred, warnings)
     except ValueError as exc:
-        if not inferred or not str(exc).startswith(("BEVEL_BIND_", "BEVEL_JOIN_", "SCAFFOLD_UV_INVALID_STRUCTURE ")):
+        if not automatic or roles is None:
             raise
-        # Retry only speculative boundaries, preserving every artist cut.
-        if trace is not None:
-            trace.start("INFERRED_BEVELS")
-            trace.reject(exc)
-        print(f"[CFTUV][Scaffold] Using mesh seams after bevel refusal: {exc}")
-        return action(None, False, ["Bevels skipped, using mesh seams"])
+        return scaffold_bevel.retry_local(roles, inferred, action, warnings, exc, trace)
 
 
 def _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings):
@@ -90,29 +95,66 @@ def _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings):
 
 def _verify(api, mesh, plan, result, info, notes, trace):
     charts = (info.get("layout") or {}).get("charts", {})
-    for key in (*plan.belt_islands, *plan.walls):
+    quality, errors = {}, {}
+    for key in sorted(set(plan.belt_islands) | plan.walls):
         if not charts.get(key, {}).get("aligned"):
-            raise ValueError(f"QUILT_HEIGHT_UNRESOLVED {key}")
+            errors[key] = "QUILT_HEIGHT_UNRESOLVED"
     if plan.walls:
         for key in sorted(plan.walls):
             ratios = charts[key].get("wall_scales", {})
             if not ratios or not all(r > 0 for r in ratios.values()):
-                raise ValueError(f"WALL_BELT_ORIENTATION {key}")
+                errors.setdefault(key, "WALL_BELT_ORIENTATION")
             notes += (f"WALL_BELT_HEIGHT_SCALE {key} {ratios}",)
-        notes += tuple(api.check_walls(mesh, result, plan.walls, info))
+        messages, quality, invalid = api.check_walls(mesh, result, plan.walls, info)
+        for key in invalid:
+            errors.setdefault(key, "WALL_BELT_INVALID_UV")
+        notes += tuple(messages)
     for message in notes:
         print(f"[CFTUV][Scaffold] {message}")
     info.setdefault("guide_notes", []).extend(notes)
     checked = plan.checked.union(s.island_id for s in result.constraints if s.profile_rows)
-    if not checked:
-        return
-    quality = api.measure(mesh, result, checked)
-    failed = {k for k, q in quality.items() if not q.valid or (k in plan.belt_islands and q.source_degenerate)}
-    if failed or quality.keys() != checked:
-        raise ValueError(f"QUILT_INVALID_UV {sorted(failed | (checked ^ quality.keys()))[:5]}")
+    wanted = {q.id for q in result.assembly.islands}
+    if wanted - plan.walls:
+        quality.update(api.measure(mesh, result, wanted - plan.walls))
+    failed = (wanted ^ quality.keys()) | (checked - wanted) | errors.keys()
+    records = info["quality"] = {}
+    for key, q in quality.items():
+        cross = sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
+        if (q.flipped or q.collapsed or q.triangle_count <= q.source_degenerate
+                or (cross and key in plan.walls)
+                or (key in checked and not q.valid) or (key in plan.belt_islands and q.source_degenerate)):
+            failed.add(key)
+        level = "WALL" if key in plan.walls else "STRICT" if key in checked else "BASE"
+        records[key] = dict(level=level, triangles=q.triangle_count, source_degenerate=q.source_degenerate,
+                            flipped=q.flipped, collapsed=q.collapsed, between_patches=cross,
+                            within_patch=len(q.overlap_pairs) - cross,
+                            stretch_p95=q.stretch_p95, stretch_max=q.stretch_max,
+                            refinement=info.get("conformal", {}).get(key, "BASE_FILL"),
+                            joined_guides=info.get("joined_guides", {}).get(key),
+                            released_runs=info.get("released_runs", {}).get(key, ()),
+                            verdict="REJECTED" if key in failed else
+                            "WARNING" if q.source_degenerate or q.overlaps else "ACCEPTED")
+    if failed or not wanted:
+        for key in sorted(failed):
+            row = records.setdefault(key, dict(verdict="UNMEASURED"))
+            row["reason"] = errors.get(key, "QUILT_INVALID_UV")
+            print("[CFTUV][Scaffold]", key, row)
+        error = ValueError(f"{next(iter(errors.values()), 'QUILT_INVALID_UV')} {sorted(failed)[:5]}")
+        error.quality = records
+        raise error
+    info["self_seams"] = api.read_self_seams(mesh, result)
+    for reading in info["self_seams"]:
+        if reading["final"] != "MATCH":
+            print("[CFTUV][Scaffold] SELF_SEAM_LENGTH", reading)
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
                       max_island_p95=max(q.stretch_p95 for q in quality.values()))
+    defects = sum(q.source_degenerate for q in quality.values())
+    within = sum(r["within_patch"] for r in records.values())
+    between = sum(r["between_patches"] for r in records.values())
+    return [f"{name}: {count}" for name, count in (("Source degenerate triangles", defects),
+            ("Overlapping face pairs within patches", within),
+            ("Overlapping face pairs across patches", between)) if count]
 
 
 def _unwrap(context, straighten_strips, trace):
@@ -134,24 +176,30 @@ def _unwrap(context, straighten_strips, trace):
     def read(roles, _inferred, warnings):
         join = roles is not None and (automatic or options.uv_join_bevels)
         api = bridge._scaffold(bevels=roles is not None, join_bevels=join, bands=True)
-        base, status, binding = _relations(context, api, roles, automatic, warnings)
+        review = None
+        if automatic and join and hasattr(roles, "split"):
+            from .scaffold_bevel import RoleReview
+            review = RoleReview(mesh, roles)
+        base, status, binding = _relations(context, api, roles, automatic, warnings, review)
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
         pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
         joined = binding if join and binding.strips else None
         if joined:
-            pipeline = api.join(pipeline, joined)
+            pipeline = review.join(api, pipeline, joined) if review else api.join(pipeline, joined)
+        elif review:
+            review.finish()
         return api, pipeline, status, binding, joined, warnings
 
     api, pipeline, bevel_status, binding, joined, warnings = with_bevel_roles(context, automatic, read, trace=trace)
-    plan = api.plan_quilts(pipeline, joined, automatic=automatic and (binding is None or bool(joined)))
+    plan = api.plan_quilts(pipeline, joined, automatic=automatic)
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan, enabled=automatic or options.uv_structural_rows)
     if result.patch_by_source_face.keys() != pipeline.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(pipeline.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
-                        scale=scale, belt_anchors=plan.belt.anchors if plan.belt else (), band_axes=dict(plan.axes),
+                        scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
                         wall_islands=plan.walls)
     fill_options = {}
     if constrained:
@@ -179,19 +227,22 @@ def _unwrap(context, straighten_strips, trace):
             raise ValueError("SCAFFOLD_UV_LAYER_CHANGED")
         if joined:
             bevel_status += " | Bevels joined"
-            if plan.belt:
+            if plan.belt_cuts:
                 bevel_status += ", inclined support separated"
             if constrained and straighten_strips:
                 from .scaffold_bevel import finish_join
                 bevel_status += finish_join(api, mesh, plan.context, binding, result, info, trace)
-        _verify(api, mesh, plan, result, info, notes, trace)
+        issues = _verify(api, mesh, plan, result, info, notes, trace)
+        warnings.extend(issues)
+        if issues and not automatic:
+            bevel_status += " | " + " | ".join(issues)
         status, summary = _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings)
         if render:
             maps[render].active_render = True
         if info.get("strip_marks"):
             seed_grid(mesh, info["strip_marks"])
         if trace is not None:
-            trace.accept(plan.context, binding, result, "Verified planned quilts", belt=plan.belt)
+            trace.accept(plan.context, binding, result, "Verified all quilts", belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
     except Exception:
         if obj.mode == "OBJECT" and name in maps:
@@ -201,7 +252,7 @@ def _unwrap(context, straighten_strips, trace):
                 if render:
                     maps[render].active_render = True
         raise
-    return status, "WARNING" if automatic and warnings else "INFO"
+    return status, "WARNING" if issues or (automatic and warnings) else "INFO"
 
 
 class HOTSPOTUV_OT_UnwrapScaffold(bpy.types.Operator):

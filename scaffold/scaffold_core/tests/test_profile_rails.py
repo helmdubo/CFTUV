@@ -6,12 +6,14 @@ Rules:
 - The cross sections may slip along a rail unless Straighten was requested.
 """
 
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
+from scaffold_core.layer_5_runtime.constraints import ProfileOutcome, run_transfer_status
 from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_fill import refine_quilts
@@ -82,12 +84,16 @@ def test_cut_and_occurrence_changes_refuse_the_whole_transfer():
     cuts = tuple(c for c in solved.uv_cut_chain_ids if c != decision.chain_id)
     stale = replace(solved, uv_cut_chain_ids=cuts)
     result, notes = apply_profile_rails(context, stale, profiles)
-    assert result is stale and len(notes) == 1 and notes[0].endswith("CUT_MISMATCH")
+    assert replace(result, profile_outcomes=()) == stale and result.constraints == stale.constraints
+    assert len(notes) == 1 and notes[0].endswith("CUT_MISMATCH")
+    assert Counter(o.reason for o in result.profile_outcomes) == {"CUT_MISMATCH": 1, "TRANSFER_ABORTED": 3}
     corners = dict(solved.vertex_by_face_corner)
     corners.popitem()
     stale = replace(solved, vertex_by_face_corner=corners)
     result, notes = apply_profile_rails(context, stale, profiles)
-    assert result is stale and len(notes) == 1 and notes[0].endswith("OCCURRENCE_MISMATCH")
+    assert replace(result, profile_outcomes=()) == stale and result.constraints == stale.constraints
+    assert len(notes) == 1 and notes[0].endswith("OCCURRENCE_MISMATCH")
+    assert Counter(o.reason for o in result.profile_outcomes) == {"OCCURRENCE_MISMATCH": 1, "TRANSFER_ABORTED": 3}
 
 
 def test_ordinary_transfer_keeps_strongest_full_rail_and_frees_only_the_ends():
@@ -197,6 +203,49 @@ def test_never_override_a_guide_or_a_partially_held_pair():
     result, notes = apply_profile_rails(plan, protected, profiles)
     assert any(n.endswith("EXISTING_GUIDE") for n in notes)
     assert any(n.endswith("COMPLETE_RAILS 1/2") for n in notes)
+    assert {o.island_id: (o.status, o.reason) for o in result.profile_outcomes if o.status != "APPLIED"} == {
+        first.island_id: ("REFUSED", "EXISTING_GUIDE"), second.island_id: ("SKIPPED", "COMPLETE_RAILS")}
+    assert {c.island_id for c in result.constraints if c.profile_rows} == {c.island_id for c in rest}
     for island in (first.island_id, second.island_id):
         assert {p for p in result.vertices if p.island_id == island} == {
             p for p in protected.vertices if p.island_id == island}
+
+
+@pytest.mark.parametrize("straighten", [False, True])
+def test_each_transfer_pin_can_be_reconstructed_from_the_skeleton_and_its_changes(straighten):
+    context, original, profiles = _solve(_ring(), straighten)
+    result, _ = apply_profile_rails(context, original, profiles)
+    assert original.vertices is result.skeleton_vertices
+    assert {p.source for p in original.vertices} == {"RUN_END", "STATION"}
+    assert len(original.vertices) == 40
+    assert Counter(c.action for c in result.pin_changes) == (
+        {"REPLACED": 40, "ADDED": 8} if straighten else {"RELEASED": 28})
+    assert {c.reason for c in result.pin_changes} == {
+        "PROFILE_RAIL_RECTANGLE" if straighten else "PROFILE_RAIL_RELEASED"}
+    active = {(p.vertex_id, p.patch_id): p for p in result.skeleton_vertices}
+    for change in result.pin_changes:
+        pin = change.before or change.after
+        key = pin.vertex_id, pin.patch_id
+        assert active.pop(key, None) == change.before
+        if change.after is not None:
+            assert change.after.source == "PROFILE_GRID"
+            active[key] = change.after
+    assert active == {(p.vertex_id, p.patch_id): p for p in result.vertices}
+    assert {run_transfer_status(run, active, island) for island in result.constraints for run in island.runs} == (
+        {"REPLACED"} if straighten else {"APPLIED", "SKIPPED", "RELEASED"})
+
+
+def test_invalid_skeleton_refuses_only_its_own_panel_and_keeps_planning_refusals():
+    context, original, profiles = _solve(_ring(), True)
+    first, second, *rest = profiles.proposals
+    conflict = ProfileOutcome(first.island_id, first.patch_id, "REFUSED", "SCOPE_CONFLICT")
+    profiles = replace(profiles, proposals=(second, *rest), refused=(conflict,))
+    failed = replace(original, axis_parallel_violations=("bad",), skeleton_issues=((second.island_id, "bad"),))
+    result, _ = apply_profile_rails(context, failed, profiles)
+    assert conflict in result.profile_outcomes
+    assert ProfileOutcome(second.island_id, second.patch_id, "REFUSED", "INVALID_SKELETON") in result.profile_outcomes
+    assert {s.island_id for s in result.constraints if s.profile_rows} == {p.island_id for p in rest}
+    unknown = replace(failed, skeleton_issues=())
+    refused, _ = apply_profile_rails(context, unknown, profiles)
+    assert all(o.status == "REFUSED" for o in refused.profile_outcomes)
+    assert not refused.pin_changes and refused.vertices == original.vertices

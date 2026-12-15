@@ -4,8 +4,7 @@ Layer: 3 - Relations
 Rules:
 - Build evidence-only PatchChainShapeRelation records per PatchChain use and piece.
 - Judge a piece on its own patch side only: no world axis, no H/V, no patch types.
-- Preserve every run, family, rail, junction, node and Layer 1 identity; the one reader of these
-  records is the per-use chord shortcut in chain_refinement (chain shape Stage B).
+- Leave the use identity intact. Chain refinement reads its measured intervals.
 - Report a disagreement between the face angle sum and the turn law as a diagnostic, never as a silent choice.
 """
 
@@ -69,6 +68,7 @@ class _VertexTurn:
     source_vertex_id: SourceVertexId
     surface_turn: float | None
     law_error: float | None
+    angle_error: float = 0.0
 
 
 def build_patch_chain_shape_relations(
@@ -116,13 +116,10 @@ def _patch_chain_shape(
 ) -> tuple[list[PatchChainShapeRelation], list[Diagnostic]]:
     face_ids = side.segment_side_face_ids if side is not None else ()
     normals = side.segment_side_normals if side is not None else ()
-    ordered = sorted(
-        (
-            (segment, _item(face_ids, position), _item(normals, position))
-            for position, segment in enumerate(chain_fact.segments)
-        ),
-        key=lambda item: item[0].segment_index,
-    )
+    ordered = [
+        (segment, _item(face_ids, position), _item(normals, position))
+        for position, segment in enumerate(chain_fact.segments)
+    ]
     ordered = _rotated_to_use_start(ordered, use_start_source_vertex_ids)
     segments = tuple(item[0] for item in ordered)
     side_face_ids = tuple(item[1] for item in ordered)
@@ -131,14 +128,28 @@ def _patch_chain_shape(
     # Interior vertex k sits between segments k-1 and k. A closed chain is
     # rotated to start at this use's own start vertex, so that vertex is a piece
     # end and the Chain's closing vertex is judged like any interior vertex.
-    turns: list[_VertexTurn] = []
-    for index in range(1, len(segments)):
+    def turn_before(index: int) -> _VertexTurn:
         fan = _side_fan(
             fans_by_patch_source_vertex.get((patch_chain.patch_id, segments[index].start_source_vertex_id), ()),
-            _item(side_face_ids, index - 1),
-            _item(side_face_ids, index),
+            side_face_ids[index - 1],
+            side_face_ids[index],
         )
-        turns.append(_vertex_turn(segments[index - 1], segments[index], fan))
+        return _vertex_turn(segments[index - 1], segments[index], fan)
+
+    turns = [turn_before(i) for i in range(1, len(segments))]
+    # On an uncut loop the arbitrary first edge may bisect a real arc.
+    # Even one real corner supplies the start and end of the whole arc.
+    # A cut ring instead has two occurrences, so its start stays fixed.
+    corners = [i for i, t in enumerate(turns, 1)
+               if t.surface_turn is not None and abs(t.surface_turn) >= SURFACE_CORNER_MIN_TURN]
+    if (corners and patch_chain.start_vertex_id == patch_chain.end_vertex_id
+            and segments[0].start_source_vertex_id == segments[-1].end_source_vertex_id):
+        closing = turn_before(0)
+        if closing.surface_turn is not None and abs(closing.surface_turn) < SURFACE_CORNER_MIN_TURN:
+            first = corners[0]
+            segments = segments[first:] + segments[:first]
+            side_normals = side_normals[first:] + side_normals[:first]
+            turns = turns[first:] + [closing] + turns[:first - 1]
 
     pieces: list[tuple[int, int]] = []
     piece_start = 0
@@ -207,7 +218,8 @@ def _vertex_turn(
     if fan is None:
         return _VertexTurn(source_vertex_id, None, None)
     surface_turn = fan.interior_angle_sum - pi
-    return _VertexTurn(source_vertex_id, surface_turn, _law_error(previous, following, fan, surface_turn))
+    return _VertexTurn(source_vertex_id, surface_turn, _law_error(previous, following, fan, surface_turn),
+                       fan.angle_error_radians)
 
 
 def _law_error(
@@ -280,6 +292,7 @@ def _piece_record(
         length=piece_length,
         surface_turn_max=max((abs(turn) for turn in resolved_turns), default=0.0),
         surface_turning_total=sum(resolved_turns),
+        measured_turns=tuple((t.surface_turn, t.angle_error) for t in interior if t.surface_turn is not None),
         tilt_min=min(tilts) if tilts else None,
         tilt_max=max(tilts) if tilts else None,
         is_planar=is_planar,

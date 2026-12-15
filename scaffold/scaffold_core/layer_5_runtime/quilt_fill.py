@@ -13,12 +13,12 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from math import dist, hypot
+from math import dist, frexp, hypot
 from struct import Struct
 
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, uv_sites
+from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, source_area, uv_sites
 
 _F32 = Struct("ff")
 
@@ -137,10 +137,8 @@ def _slope_anchors(xyz, faces, uv, groups, spans, protected):
 
 
 def _score(xyz, triangles, uv):
-    return measure_uv_quality(
-        (0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri))
-        for i, tri in enumerate(triangles)
-    )[0]
+    rows = ((0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri)) for i, tri in enumerate(triangles))
+    return measure_uv_quality(rows, track_pairs=True)[0]
 
 
 def _flips(uv, triangles):
@@ -151,8 +149,10 @@ def _flips(uv, triangles):
 
 
 def _improved(before, after):
-    if after.source_degenerate or after.flipped or after.collapsed:
+    if after.source_degenerate != before.source_degenerate or after.flipped or after.collapsed:
         return False
+    if before.flipped or before.collapsed:
+        return after.overlap_pairs <= before.overlap_pairs and after.invalid_faces <= before.invalid_faces
     if after.overlaps and not (after.overlaps < before.overlaps and
                                after.invalid_faces <= before.invalid_faces):
         return False
@@ -160,6 +160,60 @@ def _improved(before, after):
         return True
     return (after.stretch_max <= before.stretch_max * 1.001 and
             after.stretch_p95 <= before.stretch_p95 * 1.001)
+
+
+def _restore_orientation(points, triangles, initial, *, keep_middle=False):
+    """A shared station can expose a flipped neighbour. Require strict progress."""
+    placed = list(initial)
+    previous = len(triangles)
+    while True:
+        bad = []
+        for tri in triangles:
+            a, b, c = (placed[i] for i in tri)
+            if (b[0]-a[0]) * (c[1]-a[1]) <= (b[1]-a[1]) * (c[0]-a[0]):
+                area = source_area([points[i] for i in tri])
+                if area:
+                    bad.append((tri, area))
+        if not bad:
+            return tuple(placed)
+        if len(bad) >= previous:
+            return None
+        previous = len(bad)
+        for tri, area in bad:
+            _develop_tip(points, tri, area, placed, keep_middle)
+
+
+def _develop_tip(points, tri, area, placed, keep_middle):
+    """Release a failed automatic station using the opposite edge as a support.
+
+    Use the longest source edge for conditioning. Develop only its third site,
+    with the original winding and intrinsic along-edge and height ratios. A
+    site is already shared by its entire sewn fan. Never cross a cut here.
+    """
+    order = sorted(range(3), key=lambda j: dist(points[tri[j-2]], points[tri[j-1]]), reverse=True)
+    for k in order[:2]:
+        i, j, tip = tri[k-2], tri[k-1], tri[k]
+        x, y, z = points[i], points[j], points[tip]
+        length2 = dist(x, y) ** 2
+        along = (length2 + dist(x, z) ** 2 - dist(y, z) ** 2) / (2 * length2)
+        a, b = placed[i], placed[j]
+        du, dv = b[0]-a[0], b[1]-a[1]
+        if not (du or dv):
+            continue
+        u, v = a[0] + along * du, a[1] + along * dv
+        # A thin positive height must survive storage as a Blender float.
+        rounding = abs(dv) * _step(u) + abs(du) * _step(v)
+        # Below one stored step preserve the middle station of this nearly
+        # straight row. Develop the nearer endpoint on the remaining support.
+        if keep_middle and k == order[0] and area * (du * du + dv * dv) < rounding * length2:
+            continue
+        height = max(area / length2, rounding / (du * du + dv * dv))
+        placed[tip] = _stored((u - dv * height, v + du * height))
+        return
+
+
+def _step(value):
+    return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
 
 
 def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
@@ -210,14 +264,13 @@ def _reverse_runs(snapshot, sites):
     return {key for group in ends.values() if len(set(group.values())) > 1 for key in group}
 
 
-def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces):
+def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces, base):
     protected = set(guides)
     spans = (defaultdict(set), defaultdict(set)) if snapshot.frame == "FRAME_FREE" else None
     groups = _groups(snapshot, sites, triangles, protected, spans)
     if groups is None:
         return None, "UNRESOLVED_ROW"
     u, v, paths, released = groups
-    base = _score(xyz, triangles, uv)
     if base.source_degenerate:
         return None, "SOURCE_DEGENERATE"
     anchors, slopes = _slope_anchors(xyz, faces, uv, (u, v), spans, protected) if spans else ({}, ())
@@ -263,7 +316,56 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, supported, faces):
     return placed, "SLIDING" if not released else f"SLIDING_RELEASED {len(released)}"
 
 
-def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False, assignments=None):
+def _best_orientation(points, tris, stored, before):
+    """Use a common frame and protect every previously unaffected triangle."""
+    candidate = best = None
+    for keep in (True, False):
+        try:
+            fixed = _restore_orientation(points, tris, stored, keep_middle=keep)
+        except OverflowError:
+            continue
+        if fixed and fixed != candidate:
+            quality = _score(points, tris, fixed)
+            key = quality.overlaps, quality.stretch_max, quality.stretch_p95
+            if (best is None or key < best) and _improved(before, quality):
+                candidate, best = fixed, key
+    if candidate and before.collapsed and best[1] > before.stretch_max:
+        # A full tip displacement can transfer a collapse to the opposite
+        # incident face. Test a shared displacement in the stored grid.
+        middle = tuple(_stored(((a + c) / 2, (b + d) / 2))
+                       for (a, b), (c, d) in zip(stored, candidate))
+        quality = _score(points, tris, middle)
+        if (_improved(before, quality) and quality.overlaps <= best[0]
+                and quality.stretch_max < best[1] and quality.stretch_p95 <= best[2]):
+            return middle
+    return candidate
+
+
+def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
+    """Report exactly which shared coordinates lose equality in the local frame."""
+    for run in snapshot.runs:
+        if run.kind not in ("SHARED_A", "SHARED_B"):
+            continue
+        axis = int(run.kind == "SHARED_B")
+        indices = [sites.get((v.patch_id, v.vertex_id)) for v in (run.start, *run.stations, run.end) if v]
+        ids = [i for i in indices if i is not None]
+        if len(ids) < 2 or len({seed[i][axis] for i in ids}) != 1:
+            continue
+        if placed is None:
+            released = len({fixed[i][axis] for i in ids}) > 1
+        else:
+            # A similarity can rotate a row. Compare the transverse component
+            # of the correction, cancelling the common translation and stored roundoff.
+            a, b = placed[ids[0]], placed[ids[-1]]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            released = len({dx * (fixed[i][1] - placed[i][1]) - dy * (fixed[i][0] - placed[i][0])
+                            for i in ids}) > 1
+        if released:
+            yield run.run_id
+
+
+def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False, assignments=None,
+                  released_runs=None):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
     charts, uses = defaultdict(list), defaultdict(list)
     for f, vs in faces.items():
@@ -279,6 +381,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
     original, base_info = layout(uv) if layout else (uv, {})
     supported = {p.island_id for p in result.vertices if p.pinned}
     trial, diagnostics, checks = dict(uv), {}, {}
+    releases, repairs = {}, {}
     conflicts = {s.island_id for s in getattr(result, "skeletons", ()) if s.rail_frame_conflicts}
     marked = []
     for snapshot in result.constraints:
@@ -323,7 +426,9 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         if tuple(sorted((a, ring[j]))) in guides:
                             marked.append((f, i, j))
             else:
-                candidate, reason = _trial(snapshot, points, tris, initial, sites, guides, island in supported, polygons)
+                base = _score(points, tris, initial)
+                trial_args = points, tris, initial, sites, guides, island in supported, polygons, base
+                candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
                 # licenses a retry when the current UV actually folds over.
                 if (candidate is None and island in conflicts and snapshot.frame == "UNFOLDED"
@@ -332,41 +437,96 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     blocked = _reverse_runs(snapshot, sites)
                     if blocked:
                         relaxed = replace(snapshot, runs=tuple(r for r in snapshot.runs if r.run_id not in blocked))
-                        candidate, reason = _trial(relaxed, points, tris, initial, sites, guides,
-                                                   island in supported, polygons)
+                        candidate, reason = _trial(relaxed, *trial_args)
                         reason += f" RAIL_REVERSAL_RELEASED {len(blocked)}"
+                if candidate is None and island in supported and reason != "UNCHANGED":
+                    if 0 < base.flipped + base.collapsed < len(tris) - base.source_degenerate:
+                        # Wait for the final layout. Blender's temporary island
+                        # offsets and rotation are not the final float32 grid.
+                        repairs[island] = snapshot, sites, index
+                        checks[island] = points, tris, [corners[n] for n in reps]
         except OverflowError:
             candidate, reason = None, "FLOAT32_OVERFLOW"
         if reason != "UNCHANGED":
             diagnostics[island] = reason
         if candidate is None:
             continue
+        releases[island] = tuple(_released_runs(snapshot, sites, initial, candidate))
         checks[island] = points, tris, [corners[n] for n in reps]
         for f in fs:
             trial[f] = tuple(candidate[index[f, i]] for i in range(len(faces[f])))
 
-    def fallback(reason):
-        diagnostics.update(dict.fromkeys(checks, reason))
-        return original, base_info, diagnostics
-
     if not checks:
         return original, base_info, diagnostics
-    try:
-        output, info = layout(trial) if layout else (trial, {})
-    except ValueError as exc:
-        return fallback(f"LAYOUT_REFUSED {exc}")
-    for island, (points, tris, coords) in checks.items():
-        before, after = (_score(points, tris, [data[f][i] for f, i in coords]) for data in (original, output))
-        if not _improved(before, after):
-            return fallback("STORED_QUALITY")
     shape = list(faces.values())
-    if uv_sites(shape, [p for f in faces for p in original[f]]) != uv_sites(shape, [p for f in faces for p in output[f]]):
-        return fallback("CUT_CHANGED")
+    owners = {f: island for island, fs in charts.items() for f in fs}
+    corner_owner = [owners[f] for f in faces for _ in faces[f]]
+    baseline = uv_sites(shape, [p for f in faces for p in original[f]])
+
+    def place(active):
+        data = {f: trial[f] if owners[f] in active else uv[f] for f in faces}
+        return layout(data) if layout else (data, {})
+
+    active = set(checks)
+    while active:
+        try:
+            output, info = place(active)
+        except ValueError:
+            # Placement has no per-chart error contract. Isolate refusals only
+            # on this exceptional path, never invoking Blender or solving again.
+            kept = set()
+            for island in sorted(active):
+                try:
+                    place(kept | {island})
+                except ValueError as exc:
+                    diagnostics[island] = f"LAYOUT_REFUSED {exc}"
+                else:
+                    kept.add(island)
+            if active == kept:
+                raise
+            active = kept
+            continue
+        rejected = {}
+        output = dict(output)
+        for island in active:
+            points, tris, coords = checks[island]
+            before = _score(points, tris, [original[f][i] for f, i in coords])
+            stored = [output[f][i] for f, i in coords]
+            if island in repairs:
+                snapshot, sites, index = repairs[island]
+                fixed = _best_orientation(points, tris, stored, before)
+                if fixed is None:
+                    rejected[island] = "STORED_QUALITY"
+                    continue
+                seed = [uv[f][i] for f, i in coords]
+                releases[island] = tuple(_released_runs(snapshot, sites, seed, fixed, placed=stored))
+                for f in charts[island]:
+                    output[f] = tuple(fixed[index[f, i]] for i in range(len(faces[f])))
+            elif not _improved(before, _score(points, tris, stored)):
+                rejected[island] = "STORED_QUALITY"
+        current = uv_sites(shape, [p for f in faces for p in output[f]])
+        changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}
+        if changed:
+            rejected.update(dict.fromkeys(active.intersection(changed) or active, "CUT_CHANGED"))
+        if not rejected:
+            break
+        diagnostics.update(rejected)
+        active.difference_update(rejected)
+    else:
+        return original, base_info, diagnostics
     # A layout may rotate the entire chart. Only emit actual U/V constraints
     # in its final frame. Never infer a guide from coincident UVs alone.
+    if active.intersection(repairs) and hasattr(layout, "measure"):
+        info = layout.measure(output, info["charts"])
+    for island in active.intersection(repairs):
+        diagnostics[island] = f"LOCAL_ORIENTATION {diagnostics[island]}"
+    if released_runs is not None:
+        released_runs.update((k, v) for k, v in releases.items() if k in active and v)
     if assignments is not None:
         for f, i, j in marked:
+            if owners[f] not in active:
+                continue
             a, b = output[f][i], output[f][j]
             if a[0] == b[0] or a[1] == b[1]:
-                assignments.append((int(f[1:]), i, "U" if a[0] == b[0] else "V"))
+                assignments.append((f, i, "U" if a[0] == b[0] else "V"))
     return output, info, diagnostics

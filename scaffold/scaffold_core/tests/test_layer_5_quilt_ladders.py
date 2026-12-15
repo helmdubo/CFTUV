@@ -201,19 +201,31 @@ def test_the_bottom_strip_f36_keeps_its_rails_together_in_its_quilt(monkeypatch)
     errors = _pinned_edge_errors(up, solve, island.id)
     assert len(errors) == 167
     assert sum(errors) / len(errors) < 0.05 and sorted(errors)[-2] < 0.19 and max(errors) == pytest.approx(1.61, abs=0.01)
-    # The wall quilt: its strip f94 develops (no constraint); its 76 pins do not change.
+    # f94 develops without a constraint. Neither interior stations nor
+    # adjacent tangent runs can straighten the unsupported arcs nearby.
     walls, wall_skeleton = _skeleton(solve, "patch:seed:f94")
-    assert sum(1 for v in solve.vertices if v.island_id == walls.id) == 76
+    assert sum(1 for v in solve.vertices if v.island_id == walls.id) == 68
+    unsupported = {"v188", "v190", "v192", "v202", "v204", "v206"}
+    assert not any(v.patch_id == "patch:seed:f211" and v.source_vertex_id in unsupported for v in solve.vertices)
+    assert not {(v.patch_id, v.source_vertex_id) for v in solve.vertices}.intersection(
+        {("patch:seed:f110", "v122"), ("patch:seed:f112", "v218")})
     assert dict(wall_skeleton.quilt_ladder_by_patch) == {} and wall_skeleton.ladder_ties == ()
     assert "patch:seed:f94" not in {str(c.patch_id) for c in up.feature_snapshot.constraints}
     # Paired negative: without the filter f36 is an island by itself.
     alone, _alone_skeleton = _skeleton(run_skeleton_solve(plain), F36)
     assert alone.patch_ids == (F36,)
-    # Paired negative: without the join f73 is not read and the quilt pins fewer source vertices.
+    # Without the join only the strip's own rail yields, not the other side.
     monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (line_of, signs, None))
     apart = run_skeleton_solve(up)
     _island_apart, skeleton_apart = _skeleton(apart, F36)
     assert any(skeleton_apart.line_by_run[a] != skeleton_apart.line_by_run[b] for a, b in pairs)
+    assert len(skeleton_apart.unmeasured_run_ids) * 2 == len(skeleton.unmeasured_run_ids)
+    # Without either source of support (sewn identity or local hinge
+    # crossings) f73 is not read and the quilt pins fewer source vertices.
+    cut = skeleton_module.cut_scaffold_rail
+    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", lambda f, ends, runs, kept: cut(f, ends, runs, ()))
+    apart = run_skeleton_solve(up)
+    _island_apart, skeleton_apart = _skeleton(apart, F36)
     assert skeleton_apart.quilt_ladder_by_patch["patch:seed:f73"] == quilt_ladders.QUILT_LADDER_RAIL_NOT_LAID
     assert len({v.source_vertex_id for v in apart.vertices if v.island_id == island.id and v.pinned}) < 61
 

@@ -403,7 +403,7 @@ def _joined_trial(xyz, source, loops, sites, following, sides, triangles, uv, ce
     return {i: answer[local[i]] for i in loops}, axes
 
 
-def solve_joined_guides(xyz, faces, triangles, uv, groups, *, centered=False):
+def solve_joined_guides(xyz, faces, triangles, uv, groups, *, centered=False, outcomes=None):
     """Apply proven strip boundaries to existing quilts, never one patch alone.
 
     A group supplies the full set of island faces and four sides in alternating
@@ -448,11 +448,15 @@ def solve_joined_guides(xyz, faces, triangles, uv, groups, *, centered=False):
                     if joined != (sites[p] == sites[r] and sites[q] == sites[s]):
                         raise ValueError("CUT_CHANGED")
         except (ValueError, OverflowError) as exc:
+            if outcomes is not None:
+                outcomes[name] = f"REFUSED {exc}"
             diagnostics.append(f"{label} REFUSED {exc}")
             continue
         for i, value in changes.items():
             output[i] = value
         additions = [(*owners[i], "UV"[k]) for side, k in zip(sides, axes) for i in side]
         marks.extend(additions)
+        if outcomes is not None:
+            outcomes[name] = "APPLIED"
         diagnostics.append(f"{label} APPLIED {'UV'[axes[0]]} {len(additions)} edges")
     return tuple(output), tuple(sorted(marks)), tuple(diagnostics)

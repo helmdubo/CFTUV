@@ -19,7 +19,7 @@ from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
-def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=False, reveal=False):
+def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=False, reveal=False, lip=()):
     points, faces, seams = {}, [], []
     for side, size in (("a", 4.), ("b", 3.)):
         for i, (x, y) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
@@ -31,6 +31,10 @@ def _walls(*, offsets=(.01, .02, .03, .04), bridge=True, recess=True, reverse=Fa
         for i in range(4):
             a, b = side + str(i), side + str((i + 1) % 4)
             rows = [(a+"0", b+"0", b+"1", a+"1"), (a+"1", b+"1", b+"2", a+"2")]
+            if lip and a == "a2":
+                keys = tuple(f"lip{j}" for j in range(len(lip)))
+                points.update((key, (x, size, z)) for key, (x, z) in zip(keys, lip))
+                rows[1] = (*rows[1][:-1], *keys, a+"2")
             if i == 0 or (recess and i == 2 and side == "a"):
                 boundary = (a+"0", b+"0", b+"1", b+"2", a+"2", a+"1")
                 rim = [side + ("w" if i == 0 else "x") + str(j) for j in range(6)]
@@ -127,10 +131,19 @@ def test_a_broken_ring_cannot_turn_a_curved_use_into_a_straight_support():
 
 
 def test_an_actual_rigid_overlap_refusal_prevents_acceptance():
-    c = _walls(recess=False)
+    # A genuinely straight hinge at a2. Carry the same proposed joins onto
+    # a panel whose top lip wraps around the hinge into its neighbour.
+    options = dict(recess=False, offsets=(.01, .02, 0., .04))
+    c = _walls(**options, lip=tuple((i - 3.5, 4.) for i in range(8)))
     trial, belts = plan_wall_belts(c)
-    solved = build_islands(trial)
-    assert any(d.reason == "would overlap the island" for d in solved.decisions)
+    assert wall_belt_islands(belts, build_islands(trial))
+    altered = _walls(**options, lip=((2., 4.), (2., 5.), (5., 5.), (5., 3.),
+                                     (4.5, 3.), (4.5, 4.5), (3., 4.5), (3., 4.)))
+    assert altered.topology_snapshot.chains == trial.topology_snapshot.chains
+    solved = build_islands(replace(altered, filter_snapshot=trial.filter_snapshot))
+    refused, = (d for d in solved.decisions if d.reason == "would overlap the island")
+    assert refused.directive.kind is SeamDirectiveKind.JOIN and refused.overlap_checked
+    assert set(refused.overlap_patch_ids) == {refused.first_patch_id, refused.second_patch_id}
     with pytest.raises(ValueError, match="WALL_BELT_MEMBERSHIP"):
         wall_belt_islands(belts, solved)
 

@@ -12,7 +12,7 @@ import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.bevel_joins import joined_strip_guides, plan_bevel_joins
+from scaffold_core.pipeline.bevel_joins import _guide_sides, joined_strip_guides, plan_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests.fixtures.strip_patches import _mesh, make_flat_strip_with_flaps_source
 from scaffold_core.tests.test_bevel_binding import _context
@@ -20,7 +20,7 @@ from scaffold_core.tests.test_layer_4_features import ON, _quarter_annulus
 from scaffold_core.user_filters.model import FilterOptions
 
 
-def _arc(ngon=False, junction=False):
+def _arc(ngon=False, junction=False, offset=(.1, .1)):
     """A sector with four slanted bevel leaves, then a wall across each bevel."""
     src = make_flat_strip_with_flaps_source(_quarter_annulus, 4, 1)
     points = {v.id: v.position for v in src.vertices.values()}
@@ -38,8 +38,8 @@ def _arc(ngon=False, junction=False):
         outer = [f"{side}{i}" for i in range(count + 1)]
         for key in outer:
             x, y, z = points[key]
-            points[key] = (x + .05, y + .0375, z)
-            points[key + "w"] = (x + .05, y + .0375, z - 1)
+            points[key] = (x + offset[0], y + offset[1], z)
+            points[key + "w"] = (x + offset[0], y + offset[1], z - 1)
         for a, b in zip(outer, outer[1:]):
             faces["wall_" + a] = (b, a, a + "w", b + "w")
             seams.append((a, b))
@@ -91,6 +91,26 @@ def test_guides_walk_the_owner_loop_without_changing_the_shared_skeleton(arc):
 
 def test_ngon_with_several_sites_on_one_rail_requires_its_tessellation():
     assert joined_strip_guides(*_arc(ngon=True)) == ({}, ("STRIP_GUIDE_FACE_COLLAPSE_RISK island:0",))
+
+
+def test_segment_run_anchors_take_priority_over_post_fill_guides():
+    plan, binding, result = _arc(offset=(.05, .0375))
+    assert any(p.pinned and p.island_id == "island:0" and p.source == "RUN_END" for p in result.vertices)
+    assert joined_strip_guides(plan, binding, result) == ({}, ("STRIP_GUIDE_FIXED island:0",))
+
+
+@pytest.mark.parametrize("cuts", [("e_b1_c4_1",), ("e_b1_c4_1", "e_c0_1_d1")])
+def test_compound_end_scales_once_and_keeps_both_guide_steps(cuts):
+    src = make_flat_strip_with_flaps_source(_quarter_annulus, 4, 2)
+    ctx = run_pass_2_features(_context(src, *cuts), ON)
+    feature, = ctx.feature_snapshot.constraints
+    assert len(feature.patch_chain_ids) == 4 + len(cuts)
+    result = run_skeleton_solve(ctx)
+    chart, = [s for s in result.constraints if s.frame == "STRIP"]
+    for group in feature.side_patch_chain_ids[1::2]:
+        steps = [s for s in chart.runs if s.patch_chain_id in group]
+        assert abs(sum(s.delta_b for s in steps)) == pytest.approx(feature.target_lengths[1])
+    assert tuple(map(len, _guide_sides(ctx, result, feature))) == (4, 2, 4, 2)
 
 
 def test_guides_can_carry_one_bound_junction_leaf_without_marking_it(arc):

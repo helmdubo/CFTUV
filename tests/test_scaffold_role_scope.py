@@ -1,0 +1,177 @@
+"""Only a speculative, disconnected role network may lose its virtual seams."""
+
+from dataclasses import replace
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+
+from cftuv import bevel_faces as bf, bevel_native, scaffold_bevel
+
+
+@pytest.fixture
+def host(monkeypatch):
+    import bpy
+
+    monkeypatch.setattr(bpy, "props", NS(BoolProperty=Mock()), raising=False)
+    monkeypatch.setattr(bpy, "types", NS(Operator=object), raising=False)
+    from cftuv import scaffold_uv_operator as uv
+
+    polygons, loops = [], []
+    for edges in ((0, 1, 2, 3), (3, 4, 5), (6, 7, 8, 9), (9, 10, 11), (12, 13, 14)):
+        polygons.append(NS(loop_indices=range(len(loops), len(loops) + len(edges))))
+        loops.extend(NS(edge_index=e) for e in edges)
+    mesh = NS(polygons=polygons, loops=loops)
+    scene = NS(hotspotuv_decal_mesh=NS(uv_respect_bevels=False))
+    ctx = NS(active_object=NS(data=mesh), scene=scene)
+    topo = bf.BevelTopology(
+        chains=(frozenset({0}), frozenset({2})), junctions=(frozenset({1}), frozenset({3})),
+        contacts=((0, 0, (3,)), (1, 1, (9,))), interrupted=(),
+        rails=(("OPEN", (0,), (2,), (1,), (3,)), ("OPEN", (6,), (8,), (7,), (9,))),
+    )
+    split = bf.BevelSplitV1(frozenset({0, 2}), frozenset({1, 3}), frozenset(), bf.BEVEL_SPLIT_GEOMETRIC,
+                            topology=topo)
+    roles = bevel_native.WholeMeshRoles(split, frozenset(range(12)) - {3, 9}, frozenset({3, 9}), frozenset(),
+                                       bf.BEVEL_SELECT_GEOMETRIC, {})
+    read = Mock(return_value=roles)
+    monkeypatch.setattr(bevel_native, "whole_mesh_roles", read)
+    return uv, ctx, roles, read
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("reason", ["BEVEL_BIND_PATCH_SPLIT", "BEVEL_JOIN_INCOMPATIBLE_SIDE"])
+def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, reason):
+    uv, ctx, roles, read = host
+    read.return_value = replace(roles, overrides={2: 1} if confirmed else {})
+
+    snapshots = []
+
+    def bind(snapshot, *, strips, **kwargs):
+        if reason.startswith("BEVEL_BIND") and frozenset({"f0"}) in strips:
+            raise ValueError(reason)
+        return NS(strips=strips)
+
+    def join(pipeline, binding):
+        if reason.startswith("BEVEL_JOIN") and frozenset({"f0"}) in binding.strips:
+            raise ValueError(reason)
+        return pipeline
+
+    def inspect(part, inferred, warnings):
+        assert part is not None
+        snapshots.append(object())
+        review = scaffold_bevel.RoleReview(ctx.active_object.data, part)
+        api = NS(bevel_index=lambda snapshot: snapshot, bind_bevels=bind, join=join)
+        bound = review.bind(api, snapshots[-1])
+        review.join(api, snapshots[-1], bound)
+        return part, inferred, warnings
+
+    trace = scaffold_bevel.UVTrace({})
+    kept, inferred, warnings = uv.with_bevel_roles(ctx, True, inspect, trace=trace)
+    assert inferred is not confirmed and any(reason in m for m in warnings)
+    assert [a["reason"] for a in trace.attempts] == [reason]
+    assert kept.split.strip == {2} and kept.split.node == {3}
+    assert kept.cuts == {9} and kept.boundary == {6, 7, 8, 10, 11}
+    assert kept.split.topology.contacts == ((0, 0, (9,)),)
+    assert kept.split.topology.rails == roles.split.topology.rails[1:]
+    read.assert_called_once_with(ctx.active_object)
+    assert len(snapshots) == 2
+
+
+def test_authored_failure_and_manual_requests_are_never_silently_dropped(host):
+    uv, ctx, roles, read = host
+    read.return_value = replace(roles, overrides={0: 1})
+    with pytest.raises(ValueError, match="BEVEL_JOIN_OWNER"):
+        uv.with_bevel_roles(ctx, True, Mock(side_effect=ValueError("BEVEL_JOIN_OWNER")))
+    read.return_value = roles
+    ctx.scene.hotspotuv_decal_mesh.uv_respect_bevels = True
+    inspect = Mock(side_effect=ValueError("BEVEL_BIND_PATCH_PARTIAL"))
+    with pytest.raises(ValueError, match="BEVEL_BIND_PATCH_PARTIAL"):
+        uv.with_bevel_roles(ctx, False, inspect)
+    inspect.assert_called_once_with(roles, False, [])
+
+
+def test_manual_disabled_respect_bevels_skips_the_second_source_of_marks(host):
+    uv, ctx, _, read = host
+    source = NS(faces={"f0": object()}, selected_face_ids=("f0",))
+    base = NS(diagnostics=NS(has_blocking=False))
+    passes = NS(run_pass_0=lambda src: base, run_pass_1_relations=lambda p: p)
+    api = NS(read=Mock(return_value=source), passes=passes)
+    result = uv.with_bevel_roles(ctx, False, lambda r, _, w: uv._relations(ctx, api, r, False, w))
+    assert result == (base, "", None)
+    api.read.assert_called_once_with(ctx, include_face_strength=False)
+    read.assert_not_called()
+
+
+def test_disconnected_ambiguity_and_branch_keep_the_independent_rail(host):
+    uv, ctx, roles, read = host
+    t = roles.split.topology
+    t = replace(t, rails=(("BRANCHED", (), (), (), ()), t.rails[1]))
+    read.return_value = replace(roles, split=replace(roles.split, topology=t), ambiguous=frozenset({4}))
+    part, warnings = uv.with_bevel_roles(ctx, True, lambda r, _, w: (r, w))
+    assert part.split.strip == {2} and part.split.node == {3} and part.ambiguous == {4}
+    assert "BEVEL_CHAIN_RAILS_UNRESOLVED" in warnings
+    read.return_value = replace(read.return_value, overrides={0: 1})
+    with pytest.raises(ValueError, match="BEVEL_CHAIN_RAILS_UNRESOLVED"):
+        uv.with_bevel_roles(ctx, True, lambda r, *_: scaffold_bevel.prepare(None, None, r))
+
+
+@pytest.mark.parametrize("slot", ["rail", "end"])
+def test_a_shared_rail_cannot_let_an_inferred_neighbour_replace_the_artist(host, slot):
+    uv, ctx, roles, read = host
+    mesh = ctx.active_object.data
+    mesh.loops[mesh.polygons[2].loop_indices[0]].edge_index = 0
+    t = roles.split.topology
+    a = t.rails[0] if slot == "rail" else ("OPEN", (1,), (2,), (0,), (3,))
+    t = replace(t, rails=(a, ("OPEN", (0,), (8,), (7,), (9,))))
+    read.return_value = replace(roles, split=replace(roles.split, topology=t), overrides={2: 1},
+                                boundary=roles.boundary - {6})
+    part, inferred, warnings = uv.with_bevel_roles(ctx, True, lambda *args: args)
+    assert not inferred and "BEVEL_BIND_RAIL_NEIGHBOR" in warnings
+    assert part.split.strip == {2} and part.split.node == {3}
+    assert part.cuts == {9} and part.boundary == {0, 7, 8, 10, 11}
+
+
+def test_two_inferred_claims_of_one_rail_only_remove_each_other(host):
+    uv, ctx, roles, read = host
+    mesh = ctx.active_object.data
+    mesh.loops[mesh.polygons[2].loop_indices[0]].edge_index = 0
+    t = roles.split.topology
+    t = replace(t, chains=(*t.chains, frozenset({4})),
+                rails=(t.rails[0], ("OPEN", (0,), (8,), (7,), (9,)), ("OPEN", (12,), (13,), (14,), ())))
+    split = replace(roles.split, strip=roles.split.strip | {4}, topology=t)
+    read.return_value = replace(roles, split=split, overrides={4: 1}, boundary=roles.boundary | {12, 13})
+    part, inferred, warnings = uv.with_bevel_roles(ctx, True, lambda *args: args)
+    assert not inferred and "BEVEL_BIND_RAIL_NEIGHBOR (x2)" in warnings
+    assert part.split.strip == {4} and not part.split.node
+    assert not part.cuts and part.boundary == {12, 13}
+
+
+@pytest.mark.parametrize("origin", [bf.BEVEL_SELECT_FACE_STRENGTH, bf.BEVEL_SELECT_GEOMETRIC])
+def test_face_strength_cannot_hide_a_missing_or_conflicting_author_override(host, origin):
+    uv, ctx, roles, read = host
+    read.return_value = replace(roles, source=origin, overrides={4: 2})
+    with pytest.raises(ValueError, match="BEVEL_BIND_AUTHORED_SCOPE face=4"):
+        uv.with_bevel_roles(ctx, True, lambda *args: args)
+    read.return_value = replace(roles, source=origin, overrides={0: 2})
+    with pytest.raises(ValueError, match="BEVEL_BIND_AUTHORED_ROLE face=0"):
+        uv.with_bevel_roles(ctx, True, lambda *args: args)
+
+
+def test_component_review_indexes_polygon_edges_only_once(host):
+    _, ctx, roles, _ = host
+    mesh = ctx.active_object.data
+    seen = []
+
+    class Polygons(list):
+        def __getitem__(self, index):
+            seen.append(index)
+            return super().__getitem__(index)
+
+    mesh.polygons = Polygons(mesh.polygons)
+    lookup = scaffold_bevel._scope_index(mesh, roles)
+    parts = [scaffold_bevel._subset(mesh, roles, strips, nodes, lookup)
+             for strips, nodes in scaffold_bevel._components(roles.split.topology)]
+    assert sorted(seen) == [0, 1, 2, 3]
+    assert [p.cuts for p in parts] == [{3}, {9}]
+    assert scaffold_bevel._subset(mesh, roles, {0}, {1}, lookup) is None
+    assert len(seen) == 4

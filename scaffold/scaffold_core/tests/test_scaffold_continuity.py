@@ -13,7 +13,7 @@ import json
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole,
-    RelationSnapshot,
+    RelationObservations, RelationSnapshot,
     ScaffoldEdge,
     ScaffoldNodeIncidentEdgeRelation,
     ScaffoldNodeIncidentEdgeRelationKind,
@@ -298,7 +298,7 @@ def test_inspection_serializes_continuity_components() -> None:
     report = relation_summary_to_dict(
         RelationSnapshot(
             scaffold_edges=edges,
-            scaffold_continuity_components=components,
+            observations=RelationObservations(scaffold_continuity_components=components),
         ),
         detail="full",
     )

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_2_geometry.facts import PatchGeometryFacts
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     BevelInstance,
@@ -60,7 +61,7 @@ def _fake(normals: dict[str, tuple[float, float, float]], seams=(), bevels=()):
 
     topology = SimpleNamespace(patches={patch_id: None for patch_id in normals})
     geometry = SimpleNamespace(patch_facts={
-        patch_id: SimpleNamespace(normal=normal, area=1.0, area_vector_length=1.0)
+        patch_id: PatchGeometryFacts(patch_id, 1.0, normal, (0., 0., 0.), 1.0)
         for patch_id, normal in normals.items()
     })
     relations = SimpleNamespace(patch_adjacencies={
@@ -299,8 +300,9 @@ def test_no_join_for_a_suppressed_bevel_record() -> None:
     )
 
     record = next(r for r in snapshot.patch_classes if r.patch_id == "s")
-    assert record.rule is PatchClassRule.BY_NORMAL and not record.is_bevel
-    assert not any(d.kind is SeamDirectiveKind.JOIN for d in snapshot.directives)
+    assert record.rule is PatchClassRule.UNRESOLVED and not record.is_bevel
+    assert record.supporting_patch_ids == ("top", "wall")
+    assert not snapshot.directives
 
 
 def test_a_strip_without_rails_goes_with_a_horizontal_adjacent_patch() -> None:

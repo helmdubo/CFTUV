@@ -9,13 +9,55 @@ Rules:
 
 from __future__ import annotations
 
-from math import acos, asin, sqrt
+from math import acos, asin, frexp, hypot, ldexp, pi, sqrt
 
 from scaffold_core.layer_2_geometry.facts import Vector3
 
 
 EPSILON = 1.0e-9
 COLLINEAR_SINE = 1.0e-6
+
+
+def float32_half_widths(point: Vector3) -> Vector3:
+    """Half a binary32 spacing per stored coordinate, in mesh units.
+
+    A coordinate which is not representable in binary32 does not justify
+    attributing a difference to binary32 storage.
+    """
+    def radius(value):
+        mantissa, exponent = frexp(value)
+        if not value or exponent > 128 or not (mantissa * (1 << 24)).is_integer():
+            return 0.0
+        return ldexp(1.0, max(-150, exponent - 25))
+
+    return radius(point[0]), radius(point[1]), radius(point[2])
+
+
+def float32_radius(point: Vector3) -> float:
+    return hypot(*float32_half_widths(point))
+
+
+def polygon_vector_error(points, widths) -> Vector3:
+    """Component bounds on the polygon cross sum, in twice-area units.
+
+    Perturbing point i contributes d_i x (p_next - p_prev) and d_i x d_next.
+    A narrow face can have an uncertain azimuth yet a well measured tilt.
+    """
+    ex = ey = ez = 0.0
+    for i, (dx, dy, dz) in enumerate(widths):
+        j = (i + 1) % len(widths)
+        x, y, z = subtract(points[j], points[i - 1])
+        a, b, c = widths[j]
+        x, y, z = abs(x) + a, abs(y) + b, abs(z) + c
+        ex += dy * z + dz * y
+        ey += dz * x + dx * z
+        ez += dx * y + dy * x
+    return ex, ey, ez
+
+
+def direction_roundoff(size: float, radius: float) -> float:
+    """Largest angular displacement in a ball about a measured vector."""
+    return asin(radius / size) if size > radius else pi
 
 
 def add(left: Vector3, right: Vector3) -> Vector3:

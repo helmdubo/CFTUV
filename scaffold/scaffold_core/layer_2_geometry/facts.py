@@ -37,6 +37,10 @@ class PatchGeometryFacts:
     # Length of the sum of the patch's triangle area vectors (the unnormalised
     # normal): the area for a planar patch, about 0 when they cancel.
     area_vector_length: float
+    normal_error_radians: float = 0.0
+    area_vector_error: Vector3 = (0.0, 0.0, 0.0)
+    # Unit normal and angular uncertainty of each face in source-face order.
+    face_normals: tuple[tuple[Vector3, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,7 @@ class PatchChainGeometryFacts:
     # this side of the edge, and its unit normal; None when not determinable.
     segment_side_face_ids: tuple[SourceFaceId | None, ...] = ()
     segment_side_normals: tuple[Vector3 | None, ...] = ()
+    segment_side_normal_errors: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,7 @@ class LocalFaceFanGeometryFacts:
     area: float
     normal: Vector3
     interior_angle_sum: float
+    angle_error_radians: float = 0.0
 
 
 @dataclass(frozen=True)

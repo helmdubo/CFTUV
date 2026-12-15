@@ -45,7 +45,9 @@ def test_release_only_the_automatic_interior_station_then_apply_layout():
     def place(data):
         return {"f0": tuple((u, v + 3.) for u, v in data["f0"])}, {"used": True}
 
-    after, info, diagnostics = fill.refine_quilts(result, faces, xyz, tris, seed, place)
+    released = {}
+    after, info, diagnostics = fill.refine_quilts(result, faces, xyz, tris, seed, place, released_runs=released)
+    assert released == {"i": ("r",)}
     assert diagnostics == {"i": "SLIDING_RELEASED 1"}
     assert info["used"] and after["f0"][0][1] == after["f0"][2][1]
     assert 2.5 < after["f0"][1][1] < after["f0"][0][1]
@@ -102,6 +104,133 @@ def test_actual_cut_is_preserved_after_layout():
     assert fill.refine_quilts(result, faces, xyz, tris, seed, layout) == (seed, {}, {"i": "CUT_CHANGED"})
 
 
+@pytest.mark.parametrize("outcome", ["STORED_QUALITY", "CUT_CHANGED", "LAYOUT_REFUSED bad"])
+def test_local_refusal_keeps_independent_chart(outcome):
+    result, faces, xyz, tris, seed = _case()
+    result.assembly.island_by_patch_id.update(q="j", other="k")
+    result.patch_by_source_face.update(f1="q", f2="other")
+    faces.update(f1=(4, 5, 6, 7), f2=(2, 1, 3))
+    seed.update(f1=seed["f0"], f2=((5., 0.), (4., 0.), (4., 1.)))
+    tris["f1"] = tris["f0"]
+    result.vertex_by_face_corner.update({("f1", f"v{i+4}"): str(i) for i in range(4)})
+    a, b, c = (Record(patch_id="q", vertex_id=str(i)) for i in range(3))
+    run = Record(run_id="s", kind="SHARED_B", start=a, end=c, stations=(b,))
+    result.constraints += (Record(island_id="j", frame="UNFOLDED", runs=(run,),
+                                  rows_a=(), rows_b=(), ladder_ties=()),)
+
+    def layout(data):
+        if data["f0"] != seed["f0"]:
+            if outcome.startswith("LAYOUT"):
+                raise ValueError("bad")
+            if outcome == "CUT_CHANGED":
+                return dict(data, f2=(data["f0"][2], data["f0"][1], (4., 1.))), {}
+            return dict(data, f0=seed["f0"]), {}
+        return data, {"kept": data["f1"] != seed["f1"]}
+
+    out, info, reasons = fill.refine_quilts(result, faces, xyz * 2, tris, seed, layout)
+    assert info == {"kept": True}
+    assert out["f0"] == seed["f0"] and out["f2"] == seed["f2"]
+    assert fill._score(xyz, tris["f1"], out["f1"]).valid
+    assert reasons == {"i": outcome, "j": "SLIDING_RELEASED 1"}
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_recover_valid_stations_next_to_a_degenerate_source_triangle(rotate):
+    result, faces, xyz, tris, seed = _case()
+    result.vertices = (Record(island_id="i", pinned=True),)
+    xyz += ((0., 0.5, 0.),)
+    faces["f1"], tris["f1"] = (0, 3, 4), ((0, 1, 2),)
+    result.patch_by_source_face["f1"] = "p"
+    seed["f1"] = ((0., 0.), (0., 1.), (0., .5))
+    def layout(data):
+        return {f: tuple((x - y, x + y) for x, y in row) for f, row in data.items()}, {}
+
+    released = {}
+    out, _, reasons = fill.refine_quilts(result, faces, xyz, tris, seed, layout if rotate else None,
+                                         released_runs=released)
+    assert released == {"i": ("r",)}
+    assert reasons == {"i": "LOCAL_ORIENTATION SOURCE_DEGENERATE"}
+    assert out["f1"] == (layout(seed)[0] if rotate else seed)["f1"]
+    assert fill._score(xyz, tris["f0"], out["f0"]).valid
+
+
+def test_local_orientation_remeasures_stored_heights_in_the_same_datum():
+    from scaffold_core.tests.test_height_layout import _mesh, _matrix
+    from scaffold_core.pipeline.height_layout import make_height_layout
+
+    result, faces, _, tri, seed = _case()
+    xyz = ((0., 0., 0.), (1., -.2, 0.), (2., 0., 0.), (0., 0., 1.))
+    result.constraints[0].runs = ()
+    result.vertices = tuple(Record(pinned=True, island_id="i", patch_id="p", source_vertex_id=k) for k in (1, 3))
+    layout = make_height_layout(_mesh(xyz, faces), result, mode="WORLD", matrix_world=_matrix(), wall_islands=("i",))
+    out, report, _ = fill.refine_quilts(result, faces, xyz, tri, seed, layout)
+    assert out["f0"][1][1] == pytest.approx(-.2)
+    assert report["max_error"] == report["charts"]["i"]["max_error"] == pytest.approx(.2)
+    assert report["charts"]["i"]["wall_scales"]["p"] == pytest.approx(1.2)
+    assert any("HEIGHT_RESIDUAL i" in entry for entry in report["diagnostics"])
+
+
+def test_positive_triangles_cannot_overrule_a_reversed_belt_anchor():
+    from scaffold_core.tests.test_height_layout import _mesh, _matrix
+    from scaffold_core.pipeline.height_layout import make_height_layout
+
+    result, faces, _, tri, seed = _case()
+    xyz = ((0., 0., 0.), (1., -.2, 0.), (2., 0., 0.), (0., 0., 1.), (0., 0., -.1))
+    faces["f1"], tri["f1"] = (1, 0, 4), ((0, 1, 2),)
+    seed["f1"] = ((1., 0.), (0., 0.), (0., -.1))
+    result.constraints[0].runs = ()
+    result.vertices = tuple(Record(pinned=True, island_id="i", patch_id="p", source_vertex_id=k) for k in range(5))
+    result.patch_by_source_face["f1"] = "p"
+    anchors = (("p", 3, 0), ("p", 3, 2), ("p", 1, 4), ("p", 0, 4))
+    layout = make_height_layout(_mesh(xyz, faces), result, mode="WORLD", matrix_world=_matrix(), belt_anchors=anchors)
+    assert layout(seed)[1]["aligned"] == 1
+    with pytest.raises(ValueError, match="BELT_HEIGHT_CONFLICT"):
+        fill.refine_quilts(result, faces, xyz, tri, seed, layout)
+
+
+def test_development_must_retain_both_longitudinal_supports_of_a_slope():
+    from dataclasses import replace
+    from scaffold_core.tests.test_height_layout import _mesh, _matrix
+    from scaffold_core.pipeline.height_layout import make_height_layout
+
+    result, faces, _, tri, seed = _case()
+    xyz = ((0., 0., 0.), (1., -.2, 0.), (2., 0., 0.), (0., 0., 1.), (2., -.4, 1.))
+    faces["f1"], tri["f1"] = (3, 2, 4), ((0, 1, 2),)
+    seed["f1"] = ((0., 1.), (2., 0.), (2., 1.))
+    result.constraints[0].runs = ()
+    result.vertices = (Record(pinned=True, island_id="i", patch_id="p", source_vertex_id=1),)
+    result.patch_by_source_face["f1"] = "p"
+    src = _mesh(xyz, faces)
+    edges = {"f0": ("ab", "bc", "cd", "da"), "f1": ("cd", "ce", "ed")}
+    src = replace(src, faces={k: replace(v, edge_ids=edges[k]) for k, v in src.faces.items()})
+    layout = make_height_layout(src, result, mode="WORLD", matrix_world=_matrix(), band_axes={"i": ("ab", "ed")})
+    assert layout(seed)[1]["charts"]["i"]["reason"] == "SLOPE_BAND_ALIGNED"
+    with pytest.raises(ValueError, match="SLOPE_BAND_DIVERGENT_AXES"):
+        fill.refine_quilts(result, faces, xyz, tri, seed, layout)
+
+
+def test_tip_development_does_not_transfer_collapse_to_an_adjacent_triangle():
+    xyz = ((0., 0., 0.), (1., -.2, 0.), (2., 0., 0.), (0., 0., 1.), (.5, 0., -.1))
+    triangles = ((0, 1, 2), (2, 3, 0), (1, 0, 4))
+    start = tuple(map(fill._stored, ((0., 0.), (1., 0.), (2., 0.), (0., 1.), (.5, -.10000001))))
+    before = fill._score(xyz, triangles, start)
+    assert before.collapsed == 1
+    fixed = fill._best_orientation(xyz, triangles, start, before)
+    final = fill._score(xyz, triangles, fixed)
+    assert final.valid and final.stretch_max < 4
+
+
+def test_float32_correction_is_bounded_and_cannot_invent_a_chart():
+    tri = [(0, 1, 2), (2, 3, 0)]
+    xyz = [(0., 0., 0.), (1., -1.e-8, 0.), (2., 0., 0.), (0., 1., 0.)]
+    start = [(a, 8. + max(0., b)) for a, b, _ in xyz]
+    for keep in (True, False):
+        out = fill._restore_orientation(xyz, tri, start, keep_middle=keep)
+        assert fill._score(xyz, tri, out).valid
+        assert (out[1] == start[1]) is keep
+    assert fill._restore_orientation(xyz, tri, [(0., 0.)] * 4) is None
+
+
 def test_grid_rows_follow_only_the_proven_strip_side_and_survive_a_quarter_turn():
     # The second patch uses the same physical side across a cut.
     a, b, c, d, e, f = [Record(patch_id="p", vertex_id=str(i)) for i in range(6)]
@@ -130,8 +259,8 @@ def test_grid_rows_follow_only_the_proven_strip_side_and_survive_a_quarter_turn(
     assert after["f2"] == original["f2"]
     assert len(marks) == 8
     for fi, offset, axis in marks:
-        assert fi in (0, 1)
-        poly = after[f"f{fi}"]
+        assert fi in ("f0", "f1")
+        poly = after[fi]
         coord = "UV".index(axis)
         assert poly[offset][coord] == poly[(offset + 1) % 4][coord]
 

@@ -108,8 +108,12 @@ def test_closed_moulding_registers_all_panels_without_changing_the_fill(reverse,
                 assert dist(row[i], row[j]) == pytest.approx(dist(initial[f][i], initial[f][j]) / 2, abs=1.e-6)
     assert all(max(levels[z]) < min(levels[z+1]) for z in range(3))
     assert all(len(values) == 1 for values in levels.values()) == straighten
+    outcomes = {o.island_id: o.status for o in result.profile_outcomes}
+    assert sum(s.profile_rows is not None for s in result.constraints) == (4 if straighten else 2)
     for snapshot in result.constraints:
-        _, rows = snapshot.profile_rows
+        assert bool(snapshot.profile_rows) == (outcomes[snapshot.island_id] == "APPLIED")
+        assert bool(snapshot.reference_rows) == (outcomes[snapshot.island_id] == "SKIPPED")
+        _, rows = snapshot.profile_rows or snapshot.reference_rows
         corners = {r[i] for r in (rows[0], rows[-1]) for i in (0, -1)}
         points = {v: xy for f, row in out.items()
                   if result.assembly.island_by_patch_id[result.patch_by_source_face[f]] == snapshot.island_id
@@ -139,9 +143,11 @@ def test_free_panel_keeps_the_register_unless_a_guide_interrupts_the_family():
         return sum(c.get("profile_aligned", False) for c in info["charts"].values())
 
     assert not result.vertices and aligned(result) == 4
+    assert all(s.reference_rows and not s.profile_rows for s in result.constraints)
     first, *rest = base.constraints
     interrupted, _ = apply_profile_rails(plan, replace(base, constraints=(replace(first, frame="LADDER"), *rest)), profiles)
     assert aligned(interrupted) == 0
+    assert not interrupted.constraints[0].reference_rows and not interrupted.constraints[0].profile_rows
 
 
 def _belt(lean=.4):

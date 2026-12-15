@@ -10,7 +10,7 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from typing import Any
 
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
@@ -26,46 +26,17 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
-from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
-from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.chain_plane import oriented_segments
 from scaffold_core.pipeline.chain_relations import chain_relations
+from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.compound_structures import compound_structures
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.loop_sides import LoopSides, loop_sides
 from scaffold_core.pipeline.patch_traits import patch_traits
-from scaffold_core.pipeline.surface_paths import (
-    SpineSection, SurfaceLink, SurfaceSpine, complete_belt_spines, opposite_spines, spine_sections, surface_paths,
-)
 
 
 InspectionDict = dict[str, object]
 DIRECTION_STABLE_EPSILON = 1.0e-9
-
-
-@dataclass(frozen=True)
-class ChainStructure:
-    loops: tuple[LoopSides, ...]
-    links: tuple[SurfaceLink, ...]
-    spines: tuple[SurfaceSpine, ...]
-    opposite_spines: tuple[tuple[SurfaceSpine, SurfaceSpine], ...]
-    belts: tuple[BevelBeltPair, ...]
-    openings: tuple[BeltOpening, ...]
-    spine_sections: tuple[SpineSection, ...]
-
-
-def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | None = None) -> ChainStructure:
-    """Observe the original patch occurrences before filters or a choice of cuts."""
-    if context.relation_snapshot is None:
-        raise ValueError("CHAIN_STRUCTURE_REQUIRES_RELATIONS")
-    loops = loop_sides(context)
-    links, spines = surface_paths(context, loops)
-    pairs = inspect_bevel_belts(context, binding) if binding is not None else ()
-    spines = complete_belt_spines(context, loops, links, spines, pairs)
-    opposite = opposite_spines(spines, loops)
-    return ChainStructure(loops, links, spines, opposite, pairs, belt_openings(context, pairs),
-                          spine_sections(opposite, loops))
 
 
 def inspect_semantics(context, graph, binding=None):
@@ -112,10 +83,12 @@ def _structure_report(context, graph, binding=None):
                             relations=asdict(relations[u.id]))
                  for u in top.patch_chains.values()},
         "loops": {s.loop.id: dict(uses=s.loop.patch_chain_ids, angles_radians=s.angles, lengths=s.lengths,
+                                  angle_errors_radians=s.angle_errors, length_errors=s.length_errors,
                                   status=s.status, reason=s.reason, side_status=s.side_status,
                                   opposites=[(a.id, b.id) for a, b in s.opposites], rectangular=s.rectangular)
                   for s in graph.loops},
         "links": [dict(before=l.before.id, after=l.after.id, hinge=l.hinge, angle_radians=l.angle,
+                       angle_error_radians=l.angle_error_radians,
                        status=l.status, plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
                   for l in graph.links],
         "spines": spines,
@@ -148,6 +121,8 @@ def inspect_pipeline_context(
             report["source_face_strength_counts"] = face_strength_counts
     if context.feature_snapshot is not None:
         report["features"] = feature_summary_to_dict(context.feature_snapshot)
+    if context.filter_snapshot is not None and detail == "full":
+        report["patch_classes"] = [asdict(c) for c in context.filter_snapshot.patch_classes]
     if (
         detail == "full"
         and context.topology_snapshot is not None
@@ -386,6 +361,9 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
                 "second_patch_id": str(adjacency.second_patch_id),
                 "chain_id": str(adjacency.chain_id),
                 "dihedral_kind": str(adjacency.dihedral_kind.value),
+                "dihedral_status": adjacency.dihedral_status,
+                "signed_angle_radians": adjacency.signed_angle_radians,
+                "segment_dihedrals": [asdict(s) for s in adjacency.segment_dihedrals],
             }
             for adjacency in sorted(relations.patch_adjacencies.values(), key=lambda item: item.id)
         ],

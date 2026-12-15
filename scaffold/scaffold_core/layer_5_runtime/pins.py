@@ -31,9 +31,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from scaffold_core.layer_5_runtime.constraints import IslandConstraints, Station, island_constraints
+from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_ladders import tie_free_rails
+from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, self_seam_edges
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, STRIP_LAYOUT, IslandSkeleton, _run_path, build_island_skeletons
 from scaffold_core.layer_5_runtime.structural_rows import align_rows
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME, certified_pins, develop_strip
@@ -50,6 +51,20 @@ class PinnedVertex:
     uv: tuple[float, float]
     pinned: bool
     vertex_id: str  # own topology occurrence (DD-37): seam sides differ
+    source: str = "RUN_END"
+
+
+@dataclass(frozen=True)
+class PinChange:
+    before: PinnedVertex | None
+    after: PinnedVertex | None
+    reason: str
+
+    @property
+    def action(self) -> str:
+        if self.before is None:
+            return "ADDED"
+        return "RELEASED" if self.after is None else "REPLACED"
 
 
 @dataclass(frozen=True)
@@ -65,7 +80,7 @@ class SolveResult:
     node_frame_mismatches: tuple[str, ...] = ()
     vertex_by_face_corner: Mapping[tuple[str, str], str] = field(default_factory=dict)
     rail_frame_conflicts: tuple[str, ...] = ()
-    # The UV cut set as data (plan Slice AH): the stitched (tree) seams lie
+    # The UV cut set as data (plan Slice AH): tree seams and proven closures lie
     # inside one quilt and are not cuts; every other Chain shared by two
     # patch uses is a cut, and so are the source edges listed here.
     stitched_chain_ids: frozenset[str] = frozenset()
@@ -74,6 +89,25 @@ class SolveResult:
     row_diagnostics: tuple[str, ...] = ()
     # Provenance can differ for an already satisfied row with identical UVs.
     constraints: tuple[IslandConstraints, ...] = field(default=(), compare=False)
+    # Own the issue where it is measured. Consumers never parse identifiers out of messages.
+    skeleton_issues: tuple[tuple[str, str], ...] = ()
+    # Axis residuals and required length checks describe this first layout.
+    # Only vertices is the active set passed to the fill after transfers.
+    skeleton_vertices: tuple[PinnedVertex, ...] = ()
+    pin_changes: tuple[PinChange, ...] = ()
+    profile_outcomes: tuple[ProfileOutcome, ...] = ()
+    self_seam_edges: tuple[SelfSeamEdge, ...] = ()
+
+    def has_invalid_skeleton(self, island_ids) -> bool:
+        """Axis and required length failures in scope. Unattributed failures stay blocking."""
+        issues = set(self.axis_parallel_violations) | set(self.seam_length_mismatches)
+        if not issues:
+            return False
+        for island_id, issue in self.skeleton_issues:
+            if island_id in island_ids:
+                return True
+            issues.discard(issue)
+        return bool(issues)
 
 
 def retain_quilt_spines(result: SolveResult, island_ids: frozenset[str]) -> SolveResult:
@@ -83,7 +117,7 @@ def retain_quilt_spines(result: SolveResult, island_ids: frozenset[str]) -> Solv
     Interior stations have no run identity in the transfer and go to the fill.
     The solve, its diagnostics and the cut set remain available unchanged.
     """
-    if not island_ids or result.axis_parallel_violations or result.seam_length_mismatches:
+    if not island_ids or result.has_invalid_skeleton(island_ids):
         raise ValueError("BEVEL_JOIN_NO_SPINE")
     skeletons = {s.island_id: s for s in result.skeletons}
     pins = defaultdict(list)
@@ -127,7 +161,10 @@ def retain_quilt_spines(result: SolveResult, island_ids: frozenset[str]) -> Solv
         keep.update(retained)
         notes.append(f"BEVEL_JOIN_RETAINED_SPINE {island} {key[0]} {key[1]} {len(retained)}/{len(pins[island])}")
     vertices = tuple(p for p in result.vertices if p.island_id not in island_ids or p in keep)
-    return replace(result, vertices=vertices, diagnostics=result.diagnostics + tuple(notes))
+    changes = tuple(PinChange(p, None, "BEVEL_JOIN_RETAINED_SPINE")
+                    for p in result.vertices if p.island_id in island_ids and p not in keep)
+    return replace(result, vertices=vertices, diagnostics=result.diagnostics + tuple(notes),
+                   pin_changes=result.pin_changes + changes)
 
 
 def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developable_cut: str | None = None) -> SolveResult:
@@ -156,6 +193,9 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
     relations = context.relation_snapshot
     evidence_by_id = {e.id: e for e in relations.patch_chain_directional_evidence}
     constraints: list[IslandConstraints] = []
+    skeleton_issues = []
+    pin_changes = []
+    skeleton_vertices = []
     vertices: list[PinnedVertex] = []
     violations: list[str] = []
     diagnostics: list[str] = []
@@ -189,29 +229,35 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         applied_ladder_keys = []
         island_vertices, island_violations, width = _island_vertices(
             skeleton, evidence_by_id, offset_u, context.geometry_facts, vertex_by_face_corner, diagnostics, stations,
-            applied_ladder_keys=applied_ladder_keys,
+            applied_ladder_keys=applied_ladder_keys, pin_changes=pin_changes, skeleton_vertices=skeleton_vertices,
         )
         if applied_ladder_keys:
             snapshot = replace(snapshot, applied_ladder_keys=tuple(sorted(applied_ladder_keys)))
         constraints.append(snapshot)
         vertices.extend(island_vertices)
         violations.extend(island_violations)
+        skeleton_issues.extend((skeleton.island_id, issue) for issue in island_violations)
         offset_u += width + ISLAND_MARGIN
-    seam_mismatches = _seam_length_mismatches(context, assembly, evidence_by_id)
+    seam_mismatches = _seam_length_mismatches(context, assembly, evidence_by_id, skeleton_issues)
     patch_by_source_face = {
         str(face_id): str(patch_id)
         for patch_id, patch in context.topology_snapshot.patches.items()
         for face_id in patch.source_face_ids
     }
+    active = tuple(vertices)
     return SolveResult(
         assembly=assembly,
         patch_by_source_face=patch_by_source_face,
         skeletons=tuple(skeletons),
         constraints=tuple(constraints),
-        vertices=tuple(vertices),
+        vertices=active,
+        skeleton_vertices=tuple(skeleton_vertices) if pin_changes else active,
+        pin_changes=tuple(pin_changes),
+        self_seam_edges=self_seam_edges(context),
         residual_max=residual_max,
         axis_parallel_violations=tuple(violations),
         seam_length_mismatches=tuple(seam_mismatches),
+        skeleton_issues=tuple(skeleton_issues),
         diagnostics=tuple(diagnostics),
         row_diagnostics=tuple(row_diagnostics),
         node_frame_mismatches=tuple(
@@ -233,7 +279,7 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
 
 def _island_vertices(
     skeleton, evidence_by_id, offset_u, geometry, vertex_by_face_corner, diagnostics, stations=None,
-    *, applied_ladder_keys=None,
+    *, applied_ladder_keys=None, pin_changes=None, skeleton_vertices=None,
 ):
     a_coords = skeleton.axis_a.coordinate_by_node
     b_coords = skeleton.axis_b.coordinate_by_node
@@ -265,15 +311,22 @@ def _island_vertices(
         )
     # A ladder island pins every boundary vertex where its constraint places
     # it, so no station is derived from arc length there.
+    replaced = {}
     for (vertex_id, patch_id), (source_vertex, uv) in skeleton.ladder_pins.items():
-        vertices[(vertex_id, patch_id)] = PinnedVertex(
+        pin = PinnedVertex(
             source_vertex_id=source_vertex,
             island_id=skeleton.island_id,
             patch_id=patch_id,
             uv=(uv[0] - min_u + offset_u, uv[1]),
             pinned=True,
             vertex_id=vertex_id,
+            source="LADDER",
         )
+        key = vertex_id, patch_id
+        if key in vertices and pin_changes is not None:
+            replaced[key] = vertices[key]
+            pin_changes.append(PinChange(vertices[key], pin, "LADDER"))
+        vertices[key] = pin
     run_end_keys = frozenset(vertices)
     skipped = _station_pins(
         skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face_corner, vertices, min_u - offset_u, stations
@@ -282,14 +335,23 @@ def _island_vertices(
         diagnostics.append(
             f"{skeleton.island_id}: {skipped} station vertices without one occurrence on their side -> unpinned"
         )
+    # This is the replay base. A ladder anchor can be an original pin, but
+    # every replacement and every subsequent tie belongs to the change log.
+    if skeleton_vertices is not None:
+        skeleton_vertices.extend(replaced.get(k, p) for k, p in vertices.items())
     # A ladder strip kept together in its quilt: its free rail follows its profile lines.
     placed, cleared, untied = tie_free_rails(
         skeleton.ladder_ties, {key: vertex.uv for key, vertex in vertices.items()}, run_end_keys
     )
-    for key in cleared:
+    for key in sorted(set(cleared) - placed.keys()):
+        if key in vertices and pin_changes is not None:
+            pin_changes.append(PinChange(vertices[key], None, "LADDER_TIE"))
         vertices.pop(key, None)
     for key, (source_vertex, uv) in placed.items():
-        vertices[key] = PinnedVertex(source_vertex, skeleton.island_id, key[1], uv, True, key[0])
+        pin = PinnedVertex(source_vertex, skeleton.island_id, key[1], uv, True, key[0], "LADDER_TIE")
+        if pin_changes is not None:
+            pin_changes.append(PinChange(vertices.get(key), pin, "LADDER_TIE"))
+        vertices[key] = pin
     if applied_ladder_keys is not None:
         applied_ladder_keys.extend(placed)
     if untied:
@@ -342,6 +404,7 @@ def _station_pins(skeleton, evidence_by_id, uv_by_node, geometry, vertex_by_face
             uv=(start_uv[0] + du - shift_u, start_uv[1] + dv),
             pinned=True,
             vertex_id=key[0],
+            source="STATION",
         )
     return skipped
 
@@ -405,7 +468,7 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
     return stations
 
 
-def _seam_length_mismatches(context, assembly, evidence_by_id):
+def _seam_length_mismatches(context, assembly, evidence_by_id, skeleton_issues=None):
     relations = context.relation_snapshot
     topology = context.topology_snapshot
     mismatches: list[str] = []
@@ -428,4 +491,7 @@ def _seam_length_mismatches(context, assembly, evidence_by_id):
         ]
         if len(lengths) == 2 and abs(lengths[0] - lengths[1]) > AXIS_PARALLEL_TOLERANCE:
             mismatches.append(f"{chain_id}:{lengths[0]:.6f}!={lengths[1]:.6f}")
+            if skeleton_issues is not None:
+                use = topology.patch_chains[patch_chain_ids_by_chain[chain_id][0]]
+                skeleton_issues.append((assembly.island_by_patch_id[use.patch_id], mismatches[-1]))
     return mismatches

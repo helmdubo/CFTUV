@@ -318,12 +318,11 @@ def test_corner_kind_comes_from_the_rail_seams_dihedral_convex_and_concave() -> 
         assert {a.dihedral_kind.value for a in context.relation_snapshot.patch_adjacencies.values()} == {expected.value}
 
 
-def test_corner_kind_on_a_tube_rim_reads_the_patch_level_dihedral() -> None:
-    # A rim strip between the flat top and a curved wall: PatchAdjacency
-    # compares mean patch normals, so it can be MIXED or UNDEFINED there.
+def test_corner_kind_on_a_tube_rim_reads_local_dihedrals() -> None:
+    # The patch-wide wall normal cancels. Each local contact is convex.
     context, _truth = _case("d_cyl_s2")
     kinds = sorted(record.corner_kind.value for record in _accepted(context, FeatureKind.BEVEL_STRIP).values())
-    assert kinds == ["MIXED", "MIXED", "MIXED", "MIXED", "UNDEFINED"]
+    assert kinds == ["CONVEX"] * 5
 
 
 # --------------------------------------------------------------------------- synthetic rule edges

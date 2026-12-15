@@ -3,13 +3,16 @@ Layer: 3 - Relations
 
 Rules:
 - Build derived ChainDirectionalRun data from Layer 2 segment geometry.
-- The chord shortcut of a zigzag Chain is decided per PatchChain use from that
-  use's own PatchChainShapeRelation pieces (chain shape Stage B).
+- Refine each use within its own shape pieces, preserving their phase and walk.
+- Share a run only between uses of the same segment interval.
 - Do not mutate Layer 1 Chain identity.
 - Do not derive features, runtime solve data, UV data, API data, UI data, or Blender logic.
 """
 
 from __future__ import annotations
+
+from dataclasses import replace
+from typing import Iterator
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -34,8 +37,7 @@ DIRECTION_RUN_COS_TOLERANCE = 0.996
 # Split runs of a Chain that also keeps its chord run for another use are
 # "directional_run:{chain}:split:{index}"; the chord run stays ":0".
 SPLIT_BESIDE_CHORD_RUN_ID_PART = "split"
-# Per-vertex turn gate for run splitting; identical local curvature must
-# yield identical segmentation regardless of total arc span (OQ-11).
+# A succession of small turns can still deviate from the common chord.
 RUN_TURN_TOLERANCE = DIRECTION_RUN_COS_TOLERANCE
 POLICY_NAME = "g3c0_directional_runs"
 
@@ -75,12 +77,25 @@ def build_patch_chain_directional_evidence(
 
     directional_evidence_items: list[PatchChainDirectionalEvidence] = []
     for patch_chain in sorted(topology.patch_chains.values(), key=lambda item: str(item.id)):
-        chain_runs = tuple(sorted(runs_by_chain.get(patch_chain.chain_id, ()), key=lambda item: item.id))
-        chain_runs = _runs_of_use(patch_chain, chain_runs, shape_by_use)
-        directional_evidence_items.extend(
-            _directional_evidence_from_patch_chain(patch_chain, run_index, run)
-            for run_index, run in enumerate(chain_runs)
-        )
+        pieces = shape_by_use.get(patch_chain.id, ())
+        piece_at = {index: piece for piece in pieces for index in piece.segment_indices}
+        chain_runs = [
+            run for run in runs_by_chain.get(patch_chain.chain_id, ())
+            if patch_chain.id in run.patch_chain_ids
+        ]
+        items = [
+            _directional_evidence_from_patch_chain(patch_chain, i, run, piece_at.get(run.segment_indices[0]))
+            for i, run in enumerate(chain_runs)
+        ]
+        # Run IDs follow the underlying Chain. Visit the intervals from this
+        # side's start, including the wrap on a ring cut by a self seam.
+        if patch_chain.orientation_sign == -1:
+            items.reverse()
+        start = topology.vertices.get(patch_chain.start_vertex_id)
+        if start and items and items[0].start_source_vertex_id == items[-1].end_source_vertex_id:
+            first = next((i for i, e in enumerate(items) if e.start_source_vertex_id in start.source_vertex_ids), 0)
+            items = items[first:] + items[:first]
+        directional_evidence_items.extend(items)
     return tuple(directional_evidence_items)
 
 
@@ -93,27 +108,54 @@ def _runs_for_chain(
     segments = tuple(segment for segment in chain_facts.segments if segment.length > EPSILON)
     if not segments:
         return ()
-    if len(segments) == 1:
-        return (_run_from_segments(chain_id, chain_facts, 0, segments, segments[0].direction),)
-    if chain_facts.shape_hint not in (ChainShapeHint.STRAIGHT, ChainShapeHint.SAWTOOTH_STRAIGHT) or _is_monotone_turning(segments):
-        # Monotone-turning arcs never take the chord shortcut: a 90-degree
-        # arc with a long chord is not straight.
-        return _split_directional_runs(chain_id, chain_facts, segments)
-    # A straight/zigzag polyline keeps one chord-directed run (the CFTUV
-    # sawtooth lesson) only for a use where the whole Chain is one surface
-    # line on that use's own side (chain shape Stage B). Every other use gets
-    # the split runs. A Chain whose split is a single run is straight on
-    # every side and keeps the chord run for all uses.
-    chord_run = _run_from_segments(chain_id, chain_facts, 0, segments, chain_facts.chord_direction)
-    split_runs = _split_directional_runs(chain_id, chain_facts, segments)
-    if len(split_runs) == 1:
-        return (chord_run,)
-    keeps_chord = tuple(_use_keeps_chord_run(shape_by_use.get(use.id, ()), chord_run) for use in uses)
-    if not uses or all(keeps_chord):
-        return (chord_run,)
-    if not any(keeps_chord):
-        return split_runs
-    return (chord_run,) + _split_directional_runs(chain_id, chain_facts, segments, SPLIT_BESIDE_CHORD_RUN_ID_PART)
+    if not uses:
+        return tuple(
+            _run_from_segments(chain_id, chain_facts, i, group)
+            for i, group in enumerate(_split_intervals(segments))
+        )
+
+    by_index = {s.segment_index: s for s in segments}
+    chord_run = None
+    if (chain_facts.chord_length > EPSILON
+            and chain_facts.shape_hint in (ChainShapeHint.STRAIGHT, ChainShapeHint.SAWTOOTH_STRAIGHT)
+            and not _is_monotone_turning(segments)
+            and not _gradual_bend(segments)):
+        chord_run = _run_from_segments(chain_id, chain_facts, 0, segments, chain_facts.chord_direction)
+
+    # The two sides may cut the same intervals, or one side may have
+    # corners where the other sees a single surface line.
+    owners: dict[tuple[int, ...], list[PatchChainId]] = {}
+    for use in sorted(uses, key=lambda u: str(u.id)):
+        pieces = shape_by_use.get(use.id, ())
+        if chord_run and _use_keeps_chord_run(pieces, chord_run):
+            owners.setdefault(chord_run.segment_indices, []).append(use.id)
+            continue
+        spans = [piece.segment_indices for piece in pieces] or [tuple(by_index)]
+        for indices in spans:
+            span = tuple(by_index[i] for i in indices if i in by_index)
+            for group in _split_intervals(span):
+                owners.setdefault(tuple(s.segment_index for s in group), []).append(use.id)
+
+    result = []
+    if chord_run and chord_run.segment_indices in owners:
+        result.append(replace(chord_run, patch_chain_ids=tuple(owners.pop(chord_run.segment_indices))))
+    id_part = SPLIT_BESIDE_CHORD_RUN_ID_PART if result else ""
+    order = {s.segment_index: i for i, s in enumerate(segments)}
+    for i, indices in enumerate(sorted(owners, key=lambda span: (order[span[0]], len(span)))):
+        run = _run_from_segments(chain_id, chain_facts, i, tuple(by_index[j] for j in indices), id_part=id_part)
+        result.append(replace(run, patch_chain_ids=tuple(owners[indices])))
+    return tuple(result)
+
+
+def _gradual_bend(segments: tuple[ChainSegmentGeometryFacts, ...]) -> bool:
+    """Local steps below the split angle can still turn through a full circle."""
+
+    if len(segments) < 2 or any(
+        dot(a.direction, b.direction) < RUN_TURN_TOLERANCE for a, b in zip(segments, segments[1:])
+    ):
+        return False
+    chord = _aggregate_direction(segments)
+    return any(dot(s.direction, chord) < RUN_TURN_TOLERANCE for s in segments)
 
 
 def _shape_relations_by_patch_chain(
@@ -136,26 +178,6 @@ def _use_keeps_chord_run(
         and pieces[0].kind is PatchChainShapeKind.SURFACE_LINE
         and set(chord_run.segment_indices) <= set(pieces[0].segment_indices)
     )
-
-
-def _runs_of_use(
-    patch_chain: PatchChain,
-    chain_runs: tuple[ChainDirectionalRun, ...],
-    shape_by_use: dict[PatchChainId, tuple[PatchChainShapeRelation, ...]],
-) -> tuple[ChainDirectionalRun, ...]:
-    """The runs one use references: a Chain with a chord run and split runs serves each use one set."""
-
-    split_runs = tuple(run for run in chain_runs if _is_split_beside_chord_run(run))
-    if not split_runs:
-        return chain_runs
-    chord_runs = tuple(run for run in chain_runs if not _is_split_beside_chord_run(run))
-    if _use_keeps_chord_run(shape_by_use.get(patch_chain.id, ()), chord_runs[0]):
-        return chord_runs
-    return split_runs
-
-
-def _is_split_beside_chord_run(run: ChainDirectionalRun) -> bool:
-    return run.id.startswith(f"directional_run:{run.parent_chain_id}:{SPLIT_BESIDE_CHORD_RUN_ID_PART}:")
 
 
 def _is_monotone_turning(segments: tuple[ChainSegmentGeometryFacts, ...]) -> bool:
@@ -185,27 +207,22 @@ def _cross(left: Vector3, right: Vector3) -> Vector3:
     )
 
 
-def _split_directional_runs(
-    chain_id: ChainId,
-    chain_facts: ChainGeometryFacts,
+def _split_intervals(
     segments: tuple[ChainSegmentGeometryFacts, ...],
-    id_part: str = "",
-) -> tuple[ChainDirectionalRun, ...]:
-    runs: list[ChainDirectionalRun] = []
-    current_segments: list[ChainSegmentGeometryFacts] = [segments[0]]
-    run_index = 0
+) -> Iterator[tuple[ChainSegmentGeometryFacts, ...]]:
+    """Cut a piece at physical turns, retaining local tangents on finely sampled arcs."""
 
-    for segment in segments[1:]:
-        previous_direction = current_segments[-1].direction
-        if dot(previous_direction, segment.direction) >= DIRECTION_RUN_COS_TOLERANCE:
-            current_segments.append(segment)
+    start = 0
+    for i, segment in enumerate(segments, 1):
+        if i < len(segments) and dot(segment.direction, segments[i].direction) >= DIRECTION_RUN_COS_TOLERANCE:
             continue
-        runs.append(_run_from_segments(chain_id, chain_facts, run_index, tuple(current_segments), id_part=id_part))
-        run_index += 1
-        current_segments = [segment]
-
-    runs.append(_run_from_segments(chain_id, chain_facts, run_index, tuple(current_segments), id_part=id_part))
-    return tuple(runs)
+        group = segments[start:i]
+        if _gradual_bend(group):
+            for part in group:
+                yield (part,)
+        else:
+            yield group
+        start = i
 
 
 def _run_from_segments(
@@ -248,6 +265,7 @@ def _directional_evidence_from_patch_chain(
     patch_chain: PatchChain,
     run_index: int,
     run: ChainDirectionalRun,
+    piece: PatchChainShapeRelation | None,
 ) -> PatchChainDirectionalEvidence:
     if patch_chain.orientation_sign == -1:
         direction = (-run.direction[0], -run.direction[1], -run.direction[2])
@@ -275,6 +293,8 @@ def _directional_evidence_from_patch_chain(
         direction=direction,
         confidence=run.confidence,
         evidence=(_directional_evidence_evidence(run),),
+        shape_kind=piece.kind if piece is not None else PatchChainShapeKind.UNRESOLVED,
+        shape_relation_id=piece.id if piece is not None else None,
     )
 
 

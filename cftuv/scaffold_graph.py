@@ -142,7 +142,9 @@ def snapshot(context, straighten=False):
     source = context.view_layer.objects.active
     api = bridge._scaffold(inspection=True, graph=True)
     with _accepted_solve(context, straighten) as capture:
-        graph = api.uv_graph(capture["plan"], capture["binding"], capture["result"], belt=capture["belt"])
+        graph = api.uv_graph(capture["plan"], capture["binding"], capture["result"],
+                             quilt_plan=capture["quilt_plan"], self_seams=capture["meta"]["self_seams"],
+                             quality=capture["meta"]["quality"])
         if not graph["nodes"]:
             raise ValueError("UV_GRAPH_EMPTY")
         capture["meta"]["uv_missing_edges"] = _lattice_uv(context.active_object.data, graph)

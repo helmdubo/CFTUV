@@ -215,7 +215,7 @@ def test_sections_keep_both_transverse_uses_at_turns_and_curved_sides(monkeypatc
     loops = tuple(replace(loop, side_status=tuple("SIDE_TURNS" if u is side else status
                                                 for u, status in zip(loop.uses, loop.side_status)))
                   for loop in original.loops)
-    monkeypatch.setattr("scaffold_core.pipeline.inspection.loop_sides", lambda context: loops)
+    monkeypatch.setattr("scaffold_core.pipeline.chain_structure.loop_sides", lambda context: loops)
     graph = inspect_chain_structure(ctx, binding)
     sections = graph.spine_sections
     assert len(sections) == 8 and sections == original.spine_sections

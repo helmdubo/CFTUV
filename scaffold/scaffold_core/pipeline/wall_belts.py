@@ -7,17 +7,18 @@ Rules:
 - Verify the chosen opening and both wall paths on the assembled tree.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from math import isclose, isfinite
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
+from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
 from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_TOLERANCE
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.inspection import inspect_chain_structure
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
 
 
@@ -31,11 +32,11 @@ class WallBelt:
     inner_rails: frozenset[str]
 
 
-def _cycles(context, vertical, winding, seams):
+def _cycles(context, vertical, winding, seams, structure):
     top = context.topology_snapshot
     up = context.filter_snapshot.options.world_up
     links = defaultdict(list)
-    for link in inspect_chain_structure(context).links:
+    for link in structure.links:
         if link.hinge and link.crossing and link.crossing.kind == "SCAFFOLD_NODE":
             links[link.hinge].append(link)
     # Only a single, complete surface line on *both* occurrences can
@@ -108,8 +109,8 @@ def _reveals(top, seams, winding, members, inner):
             for p in inner.intersection(neighbours) for k in neighbours[p]}
 
 
-def plan_wall_belts(context: PipelineContext) -> tuple[PipelineContext, tuple[WallBelt, ...]]:
-    """Separate one convex belt from its concave partner at their opening contacts."""
+def plan_wall_belts(context: PipelineContext, *, reserved=frozenset(), structure=None) -> tuple[PipelineContext, tuple[WallBelt, ...]]:
+    """Pair convex and concave rings independently at their opening contacts."""
     fs, top = context.filter_snapshot, context.topology_snapshot
     if not fs or not fs.options.world_up:
         return context, ()
@@ -132,7 +133,9 @@ def plan_wall_belts(context: PipelineContext) -> tuple[PipelineContext, tuple[Wa
         return context, ()
     unique = {p for p in vertical if sum(winding[k] == "POSITIVE" for k in top.patches[p].loop_ids) == 1}
     outer, inner = [], []
-    for ps, ks in _cycles(context, unique, winding, seams):
+    if structure is None:
+        structure = inspect_chain_structure(context)
+    for ps, ks in _cycles(context, unique, winding, seams, structure):
         if not ks <= defects.keys() or ks & existing:
             continue
         kinds = {seams[k].dihedral_kind for k in ks}
@@ -142,28 +145,42 @@ def plan_wall_belts(context: PipelineContext) -> tuple[PipelineContext, tuple[Wa
             inner.append((ps, ks))
     candidates = [(ps, ks, target, other) for ps, ks in outer for target, other in inner
                   if any((a in ps and b in target) or (b in ps and a in target) for a, b in contacts)]
-    if len(candidates) != 1:
+    counts = Counter(p for members, _, target, _ in candidates for p in members | target)
+    belts, joins, touched, diagnostics = [], set(), set(), []
+    requested = {d.chain_id for d in fs.directives if d.kind is SeamDirectiveKind.JOIN}
+    for members, rails, target, other in candidates:
+        scope = members | target
+        if scope & reserved or any(counts[p] > 1 for p in scope):
+            diagnostics.append(Diagnostic(
+                "WALL_BELT_SCOPE_CONFLICT", DiagnosticSeverity.INFO,
+                "A competing proposal already requires these panels. Retained the existing directives.",
+                "pipeline.wall_belts", tuple(sorted(scope)), {"rails": tuple(sorted(rails))},
+            ))
+            continue
+        peak = max(defects[k] for k in rails)
+        openings = [k for k in rails if isclose(defects[k], peak, rel_tol=DEFAULT_FLOAT_EPSILON)]
+        if len(openings) != 1:
+            continue
+        cut, = openings
+        incident = {k for k, a in seams.items() if members.intersection((a.first_patch_id, a.second_patch_id))}
+        # A reveal already blocked by interior curvature has no alternative attachment.
+        incident.update(k for k in _reveals(top, seams, winding, members, target)
+                        if k in defects and k not in noisy)
+        if requested & incident:
+            continue
+        joins.update(rails - {cut})
+        touched.update(incident)
+        belts.append(WallBelt(members, rails, cut, frozenset(incident - rails), target, other))
+    if not belts and not diagnostics:
         return context, ()
-    members, rails, target, other = candidates[0]
-    peak = max(defects[k] for k in rails)
-    openings = [k for k in rails if isclose(defects[k], peak, rel_tol=DEFAULT_FLOAT_EPSILON)]
-    if len(openings) != 1:
-        return context, ()
-    cut, = openings
-    incident = {k for k, a in seams.items() if members.intersection((a.first_patch_id, a.second_patch_id))}
-    # A reveal already blocked by interior curvature has no alternative
-    # attachment. Leave its decision and diagnostics with the ordinary G5 gate.
-    incident.update(k for k in _reveals(top, seams, winding, members, target)
-                    if k in defects and k not in noisy)
-    if any(d.kind is SeamDirectiveKind.JOIN and d.chain_id in incident for d in fs.directives):
-        return context, ()
-    joins = rails - {cut}
     added = tuple(SeamDirective(k, a.first_patch_id, a.second_patch_id,
                                 SeamDirectiveKind.JOIN if k in joins else SeamDirectiveKind.SPLIT,
                                 "Paired wall belt")
-                  for k, a in seams.items() if k in incident and k not in existing)
-    trial = replace(context, filter_snapshot=replace(fs, directives=fs.directives + added))
-    return trial, (WallBelt(members, rails, cut, frozenset(incident - rails), target, other),)
+                  for k, a in seams.items() if k in touched and k not in existing)
+    trial = replace(context, filter_snapshot=fs.with_directives("wall_belts", fs.directives + added))
+    if diagnostics:
+        trial = replace(trial, diagnostics=trial.diagnostics.extend(diagnostics))
+    return trial, tuple(belts)
 
 
 def wall_belt_islands(belts, assembly) -> frozenset[str]:

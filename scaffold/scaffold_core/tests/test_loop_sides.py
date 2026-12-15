@@ -84,8 +84,12 @@ def test_artist_arch_uses_the_same_chain_as_a_surface_line_and_a_curve():
     assert front.status == "FOUR_SIDED" and not front.rectangular
     assert front.reason == "NOT_ONE_SURFACE_LINE"
     assert by_patch["patch:seed:f123"].reason == "NOT_ONE_SURFACE_LINE"
-    # The other rim is a G3 line with small but measurable surface turns.
-    assert by_patch["patch:seed:f0"].reason == "SIDE_TURNS"
+    # On the other rim the accumulated error is too large to certify a line.
+    other = by_patch["patch:seed:f0"]
+    assert not other.rectangular and other.reason == "UNCERTAIN"
+    side, = [u for u, status in zip(other.uses, other.side_status) if status == "UNCERTAIN"]
+    piece, = [p for p in context.relation_snapshot.patch_chain_shape_relations if p.patch_chain_id == side.id]
+    assert 1.e-6 < abs(piece.surface_turning_total) < 1.e-4 < sum(e for _, e in piece.measured_turns)
 
 
 @pytest.mark.parametrize("damage, reason", [

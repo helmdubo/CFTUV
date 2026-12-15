@@ -18,6 +18,7 @@ from scaffold_core.layer_1_topology.model import Patch, PatchChain
 from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_3_relations.model import PatchQuadLadderReading
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_4_features.model import BevelEvidenceSource, BoundBevelRole
 from scaffold_core.pipeline.context import PipelineContext
 
 
@@ -54,6 +55,13 @@ class BevelBinding:
     strips: tuple[StripBinding, ...]
     junctions: tuple[Patch, ...]
     contacts: tuple[ContactBinding, ...]
+    feature_roles: tuple[BoundBevelRole, ...] = ()
+
+    @property
+    def joined_junctions(self):
+        """A standalone junction is boundary evidence but has no join request."""
+        active = {c.junction_index for c in self.contacts}
+        return tuple(p for i, p in enumerate(self.junctions) if i in active)
 
 
 class BevelChainKind(str, Enum):
@@ -279,16 +287,23 @@ def _contacts(contacts, strips, junctions, adjacent):
         raise ValueError(f"BEVEL_BIND_CONTACT_MISSING strip={i} junction={j}")
 
 
-def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts) -> BevelBinding:
-    """Resolve external source IDs against the selection after the relation pass."""
+@dataclass(frozen=True)
+class BevelIndex:
+    """Shared by role components of one pass-1 snapshot only."""
+
+    context: PipelineContext
+    owner: dict
+    adjacent: dict
+    readings: dict
+    uses: dict
+
+
+def bevel_index(context: PipelineContext) -> BevelIndex:
+    """Index face, edge and ladder ownership once, before validating individual scopes."""
 
     source, topology, relations = context.source_snapshot, context.topology_snapshot, context.relation_snapshot
     if source is None or topology is None or relations is None:
         raise ValueError("BEVEL_BIND_CONTEXT requires pass 1")
-    if not all(isinstance(items, tuple) for items in (strips, junctions, rails, contacts)) or len(rails) != len(strips):
-        raise ValueError("BEVEL_BIND_INPUT expected one rail tuple per strip")
-    if not strips and not junctions and not contacts:
-        return BevelBinding((), (), ())
     owner = {}
     for patch in topology.patches.values():
         for face in patch.source_face_ids:
@@ -300,14 +315,34 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts)
         raise ValueError("BEVEL_BIND_SCOPE patch coverage differs from selection")
     incidence = selected_edge_incidence(source, selected)
     adjacent = {e: tuple(owner[f].id for f in faces) for e, faces in incidence.items()}
-    patches = tuple(_exact_patches(strips + junctions, owner))
-    bevel_ids = {p.id for p in patches}
     readings, uses = defaultdict(list), defaultdict(list)
     for relation in relations.patch_quad_ladder_relations:
         readings[relation.patch_id].extend(relation.readings)
     for use in topology.patch_chains.values():
         for edge in topology.chains[use.chain_id].source_edge_ids:
             uses[edge].append(use)
+    return BevelIndex(context, owner, adjacent, readings, uses)
+
+
+def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts, authored_faces=None,
+                index: BevelIndex | None = None) -> BevelBinding:
+    """Resolve external source IDs against the selection after the relation pass."""
+    if index is not None and index.context is not context:
+        raise ValueError("BEVEL_BIND_CONTEXT stale source index")
+    if not all(isinstance(items, tuple) for items in (strips, junctions, rails, contacts)) or len(rails) != len(strips):
+        raise ValueError("BEVEL_BIND_INPUT expected one rail tuple per strip")
+    if not strips and not junctions and not contacts:
+        if context.source_snapshot is None or context.topology_snapshot is None or context.relation_snapshot is None:
+            raise ValueError("BEVEL_BIND_CONTEXT requires pass 1")
+        return BevelBinding((), (), ())
+    if index is None:
+        index = bevel_index(context)
+    topology = context.topology_snapshot
+    patches = tuple(_exact_patches(strips + junctions, index.owner))
+    bevel_ids = {p.id for p in patches}
+    adjacent = {e: index.adjacent[e] for p in patches for f in p.source_face_ids
+                for e in context.source_snapshot.faces[f].edge_ids}
+    readings, uses = index.readings, index.uses
     result = []
     for patch, request in zip(patches, rails):
         reading, expected = _reading(patch, readings[patch.id], request)
@@ -317,4 +352,11 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts)
                 raise ValueError(f"BEVEL_BIND_RAIL_NEIGHBOR patch={patch.id} edge={side.edge_id}")
         result.append(StripBinding(patch, reading, *sides))
     nodes = patches[len(strips):]
-    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)))
+    roles = []
+    if authored_faces is not None:
+        for i, patch in enumerate(patches):
+            reading_index = readings[patch.id].index(result[i].reading) if i < len(result) else None
+            origin = (BevelEvidenceSource.BOUND_INFERRED if authored_faces.isdisjoint(patch.source_face_ids)
+                      else BevelEvidenceSource.BOUND_AUTHORED)
+            roles.append(BoundBevelRole(patch.id, reading_index, origin))
+    return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles))

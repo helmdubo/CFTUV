@@ -16,8 +16,9 @@ from math import dist, fsum
 from scaffold_core.ids import ChainId, PatchId, ShellId, SourceVertexId
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, average, cross, dot, normalize, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_5_runtime.constraints import ProfileOutcome
 from scaffold_core.layer_5_runtime.islands import QuiltTopology
-from scaffold_core.layer_5_runtime.pins import PinnedVertex, SolveResult
+from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex, SolveResult
 from scaffold_core.layer_5_runtime.uv_quality import strip_grid
 from scaffold_core.pipeline.context import PipelineContext
 
@@ -39,6 +40,7 @@ class ProfileRailProposal:
 class ProfileRailPlan:
     proposals: tuple[ProfileRailProposal, ...]
     diagnostics: tuple[str, ...]
+    refused: tuple[ProfileOutcome, ...] = ()
 
 
 def _matches(first, second):
@@ -163,9 +165,7 @@ def _sites(context, result, patch):
 def apply_profile_rails(context: PipelineContext, result: SolveResult,
                         profiles: ProfileRailPlan) -> tuple[SolveResult, tuple[str, ...]]:
     """Check compatibility and supply a candidate for the caller's post-fill quality check."""
-    if result.axis_parallel_violations or result.seam_length_mismatches:
-        return result, (*profiles.diagnostics, "PROFILE_RAIL_REFUSED INVALID_SKELETON")
-    if not profiles.proposals:
+    if not profiles.proposals and not profiles.refused:
         return result, profiles.diagnostics
     standalone = {q.patch_ids[0]: q.id for q in result.assembly.islands if len(q.patch_ids) == 1}
     cuts = set(result.uv_cut_chain_ids)
@@ -175,41 +175,81 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
     for pin in result.vertices:
         pins[pin.patch_id].append(pin)
     changes, notes = {}, list(profiles.diagnostics)
+    outcomes = {o.island_id: o for o in (*result.profile_outcomes, *profiles.refused)}
+    pin_changes = list(result.pin_changes)
+
+    # Validate the whole family before transferring its first panel. A stale
+    # cut or occurrence invalidates the shared rows only within that shell.
+    stale, sites_by_patch = {}, {}
     for proposal in profiles.proposals:
         patch, island, rows = proposal.patch_id, proposal.island_id, proposal.rows
+        if proposal.shell_id in stale:
+            continue
         if standalone.get(patch) != island or not cuts.issuperset(proposal.end_chains):
-            return result, (*profiles.diagnostics, f"PROFILE_RAIL_REFUSED {island} CUT_MISMATCH")
-        sites = _sites(context, result, patch)
-        if not sites or sites.keys() != set(chain.from_iterable(rows)):
-            return result, (*profiles.diagnostics, f"PROFILE_RAIL_REFUSED {island} OCCURRENCE_MISMATCH")
+            stale[proposal.shell_id] = island, "CUT_MISMATCH"
+        else:
+            sites = _sites(context, result, patch)
+            if not sites or sites.keys() != set(chain.from_iterable(rows)):
+                stale[proposal.shell_id] = island, "OCCURRENCE_MISMATCH"
+            else:
+                sites_by_patch[patch] = sites
+    for proposal in profiles.proposals:
+        patch, island, rows = proposal.patch_id, proposal.island_id, proposal.rows
+        if proposal.shell_id in stale:
+            owner, reason = stale[proposal.shell_id]
+            if owner == island:
+                outcomes[island] = ProfileOutcome(island, patch, "REFUSED", reason)
+                notes.append(f"PROFILE_RAIL_REFUSED {island} {reason}")
+            else:
+                outcomes[island] = ProfileOutcome(island, patch, "SKIPPED", "TRANSFER_ABORTED")
+            continue
+        sites = sites_by_patch[patch]
         snapshot = snapshots.get(island)
+        if snapshot and snapshot.profile_rows:
+            continue
+        if result.has_invalid_skeleton({island}):
+            outcomes[island] = ProfileOutcome(island, patch, "REFUSED", "INVALID_SKELETON")
+            notes.append(f"PROFILE_RAIL_REFUSED {island} INVALID_SKELETON")
+            continue
         if (island in conflicts or not snapshot or snapshot.frame != "FRAME_FREE" or snapshot.rows_a
                 or snapshot.rows_b or snapshot.ladder_ties or snapshot.ladder_pins or snapshot.profile_grid_pinned):
+            outcomes[island] = ProfileOutcome(island, patch, "REFUSED", "EXISTING_GUIDE")
             notes.append(f"PROFILE_RAIL_REFUSED {island} EXISTING_GUIDE")
             continue
-        snapshot = snapshots[island] = replace(snapshot, profile_rows=(proposal.shell_id, rows))
+        by_site = {p.vertex_id: p for p in pins[patch] if p.pinned}
         if proposal.profile_steps:
             xs = tuple(accumulate(proposal.rail_steps, initial=0.))
             ys = tuple(accumulate(proposal.profile_steps, initial=0.))
-            changes[patch] = tuple(PinnedVertex(v, island, patch, (x, y), True, sites[v])
+            changes[patch] = tuple(PinnedVertex(v, island, patch, (x, y), True, sites[v], "PROFILE_GRID")
                                    for row, y in zip(rows, ys) for v, x in zip(row, xs))
-            snapshots[island] = replace(snapshot, profile_grid_pinned=True)
+            snapshot = replace(snapshot, profile_grid_pinned=True)
+            reason = "RECTANGLE"
             notes.append(f"PROFILE_RAIL_RECTANGLE {island} {patch} {len(xs)}x{len(ys)}")
         else:
-            by_site = {p.vertex_id: p for p in pins[patch] if p.pinned}
             rails = [rail for rail in (rows[0], rows[-1]) if all(sites[v] in by_site for v in rail)]
             if len(rails) != 2:
+                snapshots[island] = replace(snapshot, reference_rows=(proposal.shell_id, rows))
+                outcomes[island] = ProfileOutcome(island, patch, "SKIPPED", "COMPLETE_RAILS")
                 notes.append(f"PROFILE_RAIL_SKIPPED {island} {patch} COMPLETE_RAILS {len(rails)}/2")
                 continue
             rail = proposal.strongest_rail
             changes[patch] = tuple(by_site[sites[v]] for v in rail)
             # Sliding refinement must not put the transverse equalities back.
-            runs = tuple(replace(run, kind="FREE") if run.parent_chain_id in proposal.end_chains
+            runs = tuple(replace(run, released_kind=run.kind, kind="FREE") if run.parent_chain_id in proposal.end_chains
                          and run.kind in ("SHARED_A", "SHARED_B") else run for run in snapshot.runs)
-            snapshots[island] = replace(snapshot, runs=runs)
+            snapshot = replace(snapshot, runs=runs)
+            reason = "RELEASED"
             notes.append(f"PROFILE_RAIL_RELEASED {island} {patch} {len(rail)}/{len(pins[patch])}")
-    if not changes and tuple(snapshots.values()) == result.constraints:
+        snapshots[island] = replace(snapshot, profile_rows=(proposal.shell_id, rows), reference_rows=None)
+        outcomes[island] = ProfileOutcome(island, patch, "APPLIED", reason)
+        for new in changes[patch]:
+            old = by_site.pop(new.vertex_id, None)
+            if old is not new:
+                pin_changes.append(PinChange(old, new, f"PROFILE_RAIL_{reason}"))
+        pin_changes.extend(PinChange(old, None, f"PROFILE_RAIL_{reason}") for old in by_site.values())
+    if not changes and tuple(outcomes.values()) == result.profile_outcomes and tuple(snapshots.values()) == result.constraints:
         return result, tuple(notes)
     vertices = tuple(p for p in result.vertices if p.patch_id not in changes)
     return replace(result, vertices=vertices + tuple(chain.from_iterable(changes.values())),
-                   constraints=tuple(snapshots.values())), tuple(notes)
+                   constraints=tuple(snapshots.values()), pin_changes=tuple(pin_changes),
+                   profile_outcomes=tuple(outcomes.values())), tuple(notes)

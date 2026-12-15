@@ -13,7 +13,7 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
@@ -26,12 +26,15 @@ RULE_BEVEL_WITH_ITS_SURFACES = "a bevel lies with its surfaces"
 class PatchClass(str, Enum):
     HORIZONTAL = "HORIZONTAL"
     VERTICAL = "VERTICAL"
+    UNRESOLVED = "UNRESOLVED"
 
 
 class PatchClassRule(str, Enum):
     """How a patch got its class."""
 
     BY_NORMAL = "by its normal"
+    BY_LOCAL_SUPPORT = "at the angle boundary: by face normals and adjacent patches"
+    UNRESOLVED = "at the angle boundary: insufficient or conflicting support"
     BEVEL_STRIP_BY_RAIL_NEIGHBOURS = "bevel strip: by its rail neighbours"
     BEVEL_STRIP_BY_ADJACENT_PATCHES = "bevel strip without rails: by its adjacent patches"
     BEVEL_JUNCTION_BY_STRIPS = "bevel junction: by the strips it joins"
@@ -75,6 +78,9 @@ class PatchClassRecord:
     rule: PatchClassRule
     angle_degrees: float | None
     is_bevel: bool = False
+    angle_error_degrees: float = 0.0
+    face_angle_range_degrees: tuple[float, float] | None = None
+    supporting_patch_ids: tuple[PatchId, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,19 @@ class SeamDirective:
     kind: SeamDirectiveKind
     rule: str
 
+    @property
+    def seam(self):
+        return self.chain_id, frozenset((self.first_patch_id, self.second_patch_id))
+
+
+@dataclass(frozen=True)
+class SeamDirectiveChange:
+    """A planner may supply, replace or release a directive on one shared seam."""
+
+    stage: str
+    before: SeamDirective | None
+    after: SeamDirective | None
+
 
 @dataclass(frozen=True)
 class FilterSnapshot:
@@ -94,3 +113,13 @@ class FilterSnapshot:
     patch_classes: tuple[PatchClassRecord, ...] = ()
     directives: tuple[SeamDirective, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
+    directive_changes: tuple[SeamDirectiveChange, ...] = ()
+
+    def with_directives(self, stage: str, directives: tuple[SeamDirective, ...]) -> FilterSnapshot:
+        before = {d.seam: d for d in self.directives}
+        after = {d.seam: d for d in directives}
+        changes = tuple(
+            SeamDirectiveChange(stage, before.get(key), after.get(key))
+            for key in before | after if before.get(key) != after.get(key)
+        )
+        return replace(self, directives=directives, directive_changes=self.directive_changes + changes)

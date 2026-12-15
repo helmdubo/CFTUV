@@ -73,10 +73,13 @@ def test_closed_rim_wraps_across_its_origin_between_two_outer_slits(reverse):
     mesh = _grid_wall_source(range(7), range(7), seams=left + right + ("e_v10_v17", "e_v31_v38"))
     context = _check_partition(mesh, (left, right), reverse)
     solve = run_skeleton_solve(context)
-    stitched, = solve.stitched_chain_ids
-    sewn = set(context.topology_snapshot.chains[stitched].source_edge_ids)
-    assert sewn in (set(left), set(right))
-    assert solve.uv_cut_source_edge_ids == {mark.target_id for mark in mesh.marks} - sewn
+    island, = solve.assembly.islands
+    tree, = island.tree_chain_ids
+    closure, = island.closure_chain_ids
+    assert solve.stitched_chain_ids == {tree, closure}
+    assert {frozenset(context.topology_snapshot.chains[c].source_edge_ids)
+            for c in solve.stitched_chain_ids} == {frozenset(left), frozenset(right)}
+    assert solve.uv_cut_source_edge_ids == {"e_v10_v17", "e_v31_v38"}
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -107,7 +110,8 @@ def test_one_cylinder_rim_keeps_both_surface_readings_and_the_slit_pins(reverse)
     assert uses[tube.id]["surface_pieces"] == uses[cap.id]["twin_surface_pieces"] == ["SURFACE_LINE"]
     assert uses[cap.id]["surface_pieces"] == uses[tube.id]["twin_surface_pieces"] == ["SURFACE_CURVE"]
     pins = {v.vertex_id for v in solve.vertices if v.source_vertex_id == "t0" and v.pinned}
-    assert len(pins) == 3 and {tube.start_vertex_id, tube.end_vertex_id} <= pins
+    assert pins == {tube.start_vertex_id, tube.end_vertex_id}
+    assert not any(v.pinned and v.patch_id == cap.patch_id for v in solve.vertices)
     assert not solve.node_frame_mismatches and not solve.axis_parallel_violations
 
 

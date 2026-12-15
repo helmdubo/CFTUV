@@ -35,7 +35,10 @@ def test_transfer_keeps_longest_line_both_seam_occurrences_and_other_quilt():
     assert sorted(p.source_vertex_id for p in retained) in [list("abbc"), list("deef")]
     assert len({p.uv for p in retained}) == 3
     assert transfer.vertices == tuple(p for p in original.vertices if p.island_id != target or p in retained)
-    assert replace(transfer, vertices=original.vertices, diagnostics=original.diagnostics) == original == _solve()
+    assert {c.before for c in transfer.pin_changes} == set(original.vertices) - set(transfer.vertices)
+    assert all(c.reason == "BEVEL_JOIN_RETAINED_SPINE" and c.action == "RELEASED" for c in transfer.pin_changes)
+    assert replace(transfer, vertices=original.vertices, diagnostics=original.diagnostics,
+                   pin_changes=original.pin_changes) == original == _solve()
     assert transfer.diagnostics[:-1] == original.diagnostics
     assert transfer.diagnostics[-1].startswith(f"BEVEL_JOIN_RETAINED_SPINE {target} ")
     reversed_input = replace(original, vertices=original.vertices[::-1])

@@ -32,6 +32,7 @@ class HeightLayout:
 
     place: Callable
     axis_edges: frozenset[tuple[str, int, int]]
+    measure: Callable
 
     def __call__(self, uv):
         return self.place(uv)
@@ -339,8 +340,9 @@ def _profile_levels(result, heights):
     """One height datum only where the entire band agrees on the order of its rows."""
     families = defaultdict(dict)
     for snapshot in getattr(result, "constraints", ()):
-        if getattr(snapshot, "profile_rows", None):
-            family, rows = snapshot.profile_rows
+        reference = getattr(snapshot, "profile_rows", None) or getattr(snapshot, "reference_rows", None)
+        if reference:
+            family, rows = reference
             families[family][snapshot.island_id] = rows
     levels = {}
     for panels in families.values():
@@ -418,13 +420,15 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         charts[result.assembly.island_by_patch_id[patch]][fid] = faces[fid]
     pinned = {(p.patch_id, p.source_vertex_id) for p in result.vertices
               if p.island_id in wall_islands and p.pinned} if wall_islands else set()
-    target = None
+    anchors_by_island = defaultdict(list)
     if belt_anchors:
         try:
-            target, = {result.assembly.island_by_patch_id[p] for p, a, b in belt_anchors}
-            if (target not in charts or len(belt_anchors) != 4
-                    or len({frozenset((a, b)) for p, a, b in belt_anchors}) != 4):
-                raise ValueError
+            for p, a, b in belt_anchors:
+                anchors_by_island[result.assembly.island_by_patch_id[p]].append((p, a, b))
+            for target, anchors in anchors_by_island.items():
+                if (target not in charts or len(anchors) != 4
+                        or len({frozenset((a, b)) for p, a, b in anchors}) != 4):
+                    raise ValueError
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("BELT_HEIGHT_INVALID_ANCHORS") from exc
 
@@ -439,8 +443,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
             if belt_anchors:
                 raise ValueError("BELT_HEIGHT_INVALID_UV") from exc
             raise
-        output, notes, occupied, diagnostics = {}, {}, set(), list(messages)
-        aligned, worst = 0, 0.
+        output, notes, occupied = {}, {}, set()
         for cid, chart in sorted(charts.items()):
             frame = frames.get(cid)
             descending = frame == DEVELOPED_FRAME and _descending_cut(
@@ -448,15 +451,15 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
             )
             if band_axes and cid in band_axes:
                 placement = _band_placement(band_axes[cid], source, chart, uv, points, heights, unit)
-            elif cid in profiles and cid != target:
+            elif cid in profiles and cid not in anchors_by_island:
                 placement = _profile_placement(profiles[cid], chart, uv, unit)
             else:
                 placement = _placement(chart, points, heights, uv, unit,
                                        profile=frame == "STRIP", descending_cut=descending)
             transferred = False
-            if belt_anchors and cid == target:
+            if cid in anchors_by_island:
                 transferred = placement[3] is not None
-                placement = _belt_placement(belt_anchors, chart, result.patch_by_source_face, raw,
+                placement = _belt_placement(anchors_by_island[cid], chart, result.patch_by_source_face, raw,
                                             heights, unit, placement)
             dx, dy, offset, reason = placement
             left = min(dy * x - dx * y for fid in chart for x, y in uv[fid])
@@ -474,29 +477,46 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                 raise ValueError("HEIGHT_CUT_COLLISION")
             occupied.update(keys)
             output.update(placed)
-            error = None
-            if reason:
-                diagnostics.append(f"{reason} {cid}")
-            else:
-                aligned += 1
-                error = max(abs(v - heights[vid] * scale) for fid, vs in chart.items()
-                            for vid, (_, v) in zip(vs, placed[fid]))
-                worst = max(worst, error)
-                if error > 1e-3 * scale:
-                    diagnostics.append(f"HEIGHT_RESIDUAL {cid} {error:.6g}")
-            notes[cid] = dict(aligned=not reason, max_error=error, shift_u=shift, reason=reason)
-            if cid in wall_islands:
-                notes[cid]["wall_scales"] = _wall_scales(chart, placed, heights, scale, result.patch_by_source_face, pinned)
-            if cid in profiles and cid != target and not (band_axes and cid in band_axes):
+            notes[cid] = dict(aligned=not reason, shift_u=shift, reason=reason)
+            if cid in profiles and cid not in anchors_by_island and not (band_axes and cid in band_axes):
                 notes[cid]["profile_aligned"] = True
             if transferred:
                 notes[cid]["belt_aligned"] = True
-        return output, dict(mode=mode, axis=axis, origin=base + dot(axis, translation), scale=scale, aligned=aligned,
-                            unsupported=len(charts) - aligned, max_error=worst, diagnostics=diagnostics, charts=notes)
+        return output, measure(output, notes)
+
+    def measure(output, placement):
+        """Read the stored stations in the original datum, without placing the charts again."""
+        aligned, worst, diagnostics, notes = 0, 0., list(messages), {}
+        for cid, entry in placement.items():
+            chart = charts[cid]
+            row = notes[cid] = dict(entry, max_error=None)
+            if cid in anchors_by_island:
+                # In the stored frame +V is up. Test each named bank in
+                # that frame, with no new fit, rotation or translation.
+                _belt_placement(anchors_by_island[cid], chart, result.patch_by_source_face, output,
+                                heights, unit, (0., 1., 0., None))
+            if band_axes and cid in band_axes:
+                dx, dy, _, _ = _band_placement(band_axes[cid], source, chart, output, points, heights, unit)
+                if dy <= 0 or abs(dx) > unit * AXIS_PARALLEL_TOLERANCE:
+                    raise ValueError(f"SLOPE_BAND_ORIENTATION {cid}")
+            if entry["aligned"]:
+                aligned += 1
+                error = max(abs(v - heights[vid] * scale) for fid, vs in chart.items()
+                            for vid, (_, v) in zip(vs, output[fid]))
+                row["max_error"] = error
+                worst = max(worst, error)
+                if error > 1e-3 * scale:
+                    diagnostics.append(f"HEIGHT_RESIDUAL {cid} {error:.6g}")
+            else:
+                diagnostics.append(f"{entry['reason']} {cid}")
+            if cid in wall_islands:
+                row["wall_scales"] = _wall_scales(chart, output, heights, scale, result.patch_by_source_face, pinned)
+        return dict(mode=mode, axis=axis, origin=base + dot(axis, translation), scale=scale, aligned=aligned,
+                    unsupported=len(charts) - aligned, max_error=worst, diagnostics=diagnostics, charts=notes)
 
     support = frozenset(
         (fid, (i - 1) % len(vs), i) for fid, vs in faces.items() for i, b in enumerate(vs)
         if _upright(vs[i - 1], b, points, heights)
     )
-    return HeightLayout(layout, support)
+    return HeightLayout(layout, support, measure)
 

@@ -50,6 +50,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from scaffold_core.layer_5_runtime.axis_solve import _connected_groups
 from scaffold_core.layer_5_runtime.pins import SolveResult
+from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
 from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality
 
 # The pinned layout's scale. Layer 5 lays the Layer 2 lengths as they are,
@@ -232,6 +233,27 @@ def write_quilt_uvs(
         return summary
 
 
+def _polygon_index(face_id):
+    """Blender source IDs are encoded at the mesh boundary only."""
+    if not face_id.startswith("f") or not face_id[1:].isascii() or not face_id[1:].isdecimal():
+        raise ValueError(f"Invalid source face ID {face_id!r}")
+    return int(face_id[1:])
+
+
+def read_self_seams(mesh, result):
+    """Pair measurements at the pin and final loop boundaries by physical edge."""
+    if not result.self_seam_edges:
+        return []
+    layer = mesh.uv_layers.active.uv
+    faces = {f for edge in result.self_seam_edges for f in edge.faces if f is not None}
+    coords = {(f, f"v{mesh.loops[i].vertex_index}"): tuple(layer[i].vector)
+              for f in faces for i in mesh.polygons[_polygon_index(f)].loop_indices}
+    return [dict(chain_id=a.chain_id, source_edge_id=a.source_edge_id,
+                 pins=(a.first_length, a.second_length), initial=a.status,
+                 uv=(b.first_length, b.second_length), final=b.status)
+            for a, b in zip(measure_self_seams(result), measure_self_seams(result, coords), strict=True)]
+
+
 def measure_quilt_uvs(mesh: Any, result: SolveResult, island_ids: Iterable[str]) -> dict[str, IslandQuality]:
     """Read back staged quilts after leaving Edit Mode, before accepting a join."""
     report, _ = _measure_charts(mesh, result, island_ids)
@@ -245,13 +267,14 @@ def check_wall_uvs(mesh, proposal, island_ids, info):
             or mesh.uv_layers.active.name != saved[1]):
         raise ValueError("WALL_BELT_MISSING_FILL")
     report, reference = _measure_charts(mesh, proposal, island_ids, fill=saved[2])
-    notes = []
+    notes, rejected = [], set()
     for island, q in report.items():
         parts = (v for p, v in reference.items() if proposal.assembly.island_by_patch_id[p] == island)
         if not q.improves_wall(parts):
-            raise ValueError(f"WALL_BELT_INVALID_UV {island}")
+            rejected.add(island)
+            continue
         notes.append(f"WALL_BELT_VERIFIED {island} remaining face pairs {len(q.overlap_pairs)}")
-    return notes
+    return notes, report, rejected
 
 
 def _measure_charts(mesh, result, island_ids, *, fill=None):
@@ -270,7 +293,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
             raise ValueError("BEVEL_JOIN_MISSING_ISLAND no solved faces")
         _check_quilt_edges(mesh, layer.uv, islands, faces, result.uv_cut_source_edge_ids)
         mesh.calc_loop_triangles()
-        remaining = {f: len(mesh.polygons[int(f[1:])].loop_indices) - 2 for f in faces}
+        remaining = {f: len(mesh.polygons[_polygon_index(f)].loop_indices) - 2 for f in faces}
         if fill is not None and (fill.keys() != faces or any(len(fill[f]) != remaining[f] + 2 for f in faces)):
             raise ValueError("WALL_BELT_FILL_SCOPE")
         raw = []
@@ -289,7 +312,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
                         raw.append((result.patch_by_source_face[face], face, xyz, before))
                     yield islands[face], face, xyz, uv
 
-        report = measure_uv_quality(triangles(), track_pairs=fill is not None)
+        report = measure_uv_quality(triangles(), track_pairs=True)
         reference = measure_uv_quality(raw, track_pairs=True) if fill is not None else {}
     except (KeyError, IndexError, AttributeError, TypeError) as exc:
         raise ValueError(f"BEVEL_JOIN_MISSING_DATA {exc}") from exc
@@ -299,9 +322,6 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         raise ValueError(f"BEVEL_JOIN_INVALID_DATA {exc}") from exc
     if report.keys() != wanted or any(remaining.values()):
         raise ValueError("BEVEL_JOIN_MISSING_TRIANGLES incomplete tessellation")
-    for island, quality in report.items():
-        if quality.source_degenerate:
-            raise ValueError(f"BEVEL_JOIN_SOURCE_DEGENERATE {island}")
     return report, reference
 
 
@@ -320,16 +340,17 @@ def refine_joined_uvs(mesh, result: SolveResult, guides, *, centered=False):
             members[island].add(face.index)
             for i in face.loop_indices:
                 uses[fid, f"e{mesh.loops[i].edge_index}"] = i
-    groups, notes = {}, []
+    groups, notes, outcomes = {}, [], {}
     for island, sides in guides.items():
         try:
             indices = tuple(tuple(uses[pair] for pair in side) for side in sides)
         except KeyError:
+            outcomes[island] = "REFUSED MISSING_SIDE"
             notes.append(f"JOINED_GUIDES {island} REFUSED MISSING_SIDE")
             continue
         groups[island] = frozenset(members[island]), indices
     if not groups:
-        return (), 0, tuple(notes)
+        return (), outcomes, tuple(notes)
 
     mesh.calc_loop_triangles()
     layer = mesh.uv_layers.active.uv
@@ -337,25 +358,54 @@ def refine_joined_uvs(mesh, result: SolveResult, guides, *, centered=False):
     after, assignments, report = solve_joined_guides(
         tuple(tuple(v.co) for v in mesh.vertices), tuple(tuple(p.vertices) for p in mesh.polygons),
         tuple(tuple(t.loops) for t in mesh.loop_triangles), before, groups, centered=centered,
+        outcomes=outcomes,
     )
+    notes.extend(report)
     if not assignments:
-        return (), 0, (*notes, *report)
-    applied = {result.assembly.island_by_patch_id[result.patch_by_source_face[f"f{face}"]]
-               for face, _, _ in assignments}
-    changed = [i for i, point in enumerate(after) if point != before[i]]
+        return (), outcomes, tuple(notes)
+    applied = {key for key, status in outcomes.items() if status == "APPLIED"}
+    changed = {key: [i for f in members[key] for i in mesh.polygons[f].loop_indices if after[i] != before[i]]
+               for key in applied}
+
+    def store(keys, points):
+        for key in keys:
+            for i in changed[key]:
+                layer[i].vector = points[i]
+
+    def trial(keys):
+        store(keys, after)
+        try:
+            quality = measure_quilt_uvs(mesh, result, keys)
+        except ValueError as exc:
+            if not str(exc).startswith("BEVEL_JOIN_"):
+                raise
+            if len(keys) > 1:
+                # A failed edge check has no quality table. Replay the same
+                # coordinates in guide order against the stored neighbours.
+                store(keys, before)
+                for key in sorted(keys):
+                    trial({key})
+                return
+            rejected = {next(iter(keys)): str(exc)}
+        else:
+            rejected = {k: "BEVEL_JOIN_SOURCE_DEGENERATE" if q.source_degenerate else "BEVEL_JOIN_INVALID_GUIDES"
+                        for k, q in quality.items() if q.source_degenerate or not q.valid}
+        if rejected:
+            store(rejected, before)
+            for key in sorted(rejected):
+                outcomes[key] = f"ROLLBACK {rejected[key]}"
+                notes.append(f"JOINED_GUIDES {key} {outcomes[key]}")
+            # A restored neighbour may change the sewing of a shared cut.
+            if remaining := keys - rejected.keys():
+                trial(remaining)
+
     try:
-        for i in changed:
-            layer[i].vector = after[i]
-        quality = measure_quilt_uvs(mesh, result, applied)
-        if any(not q.valid for q in quality.values()):
-            raise ValueError("BEVEL_JOIN_INVALID_GUIDES")
-    except Exception as exc:
-        for i in changed:
-            layer[i].vector = before[i]
-        if isinstance(exc, ValueError) and str(exc).startswith("BEVEL_JOIN_"):
-            return (), 0, (*notes, f"JOINED_GUIDES ROLLBACK {exc}")
+        trial(applied)
+    except Exception:
+        store(applied, before)
         raise
-    return assignments, len(applied), (*notes, *report)
+    kept = {f for key in applied if outcomes[key] == "APPLIED" for f in members[key]}
+    return tuple(a for a in assignments if a[0] in kept), outcomes, tuple(notes)
 
 
 def _check_quilt_edges(mesh, uv, islands, faces, cuts):
@@ -418,10 +468,10 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
         assignments = []
         placed, report, summary["conformal"] = refine_quilts(
             result, vertices, [tuple(v.co) for v in bm.verts], triangles, uv, layout, strip_rows=strip_rows,
-            assignments=assignments,
+            assignments=assignments, released_runs=summary.setdefault("released_runs", {}),
         )
         if assignments:
-            summary["strip_marks"] = tuple(assignments)
+            summary["strip_marks"] = tuple((_polygon_index(f), i, axis) for f, i, axis in assignments)
         response = placed, report
     else:
         response = layout(uv)
@@ -479,7 +529,7 @@ def staged_quilt_uvs(
             "other objects are in Edit Mode and the unwrap would change their UVs too; "
             f"leave Edit Mode on them and retry: {', '.join(others[:5])}"
         )
-    solved = {int(face_id[1:]) for face_id in result.patch_by_source_face}
+    solved = {_polygon_index(face_id) for face_id in result.patch_by_source_face}
     if started_in_edit:
         face_hidden = [face.hide for face in bmesh.from_edit_mesh(mesh).faces]
     else:
@@ -558,7 +608,7 @@ def _unwrap_quilts(bpy: Any, bmesh: Any, mesh: Any, result: SolveResult) -> dict
     """Seams to the cut set, conformal unwrap, loose charts rescaled, seams and selection restored (Edit Mode)."""
 
     cut = result.uv_cut_source_edge_ids
-    solved = {int(face_id[1:]) for face_id in result.patch_by_source_face}
+    solved = {_polygon_index(face_id) for face_id in result.patch_by_source_face}
     bm = bmesh.from_edit_mesh(mesh)
     bm.edges.index_update()
     bm.faces.index_update()

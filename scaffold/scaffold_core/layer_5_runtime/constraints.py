@@ -62,6 +62,8 @@ class RunConstraint:
     delta_b: float | None
     unmeasured: bool
     issues: tuple[str, ...]
+    # Transfer can withdraw a shared coordinate without rewriting the solve.
+    released_kind: str | None = None
 
     @property
     def delta_a_available(self) -> bool:
@@ -81,6 +83,14 @@ class LadderPin:
 
 
 @dataclass(frozen=True)
+class ProfileOutcome:
+    island_id: str
+    patch_id: str
+    status: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class IslandConstraints:
     island_id: str
     frame: str
@@ -94,8 +104,45 @@ class IslandConstraints:
     applied_ladder_keys: tuple[tuple[str, str], ...] = ()
     # Transfer only. Keep the solved runs as evidence after every grid site is pinned.
     profile_grid_pinned: bool = False
-    # Closed family and winding-ordered source rows, including unpinned rails.
+    # Only accepted transfers own profile_rows. A panel missing a complete
+    # rail can still identify the family's height levels after the fill.
     profile_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
+    reference_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
+
+
+def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints) -> str:
+    """Which run constraints survive in the pins sent to the fill.
+
+    A solved coordinate can still guide a sliding refinement. Its presence
+    alone does not establish that this run was transferred as pinned sites.
+    """
+    if island.profile_grid_pinned:
+        return "REPLACED"
+    if run.released_kind:
+        return "RELEASED"
+    if "CONTRADICTION_A" in run.issues or "CONTRADICTION_B" in run.issues:
+        return "REJECTED"
+    if run.kind == "FREE":
+        return "FREE"
+    if run.kind not in ("SHARED_A", "SHARED_B", "LADDER", "BRIDGE"):
+        return "SKIPPED"
+    sites = (run.start, *run.stations, run.end)
+    active = [pins.get((s.vertex_id, s.patch_id)) if s is not None else None for s in sites]
+    if any(p and p.source == "LADDER_TIE" for p in active):
+        return "REPLACED"
+    if not all(active):
+        if any(active):
+            return "PARTIAL"
+        measured = all(end.vertex_id is not None and end.a is not None and end.b is not None
+                       for end in (run.start, run.end))
+        return "RELEASED" if measured else "SKIPPED"
+    if run.kind == "BRIDGE" and not (run.delta_a_available and run.delta_b_available):
+        return "SKIPPED"
+    if run.kind in ("SHARED_A", "SHARED_B"):
+        axis = 0 if run.kind == "SHARED_A" else 1
+        if any(abs(p.uv[axis] - active[0].uv[axis]) > 1e-5 for p in active):
+            return "REJECTED"
+    return "APPLIED"
 
 
 def _kind(skeleton, run_id, start, end):

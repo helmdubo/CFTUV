@@ -173,7 +173,10 @@ def test_wall_readback_uses_one_fill_and_one_object_mode_tessellation(monkeypatc
         return measure_uv_quality(samples[-1], **kwargs)
 
     monkeypatch.setattr(uv_transfer, "measure_uv_quality", record)
-    assert check_wall_uvs(mesh, solve, {"Q"}, info) == ["WALL_BELT_VERIFIED Q remaining face pairs 0"]
+    notes, measured, rejected = check_wall_uvs(mesh, solve, {"Q"}, info)
+    assert not rejected
+    assert notes == ["WALL_BELT_VERIFIED Q remaining face pairs 0"]
+    assert measured["Q"].triangle_count == 3
     final, raw = samples
     assert [k for k, *_ in raw] == ["A", "A", "B"]
     assert [k for k, *_ in final] == ["Q"] * 3
@@ -274,13 +277,28 @@ def test_readback_also_rejects_a_weld_across_a_cut_inside_one_quilt():
         measure_quilt_uvs(mesh, result, {"Q"})
 
 
+def test_self_seam_readback_uses_both_face_loops_even_if_one_bank_is_free():
+    from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge
+    from scaffold_core.layer_5_runtime.uv_transfer import read_self_seams
+
+    mesh, solve, uv, _ = _stage()
+    solve.self_seam_edges = (SelfSeamEdge("c", "e1", "A", ("v1", "v2"), ("f0", "f1")),)
+    solve.vertices, solve.vertex_by_face_corner = (), {}
+    reading, = read_self_seams(mesh, solve)
+    assert reading["initial"] == "PENDING_FILL"
+    assert reading["final"] == "MATCH" and reading["uv"] == (1., 1.)
+    uv[4].vector = (1., 1.5)
+    changed, = read_self_seams(mesh, solve)
+    assert changed["uv"] == (1., 1.5) and changed["final"] == "MISMATCH"
+    assert changed["initial"] == "PENDING_FILL"
+
+
 def test_readback_refuses_missing_or_unsafe_data():
     mesh, result, uv, triangles = _stage()
     with pytest.raises(ValueError, match="BEVEL_JOIN_MISSING_ISLAND"):
         measure_quilt_uvs(mesh, result, {"other"})
     mesh.vertices[4].co = mesh.vertices[1].co
-    with pytest.raises(ValueError, match="BEVEL_JOIN_SOURCE_DEGENERATE"):
-        measure_quilt_uvs(mesh, result, {"Q"})
+    assert measure_quilt_uvs(mesh, result, {"Q"})["Q"].source_degenerate > 0
     triangles.pop()
     with pytest.raises(ValueError, match="BEVEL_JOIN_MISSING_TRIANGLES"):
         measure_quilt_uvs(mesh, result, {"Q"})

@@ -644,7 +644,7 @@ def test_an_exactly_symmetric_s_pair_is_no_rail_pair(columns) -> None:
     assert sides[0].chord_area_vector is None and sides[2].chord_area_vector is not None
 
 
-def test_a_free_end_of_one_run_gets_no_inner_pin() -> None:
+def test_all_segments_of_a_free_end_get_no_inner_pin() -> None:
     context, patch_id = _flat_strip(_mirrored_long_sides_alike_short_arcs, 12, 6)
     (constraint,) = context.feature_snapshot.constraints
     assert constraint.rail_pair == 1  # the short arcs; the mirrored long sides are free
@@ -653,8 +653,9 @@ def test_a_free_end_of_one_run_gets_no_inner_pin() -> None:
     assert skeleton.frame == STRIP_LAYOUT
     runs = context.relation_snapshot.patch_chain_directional_evidence
     for use in constraint.free_end_patch_chain_ids:
-        (run,) = [e for e in runs if e.patch_chain_id == use]  # one run: its two ends are the rail ends
-        assert run.id in skeleton.fill_run_ids
+        pieces = [e for e in runs if e.patch_chain_id == use]
+        assert pieces and all(run.id in skeleton.fill_run_ids for run in pieces)
+        assert sorted(i for e in pieces for i in e.segment_indices) == list(range(12))
     pinned = {v.source_vertex_id for v in solve.vertices if v.pinned and v.patch_id == patch_id}
     inner = {f"c{i}_{j}" for i in range(1, 12) for j in (0, 6)}
     corners = {"c0_0", "c12_0", "c0_6", "c12_6"}

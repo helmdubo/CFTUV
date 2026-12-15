@@ -279,7 +279,8 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
 
 
 def test_requested_join_can_remain_a_non_tree_cut_inside_one_quilt():
-    ctx, binding = _cross()
+    # A warped corner leaves the loop without a common rigid frame.
+    ctx, binding = _cross(profile=((1, 1, .4),))
     plan = plan_bevel_joins(ctx, binding)
     result = run_skeleton_solve(plan)
     graph = build_uv_graph(plan, binding, result)
@@ -319,6 +320,43 @@ def test_submitted_bridge_needs_placed_coordinates(turns, state):
     assert bridge["attrs"]["delta_a_available"] is (state == "APPLIED")
 
 
+def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_structure(monkeypatch):
+    from scaffold_core.pipeline import uv_graph
+    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.tests.test_profile_rails import _ring
+
+    ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_ring())))
+    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions((0., 0., 1.))))
+    result, _ = solve_quilts(plan, structural_rows=True)
+    assert len(result.skeleton_vertices) == 40 and len(result.vertices) == 12
+    monkeypatch.setattr(uv_graph, "inspect_chain_structure", lambda *_: pytest.fail("second recognition"))
+    graph = build_uv_graph(plan.context, None, result, quilt_plan=plan)
+    nodes = _check(graph, plan.context, result)
+    assert len(graph["plan"]["pin_changes"]) == 28
+    assert sum(n["attrs"].get("proposal") == "PROFILE_RAIL" and n["state"] == "APPLIED"
+               for n in nodes.values()) == 4
+    inactive = [n for n in nodes.values() if "run_id" in n["attrs"] and not all(n["attrs"]["pinned_ends"])]
+    assert len(inactive) >= 12 and not any(n["state"] == "APPLIED" for n in inactive)
+    assert all(n["attrs"]["transfer"] != "APPLIED" for n in inactive)
+    with pytest.raises(ValueError, match="UV_GRAPH_PLAN_MISMATCH"):
+        build_uv_graph(ctx, None, result, quilt_plan=plan)
+
+
+def test_verified_closure_exposes_its_proof_and_original_requested_seam():
+    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.tests.test_frame_closures import _facade
+
+    ctx, binding = _facade(.0001, True)
+    plan = plan_quilts(ctx, binding)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    graph = build_uv_graph(plan.context, binding, result, quilt_plan=plan)
+    nodes = _check(graph, plan.context, result)
+    sewn = [n["attrs"] for n in nodes.values() if n["kind"] == "Stitch" and n["state"] == "JOIN"]
+    assert sum(a["outcome"] == "CLOSURE" and bool(a["closure"]["tree_path"]) for a in sewn) == 2
+    assert all("original" in a and "final" in a and "bypassed" in a["gate"] for a in sewn)
+    assert any(a["changes"] and a["final"]["kind"] == "JOIN" for a in sewn)
+
+
 def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
     ctx, result, _ = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"))
     nodes = _check(build_uv_graph(ctx, None, result), ctx, result)
@@ -332,6 +370,16 @@ def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
     rows = [n for n in nodes.values() if "extension_edge_id" in n["attrs"]]
     assert len(rows) == 2 and all(n["state"] == "APPLIED" and n["attrs"]["axis"] == "A" for n in rows)
     assert all(n["attrs"]["target_pinned"] for n in rows)
+    partial = replace(result, vertices=tuple(p for p in result.vertices if p.source_vertex_id not in ("f", "g")))
+    missing = _check(build_uv_graph(ctx, None, partial), ctx, partial)
+    assert all(missing[n["id"]]["state"] == "OBSERVED" and not missing[n["id"]]["attrs"]["supported"]
+               for n in rows)
+    quality = {s.island_id: {"released_runs": [r.run_id for r in s.rows_a], "refinement": "SLIDING_SLOPES 2"}
+               for s in result.constraints}
+    corrected = _check(build_uv_graph(ctx, None, result, quality=quality), ctx, result)
+    assert all(corrected[n["id"]]["state"] == "OBSERVED" for n in rows)
+    released = [n for n in corrected.values() if n["attrs"].get("transfer") == "RELEASED_BY_REFINEMENT"]
+    assert released and all(n["attrs"]["refinement"] == "SLIDING_SLOPES 2" for n in released)
     retry = retain_quilt_spines(result, frozenset(c.island_id for c in result.constraints))
     after = _check(build_uv_graph(ctx, None, retry), ctx, retry)
     for n, row in zip(rows, result.constraints[0].rows_a):

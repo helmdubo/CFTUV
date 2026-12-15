@@ -12,10 +12,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from math import pi
 
-from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.model import CrossingRecord
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
 from scaffold_core.pipeline.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.pipeline.context import PipelineContext
@@ -31,6 +31,7 @@ class SurfaceLink:
     crossing: CrossingRecord | None
     plane: ChainPlane
     status: str
+    angle_error_radians: float
 
 
 @dataclass(frozen=True)
@@ -91,13 +92,13 @@ def _links(context, loops, linear):
             continue
         for i, use in enumerate(loop.uses):
             following[loop.uses[i - 1].id] = use
-            angles[use.id] = loop.angles[i]
+            angles[use.id] = loop.angles[i], loop.angle_errors[i]
     for adj in context.relation_snapshot.patch_adjacencies.values():
         a, b = top.patch_chains[adj.first_patch_chain_id], top.patch_chains[adj.second_patch_chain_id]
         if a.orientation_sign != b.orientation_sign and a.id in following and b.id in following:
             twins[a.id], twins[b.id] = b, a
 
-    def measure(a, b, angle, hinge=None):
+    def measure(a, b, angle, error, hinge=None):
         plane = measure_chain_plane(context, (a, b))
         vertex = top.vertices[a.end_vertex_id]
         evidence = [record for v in vertex.source_vertex_ids for record in crossings.get((a.id, b.id, v, hinge), ())]
@@ -108,25 +109,27 @@ def _links(context, loops, linear):
             status = "NOT_TWO_LINES"
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
-        elif abs(angle - pi) <= DEFAULT_FLOAT_EPSILON:
+        elif (straight := roundoff_match(abs(angle - pi), error)):
             status = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
-        elif any(abs(angle - right) <= DEFAULT_FLOAT_EPSILON for right in RIGHT_CORNER_ANGLES):
+        elif (right := roundoff_match(min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error)):
             status = "ORTHOGONAL"
+        elif straight is None or right is None:
+            status = "UNCERTAIN"
         else:
             status = "TURN"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status)
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
-        yield measure(incoming, side, angles[side.id])
+        yield measure(incoming, side, *angles[side.id])
         # At the same end of the hinge, arrive on the first patch and leave
         # on the second. Only the two incident sectors enter the angle.
         twin = twins.get(side.id)
         if twin is not None:
             leaving = following[twin.id]
-            first, second = angles[side.id], angles[leaving.id]
+            (first, e1), (second, e2) = angles[side.id], angles[leaving.id]
             combined = None if first is None or second is None else first + second
-            yield measure(incoming, leaving, combined, side.chain_id)
+            yield measure(incoming, leaving, combined, e1 + e2, side.chain_id)
 
 
 def _unambiguous(links):

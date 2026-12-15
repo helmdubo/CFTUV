@@ -272,15 +272,6 @@ ARTIST_WALL_CAPTURES = (
     "artist_walls_007.json",
 )
 
-CORNER_NODE_CAP_TRANSPORT_LEAK = (
-    "Known DD-43 gap: a vertical seam run transported through a 90-degree "
-    "rim-corner ScaffoldNode lands on a perimeter run of the end patch, joining "
-    "both patches into one family. Node crossings are intentionally not "
-    "normal-gated. Deferred to a future patch-normal filter; Scaffold does not "
-    "introduce cap/wall patch semantics for it (plan Slice L)."
-)
-
-
 def test_capped_odd_strip_prism_keeps_rims_and_caps_separate() -> None:
     # Slice L1 straight-hinge rule: each 5-segment strip rim is a curved
     # multi-run shared Chain, so SHARED_CHAIN transport must not cross into
@@ -325,7 +316,6 @@ def test_straight_hinge_rule_is_recorded_in_family_evidence() -> None:
         assert family.evidence[0].data["shared_chain_hinge_max_runs"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason=CORNER_NODE_CAP_TRANSPORT_LEAK)
 def test_capped_uneven_strip_prism_keeps_cap_and_side_families_separate() -> None:
     context = run_pass_1_relations(run_pass_0(make_capped_hex_prism_uneven_strips_source()))
     relations = context.relation_snapshot

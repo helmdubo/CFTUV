@@ -2,14 +2,13 @@
 Layer: tests
 
 Rules:
-- PatchChainShapeRelation evidence tests only (chain shape Stage A; its one reader is Stage B).
+- Verify shape records and their use by physical directional intervals.
 - Every "not one line" case is paired with a "still one line" case.
 - Tests may import Scaffold Core but must not define production logic.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
 from math import degrees, isclose, pi, radians, sin
 from pathlib import Path
 
@@ -35,7 +34,6 @@ from scaffold_core.layer_2_geometry.facts import (
     PatchChainGeometryFacts,
 )
 from scaffold_core.layer_3_relations import build as relations_build
-from scaffold_core.layer_3_relations import chain_refinement
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.patch_chain_shape import (
     LAW_MISMATCH_CODE,
@@ -427,8 +425,11 @@ def test_closed_chain_judges_its_closing_vertex_for_a_use_starting_elsewhere() -
     ]
     records, diagnostics = _hand_built(square, fans, ("f",) * 4, start_vertex="v2")
 
-    assert [record.segment_indices for record in records] == [(2, 3), (0, 1)]
-    assert all(record.kind is LINE for record in records)
+    # The arbitrary v2 origin has no turn and cannot create a second piece.
+    record, = records
+    assert record.segment_indices == (0, 1, 2, 3)
+    assert record.start_source_vertex_id == record.end_source_vertex_id == "v0"
+    assert record.kind is LINE
     assert diagnostics == ()
 
 
@@ -544,46 +545,39 @@ def _canonical_sources():
     ]
 
 
-def _without_shape(relations):
-    return replace(
-        relations,
-        patch_chain_shape_relations=(),
-        diagnostics=tuple(
-            diagnostic
-            for diagnostic in relations.diagnostics
-            if diagnostic.code not in (LAW_MISMATCH_CODE, UNRESOLVED_OCCURRENCE_CODE)
-        ),
-    )
-
-
-def test_shape_relation_changes_other_relations_only_through_the_chord_shortcut(monkeypatch) -> None:
-    # Stage B flipped this Stage A test: the per-use chord shortcut of the runs
-    # is now the one reader. With that decision fixed to the old shortcut,
-    # removing the shape records must change nothing else.
-    monkeypatch.setattr(chain_refinement, "_use_keeps_chord_run", lambda pieces, chord_run: True)
+def test_every_directional_occurrence_belongs_to_its_own_shape_piece() -> None:
     sources = [_load_capture(path.name) for path in sorted(DATA.glob("*.json"))] + _canonical_sources()
     assert len(sources) >= 17
-    with_shape = []
     for source in sources:
-        context = run_pass_1_relations(run_pass_0(source))
-        with_shape.append((context.relation_snapshot, run_skeleton_solve(context)))
+        relations = _relations(source)
+        pieces = {piece.id: piece for piece in relations.patch_chain_shape_relations}
+        runs = {run.id: run for run in relations.chain_directional_runs}
+        for e in relations.patch_chain_directional_evidence:
+            piece = pieces[e.shape_relation_id]
+            assert e.shape_kind is piece.kind
+            assert e.patch_chain_id == piece.patch_chain_id
+            assert e.patch_chain_id in runs[e.directional_run_id].patch_chain_ids
+            assert set(e.segment_indices) <= set(piece.segment_indices)
 
+
+def test_missing_shape_proof_cannot_create_a_hinge_or_stations(monkeypatch) -> None:
+    source = make_stepped_seam_source(stepped=False)
+    assert run_skeleton_solve(run_pass_1_relations(run_pass_0(source))).vertices
     monkeypatch.setattr(relations_build, "build_patch_chain_shape_relations", lambda topology, geometry: ((), ()))
-    for source, (relations, solve) in zip(sources, with_shape):
-        context = run_pass_1_relations(run_pass_0(source))
-        assert context.relation_snapshot.patch_chain_shape_relations == ()
-        assert _without_shape(relations) == context.relation_snapshot
-        assert solve == run_skeleton_solve(context)
+    ctx = run_pass_1_relations(run_pass_0(source))
+    relations = ctx.relation_snapshot
+    assert all(e.shape_kind == UNRESOLVED for e in relations.patch_chain_directional_evidence)
+    assert not any(c.kind == "SHARED_CHAIN" for f in relations.connected_direction_families for c in f.crossing_records)
+    assert not run_skeleton_solve(ctx).vertices
 
 
-def test_the_chord_shortcut_is_the_only_reader_of_the_shape_relation() -> None:
-    # Stage B flipped this Stage A test: chain_refinement is now the one reader.
+def test_only_refinement_reads_the_raw_shape_records_in_relations_and_runtime() -> None:
     root = Path(__file__).resolve().parents[1]
     readers = []
     for path in list((root / "layer_3_relations").glob("*.py")) + list((root / "layer_5_runtime").glob("*.py")):
         if path.name in ("build.py", "model.py", "patch_chain_shape.py"):
             continue
         text = path.read_text(encoding="utf-8")
-        if "patch_chain_shape" in text or "PatchChainShape" in text:
+        if "patch_chain_shape" in text or "PatchChainShapeRelation" in text:
             readers.append(path.name)
     assert readers == ["chain_refinement.py"]

@@ -94,6 +94,7 @@ def host(monkeypatch):
         route = {"join": "JOIN_BEVELS", "belt": "BELT_CUT", "profile": "STRUCTURAL_BANDS",
                  "slope": "STRUCTURAL_BANDS", "wall": "STRUCTURAL_BANDS"}.get(case, "PASS_3")
         plan = NS(context=object(), binding=binding, belt=belt, route=route, axes=axes, walls=walls,
+                  belt_cuts=(belt,) if belt else (), belt_anchors=belt.anchors if belt else (),
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
         result = NS(diagnostics=("PIN",), row_diagnostics=("ROW_ALIGNED",), patch_by_source_face={"f0": "p"},
@@ -103,8 +104,13 @@ def host(monkeypatch):
             charts[key]["wall_scales"] = {"outer": 1.}
         layout = dict(mode="NEAREST", charts=charts, diagnostics=[], aligned=len(charts), unsupported=0, max_error=0.)
         info = dict(quilts=2, layout=layout, conformal={"main": "LOCAL"}, strip_marks=("grid",))
-        required = checked | ({"profile"} if case == "profile" else set())
-        quality = {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25) for key in required}
+        required = checked | ({"profile"} if case == "profile" else set()) | {"plain"}
+        result.assembly = NS(islands=[NS(id=k) for k in sorted(required | walls)])
+        info["quilts"] = len(result.assembly.islands)
+        def report(keys):
+            return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
+                            triangle_count=2, flipped=0, collapsed=0, overlaps=0, overlap_pairs=()) for key in keys}
+        quality = report(required)
 
         def stage(context, solution, **kwargs):
             assert context is ctx and solution is result and layers.active.name == "Scaffold"
@@ -114,10 +120,11 @@ def host(monkeypatch):
 
         passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=lambda p, _: p)
         api = NS(features=NS, filters=NS, passes=passes, join=Mock(return_value=joined),
+                 read_self_seams=Mock(return_value=[]),
                  plan_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
                  layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=quality),
-                 check_walls=Mock(return_value=("WALL_VERIFIED",)), guides=Mock(return_value=({}, ())),
-                 refine_joined=Mock(return_value=(("refined",), 1, ("STRAIGHTENED",))))
+                 check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())), guides=Mock(return_value=({}, ())),
+                 refine_joined=Mock(return_value=(("refined",), {"loose": "APPLIED"}, ("STRAIGHTENED",))))
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
                   ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), marks=marks, stage=stage,
@@ -161,18 +168,36 @@ def test_one_plan_one_solve_one_write(host, case, observe):
         return
     assert capture["plan"] is plan.context and capture["binding"] is h.binding
     assert capture["result"] is h.result and capture["belt"] is plan.belt
+    assert capture["quilt_plan"] is plan
     meta = capture["meta"]
     json.dumps(meta, allow_nan=False)
     assert meta["outcome"] == plan.route and meta["notes"] == ["PIN"]
     assert meta["rows"] == (["ROW_ALIGNED"] if auto else [])
     assert meta["guides"] == (["PLAN_NOTE", "WALL_BELT_HEIGHT_SCALE wall {'outer': 1.0}", "WALL_VERIFIED"] if plan.walls else ["PLAN_NOTE"])
     assert meta["conformal"] == ["main LOCAL"] and "charts" not in meta["layout"]
+    assert meta["quality"].keys() == {q.id for q in h.result.assembly.islands}
+    assert all(v["verdict"] == "ACCEPTED" for v in meta["quality"].values())
     assert [(a["name"], a["status"]) for a in meta["attempts"] if a["status"] != "SKIPPED"] == [
         (plan.route, "ACCEPTED")]
     if case == "missing_native":
         assert meta["attempts"][0]["reason"] == "BEVEL_NATIVE_UNAVAILABLE"
     if h.quality:
         assert meta["attempts"][-1]["peak"] == 2. and meta["attempts"][-1]["max_island_p95"] == 1.25
+
+
+def test_base_overlap_and_local_source_defect_are_visible(host):
+    h = host("plain")
+    q = h.quality["plain"]
+    h.result.patch_by_source_face["f1"] = "other"
+    h.raw.source_snapshot.faces["f1"] = object()
+    q.source_degenerate, q.valid, q.overlaps = 1, False, 2
+    q.overlap_pairs = (frozenset(("f0", "f1")), frozenset(("f0",)))
+    capture = {}
+    message, level = h.build(False, capture)
+    assert level == "WARNING" and "across patches: 1" in message and "within patches: 1" in message
+    record = capture["meta"]["quality"]["plain"]
+    assert record["level"] == "BASE" and record["verdict"] == "WARNING"
+    assert record["source_degenerate"] == record["within_patch"] == record["between_patches"] == 1
 
 
 def test_only_inferred_roles_can_retry_before_planning(host):
@@ -223,6 +248,9 @@ def test_failed_planning_or_placement_does_not_allocate_a_map(host, case, step, 
     ("profile", "invalid", "QUILT_INVALID_UV"),
     ("profile", "switched", "SCAFFOLD_UV_LAYER_CHANGED"),
     ("plain", "seed", "MARK_ATTRIBUTE_COLLISION"),
+    ("plain", "unmeasured", "QUILT_INVALID_UV"),
+    ("plain", "flipped", "QUILT_INVALID_UV"),
+    ("plain", "collapsed", "QUILT_INVALID_UV"),
 ])
 def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure, error):
     h = host(case)
@@ -230,10 +258,16 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
         h.charts["end" if h.plan.belt else "wall"]["aligned"] = False
     elif failure == "inverted":
         h.charts["wall"]["wall_scales"]["side"] = -1.
+    elif failure == "wall_check":
+        h.api.check_walls.return_value[2].add("wall")
     elif failure == "degenerate":
         h.quality["end"].source_degenerate = 1
     elif failure == "missing":
         del h.quality["centre"]
+    elif failure == "unmeasured":
+        del h.quality["plain"]
+    elif failure in ("flipped", "collapsed"):
+        setattr(h.quality["plain"], failure, 1)
     elif failure == "invalid":
         h.quality["profile"].valid = False
     elif failure == "stage":
@@ -250,12 +284,19 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
             return written
         h.api.stage.side_effect = switch
     else:
-        failing = dict(bad_stitch=h.api.measure, wall_check=h.api.check_walls,
+        failing = dict(bad_stitch=h.api.measure,
                        guides=h.api.guides, seed=h.marks.seed_grid)
         failing[failure].side_effect = ValueError(error)
     capture = {}
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match=error) as rejected:
         h.build(True, capture)
+    if failure in ("inverted", "wall_check", "unmeasured"):
+        data = rejected.value.quality
+        assert set(data) == {q.id for q in h.result.assembly.islands}
+        if failure == "unmeasured":
+            assert data["plain"]["verdict"] == "UNMEASURED"
+        else:
+            assert data["wall"]["reason"] == error and data["wall"]["verdict"] == "REJECTED"
     assert h.read.call_count == h.api.plan_quilts.call_count == h.api.solve_quilts.call_count == 1
     assert h.api.stage.call_count == 1 and h.layers.events == ["new", "write", "remove"]
     assert h.layers.snapshot() == h.before and not capture
@@ -270,6 +311,7 @@ def test_join_refines_only_unaligned_guides_and_publishes_their_marks(host):
     h.build(True, capture)
     h.api.refine_joined.assert_called_once_with(h.mesh, h.result, {"loose": "unconstrained"}, centered=True)
     h.marks.seed_grid.assert_called_once_with(h.mesh, ("grid", "refined"))
+    assert h.info["joined_guides"] == {"end": "REFUSED HEIGHT_ALIGNED", "loose": "APPLIED"}
     assert capture["meta"]["guides"] == ["GUIDES", "JOINED_GUIDES end REFUSED HEIGHT_ALIGNED",
                                           "STRAIGHTENED", "PLAN_NOTE"]
     assert h.layers.events == ["new", "write"]

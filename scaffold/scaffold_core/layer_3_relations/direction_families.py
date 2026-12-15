@@ -5,8 +5,8 @@ Rules:
 - Build ConnectedDirectionFamily evidence over existing directional and graph records.
 - Propagate only through ScaffoldGraph connectivity and shared PatchChain relations.
 - SHARED_CHAIN transport crosses only straight hinges: both PatchChains of the
-  shared Chain carry exactly one directional run. A curved multi-run Chain has
-  no single rotation axis and does not transport families (plan Slice L1).
+  shared Chain carry one surface line along the same physical 3D axis.
+  At a node transport uses the hinge segment incident at that node.
 - A family is one connected line that visits each patch at most once as one
   continuous in-patch segment. Parallel runs are never merged by direction
   comparison alone, and merges that would revisit a patch are blocked, so
@@ -18,22 +18,25 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import groupby
 from math import atan2, cos, pi, sin
-from typing import Mapping
+from typing import Iterable, Mapping, Sequence
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceVertexId, VertexId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
-from scaffold_core.layer_2_geometry.measures import EPSILON, add, cross, dot, length, normalize, scale
+from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale
 from scaffold_core.layer_3_relations.model import (
     ConnectedDirectionFamily,
     CrossingRecord,
+    OwnerNormalSource,
     PatchAdjacency,
     PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     PatchChainEndpointSample,
+    PatchChainShapeKind,
     RunEndpointJunction,
     ScaffoldEdge,
     ScaffoldNode,
@@ -43,6 +46,7 @@ from scaffold_core.layer_3_relations.model import (
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
+from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error, straight_chord_error
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
@@ -411,10 +415,20 @@ def _shared_chain_crossings(
 ) -> tuple[_CrossingCandidate, ...]:
     candidates: list[_CrossingCandidate] = []
     for relation in sorted(shared_chain_relations, key=lambda item: item.id):
-        if not _is_straight_shared_chain_hinge(relation, evidence_by_patch_chain):
+        sides = (relation.first_patch_chain_id, relation.second_patch_chain_id)
+        if not is_straight_hinge(geometry, relation.chain_id, (evidence_by_patch_chain.get(pc, ()) for pc in sides)):
             continue
         adjacency = patch_adjacencies.get(relation.patch_adjacency_id or "")
+        if adjacency is None or adjacency.dihedral_status != "LOCAL":
+            continue
         axis = _transport_axis(geometry, relation.chain_id, ())
+        # The stored sign follows the first use. The chain axis may face
+        # the other way, independently of the order of the two patches.
+        if dot(axis, adjacency.segment_dihedrals[0].axis) < 0:
+            axis = scale(axis, -1)
+        if any(cos(s.signed_angle_radians - adjacency.signed_angle_radians) < SHARED_CHAIN_NORMAL_MIN_DOT
+               for s in adjacency.segment_dihedrals):
+            continue
         for first in evidence_by_patch_chain.get(relation.first_patch_chain_id, ()):
             for second in evidence_by_patch_chain.get(relation.second_patch_chain_id, ()):
                 shared_source_edge_ids = tuple(
@@ -426,6 +440,7 @@ def _shared_chain_crossings(
                     adjacency,
                     first.patch_id,
                     second.patch_id,
+                    adjacency.signed_angle_radians,
                 )
                 transport_dot = _transport_direction_dot(first.direction, second.direction, axis, signed_dihedral)
                 if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
@@ -575,20 +590,25 @@ def _member_start_position(
     return None if facts is None else facts.position
 
 
-def _is_straight_shared_chain_hinge(
-    relation: SharedChainPatchChainRelation,
-    evidence_by_patch_chain: Mapping[PatchChainId, tuple[PatchChainDirectionalEvidence, ...]],
+def is_straight_hinge(
+    geometry: GeometryFactSnapshot,
+    chain_id: ChainId,
+    runs_by_use: Iterable[Sequence[PatchChainDirectionalEvidence]],
 ) -> bool:
-    """Return whether both PatchChains of a shared Chain are single straight runs.
+    """Rigid transport needs the same complete 3D line on every side."""
 
-    Rotation about the Chain chord by the signed dihedral is a valid transport
-    only when the Chain itself is the hinge line. On a curved multi-run Chain a
-    chord-parallel middle run would otherwise cross into the neighbour patch.
-    """
-
-    return all(
-        len(evidence_by_patch_chain.get(patch_chain_id, ())) <= SHARED_CHAIN_HINGE_MAX_RUNS
-        for patch_chain_id in (relation.first_patch_chain_id, relation.second_patch_chain_id)
+    facts = geometry.chain_facts.get(chain_id)
+    if facts is None or facts.chord_length <= EPSILON or not facts.segments:
+        return False
+    if len(facts.segments) > 1 and straight_chord_error(facts) is None:
+        return False
+    indices = tuple(segment.segment_index for segment in facts.segments)
+    sides = tuple(runs_by_use)
+    return bool(sides) and all(
+        len(runs) == SHARED_CHAIN_HINGE_MAX_RUNS
+        and runs[0].shape_kind is PatchChainShapeKind.SURFACE_LINE
+        and runs[0].segment_indices == indices
+        for runs in sides
     )
 
 
@@ -647,24 +667,19 @@ def _node_crossings(
                     )
                     if adjacency is None:
                         continue
-                    axis = _transport_axis(geometry, adjacency.chain_id, ())
-                    signed_dihedral = _local_signed_dihedral_for_samples(
-                        first_sample,
-                        second_sample,
-                        axis,
-                    )
+                    axis = _transport_axis(geometry, adjacency.chain_id, node.source_vertex_ids)
+                    if length(axis) <= EPSILON:
+                        continue
+                    # A node compares the endpoint fans. Never substitute
+                    # a patch-wide normal for a missing local measurement.
+                    signed_dihedral = _local_signed_dihedral_for_samples(first_sample, second_sample, axis)
                     if signed_dihedral is None:
-                        signed_dihedral = _signed_dihedral_for_patch_order(
-                            adjacency,
-                            first.patch_id,
-                            second.patch_id,
-                        )
-                first_direction = _endpoint_local_direction(geometry, first, first_sample.endpoint_role)
-                second_direction = _endpoint_local_direction(geometry, second, second_sample.endpoint_role)
-                transport_dot = _transport_direction_dot(first_direction, second_direction, axis, signed_dihedral)
+                        continue
+                # Both tangents leave their own occurrence. A continuation
+                # points the opposite way after transport, never back on itself.
+                transported = _rotate_around_axis(first_sample.tangent_away_from_vertex, axis, signed_dihedral)
+                transport_dot = -dot(transported, second_sample.tangent_away_from_vertex)
                 if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
-                    continue
-                if _leaves_node_the_same_way(geometry, first, second, node.source_vertex_ids, axis, signed_dihedral):
                     continue
                 confidence = min(first.confidence, second.confidence, first_sample.confidence, second_sample.confidence)
                 candidates.append(_CrossingCandidate(
@@ -795,39 +810,37 @@ def _adjacency_through_node(
 def _transport_axis(
     geometry: GeometryFactSnapshot,
     chain_id,
-    fallback_vectors: tuple[Vector3, ...],
+    node_source_vertex_ids: tuple[SourceVertexId, ...],
 ) -> Vector3:
-    chain_facts = geometry.chain_facts.get(chain_id)
-    if chain_facts is not None:
-        if length(chain_facts.chord_direction) > EPSILON:
-            return chain_facts.chord_direction
-        for segment in chain_facts.segments:
-            if length(segment.direction) > EPSILON:
-                return segment.direction
-    for vector in fallback_vectors:
-        if length(vector) > EPSILON:
-            return normalize(vector)
-    return (0.0, 0.0, 0.0)
+    facts = geometry.chain_facts.get(chain_id)
+    if facts is None:
+        return (0.0, 0.0, 0.0)
+    if not node_source_vertex_ids:
+        return facts.chord_direction  # already proved a physical straight hinge
+    segments = [
+        segment for segment in facts.segments
+        if segment.length > EPSILON and (
+            segment.start_source_vertex_id in node_source_vertex_ids
+            or segment.end_source_vertex_id in node_source_vertex_ids
+        )
+    ]
+    if not segments or any(
+        not roundoff_match(length(cross(s.direction, segments[0].direction)),
+                           segment_error(s) + segment_error(segments[0])) for s in segments[1:]
+    ):
+        return (0.0, 0.0, 0.0)
+    return segments[0].direction
 
 
 def _signed_dihedral_for_patch_order(
-    adjacency: PatchAdjacency | None,
+    adjacency: PatchAdjacency,
     first_patch_id: PatchId,
     second_patch_id: PatchId,
+    angle: float,
 ) -> float:
-    if adjacency is None:
-        return 0.0
-    if (
-        adjacency.first_patch_id == first_patch_id
-        and adjacency.second_patch_id == second_patch_id
-    ):
-        return adjacency.signed_angle_radians
-    if (
-        adjacency.first_patch_id == second_patch_id
-        and adjacency.second_patch_id == first_patch_id
-    ):
-        return -adjacency.signed_angle_radians
-    return adjacency.signed_angle_radians
+    if (adjacency.first_patch_id, adjacency.second_patch_id) == (first_patch_id, second_patch_id):
+        return angle
+    return -angle
 
 
 def _local_signed_dihedral_for_samples(
@@ -835,76 +848,14 @@ def _local_signed_dihedral_for_samples(
     second_sample: PatchChainEndpointSample,
     axis: Vector3,
 ) -> float | None:
-    if (
-        length(axis) <= EPSILON
-        or length(first_sample.owner_normal) <= EPSILON
-        or length(second_sample.owner_normal) <= EPSILON
-    ):
+    if any(s.owner_normal_source is not OwnerNormalSource.LOCAL_FACE_FAN_NORMAL or length(s.owner_normal) <= EPSILON
+           for s in (first_sample, second_sample)):
         return None
-    normalized_axis = normalize(axis)
-    first_normal = normalize(first_sample.owner_normal)
-    second_normal = normalize(second_sample.owner_normal)
+    first_normal, second_normal = first_sample.owner_normal, second_sample.owner_normal
     return atan2(
-        dot(normalized_axis, cross(first_normal, second_normal)),
+        dot(axis, cross(first_normal, second_normal)),
         dot(first_normal, second_normal),
     )
-
-
-def _leaves_node_the_same_way(
-    geometry: GeometryFactSnapshot,
-    first: PatchChainDirectionalEvidence,
-    second: PatchChainDirectionalEvidence,
-    node_source_vertex_ids,
-    axis: Vector3,
-    signed_dihedral: float,
-) -> bool:
-    """Return whether a node pair folds back instead of continuing (DD-43/45).
-
-    Both directions point away from the node. After the transport a line that
-    continues through the node has them opposite; a fold-back, where one run
-    turns back over the other, has them equal. The run end at the node comes
-    from the node vertex: an endpoint sample's role may follow the PatchChain
-    traversal, which can run against the run direction.
-    """
-
-    away_directions = []
-    for evidence in (first, second):
-        at_start = evidence.start_source_vertex_id in node_source_vertex_ids
-        at_end = evidence.end_source_vertex_id in node_source_vertex_ids
-        if at_start == at_end:
-            return False
-        role = PatchChainEndpointRole.START if at_start else PatchChainEndpointRole.END
-        away_directions.append(_endpoint_local_direction(geometry, evidence, role))
-    transported = _rotate_around_axis(away_directions[0], axis, signed_dihedral)
-    return dot(normalize(transported), normalize(away_directions[1])) > 0.0
-
-
-def _endpoint_local_direction(
-    geometry: GeometryFactSnapshot,
-    evidence: PatchChainDirectionalEvidence,
-    role: PatchChainEndpointRole,
-) -> Vector3:
-    chain_facts = geometry.chain_facts.get(evidence.parent_chain_id)
-    if chain_facts is None:
-        return evidence.direction
-    segments_by_index = {
-        segment.segment_index: segment
-        for segment in chain_facts.segments
-    }
-    source_vertex_id = (
-        evidence.start_source_vertex_id
-        if role is PatchChainEndpointRole.START
-        else evidence.end_source_vertex_id
-    )
-    for segment_index in evidence.segment_indices:
-        segment = segments_by_index.get(segment_index)
-        if segment is None:
-            continue
-        if segment.start_source_vertex_id == source_vertex_id and length(segment.direction) > EPSILON:
-            return segment.direction
-        if segment.end_source_vertex_id == source_vertex_id and length(segment.direction) > EPSILON:
-            return scale(segment.direction, -1.0)
-    return evidence.direction
 
 
 def _transport_direction_dot(
@@ -1031,10 +982,29 @@ def _connected_components(
         return True
 
     blocked: dict[str, int] = {}
-    for crossing in sorted(crossing_candidates, key=_crossing_priority):
-        constrained = crossing.record.kind != "IN_PATCH_GEODESIC"
-        if not union(crossing.first_directional_evidence_id, crossing.second_directional_evidence_id, constrained):
-            for evidence_id in (crossing.first_directional_evidence_id, crossing.second_directional_evidence_id):
+    ordered = sorted(crossing_candidates, key=_crossing_priority)
+    for _, group in groupby(ordered, key=lambda c: _crossing_priority(c)[:2]):
+        candidates = tuple(group)
+        kind = candidates[0].record.kind
+        ambiguous = set()
+        if kind == "SCAFFOLD_NODE" and len(candidates) > 1:
+            # Equally supported continuations into distinct segments of the
+            # same patch cannot both be true. Don't let seed face IDs choose.
+            choices = {}
+            for index, crossing in enumerate(candidates):
+                a, b = find(crossing.first_directional_evidence_id), find(crossing.second_directional_evidence_id)
+                if a == b or patch_segments[a].keys() & patch_segments[b].keys():
+                    continue
+                for source, target in ((a, b), (b, a)):
+                    for patch in patch_segments[target]:
+                        choices.setdefault((source, patch), {}).setdefault(target, []).append(index)
+            ambiguous = {i for targets in choices.values() if len(targets) > 1 for group_ids in targets.values()
+                         for i in group_ids}
+        for index, crossing in enumerate(candidates):
+            pair = crossing.first_directional_evidence_id, crossing.second_directional_evidence_id
+            if index not in ambiguous and union(*pair, kind != "IN_PATCH_GEODESIC"):
+                continue
+            for evidence_id in pair:
                 blocked[evidence_id] = blocked.get(evidence_id, 0) + 1
 
     components: dict[str, list[str]] = {}
@@ -1167,6 +1137,7 @@ def _family_evidence(
             "compatible_normal_min_dot": COMPATIBLE_NORMAL_MIN_DOT,
             "shared_chain_normal_min_dot": SHARED_CHAIN_NORMAL_MIN_DOT,
             "shared_chain_hinge_max_runs": SHARED_CHAIN_HINGE_MAX_RUNS,
+            "shared_chain_collinear_sine": COLLINEAR_SINE,
             "blocked_patch_revisit_crossings": blocked_patch_revisit_crossings,
             "confidence": confidence,
         },

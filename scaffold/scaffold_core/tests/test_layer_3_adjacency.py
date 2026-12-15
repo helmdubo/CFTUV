@@ -22,6 +22,7 @@ from scaffold_core.layer_2_geometry.facts import (
 )
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.tests.fixtures.capped_prism import _make_capped_prism_source
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.fixtures.seam_self import make_seam_self_model
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
@@ -63,6 +64,33 @@ def test_coalesced_two_edge_chain_builds_one_patch_adjacency() -> None:
     assert adjacency.chain_id == ChainId("chain:e1:e2")
     assert adjacency.shared_length == 1.0
     assert adjacency.dihedral_kind is DihedralKind.COPLANAR
+
+
+def test_closed_rims_have_a_signed_rotation_on_every_segment_despite_a_zero_wall_normal():
+    source = _make_capped_prism_source("cylinder", 16, ())
+    topology = build_topology_snapshot(source)
+    geometry = build_geometry_facts(source, topology)
+    relations = build_relation_snapshot(topology, geometry)
+    assert len(relations.patch_adjacencies) == 2
+    for adjacency in relations.patch_adjacencies.values():
+        assert adjacency.dihedral_kind is DihedralKind.CONVEX
+        assert adjacency.dihedral_status == "LOCAL"
+        assert len(adjacency.segment_dihedrals) == 16
+        assert all(math.isclose(s.signed_angle_radians, math.pi / 2) for s in adjacency.segment_dihedrals)
+
+
+def test_a_missing_local_normal_is_never_replaced_by_the_patch_normal():
+    source = make_two_patch_source_with_two_edge_seam_run()
+    topology = build_topology_snapshot(source)
+    geometry = build_geometry_facts(source, topology)
+    sides = dict(geometry.patch_chain_facts)
+    side = next(f for f in sides.values() if f.chain_id == "chain:e1:e2")
+    sides[side.patch_chain_id] = replace(side, segment_side_normals=(None, side.segment_side_normals[1]))
+    relations = build_relation_snapshot(topology, replace(geometry, patch_chain_facts=sides))
+    adjacency, = relations.patch_adjacencies.values()
+    assert adjacency.dihedral_status == "INCOMPLETE"
+    assert adjacency.dihedral_kind is DihedralKind.UNDEFINED
+    assert [s.signed_angle_radians for s in adjacency.segment_dihedrals] == [None, 0.]
 
 
 def test_folded_two_patch_chain_classifies_signed_dihedral() -> None:

@@ -6,11 +6,14 @@ Rules:
 - Match corners across full UV edges only. Protect seams, pins and other charts.
 """
 
+from dataclasses import replace
 from math import cos, sin
+from types import SimpleNamespace
 
 import pytest
 
 from scaffold_core.layer_5_runtime.uv_marks import edit_map, seed_map, solve_joined_guides
+from scaffold_core.layer_5_runtime import uv_transfer
 
 
 def strip(n, sign=1):
@@ -245,6 +248,69 @@ def test_bad_guide_on_one_chart_cannot_cancel_or_stitch_another():
     assert len(accepted) == 10 and "REFUSED FOREIGN_SIDE" in notes[1]
 
 
+def _stored_guides():
+    obj = SimpleNamespace
+    xyz, faces, tris, uv = strip(8)
+    before = uv[:16] + tuple((x + 3, y) for x, y in uv[16:])
+    edges, loops, polygons = {}, [], []
+    for i, face in enumerate(faces):
+        polygons.append(obj(index=i, vertices=face, loop_indices=range(4*i, 4*i+4)))
+        for a, b in zip(face, face[1:]+face[:1]):
+            edge = edges.setdefault(tuple(sorted((a, b))), len(edges))
+            loops.append(obj(vertex_index=a, edge_index=edge))
+    mesh = obj(is_editmode=False, loops=loops, polygons=polygons, vertices=[obj(co=p) for p in xyz],
+               calc_loop_triangles=lambda: None, loop_triangles=[obj(polygon_index=t[0]//4, loops=t) for t in tris],
+               uv_layers=obj(active=obj(uv=[obj(vector=p) for p in before])))
+    result = obj(assembly=obj(island_by_patch_id={"a": "left", "b": "right"}),
+                 uv_cut_source_edge_ids={f"e{edges[8, 9]}"},
+                 patch_by_source_face={f"f{i}": ("a" if i < 4 else "b") for i in range(8)})
+    guides = {key: tuple(tuple((f"f{i//4}", f"e{loops[i].edge_index}") for i in side)
+                         for side in _sides(start, 4)) for key, start in (("left", 0), ("right", 16))}
+    return mesh, result, guides, before
+
+
+@pytest.mark.parametrize("reason", ["BEVEL_JOIN_BROKEN_EDGE", "BEVEL_JOIN_SOURCE_DEGENERATE",
+                                    "BEVEL_JOIN_INVALID_GUIDES", "MISSING_SIDE"])
+def test_actual_readback_rolls_back_only_the_rejected_guide_and_its_marks(monkeypatch, reason):
+    mesh, result, guides, before = _stored_guides()
+    read = uv_transfer.measure_quilt_uvs
+    if reason == "MISSING_SIDE":
+        guides["right"] = ((("f7", "missing"),),)
+
+    def measure(mesh, result, keys):
+        quality = read(mesh, result, keys)
+        if "right" in keys:
+            if reason == "BEVEL_JOIN_BROKEN_EDGE":
+                raise ValueError(reason)
+            if reason == "BEVEL_JOIN_SOURCE_DEGENERATE":
+                quality["right"] = replace(quality["right"], source_degenerate=1)
+            elif reason == "BEVEL_JOIN_INVALID_GUIDES":
+                quality["right"] = replace(quality["right"], flipped=1, invalid_faces=frozenset({"f6"}))
+        return quality
+
+    monkeypatch.setattr(uv_transfer, "measure_quilt_uvs", measure)
+    marks, outcomes, notes = uv_transfer.refine_joined_uvs(mesh, result, guides)
+    after = tuple(v.vector for v in mesh.uv_layers.active.uv)
+    assert after[:16] != before[:16] and after[16:] == before[16:]
+    assert len(marks) == 10 and all(f < 4 for f, _, _ in marks)
+    status = "REFUSED" if reason == "MISSING_SIDE" else "ROLLBACK"
+    assert outcomes == {"left": "APPLIED", "right": f"{status} {reason}"}
+    assert f"JOINED_GUIDES right {status} {reason}" in notes
+    assert all(q.valid for q in read(mesh, result, set(guides)).values())
+
+
+def test_unexpected_readback_exception_restores_all_trial_writes(monkeypatch):
+    mesh, result, guides, before = _stored_guides()
+
+    def failure(*args):
+        raise RuntimeError("lost mesh")
+
+    monkeypatch.setattr(uv_transfer, "measure_quilt_uvs", failure)
+    with pytest.raises(RuntimeError, match="lost mesh"):
+        uv_transfer.refine_joined_uvs(mesh, result, guides)
+    assert before == tuple(v.vector for v in mesh.uv_layers.active.uv)
+
+
 def test_height_mode_translates_the_complete_joined_chart_after_rescaling():
     xyz, faces, tris, uv, groups = _joined(8)
     uv = tuple((u + 2.5, v - 3.75) for u, v in uv)
@@ -272,8 +338,10 @@ def test_automatic_guides_preserve_an_existing_cut_even_after_float32_rounding(m
     split = aligned[:4] + tuple((x + 2, y) for x, y in aligned[4:])
     monkeypatch.setattr(conformal, "solve_conformal",
                         lambda *a, **kw: conformal.ConformalResult(tuple((x + 1e-9, y) for x, y in aligned[4:])))
-    out, marks, notes = solve_joined_guides(xyz, faces, tris, split, {"r": ({1}, _sides(4, 1))})
+    outcomes = {}
+    out, marks, notes = solve_joined_guides(xyz, faces, tris, split, {"r": ({1}, _sides(4, 1))}, outcomes=outcomes)
     assert out == split and not marks and "REFUSED CUT_CHANGED" in notes[0]
+    assert outcomes == {"r": "REFUSED CUT_CHANGED"}
 
 
 def test_automatic_guides_decline_incomplete_data_and_extreme_stretch():

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
-from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceVertexId, VertexId
+from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceEdgeId, SourceVertexId, VertexId
 
 
 class FeatureKind(str, Enum):
@@ -45,10 +45,21 @@ class FeatureSuppressionReason(str, Enum):
 
 
 class BevelEvidenceSource(str, Enum):
-    """What set a bevel record: the Blender Face Strength mark, or the strict structural rule."""
+    """Keep externally bound roles distinct from local marks and structural candidates."""
 
     SOURCE_MARK = "SOURCE_MARK"
     STRUCTURE = "STRUCTURE"
+    BOUND_AUTHORED = "BOUND_AUTHORED"
+    BOUND_INFERRED = "BOUND_INFERRED"
+
+
+@dataclass(frozen=True)
+class BoundBevelRole:
+    """A verified patch role. Only junctions have no ladder reading."""
+
+    patch_id: PatchId
+    reading_index: int | None
+    source: BevelEvidenceSource
 
 
 class BevelCornerKind(str, Enum):
@@ -56,9 +67,7 @@ class BevelCornerKind(str, Enum):
 
     CONVEX or CONCAVE when every non-coplanar rail seam agrees, MIXED when
     they disagree, UNDEFINED when none is convex or concave. PatchAdjacency
-    compares whole-patch (mean) normals, so next to a curved neighbour (a
-    tube wall, an arch reveal) the kind can come out MIXED or UNDEFINED
-    even though the bevel replaces one plain corner.
+    uses the normals beside each physical edge of the seam.
     """
 
     CONVEX = "CONVEX"
@@ -96,17 +105,35 @@ class FeatureOptions:
 
 
 @dataclass(frozen=True)
+class StripSection:
+    """One oriented occurrence and its stations on the logical side."""
+
+    patch_chain_id: PatchChainId
+    chain_id: ChainId
+    source_edge_ids: tuple[SourceEdgeId, ...]
+    opposite_patch_chain_id: PatchChainId | None
+    neighbour_patch_id: PatchId | None
+    start: float
+    end: float
+
+
+@dataclass(frozen=True)
 class StripSide:
-    """One PatchChain use of a strip candidate, in loop order."""
+    """A logical side, identified by its first occurrence in loop order."""
 
     patch_chain_id: PatchChainId
     chain_id: ChainId
     position_in_loop: int
-    length: float  # 3D length of the Chain
-    is_surface_line: bool  # the use is one SURFACE_LINE piece (Layer 3)
+    length: float  # Sum of 3D lengths of all sections.
+    is_surface_line: bool  # Each section is a SURFACE_LINE, with proved straight contacts.
     # Layer 2 area vector of the Chain closed by its chord, as the use walks
     # the loop; None when that area is zero within rounding.
     chord_area_vector: tuple[float, float, float] | None = None
+    sections: tuple[StripSection, ...] = ()
+
+    @property
+    def patch_chain_ids(self):
+        return tuple(s.patch_chain_id for s in self.sections) or (self.patch_chain_id,)
 
 
 @dataclass(frozen=True)
@@ -201,6 +228,8 @@ class FeatureConstraint:
     ladder: StraightLadder | None = None
     rail_pair: int | None = None
     free_end_patch_chain_ids: tuple[PatchChainId, ...] = ()
+    # Present only for a compound side. The four groups partition patch_chain_ids.
+    side_patch_chain_ids: tuple[tuple[PatchChainId, ...], ...] = ()
 
 
 @dataclass(frozen=True)

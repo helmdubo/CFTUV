@@ -13,18 +13,18 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.ids import BoundaryLoopId, PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
 from scaffold_core.pipeline.belt_openings import _enclosed
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.context import PipelineContext
 
 if TYPE_CHECKING:
-    from scaffold_core.pipeline.inspection import ChainStructure
+    from scaffold_core.pipeline.chain_structure import ChainStructure
 
 
 @dataclass(frozen=True)
@@ -55,9 +55,10 @@ class ChainRelations:
 def _parallel(first, second):
     """Compare entire G2 unit directions, allowing roundoff and reversed traversal."""
     a, b = first.chord_direction, second.chord_direction
-    return (min(length(add(a, b)), length(subtract(a, b))) <= DEFAULT_FLOAT_EPSILON
-            and all(length(subtract(s.direction, f.chord_direction)) <= DEFAULT_FLOAT_EPSILON
-                    for f in (first, second) for s in f.segments))
+    errors = (straight_chord_error(first), straight_chord_error(second))
+    if None in errors:
+        return False
+    return roundoff_match(min(length(add(a, b)), length(subtract(a, b))), sum(errors))
 
 
 def _across_bevel(top, binding):
@@ -137,7 +138,7 @@ def chain_relations(
         if link.status == "CONTINUES":
             continues[a].add(b)
         for x, y in ((a, b), (b, a)):
-            if link.status == "AMBIGUOUS":
+            if link.status in ("AMBIGUOUS", "UNCERTAIN"):
                 ambiguous[x].add(y)
             if link.plane.status in ("PLANAR", "COLLINEAR"):
                 common[x].add(y)

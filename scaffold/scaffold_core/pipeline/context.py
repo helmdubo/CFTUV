@@ -16,7 +16,7 @@ from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_3_relations.model import RelationSnapshot
-from scaffold_core.layer_4_features.model import FeatureSnapshot
+from scaffold_core.layer_4_features.model import BoundBevelRole, FeatureSnapshot
 from scaffold_core.user_filters.model import FilterSnapshot
 
 
@@ -40,3 +40,4 @@ class PipelineContext:
     filter_snapshot: FilterSnapshot | None = None
     diagnostics: DiagnosticReport = DiagnosticReport()
     pass_timings: tuple[PassTiming, ...] = ()
+    bound_bevel_roles: tuple[BoundBevelRole, ...] = ()

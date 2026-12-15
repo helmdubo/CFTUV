@@ -75,6 +75,21 @@ def _samples_for_directional_evidence(
     source_vertex_to_vertices: dict[SourceVertexId, tuple[VertexId, ...]],
     local_face_fans_by_patch_vertex: dict[tuple[PatchId, VertexId], LocalFaceFanGeometryFacts],
 ) -> tuple[PatchChainEndpointSample, ...]:
+    def tangent(at_start: bool) -> Vector3:
+        # The chord supplies neither end tangent of a bent surface line.
+        # Address the visit, not the first edge touching a source vertex.
+        facts = geometry.chain_facts.get(directional_evidence.parent_chain_id)
+        forward = at_start == (directional_evidence.orientation_sign == 1)
+        if facts is not None and directional_evidence.segment_indices:
+            index = directional_evidence.segment_indices[0 if forward else -1]
+            if 0 <= index < len(facts.segments) and facts.segments[index].segment_index == index:
+                segment = facts.segments[index]
+            else:
+                segment = next((s for s in facts.segments if s.segment_index == index), None)
+            if segment is not None:
+                return segment.direction if forward else _reverse(segment.direction)
+        return (0.0, 0.0, 0.0)
+
     return tuple(
         sample
         for sample in (
@@ -83,7 +98,7 @@ def _samples_for_directional_evidence(
                 directional_evidence=directional_evidence,
                 role=PatchChainEndpointRole.START,
                 source_vertex_id=directional_evidence.start_source_vertex_id,
-                tangent_away_from_vertex=directional_evidence.direction,
+                tangent_away_from_vertex=tangent(True),
                 geometry=geometry,
                 source_vertex_to_vertices=source_vertex_to_vertices,
                 local_face_fans_by_patch_vertex=local_face_fans_by_patch_vertex,
@@ -93,7 +108,7 @@ def _samples_for_directional_evidence(
                 directional_evidence=directional_evidence,
                 role=PatchChainEndpointRole.END,
                 source_vertex_id=directional_evidence.end_source_vertex_id,
-                tangent_away_from_vertex=_reverse(directional_evidence.direction),
+                tangent_away_from_vertex=tangent(False),
                 geometry=geometry,
                 source_vertex_to_vertices=source_vertex_to_vertices,
                 local_face_fans_by_patch_vertex=local_face_fans_by_patch_vertex,
@@ -310,15 +325,12 @@ def _local_endpoint_segment_tangent(
     if vertex is None:
         return None, (0.0, 0.0, 0.0), None
     source_vertex_ids = frozenset(vertex.source_vertex_ids)
-    segments = (
-        chain_facts.segments
-        if role is PatchChainEndpointRole.START
-        else tuple(reversed(chain_facts.segments))
-    )
+    forward = (role is PatchChainEndpointRole.START) == (patch_chain.orientation_sign == 1)
+    segments = chain_facts.segments if forward else reversed(chain_facts.segments)
     for segment in segments:
-        if segment.start_source_vertex_id in source_vertex_ids:
+        if forward and segment.start_source_vertex_id in source_vertex_ids:
             return segment.start_source_vertex_id, segment.vector, segment
-        if segment.end_source_vertex_id in source_vertex_ids:
+        if not forward and segment.end_source_vertex_id in source_vertex_ids:
             return segment.end_source_vertex_id, _reverse(segment.vector), segment
     return None, (0.0, 0.0, 0.0), None
 

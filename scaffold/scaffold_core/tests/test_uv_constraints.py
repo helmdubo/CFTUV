@@ -21,6 +21,18 @@ from scaffold_core.tests.test_quilt_spine import _solve as _stitched
 from scaffold_core.tests.test_structural_rows import _notch
 
 
+def _assert_replay(result):
+    active = {(p.vertex_id, p.patch_id): p for p in result.skeleton_vertices}
+    for change in result.pin_changes:
+        p = change.before or change.after
+        key = p.vertex_id, p.patch_id
+        assert active.pop(key, None) == change.before
+        if change.after is not None:
+            assert (change.after.vertex_id, change.after.patch_id) == key
+            active[key] = change.after
+    assert set(active.values()) == set(result.vertices)
+
+
 def test_self_seam_keeps_two_distinct_stations_on_oppositely_walked_sides():
     result = _solve(make_segmented_cylinder_tube_without_caps_with_one_seam_source())
     (island,) = result.constraints
@@ -62,6 +74,7 @@ def test_stitched_sites_keep_both_origins_and_share_a_node_even_after_spine_retr
     assert len({v.patch_id for _, v in ends}) == 2
     assert len({(i, v.node_id) for i, v in ends}) == 1
     retry = retain_quilt_spines(result, frozenset({ends[0][0]}))
+    _assert_replay(retry)
     assert len(retry.vertices) < len(result.vertices)
     assert retry.constraints == result.constraints
     assert hash(retry.constraints) == hash(result.constraints)
@@ -78,6 +91,10 @@ def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown():
     applied = sorted((p.vertex_id, patch) for p in result.vertices
                      if p.patch_id == patch and p.source_vertex_id in {"p1_1", "p2_1"})
     assert len(applied) == 2 and quilt.applied_ladder_keys == tuple(applied)
+    assert len(result.skeleton_vertices) == 20 and len(result.vertices) == 22
+    assert len(result.pin_changes) == 2
+    assert all(c.action == "ADDED" and c.reason == "LADDER_TIE" for c in result.pin_changes)
+    _assert_replay(result)
     (end,) = [r for r in quilt.runs if r.patch_chain_id in ladder.end_b_patch_chain_ids]
     # This end measures 0.3. Its target follows the 0.2 stitched end.
     assert end.kind == "SHARED_A" and end.delta_b == pytest.approx(0.2)
@@ -102,10 +119,12 @@ def test_free_strip_ends_only_keep_the_span_between_rail_ends():
     (feature,) = ctx.feature_snapshot.constraints
     (island,) = [c for c in run_skeleton_solve(ctx).constraints if c.frame == "STRIP"]
     ends = [r for r in island.runs if r.patch_chain_id in feature.free_end_patch_chain_ids]
-    assert len(ends) == 2
+    assert len(ends) == 24
     assert all(r.kind == "FREE" and not r.stations and r.delta_a is None for r in ends)
     span = feature.target_lengths[1 - feature.rail_pair]
-    assert sorted(r.delta_b for r in ends) == pytest.approx([-span, span])
+    totals = [sum(r.delta_b for r in ends if r.patch_chain_id == use)
+              for use in feature.free_end_patch_chain_ids]
+    assert sorted(totals) == pytest.approx([-span, span])
 
 
 def test_isolated_ladder_uses_profile_anchors_without_length_equations():
@@ -114,6 +133,8 @@ def test_isolated_ladder_uses_profile_anchors_without_length_equations():
     assert len(ladder.ladder_pins) == 8 and not ladder.ladder_ties and not ladder.applied_ladder_keys
     sites = {(p.source_vertex_id, p.vertex_id, p.patch_id) for p in ladder.ladder_pins}
     assert sites == {(p.source_vertex_id, p.vertex_id, patch) for p in result.vertices if p.patch_id == patch}
+    assert all(p.source == "LADDER" for p in result.vertices if p.patch_id == patch)
+    _assert_replay(result)
     assert all(r.kind == "LADDER" and r.delta_a is r.delta_b is None for r in ladder.runs)
     feature = ladders._ladder(ctx, patch).ladder
     ends = feature.end_a_patch_chain_ids + feature.end_b_patch_chain_ids

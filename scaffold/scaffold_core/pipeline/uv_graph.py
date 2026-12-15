@@ -11,23 +11,28 @@ Rules:
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import asdict
 from math import isfinite
 
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_5_runtime.constraints import run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding, bevel_chain_roles
 from scaffold_core.pipeline.chain_plane import oriented_segments
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_semantics
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.inspection import inspect_semantics
 
 
 def _plain(value):
     """Detach arrays and mappings. An unavailable measurement has no numeric value."""
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return [_plain(v) for v in sorted(value)]
     if isinstance(value, dict):
         return {k: _plain(v) for k, v in value.items()}
     return None if isinstance(value, float) and not isfinite(value) else value
@@ -135,6 +140,7 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                          source_edge_ids=edges, source_face_ids=faces,
                          source_vertex_ids=vertices, normals=normals,
                          length=loop.lengths[i], angle_radians=loop.angles[i], side_status=loop.side_status[i],
+                         length_error=loop.length_errors[i], angle_error_radians=loop.angle_errors[i],
                          loop_status=loop.status, loop_reason=loop.reason, rectangular=loop.rectangular)
             rel = relations[uid]
             attrs.update(patch_traits=traits[patch]["tags"], twin_status=rel.twin_status,
@@ -144,7 +150,9 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                 attrs["bevel_roles"] = roles[uid]
             if patch in classes:
                 c = classes[patch]
-                attrs.update(filter_class=c.patch_class.value, class_rule=c.rule.value, angle_to_up=c.angle_degrees)
+                attrs.update(filter_class=c.patch_class.value, class_rule=c.rule.value, angle_to_up=c.angle_degrees,
+                             angle_error_degrees=c.angle_error_degrees, face_angle_range_degrees=c.face_angle_range_degrees,
+                             supporting_patch_ids=c.supporting_patch_ids)
             tag = roles[uid][0]["role"] if uid in roles else loop.side_status[i]
             face = next((f for f in faces if f is not None), patch)
             node = add(ids[uid], "pChain", f"{labels[uid]} · {_edge_label(edges)}",
@@ -183,12 +191,14 @@ def _structure(structure, ids, labels, incidence, nodes, add):
             if link.hinge is None:
                 facts["turn_to_next"] = link.status
             else:
-                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=link.status, angle=link.angle))
+                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=link.status, angle=link.angle,
+                                                     angle_error_radians=link.angle_error_radians))
             continue
         inputs = [(a, "Before"), (b, "After")]
         if link.hinge is not None:
             inputs.extend((ids[u.id], "Hinge") for u in incidence[link.hinge])
         attrs = dict(status=link.status, before=a, after=b, hinge=link.hinge, angle_radians=link.angle,
+                     angle_error_radians=link.angle_error_radians,
                      plane=link.plane.status, plane_normal=link.plane.normal)
         attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
                      measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,
@@ -252,25 +262,27 @@ def _structure(structure, ids, labels, incidence, nodes, add):
     return rail_sections, spines
 
 
-def _seams(context, result, ids, incidence, rail_sections, spines, belt, add):
+def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
     """Use the same chain + unordered patch pair as island assembly."""
     directives = {}
     filters = context.filter_snapshot
-    if belt:
+    belt_by_chain = {}
+    for belt in belts:
         requests = {d.chain_id: d.kind.value for d in filters.directives} if filters else {}
         if (not belt.outer_cuts.issubset(result.uv_cut_chain_ids)
                 or not belt.rejoined.issubset(result.stitched_chain_ids)
                 or any(requests.get(c) != "SPLIT" for c in belt.outer_cuts)
                 or any(requests.get(c) != "JOIN" for c in belt.rejoined)):
             raise ValueError("UV_GRAPH_BELT_CUT_MISMATCH")
+        belt_by_chain.update(dict.fromkeys(belt.outer_cuts | belt.rejoined, belt))
     for i, d in enumerate(filters.directives if filters else (), 1):
         patches = frozenset((d.first_patch_id, d.second_patch_id))
         edges = context.topology_snapshot.chains[d.chain_id].source_edge_ids
         inputs = [(ids[u.id], "Side") for u in incidence[d.chain_id] if u.patch_id in patches]
         key = f"directive{i}"
         attrs = dict(chain_id=d.chain_id, kind=d.kind.value, rule=d.rule, source_edge_ids=edges)
-        approved = belt is not None and (d.chain_id in belt.rejoined or d.chain_id in belt.outer_cuts)
-        if approved:
+        belt = belt_by_chain.get(d.chain_id)
+        if belt:
             inputs.extend((spines[head]["id"], "Belt spine") for head in belt.spine_heads)
             attrs.update(previous_cut=belt.previous_cut, members=sorted(belt.members), anchors=belt.anchors,
                          anchor_use_ids=belt.anchor_use_ids, spine_heads=belt.spine_heads,
@@ -282,7 +294,7 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belt, add):
                     inputs.extend(((ids[a], "Row"), (ids[b], "Row")))
                 inputs.extend((ids[uid], "Shared rib") for uid in belt.support_use_ids)
         node = add(key, "Directive", f"{d.kind.value} · {_edge_label(edges)}", d.rule, "REQUESTED", attrs, inputs)
-        if approved:
+        if belt:
             for u in incidence[belt.previous_cut]:
                 _ref(node, ids[u.id], "Previous cut")
             for uid in belt.anchor_use_ids:
@@ -304,11 +316,22 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belt, add):
             raise ValueError(f"UV_GRAPH_STITCH_MISMATCH {chain}")
         reason = d.reason if d else "UV cut set · " + ("SELF_SEAM" if chain in self_seams else "no stitch decision")
         attrs = dict(chain_id=chain, source_edge_ids=edges, reason=reason, accepted=d.accepted if d else None)
+        if d:
+            attrs.update(outcome=d.outcome.value, sides=(d.first_patch_chain_id, d.second_patch_chain_id),
+                         original=asdict(d.original_directive) if d.original_directive else None,
+                         final=asdict(d.directive) if d.directive else None,
+                         changes=[asdict(change) for change in d.directive_history],
+                         gate=dict(accepted=d.gate_accepted, reason=d.gate_reason,
+                                   vertices=d.gate_vertex_ids, bypassed=d.gate_bypassed),
+                         overlap_checked=d.overlap_checked, overlap_patches=d.overlap_patch_ids,
+                         contact_roundoff=d.contact_roundoff,
+                         blocked_by=d.blocked_by, closure=asdict(d.closure) if d.closure else None)
         if d and d.vertex_defects:
             attrs["vertex_defects"] = dict(d.vertex_defects)
         if chain in adjacencies:
             a = adjacencies[chain]
-            attrs.update(dihedral=a.dihedral_kind.value, signed_angle_radians=a.signed_angle_radians)
+            attrs.update(dihedral=a.dihedral_kind.value, signed_angle_radians=a.signed_angle_radians,
+                         dihedral_status=a.dihedral_status, segment_dihedrals=[asdict(s) for s in a.segment_dihedrals])
         request = directives.get((chain, frozenset((d.first_patch_id, d.second_patch_id)))) if d else None
         inputs = [(request[0], "Directive")] if request else [(ids[u.id], "Side") for u in incidence[chain]]
         key = f"stitch{i}"
@@ -323,34 +346,39 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belt, add):
         score = 0
         if state == "CUT":
             rule = request[1].rule if request else ""
-            inclined = chain == belt.cut if belt is not None else "inclined belt support" in rule
+            inclined = any(chain == b.cut for b in belts) if belts else "inclined belt support" in rule
             score = 3 if inclined else 2 if request else 1
         if score > priority:
             priority, focus = score, key
     return focus
 
 
-def _run_state(run, ladder_keys):
-    if "CONTRADICTION_A" in run.issues or "CONTRADICTION_B" in run.issues:
-        return "REJECTED"
-    if run.kind == "FREE":
-        return "FREE"
-    if run.issues:
-        return "OBSERVED"
-    if run.kind == "LADDER":
-        applied = all((end.vertex_id, end.patch_id) in ladder_keys for end in (run.start, run.end))
-    elif run.kind == "BRIDGE":
-        applied = run.delta_a_available and run.delta_b_available
-    elif run.kind in ("SHARED_A", "SHARED_B"):
-        axis = run.kind[-1].lower()
-        coordinate = getattr(run.start, axis)
-        applied = coordinate is not None and coordinate == getattr(run.end, axis)
-    else:
-        applied = False
-    return "APPLIED" if applied else "OBSERVED"
+def _decisions(plan, result, ids, nodes, add):
+    """Link each accepted planning scope back to occurrences and the actual cut set."""
+    stitches = {n["attrs"]["chain_id"]: n["id"] for n in nodes.values() if n["kind"] == "Stitch"}
+    records = {
+        "BELT_CUT": iter(dict(previous=b.previous_cut, cut=b.cut, splits=b.outer_cuts, joins=b.rejoined,
+                              anchors=b.anchors, anchor_uses=b.anchor_use_ids) for b in plan.belt_cuts),
+        "WALL_BELT": iter(map(asdict, plan.wall_belts)),
+        "SLOPE_BAND": iter(map(asdict, plan.slopes)),
+        "PROFILE_RAIL": iter(map(asdict, plan.profiles.proposals)),
+    }
+    outcomes = {s.island_id: s for s in result.profile_outcomes}
+    for i, scope in enumerate(plan.scopes, 1):
+        data = next(records[scope.kind]) if scope.kind in records else {}
+        state = "APPLIED"
+        if scope.kind == "PROFILE_RAIL":
+            outcome = outcomes.get(data["island_id"])
+            data["transfer"] = asdict(outcome) if outcome else None
+            state = ("REQUESTED" if outcome is None else
+                     "APPLIED" if outcome.status == "APPLIED" else "REJECTED")
+        inputs = [(ids[u], "Side") for u in sorted(scope.patch_chain_ids)]
+        inputs.extend((stitches[c], "Stitch") for c in sorted(scope.chain_ids) if c in stitches)
+        attrs = dict(proposal=scope.kind, scope=asdict(scope), decision=data)
+        add(f"proposal{i}", "Constraint", scope.kind, scope.shell_id, state, attrs, inputs)
 
 
-def _constraints(context, result, ids, nodes, add):
+def _constraints(context, result, ids, nodes, add, quality):
     features = {}
     if context.feature_snapshot:
         for i, feature in enumerate(context.feature_snapshot.constraints, 1):
@@ -360,9 +388,10 @@ def _constraints(context, result, ids, nodes, add):
                 dict(feature_id=feature.id, target_lengths=feature.target_lengths, patch_id=feature.patch_id),
                 [(ids[u], "Feature side") for u in feature.patch_chain_ids])
 
-    pins = {(p.vertex_id, p.patch_id) for p in result.vertices if p.pinned}
+    pins = {(p.vertex_id, p.patch_id): p for p in result.vertices if p.pinned}
     for i, island in enumerate(result.constraints, 1):
-        ladders = {(p.vertex_id, p.patch_id) for p in island.ladder_pins}
+        readback = quality.get(island.island_id, {})
+        released = set(readback.get("released_runs", ()))
         runs = {}
         row_runs = {r.run_id for r in (*island.rows_a, *island.rows_b)}
         for j, run in enumerate(island.runs, 1):
@@ -387,7 +416,14 @@ def _constraints(context, result, ids, nodes, add):
                          issues=run.issues)
             if run.stations:
                 attrs["stations"] = [s.vertex_id if s is not None else None for s in run.stations]
-            state = _run_state(run, ladders)
+            transfer = attrs["transfer"] = run_transfer_status(run, pins, island)
+            state = transfer if transfer in {"APPLIED", "REJECTED", "FREE"} else "OBSERVED"
+            if run.released_kind:
+                attrs["released_kind"] = run.released_kind
+            if run.run_id in released:
+                attrs["transfer"] = "RELEASED_BY_REFINEMENT"
+                attrs["refinement"] = readback.get("refinement")
+                state = "OBSERVED"
             if state == "APPLIED" and run.kind in ("SHARED_A", "SHARED_B"):
                 attrs["scope"] = f"Shared {run.kind[-1]} only · skeleton before UV transfer"
             key = f"run{i}.{j}"
@@ -397,18 +433,21 @@ def _constraints(context, result, ids, nodes, add):
 
         for axis, rows in (("A", island.rows_a), ("B", island.rows_b)):
             for j, row in enumerate(rows, 1):
-                target_pinned = (row.vertex_id, row.patch_id) in pins
+                target = pins.get((row.vertex_id, row.patch_id))
+                target_pinned = target is not None and target.source not in ("LADDER_TIE", "PROFILE_GRID")
+                supported = nodes[runs[row.run_id]]["state"] == "APPLIED"
                 detail = "Already aligned" if row.already_aligned else "Aligned"
                 add(f"row{i}.{axis}.{j}", "Constraint", f"Row {axis} · {row.edge_id}",
-                    detail if target_pinned else "Skeleton only · target unpinned",
-                    "APPLIED" if target_pinned else "OBSERVED",
+                    detail if supported and target_pinned else "Skeleton only · support or target released",
+                    "APPLIED" if supported and target_pinned else "OBSERVED",
                     dict(axis=axis, face_id=row.face_id, extension_edge_id=row.extension_edge_id,
                          edge_id=row.edge_id, vertex_id=row.vertex_id, source_vertex_id=row.source_vertex_id,
                          patch_id=row.patch_id, left=row.left, right=row.right, already_aligned=row.already_aligned,
-                         scope="Accepted skeleton row before UV transfer", target_pinned=target_pinned),
+                         scope="Structural skeleton row before UV transfer", target_pinned=target_pinned,
+                         supported=supported),
                     [(runs[row.run_id], "Row")])
 
-        applied = set(island.applied_ladder_keys)
+        applied = {k for k in island.applied_ladder_keys if k in pins and pins[k].source == "LADDER_TIE"}
         for j, tie in enumerate(island.ladder_ties, 1):
             add(f"tie{i}.{j}", "Constraint", f"Profile · {tie.source_vertex_id}", island.frame,
                 "APPLIED" if tie.key in applied else "REQUESTED",
@@ -416,10 +455,13 @@ def _constraints(context, result, ids, nodes, add):
                 [(features[tie.key[1]], "Ladder")])
 
 
-def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, result: SolveResult, *, belt=None) -> dict:
+def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, result: SolveResult, *,
+                   belt=None, quilt_plan=None, self_seams=(), quality=None) -> dict:
     """Return a detached JSON projection in dependency order. A/B are the solve frame before transfer."""
     top = context.topology_snapshot
-    structure = inspect_chain_structure(context, binding)
+    if quilt_plan and (quilt_plan.context is not context or quilt_plan.topology.assembly is not result.assembly):
+        raise ValueError("UV_GRAPH_PLAN_MISMATCH")
+    structure = (quilt_plan and quilt_plan.structure) or inspect_chain_structure(context, binding)
     islands = result.assembly.island_by_patch_id
     quilts = [dict(id=q.id, label=f"Quilt {i}", patch_ids=list(q.patch_ids),
                    source_face_ids=[f for p in q.patch_ids for f in top.patches[p].source_face_ids])
@@ -446,8 +488,24 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
     lattice, labels = _lattice(top, ids, incidence, result, semantics[0])
     _occurrences(context, binding, structure, semantics, ids, labels, islands, add)
     rail_sections, spines = _structure(structure, ids, labels, incidence, nodes, add)
-    focus = _seams(context, result, ids, incidence, rail_sections, spines, belt, add)
-    _constraints(context, result, ids, nodes, add)
+    belts = quilt_plan.belt_cuts if quilt_plan else (belt,) if belt else ()
+    focus = _seams(context, result, ids, incidence, rail_sections, spines, belts, add)
+    if self_seams:
+        by_chain = defaultdict(list)
+        for reading in self_seams:
+            by_chain[reading["chain_id"]].append(reading)
+        for node in nodes.values():
+            if node["kind"] == "Stitch" and node["attrs"]["chain_id"] in by_chain:
+                node["attrs"]["self_seams"] = _plain(by_chain[node["attrs"]["chain_id"]])
+    if quilt_plan:
+        _decisions(quilt_plan, result, ids, nodes, add)
+    _constraints(context, result, ids, nodes, add, quality or {})
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))
-    return dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)
+    graph = dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)
+    if quilt_plan:
+        graph["plan"] = dict(route=quilt_plan.route, notes=list(quilt_plan.notes),
+                             profile_notes=list(quilt_plan.profiles.diagnostics),
+                             profiles=[asdict(x) for x in result.profile_outcomes],
+                             pin_changes=[_plain(dict(action=x.action, **asdict(x))) for x in result.pin_changes])
+    return graph

@@ -19,7 +19,7 @@ from math import dist, isfinite
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.islands import (
-    STITCH_FRAME_BARRIER, STITCH_SPLIT_BY_FILTER_PREFIX, Island, IslandAssembly,
+    STITCH_FRAME_BARRIER, STITCH_SPLIT_BY_FILTER_PREFIX, Island, IslandAssembly, StitchOutcome,
 )
 from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
 
@@ -128,7 +128,7 @@ def develop_strip(context, assembly, cut):
         elif not d.accepted:
             if d.reason != STITCH_FRAME_BARRIER:
                 return None
-            d = replace(d, accepted=True, reason="isometric unfolding across a quad strip")
+            d = replace(d, accepted=True, outcome=StitchOutcome.TREE, reason="isometric unfolding across a quad strip")
         decisions.append(d)
     owners = {fid: pid for pid, patch in topology.patches.items() for fid in patch.source_face_ids}
     if split is None or source.faces.keys() != owners.keys():
@@ -138,7 +138,7 @@ def develop_strip(context, assembly, cut):
         return None
     stitched = tuple(sorted(d.chain_id for d in decisions if d.accepted))
     island = Island("island:0", tuple(sorted(topology.patches)), stitched)
-    return IslandAssembly((island,), tuple(decisions), {pid: island.id for pid in island.patch_ids}), chart
+    return IslandAssembly((island,), tuple(decisions)), chart
 
 
 def certified_pins(context, result, chart, cut):
