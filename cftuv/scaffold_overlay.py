@@ -1,5 +1,6 @@
 """Object Mode inspection of Scaffold structure. No mesh edits or analysis in draw callbacks."""
 
+from collections import Counter
 from colorsys import hsv_to_rgb
 
 import bpy
@@ -8,28 +9,45 @@ from mathutils.bvhtree import BVHTree
 
 from . import envelope_wall_cut as bridge, scaffold_graph, scaffold_uv_operator as uv
 
+# One fill per patch, in display priority order. Count all compatible traits.
+_PATCH_STYLES = {
+    "BEVEL_STRIP": "Bevel strip", "BEVEL_JUNCTION": "Junction",
+    "CYLINDRICAL": "Cylinder", "CONICAL": "Cone", "VARIABLE_RADIUS": "Var. radius",
+    "PLANAR_WITH_OPENINGS": "Holed", "TRAPEZOID": "Trapezoid", "RECTANGLE": "Rect",
+    "STRIP": "Strip", "BAND": "Band", "PLANAR": "Planar",
+}
 # Each style belongs to one eye. Width zero means translucent triangles.
 _LAYERS = {
     "Quilts": (),
-    "Patches": ("Rect", "Strip", "Junction"),
-    "pChains": ("Line", "Turns", "Unknown"),
+    "Patches": tuple(_PATCH_STYLES.values()),
+    "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
     "Spines": ("Spine", "Deviation", "Rib", "Cross"),
     "Openings": ("Reveal", "Rim"),
 }
 # Legend icon, RGBA and width in screen pixels.
 _STYLE = {
-    "Rect": ("DOT", (.68, .76, .8, .42), 0),
-    "Strip": ("COLLECTION_COLOR_05", (.12, .55, .98, .65), 0),
+    "Bevel strip": ("COLLECTION_COLOR_05", (.12, .55, .98, .65), 0),
     "Junction": ("COLLECTION_COLOR_06", (.72, .28, 1., .78), 0),
-    "Line": ("COLLECTION_COLOR_05", (.14, .75, 1., 1.), 2),
+    "Cylinder": ("COLLECTION_COLOR_04", (.11, .8, .37, .56), 0),
+    "Cone": ("COLLECTION_COLOR_03", (.99, .84, .2, .56), 0),
+    "Var. radius": ("COLLECTION_COLOR_01", (.98, .23, .21, .56), 0),
+    "Holed": ("COLLECTION_COLOR_08", (.65, .41, .21, .56), 0),
+    "Trapezoid": ("COLLECTION_COLOR_02", (.98, .46, .14, .56), 0),
+    "Rect": ("DOT", (.68, .76, .8, .42), 0),
+    "Strip": ("COLLECTION_COLOR_07", (1., .32, .69, .56), 0),
+    "Band": ("COLLECTION_COLOR_05", (.16, .82, .86, .56), 0),
+    "Planar": ("DOT", (.4, .46, .5, .32), 0),
+    "Line": ("COLLECTION_COLOR_05", (.14, .62, 1., 1.), 2),
+    "Line · bends": ("COLLECTION_COLOR_05", (.52, .9, 1., 1.), 2),
     "Turns": ("COLLECTION_COLOR_07", (1., .32, .69, 1.), 2),
     "Unknown": ("DOT", (.72, .72, .72, 1.), 2),
-    "Spine": ("COLLECTION_COLOR_03", (1., .88, .14, 1.), 5),
-    "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 5),
+    # The narrower rib and rim strokes leave both sides of the spine visible.
+    "Spine": ("COLLECTION_COLOR_03", (1., .88, .14, 1.), 7),
+    "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 7),
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
     "Cross": ("COLLECTION_COLOR_02", (1., .64, .36, 1.), 2),
     "Reveal": ("COLLECTION_COLOR_04", (.08, .85, .42, .56), 0),
-    "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 4),
+    "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 2),
 }
 _active = None
 _MASK = "_cftuv_structure_mask_v1"
@@ -60,18 +78,20 @@ def _loop_segments(loop, facts, coords, inside, pad):
         start = end
 
 
-def _geometry(obj, base, graph, binding, names):
+def _geometry(obj, base, graph, traits, names, roles):
     """Use the original oriented occurrences, including the two readings of a shared edge."""
     mesh, top = obj.data, base.topology_snapshot
     coords = [v.co.copy() for v in mesh.vertices]
     points = {key: [] for key in _STYLE}
-    roles = {s.loop.patch_id: "Rect" for s in graph.loops
-             if s.rectangular and len(top.patches[s.loop.patch_id].loop_ids) == 1}
-    if binding:
-        roles.update((s.patch.id, "Strip") for s in binding.strips)
-        roles.update((p.id, "Junction") for p in binding.junctions)
+    counts = Counter()
+    faces = {}
+    for patch in top.patches.values():
+        tags = traits[patch.id]["tags"]
+        if tags:
+            counts.update(_PATCH_STYLES[tag] for tag in tags)
+            fill = next(style for tag, style in _PATCH_STYLES.items() if tag in tags)
+            faces.update((int(f[1:]), fill) for f in patch.source_face_ids)
     holes = [o for o in graph.openings if o.status == "THROUGH_OPENING"]
-    faces = {int(f[1:]): role for pid, role in roles.items() for f in top.patches[pid].source_face_ids}
     reveals = {int(f[1:]) for o in holes for p in o.reveals for f in p.source_face_ids}
     inside = {}
     for tri in mesh.loop_triangles:
@@ -84,30 +104,35 @@ def _geometry(obj, base, graph, binding, names):
             points["Reveal"].extend((coords[a], coords[b], coords[c]))
 
     pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .003
-    colors = {"LINE": "Line", "SIDE_TURNS": "Turns", "NOT_ONE_SURFACE_LINE": "Turns"}
     paths = [s for s in graph.spines if len(s.uses) > 1]
-    # A rib can also belong to another spine. Prioritize the spine on that occurrence only.
-    highlights = {u.id: "Cross" for s in graph.spine_sections for u in (s.start, s.end)}
-    highlights.update((u.id, "Rib") for s in paths for u in s.ribs)
-    highlights.update((u.id, "Spine") for s in paths for u in s.uses)
-    highlights.update((u.id, "Deviation") for s in paths for u in s.deviations)
+    highlights = {u.id: ("Cross",) for s in graph.spine_sections for u in (s.start, s.end)}
+    highlights.update(roles)
+    deviations = {u.id for s in paths for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
     labels = []
     for loop in graph.loops:
         lines = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad)
-        for use, status, segments in zip(loop.uses, loop.side_status, lines, strict=True):
-            style = colors.get(status, "Unknown")
+        for use, status, linear, segments in zip(loop.uses, loop.side_status, loop.surface_lines, lines, strict=True):
+            if linear:
+                style = "Line · bends" if status == "SIDE_TURNS" else "Line"
+            elif loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
+                style = "Turns"
+            else:
+                style = "Unknown"
             points[style].extend(segments)
             layers = {"pChains"}
-            if use.id in highlights:
-                points[highlights[use.id]].extend(segments)
+            for role in highlights.get(use.id, ()):
+                key = "Deviation" if role == "Spine" and use.id in deviations else role
+                points[key].extend(segments)
                 layers.add("Spines")
             if use.id in rims:
                 points["Rim"].extend(segments)
                 layers.add("Openings")
             labels.append((names[use.id], segments, frozenset(layers)))
 
-    counts = {"Patches": len(roles), "pChains": len(top.patch_chains), "Spines": len(paths), "Openings": len(holes)}
+    counts.update(Patches=sum(bool(t["tags"]) for t in traits.values()), PatchTotal=len(top.patches),
+                  pChains=len(top.patch_chains), Spines=len(paths), Rib=sum("Rib" in r for r in roles.values()),
+                  Openings=len(holes))
     labels.sort(key=lambda item: -len(item[2]))
     return points, counts, labels
 
@@ -134,7 +159,8 @@ def _inspect(context):
         context, straighten_strips=False, automatic=True, inspection_api=api)
     graph = api.inspect(base, joined)
     names = api.chain_labels(base.topology_snapshot)
-    return (*_geometry(context.active_object, base, graph, binding, names), warnings)
+    traits = api.patch_traits(base, graph, binding)
+    return (*_geometry(context.active_object, base, graph, traits, names, api.patch_chain_roles(graph)), warnings)
 
 
 def _restore(layer):
@@ -398,8 +424,10 @@ def draw_panel(layout, context):
         filled = "Quilts" not in _active.hidden
         row.enabled = count != 0 and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
-        label = "Classified Patches" if name == "Patches" else name
-        if count is not None:
+        label = "Compound spines" if name == "Spines" else name
+        if name == "Patches":
+            label = f"Patches with traits  ·  {count}/{_active.counts['PatchTotal']}"
+        elif count is not None:
             label += f"  ·  {count}"
         row.operator(op, text=label, icon=icon).layer = name
         if not row.enabled or not styles:
@@ -409,5 +437,9 @@ def draw_panel(layout, context):
         legend.enabled = name not in _active.hidden
         legend.scale_y = .8
         for key in styles:
-            if _active.points[key] and (not filled or _STYLE[key][2]):
-                legend.label(text="Via belt" if key == "Deviation" else key, icon=_STYLE[key][0])
+            total = _active.counts.get(key)
+            if (_active.points[key] or total) and (not filled or _STYLE[key][2]):
+                text = "Via belt" if key == "Deviation" else key
+                if total:
+                    text += f" · {total}"
+                legend.label(text=text, icon=_STYLE[key][0] if _active.points[key] else "NONE")

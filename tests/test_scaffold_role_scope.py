@@ -9,6 +9,16 @@ import pytest
 from cftuv import bevel_faces as bf, bevel_native, scaffold_bevel
 
 
+def test_graph_trace_keeps_height_outcomes_for_every_quilt():
+    capture = {}
+    trace = scaffold_bevel.UVTrace(capture)
+    trace.start("SCAFFOLD")
+    trace.accept(None, None, NS(diagnostics=[]), "OK")
+    messages = [f"HEIGHT_MIXED_UPRIGHTS island:{i}" for i in range(66)]
+    trace.publish({"layout": {"diagnostics": messages}}, (), (), "")
+    assert capture["meta"]["layout"]["diagnostics"] == messages
+
+
 @pytest.fixture
 def host(monkeypatch):
     import bpy

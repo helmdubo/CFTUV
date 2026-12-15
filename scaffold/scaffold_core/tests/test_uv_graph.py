@@ -220,6 +220,48 @@ def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observation
     assert graph == build_uv_graph(replace(ctx, topology_snapshot=reordered), None, result)
 
 
+def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side():
+    ctx, binding = _window(with_binding=True)
+    result = run_skeleton_solve(ctx)
+    graph = build_uv_graph(ctx, binding, result)
+    nodes = _check(graph, ctx, result)
+    members = {e["source"] for e in graph["edges"]
+               if e["role"] == "Member" and nodes[e["target"]]["kind"] == "Spine"}
+    ribs = {e["source"] for e in graph["edges"] if e["role"] == "Rib"}
+    assert members & ribs
+    sides = {k: n["attrs"] for k, n in nodes.items() if n["kind"] == "pChain"}
+    for key, side in sides.items():
+        assert side["structure_roles"] == [role for role, group in (("Spine", members), ("Rib", ribs)) if key in group]
+    assert any(not s["structure_roles"] and c["status"] == "APPLIED" and c["scope"] == "RUN"
+               for s in sides.values() for c in s["constraint_status"])
+    assert any(sides[k]["constraint_status"] == [dict(scope="RUN", kind="OBLIQUE", status="SKIPPED")]
+               for k in members & ribs)
+
+
+@pytest.mark.parametrize("recess", [True, False])
+def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
+    from scaffold_core.tests.test_wall_belts import _walls
+
+    ctx = _walls(recess=recess)
+    result = run_skeleton_solve(ctx, structural_rows=True)
+    nodes = _check(build_uv_graph(ctx, None, result), ctx, result)
+    sides = [n["attrs"] for n in nodes.values() if n["attrs"].get("side_status") == "SIDE_TURNS"]
+    assert len(sides) == 8 and all(s["surface_line"] for s in sides)
+    ribs = [s for s in sides if "Rib" in s["structure_roles"]]
+    assert len(ribs) == (6 if recess else 8)
+    # On the recessed face the corner exceeds the local variation of the rail.
+    # Its twin can still be a rib of the adjacent wall.
+    for s in sides:
+        assert s["turn_to_next_precision_status"] == "NOT_TWO_LINES"
+        assert s["turn_to_next"] == ("ORTHOGONAL" if s in ribs else "TURN")
+        if s not in ribs:
+            assert any(t["chain_id"] == s["chain_id"] for t in ribs)
+    assert any(n["detail"] == "CONTINUES" and n["attrs"].get("precision_status") == "TURN"
+               and n["attrs"]["crossing"] == "SCAFFOLD_NODE" for n in nodes.values())
+    assert any(a["chain_id"] == b["chain_id"] and a["constraint_status"] != b["constraint_status"]
+               for a in sides for b in sides)
+
+
 @pytest.mark.parametrize("inner", [True, False])
 def test_moved_belt_cut_is_linked_to_actual_new_directives_and_complete_structure(inner):
     plan, binding = _curved_belt(inner=inner)
@@ -335,6 +377,10 @@ def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_
     assert len(graph["plan"]["pin_changes"]) == 28
     assert sum(n["attrs"].get("proposal") == "PROFILE_RAIL" and n["state"] == "APPLIED"
                for n in nodes.values()) == 4
+    summaries = [n["attrs"]["constraint_status"] for n in nodes.values() if n["kind"] == "pChain"]
+    assert any(dict(scope="PLAN", kind="PROFILE_RAIL", status="APPLIED") in summary
+               and any(c["scope"] == "RUN" and c["status"] == "RELEASED" for c in summary)
+               for summary in summaries)
     inactive = [n for n in nodes.values() if "run_id" in n["attrs"] and not all(n["attrs"]["pinned_ends"])]
     assert len(inactive) >= 12 and not any(n["state"] == "APPLIED" for n in inactive)
     assert all(n["attrs"]["transfer"] != "APPLIED" for n in inactive)
@@ -360,6 +406,10 @@ def test_verified_closure_exposes_its_proof_and_original_requested_seam():
 def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
     ctx, result, _ = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"))
     nodes = _check(build_uv_graph(ctx, None, result), ctx, result)
+    assert any(n["attrs"].get("constraint_status") == [
+        dict(scope="FEATURE", kind="STRAIGHT_LADDER", status="REQUESTED"),
+        dict(scope="RUN", kind="SHARED_A", status="APPLIED"),
+    ] for n in nodes.values())
     ties = [n for n in nodes.values() if "partner" in n["attrs"]]
     assert Counter(n["state"] for n in ties) == {"APPLIED": 2, "REQUESTED": 2}
     assert {tuple(n["attrs"]["key"]) for n in ties if n["state"] == "APPLIED"} == {
@@ -376,10 +426,15 @@ def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
                for n in rows)
     quality = {s.island_id: {"released_runs": [r.run_id for r in s.rows_a], "refinement": "SLIDING_SLOPES 2"}
                for s in result.constraints}
-    corrected = _check(build_uv_graph(ctx, None, result, quality=quality), ctx, result)
+    refined = build_uv_graph(ctx, None, result, quality=quality)
+    corrected = _check(refined, ctx, result)
     assert all(corrected[n["id"]]["state"] == "OBSERVED" for n in rows)
     released = [n for n in corrected.values() if n["attrs"].get("transfer") == "RELEASED_BY_REFINEMENT"]
     assert released and all(n["attrs"]["refinement"] == "SLIDING_SLOPES 2" for n in released)
+    for run in released:
+        side, = _inputs(refined, run)
+        entry = dict(scope="RUN", kind=run["attrs"]["kind"], status="RELEASED_BY_REFINEMENT")
+        assert entry in corrected[side]["attrs"]["constraint_status"]
     retry = retain_quilt_spines(result, frozenset(c.island_id for c in result.constraints))
     after = _check(build_uv_graph(ctx, None, retry), ctx, retry)
     for n, row in zip(rows, result.constraints[0].rows_a):

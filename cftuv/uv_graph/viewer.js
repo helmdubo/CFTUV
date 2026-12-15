@@ -268,6 +268,17 @@
     add(overview, 'h1', '', label(n));
     if (edge) add(overview, 'p', 'edge-ids', n.attrs.source_edge_ids.join(' · '));
     if (n.detail) add(overview, 'p', '', n.detail);
+    const {structure_roles, constraint_status, ...details} = n.attrs;
+    if (edge && structure_roles) {
+      add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
+      const stages = {PLAN: 'Plan', FEATURE: 'Feature', RUN: 'Run transfer'};
+      for (const {scope, kind, status} of constraint_status) {
+        add(overview, 'p', '', [stages[scope], readable(kind), readable(status)].join(' · '));
+      }
+      if (constraint_status.some(c => c.status === 'APPLIED')) {
+        add(overview, 'small', '', 'APPLIED refers to this stage only. Final UV pins may differ.');
+      }
+    }
     if (n.quilts.length) {
       const tags = add(overview, 'div', 'tags');
       for (const id of n.quilts) add(tags, 'span', '', quiltRows.get(id).title);
@@ -278,7 +289,7 @@
     links('Outputs', outgoing.get(n.id), 'forward');
     const attrs = add(right, 'section');
     add(attrs, 'h2', '', 'Properties');
-    properties(attrs, n.attrs);
+    properties(attrs, details);
     right.scrollTop = 0;
   }
 

@@ -49,7 +49,8 @@ class UVTrace:
     def publish(self, info, rows, warnings, summary):
         layout = info.get("layout") or {}
         height = {k: layout[k] for k in ("mode", "aligned", "unsupported", "max_error") if k in layout}
-        height["diagnostics"] = _messages(layout.get("diagnostics", ()))
+        # Each chart has its own outcome. Truncating by order hides later quilts.
+        height["diagnostics"] = list(layout.get("diagnostics", ()))
         fill = (f"{key} {code}" for key, code in info.get("conformal", {}).items())
         meta = dict(outcome=self.choice["name"], attempts=self.attempts, summary=summary,
                     warnings=_messages(warnings), layout=height, rows=_messages(rows or ()),

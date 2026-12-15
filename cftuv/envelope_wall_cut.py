@@ -84,7 +84,10 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.inspect = inspect_chain_structure
         if not graph:
             return api
+        from scaffold_core.pipeline.chain_relations import patch_chain_roles
+        from scaffold_core.pipeline.patch_traits import patch_traits
         from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
+        api.patch_chain_roles, api.patch_traits = patch_chain_roles, patch_traits
         api.uv_graph, api.chain_labels = build_uv_graph, patch_chain_labels
         return api
     except ImportError as exc:

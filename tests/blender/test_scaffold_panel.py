@@ -74,6 +74,51 @@ def _maps(mesh):
             for layer in mesh.uv_layers]
 
 
+def _overlay_traits(overlay, obj, base, graph, names):
+    patches = base.topology_snapshot.patches
+    tags = [
+        ("PLANAR", "RECTANGLE", "PLANAR_WITH_OPENINGS"), ("PLANAR", "RECTANGLE", "BEVEL_STRIP"),
+        ("PLANAR", "BEVEL_JUNCTION"), ("CYLINDRICAL", "BAND"), ("VARIABLE_RADIUS", "STRIP"), (),
+    ]
+    traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    assert counts["Patches"] == 5 and counts["PatchTotal"] == 6
+    assert counts["Planar"] == 3 and counts["Rect"] == 2
+    assert counts["Band"] == counts["Strip"] == 1
+    assert counts["Openings"] == 0 and not points["Reveal"] and not points["Rim"]
+    assert {key for key in overlay._LAYERS["Patches"] if points[key]} == {
+        "Holed", "Bevel strip", "Junction", "Cylinder", "Var. radius",
+    }
+    assert sum(len(points[key]) for key in overlay._LAYERS["Patches"]) == 30
+    ui = MagicMock()
+    ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
+    with patch.object(overlay._active, "counts", counts), patch.object(overlay._active, "points", points):
+        overlay.draw_panel(ui, bpy.context)
+    assert "Patches with traits  ·  5/6" in [c.kwargs.get("text") for c in ui.operator.call_args_list]
+    legend = {c.kwargs["text"] for c in ui.label.call_args_list}
+    assert {"Planar · 3", "Rect · 2", "Holed · 1", "Bevel strip · 1", "Band · 1", "Strip · 1"} <= legend
+    assert not any("Window" in text for text in legend)
+    tags = [("TRAPEZOID",), ("CONICAL",), ("STRIP",), ("BAND",), ("RECTANGLE",), ("PLANAR",)]
+    traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    assert counts["Patches"] == counts["PatchTotal"] == 6
+    assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
+
+
+def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
+    measured = ("LINE", "SIDE_TURNS", "NOT_ONE_SURFACE_LINE", "LINE")
+    first, second, *rest = graph.loops
+    valid = replace(first, side_status=measured)
+    unknown = replace(second, status="UNRESOLVED", side_status=(*measured[:3], "SHAPE_UNRESOLVED"))
+    graph = replace(graph, loops=(valid, unknown, *rest))
+    points, _, labels = overlay._geometry(obj, base, graph, traits, names, {})
+    lines = {text: segments for text, segments, _ in labels}
+    assert points["Line · bends"] == lines[names[first.uses[1].id]]
+    assert points["Turns"] == lines[names[first.uses[2].id]]
+    assert points["Unknown"] == [p for u in second.uses for p in lines[names[u.id]]]
+    assert len(points["Line"]) == 36
+
+
 def _overlay(mesh):
     from cftuv import bevel_native, envelope_wall_cut as bridge, scaffold_overlay as overlay
 
@@ -98,11 +143,15 @@ def _overlay(mesh):
     assert not source.hide_get() and source.select_get() and overlay._MASK not in bpy.context.view_layer
     overlay._after_save()
     assert source.hide_get() and overlay._active is view
-    assert view.counts == {"Patches": 6, "pChains": 24, "Spines": 0, "Openings": 0}
+    assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
+                           "Spines": 0, "Rib": 0, "Openings": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
     assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
     assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
-    obj, base, graph, binding, names = geometry.call_args.args
+    obj, base, graph, traits, names, roles = geometry.call_args.args
+    assert not roles
+    _overlay_traits(overlay, obj, base, graph, names)
+    _overlay_surface_lines(overlay, obj, base, graph, traits, names)
     assert len(view.labels) == len(names) == 24
     assert {text for text, _, _ in view.labels} == set(names.values())
     assert all(layers == {"pChains"} for _, _, layers in view.labels)
@@ -115,7 +164,9 @@ def _overlay(mesh):
     other = SimpleNamespace(uses=(a, b), deviations=(), ribs=(rib,))
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
     graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
-    points, _, labels = overlay._geometry(obj, base, graph, binding, names)
+    api = bridge._scaffold(graph=True)
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    assert counts["Spines"] == 2 and counts["Rib"] == 1
     memberships = {text: layers for text, _, layers in labels}
     assert len(memberships) == len(labels) == len(uses)
     for use in (a, b):
@@ -131,6 +182,18 @@ def _overlay(mesh):
         assert len(points[key]) == 2
         assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
     assert points["Spine"] != points["Rib"][::-1]
+    # All three ribs also belong to compound paths, including a via-belt segment.
+    other = SimpleNamespace(uses=(rib, uses[2]), deviations=(), ribs=(a, b))
+    single = SimpleNamespace(uses=(cross,), deviations=(), ribs=(uses[3],))
+    graph = replace(graph, spines=(path, other, single))
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    assert counts["Spines"] == 2 and counts["Rib"] == 3
+    assert len(labels) == len(names)
+    assert len(points["Rib"]) == len(points["Spine"]) == 6
+    assert all(x is y for x, y in zip(points["Rib"], points["Line"][:4] + points["Spine"][-2:], strict=True))
+    assert points["Deviation"] == points["Rib"][2:4]
+    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2]
+    assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
     with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
         try:
             toggle(layer="Quilts")
@@ -435,6 +498,7 @@ def _automatic_bevels():
         with (patch.object(native, "whole_mesh_roles", return_value=roles),
               patch.object(api, "read", wraps=api.read) as read,
               patch.object(api, "solve_quilts") as solve, patch.object(api, "stage") as stage,
+              patch.object(api, "patch_traits", wraps=api.patch_traits) as inspect_traits,
               patch.object(overlay, "_geometry", wraps=overlay._geometry) as geometry):
             *_, warnings = overlay._inspect(bpy.context)
         assert "BEVEL_JOIN_PARTIAL_SIDE" in warnings
@@ -443,8 +507,9 @@ def _automatic_bevels():
         plans.assert_called_once()
         solve.assert_not_called()
         stage.assert_not_called()
-        _, base, _, retained, labels = geometry.call_args.args
-        assert retained is None and base.topology_snapshot.patches == accepted.patches
+        _, base, graph, _, labels, _ = geometry.call_args.args
+        inspect_traits.assert_called_once_with(base, graph, None)
+        assert base.topology_snapshot.patches == accepted.patches
         assert labels == api.chain_labels(accepted)
         assert before == (_maps(mesh), [e.use_seam for e in mesh.edges])
 

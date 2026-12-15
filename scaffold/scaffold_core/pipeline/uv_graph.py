@@ -22,6 +22,7 @@ from scaffold_core.layer_5_runtime.constraints import run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding, bevel_chain_roles
 from scaffold_core.pipeline.chain_plane import oriented_segments
+from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import inspect_semantics
@@ -121,6 +122,7 @@ def _lattice(top, ids, incidence, result, relations):
 def _occurrences(context, binding, structure, semantics, ids, labels, islands, add):
     top, geometry = context.topology_snapshot, context.geometry_facts
     relations, traits, groups = semantics
+    structure_roles = patch_chain_roles(structure)
     shapes = defaultdict(list)
     for piece in context.relation_snapshot.patch_chain_shape_relations:
         shapes[piece.patch_chain_id].append(piece.kind.value)
@@ -131,6 +133,7 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                                         junction=r.junction_index, edges=r.edge_ids))
     classes = {c.patch_id: c for c in context.filter_snapshot.patch_classes} if context.filter_snapshot else {}
     for number, loop in enumerate(structure.loops, 1):
+        surface_lines = loop.surface_lines
         for i, use in enumerate(loop.uses):
             uid, chain, patch, sign = use.id, use.chain_id, use.patch_id, use.orientation_sign
             edges, vertices, faces, normals = oriented_segments(top, geometry, use)
@@ -143,7 +146,8 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                          length_error=loop.length_errors[i], angle_error_radians=loop.angle_errors[i],
                          loop_status=loop.status, loop_reason=loop.reason, rectangular=loop.rectangular)
             rel = relations[uid]
-            attrs.update(patch_traits=traits[patch]["tags"], twin_status=rel.twin_status,
+            attrs.update(surface_line=surface_lines[i], structure_roles=structure_roles.get(uid, ()), constraint_status=[],
+                         patch_traits=traits[patch]["tags"], twin_status=rel.twin_status,
                          surface_pieces=shapes[uid], twin_surface_pieces=shapes.get(rel.twin, ()),
                          path_reason=rel.reason, outer_loops=rel.outer_loops, opening_loops=rel.opening_loops)
             if uid in roles:
@@ -185,26 +189,30 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
 def _structure(structure, ids, labels, incidence, nodes, add):
     for i, link in enumerate(structure.links, 1):
         a, b, c = ids[link.before.id], ids[link.after.id], link.crossing
+        status = link.semantic_status
+        precision = dict(precision_status=link.status) if status != link.status else {}
         if c is None:
             # Plain turns already have a Next reference and a measured angle.
             facts = nodes[a]["attrs"]
             if link.hinge is None:
-                facts["turn_to_next"] = link.status
+                facts["turn_to_next"] = status
+                if precision:
+                    facts["turn_to_next_precision_status"] = link.status
             else:
-                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=link.status, angle=link.angle,
-                                                     angle_error_radians=link.angle_error_radians))
+                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=status, angle=link.angle,
+                                                     angle_error_radians=link.angle_error_radians, **precision))
             continue
         inputs = [(a, "Before"), (b, "After")]
         if link.hinge is not None:
             inputs.extend((ids[u.id], "Hinge") for u in incidence[link.hinge])
-        attrs = dict(status=link.status, before=a, after=b, hinge=link.hinge, angle_radians=link.angle,
+        attrs = dict(status=status, before=a, after=b, hinge=link.hinge, angle_radians=link.angle,
                      angle_error_radians=link.angle_error_radians,
-                     plane=link.plane.status, plane_normal=link.plane.normal)
+                     plane=link.plane.status, plane_normal=link.plane.normal, **precision)
         attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
                      measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,
                      direction_dot=c.transported_direction_dot, dihedral_radians=c.signed_dihedral_radians)
         label = f"{labels[link.before.id]} → {labels[link.after.id]}"
-        add(f"link{i}", "Relation", label, link.status, "OBSERVED", attrs, inputs)
+        add(f"link{i}", "Relation", label, status, "OBSERVED", attrs, inputs)
 
     spines = {}
     count = 0
@@ -354,6 +362,13 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
     return focus
 
 
+def _constraint_status(side, scope, kind, status):
+    """Summarize distinct outcomes on this use. Detailed evidence stays on the constraint nodes."""
+    entry = dict(scope=scope, kind=kind, status=status)
+    if entry not in side["constraint_status"]:
+        side["constraint_status"].append(entry)
+
+
 def _decisions(plan, result, ids, nodes, add):
     """Link each accepted planning scope back to occurrences and the actual cut set."""
     stitches = {n["attrs"]["chain_id"]: n["id"] for n in nodes.values() if n["kind"] == "Stitch"}
@@ -374,6 +389,8 @@ def _decisions(plan, result, ids, nodes, add):
             state = ("REQUESTED" if outcome is None else
                      "APPLIED" if outcome.status == "APPLIED" else "REJECTED")
         inputs = [(ids[u], "Side") for u in sorted(scope.patch_chain_ids)]
+        for key, _ in inputs:
+            _constraint_status(nodes[key]["attrs"], "PLAN", scope.kind, state)
         inputs.extend((stitches[c], "Stitch") for c in sorted(scope.chain_ids) if c in stitches)
         attrs = dict(proposal=scope.kind, scope=asdict(scope), decision=data)
         add(f"proposal{i}", "Constraint", scope.kind, scope.shell_id, state, attrs, inputs)
@@ -385,6 +402,8 @@ def _constraints(context, result, ids, nodes, add, quality):
         for i, feature in enumerate(context.feature_snapshot.constraints, 1):
             key = f"feature{i}"
             features[feature.patch_id] = key
+            for uid in feature.patch_chain_ids:
+                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", feature.kind.value, "REQUESTED")
             add(key, "Constraint", feature.kind.value, feature.patch_id, "REQUESTED",
                 dict(feature_id=feature.id, target_lengths=feature.target_lengths, patch_id=feature.patch_id),
                 [(ids[u], "Feature side") for u in feature.patch_chain_ids])
@@ -396,12 +415,15 @@ def _constraints(context, result, ids, nodes, add, quality):
         runs = {}
         row_runs = {r.run_id for r in (*island.rows_a, *island.rows_b)}
         for j, run in enumerate(island.runs, 1):
+            side = nodes[ids[run.patch_chain_id]]["attrs"]
+            transfer = ("RELEASED_BY_REFINEMENT" if run.run_id in released
+                        else run_transfer_status(run, pins, island))
+            _constraint_status(side, "RUN", run.released_kind or run.kind, transfer)
             if island.profile_grid_pinned:
-                nodes[ids[run.patch_chain_id]]["attrs"]["transfer"] = "PROFILE_RAIL_RECTANGLE"
+                side["transfer"] = "PROFILE_RAIL_RECTANGLE"
             if (run.kind == "OBLIQUE" and not run.issues and run.delta_a is None and run.delta_b is None
                     and run.run_id not in row_runs):
-                attrs = nodes[ids[run.patch_chain_id]]["attrs"]
-                attrs["oblique_runs"] = attrs.get("oblique_runs", 0) + 1
+                side["oblique_runs"] = side.get("oblique_runs", 0) + 1
                 continue
             start, end = run.start, run.end
             inputs = [(ids[run.patch_chain_id], "Run")]
@@ -417,14 +439,12 @@ def _constraints(context, result, ids, nodes, add, quality):
                          issues=run.issues)
             if run.stations:
                 attrs["stations"] = [s.vertex_id if s is not None else None for s in run.stations]
-            transfer = attrs["transfer"] = run_transfer_status(run, pins, island)
+            attrs["transfer"] = transfer
             state = transfer if transfer in {"APPLIED", "REJECTED", "FREE"} else "OBSERVED"
             if run.released_kind:
                 attrs["released_kind"] = run.released_kind
             if run.run_id in released:
-                attrs["transfer"] = "RELEASED_BY_REFINEMENT"
                 attrs["refinement"] = readback.get("refinement")
-                state = "OBSERVED"
             if state == "APPLIED" and run.kind in ("SHARED_A", "SHARED_B"):
                 attrs["scope"] = f"Shared {run.kind[-1]} only · skeleton before UV transfer"
             key = f"run{i}.{j}"
