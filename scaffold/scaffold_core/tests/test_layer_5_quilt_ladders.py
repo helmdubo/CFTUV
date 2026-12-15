@@ -24,6 +24,7 @@ from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, FeatureKind
 from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
 from scaffold_core.layer_5_runtime import skeleton as skeleton_module
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE, UNFOLDED_FRAME
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -95,10 +96,6 @@ def _rail_axis(context, skeleton, uses) -> int:
     runs = [e for e in context.relation_snapshot.patch_chain_directional_evidence if e.patch_chain_id in uses]
     longest = min(runs, key=lambda e: (-e.length, e.id))
     return {"AXIS_A": 0, "AXIS_B": 1}[skeleton.axis_role_by_run[longest.id]]
-
-
-def _end_length(context, uses) -> float:
-    return sum(e.length for e in context.relation_snapshot.patch_chain_directional_evidence if e.patch_chain_id in uses)
 
 
 def _check_kept_together(context, solve, patch_id, *, width, lines_pinned, one_piece=True):
@@ -173,14 +170,15 @@ def test_the_bottom_strip_f36_keeps_its_rails_together_in_its_quilt(monkeypatch)
     assert pairs and any(family_of.get(a) != family_of.get(b) for a, b in pairs)
     assert all(skeleton.line_by_run[a] == skeleton.line_by_run[b] for a, b in pairs)
     ladder = _ladder(up, F36).ladder
-    ends = [(_stitched(up, island, uses), uses) for uses in (ladder.end_a_patch_chain_ids, ladder.end_b_patch_chain_ids)]
-    stitched_ends = [uses for is_stitched, uses in ends if is_stitched]
-    width = _end_length(up, stitched_ends[0]) if len(stitched_ends) == 1 else ladder.width
-    assert len(stitched_ends) == 1  # one end leads, the other follows it
+    # Neither rigid junction can acquire the band's frame through the curved strip.
+    ends = {str(up.topology_snapshot.patch_chains[k].chain_id)
+            for k in ladder.end_a_patch_chain_ids + ladder.end_b_patch_chain_ids}
+    assert len(ends) == 2 and ends.isdisjoint(island.stitched_chain_ids)
+    assert {d.outcome for d in solve.assembly.decisions if d.chain_id in ends} == {StitchOutcome.FRAME_BARRIER}
     # plan Slice AK: the stitched rail turns around f111's corner (a bridged right corner of f111 over the
     # 1.4 mm edge v208-v210), so the strip is read in two pieces: lines 0-19 along one axis, 20-21 along
     # the other, its rails together in each. Every line is pinned (before: 20, v210/v157 had no place).
-    _island, _skeleton_, alongs = _check_kept_together(up, solve, F36, width=width, lines_pinned=22, one_piece=False)
+    _island, _skeleton_, alongs = _check_kept_together(up, solve, F36, width=ladder.width, lines_pinned=22, one_piece=False)
     assert alongs == [alongs[0]] * 20 + [1 - alongs[0]] * 2
     pinned_sources = {v.source_vertex_id for v in solve.vertices if v.patch_id == F36 and v.pinned}
     assert {"v208", "v209", "v210", "v211", "v157", "v158"} <= pinned_sources
@@ -193,18 +191,26 @@ def test_the_bottom_strip_f36_keeps_its_rails_together_in_its_quilt(monkeypatch)
     assert len({v.source_vertex_id for v in solve.vertices if v.island_id == island.id and v.pinned}) == 69
     # Pinned edges: f111 and f73 are now laid straight along f36 and keep their lengths only roughly
     # (measured 137 edges, mean 0.031; f111 max 0.24). The worst is f36's mitre edge on its free rail,
-    # v209-v211, 40.8 mm in 3D and laid w * sqrt(2) = 0.107 around the square turn. Before the slice:
-    # 74 edges, mean 0.0077, max 0.084, and the corner folded over after the fill. Plan Slice AL: 167 edges
-    # (137 before it, mean 0.031, second largest 0.24); f111's inner side and f73's rails now take the band's
+    # v209-v211, 40.8 mm in 3D, crossing both widths and the short bridge v208-v210
+    # at the square turn. f111's inner side and f73's rails take the band's
     # 0.63 m of difference evenly along their whole length (6.865 on 6.233, 10.1 % on every one of those
     # edges, as the user's own layout does with 9.5 %) instead of 34 % on the middle edges alone.
     errors = _pinned_edge_errors(up, solve, island.id)
-    assert len(errors) == 167
-    assert sum(errors) / len(errors) < 0.05 and sorted(errors)[-2] < 0.19 and max(errors) == pytest.approx(1.61, abs=0.01)
-    # f94 develops without a constraint. Neither interior stations nor
+    assert len(errors) == 166
+    assert sum(errors) / len(errors) < 0.05 and sorted(errors)[-2] < 0.19
+    points = up.source_snapshot.vertices
+    mitre = math.dist(points["v209"].position, points["v211"].position)
+    pins = _source_pins(solve, island)
+    bridge = [abs(a - b) for a, b in zip(pins["v208"], pins["v210"])]
+    assert math.hypot(*bridge) < 0.0016
+    assert max(errors) == pytest.approx(math.hypot(*(ladder.width + d for d in bridge)) / mitre - 1, abs=1e-9)
+    # f94 develops independently without a constraint. Neither interior stations nor
     # adjacent tangent runs can straighten the unsupported arcs nearby.
-    walls, wall_skeleton = _skeleton(solve, "patch:seed:f94")
-    assert sum(1 for v in solve.vertices if v.island_id == walls.id) == 68
+    strip, strip_skeleton = _skeleton(solve, "patch:seed:f94")
+    walls, wall_skeleton = _skeleton(solve, "patch:seed:f110")
+    assert strip.patch_ids == ("patch:seed:f94",) and strip_skeleton.frame == UNFOLDED_FRAME
+    assert sum(1 for v in solve.vertices if v.island_id == strip.id) == 6
+    assert sum(1 for v in solve.vertices if v.island_id == walls.id) == 62
     unsupported = {"v188", "v190", "v192", "v202", "v204", "v206"}
     assert not any(v.patch_id == "patch:seed:f211" and v.source_vertex_id in unsupported for v in solve.vertices)
     assert not {(v.patch_id, v.source_vertex_id) for v in solve.vertices}.intersection(
@@ -406,16 +412,16 @@ def test_a_ladder_whose_run_end_is_not_on_it_is_not_read_and_says_so() -> None:
 # --------------------------------------------------------------------------- synthetic strips
 
 
-def _synthetic(rail_a, rail_b, joins=(), splits=(), beyond_a=None, moved=()):
+def _synthetic(rail_a, rail_b, joins=(), splits=(), beyond_a=None, moved=(), end_a_rise=0.0):
     """A marked strip and its four neighbours; JOIN / SPLIT the strip's seams to the named ones (A, B, EA, EB).
 
     beyond_a: the far side of the neighbour beyond rail A (default: rail A mirrored); moved: (vertex, position)
     pairs placed after the fixture is built.
     """
 
-    key = (tuple(rail_a), tuple(rail_b), tuple(joins), tuple(splits), tuple(beyond_a or ()), tuple(moved))
+    key = (tuple(rail_a), tuple(rail_b), tuple(joins), tuple(splits), tuple(beyond_a or ()), tuple(moved), end_a_rise)
     if key not in _CACHE:
-        source = make_marked_ladder_strip_source(rail_a, rail_b, beyond_a=beyond_a)
+        source = make_marked_ladder_strip_source(rail_a, rail_b, beyond_a=beyond_a, end_a_rise=end_a_rise)
         if moved:
             positions = dict(moved)
             source = replace(source, vertices={
@@ -450,7 +456,7 @@ def _without_mark_joins(monkeypatch, *args, **kwargs):
 
     context, _solve, patch_id = _synthetic(*args, **kwargs)
     key = (tuple(args[0]), tuple(args[1]), tuple(kwargs.get("joins", ())), tuple(kwargs.get("splits", ())),
-           tuple(kwargs.get("beyond_a") or ()), tuple(kwargs.get("moved", ())))
+           tuple(kwargs.get("beyond_a") or ()), tuple(kwargs.get("moved", ())), kwargs.get("end_a_rise", 0.0))
     monkeypatch.setattr(
         skeleton_module, "_join_marked_rails",
         lambda _island, _runs, line_of, signs, length_by_line, *_rest: (line_of, signs, length_by_line, None, ()),
@@ -678,6 +684,22 @@ def test_tie_free_rails_never_moves_a_run_end_pin_and_unpins_a_vertex_without_pa
 BUMP_A = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.3, 0.0), (3.0, 0.3, 0.0), (4.0, 0.0, 0.0), (5.0, 0.0, 0.0)]
 BUMP_B = [(0.0, 0.3, 0.0), (1.0, 0.3, 0.0), (2.0, 0.6, 0.2), (3.0, 0.6, 0.2), (4.0, 0.3, 0.0), (5.0, 0.3, 0.0)]
 FAR_A = [(float(i), -1.0, 0.0) for i in range(6)]
+# Bend the interior of end A, keeping its 0.3 m seam and the straight
+# 1 m extension of rail A. Only the 5 m support now owns a rigid frame.
+END_A_RISE = 0.03
+
+
+def _bump_quilt():
+    return _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, end_a_rise=END_A_RISE)
+
+
+def test_rigid_end_cannot_join_a_second_frame_across_a_bent_rail():
+    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    island, skeleton = _skeleton(solve, patch_id)
+    (rail,) = [d for d in solve.assembly.decisions if d.directive and d.directive.kind is SeamDirectiveKind.JOIN]
+    assert rail.outcome is StitchOutcome.GATE and not rail.gate_bypassed and rail.measured_defects
+    assert not _stitched(context, island, _ladder(context, patch_id).ladder.rail_a_patch_chain_ids)
+    assert not skeleton.unmeasured_run_ids
 
 
 def _rail_runs(context, skeleton, uses):
@@ -693,7 +715,7 @@ def _families(context, runs):
 def test_a_marked_rail_that_contradicts_only_lines_layer_3_holds_yields_its_length_and_takes_stations() -> None:
     # Plan Slice AM: the rail the mark made one line is 5.088 m in 3D; the straight far side beyond it, which
     # Layer 3 holds as one line, fixes its ends 5 m apart. Measured, the rail contradicts it and yields.
-    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    context, solve, patch_id = _bump_quilt()
     ladder = _ladder(context, patch_id).ladder
     island, skeleton = _skeleton(solve, patch_id)
     assert skeleton.frame == FRAME_FREE and _stitched(context, island, ladder.rail_a_patch_chain_ids)
@@ -703,8 +725,8 @@ def test_a_marked_rail_that_contradicts_only_lines_layer_3_holds_yields_its_leng
     stitched_chain = str(rail[0].parent_chain_id)
     sides = [e for e in context.relation_snapshot.patch_chain_directional_evidence if str(e.parent_chain_id) == stitched_chain]
     assert len(sides) == 10 and len({skeleton.line_by_run[e.id] for e in sides}) == 1
-    # Only the runs on the rail's Chain are unmeasured (its two sides). The side of the junction at end B that
-    # Layer 3 continues straight from the rail's last run shares the line and keeps its length equation.
+    # Only the runs on the rail's Chain are unmeasured (its two sides). The side of the junction at end A that
+    # Layer 3 continues straight from the rail's first run shares the line and keeps its length equation.
     line = skeleton.line_by_run[rail[0].id]
     on_line = {run_id for run_id, line_id in skeleton.line_by_run.items() if line_id == line}
     assert set(skeleton.unmeasured_run_ids) == {e.id for e in sides}
@@ -745,7 +767,9 @@ def test_a_marked_rail_whose_disagreement_shows_only_on_a_hard_run_still_yields(
     # least squares puts the 4 cm almost all on the far side's one run (the rail's two sides spread their share
     # over ten equations): only that hard equation is over the drift. Without the rail's lengths no
     # contradiction is left, so the rail yields and both are laid at 5 m, as Slice AL laid them.
-    context, solve, patch_id = _synthetic(LOW_BUMP_A, LOW_BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    context, solve, patch_id = _synthetic(
+        LOW_BUMP_A, LOW_BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, end_a_rise=END_A_RISE,
+    )
     island, skeleton = _skeleton(solve, patch_id)
     pins = _source_pins(solve, island)
     assert math.dist(pins["p0_0"], pins["p5_0"]) == pytest.approx(5.0, abs=1e-9)
@@ -771,7 +795,7 @@ def test_a_marked_rail_whose_disagreement_shows_only_on_a_hard_run_still_yields(
 
 
 def test_the_free_rail_of_a_marked_strip_is_not_joined() -> None:
-    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    context, solve, patch_id = _bump_quilt()
     ladder = _ladder(context, patch_id).ladder
     _island, skeleton = _skeleton(solve, patch_id)
     free = _rail_runs(context, skeleton, ladder.rail_b_patch_chain_ids)
@@ -806,7 +830,7 @@ def test_a_marked_rail_nothing_contradicts_keeps_its_length_and_says_so() -> Non
     for p, w in zip(rail_pins, walked):
         assert abs(p[along] - rail_pins[0][along]) == pytest.approx(w, abs=1e-9)
     # Paired negative: with the straight far side 5 m long the same rail yields (the test above).
-    _c, laid, laid_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    _c, laid, laid_id = _bump_quilt()
     assert _skeleton(laid, laid_id)[1].unmeasured_run_ids
 
 
@@ -833,7 +857,7 @@ def test_a_marked_rail_that_already_is_one_line_keeps_its_length_equations() -> 
     ends = [pins[str(line.rail_a.vertex_id)] for line in (ladder.profile_lines[0], ladder.profile_lines[-1])]
     assert math.dist(*ends) == pytest.approx(3.0, abs=EXACT)  # laid at its length
     # Paired negative: a rail the mark made from several lines gives no length.
-    _c, bump, bump_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    _c, bump, bump_id = _bump_quilt()
     assert _skeleton(bump, bump_id)[1].unmeasured_run_ids
 
 
@@ -850,7 +874,7 @@ def test_a_right_corner_on_the_marked_rail_cuts_the_join() -> None:
     assert skeleton.unmeasured_run_ids == frozenset()
     assert not [d for d in solve.diagnostics if d.startswith(frame_free.MARKED_RAIL_PREFIX)]
     # Paired positive: without a corner the rail Layer 3 cut is joined (the bump above).
-    _c, bump, bump_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    _c, bump, bump_id = _bump_quilt()
     assert any(d.startswith(frame_free.MARKED_RAIL_PREFIX) for d in bump.diagnostics)
 
 
@@ -880,7 +904,7 @@ def test_a_right_corner_on_the_marked_rail_cuts_the_join_where_no_conflict_would
     assert skeleton.unmeasured_run_ids == frozenset()
     assert not [d for d in solve.diagnostics if d.startswith((frame_free.MARKED_RAIL_PREFIX, frame_free.MARKED_RAILS_KEPT_PREFIX))]
     # Paired positive: without a corner the rail Layer 3 cut is joined (the bump).
-    _c, bump, bump_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    _c, bump, bump_id = _bump_quilt()
     assert any(d.startswith(frame_free.MARKED_RAIL_PREFIX) for d in bump.diagnostics)
 
 
@@ -897,8 +921,8 @@ def test_when_the_lines_conflict_without_the_joins_too_the_result_is_that_withou
         return axis_by_line
 
     monkeypatch.setattr(frame_free, "bipartition_families", conflicting)
-    context, _cached, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
-    directives = _DIRECTIVES[(tuple(BUMP_A), tuple(BUMP_B), ("A",), ("B", "EB"), tuple(FAR_A), ())]
+    context, _cached, patch_id = _bump_quilt()
+    directives = _DIRECTIVES[(tuple(BUMP_A), tuple(BUMP_B), ("A",), ("B", "EB"), tuple(FAR_A), (), END_A_RISE)]
     solve = _solve_with(context, directives)
     _island, skeleton = _skeleton(solve, patch_id)
     assert f"{frame_free.MARKED_RAILS_KEPT_PREFIX}: {patch_id}" in skeleton.diagnostics
@@ -1017,7 +1041,9 @@ def _source_pins(solve, island):
 
 
 def test_a_strip_with_both_rails_stitched_is_not_joined_and_says_nothing() -> None:
-    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A", "B"), splits=("EB",), beyond_a=FAR_A)
+    context, solve, patch_id = _synthetic(
+        BUMP_A, BUMP_B, joins=("A", "B"), splits=("EB",), beyond_a=FAR_A, end_a_rise=END_A_RISE,
+    )
     ladder = _ladder(context, patch_id).ladder
     island, skeleton = _skeleton(solve, patch_id)
     assert all(_stitched(context, island, uses) for uses in (ladder.rail_a_patch_chain_ids, ladder.rail_b_patch_chain_ids))
@@ -1025,7 +1051,7 @@ def test_a_strip_with_both_rails_stitched_is_not_joined_and_says_nothing() -> No
     assert len({skeleton.line_by_run[e.id] for e in _rail_runs(context, skeleton, ladder.rail_a_patch_chain_ids)}) == 5
     assert not [d for d in solve.diagnostics if d.startswith((frame_free.MARKED_RAIL_PREFIX, frame_free.MARKED_RAILS_KEPT_PREFIX))]
     # Paired positive: with rail B split off, rail A is joined.
-    _c, one, one_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    _c, one, one_id = _bump_quilt()
     assert _skeleton(one, one_id)[1].unmeasured_run_ids
 
 
@@ -1034,7 +1060,9 @@ def test_a_run_beside_the_marked_rail_on_its_joined_line_keeps_its_length_and_it
     # the junction's runs on the joined line are not on the rail's Chain and keep their length equations.
     # Its corner ea0, 1 m beyond p0_0 along the rail, stays pinned as it is without the mark join.
     moved = (("ea1", (-0.6, 0.8, 0.0)),)
-    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, moved=moved)
+    context, solve, patch_id = _synthetic(
+        BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, moved=moved, end_a_rise=END_A_RISE,
+    )
     ladder = _ladder(context, patch_id).ladder
     island, skeleton = _skeleton(solve, patch_id)
     chains = {str(context.topology_snapshot.patch_chains[use].chain_id) for use in ladder.rail_a_patch_chain_ids}
@@ -1051,7 +1079,7 @@ def test_a_run_beside_the_marked_rail_on_its_joined_line_keeps_its_length_and_it
     assert skeleton.quilt_ladder_by_patch[patch_id] == quilt_ladders.QUILT_LADDER_READ
     # Paired: without the mark joins (HEAD) ea0 is pinned at the same distance.
     _c, head, _p = _without_mark_joins(
-        monkeypatch, BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, moved=moved
+        monkeypatch, BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A, moved=moved, end_a_rise=END_A_RISE
     )
     head_pins = _source_pins(head, _skeleton(head, patch_id)[0])
     assert math.dist(head_pins["ea0"], head_pins["p0_0"]) == pytest.approx(1.0, abs=1e-9)
@@ -1060,7 +1088,7 @@ def test_a_run_beside_the_marked_rail_on_its_joined_line_keeps_its_length_and_it
 def test_the_join_keeps_the_parity_of_the_stitched_rails_two_sides() -> None:
     # The two sides of the stitched rail walk the Chain in opposite directions: the joined line lays them
     # on one row with the rail's nodes in order, each at its station; a flipped parity reverses one side.
-    context, solve, patch_id = _synthetic(BUMP_A, BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=FAR_A)
+    context, solve, patch_id = _bump_quilt()
     ladder = _ladder(context, patch_id).ladder
     island, skeleton = _skeleton(solve, patch_id)
     # Every run of the rail's Chain, on either side, points the same way along the joined line walking the
@@ -1169,8 +1197,15 @@ def _band(degrees, segments, **kwargs):
     return _CACHE[key]
 
 
-def _band_quilt(solve):
-    (island,) = [i for i in solve.assembly.islands if len(i.patch_ids) == 7]  # the band, its strips and junctions
+def _band_quilt(solve, band_patches=1):
+    # Both strips stay with the band. Each rigid terminal would have to cross
+    # a non-developable strip to reach its frame, and unfolds separately.
+    (island,) = [i for i in solve.assembly.islands if len(i.patch_ids) == band_patches + 2]
+    terminals = {i.patch_ids[0] for i in solve.assembly.islands if len(i.patch_ids) == 1}
+    barriers = [d for d in solve.assembly.decisions if d.outcome is StitchOutcome.FRAME_BARRIER]
+    assert len(terminals) == len(barriers) == 4
+    assert terminals == {p for d in barriers for p in (d.first_patch_id, d.second_patch_id) if p not in island.patch_ids}
+    assert all(_skeleton(solve, p)[1].frame == UNFOLDED_FRAME for p in terminals)
     return island, next(s for s in solve.skeletons if s.island_id == island.id)
 
 
@@ -1219,6 +1254,23 @@ def test_a_band_between_two_marked_strips_is_laid_whole_with_the_longer_rail_lea
     assert inner and set(skeleton.unmeasured_run_ids) == inner
 
 
+def _split_band(*, flexible_outer):
+    source = make_marked_split_band_source(8.0, 10, (10.0, 20.0, 30.0), 0.05)
+    if flexible_outer:
+        # Bend only the free rail. Keep all three competing lines unchanged.
+        outer = source.vertices["oo5"]
+        source = replace(source, vertices={**source.vertices, "oo5": replace(outer, position=(*outer.position[:2], -0.2))})
+    context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=UP))
+    return context, run_skeleton_solve(context)
+
+
+def test_a_rigid_outer_strip_does_not_override_the_seam_angle_gate():
+    _context, solve = _split_band(flexible_outer=False)
+    (rail,) = [d for d in solve.assembly.decisions if d.outcome is StitchOutcome.GATE]
+    assert rail.directive.kind is SeamDirectiveKind.JOIN and rail.measured_defects and not rail.gate_bypassed
+    assert {_skeleton(solve, p)[1].frame for p in (rail.first_patch_id, rail.second_patch_id)} == {FRAME_FREE, UNFOLDED_FRAME}
+
+
 def test_two_marked_rails_against_a_seam_layer_3_holds_yield_together_and_the_seam_leads() -> None:
     # plan Slice AM, review round two (R2-1): a band of radii 10 / 20 / 30 bent 8 degrees in 10 segments, split
     # along its length by a seam at r 20 that Layer 3 holds as one line; the inner and outer rails, stitched to
@@ -1226,14 +1278,8 @@ def test_two_marked_rails_against_a_seam_layer_3_holds_yield_together_and_the_se
     # mark makes each one line. Three lines between the same two rows: neither marked rail alone removes the
     # contradiction (the other still contradicts the seam); the two together do. Both yield together and the
     # seam's line leads at its 3D length; every profile line of both strips is tied.
-    key = ("split_band", 8.0, 10)
-    if key not in _CACHE:
-        source = make_marked_split_band_source(8.0, 10, (10.0, 20.0, 30.0), 0.05)
-        context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=UP))
-        _CACHE[key] = (context, run_skeleton_solve(context))
-    context, solve = _CACHE[key]
-    (island,) = [i for i in solve.assembly.islands if len(i.patch_ids) == 8]  # two band patches, two strips, four ends
-    skeleton = next(s for s in solve.skeletons if s.island_id == island.id)
+    context, solve = _split_band(flexible_outer=True)
+    island, skeleton = _band_quilt(solve, band_patches=2)
     assert skeleton.frame == FRAME_FREE
     assert not [d for d in skeleton.diagnostics if "contradictory equations ->" in d or "not tied" in d]
     position = {str(k): v.position for k, v in context.source_snapshot.vertices.items()}

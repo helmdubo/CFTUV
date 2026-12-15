@@ -1,0 +1,191 @@
+"""
+Layer: tests
+
+Rules:
+- Change edge/face numbering and profile density independently of support identity.
+- Inspect planned requests and real G5 decisions separately. Never retry placement.
+"""
+
+from dataclasses import replace
+from math import cos, pi, radians, sin
+
+import pytest
+
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.bevel_joins import bevel_proposals
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import plan_quilts
+from scaffold_core.pipeline.seam_plan import RING_RULE, resolve_seams
+from scaffold_core.pipeline.slope_bands import slope_proposals
+from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_bevel_joins import _corner
+from scaffold_core.tests.test_slope_bands import _pitch
+from scaffold_core.user_filters.model import (
+    FilterOptions, PatchClassRule, RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, SeamDirectiveKind,
+)
+
+
+def _belt(panels, reverse):
+    """Extrude consecutive sections. A panel is named at its first station."""
+    points, faces, names, starts = {}, [], [], {}
+    for name, stations in panels:
+        starts[name] = len(names)
+        for x, y in stations:
+            n = len(names)
+            points[f"b{n}"] = (x, y, 0.)
+            points[f"t{n}"] = (x, y, 3.)
+            names.append(name)
+    for i in range(len(names)):
+        j = (i+1) % len(names)
+        faces.append((f"b{i}", f"b{j}", f"t{j}", f"t{i}"))
+    seams = [(f"b{i}", f"t{i}") for i in starts.values()]
+    if reverse:
+        faces.reverse()
+        names.reverse()
+    source = _mesh("belt", points, faces, seams)
+    base = run_pass_1_relations(run_pass_0(source))
+    owners = {p.id: names[int(p.source_face_ids[0][1:])] for p in base.topology_snapshot.patches.values()}
+    roles, rails = [], []
+    for name in starts:
+        if not name.startswith("corner"):
+            continue
+        group = [f"f{i}" for i, n in enumerate(names) if n == name]
+        roles.append(frozenset(group))
+        rows = [source.faces[f].edge_ids for f in (group[::-1] if reverse else group)]
+        rails.append(("OPEN", (rows[0][3],), (rows[-1][1],), tuple(r[0] for r in rows), tuple(r[2] for r in rows)))
+    binding = None
+    if roles:
+        binding = bind_bevels(base, strips=tuple(roles), junctions=(), rails=tuple(rails), contacts=())
+        base = replace(base, bound_bevel_roles=binding.feature_roles)
+    context = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0., 0., 1.)))
+    return context, binding, owners
+
+
+def _assert_opening(data, pair):
+    context, binding, owners = data
+    plan = plan_quilts(context, binding)
+    opening, = plan.cycle_openings
+    assert {owners[k] for k in opening.support_patch_ids} == pair
+    assert opening.cut in opening.rail_chain_ids
+    assert opening.default_by_position
+    assert any(s.startswith(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {opening.cut} ") for s in plan.notes)
+    assert len(opening.rail_chain_ids) == (2 if binding else 1)
+    assert len(plan.topology.assembly.islands) == 1
+    decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
+    assert decision.chain_id == opening.cut
+    assert decision.outcome is StitchOutcome.SPLIT and decision.directive.rule == RING_RULE
+    assert decision.directive_history[-1].stage == "cycle_cut" and decision.closure is None
+    scope, = (s for s in plan.scopes if s.kind == "CYCLE_CUT")
+    assert scope.patch_ids == owners.keys()
+    assert len(scope.patch_chain_ids) == 2 * len(scope.chain_ids)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("segments", range(6))
+@pytest.mark.parametrize("radii", [(.2, .2, .2, .2), (.4, .2, .2, .1)])
+def test_a_sharp_corner_and_a_bound_transition_open_between_the_same_walls(reverse, segments, radii):
+    panels = []
+    for i, (x, y) in enumerate(((0., 0.), (6., 0.), (6., 4.), (0., 4.))):
+        if segments:
+            r = radii[i]
+            centre = (r if not x else x-r, r if not y else y-r)
+            angles = [pi + (i + j/segments)*pi/2 for j in range(segments+1)]
+            arc = [(centre[0]+r*cos(a), centre[1]+r*sin(a)) for a in angles]
+            panels.append((f"corner{i}", arc[:-1]))
+            x, y = arc[-1]
+        panels.append((f"wall{i}", [(x, y)]))
+    _assert_opening(_belt(panels, reverse), {"wall0", "wall3"})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("n", [6, 16, 24, 48])
+def test_arc_density_does_not_choose_a_different_end(reverse, n):
+    angles = [pi*i/n for i in range(n)]
+    panels = [
+        ("outer", [(3*cos(a), 3*sin(a)) for a in angles]),
+        ("left", [(-3., 0.)]),
+        ("inner", [(-2.5*cos(a), 2.5*sin(a)) for a in angles]),
+        ("right", [(2.5, 0.)]),
+    ]
+    _assert_opening(_belt(panels, reverse), {"outer", "left"})
+
+
+def test_same_seam_conflict_refused_in_both_submission_orders():
+    context, binding = _corner()
+    proposal, = bevel_proposals(context, binding)
+    assert {d.rule for d in proposal.directives} == {RULE_PREFER_HORIZONTAL}
+    directive, = (d for d in proposal.directives if d.kind is SeamDirectiveKind.JOIN)
+    contrary = replace(proposal, directives=(replace(directive, kind=SeamDirectiveKind.SPLIT),))
+    for requests in ((proposal, contrary), (contrary, proposal)):
+        with pytest.raises(ValueError, match="SEAM_PROPOSAL_CONFLICT"):
+            resolve_seams(context, requests)
+    assert not context.filter_snapshot.directives
+
+
+def test_ambiguous_band_scopes_preserve_the_original_splits_in_both_orders():
+    context = _pitch(double=True)
+    pair = tuple(slope_proposals(context))
+    assert len(pair) == 2
+    for proposals in (pair, pair[::-1]):
+        planned, accepted = resolve_seams(context, proposals)
+        assert not accepted and planned.filter_snapshot.directives == context.filter_snapshot.directives
+        refusals = [d for d in planned.filter_snapshot.diagnostics if d.code == "SLOPE_BAND_AMBIGUOUS"]
+        assert len(refusals) == 2 and all(d.evidence["conflicts"] == ("SLOPE_BAND",) for d in refusals)
+
+
+def test_bound_request_and_slope_claiming_a_panel_have_one_named_outcome_in_either_order():
+    context = _pitch()
+    binding = bind_bevels(context, strips=(frozenset(("f3",)),), junctions=(), contacts=(),
+                          rails=(("OPEN", ("e4",), ("e9",), ("e10",), ("e8",)),))
+    bevel, = bevel_proposals(context, binding)
+    slope, = slope_proposals(context)
+    assert bevel.scope.patch_ids & slope.scope.patch_ids
+    first, accepted = resolve_seams(context, (slope, bevel))
+    assert accepted == (bevel,) and resolve_seams(context, (bevel, slope)) == (first, accepted)
+    conflict, = [d for d in first.filter_snapshot.diagnostics if d.code == "SLOPE_BAND_AMBIGUOUS"]
+    assert conflict.evidence["conflicts"] == ("JOIN_BEVELS",)
+    plan = plan_quilts(context, binding)
+    assert not plan.slopes and plan.scopes == (bevel.scope,)
+    assert "chain:e9" in plan.topology.stitched_chain_ids and "chain:e12" in plan.topology.uv_cut_chain_ids
+
+
+@pytest.mark.parametrize("tilt,indices", [(44, (0,)), (45, (0, 1)), (46, (1,))])
+def test_either_side_of_world_up_boundary_preserves_the_named_rail_policy(tilt, indices):
+    up = (sin(radians(tilt)), 0., cos(radians(tilt)))
+    context, binding = _corner(up)
+    strip, = binding.strips
+    rails = (strip.rail_a[0].use.chain_id, strip.rail_b[0].use.chain_id)
+    plan = plan_quilts(context, binding)
+    policy = RULE_BEVEL_WITH_ITS_SURFACES if tilt == 45 else RULE_PREFER_HORIZONTAL
+    assert {d.directive.rule for d in plan.topology.assembly.decisions} == {policy}
+    assert plan.topology.stitched_chain_ids == {rails[i] for i in indices}
+    if tilt == 45:
+        supports = [c for c in context.filter_snapshot.patch_classes if c.patch_id != strip.patch.id]
+        assert len(supports) == 2 and all(c.rule is PatchClassRule.BY_LOCAL_SUPPORT for c in supports)
+
+
+def test_closed_bevel_between_cylinder_and_cap_refuses_before_an_open_end_is_assumed():
+    n = 12
+    points, faces, seams = {}, [], []
+    for i in range(n):
+        theta = 2*pi*i/n
+        for row, r, z in (("a", 1., 0.), ("b", 1., 2.), ("c", .9, 2.1)):
+            points[f"{row}{i}"] = (r*cos(theta), r*sin(theta), z)
+    for a, b in (("a", "b"), ("b", "c")):
+        for i in range(n):
+            j = (i+1) % n
+            faces.append((f"{a}{i}", f"{a}{j}", f"{b}{j}", f"{b}{i}"))
+            seams.append((f"{b}{i}", f"{b}{j}"))
+    faces.append(tuple(f"c{i}" for i in range(n)))
+    source = _mesh("closed bevel", points, faces, [*seams, ("a0", "b0")])
+    base = run_pass_1_relations(run_pass_0(source))
+    group = [f"f{i}" for i in range(n, 2*n)]
+    rails = [tuple(source.faces[f].edge_ids[j] for f in group) for j in (0, 2)]
+    bound = bind_bevels(base, strips=(frozenset(group),), junctions=(), contacts=(),
+                        rails=(("RING", *rails, (), ()),))
+    features = run_pass_2_features(replace(base, bound_bevel_roles=bound.feature_roles))
+    context = run_pass_3_filters(features, FilterOptions((0., 0., 1.)))
+    assert all(r.opposite for strip in bound.strips for r in (*strip.rail_a, *strip.rail_b))
+    with pytest.raises(ValueError, match=f"^BEVEL_JOIN_CLOSED {bound.strips[0].patch.id}$"):
+        plan_quilts(context, bound)

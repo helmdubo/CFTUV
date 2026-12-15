@@ -20,6 +20,7 @@ from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import (
     STITCH_BEVEL_LADDER_REASON,
+    STITCH_FRAME_BARRIER,
     STITCH_JOIN_BY_FILTER_PREFIX,
     STITCH_NON_TREE_REASON,
     STITCH_SPLIT_BY_FILTER_PREFIX,
@@ -83,30 +84,41 @@ def test_without_a_world_up_the_solve_equals_a_run_without_pass_3(capture: Path)
     assert after.residual_max == before.residual_max
 
 
-def test_the_users_mesh_lies_as_the_three_quilts_of_the_reference() -> None:
-    solve = run_skeleton_solve(_context(ROUNDED, UP))
+def test_the_noisy_reference_keeps_unproved_junction_and_strip_joins_open() -> None:
+    context = _context(ROUNDED, UP)
+    # f110 contains a six-sided face. Neither f211 nor the bent ladders
+    # have a translated profile. The terminal triangles cannot carry a
+    # second rigid frame through a flexible neighbour.
+    assert not context.feature_snapshot.transitions
+    solve = run_skeleton_solve(context)
     quilts = {frozenset(_short(p) for p in island.patch_ids) for island in solve.assembly.islands}
 
     assert quilts == {
-        frozenset({"f110", "f211", "f112", "f34", "f72", "f94"}),  # the walls with the vertical strips
-        frozenset({"f0", "f35", "f71", "f96", "f29", "f32", "f33"}),  # the top with its strips and junctions
-        frozenset({"f111", "f36", "f73", "f95", "f28", "f30", "f31"}),  # the bottom with its strips and junctions
+        frozenset({"f110", "f211", "f112", "f34", "f72"}),
+        frozenset({"f0", "f35", "f71", "f96", "f32"}),
+        frozenset({"f111", "f36", "f73", "f95", "f28", "f31"}),
+        *(frozenset({p}) for p in ("f29", "f30", "f33", "f94")),
     }
     reasons = Counter(decision.reason for decision in solve.assembly.decisions)
     assert reasons == {
         STITCH_SPLIT_BY_FILTER_PREFIX + RULE_VERTICAL_APART_FROM_HORIZONTAL: 12,
-        STITCH_JOIN_BY_FILTER_PREFIX + RULE_BEVEL_WITH_ITS_SURFACES: 17,
-        STITCH_NON_TREE_REASON: 7,
+        STITCH_JOIN_BY_FILTER_PREFIX + RULE_BEVEL_WITH_ITS_SURFACES: 13,
+        STITCH_NON_TREE_REASON: 1,
+        STITCH_FRAME_BARRIER: 10,
     }
-    # The wall ring is a cycle of six joined seams of two edges each; the last
-    # in tree order (the shortest in 3D, 4.1475) stays open: f94|f211.
+    for d in solve.assembly.decisions:
+        if d.reason == STITCH_FRAME_BARRIER:
+            assert d.directive.kind is SeamDirectiveKind.JOIN
+            assert not d.accepted and not d.gate_bypassed and not d.overlap_checked
+            assert d.chain_id in solve.uv_cut_chain_ids
     ring = {frozenset(("f34", "f110")), frozenset(("f34", "f112")), frozenset(("f72", "f112")),
             frozenset(("f72", "f211")), frozenset(("f94", "f211")), frozenset(("f94", "f110"))}
     open_in_ring = [
         d for d in solve.assembly.decisions
         if frozenset((_short(d.first_patch_id), _short(d.second_patch_id))) in ring and not d.accepted
     ]
-    assert [(d.chain_id, d.reason) for d in open_in_ring] == [("chain:e301:e337", STITCH_NON_TREE_REASON)]
+    assert {d.chain_id for d in open_in_ring} == {"chain:e301:e337", "chain:e336:e300"}
+    assert all(d.reason == STITCH_FRAME_BARRIER for d in open_in_ring)
 
 
 def test_a_face_without_width_is_reported_by_layer_2() -> None:

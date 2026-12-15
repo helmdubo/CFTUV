@@ -375,6 +375,7 @@ def _decisions(plan, result, ids, nodes, add):
     """Link each accepted planning scope back to occurrences and the actual cut set."""
     stitches = {n["attrs"]["chain_id"]: n["id"] for n in nodes.values() if n["kind"] == "Stitch"}
     records = {
+        "CYCLE_CUT": iter(map(asdict, plan.cycle_openings)),
         "BELT_CUT": iter(dict(previous=b.previous_cut, cut=b.cut, splits=b.outer_cuts, joins=b.rejoined,
                               anchors=b.anchors, anchor_uses=b.anchor_use_ids) for b in plan.belt_cuts),
         "WALL_BELT": iter(map(asdict, plan.wall_belts)),
@@ -382,9 +383,26 @@ def _decisions(plan, result, ids, nodes, add):
         "PROFILE_RAIL": iter(map(asdict, plan.profiles.proposals)),
     }
     outcomes = {s.island_id: s for s in result.profile_outcomes}
+    decisions = {d.chain_id: d for d in result.assembly.decisions}
     for i, scope in enumerate(plan.scopes, 1):
         data = next(records[scope.kind]) if scope.kind in records else {}
         state = "APPLIED"
+        if scope.kind == "JOIN_BEVELS":
+            requested = set()
+            for c in scope.chain_ids:
+                if d := decisions.get(c):
+                    command = next((h.after for h in d.directive_history if h.stage == "bevel_joins"), d.directive)
+                    if command and command.kind.value == "JOIN":
+                        requested.add(c)
+            sewn = requested & result.stitched_chain_ids
+            missing = requested - sewn
+            data = dict(requested=requested, sewn=sewn, missing=missing)
+            if missing:
+                superseded = all(decisions[c].directive and decisions[c].directive.kind.value == "SPLIT"
+                                 for c in missing)
+                state = "SUPERSEDED" if superseded else "PARTIAL" if sewn else "REJECTED"
+        if scope.kind == "CYCLE_CUT" and data["cut"] in result.stitched_chain_ids:
+            state = "SUPERSEDED"
         if scope.kind == "PROFILE_RAIL":
             outcome = outcomes.get(data["island_id"])
             data["transfer"] = asdict(outcome) if outcome else None
@@ -405,6 +423,15 @@ def _constraints(context, result, ids, nodes, add, quality):
                for island in result.constraints if island.ladder_pins}
     features = {}
     if context.feature_snapshot:
+        developed = {p for q in result.assembly.islands if q.frame for p, _ in q.frame.developments}
+        for i, t in enumerate(context.feature_snapshot.transitions, 1):
+            state = "APPLIED" if t.patch_id in developed else "OBSERVED"
+            for uid in t.patch_chain_ids:
+                _constraint_status(nodes[ids[uid]]["attrs"], "FEATURE", t.kind.value, state)
+            attrs = dict(feature_id=t.id, origin=t.origin, patch_id=t.patch_id, target_lengths=t.target_lengths,
+                         rail_a_supports=t.rail_a_supports, rail_b_supports=t.rail_b_supports)
+            add(f"transfer{i}", "Constraint", t.kind.value, t.patch_id, state, attrs,
+                [(ids[u], "Feature side") for u in t.patch_chain_ids])
         for i, feature in enumerate(context.feature_snapshot.constraints, 1):
             key = f"feature{i}"
             features[feature.patch_id] = key

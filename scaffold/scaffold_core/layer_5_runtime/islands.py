@@ -10,9 +10,8 @@ Rules:
 - Rigid seams enter the tree first (plan Slice P): a straight hinge or a
   coplanar join between planar, unwarped patches, so the rigid island
   frame reaches every patch it can; longest seam first in each group.
-- Overlap gate (plan Slice U): a rigid stitch stays cut when the unfolded
-  part would lie over the island; a non-rigid seam between two rigid parts
-  stays cut, because the frame cannot cross it.
+- A transition constraint can carry the frame across both its rails.
+  Two placed parts need a common transform and a successful overlap test.
 - A straightened strip leaves its island (G0 DD-50): a patch with a
   STRAIGHT_STRIP constraint whose stitch candidates are all straight hinges
   stitches to nothing, because straightening keeps a straight side straight
@@ -28,10 +27,8 @@ Rules:
 - An island is a quilt: the patches that lie together in UV, known as data
   before any unwrap. The over filter of user options (scaffold_core
   user_filters, plan Slice AH) reaches it only through SeamDirectives: a
-  SPLIT stays open. JOIN bypasses the measured angle gate for tree edges
-  only, ordered last, longest first. Two rigid parts over a rigid seam
-  retain the overlap gate. Where that check is unavailable the larger
-  part's frame is kept and a later closure requires a complete frame.
+  SPLIT stays open. JOIN is ordered last, longest first. A flexible side
+  can attach without an angle proof. A JOIN cannot discard a placement.
 - The UV cut set (uv_cut_chain_ids) is every Chain whose source edges are
   walked on two sides by the patch uses and that the quilt did not stitch:
   seams between quilts, seams left cut inside a quilt, every SEAM_SELF Chain
@@ -44,17 +41,17 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from math import atan2, cos, dist, isfinite, pi, sin
+from math import atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, cross, dot, float32_half_widths, float32_radius, length, normalize, subtract,
+    EPSILON, cross, dot, float32_radius, length, normalize, subtract,
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 
 STITCH_LEAVING_STRIP_REASON = "a straightened strip leaves its island"
@@ -63,7 +60,7 @@ STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
-STITCH_AMBIGUOUS_SUPPORT = "ambiguous rigid support for a curved strip"
+STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
@@ -137,6 +134,7 @@ class Island:
     patch_ids: tuple[str, ...]
     stitched_chain_ids: tuple[str, ...]
     closure_chain_ids: tuple[str, ...] = ()
+    frame: TransportFrame | None = None
 
     @property
     def tree_chain_ids(self) -> tuple[str, ...]:
@@ -241,7 +239,7 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
-def build_islands(context: Any) -> IslandAssembly:
+def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     """Choose a transport tree, then prove its compatible closures without UVs."""
 
     topology = context.topology_snapshot
@@ -266,7 +264,7 @@ def build_islands(context: Any) -> IslandAssembly:
 
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
-    placements = _initial_placements(context, rigidity)
+    placements, invalid_transitions = _initial_placements(context, rigidity, transitions)
     # Tree-edge priority: rigid seams first (plan Slice P), so a planar patch
     # joins through a hinge the rigid frame can cross whenever it has one,
     # and warped n-gons or bent hinges only fill in what is left; longest
@@ -275,7 +273,7 @@ def build_islands(context: Any) -> IslandAssembly:
     directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
     adjacencies = sorted(
         relations.patch_adjacencies.values(),
-        key=lambda item: _tree_edge_priority(item, rigidity, topology, directive_by_adjacency),
+        key=lambda item: _tree_edge_priority(item, rigidity, context.geometry_facts, directive_by_adjacency),
     )
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
@@ -296,7 +294,6 @@ def build_islands(context: Any) -> IslandAssembly:
         for patch_id in (d.first_patch_id, d.second_patch_id)
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
-    barriers = _strip_frame_barriers(context, rigidity, candidates, ladder_patch_ids | leaving_patch_ids)
     for adjacency in adjacencies:
         chain_id = str(adjacency.chain_id)
         first = str(adjacency.first_patch_id)
@@ -304,7 +301,8 @@ def build_islands(context: Any) -> IslandAssembly:
         directive = directive_by_adjacency.get(str(adjacency.id))
         passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
         checked, overlap = False, ()
-        blocked_by = ()
+        a, b = placements[find(first)], placements[find(second)]
+        flexible_join = directive is not None and (a is None or b is None)
         roundoff = []
         if chain_id in self_seam_chain_ids or first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
@@ -312,20 +310,18 @@ def build_islands(context: Any) -> IslandAssembly:
             outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
         elif not directive and (first in ladder_patch_ids or second in ladder_patch_ids):
             outcome, reason = StitchOutcome.LADDER, STITCH_BEVEL_LADDER_REASON
-        elif not directive and not passed:
+        elif first in invalid_transitions or second in invalid_transitions:
+            outcome, reason = StitchOutcome.FRAME_BARRIER, STITCH_TRANSITION_INVALID
+        elif not passed and not (directive and (flexible_join or find(first) == find(second))):
             outcome, reason = StitchOutcome.GATE, gate_reason
         elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
             outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
         elif find(first) == find(second):
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
-        elif adjacency.id in barriers:
-            outcome = StitchOutcome.FRAME_BARRIER
-            reason, blocked_by = barriers[adjacency.id]
         else:
             placement, reason, checked, overlap = _join_placements(
-                placements[find(first)], placements[find(second)],
-                chain_id, first, second, rigidity, context.geometry_facts, roundoff, by_filter=bool(directive),
+                a, b, adjacency, rigidity, context, roundoff,
             )
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
@@ -343,18 +339,20 @@ def build_islands(context: Any) -> IslandAssembly:
             shared_length=adjacency.shared_length, signed_angle_radians=adjacency.signed_angle_radians,
             directive=directive, directive_history=tuple(history.get((chain_id, frozenset((first, second))), ())),
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
-            gate_bypassed=directive is not None or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER),
+            gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
-            contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
+            contact_roundoff=max(roundoff, default=0.),
         ))
 
     members: dict[str, list[str]] = {}
     for patch_id in sorted(parents, key=str):
         members.setdefault(find(patch_id), []).append(patch_id)
     tree = defaultdict(list)
+    banks = {}
     sewn = set()
     for d in decisions:
         if d.accepted:
+            banks[d.chain_id] = (d.first_patch_id, d.second_patch_id)
             tree[d.first_patch_id].append((d.second_patch_id, d.chain_id))
             tree[d.second_patch_id].append((d.first_patch_id, d.chain_id))
             sewn.add(d.chain_id)
@@ -368,11 +366,13 @@ def build_islands(context: Any) -> IslandAssembly:
         passed, gate_reason, _, tested = _gate(
             source, topology, d.chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn
         )
-        proof = _closure(context, rigidity, placements[root], len(members[root]), d, passed)
+        path_patches = {p for chain in path for p in banks[chain]}
+        proof = _closure(context, rigidity, placements[root], path_patches, d, passed)
         accepted = proof.reason == "CLOSED"
         if accepted:
             sewn.add(d.chain_id)
             closures[root].append(d.chain_id)
+            placements[root].record_bounds(proof)
         decisions[i] = replace(
             d, accepted=accepted, outcome=StitchOutcome.CLOSURE if accepted else StitchOutcome.CYCLE,
             reason="compatible rigid frame closure" if accepted else STITCH_NON_TREE_REASON,
@@ -386,7 +386,8 @@ def build_islands(context: Any) -> IslandAssembly:
         if decision.accepted:
             stitched_by_root[find(decision.first_patch_id)].append(decision.chain_id)
     islands = tuple(
-        Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])), tuple(sorted(closures[root])))
+        Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
+               tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
         for index, root in enumerate(sorted(members))
     )
     return IslandAssembly(islands, tuple(decisions))
@@ -451,101 +452,22 @@ def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
     return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
 
 
-def _strip_frame_barriers(context, rigidity, candidates, excluded):
-    """Resolve two competing rigid supports before tree order can choose one.
-
-    Any path around the strip (including a belt) rules out local ownership.
-    Only opposite, complete rails of an extruded profile can compete here.
-    """
-    contacts = defaultdict(list)
-    for a in context.relation_snapshot.patch_adjacencies.values():
-        contacts[a.first_patch_id].append((a, a.first_patch_chain_id, a.second_patch_id))
-        contacts[a.second_patch_id].append((a, a.second_patch_chain_id, a.first_patch_id))
-    rigid = rigidity.planar_patch_ids - rigidity.warped_patch_ids
-    # The free strip takes no rigid transport. Require complete surface lines
-    # on both occurrences without upgrading either seam to a 3D hinge.
-    lines = {e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence
-             if e.shape_kind is PatchChainShapeKind.SURFACE_LINE and
-             len(e.segment_indices) == len(context.topology_snapshot.chains[e.parent_chain_id].source_edge_ids)}
-    barriers = {}
-    for strip in context.relation_snapshot.patch_quad_ladder_relations:
-        pair = contacts[strip.patch_id]
-        if len(pair) != 2 or strip.patch_id in rigidity.planar_patch_ids or strip.patch_id in excluded:
-            continue
-        if any(a.id not in candidates or not candidates[a.id][0]
-               or a.first_patch_chain_id not in lines or a.second_patch_chain_id not in lines
-               or host not in rigid or host in excluded for a, _, host in pair):
-            continue
-        rails = {(side,) for _, side, _ in pair}
-        if not any(not r.is_closed and not r.shared_patch_chain_ids
-                   and {r.rail_a_patch_chain_ids, r.rail_b_patch_chain_ids} == rails
-                   and _translated_profiles(context.source_snapshot.vertices, r.profile_vertex_ids)
-                   for r in strip.readings):
-            continue
-        if _has_bypass(contacts, strip.patch_id, pair[0][2], pair[1][2]):
-            continue
-        # For rigid supports the area vector measures projected area. Compare
-        # its bounds, so a symmetric corner cannot acquire a side by rounding.
-        small, large = sorted(pair, key=lambda item: context.geometry_facts.patch_facts[item[2]].area_vector_length)
-        x, y = (context.geometry_facts.patch_facts[item[2]] for item in (small, large))
-        error = length(x.area_vector_error) + length(y.area_vector_error)
-        if y.area_vector_length - x.area_vector_length > max(error, EPSILON * y.area_vector_length):
-            barriers[small[0].id] = (STITCH_FRAME_BARRIER, (large[0].chain_id,))
-        else:
-            for a, _, _ in pair:
-                barriers[a.id] = (STITCH_AMBIGUOUS_SUPPORT, ())
-    return barriers
-
-
-def _has_bypass(contacts, strip, first, second):
-    """Check physical connectivity even across a belt's requested cut."""
-    if len(contacts[first]) == 1 or len(contacts[second]) == 1:
-        return False
-    seen = {strip, first}
-    queue = [first]
-    for patch in queue:
-        if patch == second:
-            return True
-        for _, _, neighbour in contacts[patch]:
-            if neighbour not in seen:
-                seen.add(neighbour)
-                queue.append(neighbour)
-    return False
-
-
-def _translated_profiles(vertices, profiles):
-    """Every station must admit the same translation, in either ladder order."""
-    for first, second in zip(profiles, profiles[1:]):
-        offsets = []
-        for u, v in zip(first, second):
-            a, b = vertices[u].position, vertices[v].position
-            offset = subtract(b, a)
-            rounding = EPSILON * length(offset)
-            error = tuple(max(x + y, rounding) for x, y in zip(float32_half_widths(a), float32_half_widths(b)))
-            offsets.append((offset, error))
-        if any(max(d[i] - r[i] for d, r in offsets) > min(d[i] + r[i] for d, r in offsets) for i in range(3)):
-            return False
-    return True
-
-
-def _tree_edge_priority(adjacency, rigidity: SeamRigidity, topology, directive_by_adjacency=None) -> tuple:
-    """Rigid seams first (plan Slice P), then the other seams, then the seams a user filter joins.
-
-    Longest seam first inside each group, then by id. Joined seams come last,
-    so a seam the structure accepts never loses its tree place to them. A
-    joined seam is measured by its 3D length (PatchAdjacency.shared_length),
-    not by its edge count: most joined seams are one or two edges, so an edge
-    count ties them and the id would choose where a ring of joined patches
-    opens; the 3D length is a fact of the mesh.
-    """
+def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None) -> tuple:
+    """Rigid, other, requested. Rank by physical length and position within each group."""
 
     directive = (directive_by_adjacency or {}).get(str(adjacency.id))
-    if directive is not None and directive.kind is SeamDirectiveKind.JOIN:
-        return (JOIN_SEAM_GROUP, -float(f"{adjacency.shared_length:.{JOIN_LENGTH_DIGITS}g}"), str(adjacency.id))
     rigid = is_rigid_seam(
         rigidity, str(adjacency.chain_id), str(adjacency.first_patch_id), str(adjacency.second_patch_id)
     )
-    return (0 if rigid else 1, -_chain_edge_count(topology, adjacency.chain_id), str(adjacency.id))
+    group = JOIN_SEAM_GROUP if directive and directive.kind is SeamDirectiveKind.JOIN else (0 if rigid else 1)
+    segments = geometry.chain_facts[adjacency.chain_id].segments
+    # Arc-length centroid is independent of the direction and of splitting a
+    # straight edge. An id matters only for geometrically coincident keys.
+    size = adjacency.shared_length
+    centre = tuple(fsum((s.start_position[i] + s.end_position[i]) * s.length for s in segments)
+                   / (2 * size) for i in range(3)) if size > EPSILON else ()
+    ends = tuple(sorted((segments[0].start_position, segments[-1].end_position))) if segments else ()
+    return (group, -float(f"{size:.{JOIN_LENGTH_DIGITS}g}"), centre, ends, str(adjacency.id))
 
 
 # Significant digits of a joined seam's 3D length in its sort key, so the key
@@ -632,35 +554,42 @@ def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vert
     return True, "all would-be interior vertices have near-zero defect", measured, tested
 
 
-def _closure(context, rigidity, part, member_count, d, angles_ok):
+def _closure(context, rigidity, part, path_patches, d, angles_ok):
     """Test a redundant seam in the unchanged, overlap-checked tree frame.
 
-    Every rigid merge tests all triangles across the two parts. A lost or
-    partial frame cannot inherit that proof. The closure moves no triangle.
+    Every merge on the path must have tested triangles in this frame.
+    An unframed leaf off the path is immaterial. No triangle moves here.
     """
     first, second, chain = d.first_patch_id, d.second_patch_id, d.chain_id
-    if part is None or len(part.rotation_by_patch) != member_count:
+    if part is None or not (path_patches | {first, second}) <= part.rotation_by_patch.keys():
         return FrameClosure("NO_SHARED_RIGID_FRAME")
-    if not is_rigid_seam(rigidity, chain, first, second):
+    if first in part.developments or second in part.developments:
+        delta = _rail_turn(part, part, first, second, chain, context, rigidity)
+        if delta is None:
+            return FrameClosure("NON_RIGID_SEAM")
+    elif is_rigid_seam(rigidity, chain, first, second):
+        rotations = part.rotation_by_patch
+        expected = unfold_rotation(rigidity, context.geometry_facts, chain, first, second, rotations[first])
+        delta = compose(expected, _transpose(rotations[second]))
+    else:
         return FrameClosure("NON_RIGID_SEAM")
+    # Frobenius distance divided by sqrt(2) equals 2 sin(turn / 2).
+    turn = (sum(dist(a, b) ** 2 for a, b in zip(delta, identity())) / 2) ** 0.5
+    normal_error = dist(part.patch_normal(first, rigidity), part.patch_normal(second, rigidity))
+    gaps = tuple((v, dist(*(part.point(p, v, context.source_snapshot) for p in (first, second))))
+                 for v in context.geometry_facts.chain_facts[chain].source_vertex_run)
+    return _station_proof(context, d, gaps, turn, normal_error, angles_ok)
+
+
+def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
+    """One physical coincidence budget for transported rails, closures and solve nodes."""
     uses = context.topology_snapshot.patch_chains
     if uses[d.first_patch_chain_id].orientation_sign == uses[d.second_patch_chain_id].orientation_sign:
         return FrameClosure("INCOMPATIBLE_WINDING")
     geometry = context.geometry_facts
-    facts = geometry.chain_facts[chain]
+    facts = geometry.chain_facts[d.chain_id]
     if not facts.segments or any(not s.length > EPSILON for s in facts.segments):
         return FrameClosure("DEGENERATE_SEAM")
-    rotations, offsets = part.rotation_by_patch, part.offset_by_patch
-    expected = unfold_rotation(rigidity, geometry, chain, first, second, rotations[first])
-    # Frobenius distance divided by sqrt(2) equals 2 sin(turn / 2).
-    turn = (sum(dist(a, b) ** 2 for a, b in zip(expected, rotations[second])) / 2) ** 0.5
-    normals = [rotate(rotations[p], normalize(rigidity.normal_by_patch[p])) for p in (first, second)]
-    normal_error = dist(*normals)
-    gaps = []
-    for vertex in facts.source_vertex_run:
-        point = context.source_snapshot.vertices[vertex].position
-        gap = dist(*(_place(rotations[p], offsets[p], point) for p in (first, second)))
-        gaps.append((str(vertex), gap))
     # Bound transverse drift by both incident faces. The length of a slit
     # alone can exceed the entire perimeter of a long, narrow tube.
     source = context.source_snapshot
@@ -691,7 +620,9 @@ def _closure(context, rigidity, part, member_count, d, angles_ok):
 def _planar_patch_ids(geometry) -> set[str]:
     """Patches without curvature: every face-fan normal stays close to the patch normal."""
 
-    worst: dict[str, float] = {}
+    # A face without measurable width cannot carry a frame. This relative
+    # G2 test is independent of the absolute epsilon for normal construction.
+    worst = {d.entity_ids[0]: -1. for d in geometry.diagnostics if d.code == "GEOMETRY_FACE_NEAR_ZERO_AREA"}
     for fan in geometry.local_face_fan_facts.values():
         patch_id = str(fan.patch_id)
         facts = geometry.patch_facts.get(fan.patch_id)
@@ -742,10 +673,6 @@ def _chain_ids_by_source_vertex(source, topology) -> dict[str, set[str]]:
             for vertex_id in source.edges[_key(source.edges, str(edge_id))].vertex_ids:
                 incident.setdefault(str(vertex_id), set()).add(str(chain.id))
     return incident
-
-
-def _chain_edge_count(topology, chain_id) -> int:
-    return len(topology.chains[_key(topology.chains, str(chain_id))].source_edge_ids)
 
 
 def _angle_by_source_vertex(context) -> dict[str, float]:
@@ -800,67 +727,124 @@ class _Placement:
     triangles: list
     triangle_patches: list[str] = field(default_factory=list)
     source_sites: list = field(default_factory=list)
+    developments: dict = field(default_factory=dict)
+    station_bounds: dict = field(default_factory=dict)
+
+    def point(self, patch, vertex, source):
+        chart = self.developments.get(patch)
+        point = chart.points[vertex] if chart else source.vertices[vertex].position
+        return _place(self.rotation_by_patch[patch], self.offset_by_patch[patch], point)
+
+    def patch_normal(self, patch, rigidity):
+        normal = (0., 0., 1.) if patch in self.developments else normalize(rigidity.normal_by_patch[patch])
+        return rotate(self.rotation_by_patch[patch], normal)
+
+    def record_bounds(self, proof):
+        for vertex, _ in proof.station_gaps:
+            self.station_bounds[vertex] = max(self.station_bounds.get(vertex, 0.), proof.drift)
 
 
-def _initial_placements(context, rigidity: SeamRigidity) -> dict:
+def _freeze_frame(part, members):
+    """Preserve a verified subframe even when a flexible fringe is attached."""
+    if not part or len(members) < 2:
+        return None
+    if not part.developments and (not part.station_bounds or len(part.rotation_by_patch) == len(members)):
+        return None
+    return TransportFrame(
+        part.normal,
+        tuple((p, part.rotation_by_patch[p], part.offset_by_patch[p]) for p in members if p in part.rotation_by_patch),
+        tuple((p, tuple(chart.points.items())) for p, chart in sorted(part.developments.items())),
+        tuple(sorted(part.station_bounds.items())),
+    )
+
+
+def _initial_placements(context, rigidity: SeamRigidity, transitions):
     source = context.source_snapshot
+    topology = context.topology_snapshot
     position = {str(vertex_id): vertex.position for vertex_id, vertex in source.vertices.items()}
-    placements: dict = {}
-    for patch_id, patch in context.topology_snapshot.patches.items():
+    transitions = {t.patch_id: t for t in transitions}
+    placements, invalid = {}, set()
+    for patch_id, patch in topology.patches.items():
         key = str(patch_id)
-        if key not in rigidity.planar_patch_ids or key in rigidity.warped_patch_ids:
+        chart = None
+        if key in transitions:
+            chart = develop_transition(source, topology, transitions[key])
+            if chart is None:
+                invalid.add(key)
+                placements[key] = None
+                continue
+        elif key not in rigidity.planar_patch_ids or key in rigidity.warped_patch_ids:
             placements[key] = None
             continue
-        normal = normalize(rigidity.normal_by_patch[key])
+        normal = (0., 0., 1.) if chart else normalize(rigidity.normal_by_patch[key])
         u, v = _plane_basis(normal)
         triangles, sites = [], []
         for face_id in patch.source_face_ids:
             vertices = source.faces[face_id].vertex_ids
-            points = [position[str(vertex_id)] for vertex_id in vertices]
+            points = [(chart.points if chart else position)[v] for v in vertices]
             for i0, i1, i2 in _ear_clip([(dot(point, u), dot(point, v)) for point in points]):
                 triangles.append((points[i0], points[i1], points[i2]))
-                sites.append(tuple((vertices[i], points[i]) for i in (i0, i1, i2)))
+                sites.append(tuple((vertices[i], position[vertices[i]]) for i in (i0, i1, i2)))
         placements[key] = _Placement({key: identity()}, {key: (0.0, 0.0, 0.0)}, normal, triangles,
-                                     [key] * len(triangles), sites)
-    return placements
+                                     [key] * len(triangles), sites, {key: chart} if chart else {})
+    return placements, invalid
 
 
-def _join_placements(
-    first_part, second_part, chain_id, first, second, rigidity, geometry, roundoff, by_filter=False
-):
-    """Return the merged placement, refusal reason, overlap check flag and witnesses.
+def _rail_basis(part, patch, neighbour, chain, context, rigidity):
+    chart = part.developments.get(patch)
+    if chart and neighbour != chart.supports.get(chain):
+        return None
+    stations = context.geometry_facts.chain_facts[chain].source_vertex_run
+    if len(stations) < 2:
+        return None
+    a, b = (part.point(patch, stations[i], context.source_snapshot) for i in (0, -1))
+    normal = part.patch_normal(patch, rigidity)
+    across = cross(normal, subtract(b, a))
+    if not length(across) > EPSILON:
+        return None
+    across = normalize(across)
+    return cross(across, normal), across, normal
 
-    A part without rigid patches joins freely and the joined part keeps the
-    other side's placement. Two rigid parts join only over a rigid seam, and
-    only when the smaller part, unfolded about the seam, does not lie over
-    the larger one. A seam joined by a user filter (by_filter) between two
-    rigid parts that the frame cannot cross (a non-rigid seam, or a patch
-    outside its part's frame) cannot be checked: it joins, and the joined
-    part keeps the larger part's frame and faces, so later checks see only
-    those.
-    """
 
+def _rail_turn(a, b, first, second, chain, context, rigidity):
+    """Both planes face the same way and both sides follow the same source stations."""
+    target = _rail_basis(a, first, second, chain, context, rigidity)
+    moving = _rail_basis(b, second, first, chain, context, rigidity)
+    if target and moving:
+        return compose(_transpose(target), moving)
+    return None
+
+
+def _join_placements(first_part, second_part, adjacency, rigidity, context, roundoff):
+    """Free patches carry no transform. Never discard a transform to force a JOIN."""
     if first_part is None or second_part is None:
         return first_part if second_part is None else second_part, "", False, ()
-    if (
-        not is_rigid_seam(rigidity, chain_id, first, second)
-        or first not in first_part.rotation_by_patch
-        or second not in second_part.rotation_by_patch
-    ):
-        if by_filter:
-            larger = first_part if len(first_part.triangles) >= len(second_part.triangles) else second_part
-            return larger, "", False, ()
+    first, second, chain = adjacency.first_patch_id, adjacency.second_patch_id, adjacency.chain_id
+    if first not in first_part.rotation_by_patch or second not in second_part.rotation_by_patch:
         return None, STITCH_FRAME_BARRIER, False, ()
     if len(second_part.triangles) > len(first_part.triangles):
         first_part, second_part, first, second = second_part, first_part, second, first
-    child_rotation = unfold_rotation(
-        rigidity, geometry, chain_id, first, second, first_part.rotation_by_patch[first]
-    )
-    turn = compose(child_rotation, _transpose(second_part.rotation_by_patch[second]))
-    hinge = geometry.chain_facts[chain_id].segments[0].start_position
-    target = _place(first_part.rotation_by_patch[first], first_part.offset_by_patch[first], hinge)
-    moved = rotate(turn, _place(second_part.rotation_by_patch[second], second_part.offset_by_patch[second], hinge))
-    shift = tuple(target[i] - moved[i] for i in range(3))
+    geometry, source = context.geometry_facts, context.source_snapshot
+    stations = geometry.chain_facts[chain].source_vertex_run
+    proof = None
+    if first in first_part.developments or second in second_part.developments:
+        turn = _rail_turn(first_part, second_part, first, second, chain, context, rigidity)
+        if turn is None:
+            return None, STITCH_FRAME_BARRIER, False, ()
+    elif is_rigid_seam(rigidity, chain, first, second):
+        child_rotation = unfold_rotation(rigidity, geometry, chain, first, second, first_part.rotation_by_patch[first])
+        turn = compose(child_rotation, _transpose(second_part.rotation_by_patch[second]))
+    else:
+        return None, STITCH_FRAME_BARRIER, False, ()
+    target = first_part.point(first, stations[0], source)
+    moved = rotate(turn, second_part.point(second, stations[0], source))
+    shift = subtract(target, moved)
+    if first in first_part.developments or second in second_part.developments:
+        gaps = tuple((v, dist(first_part.point(first, v, source),
+                              _place(turn, shift, second_part.point(second, v, source)))) for v in stations)
+        proof = _station_proof(context, adjacency, gaps)
+        if proof.reason != "CLOSED":
+            return None, f"transition rail: {proof.reason}", False, ()
     moved_triangles = [
         tuple(_place(turn, shift, point) for point in triangle) for triangle in second_part.triangles
     ]
@@ -875,6 +859,11 @@ def _join_placements(
     first_part.triangles.extend(moved_triangles)
     first_part.triangle_patches.extend(second_part.triangle_patches)
     first_part.source_sites.extend(second_part.source_sites)
+    first_part.developments.update(second_part.developments)
+    for v, bound in second_part.station_bounds.items():
+        first_part.station_bounds[v] = max(first_part.station_bounds.get(v, 0.), bound)
+    if proof:
+        first_part.record_bounds(proof)
     return first_part, "", True, ()
 
 

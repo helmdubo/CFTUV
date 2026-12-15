@@ -106,9 +106,7 @@ def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown():
 
 
 def test_unmeasured_rail_stays_straight_without_reintroducing_length():
-    _, result, _ = ladders._synthetic(
-        ladders.BUMP_A, ladders.BUMP_B, joins=("A",), splits=("B", "EB"), beyond_a=ladders.FAR_A,
-    )
+    _, result, _ = ladders._bump_quilt()
     yielded = [r for c in result.constraints for r in c.runs if r.unmeasured]
     assert len(yielded) == 10 and len({r.line_id for r in yielded}) == 1 and yielded[0].line_id
     assert all(r.kind == "SHARED_B" and r.delta_a is r.delta_b is None for r in yielded)

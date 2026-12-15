@@ -215,7 +215,13 @@ def test_by_structure_finds_the_cubes_the_short_prism_and_the_users_mesh_exactly
     assert set(strips) == {patch for patch, kind in by_patch.items() if kind == "STRIP"}
     assert set(junctions) == {patch for patch, kind in by_patch.items() if kind == "JUNCTION"}
     assert all(record.source is BevelEvidenceSource.STRUCTURE for record in context.feature_snapshot.bevels)
-    assert context.feature_snapshot.diagnostics == ()
+    # Frame evidence is independent of bevel classification. The noisy wall
+    # has a varying section even on correctly identified strips.
+    notes = context.feature_snapshot.diagnostics
+    if name == "u_rounded_wall_noise_top":
+        assert notes and all(d.code == "FRAME_TRANSFER_UNPROVEN" and d.severity.value == "INFO" for d in notes)
+    else:
+        assert notes == ()
     # The structural reading is the one the marks choose.
     by_mark = _accepted(marked, FeatureKind.BEVEL_STRIP)
     for patch_id, record in strips.items():

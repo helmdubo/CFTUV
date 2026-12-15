@@ -24,7 +24,7 @@ from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_height_layout import _belt, _matrix, _mesh as _layout_mesh, _result
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
-from scaffold_core.tests.test_wall_belts import _walls
+from scaffold_core.tests.test_wall_belts import _single_defect
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -128,7 +128,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
     from scaffold_core.pipeline.uv_graph import build_uv_graph
 
     with (patch.object(chain_structure, "bevel_chain_roles", wraps=chain_structure.bevel_chain_roles) as roles,
-          patch.object(quilt_plan, "plan_bevel_joins", wraps=quilt_plan.plan_bevel_joins) as join,
+          patch.object(quilt_plan, "bevel_proposals", wraps=quilt_plan.bevel_proposals) as join,
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
         prepared = quilt_plan.prepare_quilts(context, binding)
         build.assert_not_called()
@@ -143,7 +143,7 @@ def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
 
 
 def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
-    context, _ = _combine((_walls().source_snapshot, None), (_walls(reverse=True).source_snapshot, None),
+    context, _ = _combine((_single_defect().source_snapshot, None), (_single_defect(reverse=True).source_snapshot, None),
                           (_pitch().source_snapshot, None))
     with (patch.object(quilt_plan, "inspect_chain_structure", wraps=quilt_plan.inspect_chain_structure) as structure,
           patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build,
@@ -159,7 +159,7 @@ def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
 
 
 def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip():
-    source = _walls().source_snapshot
+    source = _single_defect().source_snapshot
     points = {k: v.position for k, v in source.vertices.items()}
     faces = {k: v.vertex_ids for k, v in source.faces.items()}
     seams = [source.edges[m.target_id].vertex_ids for m in source.marks]
@@ -179,7 +179,8 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
     context = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0., 0., 1.)))
     plan = plan_quilts(context, binding)
     assert len(plan.walls) == 1
-    bevel, wall = plan.scopes
+    bevel, wall, opening = plan.scopes
+    assert opening.kind == "CYCLE_CUT" and opening.patch_ids <= wall.patch_ids
     assert bevel.shell_id == wall.shell_id and bevel.patch_ids.isdisjoint(wall.patch_ids)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert a not in result.uv_cut_source_edge_ids and b in result.uv_cut_source_edge_ids
@@ -214,7 +215,7 @@ def test_two_inclined_charts_share_one_height_datum_and_keep_separate_anchors():
 
 
 def test_unrelated_skeleton_errors_do_not_invalidate_a_wall_or_a_slope(monkeypatch):
-    context, _ = _combine((_walls().source_snapshot, None), (_pitch().source_snapshot, None))
+    context, _ = _combine((_single_defect().source_snapshot, None), (_pitch().source_snapshot, None))
     plan = plan_quilts(context)
     result, _ = solve_quilts(plan, structural_rows=True)
     wall, = plan.walls

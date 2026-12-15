@@ -3,7 +3,7 @@ Layer: tests
 
 Rules:
 - Compare actual contacts of a curved strip after face and edge renumbering.
-- A geometric preference must never override a directed seam or change the solved plan.
+- A supported extrusion transports its frame regardless of the size of its hosts.
 """
 
 from dataclasses import replace
@@ -56,6 +56,7 @@ def _contacts(context):
     assert result.assembly is plan.topology.assembly
     assert result.uv_cut_source_edge_ids == plan.topology.uv_cut_source_edge_ids
     assert not result.axis_parallel_violations and not result.seam_length_mismatches
+    assert not result.node_frame_mismatches and not result.rail_frame_conflicts
     contacts = {edge: d for d in result.assembly.decisions
                 for edge in context.topology_snapshot.chains[d.chain_id].source_edge_ids}
     return tuple(contacts[m.target_id] for m in context.source_snapshot.marks)
@@ -63,17 +64,12 @@ def _contacts(context):
 
 @pytest.mark.parametrize("reverse,turn", [(False, 0.), (True, 0.), (False, 2.1), (True, 2.1)])
 @pytest.mark.parametrize("straighten", [False, True])
-def test_curved_strip_attaches_to_the_larger_rigid_support_or_reports_a_tie(reverse, turn, straighten):
-    for width, winner in ((1., 0), (5., 1), (3., None)):
+def test_curved_strip_transports_both_equal_and_unequal_supports(reverse, turn, straighten):
+    for width in (1., 5., 3.):
         contacts = _contacts(_corner(width, reverse=reverse, turn=turn, straighten=straighten))
         assert all(d.gate_accepted and not d.gate_bypassed and not d.directive for d in contacts)
-        if winner is None:
-            assert all(not d.accepted and d.outcome is StitchOutcome.FRAME_BARRIER and
-                       "ambiguous" in d.reason and not d.blocked_by for d in contacts)
-        else:
-            kept, cut = contacts[winner], contacts[1 - winner]
-            assert kept.accepted and kept.outcome is StitchOutcome.TREE
-            assert cut.outcome is StitchOutcome.FRAME_BARRIER and cut.blocked_by == (kept.chain_id,)
+        assert len(contacts) == 2
+        assert all(d.accepted and d.outcome is StitchOutcome.TREE and d.overlap_checked for d in contacts)
 
 
 @pytest.mark.parametrize("kind", [SeamDirectiveKind.SPLIT, SeamDirectiveKind.JOIN])
@@ -83,7 +79,9 @@ def test_directed_contacts_keep_both_their_rule_and_the_other_contact(kind):
     seam, = (a for a in context.relation_snapshot.patch_adjacencies.values() if a.chain_id == f"chain:{edge}")
     directive = SeamDirective(seam.chain_id, seam.first_patch_id, seam.second_patch_id, kind, "protected")
     left, right = _contacts(replace(context, filter_snapshot=replace(context.filter_snapshot, directives=(directive,))))
-    assert left.directive is directive and left.gate_bypassed and not left.blocked_by
+    assert left.directive is directive and not left.blocked_by
+    assert left.gate_bypassed == (kind is SeamDirectiveKind.SPLIT)
+    assert left.overlap_checked == (kind is SeamDirectiveKind.JOIN)
     assert left.outcome is (StitchOutcome.SPLIT if kind is SeamDirectiveKind.SPLIT else StitchOutcome.TREE)
     assert right.accepted and not right.blocked_by
 
@@ -96,17 +94,16 @@ def test_flat_panels_and_twisted_quads_have_no_competing_strip_supports():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_outward_neighbours_are_not_a_bypass_but_a_closed_belt_is(reverse):
+def test_outward_neighbours_retain_both_seams_and_a_closed_belt_keeps_one_cut(reverse):
     left, right, *outer = _contacts(_corner(1., reverse=reverse, extensions=True))
-    assert left.accepted and all(d.accepted for d in outer)
-    assert right.outcome is StitchOutcome.FRAME_BARRIER and right.blocked_by == (left.chain_id,)
-    a, b, *_ = _contacts(_corner(3., reverse=reverse, extensions=True, belt=True))
-    assert sum(d.accepted for d in (a, b)) == 1
-    assert all("ambiguous" not in d.reason for d in (a, b))
+    assert all(d.accepted and d.overlap_checked for d in (left, right, *outer))
+    contacts = _contacts(_corner(3., reverse=reverse, extensions=True, belt=True))
+    assert sum(not d.accepted for d in contacts) == 1
+    assert all(d.overlap_checked for d in contacts if d.accepted)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_four_row_strip_can_prefer_a_support_without_promoting_a_float32_hinge(reverse):
+def test_four_row_strip_transports_both_supports_without_promoting_a_float32_hinge(reverse):
     rotation = rotation_about(normalize((.5, .3, .7)), 2.34)
 
     def point(x, y, z):
@@ -122,5 +119,5 @@ def test_four_row_strip_can_prefer_a_support_without_promoting_a_float32_hinge(r
     context = passes.run_pass_3_filters(context, FilterOptions(world_up=rotate(rotation, (0., 0., 1.))))
     contacts = _contacts(context)
     assert not {d.chain_id for d in contacts} & seam_rigidity(context).straight_chain_ids
-    assert all(d.accepted and not d.gate_bypassed for d in contacts[:4])
-    assert all(d.blocked_by == (contacts[0].chain_id,) for d in contacts[4:])
+    assert len({d.chain_id for d in contacts}) == 2
+    assert all(d.accepted and d.overlap_checked and not d.gate_bypassed for d in contacts)

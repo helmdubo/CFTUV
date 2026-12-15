@@ -24,6 +24,7 @@ from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot
 from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error
 from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
+from scaffold_core.layer_4_features.transitions import frame_transitions
 from scaffold_core.layer_4_features.model import (
     FeatureCandidate,
     FeatureConstraint,
@@ -83,13 +84,15 @@ def build_feature_snapshot(
         for instance in instances
         if instance.status is FeatureInstanceStatus.ACCEPTED
     ) + ladders
+    transitions, transfer_notes = frame_transitions(topology, relations, source, bevels)
     return FeatureSnapshot(
         options=options,
         candidates=candidates,
         instances=instances,
         constraints=constraints,
         bevels=bevels,
-        diagnostics=bevel_diagnostics + ladder_diagnostics,
+        diagnostics=bevel_diagnostics + ladder_diagnostics + transfer_notes,
+        transitions=transitions,
     )
 
 

@@ -4,13 +4,11 @@ Layer: pipeline
 Rules:
 - Trace both sides of a pitched panel together, using whole PatchChain occurrences.
 - Only the ordinary class split at a proven pair of supports may yield.
-- Propose a trial through SeamDirectives. G5 still decides every stitch.
+- Submit each complete band to the shared seam resolver. G5 checks every stitch.
 """
 
-from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.ids import ChainId, PatchId, SourceEdgeId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot
@@ -18,6 +16,7 @@ from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope, resolve_seams
 from scaffold_core.user_filters.model import (
     RULE_VERTICAL_APART_FROM_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
 )
@@ -123,39 +122,29 @@ def _candidates(context, seams, rules):
                 yield band
 
 
-def plan_slope_bands(context: PipelineContext, *, reserved=frozenset()) -> tuple[PipelineContext, tuple[SlopeBand, ...]]:
-    """Replace only the competing class cuts, leaving overlapping proposals unresolved."""
+def slope_proposals(context: PipelineContext):
+    """Submit both rails and the precise class cuts that may yield together."""
     filters = context.filter_snapshot
     if not filters or not filters.options.world_up or not filters.directives:
-        return context, ()
+        return
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in filters.directives}
-    proposals = tuple(_candidates(context, seams, rules))
-    if not proposals:
-        return context, ()
-    counts = Counter(p for b in proposals for p in (b.centre_patch_id, *b.patch_ids))
-    bands, diagnostics = [], []
-    for b in proposals:
-        scope = (b.centre_patch_id, *b.patch_ids)
-        if any(p in reserved or counts[p] > 1 for p in scope):
-            diagnostics.append(Diagnostic(
-                "SLOPE_BAND_AMBIGUOUS", DiagnosticSeverity.INFO,
-                "Competing proposals share a patch. Original cuts retained.",
-                "pipeline.slope_bands", scope, {"rail_paths": b.rail_paths},
-            ))
-            continue
-        bands.append(b)
-        for k in b.released_chain_ids:
-            del rules[k]
+    for b in _candidates(context, seams, rules):
+        scope = proposal_scope(context.topology_snapshot, "SLOPE_BAND", (b.centre_patch_id, *b.patch_ids),
+                               set(b.stitch_chain_ids) | set(b.split_chain_ids))
+        splits = []
         for k in b.split_chain_ids:
             a = seams[k]
             reason = ("Pitched band ends at transverse panel"
                       if b.centre_patch_id in (a.first_patch_id, a.second_patch_id)
                       else "Pitched band cuts a redundant transverse contact")
-            rules[k] = SeamDirective(k, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, reason)
-    snapshot = filters.with_directives("slope_bands", tuple(rules.values()))
-    snapshot = replace(snapshot, diagnostics=filters.diagnostics + tuple(diagnostics))
-    return replace(context, filter_snapshot=snapshot, diagnostics=context.diagnostics.extend(diagnostics)), tuple(bands)
+            splits.append(SeamDirective(k, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, reason))
+        yield SeamProposal(scope, tuple(splits), b, tuple(rules[k] for k in b.released_chain_ids))
+
+
+def plan_slope_bands(context: PipelineContext) -> tuple[PipelineContext, tuple[SlopeBand, ...]]:
+    trial, accepted = resolve_seams(context, slope_proposals(context))
+    return trial, tuple(p.evidence for p in accepted)
 
 
 def slope_axes(bands: tuple[SlopeBand, ...], topology: QuiltTopology) -> dict[str, tuple[SourceEdgeId, ...]]:

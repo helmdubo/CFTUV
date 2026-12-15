@@ -299,6 +299,7 @@ def make_marked_ladder_strip_source(
     rail_b: list[tuple[float, float, float]],
     across: list[tuple[float, float, float]] | None = None,
     beyond_a: list[tuple[float, float, float]] | None = None,
+    end_a_rise: float = 0.0,
 ) -> SourceMeshSnapshot:
     """A MEDIUM strip of len(rail_a) - 1 columns between two STRONG surfaces, WEAK junctions at both ends.
 
@@ -310,6 +311,7 @@ def make_marked_ladder_strip_source(
     boundary edge is a seam. beyond_a gives the far side of the row beyond
     rail A (default: rail A mirrored over its first profile segment). Only
     the reading whose ends lie on the WEAK junctions fits the marks.
+    end_a_rise lifts each end A quad's centre along Z, leaving its boundary intact.
     """
 
     columns = len(rail_a) - 1
@@ -343,8 +345,17 @@ def make_marked_ladder_strip_source(
         faces.append((f"p{i}_{rows}", f"p{i + 1}_{rows}", f"ob{i + 1}", f"ob{i}"))
         seams += [(f"p{i}_0", f"p{i + 1}_0"), (f"p{i}_{rows}", f"p{i + 1}_{rows}")]
     for r in range(rows):
-        strengths[len(faces)] = WEAK
-        faces.append((f"ea{r}", f"p0_{r}", f"p0_{r + 1}", f"ea{r + 1}"))
+        end = (f"ea{r}", f"p0_{r}", f"p0_{r + 1}", f"ea{r + 1}")
+        if end_a_rise:
+            centre = f"ea_centre_{r}"
+            point = tuple(sum(positions[v][i] for v in end) / 4 for i in range(3))
+            positions[centre] = add(point, (0.0, 0.0, end_a_rise))
+            for a, b in zip(end, end[1:] + end[:1]):
+                strengths[len(faces)] = WEAK
+                faces.append((a, b, centre))
+        else:
+            strengths[len(faces)] = WEAK
+            faces.append(end)
         strengths[len(faces)] = WEAK
         faces.append((f"p{columns}_{r}", f"eb{r}", f"eb{r + 1}", f"p{columns}_{r + 1}"))
         seams += [(f"p0_{r}", f"p0_{r + 1}"), (f"p{columns}_{r}", f"p{columns}_{r + 1}")]

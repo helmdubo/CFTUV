@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_4_features.model import Transition
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
 from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
 from scaffold_core.pipeline.bevel_binding import (
@@ -35,6 +36,7 @@ class ChainStructure:
     bevel_roles: tuple[BevelChainRole, ...]
     bevel_transitions: tuple[BevelTransition, ...]
     topology: SurfaceModel = field(repr=False, compare=False)
+    transitions: tuple[Transition, ...] = ()
 
     def require_topology(self, context: PipelineContext) -> None:
         if self.topology is not context.topology_snapshot:
@@ -55,4 +57,5 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
     spines = complete_belt_spines(context, loops, links, spines, pairs)
     opposite = opposite_spines(spines, loops)
     return ChainStructure(loops, links, spines, opposite, pairs, belt_openings(context, pairs),
-                          spine_sections(opposite, loops), binding, roles, transitions, context.topology_snapshot)
+                          spine_sections(opposite, loops), binding, roles, transitions, context.topology_snapshot,
+                          context.feature_snapshot.transitions if context.feature_snapshot else ())

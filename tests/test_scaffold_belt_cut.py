@@ -73,6 +73,7 @@ def host(monkeypatch):
     scene = NS(hotspotuv_decal_mesh=options, hotspotuv_settings=NS(straighten_strips=False))
     ctx = NS(active_object=obj, scene=scene)
     monkeypatch.setattr(uv.bridge, "height_settings", lambda _: ("OFF", 1.))
+    measure = uv.bridge._scaffold().quality
 
     def arrange(case, *, inferred=True):
         bevel = case in ("join", "belt")
@@ -108,7 +109,10 @@ def host(monkeypatch):
         result.assembly = NS(islands=[NS(id=k) for k in sorted(required | walls)])
         info["quilts"] = len(result.assembly.islands)
         def report(keys):
+            xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+            sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
+                            worst_face=sample.worst_face, stretch_report=sample.stretch_report,
                             triangle_count=2, flipped=0, collapsed=0, overlaps=0, overlap_pairs=()) for key in keys}
         quality = report(required)
 
@@ -128,7 +132,8 @@ def host(monkeypatch):
         monkeypatch.setattr(uv.bridge, "_scaffold", lambda **_: api)
         return NS(api=api, raw=raw, joined=joined, read=read, plan=plan, result=result, binding=binding,
                   ctx=ctx, mesh=mesh, layers=layers, before=layers.snapshot(), marks=marks, stage=stage,
-                  info=info, charts=charts, quality=quality, build=lambda flag, trace: uv._build(ctx, flag, capture=trace))
+                  info=info, charts=charts, quality=quality, measure=measure,
+                  build=lambda flag, trace: uv._build(ctx, flag, capture=trace))
 
     return arrange
 
@@ -199,6 +204,55 @@ def test_base_overlap_and_local_source_defect_are_visible(host):
     record = capture["meta"]["quality"]["plain"]
     assert record["level"] == "BASE" and record["verdict"] == "WARNING"
     assert record["source_degenerate"] == record["within_patch"] == record["between_patches"] == 1
+
+
+@pytest.mark.parametrize("case, key", [("plain", "plain"), ("join", "main"), ("wall", "wall"), ("manual", "plain")])
+@pytest.mark.parametrize("height, reason", [(1., "STRETCH_AREA_P95"), (1.e-7, "STRETCH_SOURCE_SLIVERS")])
+def test_final_stretch_warns_on_the_owning_quilt_without_undoing_the_map(host, case, key, height, reason):
+    h = host(case)
+    xyz = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    q = h.measure([
+        (key, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 1, (5, 6, 7)),
+        (key, "f0", (*xyz[:2], (0., height, 0.)), ((2., 0.), (3., 0.), (2., .25)), 3, (8, 9, 11)),
+    ])[key]
+    (h.api.check_walls.return_value[1] if case == "wall" else h.quality)[key] = q
+    capture = {}
+    message, level = h.build(None if case == "manual" else False, capture)
+    meta = capture["meta"]
+    assert level == "WARNING" and "UV stretch" in message and f"{key}/f0" in message
+    assert ("source sliver" in message) == (height < 1)
+    assert h.layers.events == ["new", "write"] and h.layers.active.uv == (7., 8.)
+    record = meta["quality"][key]
+    assert record["verdict"] == "WARNING" and record["stretch_warning"] == reason
+    assert record["worst_loop_triangle"] == 3 and record["worst_loops"] == (8, 9, 11)
+    assert record["stretch_max"] == pytest.approx(.25 / height if height < 1 else 4.)
+    assert meta["attempts"][-1]["quality_warnings"] == 1
+    assert all(r["verdict"] == "ACCEPTED" for k, r in meta["quality"].items() if k != key)
+    json.dumps(meta, allow_nan=False)
+
+
+@pytest.mark.parametrize("final", ["MATCH", "MISMATCH", "MISSING_UV", "INVALID_UV"])
+def test_final_self_seam_lengths_decide_the_warning_independently_of_pins(host, final):
+    h = host("join")
+    measured = final in ("MATCH", "MISMATCH")
+    h.api.read_self_seams.return_value = [
+        dict(island_id="main", source_edge_id="e7", initial="MISMATCH", final="MATCH", relative_error=0.),
+        dict(island_id="plain", source_edge_id="e9", initial="PENDING_FILL", final=final,
+             relative_error=(.25 if final == "MISMATCH" else 0.) if measured else None),
+    ]
+    capture = {}
+    message, level = h.build(False, capture)
+    records = capture["meta"]["quality"]
+    assert records["main"]["verdict"] == "ACCEPTED"
+    row = records["plain"]
+    assert row["self_seam_edges"] == 1 and row["self_seam_mismatches"] == int(final == "MISMATCH")
+    assert row["self_seam_unmeasured"] == int(not measured)
+    assert row["verdict"] == ("ACCEPTED" if final == "MATCH" else "WARNING")
+    assert level == ("INFO" if final == "MATCH" else "WARNING")
+    assert ("Self-seam" in message) == (final != "MATCH")
+    if final == "MISMATCH":
+        assert "plain/e9" in message and "25.000%" in message
+    assert h.layers.events == ["new", "write"] and h.api.stage.call_count == 1
 
 
 def test_only_inferred_roles_can_retry_before_planning(host):

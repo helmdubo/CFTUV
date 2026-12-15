@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
+from scaffold_core.layer_3_relations.model import PatchQuadLadderReading
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceEdgeId, SourceVertexId, VertexId
 
 
@@ -84,6 +85,7 @@ class BevelStripEnd(str, Enum):
 
 
 class FeatureConstraintKind(str, Enum):
+    FRAME_TRANSFER = "FRAME_TRANSFER"
     STRAIGHT_STRIP = "STRAIGHT_STRIP"
     STRAIGHT_LADDER = "STRAIGHT_LADDER"
 
@@ -232,6 +234,16 @@ class FeatureConstraint:
     side_patch_chain_ids: tuple[tuple[PatchChainId, ...], ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class Transition(FeatureConstraint):
+    """Conditional frame transport across two whole rails, never a pin or join request."""
+
+    reading: PatchQuadLadderReading
+    rail_a_supports: tuple[PatchId, ...]
+    rail_b_supports: tuple[PatchId, ...]
+    origin: str
+
+
 @dataclass(frozen=True)
 class BevelJunctionContact:
     """One bevel strip a junction joins, at end A or end B of the strip's chosen reading.
@@ -295,3 +307,5 @@ class FeatureSnapshot:
     constraints: tuple[FeatureConstraint, ...] = ()
     bevels: tuple[BevelInstance, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
+    # Transport is conditional on two supports. Standalone shape constraints remain separate.
+    transitions: tuple[Transition, ...] = ()

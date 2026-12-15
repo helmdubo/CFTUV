@@ -18,7 +18,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
-from scaffold_core.tests.test_wall_belts import _walls
+from scaffold_core.tests.test_wall_belts import _single_defect
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -58,7 +58,7 @@ def _profile():
     (_curved_input, True, "BELT_CUT"),
     (_profile, True, "STRUCTURAL_BANDS"),
     (_profile, False, "PASS_3"),
-    (lambda: (_walls(), None), True, "STRUCTURAL_BANDS"),
+    (lambda: (_single_defect(), None), True, "STRUCTURAL_BANDS"),
 ))
 def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, calls, monkeypatch):
     context, binding = source()
@@ -76,7 +76,8 @@ def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, call
     def replan(*args, **kwargs):
         pytest.fail("A selected quilt must not reopen structural planning during placement")
 
-    for name in ("plan_quilts", "plan_belt_cut", "plan_slope_bands", "plan_wall_belts",
+    for name in ("plan_quilts", "belt_proposal", "slope_proposals", "wall_proposals",
+                 "bevel_proposals", "cycle_proposals", "resolve_seams",
                  "slope_axes", "wall_belt_islands", "plan_profile_rails"):
         monkeypatch.setattr(quilt_plan, name, replan)
     result, notes = quilt_plan.solve_quilts(plan, structural_rows=automatic)
@@ -104,14 +105,16 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
         assert calls == SOLVED
         return
 
-    # Simulate a builder ignoring the internal cuts while respecting the
-    # centre. Membership still agrees, but a transverse hinge wins the tie.
-    _, (band,) = quilt_plan.plan_slope_bands(context)
+    # Simulate a builder keeping a released class cut and ignoring internal
+    # splits. A transverse hinge replaces a required longitudinal contact.
+    proposal, = quilt_plan.slope_proposals(context)
+    band = proposal.evidence
 
-    def transverse_tree(trial):
+    def transverse_tree(trial, *, transitions):
         filters = trial.filter_snapshot
         cuts = tuple(d for d in filters.directives if band.centre_patch_id in (d.first_patch_id, d.second_patch_id))
-        tree = islands.build_islands(replace(trial, filter_snapshot=replace(filters, directives=cuts)))
+        altered = replace(filters, directives=cuts + proposal.releases[:1])
+        tree = islands.build_islands(replace(trial, filter_snapshot=altered), transitions=transitions)
         assert any(set(q.patch_ids) == set(band.patch_ids) for q in tree.islands)
         return tree
 
@@ -143,13 +146,13 @@ def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, mon
 
 
 def test_reveal_cuts_are_verified_even_if_neither_side_is_on_the_outer_island():
-    plan = quilt_plan.plan_quilts(_walls(reveal=True))
+    plan = quilt_plan.plan_quilts(_single_defect(reveal=True))
     assert len(plan.checked) == 1 and plan.checked.isdisjoint(plan.walls)
     assert len(next(i for i in plan.topology.assembly.islands if i.id in plan.checked).patch_ids) == 1
 
 
 def test_a_wall_cannot_lose_its_skeleton_or_its_axis_proof(monkeypatch):
-    plan = quilt_plan.plan_quilts(_walls())
+    plan = quilt_plan.plan_quilts(_single_defect())
     result = pins.solve_quilt_topology(plan.context, plan.topology)
     wall, = (s for s in result.skeletons if s.island_id in plan.walls)
     for frames in ((), (replace(wall, axis_a=replace(wall.axis_a, contradiction_by_run={"run": True})),)):

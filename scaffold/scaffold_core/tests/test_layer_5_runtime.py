@@ -181,45 +181,26 @@ def test_frustum_band_is_developable_and_solves_exactly() -> None:
 
 
 def test_seam_length_mismatch_is_reported_when_one_seam_side_is_scaled() -> None:
-    # Direct unit check of the seam-length invariant: scaling directional
-    # evidence on exactly one patch-chain side of one SELF_SEAM chain must
-    # surface that chain in seam_length_mismatches.
-    from scaffold_core.layer_5_runtime.pins import _seam_length_mismatches
+    from scaffold_core.layer_5_runtime.pins import _check_self_seam_pins
 
-    context = run_pass_1_relations(
-        run_pass_0(make_cylinder_tube_without_caps_with_one_seam_source())
-    )
-    relations = context.relation_snapshot
-    evidence_by_id = {e.id: e for e in relations.patch_chain_directional_evidence}
+    result = _solve(make_cylinder_tube_without_caps_with_one_seam_source())
+    edge, = result.self_seam_edges
+    owner = result.assembly.island_by_patch_id[edge.patch_id]
+    a, b = (result.vertex_by_face_corner[edge.faces[0], v] for v in edge.vertices)
+    origin = next(p.uv for p in result.vertices if p.vertex_id == a)
 
-    assert _seam_length_mismatches(context, None, evidence_by_id) == []
+    def scaled(factor):
+        pins = tuple(replace(p, uv=tuple(x + factor * (y - x) for x, y in zip(origin, p.uv)))
+                     if p.vertex_id == b else p for p in result.vertices)
+        return _check_self_seam_pins(replace(result, vertices=pins, skeleton_vertices=pins))
 
-    self_seam_chain_ids = sorted(
-        str(junction.matched_chain_id)
-        for junction in relations.scaffold_junctions
-        if junction.kind.value == "SELF_SEAM" and junction.matched_chain_id is not None
-    )
-    assert self_seam_chain_ids
-    target_chain_id = self_seam_chain_ids[0]
-    seam_uses = [
-        pc
-        for pc in context.topology_snapshot.patch_chains.values()
-        if str(pc.chain_id) == target_chain_id
-    ]
-    assert len(seam_uses) == 2
-    scaled_side_id = str(seam_uses[0].id)
-    perturbed = {
-        evidence_id: (
-            replace(evidence, length=evidence.length * 2.0)
-            if str(evidence.patch_chain_id) == scaled_side_id
-            else evidence
-        )
-        for evidence_id, evidence in evidence_by_id.items()
-    }
-
-    mismatches = _seam_length_mismatches(context, None, perturbed)
-
-    assert any(mismatch.startswith(f"{target_chain_id}:") for mismatch in mismatches)
+    assert scaled(1) == result
+    changed = scaled(2)
+    assert any(f"{edge.chain_id} {edge.source_edge_id} MISMATCH" in s for s in changed.diagnostics)
+    assert not changed.has_invalid_skeleton({owner})
+    collapsed = scaled(0)
+    assert collapsed.has_invalid_skeleton({owner}) and not collapsed.has_invalid_skeleton({"other"})
+    assert "INVALID_UV" in collapsed.seam_length_mismatches[0]
 
 
 def test_contradictory_equations_are_excluded_with_diagnostics() -> None:
@@ -1067,7 +1048,7 @@ def test_rigid_seam_is_a_straight_hinge_or_coplanar_join_of_planar_unwarped_patc
     assert not is_rigid_seam(rigidity, "hinge", "curved", "a")  # not planar
 
 
-def test_tree_edge_priority_takes_rigid_seams_first_then_the_longest_then_by_id() -> None:
+def test_tree_edge_priority_takes_rigid_seams_first_then_length_and_spatial_position() -> None:
     from scaffold_core.layer_5_runtime.islands import SeamRigidity, _tree_edge_priority
 
     rigidity = SeamRigidity(
@@ -1076,23 +1057,22 @@ def test_tree_edge_priority_takes_rigid_seams_first_then_the_longest_then_by_id(
         straight_chain_ids=frozenset({"short", "short_b", "long", "to_lid"}),
         normal_by_patch={"wall": (0.0, -1.0, 0.0), "floor": (0.0, 0.0, 1.0), "lid": (0.0, 0.0, 1.0)},
     )
-    topology = SimpleNamespace(chains={
-        "short": SimpleNamespace(source_edge_ids=("e1",)),
-        "short_b": SimpleNamespace(source_edge_ids=("e5",)),
-        "long": SimpleNamespace(source_edge_ids=("e1", "e2", "e3")),
-        "to_lid": SimpleNamespace(source_edge_ids=("e1", "e2", "e3", "e4")),
-    })
+    def chain(x, size, count):
+        return SimpleNamespace(segments=tuple(
+            SimpleNamespace(start_position=(x, i * size / count, 0.), end_position=(x, (i + 1) * size / count, 0.),
+                            length=size / count) for i in range(count)))
+
+    geometry = SimpleNamespace(chain_facts={"short": chain(2., 1., 8), "short_b": chain(1., 1., 1),
+                                           "long": chain(3., 4., 1), "to_lid": chain(0., 7., 1)})
     seams = [
-        SimpleNamespace(id="a0", chain_id="to_lid", first_patch_id="wall", second_patch_id="lid"),
-        SimpleNamespace(id="a3", chain_id="short_b", first_patch_id="floor", second_patch_id="wall"),
-        SimpleNamespace(id="a1", chain_id="short", first_patch_id="wall", second_patch_id="floor"),
-        SimpleNamespace(id="a2", chain_id="long", first_patch_id="floor", second_patch_id="wall"),
+        SimpleNamespace(id="a0", chain_id="to_lid", first_patch_id="wall", second_patch_id="lid", shared_length=7.),
+        SimpleNamespace(id="a3", chain_id="short_b", first_patch_id="floor", second_patch_id="wall", shared_length=1.),
+        SimpleNamespace(id="a1", chain_id="short", first_patch_id="wall", second_patch_id="floor", shared_length=1.),
+        SimpleNamespace(id="a2", chain_id="long", first_patch_id="floor", second_patch_id="wall", shared_length=4.),
     ]
 
-    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity, topology))
-    # The longest seam reaches the warped lid, so it comes last; inside the
-    # rigid group the longer hinge comes first, and equal lengths go by id.
-    assert [seam.id for seam in ordered] == ["a2", "a1", "a3", "a0"]
+    ordered = sorted(seams, key=lambda seam: _tree_edge_priority(seam, rigidity, geometry))
+    assert [seam.id for seam in ordered] == ["a2", "a3", "a1", "a0"]
 
 
 def test_curved_islands_keep_the_frame_free_derivation() -> None:
@@ -2026,11 +2006,23 @@ def test_a_stitched_chain_whose_sides_overlap_only_in_part_is_not_joined(monkeyp
 
 
 def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
+    from scaffold_core.user_filters.model import FilterSnapshot, SeamDirective, SeamDirectiveKind
+
     # Before right corners, raw 3D perpendicularity across the rim/cap fold
     # made odd cycles and a whole rim arc went OBLIQUE.
     context = run_pass_1_relations(run_pass_0(_load_capture("artist_arch_bevel.json")))
+    # Give each rim its own cap. The former edge-count order happened to
+    # choose these two contacts. Their choice is independent of the axes.
+    cuts = {frozenset(("patch:seed:f0", "patch:seed:f125")), frozenset(("patch:seed:f85", "patch:seed:f123"))}
+    directives = tuple(
+        SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, "rim support")
+        for a in context.relation_snapshot.patch_adjacencies.values()
+        if frozenset((a.first_patch_id, a.second_patch_id)) in cuts
+    )
+    context = replace(context, filter_snapshot=FilterSnapshot(directives=directives))
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
     result = run_skeleton_solve(context)
+    assert result.stitched_chain_ids == {"chain:e225:e96", "chain:e245:e200"}
     skeletons = _skeleton_by_island(result)
 
     for island_id, rim_patch in (("island:0", "patch:seed:f0"), ("island:1", "patch:seed:f85")):

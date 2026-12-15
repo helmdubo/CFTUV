@@ -1,7 +1,7 @@
 """Build a separate whole-object Scaffold UV map without changing scene settings."""
 
-from collections import Counter
-from dataclasses import replace
+from dataclasses import asdict, replace
+from math import fsum
 
 import bpy
 from mathutils import Vector
@@ -88,6 +88,39 @@ def _unwrap_status(name, info, bevel_status, rows_info, automatic, warnings):
     return status, summary
 
 
+def _quality_warnings(records, seams):
+    issues = []
+    stretched = [key for key, row in records.items() if row.get("stretch_warning")]
+    if stretched:
+        key = max(stretched, key=lambda k: records[k]["stretch_max"])
+        peak = records[key]
+        area = fsum(r["source_area"] for r in records.values())
+        high = fsum(r["stretch_area_over_1_3"] for r in records.values())
+        sliver = " (source sliver)" if peak["worst_source_sliver"] else ""
+        issues.append(f"UV stretch on {len(stretched)} islands, {100 * high / area:.3g}% of area >1.3, "
+                      f"peak {peak['stretch_max']:.5g} at {key}/{peak['worst_face']}{sliver}")
+    mismatches, missing = [], 0
+    for reading in seams:
+        row = records[reading["island_id"]]
+        row["self_seam_edges"] += 1
+        if reading["final"] == "MATCH":
+            continue
+        row["verdict"] = "WARNING"
+        if reading["final"] == "MISMATCH":
+            row["self_seam_mismatches"] += 1
+            mismatches.append(reading)
+        else:
+            row["self_seam_unmeasured"] += 1
+            missing += 1
+    if mismatches:
+        worst = max(mismatches, key=lambda r: r["relative_error"])
+        issues.append(f"Self-seam UV lengths differ on {len(mismatches)}/{len(seams)} edges, "
+                      f"max {worst['relative_error']:.3%} at {worst['island_id']}/{worst['source_edge_id']}")
+    if missing:
+        issues.append(f"Self-seam UV lengths unavailable on {missing}/{len(seams)} edges")
+    return issues
+
+
 def _verify(api, mesh, plan, result, info, notes, trace):
     charts = (info.get("layout") or {}).get("charts", {})
     quality, errors = {}, {}
@@ -120,15 +153,18 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                 or (key in checked and not q.valid) or (key in plan.belt_islands and q.source_degenerate)):
             failed.add(key)
         level = "WALL" if key in plan.walls else "STRICT" if key in checked else "BASE"
+        stretch = asdict(q.stretch_report) if q.stretch_report else {}
+        warning = q.source_degenerate or q.overlaps or stretch.get("stretch_warning")
         records[key] = dict(level=level, triangles=q.triangle_count, source_degenerate=q.source_degenerate,
                             flipped=q.flipped, collapsed=q.collapsed, between_patches=cross,
                             within_patch=len(q.overlap_pairs) - cross,
-                            stretch_p95=q.stretch_p95, stretch_max=q.stretch_max,
+                            stretch_p95=q.stretch_p95, stretch_max=q.stretch_max, worst_face=q.worst_face,
+                            self_seam_edges=0, self_seam_mismatches=0, self_seam_unmeasured=0,
                             refinement=info.get("conformal", {}).get(key, "BASE_FILL"),
                             joined_guides=info.get("joined_guides", {}).get(key),
                             released_runs=info.get("released_runs", {}).get(key, ()),
                             verdict="REJECTED" if key in failed else
-                            "WARNING" if q.source_degenerate or q.overlaps else "ACCEPTED")
+                            "WARNING" if warning else "ACCEPTED", **stretch)
     if failed or not wanted:
         for key in sorted(failed):
             row = records.setdefault(key, dict(verdict="UNMEASURED"))
@@ -138,16 +174,15 @@ def _verify(api, mesh, plan, result, info, notes, trace):
         error.quality = records
         raise error
     info["self_seams"] = api.read_self_seams(mesh, result)
-    discrepancies = Counter(r["final"] for r in info["self_seams"] if r["final"] != "MATCH")
-    if discrepancies:
-        print("[CFTUV][Scaffold] SELF_SEAM_LENGTH", dict(discrepancies))
+    issues = _quality_warnings(records, info["self_seams"])
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
-                      max_island_p95=max(q.stretch_p95 for q in quality.values()))
+                      max_island_p95=max(q.stretch_p95 for q in quality.values()),
+                      quality_warnings=sum(r["verdict"] == "WARNING" for r in records.values()))
     defects = sum(q.source_degenerate for q in quality.values())
     within = sum(r["within_patch"] for r in records.values())
     between = sum(r["between_patches"] for r in records.values())
-    return [f"{name}: {count}" for name, count in (("Source degenerate triangles", defects),
+    return issues + [f"{name}: {count}" for name, count in (("Source degenerate triangles", defects),
             ("Overlapping face pairs within patches", within),
             ("Overlapping face pairs across patches", between)) if count]
 
@@ -251,7 +286,8 @@ def _unwrap(context, straighten_strips, trace):
         if info.get("strip_marks"):
             seed_grid(mesh, info["strip_marks"])
         if trace is not None:
-            trace.accept(plan.context, binding, result, "Verified all quilts", belt=plan.belt, quilt_plan=plan)
+            reason = "Verified with quality warnings" if issues else "Verified all quilts"
+            trace.accept(plan.context, binding, result, reason, belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
     except Exception:
         if obj.mode == "OBJECT" and name in maps:

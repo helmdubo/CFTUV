@@ -36,7 +36,7 @@ from scaffold_core.layer_4_features.model import (
     FeatureSuppressionReason,
 )
 from scaffold_core.layer_5_runtime import skeleton as runtime_skeleton
-from scaffold_core.layer_5_runtime.islands import STITCH_BEVEL_LADDER_REASON
+from scaffold_core.layer_5_runtime.islands import STITCH_BEVEL_LADDER_REASON, StitchOutcome
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, UNFOLDED_FRAME
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
@@ -377,10 +377,8 @@ def test_triangulated_bevel_strips_get_no_layout_with_strips_on() -> None:
 
     They have no ladder reading (no STRAIGHT_LADDER) and their long sides are
     straight on the surface (no STRAIGHT_STRIP), so with straighten_strips
-    they stay stitched into the main island of 10 patches, which has no
-    rigid frame: 36 pinned vertices and 3 FRAME_FREE islands. Before Slice AF
-    (564e07a) the same run laid them as 4 STRAIGHT_STRIP islands with 72
-    pinned vertices; with straighten_strips off it is 36 both then and now.
+    they stay stitched into the main island. Two rigid neighbours remain
+    separate after the overlap and frame checks, with either strip option.
     """
 
     on = FeatureOptions(straighten_strips=True)
@@ -389,9 +387,16 @@ def test_triangulated_bevel_strips_get_no_layout_with_strips_on() -> None:
     reasons = {str(i.patch_id): i.suppression_reason for i in context.feature_snapshot.instances}
     assert all(reasons[p] is FeatureSuppressionReason.LONG_SIDES_STRAIGHT for p in strips)
     assert context.feature_snapshot.constraints == ()
-    assert sum(1 for v in solve.vertices if v.pinned) == 36
-    assert [s.frame for s in solve.skeletons] == ["FRAME_FREE"] * 3
-    assert sorted(len(i.patch_ids) for i in solve.assembly.islands) == [2, 2, 10]
+    assert sum(1 for v in solve.vertices if v.pinned) == 32
+    (quilt,) = [i for i in solve.assembly.islands if strips <= set(i.patch_ids)]
+    assert len(quilt.patch_ids) == 12 and all(_skeleton(solve, p).frame == runtime_skeleton.FRAME_FREE for p in strips)
+    separate = {p for i in solve.assembly.islands if i != quilt for p in i.patch_ids}
+    assert separate == {"patch:seed:f18", "patch:seed:f23"}
+    for p in separate:
+        assert _skeleton(solve, p).frame == UNFOLDED_FRAME
+        contacts = [d for d in solve.assembly.decisions if p in (d.first_patch_id, d.second_patch_id)]
+        assert {d.outcome for d in contacts} == {StitchOutcome.OVERLAP, StitchOutcome.FRAME_BARRIER}
+        assert all(p in d.overlap_patch_ids for d in contacts if d.outcome is StitchOutcome.OVERLAP)
     assert solve == _case("h_rect_s2_tri", FeatureOptions())[2]  # the same as strips off
 
 
@@ -512,19 +517,23 @@ def test_the_users_junctions_and_walls_keep_their_shape() -> None:
         # The walls' island keeps its 1.3 mm drift, the same as without the option.
         assert skeleton.axis_b.residual_max == pytest.approx(skeleton_off.axis_b.residual_max, rel=1e-9)
         assert max(skeleton.axis_a.residual_max, skeleton.axis_b.residual_max) < 2e-3
-    # The planar f112 shares that drift (the walls' frame-free island, residual 1.32e-3): its pins lie
-    # within 1e-3 of their true distances (measured 6.10e-4, the largest pairwise relative error).
+    # The planar f112 shares the quilt's drift. Bound the narrow 42 cm spans by
+    # their own axis residual and every pair by the two residuals combined.
+    wall = _skeleton(solve, "patch:seed:f112")
+    short, long = sorted((wall.axis_a.residual_max, wall.axis_b.residual_max))
+    assert short < 0.000536 and long < 0.00132
     planar = {v.vertex_id: v for v in solve.vertices if v.patch_id == "patch:seed:f112" and v.pinned}
+    assert len(planar) == 6
     for a, b in itertools.combinations(planar.values(), 2):
         truth = math.dist(position[a.source_vertex_id], position[b.source_vertex_id])
-        assert math.dist(a.uv, b.uv) == pytest.approx(truth, rel=1e-3)
+        bound = short if truth < 0.43 else min(truth * 1e-3, math.hypot(short, long))
+        assert abs(math.dist(a.uv, b.uv) - truth) <= bound + 1e-12
     patches_with_few_pins = {
         str(p) for p in context.topology_snapshot.patches
         if len({v.uv for v in solve.vertices if v.patch_id == str(p) and v.pinned}) < 2
     }
-    # The flat curved bottom waits for a band kind; f111 and the straight strip f95 get fewer than
-    # two pins in the walls' island, as without the option, where the curved strips also have none.
-    assert patches_with_few_pins == {"patch:seed:f0", "patch:seed:f111", "patch:seed:f95"}
+    # f111 and the straight strip f95 now get at least two distinct pins.
+    assert patches_with_few_pins == {"patch:seed:f0"}
     few_off = {
         str(p) for p in context.topology_snapshot.patches
         if len({v.uv for v in solve_off.vertices if v.patch_id == str(p) and v.pinned}) < 2

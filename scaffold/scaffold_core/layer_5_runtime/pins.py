@@ -34,7 +34,7 @@ from typing import Any, Mapping
 from scaffold_core.layer_5_runtime.constraints import IslandConstraints, ProfileOutcome, Station, island_constraints
 from scaffold_core.layer_5_runtime.islands import IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_ladders import tie_free_rails
-from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, self_seam_edges
+from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, STRIP_LAYOUT, IslandSkeleton, _run_path, build_island_skeletons
 from scaffold_core.layer_5_runtime.structural_rows import align_rows
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME, certified_pins, develop_strip
@@ -74,6 +74,8 @@ class SolveResult:
     vertices: tuple[PinnedVertex, ...]
     residual_max: float
     axis_parallel_violations: tuple[str, ...]
+    # Only invalid bank lengths block skeleton consumers. Finite differences
+    # are diagnostics, remeasured independently after the final UV write.
     seam_length_mismatches: tuple[str, ...]
     diagnostics: tuple[str, ...]
     patch_by_source_face: Mapping[str, str] = field(default_factory=dict)
@@ -238,14 +240,13 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         violations.extend(island_violations)
         skeleton_issues.extend((skeleton.island_id, issue) for issue in island_violations)
         offset_u += width + ISLAND_MARGIN
-    seam_mismatches = _seam_length_mismatches(context, assembly, evidence_by_id, skeleton_issues)
     patch_by_source_face = {
         str(face_id): str(patch_id)
         for patch_id, patch in context.topology_snapshot.patches.items()
         for face_id in patch.source_face_ids
     }
     active = tuple(vertices)
-    return SolveResult(
+    result = SolveResult(
         assembly=assembly,
         patch_by_source_face=patch_by_source_face,
         skeletons=tuple(skeletons),
@@ -256,7 +257,7 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         self_seam_edges=self_seam_edges(context),
         residual_max=residual_max,
         axis_parallel_violations=tuple(violations),
-        seam_length_mismatches=tuple(seam_mismatches),
+        seam_length_mismatches=(),
         skeleton_issues=tuple(skeleton_issues),
         diagnostics=tuple(diagnostics),
         row_diagnostics=tuple(row_diagnostics),
@@ -275,6 +276,7 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         uv_cut_chain_ids=topology.uv_cut_chain_ids,
         uv_cut_source_edge_ids=topology.uv_cut_source_edge_ids,
     )
+    return _check_self_seam_pins(result)
 
 
 def _island_vertices(
@@ -468,30 +470,21 @@ def _stations_by_run(skeleton, evidence_by_id, geometry, vertex_by_face_corner, 
     return stations
 
 
-def _seam_length_mismatches(context, assembly, evidence_by_id, skeleton_issues=None):
-    relations = context.relation_snapshot
-    topology = context.topology_snapshot
-    mismatches: list[str] = []
-    self_seams = {
-        str(junction.matched_chain_id)
-        for junction in relations.scaffold_junctions
-        if junction.kind.value == "SELF_SEAM" and junction.matched_chain_id is not None
-    }
-    length_by_patch_chain: dict[str, float] = {}
-    for evidence in evidence_by_id.values():
-        key = str(evidence.patch_chain_id)
-        length_by_patch_chain[key] = length_by_patch_chain.get(key, 0.0) + evidence.length
-    patch_chain_ids_by_chain: dict[str, list[str]] = {}
-    for pc in topology.patch_chains.values():
-        patch_chain_ids_by_chain.setdefault(str(pc.chain_id), []).append(str(pc.id))
-    for chain_id in sorted(self_seams):
-        lengths = [
-            length_by_patch_chain.get(patch_chain_id, 0.0)
-            for patch_chain_id in patch_chain_ids_by_chain.get(chain_id, ())
-        ]
-        if len(lengths) == 2 and abs(lengths[0] - lengths[1]) > AXIS_PARALLEL_TOLERANCE:
-            mismatches.append(f"{chain_id}:{lengths[0]:.6f}!={lengths[1]:.6f}")
-            if skeleton_issues is not None:
-                use = topology.patch_chains[patch_chain_ids_by_chain[chain_id][0]]
-                skeleton_issues.append((assembly.island_by_patch_id[use.patch_id], mismatches[-1]))
-    return mismatches
+def _check_self_seam_pins(result):
+    """Compare each edge's own two UV occurrences. Free endpoints wait for the fill."""
+    skeleton = replace(result, vertices=result.skeleton_vertices) if result.pin_changes else result
+    errors, notes = [], []
+    for edge, reading in zip(result.self_seam_edges, measure_self_seams(skeleton), strict=True):
+        if reading.status in ("PENDING_FILL", "MATCH"):
+            continue
+        owner = result.assembly.island_by_patch_id[edge.patch_id]
+        note = f"SELF_SEAM_PINS {owner} {edge.chain_id} {edge.source_edge_id} {reading.status}"
+        if reading.status == "INVALID_UV":
+            errors.append((owner, note))
+        else:
+            notes.append(f"{note} {reading.first_length:.8g} != {reading.second_length:.8g}")
+    if not errors and not notes:
+        return result
+    return replace(result, seam_length_mismatches=tuple(issue for _, issue in errors),
+                   skeleton_issues=result.skeleton_issues + tuple(errors),
+                   diagnostics=result.diagnostics + tuple(notes))

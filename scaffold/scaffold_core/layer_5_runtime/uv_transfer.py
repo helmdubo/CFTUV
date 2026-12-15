@@ -249,9 +249,12 @@ def read_self_seams(mesh, result):
     coords = {(f, f"v{mesh.loops[i].vertex_index}"): tuple(layer[i].vector)
               for f in faces for i in mesh.polygons[_polygon_index(f)].loop_indices}
     return [dict(chain_id=a.chain_id, source_edge_id=a.source_edge_id,
+                 island_id=result.assembly.island_by_patch_id[edge.patch_id], patch_id=edge.patch_id,
+                 faces=edge.faces, relative_error=b.relative_error,
                  pins=(a.first_length, a.second_length), initial=a.status,
                  uv=(b.first_length, b.second_length), final=b.status)
-            for a, b in zip(measure_self_seams(result), measure_self_seams(result, coords), strict=True)]
+            for edge, a, b in zip(result.self_seam_edges, measure_self_seams(result),
+                                  measure_self_seams(result, coords), strict=True)]
 
 
 def measure_quilt_uvs(mesh: Any, result: SolveResult, island_ids: Iterable[str]) -> dict[str, IslandQuality]:
@@ -299,7 +302,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         raw = []
 
         def triangles():
-            for tri in mesh.loop_triangles:
+            for index, tri in enumerate(mesh.loop_triangles):
                 face = f"f{tri.polygon_index}"
                 if face in faces:
                     remaining[face] -= 1
@@ -310,7 +313,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
                         # Use exactly the same Object Mode tessellation for both samples.
                         before = tuple(fill[face][v] for v in vertices)
                         raw.append((result.patch_by_source_face[face], face, xyz, before))
-                    yield islands[face], face, xyz, uv
+                    yield islands[face], face, xyz, uv, index, tuple(tri.loops)
 
         report = measure_uv_quality(triangles(), track_pairs=True)
         reference = measure_uv_quality(raw, track_pairs=True) if fill is not None else {}

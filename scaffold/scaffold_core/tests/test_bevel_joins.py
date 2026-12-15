@@ -57,34 +57,34 @@ def _cross(up=(0, 0, 1), slopes=(), profile=()):
     return run_pass_3_filters(run_pass_2_features(context), FilterOptions(up)), binding
 
 
-@pytest.mark.parametrize("up,slopes,cut", [
-    ((0, 4, 0), (.1, .2, .5, .5), "chain:e2"),  # weaker rail on the weakest bridge
-    ((0, -1, 0), (.2, .1, .5, .5), "chain:e11"),
-    ((0, 1, 0), (.1, .2, .1, .5), None),       # tied bridges
-    ((0, 1, 0), (.1, .1, .5, .5), None),       # tied rails
-    ((0, .2, 1), (.1, .2, .5, .5), None),      # horizontal surfaces
+@pytest.mark.parametrize("up,slopes", [
+    ((0, 4, 0), (.1, .2, .5, .5)),
+    ((0, -1, 0), (.2, .1, .5, .5)),
+    ((0, 1, 0), (.1, .2, .1, .5)),
+    ((0, 1, 0), (.1, .1, .5, .5)),
+    ((0, .2, 1), (.1, .2, .5, .5)),
 ])
-def test_only_redundant_sloped_wall_bridge_gets_an_explicit_cut(up, slopes, cut):
+def test_flat_contact_cycle_is_not_a_wall_ring_even_when_the_ribs_lean(up, slopes):
     ctx, binding = _cross(up, slopes)
     plan = plan_bevel_joins(ctx, binding)
     rails = {side[0].use.chain_id for s in binding.strips for side in (s.rail_a, s.rail_b)}
-    cuts = {d.chain_id: d.rule for d in plan.filter_snapshot.directives
-            if d.chain_id in rails and d.kind is SeamDirectiveKind.SPLIT}
-    assert cuts == ({cut: "Join Bevels: prefer upright bridges"} if cut else {})
+    assert {d.chain_id for d in plan.filter_snapshot.directives if d.kind is SeamDirectiveKind.JOIN} >= rails
     result = run_skeleton_solve(plan)
-    assert cut not in result.stitched_chain_ids
+    assert rails <= result.stitched_chain_ids
     assert len(check_bevel_joins(result, binding)) == 1
 
 
 @pytest.mark.parametrize("straightness,cut", [(.99, True), (.999999, False)])
 def test_rail_detour_counts_except_within_parallel_tolerance(straightness, cut):
-    ctx, binding = _cross((0, 1, 0))
-    facts = {k: replace(v, chord_direction=(0, 1, 0),
-                        straightness=straightness if k == "chain:e2" else 1)
-             for k, v in ctx.geometry_facts.chain_facts.items()}
+    from scaffold_core.tests.test_bevel_belt_loops import _cube
+    base, binding = _cube()
+    ctx = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0, 0, 1)))
+    key = "chain:e_v11_v51"
+    facts = dict(ctx.geometry_facts.chain_facts)
+    facts[key] = replace(facts[key], straightness=straightness)
     ctx = replace(ctx, geometry_facts=replace(ctx.geometry_facts, chain_facts=facts))
     plan = plan_bevel_joins(ctx, binding)
-    rail = next(d for d in plan.filter_snapshot.directives if d.chain_id == "chain:e2")
+    rail = next(d for d in plan.filter_snapshot.directives if d.chain_id == key)
     assert (rail.kind is SeamDirectiveKind.SPLIT) == cut
 
 

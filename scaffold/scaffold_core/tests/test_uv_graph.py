@@ -271,8 +271,9 @@ def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observation
     assert graph == build_uv_graph(replace(ctx, topology_snapshot=reordered), None, result)
 
 
-def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side():
-    ctx, binding = _window(with_binding=True)
+@pytest.mark.parametrize("offset", [0., 9.])
+def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offset):
+    ctx, binding = _window(with_binding=True, offset=offset)
     result = run_skeleton_solve(ctx)
     graph = build_uv_graph(ctx, binding, result)
     nodes = _check(graph, ctx, result)
@@ -285,8 +286,10 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side():
         assert side["structure_roles"] == [role for role, group in (("Spine", members), ("Rib", ribs)) if key in group]
     assert any(not s["structure_roles"] and c["status"] == "APPLIED" and c["scope"] == "RUN"
                for s in sides.values() for c in s["constraint_status"])
-    assert any(sides[k]["constraint_status"] == [dict(scope="RUN", kind="OBLIQUE", status="SKIPPED")]
-               for k in members & ribs)
+    statuses = {c["status"] for k in members & ribs for c in sides[k]["constraint_status"] if c["scope"] == "RUN"}
+    assert "APPLIED" in statuses
+    if offset:
+        assert "SKIPPED" in statuses
 
 
 @pytest.mark.parametrize("recess", [True, False])
@@ -371,14 +374,14 @@ def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
             assert attrs["status"] == "CLOSED" and attrs["deviations"]
 
 
-def test_requested_join_can_remain_a_non_tree_cut_inside_one_quilt():
+def test_requested_join_can_be_blocked_by_the_frame_inside_one_quilt():
     # A warped corner leaves the loop without a common rigid frame.
     ctx, binding = _cross(profile=((1, 1, .4),))
     plan = plan_bevel_joins(ctx, binding)
     result = run_skeleton_solve(plan)
     graph = build_uv_graph(plan, binding, result)
     nodes = _check(graph, plan, result)
-    rejected, = (n for n in nodes.values() if n["detail"] == "non-tree seam stays cut")
+    rejected, = (n for n in nodes.values() if n["detail"] == "frame cannot cross between rigid parts")
     assert rejected["state"] == "CUT" and len(rejected["quilts"]) == 1
     request, = (nodes[k] for k in _inputs(graph, rejected))
     assert request["state"] == "REQUESTED" and request["attrs"]["kind"] == "JOIN"

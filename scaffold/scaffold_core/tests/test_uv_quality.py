@@ -175,6 +175,55 @@ def test_singular_value_ratio_in_a_rotated_source_frame_and_under_shear():
     assert q[1].stretch_max == pytest.approx((3 + sqrt(5)) / 2)
 
 
+@pytest.mark.parametrize("scale", [1.e-6, 1., 1.e6])
+def test_final_stretch_keeps_an_extreme_source_sliver_and_its_actual_area(scale):
+    def xyz(height):
+        return ((0., 0., 0.), (scale, 0., 0.), (0., height * scale, 0.))
+
+    rows = [
+        (0, "normal", xyz(1.), UV, 2, (7, 8, 9)),
+        (0, "thin", xyz(1.e-7), ((2., 0.), (3., 0.), (2., .03)), 4, (11, 13, 14)),
+        (0, "flat", xyz(0.), UV, 9, (50, 51, 52)),
+    ]
+    q = measure_uv_quality(rows)[0]
+    assert q.valid and q.source_degenerate == 1 and q.exceeds_guide_budget
+    assert q.stretch_max == q.stretch_p95 == pytest.approx(300000.)
+    report = q.stretch_report
+    assert q.worst_face == "thin" and report.worst_loop_triangle == 4 and report.worst_loops == (11, 13, 14)
+    assert report.stretch_warning == "STRETCH_SOURCE_SLIVERS"
+    assert report.stretch_budget_reason == "P95"
+    assert report.stretch_area_p95 == pytest.approx(1.)
+    assert report.worst_source_sliver and report.worst_source_height_ratio == pytest.approx(1.e-7)
+    assert report.worst_source_altitude / scale == pytest.approx(1.e-7)
+    assert report.source_area / scale**2 == pytest.approx(.50000005)
+    assert report.stretch_count_over_1_3 == report.stretch_count_over_2 == 1
+    assert report.stretch_area_over_1_3 == report.stretch_area_over_2 == report.worst_source_area
+    assert report.worst_source_area / scale**2 == pytest.approx(5.e-8)
+    assert measure_uv_quality(reversed(rows))[0].stretch_report == report
+
+
+def test_stretch_warnings_detect_area_ignored_by_raw_p95_and_local_peaks():
+    # One broad distorted triangle among 100 small, well-shaped samples.
+    tiny = tuple(tuple(x * .01 for x in p) for p in XYZ)
+    rows = [(0, i, tiny, ((2*i, 0.), (2*i+1, 0.), (2*i, 1.)), i, (0, 1, 2)) for i in range(100)]
+
+    def trial(xyz, factor):
+        return measure_uv_quality([*rows, (0, "peak", xyz, ((201., 0.), (201.+factor, 0.), (201., 1.)),
+                                              100, (300, 301, 302))])[0]
+
+    q = trial(XYZ, 1.5)
+    assert q.valid and not q.exceeds_guide_budget and q.stretch_p95 == pytest.approx(1.)
+    assert q.stretch_report.stretch_area_p95 == pytest.approx(1.5)
+    assert q.stretch_report.stretch_warning == "STRETCH_AREA_P95"
+    assert q.stretch_report.stretch_budget_reason is None
+    assert q.stretch_report.stretch_count_over_2 == 0
+    local = trial(tiny, 3.)
+    assert local.exceeds_guide_budget and local.stretch_report.stretch_warning == "STRETCH_LOCAL"
+    assert local.stretch_report.stretch_budget_reason == "MAX_ONLY"
+    assert not local.stretch_report.worst_source_sliver
+    assert trial(tiny, 2.).stretch_report.stretch_warning is None
+
+
 @pytest.mark.parametrize("bad", [nan, inf, -inf])
 def test_nonfinite_coordinates_are_rejected_with_the_face_id(bad):
     for xyz, uv in [(((bad, 0., 0.), *XYZ[1:]), UV), (XYZ, ((bad, 0.), *UV[1:]))]:
@@ -354,6 +403,9 @@ def test_readback_uses_actual_loop_tessellation_and_checks_neighbouring_cuts():
     q = measure_quilt_uvs(mesh, result, {"Q"})
     assert set(q) == {"Q"} and q["Q"].invalid_faces == {"f0"}
     assert q["Q"].overlaps == q["Q"].flipped == 1
+    report = q["Q"].stretch_report
+    assert q["Q"].worst_face == "f0" and report.worst_loop_triangle == 1
+    assert report.worst_loops == (1, 2, 3)
 
 
 def test_readback_also_rejects_a_weld_across_a_cut_inside_one_quilt():
@@ -380,6 +432,11 @@ def test_self_seam_readback_uses_both_face_loops_even_if_one_bank_is_free():
     changed, = read_self_seams(mesh, solve)
     assert changed["uv"] == (1., 1.5) and changed["final"] == "MISMATCH"
     assert changed["initial"] == "PENDING_FILL"
+    assert changed["island_id"] == "Q" and changed["patch_id"] == "A" and changed["faces"] == ("f0", "f1")
+    assert changed["relative_error"] == pytest.approx(1 / 3)
+    solve.self_seam_edges = (SelfSeamEdge("c", "e1", "A", ("v1", "missing"), ("f0", "f1")),)
+    missing, = read_self_seams(mesh, solve)
+    assert missing["relative_error"] is None and missing["final"] == "MISSING_UV"
 
 
 def test_readback_refuses_missing_or_unsafe_data():

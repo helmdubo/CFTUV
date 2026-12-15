@@ -2,21 +2,20 @@
 Layer: pipeline
 
 Rules:
-- Project the explicit Join Bevels request onto whole bound seams after pass 3.
+- Propose support preferences on whole bound seams after pass 3.
 - Keep DD-55 classes and all unrelated directives. G5 decides actual stitches.
 - A junction is a leaf. Only a strip with compatible rail owners may bridge.
 """
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from math import cos, radians
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
-from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
-from scaffold_core.layer_5_runtime.islands import QuiltTopology
+from scaffold_core.layer_5_runtime.islands import QuiltTopology, is_rigid_seam, seam_rigidity
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.skeleton import FRAME_FREE
 from scaffold_core.pipeline.bevel_binding import (
@@ -25,52 +24,16 @@ from scaffold_core.pipeline.bevel_binding import (
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.surface_paths import paired_sections
+from scaffold_core.pipeline.seam_plan import (
+    INCLINED_RULE, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
+)
+from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
-    RULE_VERTICAL_APART_FROM_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
+    RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
 )
 
-_PARALLEL = cos(radians(0.1))
 _JOIN_RULE = "Join Bevels"
-_UPRIGHT_RULE = "Join Bevels: prefer upright bridges"
 _BELT_RULE = "Join Bevels: common horizontal support"
-
-
-def _upright_score(context, chain_id, up):
-    # Project the chord but divide by the length along the entire rail.
-    facts = context.geometry_facts.chain_facts[chain_id]
-    return abs(dot(facts.chord_direction, up)) * facts.straightness
-
-
-def _cycle_cuts(context, bridges):
-    """Cut a weaker rail only if more upright strips already connect its owners."""
-    up = normalize(context.filter_snapshot.options.world_up)
-    groups = defaultdict(list)
-    for (a, b), seams in bridges:
-        if a == b:
-            continue
-        ranks = []
-        for seam in seams:
-            score = _upright_score(context, seam.chain_id, up)
-            ranks.append((1.0 if score >= _PARALLEL else round(score, 9), seam.chain_id))
-        (weak, rail), (strong, _) = sorted(ranks)
-        groups[weak].append((a, b, rail if weak < strong else None))
-
-    parent = {}
-
-    def root(p):
-        parent.setdefault(p, p)
-        while parent[p] != p:
-            parent[p] = parent[parent[p]]
-            p = parent[p]
-        return p
-
-    cuts = set()
-    for score in sorted(groups, reverse=True):
-        # Delay unions until the whole group has voted. Ties remain G5's choice.
-        cuts.update(rail for a, b, rail in groups[score] if rail and root(a) == root(b))
-        for a, b, _ in groups[score]:
-            parent[root(a)] = root(b)
-    return cuts
 
 
 def _seams(adjacent, transition, slot, logical_sides):
@@ -130,8 +93,8 @@ def _junction_owner(junction, choices, supports, context, fans):
             reason = _corner_space(context, fans, junction, support, pair)
             if not reason:
                 contacts = {end.chain_id for _, _, end in pair}
-                return min(c for c in choices if c[2] in contacts)[2], _BELT_RULE
-    return min(choices)[2], f"{_JOIN_RULE}: junction fallback ({reason})"
+                return min(c for c in choices if c[-1] in contacts)[-1], _BELT_RULE
+    return min(choices)[-1], f"{_JOIN_RULE}: junction fallback ({reason})"
 
 
 def _coverage_error(required, covered, *, missing_contacts=False):
@@ -184,15 +147,15 @@ def inferred_join_refusals(source, topology, components):
     return tuple(bind_errors + join_errors)
 
 
-def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structure=None) -> PipelineContext:
-    """Supply a separate set of user directives without changing the source classification."""
+def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structure=None) -> tuple[SeamProposal, ...]:
+    """Require complete attachments before submitting the bound strips for planning."""
     filters, topology = context.filter_snapshot, context.topology_snapshot
     if filters is None or topology is None or context.relation_snapshot is None or not filters.patch_classes:
         raise ValueError("BEVEL_JOIN_CONTEXT requires classified pass 3")
     junctions = {p.id for p in binding.joined_junctions}
     bevels = junctions | {s.patch.id for s in binding.strips}
     if not bevels:
-        return context
+        return ()
     classes = {c.patch_id: c.patch_class for c in filters.patch_classes
                if not c.is_bevel and c.patch_class is not PatchClass.UNRESOLVED}
     adjacent = {}
@@ -210,8 +173,9 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structu
     else:
         # An isolated inferred component needs the same evidence, without rebuilding every spine.
         transitions = bevel_transitions(context, binding)
-    decisions, choices, bridges = {}, defaultdict(list), []
+    decisions, choices, reasons = {}, defaultdict(list), {}
     supports = defaultdict(lambda: defaultdict(list))
+    rigidity = seam_rigidity(context) if junctions else None
     logical_sides = {s.patch_chain_ids for c in context.feature_snapshot.candidates
                      for s in c.sides if len(s.sections) > 1} if context.feature_snapshot else set()
     for transition in transitions:
@@ -222,19 +186,14 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structu
             if not getattr(transition, slot.lower()):
                 raise ValueError(f"BEVEL_JOIN_MISSING_END {strip.patch.id} {slot}")
         sides = [_seams(adjacent, transition, slot, logical_sides) for slot in ("RAIL_A", "RAIL_B")]
-        if not transition.supported or any(r.opposite.patch_id not in classes for side in sides for r, _ in side):
+        if not transition.supported:
             raise ValueError(f"BEVEL_JOIN_OWNER {strip.patch.id}")
-        votes = [{classes[r.opposite.patch_id] for r, _ in side} for side in sides]
-        if any(len(v) != 1 for v in votes):
-            raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {strip.patch.id}")
-        same = votes[0] == votes[1]
-        # Only a two-owner bridge can prove an alternate path for a cycle cut.
-        if same and PatchClass.VERTICAL in votes[0] and all(len(side) == 1 for side in sides):
-            bridges.append(([side[0][0].opposite.patch_id for side in sides],
-                            [side[0][1] for side in sides]))
-        for side, vote in zip(sides, votes):
+        owners = tuple(tuple(r.opposite.patch_id for r, _ in side) for side in sides)
+        preferences, rule = rail_preferences(strip.patch.id, owners, classes)
+        for side, join in zip(sides, preferences):
             for _, seam in side:
-                decisions[seam.chain_id] = same or PatchClass.HORIZONTAL in vote
+                decisions[seam.chain_id] = join
+                reasons[seam.chain_id] = rule
         for end in ("START", "END"):
             records = getattr(transition, end.lower())
             if records[0].role is BevelChainKind.FREE_END:
@@ -248,18 +207,22 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structu
             decisions[seam.chain_id] = False
             contact, = pair
             owner = contact.use.patch_id
-            choices[owner].append((not same, -seam.shared_length, seam.chain_id))
-            for rail_sides in sides:
+            # Prefer a checkable hinge within a support class before comparing length.
+            rigid = is_rigid_seam(rigidity, seam.chain_id, strip.patch.id, owner)
+            ends = (contact.use.start_vertex_id, contact.use.end_vertex_id)
+            position = tuple(sorted(context.geometry_facts.vertex_facts[v].position for v in ends))
+            choices[owner].append((not all(preferences), not rigid, -seam.shared_length, position, seam.chain_id))
+            for rail_sides, preferred in zip(sides, preferences):
                 rail, _ = rail_sides[0 if end == "START" else -1]
                 neighbor = rail.opposite.patch_id
                 # When both rails may join, the stitch tree can keep either.
-                if not same and classes[neighbor] is PatchClass.HORIZONTAL:
+                if preferred and not all(preferences):
                     supports[owner][neighbor].append((strip.patch.id, rail.opposite, contact.use))
     incomplete = choices.keys() != junctions
     if error := _coverage_error(adjacent.keys(), decisions.keys(), missing_contacts=incomplete):
         raise error
     geometry = context.geometry_facts
-    fans, reasons = defaultdict(Counter), {}
+    fans = defaultdict(Counter)
     if geometry and choices:
         for fan in geometry.local_face_fan_facts.values():
             fans[fan.vertex_id][fan.patch_id] += 1
@@ -267,31 +230,49 @@ def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structu
         winner, reason = _junction_owner(junction, candidates, supports[junction], context, fans)
         decisions[winner], reasons[winner] = True, reason
 
-    directives = []
-    for d in filters.directives:
-        a = adjacent.get(d.chain_id)
-        if a is None:
-            directives.append(d)
-        elif (d.kind is not SeamDirectiveKind.SPLIT or d.rule != RULE_VERTICAL_APART_FROM_HORIZONTAL
-              or {d.first_patch_id, d.second_patch_id} != {a.first_patch_id, a.second_patch_id}):
-            raise ValueError(f"BEVEL_JOIN_CONFLICT {d.chain_id}")
-    cuts = _cycle_cuts(context, bridges)
+    requests = defaultdict(list)
     for chain, join in sorted(decisions.items()):
         a = adjacent[chain]
-        kind = SeamDirectiveKind.JOIN if join and chain not in cuts else SeamDirectiveKind.SPLIT
-        rule = _UPRIGHT_RULE if chain in cuts else reasons.get(chain, _JOIN_RULE)
-        directives.append(SeamDirective(chain, a.first_patch_id, a.second_patch_id, kind, rule))
-    return replace(context, filter_snapshot=filters.with_directives("bevel_joins", tuple(directives)))
+        kind = SeamDirectiveKind.JOIN if join else SeamDirectiveKind.SPLIT
+        d = SeamDirective(chain, a.first_patch_id, a.second_patch_id, kind, reasons.get(chain, _JOIN_RULE))
+        for patch in (a.first_patch_id, a.second_patch_id):
+            if patch in bevels:
+                requests[patch].append(d)
+    proposals = []
+    for patch, directives in requests.items():
+        owners = {p for d in directives if d.kind is SeamDirectiveKind.JOIN
+                  for p in (d.first_patch_id, d.second_patch_id)}
+        scope = proposal_scope(topology, "JOIN_BEVELS", owners | {patch}, {d.chain_id for d in directives})
+        proposals.append(SeamProposal(scope, tuple(directives), patch))
+    return tuple(proposals)
 
 
-def check_bevel_joins(result: QuiltTopology, binding: BevelBinding) -> frozenset[str]:
+def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structure=None) -> PipelineContext:
+    """Inspect the same attachment and opening decisions without running assembly."""
+    proposals = bevel_proposals(context, binding, structure=structure)
+    if not proposals:
+        return context
+    context, _ = resolve_seams(context, proposals)
+    structure = structure or inspect_chain_structure(context, binding)
+    return resolve_seams(context, cycle_proposals(context, structure))[0]
+
+
+def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=None) -> frozenset[str]:
     """Require actual rail attachments and exactly one stitch per junction."""
     sewn = result.stitched_chain_ids
     islands = result.assembly.island_by_patch_id
     degree = Counter()
     for strip in binding.strips:
-        if not any(r.use.chain_id in sewn for rail in (strip.rail_a, strip.rail_b) for r in rail):
+        rails = [{r.use.chain_id for r in rail} for rail in (strip.rail_a, strip.rail_b)]
+        if not any(rail & sewn for rail in rails):
             raise ValueError(f"BEVEL_JOIN_DETACHED {strip.patch.id}")
+        for rail in rails:
+            if rail & sewn and rail - sewn:
+                message = (f"BEVEL_JOIN_PARTIAL_RAIL {strip.patch.id} "
+                           f"sewn={sorted(rail & sewn)} missing={sorted(rail - sewn)}")
+                if notes is None:
+                    raise ValueError(message)
+                notes.append(message)
         for end in (strip.start, strip.end):
             if end and end[0].opposite and end[0].use.chain_id in sewn:
                 degree[end[0].opposite.patch_id] += 1
@@ -373,10 +354,10 @@ def _wall_profile_conflict(facts, a, b, rows, i):
 
 def provisional_belt_cuts(plan: PipelineContext):
     return frozenset(d.chain_id for d in plan.filter_snapshot.directives
-                     if d.rule == _UPRIGHT_RULE and d.kind is SeamDirectiveKind.SPLIT)
+                     if d.rule == INCLINED_RULE and d.kind is SeamDirectiveKind.SPLIT)
 
 
-def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> BeltCut | None:
+def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> SeamProposal | None:
     """Propose detaching one end together with both bevels before the solve.
 
     Only a reciprocally completed belt can have deviations on both closed spines.
@@ -395,7 +376,6 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None,
     strips = {s.patch.id for s in binding.strips}
     previous, = cuts
     joins = {d.chain_id for d in filters.directives if d.kind is SeamDirectiveKind.JOIN}
-    up = normalize(filters.options.world_up)
     if graph is None:
         graph = inspect_chain_structure(plan, binding)
     graph.require_topology(plan)
@@ -414,11 +394,12 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None,
                 continue
             uses = (rows[i-1].start, rows[i].start, rows[i].end, rows[(i+1) % n].end)
             local = {u.chain_id for u in uses}
-            if previous not in local or any(directives[k].rule != _JOIN_RULE for k in local - cuts):
+            if previous not in local or any(directives[k].rule != RULE_BEVEL_WITH_ITS_SURFACES for k in local - cuts):
                 continue
             # Unequal wall arcs alone cannot identify an inclined end. Keep
             # the same four inclined rails between two upright witnesses.
-            if any((_upright_score(plan, rails[(i+k) % n], up) >= _PARALLEL) != (k in (-2, 3))
+            facts = plan.geometry_facts.chain_facts
+            if any((rib_preference(filters, facts[rails[(i+k) % n]]) == 1.) != (k in (-2, 3))
                    for k in range(-2, 4)):
                 continue
             outer = frozenset((uses[0].chain_id, uses[-1].chain_id))
@@ -440,14 +421,23 @@ def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None,
     updated = []
     for d in filters.directives:
         if d.chain_id in added:
-            d = replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support")
+            updated.append(replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support"))
         elif d.chain_id == previous and previous not in outer:
-            d = replace(d, kind=SeamDirectiveKind.JOIN, rule=_JOIN_RULE)
-        updated.append(d)
+            updated.append(replace(d, kind=SeamDirectiveKind.JOIN, rule=RULE_BEVEL_WITH_ITS_SURFACES))
     cut = next(u.chain_id for u in uses if u.chain_id in added)
-    return BeltCut(replace(plan, filter_snapshot=filters.with_directives("belt_cut", tuple(updated))),
-                   cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), heads,
+    belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), heads,
                    outer, rails, *evidence)
+    patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}
+    scope = proposal_scope(plan.topology_snapshot, "BELT_CUT", patches | members, rails)
+    return SeamProposal(scope, tuple(updated), belt)
+
+
+def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> BeltCut | None:
+    proposal = belt_proposal(plan, binding, opening=opening, graph=graph)
+    if proposal:
+        context, _ = resolve_seams(plan, (proposal,))
+        return replace(proposal.evidence, plan=context)
+    return None
 
 
 def _guide_sides(context, result, strip):
@@ -527,7 +517,7 @@ def joined_strip_guides(context: PipelineContext, binding: BevelBinding, result:
                 return {}, (f"STRIP_GUIDE_MISSING_FACT {item.patch_id}",)
             candidates[result.assembly.island_by_patch_id[item.patch_id]].append(item)
     joined = {d.chain_id for d in context.filter_snapshot.directives
-              if d.kind is SeamDirectiveKind.JOIN and d.rule == _JOIN_RULE}
+              if d.kind is SeamDirectiveKind.JOIN and d.rule in (RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL)}
     belt = {d.chain_id for d in context.filter_snapshot.directives
             if d.kind is SeamDirectiveKind.JOIN and d.rule == _BELT_RULE}
     attached = defaultdict(list)

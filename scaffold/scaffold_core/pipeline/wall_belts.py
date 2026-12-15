@@ -7,17 +7,18 @@ Rules:
 - Verify the chosen opening and both wall paths on the assembled tree.
 """
 
-from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from collections import defaultdict
+from dataclasses import dataclass
 from math import isclose, isfinite
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_TOLERANCE
+from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_TOLERANCE, seam_rigidity
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope, resolve_seams
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
 
@@ -107,28 +108,28 @@ def _reveals(top, seams, winding, members, inner):
             for p in inner.intersection(neighbours) for k in neighbours[p]}
 
 
-def plan_wall_belts(context: PipelineContext, *, reserved=frozenset(), structure=None) -> tuple[PipelineContext, tuple[WallBelt, ...]]:
+def wall_proposals(context: PipelineContext, *, structure=None):
     """Pair convex and concave rings independently at their opening contacts."""
     fs, top = context.filter_snapshot, context.topology_snapshot
     if not fs or not fs.options.world_up:
-        return context, ()
+        return
     vertical = {p.patch_id for p in fs.patch_classes if p.patch_class is PatchClass.VERTICAL and not p.is_bevel}
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     existing = {d.chain_id for d in fs.directives}
     bridges = [a for k, a in seams.items() if k not in existing and {a.first_patch_id, a.second_patch_id} <= vertical
                and all(len(top.patches[p].loop_ids) > 1 for p in (a.first_patch_id, a.second_patch_id))]
     if not bridges:
-        return context, ()
+        return
     defects = _defects(context, seams)
     noisy = {k for k, value in defects.items() if value > STITCH_DEFECT_TOLERANCE}
-    if len(noisy) < 2:
-        return context, ()
+    if not noisy:
+        return
     winding = {l.id: _projected_winding(context, l) for l in top.loops.values() if l.patch_id in vertical}
     contacts = [(a.first_patch_id, a.second_patch_id) for a in bridges if a.chain_id in defects and a.chain_id not in noisy
                 if all(winding[top.patch_chains[u].loop_id] == "NEGATIVE"
                        for u in (a.first_patch_chain_id, a.second_patch_chain_id))]
     if not contacts:
-        return context, ()
+        return
     unique = {p for p in vertical if sum(winding[k] == "POSITIVE" for k in top.patches[p].loop_ids) == 1}
     outer, inner = [], []
     if structure is None:
@@ -137,24 +138,14 @@ def plan_wall_belts(context: PipelineContext, *, reserved=frozenset(), structure
         if not ks <= defects.keys() or ks & existing:
             continue
         kinds = {seams[k].dihedral_kind for k in ks}
-        if kinds == {DihedralKind.CONVEX} and len(ks & noisy) >= 2:
+        if kinds == {DihedralKind.CONVEX} and ks & noisy:
             outer.append((ps, ks))
         if kinds == {DihedralKind.CONCAVE} and not ks & noisy:
             inner.append((ps, ks))
     candidates = [(ps, ks, target, other) for ps, ks in outer for target, other in inner
                   if any((a in ps and b in target) or (b in ps and a in target) for a, b in contacts)]
-    counts = Counter(p for members, _, target, _ in candidates for p in members | target)
-    belts, joins, touched, diagnostics = [], set(), set(), []
     requested = {d.chain_id for d in fs.directives if d.kind is SeamDirectiveKind.JOIN}
     for members, rails, target, other in candidates:
-        scope = members | target
-        if scope & reserved or any(counts[p] > 1 for p in scope):
-            diagnostics.append(Diagnostic(
-                "WALL_BELT_SCOPE_CONFLICT", DiagnosticSeverity.INFO,
-                "A competing proposal already requires these panels. Retained the existing directives.",
-                "pipeline.wall_belts", tuple(sorted(scope)), {"rails": tuple(sorted(rails))},
-            ))
-            continue
         peak = max(defects[k] for k in rails)
         openings = [k for k in rails if isclose(defects[k], peak, rel_tol=DEFAULT_FLOAT_EPSILON)]
         if len(openings) != 1:
@@ -166,19 +157,34 @@ def plan_wall_belts(context: PipelineContext, *, reserved=frozenset(), structure
                         if k in defects and k not in noisy)
         if requested & incident:
             continue
-        joins.update(rails - {cut})
-        touched.update(incident)
-        belts.append(WallBelt(members, rails, cut, frozenset(incident - rails), target, other))
-    if not belts and not diagnostics:
-        return context, ()
-    added = tuple(SeamDirective(k, a.first_patch_id, a.second_patch_id,
-                                SeamDirectiveKind.JOIN if k in joins else SeamDirectiveKind.SPLIT,
-                                "Paired wall belt")
-                  for k, a in seams.items() if k in touched and k not in existing)
-    trial = replace(context, filter_snapshot=fs.with_directives("wall_belts", fs.directives + added))
-    if diagnostics:
-        trial = replace(trial, diagnostics=trial.diagnostics.extend(diagnostics))
-    return trial, tuple(belts)
+        belt = WallBelt(members, rails, cut, frozenset(incident - rails), target, other)
+        scope = proposal_scope(top, "WALL_BELT", members | target, incident | other)
+        joins = rails - {cut}
+        directives = tuple(SeamDirective(k, a.first_patch_id, a.second_patch_id,
+                                         SeamDirectiveKind.JOIN if k in joins else SeamDirectiveKind.SPLIT,
+                                         "Paired wall belt")
+                           for k, a in seams.items() if k in incident and k not in existing)
+        # Joining separate frames across a damaged hinge cannot depend on
+        # whether a flexible neighbour has already acquired a frame. A fully
+        # flexible wall still requires the post-fill wall-belt verification.
+        failed = tuple(sorted(joins & noisy))
+        if failed:
+            rigidity = seam_rigidity(context)
+            framed = (rigidity.planar_patch_ids - rigidity.warped_patch_ids) | {t.patch_id for t in structure.transitions}
+            if len(members & framed) < 2:
+                failed = ()
+        refusal = Diagnostic(
+            "WALL_BELT_ANGLE_DEFECT", DiagnosticSeverity.INFO,
+            "The proposed opening leaves an angular defect on a required stitch.",
+            "pipeline.wall_belts", tuple(sorted(members)),
+            {"cut": cut, "blocked_rails": failed, "defects": tuple(defects[k] for k in failed)},
+        ) if failed else None
+        yield SeamProposal(scope, directives, belt, refusal=refusal)
+
+
+def plan_wall_belts(context: PipelineContext, *, structure=None) -> tuple[PipelineContext, tuple[WallBelt, ...]]:
+    trial, accepted = resolve_seams(context, wall_proposals(context, structure=structure))
+    return trial, tuple(p.evidence for p in accepted)
 
 
 def wall_belt_islands(belts, assembly) -> frozenset[str]:

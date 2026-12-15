@@ -13,7 +13,7 @@ Rules:
   one line (one UV per vertex in a quilt; frame_free.join_stitched_lines,
   plan Slice AK); a rigid frame already places both sides alike.
 - Axis roles and run orientation come from the island's unfolded frame
-  (stitch-tree parallel transport) when every island patch is planar;
+  (stitch-tree parallel transport) when every patch is planar or developed;
   an island without one bipartitions its lines into axes by the right
   corners of its patch surfaces (Layer 3 RunCornerRelation), takes
   in-line run signs from its ordered island rails and one sign per line
@@ -83,7 +83,7 @@ from dataclasses import dataclass, field, replace
 from math import dist, fsum
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, normalize
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, normalize, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, ScaffoldRailSegment
 from scaffold_core.layer_3_relations.scaffold_rails import cut_scaffold_rail, rail_member_endpoints
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
@@ -154,11 +154,24 @@ class IslandSkeleton:
 
 @dataclass(frozen=True)
 class _IslandFrame:
-    """Rigid unfolding of a planar island into its root patch plane."""
+    """Checked local charts, transported into the same plane used for overlap."""
 
     rotation_by_patch: Mapping[str, tuple]
     offset_by_patch: Mapping[str, tuple]
     normal: tuple
+    developments: Mapping[str, dict] = field(default_factory=dict)
+    station_bounds: Mapping[str, float] = field(default_factory=dict)
+
+    def point(self, patch, source_vertex, positions):
+        point = self.developments.get(patch, positions)[source_vertex]
+        rotated = _rotate(self.rotation_by_patch[patch], point)
+        offset = self.offset_by_patch[patch]
+        return tuple(rotated[i] + offset[i] for i in range(3))
+
+    def direction(self, e):
+        points = self.developments.get(e.patch_id)
+        vector = subtract(points[e.end_source_vertex_id], points[e.start_source_vertex_id]) if points else e.direction
+        return _rotate(self.rotation_by_patch[e.patch_id], vector)
 
 
 @dataclass(frozen=True)
@@ -362,13 +375,13 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         framed = tuple(e for e in runs if str(e.patch_id) in frame.rotation_by_patch)
         ladder_outcomes = quilt_ladders.rigid_frame_outcomes(ladders, frame.rotation_by_patch, diagnostics)
         direction_of = {e.id: e.direction for e in runs}
-        direction_of.update({
-            e.id: _rotate(frame.rotation_by_patch[str(e.patch_id)], e.direction) for e in framed
-        })
+        direction_of.update({e.id: frame.direction(e) for e in framed})
         for patch_id in sorted(patch_ids - set(frame.rotation_by_patch)):
             diagnostics.append(f"patch outside the rigid island frame: {patch_id} -> OBLIQUE")
         drift = RESIDUAL_TOLERANCE_PER_SPAN * _frame_extent(frame, framed, lookups.position_of_source)
-        straight = tuple(e for e in framed if _chord_fits_frame(e, geometry, lookups.position_of_source, drift))
+        straight = tuple(e for e in framed if _chord_fits_frame(
+            e, geometry, frame.developments.get(e.patch_id, lookups.position_of_source), drift
+        ))
         fill_runs = frozenset(e.id for e in framed) - {e.id for e in straight}
         roles, signs = _frame_roles_and_signs(
             runs, straight, line_of, direction_of, frame.normal, diagnostics, drift
@@ -923,6 +936,13 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
     frame-free derivation.
     """
 
+    if island.frame is not None:
+        checked = island.frame
+        return _IslandFrame(
+            {p: rotation for p, rotation, _ in checked.transforms},
+            {p: offset for p, _, offset in checked.transforms},
+            checked.normal, {p: dict(points) for p, points in checked.developments}, dict(checked.station_bounds),
+        )
     patch_ids = tuple(island.patch_ids)
     rigidity = lookups.rigidity
     if not all(patch_id in rigidity.planar_patch_ids for patch_id in patch_ids):
@@ -932,7 +952,14 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
         return None
     stitched = set(island.tree_chain_ids)
     tree: dict[str, list[tuple[str, str]]] = {}
+    # Rigid trees keep their canonical root. A closure's Euclidean station
+    # budget is invariant under rotating or translating that common frame.
+    bounds = {}
+    closures = set(island.closure_chain_ids)
     for decision in assembly.decisions:
+        if decision.chain_id in closures and decision.accepted:
+            for vertex, _ in decision.closure.station_gaps:
+                bounds[vertex] = max(bounds.get(vertex, 0.), decision.closure.drift)
         if decision.accepted and decision.chain_id in stitched:
             tree.setdefault(decision.first_patch_id, []).append((decision.second_patch_id, decision.chain_id))
             tree.setdefault(decision.second_patch_id, []).append((decision.first_patch_id, decision.chain_id))
@@ -952,7 +979,7 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
             child_hinge = _rotate(rotation[child], hinge)
             offset[child] = tuple(parent_hinge[i] + offset[parent][i] - child_hinge[i] for i in range(3))
             pending.append(child)
-    return _IslandFrame(rotation, offset, normalize(facts[root].normal))
+    return _IslandFrame(rotation, offset, normalize(facts[root].normal), station_bounds=bounds)
 
 
 def _chord_fits_frame(e, geometry, positions, drift):
@@ -1058,11 +1085,8 @@ def _frame_extent(frame, runs, position_of_source) -> float:
 
     points = []
     for e in runs:
-        rotation = frame.rotation_by_patch[str(e.patch_id)]
-        offset = frame.offset_by_patch[str(e.patch_id)]
         for source_vertex in (e.start_source_vertex_id, e.end_source_vertex_id):
-            rotated = _rotate(rotation, position_of_source[str(source_vertex)])
-            points.append(tuple(rotated[i] + offset[i] for i in range(3)))
+            points.append(frame.point(e.patch_id, source_vertex, position_of_source))
     if not points:
         return 0.0
     return max(max(point[i] for point in points) - min(point[i] for point in points) for i in range(3))
@@ -1078,9 +1102,7 @@ def _frame_points_by_node(frame, runs, node_by_run_end, position_of_source) -> d
         if e is None:
             continue
         source_vertex = e.start_source_vertex_id if role == "START" else e.end_source_vertex_id
-        rotated = _rotate(frame.rotation_by_patch[str(e.patch_id)], position_of_source[str(source_vertex)])
-        offset = frame.offset_by_patch[str(e.patch_id)]
-        points_by_node.setdefault(node, []).append(tuple(rotated[i] + offset[i] for i in range(3)))
+        points_by_node.setdefault(node, []).append(frame.point(e.patch_id, source_vertex, position_of_source))
     return points_by_node
 
 
@@ -1111,13 +1133,18 @@ def _node_frame_mismatches(frame, runs, node_by_run_end, position_of_source) -> 
         for i in range(3)
     )
     tolerance = NODE_FRAME_TOLERANCE * max(extent, 1.0)
+    bounds = {}
+    for e in runs:
+        for role, vertex in (("START", e.start_source_vertex_id), ("END", e.end_source_vertex_id)):
+            if vertex in frame.station_bounds:
+                bounds[node_by_run_end[e.id, role]] = frame.station_bounds[vertex]
     mismatched = []
     for node, node_points in sorted(points_by_node.items()):
-        spread = max(
+        spread = max(dist(a, b) for a in node_points for b in node_points) if node in bounds else max(
             max(point[i] for point in node_points) - min(point[i] for point in node_points)
             for i in range(3)
         )
-        if spread > tolerance:
+        if spread > bounds.get(node, tolerance):
             mismatched.append(node)
     return tuple(mismatched)
 

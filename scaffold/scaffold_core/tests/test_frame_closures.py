@@ -31,10 +31,14 @@ def test_a_long_slit_is_not_permission_to_weld_a_narrow_tube(width, height):
               for i, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))) for j in (0, 1)}
     faces = [(f"{i}0", f"{k}0", f"{k}1", f"{i}1") for i in range(4) for k in ((i+1) % 4,)]
     mesh = _mesh("tube", points, faces, [(f"{i}0", f"{i}1") for i in range(4)])
-    plan = plan_quilts(run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(mesh))),
-                                         FilterOptions((0., 0., 1.))))
+    context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(mesh))),
+                                 FilterOptions((0., 0., 1.)))
+    unplanned, = (d for d in build_islands(context).decisions if not d.accepted)
+    assert unplanned.closure.reason == "STATION_GAP"
+    plan = plan_quilts(context)
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
-    assert decision.closure.reason == "STATION_GAP"
+    assert decision.outcome is StitchOutcome.SPLIT and decision.directive_history[-1].stage == "cycle_cut"
+    assert plan.cycle_openings[0].cut == decision.chain_id
     assert plan.topology.uv_cut_chain_ids == (decision.chain_id,)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert len({p.uv for p in result.vertices}) >= 8
@@ -102,6 +106,7 @@ def test_panels_sew_every_compatible_station_before_solve(bevel, noise):
     assert len(topology.uv_cut_chain_ids) == int(bevel)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert result.assembly is topology.assembly
+    assert not result.node_frame_mismatches
     pins = {(v.patch_id, v.vertex_id): v.uv for v in result.vertices if v.pinned}
     for d in closures:
         edge, = context.topology_snapshot.chains[d.chain_id].source_edge_ids
@@ -124,7 +129,7 @@ def test_explicit_cut_stays_open_even_in_an_exactly_flat_loop():
 
 
 @pytest.mark.parametrize("forced", (False, True))
-def test_cube_corner_reports_the_angle_even_when_join_bypasses_the_tree_gate(forced):
+def test_cube_corner_reports_the_angle_and_checks_the_tree_even_for_join(forced):
     positions = dict(o=(0., 0., 0.), x=(1., 0., 0.), y=(0., 1., 0.), z=(0., 0., 1.),
                      xy=(1., 1., 0.), yz=(0., 1., 1.), zx=(1., 0., 1.))
     faces = [("o", "y", "xy", "x"), ("o", "z", "yz", "y"), ("o", "x", "zx", "z")]
@@ -135,7 +140,7 @@ def test_cube_corner_reports_the_angle_even_when_join_bypasses_the_tree_gate(for
     assembly = build_islands(replace(context, filter_snapshot=FilterSnapshot(directives=joins)))
     a, b, c = assembly.decisions
     assert a.accepted and b.accepted and not c.accepted
-    assert a.gate_bypassed == b.gate_bypassed == forced
+    assert all(d.gate_accepted and not d.gate_bypassed and d.overlap_checked for d in (a, b))
     assert not c.gate_bypassed and not c.gate_accepted and c.gate_vertex_ids == ("o",)
     assert c.outcome is StitchOutcome.CYCLE and c.closure.reason == "ANGLE_CONFLICT"
     assert c.closure.rotation_error > 1.
@@ -204,8 +209,10 @@ def test_removed_and_replaced_directives_keep_their_sources():
     decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
     for k in plan.belt.outer_cuts | plan.belt.rejoined:
         d = decisions[k]
-        first, second = d.directive_history
-        assert (first.stage, second.stage) == ("bevel_joins", "belt_cut")
-        assert d.original_directive is first.before and first.after is second.before
-        assert d.directive is second.after and d.accepted == (k in plan.belt.rejoined)
+        history = d.directive_history
+        stages = ["bevel_joins"] + (["cycle_cut"] if k in plan.belt.rejoined else []) + ["belt_cut"]
+        assert [change.stage for change in history] == stages
+        assert d.original_directive is history[0].before
+        assert all(a.after is b.before for a, b in zip(history, history[1:]))
+        assert d.directive is history[-1].after and d.accepted == (k in plan.belt.rejoined)
         assert d.directive.kind is (SeamDirectiveKind.JOIN if d.accepted else SeamDirectiveKind.SPLIT)

@@ -27,7 +27,7 @@ Rules:
 
 from __future__ import annotations
 
-from math import acos, degrees, ulp
+from math import acos, cos, degrees, radians, ulp
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
@@ -39,6 +39,7 @@ from scaffold_core.layer_4_features.model import (
 )
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES,
+    RULE_PREFER_HORIZONTAL,
     RULE_VERTICAL_APART_FROM_HORIZONTAL,
     FilterOptions,
     FilterSnapshot,
@@ -48,6 +49,32 @@ from scaffold_core.user_filters.model import (
     SeamDirective,
     SeamDirectiveKind,
 )
+
+
+def _preferred_class(classes):
+    if PatchClass.HORIZONTAL in classes:
+        return PatchClass.HORIZONTAL
+    return PatchClass.UNRESOLVED if PatchClass.UNRESOLVED in classes else PatchClass.VERTICAL
+
+
+def rail_preferences(patch, supports, classes):
+    """Apply the marked-strip preference to the two complete bound rail sides."""
+    if any(p not in classes for owners in supports for p in owners):
+        raise ValueError(f"BEVEL_JOIN_OWNER {patch}")
+    votes = [{classes[p] for p in owners} for owners in supports]
+    if any(len(v) != 1 for v in votes):
+        raise ValueError(f"BEVEL_JOIN_INCOMPATIBLE_SIDE {patch}")
+    owner = _preferred_class(set.union(*votes))
+    rule = RULE_BEVEL_WITH_ITS_SURFACES if votes[0] == votes[1] else RULE_PREFER_HORIZONTAL
+    return tuple(owner in side for side in votes), rule
+
+
+def rib_preference(filters, facts):
+    """Alignment along the whole rib. Treat near-parallel supports as peers."""
+    if not filters or filters.options.world_up is None:
+        return 1.
+    score = abs(dot(facts.chord_direction, normalize(filters.options.world_up))) * facts.straightness
+    return 1. if score >= cos(radians(.1)) else round(score, 9)
 
 
 def build_filter_snapshot(topology, geometry, relations, features, options: FilterOptions) -> FilterSnapshot:
@@ -151,8 +178,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
             rule = PatchClassRule.BEVEL_STRIP_BY_ADJACENT_PATCHES
         if surfaces:
             classes = {records[s].patch_class for s in surfaces}
-            kind = (PatchClass.HORIZONTAL if PatchClass.HORIZONTAL in classes
-                    else PatchClass.UNRESOLVED if PatchClass.UNRESOLVED in classes else PatchClass.VERTICAL)
+            kind = _preferred_class(classes)
             records[patch_id] = PatchClassRecord(
                 patch_id=bevel.patch_id,
                 patch_class=kind,

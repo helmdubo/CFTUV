@@ -6,37 +6,20 @@ Rules:
 - Placement consumes its frozen topology. UV validation cannot select a different quilt.
 """
 
-from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from scaffold_core.layer_5_runtime.constraints import ProfileOutcome
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.bevel_joins import BeltCut, check_bevel_joins, plan_belt_cut, plan_bevel_joins, provisional_belt_cuts
+from scaffold_core.pipeline.bevel_joins import BeltCut, belt_proposal, bevel_proposals, check_bevel_joins
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.profile_rails import ProfileRailPlan, apply_profile_rails, plan_profile_rails
-from scaffold_core.pipeline.slope_bands import SlopeBand, check_slope_frames, plan_slope_bands, slope_axes
-from scaffold_core.pipeline.wall_belts import WallBelt, plan_wall_belts, wall_belt_islands
-from scaffold_core.user_filters.model import SeamDirectiveKind
-
-
-@dataclass(frozen=True)
-class ProposalScope:
-    kind: str
-    shell_id: str
-    patch_ids: frozenset[str]
-    chain_ids: frozenset[str]
-    patch_chain_ids: frozenset[str]
-
-
-def _scope(top, kind, patches, chains=None):
-    patches = frozenset(patches)
-    shell, = {top.patches[p].shell_id for p in patches}
-    sides = frozenset(u for p in patches for k in top.patches[p].loop_ids for u in top.loops[k].patch_chain_ids
-                      if chains is None or top.patch_chains[u].chain_id in chains)
-    return ProposalScope(kind, shell, patches, frozenset(top.patch_chains[u].chain_id for u in sides), sides)
+from scaffold_core.pipeline.seam_plan import (
+    CycleOpening, ProposalScope, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
+)
+from scaffold_core.pipeline.slope_bands import SlopeBand, check_slope_frames, slope_axes, slope_proposals
+from scaffold_core.pipeline.wall_belts import WallBelt, wall_belt_islands, wall_proposals
 
 
 @dataclass(frozen=True)
@@ -55,6 +38,7 @@ class QuiltPlan:
     notes: tuple[str, ...]
     scopes: tuple[ProposalScope, ...]
     structure: ChainStructure | None = None
+    cycle_openings: tuple[CycleOpening, ...] = ()
 
     @property
     def belt(self):
@@ -82,6 +66,7 @@ class QuiltInput:
     structure: ChainStructure | None
     automatic: bool
     notes: tuple[str, ...]
+    proposals: tuple[SeamProposal, ...]
 
 
 def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltInput:
@@ -90,9 +75,11 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     structure = inspect_chain_structure(context, binding) if automatic or binding else None
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
-    if binding:
-        context = plan_bevel_joins(context, binding, structure=structure)
-    return QuiltInput(context, binding, structure, automatic, notes)
+    proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
+    if automatic:
+        proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))
+    context, accepted = resolve_seams(context, proposals)
+    return QuiltInput(context, binding, structure, automatic, notes, accepted)
 
 
 def plan_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltPlan:
@@ -104,56 +91,36 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, binding = prepared.context, prepared.binding
     structure, automatic = prepared.structure, prepared.automatic
     top = context.topology_snapshot
-    cuts, scopes, notes = [], [], list(prepared.notes)
-    slopes, belts = (), ()
+    scopes = [p.scope for p in prepared.proposals]
+    slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
+    belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
+    # Only now are the joined supports known. A second rim of the same
+    # physical belt may require isolating an inclined end as a whole.
+    openings = cycle_proposals(context, structure) if structure else ()
+    context, cycles = resolve_seams(context, openings)
+    notes, refinements = list(prepared.notes), []
+    notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
+                 for p in cycles if p.evidence.default_by_position)
     if binding and automatic:
-        openings = provisional_belt_cuts(context)
-        for opening in sorted(openings):
+        for proposal in cycles:
+            opening = proposal.evidence.cut
+            if proposal.evidence.alignment == 1.:
+                continue
             try:
-                belt = plan_belt_cut(context, binding, opening=opening, graph=structure)
+                belt = belt_proposal(context, binding, opening=opening, graph=structure)
             except ValueError as exc:
                 if str(exc) not in ("BELT_CUT_AMBIGUOUS", "BELT_CUT_UNSUPPORTED"):
                     raise
                 notes.append(f"{exc} {opening}")
                 continue
-            cuts.append(belt)
-            context = belt.plan
-            patches = {p for d in context.filter_snapshot.directives if d.chain_id in belt.rails
-                       for p in (d.first_patch_id, d.second_patch_id)}
-            scopes.append(_scope(top, "BELT_CUT", patches | belt.members, belt.rails))
-    if binding:
-        # Only requested attachments claim a neighbouring panel. A shared
-        # split leaves that panel free for its own structural proposal.
-        neighbours = defaultdict(set)
-        for d in context.filter_snapshot.directives:
-            if d.kind is SeamDirectiveKind.JOIN:
-                neighbours[d.first_patch_id].add(d.second_patch_id)
-                neighbours[d.second_patch_id].add(d.first_patch_id)
-        for patch in (*[s.patch for s in binding.strips], *binding.joined_junctions):
-            chains = {top.patch_chains[u].chain_id for k in patch.loop_ids for u in top.loops[k].patch_chain_ids}
-            scopes.append(_scope(top, "JOIN_BEVELS", {patch.id} | neighbours[patch.id], chains))
-
-    reserved = {p for scope in scopes for p in scope.patch_ids}
-    if automatic:
-        context, slopes = plan_slope_bands(context, reserved=reserved)
-        for slope in slopes:
-            scope = _scope(top, "SLOPE_BAND", (slope.centre_patch_id, *slope.patch_ids),
-                           set(slope.stitch_chain_ids) | set(slope.split_chain_ids))
-            scopes.append(scope)
-            reserved.update(scope.patch_ids)
-        context, belts = plan_wall_belts(context, reserved=reserved, structure=structure)
-        for belt in belts:
-            scope = _scope(top, "WALL_BELT", belt.members | belt.inner_members,
-                           belt.rails | belt.inner_rails | belt.contacts)
-            scopes.append(scope)
-            reserved.update(scope.patch_ids)
-
-    # All accepted proposals refer to the final directive set, including
-    # replacements on other shells made later in the same planning pass.
-    cuts = tuple(replace(cut, plan=context) for cut in cuts)
-    assembly = build_islands(context)
+            if belt:
+                refinements.append(belt)
+    context, refined = resolve_seams(context, refinements)
+    cuts = tuple(replace(p.evidence, plan=context) for p in refined)
+    scopes.extend(p.scope for p in (*cycles, *refined))
+    assembly = build_islands(context, transitions=structure.transitions if structure else ())
     topology = compile_quilt_topology(context.topology_snapshot, assembly)
-    joined = check_bevel_joins(topology, binding) if binding else frozenset()
+    joined = check_bevel_joins(topology, binding, notes=notes) if binding else frozenset()
     parts = tuple(part for cut in cuts for part in cut.validate(topology))
     walls = wall_belt_islands(belts, assembly)
     axes = slope_axes(slopes, topology)
@@ -165,19 +132,12 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
                for p in (d.first_patch_id, d.second_patch_id) if p not in belt.members | belt.inner_members}
     checked = joined.union(parts, axes, centres, reveals)
     profiles = plan_profile_rails(context, topology) if automatic else ProfileRailPlan((), ())
-    if profiles.proposals:
-        accepted = []
-        refused = list(profiles.refused)
-        for proposal in profiles.proposals:
-            if proposal.patch_id in reserved:
-                notes.append(f"PROFILE_RAIL_REFUSED {proposal.island_id} SCOPE_CONFLICT")
-                refused.append(ProfileOutcome(proposal.island_id, proposal.patch_id, "REFUSED", "SCOPE_CONFLICT"))
-                continue
-            scopes.append(_scope(top, "PROFILE_RAIL", (proposal.patch_id,)))
-            accepted.append(proposal)
-        profiles = replace(profiles, proposals=tuple(accepted), refused=tuple(refused))
+    # Profile families already require every panel of their shell to be
+    # a standalone island. They cannot compete for any attachment.
+    scopes.extend(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)) for p in profiles.proposals)
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     belts, walls, profiles, checked, tuple(notes), tuple(scopes), structure)
+                     belts, walls, profiles, checked, tuple(notes), tuple(scopes), structure,
+                     tuple(p.evidence for p in cycles))
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):

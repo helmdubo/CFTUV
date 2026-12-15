@@ -22,7 +22,13 @@ _Id = int | str
 _XYZ = tuple[float, float, float]
 _UV = tuple[float, float]
 _Triangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV]]
+_LoopTriangle = tuple[_Id, _Id, tuple[_XYZ, _XYZ, _XYZ], tuple[_UV, _UV, _UV], int, tuple[int, int, int]]
 _RELATIVE_EPS = 1e-12
+_GUIDE_P95 = 1.30
+_GUIDE_MAX = 2.0
+# Diagnostic only. A low altitude relative to the longest edge makes the
+# Jacobian sensitive to small displacements. Keep even these samples.
+_SLIVER_HEIGHT_RATIO = 1e-5
 
 
 _F32 = Struct("ff")
@@ -59,10 +65,15 @@ def preserves_overlap(tris, uv, trial, before, after, *, strict=False):
 
 def source_area(xyz):
     """Double area in the source metric, zero for a degenerate triangle."""
+    return _source_metric(xyz)[0]
+
+
+def _source_metric(xyz):
     x, y = subtract(xyz[1], xyz[0]), subtract(xyz[2], xyz[0])
     z = subtract(xyz[2], xyz[1])
     area = length(cross(x, y))
-    return area if area > _RELATIVE_EPS * max(dot(x, x), dot(y, y), dot(z, z)) else 0.
+    span2 = max(dot(x, x), dot(y, y), dot(z, z))
+    return (area if area > _RELATIVE_EPS * span2 else 0.), span2
 
 
 def bank_step(points, triangles, uv, site, goal, limit, margin) -> float:
@@ -239,6 +250,47 @@ def _p95(stretches):
 
 
 @dataclass(frozen=True)
+class StretchReport:
+    """Readback only. Areas in local mesh units squared, excluding maps without a Jacobian."""
+    source_area: float
+    stretch_area_p95: float
+    stretch_count_over_1_3: int
+    stretch_area_over_1_3: float
+    stretch_count_over_2: int
+    stretch_area_over_2: float
+    worst_loop_triangle: int
+    worst_loops: tuple[int, int, int]
+    worst_source_area: float
+    worst_source_altitude: float
+    worst_source_height_ratio: float
+    worst_source_sliver: bool
+    stretch_warning: str | None
+    stretch_budget_reason: str | None
+
+
+def _stretch_report(samples, p95, peak):
+    # The upper percentile agrees with _p95 when triangles have equal area.
+    total = fsum(area for _, area, _ in samples)
+    above = 0.
+    for weighted, area, _ in sorted(samples, reverse=True):
+        above += area
+        if above >= total * .05:
+            break
+    high = [(area, sliver) for s, area, sliver in samples if s > _GUIDE_P95]
+    extreme = [area for s, area, _ in samples if s > _GUIDE_MAX]
+    warning = None
+    if weighted > _GUIDE_P95:
+        warning = "STRETCH_AREA_P95"
+    elif p95 > _GUIDE_P95 or extreme:
+        warning = "STRETCH_SOURCE_SLIVERS" if all(s for _, s in high) else "STRETCH_LOCAL"
+    triangle, loops, area, span2 = peak
+    reason = "P95" if p95 > _GUIDE_P95 else "MAX_ONLY" if extreme else None
+    return StretchReport(total, weighted, len(high), fsum(a for a, _ in high), len(extreme), fsum(extreme),
+                         triangle, loops, area / 2, area / sqrt(span2), area / span2,
+                         area / span2 <= _SLIVER_HEIGHT_RATIO, warning, reason)
+
+
+@dataclass(frozen=True)
 class IslandQuality:
     triangle_count: int
     source_degenerate: int
@@ -251,10 +303,11 @@ class IslandQuality:
     stretches: tuple[float, ...] = field(repr=False, compare=False, default=())
     overlap_pairs: frozenset[frozenset[_Id]] = field(repr=False, compare=False, default=frozenset())
     worst_face: _Id | None = field(repr=False, compare=False, default=None)
+    stretch_report: StretchReport | None = field(repr=False, compare=False, default=None)
 
     @property
     def exceeds_guide_budget(self) -> bool:
-        return self.stretch_p95 > 1.30 or self.stretch_max > 2.0
+        return self.stretch_p95 > _GUIDE_P95 or self.stretch_max > _GUIDE_MAX
 
     def improves_wall(self, previous: Iterable[IslandQuality]) -> bool:
         """Only overlaps within a patch of this very fill may survive refinement."""
@@ -281,20 +334,22 @@ class IslandQuality:
         return not self.invalid_faces
 
 
-def measure_uv_quality(triangles: Iterable[_Triangle], *, track_pairs=False) -> dict[_Id, IslandQuality]:
+def measure_uv_quality(triangles: Iterable[_Triangle | _LoopTriangle], *, track_pairs=False) -> dict[_Id, IslandQuality]:
     """Rows are (island id, face UID, three XYZ, three UV) in matching loop order.
 
+    Append the mesh triangle index and loop indices for a final area report.
     Stretch is sigma_max / sigma_min for nondegenerate maps (1 for a similarity,
     0 when no samples). Overlaps count triangle pairs, including containment.
     """
     islands = defaultdict(list)
-    for island, face, xyz, uv in triangles:
+    for row in triangles:
+        island, face, xyz, uv = row[:4]
         if len(xyz) != 3 or len(uv) != 3 or any(
             len(p) != size or not all(map(isfinite, p))
             for group, size in ((xyz, 3), (uv, 2)) for p in group
         ):
             raise ValueError(f"Invalid loop triangle coordinates on face {face} of island {island}")
-        islands[island].append((face, xyz, uv))
+        islands[island].append(row)
     return {island: _measure(rows, track_pairs) for island, rows in islands.items()}
 
 
@@ -303,8 +358,14 @@ def _measure(rows, track_pairs) -> IslandQuality:
     invalid = set()
     stretches, boxes = [], []
     peak, worst = 0., None
-    for face, xyz, uv in rows:
-        area = source_area(xyz)
+    samples, location = [], None
+    readback = len(rows[0]) == 6
+    for row in rows:
+        if readback:
+            _, face, xyz, uv, index, loops = row
+        else:
+            _, face, xyz, uv = row
+        area, span2 = _source_metric(xyz)
         if not area:
             source_degenerate += 1
             continue
@@ -329,8 +390,12 @@ def _measure(rows, track_pairs) -> IslandQuality:
         c, d = (c - a * projection) / height, (d - b * projection) / height
         sigma = (hypot(a + d, b - c) + hypot(a - d, b + c)) / 2
         stretches.append(max(1.0, sigma * sigma * area / abs(signed)))
+        if readback:
+            samples.append((stretches[-1], area / 2, area / span2 <= _SLIVER_HEIGHT_RATIO))
         if stretches[-1] > peak:
             peak, worst = stretches[-1], face
+            if readback:
+                location = index, loops, area, span2
         boxes.append(((min(u), max(u)), (min(v), max(v)), face, uv, min(edges)))
 
     pairs = set()
@@ -344,6 +409,7 @@ def _measure(rows, track_pairs) -> IslandQuality:
     return IslandQuality(
         len(rows), source_degenerate, flipped, collapsed, overlaps, frozenset(invalid),
         _p95(stretches), peak, tuple(stretches), frozenset(pairs), worst,
+        _stretch_report(samples, _p95(stretches), location) if samples else None,
     )
 
 

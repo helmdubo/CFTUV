@@ -33,6 +33,11 @@ class SelfSeamMeasurement:
     second_length: float | None
     status: str
 
+    @property
+    def relative_error(self) -> float | None:
+        a, b = self.first_length, self.second_length
+        return abs(a - b) / max(a, b) if self.status in ("MATCH", "MISMATCH") else None
+
 
 def self_seam_edges(context) -> tuple[SelfSeamEdge, ...]:
     """Pair physical edge uses, including a single pChain returning along a slit."""
