@@ -48,8 +48,11 @@ from math import atan2, cos, dist, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, float32_radius, length, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import (
+    EPSILON, cross, dot, float32_half_widths, float32_radius, length, normalize, subtract,
+)
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
+from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
@@ -60,6 +63,7 @@ STITCH_SPLIT_BY_FILTER_PREFIX = "split by a user filter: "
 STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
+STITCH_AMBIGUOUS_SUPPORT = "ambiguous rigid support for a curved strip"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
@@ -292,6 +296,7 @@ def build_islands(context: Any) -> IslandAssembly:
         for patch_id in (d.first_patch_id, d.second_patch_id)
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
+    barriers = _strip_frame_barriers(context, rigidity, candidates, ladder_patch_ids | leaving_patch_ids)
     for adjacency in adjacencies:
         chain_id = str(adjacency.chain_id)
         first = str(adjacency.first_patch_id)
@@ -299,6 +304,7 @@ def build_islands(context: Any) -> IslandAssembly:
         directive = directive_by_adjacency.get(str(adjacency.id))
         passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
         checked, overlap = False, ()
+        blocked_by = ()
         roundoff = []
         if chain_id in self_seam_chain_ids or first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
@@ -313,6 +319,9 @@ def build_islands(context: Any) -> IslandAssembly:
         elif find(first) == find(second):
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
+        elif adjacency.id in barriers:
+            outcome = StitchOutcome.FRAME_BARRIER
+            reason, blocked_by = barriers[adjacency.id]
         else:
             placement, reason, checked, overlap = _join_placements(
                 placements[find(first)], placements[find(second)],
@@ -336,7 +345,7 @@ def build_islands(context: Any) -> IslandAssembly:
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
             gate_bypassed=directive is not None or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
-            contact_roundoff=max(roundoff, default=0.),
+            contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
         ))
 
     members: dict[str, list[str]] = {}
@@ -440,6 +449,83 @@ def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
     if features is None:
         return set()
     return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
+
+
+def _strip_frame_barriers(context, rigidity, candidates, excluded):
+    """Resolve two competing rigid supports before tree order can choose one.
+
+    Any path around the strip (including a belt) rules out local ownership.
+    Only opposite, complete rails of an extruded profile can compete here.
+    """
+    contacts = defaultdict(list)
+    for a in context.relation_snapshot.patch_adjacencies.values():
+        contacts[a.first_patch_id].append((a, a.first_patch_chain_id, a.second_patch_id))
+        contacts[a.second_patch_id].append((a, a.second_patch_chain_id, a.first_patch_id))
+    rigid = rigidity.planar_patch_ids - rigidity.warped_patch_ids
+    # The free strip takes no rigid transport. Require complete surface lines
+    # on both occurrences without upgrading either seam to a 3D hinge.
+    lines = {e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence
+             if e.shape_kind is PatchChainShapeKind.SURFACE_LINE and
+             len(e.segment_indices) == len(context.topology_snapshot.chains[e.parent_chain_id].source_edge_ids)}
+    barriers = {}
+    for strip in context.relation_snapshot.patch_quad_ladder_relations:
+        pair = contacts[strip.patch_id]
+        if len(pair) != 2 or strip.patch_id in rigidity.planar_patch_ids or strip.patch_id in excluded:
+            continue
+        if any(a.id not in candidates or not candidates[a.id][0]
+               or a.first_patch_chain_id not in lines or a.second_patch_chain_id not in lines
+               or host not in rigid or host in excluded for a, _, host in pair):
+            continue
+        rails = {(side,) for _, side, _ in pair}
+        if not any(not r.is_closed and not r.shared_patch_chain_ids
+                   and {r.rail_a_patch_chain_ids, r.rail_b_patch_chain_ids} == rails
+                   and _translated_profiles(context.source_snapshot.vertices, r.profile_vertex_ids)
+                   for r in strip.readings):
+            continue
+        if _has_bypass(contacts, strip.patch_id, pair[0][2], pair[1][2]):
+            continue
+        # For rigid supports the area vector measures projected area. Compare
+        # its bounds, so a symmetric corner cannot acquire a side by rounding.
+        small, large = sorted(pair, key=lambda item: context.geometry_facts.patch_facts[item[2]].area_vector_length)
+        x, y = (context.geometry_facts.patch_facts[item[2]] for item in (small, large))
+        error = length(x.area_vector_error) + length(y.area_vector_error)
+        if y.area_vector_length - x.area_vector_length > max(error, EPSILON * y.area_vector_length):
+            barriers[small[0].id] = (STITCH_FRAME_BARRIER, (large[0].chain_id,))
+        else:
+            for a, _, _ in pair:
+                barriers[a.id] = (STITCH_AMBIGUOUS_SUPPORT, ())
+    return barriers
+
+
+def _has_bypass(contacts, strip, first, second):
+    """Check physical connectivity even across a belt's requested cut."""
+    if len(contacts[first]) == 1 or len(contacts[second]) == 1:
+        return False
+    seen = {strip, first}
+    queue = [first]
+    for patch in queue:
+        if patch == second:
+            return True
+        for _, _, neighbour in contacts[patch]:
+            if neighbour not in seen:
+                seen.add(neighbour)
+                queue.append(neighbour)
+    return False
+
+
+def _translated_profiles(vertices, profiles):
+    """Every station must admit the same translation, in either ladder order."""
+    for first, second in zip(profiles, profiles[1:]):
+        offsets = []
+        for u, v in zip(first, second):
+            a, b = vertices[u].position, vertices[v].position
+            offset = subtract(b, a)
+            rounding = EPSILON * length(offset)
+            error = tuple(max(x + y, rounding) for x, y in zip(float32_half_widths(a), float32_half_widths(b)))
+            offsets.append((offset, error))
+        if any(max(d[i] - r[i] for d, r in offsets) > min(d[i] + r[i] for d, r in offsets) for i in range(3)):
+            return False
+    return True
 
 
 def _tree_edge_priority(adjacency, rigidity: SeamRigidity, topology, directive_by_adjacency=None) -> tuple:
