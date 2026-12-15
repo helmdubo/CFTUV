@@ -1,4 +1,4 @@
-"""Object Mode inspection of Scaffold Pass 1. No mesh edits or analysis in draw callbacks."""
+"""Object Mode inspection of Scaffold structure. No mesh edits or analysis in draw callbacks."""
 
 from colorsys import hsv_to_rgb
 
@@ -129,14 +129,12 @@ def _quilt_triangles(mesh, ownership):
 
 
 def _inspect(context):
-    def read(roles, _inferred, warnings):
-        api = bridge._scaffold(inspection=True, graph=True)
-        base, _, binding = uv._relations(context, api, roles, True, warnings)
-        graph = api.inspect(base, binding)
-        names = api.chain_labels(base.topology_snapshot)
-        return (*_geometry(context.active_object, base, graph, binding, names), warnings)
-
-    return uv.with_bevel_roles(context, True, read)
+    api = bridge._scaffold(inspection=True, graph=True)
+    _, base, _, binding, joined, warnings = uv._prepare(
+        context, straighten_strips=False, automatic=True, inspection_api=api)
+    graph = api.inspect(base, joined)
+    names = api.chain_labels(base.topology_snapshot)
+    return (*_geometry(context.active_object, base, graph, binding, names), warnings)
 
 
 def _restore(layer):

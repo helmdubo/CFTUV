@@ -17,7 +17,7 @@ def _checked(pipeline):
     return pipeline
 
 
-def _relations(context, api, roles, automatic, warnings, review=None, source=None):
+def _relations(context, api, roles, warnings, review=None, source=None):
     # Exactly one source of bevel evidence. Never interpret the same Blender
     # attribute a second time as an instruction to join UV islands.
     if source is None:
@@ -31,14 +31,7 @@ def _relations(context, api, roles, automatic, warnings, review=None, source=Non
     base = _checked(api.passes.run_pass_1_relations(first))
     if roles is None:
         return base, "", None
-    if review is not None:
-        binding = review.bind(api, base)
-    elif automatic:
-        review = scaffold_bevel.RoleReview(context.active_object.data, roles)
-        binding = review.bind(api, base)
-        review.finish()
-    else:
-        binding = scaffold_bevel.bind(api, base, roles)
+    binding = review.bind(api, base) if review else scaffold_bevel.bind(api, base, roles)
     base = replace(base, bound_bevel_roles=getattr(binding, "feature_roles", ()))
     if roles.ambiguous:
         warnings.append(f"{len(roles.ambiguous)} ambiguous bevel faces skipped")
@@ -159,6 +152,41 @@ def _verify(api, mesh, plan, result, info, notes, trace):
             ("Overlapping face pairs across patches", between)) if count]
 
 
+def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_api=None):
+    """Resolve virtual seams and all local join refusals before inspection or quilt planning."""
+    obj = context.active_object
+    options = context.scene.hotspotuv_decal_mesh
+    try:
+        up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
+    except ValueError as exc:
+        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM") from exc
+
+    original = None
+
+    def read(roles, _inferred, warnings):
+        nonlocal original
+        join = roles is not None and (automatic or options.uv_join_bevels)
+        api = inspection_api or bridge._scaffold(bevels=roles is not None, join_bevels=join, bands=True)
+        review = None
+        if automatic and join and hasattr(roles, "split"):
+            from .scaffold_bevel import RoleReview
+            review = RoleReview(obj.data, roles)
+            if original is None:
+                original = api.read(context, include_face_strength=False)
+        base, status, binding = _relations(context, api, roles, warnings, review, original)
+        features = api.features(straighten_strips=straighten_strips)
+        second = _checked(api.passes.run_pass_2_features(base, features))
+        pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
+        joined = binding if join and binding.strips else None
+        if joined:
+            pipeline = review.join(api, pipeline, joined) if review else api.join(pipeline, joined)
+        elif review:
+            review.finish()
+        return api, pipeline, status, binding, joined, warnings
+
+    return with_bevel_roles(context, automatic, read, trace=trace)
+
+
 def _unwrap(context, straighten_strips, trace):
     obj = context.active_object
     mesh = obj.data
@@ -170,35 +198,8 @@ def _unwrap(context, straighten_strips, trace):
         mode = "NEAREST"
     else:
         straighten_strips = context.scene.hotspotuv_settings.straighten_strips
-    try:
-        up = obj.matrix_world.to_3x3().inverted() @ Vector((0., 0., 1.))
-    except ValueError as exc:
-        raise ValueError("SCAFFOLD_UV_INVALID_TRANSFORM") from exc
-
-    original = None
-
-    def read(roles, _inferred, warnings):
-        nonlocal original
-        join = roles is not None and (automatic or options.uv_join_bevels)
-        api = bridge._scaffold(bevels=roles is not None, join_bevels=join, bands=True)
-        review = None
-        if automatic and join and hasattr(roles, "split"):
-            from .scaffold_bevel import RoleReview
-            review = RoleReview(mesh, roles)
-            if original is None:
-                original = api.read(context, include_face_strength=False)
-        base, status, binding = _relations(context, api, roles, automatic, warnings, review, original)
-        features = api.features(straighten_strips=straighten_strips)
-        second = _checked(api.passes.run_pass_2_features(base, features))
-        pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
-        joined = binding if join and binding.strips else None
-        if joined:
-            pipeline = review.join(api, pipeline, joined) if review else api.join(pipeline, joined)
-        elif review:
-            review.finish()
-        return api, pipeline, status, binding, joined, warnings
-
-    api, pipeline, bevel_status, binding, joined, warnings = with_bevel_roles(context, automatic, read, trace=trace)
+    api, pipeline, bevel_status, binding, joined, warnings = _prepare(
+        context, straighten_strips, automatic=automatic, trace=trace)
     plan = api.plan_quilts(pipeline, joined, automatic=automatic)
     if trace is not None:
         trace.start(plan.route)

@@ -301,6 +301,21 @@ def test_wrong_unwrap_length_is_reported_not_silently_stretched():
     assert stats["diagnostics"][0].startswith("HEIGHT_RESIDUAL A ")
 
 
+@pytest.mark.parametrize("end_z, mixed", [(1, True), (5, False)], ids=["u-shaped", "both-rising"])
+def test_stored_uprights_report_opposing_rises_without_turning_the_chart(end_z, mixed):
+    # The longer first jamb sets +V. The lintel contributes length but no height.
+    xyz = [(x, y, z) for x, z in ((0, 0), (0, 3), (2, 3), (2, end_z)) for y in (0, 1)]
+    faces = dict(left=(0, 1, 3, 2), top=(2, 3, 5, 4), right=(4, 5, 7, 6))
+    result = _result(left="A", top="A", right="A")
+    layout = make_height_layout(_mesh(xyz, faces), result, mode="NEAREST", matrix_world=_matrix())
+    levels = (0, 3, 5, 7)
+    uv = {f: tuple((-levels[i // 2], i % 2) for i in vs) for f, vs in faces.items()}
+    out, stats = layout(uv)
+    assert out == {f: tuple((y, -x) for x, y in row) for f, row in uv.items()}
+    assert stats["aligned"] == 1 and stats["max_error"] == 7 - end_z
+    assert ("HEIGHT_MIXED_UPRIGHTS A" in stats["diagnostics"]) is mixed
+
+
 @pytest.mark.parametrize(("options", "code"), [
     ({"mode": "bad"}, "INVALID_MODE"),
     ({"matrix_world": _matrix(factor=0)}, "INVALID_TRANSFORM"),

@@ -507,6 +507,11 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                 worst = max(worst, error)
                 if error > 1e-3 * scale:
                     diagnostics.append(f"HEIGHT_RESIDUAL {cid} {error:.6g}")
+                rises = [(heights[b] - heights[vs[i-1]]) * (output[fid][i][1] - output[fid][i-1][1])
+                         for fid, vs in chart.items() for i, b in enumerate(vs)
+                         if (fid, (i-1) % len(vs), i) in support]
+                if rises and min(rises) < 0 < max(rises):
+                    diagnostics.append(f"HEIGHT_MIXED_UPRIGHTS {cid}")
             else:
                 diagnostics.append(f"{entry['reason']} {cid}")
             if cid in wall_islands:

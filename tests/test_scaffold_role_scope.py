@@ -96,7 +96,7 @@ def test_manual_disabled_respect_bevels_skips_the_second_source_of_marks(host):
     base = NS(diagnostics=NS(has_blocking=False))
     passes = NS(run_pass_0=lambda src: base, run_pass_1_relations=lambda p: p)
     api = NS(read=Mock(return_value=source), passes=passes)
-    result = uv.with_bevel_roles(ctx, False, lambda r, _, w: uv._relations(ctx, api, r, False, w))
+    result = uv.with_bevel_roles(ctx, False, lambda r, _, w: uv._relations(ctx, api, r, w))
     assert result == (base, "", None)
     api.read.assert_called_once_with(ctx, include_face_strength=False)
     read.assert_not_called()

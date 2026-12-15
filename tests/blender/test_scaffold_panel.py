@@ -420,8 +420,8 @@ def _automatic_bevels():
             raise AssertionError("Explicit bevel evidence must keep its binding error")
         assert _maps(mesh) == before
     binding = SimpleNamespace(contacts=network.contacts, strips=network.chains, junctions=network.junctions)
-    from cftuv import envelope_wall_cut as bridge
-    api = bridge._scaffold(bevels=True, join_bevels=True)
+    from cftuv import envelope_wall_cut as bridge, scaffold_overlay as overlay
+    api = bridge._scaffold(graph=True)
     with (patch.object(bevel, "bind", return_value=binding),
           patch.object(bridge, "_scaffold", return_value=api),
           patch.object(api, "plan_quilts", wraps=api.plan_quilts) as plans,
@@ -429,6 +429,24 @@ def _automatic_bevels():
         assert unwrap(roles) == plain
         join.assert_called_once()
         plans.assert_called_once()
+        accepted = plans.call_args.args[0].topology_snapshot
+        before = _maps(mesh), [e.use_seam for e in mesh.edges]
+        join.reset_mock()
+        with (patch.object(native, "whole_mesh_roles", return_value=roles),
+              patch.object(api, "read", wraps=api.read) as read,
+              patch.object(api, "solve_quilts") as solve, patch.object(api, "stage") as stage,
+              patch.object(overlay, "_geometry", wraps=overlay._geometry) as geometry):
+            *_, warnings = overlay._inspect(bpy.context)
+        assert "BEVEL_JOIN_PARTIAL_SIDE" in warnings
+        join.assert_called_once()
+        read.assert_called_once()
+        plans.assert_called_once()
+        solve.assert_not_called()
+        stage.assert_not_called()
+        _, base, _, retained, labels = geometry.call_args.args
+        assert retained is None and base.topology_snapshot.patches == accepted.patches
+        assert labels == api.chain_labels(accepted)
+        assert before == (_maps(mesh), [e.use_seam for e in mesh.edges])
 
 
 def _undo_overlay():
