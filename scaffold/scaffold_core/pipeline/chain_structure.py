@@ -7,11 +7,14 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
 from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
-from scaffold_core.pipeline.bevel_binding import BevelBinding
+from scaffold_core.pipeline.bevel_binding import (
+    BevelBinding, BevelChainRole, BevelTransition, bevel_chain_roles, bevel_transitions,
+)
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_sides import LoopSides, loop_sides
 from scaffold_core.pipeline.surface_paths import (
@@ -28,6 +31,14 @@ class ChainStructure:
     belts: tuple[BevelBeltPair, ...]
     openings: tuple[BeltOpening, ...]
     spine_sections: tuple[SpineSection, ...]
+    bevel_binding: BevelBinding | None
+    bevel_roles: tuple[BevelChainRole, ...]
+    bevel_transitions: tuple[BevelTransition, ...]
+    topology: SurfaceModel = field(repr=False, compare=False)
+
+    def require_topology(self, context: PipelineContext) -> None:
+        if self.topology is not context.topology_snapshot:
+            raise ValueError("CHAIN_STRUCTURE_TOPOLOGY_MISMATCH")
 
 
 def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | None = None) -> ChainStructure:
@@ -36,8 +47,12 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
         raise ValueError("CHAIN_STRUCTURE_REQUIRES_RELATIONS")
     loops = loop_sides(context)
     links, spines = surface_paths(context, loops)
-    pairs = inspect_bevel_belts(context, binding) if binding is not None else ()
+    roles = transitions = pairs = ()
+    if binding is not None:
+        roles = bevel_chain_roles(context, binding)
+        transitions = bevel_transitions(context, binding, roles=roles)
+        pairs = inspect_bevel_belts(context, binding, transitions=transitions)
     spines = complete_belt_spines(context, loops, links, spines, pairs)
     opposite = opposite_spines(spines, loops)
     return ChainStructure(loops, links, spines, opposite, pairs, belt_openings(context, pairs),
-                          spine_sections(opposite, loops))
+                          spine_sections(opposite, loops), binding, roles, transitions, context.topology_snapshot)

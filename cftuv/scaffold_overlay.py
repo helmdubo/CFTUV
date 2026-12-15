@@ -159,11 +159,11 @@ def _quilt_triangles(mesh, ownership):
 
 def _inspect(context):
     api = bridge._scaffold(inspection=True, graph=True)
-    _, base, _, binding, joined, warnings = uv._prepare(
+    _, prepared, _, _, warnings = uv._prepare(
         context, straighten_strips=False, automatic=True, inspection_api=api)
-    graph = api.inspect(base, joined)
+    base, graph = prepared.context, prepared.structure
     names = api.chain_labels(base.topology_snapshot)
-    traits = api.patch_traits(base, graph, binding)
+    traits = api.patch_traits(base, graph)
     return (*_geometry(context.active_object, base, graph, traits, names, api.patch_chain_roles(graph)), warnings)
 
 

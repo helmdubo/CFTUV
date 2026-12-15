@@ -113,7 +113,7 @@ def _joined_and_rejected():
     settings.uv_join_bevels = True
     api = bridge._scaffold(bevels=True, join_bevels=True)
     with patch.object(bridge, "_scaffold", return_value=api):
-        with (patch.object(api, "join", wraps=api.join) as planner,
+        with (patch.object(api, "prepare_quilts", wraps=api.prepare_quilts) as planner,
               patch.object(api, "measure", wraps=api.measure) as readback):
             joined = _unwrap(obj)
             assert joined != baseline

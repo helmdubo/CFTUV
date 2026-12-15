@@ -177,12 +177,13 @@ def _prepare(context, straighten_strips, *, automatic, trace=None, inspection_ap
         features = api.features(straighten_strips=straighten_strips)
         second = _checked(api.passes.run_pass_2_features(base, features))
         pipeline = _checked(api.passes.run_pass_3_filters(second, api.filters(world_up=tuple(up.normalized()))))
-        joined = binding if join and binding.strips else None
-        if joined:
-            pipeline = review.join(api, pipeline, joined) if review else api.join(pipeline, joined)
-        elif review:
-            review.finish()
-        return api, pipeline, status, binding, joined, warnings
+        if review and binding.strips:
+            prepared = review.prepare_quilts(api, pipeline, binding)
+        else:
+            if review:
+                review.finish()
+            prepared = api.prepare_quilts(pipeline, binding if join else None, automatic=automatic)
+        return api, prepared, status, binding, warnings
 
     return with_bevel_roles(context, automatic, read, trace=trace)
 
@@ -198,15 +199,15 @@ def _unwrap(context, straighten_strips, trace):
         mode = "NEAREST"
     else:
         straighten_strips = context.scene.hotspotuv_settings.straighten_strips
-    api, pipeline, bevel_status, binding, joined, warnings = _prepare(
+    api, prepared, bevel_status, binding, warnings = _prepare(
         context, straighten_strips, automatic=automatic, trace=trace)
-    plan = api.plan_quilts(pipeline, joined, automatic=automatic)
+    plan = api.assemble_quilts(prepared)
     if trace is not None:
         trace.start(plan.route)
     result, rows_info, notes = bridge.solve_rows(api, plan, enabled=automatic or options.uv_structural_rows)
-    if result.patch_by_source_face.keys() != pipeline.source_snapshot.faces.keys():
+    if result.patch_by_source_face.keys() != plan.context.source_snapshot.faces.keys():
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
-    layout = api.layout(pipeline.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
+    layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
                         wall_islands=plan.walls)
     fill_options = {}
@@ -233,7 +234,7 @@ def _unwrap(context, straighten_strips, trace):
             pass
         if maps.active is None or maps.active.name != name:
             raise ValueError("SCAFFOLD_UV_LAYER_CHANGED")
-        if joined:
+        if plan.binding:
             bevel_status += " | Bevels joined"
             if plan.belt_cuts:
                 bevel_status += ", inclined support separated"

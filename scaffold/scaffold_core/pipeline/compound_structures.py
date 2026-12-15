@@ -105,12 +105,20 @@ def compound_structures(context, graph, relations, traits):
     for pair in graph.belts:
         if pair.status not in ("PAIRED", "OPEN_PAIR") or not pair.supports:
             continue
+        steps = tuple(step for belt in pair.belts for step in belt.steps)
+        if any(step.outgoing.rail.id not in relations[step.incoming.rail.id].across_bevel for step in steps):
+            continue
+        if any(relations[p.rail.id].twin is None for step in steps for p in (step.incoming, step.outgoing)):
+            continue
         members = {}
-        for belt in pair.belts:
-            for step in belt.steps:
-                for u in (step.incoming.use, step.profile.end_use, step.outgoing.use):
-                    if u is not None:
-                        members[u.id] = None
+        for step in steps:
+            for port in (step.incoming, step.outgoing):
+                members[port.use.id] = members[port.rail.id] = members[relations[port.rail.id].twin] = None
+            end = step.profile.end_use
+            if end is not None:
+                members[end.id] = None
+                for contact in relations[end.id].bevel_contacts:
+                    members[contact] = None
         if members:
             yield Compound("BEVEL_TRANSITION", tuple(members))
 

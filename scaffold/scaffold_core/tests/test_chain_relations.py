@@ -152,17 +152,17 @@ def test_bevel_only_relates_whole_rails():
     graph = inspect_chain_structure(context, binding)
     strip, = binding.strips
     a, b = strip.rail_a[0].use.id, strip.rail_b[0].use.id
-    rows = chain_relations(context, graph, binding)
+    rows = chain_relations(context, graph)
     assert rows[a].across_bevel == (b,) and rows[b].across_bevel == (a,)
     partial = replace(binding, strips=(replace(strip, rail_a=strip.rail_a[:-1]),))
-    assert not any(r.across_bevel for r in chain_relations(context, graph, partial).values())
+    assert not any(r.across_bevel for r in chain_relations(context, inspect_chain_structure(context, partial)).values())
 
 
 @pytest.mark.parametrize("offset", (0., 9.))
 def test_confirmed_enclosure_links_the_actual_outer_loop_and_opposite_reveal_sides(offset):
     context, binding = test_belt_openings._window(offset=offset, with_binding=True)
     graph = inspect_chain_structure(context, binding)
-    rows = chain_relations(context, graph, binding)
+    rows = chain_relations(context, graph)
     for strip in binding.strips:
         a, b = strip.rail_a[0].opposite, strip.rail_b[0].opposite
         assert rows[a.id].across_bevel == (b.id,) and rows[b.id].across_bevel == (a.id,)

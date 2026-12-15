@@ -16,12 +16,11 @@ import pytest
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_5_runtime.islands import StitchOutcome, build_islands
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.bevel_joins import plan_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_bevel_joins import _curved_belt
+from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind
 
@@ -78,7 +77,6 @@ def _facade(noise, bevel):
         a, end, b, start = source.faces["f4"].edge_ids
         binding = bind_bevels(base, strips=(frozenset(("f4",)),), junctions=(), contacts=(),
                               rails=(("OPEN", (a,), (b,), (start,), (end,)),))
-        context = plan_bevel_joins(context, binding)
     return context, binding
 
 
@@ -202,7 +200,7 @@ def test_removed_and_replaced_directives_keep_their_sources():
         change, = decision.directive_history
         assert change.stage == "slope_bands" and change.before is directive and change.after is None
 
-    plan = plan_quilts(*_curved_belt(inner=True))
+    plan = plan_quilts(*_curved_input(inner=True))
     decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
     for k in plan.belt.outer_cuts | plan.belt.rejoined:
         d = decisions[k]

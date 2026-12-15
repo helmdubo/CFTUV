@@ -13,7 +13,7 @@ from scaffold_core.layer_5_runtime.constraints import ProfileOutcome
 from scaffold_core.layer_5_runtime.islands import QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.bevel_joins import BeltCut, check_bevel_joins, plan_belt_cut, provisional_belt_cuts
+from scaffold_core.pipeline.bevel_joins import BeltCut, check_bevel_joins, plan_belt_cut, plan_bevel_joins, provisional_belt_cuts
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.profile_rails import ProfileRailPlan, apply_profile_rails, plan_profile_rails
@@ -75,15 +75,37 @@ class QuiltPlan:
         return "PASS_3"
 
 
-def plan_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltPlan:
-    """Consume pass 3 with any requested bevel directives, then assemble once."""
-    top = context.topology_snapshot
-    cuts, scopes, notes = [], [], []
-    slopes, belts = (), ()
+@dataclass(frozen=True)
+class QuiltInput:
+    context: PipelineContext
+    binding: BevelBinding | None
+    structure: ChainStructure | None
+    automatic: bool
+    notes: tuple[str, ...]
+
+
+def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltInput:
+    """Resolve inferred roles only here. Never retry an assembly or placement."""
+    notes = ()
+    structure = inspect_chain_structure(context, binding) if automatic or binding else None
     if binding and not binding.strips:
-        notes.append("BEVEL_JOIN_NO_STRIPS")
-        binding = None
-    structure = inspect_chain_structure(context, binding) if automatic else None
+        notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
+    if binding:
+        context = plan_bevel_joins(context, binding, structure=structure)
+    return QuiltInput(context, binding, structure, automatic, notes)
+
+
+def plan_quilts(context: PipelineContext, binding: BevelBinding | None = None, *, automatic=True) -> QuiltPlan:
+    """From classified pass 3 to a single frozen topology."""
+    return assemble_quilts(prepare_quilts(context, binding, automatic=automatic))
+
+
+def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
+    context, binding = prepared.context, prepared.binding
+    structure, automatic = prepared.structure, prepared.automatic
+    top = context.topology_snapshot
+    cuts, scopes, notes = [], [], list(prepared.notes)
+    slopes, belts = (), ()
     if binding and automatic:
         openings = provisional_belt_cuts(context)
         for opening in sorted(openings):

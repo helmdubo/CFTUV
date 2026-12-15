@@ -15,13 +15,12 @@ import pytest
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.bevel_binding import BevelBinding, bind_bevels
-from scaffold_core.pipeline.bevel_joins import plan_bevel_joins
 from scaffold_core.pipeline.height_layout import make_height_layout
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.profile_rails import apply_profile_rails
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_bevel_joins import _corner, _curved_belt
+from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_height_layout import _belt, _matrix, _mesh as _layout_mesh, _result
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
@@ -68,7 +67,7 @@ def _part(pair):
 def test_an_independent_bevel_preserves_all_profile_proposals_pins_and_coordinates():
     context, binding = _combine((_ring(), None), _part(_corner()))
     original = plan_quilts(context)
-    joined = plan_quilts(plan_bevel_joins(context, binding), binding)
+    joined = plan_quilts(context, binding)
     assert joined.profiles == original.profiles and len(joined.profiles.proposals) == 4
     owners = {p.patch_id for p in original.profiles.proposals}
     assert {s.kind for s in joined.scopes} == {"JOIN_BEVELS", "PROFILE_RAIL"}
@@ -111,6 +110,38 @@ def test_a_stale_profile_family_does_not_cancel_another_shell(stale):
     assert len(result.vertices) == 52 and sum(bool(c.profile_rows) for c in result.constraints) == 4
 
 
+def test_standalone_junction_survives_inspection_without_requesting_an_attachment():
+    from scaffold_core.pipeline.uv_graph import build_uv_graph
+
+    context, binding = _corner()
+    observed = replace(binding, strips=(), junctions=(binding.strips[0].patch,), feature_roles=())
+    plan = plan_quilts(context, observed)
+    assert plan.binding is None and not plan.scopes and "BEVEL_JOIN_NO_STRIPS" in plan.notes
+    result, _ = solve_quilts(plan, structural_rows=True)
+    graph = build_uv_graph(plan.context, observed, result, quilt_plan=plan)
+    assert any("BEVEL_JUNCTION" in n["attrs"]["patch_traits"] for n in graph["nodes"] if n["kind"] == "pChain")
+
+
+def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
+    context, binding = _curved_input()
+    from scaffold_core.pipeline import chain_structure
+    from scaffold_core.pipeline.uv_graph import build_uv_graph
+
+    with (patch.object(chain_structure, "bevel_chain_roles", wraps=chain_structure.bevel_chain_roles) as roles,
+          patch.object(quilt_plan, "plan_bevel_joins", wraps=quilt_plan.plan_bevel_joins) as join,
+          patch.object(quilt_plan, "build_islands", wraps=quilt_plan.build_islands) as build):
+        prepared = quilt_plan.prepare_quilts(context, binding)
+        build.assert_not_called()
+        join.assert_called_once_with(context, binding, structure=prepared.structure)
+        plan = quilt_plan.assemble_quilts(prepared)
+        assert plan.structure is prepared.structure and plan.belt
+        result, _ = solve_quilts(plan, structural_rows=True)
+        build_uv_graph(plan.context, binding, result, quilt_plan=plan)
+        assert roles.call_count == join.call_count == build.call_count == 1
+        with pytest.raises(ValueError, match="UV_GRAPH_PLAN_MISMATCH"):
+            build_uv_graph(plan.context, replace(binding), result, quilt_plan=plan)
+
+
 def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
     context, _ = _combine((_walls().source_snapshot, None), (_walls(reverse=True).source_snapshot, None),
                           (_pitch().source_snapshot, None))
@@ -146,7 +177,7 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
     binding = bind_bevels(base, strips=(frozenset(("strip",)),), junctions=(), contacts=(),
                           rails=(("OPEN", (a,), (b,), (start,), (end,)),))
     context = run_pass_3_filters(run_pass_2_features(base), FilterOptions((0., 0., 1.)))
-    plan = plan_quilts(plan_bevel_joins(context, binding), binding)
+    plan = plan_quilts(context, binding)
     assert len(plan.walls) == 1
     bevel, wall = plan.scopes
     assert bevel.shell_id == wall.shell_id and bevel.patch_ids.isdisjoint(wall.patch_ids)
@@ -155,8 +186,8 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
 
 
 def test_independent_inclined_ends_move_only_their_own_provisional_opening():
-    context, binding = _combine(_part(_curved_belt(inner=True)), _part(_curved_belt(inner=False)))
-    plan = plan_quilts(plan_bevel_joins(context, binding), binding)
+    context, binding = _combine(_part(_curved_input(inner=True)), _part(_curved_input(inner=False)))
+    plan = plan_quilts(context, binding)
     assert len(plan.belt_cuts) == 2 and len(plan.belt_anchors) == 8
     assert len(set(plan.belt_islands)) == 4 and plan.route == "BELT_CUT"
     for cut in plan.belt_cuts:

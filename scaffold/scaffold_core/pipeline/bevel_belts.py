@@ -19,7 +19,7 @@ from typing import Iterable
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, polyline_chord_area_vector
 from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile, bevel_profiles
+from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile, bevel_profiles, transition_profiles
 from scaffold_core.pipeline.chain_plane import chain_geometry_problem, start_offset
 from scaffold_core.pipeline.context import PipelineContext
 
@@ -327,7 +327,7 @@ def _rail_index(profiles):
     return across
 
 
-def inspect_bevel_belts(context: PipelineContext, binding: BevelBinding) -> tuple[BevelBeltPair, ...]:
+def inspect_bevel_belts(context: PipelineContext, binding: BevelBinding, *, transitions=None) -> tuple[BevelBeltPair, ...]:
     """Read both paths before quilt planning, retaining every unpaired occurrence."""
     topology = context.topology_snapshot
 
@@ -337,7 +337,7 @@ def inspect_bevel_belts(context: PipelineContext, binding: BevelBinding) -> tupl
 
     candidates = defaultdict(list)
     result = []
-    profiles = bevel_profiles(context, binding)
+    profiles = bevel_profiles(context, binding) if transitions is None else transition_profiles(context, transitions)
     across = _rail_index(profiles)
     for trace in trace_bevel_belts(profiles):
         belt = _center(topology, trace, across, winding)

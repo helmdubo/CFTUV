@@ -24,7 +24,6 @@ from scaffold_core.layer_4_features.build import (
 )
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus
 from scaffold_core.pipeline.bevel_belts import _loop_points
-from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
@@ -302,15 +301,17 @@ def _profile(context, reading):
 
 
 def patch_traits(
-    context: PipelineContext, structure: ChainStructure, binding: BevelBinding | None = None,
+    context: PipelineContext, structure: ChainStructure,
     relations: dict[PatchChainId, ChainRelations] | None = None,
 ) -> dict[PatchId, dict]:
     """Return compatible observations and local uncertainty for every original patch."""
     top, geometry, g3 = context.topology_snapshot, context.geometry_facts, context.relation_snapshot
     if top is None or geometry is None or g3 is None:
         raise ValueError("PATCH_TRAITS_REQUIRES_RELATIONS")
+    structure.require_topology(context)
+    binding = structure.bevel_binding
     if relations is None:
-        relations = chain_relations(context, structure, binding)
+        relations = chain_relations(context, structure)
     loops = {s.loop.id: s for s in structure.loops}
     bridged = _bridged_corners(g3, top, loops)
     readings = {r.patch_id: r.readings for r in g3.patch_quad_ladder_relations}

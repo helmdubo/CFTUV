@@ -39,18 +39,18 @@ InspectionDict = dict[str, object]
 DIRECTION_STABLE_EPSILON = 1.0e-9
 
 
-def inspect_semantics(context, graph, binding=None):
+def inspect_semantics(context, graph):
     """Reuse the pre-cut graph. The runtime only needs its structural sections."""
-    relations = chain_relations(context, graph, binding)
-    traits = patch_traits(context, graph, binding, relations)
+    relations = chain_relations(context, graph)
+    traits = patch_traits(context, graph, relations)
     groups = tuple(compound_structures(context, graph, relations, traits))
     return relations, traits, groups
 
 
-def _structure_report(context, graph, binding=None):
+def _structure_report(context, graph):
     """Cross-reference patch, path and opening membership without duplicating G1."""
     top = context.topology_snapshot
-    relations, traits, groups = inspect_semantics(context, graph, binding)
+    relations, traits, groups = inspect_semantics(context, graph)
     patches = {p.id: dict(faces=p.source_face_ids, loops=p.loop_ids, spines=[], openings=[], reveals=[],
                           traits=traits[p.id])
                for p in top.patches.values()}
@@ -108,7 +108,7 @@ def inspect_pipeline_context(
 
     report: InspectionDict = {}
     if detail == "structure":
-        report["structure"] = _structure_report(context, inspect_chain_structure(context, binding), binding)
+        report["structure"] = _structure_report(context, inspect_chain_structure(context, binding))
     if context.topology_snapshot is not None and detail == "full":
         report.update(topology_tree_to_dict(context.topology_snapshot, context.source_snapshot))
     if context.geometry_facts is not None:

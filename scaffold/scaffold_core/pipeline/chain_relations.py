@@ -20,7 +20,6 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_pa
 from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
 from scaffold_core.pipeline.belt_openings import projection_contains
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
-from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.context import PipelineContext
 
 if TYPE_CHECKING:
@@ -43,6 +42,7 @@ class ChainRelations:
     parallel: tuple[PatchChainId, ...]
     opposite: PatchChainId | None
     across_bevel: tuple[PatchChainId, ...]
+    bevel_contacts: tuple[PatchChainId, ...]
     spine: int | None
     ribs: tuple[PatchChainId, ...]
     rib_of: tuple[int, ...]
@@ -71,29 +71,19 @@ def _parallel(first, second):
     return roundoff_match(min(length(add(a, b)), length(subtract(a, b))), sum(errors))
 
 
-def _across_bevel(top, binding):
-    """A slot that is only part of a use cannot establish a whole-use relation."""
-    def rail(sides):
-        if not sides:
-            return None
-        use = sides[0].use
-        edges = top.chains[use.chain_id].source_edge_ids
-        if (top.patch_chains.get(use.id) is use
-                and all(s.use is use and s.opposite is sides[0].opposite for s in sides)
-                and len(sides) == len(edges) and {s.edge_id for s in sides} == set(edges)):
-            return sides[0]
-        return None
-
-    across = defaultdict(set)
-    for strip in binding.strips:
-        a, b = rail(strip.rail_a), rail(strip.rail_b)
-        if not a or not b or a.use is b.use:
-            continue
-        for x, y in ((a.use, b.use), (a.opposite, b.opposite)):
-            if x is not None and y is not None:
-                across[x.id].add(y.id)
-                across[y.id].add(x.id)
-    return across
+def _bevel_links(transitions):
+    """Each side sees just the occurrences facing it, in strip station order."""
+    across, contacts = defaultdict(dict), defaultdict(dict)
+    for transition in transitions:
+        for a, b in transition.stations:
+            across[a.use.id][b.use.id] = across[b.use.id][a.use.id] = None
+            if transition.supported:
+                across[a.opposite.id][b.opposite.id] = across[b.opposite.id][a.opposite.id] = None
+        for contact in transition.contacts:
+            if transition.whole(contact.slot):
+                a, b = contact.use.id, contact.opposite.id
+                contacts[a][b] = contacts[b][a] = None
+    return across, contacts
 
 
 def _returning_slits(context, patch, edge_counts):
@@ -171,12 +161,13 @@ def _enclosures(context):
 
 
 def chain_relations(
-    context: PipelineContext, structure: ChainStructure, binding: BevelBinding | None = None,
+    context: PipelineContext, structure: ChainStructure,
 ) -> dict[PatchChainId, ChainRelations]:
     """Project every use, retaining the reason when a use belongs to no spine."""
     top = context.topology_snapshot
     if top is None or context.geometry_facts is None or context.relation_snapshot is None:
         raise ValueError("CHAIN_RELATIONS_REQUIRES_RELATIONS")
+    structure.require_topology(context)
     incidence = build_chain_patch_chain_incidence_index(top)
     facts = context.geometry_facts.chain_facts
     previous, following, opposite, parallel, reasons = {}, {}, {}, {}, {}
@@ -214,7 +205,7 @@ def chain_relations(
             members[use.id] = i
         for rib in spine.ribs:
             rib_of[rib.id].append(i)
-    across = _across_bevel(top, binding) if binding else {}
+    across, contacts = _bevel_links(structure.bevel_transitions)
     openings, slits = _enclosures(context)
     outer = {lid: (rim,) for rim, ids in openings.items() for lid in ids}
     through = defaultdict(set)
@@ -242,7 +233,8 @@ def chain_relations(
             previous=previous.get(uid), next=following.get(uid), twin=twin, twin_status=status,
             twin_candidates=peers, continues=tuple(sorted(continues[uid])), ambiguous=tuple(sorted(ambiguous[uid])),
             common_support=tuple(sorted(common[uid])), orthogonal=tuple(sorted(orthogonal[uid])),
-            parallel=parallel.get(uid, ()), opposite=opposite.get(uid), across_bevel=tuple(sorted(across.get(uid, ()))),
+            parallel=parallel.get(uid, ()), opposite=opposite.get(uid), across_bevel=tuple(across.get(uid, ())),
+            bevel_contacts=tuple(contacts.get(uid, ())),
             spine=index, ribs=tuple(sorted(ribs)),
             rib_of=tuple(rib_of[uid]), outer_loops=outer.get(use.loop_id, ()),
             opening_loops=openings.get(use.loop_id, ()), through_opening=tuple(sorted(through[uid])),

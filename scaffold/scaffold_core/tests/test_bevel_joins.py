@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline import bevel_joins
+from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins, plan_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
@@ -246,7 +246,7 @@ def test_free_end_sections_stay_cut_at_neighbouring_t_junctions(cuts):
                              FilterOptions((0., 0., 1.)))
     roles = bevel_chain_roles(ctx, binding)
     assert len(roles) == 4 + len(cuts)
-    plan = plan_quilts(plan_bevel_joins(ctx, binding), binding)
+    plan = plan_quilts(ctx, binding)
     assert {r.use.chain_id for r in roles if r.role is BevelChainKind.FREE_END} <= set(plan.topology.uv_cut_chain_ids)
     assert {r.use.chain_id for r in roles if r.role is BevelChainKind.STRIP_SIDE} <= set(plan.topology.stitched_chain_ids)
 
@@ -283,7 +283,7 @@ def test_an_isolated_junction_is_kept_as_a_role_without_claiming_an_attachment()
     node, = binding.junctions
     assert not binding.joined_junctions
     assert any(b.patch_id == node.id and b.kind.value == "BEVEL_JUNCTION" for b in ctx.feature_snapshot.bevels)
-    plan = plan_quilts(plan_bevel_joins(ctx, binding), binding)
+    plan = plan_quilts(ctx, binding)
     assert plan.topology.stitched_chain_ids == {"chain:e1", "chain:e5"}
     assert all(node.id not in scope.patch_ids for scope in plan.scopes)
     assert len([r for r in bevel_chain_roles(ctx, binding) if r.use.patch_id == node.id]) >= 1
@@ -293,13 +293,32 @@ def test_planner_requires_the_exact_reciprocal_junction_use(monkeypatch):
     ctx, binding = _belt()
     expected = plan_bevel_joins(ctx, binding)
     records = tuple(reversed(bevel_chain_roles(ctx, binding)))
-    monkeypatch.setattr(bevel_joins, "bevel_chain_roles", lambda *_: records)
+    monkeypatch.setattr(bevel_binding, "bevel_chain_roles", lambda *_: records)
     assert plan_bevel_joins(ctx, binding) == expected
     contact = next(r for r in records if r.role is BevelChainKind.JUNCTION_CONTACT)
     # An equal copy cannot stand in for the original occurrence on the junction.
     records = tuple(replace(r, use=replace(r.use)) if r is contact else r for r in records)
     with pytest.raises(ValueError, match="BEVEL_JOIN_CONTACT"):
         plan_bevel_joins(ctx, binding)
+
+
+def test_each_patch_must_keep_its_own_occurrence_when_reversing_an_adjacency():
+    ctx, binding = _corner()
+    relations = ctx.relation_snapshot
+    chain = binding.strips[0].rail_a[0].use.chain_id
+    key, seam = next((k, v) for k, v in relations.patch_adjacencies.items() if v.chain_id == chain)
+
+    def swap(changed):
+        adj = {**relations.patch_adjacencies, key: changed}
+        return plan_bevel_joins(replace(ctx, relation_snapshot=replace(relations, patch_adjacencies=adj)), binding)
+
+    broken = replace(seam, first_patch_chain_id=seam.second_patch_chain_id,
+                     second_patch_chain_id=seam.first_patch_chain_id)
+    with pytest.raises(ValueError, match="BEVEL_JOIN_PARTIAL_SIDE"):
+        swap(broken)
+    valid = replace(broken, first_patch_id=seam.second_patch_id, second_patch_id=seam.first_patch_id)
+    assert {d.seam for d in swap(valid).filter_snapshot.directives} == {
+        d.seam for d in plan_bevel_joins(ctx, binding).filter_snapshot.directives}
 
 
 def test_missing_or_ambiguous_roles_and_user_conflict_refuse_before_solve():
@@ -370,7 +389,7 @@ def test_no_belt_cut_on_a_regular_box():
     assert bevel_joins.plan_belt_cut(plan, binding) is None
 
 
-def _curved_belt(lean=.13, bend=.1, side=1, inner=True, top_bend=None):
+def _curved_input(lean=.13, bend=.1, side=1, inner=True, top_bend=None):
     # Split the four longitudinal bevels and their supports into two facets
     # along X. The far end stays upright. The near end leans toward +X.
     from scaffold_core.tests.test_bevel_belt_loops import _cube
@@ -420,7 +439,12 @@ def _curved_belt(lean=.13, bend=.1, side=1, inner=True, top_bend=None):
         rails=tuple(("OPEN", *(paths[side[0].edge_id] for side in (s.rail_a, s.rail_b, s.start, s.end)))
                     for s in binding.strips),
         contacts=tuple((c.strip_index, c.junction_index, paths[c.sides[0].edge_id]) for c in binding.contacts))
-    return plan_bevel_joins(run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1))), binding), binding
+    return run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1))), binding
+
+
+def _curved_belt(*args, **kwargs):
+    context, binding = _curved_input(*args, **kwargs)
+    return plan_bevel_joins(context, binding), binding
 
 
 @pytest.mark.parametrize("side", [-1, 1])

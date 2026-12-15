@@ -14,9 +14,8 @@ import pytest
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands, pins, skeleton
 from scaffold_core.pipeline import quilt_plan
-from scaffold_core.pipeline.bevel_joins import plan_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.tests.test_bevel_joins import _corner, _curved_belt
+from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.tests.test_wall_belts import _walls
@@ -48,11 +47,6 @@ PLANNED = ["build_islands", "compile_quilt_topology", "uv_cut_chain_ids"]
 SOLVED = PLANNED + ["solve_quilt_topology", "build_island_skeletons"]
 
 
-def _joined_corner():
-    context, binding = _corner()
-    return plan_bevel_joins(context, binding), binding
-
-
 def _profile():
     base = run_pass_1_relations(run_pass_0(_ring()))
     features = run_pass_2_features(base, FeatureOptions(straighten_strips=True))
@@ -60,8 +54,8 @@ def _profile():
 
 
 @pytest.mark.parametrize("source, automatic, route", (
-    (_joined_corner, True, "JOIN_BEVELS"),
-    (_curved_belt, True, "BELT_CUT"),  # fixture already carries the bevel directives
+    (_corner, True, "JOIN_BEVELS"),
+    (_curved_input, True, "BELT_CUT"),
     (_profile, True, "STRUCTURAL_BANDS"),
     (_profile, False, "PASS_3"),
     (lambda: (_walls(), None), True, "STRUCTURAL_BANDS"),
@@ -129,7 +123,7 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
 
 @pytest.mark.parametrize("field", ("assembly", "stitched_chain_ids", "uv_cut_chain_ids", "uv_cut_source_edge_ids"))
 def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, monkeypatch):
-    plan = quilt_plan.plan_quilts(*_joined_corner())
+    plan = quilt_plan.plan_quilts(*_corner())
     assert calls == PLANNED
     original = getattr(plan.topology, field)
     assert original

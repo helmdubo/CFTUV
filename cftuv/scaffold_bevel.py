@@ -198,7 +198,7 @@ class RoleReview:
             try:
                 binding = bind(api, self.base, part, self.index)
                 if pipeline is not None and binding.strips:
-                    api.join(pipeline, binding)
+                    api.check_bevel_scope(pipeline, binding)
             except ValueError as exc:
                 if (not authored.isdisjoint(part.split.strip | part.split.node)
                         or not str(exc).startswith(_LOCAL_FAILURE)):
@@ -230,10 +230,10 @@ class RoleReview:
             self.finish()
         return bind(api, base, self._kept(), self.index)
 
-    def join(self, api, pipeline, binding):
+    def prepare_quilts(self, api, pipeline, binding):
         if not self.failures:
             try:
-                return api.join(pipeline, binding)
+                return api.prepare_quilts(pipeline, binding)
             except ValueError as exc:
                 self._review(api, exc, pipeline)
         else:
@@ -243,7 +243,7 @@ class RoleReview:
                 if not part.strips:
                     continue
                 try:
-                    api.join(pipeline, part)
+                    api.check_bevel_scope(pipeline, part)
                 except ValueError as exc:
                     t = self.roles.split.topology
                     if (not str(exc).startswith(_LOCAL_FAILURE)

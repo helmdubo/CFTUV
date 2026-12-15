@@ -70,9 +70,12 @@ def test_reject_only_the_bad_inferred_network_before_planning(host, confirmed, r
         assert part is not None
         snapshots.append(object())
         review = scaffold_bevel.RoleReview(ctx.active_object.data, part)
-        api = NS(bevel_index=lambda snapshot: snapshot, bind_bevels=bind, join=join)
+        passes = NS(run_pass_0=lambda source: source, prepare_inferred_joins=lambda source, parts: (source, ()))
+        api = NS(passes=passes, bevel_index=lambda snapshot: snapshot, bind_bevels=bind,
+                 prepare_quilts=join, check_bevel_scope=join)
+        assert review.prepare(api, snapshots[-1]) is snapshots[-1]
         bound = review.bind(api, snapshots[-1])
-        review.join(api, snapshots[-1], bound)
+        review.prepare_quilts(api, snapshots[-1], bound)
         return part, inferred, warnings
 
     trace = scaffold_bevel.UVTrace({})

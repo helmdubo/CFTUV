@@ -85,6 +85,27 @@ class BevelChainRole:
     junction_index: int | None
 
 
+@dataclass(frozen=True)
+class BevelTransition:
+    """Bound slots retain partial evidence. Only whole rails have corresponding stations."""
+
+    strip: StripBinding
+    rail_a: tuple[BevelChainRole, ...]
+    rail_b: tuple[BevelChainRole, ...]
+    start: tuple[BevelChainRole, ...]
+    end: tuple[BevelChainRole, ...]
+    contacts: tuple[BevelChainRole, ...]
+    whole_slots: frozenset[str]
+    stations: tuple[tuple[SideBinding, SideBinding], ...]
+    supported: bool
+
+    def whole(self, slot: str) -> bool:
+        return slot in self.whole_slots
+
+
+_SLOTS = ("RAIL_A", "RAIL_B", "START", "END")
+
+
 def _contact_slots(binding):
     slots = {}
     for contact in binding.contacts:
@@ -105,11 +126,15 @@ def _contact_slots(binding):
     return slots
 
 
-def _side_ranges(topology, patch, sides):
+def _use_groups(sides):
     groups = defaultdict(list)
     for side in sides:
         groups[side.use.id].append(side)
-    for group in groups.values():
+    return groups.values()
+
+
+def _side_ranges(topology, patch, sides):
+    for group in _use_groups(sides):
         use, other = group[0].use, group[0].opposite
         chain = topology.chains.get(use.chain_id)
         edges = tuple(s.edge_id for s in group)
@@ -136,7 +161,7 @@ def bevel_chain_roles(context: PipelineContext, binding: BevelBinding) -> tuple[
     junctions = {patch.id: j for j, patch in enumerate(binding.junctions)}
     roles, covered = [], defaultdict(set)
     for i, strip in enumerate(binding.strips):
-        for slot in ("RAIL_A", "RAIL_B", "START", "END"):
+        for slot in _SLOTS:
             j = contacts.get((i, slot))
             for use, other, edges in _side_ranges(topology, strip.patch, getattr(strip, slot.lower())):
                 if (junctions.get(other.patch_id) if other else None) != j:
@@ -191,8 +216,8 @@ def exact_patches(groups, owner):
         yield patch
 
 
-def _match(reading, rails):
-    """Return the four use lists in caller order. Both rails share a single column order."""
+def _ordered_slots(reading, rails):
+    """Orient all four expected slots together, even when a supplied side is incomplete."""
 
     kind, a, b, start, end = rails
     if reading.is_closed != (kind == "RING"):
@@ -201,19 +226,94 @@ def _match(reading, rails):
     p, q = reading.end_a_source_edge_ids, reading.end_b_source_edge_ids
     u, v = reading.rail_a_patch_chain_ids, reading.rail_b_patch_chain_ids
     s, t = reading.end_a_patch_chain_ids, reading.end_b_patch_chain_ids
-    if a[0] in y:
+    if (a and a[0] in y) or (not a and b and b[0] in x):
         x, y, u, v = y, x, v, u
         p, q = p[::-1], q[::-1]
     if reading.is_closed:
-        if start or end or a[0] not in x:
+        if start or end or not a or a[0] not in x:
             return None
         i = x.index(a[0])
         x, y = x[i:] + x[:i], y[i:] + y[:i]
         if (a, b) != (x, y):
             x, y = x[:1] + x[:0:-1], y[:1] + y[:0:-1]
-    elif start == q:
+    elif start == q or end == p:
         x, y, p, q, s, t = x[::-1], y[::-1], q, p, t, s
-    return (u, v, s, t) if (a, b, start, end) == (x, y, p, q) else None
+    return (x, y, p, q), (u, v, s, t)
+
+
+def _match(reading, rails):
+    ordered = _ordered_slots(reading, rails)
+    return ordered[1] if ordered and rails[1:] == ordered[0] else None
+
+
+def _whole_slot(top, incidence, sides, records, mirrors, slot, junction):
+    """All ranges must name whole, unique occurrences and their exact reciprocal sides."""
+    if not records or len(mirrors) != (len(records) if junction is not None else 0):
+        return False
+    expected = (BevelChainKind.STRIP_SIDE if slot in ("RAIL_A", "RAIL_B") else
+                BevelChainKind.FREE_END if junction is None else BevelChainKind.STRIP_END)
+    groups = _use_groups(sides)
+    if len(groups) != len(records):
+        return False
+    for i, (group, role) in enumerate(zip(groups, records)):
+        use, other = role.use, role.opposite
+        chain = top.chains[group[0].use.chain_id]
+        peers = incidence[chain.id]
+        if (role.role is not expected or role.junction_index != junction
+                or any(s.use is not use or s.opposite is not other for s in group)
+                or role.edge_ids != tuple(s.edge_id for s in group)
+                or len(role.edge_ids) != len(chain.source_edge_ids)
+                or set(role.edge_ids) != set(chain.source_edge_ids)
+                or len(peers) != (1 if other is None else 2)
+                or any(p is not use and p is not other for p in peers)):
+            return False
+        if mirrors:
+            mirror = mirrors[i]
+            if (mirror.use is not other or mirror.opposite is not use
+                    or mirror.edge_ids != role.edge_ids or mirror.junction_index != junction):
+                return False
+    return True
+
+
+def bevel_transitions(context: PipelineContext, binding: BevelBinding, *, roles=None) -> tuple[BevelTransition, ...]:
+    """Keep strip order and the caller's station direction, independent of role enumeration."""
+    if not binding.strips:
+        return ()
+    top = context.topology_snapshot
+    if top is None:
+        raise ValueError("BEVEL_BIND_CONTEXT missing topology")
+    incidence = build_chain_patch_chain_incidence_index(top)
+    junctions = _contact_slots(binding)
+    bevels = {s.patch.id for s in binding.strips} | {p.id for p in binding.junctions}
+    by_slot = defaultdict(list)
+    for role in bevel_chain_roles(context, binding) if roles is None else roles:
+        if role.role is not BevelChainKind.JUNCTION_BOUNDARY:
+            by_slot[role.strip_index, role.slot, role.role is BevelChainKind.JUNCTION_CONTACT].append(role)
+
+    result = []
+    for i, strip in enumerate(binding.strips):
+        sides = tuple(getattr(strip, slot.lower()) for slot in _SLOTS)
+        edges = tuple(tuple(s.edge_id for s in side) for side in sides)
+        ordered = _ordered_slots(strip.reading, ("RING" if strip.reading.is_closed else "OPEN", *edges))
+        order = {e: j for row in edges for j, e in enumerate(row)}
+
+        def station(r):
+            return order.get(r.edge_ids[0], -1) if r.edge_ids else -1
+
+        whole, slots, contacts = set(), [], []
+        for k, slot in enumerate(_SLOTS):
+            records = tuple(sorted(by_slot[i, slot, False], key=station))
+            mirrors = sorted(by_slot[i, slot, True], key=station)
+            slots.append(records)
+            contacts.extend(mirrors)
+            if (ordered and edges[k] == ordered[0][k] and {r.use.id for r in records} == set(ordered[1][k])
+                    and _whole_slot(top, incidence, sides[k], records, mirrors, slot, junctions.get((i, slot)))):
+                whole.add(slot)
+        stations = tuple(zip(strip.rail_a, strip.rail_b, strict=True)) if {"RAIL_A", "RAIL_B"} <= whole else ()
+        supported = bool(stations) and all(r.opposite and r.opposite.patch_id not in bevels
+                                           for r in slots[0] + slots[1])
+        result.append(BevelTransition(strip, *slots, tuple(contacts), frozenset(whole), stations, supported))
+    return tuple(result)
 
 
 def _reading(patch, readings, rails):

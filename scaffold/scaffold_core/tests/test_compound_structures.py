@@ -20,7 +20,7 @@ from scaffold_core.user_filters.model import FilterOptions
 
 def _groups(context, binding=None):
     graph = inspect_chain_structure(context, binding)
-    relations, traits, groups = inspect_semantics(context, graph, binding)
+    relations, traits, groups = inspect_semantics(context, graph)
     assert set(relations) == set(context.topology_snapshot.patch_chains)
     assert set(traits) == set(context.topology_snapshot.patches)
     assert all(len(g.members) == len(set(g.members)) > 1 and set(g.members) <= relations.keys() for g in groups)

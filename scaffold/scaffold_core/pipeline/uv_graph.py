@@ -21,7 +21,7 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_pa
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
-from scaffold_core.pipeline.bevel_binding import BevelBinding, bevel_chain_roles
+from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.chain_plane import oriented_segments, start_offset
 from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.context import PipelineContext
@@ -120,7 +120,7 @@ def _lattice(top, ids, incidence, result, relations):
     return dict(vertices=list(vertices.values()), edges=edges), labels
 
 
-def _occurrences(context, binding, structure, semantics, ids, labels, islands, add):
+def _occurrences(context, structure, semantics, ids, labels, islands, add):
     top, geometry = context.topology_snapshot, context.geometry_facts
     relations, traits, groups = semantics
     structure_roles = patch_chain_roles(structure)
@@ -128,10 +128,9 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
     for piece in context.relation_snapshot.patch_chain_shape_relations:
         shapes[piece.patch_chain_id].append(piece.kind.value)
     roles = defaultdict(list)
-    if binding is not None:
-        for r in bevel_chain_roles(context, binding):
-            roles[r.use.id].append(dict(role=r.role.value, slot=r.slot, strip=r.strip_index,
-                                        junction=r.junction_index, edges=r.edge_ids))
+    for r in structure.bevel_roles:
+        roles[r.use.id].append(dict(role=r.role.value, slot=r.slot, strip=r.strip_index,
+                                    junction=r.junction_index, edges=r.edge_ids))
     classes = {c.patch_id: c for c in context.filter_snapshot.patch_classes} if context.filter_snapshot else {}
     for number, loop in enumerate(structure.loops, 1):
         surface_lines = loop.surface_lines
@@ -171,7 +170,7 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                                   (rel.continues, "Continues"), (rel.ambiguous, "Ambiguous"),
                                   (rel.common_support, "Common support"), (rel.orthogonal, "Orthogonal"),
                                   (rel.parallel, "Parallel"), (rel.across_bevel, "Across bevel"),
-                                  (rel.through_opening, "Through opening"), (rel.ribs, "Local rib")):
+                                  (rel.bevel_contacts, "Bevel contact"), (rel.through_opening, "Through opening"), (rel.ribs, "Local rib")):
                 for target in targets:
                     _ref(node, ids[target], role)
         members = [ids[use.id] for use in loop.uses]
@@ -545,6 +544,8 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
     if quilt_plan and (quilt_plan.context is not context or quilt_plan.topology.assembly is not result.assembly):
         raise ValueError("UV_GRAPH_PLAN_MISMATCH")
     structure = (quilt_plan and quilt_plan.structure) or inspect_chain_structure(context, binding)
+    if binding is not None and binding is not structure.bevel_binding:
+        raise ValueError("UV_GRAPH_PLAN_MISMATCH binding")
     islands = result.assembly.island_by_patch_id
     quilts = [dict(id=q.id, label=f"Quilt {i}", patch_ids=list(q.patch_ids),
                    source_face_ids=[f for p in q.patch_ids for f in top.patches[p].source_face_ids])
@@ -567,9 +568,9 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
 
     incidence = {chain: sorted(uses, key=lambda use: use.id)
                  for chain, uses in build_chain_patch_chain_incidence_index(top).items()}
-    semantics = inspect_semantics(context, structure, binding)
+    semantics = inspect_semantics(context, structure)
     lattice, labels = _lattice(top, ids, incidence, result, semantics[0])
-    _occurrences(context, binding, structure, semantics, ids, labels, islands, add)
+    _occurrences(context, structure, semantics, ids, labels, islands, add)
     rail_sections, spines = _structure(structure, ids, labels, incidence, nodes, add)
     belts = quilt_plan.belt_cuts if quilt_plan else (belt,) if belt else ()
     focus = _seams(context, result, ids, incidence, rail_sections, spines, belts, add)

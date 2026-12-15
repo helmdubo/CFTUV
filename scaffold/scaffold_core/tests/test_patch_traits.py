@@ -32,8 +32,8 @@ def _context(source):
 
 def _rows(context, binding=None):
     structure = inspect_chain_structure(context, binding)
-    relations = chain_relations(context, structure, binding)
-    rows = patch_traits(context, structure, binding, relations)
+    relations = chain_relations(context, structure)
+    rows = patch_traits(context, structure, relations)
     assert rows.keys() == context.topology_snapshot.patches.keys()
     assert all(tuple(row["evidence"]) == row["tags"] for row in rows.values())
     json.dumps(rows, allow_nan=False)
@@ -216,7 +216,7 @@ def test_a_twist_or_an_ellipse_does_not_prove_a_cylinder(kwargs):
 def test_bound_bevels_keep_their_own_geometry_and_original_binding_indices():
     context, binding = bevel_window(with_binding=True)
     rows = _rows(context, binding)
-    assert rows == patch_traits(context, inspect_chain_structure(context, binding), binding)
+    assert rows == patch_traits(context, inspect_chain_structure(context, binding))
     assert sum("PLANAR_WITH_OPENINGS" in row["tags"] for row in rows.values()) == 2
     for i, strip in enumerate(binding.strips):
         row = rows[strip.patch.id]

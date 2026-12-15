@@ -93,7 +93,7 @@ def host(monkeypatch):
         axes = (("band", ("e5", "e7")),) if case == "slope" else ()
         route = {"join": "JOIN_BEVELS", "belt": "BELT_CUT", "profile": "STRUCTURAL_BANDS",
                  "slope": "STRUCTURAL_BANDS", "wall": "STRUCTURAL_BANDS"}.get(case, "PASS_3")
-        plan = NS(context=object(), binding=binding, belt=belt, route=route, axes=axes, walls=walls,
+        plan = NS(context=joined if binding else raw, binding=binding, belt=belt, route=route, axes=axes, walls=walls,
                   belt_cuts=(belt,) if belt else (), belt_anchors=belt.anchors if belt else (),
                   belt_islands=("main", "end") if belt else (), checked=frozenset(checked))
         constraints = (NS(island_id="profile", profile_rows=("row",) if case == "profile" else ()),)
@@ -119,9 +119,9 @@ def host(monkeypatch):
             return nullcontext(info)
 
         passes = NS(run_pass_2_features=lambda p, _: p, run_pass_3_filters=lambda p, _: p)
-        api = NS(features=NS, filters=NS, passes=passes, join=Mock(return_value=joined),
+        api = NS(features=NS, filters=NS, passes=passes, prepare_quilts=Mock(return_value=joined),
                  read_self_seams=Mock(return_value=[]),
-                 plan_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
+                 assemble_quilts=Mock(return_value=plan), solve_quilts=Mock(return_value=(result, ("PLAN_NOTE",))),
                  layout=Mock(return_value=layout), stage=Mock(side_effect=stage), measure=Mock(return_value=quality),
                  check_walls=Mock(return_value=(("WALL_VERIFIED",), report(walls), set())), guides=Mock(return_value=({}, ())),
                  refine_joined=Mock(return_value=(("refined",), {"loose": "APPLIED"}, ("STRAIGHTENED",))))
@@ -141,7 +141,8 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     auto = case != "manual"
     h.build(True if auto else None, capture)
     api, plan = h.api, h.plan
-    api.plan_quilts.assert_called_once_with(h.joined if h.binding else h.raw, h.binding, automatic=auto)
+    api.prepare_quilts.assert_called_once_with(h.raw, h.binding, automatic=auto)
+    api.assemble_quilts.assert_called_once_with(h.joined)
     api.solve_quilts.assert_called_once_with(plan, structural_rows=auto)
     api.layout.assert_called_once()
     assert api.layout.call_args.args[1] is h.result
@@ -202,12 +203,13 @@ def test_base_overlap_and_local_source_defect_are_visible(host):
 
 def test_only_inferred_roles_can_retry_before_planning(host):
     h = host("join")
-    h.api.join.side_effect = ValueError("BEVEL_JOIN_INVALID")
+    h.api.prepare_quilts.side_effect = [ValueError("BEVEL_JOIN_INVALID"), h.raw]
     h.plan.route, h.plan.binding, h.plan.checked = "PASS_3", None, frozenset()
     capture = {}
     h.build(False, capture)
     assert h.read.call_count == 2 and h.read.call_args.args[2] is None
-    h.api.plan_quilts.assert_called_once_with(h.raw, None, automatic=True)
+    h.api.prepare_quilts.assert_called_with(h.raw, None, automatic=True)
+    h.api.assemble_quilts.assert_called_once_with(h.raw)
     h.api.solve_quilts.assert_called_once_with(h.plan, structural_rows=True)
     assert h.layers.events == ["new", "write"] and capture["binding"] is None
     rejected, accepted = capture["meta"]["attempts"]
@@ -216,15 +218,15 @@ def test_only_inferred_roles_can_retry_before_planning(host):
 
 
 @pytest.mark.parametrize("case, step, error", [
-    ("join", "join", "BEVEL_JOIN_INVALID"),
-    ("join", "plan_quilts", "BEVEL_JOIN_INVALID"),
-    ("belt", "plan_quilts", "BELT_CUT_CLUSTER_CHANGED"),
+    ("join", "prepare_quilts", "BEVEL_JOIN_INVALID"),
+    ("join", "assemble_quilts", "BEVEL_JOIN_INVALID"),
+    ("belt", "assemble_quilts", "BELT_CUT_CLUSTER_CHANGED"),
     ("slope", "solve_quilts", "SLOPE_BAND_FRAME"),
     ("profile", "solve_quilts", "QUILT_TOPOLOGY_CHANGED"),
     ("belt", "layout", "BELT_HEIGHT_CONFLICT"),
 ])
 def test_failed_planning_or_placement_does_not_allocate_a_map(host, case, step, error):
-    h = host(case, inferred=step != "join")
+    h = host(case, inferred=step != "prepare_quilts")
     getattr(h.api, step).side_effect = ValueError(error)
     capture = {}
     with pytest.raises(ValueError, match=error):
@@ -297,7 +299,7 @@ def test_late_failure_removes_only_the_new_map_without_retry(host, case, failure
             assert data["plain"]["verdict"] == "UNMEASURED"
         else:
             assert data["wall"]["reason"] == error and data["wall"]["verdict"] == "REJECTED"
-    assert h.read.call_count == h.api.plan_quilts.call_count == h.api.solve_quilts.call_count == 1
+    assert h.read.call_count == h.api.assemble_quilts.call_count == h.api.solve_quilts.call_count == 1
     assert h.api.stage.call_count == 1 and h.layers.events == ["new", "write", "remove"]
     assert h.layers.snapshot() == h.before and not capture
     if failure != "seed":
