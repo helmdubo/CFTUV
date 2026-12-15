@@ -108,6 +108,8 @@ class IslandConstraints:
     # rail can still identify the family's height levels after the fill.
     profile_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
     reference_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
+    station_axis: tuple[float, float, float] | None = None
+    station_origin: float = 0.
 
 
 def _matches_offset(start, pin, offset):
@@ -137,7 +139,7 @@ def run_transfer_status(run: RunConstraint, pins, island: IslandConstraints, *, 
     A solved coordinate can still guide a sliding refinement. Its presence
     alone does not establish that this run was transferred as pinned sites.
     """
-    if island.profile_grid_pinned:
+    if island.profile_grid_pinned or island.station_axis:
         return "REPLACED"
     if run.released_kind:
         return "RELEASED"

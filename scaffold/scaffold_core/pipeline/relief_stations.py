@@ -1,0 +1,315 @@
+"""
+Layer: pipeline
+
+Rules:
+- Compile shared longitudinal stations from measured intervals before solving.
+- Transfer only across an established family, keeping each cut bank independent.
+- Preserve the original solve and record conflicting supports and every replacement.
+"""
+
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+from math import copysign, fsum, hypot
+from statistics import median
+
+from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
+from scaffold_core.layer_3_relations.relief import relief_families
+from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
+from scaffold_core.layer_5_runtime.uv_quality import storage_step
+
+
+# Inherited surface steps are bounded on BOTH banks. An entire side gets
+# a much smaller allowance than an individual mitred slope.
+STEP_LIMIT = 4 / 3
+SPAN_DRIFT = .05
+
+
+@dataclass(frozen=True)
+class StationInterval:
+    use: str
+    start: str
+    end: str
+    own: float
+    inherited: float
+    ratio: float
+
+
+@dataclass(frozen=True)
+class StationPlan:
+    axis: tuple
+    datum: float
+    samples: tuple
+    spans: tuple[StationInterval, ...]
+    supports: tuple
+    conflicts: int
+    stations: tuple = ()
+    charts: tuple = ()
+
+    @property
+    def centre(self):
+        # Minimise the largest coordinate rounded by Blender before layout.
+        # Both banks share this origin even when the panels differ in height.
+        return .5 * self.samples[-1][1]
+
+    def height(self, point):
+        d = dot(self.axis, point)
+        i = max(0, bisect_right(self.samples, (d, float("inf"))) - 1)
+        z, h, slope = self.samples[i]
+        return h + (d - z) * slope
+
+
+def _integrate(steps):
+    # Sweep the union of projected breakpoints. Each physical support gets
+    # one vote per interval, regardless of its subdivision on either side.
+    events = defaultdict(list)
+    for i, (a, b, own, clean) in enumerate(steps):
+        lo, hi = sorted((a, b))
+        if hi > lo:
+            events[lo].append((clean, i, own / (hi - lo)))
+            events[hi].append((clean, i, None))
+    active = ({}, {})
+    rows, conflicts = [], 0
+    height = 0.
+    for z in sorted(events):
+        if rows:
+            height += (z - rows[-1][0]) * rows[-1][2]
+        for clean, i, slope in events[z]:
+            if slope is None:
+                del active[clean][i]
+            else:
+                active[clean][i] = slope
+        votes = (active[True] or active[False]).values()
+        if len(active[True]) > 1 and max(votes) - min(votes) > RESIDUAL_TOLERANCE_PER_SPAN:
+            conflicts += 1
+        rows.append((z, height, median(votes) if votes else 1.))
+    return tuple(rows), conflicts
+
+
+def _bounded_stations(reference, lengths):
+    """Reachable intervals with both terminal levels fixed, in either direction."""
+    if reference[-1] < reference[0]:
+        answer = _bounded_stations(reference[::-1], lengths[::-1])
+        return answer[::-1] if answer else None
+    total = reference[-1] - reference[0]
+    for bank in zip(*lengths):
+        if abs(total / fsum(bank) - 1.) > SPAN_DRIFT:
+            return None
+    limits = [(max(pair) / STEP_LIMIT, min(pair) * STEP_LIMIT) for pair in lengths]
+    if any(low > high for low, high in limits):
+        return None
+    reach = [(reference[-1], reference[-1])]
+    for low, high in reversed(limits):
+        reach.append((reach[-1][0] - high, reach[-1][1] - low))
+    if not reach[-1][0] <= reference[0] <= reach[-1][1]:
+        return None
+    levels = [reference[0]]
+    for target, (low, high), (a, b) in zip(reference[1:], limits, reach[-2::-1], strict=True):
+        levels.append(min(max(target, a, levels[-1] + low), b, levels[-1] + high))
+    return levels
+
+
+def _measure(family, geometry):
+    axis = family.direction
+    steps, sides, seen = [], [], set()
+    for support in family.supports:
+        chain = geometry.chain_facts[support.chain_id]
+        for i in support.segment_indices:
+            edge = chain.segments[i]
+            if edge.source_edge_id in seen:
+                continue
+            seen.add(edge.source_edge_id)
+            steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, True))
+    for use in family.sides:
+        # Remove the lateral mitre travel from the measurement of this side.
+        normal = geometry.patch_facts[use.patch_id].normal
+        if not normal or not any(cross(normal, axis)):
+            return None
+        depth = normalize(cross(axis, cross(normal, axis)))
+        for edge in geometry.chain_facts[use.chain_id].segments:
+            a, b = dot(axis, edge.start_position), dot(axis, edge.end_position)
+            own = hypot(b - a, dot(edge.vector, depth))
+            steps.append((a, b, own, False))
+            sides.append((use.id, edge, own))
+    samples, conflicts = _integrate(steps)
+    plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts)
+    # Longitudinal progress on one physical edge is shared by its two
+    # occurrences. The two walls can contribute different local slopes.
+    estimates = defaultdict(list)
+    for key, edge, own in sides:
+        estimates[edge.source_edge_id].append(own)
+    stations = {}
+    for chain_id in {u.chain_id for u in family.sides}:
+        trace = geometry.chain_facts[chain_id]
+        levels = [plan.height(s.start_position) for s in trace.segments]
+        levels.append(plan.height(trace.segments[-1].end_position))
+        if not all((b-a)*(levels[-1]-levels[0]) > 0 for a, b in zip(levels, levels[1:])):
+            return None
+        selected = _bounded_stations(levels, [estimates[s.source_edge_id] for s in trace.segments])
+        if not selected:
+            return None
+        for v, h in zip(trace.source_vertex_run, selected, strict=True):
+            if stations.setdefault(v, h) != h:
+                return None
+    spans = []
+    for key, edge, own in sides:
+        size = abs(stations[edge.end_source_vertex_id] - stations[edge.start_source_vertex_id])
+        spans.append(StationInterval(key, edge.start_source_vertex_id, edge.end_source_vertex_id,
+                                     own, size, size / own))
+    return replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
+
+
+def plan_stations(context, topology, excluded):
+    top, geometry = context.topology_snapshot, context.geometry_facts
+    families = tuple(relief_families(top, geometry, context.relation_snapshot))
+    if not families:
+        return (), ()
+    owners = topology.assembly.island_by_patch_id
+    islands = {q.id: q for q in topology.assembly.islands}
+    extensions = {d.blocked_by[-1] for d in topology.assembly.decisions
+                  if d.outcome == StitchOutcome.PARTIAL_CORNER}
+    cuts = frozenset(topology.uv_cut_chain_ids)
+    claims = [frozenset(owners[u.patch_id] for u in f.sides) for f in families]
+    counts = Counter(k for group in claims for k in group)
+    plans, notes = [], []
+    for family, keys in zip(families, claims):
+        scope = " ".join(sorted(keys))
+        if any(counts[k] > 1 for k in keys):
+            notes.append(f"RELIEF_AMBIGUOUS_FAMILY {scope}")
+            continue
+        charts = tuple(islands[k] for k in sorted(keys))
+        # The only extra contact allowed is the transverse attachment at
+        # a confirmed corner termination. A folded quilt needs its own frame.
+        if (keys & excluded or any(u.chain_id not in cuts for u in family.sides)
+                or any(set(q.stitched_chain_ids) - extensions for q in charts)):
+            notes.append(f"RELIEF_EXISTING_GUIDE {scope}")
+            continue
+        proposal = _measure(family, geometry)
+        if proposal is None:
+            notes.append(f"RELIEF_MEASURE_INCOMPATIBLE {scope}")
+            continue
+        plans.append(replace(proposal, charts=charts))
+    return tuple(plans), tuple(notes)
+
+
+def _bank_pins(context, result, proposal, pins, sewn, slits):
+    # A slit terminal can have two distinct corner fans at the same level.
+    # Open it on its free side by one chart-spacing unit along the transverse
+    # coordinate. The sewn occurrence must remain identical on both patches.
+    source = context.source_snapshot
+    delta = storage_step(max(abs(j.uv[0]) for j in pins.values()))
+    for edge in slits:
+        for v, w in (edge.vertices, edge.vertices[::-1]):
+            banks = [(edge.patch_id, result.vertex_by_face_corner[f, v]) for f in edge.faces]
+            if banks[0] == banks[1] or not any(bank in pins for bank in banks):
+                continue
+            if all(bank in sewn for bank in banks):
+                raise ValueError("SLIT_ALREADY_FIXED")
+            index = 0 if banks[1] in sewn or banks[0] not in pins else 1
+            bank, other = banks[index], pins[banks[1-index]]
+            ring = source.faces[edge.faces[index]].vertex_ids
+            order = 1 if ring[(ring.index(v) + 1) % len(ring)] == w else -1
+            u, h = other.uv
+            step = proposal.height(source.vertices[w].position) - proposal.centre - h
+            if not step:
+                raise ValueError("TRANSVERSE_SLIT")
+            pins[bank] = replace(other, vertex_id=bank[1], uv=(u - order * copysign(delta, step), h))
+
+
+def _pins(context, result, plan, island, uses, stitched, slits, measured):
+    top, geometry = context.topology_snapshot, context.geometry_facts
+    patches = {top.patch_chains[u].patch_id for u in uses}
+    normal = normalize(tuple(map(fsum, zip(*(geometry.patch_facts[p].normal for p in patches)))))
+    tangent = normalize(cross(plan.axis, normal))
+    if not any(tangent):
+        raise ValueError("NO_TRANSVERSE")
+    targets, ends, sewn = {}, set(), set()
+
+    def add(use, indices, shared=False):
+        pc = top.patch_chains[use]
+        side = geometry.patch_chain_facts[use]
+        for i in indices:
+            step = geometry.chain_facts[pc.chain_id].segments[i]
+            face = side.segment_side_face_ids[i]
+            for v in (step.start_source_vertex_id, step.end_source_vertex_id):
+                site = result.vertex_by_face_corner[face, v]
+                pos = context.source_snapshot.vertices[v].position
+                targets[pc.patch_id, site] = (v, dot(tangent, pos), measured.get(v, plan.height(pos)))
+                if shared:
+                    sewn.add((pc.patch_id, site))
+
+    for use in sorted(uses):
+        chain = geometry.chain_facts[top.patch_chains[use].chain_id]
+        ends.update((chain.source_vertex_run[0], chain.source_vertex_run[-1]))
+        add(use, range(len(chain.segments)))
+    for s in plan.supports:
+        if s.patch_id in patches:
+            add(s.patch_chain_id, s.segment_indices)
+    for pc in stitched:
+        add(pc.id, range(len(geometry.chain_facts[pc.chain_id].segments)), True)
+    left = min(u for _, u, _ in targets.values())
+    pins = {}
+    for (patch, site), (v, u, h) in targets.items():
+        source = "RELIEF_END" if v in ends or (patch, site) in sewn else (
+            "RELIEF" if v in measured else "RELIEF_SUPPORT")
+        pins[patch, site] = PinnedVertex(v, island, patch, (u - left, h - plan.centre), True, site, source)
+    _bank_pins(context, result, plan, pins, sewn, slits)
+    return pins
+
+
+def apply_stations(context, result, plans):
+    top = context.topology_snapshot
+    owners = result.assembly.island_by_patch_id
+    original, stitched, slits = defaultdict(dict), defaultdict(list), defaultdict(list)
+    joined = set(result.stitched_chain_ids)
+    for pc in top.patch_chains.values():
+        if pc.chain_id in joined:
+            stitched[owners[pc.patch_id]].append(pc)
+    for edge in result.self_seam_edges:
+        if edge.slit:
+            slits[owners[edge.patch_id]].append(edge)
+    for pin in result.vertices:
+        original[pin.island_id][pin.patch_id, pin.vertex_id] = pin
+    snapshots = {s.island_id: s for s in result.constraints}
+    charts = {q.id: q for q in result.assembly.islands}
+    cuts = frozenset(result.uv_cut_chain_ids)
+    changes, notes, revised = list(result.pin_changes), [], {}
+    for plan in plans:
+        groups = defaultdict(set)
+        pending, measured = {}, dict(plan.stations)
+        try:
+            for span in plan.spans:
+                use = top.patch_chains[span.use]
+                if use.chain_id not in cuts:
+                    raise ValueError("CUT_MISMATCH")
+                groups[owners[use.patch_id]].add(span.use)
+            if groups.keys() != {q.id for q in plan.charts} or groups.keys() & revised.keys():
+                raise ValueError("OWNER_MISMATCH")
+            for chart in plan.charts:
+                key = chart.id
+                if charts[key] != chart or not set(chart.stitched_chain_ids) <= joined:
+                    raise ValueError("CUT_MISMATCH")
+                s = snapshots[key]
+                if (s.frame not in ("FRAME_FREE", "STRIP") or s.rows_a or s.rows_b or s.ladder_ties
+                        or s.ladder_pins or s.profile_rows or s.profile_grid_pinned or s.station_axis
+                        or result.has_invalid_skeleton({key})):
+                    raise ValueError("EXISTING_GUIDE")
+                pending[key] = _pins(context, result, plan, key, groups[key], stitched[key], slits[key], measured)
+        except (KeyError, ValueError) as exc:
+            reason = "OCCURRENCE_MISMATCH" if isinstance(exc, KeyError) else str(exc)
+            notes.append(f"RELIEF_REFUSED {reason}")
+            continue
+        for key, pins in pending.items():
+            previous = original[key]
+            for identity in sorted(pins.keys() | previous.keys()):
+                changes.append(PinChange(previous.get(identity), pins.get(identity), "RELIEF"))
+            revised[key] = tuple(pins.values())
+            snapshots[key] = replace(snapshots[key], station_axis=plan.axis, station_origin=plan.datum + plan.centre)
+        notes.append(f"RELIEF_STATIONS {len(measured)} SCOPE {len(pending)} SUPPORT_SPREAD {plan.conflicts}")
+    if not revised:
+        return result, tuple(notes)
+    return replace(result, vertices=tuple(p for p in result.vertices if p.island_id not in revised)
+                   + tuple(p for key in sorted(revised) for p in revised[key]), pin_changes=tuple(changes),
+                   constraints=tuple(snapshots.values())), tuple(notes)

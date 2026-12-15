@@ -69,7 +69,7 @@ def _variables(n, equal_u, equal_v, anchors):
     return labels, pins
 
 
-def _check_gauge(tri, pinned):
+def edge_components(tri):
     # A similarity is fixed by two distinct points. Propagation across just
     # one shared vertex still leaves the second fan free to rotate and scale.
     neighbors = {}
@@ -81,11 +81,15 @@ def _check_gauge(tri, pinned):
             i = groups[i]
         return i
 
-    for i, (a, b, c) in enumerate(tri.tolist()):
+    for i, (a, b, c) in enumerate(tri):
         for x, y in ((a, b), (b, c), (c, a)):
             j = neighbors.setdefault((min(x, y), max(x, y)), i)
             groups[root(i)] = root(j)
-    if any(root(i) != root(0) for i in range(len(tri))):
+    return tuple(root(i) for i in range(len(tri)))
+
+
+def _check_gauge(tri, pinned):
+    if len(set(edge_components(tri.tolist()))) != 1:
         raise _Reject("DISCONNECTED_CHART")
     complete = pinned[np.isfinite(pinned).all(axis=1)]
     if len(np.unique(complete, axis=0)) < 2:

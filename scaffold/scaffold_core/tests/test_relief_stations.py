@@ -1,0 +1,127 @@
+"""
+Layer: tests
+
+Rules:
+- Compare both orientations of each incidence and actual transferred stations.
+- An unsupported or stale family must never partially replace a quilt.
+"""
+
+from collections import defaultdict
+from dataclasses import replace
+from math import hypot, sqrt
+
+import pytest
+
+from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
+from scaffold_core.layer_5_runtime.quilt_fill import _keeps_station
+from scaffold_core.pipeline.relief_stations import _bounded_stations, _integrate, apply_stations, plan_stations
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
+from scaffold_core.layer_4_features.model import FeatureOptions
+from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+
+
+def wall(straighten=False, amplitude=.32, transform=lambda p: p, reverse=False):
+    points, faces, seams = {}, {}, []
+    for i, s in enumerate((0, 0, 1, 1, 0, 0, 1, 1, 0, 0)):
+        d = amplitude * s
+        for j, (x, y) in enumerate(((-5+d, 0), (-5+d, 6-d), (5-d, 6-d), (5-d, 0))):
+            v = f"r{j}_{i}"
+            points[v] = transform((x, y, float(i)))
+            if i and j in (1, 2):
+                seams.append((v, f"r{j}_{i-1}"))
+            if i and j:
+                faces[f"f{j}_{i}"] = (f"r{j-1}_{i-1}", f"r{j}_{i-1}", v, f"r{j-1}_{i}")
+    if reverse:
+        faces = {k: v[::-1] for k, v in reversed(faces.items())}
+    return run_pass_2_features(run_pass_1_relations(run_pass_0(_mesh("wall", points, faces, seams))),
+                               FeatureOptions(straighten_strips=straighten))
+
+
+@pytest.mark.parametrize("straighten", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("unit", [1., 0.01])
+def test_shared_stations_use_clean_steps_across_cuts(straighten, reverse, unit):
+    def rotate(p):
+        x, y, z = p
+        return tuple(unit*t for t in (x, (y+z)/sqrt(2), (z-y)/sqrt(2)))
+
+    ctx = wall(straighten, transform=rotate, reverse=reverse)
+    plan = plan_quilts(ctx)
+    proposal, = plan.station_plans
+    assert plan.route == "STRUCTURAL_BANDS"
+    result, notes = solve_quilts(plan, structural_rows=True)
+    assert any(note.startswith("RELIEF_STATIONS") for note in notes)
+    assert len(result.assembly.islands) == 3
+    assert result.uv_cut_chain_ids == plan.topology.uv_cut_chain_ids
+    assert len(proposal.spans) == 36
+    assert all(s.ratio == pytest.approx(1.) for s in proposal.spans)
+    pairs = defaultdict(list)
+    for pin in result.vertices:
+        pairs[pin.source_vertex_id].append(pin)
+    for side in (1, 2):
+        last = 0.
+        for i, distance in enumerate((0, 1, hypot(1, .32), 1, hypot(1, .32), 1, hypot(1, .32), 1, hypot(1, .32), 1)):
+            a, b = pairs[f"r{side}_{i}"]
+            assert a.patch_id != b.patch_id and a.island_id != b.island_id
+            assert a.uv[1] == b.uv[1]
+            if i:
+                assert abs(a.uv[1] - last) == pytest.approx(unit * distance)
+            last = a.uv[1]
+    # No evidence or pChain identity is lost to the station transfer.
+    assert plan.context.topology_snapshot == ctx.topology_snapshot
+    assert any(e.shape_kind.value == "SURFACE_CURVE" for e in ctx.relation_snapshot.patch_chain_directional_evidence)
+
+
+def test_interval_support_is_local_and_independent_of_subdivision():
+    a = _integrate([(0, 1, 1, True), (1, 2, 1.1, True), (0, 3, 3.6, False)])
+    b = _integrate([(0, 1, 1, True), (1, 1.5, .55, True), (1.5, 2, .55, True), (0, 3, 3.6, False)])
+    assert a[0][-1][1] == b[0][-1][1] == pytest.approx(3.3)
+    assert a[0][1][1] == 1.
+    assert a[0][2][1] == pytest.approx(2.1)
+    assert _integrate([(0, 1, 1, True), (0, 1, 1.1, True)])[1] == 1
+
+
+def test_conflict_respects_both_banks_and_both_ends():
+    steps = [(1., 1.1), (1., .9)]
+    values = _bounded_stations([0., .4, 2.], steps)
+    assert values[0] == 0 and values[-1] == 2.
+    assert values == _bounded_stations([2., .4, 0.], steps[::-1])[::-1]
+    for a, b, pair in zip(values, values[1:], steps):
+        assert all(.75 <= (b-a)/length <= 4/3 for length in pair)
+    assert _bounded_stations([0., 1., 2.], [(1., 1.9), (1., .1)]) is None
+    assert _bounded_stations([0., 1., 2.4], steps) is None
+
+
+@pytest.mark.parametrize("stale", ["cut", "site", "guide"])
+def test_stale_or_conflicting_support_declines_entire_family(stale):
+    plan = plan_quilts(wall())
+    before = solve_quilt_topology(plan.context, plan.topology)
+    if stale == "cut":
+        before = replace(before, uv_cut_chain_ids=())
+    elif stale == "site":
+        before = replace(before, vertex_by_face_corner={})
+    else:
+        snap = replace(before.constraints[-1], profile_grid_pinned=True)
+        before = replace(before, constraints=(*before.constraints[:-1], snap))
+    unchanged, notes = apply_stations(plan.context, before, plan.station_plans)
+    assert unchanged is before
+    assert notes[0].startswith("RELIEF_REFUSED")
+
+
+def test_no_automatic_claim_over_explicit_guide_or_flat_wall():
+    assert not plan_quilts(wall(amplitude=0.)).station_plans
+    plan = plan_quilts(wall())
+    assert not plan_quilts(wall(), automatic=False).station_plans
+    proposals, diagnostics = plan_stations(plan.context, plan.topology, {plan.topology.assembly.islands[0].id})
+    assert not proposals and diagnostics[0].startswith("RELIEF_EXISTING_GUIDE")
+
+
+def test_stored_tip_cannot_slide_a_shared_station_or_release_the_gauge():
+    step = 2. ** -24
+    base = (.5, .75)
+    assert _keeps_station("RELIEF_SUPPORT", base, (.6, .75 - step))
+    assert not _keeps_station("RELIEF_SUPPORT", base, (.6, .75 - 2 * step))
+    assert not _keeps_station("RELIEF", base, (.6, .75 - step))
+    assert _keeps_station("RELIEF", base, (.6, .75))
+    assert not _keeps_station("RELIEF_END", base, (.6, .75))

@@ -45,10 +45,13 @@ from math import atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, cross, dot, float32_radius, length, normalize, subtract,
+    EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
+from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
@@ -61,6 +64,7 @@ STITCH_JOIN_BY_FILTER_PREFIX = "joined by a user filter: "
 STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
+STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
@@ -74,6 +78,7 @@ class StitchOutcome(str, Enum):
     OVERLAP = "OVERLAP"
     FRAME_BARRIER = "FRAME_BARRIER"
     GATE = "GATE"
+    PARTIAL_CORNER = "PARTIAL_CORNER"
     SELF_SEAM = "SELF_SEAM"
     LADDER = "LADDER"
     LEAVING_STRIP = "LEAVING_STRIP"
@@ -295,6 +300,14 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         for patch_id in (d.first_patch_id, d.second_patch_id)
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
+    partial = _partial_corners(context, adjacencies, candidates, rigidity)
+    if partial:
+        # Only postpone a continuation until its transverse contact has a verdict.
+        order = {a.chain_id: (i, 0) for i, a in enumerate(adjacencies)}
+        for chain, (_, bridge) in partial.items():
+            order[chain] = max(order[chain], (order[bridge][0], 1))
+        adjacencies.sort(key=lambda a: order[a.chain_id])
+    sewn = set()
     for adjacency in adjacencies:
         chain_id = str(adjacency.chain_id)
         first = str(adjacency.first_patch_id)
@@ -305,6 +318,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         a, b = placements[find(first)], placements[find(second)]
         flexible_join = directive is not None and (a is None or b is None)
         roundoff = []
+        blocked_by = ()
         if chain_id in self_seam_chain_ids or first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
         elif directive and directive.kind is SeamDirectiveKind.SPLIT:
@@ -317,6 +331,9 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             outcome, reason = StitchOutcome.GATE, gate_reason
         elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
             outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
+        elif chain_id in partial and partial[chain_id][1] in sewn:
+            blocked_by = partial[chain_id]
+            outcome, reason = StitchOutcome.PARTIAL_CORNER, "continuation of an angle-rejected corner"
         elif find(first) == find(second):
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
@@ -330,6 +347,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
                 root = min(find(first), find(second))
                 parents[max(find(first), find(second))] = root
                 placements[root] = placement
+                sewn.add(chain_id)
                 outcome = StitchOutcome.TREE
                 reason = STITCH_JOIN_BY_FILTER_PREFIX + directive.rule if directive else gate_reason
         decisions.append(StitchDecision(
@@ -342,7 +360,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             gate_accepted=passed, gate_reason=gate_reason, gate_vertex_ids=tested,
             gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
-            contact_roundoff=max(roundoff, default=0.),
+            contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
         ))
 
     members: dict[str, list[str]] = {}
@@ -350,13 +368,11 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         members.setdefault(find(patch_id), []).append(patch_id)
     tree = defaultdict(list)
     banks = {}
-    sewn = set()
     for d in decisions:
         if d.accepted:
             banks[d.chain_id] = (d.first_patch_id, d.second_patch_id)
             tree[d.first_patch_id].append((d.second_patch_id, d.chain_id))
             tree[d.second_patch_id].append((d.first_patch_id, d.chain_id))
-            sewn.add(d.chain_id)
     paths = _tree_parents(members, tree)
     closures = defaultdict(list)
     for i, d in enumerate(decisions):
@@ -392,6 +408,66 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         for index, root in enumerate(sorted(members))
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
+
+
+def _partial_corners(context, adjacencies, candidates, rigidity):
+    """Find A/B cuts that A/C would bypass through B/C at one three-way junction."""
+    facts = context.geometry_facts.chain_facts
+    rejected = {a.chain_id for a in adjacencies if a.id in candidates and candidates[a.id][1] == STITCH_DEFECT_REASON
+                and facts[a.chain_id].shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT}
+    if not rejected:
+        return {}
+    by_use = {u: a for a in adjacencies if a.id in candidates
+              for u in (a.first_patch_chain_id, a.second_patch_chain_id)}
+    corners = defaultdict(list)
+    for corner in context.relation_snapshot.loop_corners:
+        corners[corner.vertex_id].append(corner)
+    uses = context.topology_snapshot.patch_chains
+    matches = defaultdict(list)
+    for fan in corners.values():
+        if len(fan) != 3 or len({c.patch_id for c in fan}) != 3:
+            continue
+        seams = {by_use.get(u) for c in fan for u in (c.previous_patch_chain_id, c.next_patch_chain_id)}
+        if None in seams or len(seams) != 3:
+            continue
+        for corner in fan:
+            left, right = corner.previous_patch_chain_id, corner.next_patch_chain_id
+            if by_use[right].chain_id in rejected:
+                left, right = right, left
+            cut, extension = by_use[left], by_use[right]
+            if cut.chain_id not in rejected or extension.chain_id not in rigidity.straight_chain_ids:
+                continue
+            bridge, = seams - {cut, extension}
+            if not candidates[extension.id][0] or not candidates[bridge.id][0]:
+                continue
+            if _same_corner_support(facts, cut, extension, uses[left].orientation_sign * uses[right].orientation_sign):
+                matches[extension.chain_id].append((cut.chain_id, bridge.chain_id))
+    # Leave ambiguous ends and interdependent contacts to ordinary tree ordering.
+    return {key: pairs[0] for key, pairs in matches.items() if len(pairs) == 1 and pairs[0][1] not in matches}
+
+
+def _same_corner_support(facts, cut, extension, orientation):
+    """Require a measured segment of the rejected seam on the same line with the same fold."""
+    if (cut.dihedral_status != "LOCAL" or extension.dihedral_status != "LOCAL"
+            or cut.dihedral_kind not in (DihedralKind.CONVEX, DihedralKind.CONCAVE)
+            or cut.dihedral_kind is not extension.dihedral_kind):
+        return False
+    a, b = facts[cut.chain_id], facts[extension.chain_id]
+    start, end = a.segments[0].start_position, a.segments[-1].end_position
+    radius = float32_radius(start) + float32_radius(end)
+    error = direction_roundoff(a.chord_length, radius) + straight_chord_error(b)
+    if not roundoff_match(dist(a.chord_direction, scale(b.chord_direction, orientation)), error):
+        return False
+    for segment, fold in zip(a.segments, cut.segment_dihedrals):
+        if not all(roundoff_match(length(cross(subtract(p, start), a.chord_direction)) / a.chord_length,
+                                  (radius + float32_radius(p)) / a.chord_length)
+                   for p in (segment.start_position, segment.end_position)):
+            continue
+        if all(roundoff_match(abs(fold.signed_angle_radians - other.signed_angle_radians),
+                              fold.angle_error_radians + other.angle_error_radians)
+               for other in extension.segment_dihedrals):
+            return True
+    return False
 
 
 def _tree_parents(roots, tree):
@@ -551,7 +627,7 @@ def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vert
         if v not in defects or not isfinite(defects[v]):
             return False, f"missing angle data at {v}", measured, tested
         if abs(defects[v]) > STITCH_DEFECT_TOLERANCE:
-            return False, "angle defect exceeds stitch limit", measured, tested
+            return False, STITCH_DEFECT_REASON, measured, tested
     return True, "all would-be interior vertices have near-zero defect", measured, tested
 
 

@@ -414,6 +414,16 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
     base = min(dot(axis, p) for p in points.values())
     heights = {vid: dot(axis, p) - base for vid, p in points.items()}
     profiles = _profile_levels(result, heights) if not messages else {}
+    station_frames = {}
+    for snapshot in getattr(result, "constraints", ()):
+        direction = getattr(snapshot, "station_axis", None)
+        if direction and not messages:
+            rise = dot(axis, tuple(dot(row[:3], direction) for row in matrix_world[:3]))
+            if abs(rise) >= _PARALLEL * unit:
+                # One datum per family. A fresh fit per quilt would move
+                # the stations to different heights on either bank of a cut.
+                dy = unit if rise > 0 else -unit
+                station_frames[snapshot.island_id] = (0., dy, dy * snapshot.station_origin - base, None)
     frames = {s.island_id: s.frame for s in getattr(result, "constraints", ())}
     charts = defaultdict(dict)
     for fid, patch in result.patch_by_source_face.items():
@@ -451,6 +461,8 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
             )
             if band_axes and cid in band_axes:
                 placement = _band_placement(band_axes[cid], source, chart, uv, points, heights, unit)
+            elif cid in station_frames:
+                placement = station_frames[cid]
             elif cid in profiles and cid not in anchors_by_island:
                 placement = _profile_placement(profiles[cid], chart, uv, unit)
             else:

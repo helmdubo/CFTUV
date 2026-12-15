@@ -15,6 +15,7 @@ from scaffold_core.pipeline.bevel_joins import BeltCut, belt_proposal, bevel_pro
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.profile_rails import ProfileRailPlan, apply_profile_rails, plan_profile_rails
+from scaffold_core.pipeline.relief_stations import StationPlan, apply_stations, plan_stations
 from scaffold_core.pipeline.seam_plan import (
     CycleOpening, ProposalScope, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
 )
@@ -39,6 +40,7 @@ class QuiltPlan:
     scopes: tuple[ProposalScope, ...]
     structure: ChainStructure | None = None
     cycle_openings: tuple[CycleOpening, ...] = ()
+    station_plans: tuple[StationPlan, ...] = ()
 
     @property
     def belt(self):
@@ -54,7 +56,7 @@ class QuiltPlan:
             return "BELT_CUT"
         if self.binding:
             return "JOIN_BEVELS"
-        if self.slopes or self.walls or self.profiles.proposals:
+        if self.slopes or self.walls or self.profiles.proposals or self.station_plans:
             return "STRUCTURAL_BANDS"
         return "PASS_3"
 
@@ -136,9 +138,13 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     # Profile families already require every panel of their shell to be
     # a standalone island. They cannot compete for any attachment.
     scopes.extend(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)) for p in profiles.proposals)
+    stations = ()
+    if automatic:
+        stations, messages = plan_stations(context, topology, checked.union(walls, (p.island_id for p in profiles.proposals)))
+        notes.extend(messages)
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
                      belts, walls, profiles, checked, tuple(notes), tuple(scopes), structure,
-                     tuple(p.evidence for p in cycles))
+                     tuple(p.evidence for p in cycles), stations)
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
@@ -159,6 +165,9 @@ def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):
     notes = plan.notes
     if plan.profiles.proposals or plan.profiles.diagnostics or plan.profiles.refused:
         result, messages = apply_profile_rails(plan.context, result, plan.profiles)
+        notes += messages
+    if plan.station_plans:
+        result, messages = apply_stations(plan.context, result, plan.station_plans)
         notes += messages
     if (result.assembly is not topology.assembly or owners != result.assembly.island_by_patch_id
             or result.stitched_chain_ids != topology.stitched_chain_ids
