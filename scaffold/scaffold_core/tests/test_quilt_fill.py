@@ -254,6 +254,33 @@ def test_unrepresentable_precision_candidate_cannot_poison_the_other_support():
     assert after.valid and after.stretch_max < baseline.stretch_max and out[2] == uv[2]
 
 
+def test_precision_keeps_a_station_touching_a_degenerate_source_triangle():
+    result, faces, points, _, seed = _station_chart()
+    h = 2.**-24
+    xyz = points[:3] + ((2., 1.-2*h, 0.),)
+    uv = {"f0": seed["f0"][:3] + ((2.+2.**-12, 1.-2*h),)}
+    triangles = {"f0": ((0, 1, 2), (1, 0, 3))}
+    out, _, _ = fill.refine_quilts(result, faces, xyz, triangles, uv, None)
+    assert out == uv
+
+
+def test_precision_checks_each_free_site_at_most_once(monkeypatch):
+    n = 16
+    xyz = [(0., 1., 0.)] + [(1., 1.+k*2.**-23, 0.) for k in range(n+1)]
+    uv = [(0., 1.)] + [(1., 1.+3*k*2.**-23) for k in range(n+1)]
+    tris = [(0, k, k+1) for k in range(1, n+1)]
+    visited = []
+    develop = fill._develop_tip
+
+    def counted(*args, **kwargs):
+        visited.append(kwargs["movable"])
+        develop(*args, **kwargs)
+
+    monkeypatch.setattr(fill, "_develop_tip", counted)
+    fill._precision_fans(xyz, tris, uv, {n+1}, fill._score(xyz, tris, uv))
+    assert len(visited) == len(set(visited)) == n+1
+
+
 def _slit(height=.4):
     result, _, _, _, _ = _case()
     result.constraints[0].runs = ()

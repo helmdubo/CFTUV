@@ -270,6 +270,10 @@ def _precision_target(points, tris, quality, snapshot, sites, pins, guides, bank
         return None
     protected = {i for line in (*groups[0], *groups[1], *guides) for i in line}
     protected.update(banks)
+    if quality.source_degenerate:
+        for cell in tris:
+            if not source_area([points[i] for i in cell]):
+                protected.update(cell)
     protected.update(sites.get((end.patch_id, end.vertex_id)) for run in snapshot.runs
                      for end in (run.start, run.end) if end)
     # Tied maxima cannot designate a unique rail by tessellation order.
@@ -307,12 +311,16 @@ def _precision_fans(points, tris, trial, protected, before):
             quality = _score(points, [tri], trial)
             if quality.exceeds_guide_budget:
                 targets.append((quality.stretch_max, tri))
+    # The most distorted incident triangle nominates a site once. Rescoring
+    # an entire fan for every one of its spokes would be cubic in valence.
+    visited = set(protected)
     for _, tri in sorted(targets, key=lambda item: (-item[0], sorted(points[j] for j in item[1]))):
         best = None
         area = source_area([points[i] for i in tri])
         for i in tri:
-            if i in protected:
+            if i in visited:
                 continue
+            visited.add(i)
             local = fans[i]
             old = _score(points, local, trial)
             saved = trial[i]
