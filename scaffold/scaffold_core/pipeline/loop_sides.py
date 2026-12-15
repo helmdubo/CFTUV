@@ -35,6 +35,12 @@ class LoopSides:
     angle_errors: tuple[float, ...]
     length_errors: tuple[float, ...]
 
+    @property
+    def surface_lines(self) -> tuple[bool, ...]:
+        """A whole G3 line on this use can have measurable interior turns."""
+        return tuple(self.status != "UNRESOLVED" and side in ("LINE", "SIDE_TURNS")
+                     for side in self.side_status)
+
 
 def _side_status(chain, facts, use, pieces):
     problem = chain_geometry_problem(chain, facts, use)
@@ -53,12 +59,12 @@ def _side_status(chain, facts, use, pieces):
         return "SHAPE_UNRESOLVED"
     if len(pieces) != 1 or pieces[0].kind is not PatchChainShapeKind.SURFACE_LINE:
         return "NOT_ONE_SURFACE_LINE"
+    piece = pieces[0]
+    if len(piece.measured_turns) != len(facts.segments) - 1:
+        return "SHAPE_UNRESOLVED"
     if (pieces[0].surface_turn_max <= DEFAULT_FLOAT_EPSILON
             and abs(pieces[0].surface_turning_total) <= DEFAULT_FLOAT_EPSILON):
         return "LINE"
-    piece = pieces[0]
-    if len(piece.measured_turns) != len(facts.segments) - 1:
-        return "SIDE_TURNS"
     matches = [roundoff_match(abs(a), e) for a, e in piece.measured_turns]
     matches.append(roundoff_match(abs(piece.surface_turning_total), sum(e for _, e in piece.measured_turns)))
     if False in matches:

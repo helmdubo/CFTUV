@@ -52,6 +52,15 @@ class ChainRelations:
     reason: str | None
 
 
+def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str, ...]]:
+    """Roles in compound paths, by oriented use. A rib can carry another spine."""
+    paths = [path for path in structure.spines if len(path.uses) > 1]
+    roles = {u.id: ("Spine",) for path in paths for u in path.uses}
+    for uid in dict.fromkeys(r.id for path in paths for r in path.ribs):
+        roles[uid] = roles.get(uid, ()) + ("Rib",)
+    return roles
+
+
 def _parallel(first, second):
     """Compare entire G2 unit directions, allowing roundoff and reversed traversal."""
     a, b = first.chord_direction, second.chord_direction
@@ -135,14 +144,15 @@ def chain_relations(
         a, b = link.before.id, link.after.id
         if a == b:
             continue
-        if link.status == "CONTINUES":
+        status = link.semantic_status
+        if status == "CONTINUES":
             continues[a].add(b)
         for x, y in ((a, b), (b, a)):
-            if link.status in ("AMBIGUOUS", "UNCERTAIN"):
+            if status in ("AMBIGUOUS", "UNCERTAIN"):
                 ambiguous[x].add(y)
             if link.plane.status in ("PLANAR", "COLLINEAR"):
                 common[x].add(y)
-            if link.status == "ORTHOGONAL":
+            if status == "ORTHOGONAL":
                 orthogonal[x].add(y)
 
     members, rib_of = {}, defaultdict(list)

@@ -12,7 +12,7 @@ from dataclasses import FrozenInstanceError, asdict, replace
 import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.chain_relations import chain_relations, enclosed_loops
+from scaffold_core.pipeline.chain_relations import chain_relations, enclosed_loops, patch_chain_roles
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
@@ -21,6 +21,42 @@ from scaffold_core.tests.test_bevel_binding import REQUEST, _grid
 from scaffold_core.tests.test_loop_sides import _window
 from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.test_surface_paths import _wall
+from scaffold_core.tests.test_surface_precision import _panels
+from scaffold_core.tests.test_wall_belts import _walls
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(reverse):
+    source = _walls(reverse=reverse, recess=False).source_snapshot
+
+    def rotate(x, y, z):
+        return (2*x - 2*y + z)/3, (x + 2*y + 2*z)/3, (-2*x - y + 2*z)/3
+
+    rotated = {k: replace(v, position=rotate(*v.position)) for k, v in source.vertices.items()}
+    readings = []
+    for mesh in (source, replace(source, vertices=rotated)):
+        context = run_pass_1_relations(run_pass_0(mesh))
+        graph = inspect_chain_structure(context)
+        rows = chain_relations(context, graph)
+        roles = patch_chain_roles(graph)
+        paths = [s for s in graph.spines if len(s.uses) > 1]
+        assert len(paths) == 4 and sum(loop.rectangular for loop in graph.loops) == 4
+        for s in paths:
+            assert s.status == "CLOSED" and len(s.uses) == 4
+            assert len(s.ribs) == 8 and len({r.chain_id for r in s.ribs}) == 4
+            assert {rows[r.id].twin for r in s.ribs} == {r.id for r in s.ribs}
+            for a, b in zip(s.uses, s.uses[1:] + s.uses[:1]):
+                assert rows[a.id].continues == (b.id,) and len(rows[a.id].ribs) == 2
+                assert roles[a.id] == ("Spine",)
+                assert all(roles[r] == ("Rib",) for r in rows[a.id].ribs)
+        readings.append({uid: (role, rows[uid].continues, rows[uid].ribs) for uid, role in roles.items()})
+    assert readings[0] == readings[1]
+
+
+def test_crossing_panel_rows_retain_both_roles_without_promoting_single_paths():
+    roles = patch_chain_roles(inspect_chain_structure(_panels(1.)))
+    assert len(roles) == 24 and set(roles.values()) == {("Spine", "Rib")}
+    assert not patch_chain_roles(inspect_chain_structure(_window()))
 
 
 def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reasons():

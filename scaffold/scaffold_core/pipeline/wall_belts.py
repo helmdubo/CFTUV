@@ -14,7 +14,7 @@ from math import isclose, isfinite
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot
-from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
+from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_TOLERANCE
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
@@ -41,9 +41,7 @@ def _cycles(context, vertical, winding, seams, structure):
             links[link.hinge].append(link)
     # Only a single, complete surface line on *both* occurrences can
     # bridge a local angular defect. Chord straightness alone is insufficient.
-    lines = {s.patch_chain_id for s in context.relation_snapshot.patch_chain_shape_relations
-             if s.kind is PatchChainShapeKind.SURFACE_LINE
-             and len(s.segment_indices) == len(top.chains[s.chain_id].source_edge_ids)}
+    lines = {use.id for loop in structure.loops for use, line in zip(loop.uses, loop.surface_lines) if line}
     edges = defaultdict(dict)
     for k, pair in links.items():
         if len(pair) != 2 or k not in seams:

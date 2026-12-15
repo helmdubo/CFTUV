@@ -2,7 +2,8 @@
 Layer: pipeline
 
 Rules:
-- Read whole oriented uses, G2 corner angles and existing G3 crossings.
+- Read whole oriented uses, G2 corner angles and existing G3 corners and crossings.
+- Keep precision and measured turns separate from the paths supported by G3.
 - A crossing from a family is necessary but cannot overrule an actual bend.
 - A perpendicular side can be a rib of another path and have its own path.
 - Keep cycles and surface lines without a common plane. Choose no cut or UV axis.
@@ -10,13 +11,14 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from math import pi
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.layer_3_relations.model import CrossingRecord
+from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import roundoff_match
-from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
+from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
 from scaffold_core.pipeline.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_sides import LoopSides
@@ -32,6 +34,7 @@ class SurfaceLink:
     plane: ChainPlane
     status: str
     angle_error_radians: float
+    semantic_status: str
 
 
 @dataclass(frozen=True)
@@ -45,15 +48,30 @@ class SurfaceSpine:
     @property
     def straighten_candidate(self) -> bool:
         """An open common-plane path. A cut or a solver constraint is a later decision."""
-        return self.status in ("SINGLE", "OPEN") and self.plane.status in ("PLANAR", "COLLINEAR")
+        return (self.status in ("SINGLE", "OPEN") and self.plane.status in ("PLANAR", "COLLINEAR")
+                and self.uses[0].start_vertex_id != self.uses[-1].end_vertex_id)
 
 
-def _crossings(relations):
+def _corners(relations, runs, junctions):
+    """Match END to START on the same occurrence, even on a two-use loop."""
+    by_key = defaultdict(list)
+    for corner in relations.run_corner_relations:
+        ends = {corner.first_endpoint_role: runs.get(corner.first_directional_evidence_id),
+                corner.second_endpoint_role: runs.get(corner.second_directional_evidence_id)}
+        a, b = ends.get(PatchChainEndpointRole.END), ends.get(PatchChainEndpointRole.START)
+        junction = junctions.get(corner.run_endpoint_junction_id)
+        if (a and b and junction and len(corner.vertex_ids) == 1
+                and a.patch_id == b.patch_id == corner.patch_id and a.loop_id == b.loop_id
+                and a.end_source_vertex_id == b.start_source_vertex_id == junction.source_vertex_id
+                and corner.vertex_ids[0] in junction.topology_vertex_ids):
+            by_key[a.patch_chain_id, b.patch_chain_id, corner.vertex_ids[0]].append(corner)
+    return by_key
+
+
+def _crossings(relations, runs, junctions):
     # Require the endpoints of these runs. The same patches can meet at
     # several nodes, and a shared-chain station is never a successive step.
-    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
     nodes = {n.id: n for n in relations.scaffold_nodes}
-    junctions = {j.id: j for j in relations.run_endpoint_junctions}
     by_key = defaultdict(list)
     for family in relations.connected_direction_families:
         for c in family.crossing_records:
@@ -83,9 +101,34 @@ def _crossings(relations):
     return by_key
 
 
+def _supports_turn(angle, error, kind, turns, before, after, hinge):
+    """The target must lie within the incident directions actually sampled on the surface."""
+    target = pi if kind is RunCornerKind.STRAIGHT else min(RIGHT_CORNER_ANGLES, key=lambda r: abs(angle - r))
+    low, high = angle - error, angle + error
+    # The two sectors through a hinge end at the same vertex. Walk away
+    # from it on each side, respecting each patch's own signed fan turns.
+    for use, incoming in zip((before, after, *hinge), (True, False, False, True)):
+        samples = turns.get(use.id)
+        if samples:
+            if incoming == (use.orientation_sign == 1):
+                samples = reversed(samples)
+            offsets = tuple(accumulate((a for a, _ in samples), initial=0.))
+            low += min(offsets)
+            high += max(offsets)
+    return low <= target <= high
+
+
 def _links(context, loops, linear):
     top = context.topology_snapshot
-    crossings = _crossings(context.relation_snapshot)
+    relations = context.relation_snapshot
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+    junctions = {j.id: j for j in relations.run_endpoint_junctions}
+    crossings = _crossings(relations, runs, junctions)
+    corners = _corners(relations, runs, junctions)
+    noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
+             if status == "SIDE_TURNS" and u.id in linear}
+    turns = {p.patch_chain_id: p.measured_turns for p in relations.patch_chain_shape_relations
+             if p.patch_chain_id in noisy and p.measured_turns}
     following, angles, twins = {}, {}, {}
     for loop in loops:
         if loop.status == "UNRESOLVED":
@@ -98,11 +141,13 @@ def _links(context, loops, linear):
         if a.orientation_sign != b.orientation_sign and a.id in following and b.id in following:
             twins[a.id], twins[b.id] = b, a
 
-    def measure(a, b, angle, error, hinge=None):
+    def measure(a, b, angle, error, hinge_uses=()):
+        hinge = hinge_uses[0].chain_id if hinge_uses else None
         plane = measure_chain_plane(context, (a, b))
         vertex = top.vertices[a.end_vertex_id]
         evidence = [record for v in vertex.source_vertex_ids for record in crossings.get((a.id, b.id, v, hinge), ())]
         crossing = evidence[0] if len(evidence) == 1 else None
+        continuation = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
         if angle is None or plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
         elif a.id not in linear or b.id not in linear:
@@ -110,14 +155,38 @@ def _links(context, loops, linear):
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
         elif (straight := roundoff_match(abs(angle - pi), error)):
-            status = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
+            status = continuation
         elif (right := roundoff_match(min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error)):
             status = "ORTHOGONAL"
         elif straight is None or right is None:
             status = "UNCERTAIN"
         else:
             status = "TURN"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error)
+
+        noisy_side = a.id in noisy or b.id in noisy
+        noise = any(u.id in turns for u in (a, b, *hinge_uses))
+        semantic = status
+        if noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN", "UNCERTAIN"):
+            kind = run_corner_kind(angle)
+            if kind is RunCornerKind.OTHER or (
+                    status == "TURN" and not _supports_turn(angle, error, kind, turns, a, b, hinge_uses)):
+                semantic = "TURN"
+            elif hinge is not None:
+                if any(u.id not in linear for u in hinge_uses):
+                    semantic = "NOT_TWO_LINES" if noisy_side else status
+                elif kind is RunCornerKind.STRAIGHT:
+                    semantic = continuation
+            else:
+                records = corners.get((a.id, b.id, a.end_vertex_id), ())
+                if not records:
+                    semantic = "UNRESOLVED"
+                elif len(records) != 1 or records[0].kind is not kind or records[0].interior_angle_sum != angle:
+                    semantic = "AMBIGUOUS"
+                else:
+                    semantic = "ORTHOGONAL" if kind is RunCornerKind.RIGHT else continuation
+        if noisy_side and status != "UNRESOLVED":
+            status = "NOT_TWO_LINES"
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, semantic)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
@@ -129,28 +198,28 @@ def _links(context, loops, linear):
             leaving = following[twin.id]
             (first, e1), (second, e2) = angles[side.id], angles[leaving.id]
             combined = None if first is None or second is None else first + second
-            yield measure(incoming, leaving, combined, e1 + e2, side.chain_id)
+            yield measure(incoming, leaving, combined, e1 + e2, (side, twin))
 
 
-def _unambiguous(links):
-    candidates = [link for link in links if link.status == "CONTINUES"]
+def _unambiguous(links, field):
+    candidates = [link for link in links if getattr(link, field) == "CONTINUES"]
     outgoing = Counter(link.before.id for link in candidates)
     incoming = Counter(link.after.id for link in candidates)
-    return tuple(replace(link, status="AMBIGUOUS")
-                 if link.status == "CONTINUES" and (outgoing[link.before.id] > 1 or incoming[link.after.id] > 1)
+    return tuple(replace(link, **{field: "AMBIGUOUS"})
+                 if getattr(link, field) == "CONTINUES" and (outgoing[link.before.id] > 1 or incoming[link.after.id] > 1)
                  else link for link in links)
 
 
 def surface_paths(context: PipelineContext, loops: tuple[LoopSides, ...]):
     """Maximal one-to-one walks within the measured directional families."""
-    linear = {u.id: u for loop in loops if loop.status != "UNRESOLVED"
-              for u, status in zip(loop.uses, loop.side_status) if status == "LINE"}
-    links = _unambiguous(tuple(_links(context, loops, linear)))
+    linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
+    links = _unambiguous(tuple(_links(context, loops, linear)), "status")
+    links = _unambiguous(links, "semantic_status")
     following, ribs = {}, defaultdict(list)
     for link in links:
-        if link.status == "CONTINUES":
+        if link.semantic_status == "CONTINUES":
             following[link.before.id] = link.after.id
-        elif link.status == "ORTHOGONAL" and link.hinge is None:
+        elif link.semantic_status == "ORTHOGONAL" and link.hinge is None:
             ribs[link.before.id].append(link.after)
             ribs[link.after.id].append(link.before)
 
@@ -171,7 +240,7 @@ def surface_paths(context: PipelineContext, loops: tuple[LoopSides, ...]):
         path = tuple(linear[uid] for uid in ids)
         members = set(ids)
         sides = {u.id: u for uid in ids for u in ribs[uid] if u.id not in members}
-        closed = cursor == start or path[0].start_vertex_id == path[-1].end_vertex_id
+        closed = cursor == start or (len(path) == 1 and path[0].start_vertex_id == path[0].end_vertex_id)
         status = "CLOSED" if closed else "SINGLE" if len(ids) == 1 else "OPEN"
         spines.append(SurfaceSpine(path, tuple(sides.values()), measure_chain_plane(context, path), status))
     return links, tuple(spines)
@@ -269,12 +338,11 @@ def complete_belt_spines(context, loops, links, spines, pairs):
         return spines
     owners = {u.id: s for s in spines for u in s.uses}
     sides = {loop.loop.id: loop for loop in loops}
-    measured = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
-                if status in ("LINE", "SIDE_TURNS")}
+    measured = {u.id for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     crossings = defaultdict(list)
     for link in links:
         if (link.before.id in measured and link.after.id in measured
-                and link.status in ("CONTINUES", "TURN", "NOT_TWO_LINES")
+                and link.semantic_status in ("CONTINUES", "TURN")
                 and link.crossing and link.crossing.kind == "SCAFFOLD_NODE"):
             crossings[link.before.id, link.hinge].append(link.after.id)
 

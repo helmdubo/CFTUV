@@ -85,11 +85,13 @@ def _structure_report(context, graph, binding=None):
         "loops": {s.loop.id: dict(uses=s.loop.patch_chain_ids, angles_radians=s.angles, lengths=s.lengths,
                                   angle_errors_radians=s.angle_errors, length_errors=s.length_errors,
                                   status=s.status, reason=s.reason, side_status=s.side_status,
+                                  surface_lines=s.surface_lines,
                                   opposites=[(a.id, b.id) for a, b in s.opposites], rectangular=s.rectangular)
                   for s in graph.loops},
         "links": [dict(before=l.before.id, after=l.after.id, hinge=l.hinge, angle_radians=l.angle,
                        angle_error_radians=l.angle_error_radians,
-                       status=l.status, plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
+                       status=l.semantic_status, precision_status=l.status,
+                       plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
                   for l in graph.links],
         "spines": spines,
         "opposite_spines": [(index[a.uses[0].id], index[b.uses[0].id]) for a, b in graph.opposite_spines],
