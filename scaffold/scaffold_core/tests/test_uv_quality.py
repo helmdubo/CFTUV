@@ -5,13 +5,13 @@ Rules:
 - Exercise the loop triangle quality check on plain data, without Blender.
 """
 
-from math import inf, nan, sqrt
+from math import inf, nan, sqrt, ulp
 from types import SimpleNamespace
 
 import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill, uv_quality, uv_transfer
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality
+from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, overlap_area
 from scaffold_core.layer_5_runtime.uv_transfer import check_wall_uvs, measure_quilt_uvs
 
 XYZ = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
@@ -57,6 +57,56 @@ def test_crossing_without_any_contained_vertex_and_coincident_triangles():
     rows = [(0, 1, XYZ, up), (0, 2, XYZ, down), (0, 3, XYZ, up)]
     q = measure_uv_quality(rows)[0]
     assert q.overlaps == 3 and q.invalid_faces == {1, 2, 3}
+
+
+@pytest.mark.parametrize("scale,offset", [(1., 2**40), (1e-12, 0.), (1e12, 0.)])
+def test_overlap_area_of_crossing_triangles_is_independent_of_order_and_winding(scale, offset):
+    up = ((-2., -1.), (2., -1.), (0., 2.))
+    down = ((2., 1.), (-2., 1.), (0., -2.))
+    uv = [(x * scale + offset, y * scale - offset) for x, y in up + down]
+    a, b = (0, 1, 2), (3, 4, 5)
+    # Six-sided intersection, area 4 inside each triangle of area 6.
+    area = overlap_area((a, b), uv, [(0, 1)])
+    expected = 4 * scale**2
+    assert abs(area - expected) <= ulp(expected)
+    assert overlap_area((a[::-1], b), uv, [(1, 0)]) == area
+    assert overlap_area((b[::-1], a), uv, [(0, 1)]) == area
+
+
+@pytest.mark.parametrize("other", [
+    ((1., 0.), (1., 1.), (0., 1.)),  # shared edge
+    ((1., 0.), (2., 0.), (1., 1.)),  # one point
+    ((2., 0.), (3., 0.), (2., 1.)),  # disjoint
+    ((0., .25), (.25, .25), (.5, .25)),  # collinear
+    ((.25, .25),) * 3,
+])
+def test_overlap_area_excludes_contact_and_degeneracy(other):
+    assert overlap_area(((0, 1, 2), (3, 4, 5)), UV + other, [(0, 1)]) == 0.
+
+
+def test_overlap_area_sums_only_the_requested_pairs_including_containment():
+    uv = UV + ((.25, .25), (.5, .25), (.25, .5))
+    tris = ((0, 1, 2), (3, 4, 5), (2, 1, 0))
+    assert overlap_area(tris, uv, ()) == 0.
+    assert overlap_area(tris, uv, [(0, 1)]) == 1 / 32
+    assert overlap_area(tris, uv, [(0, 1), (1, 2), (0, 2)]) == 1 / 16 + .5
+
+
+def test_fewer_scored_overlap_pairs_can_cover_more_area():
+    tris = ((0, 1, 2), (3, 4, 5), (6, 7, 8))
+
+    def score(offsets):
+        uv = [(u + offset, v) for offset in offsets for u, v in UV]
+        quality = quilt_fill._score(XYZ * 3, tris, uv)
+        return uv, quality, overlap_area(tris, uv, quality.overlap_pairs)
+
+    uv, before, small = score((0., .75, -.75))
+    trial, after, large = score((0., 0., -1.))
+    assert after.overlap_pairs < before.overlap_pairs and (small, large) == (1 / 16, .5)
+    assert not quilt_fill._preserves_overlap(tris, uv, trial, before, after)
+    assert not quilt_fill._preserves_overlap(tris, trial, uv, after, before)
+    reduced, fewer, _ = score((0., .75, -1.))
+    assert quilt_fill._preserves_overlap(tris, uv, reduced, before, fewer)
 
 
 def test_thin_neighbours_agree_on_a_long_shared_diagonal():

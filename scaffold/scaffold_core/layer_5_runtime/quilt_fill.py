@@ -22,7 +22,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import solve_conformal
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, source_area, uv_sites
+from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, overlap_area, source_area, uv_sites
 
 _F32 = Struct("ff")
 
@@ -222,6 +222,18 @@ def _step(value):
     return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
 
 
+def _preserves_overlap(tris, uv, trial, before, after):
+    """Removing many small crossings cannot pay for a larger total overlap."""
+    if not after.overlaps:
+        return True
+    if not after.overlap_pairs <= before.overlap_pairs:
+        return False
+    changed = {k for k, tri in enumerate(tris) if any(uv[i] != trial[i] for i in tri)}
+    old, new = (tuple(p for p in q.overlap_pairs if not changed.isdisjoint(p))
+                for q in (before, after))
+    return not new or overlap_area(tris, trial, new) <= overlap_area(tris, uv, old)
+
+
 def _precision_target(points, tris, quality, snapshot, sites, pins, guides):
     """A long diagonal can put a tessellation tip inside source rounding error."""
     if not quality.exceeds_guide_budget or quality.worst_face is None:
@@ -291,8 +303,9 @@ def _restore_precision(points, tris, stored, target, before):
     else:
         _develop_tip(points, tri, area, trial, False)
     after = _score(points, tris, trial)
-    if (not after.flipped and not after.collapsed and after.overlap_pairs <= before.overlap_pairs
-            and after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95):
+    if (not after.flipped and not after.collapsed
+            and after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
+            and _preserves_overlap(tris, stored, trial, before, after)):
         return trial, after
     return None
 
@@ -346,8 +359,9 @@ def _slit_fill(points, tris, uv, paths, locked, base):
                 trial[i], trial[j] = uv[i], uv[j]
     if trial != uv:
         after = _score(points, tris, trial)
-        if (after.overlap_pairs < base.overlap_pairs and not after.flipped and not after.collapsed
-                and after.stretch_p95 <= base.stretch_p95 and after.stretch_max <= base.stretch_max):
+        if (after.overlaps < base.overlaps and not after.flipped and not after.collapsed
+                and after.stretch_p95 <= base.stretch_p95 and after.stretch_max <= base.stretch_max
+                and _preserves_overlap(tris, uv, trial, base, after)):
             return trial
     return None
 

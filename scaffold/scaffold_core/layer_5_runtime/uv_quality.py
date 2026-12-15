@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from math import hypot, isfinite, ulp
+from math import fsum, hypot, isfinite, ulp
 from typing import Iterable
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract
@@ -30,6 +30,46 @@ def source_area(xyz):
     z = subtract(xyz[2], xyz[1])
     area = length(cross(x, y))
     return area if area > _RELATIVE_EPS * max(dot(x, x), dot(y, y), dot(z, z)) else 0.
+
+
+def overlap_area(tris, uv, pairs) -> float:
+    """Sum UV intersection areas over the supplied pairs of triangle indices."""
+    def turn(a, b, p):
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+    def triangle(i):
+        points = sorted(uv[k] for k in tris[i])
+        signed = turn(*points)
+        return abs(signed), points if signed >= 0 else points[::-1]
+
+    def intersection(i, j):
+        # Clip the smaller triangle in local coordinates. Canonical vertex
+        # and triangle order keep roundoff independent of winding and ids.
+        (area, subject), (_, clip) = sorted((triangle(i), triangle(j)))
+        if not area:
+            return 0.
+        x, y = subject[0]
+        poly = [(u - x, v - y) for u, v in subject]
+        clip = [(u - x, v - y) for u, v in clip]
+        for k, b in enumerate(clip):
+            a = clip[k - 1]
+            kept = []
+            p = poly[-1]
+            dp = turn(a, b, p)
+            for q in poly:
+                dq = turn(a, b, q)
+                if dp < 0 < dq or dq < 0 < dp:
+                    t = dp / (dp - dq)
+                    kept.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+                if dq >= 0:
+                    kept.append(q)
+                p, dp = q, dq
+            if len(kept) < 3:
+                return 0.
+            poly = kept
+        return abs(fsum(turn(poly[0], p, q) for p, q in zip(poly[1:], poly[2:]))) / 2
+
+    return fsum(intersection(i, j) for i, j in pairs)
 
 
 def uv_sites(faces, uv):
