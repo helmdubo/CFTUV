@@ -30,7 +30,13 @@ class BeltOpening:
 def _enclosed(context, inner, outer):
     """Two simple, disjoint loops in the same projection used for winding."""
     normal = context.geometry_facts.patch_facts[inner.patch_id].normal
-    rim = _loop_points(context, outer)
+    return projection_contains(normal, _loop_points(context, outer), _loop_points(context, inner))
+
+
+def projection_contains(normal, rim, hole):
+    """Require simple disjoint polygons, including after any contour reduction."""
+    if len(rim) < 3 or len(hole) < 3:
+        return False
     origin = rim[0]
     y = cross(normal, subtract(rim[1], origin))
     x = cross(y, normal)
@@ -42,7 +48,7 @@ def _enclosed(context, inner, outer):
     def turn(a, b, c):
         return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
-    outside, inside = edges(rim), edges(_loop_points(context, inner))
+    outside, inside = edges(rim), edges(hole)
     all_edges = outside + inside
     if len({a for a, b in all_edges}) != len(all_edges):
         return False

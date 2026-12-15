@@ -14,6 +14,7 @@ _PATCH_STYLES = {
     "BEVEL_STRIP": "Bevel strip", "BEVEL_JUNCTION": "Junction",
     "CYLINDRICAL": "Cylinder", "CONICAL": "Cone", "VARIABLE_RADIUS": "Var. radius",
     "BRIDGED_CORNERS": "Bridged corners",
+    "PROJECTED_CONTOURS": "Inner contours",
     "PLANAR_WITH_OPENINGS": "Holed", "TRAPEZOID": "Trapezoid", "RECTANGLE": "Rect",
     "STRIP": "Strip", "BAND": "Band", "PLANAR": "Planar",
 }
@@ -33,6 +34,7 @@ _STYLE = {
     "Cone": ("COLLECTION_COLOR_03", (.99, .84, .2, .56), 0),
     "Var. radius": ("COLLECTION_COLOR_01", (.98, .23, .21, .56), 0),
     "Bridged corners": ("COLLECTION_COLOR_04", (.08, .63, .55, .66), 0),
+    "Inner contours": ("COLLECTION_COLOR_05", (.24, .37, .81, .48), 0),
     "Holed": ("COLLECTION_COLOR_08", (.65, .41, .21, .56), 0),
     "Trapezoid": ("COLLECTION_COLOR_02", (.98, .46, .14, .56), 0),
     "Rect": ("DOT", (.68, .76, .8, .42), 0),

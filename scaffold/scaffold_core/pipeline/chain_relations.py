@@ -9,7 +9,7 @@ Rules:
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -18,8 +18,8 @@ from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
-from scaffold_core.pipeline.belt_openings import _enclosed
-from scaffold_core.pipeline.bevel_belts import _projected_winding
+from scaffold_core.pipeline.belt_openings import projection_contains
+from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.context import PipelineContext
 
@@ -49,6 +49,7 @@ class ChainRelations:
     outer_loops: tuple[BoundaryLoopId, ...]
     opening_loops: tuple[BoundaryLoopId, ...]
     through_opening: tuple[PatchChainId, ...]
+    enclosure_slit: bool
     reason: str | None
 
 
@@ -95,12 +96,60 @@ def _across_bevel(top, binding):
     return across
 
 
+def _returning_slits(context, patch, edge_counts):
+    """An entire use must walk two banks of one unbranched slit, from the same mouth."""
+    top, geometry = context.topology_snapshot, context.geometry_facts
+    visits, candidates = Counter(), {}
+    faces = set(patch.source_face_ids)
+    for lid in patch.loop_ids:
+        for uid in top.loops[lid].patch_chain_ids:
+            use = top.patch_chains[uid]
+            chain = geometry.chain_facts.get(use.chain_id)
+            if not chain or use.orientation_sign not in (-1, 1):
+                return set()
+            vertices = chain.source_vertex_run[::use.orientation_sign]
+            visits.update(vertices[:-1])
+            edges = top.chains[use.chain_id].source_edge_ids
+            mid = len(edges) // 2
+            if (not mid or len(edges) % 2 or edges != edges[::-1] or vertices != vertices[::-1]
+                    or use.start_vertex_id == use.end_vertex_id or len(set(vertices[:mid + 1])) != mid + 1
+                    or any(edge_counts[e] != 2 for e in edges)):
+                continue
+            side = geometry.patch_chain_facts.get(uid)
+            banks = side.segment_side_face_ids if side else ()
+            if (len(banks) == len(edges) and faces.issuperset(banks)
+                    and all(a != b for a, b in zip(banks, reversed(banks)))):
+                candidates[uid] = vertices[:mid + 1]
+    return {uid for uid, path in candidates.items()
+            if visits[path[-1]] == 1 and all(visits[v] == 2 for v in path[:-1])}
+
+
+def contour_points(context, loop, slits):
+    """Keep the complete validated walk for topology. Measure the area boundary only."""
+    points = _loop_points(context, loop)
+    if not slits:
+        return points
+    top = context.topology_snapshot
+    keep, start = [], 0
+    for uid in loop.patch_chain_ids:
+        end = start + len(top.chains[top.patch_chains[uid].chain_id].source_edge_ids)
+        if uid not in slits:
+            keep.extend(points[start:end])
+        start = end
+    return tuple(keep)
+
+
 def enclosed_loops(context: PipelineContext) -> dict[BoundaryLoopId, tuple[BoundaryLoopId, ...]]:
+    return _enclosures(context)[0]
+
+
+def _enclosures(context):
     """Require a unique exterior and a disjoint, enclosed contour in its patch projection."""
     top = context.topology_snapshot
     if top is None or context.geometry_facts is None:
         raise ValueError("ENCLOSED_LOOPS_REQUIRES_TOPOLOGY_AND_GEOMETRY")
-    openings = {}
+    openings, slits = {}, set()
+    edge_counts = Counter(e for use in top.patch_chains.values() for e in top.chains[use.chain_id].source_edge_ids)
     for patch in top.patches.values():
         if len(patch.loop_ids) < 2:
             continue
@@ -110,11 +159,15 @@ def enclosed_loops(context: PipelineContext) -> dict[BoundaryLoopId, tuple[Bound
         if len(positive) != 1:
             continue
         outer, = positive
+        candidates = _returning_slits(context, patch, edge_counts)
+        normal = context.geometry_facts.patch_facts[patch.id].normal
+        rim = _loop_points(context, top.loops[outer])
         inner = tuple(lid for lid, sign in winding.items() if sign == "NEGATIVE"
-                      and _enclosed(context, top.loops[lid], top.loops[outer]))
+                      and projection_contains(normal, rim, contour_points(context, top.loops[lid], candidates)))
         if inner:
             openings[outer] = inner
-    return openings
+            slits.update(uid for lid in inner for uid in top.loops[lid].patch_chain_ids if uid in candidates)
+    return openings, slits
 
 
 def chain_relations(
@@ -162,7 +215,7 @@ def chain_relations(
         for rib in spine.ribs:
             rib_of[rib.id].append(i)
     across = _across_bevel(top, binding) if binding else {}
-    openings = enclosed_loops(context)
+    openings, slits = _enclosures(context)
     outer = {lid: (rim,) for rim, ids in openings.items() for lid in ids}
     through = defaultdict(set)
     for item in structure.openings:
@@ -193,6 +246,7 @@ def chain_relations(
             spine=index, ribs=tuple(sorted(ribs)),
             rib_of=tuple(rib_of[uid]), outer_loops=outer.get(use.loop_id, ()),
             opening_loops=openings.get(use.loop_id, ()), through_opening=tuple(sorted(through[uid])),
+            enclosure_slit=uid in slits,
             reason="NO_SPINE" if reason == "LINE" else reason,
         )
     return result

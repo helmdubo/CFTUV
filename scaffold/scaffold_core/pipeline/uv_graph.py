@@ -153,6 +153,8 @@ def _occurrences(context, binding, structure, semantics, ids, labels, islands, a
                          path_reason=rel.reason, outer_loops=rel.outer_loops, opening_loops=rel.opening_loops)
             if uid in roles:
                 attrs["bevel_roles"] = roles[uid]
+            if rel.enclosure_slit:
+                attrs["enclosure_role"] = "RETURNING_SLIT"
             if patch in classes:
                 c = classes[patch]
                 attrs.update(filter_class=c.patch_class.value, class_rule=c.rule.value, angle_to_up=c.angle_degrees,

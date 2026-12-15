@@ -341,9 +341,6 @@ def patch_traits(
             evidence["PLANAR"] = plane
         outer = _outer(sides, relations)
         if outer:
-            if plane and len(sides) > 1:
-                evidence["PLANAR_WITH_OPENINGS"] = dict(outer=outer.loop.id,
-                                                        openings=relations[outer.uses[0].id].opening_loops)
             _outline(context, outer, relations, evidence, ambiguities)
             if outer.loop.id in bridged:
                 evidence["BRIDGED_CORNERS"] = bridged[outer.loop.id]
@@ -365,7 +362,11 @@ def patch_traits(
                 ambiguities.append("NO_UNIFORM_CONE")
         elif profiles:
             ambiguities.append("MULTIPLE_SECTION_FAMILIES")
-        if len(sides) > 1 and not outer and "BAND" not in evidence:
+        # The two rails of a closed band can nest in projection, e.g. a truncated cone.
+        if len(sides) > 1 and outer and (plane or "BAND" not in evidence):
+            tag = "PLANAR_WITH_OPENINGS" if plane else "PROJECTED_CONTOURS"
+            evidence[tag] = dict(outer=outer.loop.id, openings=relations[outer.uses[0].id].opening_loops)
+        elif len(sides) > 1 and not outer and "BAND" not in evidence:
             ambiguities.append("ENCLOSURE_UNRESOLVED")
         if pid in bound:
             tag, i = bound[pid]

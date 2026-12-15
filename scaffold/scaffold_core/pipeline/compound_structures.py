@@ -14,7 +14,8 @@ from math import ulp
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
-from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
+from scaffold_core.pipeline.bevel_belts import _projected_winding
+from scaffold_core.pipeline.chain_relations import contour_points
 from scaffold_core.pipeline.surface_paths import paired_sections
 from scaffold_core.user_filters.model import PatchClass
 
@@ -42,7 +43,8 @@ def _facade_rows(context, patch, relations, up):
         sign = _projected_winding(context, loop)
         if sign == "UNRESOLVED":
             continue
-        points = _loop_points(context, loop)
+        slits = {uid for uid in loop.patch_chain_ids if relations[uid].enclosure_slit}
+        points = contour_points(context, loop, slits)
         heights = [dot(p, up) for p in points]
         span = [dot(p, across) for p in points]
         if min(heights) < max(heights) and min(span) < max(span):

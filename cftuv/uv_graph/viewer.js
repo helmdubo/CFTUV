@@ -272,6 +272,8 @@
     if (edge && structure_roles) {
       add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
       if (details.patch_traits?.length) add(overview, 'p', '', 'Patch · ' + details.patch_traits.map(readable).join(' · '));
+      if (details.opening_loops?.length) add(overview, 'p', '', 'Enclosed contours · ' + details.opening_loops.length);
+      if (details.enclosure_role === 'RETURNING_SLIT') add(overview, 'p', '', 'Both sides of a slit · excluded from contour measurements');
       if (run_coverage) {
         const {applied, total, spans} = run_coverage;
         add(overview, 'p', '', 'Segments in applied runs · ' + applied + '/' + total);
