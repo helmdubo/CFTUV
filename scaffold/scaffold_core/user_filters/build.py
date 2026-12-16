@@ -18,7 +18,8 @@ Rules:
 - world_up is a direction in the mesh's own space (Layer 0 vertex positions).
 - Output: one SeamDirective per Chain shared by two different patches where
   the filter has something to say: SPLIT when their classes differ, JOIN
-  when they agree and one of them is a bevel patch by mark. Every other seam
+  when they agree and one of them is a bevel patch by mark. A single hinge
+  that would exchange or invert two wall axes stays cut. Every other seam
   is left to the structure.
 - At the binary32 uncertainty interval use face normals and independent
   neighbours. A conflict cannot create a seam directive.
@@ -30,7 +31,7 @@ from __future__ import annotations
 from math import acos, cos, degrees, radians, ulp
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
@@ -41,6 +42,7 @@ from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES,
     RULE_PREFER_HORIZONTAL,
     RULE_VERTICAL_APART_FROM_HORIZONTAL,
+    RULE_WALL_FRAME,
     FilterOptions,
     FilterSnapshot,
     PatchClass,
@@ -49,6 +51,39 @@ from scaffold_core.user_filters.model import (
     SeamDirective,
     SeamDirectiveKind,
 )
+
+
+def _wall_axes_conflict(adjacency, topology, geometry, up, limit):
+    """Compare wall horizontals in the same unfolded hinge coordinates.
+
+    One edge carries no internal station for the angle-defect test. A
+    return across a moulding can therefore rotate an entire wall group.
+    Require a unique better match to a swapped or reversed frame.
+    """
+    hinges = getattr(adjacency, "segment_dihedrals", ())
+    if not hinges:
+        return False
+    # Contacts between perforated shells may be sills. Wall belts own
+    # those bridges, including the decision about where to open the ring.
+    if all(len(topology.patches[p].loop_ids) > 1 for p in (adjacency.first_patch_id, adjacency.second_patch_id)):
+        return False
+    return all(_swaps_wall_axes(adjacency, h, geometry, up, limit) for h in hinges)
+
+
+def _swaps_wall_axes(adjacency, hinge, geometry, up, limit):
+    # A wall with a horizontal return exposes a different local frame
+    # at that lip. Ordinary wall-wall and roof ridges keep their policy.
+    if (hinge.first_normal is None or hinge.second_normal is None or radians(limit) <= hinge.angle_error_radians
+            or max(abs(dot(up, n)) for n in (hinge.first_normal, hinge.second_normal))
+            <= cos(radians(limit) - hinge.angle_error_radians)):
+        return False
+    axes = []
+    for patch, normal in ((adjacency.first_patch_id, hinge.first_normal),
+                          (adjacency.second_patch_id, hinge.second_normal)):
+        level = cross(up, geometry.patch_facts[patch].normal)
+        axes.append((dot(level, hinge.axis), dot(cross(normal, level), hinge.axis)))
+    (x, y), (u, v) = axes
+    return x * u + y * v + EPSILON < abs(x * v - y * u)
 
 
 def _preferred_class(classes):
@@ -238,6 +273,9 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
             kind, rule = SeamDirectiveKind.SPLIT, RULE_VERTICAL_APART_FROM_HORIZONTAL
         elif first in bevel_ids or second in bevel_ids:
             kind, rule = SeamDirectiveKind.JOIN, RULE_BEVEL_WITH_ITS_SURFACES
+        elif (records[first].patch_class is PatchClass.VERTICAL
+              and _wall_axes_conflict(adjacency, topology, geometry, up, limit)):
+            kind, rule = SeamDirectiveKind.SPLIT, RULE_WALL_FRAME
         else:
             continue
         directives.append(SeamDirective(

@@ -177,6 +177,27 @@ def _descending_cut(source, faces, cuts, heights, uv):
     return shared == [[True, True]]
 
 
+def _transverse_rise(faces, points, heights, uv, limits):
+    """Both opposite UV bounds must independently run uphill along U."""
+    if limits[0] == limits[1]:
+        return None
+    sides, signs = set(), set()
+    for fid, vertices in faces.items():
+        row = uv[fid]
+        for i, b in enumerate(vertices):
+            x, y = row[i - 1]
+            u, v = row[i]
+            if y != v or y not in limits or u == x:
+                continue
+            a = vertices[i - 1]
+            dz = heights[b] - heights[a]
+            if not dz or abs(dz) <= _SEARCH_CONE * length(subtract(points[b], points[a])):
+                return None
+            sides.add(y)
+            signs.add(1 if dz * (u - x) > 0 else -1)
+    return signs.pop() if len(sides) == 2 and len(signs) == 1 else None
+
+
 def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_cut=False):
     # True upright segments are anchors. A small skew in one window opening
     # must not tilt a whole facade: use length-weighted medians, not a mean.
@@ -214,6 +235,11 @@ def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_c
         # A tapered strip can prove its up direction without an isometric
         # height fit. Turn both axes together and keep the centred datum.
         return 0., -ratio, datum + (min(values) + max(values)) * ratio / 2, "HEIGHT_STRIP_TURNED"
+    if not anchors and not profile:
+        sign = _transverse_rise(faces, points, heights, uv, (min(values), max(values)))
+        if sign:
+            levels = [sign * ratio * u for fid in faces for u, _ in uv[fid]]
+            return sign * ratio, 0., datum - (min(levels) + max(levels)) / 2, "HEIGHT_SIDES_TURNED"
     reason = "HEIGHT_DIRECTION_AMBIGUOUS" if anchors else "HEIGHT_NO_UPRIGHT_EDGE"
     return 0., ratio, datum - (min(values) + max(values)) * ratio / 2, reason
 

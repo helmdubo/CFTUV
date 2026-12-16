@@ -37,6 +37,7 @@ class FeatureInstanceStatus(str, Enum):
 
 class FeatureSuppressionReason(str, Enum):
     OPTION_OFF = "option off"
+    RAIL_TRIANGLE = "straightening the rail would collapse a source triangle"
     BOUNDARY_RETURN = "internal return on an open boundary adds a side"
     ALREADY_RECTANGLE = "already a rectangle"
     LONG_SIDES_STRAIGHT = "long sides are straight on the surface"
@@ -133,6 +134,7 @@ class StripSide:
     # the loop; None when that area is zero within rounding.
     chord_area_vector: tuple[float, float, float] | None = None
     sections: tuple[StripSection, ...] = ()
+    contains_triangle: bool = False
 
     @property
     def patch_chain_ids(self):

@@ -19,6 +19,7 @@ from enum import Enum
 from scaffold_core.core.diagnostics import Diagnostic
 from scaffold_core.ids import ChainId, PatchId
 
+RULE_WALL_FRAME = "wall axes disagree across the hinge"
 RULE_VERTICAL_APART_FROM_HORIZONTAL = "vertical apart from horizontal"
 RULE_BEVEL_WITH_ITS_SURFACES = "a bevel lies with its surfaces"
 RULE_PREFER_HORIZONTAL = "transition prefers its horizontal support"

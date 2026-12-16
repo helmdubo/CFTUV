@@ -105,7 +105,7 @@ def build_patch_chain_directional_evidence(
     return tuple(directional_evidence_items)
 
 
-def build_patch_chain_spans(topology, evidence, corners):
+def build_patch_chain_spans(topology, evidence, corners, pieces):
     """Read the surface intervals in walk order without losing their local tangents."""
     # The banks of a returning slit can have different Chain IDs. Count
     # physical occurrences, including a second visit in the same walk.
@@ -117,6 +117,7 @@ def build_patch_chain_spans(topology, evidence, corners):
         if pair:
             after[pair[0]] = corner.kind if pair[0] not in after else None
 
+    turns = {piece.id: piece.measured_turns for piece in pieces}
     spans = {}
     for uid, items in groupby(evidence, key=lambda e: e.patch_chain_id):
         use = topology.patch_chains[uid]
@@ -136,7 +137,8 @@ def build_patch_chain_spans(topology, evidence, corners):
                                            runs[0].shape_kind, after.get(runs[-1].id), single,
                                            (runs[0].start_source_vertex_id, runs[-1].end_source_vertex_id),
                                            (runs[0].source_edge_ids[::use.orientation_sign][0],
-                                            runs[-1].source_edge_ids[::use.orientation_sign][-1])))
+                                            runs[-1].source_edge_ids[::use.orientation_sign][-1]),
+                                           turns.get(runs[0].shape_relation_id, ())))
         # Zero-length source edges have no directional evidence. Never
         # join two disjoint intervals over such a gap or drop the edge.
         if sum(len(s.segment_indices) for s in ordered) != len(chain.source_edge_ids):

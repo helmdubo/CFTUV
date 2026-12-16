@@ -38,6 +38,7 @@ from scaffold_core.user_filters.build import build_filter_snapshot
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES,
     RULE_VERTICAL_APART_FROM_HORIZONTAL,
+    RULE_WALL_FRAME,
     FilterOptions,
     FilterSnapshot,
     PatchClass,
@@ -384,3 +385,23 @@ def test_a_half_cylinder_keeps_its_normal_at_any_size() -> None:
         assert record.angle_degrees == pytest.approx(0.0, abs=1e-6)
         assert record.patch_class is PatchClass.HORIZONTAL
         assert not context.filter_snapshot.diagnostics
+
+
+@pytest.mark.parametrize("reverse", (False, True))
+@pytest.mark.parametrize("count", (1, 3))
+def test_only_a_turn_through_a_horizontal_lip_breaks_the_wall_frame(reverse, count):
+    top, geometry, relations, features = _fake({"a": (1., 0., 0.), "b": (0., 1., 0.)}, [("s", "a", "b")])
+    seam = relations.patch_adjacencies["a0"]
+    sign = -1. if reverse else 1.
+    for key in top.patches:
+        top.patches[key] = SimpleNamespace(loop_ids=("outside",))
+    def test(n, m, axis):
+        seam.segment_dihedrals = (SimpleNamespace(first_normal=n, second_normal=m, axis=axis,
+                                                  angle_error_radians=0.),) * count
+        return build_filter_snapshot(top, geometry, relations, features, FilterOptions(UP)).directives
+    # Two horizontal lips meet across the corner, swapping the horizontal axes.
+    cut, = test(UP, UP, (sign, 0., 0.))
+    assert cut.rule == RULE_WALL_FRAME and cut.kind is SeamDirectiveKind.SPLIT
+    assert not test((1., 0., 0.), (0., 1., 0.), (0., 0., sign))
+    assert not test(UP, None, (sign, 0., 0.))
+    assert not build_filter_snapshot(top, geometry, relations, features, FilterOptions()).directives

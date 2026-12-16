@@ -676,3 +676,26 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     assert not conflicts(step("same", "b", "a", -1.))
     sites["p", "c"] = None
     assert not conflicts(second)
+
+
+def test_full_strip_corrects_an_interior_fold_only_with_a_complete_grid():
+    xyz = tuple((float(i % 4), float(i // 4), 0.) for i in range(12))
+    points = [Record(patch_id="p", vertex_id=i) for i in range(12)]
+    sites = {("p", i): i for i in range(12)}
+    faces = [(i, i + 1, i + 5, i + 4) for i in (0, 1, 2, 4, 5, 6)]
+    tris = [tri for a, b, c, d in faces for tri in ((a, b, c), (a, c, d))]
+    def run(kind, *ids):
+        return Record(run_id=ids[0], kind=kind, start=points[ids[0]], end=points[ids[-1]],
+                      stations=tuple(points[i] for i in ids[1:-1]))
+    snap = Record(runs=(run("SHARED_B", 0, 1, 2, 3), run("SHARED_A", 3, 7, 11),
+                        run("SHARED_B", 11, 10, 9, 8), run("SHARED_A", 8, 4, 0)),
+                  rows_a=(), rows_b=())
+    uv = [p[:2] for p in xyz]
+    assert fill._profile(snap, xyz, tris, uv, sites, faces, set()) == (None, "UNCHANGED")
+    uv[5] = (2.2, .8)
+    assert fill._score(xyz, tris, uv).flipped
+    assert fill._profile(snap, xyz, tris, uv, sites, faces[:-1], set())[0] is None
+    after, reason = fill._profile(snap, xyz, tris, uv, sites, faces, set())
+    assert reason == "SLIDING_GRID 3 rows, 4 guides"
+    assert fill._score(xyz, tris, after).valid
+    assert all(after[i][0] == after[i + 4][0] for i in range(8))

@@ -324,7 +324,7 @@ def patch_traits(
         complete = {p.id: p for p in top.patches.values()
                     if all(loops[lid].reason != "LOOP_INCOMPLETE" and "SIDE_INCOMPLETE" not in loops[lid].side_status
                            for lid in p.loop_ids)}
-        candidates = strip_candidates(replace(top, patches=complete), geometry, g3)
+        candidates = strip_candidates(replace(top, patches=complete), geometry, g3, source=context.source_snapshot)
     strips = {c.patch_id: c for c in candidates}
     bevels = {b.patch_id: b for b in features.bevels} if features else {}
     bound = {}

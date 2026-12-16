@@ -70,7 +70,7 @@ def build_feature_snapshot(
     bevels, bevel_diagnostics = bevel_instances(topology, relations, source, bound_bevel_roles)
     junctions = {b.patch_id for b in bevels if b.kind is FeatureKind.BEVEL_JUNCTION
                  and b.status is FeatureInstanceStatus.ACCEPTED}
-    candidates = strip_candidates(topology, geometry, relations, junctions)
+    candidates = strip_candidates(topology, geometry, relations, junctions, source=source)
     straight_sides = {frozenset(side.patch_chain_ids) for c in candidates for side in c.sides
                       if len(side.sections) > 1 and side.is_surface_line}
     ladders, ladder_diagnostics = ladder_constraints(bevels, relations, geometry, options, straight_sides)
@@ -120,6 +120,7 @@ def strip_candidates(
     geometry: GeometryFactSnapshot,
     relations: RelationSnapshot,
     junctions=frozenset(),
+    *, source: SourceMeshSnapshot | None = None,
 ) -> tuple[FeatureCandidate, ...]:
     """Keep four-use matches, including returns. A split side needs a complete ladder and a straight T contact."""
 
@@ -191,6 +192,7 @@ def strip_candidates(
                     is_surface_line=line,
                     chord_area_vector=_use_chord_area_vector(facts, pc) if len(group) == 1 else None,
                     sections=tuple(sections),
+                    contains_triangle=_contains_triangle(group, geometry, source),
                 )
             )
         if len(sides) != STRIP_SIDE_COUNT:
@@ -206,6 +208,18 @@ def strip_candidates(
             )
         )
     return tuple(candidates)
+
+
+def _contains_triangle(group, geometry, source):
+    # Only inspect polygons on this use. The opposite side may stay curved.
+    if source is None:
+        return False
+    vertices = {v for use in group for v in geometry.chain_facts[use.chain_id].source_vertex_run}
+    if len(vertices) < 3:
+        return False
+    faces = {fid for use in group for fid in geometry.patch_chain_facts[use.id].segment_side_face_ids
+             if fid is not None}
+    return any(vertices.issuperset(tri) for fid in faces for tri in source.faces[fid].triangles)
 
 
 def _has_boundary_return(spans, backtracks):
@@ -366,8 +380,10 @@ def resolve_strip(candidate: FeatureCandidate, options: FeatureOptions) -> Featu
         reason = FeatureSuppressionReason.ALREADY_RECTANGLE
     elif not strip_long_sides_curved(candidate):
         reason = FeatureSuppressionReason.LONG_SIDES_STRAIGHT
-    elif strip_rail_pair(candidate) is None:
+    elif (pair := strip_rail_pair(candidate)) is None:
         reason = FeatureSuppressionReason.NO_RAIL_PAIR
+    elif any(candidate.sides[i].contains_triangle for i in STRIP_OPPOSITE_PAIRS[pair]):
+        reason = FeatureSuppressionReason.RAIL_TRIANGLE
     elif not options.straighten_strips:
         reason = FeatureSuppressionReason.OPTION_OFF
     else:

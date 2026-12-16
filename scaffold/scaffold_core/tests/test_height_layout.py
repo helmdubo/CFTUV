@@ -487,3 +487,13 @@ def test_a_reversed_wall_is_visible_even_if_another_wall_dominates_the_height_fi
     anchored = {(p, v) for p in ("A", "B") for v in ("a", "b")}
     scales = _wall_scales(chart, placed, {"a": 0., "b": 2.}, .25, {"fa": "A", "fb": "B"}, anchored)
     assert scales == {"A": 1., "B": -1.}
+
+
+@pytest.mark.parametrize("sign", (1, -1))
+def test_two_skew_sides_can_turn_a_sideways_panel_without_rescaling(sign):
+    source = _mesh([(0, 0, 0), (.1, 0, 0), (.1, .02, 2), (0, .02, 2)], dict(f0=(0, 1, 2, 3)))
+    uv = dict(f0=((0., 0.), (0., -.1 * sign), (1.99 * sign, -.1 * sign), (1.99 * sign, 0.)))
+    out, stats = make_height_layout(source, _result(f0="A"), matrix_world=_matrix(), mode="WORLD")(uv)
+    assert stats["charts"]["A"]["reason"] == "HEIGHT_SIDES_TURNED"
+    assert out["f0"][3][1] - out["f0"][0][1] == pytest.approx(1.99)
+    assert out["f0"][1][0] - out["f0"][0][0] == pytest.approx(.1)

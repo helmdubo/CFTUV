@@ -362,6 +362,10 @@ def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
     """Use the two existing rails as the limits of a regular quad lattice."""
     from scaffold_core.layer_5_runtime.uv_quality import strip_grid
 
+    closed_ends = not any(run.kind == "FREE" for run in snapshot.runs)
+    before = _score(xyz, triangles, uv)
+    if closed_ends and not (before.flipped or before.collapsed):
+        return None, "UNCHANGED"
     groups = _groups(snapshot, sites, triangles)
     if not groups:
         return None, "UNRESOLVED_ROW"
@@ -371,15 +375,17 @@ def _profile(snapshot, xyz, triangles, uv, sites, faces, marks):
         return None, "INCOMPLETE_GRID"
     columns = tuple(zip(*rows))
     # Bias neither side when the middle runs through a face rather than a line.
-    guides = [columns[0], columns[-1]]
-    if len(columns) % 2:
+    # With both ends constrained a folded interior cell needs the full
+    # correspondence of the two rails. A free end can still taper.
+    guides = list(columns) if closed_ends else [columns[0], columns[-1]]
+    if not closed_ends and len(columns) % 2:
         guides.append(columns[len(columns) // 2])
     solved = solve_conformal(xyz, triangles, uv, equal_u=guides, equal_v=rows,
                              ordered=(*rows, *columns), density=1.)
     if solved.reason:
         return None, solved.reason
     stored = tuple(map(_stored, solved.uv))
-    if not _improved(_score(xyz, triangles, uv), _score(xyz, triangles, stored)):
+    if not _improved(before, _score(xyz, triangles, stored)):
         return None, "QUALITY"
     for line in (*rows, *guides):
         marks.update(tuple(sorted(pair)) for pair in zip(line, line[1:]))
@@ -618,7 +624,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if snapshot.frame == "LADDER" or snapshot.ladder_ties or getattr(snapshot, "profile_grid_pinned", False):
             continue
         profile = snapshot.frame == "STRIP" and not getattr(snapshot, "station_axis", None)
-        if profile and (not strip_rows or not any(run.kind == "FREE" for run in snapshot.runs)):
+        if profile and not strip_rows:
             continue
         fs = charts[island]
         corners = [(f, i) for f in fs for i in range(len(faces[f]))]

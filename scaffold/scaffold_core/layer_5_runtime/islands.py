@@ -50,7 +50,7 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
-from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
@@ -65,6 +65,7 @@ STITCH_NON_TREE_REASON = "non-tree seam stays cut"
 STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
+STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
 STITCH_DEFECT_TOLERANCE = 1e-3
 PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
@@ -288,6 +289,15 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         str(a.id): _gate(source, topology, str(a.chain_id), angle_by_source_vertex, cut_chains_by_vertex, border_vertices)
         for a in adjacencies
     }
+    lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
+             if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
+             and not spans[0].one_sided}
+    for adjacency in adjacencies:
+        key = str(adjacency.id)
+        _, reason, defects, tested = gate_by_adjacency[key]
+        if (reason == STITCH_DEFECT_REASON and key not in directive_by_adjacency
+                and _paired_line_gate(context, adjacency, lines, dict(defects), tested)):
+            gate_by_adjacency[key] = True, STITCH_PAIRED_LINE_REASON, defects, tested
     candidates = {
         str(a.id): gate_by_adjacency[str(a.id)] for a in adjacencies
         if str(a.chain_id) not in self_seam_chain_ids and a.first_patch_id != a.second_patch_id
@@ -608,6 +618,50 @@ def compile_quilt_topology(topology, assembly: IslandAssembly) -> QuiltTopology:
             str(edge_id) for chain_id in cuts for edge_id in topology.chains[chain_id].source_edge_ids
         ),
     )
+
+
+def _line_residual(segments, turns):
+    """Worst station drift from a straight path of the same length."""
+    stations = []
+    x = y = heading = station = 0.
+    for i, segment in enumerate(segments):
+        if i:
+            heading += turns[i - 1][0]
+        x += segment.length * cos(heading)
+        y += segment.length * sin(heading)
+        station += segment.length
+        stations.append((x, y, station))
+    span = dist((x, y), (0., 0.))
+    if span <= EPSILON:
+        return float("inf")
+    return max(dist((a, b), (s * x / span, s * y / span)) for a, b, s in stations)
+
+
+def _paired_line_gate(context, adjacency, lines, defects, tested):
+    """Only resolve borderline angle tests on a complete open two-sided line.
+    Interior stations are in physical Chain order on both uses. Junctions
+    and any subsequent cycle closure still require their own angle proof.
+    """
+    ids = adjacency.first_patch_chain_id, adjacency.second_patch_chain_id
+    uses = context.topology_snapshot.patch_chains
+    if (not all(k in lines for k in ids) or adjacency.first_patch_id == adjacency.second_patch_id
+            or uses[ids[0]].orientation_sign == uses[ids[1]].orientation_sign):
+        return False
+    chain = context.geometry_facts.chain_facts[adjacency.chain_id]
+    vertices = chain.source_vertex_run
+    segments = chain.segments
+    if (len(segments) < 2 or len(set(vertices)) != len(segments) + 1
+            or set(tested) != set(vertices[1:-1])):
+        return False
+    sides = [lines[k].measured_turns for k in ids]
+    if not all(len(side) == len(segments) - 1 for side in sides):
+        return False
+    for vertex, (_, a), (_, b) in zip(vertices[1:-1], *sides):
+        defect = defects.get(vertex)
+        if (defect is None or not isfinite(defect) or not isfinite(a + b)
+                or abs(defect) > STITCH_DEFECT_TOLERANCE + a + b):
+            return False
+    return sum(_line_residual(segments, side) for side in sides) <= RESIDUAL_TOLERANCE_PER_SPAN * chain.length
 
 
 def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices, sewn=frozenset()):

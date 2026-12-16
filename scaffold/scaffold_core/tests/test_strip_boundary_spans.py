@@ -113,3 +113,19 @@ def test_a_returning_end_does_not_erase_a_straight_split_bevel_rail():
     candidate, = features.candidates
     rail, = [s for s in candidate.sides if len(s.sections) == 2]
     assert rail.is_surface_line
+
+
+@pytest.mark.parametrize("reverse", (False, True))
+@pytest.mark.parametrize("face,triangle,blocked", [
+    ("face", "abc", True), ("face", "fed", True),
+    ("face", "cgd", False), ("lower", "cba", False), ("face", "abf", False),
+])
+def test_only_a_host_triangle_wholly_on_this_rail_blocks_straightening(reverse, face, triangle, blocked):
+    source = _strip(.5, reverse, True)
+    faces = dict(source.faces)
+    faces[face] = replace(faces[face], triangles=(tuple(triangle),))
+    base = run_pass_1_relations(run_pass_0(replace(source, faces=faces)))
+    result = run_pass_2_features(base, FeatureOptions(straighten_strips=True))
+    instance, = result.feature_snapshot.instances
+    assert instance.suppression_reason is (FeatureSuppressionReason.RAIL_TRIANGLE if blocked else None)
+    assert bool(result.feature_snapshot.constraints) != blocked

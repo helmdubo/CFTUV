@@ -125,7 +125,7 @@ def build_relation_snapshot(
     )
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations)
     patch_chain_spans = build_patch_chain_spans(
-        topology, patch_chain_directional_evidence, run_corner_relations,
+        topology, patch_chain_directional_evidence, run_corner_relations, patch_chain_shape_relations,
     )
     alignment_classes = build_alignment_classes(patch_chain_directional_evidence)
     patch_axes = build_patch_axes(

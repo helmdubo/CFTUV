@@ -658,6 +658,8 @@ class PatchChainSpan:
     # disambiguate two visits to the same vertex on a returning contour.
     endpoints: tuple[SourceVertexId, SourceVertexId] | None = None
     terminal_edges: tuple[SourceEdgeId, SourceEdgeId] | None = None
+    # (surface turn, angular uncertainty) in physical Chain order on this interval.
+    measured_turns: tuple[tuple[float, float], ...] = ()
 
     @property
     def key(self):

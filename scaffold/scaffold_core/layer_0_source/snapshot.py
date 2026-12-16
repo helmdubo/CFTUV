@@ -45,6 +45,8 @@ class MeshFaceRef:
     vertex_ids: tuple[SourceVertexId, ...]
     edge_ids: tuple[SourceEdgeId, ...]
     face_strength: SourceFaceStrength | None = None
+    # Optional host tessellation in source vertex IDs. Never infer diagonals.
+    triangles: tuple[tuple[SourceVertexId, SourceVertexId, SourceVertexId], ...] = ()
 
 
 @dataclass(frozen=True)

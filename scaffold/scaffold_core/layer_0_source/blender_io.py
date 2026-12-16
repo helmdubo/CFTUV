@@ -71,6 +71,10 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
     selected_face_ids: list[SourceFaceId] = []
     object_mode_selects_all_faces = getattr(active_object, "mode", None) == "OBJECT"
     face_strengths = _face_strength_values(mesh) if include_face_strength else None
+    triangles = {}
+    for tri in getattr(mesh, "loop_triangles", ()):
+        triangles.setdefault(tri.polygon_index, []).append(tuple(
+            SourceVertexId(f"v{i}") for i in tri.vertices))
     for polygon in mesh.polygons:
         face_id = SourceFaceId(f"f{polygon.index}")
         vertex_ids = tuple(SourceVertexId(f"v{vertex_index}") for vertex_index in polygon.vertices)
@@ -82,6 +86,7 @@ def read_source_mesh_from_blender(context: object, *, include_face_strength: boo
             id=face_id,
             vertex_ids=vertex_ids,
             edge_ids=edge_ids,
+            triangles=tuple(triangles.get(polygon.index, ())),
             face_strength=(
                 FACE_STRENGTH_BY_VALUE.get(face_strengths[polygon.index])
                 if face_strengths is not None and polygon.index < len(face_strengths)
