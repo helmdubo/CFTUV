@@ -9,6 +9,28 @@ import pytest
 from tools import blender_scaffold_variants as field
 
 
+def test_relation_signature_observes_two_banks_and_ignores_a_cyclic_origin():
+    def tables(start, kind, twin_face="f1"):
+        ring = ["v0", "v1", "v2"]
+        order = ring[start:] + ring[:start]
+        t = NS(patches={0: NS(source_face_ids=["f0", "f1"])},
+               patch_chains={k: NS(chain_id=0) for k in "ab"})
+        g = NS(chain_facts={0: NS(source_vertex_run=order + order[:1])},
+               patch_chain_facts={k: NS(segment_side_face_ids=[f] * 3)
+                                  for k, f in zip("ab", ("f0", twin_face))})
+        p = NS(first_patch_chain_id="a", second_patch_chain_id="a", kind=NS(value=kind))
+        r = NS(scaffold_nodes=[], scaffold_node_incident_edge_relations=[p], patch_chain_spans={})
+        c = NS(topology_snapshot=t, geometry_facts=g, relation_snapshot=r, source_snapshot=NS(
+            faces={"f0": NS(vertex_ids=ring), "f1": NS(vertex_ids=ring[::-1])}))
+        plan = NS(context=c, station_plans=[], topology=NS(assembly=NS(decisions=[])))
+        return field.relation_tables(plan, range(2), range(3))
+
+    first = tables(0, "ORTHOGONAL")
+    assert tables(2, "ORTHOGONAL") == first
+    assert tables(2, "OBLIQUE")["nodes"] != first["nodes"]
+    assert tables(0, "ORTHOGONAL", "f0")["uses"] != first["uses"]
+
+
 XYZ = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
 FACES = [(0, 1, 2), (0, 2, 3)]
 UV = [(0, 0), (1, 0), (1, 1), (2, 0), (3, 1), (2, 1)]

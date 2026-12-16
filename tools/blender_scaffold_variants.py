@@ -255,7 +255,47 @@ def station_coverage(plan, result, local, scale):
                 max_mm=max(widths, default=0.))
 
 
-def _observe(unwrap, operator, mesh, straight, row):
+def relation_tables(plan, face_ids, vertex_ids):
+    """Compare physical occurrences, including both banks of a slit, across renumbering."""
+    c = plan.context
+    t, g, r = c.topology_snapshot, c.geometry_facts, c.relation_snapshot
+    face = lambda f: face_ids[int(f[1:])]
+    vertex = lambda v: vertex_ids[int(v[1:])]
+    signatures, spans, nodes, levels = {}, [], [], []
+    for key, use in t.patch_chains.items():
+        chain = g.chain_facts[use.chain_id]
+        side = []
+        for a, b, f in zip(chain.source_vertex_run[:-1], chain.source_vertex_run[1:],
+                           g.patch_chain_facts[key].segment_side_face_ids, strict=True):
+            if f is None:
+                side.append((-1, *sorted((vertex(a), vertex(b)))))
+                continue
+            loop = c.source_snapshot.faces[f].vertex_ids
+            if loop[(loop.index(a) + 1) % len(loop)] != b:
+                a, b = b, a
+            side.append((face(f), vertex(a), vertex(b)))
+        signatures[key] = tuple(sorted(side))
+        for span in r.patch_chain_spans.get(key, ()):
+            spans.append((sorted(side[i] for i in span.segment_indices), span.kind.value))
+    pairs = r.scaffold_node_incident_edge_relations
+    node_vertices = {n.id: sorted(map(vertex, n.source_vertex_ids)) for n in r.scaffold_nodes}
+    for p in pairs:
+        a, b = p.first_patch_chain_id, p.second_patch_chain_id
+        nodes.append(([] if a == b else node_vertices[p.scaffold_node_id],
+                      sorted((signatures[a], signatures[b])), p.kind.value))
+    patches = {k: min(map(face, p.source_face_ids)) for k, p in t.patches.items()}
+    for family in plan.station_plans:
+        for level in family.levels:
+            levels.append(sorted((patches[s.patch], vertex(s.vertex)) for s in level.sites))
+    cuts = [(sorted((signatures[d.first_patch_chain_id], signatures[d.second_patch_chain_id])), d.accepted)
+            for d in plan.topology.assembly.decisions]
+    def digest(items):
+        return hashlib.sha256(json.dumps(sorted(items), separators=(",", ":")).encode()).hexdigest()
+    return dict(uses=digest(signatures.values()), spans=digest(spans), nodes=digest(nodes),
+                kinds=dict(Counter(p.kind.value for p in pairs)), cuts=digest(cuts), levels=digest(levels))
+
+
+def _observe(unwrap, operator, mesh, straight, row, ids=None):
     maps = set(mesh.uv_layers.keys())
     verify, captures = operator._verify, []
 
@@ -271,6 +311,8 @@ def _observe(unwrap, operator, mesh, straight, row):
                 corners = ((p.index, v) for p in target.polygons for v in p.vertices)
                 levels = station_coverage(plan, result, dict(zip(corners, captured, strict=True)), info["layout"]["scale"])
                 row["levels"] = levels
+                if ids is not None:
+                    row["relations"] = relation_tables(plan, *ids)
                 if not levels["with_free_site"] or not 0 <= levels["max_mm"] <= .1:
                     row["errors"].append("level_coverage")
 
@@ -312,7 +354,7 @@ def _run(bpy, operator, scene, straight, tag, row):
     names = set(mesh.uv_layers.keys())
     original = _source(ctx, obj, names)
     try:
-        result, info, uv, tris = _observe(bpy.ops.hotspotuv.unwrap_scaffold, operator, mesh, straight, row)
+        result, info, uv, tris = _observe(bpy.ops.hotspotuv.unwrap_scaffold, operator, mesh, straight, row, ids)
     finally:
         row["source_unchanged"] = _source(ctx, obj, names) == original
         if not row["source_unchanged"]:
@@ -356,6 +398,9 @@ def compare(rows, samples):
         try:
             if tag in EQUIVALENT:
                 row.update(delta(samples["base"], data))
+                for key, value in rows["base"].get("relations", {}).items():
+                    if row.get("relations", {}).get(key) != value:
+                        row["errors"].append(f"relations:{key}")
                 targets = EQUIVALENT
             else:
                 targets = (tag,)
