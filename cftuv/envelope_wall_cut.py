@@ -57,7 +57,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         if not (bands or bevels or marks or inspection):
             return api
         from scaffold_core.pipeline.quilt_plan import assemble_quilts, prepare_quilts, solve_quilts
-        from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams
+        from scaffold_core.layer_5_runtime.uv_transfer import measure_quilt_uvs, check_wall_uvs, read_self_seams, retain_quilt_uvs
+        api.retain = retain_quilt_uvs
         api.read_self_seams = read_self_seams
         api.prepare_quilts, api.assemble_quilts, api.solve_quilts = prepare_quilts, assemble_quilts, solve_quilts
         api.measure, api.check_walls = measure_quilt_uvs, check_wall_uvs

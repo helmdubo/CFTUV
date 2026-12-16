@@ -263,6 +263,45 @@ def measure_quilt_uvs(mesh: Any, result: SolveResult, island_ids: Iterable[str])
     return report
 
 
+def retain_quilt_uvs(mesh, result, islands, previous):
+    """Retain complete independent charts only on the disposable target layer.
+
+    Validate the old corners against the new cut set and stored tessellation.
+    Any failure aborts publication of the whole target. Never modify the source.
+    """
+    from scaffold_core.layer_5_runtime.uv_quality import comparison_triangulations, score_chart
+    from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold
+
+    target = mesh.uv_layers.active
+    if not previous or target.name == previous or previous not in mesh.uv_layers:
+        raise ValueError("QUILT_NO_PREVIOUS_UV")
+    source = mesh.uv_layers[previous].uv
+    affected = {_polygon_index(f) for f, p in result.patch_by_source_face.items()
+                if result.assembly.island_by_patch_id[p] in islands}
+    triangles = defaultdict(list)
+    for tri in mesh.loop_triangles:
+        if tri.polygon_index in affected:
+            first = mesh.polygons[tri.polygon_index].loop_start
+            triangles[tri.polygon_index].append(tuple(i - first for i in tri.loops))
+    for index in affected:
+        face = mesh.polygons[index]
+        xyz = [tuple(mesh.vertices[v].co) for v in face.vertices]
+        uv = [tuple(source[i].vector) for i in face.loop_indices]
+        rings = [tuple(range(len(xyz)))]
+        cells = triangles[index]
+        checks, _, skipped = contour_checks(xyz, cells, rings, _cyclic_triangles)
+        if (len(cells) != len(xyz) - 2 or skipped or contour_fold(checks, uv)
+                or any(not score_chart(xyz, alt, uv).valid
+                       for alt in comparison_triangulations(xyz, cells, rings))):
+            raise ValueError(f"QUILT_UNSAFE_PREVIOUS_CONTOUR f{index}")
+        for i, point in zip(face.loop_indices, uv):
+            target.uv[i].vector = point
+    quality = measure_quilt_uvs(mesh, result, islands)
+    if quality.keys() != islands or any(not q.valid for q in quality.values()):
+        raise ValueError("QUILT_UNSAFE_PREVIOUS_UV")
+    return quality, affected
+
+
 def check_wall_uvs(mesh, proposal, island_ids, info):
     """Compare the written quilts with their own Conformal fill before refinement."""
     saved = info.pop("_wall_fill", None)

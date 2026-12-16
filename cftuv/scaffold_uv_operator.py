@@ -145,6 +145,23 @@ def _verify(api, mesh, plan, result, info, notes, trace):
     if wanted - plan.walls:
         quality.update(api.measure(mesh, result, wanted - plan.walls))
     failed = (wanted ^ quality.keys()) | (checked - wanted) | errors.keys()
+    broken = {key for key, q in quality.items() if q.flipped or q.collapsed}
+    coupled = checked | plan.walls | set(plan.belt_islands) | {
+        c.island_id for c in result.constraints if getattr(c, "station_axis", None)}
+    retained = {}
+    prior = info.pop("previous_map", None)
+    if (prior and not failed and broken and broken < wanted and broken.isdisjoint(coupled)
+            and not plan.binding):
+        retained = {k: dict(flipped=quality[k].flipped, collapsed=quality[k].collapsed) for k in broken}
+        previous, indices = api.retain(mesh, result, broken, prior)
+        quality.update(previous)
+        if info.get("strip_marks"):
+            info["strip_marks"] = tuple(m for m in info["strip_marks"] if m[0] not in indices)
+        for key in broken:
+            charts[key] = dict(aligned=False, reason="RETAINED_PREVIOUS_UV")
+        if info.get("layout"):
+            info["layout"]["aligned"] = sum(row["aligned"] for row in charts.values())
+            info["layout"]["unsupported"] = len(charts) - info["layout"]["aligned"]
     records = info["quality"] = {}
     for key, q in quality.items():
         cross = sum(len({result.patch_by_source_face[f] for f in pair}) > 1 for pair in q.overlap_pairs)
@@ -165,6 +182,8 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                             released_runs=info.get("released_runs", {}).get(key, ()),
                             verdict="REJECTED" if key in failed else
                             "WARNING" if warning else "ACCEPTED", **stretch)
+        if key in retained:
+            records[key].update(verdict="RETAINED", previous_map=prior, rejected=retained[key])
     if failed or not wanted:
         for key in sorted(failed):
             row = records.setdefault(key, dict(verdict="UNMEASURED"))
@@ -175,6 +194,8 @@ def _verify(api, mesh, plan, result, info, notes, trace):
         raise error
     info["self_seams"] = api.read_self_seams(mesh, result)
     issues = _quality_warnings(records, info["self_seams"])
+    if retained:
+        issues.insert(0, f"Partial unwrap | RETAINED_PREVIOUS_UV {prior} {sorted(retained)}")
     if trace is not None:
         trace.measure(peak=max(q.stretch_max for q in quality.values()),
                       max_island_p95=max(q.stretch_p95 for q in quality.values()),
@@ -256,6 +277,7 @@ def _unwrap(context, straighten_strips, trace):
         fill_options["wall_islands"] = plan.walls
     maps = mesh.uv_layers
     old = maps.active_index
+    prior = maps.active.name if automatic and maps.active is not None else None
     render = next((layer.name for layer in maps if layer.active_render), None)
     target = maps.new(name="Scaffold", do_init=False)
     if target is None:
@@ -279,6 +301,7 @@ def _unwrap(context, straighten_strips, trace):
             if constrained and straighten_strips:
                 from .scaffold_bevel import finish_join
                 bevel_status += finish_join(api, mesh, plan.context, binding, result, info, trace)
+        info["previous_map"] = prior
         issues = _verify(api, mesh, plan, result, info, notes, trace)
         warnings.extend(issues)
         if issues and not automatic:
