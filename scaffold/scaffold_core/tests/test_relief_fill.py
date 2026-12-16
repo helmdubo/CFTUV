@@ -11,6 +11,7 @@ from types import SimpleNamespace as Record
 import pytest
 
 from scaffold_core.layer_5_runtime import quilt_fill as fill
+from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
 from scaffold_core.layer_5_runtime.uv_quality import score_chart, stored_uv
 
@@ -126,3 +127,15 @@ def test_fixed_quad_fallback_still_needs_both_diagonals():
     seed["f0"] = tuple(map(stored_uv, [*xy[:2], (.3, .3), xy[3]]))
     with pytest.raises(ValueError, match="CONTOUR_QUAD_QUALITY i"):
         fill.refine_quilts(result, faces, xyz, cells, seed, None, cyclic=lambda _: ())
+
+
+def test_a_one_sided_level_cannot_split_an_existing_stitch():
+    faces = {"f0": (0, 1, 2), "f1": (0, 2, 3)}
+    xyz = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)]
+    uv = {f: tuple(xyz[v][:2] for v in vs) for f, vs in faces.items()}
+    snapshot = Record(island_id="i", level_anchors=(LevelAnchor("p", 0, .0005),))
+    result = Record(assembly=Record(island_by_patch_id={"p": "i", "q": "i"}),
+                    patch_by_source_face={"f0": "p", "f1": "q"}, vertices=(), constraints=(snapshot,),
+                    vertex_by_face_corner={(f, f"v{v}"): v for f, vs in faces.items() for v in vs})
+    with pytest.raises(ValueError, match="RELIEF_LEVEL_CUT_CHANGED"):
+        fill.refine_quilts(result, faces, xyz, {f: [(0, 1, 2)] for f in faces}, uv, None)

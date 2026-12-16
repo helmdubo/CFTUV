@@ -20,6 +20,9 @@ except ImportError:  # Blender supplies NumPy. Keep the topology pipeline standa
     np = None
 
 
+DEFAULT_PROXIMITY = .001
+
+
 @dataclass(frozen=True)
 class ConformalResult:
     uv: tuple[tuple[float, float], ...]
@@ -260,7 +263,7 @@ def _validate(x, original, tri, ordered, straight, allow_existing_flips):
 
 def solve_conformal(
     xyz, triangles, uv, *, equal_u=(), equal_v=(), anchors=None,
-    straight=(), ordered=(), density=None, proximity=0.001,
+    straight=(), ordered=(), density=None, proximity=DEFAULT_PROXIMITY,
     shape_weight=0.25, shape_steps=3, shape_faces=None, allow_existing_flips=False,
 ) -> ConformalResult:
     """Solve in UV site order. Each anchor value is (u or None, v or None).

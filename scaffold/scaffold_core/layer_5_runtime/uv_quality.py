@@ -345,6 +345,7 @@ class IslandQuality:
     overlap_pairs: frozenset[frozenset[_Id]] = field(repr=False, compare=False, default=frozenset())
     worst_face: _Id | None = field(repr=False, compare=False, default=None)
     stretch_report: StretchReport | None = field(repr=False, compare=False, default=None)
+    cell_stretch: tuple[float, ...] = field(repr=False, compare=False, default=())
 
     @property
     def exceeds_guide_budget(self) -> bool:
@@ -446,11 +447,13 @@ def _measure(rows, track_pairs) -> IslandQuality:
         if track_pairs:
             pairs.add(frozenset((first, second)))
         invalid.update((first, second))
+    # Chart comparisons also need the association with actual triangle slots.
+    cells = tuple(stretches) if track_pairs and len(rows) == len(stretches) else ()
     stretches.sort()
     return IslandQuality(
         len(rows), source_degenerate, flipped, collapsed, overlaps, frozenset(invalid),
         _p95(stretches), peak, tuple(stretches), frozenset(pairs), worst,
-        _stretch_report(samples, _p95(stretches), location) if samples else None,
+        _stretch_report(samples, _p95(stretches), location) if samples else None, cells,
     )
 
 

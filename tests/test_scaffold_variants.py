@@ -18,6 +18,16 @@ def split():
     return field.sample(XYZ, FACES, list(enumerate(FACES)), UV, ["a", "b"], [0, 1], range(4), .25)
 
 
+def test_level_readback_respects_the_face_occurrence_on_a_cut():
+    sites = [NS(patch="p", face="f0", vertex="v0"), NS(patch="p", face="f1", vertex="v2")]
+    plan = NS(station_plans=[NS(levels=[NS(sites=sites)], declined=(("SLIT_CONTACT", sites),))])
+    pin = NS(pinned=True, patch_id="p", vertex_id="a")
+    result = NS(vertices=[pin], vertex_by_face_corner={("f0", "v0"): "a", ("f1", "v2"): "b"})
+    uv = {(0, 0): (0., 0.), (1, 0): (1., 1.), (1, 2): (1., .0005)}
+    assert field.station_coverage(plan, result, uv, .25) == dict(
+        groups=1, with_free_site=1, exact=0, declined=1, reasons={"SLIT_CONTACT": 1}, max_mm=2.)
+
+
 def report():
     return dict(errors=[], quilts=19, max_abs_seam_v_mm=.2, max_seam_spread_mm=.2)
 

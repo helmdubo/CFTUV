@@ -19,8 +19,8 @@ from scaffold_core.layer_2_geometry.measures import (
     cross, dot, float32_half_widths, length, subtract,
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
-from scaffold_core.layer_5_runtime.conformal import edge_components, solve_conformal
-from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
+from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
+from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours, seed_levels
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import (
@@ -162,9 +162,33 @@ def _improved(before, after, *, strict_stretch=False):
 
 
 def _stable_slide(points, charts, initial, candidate):
-    # Compare the same pair of maps on each complete chart separately.
-    return all(_improved(_score(points, cells, initial), _score(points, cells, candidate))
-               for cells in charts)
+    # The two full charts alone miss mixed diagonals. For each quad,
+    # compare its two ordered samples under both possible triangulations.
+    # This bounds the global order statistics for every mixed chart.
+    scores = []
+    for cells in charts:
+        before, after = _score(points, cells, initial), _score(points, cells, candidate)
+        if not _improved(before, after):
+            return False
+        scores.append((before.cell_stretch, after.cell_stretch))
+    if not scores or not all(a and b for a, b in scores):
+        return True
+    pairs = defaultdict(list)
+    for i, (first, second) in enumerate(zip(*charts)):
+        pairs[frozenset(first + second)].append(i)
+
+    def bound(first, second, combine):
+        values = []
+        for indices in pairs.values():
+            a = sorted(first[i] for i in indices)
+            b = sorted(second[i] for i in indices)
+            values.extend(map(combine, a, b))
+        return sorted(values)
+
+    (before_a, after_a), (before_b, after_b) = scores
+    lower = bound(before_a, before_b, min)
+    upper = bound(after_a, after_b, max)
+    return all(upper[i] <= lower[i] * 1.001 for i in (-1, int(.95 * len(upper))))
 
 
 @dataclass(frozen=True)
@@ -480,6 +504,10 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
         # Only the station coordinate is structural. Let the energy choose
         # the transverse motion, keeping slit banks and the gauge distinct.
         anchors = {i: uv[i] for i in fixed}
+        if getattr(snapshot, "level_anchors", ()):
+            # A panel ends at a non-quad. A different ear of that polygon
+            # must not pull the neighbouring panel into a different frame.
+            anchors.update((i, uv[i]) for face in faces if len(face) != 4 for i in face)
         for pin in pins or ():
             i = sites.get((pin.patch_id, pin.vertex_id))
             if i is None:
@@ -488,12 +516,19 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
                 anchors[i] = uv[i]
             else:
                 anchors.setdefault(i, (None, uv[i][1]))
-        fit = solve_conformal(xyz, triangles, uv, anchors=anchors, density=1.)
+        charts = comparison_triangulations(xyz, triangles, faces)
+        # Average the two legal quad diagonals in the same energy. Each
+        # non-quad appears twice as well, so double the proximity term.
+        if charts and getattr(snapshot, "level_anchors", ()):
+            fit = solve_conformal(xyz, charts[0] + charts[1], uv, anchors=anchors, density=1.,
+                                  proximity=2 * DEFAULT_PROXIMITY)
+        else:
+            fit = solve_conformal(xyz, triangles, uv, anchors=anchors, density=1.)
         if fit.reason:
             return None, f"RELIEF_STATIONS {fit.reason}"
         candidate = tuple(map(_stored, fit.uv))
         if _improved(base, _score(xyz, triangles, candidate)):
-            if not _stable_slide(xyz, comparison_triangulations(xyz, triangles, faces), uv, candidate):
+            if not _stable_slide(xyz, charts, uv, candidate):
                 return None, "RELIEF_DIAGONAL_QUALITY"
             return candidate, "RELIEF_SLIDING"
         return None, "RELIEF_STATIONS QUALITY"
@@ -628,11 +663,18 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
     support = defaultdict(list)
     for f, i, j in getattr(layout, "axis_edges", ()):
         support[f].append((i, j))
-    original, base_info = layout(uv) if layout else (uv, {})
     supported = defaultdict(list)
     for pin in result.vertices:
         if pin.pinned:
             supported[pin.island_id].append(pin)
+    seed = seed_levels(result, faces, uv, supported)
+    if seed is not uv:
+        def partition(mapped):
+            return uv_sites(list(faces.values()), [p for f in faces for p in mapped[f]])
+        if partition(seed) != partition(uv):
+            raise ValueError("RELIEF_LEVEL_CUT_CHANGED")
+        uv = seed
+    original, base_info = layout(uv) if layout else (uv, {})
     trial, diagnostics, checks = dict(uv), {}, {}
     releases, repairs, precision = {}, {}, {}
     contacts, contours = {}, {}

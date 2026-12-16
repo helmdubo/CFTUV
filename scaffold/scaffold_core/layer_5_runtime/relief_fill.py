@@ -26,6 +26,33 @@ _MAX_ROUNDS = 64
 _MAX_TRIALS = 8
 
 
+def seed_levels(result, faces, uv, supported):
+    """Blender supplies the free coordinate. Keep V in the same frame as its anchors."""
+    heights = {}
+    for chart in result.constraints:
+        for anchor in getattr(chart, "level_anchors", ()):
+            key = anchor.patch_id, anchor.vertex_id
+            if key in heights:
+                raise ValueError("RELIEF_DUPLICATE_SITE")
+            heights[key] = anchor.height
+            supported[chart.island_id].append(anchor)
+    if not heights:
+        return uv
+    seed, found = dict(uv), set()
+    for f, ring in faces.items():
+        patch = result.patch_by_source_face[f]
+        row = list(uv[f])
+        for i, v in enumerate(ring):
+            key = patch, result.vertex_by_face_corner.get((f, f"v{v}"))
+            if key in heights:
+                found.add(key)
+                row[i] = stored_uv((row[i][0], heights[key]))
+        seed[f] = tuple(row)
+    if found != heights.keys():
+        raise ValueError("RELIEF_LEVEL_MISSING_SITE")
+    return seed
+
+
 def _area(uv, tri):
     a, b, c = (uv[i] for i in tri)
     return (b[0]-a[0]) * (c[1]-a[1]) - (c[0]-a[0]) * (b[1]-a[1])

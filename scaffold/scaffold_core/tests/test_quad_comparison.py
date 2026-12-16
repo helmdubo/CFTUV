@@ -7,7 +7,7 @@ Rules:
 
 import pytest
 
-from scaffold_core.layer_5_runtime.quilt_fill import _improved
+from scaffold_core.layer_5_runtime.quilt_fill import _improved, _stable_slide
 from scaffold_core.layer_5_runtime.uv_quality import comparison_triangulations, score_chart
 
 
@@ -15,6 +15,24 @@ XYZ = ((0., 0., 0.), (1., 0., 0.), (1., 1., .5), (0., 1., 0.))
 FACE = (0, 1, 2, 3)
 AC = ((0, 1, 2), (2, 3, 0))
 BD = ((1, 2, 3), (3, 0, 1))
+
+
+def test_two_uniform_diagonals_can_hide_a_regression_in_a_mixed_chart():
+    xyz = XYZ + tuple((x+3, y, z) for x, y, z in XYZ)
+
+    def shift(pair):
+        return tuple(tuple(i+4 for i in tri) for tri in pair)
+
+    def chart(tip, other):
+        return ((0., 0.), (1., 0.), tip, (0., 1.), (3., 0.), (4., 0.), (3.+other[0], other[1]), (3., 1.))
+
+    before = chart((.6, .6), (1.3, .5))
+    after = chart((.5, 1.2), (.5, 1.))
+    mixed = AC + shift(BD)
+    charts = comparison_triangulations(xyz, mixed, (FACE, (4, 5, 6, 7)))
+    assert all(_improved(score_chart(xyz, t, before), score_chart(xyz, t, after)) for t in charts)
+    assert not _improved(score_chart(xyz, mixed, before), score_chart(xyz, mixed, after))
+    assert not _stable_slide(xyz, charts, before, after)
 
 
 @pytest.mark.parametrize(("actual", "face"), [(AC, FACE), (BD[::-1], (1, 2, 3, 0))])

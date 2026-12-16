@@ -236,6 +236,25 @@ def _uv(mesh):
     return [tuple(p.vector) for p in mesh.uv_layers.active.uv]
 
 
+def station_coverage(plan, result, local, scale):
+    """Check each planned occurrence on the actual UV layer after all corrections."""
+    pinned = {(p.patch_id, p.vertex_id) for p in result.vertices if p.pinned}
+    widths, interior = [], 0
+    for family in plan.station_plans:
+        for level in family.levels:
+            values, free = [], False
+            for site in level.sites:
+                key = site.patch, result.vertex_by_face_corner[site.face, site.vertex]
+                free |= key not in pinned
+                values.append(local[int(site.face[1:]), int(site.vertex[1:])][1])
+            widths.append((max(values) - min(values)) * 1000 / scale)
+            interior += free
+    return dict(groups=len(widths), with_free_site=interior, exact=widths.count(0.),
+                declined=sum(len(f.declined) for f in plan.station_plans),
+                reasons=dict(Counter(k for f in plan.station_plans for k, _ in f.declined)),
+                max_mm=max(widths, default=0.))
+
+
 def _observe(unwrap, operator, mesh, straight, row):
     maps = set(mesh.uv_layers.keys())
     verify, captures = operator._verify, []
@@ -246,7 +265,14 @@ def _observe(unwrap, operator, mesh, straight, row):
         finally:
             # On rejection the operator removes the map immediately after verification.
             tris = [(t.polygon_index, tuple(t.vertices)) for t in target.loop_triangles]
-            captures.append((result, info, _uv(target), tris))
+            captured = _uv(target)
+            captures.append((result, info, captured, tris))
+            if plan is not None and "layout" in info:
+                corners = ((p.index, v) for p in target.polygons for v in p.vertices)
+                levels = station_coverage(plan, result, dict(zip(corners, captured, strict=True)), info["layout"]["scale"])
+                row["levels"] = levels
+                if not levels["with_free_site"] or not 0 <= levels["max_mm"] <= .1:
+                    row["errors"].append("level_coverage")
 
     try:
         with patch.object(operator, "_verify", observe):
