@@ -168,7 +168,7 @@ def _measure(family, geometry):
 
 def plan_stations(context, topology, excluded):
     top, geometry = context.topology_snapshot, context.geometry_facts
-    families = tuple(relief_families(top, geometry, context.relation_snapshot))
+    families = tuple(relief_families(top, geometry, context.relation_snapshot, context.source_snapshot))
     if not families:
         return (), ()
     owners = topology.assembly.island_by_patch_id

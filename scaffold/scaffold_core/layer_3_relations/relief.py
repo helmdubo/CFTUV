@@ -17,6 +17,7 @@ from scaffold_core.layer_2_geometry.measures import cross, dot, length, normaliz
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainSpan
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
+from scaffold_core.layer_3_relations.relief_panels import PanelLevels, panel_levels
 
 
 @dataclass(frozen=True)
@@ -41,20 +42,25 @@ class ReliefFamily:
     sides: tuple
     supports: tuple[SurfaceSupport, ...]
     intervals: tuple[SharedInterval, ...]
+    levels: PanelLevels
 
 
 def _parallel(a, b):
     return length(cross(a, b)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
 
 
-def _returns(segments, axis):
+def _returns(segments, axis, *, panel=False):
     # In the transverse plane successive excursions must actually reverse.
     # Two complete recesses require at least three changes of sense.
     last = None
     turns = 0
     sign = dot(segments[0].vector, axis)
+    if panel and (not sign or not all(_parallel(normalize(e.vector), axis)
+                                     for e in (segments[0], segments[-1]))):
+        return False
     for edge in segments:
-        if dot(edge.vector, axis) * sign <= 0:
+        advance = dot(edge.vector, axis)
+        if advance * sign <= 0 and not (panel and abs(advance) <= edge.length * sin(GEODESIC_STRAIGHT_TOLERANCE)):
             return False
         if _parallel(normalize(edge.vector), axis):
             continue
@@ -62,7 +68,7 @@ def _returns(segments, axis):
         if last and dot(last, step) < 0:
             turns += 1
         last = step
-    return turns >= 3
+    return turns >= (1 if panel else 3)
 
 
 def _direction(segments):
@@ -84,15 +90,18 @@ def _shared_intervals(chain, uses, spans):
         yield SharedInterval(chain.id, tuple(indices), sides)
 
 
-def relief_families(topology, geometry, relations):
+def relief_families(topology, geometry, relations, source):
     """A shared run of grooves supported by independent straight surface traces."""
     facts = geometry.chain_facts
     saws = returning_relief_chains(geometry)
-    if not saws:
-        return
     pairs = build_chain_patch_chain_incidence_index(topology)
+    candidates = {k for k, uses in pairs.items() if len(uses) == 2 and facts[k].chord_direction
+                  and len(facts[k].segments) >= 4
+                  and _returns(facts[k].segments, facts[k].chord_direction, panel=True)}
+    if len(saws | candidates) < 2:
+        return
     at, clean = defaultdict(set), defaultdict(list)
-    for k in saws:
+    for k in saws | candidates:
         uses = pairs[k]
         if len(uses) == 2 and uses[0].patch_id != uses[1].patch_id:
             for u in uses:
@@ -109,7 +118,7 @@ def relief_families(topology, geometry, relations):
             indices = span.segment_indices[::use.orientation_sign]
             steps = tuple(facts[use.chain_id].segments[i] for i in indices)
             axis = _direction(steps)
-            if _returns(steps, axis):
+            if _returns(steps, axis) or _returns(steps, axis, panel=True):
                 piece = SurfaceSupport(use.patch_id, uid, use.chain_id, indices)
                 clean[use.patch_id].append((axis, piece))
     left = set().union(*at.values())
@@ -129,14 +138,18 @@ def relief_families(topology, geometry, relations):
         uses = tuple(u for k in sorted(group) for u in pairs[k])
         supports = [(d, piece) for p in {u.patch_id for u in uses} for d, piece in clean[p]
                     if all(_parallel(d, facts[k].chord_direction) for k in group)]
-        if len(group) < 2 or len({s.chain_id for _, s in supports}) < 2:
+        if len(group) < 2:
             continue
         # Choose an observed axis rather than tilting it towards a mitred end.
         # Median by angular distance, independent of sampling along each trace.
         dirs = sorted({(p.chain_id, p.segment_indices): d for d, p in supports}.values())
+        if not dirs:
+            dirs = sorted(_direction(facts[k].segments) for k in group)
         axis = min(set(dirs), key=lambda d: (fsum(length(cross(d, e)) for e in dirs), d))
         if all(_parallel(facts[k].chord_direction, axis) for k in group):
             intervals = tuple(piece for k in sorted(group)
                               for piece in _shared_intervals(topology.chains[k], pairs[k], relations.patch_chain_spans))
             ordered = tuple(sorted((s for _, s in supports), key=lambda s: (s.patch_chain_id, s.segment_indices)))
-            yield ReliefFamily(axis, uses, ordered, intervals)
+            levels = panel_levels(source, topology, geometry, axis, uses, ordered)
+            if levels.order or (group <= saws and len({s.chain_id for s in ordered}) >= 2):
+                yield ReliefFamily(axis, uses, ordered, intervals, levels)
