@@ -39,6 +39,7 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 
 
 POLICY_NAME = "patch_chain_shape_v0"
@@ -69,6 +70,18 @@ class _VertexTurn:
     surface_turn: float | None
     law_error: float | None
     angle_error: float = 0.0
+
+    @property
+    def corner(self):
+        # Do not fuse adjacent pieces if the measured turn can be a corner.
+        # An unresolved fan cannot supply that evidence.
+        return (self.surface_turn is not None and
+                (abs(self.surface_turn) >= SURFACE_CORNER_MIN_TURN or self.uncertain_corner))
+
+    @property
+    def uncertain_corner(self):
+        return (self.surface_turn is not None and self.angle_error > 0
+                and roundoff_match(abs(abs(self.surface_turn) - SURFACE_CORNER_MIN_TURN), self.angle_error) is True)
 
 
 def build_patch_chain_shape_relations(
@@ -140,12 +153,14 @@ def _patch_chain_shape(
     # On an uncut loop the arbitrary first edge may bisect a real arc.
     # Even one real corner supplies the start and end of the whole arc.
     # A cut ring instead has two occurrences, so its start stays fixed.
-    corners = [i for i, t in enumerate(turns, 1)
-               if t.surface_turn is not None and abs(t.surface_turn) >= SURFACE_CORNER_MIN_TURN]
+    corners = [i for i, t in enumerate(turns, 1) if t.corner]
+    ambiguous = [t for t in turns if t.uncertain_corner]
     if (corners and patch_chain.start_vertex_id == patch_chain.end_vertex_id
             and segments[0].start_source_vertex_id == segments[-1].end_source_vertex_id):
         closing = turn_before(0)
-        if closing.surface_turn is not None and abs(closing.surface_turn) < SURFACE_CORNER_MIN_TURN:
+        if closing.uncertain_corner:
+            ambiguous.append(closing)
+        if closing.surface_turn is not None and not closing.corner:
             first = corners[0]
             segments = segments[first:] + segments[:first]
             side_normals = side_normals[first:] + side_normals[:first]
@@ -154,13 +169,18 @@ def _patch_chain_shape(
     pieces: list[tuple[int, int]] = []
     piece_start = 0
     for index, turn in enumerate(turns, start=1):
-        if turn.surface_turn is not None and abs(turn.surface_turn) >= SURFACE_CORNER_MIN_TURN:
+        if turn.corner:
             pieces.append((piece_start, index - 1))
             piece_start = index
     pieces.append((piece_start, len(segments) - 1))
 
     records: list[PatchChainShapeRelation] = []
-    diagnostics: list[Diagnostic] = []
+    diagnostics = [Diagnostic(
+        code="PATCH_CHAIN_CORNER_UNCERTAIN", severity=DiagnosticSeverity.INFO,
+        message="Kept the span boundary inside the measured angular uncertainty",
+        source=SOURCE, entity_ids=(str(patch_chain.id), str(t.source_vertex_id)),
+        evidence={"angle": t.surface_turn, "error": t.angle_error},
+    ) for t in ambiguous]
     for piece_index, (first, last) in enumerate(pieces):
         interior = tuple(turns[index - 1] for index in range(first + 1, last + 1))
         record = _piece_record(

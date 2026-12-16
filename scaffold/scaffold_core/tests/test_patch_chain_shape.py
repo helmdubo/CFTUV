@@ -592,3 +592,15 @@ def test_only_refinement_reads_the_raw_shape_records_in_relations_and_runtime() 
         if "patch_chain_shape" in text or "PatchChainShapeRelation" in text:
             readers.append(path.name)
     assert readers == ["chain_refinement.py"]
+
+
+def test_quantized_turn_keeps_the_boundary_only_with_resolved_uncertainty():
+    from scaffold_core.layer_3_relations.patch_chain_shape import _VertexTurn, SURFACE_CORNER_MIN_TURN
+    for sign in (-1, 1):
+        def turn(delta, error):
+            return _VertexTurn("v", sign * (SURFACE_CORNER_MIN_TURN + delta), None, error)
+        assert turn(.00009, .00007).corner
+        assert turn(-.000003, .00007).uncertain_corner
+        assert turn(-.000003, .00007).corner
+        assert not turn(-.000003, .000001).corner
+        assert not turn(-.000003, .3).corner
