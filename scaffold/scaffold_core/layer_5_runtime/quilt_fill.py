@@ -501,10 +501,15 @@ def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base):
 
 def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
     if getattr(snapshot, "station_axis", None):
+        # The projected levels already constrain this fill. Keep a valid
+        # seed until the stored contour and both quad diagonals are checked.
+        levels = getattr(snapshot, "level_anchors", ()) or any(p.source == "RELIEF_LEVEL" for p in pins or ())
+        if base.valid and levels:
+            return None, "RELIEF_LEVEL_SEED"
         # Only the station coordinate is structural. Let the energy choose
         # the transverse motion, keeping slit banks and the gauge distinct.
         anchors = {i: uv[i] for i in fixed}
-        if getattr(snapshot, "level_anchors", ()):
+        if levels:
             # A panel ends at a non-quad. A different ear of that polygon
             # must not pull the neighbouring panel into a different frame.
             anchors.update((i, uv[i]) for face in faces if len(face) != 4 for i in face)
@@ -519,7 +524,7 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
         charts = comparison_triangulations(xyz, triangles, faces)
         # Average the two legal quad diagonals in the same energy. Each
         # non-quad appears twice as well, so double the proximity term.
-        if charts and getattr(snapshot, "level_anchors", ()):
+        if charts:
             fit = solve_conformal(xyz, charts[0] + charts[1], uv, anchors=anchors, density=1.,
                                   proximity=2 * DEFAULT_PROXIMITY)
         else:
@@ -589,13 +594,13 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
     return placed, "SLIDING" if not released else f"SLIDING_RELEASED {len(released)}"
 
 
-def _keeps_station(role, stored, fixed):
-    # Only an interior support can round to an adjacent float32 level.
+def _keeps_station(role, stored, fixed, resolution=0.):
+    # Only an interior support can use the contour's numerical resolution.
     # Shared stations are exact and endpoints also fix the transverse gauge.
     if role == "RELIEF_END":
         return fixed == stored
     if role == "RELIEF_SUPPORT":
-        return abs(fixed[1] - stored[1]) <= _step(stored[1])
+        return abs(fixed[1] - stored[1]) <= max(_step(stored[1]), resolution)
     return fixed[1] == stored[1]
 
 
@@ -905,7 +910,9 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if None in chart.roles:
             diagnostics[island] = f"CONTOUR_SITE_AMBIGUOUS {diagnostics.get(island, 'BASE_FILL')}"
             continue
-        fixed, note = guard_contours(chart.points, chart.triangles, chart.cycles, stored, chart.roles, chart.protected)
+        limits = {}
+        fixed, note = guard_contours(chart.points, chart.triangles, chart.cycles, stored, chart.roles,
+                                     chart.protected, support_limits=limits)
         if chart.skipped:
             note = f"CYCLIC_LIMIT {chart.skipped} {note}".strip()
         if note:
@@ -913,8 +920,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if fixed is None:
             continue
         seed = chart.values(original)
-        if any(not _keeps_station(role, stored[i], fixed[i]) or
-               (role == "RELIEF_SUPPORT" and not _keeps_station(role, seed[i], fixed[i]))
+        if any(not _keeps_station(role, stored[i], fixed[i], limits.get(i, 0.)) or
+               (role == "RELIEF_SUPPORT" and not _keeps_station(role, seed[i], fixed[i], limits.get(i, 0.)))
                for i, role in chart.roles.items()):
             diagnostics[island] = f"CONTOUR_STATION_MOVED {diagnostics[island]}"
             continue

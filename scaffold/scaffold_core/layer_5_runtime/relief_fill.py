@@ -17,13 +17,13 @@ try:
 except ImportError:
     np = None
 
-from scaffold_core.layer_2_geometry.measures import cross, subtract, triangle_signs
+from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract, triangle_signs
 from scaffold_core.layer_5_runtime.uv_quality import score_chart, source_area, storage_step, stored_uv
 
 # Bound the scratch tessellation work per contour and the local float-grid search.
 _MAX_CYCLIC_CORNERS = 256
 _MAX_ROUNDS = 64
-_MAX_TRIALS = 8
+_MAX_TRIALS = 16
 
 
 def seed_levels(result, faces, uv, supported):
@@ -75,7 +75,7 @@ def _target(points, ring, seed):
     return center + basis @ (basis.T @ (uv - center))
 
 
-def _steps(uv, seed, roles, locked, tri, target):
+def _steps(uv, seed, roles, locked, tri, target, limits):
     """Winding is linear when only the shorter UV coordinate can move."""
     a, b, c = tri
     k = int(max(uv[i][0] for i in tri) - min(uv[i][0] for i in tri) >
@@ -86,6 +86,7 @@ def _steps(uv, seed, roles, locked, tri, target):
             and (not k or i not in roles or roles[i] == "RELIEF_SUPPORT")]
     if not free:
         return
+    free.sort(key=lambda i: abs(gradient[i]), reverse=True)
     area = _area(uv, tri)
     for group in [free] + [[i] for i in free if len(free) > 1]:
         norm = fsum(gradient[i]**2 for i in group)
@@ -100,13 +101,13 @@ def _steps(uv, seed, roles, locked, tri, target):
                 pair[k] += (goal - area) * gradient[i] / norm
                 if k and roles.get(i) == "RELIEF_SUPPORT":
                     v = seed[i][1]
-                    step = storage_step(v)
+                    step = limits.get(i, storage_step(v))
                     pair[1] = min(v + step, max(v - step, pair[1]))
                 trial[i] = stored_uv(pair)
             yield trial
 
 
-def _positive(points, start, roles, locked, cells):
+def _positive(points, start, roles, locked, cells, limits):
     """Keep a bounded set of joint projections when several ears share a site."""
     rows = []
     for tri, area in cells.items():
@@ -115,20 +116,20 @@ def _positive(points, start, roles, locked, cells):
         if not size or not span:
             return None
         rows.append((tri, span, area * (span / size)**2))
-    order = sorted(start, key=lambda i: (points[i], start[i]))
 
     def rank(uv):
         bad = []
         for tri, span, goal in rows:
             d = _area(uv, tri)
             if d < 0 or (goal and d <= 1.e-12 * span**2):
-                bad.append(((goal - d) / span, tuple(points[i] for i in tri), tri, goal))
+                bad.append(((goal - d) / span, span, goal, tri))
         if not bad:
             return None
-        _, _, focus, target = max(bad)
+        _, _, target, focus = max(bad, key=lambda item: item[:3])
         loss = fsum(item[0]**2 for item in bad)
-        motion = fsum(dist(start[i], uv[i])**2 for i in order)
-        return (len(bad), loss, motion), focus, target
+        motion = fsum(dist(start[i], uv[i])**2 for i in start)
+        # One deep fold can be worse than several tips a single step away.
+        return (loss, len(bad), motion), focus, target
 
     pending, seen = [start], set()
     for _ in range(_MAX_ROUNDS):
@@ -138,18 +139,18 @@ def _positive(points, start, roles, locked, cells):
             if not failure:
                 return row
             _, tri, goal = failure
-            for trial in _steps(row, start, roles, locked, tri, goal):
-                state = tuple((k, trial[i]) for k, i in enumerate(order) if trial[i] != start[i])
+            for trial in _steps(row, start, roles, locked, tri, goal, limits):
+                state = frozenset((i, trial[i]) for i in start if trial[i] != start[i])
                 if state in seen:
                     continue
                 seen.add(state)
                 failure = rank(trial)
                 if not failure:
                     return trial
-                next_rows.append((failure[0], state, trial))
+                next_rows.append((failure[0], trial))
         if not next_rows:
             break
-        pending = [item[2] for item in sorted(next_rows)[:_MAX_TRIALS]]
+        pending = [row for _, row in sorted(next_rows, key=lambda item: item[0])[:_MAX_TRIALS]]
     return None
 
 
@@ -173,8 +174,8 @@ def contour_checks(points, triangles, polygons, cyclic):
         candidates.extend(tuple(ring[i] for i in t) for t in cyclic(vertices))
         cells = {}
         for tri in candidates:
-            j = min(range(3), key=lambda k: points[tri[k]])
-            tri = tri[j:] + tri[:j]
+            # Site identity only deduplicates cyclic occurrences of a directed ear.
+            tri = min(tri, tri[1:] + tri[:1], tri[2:] + tri[:2])
             if tri not in cells:
                 cells[tri] = source_area([points[i] for i in tri])
         # One directed edge in two different triangles proves they cannot
@@ -200,23 +201,61 @@ def contour_fold(checks, uv):
     return any(next(_failed(cells, uv), None) for _, cells in checks)
 
 
-def guard_contours(points, triangles, checks, stored, roles, protected):
+def _free_tips(points, ring, normal, stored, roles, protected):
+    """A tiny change of turn can add or remove an ear at a support's free tip."""
+    for k, i in enumerate(ring):
+        if i in roles or i in protected:
+            continue
+        targets = []
+        for d in (-1, 1):
+            a, b = (ring[(k + d*n) % len(ring)] for n in (1, 2))
+            if roles.get(a) != "RELIEF_SUPPORT" or roles.get(b) != "RELIEF_SUPPORT":
+                continue
+            base, tip = subtract(points[a], points[b]), subtract(points[i], points[a])
+            if dot(tip, base) <= 0 or abs(dot(cross(base, tip), normal)) > (
+                    storage_step(_span(points, ring)) * length(base) * length(normal)):
+                continue
+            slope = (stored[a][1] - stored[b][1]) / dot(base, base)
+            targets.append(stored[a][1] + dot(tip, base) * slope)
+        if len(targets) == 1 and abs(targets[0] - stored[i][1]) > storage_step(_span(stored, ring)):
+            yield i, targets[0]
+
+
+def guard_contours(points, triangles, checks, stored, roles, protected, *, support_limits=None):
     """Check cyclic ears jointly, then certify one actual Blender triangulation."""
     affected = []
+    limits, tips = {}, {}
     uncertain = count = 0
     for ring, members in checks:
         failed = list(_failed(members, stored))
-        if failed:
+        centered = [subtract(points[i], points[ring[0]]) for i in ring]
+        normal = tuple(map(fsum, zip(*(cross(centered[k-1], p) for k, p in enumerate(centered)))))
+        free = list(_free_tips(points, ring, normal, stored, roles, protected)) if any(normal) else []
+        if failed or free:
             affected.append(ring)
-            centered = [subtract(points[i], points[ring[0]]) for i in ring]
-            normal = tuple(map(fsum, zip(*(cross(centered[k-1], p) for k, p in enumerate(centered)))))
+            for i, value in free:
+                tips.setdefault(i, []).append(value)
+            previous = uncertain
             for tri in failed:
                 _, low, high = triangle_signs(tuple(points[i] for i in tri), normal)
                 uncertain += low <= 0 <= high
                 count += 1
-    if not affected:
+            if uncertain > previous:
+                # The small V ordinate can have much finer spacing than the
+                # measured contour. Convert one source span ULP to whole stored
+                # steps, only on unshared supports of this uncertain contour.
+                size = _span(points, ring)
+                resolution = storage_step(size) * _span(stored, ring) / size
+                for i in ring:
+                    if roles.get(i) == "RELIEF_SUPPORT":
+                        step = storage_step(stored[i][1])
+                        bound = max(1, int(resolution / step)) * step
+                        limits[i] = min(limits.get(i, bound), bound)
+    if not count:
         return None, ""
     detail = f"{count} UNCERTAIN {uncertain}"
+    if tips:
+        detail += f" SUPPORT_TIPS {len(tips)}"
     if np is None:
         return None, f"CONTOUR_NUMPY_UNAVAILABLE {detail}"
     # Include touching ears in the check, without moving sites outside
@@ -238,8 +277,17 @@ def guard_contours(points, triangles, checks, stored, roles, protected):
         # storage so the last polygon in iteration order has no special role.
         for i, values in targets.items():
             u, v = (fsum(axis) / len(values) for axis in zip(*values))
+            if i in tips:
+                v = fsum(tips[i]) / len(tips[i])
             start[i] = stored_uv((u, stored[i][1] if i in roles else v))
-        placed = _positive(points, start, roles, locked, cells)
+        placed = _positive(points, start, roles, locked, cells, {})
+        if placed is not None:
+            limits.clear()
+        elif limits:
+            placed = _positive(points, start, roles, locked, cells, limits)
+            if placed is not None:
+                motion = max(abs(placed[i][1] - stored[i][1]) for i in limits)
+                detail += f" SUPPORT_RESOLUTION {max(limits.values()):.9g} DELTA_V {motion:.9g}"
     except (OverflowError, np.linalg.LinAlgError):
         return None, f"CONTOUR_NUMERICAL_FAILURE {detail}"
     if placed is None:
@@ -247,4 +295,6 @@ def guard_contours(points, triangles, checks, stored, roles, protected):
     fixed = [placed.get(i, p) for i, p in enumerate(stored)]
     if not score_chart(points, triangles, fixed).valid:
         return None, f"CONTOUR_QUALITY {detail}"
+    if support_limits is not None:
+        support_limits.update(limits)
     return fixed, f"LOCAL_CONTOUR {detail}"
