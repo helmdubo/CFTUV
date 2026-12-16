@@ -92,6 +92,14 @@ class ProfileOutcome:
 
 
 @dataclass(frozen=True)
+class LevelAnchor:
+    patch_id: str
+    vertex_id: str
+    height: float
+    source: str = "RELIEF_LEVEL"
+
+
+@dataclass(frozen=True)
 class IslandConstraints:
     island_id: str
     frame: str
@@ -114,6 +122,7 @@ class IslandConstraints:
     # A single surface line can contain many oblique directional runs.
     # Preserve its side and ordered physical interval even in a free frame.
     surface_spans: tuple[tuple[str, PatchChainSpan], ...] = ()
+    level_anchors: tuple[LevelAnchor, ...] = ()
 
 
 def _matches_offset(start, pin, offset):

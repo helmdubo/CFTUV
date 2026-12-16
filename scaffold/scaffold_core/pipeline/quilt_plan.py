@@ -14,7 +14,9 @@ from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.pipeline.bevel_joins import BeltCut, belt_proposal, bevel_proposals, check_bevel_joins
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
-from scaffold_core.pipeline.profile_rails import ProfileRailPlan, apply_profile_rails, plan_profile_rails
+from scaffold_core.pipeline.profile_rails import (
+    ProfileRailPlan, apply_profile_rails, plan_profile_rails, resolve_profile_levels,
+)
 from scaffold_core.pipeline.relief_stations import StationPlan, apply_stations, plan_stations
 from scaffold_core.pipeline.seam_plan import (
     CycleOpening, ProposalScope, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
@@ -135,13 +137,12 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
                for p in (d.first_patch_id, d.second_patch_id) if p not in belt.members | belt.inner_members}
     checked = joined.union(parts, axes, centres, reveals)
     profiles = plan_profile_rails(context, topology) if automatic else ProfileRailPlan((), ())
-    # Profile families already require every panel of their shell to be
-    # a standalone island. They cannot compete for any attachment.
-    scopes.extend(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)) for p in profiles.proposals)
     stations = ()
     if automatic:
-        stations, messages = plan_stations(context, topology, checked.union(walls, (p.island_id for p in profiles.proposals)))
+        stations, messages = plan_stations(context, topology, checked.union(walls))
         notes.extend(messages)
+        profiles, stations = resolve_profile_levels(profiles, stations, notes)
+    scopes.extend(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)) for p in profiles.proposals)
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
                      belts, walls, profiles, checked, tuple(notes), tuple(scopes), structure,
                      tuple(p.evidence for p in cycles), stations)

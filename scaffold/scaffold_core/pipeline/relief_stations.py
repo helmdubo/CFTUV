@@ -16,9 +16,12 @@ from statistics import median
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
 from scaffold_core.layer_3_relations.relief import SharedInterval, relief_families
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
+from scaffold_core.layer_5_runtime.self_seams import self_seam_edges
 from scaffold_core.layer_5_runtime.uv_quality import storage_step
+from scaffold_core.pipeline.relief_levels import Level, ordered_levels, partial_levels
 
 
 # Inherited surface steps are bounded on BOTH banks. An entire side gets
@@ -48,12 +51,16 @@ class StationPlan:
     intervals: tuple[SharedInterval, ...]
     stations: tuple = ()
     charts: tuple = ()
+    levels: tuple[Level, ...] = ()
+    declined: tuple = ()
+    ordered: bool = False
+    calibration: tuple = ()
 
     @property
     def centre(self):
         # Minimise the largest coordinate rounded by Blender before layout.
         # Both banks share this origin even when the panels differ in height.
-        return .5 * self.samples[-1][1]
+        return .5 * (self.levels[-1].value if self.ordered else self.samples[-1][1])
 
     def height(self, point):
         d = dot(self.axis, point)
@@ -115,7 +122,7 @@ def _bounded_stations(reference, lengths):
     return levels
 
 
-def _measure(family, geometry):
+def _measure(family, geometry, source, protected):
     axis = family.direction
     steps, depths, seen = [], {}, set()
     for support in family.supports:
@@ -143,16 +150,25 @@ def _measure(family, geometry):
             traces[interval.chain_id].append((edge, interval.sides, lengths))
     samples, conflicts = _integrate(steps)
     plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals)
+    if family.levels.order:
+        levels = ordered_levels(family.levels, traces, STEP_LIMIT, SPAN_DRIFT)
+        if not levels:
+            return None
+        plan = replace(plan, levels=levels, ordered=True)
+        ordered = {s.vertex: level.value for level in levels for s in level.sites}
     # Span breaks identify the two owners, but do not create extra fixed
     # levels. Bound each step on both banks and drift over the whole trace.
     stations, spans = {}, []
     for chain_id, rows in traces.items():
         trace = geometry.chain_facts[chain_id]
-        levels = [plan.height(s.start_position) for s in trace.segments]
-        levels.append(plan.height(trace.segments[-1].end_position))
-        if not all((b-a)*(levels[-1]-levels[0]) > 0 for a, b in zip(levels, levels[1:])):
-            return None
-        selected = _bounded_stations(levels, [lengths for _, _, lengths in rows])
+        if plan.levels:
+            selected = [ordered[v] for v in trace.source_vertex_run]
+        else:
+            reference = [plan.height(s.start_position) for s in trace.segments]
+            reference.append(plan.height(trace.segments[-1].end_position))
+            if not all((b-a)*(reference[-1]-reference[0]) > 0 for a, b in zip(reference, reference[1:])):
+                return None
+            selected = _bounded_stations(reference, [lengths for _, _, lengths in rows])
         if not selected:
             return None
         for v, h in zip(trace.source_vertex_run, selected, strict=True):
@@ -163,7 +179,10 @@ def _measure(family, geometry):
             size = abs(stations[end] - stations[start])
             for (uid, _), own in zip(sides, lengths, strict=True):
                 spans.append(StationInterval(uid, start, end, own, size, size / own))
-    return replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
+    plan = replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
+    if not plan.levels:
+        return partial_levels(family.levels, source, plan, STEP_LIMIT, protected)
+    return plan
 
 
 def plan_stations(context, topology, excluded):
@@ -171,6 +190,10 @@ def plan_stations(context, topology, excluded):
     families = tuple(relief_families(top, geometry, context.relation_snapshot, context.source_snapshot))
     if not families:
         return (), ()
+    # A slit has two independent banks. Its incident polygons already
+    # own the contacts at their tips, including after subdivision.
+    protected = {v for edge in self_seam_edges(context) if edge.slit for f in edge.faces
+                 if f is not None for v in context.source_snapshot.faces[f].vertex_ids}
     owners = topology.assembly.island_by_patch_id
     islands = {q.id: q for q in topology.assembly.islands}
     extensions = {d.blocked_by[-1] for d in topology.assembly.decisions
@@ -191,10 +214,16 @@ def plan_stations(context, topology, excluded):
                 or any(set(q.stitched_chain_ids) - extensions for q in charts)):
             notes.append(f"RELIEF_EXISTING_GUIDE {scope}")
             continue
-        proposal = _measure(family, geometry)
+        proposal = _measure(family, geometry, context.source_snapshot, protected)
         if proposal is None:
             notes.append(f"RELIEF_MEASURE_INCOMPATIBLE {scope}")
             continue
+        excess = [max(s.ratio, 1. / s.ratio) for s in proposal.spans]
+        over = sum(r > STEP_LIMIT * (1 + 1e-12) for r in excess)
+        if over:
+            notes.append(f"RELIEF_STEP_OVERRUN {over} MAX {max(excess):.8g} LIMIT {STEP_LIMIT:.8g} {scope}")
+        for reason, count in sorted(Counter(k for k, _ in proposal.declined).items()):
+            notes.append(f"RELIEF_LEVEL_CONFLICT {reason} {count} {scope}")
         plans.append(replace(proposal, charts=charts))
     return tuple(plans), tuple(notes)
 
@@ -254,6 +283,16 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
             add(s.patch_chain_id, s.segment_indices)
     for pc in stitched:
         add(pc.id, range(len(geometry.chain_facts[pc.chain_id].segments)), True)
+    interior = []
+    for level in plan.levels:
+        for s in level.sites:
+            if s.patch in patches:
+                site = result.vertex_by_face_corner[s.face, s.vertex]
+                if plan.ordered and (s.patch, site) in targets:
+                    v, u, _ = targets[s.patch, site]
+                    targets[s.patch, site] = (v, u, level.value)
+                elif (s.patch, site) not in targets or targets[s.patch, site][2] != level.value:
+                    interior.append(LevelAnchor(s.patch, site, level.value - plan.centre))
     left = min(u for _, u, _ in targets.values())
     pins = {}
     for (patch, site), (v, u, h) in targets.items():
@@ -261,7 +300,7 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
             "RELIEF" if v in measured else "RELIEF_SUPPORT")
         pins[patch, site] = PinnedVertex(v, island, patch, (u - left, h - plan.centre), True, site, source)
     _bank_pins(context, result, plan, pins, sewn, slits)
-    return pins
+    return pins, tuple(interior)
 
 
 def apply_stations(context, result, plans):
@@ -283,7 +322,7 @@ def apply_stations(context, result, plans):
     changes, notes, revised = list(result.pin_changes), [], {}
     for plan in plans:
         groups = defaultdict(set)
-        pending, measured = {}, dict(plan.stations)
+        pending, measured = {}, dict(plan.calibration or plan.stations)
         try:
             available = {(uid, span.segment_indices): span
                          for q in plan.charts for uid, span in snapshots[q.id].surface_spans
@@ -317,12 +356,13 @@ def apply_stations(context, result, plans):
             reason = "OCCURRENCE_MISMATCH" if isinstance(exc, KeyError) else str(exc)
             notes.append(f"RELIEF_REFUSED {reason}")
             continue
-        for key, pins in pending.items():
+        for key, (pins, anchors) in pending.items():
             previous = original[key]
             for identity in sorted(pins.keys() | previous.keys()):
                 changes.append(PinChange(previous.get(identity), pins.get(identity), "RELIEF"))
             revised[key] = tuple(pins.values())
-            snapshots[key] = replace(snapshots[key], station_axis=plan.axis, station_origin=plan.datum + plan.centre)
+            snapshots[key] = replace(snapshots[key], station_axis=plan.axis, station_origin=plan.datum + plan.centre,
+                                     level_anchors=anchors)
         notes.append(f"RELIEF_STATIONS {len(measured)} SCOPE {len(pending)} SUPPORT_SPREAD {plan.conflicts}")
     if not revised:
         return result, tuple(notes)

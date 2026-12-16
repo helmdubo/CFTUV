@@ -41,6 +41,51 @@ class ProfileRailPlan:
     proposals: tuple[ProfileRailProposal, ...]
     diagnostics: tuple[str, ...]
     refused: tuple[ProfileOutcome, ...] = ()
+    measures: tuple = ()
+
+
+def resolve_profile_levels(profiles, stations, notes):
+    """One owner per shell. A requested grid uses the same longitudinal measure as a sliding panel."""
+    if not profiles.proposals or not stations:
+        return profiles, stations
+    rails = {p.island_id: p for p in profiles.proposals}
+    free, grids = [], []
+    for plan in stations:
+        keys = {q.id for q in plan.charts}
+        common = keys.intersection(rails)
+        if not common:
+            free.append(plan)
+            continue
+        shells = {rails[k].shell_id for k in common}
+        if not plan.ordered or len(shells) != 1 or {k for k, p in rails.items() if p.shell_id in shells} != keys:
+            notes.append("RELIEF_EXISTING_GUIDE " + " ".join(sorted(keys)))
+            continue
+        if not any(rails[k].profile_steps for k in keys):
+            free.append(plan)
+            for k in keys:
+                del rails[k]
+            continue
+        order = {s.vertex: i for i, level in enumerate(plan.levels) for s in level.sites}
+        heights = [level.value for level in plan.levels]
+        walk = list(range(len(heights)))
+        updates = {}
+        for key in keys:
+            p = rails[key]
+            rows = [{order.get(v) for v in row} for row in p.rows]
+            if any(len(row) != 1 for row in rows):
+                break
+            path = [next(iter(row)) for row in rows]
+            if path not in (walk, walk[::-1]):
+                break
+            steps = tuple(abs(heights[a] - heights[b]) for a, b in zip(path, path[1:]))
+            updates[key] = replace(p, profile_steps=steps)
+        else:
+            rails.update(updates)
+            grids.append(plan)
+            notes.append(f"PROFILE_RAIL_MEASURED {len(heights)} LEVELS {len(keys)} PANELS")
+            continue
+        notes.append("RELIEF_RAIL_ORDER_MISMATCH " + " ".join(sorted(keys)))
+    return replace(profiles, proposals=tuple(rails.values()), measures=tuple(grids)), tuple(free)
 
 
 def _matches(first, second):
@@ -175,6 +220,7 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
     for pin in result.vertices:
         pins[pin.patch_id].append(pin)
     changes, notes = {}, list(profiles.diagnostics)
+    measures = {q.id: m for m in profiles.measures for q in m.charts}
     outcomes = {o.island_id: o for o in (*result.profile_outcomes, *profiles.refused)}
     pin_changes = list(result.pin_changes)
 
@@ -223,6 +269,14 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
             changes[patch] = tuple(PinnedVertex(v, island, patch, (x, y), True, sites[v], "PROFILE_GRID")
                                    for row, y in zip(rows, ys) for v, x in zip(row, xs))
             snapshot = replace(snapshot, profile_grid_pinned=True)
+            if island in measures:
+                # The grid starts at zero, possibly on the last station.
+                # Keep one signed datum even on shelves with equal altitude.
+                measure = measures[island]
+                forward = any(s.vertex == rows[0][0] for s in measure.levels[0].sites)
+                direction = measure.axis if forward else tuple(-d for d in measure.axis)
+                origin = measure.datum if forward else -(measure.datum + measure.levels[-1].value)
+                snapshot = replace(snapshot, station_axis=direction, station_origin=origin)
             reason = "RECTANGLE"
             notes.append(f"PROFILE_RAIL_RECTANGLE {island} {patch} {len(xs)}x{len(ys)}")
         else:
