@@ -552,6 +552,17 @@ def test_every_directional_occurrence_belongs_to_its_own_shape_piece() -> None:
         relations = _relations(source)
         pieces = {piece.id: piece for piece in relations.patch_chain_shape_relations}
         runs = {run.id: run for run in relations.chain_directional_runs}
+        occurrences = {e.id: e for e in relations.patch_chain_directional_evidence}
+        for uid, spans in relations.patch_chain_spans.items():
+            for span in spans:
+                if not span.directional_evidence_ids:
+                    assert span.kind == UNRESOLVED
+                    continue
+                items = [occurrences[k] for k in span.directional_evidence_ids]
+                assert all(e.patch_chain_id == uid and e.shape_kind == span.kind for e in items)
+                piece = pieces[items[0].shape_relation_id]
+                assert span.segment_indices == piece.segment_indices[::items[0].orientation_sign]
+                assert all(x.end_source_vertex_id == y.start_source_vertex_id for x, y in zip(items, items[1:]))
         for e in relations.patch_chain_directional_evidence:
             piece = pieces[e.shape_relation_id]
             assert e.shape_kind is piece.kind

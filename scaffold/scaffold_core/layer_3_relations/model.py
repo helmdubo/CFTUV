@@ -646,6 +646,17 @@ class RunCornerKind(str, Enum):
 
 
 @dataclass(frozen=True)
+class PatchChainSpan:
+    """Runs on one surface piece, ordered along the parent use. Indices address the physical Chain."""
+
+    segment_indices: tuple[int, ...]
+    directional_evidence_ids: tuple[str, ...]
+    kind: PatchChainShapeKind
+    turn_after: RunCornerKind | None
+    one_sided: bool
+
+
+@dataclass(frozen=True)
 class RunCornerRelation:
     """Evidence-only corner between two directional-run ends in one patch-use view.
 
@@ -801,6 +812,7 @@ class RelationSnapshot:
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     observations: RelationObservations = RelationObservations()
+    patch_chain_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
 
     # Preserve the read API used by existing external inspection scripts.
     @property

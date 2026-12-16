@@ -19,6 +19,7 @@ from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.uv_graph import build_uv_graph
 
 
 def wall(straighten=False, amplitude=.32, transform=lambda p: p, reverse=False):
@@ -71,6 +72,18 @@ def test_shared_stations_use_clean_steps_across_cuts(straighten, reverse, unit):
     # No evidence or pChain identity is lost to the station transfer.
     assert plan.context.topology_snapshot == ctx.topology_snapshot
     assert any(e.shape_kind.value == "SURFACE_CURVE" for e in ctx.relation_snapshot.patch_chain_directional_evidence)
+
+
+def test_graph_shows_the_two_measured_border_spans_only_after_station_transfer():
+    plan = plan_quilts(wall())
+    before = solve_quilt_topology(plan.context, plan.topology)
+    after, _ = solve_quilts(plan, structural_rows=True)
+    for result, state in ((before, "REQUESTED"), (after, "APPLIED")):
+        graph = build_uv_graph(plan.context, None, result, quilt_plan=plan)
+        supports = [s for n in graph["nodes"] for s in n["attrs"].get("boundary_spans", ())
+                    if s["station_support"]]
+        assert len(supports) == 2
+        assert all(s["station_support"] == state and len(s["segments"]) == 9 for s in supports)
 
 
 def test_interval_support_is_local_and_independent_of_subdivision():

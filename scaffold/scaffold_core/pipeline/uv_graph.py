@@ -545,7 +545,7 @@ def _constraints(context, result, ids, nodes, add, quality):
     return transfers
 
 
-def _run_support(context, ids, nodes, transfers):
+def _run_support(context, ids, nodes, transfers, boundary_spans, station_support):
     """Local G3 contacts coexist with G5 transfers. Neither implies a compound path."""
     g3, top = context.relation_snapshot, context.topology_snapshot
     contacts = defaultdict(set)
@@ -585,6 +585,14 @@ def _run_support(context, ids, nodes, transfers):
         if missing:
             spans.append(dict(segments=missing, frame=None, kind=None, status="NO_RUN", relations=[]))
         attrs["run_coverage"] = dict(applied=len(applied), total=count, spans=sorted(spans, key=lambda s: s["segments"]))
+        if uid in boundary_spans:
+            attrs["boundary_spans"] = [
+                dict(segments=[slots[k] for k in s.segment_indices], kind=s.kind.value,
+                     turn_after=s.turn_after.value if s.turn_after else None,
+                     station_support=station_support.get((uid, s.segment_indices[::sign])),
+                     applied=sum(slots[k] in applied for k in s.segment_indices))
+                for s in boundary_spans[uid]
+            ]
 
 
 def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, result: SolveResult, *,
@@ -634,7 +642,16 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
     if quilt_plan:
         _decisions(quilt_plan, result, ids, nodes, add)
     transfers = _constraints(context, result, ids, nodes, add, quality or {})
-    _run_support(context, ids, nodes, transfers)
+    # A station family can replace all original run pins. Its measured
+    # supports remain in use even when no original run was transferred.
+    station_support = {}
+    if quilt_plan and quilt_plan.station_plans:
+        axes = {q.island_id: q.station_axis for q in result.constraints}
+        for proposal in quilt_plan.station_plans:
+            active = all(axes.get(chart.id) == proposal.axis for chart in proposal.charts)
+            for side in proposal.supports:
+                station_support[side.patch_chain_id, side.segment_indices] = "APPLIED" if active else "REQUESTED"
+    _run_support(context, ids, nodes, transfers, structure.boundary_spans, station_support)
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))
     graph = dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)

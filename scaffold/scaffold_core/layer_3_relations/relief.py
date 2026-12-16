@@ -74,21 +74,21 @@ def relief_families(topology, geometry, relations):
         if len(uses) == 2 and uses[0].patch_id != uses[1].patch_id:
             for u in uses:
                 at[u.patch_id].add(k)
-    # The run evidence retains its surface grouping even when a single
-    # straight trace has been refined into many short directional runs.
-    traces = defaultdict(set)
-    for e in relations.patch_chain_directional_evidence:
-        if (e.patch_id in at and e.parent_chain_id not in saws and e.shape_relation_id
-                and e.shape_kind is PatchChainShapeKind.SURFACE_LINE):
-            traces[e.patch_id, e.patch_chain_id, e.parent_chain_id, e.shape_relation_id].update(e.segment_indices)
-    for (p, use, chain, _), indices in traces.items():
-        if len(indices) < 4 or max(indices) - min(indices) + 1 != len(indices):
+    for uid, spans in relations.patch_chain_spans.items():
+        use = topology.patch_chains[uid]
+        if use.patch_id not in at or use.chain_id in saws:
             continue
-        piece = SurfaceSupport(p, use, chain, tuple(sorted(indices)))
-        steps = tuple(facts[chain].segments[i] for i in piece.segment_indices)
-        axis = _direction(steps)
-        if _returns(steps, axis):
-            clean[p].append((axis, piece))
+        for span in spans:
+            if span.kind is not PatchChainShapeKind.SURFACE_LINE or len(span.segment_indices) < 4:
+                continue
+            # The measured vectors point along the physical Chain, including
+            # intervals that wrap past segment zero on a closed boundary.
+            indices = span.segment_indices[::use.orientation_sign]
+            steps = tuple(facts[use.chain_id].segments[i] for i in indices)
+            axis = _direction(steps)
+            if _returns(steps, axis):
+                piece = SurfaceSupport(use.patch_id, uid, use.chain_id, indices)
+                clean[use.patch_id].append((axis, piece))
     left = set().union(*at.values())
     for seed in sorted(left):
         if seed not in left:

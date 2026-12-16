@@ -268,12 +268,25 @@
     add(overview, 'h1', '', label(n));
     if (edge) add(overview, 'p', 'edge-ids', n.attrs.source_edge_ids.join(' · '));
     if (n.detail) add(overview, 'p', '', n.detail);
-    const {structure_roles, constraint_status, run_coverage, ...details} = n.attrs;
+    const {structure_roles, constraint_status, run_coverage, boundary_spans, ...details} = n.attrs;
     if (edge && structure_roles) {
       add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
       if (details.patch_traits?.length) add(overview, 'p', '', 'Patch · ' + details.patch_traits.map(readable).join(' · '));
       if (details.opening_loops?.length) add(overview, 'p', '', 'Enclosed contours · ' + details.opening_loops.length);
       if (details.enclosure_role === 'RETURNING_SLIT') add(overview, 'p', '', 'Both sides of a slit · excluded from contour measurements');
+      if (boundary_spans) {
+        const list = add(overview, 'details');
+        list.open = true;
+        add(list, 'summary', '', 'Boundary spans · ' + boundary_spans.length);
+        boundary_spans.forEach(({segments, kind, turn_after, applied, station_support}, i) => {
+          const ends = [segments[0], segments[segments.length - 1]].map(j => details.source_edge_ids[j]);
+          const range = segments.length === 1 ? ends[0] : ends.join(' → ');
+          add(list, 'div', '', [label(n) + '.' + (i + 1), readable(kind), range].join(' · '));
+          const support = station_support && 'Station support ' + readable(station_support);
+          const runs = 'Run coverage ' + applied + '/' + segments.length;
+          add(list, 'small', '', [turn_after && readable(turn_after), support, runs].filter(Boolean).join(' · '));
+        });
+      }
       if (run_coverage) {
         const {applied, total, spans} = run_coverage;
         add(overview, 'p', '', 'Segments in applied runs · ' + applied + '/' + total);

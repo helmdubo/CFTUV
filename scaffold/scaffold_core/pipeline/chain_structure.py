@@ -8,8 +8,11 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Mapping
 
+from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_3_relations.model import PatchChainSpan
 from scaffold_core.layer_4_features.model import Transition
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
 from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
@@ -37,6 +40,7 @@ class ChainStructure:
     bevel_transitions: tuple[BevelTransition, ...]
     topology: SurfaceModel = field(repr=False, compare=False)
     transitions: tuple[Transition, ...] = ()
+    boundary_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
 
     def require_topology(self, context: PipelineContext) -> None:
         if self.topology is not context.topology_snapshot:
@@ -56,6 +60,10 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
         pairs = inspect_bevel_belts(context, binding, transitions=transitions)
     spines = complete_belt_spines(context, loops, links, spines, pairs)
     opposite = opposite_spines(spines, loops)
+    # A composite border has local sides even when it cannot participate
+    # as one whole side of a spine. Keep the original loop and its arity.
+    borders = {uid: spans for uid, spans in context.relation_snapshot.patch_chain_spans.items()
+               if len(spans) > 1 and spans[0].one_sided}
     return ChainStructure(loops, links, spines, opposite, pairs, belt_openings(context, pairs),
                           spine_sections(opposite, loops), binding, roles, transitions, context.topology_snapshot,
-                          context.feature_snapshot.transitions if context.feature_snapshot else ())
+                          context.feature_snapshot.transitions if context.feature_snapshot else (), borders)

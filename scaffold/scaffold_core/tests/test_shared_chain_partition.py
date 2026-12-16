@@ -36,6 +36,9 @@ def _check_partition(mesh, expected, reverse):
     assert Counter(e for c in topology.chains.values() for e in set(c.source_edge_ids)) == Counter(seams | borders)
     walks = Counter(e for u in topology.patch_chains.values() for e in topology.chains[u.chain_id].source_edge_ids)
     assert walks == Counter(borders) + Counter(seams) + Counter(seams)
+    for uid, spans in context.relation_snapshot.patch_chain_spans.items():
+        edges = topology.chains[topology.patch_chains[uid].chain_id].source_edge_ids
+        assert all(s.one_sided == (set(edges) <= borders) for s in spans)
     adjacencies = context.relation_snapshot.patch_adjacencies.values()
     spans = [frozenset(topology.chains[a.chain_id].source_edge_ids) for a in adjacencies]
     assert Counter(spans) == Counter(map(frozenset, expected))
@@ -109,6 +112,10 @@ def test_one_cylinder_rim_keeps_both_surface_readings_and_the_slit_pins(reverse)
     uses = {n["attrs"]["patch_chain_id"]: n["attrs"] for n in graph["nodes"] if n["kind"] == "pChain"}
     assert uses[tube.id]["surface_pieces"] == uses[cap.id]["twin_surface_pieces"] == ["SURFACE_LINE"]
     assert uses[cap.id]["surface_pieces"] == uses[tube.id]["twin_surface_pieces"] == ["SURFACE_CURVE"]
+    for side in (tube, cap):
+        span, = context.relation_snapshot.patch_chain_spans[side.id]
+        assert not span.one_sided and "boundary_spans" not in uses[side.id]
+        assert span.kind.value == uses[side.id]["surface_pieces"][0]
     pins = {v.vertex_id for v in solve.vertices if v.source_vertex_id == "t0" and v.pinned}
     assert pins == {tube.start_vertex_id, tube.end_vertex_id}
     assert not any(v.pinned and v.patch_id == cap.patch_id for v in solve.vertices)

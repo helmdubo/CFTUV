@@ -22,7 +22,9 @@ from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
-from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_cut_corner_source
+from scaffold_core.tests.fixtures.run_corner_sheets import (
+    _sheet, make_folded_cut_corner_source, make_folded_l_sheet_source, make_outline_face_source,
+)
 from scaffold_core.tests.test_belt_openings import _window
 from scaffold_core.tests.test_bridged_corners import _context as _paired_corners
 from scaffold_core.tests.test_bevel_joins import _cross, _curved_belt
@@ -231,6 +233,32 @@ def test_shared_chain_with_identical_winding_has_no_opposite_twin_in_the_lattice
     same = {n["id"] for n in graph["nodes"] if n["attrs"].get("twin_status") == "SAME_ORIENTATION"}
     assert len(same) == 4
     assert not any(e["twin"] for e in graph["lattice"]["edges"] if e["id"] in same)
+
+
+def test_border_spans_keep_folded_surface_lines_and_their_transfer_separate():
+    ctx = run_pass_1_relations(run_pass_0(make_folded_l_sheet_source()))
+    uid, = ctx.topology_snapshot.patch_chains
+    spans = ctx.relation_snapshot.patch_chain_spans[uid]
+    assert len(spans) == 6 and all(s.one_sided for s in spans)
+    assert spans[0].segment_indices == (0, 1, 2)
+    assert len(spans[0].directional_evidence_ids) == 2
+    assert [s.turn_after.value for s in spans] == ["RIGHT", "RIGHT", "RIGHT", "OTHER", "OTHER", "RIGHT"]
+    graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))
+    attrs, = [n["attrs"] for n in graph["nodes"] if n["kind"] == "pChain"]
+    rows = attrs["boundary_spans"]
+    assert [i for s in rows for i in s["segments"]] == list(range(10))
+    assert rows[0]["applied"] == 3 and rows[4]["applied"] == 0
+    assert sum(s["applied"] for s in rows) == attrs["run_coverage"]["applied"]
+    assert all(s["kind"] == "SURFACE_LINE" for s in rows)
+    assert not attrs["surface_line"]
+
+
+def test_border_span_crosses_arbitrary_loop_origin_once():
+    src = make_outline_face_source("split_start", ((1., 0.), (2., 0.), (2., 1.), (0., 1.), (0., 0.)))
+    ctx = run_pass_1_relations(run_pass_0(src))
+    spans, = ctx.relation_snapshot.patch_chain_spans.values()
+    assert len(spans) == 4 and (4, 0) in [s.segment_indices for s in spans]
+    assert all(s.turn_after.value == "RIGHT" for s in spans)
 
 
 def test_single_use_loops_close_on_their_own_occurrences():

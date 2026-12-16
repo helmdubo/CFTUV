@@ -19,6 +19,7 @@ from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_ro
 from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
+    build_patch_chain_spans,
     build_chain_directional_runs,
 )
 from scaffold_core.layer_3_relations.continuation import build_chain_continuations
@@ -123,6 +124,9 @@ def build_relation_snapshot(
         run_endpoint_junctions,
     )
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations)
+    patch_chain_spans = build_patch_chain_spans(
+        topology, patch_chain_directional_evidence, run_corner_relations,
+    )
     alignment_classes = build_alignment_classes(patch_chain_directional_evidence)
     patch_axes = build_patch_axes(
         topology,
@@ -170,6 +174,7 @@ def build_relation_snapshot(
         chain_continuations=build_chain_continuations(topology, patch_chain_vertex_incidence),
         chain_directional_runs=chain_directional_runs,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
+        patch_chain_spans=patch_chain_spans,
         loop_corners=loop_corners,
         patch_chain_endpoint_samples=patch_chain_endpoint_samples,
         patch_chain_endpoint_relations=patch_chain_endpoint_relations,

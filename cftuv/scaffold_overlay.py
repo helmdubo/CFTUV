@@ -123,7 +123,6 @@ def _geometry(obj, base, graph, traits, names, roles):
                 style = "Turns"
             else:
                 style = "Unknown"
-            points[style].extend(segments)
             layers = {"pChains"}
             for role in highlights.get(use.id, ()):
                 key = "Deviation" if role == "Spine" and use.id in deviations else role
@@ -132,7 +131,17 @@ def _geometry(obj, base, graph, traits, names, roles):
             if use.id in rims:
                 points["Rim"].extend(segments)
                 layers.add("Openings")
-            labels.append((names[use.id], segments, frozenset(layers)))
+            if use.id in graph.boundary_spans:
+                # Keep the same inset and original edge slots, even across the loop origin.
+                pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+                for number, span in enumerate(graph.boundary_spans[use.id], 1):
+                    part = [p for i in span.segment_indices for p in pairs[i]]
+                    style = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}.get(span.kind.value, "Unknown")
+                    points[style].extend(part)
+                    labels.append((f"{names[use.id]}.{number}", part, frozenset(layers)))
+            else:
+                points[style].extend(segments)
+                labels.append((names[use.id], segments, frozenset(layers)))
 
     counts.update(Patches=sum(bool(t["tags"]) for t in traits.values()), PatchTotal=len(top.patches),
                   pChains=len(top.patch_chains), Spines=len(paths), Rib=sum("Rib" in r for r in roles.values()),

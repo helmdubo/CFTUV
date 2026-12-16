@@ -11,7 +11,9 @@ Rules:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
+from itertools import groupby
 from typing import Iterator
 
 from scaffold_core.core.evidence import Evidence
@@ -30,7 +32,9 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainDirectionalEvidence,
     PatchChainShapeKind,
     PatchChainShapeRelation,
+    PatchChainSpan,
 )
+from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
 DIRECTION_RUN_COS_TOLERANCE = 0.996
@@ -97,6 +101,44 @@ def build_patch_chain_directional_evidence(
             items = items[first:] + items[:first]
         directional_evidence_items.extend(items)
     return tuple(directional_evidence_items)
+
+
+def build_patch_chain_spans(topology, evidence, corners):
+    """Read the surface intervals in walk order without losing their local tangents."""
+    # The banks of a returning slit can have different Chain IDs. Count
+    # physical occurrences, including a second visit in the same walk.
+    visits = Counter(edge for u in topology.patch_chains.values()
+                     for edge in topology.chains[u.chain_id].source_edge_ids)
+    after = {}
+    for corner in corners:
+        pair = _arriving_leaving(corner)
+        if pair:
+            after[pair[0]] = corner.kind if pair[0] not in after else None
+
+    spans = {}
+    for uid, items in groupby(evidence, key=lambda e: e.patch_chain_id):
+        use = topology.patch_chains[uid]
+        chain = topology.chains[use.chain_id]
+        # The evidence builder walks each use. Only a genuine uncut loop
+        # can have its first surface piece straddling the arbitrary origin.
+        parts = [list(group) for _, group in groupby(items, key=lambda e: e.shape_relation_id)]
+        if (len(parts) > 1 and use.start_vertex_id == use.end_vertex_id
+                and parts[0][0].shape_relation_id == parts[-1][-1].shape_relation_id
+                and parts[0][0].start_source_vertex_id == parts[-1][-1].end_source_vertex_id):
+            parts[0] = parts.pop() + parts[0]
+        single = all(visits[edge] == 1 for edge in chain.source_edge_ids)
+        ordered = []
+        for runs in parts:
+            indices = tuple(i for e in runs for i in e.segment_indices[::use.orientation_sign])
+            ordered.append(PatchChainSpan(indices, tuple(e.id for e in runs),
+                                           runs[0].shape_kind, after.get(runs[-1].id), single))
+        # Zero-length source edges have no directional evidence. Never
+        # join two disjoint intervals over such a gap or drop the edge.
+        if sum(len(s.segment_indices) for s in ordered) != len(chain.source_edge_ids):
+            indices = tuple(range(len(chain.source_edge_ids)))[::use.orientation_sign]
+            ordered = [PatchChainSpan(indices, (), PatchChainShapeKind.UNRESOLVED, None, single)]
+        spans[uid] = tuple(ordered)
+    return spans
 
 
 def _runs_for_chain(
