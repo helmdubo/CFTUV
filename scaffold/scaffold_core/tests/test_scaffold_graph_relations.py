@@ -1651,3 +1651,17 @@ def _patch_axes(
         ),
         confidence=1.0,
     )
+
+
+def test_isolated_mixed_cycle_keeps_its_real_turns_without_electing_a_corner():
+    from scaffold_core.tests.fixtures.quad_ladders import _mesh
+    for start in range(5):
+        ring = tuple("abcde")
+        points = dict(zip(ring, ((0.,0.,0.), (1.,0.,0.), (2.,1.,0.), (2.,2.,0.), (0.,2.,0.))))
+        mesh = _mesh("pentagon", points, [ring[start:] + ring[:start]])
+        r = run_pass_1_relations(run_pass_0(mesh)).relation_snapshot
+        pair, = r.scaffold_node_incident_edge_relations
+        assert pair.kind is ScaffoldNodeIncidentEdgeRelationKind.DEGRADED
+        assert pair.evidence[-1].summary == "MIXED_CYCLIC_TURNS"
+        assert pair.confidence == 0 and pair.direction_dot is not None
+        assert len(r.run_corner_relations) >= 4

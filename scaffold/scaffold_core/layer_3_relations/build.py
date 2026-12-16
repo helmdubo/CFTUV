@@ -147,6 +147,7 @@ def build_relation_snapshot(
         loop_corners,
         alignment_classes,
         patch_axes,
+        chain_facts=geometry.chain_facts,
     )
     scaffold_continuity_components = build_scaffold_continuity_components(
         scaffold_edges,

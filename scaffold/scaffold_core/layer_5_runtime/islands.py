@@ -122,6 +122,8 @@ class StitchDecision:
     contact_roundoff: float = 0.
     blocked_by: tuple[str, ...] = ()
     closure: FrameClosure | None = None
+    # Local evidence survives an explicit directive. It does not imply a cut.
+    corner_support: tuple[str, ...] = ()
 
     @property
     def original_directive(self) -> SeamDirective | None:
@@ -310,7 +312,9 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         for patch_id in (d.first_patch_id, d.second_patch_id)
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
-    partial = _partial_corners(context, adjacencies, candidates, rigidity)
+    supports = _partial_corners(context, adjacencies, gate_by_adjacency, rigidity)
+    ordinary = {a.chain_id for a in adjacencies if a.id in candidates}
+    partial = {k: pair for k, pair in supports.items() if k in ordinary and ordinary.issuperset(pair)}
     if partial:
         # Only postpone a continuation until its transverse contact has a verdict.
         order = {a.chain_id: (i, 0) for i, a in enumerate(adjacencies)}
@@ -371,6 +375,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             gate_bypassed=flexible_join or outcome in (StitchOutcome.SELF_SEAM, StitchOutcome.LADDER, StitchOutcome.SPLIT),
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
             contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
+            corner_support=supports.get(chain_id, ()),
         ))
 
     members: dict[str, list[str]] = {}
@@ -466,7 +471,12 @@ def _same_corner_support(facts, cut, extension, orientation):
     a, b = facts[cut.chain_id], facts[extension.chain_id]
     start, end = a.segments[0].start_position, a.segments[-1].end_position
     radius = float32_radius(start) + float32_radius(end)
-    error = direction_roundoff(a.chord_length, radius) + straight_chord_error(b)
+    # Each chord compares two stored samples against a shared line. Include
+    # one full source step per endpoint (two half-widths) for re-quantisation.
+    extension_error = straight_chord_error(b)
+    if extension_error is None:
+        return False
+    error = 2 * (direction_roundoff(a.chord_length, radius) + extension_error)
     if not roundoff_match(dist(a.chord_direction, scale(b.chord_direction, orientation)), error):
         return False
     for segment, fold in zip(a.segments, cut.segment_dihedrals):

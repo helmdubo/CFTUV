@@ -75,6 +75,18 @@ def test_developable_corner_still_proves_the_closure():
     assert sum(d.outcome is StitchOutcome.CLOSURE for d in _contacts(plan)) == 1
 
 
+def test_explicit_split_preserves_the_geometric_contact_without_rewriting_its_reason():
+    context = _corner()
+    _, tip, _ = _contacts(plan_quilts(context))
+    directive = SeamDirective(tip.chain_id, tip.first_patch_id, tip.second_patch_id,
+                              SeamDirectiveKind.SPLIT, "artist")
+    lower, tip, bridge = _contacts(plan_quilts(replace(context, filter_snapshot=FilterSnapshot(
+        directives=(directive,)))))
+    assert tip.outcome is StitchOutcome.SPLIT and not tip.blocked_by
+    assert tip.corner_support == (lower.chain_id, bridge.chain_id)
+    assert not lower.accepted and bridge.accepted
+
+
 @pytest.mark.parametrize("kind", (SeamDirectiveKind.SPLIT, SeamDirectiveKind.JOIN))
 def test_explicit_bridge_split_or_continuation_join_wins(kind):
     context = _corner()

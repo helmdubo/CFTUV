@@ -73,6 +73,7 @@ def build_scaffold_graph_relations(
     loop_corners: tuple[LoopCorner, ...] = (),
     alignment_classes: tuple[AlignmentClass, ...] = (),
     patch_axes: Mapping[PatchId, PatchAxes] | None = None,
+    *, chain_facts=None,
 ) -> tuple[
     tuple[SideSurfaceContinuityEvidence, ...],
     tuple[SurfaceFlowCompatibilityEvidence, ...],
@@ -117,6 +118,7 @@ def build_scaffold_graph_relations(
         relation_by_sample_pair,
         side_surface_evidence,
         surface_flow_evidence,
+        chain_facts=chain_facts,
     )
     return side_surface_evidence, surface_flow_evidence, incident_edge_relations, shared_chain_relations
 
@@ -163,6 +165,7 @@ def build_scaffold_node_incident_edge_relations(
     relation_by_sample_pair: Mapping[tuple[str, str], PatchChainEndpointRelation],
     side_surface_evidence: tuple[SideSurfaceContinuityEvidence, ...],
     surface_flow_evidence: tuple[SurfaceFlowCompatibilityEvidence, ...] = (),
+    *, chain_facts=None,
 ) -> tuple[ScaffoldNodeIncidentEdgeRelation, ...]:
     """Build complete node-local pair relations over edge endpoint occurrences."""
 
@@ -190,6 +193,8 @@ def build_scaffold_node_incident_edge_relations(
                 surface_flow_evidence_by_pair.get(_node_occurrence_pair_key(node.id, first, second)),
                 occurrences,
                 duplicated_chain_keys,
+                (len(occurrences) == 2 and first.scaffold_edge == second.scaffold_edge
+                 and _mixed_cycle((chain_facts or {}).get(first.scaffold_edge.chain_id))),
             ))
     return tuple(relations)
 
@@ -366,6 +371,15 @@ def _endpoint_relation_for_occurrences(
     )
 
 
+def _mixed_cycle(facts):
+    """A bookkeeping origin cannot select one of several distinct turns on a ring."""
+    if not facts or not facts.segments or facts.source_vertex_run[0] != facts.source_vertex_run[-1]:
+        return False
+    turns = (-dot(facts.segments[i-1].direction, s.direction) for i, s in enumerate(facts.segments))
+    return len({(d <= OPPOSITE_COLLINEAR_MAX_DOT, abs(d) <= ORTHOGONAL_MAX_ABS_DOT,
+                 d >= SAME_RAY_COLLINEAR_MIN_DOT) for d in turns}) > 1
+
+
 def _incident_edge_relation(
     node: ScaffoldNode,
     first: _IncidentEdgeOccurrence,
@@ -375,6 +389,7 @@ def _incident_edge_relation(
     surface_flow_evidence: SurfaceFlowCompatibilityEvidence | None,
     node_occurrences: tuple[_IncidentEdgeOccurrence, ...],
     duplicated_chain_keys: frozenset[tuple[ChainId, PatchId]],
+    mixed_cycle=False,
 ) -> ScaffoldNodeIncidentEdgeRelation:
     first_edge = first.scaffold_edge
     second_edge = second.scaffold_edge
@@ -394,7 +409,9 @@ def _incident_edge_relation(
         if should_promote_sliding
         else base_kind
     )
-    confidence = _incident_edge_confidence(node, first, second, endpoint_relation, kind)
+    if mixed_cycle:
+        kind = ScaffoldNodeIncidentEdgeRelationKind.DEGRADED
+    confidence = 0. if mixed_cycle else _incident_edge_confidence(node, first, second, endpoint_relation, kind)
     return ScaffoldNodeIncidentEdgeRelation(
         id=(
             "scaffold_node_incident_edge_relation:"
@@ -426,7 +443,7 @@ def _incident_edge_relation(
             side_surface_evidence if should_promote_sliding else None,
             surface_flow_evidence if should_promote_sliding else None,
             recurrence_evidence_present,
-        ),),
+        ),) + ((Evidence(NODE_INCIDENT_EDGE_POLICY_NAME, "MIXED_CYCLIC_TURNS"),) if mixed_cycle else ()),
     )
 
 
