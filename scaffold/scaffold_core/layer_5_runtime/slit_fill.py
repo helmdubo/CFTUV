@@ -74,7 +74,7 @@ def _allowed(old, new, base):
             <= sum(s > base.stretch_p95 for s in old.stretches))
 
 
-def _stations(points, tris, trial, root, banks, base):
+def _stations(points, tris, trial, root, banks, base, *, fixed_ends=False):
     """Redistribute free intermediate pairs only between agreed endpoints."""
     walk = [(root, root), *banks]
     lengths = [dist(points[a], points[b]) for (a, _), (b, _) in zip(walk, banks)]
@@ -105,18 +105,22 @@ def _stations(points, tris, trial, root, banks, base):
     def mismatches(errors):
         return sum(e > SELF_SEAM_REL_TOLERANCE for e in errors)
 
+    def improved():
+        if fixed_ends:
+            return old.overlaps and new.valid and new.stretch_max < old.stretch_max and not mismatches(changed)
+        return median(new.stretches) <= median(old.stretches) and fsum(new.stretches) < fsum(old.stretches)
+
     if (not _allowed(old, new, base) or not new.overlap_pairs <= old.overlap_pairs
             or mismatches(changed) > mismatches(loss)
             or any(trial[i] == trial[j] for i, j in banks)
-            or median(new.stretches) > median(old.stretches)
-            or fsum(new.stretches) >= fsum(old.stretches)
+            or not improved()
             or fsum(changed) >= fsum(loss) or max(changed) > max(loss)):
         for i, point in saved.items():
             trial[i] = point
 
 
 def refine_slits(points, tris, uv, paths, locked, base):
-    """Separate crossed banks only at a saddle, preserving the stored UV cut."""
+    """Separate crossed banks at a saddle or between fixed ends, preserving the UV cut."""
     if not base.overlaps or base.flipped or base.collapsed:
         return None
     incident = defaultdict(set)
@@ -127,7 +131,15 @@ def refine_slits(points, tris, uv, paths, locked, base):
     claims = Counter(i for _, banks in paths for pair in banks for i in pair)
     fixed = locked | {root for root, _ in paths} | {i for i in claims if claims[i] != 1}
     for root, banks in paths:
-        if not banks or not _saddle(points, (tris[k] for k in incident[root]), root):
+        if not banks:
+            continue
+        if not _saddle(points, (tris[k] for k in incident[root]), root):
+            # A subdivided slit can cross inside its span even at a convex tip.
+            inner = {i for pair in banks[:-1] for i in pair}
+            if inner and inner.isdisjoint(fixed) and locked.issuperset(banks[-1]):
+                left, right = ({k for i in side for k in incident[i]} for side in zip(*banks[:-1]))
+                if any(pair & left and pair & right for pair in base.overlap_pairs):
+                    _stations(points, [tris[k] for k in left | right], trial, root, banks, base, fixed_ends=True)
             continue
         x, y = uv[root]
         for n, (i, j) in enumerate(banks):

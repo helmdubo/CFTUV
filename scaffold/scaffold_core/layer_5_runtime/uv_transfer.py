@@ -445,6 +445,31 @@ def _check_quilt_edges(mesh, uv, islands, faces, cuts):
         raise ValueError("BEVEL_JOIN_DISCONNECTED split chart")
 
 
+def _cyclic_triangles(points):
+    """Ask Blender for the same contour with each loop as its first corner.
+
+    A scratch face has neither UVs nor connectivity to the artist's mesh.
+    Return local corner triples, never edges in the source topology.
+    """
+    import bmesh
+
+    mesh = bmesh.new(use_operators=False)
+    try:
+        verts = [mesh.verts.new(p) for p in points]
+        index = {v: i for i, v in enumerate(verts)}
+        cells = set()
+        for i in range(len(verts)):
+            face = mesh.faces.new(verts[i:] + verts[:i])
+            face.normal_update()
+            for tri in mesh.calc_loop_triangles():
+                a, b, c = (index[loop.vert] for loop in tri)
+                cells.add(min((a, b, c), (b, c, a), (c, a, b)))
+            mesh.faces.remove(face)
+        return sorted(cells)
+    finally:
+        mesh.free()
+
+
 def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_islands=()):
     layer = bm.loops.layers.uv.active
     faces = {f"f{f.index}": f for f in bm.faces if f"f{f.index}" in result.patch_by_source_face}
@@ -471,7 +496,7 @@ def _apply_layout(bm, result, layout, *, constrained, strip_rows, summary, wall_
         assignments = []
         placed, report, summary["conformal"] = refine_quilts(
             result, vertices, [tuple(v.co) for v in bm.verts], triangles, uv, layout, strip_rows=strip_rows,
-            assignments=assignments, released_runs=summary.setdefault("released_runs", {}),
+            assignments=assignments, released_runs=summary.setdefault("released_runs", {}), cyclic=_cyclic_triangles,
         )
         if assignments:
             summary["strip_marks"] = tuple((_polygon_index(f), i, axis) for f, i, axis in assignments)

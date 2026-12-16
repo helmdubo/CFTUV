@@ -50,6 +50,47 @@ def score_chart(xyz, triangles, uv):
     return measure_uv_quality(rows, track_pairs=True)[0]
 
 
+def comparison_triangulations(xyz, triangles, faces):
+    """Separate short- and long-diagonal charts for strictly convex source quads.
+
+    Preserve other triangles, including any partial pair in a reduced solve.
+    The actual loop tessellation still needs its own quality check.
+    """
+    def key(tri):
+        a, b, c = tri
+        return min((a, b, c), (b, c, a), (c, a, b))
+
+    def admissible(tri, normal):
+        p, q, r = (xyz[i] for i in tri)
+        return source_area((p, q, r)) and dot(normal, cross(subtract(q, p), subtract(r, p))) > 0.
+
+    index = defaultdict(list)
+    for i, tri in enumerate(triangles):
+        index[key(tri)].append(i)
+    short, long = list(triangles), list(triangles)
+    changed = False
+    for face in faces:
+        if len(face) != 4:
+            continue
+        # Geometry breaks equal-length ties independently of face start and site IDs.
+        k = min(range(4), key=lambda j: xyz[face[j]])
+        a, b, c, d = face[k:] + face[:k]
+        turns = ((a, b, c), (b, c, d), (c, d, a), (d, a, b))
+        rows = [(j, i) for j, tri in enumerate(turns) for i in index.get(key(tri), ())]
+        if len(rows) != 2 or rows[1][0] - rows[0][0] != 2:
+            continue
+        ac, bd = subtract(xyz[c], xyz[a]), subtract(xyz[d], xyz[b])
+        normal = cross(ac, bd)
+        if not all(admissible(tri, normal) for tri in turns):
+            continue
+        i, j = sorted(i for _, i in rows)
+        first, second = (short, long) if dot(ac, ac) <= dot(bd, bd) else (long, short)
+        first[i], first[j] = turns[::2]
+        second[i], second[j] = turns[1::2]
+        changed = True
+    return (tuple(short), tuple(long)) if changed else ()
+
+
 def preserves_overlap(tris, uv, trial, before, after, *, strict=False):
     """Removing many small crossings cannot pay for a larger total overlap."""
     if not after.overlaps:

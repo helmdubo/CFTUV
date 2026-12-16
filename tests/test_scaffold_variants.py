@@ -24,8 +24,8 @@ def report():
 
 @pytest.mark.parametrize(("tag", "metric", "limit"), [
     ("subdiv", "max_abs_seam_v_mm", .2), ("rotz33", "max_seam_spread_mm", .2),
-    ("rotQ1", "max_intra_island_mm", 9.3), ("rotC4", "max_intra_island_mm", 16.),
-    ("permL37", "max_intra_island_mm", 16.), ("objrotz33", "max_intra_island_mm", 16.),
+    ("rotQ1", "max_intra_island_mm", .03), ("rotC4", "max_intra_island_mm", .2),
+    ("permL37", "max_intra_island_mm", .2), ("objrotz33", "max_intra_island_mm", .2),
 ])
 def test_facade_limits_are_inclusive_and_the_next_float_fails(tag, metric, limit):
     row = {**report(), metric: limit}

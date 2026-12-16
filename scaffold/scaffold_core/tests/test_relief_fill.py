@@ -1,0 +1,128 @@
+"""
+Layer: tests
+
+Rules:
+- Certify actual and cyclic alternative ears independently on stored UV sites.
+- Keep stations and contacts, including across the last layout translation.
+"""
+
+from types import SimpleNamespace as Record
+
+import pytest
+
+from scaffold_core.layer_5_runtime import quilt_fill as fill
+from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
+from scaffold_core.layer_5_runtime.uv_quality import score_chart, stored_uv
+
+
+PENTAGON = (0, 1, 2, 3, 4)
+XY = [(0., 0.), (1., -.1), (2., 0.), (2., 1.), (0., 1.)]
+SEED = [XY[0], (1.25, .35), *XY[2:]]
+ACTUAL = [(4, 0, 1), (4, 1, 2), (4, 2, 3)]
+ALT = [(0, 1, 2), (2, 3, 4), (4, 0, 2)]
+
+
+def _guard(xy, polygons, initial, roles):
+    xyz = [(*p, 0.) for p in xy]
+    tris = [tuple(face[i] for i in t) for face in polygons for t in ACTUAL]
+    seed = list(map(stored_uv, initial))
+    checks, protected, skipped = contour_checks(xyz, tris, polygons, lambda _: ALT)
+    assert not skipped and score_chart(xyz, tris, seed).valid
+    assert contour_fold(checks, seed)
+    fixed, reason = guard_contours(xyz, tris, checks, seed, roles, protected)
+    assert reason.startswith("LOCAL_CONTOUR") and fixed is not None
+    assert list(map(stored_uv, fixed)) == fixed
+    assert not contour_fold(checks, fixed) and score_chart(xyz, tris, fixed).valid
+    assert all(fill._keeps_station(role, seed[i], fixed[i]) for i, role in roles.items())
+    assert guard_contours(xyz, tris, checks, fixed, roles, protected) == (None, "")
+    return fixed, reason
+
+
+def test_fold_seen_only_on_alternative_ear_is_repaired_without_releasing_levels():
+    fixed, reason = _guard(XY, [PENTAGON], SEED, {0: "RELIEF", 3: "RELIEF_END", 4: "RELIEF_SUPPORT"})
+    assert reason.endswith("1 UNCERTAIN 0") and fixed[1][1] < .1
+
+
+def test_float32_ambiguous_source_does_not_waive_the_uv_check():
+    xy = [(u, v + 1.) for u, v in XY]
+    xy[1] = (1., 1. - 2.**-24)
+    seed = [*xy]
+    seed[1] = (1., 1.02)
+    _, reason = _guard(xy, [PENTAGON], seed, {})
+    assert reason.endswith("1 UNCERTAIN 1")
+
+
+def test_face_order_does_not_select_a_different_common_target():
+    faces = [PENTAGON, (2, 5, 6, 7, 3)]
+    xy = XY + [(3., -.1), (4., 0.), (4., 1.)]
+    seed = SEED + [(3., .15), *xy[6:]]
+    roles = {4: "RELIEF_END", 7: "RELIEF_END"}
+    assert _guard(xy, faces, seed, roles) == _guard(xy, faces[::-1], seed, roles)
+
+
+def test_degenerate_bridge_protected_but_subdivided_ear_has_another_triangulation():
+    xyz = [(u, v, 0.) for u, v in [*XY, (3., 0.), (4., 0.)]]
+    xyz[1] = (1., 0., 0.)
+    tris = ALT + [(2, 5, 6)]
+    faces = [PENTAGON, (2, 5, 6)]
+    _, protected, _ = contour_checks(xyz, tris, faces, lambda _: ACTUAL)
+    assert protected == {2, 5, 6}
+    _, protected, _ = contour_checks(xyz, tris, faces, lambda _: ALT)
+    assert protected == {0, 1, 2, 5, 6}
+
+
+def test_large_ring_is_counted_without_unbounded_tessellation():
+    face = tuple(range(257))
+    xyz = [(float(i), float(i*i), 0.) for i in face]
+    assert contour_checks(xyz, [(0, i, i+1) for i in face[1:-1]], [face], None) == ([], set(), 1)
+
+
+def test_persistent_zero_area_bridge_inside_one_face_keeps_all_three_contacts():
+    xy = [(0., 0.), (.5, -1.), (1., 0.), (1.5, -1.), (2., 0.), (1., 1.)]
+    tris = [(0, 2, 4), (0, 1, 2), (2, 3, 4), (0, 4, 5)]
+    _, protected, _ = contour_checks([(*p, 0.) for p in xy], tris, [tuple(range(6))], lambda _: tris)
+    assert protected == {0, 2, 4}
+
+
+def _chart(xy, initial, locked, *, quad=False):
+    xyz = [(*p, 0.) for p in xy]
+    faces, cells = {"f0": PENTAGON}, {"f0": ACTUAL}
+    if quad:
+        faces["f1"] = (2, 5, 6, 3)
+        cells["f1"] = [(0, 1, 2), (2, 3, 0)]
+    seed = {f: tuple(stored_uv(initial[i]) for i in ring) for f, ring in faces.items()}
+    pins = tuple(Record(island_id="i", patch_id="p", vertex_id=i, pinned=True, source="RELIEF_END")
+                 for i in locked)
+    snapshot = Record(island_id="i", frame="UNFOLDED", runs=(), rows_a=(), rows_b=(),
+                      station_axis="V", ladder_ties=())
+    result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face=dict.fromkeys(faces, "p"),
+                    vertices=pins, constraints=(snapshot,),
+                    vertex_by_face_corner={(f, f"v{i}"): i for f, vs in faces.items() for i in vs})
+    return result, faces, xyz, cells, seed
+
+
+def test_known_alternative_fold_with_fixed_ends_cannot_silently_ship():
+    args = _chart(XY, SEED, PENTAGON)
+    seed = args[-1].copy()
+    with pytest.raises(ValueError, match="CONTOUR_FOLD i CONTOUR_UNRESOLVED"):
+        fill.refine_quilts(*args, None, cyclic=lambda _: ALT)
+    assert args[-1] == seed
+
+
+def test_adjacent_quad_is_rechecked_on_both_diagonals_after_correction(monkeypatch):
+    extra = [(2.08, 0.), (2.2, 1.)]
+    args = _chart(XY + extra, SEED + extra, [5, 6], quad=True)
+    monkeypatch.setattr(fill, "_trial", lambda *args: (None, "UNCHANGED"))
+    with pytest.raises(ValueError, match="CONTOUR_QUAD_QUALITY i"):
+        fill.refine_quilts(*args, None, cyclic=lambda _: ALT)
+
+
+def test_fixed_quad_fallback_still_needs_both_diagonals():
+    xy = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    result, faces, xyz, cells, seed = _chart(XY, SEED, range(4))
+    xyz = [(*p, 0.) for p in xy]
+    faces["f0"] = (0, 1, 2, 3)
+    cells["f0"] = [(0, 1, 2), (2, 3, 0)]
+    seed["f0"] = tuple(map(stored_uv, [*xy[:2], (.3, .3), xy[3]]))
+    with pytest.raises(ValueError, match="CONTOUR_QUAD_QUALITY i"):
+        fill.refine_quilts(result, faces, xyz, cells, seed, None, cyclic=lambda _: ())

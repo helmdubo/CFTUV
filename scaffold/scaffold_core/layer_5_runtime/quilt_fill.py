@@ -12,7 +12,7 @@ Rules:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import dist, fsum, hypot, log
 
 from scaffold_core.layer_2_geometry.measures import (
@@ -20,10 +20,12 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import edge_components, solve_conformal
+from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import (
-    preserves_overlap, score_chart as _score, source_area, storage_step as _step, stored_uv as _stored, uv_sites,
+    comparison_triangulations, preserves_overlap, score_chart as _score, source_area, storage_step as _step,
+    stored_uv as _stored, uv_sites,
 )
 
 
@@ -157,6 +159,28 @@ def _improved(before, after, *, strict_stretch=False):
         return after.stretch_max < before.stretch_max and after.stretch_p95 <= before.stretch_p95
     return (after.stretch_max <= before.stretch_max * 1.001 and
             after.stretch_p95 <= before.stretch_p95 * 1.001)
+
+
+def _stable_slide(points, charts, initial, candidate):
+    # Compare the same pair of maps on each complete chart separately.
+    return all(_improved(_score(points, cells, initial), _score(points, cells, candidate))
+               for cells in charts)
+
+
+@dataclass(frozen=True)
+class _ContourChart:
+    points: list
+    triangles: list
+    coords: list
+    index: dict
+    roles: dict
+    comparisons: tuple
+    cycles: list
+    protected: set
+    skipped: int
+
+    def values(self, output):
+        return [output[f][i] for f, i in self.coords]
 
 
 def _restore_orientation(points, triangles, initial, *, keep_middle=False, reliable_first=False):
@@ -469,6 +493,8 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
             return None, f"RELIEF_STATIONS {fit.reason}"
         candidate = tuple(map(_stored, fit.uv))
         if _improved(base, _score(xyz, triangles, candidate)):
+            if not _stable_slide(xyz, comparison_triangulations(xyz, triangles, faces), uv, candidate):
+                return None, "RELIEF_DIAGONAL_QUALITY"
             return candidate, "RELIEF_SLIDING"
         return None, "RELIEF_STATIONS QUALITY"
     protected = set(guides)
@@ -589,7 +615,7 @@ def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
 
 
 def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False, assignments=None,
-                  released_runs=None):
+                  released_runs=None, cyclic=None):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
     charts, uses = defaultdict(list), defaultdict(list)
     for f, vs in faces.items():
@@ -609,7 +635,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             supported[pin.island_id].append(pin)
     trial, diagnostics, checks = dict(uv), {}, {}
     releases, repairs, precision = {}, {}, {}
-    contacts = {}
+    contacts, contours = {}, {}
     slits, slit_data = defaultdict(list), {}
     for edge in getattr(result, "self_seam_edges", ()):
         if edge.slit:
@@ -659,6 +685,13 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                             marked.append((f, i, j))
             else:
                 base = _score(points, tris, initial)
+                stations = getattr(snapshot, "station_axis", None)
+                if stations and cyclic and any(len(p) >= 4 for p in polygons):
+                    roles = {sites.get((p.patch_id, p.vertex_id)): p.source for p in supported[island]}
+                    contours[island] = _ContourChart(
+                        points, tris, [corners[n] for n in reps], index, roles,
+                        comparison_triangulations(points, tris, polygons),
+                        *contour_checks(points, tris, polygons, cyclic))
                 if base.source_degenerate:
                     contacts[island] = {i for tri in tris if not source_area([points[j] for j in tri]) for i in tri}
                 if island in slits and base.overlaps:
@@ -699,6 +732,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     if getattr(snapshot, "station_axis", None) and not (base.flipped or base.collapsed):
                         orientation = _score(points, tris, [original[f][i] for f, i in (corners[n] for n in reps)])
                     orient = 0 < orientation.flipped + orientation.collapsed < len(tris) - base.source_degenerate
+                    if island in contours and contour_fold(contours[island].cycles, contours[island].values(original)):
+                        # Avoid a preliminary move driven by one arbitrary
+                        # tessellation. All ears get a single shared correction.
+                        orient = False
                     if target or orient:
                         # Wait for the final layout. Blender's temporary island
                         # offsets and rotation are not the final float32 grid.
@@ -715,7 +752,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         for f in fs:
             trial[f] = tuple(candidate[index[f, i]] for i in range(len(faces[f])))
 
-    if not checks and not slit_data:
+    if not checks and not slit_data and not contours:
         return original, base_info, diagnostics
     shape = list(faces.values())
     owners = {f: island for island, fs in charts.items() for f in fs}
@@ -749,7 +786,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         output = dict(output)
         for island in active:
             points, tris, coords = checks[island]
-            before = _score(points, tris, [original[f][i] for f, i in coords])
+            seed_map = [original[f][i] for f, i in coords]
+            before = _score(points, tris, seed_map)
             stored = [output[f][i] for f, i in coords]
             if island in repairs:
                 snapshot, sites, index, orient = repairs[island]
@@ -785,6 +823,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 quality = _score(points, tris, stored)
                 if not _improved(before, quality, strict_stretch=diagnostics[island].startswith("LOCAL_FREE")):
                     rejected[island] = "STORED_QUALITY"
+                elif island in contours and contour_fold(contours[island].cycles, stored):
+                    rejected[island] = "STORED_CONTOUR_FOLD"
+                elif island in contours and not _stable_slide(points, contours[island].comparisons, seed_map, stored):
+                    rejected[island] = "STORED_DIAGONAL_QUALITY"
             if island in slit_data:
                 measured[island] = quality
         current = uv_sites(shape, [p for f in faces for p in output[f]])
@@ -815,6 +857,26 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if fixed is None:
             continue
         proposals[island] = {f: tuple(fixed[index[f, i]] for i in range(len(faces[f]))) for f in charts[island]}
+    slit_updates = set(proposals)
+    for island, chart in contours.items():
+        stored = chart.values(proposals.get(island, output))
+        if None in chart.roles:
+            diagnostics[island] = f"CONTOUR_SITE_AMBIGUOUS {diagnostics.get(island, 'BASE_FILL')}"
+            continue
+        fixed, note = guard_contours(chart.points, chart.triangles, chart.cycles, stored, chart.roles, chart.protected)
+        if chart.skipped:
+            note = f"CYCLIC_LIMIT {chart.skipped} {note}".strip()
+        if note:
+            diagnostics[island] = f"{note} {diagnostics.get(island, 'BASE_FILL')}"
+        if fixed is None:
+            continue
+        seed = chart.values(original)
+        if any(not _keeps_station(role, stored[i], fixed[i]) or
+               (role == "RELIEF_SUPPORT" and not _keeps_station(role, seed[i], fixed[i]))
+               for i, role in chart.roles.items()):
+            diagnostics[island] = f"CONTOUR_STATION_MOVED {diagnostics[island]}"
+            continue
+        proposals[island] = {f: tuple(fixed[chart.index[f, i]] for i in range(len(faces[f]))) for f in charts[island]}
     # Verify the global cut once. On contact, withdraw only affected
     # proposals and check again against the restored neighbours.
     while proposals:
@@ -828,7 +890,14 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}
         for island in (proposals.keys() & changed) or set(proposals):
             del proposals[island]
-            diagnostics[island] = f"SLIT_CUT_CHANGED {diagnostics.get(island, 'BASE_FILL')}"
+            code = "SLIT_CUT_CHANGED" if island in slit_updates else "CONTOUR_CUT_CHANGED"
+            diagnostics[island] = f"{code} {diagnostics.get(island, 'BASE_FILL')}"
+    for island, chart in contours.items():
+        final = chart.values(output)
+        if contour_fold(chart.cycles, final):
+            raise ValueError(f"CONTOUR_FOLD {island} {diagnostics.get(island, 'BASE_FILL')}")
+        if any(not _score(chart.points, cells, final).valid for cells in chart.comparisons):
+            raise ValueError(f"CONTOUR_QUAD_QUALITY {island} {diagnostics.get(island, 'BASE_FILL')}")
     # A layout may rotate the entire chart. Only emit actual U/V constraints
     # in its final frame. Never infer a guide from coincident UVs alone.
     if (proposals or active.intersection(repairs)) and hasattr(layout, "measure"):
@@ -837,7 +906,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         diagnostics[island] = f"LOCAL_ORIENTATION {diagnostics[island]}"
     for island in corrected:
         diagnostics[island] = f"LOCAL_PRECISION {diagnostics[island]}"
-    for island in proposals:
+    for island in slit_updates.intersection(proposals):
         diagnostics[island] = f"LOCAL_SLIT_BANKS {diagnostics.get(island, 'BASE_FILL')}"
     if released_runs is not None:
         released_runs.update((k, v) for k, v in releases.items() if k in active and v)

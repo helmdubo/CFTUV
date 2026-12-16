@@ -9,6 +9,7 @@ Rules:
 
 from __future__ import annotations
 
+from itertools import product
 from math import acos, asin, frexp, hypot, ldexp, pi, sqrt
 
 from scaffold_core.layer_2_geometry.facts import Vector3
@@ -43,7 +44,7 @@ def polygon_vector_error(points, widths) -> Vector3:
     Perturbing point i contributes d_i x (p_next - p_prev) and d_i x d_next.
     A narrow face can have an uncertain azimuth yet a well measured tilt.
     """
-    ex = ey = ez = 0.0
+    ex = ey = ez = 0  # Preserve exact integer bounds for triangle_signs.
     for i, (dx, dy, dz) in enumerate(widths):
         j = (i + 1) % len(widths)
         x, y, z = subtract(points[j], points[i - 1])
@@ -53,6 +54,51 @@ def polygon_vector_error(points, widths) -> Vector3:
         ey += dz * x + dx * z
         ez += dx * y + dy * x
     return ex, ey, ez
+
+
+def triangle_signs(points: tuple[Vector3, Vector3, Vector3], normal: Vector3) -> tuple[int, int, int]:
+    """Signs of stored, minimum and maximum double area against a fixed normal.
+
+    Use one closed rounding cell per binary32 coordinate and hold other
+    coordinates fixed. Lift to integers so even a midpoint tie is exact.
+    The half-step at zero is 2**-150.
+    """
+    unit = max(1 << 150, *(x.as_integer_ratio()[1] for p in (*points, normal) for x in p))
+    half = unit >> 150
+
+    def lift(value):
+        numerator, denominator = value.as_integer_ratio()
+        return numerator * (unit // denominator)
+
+    def bounds(x, w):
+        if x % (2 * half):  # Not on the binary32 subnormal grid.
+            return x, x
+        # At a power of two the step towards zero can be half as large.
+        inward = w // 2 if w > half and abs(x) == w << 24 else w
+        return (x - inward, x + w) if x > 0 else (x - w, x + inward)
+
+    def sign(value):
+        return (value > 0) - (value < 0)
+
+    def area(a, b, c):
+        return dot(cross(subtract(b, a), subtract(c, a)), axis)
+
+    axis = tuple(map(lift, normal))
+    centers = tuple(tuple(map(lift, p)) for p in points)
+    widths = tuple(tuple(lift(w) if x else half for x, w in zip(p, float32_half_widths(p))) for p in points)
+    stored = area(*centers)
+    if abs(stored) > dot(tuple(map(abs, axis)), polygon_vector_error(centers, widths)):
+        return (sign(stored),) * 3
+
+    # Affine in each independent coordinate, so extrema occur at corners.
+    corners = (product(*map(bounds, p, w)) for p, w in zip(centers, widths))
+    lo = hi = stored
+    for triangle in product(*corners):
+        sample = area(*triangle)
+        lo, hi = min(lo, sample), max(hi, sample)
+        if lo < 0 < hi:
+            break
+    return sign(stored), sign(lo), sign(hi)
 
 
 def direction_roundoff(size: float, radius: float) -> float:

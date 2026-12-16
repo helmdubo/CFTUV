@@ -22,10 +22,10 @@ EQUIVALENT = ("base", "rotC1", "rotC2", "rotC3", "rotC4", "rotQ1",
 # Baking rounds the positions to float32. Subdivision changes the corner set.
 CASES = EQUIVALENT + ("rotz33", "subdiv")
 DEFECTS = ("flipped", "collapsed", "within_patch", "between_patches")
-# This facade only. Both modes at 6c22878c measured 0.193596 mm seam level
-# and spread, 9.292607 mm quad-only displacement, 15.962001 mm overall.
+# Facade regression limits, measured in mm after removing quilt translation.
+# 6c22878c moved 9.293 mm on quad-only changes and 15.962 mm overall.
 EXPECTED_QUILTS = 19
-LIMITS_MM = dict(seam_level_and_spread=.2, quad_only=9.3, equivalent=16.)
+LIMITS_MM = dict(seam_level_and_spread=.2, quad_only=.03, equivalent=.2)
 
 
 def regressions(tag, row):
@@ -293,6 +293,13 @@ def _run(bpy, operator, scene, straight, tag, row):
             row["errors"].append("source_changed")
     records = info["quality"]
     status = Counter(q["verdict"] for q in records.values())
+    area = fsum(q["source_area"] for q in records.values())
+    peak = max(records.values(), key=lambda q: q["stretch_max"])
+    row["stretch"] = dict(
+        area_pct_over_1_3=100 * fsum(q["stretch_area_over_1_3"] for q in records.values()) / area,
+        area_pct_over_2=100 * fsum(q["stretch_area_over_2"] for q in records.values()) / area,
+        maximum=peak["stretch_max"], face=peak["worst_face"], sliver=peak["worst_source_sliver"],
+        peak_source_area=peak["worst_source_area"])
     row["refinement"] = dict(Counter(q["refinement"] for q in records.values() if q.get("refinement")))
     row.update(quilts=len(records), status=dict(status), loops=len(uv), triangles=len(tris),
                **{k: sum(q[k] for q in records.values()) for k in (*DEFECTS, "source_degenerate")})
