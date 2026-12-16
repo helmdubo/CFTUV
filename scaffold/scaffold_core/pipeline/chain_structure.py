@@ -22,7 +22,7 @@ from scaffold_core.pipeline.bevel_binding import (
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.loop_sides import LoopSides, loop_sides
 from scaffold_core.pipeline.surface_paths import (
-    SpineSection, SurfaceLink, SurfaceSpine, complete_belt_spines, opposite_spines, spine_sections, surface_paths,
+    SpineSection, SurfaceLink, SurfaceSpine, complete_belt_spines, opposite_spines, spine_sections, surface_paths, whole_sections,
 )
 
 
@@ -42,6 +42,19 @@ class ChainStructure:
     transitions: tuple[Transition, ...] = ()
     boundary_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
 
+    @property
+    def span_roles(self):
+        """Interval-scoped roles. Never promote either tip to the complete occurrence."""
+        roles = {}
+        for path in self.spines:
+            if len(path.uses) < 2:
+                continue
+            for role in ("Spine", "Rib"):
+                for use, span in path.portions(role == "Rib"):
+                    if span:
+                        roles.setdefault(use.id, {})[span.key, role] = span
+        return roles
+
     def require_topology(self, context: PipelineContext) -> None:
         if self.topology is not context.topology_snapshot:
             raise ValueError("CHAIN_STRUCTURE_TOPOLOGY_MISMATCH")
@@ -59,7 +72,7 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
         transitions = bevel_transitions(context, binding, roles=roles)
         pairs = inspect_bevel_belts(context, binding, transitions=transitions)
     spines = complete_belt_spines(context, loops, links, spines, pairs)
-    opposite = opposite_spines(spines, loops)
+    opposite = opposite_spines(tuple(whole_sections(context, spines)), loops)
     # A composite border has local sides even when it cannot participate
     # as one whole side of a spine. Keep the original loop and its arity.
     borders = {uid: spans for uid, spans in context.relation_snapshot.patch_chain_spans.items()

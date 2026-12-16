@@ -654,6 +654,15 @@ class PatchChainSpan:
     kind: PatchChainShapeKind
     turn_after: RunCornerKind | None
     one_sided: bool
+    # End vertices distinguish the directed side. The edge witnesses also
+    # disambiguate two visits to the same vertex on a returning contour.
+    endpoints: tuple[SourceVertexId, SourceVertexId] | None = None
+    terminal_edges: tuple[SourceEdgeId, SourceEdgeId] | None = None
+
+    @property
+    def key(self):
+        """Scoped by occurrence. Independent of piece and directional run numbering."""
+        return self.endpoints, self.terminal_edges
 
 
 @dataclass(frozen=True)

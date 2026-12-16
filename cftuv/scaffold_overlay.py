@@ -111,6 +111,7 @@ def _geometry(obj, base, graph, traits, names, roles):
     paths = [s for s in graph.spines if len(s.uses) > 1]
     highlights = {u.id: ("Cross",) for s in graph.spine_sections for u in (s.start, s.end)}
     highlights.update(roles)
+    local = graph.span_roles
     deviations = {u.id for s in paths for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
     labels = []
@@ -131,20 +132,34 @@ def _geometry(obj, base, graph, traits, names, roles):
             if use.id in rims:
                 points["Rim"].extend(segments)
                 layers.add("Openings")
-            if use.id in graph.boundary_spans:
+            if use.id in graph.boundary_spans or use.id in local:
                 # Keep the same inset and original edge slots, even across the loop origin.
                 pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
-                for number, span in enumerate(graph.boundary_spans[use.id], 1):
+                selections = local.get(use.id, {})
+                marks = {}
+                for (key, role), span in selections.items():
+                    part = [p for i in span.segment_indices for p in pairs[i]]
+                    points[role].extend(part)
+                    marks[key] = (span, part)
+                spans = base.relation_snapshot.patch_chain_spans[use.id]
+                for number, span in enumerate(spans, 1):
                     part = [p for i in span.segment_indices for p in pairs[i]]
                     style = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}.get(span.kind.value, "Unknown")
                     points[style].extend(part)
-                    labels.append((f"{names[use.id]}.{number}", part, frozenset(layers)))
+                    suffix = f".{number}" if len(spans) > 1 else ""
+                    label = names[use.id] + suffix
+                    full = marks.pop(span.key, None)
+                    labels.append((label, part, frozenset(layers | {"Spines"} if full else layers)))
+                for span, part in marks.values():
+                    # Only a terminal run inside a curved piece is supported.
+                    labels.append((f"{names[use.id]} · {span.terminal_edges[0]}", part, frozenset({"Spines"})))
             else:
                 points[style].extend(segments)
                 labels.append((names[use.id], segments, frozenset(layers)))
 
     counts.update(Patches=sum(bool(t["tags"]) for t in traits.values()), PatchTotal=len(top.patches),
-                  pChains=len(top.patch_chains), Spines=len(paths), Rib=sum("Rib" in r for r in roles.values()),
+                  pChains=len(top.patch_chains), Spines=len(paths), Rib=sum("Rib" in r for r in roles.values())
+                  + sum(role == "Rib" for row in local.values() for _, role in row),
                   Openings=len(holes))
     labels.sort(key=lambda item: -len(item[2]))
     return points, counts, labels

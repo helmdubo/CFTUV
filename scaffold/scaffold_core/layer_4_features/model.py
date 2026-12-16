@@ -37,6 +37,7 @@ class FeatureInstanceStatus(str, Enum):
 
 class FeatureSuppressionReason(str, Enum):
     OPTION_OFF = "option off"
+    BOUNDARY_RETURN = "internal return on an open boundary adds a side"
     ALREADY_RECTANGLE = "already a rectangle"
     LONG_SIDES_STRAIGHT = "long sides are straight on the surface"
     NO_RAIL_PAIR = "no curved opposite sides bend the same way (mirrored or unlike)"
@@ -147,6 +148,7 @@ class FeatureCandidate:
     patch_id: PatchId
     loop_id: BoundaryLoopId
     sides: tuple[StripSide, ...]
+    boundary_return_patch_chain_ids: tuple[PatchChainId, ...] = ()
 
 
 @dataclass(frozen=True)

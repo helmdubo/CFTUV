@@ -14,7 +14,7 @@ from math import copysign, fsum, hypot
 from statistics import median
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
-from scaffold_core.layer_3_relations.relief import relief_families
+from scaffold_core.layer_3_relations.relief import SharedInterval, relief_families
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
@@ -45,6 +45,7 @@ class StationPlan:
     spans: tuple[StationInterval, ...]
     supports: tuple
     conflicts: int
+    intervals: tuple[SharedInterval, ...]
     stations: tuple = ()
     charts: tuple = ()
 
@@ -68,7 +69,10 @@ def _integrate(steps):
     for i, (a, b, own, clean) in enumerate(steps):
         lo, hi = sorted((a, b))
         if hi > lo:
-            events[lo].append((clean, i, own / (hi - lo)))
+            # One event per physical edge. With no clean support, keep both
+            # mitre estimates in the median; averaging them first biases it.
+            lengths = own if isinstance(own, tuple) else (own,)
+            events[lo].append((clean, i, tuple(size / (hi - lo) for size in lengths)))
             events[hi].append((clean, i, None))
     active = ({}, {})
     rows, conflicts = [], 0
@@ -81,7 +85,7 @@ def _integrate(steps):
                 del active[clean][i]
             else:
                 active[clean][i] = slope
-        votes = (active[True] or active[False]).values()
+        votes = [v for group in (active[True] or active[False]).values() for v in group]
         if len(active[True]) > 1 and max(votes) - min(votes) > RESIDUAL_TOLERANCE_PER_SPAN:
             conflicts += 1
         rows.append((z, height, median(votes) if votes else 1.))
@@ -113,7 +117,7 @@ def _bounded_stations(reference, lengths):
 
 def _measure(family, geometry):
     axis = family.direction
-    steps, sides, seen = [], [], set()
+    steps, depths, seen = [], {}, set()
     for support in family.supports:
         chain = geometry.chain_facts[support.chain_id]
         for i in support.segment_indices:
@@ -127,37 +131,38 @@ def _measure(family, geometry):
         normal = geometry.patch_facts[use.patch_id].normal
         if not normal or not any(cross(normal, axis)):
             return None
-        depth = normalize(cross(axis, cross(normal, axis)))
-        for edge in geometry.chain_facts[use.chain_id].segments:
+        depths[use.id] = normalize(cross(axis, cross(normal, axis)))
+    traces = defaultdict(list)
+    for interval in family.intervals:
+        chain = geometry.chain_facts[interval.chain_id]
+        for i in interval.segment_indices:
+            edge = chain.segments[i]
             a, b = dot(axis, edge.start_position), dot(axis, edge.end_position)
-            own = hypot(b - a, dot(edge.vector, depth))
-            steps.append((a, b, own, False))
-            sides.append((use.id, edge, own))
+            lengths = tuple(hypot(b - a, dot(edge.vector, depths[uid])) for uid, _ in interval.sides)
+            steps.append((a, b, lengths, False))
+            traces[interval.chain_id].append((edge, interval.sides, lengths))
     samples, conflicts = _integrate(steps)
-    plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts)
-    # Longitudinal progress on one physical edge is shared by its two
-    # occurrences. The two walls can contribute different local slopes.
-    estimates = defaultdict(list)
-    for key, edge, own in sides:
-        estimates[edge.source_edge_id].append(own)
-    stations = {}
-    for chain_id in {u.chain_id for u in family.sides}:
+    plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals)
+    # Span breaks identify the two owners, but do not create extra fixed
+    # levels. Bound each step on both banks and drift over the whole trace.
+    stations, spans = {}, []
+    for chain_id, rows in traces.items():
         trace = geometry.chain_facts[chain_id]
         levels = [plan.height(s.start_position) for s in trace.segments]
         levels.append(plan.height(trace.segments[-1].end_position))
         if not all((b-a)*(levels[-1]-levels[0]) > 0 for a, b in zip(levels, levels[1:])):
             return None
-        selected = _bounded_stations(levels, [estimates[s.source_edge_id] for s in trace.segments])
+        selected = _bounded_stations(levels, [lengths for _, _, lengths in rows])
         if not selected:
             return None
         for v, h in zip(trace.source_vertex_run, selected, strict=True):
             if stations.setdefault(v, h) != h:
                 return None
-    spans = []
-    for key, edge, own in sides:
-        size = abs(stations[edge.end_source_vertex_id] - stations[edge.start_source_vertex_id])
-        spans.append(StationInterval(key, edge.start_source_vertex_id, edge.end_source_vertex_id,
-                                     own, size, size / own))
+        for edge, sides, lengths in rows:
+            start, end = edge.start_source_vertex_id, edge.end_source_vertex_id
+            size = abs(stations[end] - stations[start])
+            for (uid, _), own in zip(sides, lengths, strict=True):
+                spans.append(StationInterval(uid, start, end, own, size, size / own))
     return replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
 
 

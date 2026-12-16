@@ -268,9 +268,15 @@
     add(overview, 'h1', '', label(n));
     if (edge) add(overview, 'p', 'edge-ids', n.attrs.source_edge_ids.join(' · '));
     if (n.detail) add(overview, 'p', '', n.detail);
-    const {structure_roles, constraint_status, run_coverage, boundary_spans, ...details} = n.attrs;
+    const {structure_roles, structure_intervals, constraint_status, run_coverage, boundary_spans, ...details} = n.attrs;
     if (edge && structure_roles) {
-      add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
+      if (structure_roles.length || !structure_intervals) {
+        add(overview, 'p', '', 'Compound path · ' + (structure_roles.join(' + ') || 'No Spine or Rib'));
+      }
+      for (const part of structure_intervals || []) {
+        const [a,b] = part.terminal_edges;
+        add(overview, 'p', '', part.role + ' · ' + (a === b ? a : a + ' → ' + b));
+      }
       if (details.patch_traits?.length) add(overview, 'p', '', 'Patch · ' + details.patch_traits.map(readable).join(' · '));
       if (details.opening_loops?.length) add(overview, 'p', '', 'Enclosed contours · ' + details.opening_loops.length);
       if (details.enclosure_role === 'RETURNING_SLIT') add(overview, 'p', '', 'Both sides of a slit · excluded from contour measurements');

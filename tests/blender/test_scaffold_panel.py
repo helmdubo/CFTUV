@@ -164,8 +164,8 @@ def _overlay(mesh):
     rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
     cross, = (u for u in uses if u.chain_id == b.chain_id and u.id != b.id)
     sections = (SimpleNamespace(start=a, end=b), SimpleNamespace(start=rib, end=cross))
-    path = SimpleNamespace(uses=(a, b), deviations=(b,), ribs=(rib,))
-    other = SimpleNamespace(uses=(a, b), deviations=(), ribs=(rib,))
+    path = replace(graph.spines[0], status="OPEN", uses=(a, b), deviations=(b,), ribs=(rib,))
+    other = replace(path, deviations=())
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
     graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
     api = bridge._scaffold(graph=True)
@@ -187,8 +187,8 @@ def _overlay(mesh):
         assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
     assert points["Spine"] != points["Rib"][::-1]
     # All three ribs also belong to compound paths, including a via-belt segment.
-    other = SimpleNamespace(uses=(rib, uses[2]), deviations=(), ribs=(a, b))
-    single = SimpleNamespace(uses=(cross,), deviations=(), ribs=(uses[3],))
+    other = replace(path, uses=(rib, uses[2]), deviations=(), ribs=(a, b))
+    single = replace(path, status="SINGLE", uses=(cross,), deviations=(), ribs=(uses[3],))
     graph = replace(graph, spines=(path, other, single))
     points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
     assert counts["Spines"] == 2 and counts["Rib"] == 3

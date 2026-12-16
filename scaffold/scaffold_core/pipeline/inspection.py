@@ -57,11 +57,15 @@ def _structure_report(context, graph):
     spines = []
     index = {}
     for i, spine in enumerate(graph.spines):
-        index[spine.uses[0].id] = i
+        for use, span in spine.portions():
+            if span is None:
+                index[use.id] = i
         for patch in dict.fromkeys(u.patch_id for u in spine.uses):
             patches[patch]["spines"].append(i)
         plane = spine.plane
         spines.append(dict(status=spine.status, uses=plane.use_ids, ribs=[u.id for u in spine.ribs],
+                           member_intervals=[s.key if s else None for s in spine.member_spans],
+                           rib_intervals=[s.key if s else None for s in spine.rib_spans],
                            deviations=[u.id for u in spine.deviations],
                            plane=plane.status, deviation=plane.deviation, roundoff=plane.roundoff,
                            plane_reason=plane.reason, straighten_candidate=spine.straighten_candidate))
@@ -89,6 +93,8 @@ def _structure_report(context, graph):
                                   opposites=[(a.id, b.id) for a, b in s.opposites], rectangular=s.rectangular)
                   for s in graph.loops},
         "links": [dict(before=l.before.id, after=l.after.id, hinge=l.hinge, angle_radians=l.angle,
+                       before_span=l.before_span.key if l.before_span else None,
+                       after_span=l.after_span.key if l.after_span else None,
                        angle_error_radians=l.angle_error_radians,
                        status=l.semantic_status, precision_status=l.status,
                        plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)

@@ -56,7 +56,20 @@ def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(r
 def test_crossing_panel_rows_retain_both_roles_without_promoting_single_paths():
     roles = patch_chain_roles(inspect_chain_structure(_panels(1.)))
     assert len(roles) == 24 and set(roles.values()) == {("Spine", "Rib")}
-    assert not patch_chain_roles(inspect_chain_structure(_window()))
+    graph = inspect_chain_structure(_window())
+    singles = tuple(s for s in graph.spines if s.status == "SINGLE")
+    assert singles and not patch_chain_roles(replace(graph, spines=singles))
+    # The exterior now continues across both ends of the window panel.
+    # The two terminals of either C-shaped border are distinct witnesses.
+    paths = [s for s in graph.spines if s.member_spans]
+    assert len(paths) == 2
+    roles = patch_chain_roles(graph)
+    for path in paths:
+        (a, left), (middle, whole), (b, right) = path.portions()
+        assert left and right and whole is None and "Spine" in roles[middle.id]
+        assert a.id not in roles and b.id not in roles
+        assert (left.key, "Spine") in graph.span_roles[a.id]
+        assert (right.key, "Spine") in graph.span_roles[b.id]
 
 
 def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reasons():

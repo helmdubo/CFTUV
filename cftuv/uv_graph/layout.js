@@ -192,12 +192,11 @@
   function solve(data) {
     const nodes = new Map(data.nodes.map(n=>[n.id,n]));
     const vertices = new Map(data.lattice.vertices.map(p=>[p.id,{...p,x:0,y:0,degree:0,links:[]}]));
-    const incoming = new Map(), spine = new Set(), rib = new Set(), fixed = new Set(), structures = new Set();
+    const incoming = new Map(), fixed = new Set(), structures = new Set();
     for (const e of data.edges) {
       const to=nodes.get(e.target);
       if (!incoming.has(e.target)) incoming.set(e.target,[]);
       incoming.get(e.target).push(e.source);
-      if (to.kind==='Spine') (e.role==='Rib' ? rib : spine).add(e.source);
       if (to.kind==='Compound' || to.kind==='Opening' || to.kind==='Relation' && to.refs.some(r=>r.role==='Spine')) structures.add(e.source);
       if (to.kind==='Constraint' && to.state==='APPLIED') fixed.add(e.source);
     }
@@ -207,8 +206,11 @@
         [a.x,a.y]=e.uv[0]; a.y=-a.y;
         [b.x,b.y]=e.uv.at(-1); b.y=-b.y;
       }
-      const link = {...e,a,b,length:nodes.get(e.id).attrs.length,spine:spine.has(e.id),
-                    rib:rib.has(e.id),fixed:fixed.has(e.id), structural:structures.has(e.id)};
+      // A member reference is also emitted for a partial witness. Only
+      // complete-use roles can change the spring between the two nodes.
+      const {length, structure_roles:roles=[], structure_intervals:parts=[], source_edge_ids}=nodes.get(e.id).attrs;
+      const link = {...e,a,b,length,spine:roles.includes('Spine'),rib:roles.includes('Rib'),
+                    parts,slots:source_edge_ids.length,fixed:fixed.has(e.id),structural:structures.has(e.id)};
       a.links.push(link); if(a!==b) b.links.push(link);
       return link;
     });
@@ -216,13 +218,14 @@
     for (const e of edges) {
       const node=nodes.get(e.id);
       const next=node.refs.find(r=>r.role==='Next');
-      e.turns=next ? [{peer:index.get(next.id),kind:node.attrs.turn_to_next}] : [];
+      e.turns=next && !node.attrs.turn_to_next_intervals ? [{peer:index.get(next.id),kind:node.attrs.turn_to_next}] : [];
       const pair=index.get(e.twin);
       const both=e.state==='JOIN' && pair ? [e,pair] : [e];
       e.stiffness=both.some(k=>k.fixed) ? .86 : both.some(k=>k.spine || k.rib) ? .59 : .36;
     }
     for (const {kind,attrs} of nodes.values()) {
-      if (kind==='Relation' && attrs.before && attrs.after && ['CONTINUES','ORTHOGONAL'].includes(attrs.status))
+      if (kind==='Relation' && attrs.before && attrs.after && !attrs.before_span && !attrs.after_span &&
+          ['CONTINUES','ORTHOGONAL'].includes(attrs.status))
         index.get(attrs.before).turns.push({peer:index.get(attrs.after),kind:attrs.status});
     }
     const lengths=edges.map(e=>e.length).filter(n=>n>0).sort((a,b)=>a-b);
@@ -270,6 +273,12 @@
       tabindex:0,'aria-label':e.label+' · '+e.state});
     svg(group,'title',{},e.label+' · '+e.state+' · '+e.from+' → '+e.to);
     const path=svg(group,'path',{fill:'none',stroke:'currentColor','vector-effect':'non-scaling-stroke'});
+    // Open one-sided borders are straight strands in the lattice. Mark
+    // only the ordered source slots used by the spine or rib, on that strand.
+    const bands=e.parts.map(({role,segments})=>({
+      role,segments,node:svg(group,'path',{fill:'none',stroke:role==='Spine'?'#f2cc66':'#82a9ff',
+        'vector-effect':'non-scaling-stroke','pointer-events':'none'})
+    }));
     const hit=svg(group,'path',{fill:'none',stroke:'transparent','pointer-events':'stroke',
                                 'vector-effect':'non-scaling-stroke'});
     const arrow=svg(group,'g'), center=svg(group,'g');
@@ -277,7 +286,7 @@
     const label=svg(center,'text',{'text-anchor':'middle','dominant-baseline':'central',
       'paint-order':'stroke',stroke:'#13171d','stroke-width':3,'stroke-linejoin':'round',
       fill:'currentColor','font-family':'Consolas,monospace','font-size':11},e.label);
-    const view={group,label,tip,hit,update};
+    const view={group,label,tip,hit,bands,update};
     function update() {
       const {a,b}=e, loop=a===b, dx=b.x-a.x, dy=b.y-a.y, d=hypot(dx,dy)||1;
       const angle=loop?0:atan2(dy,dx)*180/PI, bend=e.paired?min(12,d*.076):0;
@@ -285,6 +294,8 @@
       const curve=loop?'M0 0 C-90 -94 90 -94 0 0':'M0 0 Q'+(d/2)+' '+(bend*2)+' '+d+' 0';
       path.setAttribute('d',curve);
       hit.setAttribute('d',curve);
+      for (const {segments,node} of bands)
+        node.setAttribute('d',segments.map(i=>'M'+(i*d/e.slots)+' 0H'+((i+1)*d/e.slots)).join(''));
       const t=.76;
       arrow.setAttribute('transform',loop?'translate(25 -51) rotate(65)':
         'translate('+d*t+' '+(4*bend*t*(1-t))+') rotate('+atan2(4*bend*(1-2*t),d)*180/PI+')');
@@ -388,7 +399,8 @@
       const isolate=f.isolate && members(f.isolate), focus=id && members(id);
       return edges.filter(e=>{
         if ((scope && scope!==e.quilt) || (isolate && !isolate.has(e.id)) || (focus && !focus.has(e.id))) return false;
-        if (e.spine || e.rib) return (e.spine && f.spine) || (e.rib && f.rib);
+        if (e.spine || e.rib || e.parts.length)
+          return (e.spine && f.spine) || (e.rib && f.rib) || e.parts.some(p=>f[p.role.toLowerCase()]);
         return !f.only || e.structural;
       });
     }
@@ -431,6 +443,8 @@
         const picked=highlight.has(e.id), solo=e.id===selected;
         const base=e.state==='JOIN'?'#65bcce':e.state==='CUT'?'#dfa265':'#91a3bc';
         const role=e.spine && f.spine?'#f2cc66':e.rib?'#82a9ff':base;
+        for (const {role:name,node} of e.view.bands)
+          node.style.display=f[name.toLowerCase()]?'':'none';
         group.style.color=solo || picked && role===base?'#64f5c8':role;
         group.setAttribute('aria-pressed',picked);
         group.setAttribute('stroke-width',picked?2.7:1.6*zoom);

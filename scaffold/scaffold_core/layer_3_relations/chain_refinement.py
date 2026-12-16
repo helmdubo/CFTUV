@@ -33,7 +33,9 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainShapeKind,
     PatchChainShapeRelation,
     PatchChainSpan,
+    RunCornerKind,
 )
+from scaffold_core.layer_3_relations.patch_chain_shape import is_surface_line
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
@@ -131,7 +133,10 @@ def build_patch_chain_spans(topology, evidence, corners):
         for runs in parts:
             indices = tuple(i for e in runs for i in e.segment_indices[::use.orientation_sign])
             ordered.append(PatchChainSpan(indices, tuple(e.id for e in runs),
-                                           runs[0].shape_kind, after.get(runs[-1].id), single))
+                                           runs[0].shape_kind, after.get(runs[-1].id), single,
+                                           (runs[0].start_source_vertex_id, runs[-1].end_source_vertex_id),
+                                           (runs[0].source_edge_ids[::use.orientation_sign][0],
+                                            runs[-1].source_edge_ids[::use.orientation_sign][-1])))
         # Zero-length source edges have no directional evidence. Never
         # join two disjoint intervals over such a gap or drop the edge.
         if sum(len(s.segment_indices) for s in ordered) != len(chain.source_edge_ids):
@@ -139,6 +144,79 @@ def build_patch_chain_spans(topology, evidence, corners):
             ordered = [PatchChainSpan(indices, (), PatchChainShapeKind.UNRESOLVED, None, single)]
         spans[uid] = tuple(ordered)
     return spans
+
+
+class BoundaryLines:
+    """Local line witnesses on true borders, indexed by the end of a use."""
+
+    def __init__(self, relations, runs):
+        self.spans = relations.patch_chain_spans
+        self.runs = runs
+        self.pieces = {p.id: p for p in relations.patch_chain_shape_relations}
+        self.corners = {}
+        for corner in relations.run_corner_relations:
+            key = _arriving_leaving(corner)
+            if key:
+                self.corners[key] = corner.kind if key not in self.corners else None
+
+    def terminal(self, use, end, crossing):
+        spans = self.spans.get(use.id)
+        if not spans or not spans[0].one_sided or use.start_vertex_id == use.end_vertex_id:
+            return None
+        span = spans[end]
+        if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
+            return None
+        run_id = span.directional_evidence_ids[end] if span.directional_evidence_ids else None
+        if crossing and run_id not in (crossing.first_directional_evidence_id, crossing.second_directional_evidence_id):
+            return None
+        return self._line(use, span, end, crossing is not None)
+
+    def _line(self, use, span, end, supported):
+        if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
+            return None
+        run = self.runs.get(span.directional_evidence_ids[end])
+        if not run or not run.segment_indices or run.patch_chain_id != use.id:
+            return None
+        piece = self.pieces.get(run.shape_relation_id)
+        if not piece or len(piece.measured_turns) + 1 != len(piece.segment_indices):
+            return None
+        if span.kind == PatchChainShapeKind.SURFACE_LINE:
+            return span, piece.measured_turns
+
+        # A crossing may reach a short straight end even when the shape
+        # classifier groups it with a bend. Do not extend along the bend.
+        ids = span.directional_evidence_ids
+        if not supported or len(ids) < 2 or run.segment_indices[0] not in piece.segment_indices:
+            return None
+        boundary = self.corners.get(ids[-2:] if end == -1 else ids[:2])
+        if boundary not in (RunCornerKind.RIGHT, RunCornerKind.OTHER):
+            return None
+        first = piece.segment_indices.index(run.segment_indices[0])
+        last = first + len(run.segment_indices)
+        turns = piece.measured_turns[first:last - 1]
+        if (piece.segment_indices[first:last] != run.segment_indices
+                or not is_surface_line(tuple(a for a, _ in turns))):
+            return None
+        edges = run.source_edge_ids[::use.orientation_sign]
+        line = PatchChainSpan(run.segment_indices[::use.orientation_sign], (run.id,),
+                              PatchChainShapeKind.SURFACE_LINE, span.turn_after if end == -1 else boundary,
+                              True, (run.start_source_vertex_id, run.end_source_vertex_id), (edges[0], edges[-1]))
+        return line, turns
+
+    def perpendicular(self, use, span):
+        """Only adjacent measured intervals can form a rib inside one border."""
+        spans = self.spans[use.id]
+        for a, b in zip(spans, spans[1:]):
+            if a.turn_after != RunCornerKind.RIGHT:
+                continue
+            if a.directional_evidence_ids[-1] == span.directional_evidence_ids[-1]:
+                other = self._line(use, b, 0, True)
+            elif b.directional_evidence_ids[0] == span.directional_evidence_ids[0]:
+                other = self._line(use, a, -1, True)
+            else:
+                continue
+            if other:
+                yield other[0]
 
 
 def _runs_for_chain(

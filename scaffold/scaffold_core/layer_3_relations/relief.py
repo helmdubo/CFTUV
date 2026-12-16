@@ -9,12 +9,13 @@ Rules:
 
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import groupby
 from math import fsum, sin
 
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize, scale, subtract
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind
+from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainSpan
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 
 
@@ -27,10 +28,19 @@ class SurfaceSupport:
 
 
 @dataclass(frozen=True)
+class SharedInterval:
+    """A physical interval and the two local spans covering it, each in its own walk."""
+    chain_id: str
+    segment_indices: tuple[int, ...]
+    sides: tuple[tuple[str, PatchChainSpan], ...]
+
+
+@dataclass(frozen=True)
 class ReliefFamily:
     direction: tuple[float, float, float]
     sides: tuple
     supports: tuple[SurfaceSupport, ...]
+    intervals: tuple[SharedInterval, ...]
 
 
 def _parallel(a, b):
@@ -60,11 +70,24 @@ def _direction(segments):
     return d if max(d, key=abs) >= 0 else scale(d, -1.)
 
 
+def returning_relief_chains(geometry):
+    """3D profiles with repeated returns, independent of each side's surface reading."""
+    return {k for k, c in geometry.chain_facts.items() if c.shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT
+            and c.chord_direction and _returns(c.segments, c.chord_direction)}
+
+
+def _shared_intervals(chain, uses, spans):
+    # In physical Chain order, a change of either owner starts a new interval.
+    # Opposite walks can have different breaks even on the same source edges.
+    owners = [{i: (u.id, s) for s in spans[u.id] for i in s.segment_indices} for u in uses]
+    for sides, indices in groupby(range(len(chain.source_edge_ids)), lambda i: tuple(b[i] for b in owners)):
+        yield SharedInterval(chain.id, tuple(indices), sides)
+
+
 def relief_families(topology, geometry, relations):
     """A shared run of grooves supported by independent straight surface traces."""
     facts = geometry.chain_facts
-    saws = {k for k, c in facts.items() if c.shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT
-            and c.chord_direction and _returns(c.segments, c.chord_direction)}
+    saws = returning_relief_chains(geometry)
     if not saws:
         return
     pairs = build_chain_patch_chain_incidence_index(topology)
@@ -76,10 +99,10 @@ def relief_families(topology, geometry, relations):
                 at[u.patch_id].add(k)
     for uid, spans in relations.patch_chain_spans.items():
         use = topology.patch_chains[uid]
-        if use.patch_id not in at or use.chain_id in saws:
+        if use.patch_id not in at:
             continue
         for span in spans:
-            if span.kind is not PatchChainShapeKind.SURFACE_LINE or len(span.segment_indices) < 4:
+            if not span.one_sided or span.kind is not PatchChainShapeKind.SURFACE_LINE or len(span.segment_indices) < 4:
                 continue
             # The measured vectors point along the physical Chain, including
             # intervals that wrap past segment zero on a closed boundary.
@@ -113,5 +136,7 @@ def relief_families(topology, geometry, relations):
         dirs = sorted({(p.chain_id, p.segment_indices): d for d, p in supports}.values())
         axis = min(set(dirs), key=lambda d: (fsum(length(cross(d, e)) for e in dirs), d))
         if all(_parallel(facts[k].chord_direction, axis) for k in group):
-            yield ReliefFamily(axis, uses, tuple(sorted((s for _, s in supports),
-                                                        key=lambda s: (s.patch_chain_id, s.segment_indices))))
+            intervals = tuple(piece for k in sorted(group)
+                              for piece in _shared_intervals(topology.chains[k], pairs[k], relations.patch_chain_spans))
+            ordered = tuple(sorted((s for _, s in supports), key=lambda s: (s.patch_chain_id, s.segment_indices)))
+            yield ReliefFamily(axis, uses, ordered, intervals)

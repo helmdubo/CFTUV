@@ -157,4 +157,6 @@ def test_tiny_interior_noise_does_not_override_measured_shear():
     clean, noisy = (inspect_chain_structure(_panels(.15, shear=.05, midpoint=m)) for m in (0., .0001))
     turns = {(l.before.id, l.after.id) for l in clean.links if l.status == "TURN"}
     assert len(turns) == 20
-    assert {(l.before.id, l.after.id) for l in noisy.links if l.semantic_status == "TURN"} == turns
+    local = {(l.before.id, l.after.id) for l in clean.links if l.local and l.semantic_status == "TURN"}
+    assert len(local) == 6 and local.isdisjoint(turns)
+    assert {(l.before.id, l.after.id) for l in noisy.links if l.semantic_status == "TURN"} == turns | local

@@ -62,11 +62,15 @@ def _side_status(chain, facts, use, pieces):
     piece = pieces[0]
     if len(piece.measured_turns) != len(facts.segments) - 1:
         return "SHAPE_UNRESOLVED"
-    if (pieces[0].surface_turn_max <= DEFAULT_FLOAT_EPSILON
-            and abs(pieces[0].surface_turning_total) <= DEFAULT_FLOAT_EPSILON):
+    return line_precision(piece.measured_turns, piece.surface_turning_total)
+
+
+def line_precision(turns, total):
+    if (all(abs(a) <= DEFAULT_FLOAT_EPSILON for a, _ in turns)
+            and abs(total) <= DEFAULT_FLOAT_EPSILON):
         return "LINE"
-    matches = [roundoff_match(abs(a), e) for a, e in piece.measured_turns]
-    matches.append(roundoff_match(abs(piece.surface_turning_total), sum(e for _, e in piece.measured_turns)))
+    matches = [roundoff_match(abs(a), e) for a, e in turns]
+    matches.append(roundoff_match(abs(total), sum(e for _, e in turns)))
     if False in matches:
         return "SIDE_TURNS"
     return "UNCERTAIN" if None in matches else "LINE"

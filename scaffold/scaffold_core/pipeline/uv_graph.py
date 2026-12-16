@@ -199,6 +199,9 @@ def _structure(structure, ids, labels, incidence, nodes, add):
             facts = nodes[a]["attrs"]
             if link.hinge is None:
                 facts["turn_to_next"] = status
+                if link.local:
+                    facts["turn_to_next_intervals"] = _plain([part.key if part else None
+                                                              for part in (link.before_span, link.after_span)])
                 if precision:
                     facts["turn_to_next_precision_status"] = link.status
             else:
@@ -214,6 +217,9 @@ def _structure(structure, ids, labels, incidence, nodes, add):
         attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
                      measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,
                      direction_dot=c.transported_direction_dot, dihedral_radians=c.signed_dihedral_radians)
+        if link.local:
+            attrs.update(before_span=link.before_span.key if link.before_span else None,
+                         after_span=link.after_span.key if link.after_span else None)
         label = f"{labels[link.before.id]} → {labels[link.after.id]}"
         add(f"link{i}", "Relation", label, status, "OBSERVED", attrs, inputs)
 
@@ -230,10 +236,14 @@ def _structure(structure, ids, labels, incidence, nodes, add):
         attrs = dict(status=spine.status, members=members, plane=plane.status, plane_normal=plane.normal,
                      plane_reason=plane.reason, deviation=plane.deviation, roundoff=plane.roundoff,
                      deviations=[ids[u.id] for u in spine.deviations], straighten_candidate=spine.straighten_candidate)
+        if spine.member_spans or spine.rib_spans:
+            attrs["intervals"] = [dict(use=ids[u.id], endpoints=z.endpoints, edges=z.terminal_edges, role=role)
+                                  for role in ("Member", "Rib") for u, z in spine.portions(role == "Rib") if z]
         node = add(f"spine{count}", "Spine", f"Spine {count}", f"{spine.status} · {len(members)} pChains",
                    "OBSERVED", attrs, inputs)
-        for use in spine.uses:
-            spines[use.id] = node
+        for use, span in spine.portions():
+            if span is None:
+                spines[use.id] = node
     for x, y in structure.opposite_spines:
         if len(x.uses) == 1:
             continue
@@ -545,9 +555,11 @@ def _constraints(context, result, ids, nodes, add, quality):
     return transfers
 
 
-def _run_support(context, ids, nodes, transfers, boundary_spans, station_support):
+def _run_support(context, ids, nodes, transfers, structure, station_support):
     """Local G3 contacts coexist with G5 transfers. Neither implies a compound path."""
     g3, top = context.relation_snapshot, context.topology_snapshot
+    local = structure.span_roles
+    measured_uses = {uid for uid, _ in station_support}
     contacts = defaultdict(set)
     for corner in g3.run_corner_relations:
         if corner.kind.value == "RIGHT":
@@ -585,13 +597,18 @@ def _run_support(context, ids, nodes, transfers, boundary_spans, station_support
         if missing:
             spans.append(dict(segments=missing, frame=None, kind=None, status="NO_RUN", relations=[]))
         attrs["run_coverage"] = dict(applied=len(applied), total=count, spans=sorted(spans, key=lambda s: s["segments"]))
-        if uid in boundary_spans:
+        if uid in local:
+            attrs["structure_intervals"] = _plain([
+                dict(segments=[slots[i] for i in part.segment_indices], endpoints=part.endpoints,
+                     terminal_edges=part.terminal_edges, role=role)
+                for (_, role), part in local[uid].items()])
+        if uid in structure.boundary_spans or uid in measured_uses:
             attrs["boundary_spans"] = [
                 dict(segments=[slots[k] for k in s.segment_indices], kind=s.kind.value,
                      turn_after=s.turn_after.value if s.turn_after else None,
                      station_support=station_support.get((uid, s.segment_indices[::sign])),
                      applied=sum(slots[k] in applied for k in s.segment_indices))
-                for s in boundary_spans[uid]
+                for s in g3.patch_chain_spans[uid]
             ]
 
 
@@ -651,7 +668,7 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
             active = all(axes.get(chart.id) == proposal.axis for chart in proposal.charts)
             for side in proposal.supports:
                 station_support[side.patch_chain_id, side.segment_indices] = "APPLIED" if active else "REQUESTED"
-    _run_support(context, ids, nodes, transfers, structure.boundary_spans, station_support)
+    _run_support(context, ids, nodes, transfers, structure, station_support)
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))
     graph = dict(nodes=list(nodes.values()), edges=edges, quilts=quilts, focus=focus, lattice=lattice)

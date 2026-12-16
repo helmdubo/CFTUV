@@ -15,13 +15,14 @@ Rules:
 
 from __future__ import annotations
 
-from math import pi
+from itertools import pairwise
+from math import cos, pi
 
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import length, scale, subtract
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot
+from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error
 from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
 from scaffold_core.layer_4_features.transitions import frame_transitions
@@ -120,7 +121,7 @@ def strip_candidates(
     relations: RelationSnapshot,
     junctions=frozenset(),
 ) -> tuple[FeatureCandidate, ...]:
-    """One loop, four logical sides. A split side needs a complete ladder and a straight T contact."""
+    """Keep four-use matches, including returns. A split side needs a complete ladder and a straight T contact."""
 
     pieces_by_use: dict[str, list] = {}
     for piece in relations.patch_chain_shape_relations:
@@ -134,6 +135,11 @@ def strip_candidates(
                      for family in relations.connected_direction_families for c in family.crossing_records
                      if c.kind == "IN_PATCH_GEODESIC"}
     fans = {(f.patch_id, f.vertex_id): f for f in geometry.local_face_fan_facts.values()}
+    # Both rays of a surface fan point outwards. A positive projection
+    # means that the walk turns back, unlike successive facets of an arc.
+    backtracks = {frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id))
+                  for c in relations.run_corner_relations
+                  if c.kind is RunCornerKind.OTHER and cos(c.interior_angle_sum) > 0}
     candidates = []
     for patch_id in sorted(topology.patches, key=str):
         patch = topology.patches[patch_id]
@@ -147,10 +153,16 @@ def strip_candidates(
             key=lambda pc: pc.position_in_loop,
         )
         groups = [(pc,) for pc in uses]
+        boundary_returns = ()
         if len(groups) > STRIP_SIDE_COUNT:
             groups = _ladder_sides(uses, ladders.get(patch_id, ()))
             if not groups:
                 continue
+        else:
+            boundary_returns = tuple(
+                use.id for use in uses
+                if _has_boundary_return(relations.patch_chain_spans.get(use.id, ()), backtracks)
+            )
         sides = []
         for group in groups:
             pc = group[0]
@@ -190,9 +202,24 @@ def strip_candidates(
                 patch_id=patch_id,
                 loop_id=loop.id,
                 sides=tuple(sides),
+                boundary_return_patch_chain_ids=boundary_returns,
             )
         )
     return tuple(candidates)
+
+
+def _has_boundary_return(spans, backtracks):
+    """Only internal turns add sides. The last turn leads to the next use."""
+    for first, second in pairwise(spans):
+        if not first.one_sided:
+            continue
+        if first.turn_after is RunCornerKind.RIGHT:
+            return True
+        if first.turn_after is RunCornerKind.OTHER:
+            pair = frozenset((first.directional_evidence_ids[-1], second.directional_evidence_ids[0]))
+            if pair in backtracks:
+                return True
+    return False
 
 
 def _ladder_sides(uses, readings):
@@ -296,11 +323,12 @@ def strip_is_rail_pair(candidate: FeatureCandidate, pair: tuple[int, int]) -> bo
     sides are: no case on the captures and buildings needs one.
     Limits: a wrong reading is possible only where the bow of a side is
     below its noise. An inflected (S-shaped) side is read by its net bow.
-    A cornered side counts as curved (it is not one surface line), so a
-    planar band with a right-angle corner inside each long side is still a
-    strip and is straightened, as before this grade.
+    A return on an open boundary invalidates the four-side reading,
+    including a return at either end of the proposed strip.
     """
 
+    if candidate.boundary_return_patch_chain_ids:
+        return False
     first, second = (candidate.sides[index] for index in pair)
     if first.is_surface_line or second.is_surface_line:
         return False
@@ -328,12 +356,13 @@ def strip_rail_pair(candidate: FeatureCandidate) -> int | None:
 def resolve_strip(candidate: FeatureCandidate, options: FeatureOptions) -> FeatureInstance:
     """ACCEPTED only with the option on, long sides curved on the surface and a rail pair.
 
-    The shape is graded first (already a rectangle, then long sides straight
-    on the surface, then no rail pair), so "option off" marks exactly the
-    candidates the option would accept.
+    Grade the four-side reading and shape before the option, so "option
+    off" marks exactly the candidates the option would accept.
     """
 
-    if not strip_needs_straightening(candidate):
+    if candidate.boundary_return_patch_chain_ids:
+        reason = FeatureSuppressionReason.BOUNDARY_RETURN
+    elif not strip_needs_straightening(candidate):
         reason = FeatureSuppressionReason.ALREADY_RECTANGLE
     elif not strip_long_sides_curved(candidate):
         reason = FeatureSuppressionReason.LONG_SIDES_STRAIGHT

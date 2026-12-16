@@ -335,7 +335,7 @@ def _wall_profile_conflict(facts, a, b, rows, i):
     end = max(facts[u.chain_id].length for u in (rows[i].first, rows[i].second))
     for step, rib in ((-1, rows[i-3].end), (1, rows[(i+3) % n].start)):
         wall, profile = rows[(i + 2 * step) % n], rows[(i + step) % n]
-        if not all(any(u is rib for u in spine.ribs) for spine in (a, b)):
+        if not all(any(u is rib and part is None for u, part in spine.portions(True)) for spine in (a, b)):
             return None
         x, y = (facts[u.chain_id] for u in (wall.first, wall.second))
         # Opposite uses walk the two matching bends in reverse directions.

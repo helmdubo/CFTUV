@@ -268,6 +268,8 @@ def cycle_proposals(context, structure):
                     for t in structure.bevel_transitions if t.supported})
     seen = set()
     for spine in structure.spines:
+        if spine.member_spans:  # an open border interval cannot authorize a whole seam
+            continue
         rails = _ring(top, spine, seams, lines)
         keys = frozenset(u.chain_id for u in rails)
         if not rails or keys in seen:

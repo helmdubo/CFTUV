@@ -85,7 +85,7 @@ def oriented_segments(top, geometry, use):
     return edges, vertices, faces, normals
 
 
-def measure_chain_plane(context: PipelineContext, uses: Iterable[PatchChain]) -> ChainPlane:
+def measure_chain_plane(context: PipelineContext, uses: Iterable[PatchChain], spans=()) -> ChainPlane:
     """Keep both sides of shared chains in the evidence, counting each point once."""
     uses = tuple(uses)
     ids = tuple(use.id for use in uses)
@@ -100,19 +100,21 @@ def measure_chain_plane(context: PipelineContext, uses: Iterable[PatchChain]) ->
         return unresolved("MISSING_SNAPSHOT")
     points: dict[SourceVertexId, Vector3] = {}
     measured = set()
-    for use in uses:
+    for use, span in zip(uses, spans or (None,) * len(uses), strict=True):
         if topology.patch_chains.get(use.id) is not use:
             return unresolved("UNKNOWN_OCCURRENCE")
-        if use.chain_id in measured:
+        if span is None and use.chain_id in measured:
             continue
-        measured.add(use.chain_id)
+        if span is None:
+            measured.add(use.chain_id)
         chain = topology.chains.get(use.chain_id)
         facts = geometry.chain_facts.get(use.chain_id)
         problem = chain_geometry_problem(chain, facts, use)
         if problem:
             return unresolved(problem)
         run = facts.source_vertex_run
-        for i, segment in enumerate(facts.segments):
+        for i in span.segment_indices if span is not None else range(len(facts.segments)):
+            segment = facts.segments[i]
             a, b = segment.start_position, segment.end_position
             if points.setdefault(run[i], a) != a or points.setdefault(run[i + 1], b) != b:
                 return unresolved("INCONSISTENT_POSITION")

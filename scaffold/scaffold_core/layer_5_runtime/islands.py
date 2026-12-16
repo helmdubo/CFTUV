@@ -45,7 +45,7 @@ from math import atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_2_geometry.facts import ChainShapeHint
+from scaffold_core.layer_3_relations.relief import returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
@@ -413,8 +413,9 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
 def _partial_corners(context, adjacencies, candidates, rigidity):
     """Find A/B cuts that A/C would bypass through B/C at one three-way junction."""
     facts = context.geometry_facts.chain_facts
+    returning = returning_relief_chains(context.geometry_facts)
     rejected = {a.chain_id for a in adjacencies if a.id in candidates and candidates[a.id][1] == STITCH_DEFECT_REASON
-                and facts[a.chain_id].shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT}
+                and a.chain_id in returning}
     if not rejected:
         return {}
     by_use = {u: a for a in adjacencies if a.id in candidates

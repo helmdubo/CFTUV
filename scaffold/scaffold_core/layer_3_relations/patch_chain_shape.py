@@ -270,13 +270,9 @@ def _piece_record(
     law_error_max = max(law_errors, default=0.0)
     occurrence_unresolved = len(resolved_turns) != len(interior)
     law_mismatch = law_error_max > LAW_ERROR_MAX
-    accumulated_turn = _accumulated_turn(resolved_turns)
     if occurrence_unresolved or law_mismatch:
         kind = PatchChainShapeKind.UNRESOLVED
-    elif (
-        all(abs(turn) <= GEODESIC_STRAIGHT_TOLERANCE for turn in resolved_turns)
-        and accumulated_turn <= SURFACE_LINE_MAX_ACCUMULATED_TURN
-    ):
+    elif is_surface_line(resolved_turns):
         kind = PatchChainShapeKind.SURFACE_LINE
     else:
         kind = PatchChainShapeKind.SURFACE_CURVE
@@ -307,7 +303,7 @@ def _piece_record(
                     "surface_corner_min_turn": SURFACE_CORNER_MIN_TURN,
                     "surface_line_tolerance": GEODESIC_STRAIGHT_TOLERANCE,
                     "surface_line_max_accumulated_turn": SURFACE_LINE_MAX_ACCUMULATED_TURN,
-                    "accumulated_turn": accumulated_turn,
+                    "accumulated_turn": _accumulated_turn(resolved_turns),
                     "law_error_max_allowed": LAW_ERROR_MAX,
                     "interior_source_vertex_ids": tuple(str(turn.source_vertex_id) for turn in interior),
                     "surface_turns": tuple(turn.surface_turn for turn in interior),
@@ -318,6 +314,12 @@ def _piece_record(
             ),
         ),
     )
+
+
+def is_surface_line(turns):
+    """Use the same local and accumulated evidence for a piece or a subinterval."""
+    return (all(abs(turn) <= GEODESIC_STRAIGHT_TOLERANCE for turn in turns)
+            and _accumulated_turn(turns) <= SURFACE_LINE_MAX_ACCUMULATED_TURN)
 
 
 def _accumulated_turn(turns: tuple[float, ...]) -> float:

@@ -56,8 +56,8 @@ class ChainRelations:
 def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str, ...]]:
     """Roles in compound paths, by oriented use. A rib can carry another spine."""
     paths = [path for path in structure.spines if len(path.uses) > 1]
-    roles = {u.id: ("Spine",) for path in paths for u in path.uses}
-    for uid in dict.fromkeys(r.id for path in paths for r in path.ribs):
+    roles = {u.id: ("Spine",) for path in paths for u, part in path.portions() if part is None}
+    for uid in dict.fromkeys(r.id for path in paths for r, part in path.portions(True) if part is None):
         roles[uid] = roles.get(uid, ()) + ("Rib",)
     return roles
 
@@ -186,7 +186,7 @@ def chain_relations(
     common, orthogonal = defaultdict(set), defaultdict(set)
     for link in structure.links:
         a, b = link.before.id, link.after.id
-        if a == b:
+        if a == b or link.local:
             continue
         status = link.semantic_status
         if status == "CONTINUES":
@@ -201,10 +201,12 @@ def chain_relations(
 
     members, rib_of = {}, defaultdict(list)
     for i, spine in enumerate(structure.spines):
-        for use in spine.uses:
-            members[use.id] = i
-        for rib in spine.ribs:
-            rib_of[rib.id].append(i)
+        for use, part in spine.portions():
+            if part is None:
+                members[use.id] = i
+        for rib, part in spine.portions(True):
+            if part is None:
+                rib_of[rib.id].append(i)
     across, contacts = _bevel_links(structure.bevel_transitions)
     openings, slits = _enclosures(context)
     outer = {lid: (rim,) for rim, ids in openings.items() for lid in ids}
