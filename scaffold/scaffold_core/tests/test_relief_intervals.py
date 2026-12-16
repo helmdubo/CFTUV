@@ -113,3 +113,8 @@ def test_runtime_uses_the_complete_side_span_without_replacing_its_oblique_runs(
     stale = replace(result, constraints=tuple(replace(q, surface_spans=()) for q in result.constraints))
     same, notes = apply_stations(ctx, stale, plan.station_plans)
     assert same is stale and notes == ("RELIEF_REFUSED SUPPORT_SPAN_MISMATCH",)
+    charts = result.constraints
+    swapped = replace(result, constraints=tuple(replace(q, surface_spans=charts[i-1].surface_spans)
+                                                for i, q in enumerate(charts)))
+    same, notes = apply_stations(ctx, swapped, plan.station_plans)
+    assert same is swapped and notes == ("RELIEF_REFUSED SUPPORT_SPAN_MISMATCH",)
