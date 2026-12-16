@@ -194,6 +194,12 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
     assembly = topology.assembly
     relations = context.relation_snapshot
     evidence_by_id = {e.id: e for e in relations.patch_chain_directional_evidence}
+    surface_spans = defaultdict(list)
+    for uid, spans in relations.patch_chain_spans.items():
+        patch = context.topology_snapshot.patch_chains[uid].patch_id
+        owner = assembly.island_by_patch_id.get(patch)
+        if owner is not None:
+            surface_spans[owner].extend((uid, span) for span in spans)
     constraints: list[IslandConstraints] = []
     skeleton_issues = []
     pin_changes = []
@@ -227,7 +233,8 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         stations = _stations_by_run(
             skeleton, evidence_by_id, context.geometry_facts, vertex_by_face_corner, development=development
         )
-        snapshot = island_constraints(skeleton, evidence_by_id, stations)
+        snapshot = replace(island_constraints(skeleton, evidence_by_id, stations),
+                           surface_spans=tuple(surface_spans[skeleton.island_id]))
         applied_ladder_keys = []
         island_vertices, island_violations, width = _island_vertices(
             skeleton, evidence_by_id, offset_u, context.geometry_facts, vertex_by_face_corner, diagnostics, stations,

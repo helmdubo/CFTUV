@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from scaffold_core.layer_3_relations.model import PatchChainSpan
 from scaffold_core.layer_5_runtime.axis_solve import AxisRow, RESIDUAL_TOLERANCE
 from scaffold_core.layer_5_runtime.quilt_ladders import LadderTie
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, IslandSkeleton
@@ -110,6 +111,9 @@ class IslandConstraints:
     reference_rows: tuple[str, tuple[tuple[str, ...], ...]] | None = None
     station_axis: tuple[float, float, float] | None = None
     station_origin: float = 0.
+    # A single surface line can contain many oblique directional runs.
+    # Preserve its side and ordered physical interval even in a free frame.
+    surface_spans: tuple[tuple[str, PatchChainSpan], ...] = ()
 
 
 def _matches_offset(start, pin, offset):

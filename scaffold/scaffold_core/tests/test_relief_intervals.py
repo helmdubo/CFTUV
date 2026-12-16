@@ -95,3 +95,21 @@ def test_opposite_banks_share_the_ordered_union_of_surface_breaks(reverse, both)
 def test_fallback_preserves_both_mitre_estimates_until_the_median():
     rows, _ = _integrate([(0., 1., (1., 1.08), False), (0., 1., (1., 1.), False)])
     assert rows[-1][1] == 1.
+
+
+def test_runtime_uses_the_complete_side_span_without_replacing_its_oblique_runs():
+    from scaffold_core.pipeline.relief_stations import apply_stations
+
+    ctx = wall()
+    plan = plan_quilts(ctx)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    support = plan.station_plans[0].supports[0]
+    uid = support.patch_chain_id
+    chart = next(q for q in result.constraints if any(u == uid for u, _ in q.surface_spans))
+    assert tuple(s for u, s in chart.surface_spans if u == uid) == ctx.relation_snapshot.patch_chain_spans[uid]
+    span, = [s for u, s in chart.surface_spans if u == uid and len(s.segment_indices) == 9]
+    assert len(span.directional_evidence_ids) > 1
+    assert set(span.directional_evidence_ids) <= {r.run_id for r in chart.runs}
+    stale = replace(result, constraints=tuple(replace(q, surface_spans=()) for q in result.constraints))
+    same, notes = apply_stations(ctx, stale, plan.station_plans)
+    assert same is stale and notes == ("RELIEF_REFUSED SUPPORT_SPAN_MISMATCH",)

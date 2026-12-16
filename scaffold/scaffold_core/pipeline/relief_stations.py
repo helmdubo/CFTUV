@@ -285,6 +285,11 @@ def apply_stations(context, result, plans):
         groups = defaultdict(set)
         pending, measured = {}, dict(plan.stations)
         try:
+            available = {(uid, span.segment_indices[::top.patch_chains[uid].orientation_sign])
+                         for q in plan.charts for uid, span in snapshots[q.id].surface_spans
+                         if span.one_sided and span.directional_evidence_ids}
+            if any((s.patch_chain_id, s.segment_indices) not in available for s in plan.supports):
+                raise ValueError("SUPPORT_SPAN_MISMATCH")
             for span in plan.spans:
                 use = top.patch_chains[span.use]
                 if use.chain_id not in cuts:
