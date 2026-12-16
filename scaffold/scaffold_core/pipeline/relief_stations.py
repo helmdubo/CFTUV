@@ -13,9 +13,9 @@ from dataclasses import dataclass, replace
 from math import copysign, fsum, hypot
 from statistics import median
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
+from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, scale
+from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.relief import SharedInterval, relief_families
-from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
@@ -24,8 +24,8 @@ from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline.relief_levels import Level, ordered_levels, partial_levels
 
 
-# Inherited surface steps are bounded on BOTH banks. An entire side gets
-# a much smaller allowance than an individual mitred slope.
+# Incomplete walks must stay inside both banks' bounds. A complete,
+# advancing order can retain an overrun with the measured residual.
 STEP_LIMIT = 4 / 3
 SPAN_DRIFT = .05
 
@@ -38,6 +38,10 @@ class StationInterval:
     own: float
     inherited: float
     ratio: float
+
+    @property
+    def residual(self):
+        return self.inherited - self.own
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,8 @@ class StationPlan:
     levels: tuple[Level, ...] = ()
     declined: tuple = ()
     ordered: bool = False
-    calibration: tuple = ()
+    crossings: frozenset = frozenset()
+    continued: frozenset = frozenset()
 
     @property
     def centre(self):
@@ -122,9 +127,61 @@ def _bounded_stations(reference, lengths):
     return levels
 
 
-def _measure(family, geometry, source, protected):
+def _through_traces(traces, continued, owners, geometry):
+    """Keep the physical walk and the same two banks over a transverse subdivision."""
+    at = defaultdict(list)
+    for key in traces:
+        run = geometry.chain_facts[key].source_vertex_run
+        for v in (run[0], run[-1]):
+            at[v].append(key)
+    visited = set()
+    if any(len(at[v]) != 2 for v in continued):
+        return
+    for start, keys in at.items():
+        if start in continued:
+            continue
+        for key in keys:
+            if key in visited:
+                continue
+            vertices, lengths = [start], []
+            first = None
+            while key not in visited:
+                visited.add(key)
+                run = geometry.chain_facts[key].source_vertex_run
+                sign = 1 if run[0] == vertices[-1] else -1
+                vertices.extend(run[::sign][1:])
+                for _, sides, sizes in traces[key][::sign]:
+                    if first is None:
+                        first = owners[sides[0][0]]
+                    lengths.append(sizes if owners[sides[0][0]] == first else sizes[::-1])
+                end = vertices[-1]
+                if end not in continued:
+                    break
+                key, = (k for k in at[end] if k != key)
+            yield vertices, lengths
+
+
+def _normal(geometry, patches):
+    if len(patches) == 1:
+        return geometry.patch_facts[next(iter(patches))].normal
+    facts = (geometry.patch_facts[p] for p in patches)
+    vectors = [scale(f.normal, f.area_vector_length) for f in facts]
+    return normalize(tuple(map(fsum, zip(*vectors))))
+
+
+def _measure(family, geometry, source, protected, crossings):
     axis = family.direction
     steps, depths, seen = [], {}, set()
+    # A transverse cut can preserve the longitudinal measure even while
+    # each bank keeps its own gauge. This is not UV connectivity.
+    patches = {u.patch_id: {u.patch_id} for u in family.sides}
+    for a, b in crossings.values():
+        union = patches[a] | patches[b]
+        for p in union:
+            patches[p] = union
+    banks = {u.id: patches[u.patch_id] for u in family.sides}
+    continued = frozenset(v for k in crossings for v in (
+        geometry.chain_facts[k].source_vertex_run[0], geometry.chain_facts[k].source_vertex_run[-1]))
     for support in family.supports:
         chain = geometry.chain_facts[support.chain_id]
         for i in support.segment_indices:
@@ -135,7 +192,7 @@ def _measure(family, geometry, source, protected):
             steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, True))
     for use in family.sides:
         # Remove the lateral mitre travel from the measurement of this side.
-        normal = geometry.patch_facts[use.patch_id].normal
+        normal = _normal(geometry, patches[use.patch_id])
         if not normal or not any(cross(normal, axis)):
             return None
         depths[use.id] = normalize(cross(axis, cross(normal, axis)))
@@ -149,33 +206,36 @@ def _measure(family, geometry, source, protected):
             steps.append((a, b, lengths, False))
             traces[interval.chain_id].append((edge, interval.sides, lengths))
     samples, conflicts = _integrate(steps)
-    plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals)
+    plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals,
+                       crossings=frozenset(crossings), continued=continued)
     if family.levels.order:
-        levels = ordered_levels(family.levels, traces, STEP_LIMIT, SPAN_DRIFT)
+        levels = ordered_levels(family.levels, traces, STEP_LIMIT, SPAN_DRIFT, axis, source)
         if not levels:
             return None
-        plan = replace(plan, levels=levels, ordered=True)
-        ordered = {s.vertex: level.value for level in levels for s in level.sites}
+        origin = plan.datum
+        if levels[0].offsets:
+            origin = fsum(dot(source.vertices[v].position, axis)
+                          for v, _ in levels[0].offsets) / len(levels[0].offsets)
+        plan = replace(plan, levels=levels, ordered=True, datum=origin)
+        ordered = {s.vertex: level.height(s.vertex) for level in levels for s in level.sites}
     # Span breaks identify the two owners, but do not create extra fixed
     # levels. Bound each step on both banks and drift over the whole trace.
     stations, spans = {}, []
-    for chain_id, rows in traces.items():
-        trace = geometry.chain_facts[chain_id]
-        if plan.levels:
-            selected = [ordered[v] for v in trace.source_vertex_run]
-        else:
-            reference = [plan.height(s.start_position) for s in trace.segments]
-            reference.append(plan.height(trace.segments[-1].end_position))
-            if not all((b-a)*(reference[-1]-reference[0]) > 0 for a, b in zip(reference, reference[1:])):
-                return None
-            selected = _bounded_stations(reference, [lengths for _, _, lengths in rows])
+    for run, lengths in _through_traces(traces, continued, banks, geometry):
+        reference = [ordered[v] if plan.levels else plan.height(source.vertices[v].position) for v in run]
+        if not all((b-a)*(reference[-1]-reference[0]) > 0 for a, b in zip(reference, reference[1:])):
+            return None
+        selected = reference if plan.levels else _bounded_stations(reference, lengths)
         if not selected:
             return None
-        for v, h in zip(trace.source_vertex_run, selected, strict=True):
+        for v, h in zip(run, selected, strict=True):
             if stations.setdefault(v, h) != h:
                 return None
+    for rows in traces.values():
         for edge, sides, lengths in rows:
             start, end = edge.start_source_vertex_id, edge.end_source_vertex_id
+            if start not in stations or end not in stations:
+                return None
             size = abs(stations[end] - stations[start])
             for (uid, _), own in zip(sides, lengths, strict=True):
                 spans.append(StationInterval(uid, start, end, own, size, size / own))
@@ -192,13 +252,16 @@ def plan_stations(context, topology, excluded):
         return (), ()
     # A slit has two independent banks. Its incident polygons already
     # own the contacts at their tips, including after subdivision.
-    protected = {v for edge in self_seam_edges(context) if edge.slit for f in edge.faces
+    slits = {edge.source_edge_id: edge.faces for edge in self_seam_edges(context) if edge.slit}
+    protected = {v for faces in slits.values() for f in faces
                  if f is not None for v in context.source_snapshot.faces[f].vertex_ids}
     owners = topology.assembly.island_by_patch_id
     islands = {q.id: q for q in topology.assembly.islands}
-    extensions = {d.blocked_by[-1] for d in topology.assembly.decisions
-                  if d.outcome == StitchOutcome.PARTIAL_CORNER}
     cuts = frozenset(topology.uv_cut_chain_ids)
+    pairs = build_chain_patch_chain_incidence_index(top)
+    extensions = {d.corner_support[1] for d in topology.assembly.decisions
+                  if d.corner_support and d.chain_id in cuts and d.corner_support[0] in cuts
+                  and d.corner_support[1] in topology.stitched_chain_ids}
     claims = [frozenset(owners[u.patch_id] for u in f.sides) for f in families]
     counts = Counter(k for group in claims for k in group)
     plans, notes = [], []
@@ -208,13 +271,23 @@ def plan_stations(context, topology, excluded):
             notes.append(f"RELIEF_AMBIGUOUS_FAMILY {scope}")
             continue
         charts = tuple(islands[k] for k in sorted(keys))
-        # The only extra contact allowed is the transverse attachment at
-        # a confirmed corner termination. A folded quilt needs its own frame.
+        # A sewn ruling needs witnesses from both patch fans at every
+        # station, plus continuation on both ends. An end attachment is
+        # different: its contact still fixes the transverse gauge.
+        groups = {(s.patch, s.vertex): i for i, group in enumerate(family.levels.groups) for s in group}
+        crossings = {}
+        for k, _ in family.crossings:
+            if k in cuts or k in topology.stitched_chain_ids:
+                witnesses = {groups.get((u.patch_id, v)) for u in pairs[k]
+                             for v in geometry.chain_facts[k].source_vertex_run}
+                if len(witnesses) == 1 and None not in witnesses:
+                    crossings[k] = tuple(u.patch_id for u in pairs[k])
         if (keys & excluded or any(u.chain_id not in cuts for u in family.sides)
-                or any(set(q.stitched_chain_ids) - extensions for q in charts)):
+                or any(set(q.stitched_chain_ids) - extensions - crossings.keys() for q in charts)):
             notes.append(f"RELIEF_EXISTING_GUIDE {scope}")
             continue
-        proposal = _measure(family, geometry, context.source_snapshot, protected)
+        contacts = {v for edge, v in family.levels.slit_contacts if edge in slits}
+        proposal = _measure(family, geometry, context.source_snapshot, protected | contacts, crossings)
         if proposal is None:
             notes.append(f"RELIEF_MEASURE_INCOMPATIBLE {scope}")
             continue
@@ -222,6 +295,16 @@ def plan_stations(context, topology, excluded):
         over = sum(r > STEP_LIMIT * (1 + 1e-12) for r in excess)
         if over:
             notes.append(f"RELIEF_STEP_OVERRUN {over} MAX {max(excess):.8g} LIMIT {STEP_LIMIT:.8g} {scope}")
+        if proposal.ordered:
+            totals = defaultdict(list)
+            for s in proposal.spans:
+                totals[s.use].append(s)
+            for uid, rows in totals.items():
+                own, accepted = fsum(r.own for r in rows), fsum(r.inherited for r in rows)
+                if abs(accepted / own - 1.) > SPAN_DRIFT:
+                    notes.append(f"RELIEF_SPAN_OVERRUN {uid} RATIO {accepted/own:.8g} RESIDUAL {accepted-own:.8g}")
+            if proposal.levels[0].offsets:
+                notes.append(f"RELIEF_INCLINED_LEVELS {len(proposal.levels)} {scope}")
         for reason, count in sorted(Counter(k for k, _ in proposal.declined).items()):
             notes.append(f"RELIEF_LEVEL_CONFLICT {reason} {count} {scope}")
         plans.append(replace(proposal, charts=charts))
@@ -255,11 +338,11 @@ def _bank_pins(context, result, proposal, pins, sewn, slits):
 def _pins(context, result, plan, island, uses, stitched, slits, measured):
     top, geometry = context.topology_snapshot, context.geometry_facts
     patches = {top.patch_chains[u].patch_id for u in uses}
-    normal = normalize(tuple(map(fsum, zip(*(geometry.patch_facts[p].normal for p in patches)))))
+    normal = _normal(geometry, patches)
     tangent = normalize(cross(plan.axis, normal))
     if not any(tangent):
         raise ValueError("NO_TRANSVERSE")
-    targets, ends, sewn = {}, set(), set()
+    targets, ends, sewn = {}, Counter(), set()
 
     def add(use, indices, shared=False):
         pc = top.patch_chains[use]
@@ -282,22 +365,29 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
         if s.patch_id in patches:
             add(s.patch_chain_id, s.segment_indices)
     for pc in stitched:
-        add(pc.id, range(len(geometry.chain_facts[pc.chain_id].segments)), True)
-    interior = []
+        if pc.chain_id not in plan.crossings:
+            add(pc.id, range(len(geometry.chain_facts[pc.chain_id].segments)), True)
+    interior, confirmed = [], {}
     for level in plan.levels:
         for s in level.sites:
             if s.patch in patches:
                 site = result.vertex_by_face_corner[s.face, s.vertex]
-                if plan.ordered and (s.patch, site) in targets:
-                    v, u, _ = targets[s.patch, site]
-                    targets[s.patch, site] = (v, u, level.value)
-                elif (s.patch, site) not in targets or targets[s.patch, site][2] != level.value:
-                    interior.append(LevelAnchor(s.patch, site, level.value - plan.centre))
+                height = level.height(s.vertex)
+                if (s.patch, site) in targets:
+                    confirmed[s.patch, site] = height
+                else:
+                    interior.append(LevelAnchor(s.patch, site, height - plan.centre))
     left = min(u for _, u, _ in targets.values())
     pins = {}
     for (patch, site), (v, u, h) in targets.items():
-        source = "RELIEF_END" if v in ends or (patch, site) in sewn else (
-            "RELIEF" if v in measured else "RELIEF_SUPPORT")
+        terminal = ends[v] and not (v in plan.continued and ends[v] == 2)
+        if terminal or (patch, site) in sewn:
+            source = "RELIEF_END"
+        elif v in measured:
+            source = "RELIEF"
+        else:
+            source = "RELIEF_LEVEL" if (patch, site) in confirmed else "RELIEF_SUPPORT"
+        h = confirmed.get((patch, site), h)
         pins[patch, site] = PinnedVertex(v, island, patch, (u - left, h - plan.centre), True, site, source)
     _bank_pins(context, result, plan, pins, sewn, slits)
     return pins, tuple(interior)
@@ -322,7 +412,7 @@ def apply_stations(context, result, plans):
     changes, notes, revised = list(result.pin_changes), [], {}
     for plan in plans:
         groups = defaultdict(set)
-        pending, measured = {}, dict(plan.calibration or plan.stations)
+        pending, measured = {}, dict(plan.stations)
         try:
             available = {(uid, span.segment_indices): span
                          for q in plan.charts for uid, span in snapshots[q.id].surface_spans
@@ -347,7 +437,18 @@ def apply_stations(context, result, plans):
                 if charts[key] != chart or not set(chart.stitched_chain_ids) <= joined:
                     raise ValueError("CUT_MISMATCH")
                 s = snapshots[key]
-                if (s.frame not in ("FRAME_FREE", "STRIP") or s.rows_a or s.rows_b or s.ladder_ties
+                # A near-planar standalone sheet may supply an automatic
+                # frame. Require complete coverage of its real corner fans,
+                # with no sewn frame, independent rows or external guides.
+                if s.frame == "UNFOLDED" and plan.ordered and len(chart.patch_ids) == 1 and not chart.frame:
+                    patch, = chart.patch_ids
+                    covered = {result.vertex_by_face_corner[t.face, t.vertex] for level in plan.levels
+                               for t in level.sites if t.patch == patch}
+                    complete = covered == {result.vertex_by_face_corner[f, v] for f in top.patches[patch].source_face_ids
+                                           for v in context.source_snapshot.faces[f].vertex_ids}
+                else:
+                    complete = s.frame in ("FRAME_FREE", "STRIP")
+                if (not complete or s.rows_a or s.rows_b or s.ladder_ties
                         or s.ladder_pins or s.profile_rows or s.profile_grid_pinned or s.station_axis
                         or result.has_invalid_skeleton({key})):
                     raise ValueError("EXISTING_GUIDE")

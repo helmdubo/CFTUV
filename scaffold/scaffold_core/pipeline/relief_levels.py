@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from math import fsum, sqrt
 from statistics import median
 
+from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.relief_panels import LevelSite
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 
@@ -20,6 +21,10 @@ from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 class Level:
     sites: tuple[LevelSite, ...]
     value: float
+    offsets: tuple[tuple[str, float], ...] = ()
+
+    def height(self, vertex):
+        return self.value + next((h for v, h in self.offsets if v == vertex), 0.)
 
 
 def partial_levels(panel, source, plan, step_limit, protected):
@@ -40,7 +45,7 @@ def partial_levels(panel, source, plan, step_limit, protected):
         for v, lo, hi in ((a, grow, shrink), (b, shrink, grow)):
             bounds[v] = max(bounds[v][0], fixed[v]-lo), min(bounds[v][1], fixed[v]+hi)
     for (_, v), peers in neighbours.items():
-        if len(peers) != 2:
+        if len(peers) != 2 and v not in plan.continued:
             bounds[v] = fixed[v], fixed[v]
     selected = fixed.copy()
     for group in panel.groups:
@@ -48,7 +53,7 @@ def partial_levels(panel, source, plan, step_limit, protected):
             declined.append(("SLIT_CONTACT", group))
             continue
         locked = {s.vertex for s in group if s.vertex in fixed}
-        readings = [plan.height(source.vertices[s.vertex].position) for s in group]
+        readings = [plan.height(source.vertices[v].position) for v in {s.vertex for s in group}]
         lo = max([max(readings)-tolerance] + [bounds[v][0] for v in locked])
         hi = min([min(readings)+tolerance] + [bounds[v][1] for v in locked])
         if lo > hi:
@@ -63,21 +68,26 @@ def partial_levels(panel, source, plan, step_limit, protected):
         length = abs(selected[s.end] - selected[s.start])
         spans.append(replace(s, inherited=length, ratio=length/s.own))
     return replace(plan, levels=tuple(levels), declined=tuple(declined), spans=tuple(spans),
-                   stations=tuple(sorted(selected.items())), calibration=plan.stations)
+                   stations=tuple(sorted(selected.items())))
 
 
-def ordered_levels(panel, traces, step_limit, span_drift):
+def ordered_levels(panel, traces, step_limit, span_drift, axis, source):
     """One physical advance per step. A mitre does not measure the diagonal of the groove."""
     order = panel.order
     index = {s.vertex: i for i, key in enumerate(order) for s in panel.groups[key]}
     votes = [dict() for _ in order[1:]]
+    advances = []
     for rows in traces.values():
         for edge, sides, lengths in rows:
             a, b = index[edge.start_source_vertex_id], index[edge.end_source_vertex_id]
-            if abs(a - b) != 1:
+            if abs(a - b) != 1 or not edge.length:
                 return ()
+            advances.append(dot(edge.vector, axis) * (b - a) / edge.length)
             for (uid, _), length in zip(sides, lengths, strict=True):
                 votes[min(a, b)][uid] = length
+    # A strictly advancing walk proves the order independently of the
+    # requested lengths. A shelf has no such proof for an excessive step.
+    advancing = min(advances, default=0.) > RESIDUAL_TOLERANCE_PER_SPAN
     values = [0.]
     for step in votes:
         if not step or min(step.values()) <= 0:
@@ -87,7 +97,7 @@ def ordered_levels(panel, traces, step_limit, span_drift):
         if lower > upper:
             # The geometric midpoint minimises the largest multiplicative error.
             size = sqrt(lower * upper)
-            if size > upper * (1 + span_drift):
+            if not advancing and size > upper * (1 + span_drift):
                 return ()
         else:
             size = min(upper, max(lower, median(step.values())))
@@ -95,6 +105,17 @@ def ordered_levels(panel, traces, step_limit, span_drift):
     for uid in votes[0]:
         if any(uid not in step for step in votes):
             return ()
-        if abs(values[-1] / fsum(step[uid] for step in votes) - 1.) > span_drift:
+        if not advancing and abs(values[-1] / fsum(step[uid] for step in votes) - 1.) > span_drift:
             return ()
-    return tuple(Level(panel.groups[key], value) for key, value in zip(order, values, strict=True))
+    levels = tuple(Level(panel.groups[key], value) for key, value in zip(order, values, strict=True))
+    # An inclined ruling has one profile advance plus its measured rise.
+    # A single noisy point cannot establish a slope for a whole family.
+    reads = [{s.vertex: dot(source.vertices[s.vertex].position, axis) for s in level.sites} for level in levels]
+    if advancing and all(max(h.values()) - min(h.values()) > RESIDUAL_TOLERANCE_PER_SPAN * values[-1]
+                         for h in reads):
+        result = []
+        for level, row in zip(levels, reads, strict=True):
+            centre = fsum(row.values()) / len(row)
+            result.append(replace(level, offsets=tuple((v, h - centre) for v, h in row.items())))
+        levels = tuple(result)
+    return levels

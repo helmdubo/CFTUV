@@ -45,7 +45,7 @@ from math import atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_3_relations.relief import returning_relief_chains
+from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
@@ -429,8 +429,19 @@ def _partial_corners(context, adjacencies, candidates, rigidity):
     """Find A/B cuts that A/C would bypass through B/C at one three-way junction."""
     facts = context.geometry_facts.chain_facts
     returning = returning_relief_chains(context.geometry_facts)
-    rejected = {a.chain_id for a in adjacencies if a.id in candidates and candidates[a.id][1] == STITCH_DEFECT_REASON
-                and a.chain_id in returning}
+    failed = {a.chain_id: a for a in adjacencies
+              if a.id in candidates and candidates[a.id][1] == STITCH_DEFECT_REASON}
+    # A transverse subdivision may leave only a short rejected piece at
+    # the junction. Its line and fold still need the full return as proof.
+    tails = defaultdict(list)
+    if len(failed) > 1:
+        for _, ends in relief_crossings(context.topology_snapshot, context.geometry_facts, context.relation_snapshot):
+            for a, b in ends:
+                if a in failed and b in failed:
+                    tails[a].append(failed[b])
+                    tails[b].append(failed[a])
+    extended = {k: pair[0] for k, pair in tails.items() if len(pair) == 1}
+    rejected = returning.intersection(failed) | extended.keys()
     if not rejected:
         return {}
     by_use = {u: a for a in adjacencies if a.id in candidates
@@ -456,13 +467,14 @@ def _partial_corners(context, adjacencies, candidates, rigidity):
             bridge, = seams - {cut, extension}
             if not candidates[extension.id][0] or not candidates[bridge.id][0]:
                 continue
-            if _same_corner_support(facts, cut, extension, uses[left].orientation_sign * uses[right].orientation_sign):
+            if _same_corner_support(facts, cut, extension, uses[left].orientation_sign * uses[right].orientation_sign,
+                                    extended.get(cut.chain_id)):
                 matches[extension.chain_id].append((cut.chain_id, bridge.chain_id))
     # Leave ambiguous ends and interdependent contacts to ordinary tree ordering.
     return {key: pairs[0] for key, pairs in matches.items() if len(pairs) == 1 and pairs[0][1] not in matches}
 
 
-def _same_corner_support(facts, cut, extension, orientation):
+def _same_corner_support(facts, cut, extension, orientation, tail=None):
     """Require a measured segment of the rejected seam on the same line with the same fold."""
     if (cut.dihedral_status != "LOCAL" or extension.dihedral_status != "LOCAL"
             or cut.dihedral_kind not in (DihedralKind.CONVEX, DihedralKind.CONCAVE)
@@ -470,18 +482,34 @@ def _same_corner_support(facts, cut, extension, orientation):
         return False
     a, b = facts[cut.chain_id], facts[extension.chain_id]
     start, end = a.segments[0].start_position, a.segments[-1].end_position
+    direction, span = a.chord_direction, a.chord_length
+    segments, folds = a.segments, cut.segment_dihedrals
+    if tail:
+        if tail.dihedral_status != "LOCAL" or tail.dihedral_kind is not cut.dihedral_kind:
+            return False
+        other = facts[tail.chain_id]
+        at_start = a.source_vertex_run[0] in (other.source_vertex_run[0], other.source_vertex_run[-1])
+        if a.source_vertex_run[0 if at_start else -1] == other.source_vertex_run[0]:
+            far = other.segments[-1].end_position
+        else:
+            far = other.segments[0].start_position
+        start, end = (far, end) if at_start else (start, far)
+        chord = subtract(end, start)
+        direction, span = normalize(chord), length(chord)
+        segments += other.segments
+        folds += tail.segment_dihedrals
     radius = float32_radius(start) + float32_radius(end)
     # Each chord compares two stored samples against a shared line. Include
     # one full source step per endpoint (two half-widths) for re-quantisation.
     extension_error = straight_chord_error(b)
     if extension_error is None:
         return False
-    error = 2 * (direction_roundoff(a.chord_length, radius) + extension_error)
-    if not roundoff_match(dist(a.chord_direction, scale(b.chord_direction, orientation)), error):
+    error = 2 * (direction_roundoff(span, radius) + extension_error)
+    if not roundoff_match(dist(direction, scale(b.chord_direction, orientation)), error):
         return False
-    for segment, fold in zip(a.segments, cut.segment_dihedrals):
-        if not all(roundoff_match(length(cross(subtract(p, start), a.chord_direction)) / a.chord_length,
-                                  (radius + float32_radius(p)) / a.chord_length)
+    for segment, fold in zip(segments, folds):
+        if not all(roundoff_match(length(cross(subtract(p, start), direction)) / span,
+                                  (radius + float32_radius(p)) / span)
                    for p in (segment.start_position, segment.end_position)):
             continue
         if all(roundoff_match(abs(fold.signed_angle_radians - other.signed_angle_radians),

@@ -13,7 +13,7 @@ from itertools import groupby
 from math import fsum, sin
 
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
-from scaffold_core.layer_2_geometry.measures import cross, dot, length, normalize, scale, subtract
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, scale
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainSpan
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
@@ -43,6 +43,7 @@ class ReliefFamily:
     supports: tuple[SurfaceSupport, ...]
     intervals: tuple[SharedInterval, ...]
     levels: PanelLevels
+    crossings: tuple = ()
 
 
 def _parallel(a, b):
@@ -50,21 +51,24 @@ def _parallel(a, b):
 
 
 def _returns(segments, axis, *, panel=False):
+    return _reversals(tuple(s.vector for s in segments), axis, panel)
+
+
+def _reversals(vectors, axis, panel=False):
     # In the transverse plane successive excursions must actually reverse.
     # Two complete recesses require at least three changes of sense.
     last = None
     turns = 0
-    sign = dot(segments[0].vector, axis)
-    if panel and (not sign or not all(_parallel(normalize(e.vector), axis)
-                                     for e in (segments[0], segments[-1]))):
+    sign = dot(vectors[0], axis)
+    if panel and (not sign or not all(_parallel(normalize(v), axis) for v in (vectors[0], vectors[-1]))):
         return False
-    for edge in segments:
-        advance = dot(edge.vector, axis)
-        if advance * sign <= 0 and not (panel and abs(advance) <= edge.length * sin(GEODESIC_STRAIGHT_TOLERANCE)):
+    for v in vectors:
+        advance = dot(v, axis)
+        if advance * sign <= 0 and not (panel and abs(advance) <= length(v) * sin(GEODESIC_STRAIGHT_TOLERANCE)):
             return False
-        if _parallel(normalize(edge.vector), axis):
+        if _parallel(normalize(v), axis):
             continue
-        step = cross(axis, edge.vector)
+        step = cross(axis, v)
         if last and dot(last, step) < 0:
             turns += 1
         last = step
@@ -74,6 +78,17 @@ def _returns(segments, axis, *, panel=False):
 def _direction(segments):
     d = normalize(tuple(map(fsum, zip(*(s.vector for s in segments)))))
     return d if max(d, key=abs) >= 0 else scale(d, -1.)
+
+
+def _axis(directions):
+    """Use the observed angular median, averaging tied unoriented axes."""
+    scores = {d: fsum(length(cross(d, e)) for e in directions) for d in directions}
+    limit = min(scores.values()) + EPSILON
+    tied = [d for d in scores if scores[d] <= limit]
+    if len(tied) == 1:
+        return tied[0]
+    parallel = [d if dot(d, tied[0]) > 0 else scale(d, -1.) for d in tied]
+    return normalize(tuple(map(fsum, zip(*parallel))))
 
 
 def returning_relief_chains(geometry):
@@ -90,6 +105,44 @@ def _shared_intervals(chain, uses, spans):
         yield SharedInterval(chain.id, tuple(indices), sides)
 
 
+def relief_crossings(topology, geometry, relations, pairs=None):
+    """A transverse break has a unique continuing profile on BOTH ends."""
+    if pairs is None:
+        pairs = build_chain_patch_chain_incidence_index(topology)
+    fans = defaultdict(list)
+    for corner in relations.loop_corners:
+        fans[corner.vertex_id].append(corner)
+    matches = defaultdict(list)
+    facts = geometry.chain_facts
+    for fan in fans.values():
+        if len(fan) != 3 or len({c.patch_id for c in fan}) != 3:
+            continue
+        sides = [(topology.patch_chains[c.previous_patch_chain_id],
+                  topology.patch_chains[c.next_patch_chain_id]) for c in fan]
+        chains = {u.chain_id for a, b in sides for u in (a, b)}
+        if len(chains) != 3 or any(len(pairs[k]) != 2 for k in chains):
+            continue
+        for a, b in sides:
+            if a.chain_id == b.chain_id:
+                continue
+            bridge, = chains - {a.chain_id, b.chain_id}
+            if not any(facts[u.chain_id].shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT for u in (a, b)):
+                continue
+            walk = tuple(scale(e.vector, u.orientation_sign) for u in (a, b)
+                         for e in facts[u.chain_id].segments[::u.orientation_sign])
+            axis = normalize(tuple(map(fsum, zip(*walk))))
+            if not _reversals(walk, axis) or any(abs(dot(axis, e.direction)) > sin(GEODESIC_STRAIGHT_TOLERANCE)
+                                                 for e in facts[bridge].segments):
+                continue
+            matches[bridge].append((a.chain_id, b.chain_id))
+    for bridge, ends in matches.items():
+        if len(ends) != 2 or len({k for pair in ends for k in pair}) != 4:
+            continue
+        n, m = (geometry.patch_facts[u.patch_id].normal for u in pairs[bridge])
+        if dot(n, m) > 0 and _parallel(n, m):
+            yield bridge, tuple(ends)
+
+
 def relief_families(topology, geometry, relations, source):
     """A shared run of grooves supported by independent straight surface traces."""
     facts = geometry.chain_facts
@@ -98,6 +151,11 @@ def relief_families(topology, geometry, relations, source):
     candidates = {k for k, uses in pairs.items() if len(uses) == 2 and facts[k].chord_direction
                   and len(facts[k].segments) >= 4
                   and _returns(facts[k].segments, facts[k].chord_direction, panel=True)}
+    # A short piece of a saw may no longer contain three reversals by
+    # itself. Require a full returning walk on each end of the crossing.
+    crossings = tuple(relief_crossings(topology, geometry, relations, pairs))
+    for _, ends in crossings:
+        saws.update(*ends)
     if len(saws | candidates) < 2:
         return
     at, clean = defaultdict(set), defaultdict(list)
@@ -142,14 +200,16 @@ def relief_families(topology, geometry, relations, source):
             continue
         # Choose an observed axis rather than tilting it towards a mitred end.
         # Median by angular distance, independent of sampling along each trace.
-        dirs = sorted({(p.chain_id, p.segment_indices): d for d, p in supports}.values())
+        dirs = tuple({(p.chain_id, p.segment_indices): d for d, p in supports}.values())
         if not dirs:
-            dirs = sorted(_direction(facts[k].segments) for k in group)
-        axis = min(set(dirs), key=lambda d: (fsum(length(cross(d, e)) for e in dirs), d))
+            dirs = tuple(_direction(facts[k].segments) for k in group)
+        axis = _axis(dirs)
         if all(_parallel(facts[k].chord_direction, axis) for k in group):
             intervals = tuple(piece for k in sorted(group)
                               for piece in _shared_intervals(topology.chains[k], pairs[k], relations.patch_chain_spans))
             ordered = tuple(sorted((s for _, s in supports), key=lambda s: (s.patch_chain_id, s.segment_indices)))
             levels = panel_levels(source, topology, geometry, axis, uses, ordered)
             if levels.order or (group <= saws and len({s.chain_id for s in ordered}) >= 2):
-                yield ReliefFamily(axis, uses, ordered, intervals, levels)
+                through = tuple((k, ends) for k, ends in crossings
+                                if all(group.issuperset(pair) for pair in ends))
+                yield ReliefFamily(axis, uses, ordered, intervals, levels, through)
