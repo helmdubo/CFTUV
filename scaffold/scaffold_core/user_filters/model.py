@@ -63,6 +63,7 @@ class FilterOptions:
 
     world_up: tuple[float, float, float] | None = None
     horizontal_angle_degrees: float = 45.0
+    intrinsic: bool = False
 
 
 @dataclass(frozen=True)

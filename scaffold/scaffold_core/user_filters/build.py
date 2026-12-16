@@ -28,7 +28,8 @@ Rules:
 
 from __future__ import annotations
 
-from math import acos, cos, degrees, radians, ulp
+from dataclasses import replace
+from math import acos, cos, degrees, fsum, radians, ulp
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
@@ -112,15 +113,46 @@ def rib_preference(filters, facts):
     return 1. if score >= cos(radians(.1)) else round(score, 9)
 
 
+def _structural_axis(geometry, relations):
+    """Rank existing multi-patch direction families by supported tangent area.
+
+    A curved patch votes through its faces, once per family irrespective of
+    the number of pChain segments. No choice of a world or storage axis on ties.
+    """
+    scores = []
+    for family in relations.alignment_classes:
+        if len(family.patch_ids) < 2:
+            continue
+        d = family.dominant_direction
+        area = fsum(a * (1 - dot(n, d) ** 2) for p in family.patch_ids
+                    for fact in (geometry.patch_facts[p],)
+                    for (n, _), a in zip(fact.face_normals, fact.face_areas, strict=True))
+        scores.append((area, family))
+    scores.sort(key=lambda entry: -entry[0])
+    if not scores or scores[0][0] <= 0:
+        return None, "FILTER_AXIS_UNSUPPORTED", ()
+    best, winner = scores[0]
+    peers = tuple(f.id for value, f in scores if best - value <= best * EPSILON)
+    if len(peers) != 1:
+        return None, "FILTER_AXIS_AMBIGUOUS", peers
+    return winner.dominant_direction, "FILTER_AXIS_INTRINSIC", peers
+
+
 def build_filter_snapshot(topology, geometry, relations, features, options: FilterOptions) -> FilterSnapshot:
     """Patch classes and seam directives; an empty snapshot when options.world_up is None."""
 
+    diagnostics: list[Diagnostic] = []
+    if options.intrinsic and options.world_up is None:
+        axis, code, witnesses = _structural_axis(geometry, relations)
+        options = replace(options, world_up=axis)
+        diagnostics.append(Diagnostic(code=code, severity=DiagnosticSeverity.INFO,
+                                      message="Automatic direction from shared pChain alignments",
+                                      source="user_filters.build_filter_snapshot", entity_ids=witnesses))
     if options.world_up is None:
-        return FilterSnapshot(options=options)
+        return FilterSnapshot(options=options, diagnostics=tuple(diagnostics))
     up = normalize(tuple(float(value) for value in options.world_up))
     if length(up) <= EPSILON:
         raise ValueError("FilterOptions.world_up must not be the zero vector")
-    diagnostics: list[Diagnostic] = []
     strips, junctions = _bevels_by_mark(features)
     bevel_ids = set(strips) | set(junctions)
     angle_by_patch = {

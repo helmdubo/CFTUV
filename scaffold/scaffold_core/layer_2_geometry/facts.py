@@ -41,6 +41,7 @@ class PatchGeometryFacts:
     area_vector_error: Vector3 = (0.0, 0.0, 0.0)
     # Unit normal and angular uncertainty of each face in source-face order.
     face_normals: tuple[tuple[Vector3, float], ...] = ()
+    face_areas: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

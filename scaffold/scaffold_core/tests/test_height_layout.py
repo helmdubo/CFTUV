@@ -38,6 +38,32 @@ def _result(**charts):
                            assembly=SimpleNamespace(island_by_patch_id=charts))
 
 
+def test_rotating_the_object_cannot_rotate_the_fill_constraints():
+    wall, result = _wall(), _result(f0="a", f1="b")
+    guides = [make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(a),
+                                 structural_axis=(0., 0., 1.)).axis_edges for a in (0, 30, 45, 90)]
+    assert all(g == guides[0] for g in guides)
+    assert len(guides[0]) == 4
+    assert not make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(),
+                                  structural_axis=None).axis_edges
+
+
+def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
+    from scaffold_core.user_filters.build import _structural_axis
+    ns = SimpleNamespace
+    def patch(n, count=1):
+        return ns(face_normals=((n, 0.),) * count, face_areas=(1. / count,) * count)
+    x, z = (1., 0., 0.), (0., 0., 1.)
+    a = ns(id="a", dominant_direction=x, patch_ids=("p", "q"))
+    b = ns(id="b", dominant_direction=z, patch_ids=("q", "p"))
+    for order in ((a, b), (b, a)):
+        r = ns(alignment_classes=order)
+        geo = ns(patch_facts=dict(p=patch(x, 100), q=patch(z)))
+        assert _structural_axis(geo, r)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
+        geo.patch_facts["q"] = patch((0., 1., 0.))
+        assert _structural_axis(geo, r)[0] == z
+
+
 @pytest.mark.parametrize("mode", ["WORLD", "NEAREST"])
 def test_tapered_strip_turns_as_one_chart_only_for_unambiguous_inverted_rows(mode):
     faces = dict(lo=(0, 1, 3, 2), hi=(2, 3, 5, 4))

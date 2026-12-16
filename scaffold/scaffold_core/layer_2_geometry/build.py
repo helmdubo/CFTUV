@@ -253,6 +253,7 @@ def _build_patch_geometry_facts(
     centroid_accumulator = (0.0, 0.0, 0.0)
     fallback_points: list[Vector3] = []
     face_normals = []
+    face_areas = []
     error = (0.0, 0.0, 0.0)
 
     for source_face_id in patch.source_face_ids:
@@ -260,6 +261,7 @@ def _build_patch_geometry_facts(
         fallback_points.extend(face_points)
         if len(face_points) < 3:
             face_normals.append(((0.0, 0.0, 0.0), pi))
+            face_areas.append(0.)
             continue
         first = face_points[0]
         face_area = 0.0
@@ -283,6 +285,7 @@ def _build_patch_geometry_facts(
         face_error = polygon_vector_error(face_points, tuple(widths[v] for v in ids))
         error = add(error, face_error)
         face_normals.append((normalize(face_vector), direction_roundoff(length(face_vector), length(face_error))))
+        face_areas.append(.5 * length(face_vector))
         if perimeter > EPSILON and face_area <= FACE_NEAR_ZERO_AREA_RATIO * perimeter * perimeter:
             diagnostics.append(
                 Diagnostic(
@@ -314,6 +317,7 @@ def _build_patch_geometry_facts(
             area_vector_length=0.0,
             normal_error_radians=pi,
             face_normals=tuple(face_normals),
+            face_areas=tuple(face_areas),
         )
 
     return PatchGeometryFacts(
@@ -325,6 +329,7 @@ def _build_patch_geometry_facts(
         normal_error_radians=direction_roundoff(length(normal_accumulator), length(error)),
         area_vector_error=scale(error, 0.5),
         face_normals=tuple(face_normals),
+        face_areas=tuple(face_areas),
     )
 
 

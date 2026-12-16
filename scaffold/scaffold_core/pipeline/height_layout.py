@@ -22,13 +22,14 @@ from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
 
 
 _UP = (0., 0., 1.)
+_EXPLICIT = object()
 _PARALLEL = cos(radians(0.1))
 _SEARCH_CONE = cos(radians(45)) - 1e-8
 
 
 @dataclass(frozen=True)
 class HeightLayout:
-    """The same reference direction guides the optional fill and final placement."""
+    """Fill guides are intrinsic in automatic mode. Placement reads the completed charts."""
 
     place: Callable
     axis_edges: frozenset[tuple[str, int, int]]
@@ -427,7 +428,7 @@ def _wall_scales(chart, placed, heights, scale, patch_by_face, pinned):
 
 
 def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode="OFF", matrix_world, scale=1., up=_UP,
-                       belt_anchors=(), band_axes=None, wall_islands=()):
+                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axis=_EXPLICIT):
     """Return a post-unwrap layout callback. The datum includes the full source selection even for a local cut."""
     if mode == "OFF":
         return None
@@ -435,10 +436,29 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         raise ValueError("HEIGHT_INVALID_SCALE")
     faces, points, translation, unit = _geometry(source, matrix_world)
     axis, messages = _axis(faces, points, mode, up)
+    local_axis = None
+    if structural_axis is not _EXPLICIT:
+        if structural_axis:
+            directions = {c.station_axis for c in getattr(result, "constraints", ())
+                          if getattr(c, "station_axis", None)}
+            if len(directions) == 1:
+                # Use the measured station direction, not the mean of a family
+                # which may also contain slightly tapered chains.
+                structural_axis, = directions
+            if belt_anchors or wall_islands or len(directions) == 1:
+                # One common datum even if the object is resting on its side.
+                guide = normalize(tuple(dot(row[:3], structural_axis) for row in matrix_world[:3]))
+                sign = -1 if dot(guide, up) < 0 else 1
+                local_axis = times(structural_axis, sign * unit)
+                axis, messages = times(guide, sign), []
     if belt_anchors and messages:
         raise ValueError(f"BELT_HEIGHT_AXIS {messages[0]}")
-    base = min(dot(axis, p) for p in points.values())
-    heights = {vid: dot(axis, p) - base for vid, p in points.items()}
+    # Avoid a second projection through a rounded object matrix when
+    # the station solver already supplied the direction in source space.
+    projected = {v: dot(local_axis, source.vertices[v].position) if local_axis else dot(axis, p)
+                 for v, p in points.items()}
+    base = min(projected.values())
+    heights = {v: h - base for v, h in projected.items()}
     profiles = _profile_levels(result, heights) if not messages else {}
     station_frames = {}
     for snapshot in getattr(result, "constraints", ()):
@@ -557,9 +577,13 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         return dict(mode=mode, axis=axis, origin=base + dot(axis, translation), scale=scale, aligned=aligned,
                     unsupported=len(charts) - aligned, max_error=worst, diagnostics=diagnostics, charts=notes)
 
+    guide_points, guide_heights = points, heights
+    if structural_axis is not _EXPLICIT:
+        guide_points = {v: source.vertices[v].position for v in points}
+        guide_heights = {v: dot(structural_axis, p) for v, p in guide_points.items()} if structural_axis else {}
     support = frozenset(
         (fid, (i - 1) % len(vs), i) for fid, vs in faces.items() for i, b in enumerate(vs)
-        if _upright(vs[i - 1], b, points, heights)
+        if guide_heights and _upright(vs[i - 1], b, guide_points, guide_heights)
     )
     return HeightLayout(layout, support, measure)
 
