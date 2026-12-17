@@ -31,7 +31,7 @@ from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCor
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import Island, IslandAssembly
 from scaffold_core.layer_5_runtime.pins import PinnedVertex, SolveResult, _station_pins, run_skeleton_solve
-from scaffold_core.layer_5_runtime.uv_transfer import write_pinned_uvs
+from scaffold_core.layer_5_runtime.uv_transfer import write_pinned_uvs, write_quilt_uvs
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.bent_hinge import make_bent_hinge_panels_source
 from scaffold_core.tests.fixtures.capped_prism import (
@@ -2123,6 +2123,15 @@ def test_self_seam_sides_keep_their_own_pins() -> None:
             for source_vertex in ("v0", "v4")
         )
         assert abs(top.uv[0] - bottom.uv[0]) < 1e-6, face_id
+
+
+@pytest.mark.parametrize("write", (write_pinned_uvs, write_quilt_uvs))
+def test_uv_writers_refuse_non_mesh_selection_before_writing(monkeypatch, write):
+    monkeypatch.setitem(sys.modules, "bpy", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "bmesh", SimpleNamespace())
+    camera = SimpleNamespace(type="CAMERA")
+    with pytest.raises(ValueError, match="Active object is not a mesh"):
+        write(SimpleNamespace(object=camera, selected_objects=[camera]), None)
 
 
 @pytest.mark.parametrize("mode", ("OBJECT", "EDIT"))

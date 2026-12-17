@@ -73,10 +73,7 @@ def write_mark_uvs(uv_layer, edits):
 def write_pinned_uvs(blender_context: Any, result: SolveResult) -> dict[str, Any]:
     """Write skeleton UVs + pin flags onto the active mesh (no operators)."""
 
-    mesh_object = _resolve_mesh_object(blender_context)
-    if mesh_object is None:
-        raise ValueError("Active object is not a mesh; select the mesh and retry.")
-    with _staged_pins(mesh_object, result) as (summary, _):
+    with _staged_pins(_resolve_mesh_object(blender_context), result) as (summary, _):
         return summary
 
 
@@ -182,19 +179,17 @@ def _write_pins(bm: Any, result: SolveResult, *, reset_free: bool = False) -> di
         (vertex.vertex_id, vertex.patch_id): vertex for vertex in result.vertices
     }
 
-    def _pinned_for(face_index: int, vertex_index: int, face_patch: str | None):
-        # Only the loop's own occurrence: never another seam side's or patch's pin.
-        corner = (f"f{face_index}", f"v{vertex_index}")
-        return by_vertex_patch.get((result.vertex_by_face_corner.get(corner), face_patch))
-
     written = 0
     uv_layer = bm.loops.layers.uv.verify()
     for face in bm.faces:
-        face_patch = result.patch_by_source_face.get(f"f{face.index}")
+        face_id = f"f{face.index}"
+        face_patch = result.patch_by_source_face.get(face_id)
         if face_patch is None:
             continue  # outside the solved selection: never touch its loops
         for loop in face.loops:
-            pinned = _pinned_for(face.index, loop.vert.index, face_patch)
+            # Only the loop's own occurrence: never another seam side's or patch's pin.
+            vertex = result.vertex_by_face_corner.get((face_id, f"v{loop.vert.index}"))
+            pinned = by_vertex_patch.get((vertex, face_patch))
             if pinned is None:
                 loop[uv_layer].pin_uv = False
                 if reset_free:
@@ -345,14 +340,15 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
                 face = f"f{tri.polygon_index}"
                 if face in faces:
                     remaining[face] -= 1
-                    vertices = tuple(mesh.loops[i].vertex_index for i in tri.loops)
+                    loops = tuple(tri.loops)
+                    vertices = tuple(mesh.loops[i].vertex_index for i in loops)
                     xyz = tuple(tuple(mesh.vertices[v].co) for v in vertices)
-                    uv = tuple(tuple(layer.uv[i].vector) for i in tri.loops)
+                    uv = tuple(tuple(layer.uv[i].vector) for i in loops)
                     if fill is not None:
                         # Use exactly the same Object Mode tessellation for both samples.
                         before = tuple(fill[face][v] for v in vertices)
                         raw.append((result.patch_by_source_face[face], face, xyz, before))
-                    yield islands[face], face, xyz, uv, index, tuple(tri.loops)
+                    yield islands[face], face, xyz, uv, index, loops
 
         report = measure_uv_quality(triangles(), track_pairs=True)
         reference = measure_uv_quality(raw, track_pairs=True) if fill is not None else {}
@@ -580,8 +576,6 @@ def staged_quilt_uvs(
     import bmesh
 
     mesh_object = _resolve_mesh_object(blender_context)
-    if mesh_object is None:
-        raise ValueError("Active object is not a mesh; select the mesh and retry.")
     mesh = mesh_object.data
     view_layer = bpy.context.view_layer
     if wall_islands and not constrained:
@@ -597,18 +591,14 @@ def staged_quilt_uvs(
             f"leave Edit Mode on them and retry: {', '.join(others[:5])}"
         )
     solved = {_polygon_index(face_id) for face_id in result.patch_by_source_face}
-    if started_in_edit:
-        face_hidden = [face.hide for face in bmesh.from_edit_mesh(mesh).faces]
-    else:
-        face_hidden = [polygon.hide for polygon in mesh.polygons]
-    hidden = sum(1 for index, hide in enumerate(face_hidden) if hide and index in solved)
+    faces = bmesh.from_edit_mesh(mesh).faces if started_in_edit else mesh.polygons
+    hidden = sum(1 for index, face in enumerate(faces) if index in solved and face.hide)
     if hidden:
         # The unwrap skips hidden faces, so their charts would not be laid as one.
         raise RuntimeError(f"{hidden} solved faces are hidden; reveal them and retry")
-    previous_active = view_layer.objects.active
-    previous_selected = [o for o in view_layer.objects if o.select_get()]
-    element_selection = None
     if not started_in_edit:
+        previous_active = view_layer.objects.active
+        previous_selected = [o for o in view_layer.objects if o.select_get()]
         # Entering Edit Mode flushes the selection, so the flags are saved here.
         element_selection = [
             _select_flags(items) for items in (mesh.vertices, mesh.edges, mesh.polygons)
@@ -623,7 +613,7 @@ def staged_quilt_uvs(
             _set_mode(bpy, mesh_object, "EDIT")
         # Pins are written in Edit Mode, the mode of the unwrap.
         with _staged_pins(mesh_object, result, preserve_flags=preserve_flags, reset_free=reset_free) as (summary, flags):
-            summary.update(_unwrap_quilts(bpy, bmesh, mesh, result))
+            summary.update(_unwrap_quilts(bpy, bmesh, mesh, result, solved))
             if flags is not None or layout is not None or constrained:
                 bm = bmesh.from_edit_mesh(mesh)
                 bm.faces.index_update()
@@ -671,20 +661,15 @@ def _set_mode(bpy: Any, obj: Any, mode: str) -> None:
         raise RuntimeError(f"UV_MODE_CHANGE_FAILED: {mode}: {status}, got {obj.mode}")
 
 
-def _unwrap_quilts(bpy: Any, bmesh: Any, mesh: Any, result: SolveResult) -> dict[str, Any]:
+def _unwrap_quilts(bpy: Any, bmesh: Any, mesh: Any, result: SolveResult, solved: set[int]) -> dict[str, Any]:
     """Seams to the cut set, conformal unwrap, loose charts rescaled, seams and selection restored (Edit Mode)."""
 
     cut = result.uv_cut_source_edge_ids
-    solved = {_polygon_index(face_id) for face_id in result.patch_by_source_face}
     bm = bmesh.from_edit_mesh(mesh)
     bm.edges.index_update()
     bm.faces.index_update()
     seams = [edge.seam for edge in bm.edges]
-    selection = (
-        [vertex.select for vertex in bm.verts],
-        [edge.select for edge in bm.edges],
-        [face.select for face in bm.faces],
-    )
+    selection = [[item.select for item in items] for items in (bm.verts, bm.edges, bm.faces)]
     cut_edges = 0
     try:
         for edge in bm.edges:
@@ -821,9 +806,9 @@ def _select_flags(items: Any) -> list[bool]:
 
 def _resolve_mesh_object(blender_context: Any) -> Any:
     candidate = getattr(blender_context, "object", None)
-    if candidate is not None and getattr(candidate, "type", None) == "MESH":
+    if getattr(candidate, "type", None) == "MESH":
         return candidate
-    for obj in getattr(blender_context, "selected_objects", ()):  # pragma: no cover
+    for obj in getattr(blender_context, "selected_objects", ()):
         if getattr(obj, "type", None) == "MESH":
             return obj
-    return None
+    raise ValueError("Active object is not a mesh; select the mesh and retry.")
