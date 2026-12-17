@@ -264,7 +264,8 @@ def support_contours(points, triangles, roles, cyclic):
 
 def _failed(cells, uv):
     for tri, area in cells.items():
-        if area and _area(uv, tri) <= 1.e-12 * _span(uv, tri)**2:
+        d = _area(uv, tri)
+        if d < 0 or (area and d <= 1.e-12 * _span(uv, tri)**2):
             yield tri
 
 

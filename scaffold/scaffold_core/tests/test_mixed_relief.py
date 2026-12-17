@@ -71,6 +71,6 @@ def test_a_transverse_diagonal_cannot_bridge_an_opening():
     selected = {"e_a0_a1", "e_a1_a2", "e_a2_a3", "e_b0_b1", "e_b2_b3"}
     ctx = run_pass_0(source)
     for patch in ctx.topology_snapshot.patches.values():
-        edges, _ = _rulings(source, patch, selected, (0., 0., 1.), (), set(), set())
+        edges, _, _ = _rulings(source, patch, selected, (0., 0., 1.), (), set(), set())
         assert edges <= {"e_a0_b0", "e_a1_b1", "e_a2_b2", "e_a3_b3"}
         assert "e_a2_b1" not in edges

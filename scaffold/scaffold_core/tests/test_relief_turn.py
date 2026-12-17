@@ -11,6 +11,9 @@ from dataclasses import replace
 import pytest
 
 from scaffold_core.layer_3_relations.relief import relief_families
+from scaffold_core.layer_3_relations.relief_panels import _end_cells, _step_index, _turned_panel
+from scaffold_core.pipeline.passes import run_pass_0
+from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.test_relief_continuation import _plan
 from scaffold_core.user_filters.model import FilterSnapshot, SeamDirective, SeamDirectiveKind
@@ -97,3 +100,32 @@ def test_a_slit_in_the_interior_walk_keeps_its_own_contact_rules():
     ctx = _returns(slit=True).context
     family, = relief_families(ctx.topology_snapshot, ctx.geometry_facts, ctx.relation_snapshot, ctx.source_snapshot)
     assert family.levels.slit_contacts and not family.levels.turns
+
+
+@pytest.mark.parametrize("cut", (False, True))
+def test_terminal_with_no_opposed_step_cannot_rotate_the_repeated_panel(cut):
+    # Two right-angle returns. A pentagon over the last transverse ruling
+    # may continue the hinge, but contributes no paired row to its measure.
+    points = {f"{name}{i}": (x, y, float(i)) for i in range(4)
+              for name, x, y in (("a", 0., 2.), ("b", 0., 0.), ("c", 10., 0.))}
+    points["tip"] = (.1, 1., 3.1)
+    faces = {f"{a}{i}": (f"{a}{i}", f"{b}{i}", f"{b}{i+1}", f"{a}{i+1}")
+             for i in range(3) for a, b in ("ab", "bc")}
+    faces["a2"] = ("a2", "b2", "b3", "tip", "a3")
+    source = _mesh("end", points, faces, [("b2", "b3")] if cut else [])
+    ctx = run_pass_0(source)
+    patch, = ctx.topology_snapshot.patches.values()
+    facts = ctx.geometry_facts.patch_facts[patch.id]
+    use = next(iter(ctx.topology_snapshot.patch_chains.values()))
+    rail = ("e_a0_a1", "e_a1_a2")
+    axis = (0., 0., 1.)
+    steps, uncovered = _step_index(source, patch, set(rail), axis)
+    boundary = {e for e in source.edges if sum(e in f.edge_ids for f in source.faces.values()) == 1}
+    if cut:
+        boundary.add("e_b2_b3")
+    ends = _end_cells(source, axis, boundary, uncovered, {"a2"})
+    assert ends == {"a2": "e_a2_b2"}
+    assert not _end_cells(source, axis, boundary, uncovered, {"a1"})
+    turn = _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, ends)
+    assert turn.vertices == tuple(f"b{i}" for i in range(3 if cut else 4))
+    assert turn.normals == ((-1., 0., 0.), (0., -1., 0.))

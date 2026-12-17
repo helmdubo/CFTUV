@@ -21,6 +21,7 @@ from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
 from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, self_seam_edges
 from scaffold_core.layer_5_runtime.slit_fill import slit_drift
+from scaffold_core.layer_5_runtime.uv_quality import storage_step
 from scaffold_core.pipeline.relief_levels import Level, ordered_levels, partial_levels
 
 
@@ -209,11 +210,15 @@ def _measure(family, geometry, source, protected, crossings):
             steps.append((a, b, pair, False))
             sizes.append(pair)
         interior.append((turn.vertices, sizes))
+    normals = dict(family.levels.bank_normals)
     for uid, bank in banks.items():
         # Remove the lateral mitre travel from the measurement of this side.
         normal = _normal(geometry, bank)
-        if len(bank) == 1 and (turn := turns.get(next(iter(bank)))):
-            normal = turn.normals[uid != turn.use]
+        if len(bank) == 1:
+            patch, = bank
+            normal = normals.get(patch, normal)
+            if turn := turns.get(patch):
+                normal = turn.normals[uid != turn.use]
         if not normal or not any(cross(normal, axis)):
             return None
         depths[uid] = normalize(cross(axis, cross(normal, axis)))
@@ -365,9 +370,11 @@ def _bank_pins(context, result, proposal, pins, sewn, slits):
             step = proposal.height(source.vertices[w].position) - proposal.centre - h
             if not step:
                 raise ValueError("TRANSVERSE_SLIT")
-            # Only one bank moves. Its length can change by at most the
-            # displacement, and the measured height bounds the span below.
-            delta = min(slit_drift(source, (edge,)), abs(step) * SELF_SEAM_REL_TOLERANCE)
+            # The banks must remain distinct after layout and float32 storage.
+            # Keep the gap inside the same local displacement budget.
+            # Uniform scaling can halve the separation in stored steps.
+            gap = max(4 * storage_step(max(abs(u), abs(step))), abs(step) * SELF_SEAM_REL_TOLERANCE)
+            delta = min(slit_drift(source, (edge,)), gap)
             if not delta:
                 raise ValueError(f"SLIT_NO_SUPPORT {edge.source_edge_id}")
             pins[bank] = replace(other, vertex_id=bank[1], uv=(u - order * copysign(delta, step), h))

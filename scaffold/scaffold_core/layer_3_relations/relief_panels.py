@@ -40,6 +40,9 @@ class PanelLevels:
     order: tuple[int, ...] = ()
     slit_contacts: frozenset[tuple[str, str]] = frozenset()
     turns: tuple[PanelTurn, ...] = ()
+    # A terminal extension may carry an extra station but cannot rotate
+    # the measure of the repeated rows.
+    bank_normals: tuple = ()
 
 
 def _components(graph):
@@ -239,38 +242,67 @@ def _opposed_steps(source, faces, along, axis):
             yield edges, pair
 
 
+def _transverse(source, edge, axis):
+    v, w = source.edges[edge].vertex_ids
+    direction = normalize(vertex_vector(source.vertices, w, v))
+    return any(direction) and abs(dot(direction, axis)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
+
+
+def _step_index(source, patch, along, axis):
+    steps, uncovered = defaultdict(list), set(patch.source_face_ids)
+    for edges, faces in _opposed_steps(source, patch.source_face_ids, along, axis):
+        uncovered.difference_update(faces)
+        for i, edge in enumerate(edges):
+            steps[edge].append((edges[i-2], edges[i-1], edges[(i+1) % 4], faces))
+    return steps, uncovered
+
+
 def _rulings(source, patch, along, axis, runs, repeated, contacts):
     direct = _ordered_rulings(source, patch, runs, axis)
     if direct is not None:
-        return direct, set()
+        return direct, set(), None
 
-    steps, uncovered = defaultdict(list), set(patch.source_face_ids)
-    for edges, witnesses in _opposed_steps(source, patch.source_face_ids, along, axis):
-        uncovered.difference_update(witnesses)
-        for i, e in enumerate(edges):
-            steps[e].append((edges[i-2], edges[i-1], edges[(i+1) % 4]))
-            if e in repeated:
-                contacts.update((e, v) for v in source.edges[edges[i-2]].vertex_ids)
-
-    def transverse(edge):
-        v, w = source.edges[edge].vertex_ids
-        direction = normalize(vertex_vector(source.vertices, w, v))
-        return any(direction) and abs(dot(direction, axis)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
+    steps, uncovered = _step_index(source, patch, along, axis)
+    for e in repeated.intersection(steps):
+        for opposite, *_ in steps[e]:
+            contacts.update((e, v) for v in source.edges[opposite].vertex_ids)
 
     frontier = along.intersection(steps)
     sections, across = set(frontier), set()
     while frontier:
-        for other, a, b in steps[frontier.pop()]:
+        for other, a, b, _ in steps[frontier.pop()]:
             across.update((a, b))
             if other not in sections:
                 sections.add(other)
                 frontier.add(other)
     # A return can present both walks through the same quad. Never promote
     # a disputed direction by using an angle to break the topological tie.
-    return {e for e in across - sections if transverse(e)}, uncovered
+    return {e for e in across - sections if _transverse(source, e, axis)}, uncovered, steps
 
 
-def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary):
+def _bank_normal(patch, facts, faces):
+    vectors = (scale(n, area) for f, (n, _), area in zip(
+        patch.source_face_ids, facts.face_normals, facts.face_areas) if f in faces)
+    return normalize(tuple(map(fsum, zip(*vectors))))
+
+
+def _end_cells(source, axis, boundary, uncovered, tips):
+    """Only an unpaired end past a transverse ruling at a slit mouth.
+
+    A terminal can extend the hinge by one interior edge. It has no
+    opposite step, so it cannot set the normal of the repeated profile.
+    """
+    ends = {}
+    for f in uncovered:
+        internal = set(source.faces[f].edge_ids) - boundary
+        contacts = [e for e in internal if not tips.isdisjoint(source.edges[e].vertex_ids)
+                    and _transverse(source, e, axis)]
+        if len(internal) <= 2 and len(contacts) == 1:
+            ends[f] = contacts[0]
+    return ends
+
+
+def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, end_cells):
     """Follow each rung through the run losing most of its projected width."""
     tangent = normalize(cross(axis, facts.normal))
     region, stops, losses = set(), set(), []
@@ -315,8 +347,11 @@ def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary):
     other = set(patch.source_face_ids) - region
     region.update(f for f in other if sum(rim[e] == 1 for e in source.faces[f].edge_ids) >= 2)
     other.difference_update(region)
-    interior = {e for f in other for e in source.faces[f].edge_ids} & {
-        e for f in region for e in source.faces[f].edge_ids}
+    rim = {e for f in region for e in source.faces[f].edge_ids}
+    caps = {f for f, edge in end_cells.items() if edge in rim and f in other}
+    other.difference_update(caps)
+    interior = {e for f in other for e in source.faces[f].edge_ids} & (
+        rim | {e for f in caps for e in source.faces[f].edge_ids if e not in boundary})
     if len(stops) != len(rail) or not stops <= interior or not interior.isdisjoint(boundary):
         return None
     links = defaultdict(set)
@@ -334,32 +369,37 @@ def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary):
         if dot(axis, vertex_vector(source.vertices, path[-1], v)) <= 0:
             return None
         path.append(v)
-    vectors = {f: scale(n, area) for f, (n, _), area in zip(
-        patch.source_face_ids, facts.face_normals, facts.face_areas)}
-    normals = tuple(normalize(tuple(map(fsum, zip(*(vectors[f] for f in bank))))) for bank in (region, other))
+    normals = tuple(_bank_normal(patch, facts, bank) for bank in (region, other))
     if (len(path) != len(interior) + 1 or not all(any(n) for n in normals)
             or abs(dot(*normals)) > sin(GEODESIC_STRAIGHT_TOLERANCE)):
         return None
     return PanelTurn(use.id, patch.id, frozenset(region), tuple(path), normals, median(losses))
 
 
-def _turns(source, top, geometry, axis, sides, along):
+def _turns(source, top, geometry, axis, sides, along, repeated, rulings):
     by_patch = defaultdict(list)
     for use in sides:
         by_patch[use.patch_id].append(use)
+    turns, normals = [], []
     for p, uses in by_patch.items():
         patch = top.patches[p]
         boundary = {e for loop in patch.loop_ids for u in top.loops[loop].patch_chain_ids
                     for e in top.chains[top.patch_chains[u].chain_id].source_edge_ids}
-        steps = defaultdict(list)
-        for edges, faces in _opposed_steps(source, patch.source_face_ids, along, axis):
-            for i, edge in enumerate(edges):
-                steps[edge].append((edges[i-2], edges[i-1], edges[(i+1) % 4], faces))
+        _, uncovered, steps = rulings[p]
+        if steps is None:
+            steps, uncovered = _step_index(source, patch, along, axis)
+        mouths = {v for e in repeated & boundary for v in source.edges[e].vertex_ids}
+        tips = {geometry.chain_facts[u.chain_id].source_vertex_run[i] for u in uses for i in (0, -1)}
+        ends = _end_cells(source, axis, boundary, uncovered, tips & mouths)
         observed = [_turned_panel(source, patch, geometry.patch_facts[p], axis, use,
-                                  top.chains[use.chain_id].source_edge_ids, steps, boundary) for use in uses]
-        turns = [turn for turn in observed if turn]
-        if len(turns) == 1:
-            yield turns[0]
+                                  top.chains[use.chain_id].source_edge_ids, steps, boundary, ends) for use in uses]
+        found = [turn for turn in observed if turn]
+        if len(found) == 1:
+            turns.extend(found)
+        elif not found and ends and steps:
+            bank = set(patch.source_face_ids) - ends.keys()
+            normals.append((p, _bank_normal(patch, geometry.patch_facts[p], bank)))
+    return tuple(turns), tuple(normals)
 
 
 def panel_levels(source, top, geometry, axis, sides, supports):
@@ -421,5 +461,6 @@ def panel_levels(source, top, geometry, axis, sides, supports):
             graph[b].add(a)
     groups = tuple(_components(graph))
     order = _order(groups, traces, patches, len(graph) == len(sites))
-    turns = tuple(_turns(source, top, geometry, axis, sides, along)) if supports and not order else ()
-    return PanelLevels(groups, order, frozenset(contacts), turns)
+    turns, normals = (
+        _turns(source, top, geometry, axis, sides, along, repeated, rulings) if supports and not order else ((), ()))
+    return PanelLevels(groups, order, frozenset(contacts), turns, normals)

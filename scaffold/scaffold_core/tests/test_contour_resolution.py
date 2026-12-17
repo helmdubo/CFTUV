@@ -30,8 +30,25 @@ def _ear(width=4., height=STEP, role="RELIEF_SUPPORT", turn=False):
     checks, protected, skipped = contour_checks(xyz, ACTUAL, [tuple(range(5))], lambda _: ALTERNATE)
     assert not skipped and not protected
     assert score_chart(xyz, ACTUAL, seed).valid
-    assert score_chart(xyz, ALTERNATE, seed).flipped == 1
+    assert score_chart(xyz, ALTERNATE, seed).flipped == int(height != 0.)
     return xyz, ACTUAL, checks, seed, roles, protected
+
+
+def test_zero_area_source_ear_only_rejects_negative_stored_winding():
+    xyz, tris, checks, seed, roles, protected = _ear(height=0.)
+    assert checks[0][1][0, 1, 2] == 0.
+    for y in (.75 - STEP, .75):
+        seed[1] = (2., y)
+        assert not contour_fold(checks, seed)
+        assert guard_contours(xyz, tris, checks, seed, roles, protected) == (None, "")
+    seed[1] = (2., .75 + STEP)
+    assert contour_fold(checks, seed)
+    fixed, note = guard_contours(xyz, tris, checks, seed, roles, protected)
+    assert note.startswith("LOCAL_CONTOUR 1 UNCERTAIN 1")
+    assert fixed[1] == (2., .75) and not contour_fold(checks, fixed)
+    roles[1] = "RELIEF_END"
+    fixed, note = guard_contours(xyz, tris, checks, seed, roles, protected)
+    assert fixed is None and note.startswith("CONTOUR_UNRESOLVED ")
 
 
 def test_uncertain_ear_needs_more_than_one_local_step_but_keeps_both_triangulations():
