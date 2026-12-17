@@ -208,11 +208,13 @@ def test_contradictory_equations_are_excluded_with_diagnostics() -> None:
     # consistent equations plus one contradicting the loop sum.
     from scaffold_core.layer_5_runtime.axis_solve import _lstsq
 
-    consistent, residuals = _lstsq([("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2")])
+    _, residuals, groups = _lstsq([("e", "d", 1., "e0"), ("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2")])
+    assert groups == [["a", "b", "c"], ["d", "e"]]
     assert max(abs(r) for r in residuals) < 1e-9
-    _coords, residuals = _lstsq(
+    _, residuals, groups = _lstsq(
         [("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2"), ("a", "c", 5.0, "e3")]
     )
+    assert groups == [["a", "b", "c"]]
     assert max(abs(r) for r in residuals) > 1e-2  # contradiction is visible, not hidden
 
 

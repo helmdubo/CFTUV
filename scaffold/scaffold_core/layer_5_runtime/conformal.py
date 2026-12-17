@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from operator import index
 
+from scaffold_core.layer_5_runtime.axis_solve import merge_sites
+
 try:
     import numpy as np
 except ImportError:  # Blender supplies NumPy. Keep the topology pipeline standalone.
@@ -43,21 +45,14 @@ def _indices(values, n):
 
 
 def _variables(n, equal_u, equal_v, anchors):
-    parent = list(range(2 * n))
+    def equalities():
+        for axis, groups in enumerate((equal_u, equal_v)):
+            for group in groups:
+                ids = _indices(group, n)
+                for a, b in zip(ids, ids[1:]):
+                    yield 2 * a + axis, 2 * b + axis
 
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for axis, groups in enumerate((equal_u, equal_v)):
-        for group in groups:
-            ids = _indices(group, n)
-            for a, b in zip(ids, ids[1:]):
-                p, q = root(2 * a + axis), root(2 * b + axis)
-                parent[max(p, q)] = min(p, q)
-    _, labels = np.unique([root(i) for i in range(2 * n)], return_inverse=True)
+    _, labels = np.unique(merge_sites(range(2 * n), equalities()), return_inverse=True)
     labels = labels.reshape(n, 2)
     pins = np.full(int(labels.max()) + 1, np.nan)
     for i in _indices(anchors, n):
@@ -75,20 +70,15 @@ def _variables(n, equal_u, equal_v, anchors):
 def edge_components(tri):
     # A similarity is fixed by two distinct points. Propagation across just
     # one shared vertex still leaves the second fan free to rotate and scale.
-    neighbors = {}
-    groups = list(range(len(tri)))
+    def shared_edges():
+        neighbors = {}
+        for i, (a, b, c) in enumerate(tri):
+            for x, y in ((a, b), (b, c), (c, a)):
+                j = neighbors.setdefault((min(x, y), max(x, y)), i)
+                if i != j:
+                    yield i, j
 
-    def root(i):
-        while groups[i] != i:
-            groups[i] = groups[groups[i]]
-            i = groups[i]
-        return i
-
-    for i, (a, b, c) in enumerate(tri):
-        for x, y in ((a, b), (b, c), (c, a)):
-            j = neighbors.setdefault((min(x, y), max(x, y)), i)
-            groups[root(i)] = root(j)
-    return tuple(root(i) for i in range(len(tri)))
+    return merge_sites(range(len(tri)), shared_edges())
 
 
 def _check_gauge(tri, pinned):

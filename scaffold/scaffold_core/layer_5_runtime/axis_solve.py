@@ -29,7 +29,7 @@ Rules:
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from math import isfinite
 from typing import Mapping
@@ -121,9 +121,9 @@ def solve_axis(
     component_of, equations = _axis_equations(
         axis_name, runs, roles, signs, node_by_run_end, length_of, bridge_offset_by_run, unmeasured_run_ids,
     )
-    coords, residuals = _lstsq(equations)
+    coords, residuals, groups = _lstsq(equations)
     if drift is None:
-        drift = RESIDUAL_TOLERANCE_PER_SPAN * _span(coords, equations)
+        drift = RESIDUAL_TOLERANCE_PER_SPAN * _span(coords, groups)
     # In a rigid frame the jog check and the solve share one drift (plan Slice U).
     tolerance = max(RESIDUAL_TOLERANCE, drift)
     bad = [i for i, r in enumerate(residuals) if abs(r) > tolerance]
@@ -131,23 +131,16 @@ def solve_axis(
     for index in bad:
         run_id = equations[index][3]
         contradiction_by_run[run_id] = max(contradiction_by_run.get(run_id, 0.0), abs(residuals[index]))
-    unconstrained: tuple[int, ...] = ()
-    bad_components: set[str] = set()
-    kept = equations
+    bad_components = {node for i in bad for node in equations[i][:2]}
     if bad:
-        bad_components = {equations[i][0] for i in bad} | {equations[i][1] for i in bad}
         diagnostics.append(
             f"{axis_name}: {len(bad)} contradictory equations -> UNCONSTRAINED components"
         )
-        kept = [
-            eq for index, eq in enumerate(equations)
-            if index not in set(bad) and eq[0] not in bad_components and eq[1] not in bad_components
-        ]
-        coords, residuals = _lstsq(kept)
-        unconstrained = tuple(sorted({index for index in bad}))
+        kept = [eq for eq in equations if eq[0] not in bad_components and eq[1] not in bad_components]
+        coords, residuals, groups = _lstsq(kept)
     residual_max = max((abs(r) for r in residuals), default=0.0)
     coords, alone = _place_groups(
-        axis_name, coords, kept, component_of, bad_components, frame_coordinate_by_node, diagnostics
+        axis_name, coords, groups, component_of, bad_components, frame_coordinate_by_node, diagnostics
     )
     coordinate_by_node = {
         node: coords[component]
@@ -156,7 +149,7 @@ def solve_axis(
     }
     frame_only = frozenset(node for node, component in component_of.items() if component in alone)
     return AxisSolve(
-        axis_name, coordinate_by_node, residual_max, unconstrained, len(equations), frame_only, contradiction_by_run,
+        axis_name, coordinate_by_node, residual_max, tuple(bad), len(equations), frame_only, contradiction_by_run,
         equations=tuple(sorted(equations)),
     )
 
@@ -174,14 +167,14 @@ def axis_span(axis_name, runs, roles, signs, node_by_run_end, length_of=None, br
     _component_of, equations = _axis_equations(
         axis_name, runs, roles, signs, node_by_run_end, length_of, bridge_offset_by_run,
     )
-    coords, _residuals = _lstsq(equations)
-    return _span(coords, equations)
+    coords, _, groups = _lstsq(equations)
+    return _span(coords, groups)
 
 
-def _span(coords, equations) -> float:
+def _span(coords, groups) -> float:
     return max(
         (max(coords[component] for component in group) - min(coords[component] for component in group)
-         for group in _equation_groups(equations)),
+         for group in groups),
         default=0.0,
     )
 
@@ -223,7 +216,7 @@ def _axis_equations(
     return component_of, equations
 
 
-def _place_groups(axis_name, coords, equations, component_of, excluded, frame_coordinate_by_node, diagnostics):
+def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coordinate_by_node, diagnostics):
     """Give each equation group (and each component without an equation) its origin.
 
     Framed island: a group is shifted so the mean of its nodes' solved
@@ -241,7 +234,6 @@ def _place_groups(axis_name, coords, equations, component_of, excluded, frame_co
     nodes_by_component: dict[str, list[str]] = {}
     for node, component in sorted(component_of.items()):
         nodes_by_component.setdefault(component, []).append(node)
-    groups = _equation_groups(equations)
     dropped: list[list[str]] = []
     placed: dict[str, float] = {}
     alone: set[str] = set()
@@ -281,35 +273,47 @@ def _place_groups(axis_name, coords, equations, component_of, excluded, frame_co
     return placed, alone
 
 
-def _equation_groups(equations) -> list[list[str]]:
-    """Components joined by equations, each group sorted, groups by first member."""
+def _merge(parent, links, keys):
+    """Compress equivalences to their least key. The caller owns the choice of links."""
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
 
-    return _connected_groups((a, b) for a, b, _, _ in equations)
+    for i, j in links:
+        a, b = root(i), root(j)
+        parent[max(a, b)] = min(a, b)
+    for key in keys:
+        parent[key] = root(key)
+
+
+def merge_sites(sites, links):
+    """Dense indices, initially distinct or already joined at a shared UV site."""
+    parent = list(sites)
+    _merge(parent, links, range(len(parent)))
+    return tuple(parent)
 
 
 def component_roots(links, nodes=()):
-    """Least key in each equivalence class. Callers choose links and any isolated occurrences."""
-    parents = {node: node for node in nodes}
-
-    def find(item):
-        parents.setdefault(item, item)
-        while parents[item] != item:
-            parents[item] = parents[parents[item]]
-            item = parents[item]
-        return item
-
-    for start, end in links:
-        ra, rb = find(start), find(end)
-        if ra != rb:
-            parents[max(ra, rb)] = min(ra, rb)
-    return {node: find(node) for node in parents}
+    """Sparse occurrence keys, including any isolated nodes."""
+    pairs = tuple(links)
+    parent = {node: node for node in nodes}
+    parent.update((node, node) for pair in pairs for node in pair)
+    _merge(parent, pairs, parent)
+    return parent
 
 
-def _connected_groups(links):
-    members: dict[str, list[str]] = {}
-    for item, root in sorted(component_roots(links).items()):
-        members.setdefault(root, []).append(item)
-    return [members[root] for root in sorted(members)]
+def _equation_groups(equations):
+    """Group in least-component order, retaining the original order of equations."""
+    roots = component_roots((a, b) for a, b, _, _ in equations)
+    members, rows = defaultdict(list), defaultdict(list)
+    for item in sorted(roots):
+        members[roots[item]].append(item)
+    for eq in equations:
+        rows[roots[eq[0]]].append(eq)
+    for key, group in members.items():
+        yield group, rows[key]
 
 
 def row_groups(skeleton, runs, axis, rows):
@@ -359,7 +363,7 @@ def align_axis_rows(solve, runs, roles, signs, node_by_run_end, frame, drift, eq
         return solve, None
     movable = {c for coeff, _ in constraints for c in coeff}
     counts = Counter(components[n] for n in frame)
-    for group in _equation_groups(equations):
+    for group, _ in _equation_groups(equations):
         weights = {c: counts[c] for c in group if c in movable}
         if weights:
             constraints.append((weights, 0.0))
@@ -395,20 +399,14 @@ def _lstsq(equations):
     """Least squares per equation group; each group gauges its first component."""
 
     coords: dict[str, float] = {}
-    group_of: dict[str, int] = {}
-    groups = _equation_groups(equations)
-    for group_index, group in enumerate(groups):
-        for node in group:
-            group_of[node] = group_index
-    equations_by_group: dict[int, list] = {}
-    for equation in equations:
-        equations_by_group.setdefault(group_of[equation[0]], []).append(equation)
-    for group_index, nodes in enumerate(groups):
+    groups = []
+    for nodes, rows in _equation_groups(equations):
+        groups.append(nodes)
         index = {node: i for i, node in enumerate(nodes)}
         n = len(nodes)
         ata = [[0.0] * n for _ in range(n)]
         atb = [0.0] * n
-        for start, end, value, _eid in equations_by_group[group_index]:
+        for start, end, value, _eid in rows:
             for (a, ca) in ((index[end], 1.0), (index[start], -1.0)):
                 atb[a] += ca * value
                 for (b, cb) in ((index[end], 1.0), (index[start], -1.0)):
@@ -418,7 +416,7 @@ def _lstsq(equations):
         solution = _solve_dense(ata, atb)
         coords.update({node: solution[index[node]] for node in nodes})
     residuals = [coords[end] - coords[start] - value for start, end, value, _eid in equations]
-    return coords, residuals
+    return coords, residuals, groups
 
 
 def _solve_dense(matrix, vector):

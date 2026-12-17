@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from math import isfinite
 from typing import Any, Callable, Iterable, Iterator
 
-from scaffold_core.layer_5_runtime.axis_solve import _connected_groups
+from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
 from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality
@@ -459,7 +459,7 @@ def _check_quilt_edges(mesh, uv, islands, faces, cuts):
     def endpoints(i, j):
         return {mesh.loops[k].vertex_index: tuple(uv[k].vector) for k in (i, j)}
 
-    links = [(f, f) for f in faces]
+    links = []
     for index, uses in sides.items():
         if len(uses) == 1 or not any(f in faces for f, _, _ in uses):
             continue
@@ -476,7 +476,7 @@ def _check_quilt_edges(mesh, uv, islands, faces, cuts):
             links.append((a, b))
         elif sewn:
             raise ValueError(f"BEVEL_JOIN_UNEXPECTED_STITCH {edge} {a} {b}")
-    if len(_connected_groups(links)) != len({islands[f] for f in faces}):
+    if len(set(component_roots(links, faces).values())) != len({islands[f] for f in faces}):
         raise ValueError("BEVEL_JOIN_DISCONNECTED split chart")
 
 
