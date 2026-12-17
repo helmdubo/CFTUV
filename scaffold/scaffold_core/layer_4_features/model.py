@@ -54,15 +54,37 @@ class BevelEvidenceSource(str, Enum):
     STRUCTURE = "STRUCTURE"
     BOUND_AUTHORED = "BOUND_AUTHORED"
     BOUND_INFERRED = "BOUND_INFERRED"
+    SEAM_NETWORK = "SEAM_NETWORK"
+
+
+@dataclass(frozen=True)
+class BevelBoundary:
+    """Ordered strip perimeter on existing uses, without assumptions about interior faces."""
+
+    is_closed: bool
+    rail_a_source_edge_ids: tuple[SourceEdgeId, ...]
+    rail_b_source_edge_ids: tuple[SourceEdgeId, ...]
+    end_a_source_edge_ids: tuple[SourceEdgeId, ...]
+    end_b_source_edge_ids: tuple[SourceEdgeId, ...]
+    rail_a_patch_chain_ids: tuple[PatchChainId, ...]
+    rail_b_patch_chain_ids: tuple[PatchChainId, ...]
+    end_a_patch_chain_ids: tuple[PatchChainId, ...]
+    end_b_patch_chain_ids: tuple[PatchChainId, ...]
+    profile_vertex_ids: tuple[tuple[SourceVertexId, ...], ...]
+
+    @property
+    def profile_edge_ids(self):
+        return () if self.is_closed else (self.end_a_source_edge_ids, self.end_b_source_edge_ids)
 
 
 @dataclass(frozen=True)
 class BoundBevelRole:
-    """A verified patch role. Only junctions have no ladder reading."""
+    """A strip has a ladder reading or a verified perimeter. A junction has neither."""
 
     patch_id: PatchId
     reading_index: int | None
     source: BevelEvidenceSource
+    boundary: BevelBoundary | None = None
 
 
 class BevelCornerKind(str, Enum):
@@ -288,10 +310,8 @@ class BevelInstance:
     One record type for both kinds: they share id, status, reason and
     source, and a suppressed record names the kind its marks point to
     (BEVEL_STRIP when any face is MEDIUM, else BEVEL_JUNCTION). Strip
-    fields are copies from the chosen Layer 3 quad ladder reading
-    (reading_index into PatchQuadLadderRelation.readings; None when the
-    direction is unresolved or the patch has no ladder relation, and then
-    the strip fields stay empty). Junction fields: the accepted bevel strips
+    sides come from a chosen ladder reading or verified perimeter. Only
+    a ladder has reading_index and face columns. Junction fields: the accepted bevel strips
     met along the boundary loops in loop order, the other neighbour patches
     and whether a boundary edge lies on the mesh border. No position,
     length, normal or world axis is stored or read.

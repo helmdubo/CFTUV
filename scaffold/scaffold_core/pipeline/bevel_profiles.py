@@ -2,7 +2,7 @@
 Layer: pipeline
 
 Rules:
-- Read confirmed strip roles and the existing ladder profiles from rail A to B.
+- Read confirmed strip roles and their measured end profiles from rail A to B.
 - Follow the neighbouring use in the support's own loop at each port.
 - Preserve every signed turn. No angle threshold, joining decision or solve.
 """
@@ -121,7 +121,7 @@ def _measure(context, transition, slot, edges, fans):
         raise ValueError("CONTACT_UNRESOLVED" if contact else "PROFILE_UNRESOLVED")
 
     # The caller can swap rails and reverse the column order independently.
-    # Reuse G3's complete end walk, including interior vertices of a long use.
+    # Reuse the complete end walk, including interior vertices of a long use.
     reading = strip.reading
     step = 1 if strip.rail_a[0].edge_id in reading.rail_a_source_edge_ids else -1
     paths = [reading.profile_vertex_ids[i][::step] for i in (0, -1) if reading.profile_edge_ids[i][::step] == edges]

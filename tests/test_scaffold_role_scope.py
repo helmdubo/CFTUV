@@ -115,6 +115,38 @@ def test_manual_disabled_respect_bevels_skips_the_second_source_of_marks(host):
     read.assert_not_called()
 
 
+def test_only_unmarked_automatic_queries_can_request_an_original_seam_network(host):
+    uv, ctx, roles, read = host
+    split = replace(roles.split, node=frozenset(), strip=frozenset(), topology=bf.BevelTopology((), (), (), (), ()))
+    empty = replace(roles, split=split, boundary=frozenset(), cuts=frozenset())
+    read.return_value = empty
+    request, inferred = uv.with_bevel_roles(ctx, True, lambda r, i, _: (r, i))
+    assert inferred and not request.boundary and not request.cuts
+    api = NS(bind_bevels=Mock())
+    scaffold_bevel.bind(api, None, request)
+    assert api.bind_bevels.call_args.kwargs["infer_from_seams"]
+    for change in (dict(overrides={1: -1}), dict(source=bf.BEVEL_SELECT_FACE_STRENGTH),
+                   dict(ambiguous=frozenset({2}))):
+        read.return_value = replace(empty, **change)
+        assert uv.with_bevel_roles(ctx, True, lambda r, i, _: (r, i)) == (None, False)
+
+
+def test_incomplete_native_network_can_only_be_extended_on_its_same_original_roles(host):
+    _, ctx, roles, _ = host
+    review = scaffold_bevel.RoleReview(ctx.active_object.data, roles)
+    source = NS(marks=[NS(kind="SEAM", target_id=e, value=True) for e in ("e3", "e9")])
+    base = NS(diagnostics=NS(has_blocking=False))
+    binding = NS(strips=[NS(patch=NS(source_face_ids=("f0", "f2")))],
+                 junctions=[NS(source_face_ids=("f1", "f4"))], contacts=(), feature_roles=())
+    api = NS(mark_kind=NS(USER="USER", SEAM="SEAM"), bind_bevels=Mock(return_value=binding),
+             passes=NS(run_pass_0=Mock(return_value=base), run_pass_1_relations=Mock(return_value=base)))
+    assert review.existing_network(api, source) is None
+    assert review.roles is roles
+    source.marks.pop()
+    assert review.existing_network(api, source) is None
+    api.passes.run_pass_0.assert_called_once()
+
+
 def test_disconnected_ambiguity_and_branch_keep_the_independent_rail(host):
     uv, ctx, roles, read = host
     t = roles.split.topology

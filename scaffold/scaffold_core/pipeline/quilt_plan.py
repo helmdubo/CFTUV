@@ -79,6 +79,10 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     structure = inspect_chain_structure(context, binding) if automatic or binding else None
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
+    elif (binding and automatic and (filters := context.filter_snapshot) and filters.options.intrinsic
+          and filters.options.world_up is None and not filters.patch_classes):
+        # Keep the measured contacts in structure. No automatic support owns this tie.
+        notes, binding = ("BEVEL_JOIN_AXIS_UNRESOLVED",), None
     proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
     if automatic:
         proposals += tuple(slope_proposals(context)) + tuple(wall_proposals(context, structure=structure))
@@ -123,6 +127,9 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
     scopes.extend(p.scope for p in (*cycles, *refined))
     assembly = build_islands(context, transitions=structure.transitions if structure else ())
+    tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
+    if tied:
+        notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")
     notes.extend(f"FRAME_TRANSFER_REFUSED {key} {reason}" for key, reason in assembly.transfer_refusals)
     topology = compile_quilt_topology(context.topology_snapshot, assembly)
     joined = check_bevel_joins(topology, binding, notes=notes) if binding else frozenset()

@@ -8,7 +8,18 @@ from itertools import islice
 from math import isfinite
 
 from . import bevel_native
-from .bevel_faces import BEVEL_SELECT_FACE_STRENGTH
+from .bevel_faces import BEVEL_SELECT_FACE_STRENGTH, BEVEL_SELECT_GEOMETRIC, BevelTopology
+
+
+_SEAM_NETWORK = "BEVEL_SEAM_NETWORK"
+
+
+def _seam_request(roles):
+    """Remove all speculative boundaries before asking about the artist's original seams."""
+    if roles.source != BEVEL_SELECT_GEOMETRIC or roles.overrides or roles.ambiguous or roles.split.unresolved:
+        return None
+    split = replace(roles.split, strip=frozenset(), node=frozenset(), topology=BevelTopology((), (), (), (), ()))
+    return replace(roles, split=split, boundary=frozenset(), cuts=frozenset(), source=_SEAM_NETWORK)
 
 
 def _messages(items):
@@ -165,9 +176,37 @@ class RoleReview:
         self.accepted = []
         self.failures = []
 
+    def existing_network(self, api, source):
+        """A truncated strip can end at a triangle inside a complete artist seam loop."""
+        t = self.roles.split.topology
+        if not t.chains or len(t.contacts) == 2 * len(t.chains) or not t.contacts:
+            return None
+        request = _seam_request(self.roles)
+        if request is None:
+            return None
+        seams = {m.target_id for m in source.marks if m.value and m.kind in (api.mark_kind.USER, api.mark_kind.SEAM)}
+        if not all(f"e{e}" in seams for _, _, contact in t.contacts for e in contact):
+            return None
+        first = api.passes.run_pass_0(source)
+        if first.diagnostics.has_blocking:
+            return None
+        base = api.passes.run_pass_1_relations(first)
+        if base.diagnostics.has_blocking:
+            return None
+        binding = bind(api, base, request)
+        if not binding.strips:
+            return None
+        strips = {f for s in binding.strips for f in s.patch.source_face_ids}
+        nodes = {f for p in binding.junctions for f in p.source_face_ids}
+        if (not all(f"f{i}" in strips for i in self.roles.split.strip)
+                or not all(f"f{i}" in nodes for i in self.roles.split.node)):
+            return None
+        self.roles, self.groups = request, []
+        return replace(base, bound_bevel_roles=binding.feature_roles), status(binding, request, 0), binding
+
     def prepare(self, api, source):
         """Only discard a whole set of independently refuted, inferred joins."""
-        if self.roles.ambiguous or _authored(self.roles):
+        if self.roles.source == _SEAM_NETWORK or self.roles.ambiguous or _authored(self.roles):
             return api.passes.run_pass_0(source)
         parts = [self.roles]
         if len(self.groups) > 1:
@@ -337,6 +376,8 @@ def query(obj, automatic, warnings, *, trace=None):
     if not automatic:
         return roles, False
     if not (split.strip or split.node):
+        if request := _seam_request(roles):
+            return request, True
         if trace is not None:
             trace.skip("JOIN_BEVELS", "No bevel strips or junctions detected")
         return None, False
@@ -362,6 +403,8 @@ def query(obj, automatic, warnings, *, trace=None):
             return subset, not authored
     if authored:
         raise ValueError("BEVEL_BIND_AUTHORED_SCOPE incomplete role projection")
+    if not contacts and (request := _seam_request(roles)):
+        return request, True
     if trace is not None:
         trace.skip("JOIN_BEVELS", f"BEVEL_UNCONFIRMED contacts={len(contacts)}/{len(topology.chains)} "
                    f"ambiguous={len(roles.ambiguous)} unresolved={len(split.unresolved)}")
@@ -407,10 +450,16 @@ def _binding_arguments(roles):
 
 def bind(api, base, roles, index=None):
     """Translate source IDs only. A mismatch must fail before any UV write."""
-    return api.bind_bevels(base, index=index, **_binding_arguments(roles))
+    arguments = _binding_arguments(roles)
+    if roles.source == _SEAM_NETWORK:
+        arguments["infer_from_seams"] = True
+    return api.bind_bevels(base, index=index, **arguments)
 
 
 def status(binding, roles, added):
+    if roles.source == _SEAM_NETWORK and not binding.strips:
+        print("[CFTUV][Scaffold] BEVEL_SEAM_NETWORK_UNPROVEN")
+        return ""
     count = len(roles.ambiguous)
     print(f"[CFTUV][Scaffold] {roles.source} overrides={len(roles.overrides)} "
           f"contacts={len(binding.contacts)} virtual_edges={added} ambiguous_faces={count} "

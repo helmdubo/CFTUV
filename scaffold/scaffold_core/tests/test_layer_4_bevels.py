@@ -717,8 +717,10 @@ def test_inspection_counts_bevels_by_kind_source_and_status() -> None:
         "record_count": 4,
         "by_kind": {"BEVEL_STRIP": {"SOURCE_MARK ACCEPTED": 4}},
         "unresolved_strip_readings": 4,
-        "strip_corner_kinds": {"UNDEFINED": 4},
+        "strip_corner_kinds": {"CONVEX": 4},
     }
+    quad, _ = _case("b_rect_s2")
+    assert report["strip_corner_kinds"] == inspect_pipeline_context(quad)["features"]["bevels"]["strip_corner_kinds"]
     suppressed = inspect_pipeline_context(_run(make_corner_bevel_source(seams=False)))["features"]["bevels"]
     assert suppressed["by_kind"] == {"BEVEL_STRIP": {"SOURCE_MARK bevel faces not isolated by seams": 1}}
 

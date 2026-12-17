@@ -2,7 +2,7 @@
 Layer: pipeline
 
 Rules:
-- Bind caller-supplied groups to existing patches, uses and ladder readings.
+- Bind confirmed groups to existing patches, uses and optional ladder readings.
 - Project the bound strip slots and junction contacts onto their oriented uses.
 - No classification, segmentation or feature decisions. Fail on partial or
   ambiguous matches. Preserve caller order and refer to the original facts.
@@ -11,6 +11,7 @@ Rules:
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
+from math import dist
 
 from scaffold_core.ids import SourceEdgeId
 from scaffold_core.layer_1_topology.build import selected_edge_incidence, selected_face_ids
@@ -18,7 +19,8 @@ from scaffold_core.layer_1_topology.model import Patch, PatchChain
 from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_3_relations.model import PatchQuadLadderReading
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_4_features.model import BevelEvidenceSource, BoundBevelRole
+from scaffold_core.layer_4_features.bevel_boundaries import seam_network, strip_boundary
+from scaffold_core.layer_4_features.model import BevelBoundary, BevelEvidenceSource, BoundBevelRole
 from scaffold_core.pipeline.context import PipelineContext
 
 
@@ -33,7 +35,7 @@ class SideBinding:
 @dataclass(frozen=True)
 class StripBinding:
     patch: Patch
-    reading: PatchQuadLadderReading
+    reading: PatchQuadLadderReading | BevelBoundary
     rail_a: tuple[SideBinding, ...]
     rail_b: tuple[SideBinding, ...]
     start: tuple[SideBinding, ...]
@@ -316,7 +318,24 @@ def bevel_transitions(context: PipelineContext, binding: BevelBinding, *, roles=
     return tuple(result)
 
 
-def _reading(patch, readings, rails):
+def _ring_phase(context, boundary):
+    """With no end or ladder to anchor a ring, require unique reciprocal nearest edge centres."""
+    top, facts = context.topology_snapshot, context.geometry_facts
+    if facts is None:
+        return False
+    centres = {s.source_edge_id: tuple((x + y) / 2 for x, y in zip(s.start_position, s.end_position))
+               for k in boundary.rail_a_patch_chain_ids + boundary.rail_b_patch_chain_ids
+               for s in facts.chain_facts[top.patch_chains[k].chain_id].segments}
+    a, b = boundary.rail_a_source_edge_ids, boundary.rail_b_source_edge_ids
+    for left, right in ((a, b), (b, a)):
+        for x, y in zip(left, right):
+            distance = dist(centres[x], centres[y])
+            if any(dist(centres[x], centres[z]) <= distance for z in right if z != y):
+                return False
+    return True
+
+
+def _reading(context, patch, readings, rails):
     if not isinstance(rails, tuple) or len(rails) != 5 or rails[0] not in ("OPEN", "RING"):
         raise ValueError(f"BEVEL_BIND_RAILS patch={patch.id}")
     if not all(isinstance(side, tuple) and all(isinstance(e, str) for e in side) for side in rails[1:]):
@@ -324,6 +343,11 @@ def _reading(patch, readings, rails):
     edges = rails[1] + rails[2] + rails[3] + rails[4]
     if not rails[1] or not rails[2] or len(edges) != len(set(edges)):
         raise ValueError(f"BEVEL_BIND_RAILS patch={patch.id}")
+    if not readings:
+        perimeter = strip_boundary(context.topology_snapshot, context.source_snapshot, patch, rails)
+        if not perimeter or (perimeter.is_closed and not _ring_phase(context, perimeter)):
+            raise ValueError(f"BEVEL_BIND_BOUNDARY_MISMATCH patch={patch.id}")
+        return perimeter, _match(perimeter, rails)
     matches = [(r, uses) for r in readings if (uses := _match(r, rails)) is not None]
     if len(matches) != 1:
         code = "AMBIGUOUS" if matches else "MISMATCH"
@@ -429,17 +453,35 @@ def bevel_index(context: PipelineContext) -> BevelIndex:
     return BevelIndex(context, owner, adjacent, readings, uses)
 
 
+def _seam_request(context, network):
+    patches = context.topology_snapshot.patches
+    nodes = tuple(dict.fromkeys(n for ends, _ in network.values() for n in ends))
+    index = {p: j for j, p in enumerate(nodes)}
+    strips = tuple(frozenset(patches[p].source_face_ids) for p in network)
+    junctions = tuple(frozenset(patches[p].source_face_ids) for p in nodes)
+    rails = tuple(row for _, row in network.values())
+    contacts = tuple((i, index[n], edges) for i, (ends, row) in enumerate(network.values())
+                     for n, edges in zip(ends, row[3:]))
+    return strips, junctions, rails, contacts
+
+
 def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts, authored_faces=None,
+                infer_from_seams=False,
                 index: BevelIndex | None = None) -> BevelBinding:
     """Resolve external source IDs against the selection after the relation pass."""
     if index is not None and index.context is not context:
         raise ValueError("BEVEL_BIND_CONTEXT stale source index")
     if not all(isinstance(items, tuple) for items in (strips, junctions, rails, contacts)) or len(rails) != len(strips):
         raise ValueError("BEVEL_BIND_INPUT expected one rail tuple per strip")
+    if infer_from_seams and (authored_faces or strips or junctions or contacts):
+        raise ValueError("BEVEL_BIND_DUPLICATE_SOURCE seam network")
     if not strips and not junctions and not contacts:
         if context.source_snapshot is None or context.topology_snapshot is None or context.relation_snapshot is None:
             raise ValueError("BEVEL_BIND_CONTEXT requires pass 1")
-        return BevelBinding((), (), ())
+        if not infer_from_seams or not (network := seam_network(context.topology_snapshot, context.relation_snapshot)):
+            return BevelBinding((), (), ())
+        strips, junctions, rails, contacts = _seam_request(context, network)
+        authored_faces = frozenset()
     if index is None:
         index = bevel_index(context)
     topology = context.topology_snapshot
@@ -450,7 +492,7 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
     readings, uses = index.readings, index.uses
     result = []
     for patch, request in zip(patches, rails):
-        reading, expected = _reading(patch, readings[patch.id], request)
+        reading, expected = _reading(context, patch, readings[patch.id], request)
         sides = tuple(_side(patch, edges, ids, uses, adjacent, topology) for edges, ids in zip(request[1:], expected))
         for side in sides[0] + sides[1]:
             if side.neighbor and side.neighbor.id in bevel_ids:
@@ -460,8 +502,12 @@ def bind_bevels(context: PipelineContext, *, strips, junctions, rails, contacts,
     roles = []
     if authored_faces is not None:
         for i, patch in enumerate(patches):
-            reading_index = readings[patch.id].index(result[i].reading) if i < len(result) else None
+            reading = result[i].reading if i < len(result) else None
+            reading_index = readings[patch.id].index(reading) if isinstance(reading, PatchQuadLadderReading) else None
             origin = (BevelEvidenceSource.BOUND_INFERRED if authored_faces.isdisjoint(patch.source_face_ids)
                       else BevelEvidenceSource.BOUND_AUTHORED)
-            roles.append(BoundBevelRole(patch.id, reading_index, origin))
+            if infer_from_seams:
+                origin = BevelEvidenceSource.SEAM_NETWORK
+            roles.append(BoundBevelRole(patch.id, reading_index, origin,
+                                        reading if isinstance(reading, BevelBoundary) else None))
     return BevelBinding(tuple(result), nodes, tuple(_contacts(contacts, result, nodes, adjacent)), tuple(roles))

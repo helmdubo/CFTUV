@@ -306,10 +306,8 @@ def test_no_join_for_a_suppressed_bevel_record() -> None:
     assert not snapshot.directives
 
 
-def test_a_strip_without_rails_goes_with_a_horizontal_adjacent_patch() -> None:
-    # h_rect_s2_tri: the marked strips f8 and f12 are triangulated (no ladder
-    # reading, no rails); at 49 degrees their own normal would make them
-    # vertical and split them from their horizontal tops f18 and f23.
+def test_marked_triangles_retain_their_horizontal_rail_neighbours_without_a_ladder() -> None:
+    # At 49 degrees the strips' own normals would split them from their horizontal tops.
     context = run_pass_3_filters(_rounded_context(load_source_snapshot(H_RECT_TRI)), FilterOptions(world_up=UP))
     by_patch = {str(r.patch_id).replace("patch:seed:", ""): r for r in context.filter_snapshot.patch_classes}
     directive = {
@@ -320,7 +318,8 @@ def test_a_strip_without_rails_goes_with_a_horizontal_adjacent_patch() -> None:
     for strip, top in (("f8", "f18"), ("f12", "f23")):
         assert by_patch[strip].is_bevel and by_patch[strip].angle_degrees == pytest.approx(49.08, abs=0.01)
         assert by_patch[strip].patch_class is PatchClass.HORIZONTAL
-        assert by_patch[strip].rule is PatchClassRule.BEVEL_STRIP_BY_ADJACENT_PATCHES
+        assert by_patch[strip].rule is PatchClassRule.BEVEL_STRIP_BY_RAIL_NEIGHBOURS
+        assert set(by_patch[strip].supporting_patch_ids) == {"patch:seed:f16", "patch:seed:" + top}
         assert directive[frozenset((strip, top))] is SeamDirectiveKind.JOIN
     assert not context.filter_snapshot.diagnostics
 

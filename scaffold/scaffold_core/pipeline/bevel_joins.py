@@ -9,9 +9,10 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
-from scaffold_core.layer_2_geometry.measures import dot
+from scaffold_core.layer_2_geometry.measures import dot, float32_radius
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
@@ -83,6 +84,29 @@ def _corner_space(context, fans, junction, support, pair):
     return None if facts.angle_defect > 0 else "no free sector"
 
 
+def _rank_contacts(context, junction, choices, rule):
+    """The excluded contact anchors the oriented loop, independently of its first use."""
+    topology, facts = context.topology_snapshot, context.geometry_facts.chain_facts
+
+    def radius(chain):
+        return fsum(float32_radius(s.start_position) + float32_radius(s.end_position)
+                    for s in facts[chain].segments)
+
+    # Compare every interval with the best measured length. Do not chain near-equalities.
+    best = min(choices)
+    error = radius(best[-1])
+    tied = {c[-1] for c in choices if c[:2] == best[:2] and c[2] - best[2] <= error + radius(c[-1])}
+    if len(tied) == 1:
+        return next(iter(tied)), rule
+    starts = []
+    for loop in topology.patches[junction].loop_ids:
+        row = tuple(topology.patch_chains[u].chain_id for u in topology.loops[loop].patch_chain_ids)
+        starts.extend(c for i, c in enumerate(row) if c in tied and row[i - 1] not in tied)
+    if len(starts) == 1:
+        return starts[0], rule
+    return min(tied, key=lambda k: sorted(facts[k].source_vertex_run)), f"{rule} BEVEL_JOIN_CONTACT_TIE"
+
+
 def _junction_owner(junction, choices, supports, context, fans):
     """Resolve the belt first. Existing contact rank breaks ties within it."""
     shared = {p: pair for p, pair in supports.items() if len({s for s, _, _ in pair}) >= 2}
@@ -93,8 +117,9 @@ def _junction_owner(junction, choices, supports, context, fans):
             reason = _corner_space(context, fans, junction, support, pair)
             if not reason:
                 contacts = {end.chain_id for _, _, end in pair}
-                return min(c for c in choices if c[-1] in contacts)[-1], _BELT_RULE
-    return min(choices)[-1], f"{_JOIN_RULE}: junction fallback ({reason})"
+                return _rank_contacts(context, junction,
+                                      [c for c in choices if c[-1] in contacts], _BELT_RULE)
+    return _rank_contacts(context, junction, choices, f"{_JOIN_RULE}: junction fallback ({reason})")
 
 
 def _coverage_error(required, covered, *, missing_contacts=False):
@@ -209,9 +234,7 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
             owner = contact.use.patch_id
             # Prefer a checkable hinge within a support class before comparing length.
             rigid = is_rigid_seam(rigidity, seam.chain_id, strip.patch.id, owner)
-            ends = (contact.use.start_vertex_id, contact.use.end_vertex_id)
-            position = tuple(sorted(context.geometry_facts.vertex_facts[v].position for v in ends))
-            choices[owner].append((not all(preferences), not rigid, -seam.shared_length, position, seam.chain_id))
+            choices[owner].append((not all(preferences), not rigid, -seam.shared_length, seam.chain_id))
             for rail_sides, preferred in zip(sides, preferences):
                 rail, _ = rail_sides[0 if end == "START" else -1]
                 neighbor = rail.opposite.patch_id

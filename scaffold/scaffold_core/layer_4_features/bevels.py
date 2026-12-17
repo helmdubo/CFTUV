@@ -25,6 +25,7 @@ from scaffold_core.ids import PatchId, SourceEdgeId, SourceFaceId
 from scaffold_core.layer_0_source.marks import SourceFaceStrength
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import EPSILON
 from scaffold_core.layer_3_relations.model import (
@@ -33,6 +34,7 @@ from scaffold_core.layer_3_relations.model import (
     PatchQuadLadderReading,
     RelationSnapshot,
 )
+from scaffold_core.layer_4_features.bevel_boundaries import open_slots, strip_boundary
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
     BevelEvidenceSource,
@@ -275,7 +277,8 @@ def bevel_instances(
             if marks != {None}:
                 raise ValueError(f"BEVEL_BIND_DUPLICATE_SOURCE {patch_id}")
             record = (_bevel_record(patch_id, FeatureKind.BEVEL_JUNCTION, role.source)
-                      if role.reading_index is None else _strip_record(mesh, patch_id, role.source, role.reading_index))
+                      if role.reading_index is None and role.boundary is None
+                      else _strip_record(mesh, patch_id, role.source, role.reading_index, role.boundary))
             found[patch_id] = record, None
             continue
         if marks == {None}:
@@ -332,12 +335,45 @@ def _bevel_by_mark(mesh, patch_id: PatchId, marks: set) -> tuple[BevelInstance, 
         return _bevel_record(patch_id, kind, BevelEvidenceSource.SOURCE_MARK), None
     relation = mesh.ladders.get(patch_id)
     if relation is None:
+        boundary = _marked_perimeter(mesh, patch_id)
+        if boundary:
+            return _strip_record(mesh, patch_id, BevelEvidenceSource.SOURCE_MARK, None, boundary), UNRESOLVED_NO_LADDER
         return _bevel_record(patch_id, kind, BevelEvidenceSource.SOURCE_MARK), UNRESOLVED_NO_LADDER
     fitting = [index for index, reading in enumerate(relation.readings) if mesh.fits_marks(reading)]
     if len(fitting) != 1:
         note = UNRESOLVED_NO_READING_FITS_MARKS if not fitting else UNRESOLVED_TWO_READINGS_FIT_MARKS
         return _bevel_record(patch_id, kind, BevelEvidenceSource.SOURCE_MARK), note
     return _strip_record(mesh, patch_id, BevelEvidenceSource.SOURCE_MARK, fitting[0]), None
+
+
+def _marked_perimeter(mesh, patch_id):
+    """A MEDIUM patch can retain its two marked or free ends without a ladder."""
+    top = mesh.topology
+    patch = top.patches[patch_id]
+    if len(patch.loop_ids) != 1:
+        return None
+    uses = patch_chains_in_loop(top, patch.loop_ids[0])
+    if len(uses) != 4:
+        return None
+    support = []
+    for use in uses:
+        labels = set()
+        for edge in top.chains[use.chain_id].source_edge_ids:
+            kind, other = mesh.across(patch_id, edge)
+            if kind not in (ACROSS_PATCH, ACROSS_BORDER):
+                return None
+            labels.update(mesh.mark(f) not in BEVEL_FACE_MARKS for f in mesh.faces_of_edge[edge]
+                          if mesh.patch_of_face[f] == other)
+            if kind == ACROSS_BORDER:
+                labels.add(False)
+        if len(labels) != 1:
+            return None
+        support.append(labels.pop())
+    if support == [False, True, False, True]:
+        uses = uses[1:] + uses[:1]
+    elif support != [True, False, True, False]:
+        return None
+    return strip_boundary(top, mesh.source, patch, open_slots(top, uses))
 
 
 def _bevels_by_structure(mesh, unmarked: list[PatchId]) -> dict[PatchId, tuple[BevelInstance, str | None]]:
@@ -459,10 +495,11 @@ def _bevel_record(patch_id, kind, source, *, reason=None) -> BevelInstance:
     )
 
 
-def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_index: int) -> BevelInstance:
-    """An accepted bevel strip with copies of its chosen reading, rail neighbours and corner kind."""
+def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_index: int | None,
+                  boundary=None) -> BevelInstance:
+    """Only a chosen quad reading supplies columns. Both kinds of evidence supply sides."""
 
-    reading = mesh.ladders[patch_id].readings[reading_index]
+    reading = boundary or mesh.ladders[patch_id].readings[reading_index]
     rail_a = mesh.neighbour_patches(patch_id, reading.rail_a_source_edge_ids)
     rail_b = mesh.neighbour_patches(patch_id, reading.rail_b_source_edge_ids)
     base = _bevel_record(patch_id, FeatureKind.BEVEL_STRIP, source)
@@ -473,8 +510,8 @@ def _strip_record(mesh, patch_id: PatchId, source: BevelEvidenceSource, reading_
         status=base.status,
         source=source,
         reading_index=reading_index,
-        faces_per_column=reading.faces_per_column,
-        column_count=len(reading.columns),
+        faces_per_column=reading.faces_per_column if boundary is None else None,
+        column_count=len(reading.columns) if boundary is None else None,
         is_closed=reading.is_closed,
         rail_a_patch_chain_ids=reading.rail_a_patch_chain_ids,
         rail_b_patch_chain_ids=reading.rail_b_patch_chain_ids,
@@ -530,6 +567,11 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
 
 def _strip_end(mesh, strip: BevelInstance, edge_id: SourceEdgeId) -> BevelStripEnd | None:
     if strip.reading_index is None:
+        for end, uses in ((BevelStripEnd.A, strip.end_a_patch_chain_ids),
+                          (BevelStripEnd.B, strip.end_b_patch_chain_ids)):
+            if any(edge_id in mesh.topology.chains[mesh.topology.patch_chains[u].chain_id].source_edge_ids
+                   for u in uses):
+                return end
         return None
     reading = mesh.ladders[strip.patch_id].readings[strip.reading_index]
     if edge_id in reading.end_a_source_edge_ids:
