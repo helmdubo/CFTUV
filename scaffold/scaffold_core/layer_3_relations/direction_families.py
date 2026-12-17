@@ -3,7 +3,7 @@ Layer: 3 - Relations
 
 Rules:
 - Build ConnectedDirectionFamily evidence over existing directional and graph records.
-- Propagate only through ScaffoldGraph connectivity and shared PatchChain relations.
+- Propagate only through ScaffoldNode / ScaffoldEdge connectivity and shared PatchChain relations.
 - SHARED_CHAIN transport crosses only straight hinges: both PatchChains of the
   shared Chain carry one surface line along the same physical 3D axis.
   At a node transport uses the hinge segment incident at that node.
@@ -11,7 +11,7 @@ Rules:
   continuous in-patch segment. Parallel runs are never merged by direction
   comparison alone, and merges that would revisit a patch are blocked, so
   opposite sides of a patch never share a family (plan Slice L2).
-- Do not mutate ScaffoldGraph, ScaffoldContinuityComponent, AlignmentClass, or Layer 1 identity.
+- Do not mutate ScaffoldNodes, ScaffoldEdges, AlignmentClass, or Layer 1 identity.
 - Do not build traces, rails, circuits, UV, solve, feature, API, UI, or runtime semantics.
 """
 

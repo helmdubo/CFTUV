@@ -135,9 +135,7 @@ def test_inspect_pipeline_context_reports_relations_and_coalesced_chain() -> Non
     json.dumps(report)
     relations = report["relations"]
     assert relations["patch_adjacency_count"] == 1
-    assert relations["chain_continuation_count"] > 0
     assert relations["patch_adjacencies"][0]["dihedral_kind"] == "COPLANAR"
-    assert relations["chain_continuations"]
     assert any(
         len(patch_chain["chain"]["source_edge_ids"]) > 1
         for shell in report["surface_model"]["shells"]
@@ -145,8 +143,6 @@ def test_inspect_pipeline_context_reports_relations_and_coalesced_chain() -> Non
         for loop in patch["loops"]
         for patch_chain in loop["patch_chains"]
     )
-    assert relations["chain_continuations"][0]["evidence"]
-    assert relations["chain_continuations"][0]["evidence"][0]["data"]["policy"] == "conservative_g3b2"
 
 
 def test_inspection_marks_closed_coalesced_chain_and_vertex_run() -> None:
@@ -211,7 +207,6 @@ def test_inspection_default_output_is_compact() -> None:
     }
     assert report["relations"] == {
         "patch_adjacency_count": 1,
-        "chain_continuation_count": 2,
         "chain_directional_run_count": 4,
         "patch_chain_directional_evidence_count": 8,
         "loop_corner_count": 2,
@@ -219,15 +214,9 @@ def test_inspection_default_output_is_compact() -> None:
         "patch_chain_endpoint_relation_count": 24,
         "scaffold_node_count": 2,
         "scaffold_edge_count": 2,
-        "scaffold_graph_count": 1,
         "scaffold_junction_count": 2,
-        "side_surface_continuity_evidence_count": 0,
-        "surface_flow_compatibility_evidence_count": 0,
         "scaffold_node_incident_edge_relation_count": 2,
         "shared_chain_patch_chain_relation_count": 1,
-        "scaffold_continuity_component_count": 2,
-        "scaffold_trace_count": 5,
-        "scaffold_rail_count": 5,
         "alignment_class_count": 2,
         "patch_axes_count": 2,
         # The top square is cut at its four corners; the box rim is one line.
@@ -275,7 +264,6 @@ def test_scaffold_graph_node_link_export_is_networkx_compatible_multigraph() -> 
     assert len({link["key"] for link in links}) == 4
     assert all(link["source"] in node_ids for link in links)
     assert all(link["target"] in node_ids for link in links)
-    assert all(link["continuity_component_id"] is not None for link in links)
     assert all(link["patch_chain_id"] for link in links)
 
 

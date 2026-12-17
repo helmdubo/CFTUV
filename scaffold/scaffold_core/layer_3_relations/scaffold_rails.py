@@ -3,7 +3,7 @@ Layer: 3 - Relations
 
 Rules:
 - Project oriented contacts and cut stations from the same PatchChain spans, turns and crossings.
-- Do not mutate topology, ScaffoldGraph, ConnectedDirectionFamily, or directional evidence.
+- Do not mutate topology, ScaffoldEdges, ConnectedDirectionFamily, or directional evidence.
 - Do not choose paths through branches or open closed loops without an explicit structural cut.
 - Do not derive coordinates, pins, packing, feature labels, world roles, or runtime behavior.
 
@@ -18,23 +18,17 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from scaffold_core.core.evidence import Evidence
 from scaffold_core.layer_3_relations.model import (
     ConnectedDirectionFamily,
     CrossingRecord,
-    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     RelationSnapshot,
     RunEndpointJunction,
-    ScaffoldRail,
     ScaffoldRailSegment,
-    ScaffoldTrace,
-    ScaffoldTraceMember,
 )
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
-POLICY_NAME = "scaffold_trace_rail_v1"
 STATION_CROSSING_KIND = "SHARED_CHAIN"
 
 
@@ -157,33 +151,6 @@ class _StationRail:
     branch_records: Mapping[str, tuple[str, ...]]
     is_closed_loop: bool
     diagnostics: tuple[str, ...]
-    station_of: Mapping[str, str]
-    member_crossing_index: Mapping[frozenset[str], int]
-    station_link_index: Mapping[frozenset[str], int]
-
-
-def build_scaffold_traces_and_rails(
-    direction_families: tuple[ConnectedDirectionFamily, ...],
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-    run_endpoint_junctions: tuple[RunEndpointJunction, ...],
-) -> tuple[tuple[ScaffoldTrace, ...], tuple[ScaffoldRail, ...]]:
-    """Build ordered trace/rail evidence from ConnectedDirectionFamily records."""
-
-    evidence_by_id = {item.id: item for item in directional_evidence_items}
-    endpoint_by_member_id = rail_member_endpoints(run_endpoint_junctions)
-    traces: list[ScaffoldTrace] = []
-    rails: list[ScaffoldRail] = []
-
-    for index, family in enumerate(sorted(direction_families, key=lambda item: item.id)):
-        trace, rail = _build_family_trace_and_rail(
-            index,
-            family,
-            evidence_by_id,
-            endpoint_by_member_id,
-        )
-        traces.append(trace)
-        rails.append(rail)
-    return tuple(traces), tuple(rails)
 
 
 def rail_member_endpoints(
@@ -227,8 +194,8 @@ def cut_scaffold_rail(
     kept_chains = {str(chain_id) for chain_id in kept_chain_ids}
     members = sorted(member for member in family.member_directional_evidence_ids if member in kept_members)
     crossings = [
-        (index, crossing)
-        for index, crossing in enumerate(family.crossing_records)
+        crossing
+        for crossing in family.crossing_records
         if crossing.first_directional_evidence_id in kept_members
         and crossing.second_directional_evidence_id in kept_members
         and (
@@ -256,106 +223,10 @@ def cut_scaffold_rail(
     return tuple(segments)
 
 
-def _build_family_trace_and_rail(
-    index: int,
-    family: ConnectedDirectionFamily,
-    evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    endpoint_by_member_id: Mapping[str, MemberTraceEndpoints],
-) -> tuple[ScaffoldTrace, ScaffoldRail]:
-    station_rail = _station_rail(
-        sorted(family.member_directional_evidence_ids),
-        list(enumerate(family.crossing_records)),
-        endpoint_by_member_id,
-    )
-    branch_records = dict(station_rail.branch_records)
-    is_branch_ambiguous = bool(branch_records)
-    is_closed_loop = station_rail.is_closed_loop
-    loop_ambiguity_records = (
-        {"closed_loop": tuple(sorted(family.member_directional_evidence_ids))}
-        if is_closed_loop
-        else {}
-    )
-    if is_branch_ambiguous or is_closed_loop:
-        ordered_member_ids = tuple(family.ordered_member_directional_evidence_ids)
-        ordered_node_ids = _unordered_node_ids(ordered_member_ids, endpoint_by_member_id)
-        orientation_sign_by_member = {member_id: 0 for member_id in ordered_member_ids}
-    else:
-        ordered_member_ids = station_rail.ordered_member_ids
-        ordered_node_ids = list(station_rail.ordered_node_ids)
-        orientation_sign_by_member = dict(station_rail.signs)
-
-    diagnostics = list(station_rail.diagnostics)
-    if (
-        len(ordered_node_ids) > 1
-        and not is_closed_loop
-        and ordered_node_ids[0] == ordered_node_ids[-1]
-    ):
-        diagnostics.append(f"coincident_open_trace_endpoints:{ordered_node_ids[0]}")
-    diagnostics.extend(
-        _missing_member_diagnostics(ordered_member_ids, evidence_by_id, endpoint_by_member_id)
-    )
-
-    members = tuple(
-        _trace_member(
-            member_id,
-            family,
-            evidence_by_id,
-            endpoint_by_member_id,
-            station_rail,
-            ordered_member_ids,
-        )
-        for member_id in ordered_member_ids
-    )
-    trace_id = f"scaffold_trace:{index}"
-    confidence = _confidence(family, diagnostics, is_branch_ambiguous, is_closed_loop)
-    trace = ScaffoldTrace(
-        id=trace_id,
-        direction_family_id=family.id,
-        member_directional_evidence_ids=family.member_directional_evidence_ids,
-        ordered_member_directional_evidence_ids=ordered_member_ids,
-        ordered_station_member_ids=station_rail.stations,
-        trace_node_ids=tuple(ordered_node_ids),
-        members=members,
-        crossing_records=family.crossing_records,
-        branch_records=branch_records,
-        loop_ambiguity_records=loop_ambiguity_records,
-        diagnostics=tuple(diagnostics),
-        confidence=confidence,
-        evidence=(_trace_evidence(family, diagnostics, is_branch_ambiguous, is_closed_loop),),
-    )
-    is_consumable = (
-        len(ordered_member_ids) > 1
-        and not is_branch_ambiguous
-        and not is_closed_loop
-        and not diagnostics
-        and all(orientation_sign_by_member.get(member_id, 0) != 0 for member_id in ordered_member_ids)
-    )
-    rail = ScaffoldRail(
-        id=f"scaffold_rail:{index}",
-        scaffold_trace_id=trace_id,
-        direction_family_id=family.id,
-        ordered_member_directional_evidence_ids=ordered_member_ids,
-        ordered_station_member_ids=station_rail.stations,
-        ordered_trace_node_ids=tuple(ordered_node_ids),
-        first_trace_node_id=ordered_node_ids[0] if ordered_node_ids else None,
-        last_trace_node_id=ordered_node_ids[-1] if ordered_node_ids else None,
-        is_closed_loop=is_closed_loop,
-        orientation_sign_by_member=orientation_sign_by_member,
-        crossing_records=family.crossing_records,
-        branch_records=branch_records,
-        loop_ambiguity_records=loop_ambiguity_records,
-        is_consumable_by_g5a=is_consumable,
-        diagnostics=tuple(diagnostics),
-        confidence=confidence,
-        evidence=(_rail_evidence(family, diagnostics, is_consumable, is_closed_loop),),
-    )
-    return trace, rail
-
-
 def _connected_pieces(
     members: list[str],
-    crossings: list[tuple[int, CrossingRecord]],
-) -> list[tuple[list[str], list[tuple[int, CrossingRecord]]]]:
+    crossings: list[CrossingRecord],
+) -> list[tuple[list[str], list[CrossingRecord]]]:
     parents = {member: member for member in members}
 
     def find(member: str) -> str:
@@ -364,7 +235,7 @@ def _connected_pieces(
             member = parents[member]
         return member
 
-    for _, crossing in crossings:
+    for crossing in crossings:
         first_root = find(crossing.first_directional_evidence_id)
         second_root = find(crossing.second_directional_evidence_id)
         if first_root != second_root:
@@ -372,9 +243,9 @@ def _connected_pieces(
     members_by_root: dict[str, list[str]] = {}
     for member in members:
         members_by_root.setdefault(find(member), []).append(member)
-    crossings_by_root: dict[str, list[tuple[int, CrossingRecord]]] = {}
-    for item in crossings:
-        crossings_by_root.setdefault(find(item[1].first_directional_evidence_id), []).append(item)
+    crossings_by_root: dict[str, list[CrossingRecord]] = {}
+    for crossing in crossings:
+        crossings_by_root.setdefault(find(crossing.first_directional_evidence_id), []).append(crossing)
     return [
         (sorted(members_by_root[root]), crossings_by_root.get(root, []))
         for root in sorted(members_by_root)
@@ -383,7 +254,7 @@ def _connected_pieces(
 
 def _station_rail(
     members: list[str],
-    crossings: list[tuple[int, CrossingRecord]],
+    crossings: list[CrossingRecord],
     member_endpoints: Mapping[str, MemberTraceEndpoints],
 ) -> _StationRail:
     """Order one connected member set through its stations.
@@ -401,13 +272,10 @@ def _station_rail(
             member = parents[member]
         return member
 
-    member_crossing_index: dict[frozenset[str], int] = {}
-    for index, crossing in crossings:
-        first_id = crossing.first_directional_evidence_id
-        second_id = crossing.second_directional_evidence_id
-        member_crossing_index.setdefault(frozenset((first_id, second_id)), index)
+    for crossing in crossings:
         if crossing.kind == STATION_CROSSING_KIND:
-            first_root, second_root = find(first_id), find(second_id)
+            first_root = find(crossing.first_directional_evidence_id)
+            second_root = find(crossing.second_directional_evidence_id)
             if first_root != second_root:
                 parents[max(first_root, second_root)] = min(first_root, second_root)
     station_of = {member: find(member) for member in members}
@@ -417,8 +285,7 @@ def _station_rail(
 
     diagnostics: list[str] = []
     links: dict[str, list[tuple[str, str | None]]] = {station: [] for station in members_of}
-    station_link_index: dict[frozenset[str], int] = {}
-    for index, crossing in crossings:
+    for crossing in crossings:
         if crossing.kind == STATION_CROSSING_KIND:
             continue
         first_id = crossing.first_directional_evidence_id
@@ -434,7 +301,6 @@ def _station_rail(
             continue
         links[first_station].append((second_station, node))
         links[second_station].append((first_station, node))
-        station_link_index.setdefault(frozenset((first_station, second_station)), index)
 
     branch_records: dict[str, tuple[str, ...]] = {}
     for station, station_links in sorted(links.items()):
@@ -462,9 +328,6 @@ def _station_rail(
             branch_records,
             is_closed_loop,
             tuple(diagnostics),
-            station_of,
-            member_crossing_index,
-            station_link_index,
         )
 
     order = _station_order(links)
@@ -503,9 +366,6 @@ def _station_rail(
         branch_records,
         False,
         tuple(diagnostics),
-        station_of,
-        member_crossing_index,
-        station_link_index,
     )
 
 
@@ -612,119 +472,3 @@ def _unordered_node_ids(
     return sorted(node_ids)
 
 
-def _missing_member_diagnostics(
-    ordered_member_ids: tuple[str, ...],
-    evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    endpoint_by_member_id: Mapping[str, MemberTraceEndpoints],
-) -> list[str]:
-    diagnostics: list[str] = []
-    for member_id in ordered_member_ids:
-        if member_id not in evidence_by_id:
-            diagnostics.append(f"missing_directional_evidence:{member_id}")
-        endpoints = endpoint_by_member_id.get(member_id)
-        if endpoints is None:
-            diagnostics.append(f"missing_trace_nodes:{member_id}")
-        elif endpoints.start_trace_node_id is None or endpoints.end_trace_node_id is None:
-            diagnostics.append(f"partial_trace_nodes:{member_id}")
-    return diagnostics
-
-
-def _trace_member(
-    member_id: str,
-    family: ConnectedDirectionFamily,
-    evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    endpoint_by_member_id: Mapping[str, MemberTraceEndpoints],
-    station_rail: _StationRail,
-    ordered_member_ids: tuple[str, ...],
-) -> ScaffoldTraceMember:
-    evidence = evidence_by_id[member_id]
-    member_map = family.member_map[member_id]
-    endpoints = endpoint_by_member_id.get(member_id, MemberTraceEndpoints(None, None))
-    member_index = ordered_member_ids.index(member_id)
-    previous_index = (
-        _crossing_index(station_rail, ordered_member_ids[member_index - 1], member_id)
-        if member_index > 0
-        else None
-    )
-    next_index = (
-        _crossing_index(station_rail, member_id, ordered_member_ids[member_index + 1])
-        if member_index + 1 < len(ordered_member_ids)
-        else None
-    )
-    return ScaffoldTraceMember(
-        directional_evidence_id=member_id,
-        patch_id=evidence.patch_id,
-        patch_chain_id=evidence.patch_chain_id,
-        scaffold_edge_id=member_map[1],
-        start_trace_node_id=endpoints.start_trace_node_id,
-        end_trace_node_id=endpoints.end_trace_node_id,
-        start_vertex_id=member_map[2],
-        end_vertex_id=member_map[3],
-        previous_crossing_index=previous_index,
-        next_crossing_index=next_index,
-        confidence=evidence.confidence,
-    )
-
-
-def _crossing_index(station_rail: _StationRail, first_id: str, second_id: str) -> int | None:
-    direct = station_rail.member_crossing_index.get(frozenset((first_id, second_id)))
-    if direct is not None:
-        return direct
-    first_station = station_rail.station_of.get(first_id)
-    second_station = station_rail.station_of.get(second_id)
-    if first_station is None or second_station is None or first_station == second_station:
-        return None
-    return station_rail.station_link_index.get(frozenset((first_station, second_station)))
-
-
-def _confidence(
-    family: ConnectedDirectionFamily,
-    diagnostics: list[str],
-    is_branch_ambiguous: bool,
-    is_closed_loop: bool,
-) -> float:
-    if diagnostics:
-        return min(family.confidence, 0.5)
-    if is_branch_ambiguous or is_closed_loop:
-        return min(family.confidence, 0.75)
-    return family.confidence
-
-
-def _trace_evidence(
-    family: ConnectedDirectionFamily,
-    diagnostics: list[str],
-    is_branch_ambiguous: bool,
-    is_closed_loop: bool,
-) -> Evidence:
-    return Evidence(
-        source="layer_3_relations.scaffold_rails",
-        summary="ScaffoldTrace v1 ordered through stations of ConnectedDirectionFamily members",
-        data={
-            "policy": POLICY_NAME,
-            "direction_family_id": family.id,
-            "member_count": len(family.member_directional_evidence_ids),
-            "crossing_count": len(family.crossing_records),
-            "branch_ambiguous": is_branch_ambiguous,
-            "closed_loop": is_closed_loop,
-            "diagnostic_count": len(diagnostics),
-        },
-    )
-
-
-def _rail_evidence(
-    family: ConnectedDirectionFamily,
-    diagnostics: list[str],
-    is_consumable: bool,
-    is_closed_loop: bool,
-) -> Evidence:
-    return Evidence(
-        source="layer_3_relations.scaffold_rails",
-        summary="ScaffoldRail v1 direction-stability view over ScaffoldTrace",
-        data={
-            "policy": POLICY_NAME,
-            "direction_family_id": family.id,
-            "consumable_by_g5a": is_consumable,
-            "closed_loop": is_closed_loop,
-            "diagnostic_count": len(diagnostics),
-        },
-    )

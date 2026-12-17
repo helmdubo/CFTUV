@@ -11,6 +11,7 @@ Rules:
 from __future__ import annotations
 
 from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_3_relations.model import ScaffoldNodeIncidentEdgeRelationKind
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.beveled_wall_corner import (
@@ -50,13 +51,28 @@ def _relation_kind_counts(relation_snapshot) -> dict[str, int]:
     return counts
 
 
-def _connected_family_spans(relation_snapshot, patch_fragments) -> bool:
-    return any(
-        all(
+def _families_over(relation_snapshot, patch_fragments) -> tuple:
+    """The ConnectedDirectionFamilies with members on every named patch."""
+    return tuple(
+        family
+        for family in relation_snapshot.connected_direction_families
+        if all(
             any(fragment in str(patch_id) for patch_id in family.patch_ids)
             for fragment in patch_fragments
         )
-        for family in relation_snapshot.connected_direction_families
+    )
+
+
+def _connected_family_spans(relation_snapshot, patch_fragments) -> bool:
+    return bool(_families_over(relation_snapshot, patch_fragments))
+
+
+def _surface_continuation_candidates(relation_snapshot) -> tuple:
+    """Node relations that offer a surface continuation between two edge ends."""
+    return tuple(
+        relation
+        for relation in relation_snapshot.scaffold_node_incident_edge_relations
+        if relation.kind is ScaffoldNodeIncidentEdgeRelationKind.SURFACE_CONTINUATION_CANDIDATE
     )
 
 
@@ -112,9 +128,12 @@ def test_beveled_wall_corner_vertical_family_spans_all_patches() -> None:
 def test_beveled_wall_corner_horizontal_flow_is_currently_lost() -> None:
     # KNOWN LIMITATION: the horizontal chains of wall A, chamfer and wall B
     # form one continuous surface flow around the corner, but world-direction
-    # grouping splits them into three single-patch families and no
-    # continuation candidate is emitted: every continuity component stays a
-    # singleton. This is the primary middle-poly production case the
+    # grouping splits them into three single-patch families and the corner
+    # nodes offer no continuation candidate between them. Only the
+    # ConnectedDirectionFamilies carry the flow: one family per horizontal
+    # rail over the three patches, crossing at the corner nodes. (The
+    # ScaffoldContinuityComponents that stayed singletons here were removed
+    # in G0 v1.22.) This is the primary middle-poly production case the
     # continuity layer must eventually support.
     context = _run(make_beveled_wall_corner_source())
     relations = context.relation_snapshot
@@ -128,11 +147,12 @@ def test_beveled_wall_corner_horizontal_flow_is_currently_lost() -> None:
     for alignment_class in horizontal_classes:
         assert len(alignment_class.patch_ids) == 1
 
-    assert _connected_family_spans(relations, ("f_wall_a", "f_chamfer", "f_wall_b"))
-
-    assert len(relations.scaffold_continuity_components) == 8
-    for component in relations.scaffold_continuity_components:
-        assert len(component.scaffold_edge_ids) == 1
+    assert _surface_continuation_candidates(relations) == ()
+    horizontal_families = _families_over(relations, ("f_wall_a", "f_chamfer", "f_wall_b"))
+    assert len(horizontal_families) == 2
+    for family in horizontal_families:
+        assert len(family.member_directional_evidence_ids) == 3
+        assert {record.kind for record in family.crossing_records} == {"SCAFFOLD_NODE"}
 
 
 def test_rounded_wall_corner_matches_single_chamfer_baseline() -> None:
@@ -148,8 +168,10 @@ def test_rounded_wall_corner_matches_single_chamfer_baseline() -> None:
     vertical_classes = _classes_along(relations, (0.0, 0.0, 1.0))
     assert len(vertical_classes) == 1
     assert len(vertical_classes[0].patch_ids) == 3
-    for component in relations.scaffold_continuity_components:
-        assert len(component.scaffold_edge_ids) == 1
+    # As at the chamfer: no continuation candidate at the corner nodes, and
+    # one family per horizontal rail over the three patches.
+    assert _surface_continuation_candidates(relations) == ()
+    assert len(_families_over(relations, ("f_wall_a", "f_round_1", "f_wall_b"))) == 2
 
 
 def test_l_corridor_tunnel_single_patch_coalesces_one_border_chain() -> None:
@@ -183,9 +205,12 @@ def test_l_corridor_tunnel_seamed_folds_length_flow_is_currently_lost() -> None:
     # KNOWN LIMITATION: the tunnel length rails span X, Z and X world
     # directions across floor, wall and ceiling. World-direction grouping
     # merges floor+ceiling by coincidental world parallelism while the wall
-    # stays separate, and every continuity component stays a singleton. A
-    # length-preserving unwrap lays this strip straight, so the target is one
-    # connected length family across all three patches.
+    # stays separate, and the fold nodes offer no continuation candidate.
+    # A length-preserving unwrap lays this strip straight, so the target is
+    # one connected length family across all three patches; the
+    # ConnectedDirectionFamilies already give one per length rail. (The
+    # ScaffoldContinuityComponents that stayed singletons here were removed
+    # in G0 v1.22.)
     context = _run(make_l_corridor_tunnel_seamed_folds_source())
     relations = context.relation_snapshot
 
@@ -196,10 +221,12 @@ def test_l_corridor_tunnel_seamed_folds_length_flow_is_currently_lost() -> None:
     kind_counts = _relation_kind_counts(relations)
     assert kind_counts.get("MISSING_ENDPOINT_EVIDENCE", 0) == 0
 
-    assert _connected_family_spans(relations, ("f_floor", "f_wall", "f_ceiling"))
-
-    for component in relations.scaffold_continuity_components:
-        assert len(component.scaffold_edge_ids) == 1
+    assert _surface_continuation_candidates(relations) == ()
+    length_families = _families_over(relations, ("f_floor", "f_wall", "f_ceiling"))
+    assert len(length_families) == 2
+    for family in length_families:
+        assert len(family.member_directional_evidence_ids) == 3
+        assert {record.kind for record in family.crossing_records} == {"SCAFFOLD_NODE"}
 
 
 def test_tube_with_cap_baseline_topology() -> None:
@@ -223,28 +250,21 @@ def test_tube_with_cap_baseline_topology() -> None:
 
 def test_tube_with_cap_keeps_cap_and_side_continuity_separate() -> None:
     # DD-39: side-to-cap PatchChains may be shared/cross-patch neighbors, but
-    # diverging owner normals must not promote side-surface continuation.
+    # diverging owner normals must not make them one continuation: no node
+    # relation touching the cap is a continuation candidate, and no
+    # ConnectedDirectionFamily reaches both the cap and the side.
     context = _run(make_tube_with_cap_source())
     relations = context.relation_snapshot
 
-    sliding_touching_cap = tuple(
+    continuation_touching_cap = tuple(
         relation
-        for relation in relations.scaffold_node_incident_edge_relations
-        if relation.kind.value == "SURFACE_SLIDING_CONTINUATION_CANDIDATE"
-        and any(
+        for relation in _surface_continuation_candidates(relations)
+        if any(
             "f_cap" in str(edge_id)
             for edge_id in {relation.first_scaffold_edge_id, relation.second_scaffold_edge_id}
         )
     )
-    assert sliding_touching_cap == ()
-
-    cap_and_side_components = tuple(
-        component
-        for component in relations.scaffold_continuity_components
-        if len(component.scaffold_edge_ids) == 2
-        and any("f_cap" in str(edge_id) for edge_id in component.scaffold_edge_ids)
-    )
-    assert cap_and_side_components == ()
+    assert continuation_touching_cap == ()
     assert not _connected_family_spans(relations, ("f_cap", "f0"))
 
 

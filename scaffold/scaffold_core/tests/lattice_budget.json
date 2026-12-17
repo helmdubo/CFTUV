@@ -71,16 +71,16 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 85,
+      "tolerance_calls": 84,
       "float_thresholds": 24,
-      "named_threshold_compares": 159,
-      "raw_value_keys": 16,
+      "named_threshold_compares": 151,
+      "raw_value_keys": 15,
       "round_calls": 1,
       "position_reads": 12
     },
     "plan": {
       "tolerance_calls": 29,
-      "float_thresholds": 53,
+      "float_thresholds": 27,
       "named_threshold_compares": 67,
       "raw_value_keys": 12,
       "round_calls": 8,
@@ -89,8 +89,8 @@
     "solver": {
       "tolerance_calls": 28,
       "float_thresholds": 38,
-      "named_threshold_compares": 89,
-      "raw_value_keys": 35,
+      "named_threshold_compares": 88,
+      "raw_value_keys": 34,
       "round_calls": 12,
       "position_reads": 22
     },
@@ -113,7 +113,7 @@
         "layer_3_relations/build.py": 3,
         "layer_3_relations/chain_refinement.py": 10,
         "layer_3_relations/direction_families.py": 7,
-        "layer_3_relations/line_lattice.py": 10,
+        "layer_3_relations/line_lattice.py": 9,
         "layer_3_relations/loop_sides.py": 4,
         "layer_3_relations/patch_chain_shape.py": 14,
         "layer_3_relations/roundoff.py": 2,
@@ -152,8 +152,7 @@
         "layer_3_relations/relief_panels.py": 11,
         "layer_3_relations/roundoff.py": 6,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/scaffold_continuity.py": 5,
-        "layer_3_relations/scaffold_graph_relations.py": 13,
+        "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
         "layer_4_features/build.py": 4,
@@ -163,7 +162,7 @@
         "layer_2_geometry/build.py": 1,
         "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
-        "layer_3_relations/line_lattice.py": 4,
+        "layer_3_relations/line_lattice.py": 3,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 2,
         "layer_3_relations/run_endpoint_junctions.py": 1,
@@ -190,7 +189,7 @@
       },
       "float_thresholds": {
         "pipeline/height_layout.py": 18,
-        "pipeline/inspection.py": 27,
+        "pipeline/inspection.py": 1,
         "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
         "user_filters/build.py": 4,
@@ -269,7 +268,7 @@
         "layer_5_runtime/constraints.py": 3,
         "layer_5_runtime/frame_free.py": 2,
         "layer_5_runtime/islands.py": 23,
-        "layer_5_runtime/pins.py": 3,
+        "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
         "layer_5_runtime/quilt_ladders.py": 5,
         "layer_5_runtime/relief_fill.py": 5,
@@ -286,7 +285,6 @@
         "layer_5_runtime/axis_solve.py": 2,
         "layer_5_runtime/frame_free.py": 3,
         "layer_5_runtime/islands.py": 7,
-        "layer_5_runtime/pins.py": 1,
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
         "layer_5_runtime/skeleton.py": 7,
@@ -324,12 +322,9 @@
   },
   "growth": {
     "LAT-2": {
-      "note": "LAT-2, снимается в LAT-5: line_lattice.patch_lattice (G0 DD-56) повторяет для одного патча решения, которые солвер принимает для острова в layer_5_runtime/skeleton.py: вызов partition_lines, вето прямого угла хордой (chord_errors при drift на пролёт) и пролёт = самый длинный прогон. Пока Layer 5 не читает решётку, копий две; в LAT-5 Layer 5 читает решётку, и копия солвера снимается.",
+      "note": "LAT-2, снимается в LAT-5: line_lattice.patch_lattice (G0 DD-56) вызывает partition_lines для одного патча, как солвер вызывает её для острова в layer_5_runtime/skeleton.py. Вето прямого угла хордой и пролёт для drift сняты в LAT-2 (2/3): решётка не читает drift. Пока Layer 5 не читает решётку, вызовов два; в LAT-5 Layer 5 читает решётку, и вызов солвера снимается.",
       "lattice": {
         "tolerance_calls": {
-          "layer_3_relations/line_lattice.py": 2
-        },
-        "raw_value_keys": {
           "layer_3_relations/line_lattice.py": 1
         }
       }

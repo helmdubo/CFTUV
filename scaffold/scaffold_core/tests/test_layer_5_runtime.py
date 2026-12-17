@@ -64,6 +64,7 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
 from scaffold_core.tests.fixtures.strip_patches import make_cut_annulus_source
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
+from scaffold_core.tests.test_scaffold_rails import _whole_rail
 
 DATA = Path(__file__).resolve().parent / "data"
 
@@ -235,9 +236,9 @@ def test_artist_multiseam_band_rims_open_into_ordered_island_rails() -> None:
     # Layer 3 cut view opens each rim there into one ordered rail (plan Slice O).
     context = run_pass_1_relations(run_pass_0(_load_capture("artist_cyl_multiseam.json")))
     rims = {
-        frozenset(rail.ordered_member_directional_evidence_ids)
-        for rail in context.relation_snapshot.scaffold_rails
-        if rail.is_closed_loop
+        frozenset(family.member_directional_evidence_ids)
+        for family in context.relation_snapshot.connected_direction_families
+        if "closed_loop" in _whole_rail(context.relation_snapshot, family).diagnostics
     }
     result = run_skeleton_solve(context)
     island_rails = [
@@ -1208,7 +1209,11 @@ def test_island_cut_opens_the_ring_rails_of_a_two_seam_tube() -> None:
     # own. The island stitches one seam and cuts the other, so Layer 3 cuts
     # the ring there and each rim becomes one ordered rail through both halves.
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
-    ring_rails = [rail for rail in context.relation_snapshot.scaffold_rails if rail.is_closed_loop]
+    ring_rails = [
+        rail
+        for family in context.relation_snapshot.connected_direction_families
+        if "closed_loop" in (rail := _whole_rail(context.relation_snapshot, family)).diagnostics
+    ]
     ring_members = {frozenset(rail.ordered_member_directional_evidence_ids) for rail in ring_rails}
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
@@ -1219,7 +1224,7 @@ def test_island_cut_opens_the_ring_rails_of_a_two_seam_tube() -> None:
     ]
 
     assert len(ring_rails) == 2
-    assert not any(rail.is_consumable_by_g5a for rail in ring_rails)
+    assert not any(rail.is_ordered for rail in ring_rails)
     assert len(opened) == 2
     assert all(segment.is_ordered for segment in opened)
     assert result.rail_frame_conflicts == ()

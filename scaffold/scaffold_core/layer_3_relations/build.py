@@ -22,7 +22,6 @@ from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_spans,
     build_chain_directional_runs,
 )
-from scaffold_core.layer_3_relations.continuation import build_chain_continuations
 from scaffold_core.layer_3_relations.direction_families import (
     RunEnds,
     build_connected_direction_families,
@@ -30,12 +29,9 @@ from scaffold_core.layer_3_relations.direction_families import (
 )
 from scaffold_core.layer_3_relations.loop_corners import build_loop_corners
 from scaffold_core.layer_3_relations.model import (
-    DihedralKind, PatchAdjacency, RelationObservations, RelationSnapshot, SegmentDihedral,
+    DihedralKind, PatchAdjacency, RelationSnapshot, SegmentDihedral,
 )
-from scaffold_core.layer_3_relations.patch_chain_incidence import (
-    build_chain_patch_chain_incidence_index,
-    build_patch_chain_vertex_incidence_index,
-)
+from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
     build_patch_chain_endpoint_relations,
 )
@@ -48,12 +44,10 @@ from scaffold_core.layer_3_relations.run_corners import (
     build_run_corner_relations,
 )
 from scaffold_core.layer_3_relations.run_endpoint_junctions import build_run_endpoint_junctions
-from scaffold_core.layer_3_relations.scaffold_continuity import build_scaffold_continuity_components
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
 from scaffold_core.layer_3_relations.scaffold_junctions import build_scaffold_junctions
 from scaffold_core.layer_3_relations.scaffold_nodes import build_scaffold_nodes
-from scaffold_core.layer_3_relations.scaffold_rails import build_scaffold_traces_and_rails
 
 
 def build_relation_snapshot(
@@ -84,7 +78,6 @@ def build_relation_snapshot(
         )
         patch_adjacencies[adjacency.id] = adjacency
 
-    patch_chain_vertex_incidence = build_patch_chain_vertex_incidence_index(topology)
     # Shape evidence has one reader: the per-use chord shortcut of the runs
     # (chain shape Stage B). Nothing else reads it.
     patch_chain_shape_relations, patch_chain_shape_diagnostics = build_patch_chain_shape_relations(
@@ -110,7 +103,7 @@ def build_relation_snapshot(
         patch_chain_endpoint_samples,
         patch_chain_endpoint_relations,
     )
-    scaffold_edges, scaffold_graph = build_scaffold_graph(topology, scaffold_nodes)
+    scaffold_edges = build_scaffold_graph(topology, scaffold_nodes)
     scaffold_junctions = build_scaffold_junctions(scaffold_nodes, scaffold_edges)
     run_endpoint_junctions = build_run_endpoint_junctions(
         topology,
@@ -131,25 +124,13 @@ def build_relation_snapshot(
         patch_chain_directional_evidence,
         alignment_classes,
     )
-    (
-        side_surface_continuity_evidence,
-        surface_flow_compatibility_evidence,
-        scaffold_node_incident_edge_relations,
-        shared_chain_patch_chain_relations,
-    ) = build_scaffold_graph_relations(
+    scaffold_node_incident_edge_relations, shared_chain_patch_chain_relations = build_scaffold_graph_relations(
         scaffold_nodes,
         scaffold_edges,
         patch_chain_endpoint_samples,
         patch_chain_endpoint_relations,
         patch_adjacencies,
-        loop_corners,
-        alignment_classes,
-        patch_axes,
         chain_facts=geometry.chain_facts,
-    )
-    scaffold_continuity_components = build_scaffold_continuity_components(
-        scaffold_edges,
-        scaffold_node_incident_edge_relations,
     )
     connected_direction_families = build_connected_direction_families(
         topology,
@@ -163,14 +144,8 @@ def build_relation_snapshot(
         scaffold_node_incident_edge_relations,
         shared_chain_patch_chain_relations,
     )
-    scaffold_traces, scaffold_rails = build_scaffold_traces_and_rails(
-        connected_direction_families,
-        patch_chain_directional_evidence,
-        run_endpoint_junctions,
-    )
     return RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
-        chain_continuations=build_chain_continuations(topology, patch_chain_vertex_incidence),
         chain_directional_runs=chain_directional_runs,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
         patch_chain_spans=patch_chain_spans,
@@ -179,17 +154,13 @@ def build_relation_snapshot(
         patch_chain_endpoint_relations=patch_chain_endpoint_relations,
         scaffold_nodes=scaffold_nodes,
         scaffold_edges=scaffold_edges,
-        observations=RelationObservations(scaffold_graph, scaffold_continuity_components, scaffold_traces),
         scaffold_junctions=scaffold_junctions,
         run_endpoint_junctions=run_endpoint_junctions,
         run_corner_relations=run_corner_relations,
         run_bridged_corner_relations=run_bridged_corner_relations,
-        side_surface_continuity_evidence=side_surface_continuity_evidence,
-        surface_flow_compatibility_evidence=surface_flow_compatibility_evidence,
         scaffold_node_incident_edge_relations=scaffold_node_incident_edge_relations,
         shared_chain_patch_chain_relations=shared_chain_patch_chain_relations,
         connected_direction_families=connected_direction_families,
-        scaffold_rails=scaffold_rails,
         alignment_classes=alignment_classes,
         patch_axes=patch_axes,
         patch_chain_shape_relations=patch_chain_shape_relations,

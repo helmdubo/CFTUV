@@ -2,8 +2,8 @@
 Layer: tests
 
 Rules:
-- G0 DD-56: the lattice of one patch reads the relation snapshot, the Layer 2 facts and a drift per
-  span. It does not change with the plan, the filter or the solver frame of the patch's quilt.
+- G0 DD-56: the lattice of one patch reads the relation snapshot and the Layer 2 facts, no drift.
+  It does not change with the plan, the filter or the solver frame of the patch's quilt.
 - The two lines of every right corner lie in different groups; every right-corner component has its
   own support, whose seed is group 0.
 - Where both the patch lattice and the Layer 5 island decide a run, they agree up to exchanging the
@@ -18,7 +18,6 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import patch_lattice
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.pipeline.inspection import SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
@@ -99,11 +98,10 @@ def _relations(source):
     return run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
 
 
-def _lattices(context, drift_per_span=RESIDUAL_TOLERANCE_PER_SPAN):
+def _lattices(context):
     relations = context.relation_snapshot
     patches = dict.fromkeys(e.patch_id for e in relations.patch_chain_directional_evidence)
-    return {patch: patch_lattice(relations, context.geometry_facts, patch, drift_per_span=drift_per_span)
-            for patch in patches}
+    return {patch: patch_lattice(relations, context.geometry_facts, patch) for patch in patches}
 
 
 def _solve(base, filters=INTRINSIC):
@@ -200,16 +198,16 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     assert view.divergence_by_run == {back.split("@")[1]: (TURNS_WITH_GROUP,)}
 
 
-def test_without_a_drift_per_span_no_chord_vetoes_a_right_corner():
-    # A 0.5 degree lean: Layer 3 reads four right corners, the solver's chord veto drops two.
+def test_no_chord_vetoes_a_right_corner_of_the_lattice():
+    # A 0.5 degree lean: Layer 3 reads four right corners. The solver's chord veto drops two (K6 in
+    # test_lattice_gaps); the lattice reads no drift, so it keeps all four.
     lean = radians(.5)
     points = {"0": (0., 0., 0.), "1": (3., 0., 0.), "2": (3. + 2. * sin(lean), 0., 2. * cos(lean)), "3": (0., 0., 2.)}
     context = _relations(_mesh("lean", points, {"f": ("0", "1", "2", "3")}))
     assert all(c.kind is RunCornerKind.RIGHT for c in context.relation_snapshot.run_corner_relations)
-    free, = _lattices(context, None).values()
-    vetoed, = _lattices(context).values()
-    assert [line.group for line in free.lines] == [0, 1, 0, 1] and free.drift == 0.
-    assert [line.group for line in vetoed.lines].count(None) == 1 and vetoed.drift == pytest.approx(3.e-3, rel=.01)
+    lattice, = _lattices(context).values()
+    assert [line.group for line in lattice.lines] == [0, 1, 0, 1]
+    assert len(lattice.supports) == 1 and lattice.ungrouped_line_ids == ()
 
 
 @pytest.mark.parametrize("name", sorted(FIXTURES))

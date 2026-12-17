@@ -123,15 +123,12 @@ def _geometry(obj, base, graph, traits, names, roles):
     deviations = {u.id for s in paths for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
     labels = []
+    # One rule in the core decides each side's style, whole or by its surface pieces.
+    side_styles = bridge._scaffold(graph=True).side_styles
     for loop in graph.loops:
         lines = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad)
-        for use, status, linear, segments in zip(loop.uses, loop.side_status, loop.surface_lines, lines, strict=True):
-            if linear:
-                style = "Line · bends" if status == "SIDE_TURNS" else "Line"
-            elif loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
-                style = "Turns"
-            else:
-                style = "Unknown"
+        styles = side_styles(graph, base.relation_snapshot, loop, local)
+        for use, style, segments in zip(loop.uses, styles, lines, strict=True):
             layers = {"pChains"}
             for role in highlights.get(use.id, ()):
                 key = "Deviation" if role == "Spine" and use.id in deviations else role
@@ -140,7 +137,7 @@ def _geometry(obj, base, graph, traits, names, roles):
             if use.id in rims:
                 points["Rim"].extend(segments)
                 layers.add("Openings")
-            if use.id in graph.boundary_spans or use.id in local:
+            if isinstance(style, tuple):
                 # Keep the same inset and original edge slots, even across the loop origin.
                 pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
                 selections = local.get(use.id, {})
@@ -150,10 +147,9 @@ def _geometry(obj, base, graph, traits, names, roles):
                     points[role].extend(part)
                     marks[key] = (span, part)
                 spans = base.relation_snapshot.patch_chain_spans[use.id]
-                for number, span in enumerate(spans, 1):
+                for number, (span, piece) in enumerate(zip(spans, style, strict=True), 1):
                     part = [p for i in span.segment_indices for p in pairs[i]]
-                    style = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}.get(span.kind.value, "Unknown")
-                    points[style].extend(part)
+                    points[piece].extend(part)
                     suffix = f".{number}" if len(spans) > 1 else ""
                     label = names[use.id] + suffix
                     full = marks.pop(span.key, None)

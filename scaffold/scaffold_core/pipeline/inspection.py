@@ -29,7 +29,6 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments
 from scaffold_core.pipeline.chain_relations import chain_relations, patch_chain_roles
@@ -53,6 +52,8 @@ def inspect_semantics(context, graph):
 
 # A run of a line with a group on a side the Structure Overlay draws as Turns.
 TURNS_WITH_GROUP = "TURNS_WITH_GROUP"
+# The pChain styles of the Structure Overlay, by surface piece.
+_PIECE_STYLES = {PatchChainShapeKind.SURFACE_LINE: "Line", PatchChainShapeKind.SURFACE_CURVE: "Turns"}
 # A run of a compound spine or rib whose line has no group in its patch lattice.
 SPINE_WITHOUT_GROUP = "SPINE_WITHOUT_GROUP"
 
@@ -68,13 +69,36 @@ class LatticeView:
     divergence_by_run: Mapping[str, tuple[str, ...]]
 
 
-def inspect_lattice(context, graph, *, drift_per_span=RESIDUAL_TOLERANCE_PER_SPAN) -> LatticeView:
+def side_styles(graph, relations, loop, local=None):
+    """The pChain style of each side of one loop, by the Structure Overlay's one rule.
+
+    A side with a boundary span or a local span role (local, graph.span_roles
+    when omitted) is drawn by its surface pieces: a tuple of styles in the
+    order of its PatchChainSpans, Line for a surface line and Turns for a
+    surface curve. Any other side is drawn whole by its loop side: Line, or
+    Line · bends where the side turns, when it is one surface line; Turns
+    when its loop is resolved and it is not one surface line; else Unknown.
+    """
+    local = graph.span_roles if local is None else local
+    styles = []
+    for use, status, linear in zip(loop.uses, loop.side_status, loop.surface_lines, strict=True):
+        if use.id in graph.boundary_spans or use.id in local:
+            styles.append(tuple(_PIECE_STYLES.get(span.kind, "Unknown") for span in relations.patch_chain_spans[use.id]))
+        elif linear:
+            styles.append("Line · bends" if status == "SIDE_TURNS" else "Line")
+        elif loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
+            styles.append("Turns")
+        else:
+            styles.append("Unknown")
+    return tuple(styles)
+
+
+def inspect_lattice(context, graph) -> LatticeView:
     """Each patch lattice by Layer 3 and the runs where it and the drawn structure say different things.
 
-    The drift per span is the solver's, so a chord vetoes the same right
-    corners here as in a quilt. A side is drawn as Turns by the overlay's
-    own rule: by its surface pieces where the overlay draws them, otherwise
-    by its loop side. Spines and ribs are those of compound paths.
+    The lattice reads no drift (G0 DD-56), so no chord vetoes a right corner
+    here. A run is drawn as Turns by the overlay's own rule (side_styles).
+    Spines and ribs are those of compound paths.
     """
     graph.require_topology(context)
     relations = context.relation_snapshot
@@ -83,18 +107,18 @@ def inspect_lattice(context, graph, *, drift_per_span=RESIDUAL_TOLERANCE_PER_SPA
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
     lattices = tuple(
-        patch_lattice(relations, context.geometry_facts, patch, drift_per_span=drift_per_span, lines=lines)
+        patch_lattice(relations, context.geometry_facts, patch, lines=lines)
         for patch in dict.fromkeys(e.patch_id for e in relations.patch_chain_directional_evidence)
     )
     group = {run: g for lattice in lattices for run, g in lattice.group_by_run.items()}
     local = graph.span_roles
     turns = []
     for loop in graph.loops:
-        for use, status, linear in zip(loop.uses, loop.side_status, loop.surface_lines, strict=True):
-            if use.id in graph.boundary_spans or use.id in local:
-                turns.extend(run for span in relations.patch_chain_spans[use.id]
-                             if span.kind is PatchChainShapeKind.SURFACE_CURVE for run in span.directional_evidence_ids)
-            elif not linear and loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
+        for use, style in zip(loop.uses, side_styles(graph, relations, loop, local), strict=True):
+            if isinstance(style, tuple):
+                turns.extend(run for span, piece in zip(relations.patch_chain_spans[use.id], style, strict=True)
+                             if piece == "Turns" for run in span.directional_evidence_ids)
+            elif style == "Turns":
                 turns.extend(runs_of[use.id])
     framed = [run for use in patch_chain_roles(graph) for run in runs_of[use]]
     framed.extend(run for row in local.values() for span in row.values() for run in span.directional_evidence_ids)
@@ -197,7 +221,7 @@ def inspect_pipeline_context(
         and context.topology_snapshot is not None
         and context.geometry_facts is not None
         and context.relation_snapshot is not None
-        and context.relation_snapshot.scaffold_graph is not None
+        and context.relation_snapshot.scaffold_edges
     ):
         report["scaffold_graph_overlay"] = scaffold_graph_overlay_to_dict(
             context.topology_snapshot,
@@ -207,7 +231,7 @@ def inspect_pipeline_context(
     if (
         detail == "full"
         and context.relation_snapshot is not None
-        and context.relation_snapshot.scaffold_graph is not None
+        and context.relation_snapshot.scaffold_edges
     ):
         report["scaffold_graph_node_link"] = scaffold_graph_to_node_link_dict(
             context.relation_snapshot,
@@ -378,7 +402,6 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
 
     summary: InspectionDict = {
         "patch_adjacency_count": len(relations.patch_adjacencies),
-        "chain_continuation_count": len(relations.chain_continuations),
         "chain_directional_run_count": len(relations.chain_directional_runs),
         "patch_chain_directional_evidence_count": len(relations.patch_chain_directional_evidence),
         "loop_corner_count": len(relations.loop_corners),
@@ -386,19 +409,11 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
         "patch_chain_endpoint_relation_count": len(relations.patch_chain_endpoint_relations),
         "scaffold_node_count": len(relations.scaffold_nodes),
         "scaffold_edge_count": len(relations.scaffold_edges),
-        "scaffold_graph_count": 1 if relations.scaffold_graph is not None else 0,
         "scaffold_junction_count": len(relations.scaffold_junctions),
-        "side_surface_continuity_evidence_count": len(relations.side_surface_continuity_evidence),
-        "surface_flow_compatibility_evidence_count": len(
-            relations.surface_flow_compatibility_evidence
-        ),
         "scaffold_node_incident_edge_relation_count": len(
             relations.scaffold_node_incident_edge_relations
         ),
         "shared_chain_patch_chain_relation_count": len(relations.shared_chain_patch_chain_relations),
-        "scaffold_continuity_component_count": len(relations.scaffold_continuity_components),
-        "scaffold_trace_count": len(relations.scaffold_traces),
-        "scaffold_rail_count": len(relations.scaffold_rails),
         "alignment_class_count": len(relations.alignment_classes),
         "patch_axes_count": len(relations.patch_axes),
         "patch_chain_shape_relation_count": len(relations.patch_chain_shape_relations),
@@ -435,36 +450,6 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
                 "segment_dihedrals": [asdict(s) for s in adjacency.segment_dihedrals],
             }
             for adjacency in sorted(relations.patch_adjacencies.values(), key=lambda item: item.id)
-        ],
-        "chain_continuations": [
-            {
-                "vertex_id": str(relation.vertex_id),
-                "source_patch_chain_id": str(relation.source_patch_chain_id),
-                "target_patch_chain_id": (
-                    str(relation.target_patch_chain_id)
-                    if relation.target_patch_chain_id is not None
-                    else None
-                ),
-                "kind": str(relation.kind.value),
-                "confidence": relation.confidence,
-                "evidence": [
-                    {
-                        "source": evidence.source,
-                        "summary": evidence.summary,
-                        "data": dict(evidence.data),
-                    }
-                    for evidence in relation.evidence
-                ],
-            }
-            for relation in sorted(
-                relations.chain_continuations,
-                key=lambda item: (
-                    str(item.vertex_id),
-                    str(item.source_patch_chain_id),
-                    str(item.target_patch_chain_id),
-                    str(item.kind.value),
-                ),
-            )
         ],
         "chain_directional_runs": [
             {
@@ -541,11 +526,6 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
             _scaffold_edge_to_dict(edge)
             for edge in sorted(relations.scaffold_edges, key=lambda item: item.id)
         ],
-        "scaffold_graph": (
-            _scaffold_graph_to_dict(relations.scaffold_graph)
-            if relations.scaffold_graph is not None
-            else None
-        ),
         "scaffold_junctions": [
             _scaffold_junction_to_dict(junction)
             for junction in sorted(relations.scaffold_junctions, key=lambda item: item.id)
@@ -555,17 +535,6 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
             _run_endpoint_junction_to_dict(junction)
             for junction in sorted(relations.run_endpoint_junctions, key=lambda item: item.id)
         ],
-        "side_surface_continuity_evidence": [
-            _side_surface_continuity_evidence_to_dict(evidence)
-            for evidence in sorted(relations.side_surface_continuity_evidence, key=lambda item: item.id)
-        ],
-        "surface_flow_compatibility_evidence": [
-            _surface_flow_compatibility_evidence_to_dict(evidence)
-            for evidence in sorted(
-                relations.surface_flow_compatibility_evidence,
-                key=lambda item: item.id,
-            )
-        ],
         "scaffold_node_incident_edge_relations": [
             _scaffold_node_incident_edge_relation_to_dict(relation)
             for relation in sorted(relations.scaffold_node_incident_edge_relations, key=lambda item: item.id)
@@ -574,21 +543,9 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
             _shared_chain_patch_chain_relation_to_dict(relation)
             for relation in sorted(relations.shared_chain_patch_chain_relations, key=lambda item: item.id)
         ],
-        "scaffold_continuity_components": [
-            _scaffold_continuity_component_to_dict(component)
-            for component in sorted(relations.scaffold_continuity_components, key=lambda item: item.id)
-        ],
         "connected_direction_families": [
             _connected_direction_family_to_dict(family)
             for family in sorted(relations.connected_direction_families, key=lambda item: item.id)
-        ],
-        "scaffold_traces": [
-            _scaffold_trace_to_dict(trace)
-            for trace in sorted(relations.scaffold_traces, key=lambda item: item.id)
-        ],
-        "scaffold_rails": [
-            _scaffold_rail_to_dict(rail)
-            for rail in sorted(relations.scaffold_rails, key=lambda item: item.id)
         ],
         "patch_axes": [
             {
@@ -679,33 +636,27 @@ def scaffold_graph_to_node_link_dict(
     relations: RelationSnapshot,
     geometry: GeometryFactSnapshot | None = None,
 ) -> InspectionDict | None:
-    """Return ScaffoldGraph connectivity as a networkx node-link mapping.
+    """Return the ScaffoldNode / ScaffoldEdge connectivity as a networkx node-link mapping.
 
     The payload loads via networkx.node_link_graph(data) as an undirected
     multigraph: parallel ScaffoldEdges between one node pair keep distinct
-    "key" entries. ScaffoldJunction kind and continuity component id ride
-    along as node/link attributes for visual overlays; when geometry is
-    provided, nodes carry a measured 3D "position" for spatial layouts.
+    "key" entries. ScaffoldJunction kind rides along as a node attribute for
+    visual overlays; when geometry is provided, nodes carry a measured 3D
+    "position" for spatial layouts. Without ScaffoldEdges there is no graph.
     """
 
-    graph = relations.scaffold_graph
-    if graph is None:
+    if not relations.scaffold_edges:
         return None
 
     junction_kind_by_node_id = {
         junction.scaffold_node_id: junction.kind.value
         for junction in relations.scaffold_junctions
     }
-    continuity_component_id_by_edge_id = {
-        edge_id: component.id
-        for component in relations.scaffold_continuity_components
-        for edge_id in component.scaffold_edge_ids
-    }
     node_by_id = {node.id: node for node in relations.scaffold_nodes}
     edge_by_id = {edge.id: edge for edge in relations.scaffold_edges}
 
     nodes: list[dict[str, object]] = []
-    for node_id in graph.node_ids:
+    for node_id in sorted(node_by_id):
         entry: dict[str, object] = {"id": node_id}
         node = node_by_id.get(node_id)
         if node is not None:
@@ -721,7 +672,7 @@ def scaffold_graph_to_node_link_dict(
         nodes.append(entry)
 
     links: list[dict[str, object]] = []
-    for edge_id in graph.edge_ids:
+    for edge_id in sorted(edge_by_id):
         edge = edge_by_id.get(edge_id)
         if edge is None:
             continue
@@ -734,7 +685,6 @@ def scaffold_graph_to_node_link_dict(
                 "chain_id": str(edge.chain_id),
                 "patch_id": str(edge.patch_id),
                 "loop_id": str(edge.loop_id),
-                "continuity_component_id": continuity_component_id_by_edge_id.get(edge_id),
                 "confidence": edge.confidence,
             }
         )
@@ -742,7 +692,7 @@ def scaffold_graph_to_node_link_dict(
     return {
         "directed": False,
         "multigraph": True,
-        "graph": {"id": graph.id, "confidence": graph.confidence},
+        "graph": {},
         "nodes": nodes,
         "links": links,
     }
@@ -753,9 +703,8 @@ def scaffold_graph_overlay_to_dict(
     geometry: GeometryFactSnapshot,
     relations: RelationSnapshot,
 ) -> InspectionDict:
-    """Return a pure-Python debug overlay payload for existing ScaffoldGraph data."""
+    """Return a pure-Python debug overlay payload for the existing ScaffoldNode and ScaffoldEdge data."""
 
-    graph = relations.scaffold_graph
     patch_ordinals = {
         patch_id: index
         for index, patch_id in enumerate(sorted(topology.patches, key=str))
@@ -767,19 +716,6 @@ def scaffold_graph_overlay_to_dict(
     node_positions = {
         node.id: list(_scaffold_node_position(geometry, node.vertex_ids))
         for node in relations.scaffold_nodes
-    }
-    continuity_components = sorted(
-        relations.scaffold_continuity_components,
-        key=lambda item: item.id,
-    )
-    continuity_color_by_component_id = {
-        component.id: _continuity_color(index)
-        for index, component in enumerate(continuity_components)
-    }
-    continuity_component_id_by_edge_id = {
-        edge_id: component.id
-        for component in continuity_components
-        for edge_id in component.scaffold_edge_ids
     }
     nodes_payload = [
         {
@@ -813,13 +749,6 @@ def scaffold_graph_overlay_to_dict(
             "start_scaffold_node_id": edge.start_scaffold_node_id,
             "end_scaffold_node_id": edge.end_scaffold_node_id,
             "polyline": _scaffold_edge_polyline(topology, geometry, edge.patch_chain_id),
-            "continuity_component_id": continuity_component_id_by_edge_id.get(edge.id),
-            "color_key": _continuity_color_key(continuity_component_id_by_edge_id.get(edge.id)),
-            "continuity_color": _continuity_color_by_edge_id(
-                edge.id,
-                continuity_component_id_by_edge_id,
-                continuity_color_by_component_id,
-            ),
             "confidence": edge.confidence,
             "edge_source": _scaffold_edge_source(edge),
         }
@@ -833,47 +762,19 @@ def scaffold_graph_overlay_to_dict(
         relation.id: relation
         for relation in relations.patch_chain_endpoint_relations
     }
-    incident_relation_by_id = {
-        relation.id: relation
-        for relation in relations.scaffold_node_incident_edge_relations
-    }
     return {
         "scaffold_node_count": len(relations.scaffold_nodes),
         "scaffold_edge_count": len(relations.scaffold_edges),
         "scaffold_junction_count": len(relations.scaffold_junctions),
-        "side_surface_continuity_evidence_count": len(relations.side_surface_continuity_evidence),
-        "surface_flow_compatibility_evidence_count": len(
-            relations.surface_flow_compatibility_evidence
-        ),
         "scaffold_node_incident_edge_relation_count": len(
             relations.scaffold_node_incident_edge_relations
         ),
         "shared_chain_patch_chain_relation_count": len(relations.shared_chain_patch_chain_relations),
-        "scaffold_continuity_component_count": len(continuity_components),
         "nodes": nodes_payload,
         "edges": edges_payload,
-        "continuity_components": [
-            _scaffold_continuity_component_overlay_to_dict(
-                component,
-                continuity_color_by_component_id,
-                incident_relation_by_id,
-            )
-            for component in continuity_components
-        ],
         "junctions": [
             _scaffold_junction_overlay_to_dict(junction, node_positions)
             for junction in sorted(relations.scaffold_junctions, key=lambda item: item.id)
-        ],
-        "side_surface_continuity_evidence": [
-            _side_surface_continuity_evidence_overlay_to_dict(evidence, node_positions)
-            for evidence in sorted(relations.side_surface_continuity_evidence, key=lambda item: item.id)
-        ],
-        "surface_flow_compatibility_evidence": [
-            _surface_flow_compatibility_evidence_overlay_to_dict(evidence, node_positions)
-            for evidence in sorted(
-                relations.surface_flow_compatibility_evidence,
-                key=lambda item: item.id,
-            )
         ],
         "incident_relations": [
             _incident_relation_overlay_to_dict(
@@ -881,7 +782,6 @@ def scaffold_graph_overlay_to_dict(
                 relations.scaffold_nodes,
                 node_positions,
                 endpoint_relation_by_id,
-                continuity_component_id_by_edge_id,
             )
             for relation in sorted(
                 relations.scaffold_node_incident_edge_relations,
@@ -896,56 +796,7 @@ def scaffold_graph_overlay_to_dict(
             relations.scaffold_node_incident_edge_relations
         ),
         "shared_chain_relation_marker_count": len(relations.shared_chain_patch_chain_relations),
-        "side_surface_continuity_evidence_marker_count": len(
-            relations.side_surface_continuity_evidence
-        ),
-        "surface_flow_compatibility_evidence_marker_count": len(
-            relations.surface_flow_compatibility_evidence
-        ),
-        "graph": (
-            {
-                "id": graph.id,
-                "node_ids": list(graph.node_ids),
-                "edge_ids": list(graph.edge_ids),
-            }
-            if graph is not None
-            else None
-        ),
     }
-
-
-CONTINUITY_COLOR_PALETTE: tuple[tuple[float, float, float, float], ...] = (
-    (0.12, 0.62, 1.0, 1.0),
-    (0.95, 0.45, 0.18, 1.0),
-    (0.18, 0.78, 0.38, 1.0),
-    (0.82, 0.35, 0.95, 1.0),
-    (0.96, 0.82, 0.18, 1.0),
-    (0.1, 0.78, 0.72, 1.0),
-    (0.92, 0.28, 0.42, 1.0),
-    (0.52, 0.7, 0.18, 1.0),
-)
-CONTINUITY_UNASSIGNED_COLOR = (0.55, 0.55, 0.55, 1.0)
-
-
-def _continuity_color(index: int) -> list[float]:
-    return list(CONTINUITY_COLOR_PALETTE[index % len(CONTINUITY_COLOR_PALETTE)])
-
-
-def _continuity_color_key(component_id: str | None) -> str:
-    if component_id is None:
-        return "continuity:unassigned"
-    return f"continuity:{component_id}"
-
-
-def _continuity_color_by_edge_id(
-    edge_id: str,
-    continuity_component_id_by_edge_id: dict[str, str],
-    continuity_color_by_component_id: dict[str, list[float]],
-) -> list[float]:
-    component_id = continuity_component_id_by_edge_id.get(edge_id)
-    if component_id is None:
-        return list(CONTINUITY_UNASSIGNED_COLOR)
-    return list(continuity_color_by_component_id[component_id])
 
 
 def _patch_chain_display_label(
@@ -1055,7 +906,6 @@ def _incident_relation_overlay_to_dict(
     scaffold_nodes,
     node_positions: dict[str, list[float]],
     endpoint_relation_by_id,
-    continuity_component_id_by_edge_id: dict[str, str],
 ) -> dict[str, object]:
     node_by_id = {
         node.id: node
@@ -1078,12 +928,6 @@ def _incident_relation_overlay_to_dict(
         "scaffold_node_id": relation.scaffold_node_id,
         "first_scaffold_edge_id": relation.first_scaffold_edge_id,
         "second_scaffold_edge_id": relation.second_scaffold_edge_id,
-        "first_continuity_component_id": continuity_component_id_by_edge_id.get(
-            relation.first_scaffold_edge_id
-        ),
-        "second_continuity_component_id": continuity_component_id_by_edge_id.get(
-            relation.second_scaffold_edge_id
-        ),
         "first_patch_chain_id": str(relation.first_patch_chain_id),
         "second_patch_chain_id": str(relation.second_patch_chain_id),
         "first_endpoint_role": str(relation.first_endpoint_role.value),
@@ -1105,124 +949,6 @@ def _incident_relation_overlay_to_dict(
             for evidence in relation.evidence
         ],
     }
-
-
-def _side_surface_continuity_evidence_overlay_to_dict(
-    evidence,
-    node_positions: dict[str, list[float]],
-) -> dict[str, object]:
-    return {
-        "id": evidence.id,
-        "scaffold_node_id": evidence.scaffold_node_id,
-        "first_scaffold_edge_id": evidence.first_scaffold_edge_id,
-        "second_scaffold_edge_id": evidence.second_scaffold_edge_id,
-        "first_patch_chain_id": str(evidence.first_patch_chain_id),
-        "second_patch_chain_id": str(evidence.second_patch_chain_id),
-        "first_endpoint_role": str(evidence.first_endpoint_role.value),
-        "second_endpoint_role": str(evidence.second_endpoint_role.value),
-        "patch_id": str(evidence.patch_id),
-        "loop_id": str(evidence.loop_id),
-        "first_chain_id": str(evidence.first_chain_id),
-        "second_chain_id": str(evidence.second_chain_id),
-        "vertex_id": str(evidence.vertex_id),
-        "source_vertex_ids": [
-            str(source_vertex_id)
-            for source_vertex_id in evidence.source_vertex_ids
-        ],
-        "first_endpoint_sample_id": evidence.first_endpoint_sample_id,
-        "second_endpoint_sample_id": evidence.second_endpoint_sample_id,
-        "first_direction_family_id": evidence.first_direction_family_id,
-        "second_direction_family_id": evidence.second_direction_family_id,
-        "direction_family_compatible": evidence.direction_family_compatible,
-        "blocked_by_direction_family": evidence.blocked_by_direction_family,
-        "normal_dot": evidence.normal_dot,
-        "normal_evidence_source": evidence.normal_evidence_source,
-        "confidence": evidence.confidence,
-        "position": list(node_positions.get(evidence.scaffold_node_id, (0.0, 0.0, 0.0))),
-        "evidence": [
-            {
-                "source": item.source,
-                "summary": item.summary,
-                "data": dict(item.data),
-            }
-            for item in evidence.evidence
-        ],
-    }
-
-
-def _surface_flow_compatibility_evidence_overlay_to_dict(
-    evidence,
-    node_positions: dict[str, list[float]],
-) -> dict[str, object]:
-    return {
-        "id": evidence.id,
-        "rule": str(evidence.rule.value),
-        "scaffold_node_id": evidence.scaffold_node_id,
-        "first_scaffold_edge_id": evidence.first_scaffold_edge_id,
-        "second_scaffold_edge_id": evidence.second_scaffold_edge_id,
-        "first_patch_chain_id": str(evidence.first_patch_chain_id),
-        "second_patch_chain_id": str(evidence.second_patch_chain_id),
-        "first_endpoint_role": str(evidence.first_endpoint_role.value),
-        "second_endpoint_role": str(evidence.second_endpoint_role.value),
-        "first_patch_id": str(evidence.first_patch_id),
-        "second_patch_id": str(evidence.second_patch_id),
-        "first_chain_id": str(evidence.first_chain_id),
-        "second_chain_id": str(evidence.second_chain_id),
-        "first_endpoint_sample_id": evidence.first_endpoint_sample_id,
-        "second_endpoint_sample_id": evidence.second_endpoint_sample_id,
-        "first_direction_family_id": evidence.first_direction_family_id,
-        "second_direction_family_id": evidence.second_direction_family_id,
-        "first_patch_axes_role": evidence.first_patch_axes_role,
-        "second_patch_axes_role": evidence.second_patch_axes_role,
-        "shared_chain_patch_chain_relation_id": evidence.shared_chain_patch_chain_relation_id,
-        "incident_relation_base_kind": str(evidence.incident_relation_base_kind.value),
-        "confidence": evidence.confidence,
-        "position": list(node_positions.get(evidence.scaffold_node_id, (0.0, 0.0, 0.0))),
-        "evidence": [
-            {
-                "source": item.source,
-                "summary": item.summary,
-                "data": dict(item.data),
-            }
-            for item in evidence.evidence
-        ],
-    }
-
-
-def _scaffold_continuity_component_overlay_to_dict(
-    component,
-    continuity_color_by_component_id: dict[str, list[float]],
-    incident_relation_by_id: dict[str, object],
-) -> dict[str, object]:
-    degraded_relation_ids = tuple(
-        relation_id
-        for relation_id in component.blocked_incident_relation_ids
-        if _relation_kind_value(incident_relation_by_id.get(relation_id)) == "DEGRADED"
-    )
-    warning_relation_ids = tuple(sorted((
-        *component.ambiguous_incident_relation_ids,
-        *degraded_relation_ids,
-    )))
-    return {
-        "id": component.id,
-        "color_key": _continuity_color_key(component.id),
-        "continuity_color": list(continuity_color_by_component_id[component.id]),
-        "scaffold_edge_ids": list(component.scaffold_edge_ids),
-        "scaffold_node_ids": list(component.scaffold_node_ids),
-        "propagating_incident_relation_ids": list(component.propagating_incident_relation_ids),
-        "ambiguous_incident_relation_ids": list(component.ambiguous_incident_relation_ids),
-        "blocked_incident_relation_ids": list(component.blocked_incident_relation_ids),
-        "degraded_incident_relation_ids": list(degraded_relation_ids),
-        "warning_relation_ids": list(warning_relation_ids),
-        "warning_count": len(warning_relation_ids),
-        "is_ambiguous": component.is_ambiguous,
-        "confidence": component.confidence,
-    }
-
-
-def _relation_kind_value(relation) -> str:
-    kind = getattr(relation, "kind", None)
-    return str(getattr(kind, "value", kind or ""))
 
 
 def _shared_chain_relation_overlay_to_dict(
@@ -1385,23 +1111,6 @@ def _scaffold_edge_to_dict(edge) -> dict[str, object]:
     }
 
 
-def _scaffold_graph_to_dict(graph) -> dict[str, object]:
-    return {
-        "id": graph.id,
-        "node_ids": list(graph.node_ids),
-        "edge_ids": list(graph.edge_ids),
-        "confidence": graph.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in graph.evidence
-        ],
-    }
-
-
 def _scaffold_junction_to_dict(junction) -> dict[str, object]:
     return {
         "id": junction.id,
@@ -1504,80 +1213,6 @@ def _scaffold_node_incident_edge_relation_to_dict(relation) -> dict[str, object]
     }
 
 
-def _side_surface_continuity_evidence_to_dict(evidence) -> dict[str, object]:
-    return {
-        "id": evidence.id,
-        "scaffold_node_id": evidence.scaffold_node_id,
-        "first_scaffold_edge_id": evidence.first_scaffold_edge_id,
-        "second_scaffold_edge_id": evidence.second_scaffold_edge_id,
-        "first_patch_chain_id": str(evidence.first_patch_chain_id),
-        "second_patch_chain_id": str(evidence.second_patch_chain_id),
-        "first_endpoint_role": str(evidence.first_endpoint_role.value),
-        "second_endpoint_role": str(evidence.second_endpoint_role.value),
-        "patch_id": str(evidence.patch_id),
-        "loop_id": str(evidence.loop_id),
-        "first_chain_id": str(evidence.first_chain_id),
-        "second_chain_id": str(evidence.second_chain_id),
-        "vertex_id": str(evidence.vertex_id),
-        "source_vertex_ids": [
-            str(source_vertex_id)
-            for source_vertex_id in evidence.source_vertex_ids
-        ],
-        "first_endpoint_sample_id": evidence.first_endpoint_sample_id,
-        "second_endpoint_sample_id": evidence.second_endpoint_sample_id,
-        "first_direction_family_id": evidence.first_direction_family_id,
-        "second_direction_family_id": evidence.second_direction_family_id,
-        "direction_family_compatible": evidence.direction_family_compatible,
-        "blocked_by_direction_family": evidence.blocked_by_direction_family,
-        "normal_dot": evidence.normal_dot,
-        "normal_evidence_source": evidence.normal_evidence_source,
-        "confidence": evidence.confidence,
-        "evidence": [
-            {
-                "source": item.source,
-                "summary": item.summary,
-                "data": dict(item.data),
-            }
-            for item in evidence.evidence
-        ],
-    }
-
-
-def _surface_flow_compatibility_evidence_to_dict(evidence) -> dict[str, object]:
-    return {
-        "id": evidence.id,
-        "rule": str(evidence.rule.value),
-        "scaffold_node_id": evidence.scaffold_node_id,
-        "first_scaffold_edge_id": evidence.first_scaffold_edge_id,
-        "second_scaffold_edge_id": evidence.second_scaffold_edge_id,
-        "first_patch_chain_id": str(evidence.first_patch_chain_id),
-        "second_patch_chain_id": str(evidence.second_patch_chain_id),
-        "first_endpoint_role": str(evidence.first_endpoint_role.value),
-        "second_endpoint_role": str(evidence.second_endpoint_role.value),
-        "first_patch_id": str(evidence.first_patch_id),
-        "second_patch_id": str(evidence.second_patch_id),
-        "first_chain_id": str(evidence.first_chain_id),
-        "second_chain_id": str(evidence.second_chain_id),
-        "first_endpoint_sample_id": evidence.first_endpoint_sample_id,
-        "second_endpoint_sample_id": evidence.second_endpoint_sample_id,
-        "first_direction_family_id": evidence.first_direction_family_id,
-        "second_direction_family_id": evidence.second_direction_family_id,
-        "first_patch_axes_role": evidence.first_patch_axes_role,
-        "second_patch_axes_role": evidence.second_patch_axes_role,
-        "shared_chain_patch_chain_relation_id": evidence.shared_chain_patch_chain_relation_id,
-        "incident_relation_base_kind": str(evidence.incident_relation_base_kind.value),
-        "confidence": evidence.confidence,
-        "evidence": [
-            {
-                "source": item.source,
-                "summary": item.summary,
-                "data": dict(item.data),
-            }
-            for item in evidence.evidence
-        ],
-    }
-
-
 def _shared_chain_patch_chain_relation_to_dict(relation) -> dict[str, object]:
     return {
         "id": relation.id,
@@ -1599,28 +1234,6 @@ def _shared_chain_patch_chain_relation_to_dict(relation) -> dict[str, object]:
                 "data": dict(evidence.data),
             }
             for evidence in relation.evidence
-        ],
-    }
-
-
-def _scaffold_continuity_component_to_dict(component) -> dict[str, object]:
-    return {
-        "id": component.id,
-        "scaffold_edge_ids": list(component.scaffold_edge_ids),
-        "scaffold_node_ids": list(component.scaffold_node_ids),
-        "propagating_incident_relation_ids": list(component.propagating_incident_relation_ids),
-        "ambiguous_incident_relation_ids": list(component.ambiguous_incident_relation_ids),
-        "blocked_incident_relation_ids": list(component.blocked_incident_relation_ids),
-        "propagation_policy": component.propagation_policy,
-        "is_ambiguous": component.is_ambiguous,
-        "confidence": component.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in component.evidence
         ],
     }
 
@@ -1680,105 +1293,6 @@ def _connected_direction_family_crossing_record_to_dict(record) -> dict[str, obj
         "transported_normal_dot": record.transported_normal_dot,
         "measured_angle_radians": record.measured_angle_radians,
         "confidence": record.confidence,
-    }
-
-
-def _scaffold_trace_to_dict(trace) -> dict[str, object]:
-    return {
-        "id": trace.id,
-        "direction_family_id": trace.direction_family_id,
-        "member_directional_evidence_ids": list(trace.member_directional_evidence_ids),
-        "ordered_member_directional_evidence_ids": list(
-            trace.ordered_member_directional_evidence_ids
-        ),
-        "ordered_station_member_ids": [
-            list(station) for station in trace.ordered_station_member_ids
-        ],
-        "trace_node_ids": list(trace.trace_node_ids),
-        "members": [
-            _scaffold_trace_member_to_dict(member)
-            for member in trace.members
-        ],
-        "crossing_records": [
-            _connected_direction_family_crossing_record_to_dict(record)
-            for record in trace.crossing_records
-        ],
-        "branch_records": {
-            record_id: list(member_ids)
-            for record_id, member_ids in trace.branch_records.items()
-        },
-        "loop_ambiguity_records": {
-            record_id: list(member_ids)
-            for record_id, member_ids in trace.loop_ambiguity_records.items()
-        },
-        "diagnostics": list(trace.diagnostics),
-        "confidence": trace.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in trace.evidence
-        ],
-    }
-
-
-def _scaffold_trace_member_to_dict(member) -> dict[str, object]:
-    return {
-        "directional_evidence_id": member.directional_evidence_id,
-        "patch_id": str(member.patch_id),
-        "patch_chain_id": str(member.patch_chain_id),
-        "scaffold_edge_id": member.scaffold_edge_id,
-        "start_trace_node_id": member.start_trace_node_id,
-        "end_trace_node_id": member.end_trace_node_id,
-        "start_vertex_id": str(member.start_vertex_id) if member.start_vertex_id is not None else None,
-        "end_vertex_id": str(member.end_vertex_id) if member.end_vertex_id is not None else None,
-        "previous_crossing_index": member.previous_crossing_index,
-        "next_crossing_index": member.next_crossing_index,
-        "confidence": member.confidence,
-    }
-
-
-def _scaffold_rail_to_dict(rail) -> dict[str, object]:
-    return {
-        "id": rail.id,
-        "scaffold_trace_id": rail.scaffold_trace_id,
-        "direction_family_id": rail.direction_family_id,
-        "ordered_member_directional_evidence_ids": list(
-            rail.ordered_member_directional_evidence_ids
-        ),
-        "ordered_station_member_ids": [
-            list(station) for station in rail.ordered_station_member_ids
-        ],
-        "ordered_trace_node_ids": list(rail.ordered_trace_node_ids),
-        "first_trace_node_id": rail.first_trace_node_id,
-        "last_trace_node_id": rail.last_trace_node_id,
-        "is_closed_loop": rail.is_closed_loop,
-        "orientation_sign_by_member": dict(rail.orientation_sign_by_member),
-        "crossing_records": [
-            _connected_direction_family_crossing_record_to_dict(record)
-            for record in rail.crossing_records
-        ],
-        "branch_records": {
-            record_id: list(member_ids)
-            for record_id, member_ids in rail.branch_records.items()
-        },
-        "loop_ambiguity_records": {
-            record_id: list(member_ids)
-            for record_id, member_ids in rail.loop_ambiguity_records.items()
-        },
-        "is_consumable_by_g5a": rail.is_consumable_by_g5a,
-        "diagnostics": list(rail.diagnostics),
-        "confidence": rail.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in rail.evidence
-        ],
     }
 
 

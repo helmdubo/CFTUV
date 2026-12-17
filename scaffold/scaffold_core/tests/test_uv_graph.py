@@ -14,7 +14,7 @@ from math import pi
 
 import pytest
 
-from scaffold_core.layer_5_runtime.pins import retain_quilt_spines, run_skeleton_solve
+from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.bevel_joins import plan_belt_cut, plan_bevel_joins
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -29,6 +29,7 @@ from scaffold_core.tests.test_belt_openings import _window
 from scaffold_core.tests.test_bridged_corners import _context as _paired_corners
 from scaffold_core.tests.test_bevel_joins import _cross, _curved_belt
 from scaffold_core.tests.test_loop_sides import _window as _wall_with_hole
+from scaffold_core.tests.test_uv_constraints import _released
 from scaffold_core.tests.test_structural_rows import _notch
 from scaffold_core.tests.test_surface_paths import _wall
 from scaffold_core.user_filters.model import FilterOptions
@@ -517,7 +518,7 @@ def test_only_confirmed_profile_ties_and_axis_rows_are_applied():
         side, = _inputs(refined, run)
         entry = dict(scope="RUN", kind=run["attrs"]["kind"], status="RELEASED_BY_REFINEMENT")
         assert entry in corrected[side]["attrs"]["constraint_status"]
-    retry = retain_quilt_spines(result, frozenset(c.island_id for c in result.constraints))
+    retry = _released(result, frozenset(c.island_id for c in result.constraints))
     after = _check(build_uv_graph(ctx, None, retry), ctx, retry)
     for n, row in zip(rows, result.constraints[0].rows_a):
         observed = after[n["id"]]

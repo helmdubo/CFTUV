@@ -2,7 +2,7 @@
 Layer: tests
 
 Rules:
-- Layer 3 ScaffoldGraph tests only.
+- Layer 3 ScaffoldEdge graph tests only.
 - Tests may import Scaffold Core but must not define production logic.
 """
 
@@ -15,7 +15,6 @@ from pathlib import Path
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
-from scaffold_core.layer_3_relations.model import ContinuationKind
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -103,11 +102,9 @@ def test_simple_fixture_graph_counts_and_endpoint_nodes_resolve() -> None:
 
     assert topology is not None
     assert snapshot is not None
-    assert snapshot.scaffold_graph is not None
     assert len(snapshot.scaffold_edges) == len(topology.patch_chains)
-    assert snapshot.scaffold_graph.edge_ids == tuple(edge.id for edge in snapshot.scaffold_edges)
-    assert snapshot.scaffold_graph.node_ids == tuple(node.id for node in snapshot.scaffold_nodes)
-    node_ids = set(snapshot.scaffold_graph.node_ids)
+    assert [edge.patch_chain_id for edge in snapshot.scaffold_edges] == sorted(topology.patch_chains, key=str)
+    node_ids = {node.id for node in snapshot.scaffold_nodes}
     for edge in snapshot.scaffold_edges:
         assert edge.start_scaffold_node_id in node_ids
         assert edge.end_scaffold_node_id in node_ids
@@ -125,15 +122,8 @@ def test_degraded_non_manifold_graph_preserves_ambiguity_without_path_choices() 
     assert snapshot is not None
     assert any(diagnostic.code == "TOPOLOGY_CHAIN_NON_MANIFOLD" for diagnostic in context.diagnostics.diagnostics)
     assert len(snapshot.scaffold_edges) == len(topology.patch_chains)
-    assert snapshot.scaffold_graph is not None
-    assert snapshot.scaffold_graph.evidence[0].data["edge_count"] == len(topology.patch_chains)
-    assert all(
-        relation.kind in (ContinuationKind.TERMINUS, ContinuationKind.SPLIT)
-        for relation in snapshot.chain_continuations
-    )
     assert not hasattr(snapshot, "scaffold_circuits")
-    assert snapshot.scaffold_traces
-    assert snapshot.scaffold_rails
+    assert snapshot.connected_direction_families
 
 
 def test_scaffold_graph_builder_does_not_change_layer_1_identity() -> None:
@@ -156,7 +146,7 @@ def test_scaffold_graph_builder_does_not_change_layer_1_identity() -> None:
     assert dict(topology.patches) == original_patches
 
 
-def test_inspection_json_includes_scaffold_graph() -> None:
+def test_inspection_json_includes_scaffold_edges() -> None:
     context = run_pass_1_relations(
         run_pass_0(make_two_patch_source_with_two_edge_seam_run())
     )
@@ -166,12 +156,7 @@ def test_inspection_json_includes_scaffold_graph() -> None:
     json.dumps(report)
     relations = report["relations"]
     assert relations["scaffold_edge_count"] == 4
-    assert relations["scaffold_graph_count"] == 1
     assert len(relations["scaffold_edges"]) == 4
-    assert relations["scaffold_graph"]["edge_ids"] == [
-        edge["id"]
-        for edge in relations["scaffold_edges"]
-    ]
     assert relations["scaffold_edges"][0]["evidence"][0]["data"]["edge_source"] == "FINAL_PATCH_CHAIN"
 
 

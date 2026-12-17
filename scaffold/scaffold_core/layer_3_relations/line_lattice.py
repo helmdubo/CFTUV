@@ -5,8 +5,8 @@ Rules:
 - Partition a cut view of the lines by relative direction, independently of placement.
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
-- The lattice of one patch (G0 DD-56) reads only the relation snapshot, the Layer 2
-  facts and a drift per span from its caller: no plan, solver mode, feature or filter.
+- The lattice of one patch (G0 DD-56) reads only the relation snapshot and the Layer 2
+  facts: no drift or solver metric, plan, solver mode, feature or filter.
   It is computed on demand and stored nowhere.
 """
 
@@ -57,7 +57,6 @@ class PatchLattice:
     """
 
     patch_id: PatchId
-    drift: float
     lines: tuple[LatticeLine, ...]
     supports: tuple[LatticeSupport, ...]
     ungrouped_line_ids: tuple[str, ...]
@@ -72,17 +71,15 @@ def patch_lattice(
     geometry: GeometryFactSnapshot,
     patch_id: PatchId,
     *,
-    drift_per_span: float | None,
     lines: PatchChainLines | None = None,
 ) -> PatchLattice:
     """The lines of one patch, their two groups and one support per right-corner component.
 
     No Chain is joined: a line is a piece of a family's rail inside the
-    patch. The drift is drift_per_span times the patch's longest run; a
-    measured chord within it may veto a RIGHT corner, as in partition_lines.
-    Without a drift per span no chord vetoes a corner. Each component is
-    partitioned from its own strongest line, the heaviest first; a component
-    that reaches only one group holds no right corner and gives no group.
+    patch. No drift and no measured chord vetoes a RIGHT corner here: that
+    is the solver's metric (G0 DD-56). Each component is partitioned from
+    its own strongest line, the heaviest first; a component that reaches
+    only one group holds no right corner and gives no group.
     """
     lines = PatchChainLines(relations) if lines is None else lines
     runs = tuple(e for e in lines.runs.values() if e.patch_id == patch_id)
@@ -98,9 +95,6 @@ def patch_lattice(
             line_of.update(dict.fromkeys(ids, line))
     order = tuple(dict.fromkeys(line_of[e.id] for e in runs if e.id in line_of))
     total = {line: fsum(lines.runs[run].length for run in members[line]) for line in order}
-    drift = 0. if drift_per_span is None else drift_per_span * max((e.length for e in runs), default=0.)
-    errors = {} if drift_per_span is None else chord_errors(runs, geometry)
-    chords = {run for run, error in errors.items() if error <= drift}
     flat = boundary_normals(runs, geometry)
     group_of, support_of, supports = {}, {}, []
     left = dict.fromkeys(order)
@@ -108,8 +102,7 @@ def patch_lattice(
         open_lines = {run: line for run, line in line_of.items() if line in left}
         groups = partition_lines(
             tuple(e for e in runs if e.id in open_lines), open_lines, {line: total[line] for line in left},
-            corners, bridged, chords=chords, drift=drift, alignment_by_run=lines.alignment_by_run, flat=flat,
-            patch_facts=geometry.patch_facts,
+            corners, bridged, alignment_by_run=lines.alignment_by_run, flat=flat, patch_facts=geometry.patch_facts,
         )
         for line in groups:
             del left[line]
@@ -123,7 +116,7 @@ def patch_lattice(
         LatticeLine(line, family_of[line], tuple(members[line]), group_of.get(line), support_of.get(line))
         for line in order
     )
-    return PatchLattice(patch_id, drift, result, tuple(supports),
+    return PatchLattice(patch_id, result, tuple(supports),
                         tuple(line.id for line in result if line.group is None))
 
 

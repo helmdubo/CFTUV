@@ -160,16 +160,15 @@ def planarity_threshold(frame_free, low, high, step=MICRON):
     return low, high
 
 
-def patch_lattice(context, patch_id, *, drift_per_span=None):
+def patch_lattice(context, patch_id):
     """The lattice of one patch by Layer 3 (G0 DD-56): its rail lines and their two groups.
 
     No quilt is chosen, so no Chain stays joined. Each right-corner component
     has its own support and groups relative to it; None is a named conflict,
-    UNREACHED a line in no right-corner component. Without a drift per span no
-    RIGHT corner is vetoed: today the solver supplies 1e-3 per span (skeleton.py).
+    UNREACHED a line in no right-corner component. The lattice reads no drift,
+    so no chord vetoes a RIGHT corner (the solver's veto is in skeleton.py).
     """
-    lattice = line_lattice.patch_lattice(context.relation_snapshot, context.geometry_facts, patch_id,
-                                         drift_per_span=drift_per_span)
+    lattice = line_lattice.patch_lattice(context.relation_snapshot, context.geometry_facts, patch_id)
     return {frozenset(line.run_ids): UNREACHED if line.support is None else line.group for line in lattice.lines}
 
 

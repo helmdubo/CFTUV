@@ -126,7 +126,6 @@ def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -
     original_patch_chains = dict(topology.patch_chains)
     original_nodes = tuple(snapshot.scaffold_nodes)
     original_edges = tuple(snapshot.scaffold_edges)
-    original_graph = snapshot.scaffold_graph
 
     build_scaffold_junctions(snapshot.scaffold_nodes, snapshot.scaffold_edges)
 
@@ -135,7 +134,6 @@ def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -
     assert dict(topology.patch_chains) == original_patch_chains
     assert snapshot.scaffold_nodes == original_nodes
     assert snapshot.scaffold_edges == original_edges
-    assert snapshot.scaffold_graph == original_graph
 
 
 def test_inspection_json_includes_scaffold_junctions() -> None:
