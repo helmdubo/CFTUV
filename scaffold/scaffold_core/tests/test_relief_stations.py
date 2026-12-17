@@ -84,6 +84,12 @@ def test_graph_shows_the_two_measured_border_spans_only_after_station_transfer()
                     if s["station_support"]]
         assert len(supports) == 2
         assert all(s["station_support"] == state and len(s["segments"]) == 9 for s in supports)
+        steps = [s for n in graph["nodes"] for s in n["attrs"].get("station_steps", ())]
+        assert len(steps) == sum(len(p.spans) for p in plan.station_plans) > 0
+        for step in steps:
+            assert step["state"] == state
+            assert abs(step["levels"][1] - step["levels"][0]) == pytest.approx(step["inherited"])
+            assert step["residual"] == pytest.approx(step["own"] * (step["ratio"] - 1))
 
 
 def test_interval_support_is_local_and_independent_of_subdivision():

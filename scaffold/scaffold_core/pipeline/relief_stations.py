@@ -43,6 +43,10 @@ class StationInterval:
     def residual(self):
         return self.inherited - self.own
 
+    @property
+    def over_budget(self):
+        return max(self.ratio, 1. / self.ratio) > STEP_LIMIT * (1 + 1e-12)
+
 
 @dataclass(frozen=True)
 class StationPlan:
@@ -291,10 +295,9 @@ def plan_stations(context, topology, excluded):
         if proposal is None:
             notes.append(f"RELIEF_MEASURE_INCOMPATIBLE {scope}")
             continue
-        excess = [max(s.ratio, 1. / s.ratio) for s in proposal.spans]
-        over = sum(r > STEP_LIMIT * (1 + 1e-12) for r in excess)
-        if over:
-            notes.append(f"RELIEF_STEP_OVERRUN {over} MAX {max(excess):.8g} LIMIT {STEP_LIMIT:.8g} {scope}")
+        excess = [max(s.ratio, 1. / s.ratio) for s in proposal.spans if s.over_budget]
+        if excess:
+            notes.append(f"RELIEF_STEP_OVERRUN {len(excess)} MAX {max(excess):.8g} LIMIT {STEP_LIMIT:.8g} {scope}")
         if proposal.ordered:
             totals = defaultdict(list)
             for s in proposal.spans:

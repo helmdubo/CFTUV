@@ -94,15 +94,15 @@ def test_split_profile_supports_a_real_corner_continuation_but_not_a_turned_exte
         assert len(plan.station_plans[0].stations) == 20
 
 
-def _steps(depth, *, slope=False):
-    source = panel_case(rectangular=False).source_snapshot
+def _steps(depth, *, slope=(0., 0.), kink=0., ratio=1.8):
+    source = panel_case(rectangular=False, ratio=ratio).source_snapshot
     points = {}
     for v, ref in source.vertices.items():
         x, a, b = ref.position
         y, z = (a-b)/sqrt(2), (a+b)/sqrt(2)
         d = .021 if v.endswith(("_2", "_3")) else 0.
         x = -d * depth if x < 1 else 5. + d * depth
-        points[v] = (x, y, z + (.08*x + .05*y if slope else 0.))
+        points[v] = (x, y, z + slope[0]*x + slope[1]*y + (kink if v == "r0_2" else 0.))
     return _plan(points, {k: f.vertex_ids for k, f in source.faces.items()},
                  [source.edges[m.target_id].vertex_ids for m in source.marks])
 
@@ -124,8 +124,9 @@ def test_conflicting_shallow_steps_record_the_overrun_without_breaking_the_cut(d
         assert heights[v] == {h - measure.centre}
 
 
-def test_a_ramp_keeps_the_measured_rise_and_each_occurrence_has_one_level():
-    plan = _steps(1., slope=True)
+@pytest.mark.parametrize("slope,ratio", (((.08, .05), 1.8), ((.30, .20), 1.)))
+def test_a_ramp_keeps_the_measured_rise_and_each_occurrence_has_one_level(slope, ratio):
+    plan = _steps(1., slope=slope, ratio=ratio)
     result, notes = solve_quilts(plan, structural_rows=True)
     assert any(note.startswith("RELIEF_INCLINED_LEVELS") for note in notes)
     measure, = plan.station_plans
@@ -143,3 +144,8 @@ def test_a_ramp_keeps_the_measured_rise_and_each_occurrence_has_one_level():
         for v, h in row.items():
             for w, k in row.items():
                 assert h-k == pytest.approx(xyz[v].position[2]-xyz[w].position[2])
+
+
+def test_one_disputed_row_disallows_a_steep_inferred_order():
+    plan = _steps(1., slope=(.30, .20), kink=.001, ratio=1.)
+    assert not any(p.ordered for p in plan.station_plans)

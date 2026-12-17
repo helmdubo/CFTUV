@@ -347,7 +347,8 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
                                    vertices=d.gate_vertex_ids, bypassed=d.gate_bypassed),
                          overlap_checked=d.overlap_checked, overlap_patches=d.overlap_patch_ids,
                          contact_roundoff=d.contact_roundoff,
-                         blocked_by=d.blocked_by, closure=asdict(d.closure) if d.closure else None)
+                         corner_support=d.corner_support, blocked_by=d.blocked_by, priority_tie=d.priority_tie,
+                         closure=asdict(d.closure) if d.closure else None)
         if d and d.vertex_defects:
             attrs["vertex_defects"] = dict(d.vertex_defects)
         if chain in adjacencies:
@@ -666,8 +667,17 @@ def build_uv_graph(context: PipelineContext, binding: BevelBinding | None, resul
         axes = {q.island_id: q.station_axis for q in result.constraints}
         for proposal in quilt_plan.station_plans:
             active = all(axes.get(chart.id) == proposal.axis for chart in proposal.charts)
+            state = "APPLIED" if active else "REQUESTED"
             for side in proposal.supports:
-                station_support[side.patch_chain_id, side.segment_indices] = "APPLIED" if active else "REQUESTED"
+                station_support[side.patch_chain_id, side.segment_indices] = state
+            heights = dict(proposal.stations)
+            for step in proposal.spans:
+                attrs = nodes[ids[step.use]]["attrs"]
+                attrs.setdefault("station_steps", []).append(dict(
+                    state=state, start=step.start, end=step.end,
+                    levels=[heights[step.start], heights[step.end]],
+                    own=step.own, inherited=step.inherited, ratio=step.ratio,
+                    residual=step.residual, over_budget=step.over_budget))
     _run_support(context, ids, nodes, transfers, structure, station_support)
     if focus is None:
         focus = next((n["id"] for n in nodes.values() if n["state"] == "APPLIED"), next(iter(nodes), None))

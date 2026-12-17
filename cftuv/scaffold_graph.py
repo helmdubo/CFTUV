@@ -111,7 +111,19 @@ def _lattice_uv(mesh, graph):
     chains = {n["id"]: n["attrs"] for n in graph["nodes"] if n["kind"] == "pChain"}
     edges = graph["lattice"]["edges"]
     for edge in edges:
-        edge["uv"] = path(chains[edge["id"]])
+        attrs = chains[edge["id"]]
+        edge["uv"] = path(attrs)
+        if edge["uv"] and attrs.get("station_steps"):
+            vertices = attrs["source_vertex_ids"]
+            intervals = {}
+            for i, pair in enumerate(zip(vertices, vertices[1:])):
+                key = frozenset(pair)
+                intervals[key] = None if key in intervals else i
+            for step in attrs["station_steps"]:
+                index = intervals.get(frozenset((step["start"], step["end"])))
+                if index is not None:
+                    pair = edge["uv"][index:index+2]
+                    step["stored_uv"] = pair if step["start"] == vertices[index] else pair[::-1]
     return sum(not edge["uv"] for edge in edges)
 
 
@@ -148,6 +160,10 @@ def snapshot(context, straighten=False):
         if not graph["nodes"]:
             raise ValueError("UV_GRAPH_EMPTY")
         capture["meta"]["uv_missing_edges"] = _lattice_uv(context.active_object.data, graph)
+        unit = source.matrix_world.to_3x3().col[0].length * context.scene.unit_settings.scale_length
+        for node in graph["nodes"]:
+            for step in node["attrs"].get("station_steps", ()):
+                step["residual_mm"] = step["residual"] * unit * 1000
     return dict(schema="CFTUV_UV_GRAPH_V1", mesh=source.name,
                 mode="Unwrap + Straighten Strips" if straighten else "Unwrap",
                 meta=capture["meta"], **graph)

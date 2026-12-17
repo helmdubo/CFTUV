@@ -297,7 +297,7 @@ def retain_quilt_uvs(mesh, result, islands, previous):
         for i, point in zip(face.loop_indices, uv):
             target.uv[i].vector = point
     quality = measure_quilt_uvs(mesh, result, islands)
-    if quality.keys() != islands or any(not q.valid for q in quality.values()):
+    if quality.keys() != islands or any(not q.valid or q.source_degenerate for q in quality.values()):
         raise ValueError("QUILT_UNSAFE_PREVIOUS_UV")
     return quality, affected
 
