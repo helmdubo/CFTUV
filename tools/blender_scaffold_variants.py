@@ -255,7 +255,7 @@ def station_coverage(plan, result, local, scale):
                 max_mm=max(widths, default=0.))
 
 
-def relation_tables(plan, face_ids, vertex_ids):
+def relation_tables(plan, face_ids, vertex_ids, result):
     """Compare physical occurrences, including both banks of a slit, across renumbering."""
     c = plan.context
     t, g, r = c.topology_snapshot, c.geometry_facts, c.relation_snapshot
@@ -284,9 +284,17 @@ def relation_tables(plan, face_ids, vertex_ids):
         nodes.append(([] if a == b else node_vertices[p.scaffold_node_id],
                       sorted((signatures[a], signatures[b])), p.kind.value))
     patches = {k: min(map(face, p.source_face_ids)) for k, p in t.patches.items()}
+    fans = defaultdict(list)
+    for (f, v), occurrence in result.vertex_by_face_corner.items():
+        fans[occurrence, v].append(face(f))
+
+    def site(s):
+        occurrence = result.vertex_by_face_corner[s.face, s.vertex]
+        return patches[s.patch], vertex(s.vertex), sorted(fans[occurrence, s.vertex])
+
     for family in plan.station_plans:
         for level in family.levels:
-            levels.append(sorted((patches[s.patch], vertex(s.vertex)) for s in level.sites))
+            levels.append(sorted(map(site, level.sites)))
     cuts = [(sorted((signatures[d.first_patch_chain_id], signatures[d.second_patch_chain_id])), d.accepted)
             for d in plan.topology.assembly.decisions]
     def digest(items):
@@ -312,7 +320,7 @@ def _observe(unwrap, operator, mesh, straight, row, ids=None):
                 levels = station_coverage(plan, result, dict(zip(corners, captured, strict=True)), info["layout"]["scale"])
                 row["levels"] = levels
                 if ids is not None:
-                    row["relations"] = relation_tables(plan, *ids)
+                    row["relations"] = relation_tables(plan, *ids, result)
                 if not levels["with_free_site"] or not 0 <= levels["max_mm"] <= .1:
                     row["errors"].append("level_coverage")
 

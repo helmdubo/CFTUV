@@ -26,6 +26,8 @@ def _relations(context, api, roles, warnings, review=None, source=None):
         raise ValueError("SCAFFOLD_UV_EXPECTED_WHOLE_MESH")
     if roles is not None:
         from . import scaffold_bevel
+        if review and (existing := review.existing_network(api, source)):
+            return existing
         source, added = scaffold_bevel.prepare(api, source, roles)
     first = _checked(review.prepare(api, source) if review else api.passes.run_pass_0(source))
     base = _checked(api.passes.run_pass_1_relations(first))
@@ -105,7 +107,8 @@ def _quality_warnings(records, seams):
         row["self_seam_edges"] += 1
         if reading["final"] == "MATCH":
             continue
-        row["verdict"] = "WARNING"
+        if row.get("verdict") != "RETAINED":
+            row["verdict"] = "WARNING"
         if reading["final"] == "MISMATCH":
             row["self_seam_mismatches"] += 1
             mismatches.append(reading)

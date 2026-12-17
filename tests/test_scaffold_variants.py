@@ -10,7 +10,7 @@ from tools import blender_scaffold_variants as field
 
 
 def test_relation_signature_observes_two_banks_and_ignores_a_cyclic_origin():
-    def tables(start, kind, twin_face="f1"):
+    def tables(start, kind, twin_face="f1", bank="f0"):
         ring = ["v0", "v1", "v2"]
         order = ring[start:] + ring[:start]
         t = NS(patches={0: NS(source_face_ids=["f0", "f1"])},
@@ -22,13 +22,16 @@ def test_relation_signature_observes_two_banks_and_ignores_a_cyclic_origin():
         r = NS(scaffold_nodes=[], scaffold_node_incident_edge_relations=[p], patch_chain_spans={})
         c = NS(topology_snapshot=t, geometry_facts=g, relation_snapshot=r, source_snapshot=NS(
             faces={"f0": NS(vertex_ids=ring), "f1": NS(vertex_ids=ring[::-1])}))
-        plan = NS(context=c, station_plans=[], topology=NS(assembly=NS(decisions=[])))
-        return field.relation_tables(plan, range(2), range(3))
+        level = NS(sites=[NS(patch=0, vertex="v0", face=bank)])
+        plan = NS(context=c, station_plans=[NS(levels=[level])], topology=NS(assembly=NS(decisions=[])))
+        result = NS(vertex_by_face_corner={("f0", "v0"): 0, ("f1", "v0"): 1})
+        return field.relation_tables(plan, range(2), range(3), result)
 
     first = tables(0, "ORTHOGONAL")
     assert tables(2, "ORTHOGONAL") == first
     assert tables(2, "OBLIQUE")["nodes"] != first["nodes"]
     assert tables(0, "ORTHOGONAL", "f0")["uses"] != first["uses"]
+    assert tables(0, "ORTHOGONAL", bank="f1")["levels"] != first["levels"]
 
 
 XYZ = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
