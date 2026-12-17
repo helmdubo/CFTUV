@@ -83,3 +83,20 @@ def test_a_right_corner_bisected_by_a_fold_survives_a_sixty_degree_chord_angle()
     assert dist(pins["o"], pins["a"]) == pytest.approx(sqrt(2.))
     assert dist(pins["o"], pins["b"]) == pytest.approx(sqrt(2.))
     assert dist(pins["a"], pins["b"]) == pytest.approx(2.)
+
+
+def test_long_raked_end_cannot_hide_the_shared_generator_of_a_folded_wall_and_its_window():
+    source = _window_wall_source()
+    window = {"v5", "v6", "v9", "v10"}
+    for slope in (0., .05, .081):
+        # Fold the last panel and rake only the far left end. It is now
+        # longest in its coarse alignment but not tangent to both panels.
+        verts = {k: replace(v, position=(x if x else -slope*y, y, max(x-5., 0.)*.5))
+                 for k, v in source.vertices.items() for x, y, _ in (v.position,)}
+        ctx = run_pass_1_relations(run_pass_0(replace(source, vertices=verts)))
+        sk, = run_skeleton_solve(ctx).skeletons
+        roles = {e.start_source_vertex_id: sk.axis_role_by_run[e.id]
+                 for e in ctx.relation_snapshot.patch_chain_directional_evidence}
+        assert set(roles[k] for k in window) == {"AXIS_A", "AXIS_B"}
+        assert roles["v5"] == roles["v10"] == roles["v3"]
+        assert roles["v6"] == roles["v9"]

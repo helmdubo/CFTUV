@@ -15,7 +15,7 @@ from math import cos, fsum
 
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, max_station_error, normalize
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
 
 
 def boundary_normals(runs, geometry):
@@ -152,16 +152,19 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
             if key in alignment_by_run:
                 by_alignment[members[key].patch_id, alignment_by_run[key]].append(members[key])
         for (patch, _), group in by_alignment.items():
+            if patch not in flat:
+                if len({e.loop_id for e in group}) < 2:
+                    continue
+                # A long oblique return can share a coarse alignment with
+                # true generators. Rank only directions supported by the surface.
+                normals = patch_facts[patch].face_normals
+                group = [e for e in group if normals and all(
+                    structural_match(abs(dot(directions[e.id], n)), error)
+                    for n, error in normals)]
             if len(group) < 2:
                 continue
             reference = max(group, key=lambda e: (e.length, e.id))
             direction = directions[reference.id]
-            if patch not in flat:
-                if all(e.loop_id == reference.loop_id for e in group):
-                    continue
-                normals = patch_facts[patch].face_normals
-                if not normals or any(abs(dot(direction, n)) + error > STRUCTURAL_TOLERANCE for n, error in normals):
-                    continue
             for e in group:
                 if ((patch in flat or e.loop_id != reference.loop_id)
                         and length(cross(direction, directions[e.id])) * e.length <= drift):
