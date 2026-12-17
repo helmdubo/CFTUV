@@ -870,7 +870,10 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 quality = _score(points, tris, stored)
                 if not _improved(before, quality, strict_stretch=diagnostics[island].startswith("LOCAL_FREE")):
                     rejected[island] = "STORED_QUALITY"
-                elif island in contours and contour_fold(contours[island].cycles, stored):
+                # Never restore a folded seed just because the improved chart
+                # still needs the common contour pass. All ears and both quad
+                # diagonals are mandatory again after that pass.
+                elif before.valid and island in contours and contour_fold(contours[island].cycles, stored):
                     rejected[island] = "STORED_CONTOUR_FOLD"
                 elif island in contours and not _stable_slide(points, contours[island].comparisons, seed_map, stored):
                     rejected[island] = "STORED_DIAGONAL_QUALITY"

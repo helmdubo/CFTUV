@@ -102,6 +102,20 @@ def _chart(xy, initial, locked, *, quad=False):
     return result, faces, xyz, cells, seed
 
 
+def test_repaired_actual_winding_reaches_the_common_ear_check(monkeypatch):
+    # The slide repairs an actual inverted triangle. A different ear of the
+    # same face still needs the local contour projection before materialisation.
+    initial = [XY[0], (1., .72), *XY[2:]]
+    args = _chart(XY, initial, [0, 3, 4])
+    points = [(*p, 0.) for p in XY]
+    assert not score_chart(points, ACTUAL, initial).valid
+    assert score_chart(points, ACTUAL, SEED).valid and not score_chart(points, ALT, SEED).valid
+    monkeypatch.setattr(fill, "_trial", lambda *args: (list(map(stored_uv, SEED)), "RELIEF_SLIDING"))
+    output, _, notes = fill.refine_quilts(*args, None, cyclic=lambda _: ALT)
+    assert "LOCAL_CONTOUR" in notes["i"] and "RELIEF_SLIDING" in notes["i"]
+    assert all(score_chart(points, cells, output["f0"]).valid for cells in (ACTUAL, ALT))
+
+
 def test_known_alternative_fold_with_fixed_ends_cannot_silently_ship():
     args = _chart(XY, SEED, PENTAGON)
     seed = args[-1].copy()
