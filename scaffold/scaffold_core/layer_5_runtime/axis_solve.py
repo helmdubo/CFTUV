@@ -82,25 +82,14 @@ class AxisSolve:
 
 
 def axis_components(runs, roles, role_name, node_by_run_end):
-    parents: dict[str, str] = {}
-
-    def find(item: str) -> str:
-        parents.setdefault(item, item)
-        while parents[item] != item:
-            parents[item] = parents[parents[item]]
-            item = parents[item]
-        return item
-
+    nodes, links = [], []
     for e in runs:
         start = node_by_run_end[(e.id, "START")]
         end = node_by_run_end[(e.id, "END")]
-        parents.setdefault(start, start)
-        parents.setdefault(end, end)
+        nodes.extend((start, end))
         if roles.get(e.id) == role_name:
-            ra, rb = find(start), find(end)
-            if ra != rb:
-                parents[max(ra, rb)] = min(ra, rb)
-    return {node: find(node) for node in parents}
+            links.append((start, end))
+    return component_roots(links, nodes)
 
 
 def solve_axis(
@@ -298,10 +287,11 @@ def _equation_groups(equations) -> list[list[str]]:
     return _connected_groups((a, b) for a, b, _, _ in equations)
 
 
-def _connected_groups(links):
-    parents: dict[str, str] = {}
+def component_roots(links, nodes=()):
+    """Least key in each equivalence class. Callers choose links and any isolated occurrences."""
+    parents = {node: node for node in nodes}
 
-    def find(item: str) -> str:
+    def find(item):
         parents.setdefault(item, item)
         while parents[item] != item:
             parents[item] = parents[parents[item]]
@@ -312,9 +302,13 @@ def _connected_groups(links):
         ra, rb = find(start), find(end)
         if ra != rb:
             parents[max(ra, rb)] = min(ra, rb)
+    return {node: find(node) for node in parents}
+
+
+def _connected_groups(links):
     members: dict[str, list[str]] = {}
-    for item in sorted(parents):
-        members.setdefault(find(item), []).append(item)
+    for item, root in sorted(component_roots(links).items()):
+        members.setdefault(root, []).append(item)
     return [members[root] for root in sorted(members)]
 
 
@@ -328,7 +322,7 @@ def row_groups(skeleton, runs, axis, rows):
     for _, pairs in rows:
         nodes = [components[n] for pair in pairs for site in pair for n in site]
         links.extend((nodes[0], n) for n in nodes)
-    root = {c: group[0] for group in _connected_groups(links) for c in group}
+    root = component_roots(links)
     groups = {}
     for label, pairs in rows:
         anchor = next(iter(pairs[0][0]))

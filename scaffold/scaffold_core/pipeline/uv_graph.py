@@ -19,7 +19,7 @@ from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import WindowProfile
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, component_roots
 from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding
@@ -72,19 +72,7 @@ def patch_chain_labels(top: SurfaceModel) -> dict[PatchChainId, str]:
 def _lattice(top, ids, incidence, result, relations):
     """A directed edge per use, including both sides of a stitched chain and closed single-use loops."""
     islands = result.assembly.island_by_patch_id
-    parent = {(uid, end): (uid, end) for uid in ids for end in (0, 1)}
-
-    def root(site):
-        while site != parent[site]:
-            parent[site] = parent[parent[site]]
-            site = parent[site]
-        return site
-
-    def join(a, b):
-        left, right = root(a), root(b)
-        if left != right:
-            parent[right] = left
-
+    links = []
     labels = patch_chain_labels(top)
     if labels.keys() != ids.keys():
         raise ValueError("UV_GRAPH_MISSING_OCCURRENCE")
@@ -92,7 +80,7 @@ def _lattice(top, ids, incidence, result, relations):
         use = top.patch_chains[uid]
         previous = top.loops[use.loop_id].patch_chain_ids[use.position_in_loop - 1]
         if patch_chain_vertices(top, previous)[1] == patch_chain_vertices(top, uid)[0]:
-            join((previous, 1), (uid, 0))
+            links.append(((previous, 1), (uid, 0)))
 
     for chain in sorted(result.stitched_chain_ids):
         pair = incidence.get(chain, ())
@@ -100,9 +88,10 @@ def _lattice(top, ids, incidence, result, relations):
             raise ValueError(f"UV_GRAPH_STITCH_SIDES {chain}")
         a, b = pair
         reverse = int(a.orientation_sign != b.orientation_sign)
-        join((a.id, 0), (b.id, reverse))
-        join((a.id, 1), (b.id, 1 - reverse))
+        links.append(((a.id, 0), (b.id, reverse)))
+        links.append(((a.id, 1), (b.id, 1 - reverse)))
 
+    roots = component_roots(links, ((uid, end) for uid in ids for end in (0, 1)))
     vertices, edges = {}, []
     cuts = set(result.uv_cut_chain_ids)
     for uid, label in labels.items():
@@ -110,7 +99,7 @@ def _lattice(top, ids, incidence, result, relations):
         quilt = islands[use.patch_id]
         ends = []
         for end in (0, 1):
-            key = root((uid, end))
+            key = roots[uid, end]
             if key not in vertices:
                 vertices[key] = dict(id=f"v{len(vertices) + 1}", quilt=quilt)
             ends.append(vertices[key]["id"])

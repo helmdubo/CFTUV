@@ -2222,6 +2222,30 @@ def test_pinch_vertex_keeps_its_pin_on_both_boundary_passes(monkeypatch) -> None
     assert written[("f1", "v5")].uv == written[("f3", "v5")].uv
 
 
+def test_mid_chain_links_follow_source_identity_only_on_a_stitched_pair():
+    from scaffold_core.layer_5_runtime.skeleton import _node_map
+
+    # Two distinct source IDs share a prefix. Never parse them out of a display key.
+    mids = ("v:1", "v:2")
+    uses = {p: SimpleNamespace(id=p, patch_id=p, chain_id="seam", start_vertex_id="a", end_vertex_id="b")
+            for p in ("left", "right")}
+    runs = [SimpleNamespace(id=p, patch_id=p, patch_chain_id=p, orientation_sign=1,
+                            start_source_vertex_id=mids[0], end_source_vertex_id=mids[1], source_edge_ids=(p,))
+            for p in uses]
+    lookup = SimpleNamespace(patch_chain_by_id=uses, source_of_vertex={},
+                             vertices_of_edge=dict.fromkeys(uses, mids), faces_of_edge={p: {p} for p in uses},
+                             fan_vertices={(p, v): [v] for p in uses for v in mids},
+                             fan_faces={(p, v): {p} for p in uses for v in mids})
+    for stitched in ((), ("seam",)):
+        island = SimpleNamespace(patch_ids=tuple(uses), stitched_chain_ids=stitched)
+        args = SimpleNamespace(loop_corners=()), lookup, None
+        nodes, vertices = _node_map(island, runs, *args)
+        assert _node_map(island, reversed(runs), *args) == (nodes, vertices)
+        for side in ("START", "END"):
+            assert (nodes["left", side] == nodes["right", side]) == bool(stitched)
+        assert len(set(nodes.values())) == (2 if stitched else 4)
+
+
 def test_seam_cut_mid_chain_vertex_without_side_facts_stays_unpinned_with_diagnostics() -> None:
     # Without a face per segment, each seam edge still touches both sides.
     source = make_segmented_cylinder_tube_without_caps_with_one_seam_source()

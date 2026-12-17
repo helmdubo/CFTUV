@@ -93,6 +93,7 @@ from scaffold_core.layer_5_runtime.axis_solve import (
     RESIDUAL_TOLERANCE_PER_SPAN,
     AxisSolve,
     axis_span,
+    component_roots,
     solve_axis,
 )
 from scaffold_core.layer_5_runtime.islands import (
@@ -1197,6 +1198,8 @@ def _node_map(island, runs, relations, lookups, geometry):
 
     patch_chain_by_id = lookups.patch_chain_by_id
     source_of_vertex = lookups.source_of_vertex
+    stitched = set(island.stitched_chain_ids)
+    mids = defaultdict(lambda: defaultdict(list))
     raw: dict[tuple[str, str], str] = {}
     vertex_by_run_end: dict[tuple[str, str], str] = {}
     for e in runs:
@@ -1258,45 +1261,25 @@ def _node_map(island, runs, relations, lookups, geometry):
                 occurrence = occurrences[0] if len(occurrences) == 1 else None
                 visit = f":occ:{occurrence}" if split and len(candidates) > 1 else ""
                 node = f"mid:{source_vertex}{visit}:pc:{e.patch_chain_id}"
+                if occurrence is not None and pc.chain_id in stitched:
+                    mids[pc.chain_id][source_vertex].append(node)
             if occurrence is not None:
                 vertex_by_run_end[(e.id, role)] = str(occurrence)
             else:
                 node = f"unresolved:{e.id}:{role}"
             raw[(e.id, role)] = node
 
-    parents: dict[str, str] = {}
-
-    def find(item: str) -> str:
-        parents.setdefault(item, item)
-        while parents[item] != item:
-            parents[item] = parents[parents[item]]
-            item = parents[item]
-        return item
-
-    def union(a: str, b: str) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parents[max(ra, rb)] = min(ra, rb)
-
-    for node in raw.values():
-        parents.setdefault(node, node)
-
     island_patch_set = set(island.patch_ids)
     # Within a loop, adjacent patch chains share their corner occurrence.
-    for corner in relations.loop_corners:
-        if str(corner.patch_id) not in island_patch_set:
-            continue
-        union(
-            f"occ:{corner.vertex_id}:pc:{corner.previous_patch_chain_id}",
-            f"occ:{corner.vertex_id}:pc:{corner.next_patch_chain_id}",
-        )
-
-    stitched = set(island.stitched_chain_ids)
+    links = [
+        (f"occ:{c.vertex_id}:pc:{c.previous_patch_chain_id}", f"occ:{c.vertex_id}:pc:{c.next_patch_chain_id}")
+        for c in relations.loop_corners if c.patch_id in island_patch_set
+    ]
     uses_by_chain: dict[str, list] = {}
     for pc in patch_chain_by_id.values():
         if str(pc.chain_id) in stitched and str(pc.patch_id) in island_patch_set:
             uses_by_chain.setdefault(str(pc.chain_id), []).append(pc)
-    for uses in uses_by_chain.values():
+    for chain, uses in uses_by_chain.items():
         if len(uses) != 2:
             continue
         first, second = uses
@@ -1304,16 +1287,12 @@ def _node_map(island, runs, relations, lookups, geometry):
             source_a = source_of_vertex.get(str(end_a), str(end_a))
             for end_b in (second.start_vertex_id, second.end_vertex_id):
                 if source_of_vertex.get(str(end_b), str(end_b)) == source_a:
-                    union(f"occ:{end_a}:pc:{first.id}", f"occ:{end_b}:pc:{second.id}")
-        mids_by_source: dict[str, list[str]] = {}
-        for node in raw.values():
-            if node.startswith("mid:") and (node.endswith(f"pc:{first.id}") or node.endswith(f"pc:{second.id}")):
-                mids_by_source.setdefault(node.split(":")[1], []).append(node)
-        for nodes in mids_by_source.values():
-            for node in nodes[1:]:
-                union(nodes[0], node)
+                    links.append((f"occ:{end_a}:pc:{first.id}", f"occ:{end_b}:pc:{second.id}"))
+        for nodes in mids.get(chain, {}).values():
+            links.extend((nodes[0], node) for node in nodes[1:])
 
-    return {key: find(node) for key, node in raw.items()}, vertex_by_run_end
+    roots = component_roots(links, raw.values())
+    return {key: roots[node] for key, node in raw.items()}, vertex_by_run_end
 
 
 def _faces_at_run_end(e, source_vertex: str, lookups) -> frozenset:
