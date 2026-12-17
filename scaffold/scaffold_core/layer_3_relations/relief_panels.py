@@ -165,8 +165,11 @@ def _opposed_steps(source, faces, along, axis):
         cross_steps = vector(a, d), vector(b, c)
         u, v = (dot(normalize(step), axis) for step in supports)
         w, z = map(length, cross_steps)
-        if (u*v <= 0 or min(abs(u), abs(v)) < .5 or dot(*cross_steps) <= 0 or
-                min(w, z) < .75 * max(w, z)):
+        if u*v <= 0 or min(abs(u), abs(v)) < .5 or dot(*cross_steps) <= 0:
+            return None
+        # Parallel opposite rows can bound a tapered cell at any width.
+        # Mutual pairing and the path to a support are still required.
+        if min(w, z) < .75 * max(w, z) and length(cross(*cross_steps)) > COLLINEAR_SINE * w * z:
             return None
         tilt = max(abs(dot(normalize(step), axis)) for step in cross_steps)
         # Broad recognition only. An oblique return can invalidate another
@@ -307,6 +310,10 @@ def _end_cells(source, axis, boundary, uncovered, tips):
                 links[f].add(g)
                 links[g].add(f)
     for group in _components(links):
+        # Multiple unpaired faces must be a triangulation without interior sites.
+        if len(group) > 1 and (any(len(source.faces[f].edge_ids) != 3 for f in group)
+                               or len({v for f in group for v in source.faces[f].vertex_ids}) != len(group) + 2):
+            continue
         counts = Counter(e for f in group for e in source.faces[f].edge_ids)
         rim = {e for e, n in counts.items() if n == 1} - boundary
         contacts = [e for e in rim if not tips.isdisjoint(source.edges[e].vertex_ids)

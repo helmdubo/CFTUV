@@ -42,7 +42,7 @@ def _returns(*, marked=False, reverse=False, triangles=False, divisions=1, skew=
             for (left, _), (right, _) in zip(row, row[1:]):
                 key = f"f_{left}_{j}"
                 ring = (f"{left}_{j-1}", f"{left}_{j}", f"{right}_{j}", f"{right}_{j-1}")
-                if triangles:
+                if triangles is True or triangles == left:
                     faces[key+"a"], faces[key+"b"] = ring[:3], ring[2:]+ring[:1]
                 else:
                     faces[key] = ring
@@ -132,24 +132,26 @@ def test_terminal_with_no_opposed_step_cannot_rotate_the_repeated_panel(cut, tri
     ends = _end_cells(source, axis, boundary, uncovered, {"a2"})
     assert ends == dict.fromkeys(("a2", "a3", "a4") if triangulate else ("a2",), "e_a2_b2")
     assert not _end_cells(source, axis, boundary, uncovered, {"a1"})
+    # Two intact cells past the same contact do not form one triangulated end.
+    assert not _end_cells(source, axis, boundary | {"e_b0_b1"}, {"a0", "a1"}, {"a2"})
     turn = _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, ends)
     assert turn.vertices == tuple(f"b{i}" for i in range(3 if cut else 4))
     assert turn.normals == ((-1., 0., 0.), (0., -1., 0.))
 
 
-@pytest.mark.parametrize("triangles,reverse", ((False, False), (True, False), (True, True)))
+@pytest.mark.parametrize("triangles,reverse", ((False, False), ("rim", False), (True, False), (True, True)))
 def test_a_bevel_has_one_profile_when_either_both_or_neither_bank_is_marked(triangles, reverse):
+    reference = _returns(bevel=("r1",)).station_plans[0]
     plans = [_returns(bevel=edges, triangles=triangles, reverse=reverse)
              for edges in (("r1",), ("rim",), ("r1", "rim"), ())]
-    profiles = [plan.station_plans[0] for plan in plans]
     assert len({len(p.topology.uv_cut_source_edge_ids) for p in plans}) == 3
-    # A cut may split the sites of a row into separate groups. Its measure is shared.
-    rows = [set() for _ in range(14)]
-    for profile in profiles:
-        assert profile.samples == profiles[0].samples
-        heights = {(int(site.vertex.split("_")[-1]), level.value)
-                   for level in profile.levels for site in level.sites}
-        assert {j for j, _ in heights} == set(range(14))
-        for j, value in heights:
-            rows[j].add(value)
-    assert all(len(row) == 1 for row in rows)
+
+    def heights(profile):
+        return {site.vertex: level.value for level in profile.levels for site in level.sites}
+
+    assert len(heights(reference)) == 104
+    for plan in plans:
+        profile, = plan.station_plans
+        assert profile.samples == reference.samples
+        assert len(profile.levels) == len(reference.levels) == 14
+        assert heights(profile) == heights(reference)

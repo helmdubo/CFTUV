@@ -326,7 +326,7 @@ def _belt_placement(anchors, chart, patches, uv, heights, unit, placement):
 def _band_placement(edge_ids, source, chart, uv, points, heights, unit):
     """Fit one unoriented axis to the sewn longitudinal supports, never to a single patch."""
     wanted = set(edge_ids)
-    vectors, samples = {}, []
+    vectors, samples, radii = {}, [], []
     for fid in chart:
         for i, edge in enumerate(source.faces[fid].edge_ids):
             if edge not in wanted or edge in vectors:
@@ -340,6 +340,7 @@ def _band_placement(edge_ids, source, chart, uv, points, heights, unit):
             if size <= 1e-12:
                 raise ValueError("SLOPE_BAND_DEGENERATE")
             delta = subtract(points[b], points[a])
+            radii.extend(float32_radius(source.vertices[k].position) for k in (a, b))
             vectors[edge] = ((u - x) / size, (v - y) / size, delta)
             samples.append((length(delta), (x + u) / 2, (y + v) / 2, (heights[a] + heights[b]) / 2))
     if len(wanted) < 2 or vectors.keys() != wanted:
@@ -352,9 +353,13 @@ def _band_placement(edge_ids, source, chart, uv, points, heights, unit):
         if abs(dx * y - dy * x) > AXIS_PARALLEL_TOLERANCE:
             raise ValueError("SLOPE_BAND_DIVERGENT_AXES")
         traverse.append(times(delta, 1 if dx * x + dy * y > 0 else -1))
-    direction = max(map(fsum, zip(*traverse)), key=abs)
-    if not direction:
+    components = tuple(map(fsum, zip(*traverse)))
+    peak = max(map(abs, components))
+    if not peak:
         raise ValueError("SLOPE_BAND_NO_TRAVERSE")
+    # Compare both component magnitudes against the same peak, in X, Y, Z order.
+    error = hypot(unit, unit) * fsum(radii) / peak
+    direction = next(v for v in components if roundoff_match((peak - abs(v)) / peak, error))
     factor = unit if direction > 0 else -unit
     dx, dy = dx * factor, dy * factor
     # Integrate the residual along each support, independent of tessellation.

@@ -383,6 +383,24 @@ def test_tied_supports_choose_the_same_world_direction_after_renumbering_and_rot
     assert placed[0] == placed[30] != placed[180]
 
 
+@pytest.mark.parametrize("angle", (135, 315))
+def test_diagonal_support_tie_uses_x_for_baked_and_matrix_float32_rotations(angle):
+    from struct import pack, unpack
+
+    from scaffold_core.tests.fixtures.strip_patches import _mesh as mesh
+    from scaffold_core.tests.test_layer_5_runtime import _solve as solve
+
+    points = dict(a=(2., 2., 0.), b=(2., 2.5, 0.), c=(3.5, 2.5, 0.), d=(3.5, 2., 0.))
+    c, s = unpack("ff", pack("ff", cos(radians(angle)), sin(radians(angle))))
+    matrix = ((c, -s, 0., 0.), (s, c, 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    baked = {k: unpack("fff", pack("fff", c*x-s*y, s*x+c*y, z)) for k, (x, y, z) in points.items()}
+    for vertices, transform in ((points, matrix), (baked, _matrix())):
+        source = mesh("diagonal", vertices, {"f": tuple(points)})
+        result = solve(source)
+        out, _ = make_height_layout(source, result, mode="NEAREST", matrix_world=transform)(_wall_uv(source, result))
+        assert (out["f"][2][0] - out["f"][1][0]) * c > 0.
+
+
 def test_a_level_chart_keeps_its_sign_when_the_second_leader_loses_support():
     from scaffold_core.tests.test_layer_5_runtime import _load_capture, _solve as solve
 
