@@ -10,8 +10,9 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import asdict
-from typing import Any
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from typing import Any, Mapping
 
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
@@ -20,15 +21,18 @@ from scaffold_core.layer_1_topology.invariants import validate_topology
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
+from scaffold_core.layer_3_relations.line_lattice import PatchLattice, patch_lattice
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments
-from scaffold_core.pipeline.chain_relations import chain_relations
+from scaffold_core.pipeline.chain_relations import chain_relations, patch_chain_roles
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.compound_structures import compound_structures
 from scaffold_core.pipeline.context import PipelineContext
@@ -45,6 +49,63 @@ def inspect_semantics(context, graph):
     traits = patch_traits(context, graph, relations)
     groups = tuple(compound_structures(context, graph, relations, traits))
     return relations, traits, groups
+
+
+# A run of a line with a group on a side the Structure Overlay draws as Turns.
+TURNS_WITH_GROUP = "TURNS_WITH_GROUP"
+# A run of a compound spine or rib whose line has no group in its patch lattice.
+SPINE_WITHOUT_GROUP = "SPINE_WITHOUT_GROUP"
+
+
+@dataclass(frozen=True)
+class LatticeView:
+    """The patch lattices of a mesh (G0 DD-56) beside the structure the overlay draws.
+
+    Display and inspection only: the marks change no plan decision.
+    """
+
+    lattices: tuple[PatchLattice, ...]
+    divergence_by_run: Mapping[str, tuple[str, ...]]
+
+
+def inspect_lattice(context, graph, *, drift_per_span=RESIDUAL_TOLERANCE_PER_SPAN) -> LatticeView:
+    """Each patch lattice by Layer 3 and the runs where it and the drawn structure say different things.
+
+    The drift per span is the solver's, so a chord vetoes the same right
+    corners here as in a quilt. A side is drawn as Turns by the overlay's
+    own rule: by its surface pieces where the overlay draws them, otherwise
+    by its loop side. Spines and ribs are those of compound paths.
+    """
+    graph.require_topology(context)
+    relations = context.relation_snapshot
+    lines = PatchChainLines(relations)
+    runs_of = defaultdict(list)
+    for e in relations.patch_chain_directional_evidence:
+        runs_of[e.patch_chain_id].append(e.id)
+    lattices = tuple(
+        patch_lattice(relations, context.geometry_facts, patch, drift_per_span=drift_per_span, lines=lines)
+        for patch in dict.fromkeys(e.patch_id for e in relations.patch_chain_directional_evidence)
+    )
+    group = {run: g for lattice in lattices for run, g in lattice.group_by_run.items()}
+    local = graph.span_roles
+    turns = []
+    for loop in graph.loops:
+        for use, status, linear in zip(loop.uses, loop.side_status, loop.surface_lines, strict=True):
+            if use.id in graph.boundary_spans or use.id in local:
+                turns.extend(run for span in relations.patch_chain_spans[use.id]
+                             if span.kind is PatchChainShapeKind.SURFACE_CURVE for run in span.directional_evidence_ids)
+            elif not linear and loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
+                turns.extend(runs_of[use.id])
+    framed = [run for use in patch_chain_roles(graph) for run in runs_of[use]]
+    framed.extend(run for row in local.values() for span in row.values() for run in span.directional_evidence_ids)
+    marks = defaultdict(list)
+    for run in dict.fromkeys(turns):
+        if group.get(run) is not None:
+            marks[run].append(TURNS_WITH_GROUP)
+    for run in dict.fromkeys(framed):
+        if group.get(run) is None:
+            marks[run].append(SPINE_WITHOUT_GROUP)
+    return LatticeView(lattices, {run: tuple(kinds) for run, kinds in marks.items()})
 
 
 def _structure_report(context, graph):

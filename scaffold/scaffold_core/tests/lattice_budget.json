@@ -71,10 +71,10 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 83,
+      "tolerance_calls": 85,
       "float_thresholds": 24,
       "named_threshold_compares": 159,
-      "raw_value_keys": 15,
+      "raw_value_keys": 16,
       "round_calls": 1,
       "position_reads": 12
     },
@@ -113,7 +113,7 @@
         "layer_3_relations/build.py": 3,
         "layer_3_relations/chain_refinement.py": 10,
         "layer_3_relations/direction_families.py": 7,
-        "layer_3_relations/line_lattice.py": 8,
+        "layer_3_relations/line_lattice.py": 10,
         "layer_3_relations/loop_sides.py": 4,
         "layer_3_relations/patch_chain_shape.py": 14,
         "layer_3_relations/roundoff.py": 2,
@@ -163,7 +163,7 @@
         "layer_2_geometry/build.py": 1,
         "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
-        "layer_3_relations/line_lattice.py": 3,
+        "layer_3_relations/line_lattice.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 2,
         "layer_3_relations/run_endpoint_junctions.py": 1,
@@ -320,6 +320,19 @@
       },
       "round_calls": {},
       "position_reads": {}
+    }
+  },
+  "growth": {
+    "LAT-2": {
+      "note": "LAT-2, снимается в LAT-5: line_lattice.patch_lattice (G0 DD-56) повторяет для одного патча решения, которые солвер принимает для острова в layer_5_runtime/skeleton.py: вызов partition_lines, вето прямого угла хордой (chord_errors при drift на пролёт) и пролёт = самый длинный прогон. Пока Layer 5 не читает решётку, копий две; в LAT-5 Layer 5 читает решётку, и копия солвера снимается.",
+      "lattice": {
+        "tolerance_calls": {
+          "layer_3_relations/line_lattice.py": 2
+        },
+        "raw_value_keys": {
+          "layer_3_relations/line_lattice.py": 1
+        }
+      }
     }
   }
 }

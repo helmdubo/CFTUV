@@ -5,17 +5,126 @@ Rules:
 - Partition a cut view of the lines by relative direction, independently of placement.
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
+- The lattice of one patch (G0 DD-56) reads only the relation snapshot, the Layer 2
+  facts and a drift per span from its caller: no plan, solver mode, feature or filter.
+  It is computed on demand and stored nowhere.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from heapq import heappop, heappush
 from math import cos, fsum, isclose
 
+from scaffold_core.ids import PatchId
+from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, max_station_error, normalize
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
+from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
+
+
+@dataclass(frozen=True)
+class LatticeLine:
+    """A line of one patch: its runs joined by STRAIGHT continuations of the patch (DD-49).
+
+    The ConnectedDirectionFamily of its runs is a display identity across
+    hinges (DD-43, DD-45); it carries no group to another patch.
+    """
+
+    id: str
+    direction_family_id: str
+    run_ids: tuple[str, ...]
+    group: int | None
+    support: int | None
+
+
+@dataclass(frozen=True)
+class LatticeSupport:
+    """One connected right-corner component of a patch. Its seed line is group 0."""
+
+    seed_line_id: str
+    line_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PatchLattice:
+    """The lattice of one patch (G0 DD-56), lines in the source order of their runs.
+
+    A line without a group either lies in no right-corner component (support
+    None) or is a conflict its component could not decide (support set).
+    """
+
+    patch_id: PatchId
+    drift: float
+    lines: tuple[LatticeLine, ...]
+    supports: tuple[LatticeSupport, ...]
+    ungrouped_line_ids: tuple[str, ...]
+
+    @property
+    def group_by_run(self) -> dict[str, int | None]:
+        return {run: line.group for line in self.lines for run in line.run_ids}
+
+
+def patch_lattice(
+    relations: RelationSnapshot,
+    geometry: GeometryFactSnapshot,
+    patch_id: PatchId,
+    *,
+    drift_per_span: float | None,
+    lines: PatchChainLines | None = None,
+) -> PatchLattice:
+    """The lines of one patch, their two groups and one support per right-corner component.
+
+    No Chain is joined: a line is a piece of a family's rail inside the
+    patch. The drift is drift_per_span times the patch's longest run; a
+    measured chord within it may veto a RIGHT corner, as in partition_lines.
+    Without a drift per span no chord vetoes a corner. Each component is
+    partitioned from its own strongest line, the heaviest first; a component
+    that reaches only one group holds no right corner and gives no group.
+    """
+    lines = PatchChainLines(relations) if lines is None else lines
+    runs = tuple(e for e in lines.runs.values() if e.patch_id == patch_id)
+    corners = tuple(c for c in lines.corners if c.patch_id == patch_id)
+    bridged = tuple(c for c in lines.bridged if c.patch_id == patch_id)
+    line_of, family_of, members = {}, {}, defaultdict(list)
+    for section in lines.sections(runs, ()):
+        for piece in cut_scaffold_rail(*section):
+            ids = piece.ordered_member_directional_evidence_ids
+            line = f"{piece.direction_family_id}@{min(ids)}"
+            family_of[line] = piece.direction_family_id
+            members[line].extend(ids)
+            line_of.update(dict.fromkeys(ids, line))
+    order = tuple(dict.fromkeys(line_of[e.id] for e in runs if e.id in line_of))
+    total = {line: fsum(lines.runs[run].length for run in members[line]) for line in order}
+    drift = 0. if drift_per_span is None else drift_per_span * max((e.length for e in runs), default=0.)
+    errors = {} if drift_per_span is None else chord_errors(runs, geometry)
+    chords = {run for run, error in errors.items() if error <= drift}
+    flat = boundary_normals(runs, geometry)
+    group_of, support_of, supports = {}, {}, []
+    left = dict.fromkeys(order)
+    while left:
+        open_lines = {run: line for run, line in line_of.items() if line in left}
+        groups = partition_lines(
+            tuple(e for e in runs if e.id in open_lines), open_lines, {line: total[line] for line in left},
+            corners, bridged, chords=chords, drift=drift, alignment_by_run=lines.alignment_by_run, flat=flat,
+            patch_facts=geometry.patch_facts,
+        )
+        for line in groups:
+            del left[line]
+        # The seed is decided first. Only a component with both groups holds a right corner.
+        if {0, 1} <= set(groups.values()):
+            seed = next(iter(groups))
+            support_of.update(dict.fromkeys(groups, len(supports)))
+            group_of.update(groups)
+            supports.append(LatticeSupport(seed, tuple(line for line in order if line in groups)))
+    result = tuple(
+        LatticeLine(line, family_of[line], tuple(members[line]), group_of.get(line), support_of.get(line))
+        for line in order
+    )
+    return PatchLattice(patch_id, drift, result, tuple(supports),
+                        tuple(line.id for line in result if line.group is None))
 
 
 def boundary_normals(runs, geometry):

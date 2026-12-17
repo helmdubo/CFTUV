@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import chord_errors, partition_lines
+from scaffold_core.layer_3_relations.line_lattice import partition_lines
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -186,11 +186,8 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     corners = relations_.run_corner_relations
     premise(len(corners) == 4 and all(c.kind is RunCornerKind.RIGHT for c in corners),
             "Layer 3 reads four right corners")
-    runs = relations_.patch_chain_directional_evidence
-    patch, = {e.patch_id for e in runs}
-    drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # tau per span; the solver uses 1e-3 per span
-    chords = {run for run, error in chord_errors(runs, context.geometry_facts).items() if error <= drift}
-    lattice = patch_lattice(context, patch, chords=chords, drift=drift)
+    patch, = {e.patch_id for e in relations_.patch_chain_directional_evidence}
+    lattice = patch_lattice(context, patch, drift_per_span=STRUCTURAL_TOLERANCE)  # the solver uses 1e-3 per span
     cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
     assert sorted(run for line, group in lattice.items() if group == UNREACHED for run in line if run in cornered) == []
 

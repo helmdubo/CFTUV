@@ -23,7 +23,7 @@ Rules:
 """
 
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import cache
@@ -34,10 +34,10 @@ from struct import pack, unpack
 import pytest
 
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import boundary_normals, partition_lines
+from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_3_relations.surface_paths import surface_paths
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
@@ -160,28 +160,17 @@ def planarity_threshold(frame_free, low, high, step=MICRON):
     return low, high
 
 
-def patch_lattice(context, patch_id, *, chords=(), drift=0.):
-    """The lattice of one patch alone by Layer 3: its rail lines and their two groups.
+def patch_lattice(context, patch_id, *, drift_per_span=None):
+    """The lattice of one patch by Layer 3 (G0 DD-56): its rail lines and their two groups.
 
-    No quilt is chosen, so no Chain stays joined. The groups are relative to
-    the strongest support; None is a named conflict, UNREACHED a silent line.
-    Without chords no RIGHT corner is vetoed: today the solver supplies chords
-    and drift (skeleton.py, from axis_solve.RESIDUAL_TOLERANCE_PER_SPAN).
+    No quilt is chosen, so no Chain stays joined. Each right-corner component
+    has its own support and groups relative to it; None is a named conflict,
+    UNREACHED a line in no right-corner component. Without a drift per span no
+    RIGHT corner is vetoed: today the solver supplies 1e-3 per span (skeleton.py).
     """
-    relations, geometry = context.relation_snapshot, context.geometry_facts
-    lines = PatchChainLines(relations)
-    runs = tuple(e for e in lines.runs.values() if e.patch_id == patch_id)
-    members = defaultdict(set)
-    for section in lines.sections(runs, ()):
-        for piece in cut_scaffold_rail(*section):
-            line = min(piece.ordered_member_directional_evidence_ids)
-            members[line].update(piece.ordered_member_directional_evidence_ids)
-    line_of = {run: line for line, runs_of_line in members.items() for run in runs_of_line}
-    lengths = {line: fsum(lines.runs[run].length for run in runs_of_line) for line, runs_of_line in members.items()}
-    groups = partition_lines(runs, line_of, lengths, lines.corners, lines.bridged, chords=chords, drift=drift,
-                             alignment_by_run=lines.alignment_by_run, flat=boundary_normals(runs, geometry),
-                             patch_facts=geometry.patch_facts)
-    return {frozenset(runs_of_line): groups.get(line, UNREACHED) for line, runs_of_line in members.items()}
+    lattice = line_lattice.patch_lattice(context.relation_snapshot, context.geometry_facts, patch_id,
+                                         drift_per_span=drift_per_span)
+    return {frozenset(line.run_ids): UNREACHED if line.support is None else line.group for line in lattice.lines}
 
 
 def relation_signature(context):

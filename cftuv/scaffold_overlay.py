@@ -24,6 +24,8 @@ _LAYERS = {
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
     "Spines": ("Spine", "Deviation", "Rib", "Cross"),
+    # Drawn first, so the wider marks stay visible under the group of each run.
+    "Lattice": ("Diverges", "Seed", "Group 0", "Group 1", "No group"),
     "Openings": ("Reveal", "Rim"),
 }
 # Legend icon, RGBA and width in screen pixels.
@@ -50,6 +52,12 @@ _STYLE = {
     "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 7),
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
     "Cross": ("COLLECTION_COLOR_02", (1., .64, .36, 1.), 2),
+    # The lattice runs lie on an inner track. Group 0 is the group of the seed of its patch support.
+    "Diverges": ("COLLECTION_COLOR_01", (1., .08, .08, 1.), 11),
+    "Seed": ("COLLECTION_COLOR_04", (.72, 1., .8, 1.), 7),
+    "Group 0": ("COLLECTION_COLOR_04", (0., .78, .45, 1.), 3),
+    "Group 1": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
+    "No group": ("DOT", (.5, .5, .5, 1.), 2),
     "Reveal": ("COLLECTION_COLOR_04", (.08, .85, .42, .56), 0),
     "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 2),
 }
@@ -57,7 +65,7 @@ _active = None
 _MASK = "_cftuv_structure_mask_v1"
 
 
-def _loop_segments(loop, facts, coords, inside, pad):
+def _loop_segments(loop, facts, coords, inside, pad, limit=.16):
     # Inset one oriented patch loop at a time. Its two incident pChains share
     # the same corner, even where their roles differ. The twin has its own loop.
     ids, ends = [], []
@@ -73,7 +81,7 @@ def _loop_segments(loop, facts, coords, inside, pad):
         edge = (coords[b] - coords[a]).normalized()
         side = coords[inside[a, b]] - coords[a]
         side -= edge * edge.dot(side)
-        shifts.append(side * min(.16, pad / max(side.length, 1e-12)))
+        shifts.append(side * min(limit, pad / max(side.length, 1e-12)))
     line = [coords[v] + (shifts[i - 1] + shifts[i]) * .5 for i, v in enumerate(ids)]
     line.append(line[0])
     start = 0
@@ -165,6 +173,47 @@ def _geometry(obj, base, graph, traits, names, roles):
     return points, counts, labels
 
 
+def _lattice(obj, base, graph, view):
+    """Each run of a patch lattice on an inner track: its group, its support seed and its divergence marks.
+
+    A line is captioned by its direction family, the same across hinges; its group stays in its patch.
+    """
+    mesh = obj.data
+    coords = [v.co.copy() for v in mesh.vertices]
+    inside = {}
+    for tri in mesh.loop_triangles:
+        a, b, c = tri.vertices
+        inside[a, b], inside[b, c], inside[c, a] = c, a, b
+    pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .0075
+    pairs = {}
+    for loop in graph.loops:
+        tracks = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad, .3)
+        for use, segments in zip(loop.uses, tracks, strict=True):
+            # The original edge slots in physical Chain order, as for intervals.
+            pairs[use.id] = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+    runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
+    seeds = {support.seed_line_id for lattice in view.lattices for support in lattice.supports}
+    points = {key: [] for key in _LAYERS["Lattice"]}
+    counts, labels = Counter(), []
+    for lattice in view.lattices:
+        for line in lattice.lines:
+            style = "No group" if line.group is None else f"Group {line.group}"
+            drawn = []
+            for run in line.run_ids:
+                e = runs[run]
+                part = [p for i in e.segment_indices for p in pairs[e.patch_chain_id][i]]
+                points[style].extend(part)
+                if run in view.divergence_by_run:
+                    points["Diverges"].extend(part)
+                drawn.extend(part)
+            if line.id in seeds:
+                points["Seed"].extend(drawn)
+            counts[style] += 1
+            labels.append((f"F{line.direction_family_id.rpartition(':')[2]}", drawn, frozenset({"Lattice"})))
+    counts.update(Lattice=len(seeds), Seed=len(seeds), Diverges=len(view.divergence_by_run))
+    return points, +counts, labels
+
+
 def _quilt_triangles(mesh, ownership):
     """One flat colour per accepted island, using Blender's source tessellation."""
     if ownership.keys() != set(range(len(mesh.polygons))):
@@ -188,7 +237,13 @@ def _inspect(context):
     base, graph = prepared.context, prepared.structure
     names = api.chain_labels(base.topology_snapshot)
     traits = api.patch_traits(base, graph)
-    return (*_geometry(context.active_object, base, graph, traits, names, api.patch_chain_roles(graph)), warnings)
+    obj = context.active_object
+    points, counts, labels = _geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    lattice_points, lattice_counts, lattice_labels = _lattice(obj, base, graph, api.lattice(base, graph))
+    points.update(lattice_points)
+    counts.update(lattice_counts)
+    counts.setdefault("Lattice", 0)
+    return points, counts, labels + lattice_labels, warnings
 
 
 def _restore(layer):
@@ -454,7 +509,7 @@ def draw_panel(layout, context):
         filled = "Quilts" not in _active.hidden
         row.enabled = count != 0 and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
-        label = "Compound spines" if name == "Spines" else name
+        label = {"Spines": "Compound spines", "Lattice": "Patch lattice"}.get(name, name)
         if name == "Patches":
             label = f"Patches with traits  ·  {count}/{_active.counts['PatchTotal']}"
         elif count is not None:
