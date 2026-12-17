@@ -124,16 +124,21 @@ def _structural_axis(geometry, relations):
         if len(family.patch_ids) < 2:
             continue
         d = family.dominant_direction
-        area = fsum(a * (1 - dot(n, d) ** 2) for p in family.patch_ids
-                    for fact in (geometry.patch_facts[p],)
+        patches = [geometry.patch_facts[p] for p in family.patch_ids]
+        area = fsum(a * (1 - dot(n, d) ** 2) for fact in patches
                     for (n, _), a in zip(fact.face_normals, fact.face_areas, strict=True))
-        scores.append((area, family))
+        # Surface area carries the cross-sum error. The derivative of
+        # sin²(angle) is bounded by one, in radians.
+        error = fsum(length(fact.area_vector_error) for fact in patches) + fsum(
+            a * min(1., theta) for fact in patches
+            for (_, theta), a in zip(fact.face_normals, fact.face_areas, strict=True))
+        scores.append((area, family, error))
     scores.sort(key=lambda entry: -entry[0])
     if not scores or scores[0][0] <= 0:
         return None, "FILTER_AXIS_UNSUPPORTED", ()
-    best, winner = scores[0]
-    peers = tuple(f.id for value, f in scores if best - value <= best * EPSILON)
-    if len(peers) != 1:
+    best, winner, uncertainty = scores[0]
+    peers = tuple(f.id for value, f, e in scores if best - value <= uncertainty + e + best * EPSILON)
+    if len(peers) != 1 or uncertainty >= best:
         return None, "FILTER_AXIS_AMBIGUOUS", peers
     return winner.dominant_direction, "FILTER_AXIS_INTRINSIC", peers
 

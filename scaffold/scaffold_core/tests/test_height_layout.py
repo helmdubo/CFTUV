@@ -52,7 +52,8 @@ def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
     from scaffold_core.user_filters.build import _structural_axis
     ns = SimpleNamespace
     def patch(n, count=1):
-        return ns(face_normals=((n, 0.),) * count, face_areas=(1. / count,) * count)
+        return ns(face_normals=((n, 0.),) * count, face_areas=(1. / count,) * count,
+                  area_vector_error=(0., 0., 0.))
     x, z = (1., 0., 0.), (0., 0., 1.)
     a = ns(id="a", dominant_direction=x, patch_ids=("p", "q"))
     b = ns(id="b", dominant_direction=z, patch_ids=("q", "p"))
@@ -62,6 +63,27 @@ def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
         assert _structural_axis(geo, r)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
         geo.patch_facts["q"] = patch((0., 1., 0.))
         assert _structural_axis(geo, r)[0] == z
+
+
+def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():
+    from struct import pack, unpack
+    from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+    from scaffold_core.pipeline.quilt_plan import plan_quilts
+    from scaffold_core.user_filters.model import FilterOptions
+    source = make_capped_square_prism_all_seams_source()
+    partitions = set()
+    for angle in (0, 10, 30, 45, 90):
+        c, s = cos(radians(angle)), sin(radians(angle))
+        def rotate(x, y, z):
+            u, v = .8*x - .6*y, .6*x + .8*y
+            return unpack("fff", pack("fff", u, c*v - s*z, s*v + c*z))
+        vertices = {k: replace(v, position=rotate(*v.position)) for k, v in source.vertices.items()}
+        before = run_pass_2_features(run_pass_1_relations(run_pass_0(replace(source, vertices=vertices))))
+        context = run_pass_3_filters(before, FilterOptions(intrinsic=True))
+        assert context.filter_snapshot.diagnostics[0].code == "FILTER_AXIS_AMBIGUOUS"
+        assert not context.filter_snapshot.directives
+        partitions.add(frozenset(plan_quilts(context).topology.uv_cut_source_edge_ids))
+    assert len(partitions) == 1
 
 
 @pytest.mark.parametrize("mode", ["WORLD", "NEAREST"])

@@ -124,6 +124,7 @@ class StitchDecision:
     closure: FrameClosure | None = None
     # Local evidence survives an explicit directive. It does not imply a cut.
     corner_support: tuple[str, ...] = ()
+    priority_tie: bool = False
 
     @property
     def original_directive(self) -> SeamDirective | None:
@@ -280,10 +281,12 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     # seam first inside each group. LEVEL_B_PLACEHOLDER: semantic stitch
     # preferences belong to the future Layer 4 grammar.
     directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
+    intrinsic = getattr(getattr(getattr(context, "filter_snapshot", None), "options", None), "intrinsic", False)
     adjacencies = sorted(
         relations.patch_adjacencies.values(),
-        key=lambda item: _tree_edge_priority(item, rigidity, context.geometry_facts, directive_by_adjacency),
+        key=lambda item: _tree_edge_priority(item, rigidity, context.geometry_facts, directive_by_adjacency, intrinsic),
     )
+    ties = _order_equal_contacts(adjacencies, context, rigidity, directive_by_adjacency) if intrinsic else set()
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
@@ -376,6 +379,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             measured_defects=defects, overlap_checked=checked, overlap_patch_ids=overlap,
             contact_roundoff=max(roundoff, default=0.), blocked_by=blocked_by,
             corner_support=supports.get(chain_id, ()),
+            priority_tie=chain_id in ties,
         ))
 
     members: dict[str, list[str]] = {}
@@ -578,14 +582,55 @@ def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
     return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
 
 
-def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None) -> tuple:
-    """Rigid, other, requested. Rank by physical length and position within each group."""
+def _order_equal_contacts(rows, context, rigidity, directives):
+    """Resolve indistinguishable lengths by the two boundary neighbourhoods.
+
+    Compare to the first contact of the group, never chain near-equalities.
+    Keep a witness of any remaining symmetry before choosing a representative.
+    """
+    topology, geometry = context.topology_snapshot, context.geometry_facts
+    def neighbours(row):
+        sides = (row.first_patch_chain_id, row.second_patch_chain_id)
+        return tuple(sorted((len(topology.patches[u.patch_id].loop_ids),
+                             len(topology.loops[u.loop_id].patch_chain_ids))
+                            for u in (topology.patch_chains[k] for k in sides)))
+
+    tied = set()
+    start = 0
+    for i in range(len(rows) + 1):
+        if i < len(rows):
+            row = rows[i]
+            group, neg = _tree_edge_priority(row, rigidity, geometry, directives, True)
+            error = fsum(float32_radius(s.start_position) + float32_radius(s.end_position)
+                         for s in geometry.chain_facts[row.chain_id].segments)
+            if not i:
+                first, anchor, radius = group, neg, error
+            if first == group and neg - anchor <= error + radius:
+                continue
+        if i - start > 1:
+            pairs = defaultdict(list)
+            for contact in rows[start:i]:
+                pairs[neighbours(contact)].append(contact)
+            for peers in pairs.values():
+                if len(peers) > 1:
+                    tied.update(a.chain_id for a in peers)
+                    peers.sort(key=lambda a: sorted(geometry.chain_facts[a.chain_id].source_vertex_run))
+            rows[start:i] = [a for key in sorted(pairs) for a in pairs[key]]
+        if i < len(rows):
+            first, anchor, radius, start = group, neg, error, i
+    return tied
+
+
+def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None, intrinsic=False) -> tuple:
+    """Rigid, other, requested. Explicit spatial filters keep the existing placement policy."""
 
     directive = (directive_by_adjacency or {}).get(str(adjacency.id))
     rigid = is_rigid_seam(
         rigidity, str(adjacency.chain_id), str(adjacency.first_patch_id), str(adjacency.second_patch_id)
     )
     group = JOIN_SEAM_GROUP if directive and directive.kind is SeamDirectiveKind.JOIN else (0 if rigid else 1)
+    if intrinsic:
+        return group, -adjacency.shared_length
     segments = geometry.chain_facts[adjacency.chain_id].segments
     # Arc-length centroid is independent of the direction and of splitting a
     # straight edge. An id matters only for geometrically coincident keys.
