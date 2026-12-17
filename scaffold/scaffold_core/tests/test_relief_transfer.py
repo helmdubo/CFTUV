@@ -79,3 +79,15 @@ def test_thin_ears_locate_stations_without_voting_for_the_support_plane():
         assert set(ring) == set(range(5))
     pts[1] = (1., -1e-6, .1)
     assert not support_contours(pts, tris, roles, lambda _: ())
+
+
+def test_support_disk_distinguishes_one_rounding_cell_from_a_reversed_ear():
+    # At x=y near 2, one float32 step can reverse a collinear ear.
+    roles = {0: "RELIEF_SUPPORT", 5: "RELIEF_LEVEL"}
+    pts = [(1., 1., 0.), (2., 2. + 2**-22, 0.), (3., 3., 0.),
+           (1.5, 3., 0.), (1., 2., 0.), (0., 1., 0.)]
+    cells = [(0, 1, 2), (0, 2, 3), (3, 4, 0)]
+    (ring, members), = support_contours(pts, cells, roles, lambda _: ())
+    assert set(ring) == set(range(5)) and (0, 1, 2) in members
+    pts[1] = (2., 2. + 3 * 2**-22, 0.)
+    assert not support_contours(pts, cells, roles, lambda _: ())

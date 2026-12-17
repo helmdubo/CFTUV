@@ -232,8 +232,13 @@ def support_contours(points, triangles, roles, cyclic):
         # well-supported plane for all their vertices.
         anchor = max(group, key=lambda i: length(normals[i]))
         area = length(normals[anchor])
+        # A rounded ear can point backwards even on the same flat support.
+        # Only a resolved reversal vetoes the disk. Its original triangles
+        # still participate in the independent stored-UV winding check.
         if area <= STRUCTURAL_TOLERANCE * spans[anchor]**2 or any(
-                dot(normals[anchor], normals[i]) <= 0 for i in group):
+                dot(normals[anchor], normals[i]) <= 0 and
+                triangle_signs(tuple(points[v] for v in triangles[i]), normals[anchor])[2] <= 0
+                for i in group):
             continue
         origin = points[triangles[anchor][0]]
         drift = RESIDUAL_TOLERANCE_PER_SPAN * max(spans[i] for i in group)
