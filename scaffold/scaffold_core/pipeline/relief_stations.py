@@ -131,15 +131,25 @@ def _bounded_stations(reference, lengths):
     limits = [(max(pair) / STEP_LIMIT, min(pair) * STEP_LIMIT) for pair in lengths]
     if any(low > high for low, high in limits):
         return None
-    reach = [(reference[-1], reference[-1])]
-    for low, high in reversed(limits):
-        reach.append((reach[-1][0] - high, reach[-1][1] - low))
-    if not reach[-1][0] <= reference[0] <= reach[-1][1]:
+    if not fsum(low for low, _ in limits) <= total <= fsum(high for _, high in limits):
         return None
+    # Neither end has priority. The mean of two feasible walks obeys the
+    # same step bounds because each step lies in a shared interval.
+    forward = _station_walk(reference, limits)
+    backward = _station_walk([-h for h in reversed(reference)], limits[::-1])
+    middle = [.5 * (a - b) for a, b in zip(forward, reversed(backward), strict=True)]
+    return [reference[0], *middle, reference[-1]]
+
+
+def _station_walk(reference, limits):
+    """Choose interior stations from the low end while keeping the high end reachable."""
+    reach = [(reference[-1], reference[-1])]
+    for low, high in limits[:0:-1]:
+        reach.append((reach[-1][0] - high, reach[-1][1] - low))
     levels = [reference[0]]
-    for target, (low, high), (a, b) in zip(reference[1:], limits, reach[-2::-1], strict=True):
+    for target, (low, high), (a, b) in zip(reference[1:-1], limits[:-1], reach[:0:-1], strict=True):
         levels.append(min(max(target, a, levels[-1] + low), b, levels[-1] + high))
-    return levels
+    return levels[1:]
 
 
 def _through_traces(traces, continued, owners, geometry):

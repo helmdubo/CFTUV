@@ -121,6 +121,32 @@ def test_conflict_respects_both_banks_and_both_ends():
     assert _bounded_stations([0., 1., 2.4], steps) is None
 
 
+def test_asymmetric_steps_share_the_correction_independently_of_walk_and_axis():
+    reference = [2., 6., 8., 14.]
+    steps = [(4., 3.), (4., 5.), (4., 4.)]
+    values = _bounded_stations(reference, steps)
+    # The two feasible walks put the middle step at 6..9.75 and 5..8.75.
+    assert values == [2., 5.5, 9.25, 14.]
+    assert _bounded_stations(reference[::-1], steps[::-1]) == values[::-1]
+    assert _bounded_stations([-h for h in reference], steps) == [-h for h in values]
+    for a, b, pair in zip(values, values[1:], steps):
+        assert all(.75 <= (b-a)/length <= 4/3 for length in pair)
+
+
+def test_terminal_stations_are_exact_even_when_the_last_step_rounds_down():
+    reference = [0., .12, 1.7]
+    steps = [(1.2, 1.2), (.5, .5)]
+    assert _bounded_stations(reference, steps)[::2] == reference[::2]
+    assert _bounded_stations(reference[::-1], steps[::-1])[::2] == reference[::-2]
+
+
+@pytest.mark.parametrize("span", [2.62, 2.75])
+def test_locally_feasible_steps_can_still_fail_to_reach_the_other_end(span):
+    # Both banks measure 2.75, but their shared steps span only 2.625..8/3.
+    steps = [(1., 1.75), (1.75, 1.)]
+    assert _bounded_stations([0., 1., span], steps) is None
+
+
 @pytest.mark.parametrize("stale", ["cut", "site", "guide"])
 def test_stale_or_conflicting_support_declines_entire_family(stale):
     plan = plan_quilts(wall())
