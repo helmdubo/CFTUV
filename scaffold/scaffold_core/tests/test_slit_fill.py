@@ -75,6 +75,16 @@ def _saddle():
     return points, tris, uv, paths
 
 
+def test_locked_slit_has_no_local_change_for_an_alternate_diagonal():
+    points, tris, uv, paths = _saddle()
+    fixed = refine_slits(points, tris, uv, paths, set(), score_chart(points, tris, uv))
+    base = score_chart(points, tris, fixed)
+    assert base.valid
+    locked = set(range(len(fixed)))
+    assert refine_slits(points, tris, tuple(fixed), paths, locked, base,
+                        mesh_scale=1., comparisons=(tuple(tris),)) is None
+
+
 def test_both_banks_use_physical_stations_between_the_same_repaired_ends():
     points, tris, uv, paths = _saddle()
     base = score_chart(points, tris, uv)

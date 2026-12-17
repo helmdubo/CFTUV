@@ -164,10 +164,10 @@ def _match_terminal(points, tris, trial, incident, previous, pair, scale, base):
         return
     i, j = pair
     local = [tris[k] for k in incident[i] | incident[j]]
-    old = score_chart(points, local, trial)
     trial[i], trial[j] = placed
     new = score_chart(points, local, trial)
-    if new.stretch_max > limit or not _allowed(old, new, base):
+    # The terminal limit already bounds every local stretch by the original p95.
+    if new.flipped or new.collapsed or new.source_degenerate or not new.stretch_max <= limit:
         trial[i], trial[j] = ends
 
 
@@ -271,19 +271,19 @@ def refine_slits(points, tris, uv, paths, locked, base, *, mesh_scale=None, comp
                                                 goals, base.stretch_p95)
                 if not _allowed(old, score_chart(points, local, trial), base):
                     trial[i], trial[j] = uv[i], uv[j]
-    if trial != uv:
-        moved = {i for i, p in enumerate(uv) if trial[i] != p}
-        for cells in (tris, *comparisons):
-            before = base if cells is tris else score_chart(points, cells, uv)
-            after = score_chart(points, cells, trial)
-            if (after.overlaps > before.overlaps or after.flipped or after.collapsed
-                    or after.stretch_p95 > before.stretch_p95 or after.stretch_max > before.stretch_max
-                    or not preserves_overlap(cells, uv, trial, before, after, strict=True)):
+    moved = {i for i, p in enumerate(uv) if trial[i] != p}
+    if not moved:
+        return None
+    for cells in (tris, *comparisons):
+        before = base if cells is tris else score_chart(points, cells, uv)
+        after = score_chart(points, cells, trial)
+        if (after.overlaps > before.overlaps or after.flipped or after.collapsed
+                or after.stretch_p95 > before.stretch_p95 or after.stretch_max > before.stretch_max
+                or not preserves_overlap(cells, uv, trial, before, after, strict=True)):
+            return None
+        if base.valid and cells is not tris:
+            # An alternate diagonal can put a different neighbour on the moving bank.
+            local = [t for t in cells if not moved.isdisjoint(t)]
+            if score_chart(points, local, trial).stretch_max > _TERMINAL_STRETCH_LIMIT:
                 return None
-            if base.valid and cells is not tris:
-                # An alternate diagonal can put a different neighbour on the moving bank.
-                local = [t for t in cells if not moved.isdisjoint(t)]
-                if score_chart(points, local, trial).stretch_max > _TERMINAL_STRETCH_LIMIT:
-                    return None
-        return trial
-    return None
+    return trial

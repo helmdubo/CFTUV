@@ -139,11 +139,10 @@ def _positive(points, start, roles, locked, cells, limits):
         # One deep fold can be worse than several tips a single step away.
         return (loss, len(bad), motion), focus, target
 
-    pending, seen = [start], set()
+    pending, seen = [(rank(start), start)], set()
     for _ in range(_MAX_ROUNDS):
         next_rows = []
-        for row in pending:
-            failure = rank(row)
+        for failure, row in pending:
             if not failure:
                 return row
             _, tri, goal = failure
@@ -155,10 +154,10 @@ def _positive(points, start, roles, locked, cells, limits):
                 failure = rank(trial)
                 if not failure:
                     return trial
-                next_rows.append((failure[0], trial))
+                next_rows.append((failure, trial))
         if not next_rows:
             break
-        pending = [row for _, row in sorted(next_rows, key=lambda item: item[0])[:_MAX_TRIALS]]
+        pending = sorted(next_rows, key=lambda item: item[0][0])[:_MAX_TRIALS]
     return None
 
 

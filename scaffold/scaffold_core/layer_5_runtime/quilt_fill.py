@@ -292,7 +292,7 @@ def _uncertain_tip(points, tri):
     return m
 
 
-def _precision_target(points, tris, quality, snapshot, sites, pins, guides, banks=()):
+def _precision_target(points, tris, quality, snapshot, sites, pins, guides, protected_sites=()):
     if not quality.exceeds_guide_budget or quality.worst_face is None:
         return None
     tri = tris[quality.worst_face]
@@ -306,11 +306,7 @@ def _precision_target(points, tris, quality, snapshot, sites, pins, guides, bank
     if None in locked or groups is None or any(None in run.stations for run in snapshot.runs):
         return None
     protected = {i for line in (*groups[0], *groups[1], *guides) for i in line}
-    protected.update(banks)
-    if quality.source_degenerate:
-        for cell in tris:
-            if not source_area([points[i] for i in cell]):
-                protected.update(cell)
+    protected.update(protected_sites)
     protected.update(sites.get((end.patch_id, end.vertex_id)) for run in snapshot.runs
                      for end in (run.start, run.end) if end)
     # Tied maxima cannot designate a unique rail by tessellation order.
@@ -473,17 +469,23 @@ def _local(xyz, triangles, uv, targets, free, base, *, strict_stretch=False):
     return None
 
 
-def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base):
+def _source_domain(xyz, triangles, base):
+    """The solve, slit banks and precision repair share the same fixed contacts."""
     if not base.source_degenerate:
-        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, set())
-    # Keep the original sites and fix every contact of the omitted elements.
-    # A zero-area bridge may leave several fans touching at just one site.
+        return triangles, set()
     usable, fixed = [], set()
     for tri in triangles:
         if source_area([xyz[i] for i in tri]):
             usable.append(tri)
         else:
             fixed.update(tri)
+    return usable, fixed
+
+
+def _trial(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, usable, fixed):
+    if not base.source_degenerate:
+        return _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed)
+    # A zero-area bridge may leave several fans touching at just one site.
     if len({i for tri in usable for i in tri}) != len(uv):
         return None, "SOURCE_DEGENERATE"
     components = defaultdict(set)
@@ -749,9 +751,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         points, tris, coords, rings, roles,
                         comparison_triangulations(points, tris, polygons),
                         *contour_checks(points, tris, polygons, cyclic))
-                contacts = ()
-                if base.source_degenerate:
-                    contacts = {i for tri in tris if not source_area([points[j] for j in tri]) for i in tri}
+                usable, contacts = _source_domain(points, tris, base)
                 mesh_scale = getattr(layout, "mesh_scale", None) if stations else None
                 if island in slits and (base.overlaps or mesh_scale):
                     keys = {(f, f"v{faces[f][i]}"): (j, f"v{faces[f][(i+1) % len(faces[f])]}")
@@ -765,7 +765,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         locked.update(i for line in groups[0] + groups[1] for i in line)
                         locked.update(contacts)
                         slit_data[island] = points, tris, coords, rings, paths, locked, guides, mesh_scale
-                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
+                trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base, usable, contacts
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
                 # licenses a retry when the current UV actually folds over.
@@ -780,7 +780,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 if candidate is None and island in supported:
                     banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
                              for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)
-                    target = _precision_target(points, tris, base, snapshot, sites, supported[island], guides, banks)
+                    target = _precision_target(points, tris, base, snapshot, sites, supported[island],
+                                               guides, contacts.union(banks))
                     if target and reason == "UNCHANGED":
                         reason = "BASE_FILL"
                     # The common station datum is a second float32 write.
