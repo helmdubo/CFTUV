@@ -481,7 +481,7 @@ def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bri
 
 
 def orient_lines_by_corners(
-    runs, line_of, axis_by_line, signs, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None
+    signed_axes, line_of, signs, run_corner_relations, diagnostics, bridged_corners, length_by_line
 ):
     """One sign factor per island line from the handedness of right corners.
 
@@ -504,9 +504,6 @@ def orient_lines_by_corners(
     island is unknown. No 3D directions are read.
     """
 
-    island_run_ids = {e.id for e in runs}
-    if length_by_line is None:
-        length_by_line = line_lengths(runs, line_of)
     turns: list[tuple[int, str | None, str | None, float]] = []  # (index, arriving, leaving, angle)
     for index, corner in enumerate(run_corner_relations):
         if corner.kind is not RunCornerKind.RIGHT:
@@ -526,14 +523,10 @@ def orient_lines_by_corners(
     )
     links: dict[str, list[tuple[str, float, int]]] = {}
     for index, arriving, leaving, angle in turns:
-        if arriving is None or leaving is None:
+        arriving_axis = signed_axes.get(arriving)
+        if {arriving_axis, signed_axes.get(leaving)} != {"AXIS_A", "AXIS_B"}:
             continue
-        if not {arriving, leaving} <= island_run_ids or arriving not in signs or leaving not in signs:
-            continue
-        arriving_line, leaving_line = line_of.get(arriving), line_of.get(leaving)
-        arriving_axis = axis_by_line.get(arriving_line)
-        if {arriving_axis, axis_by_line.get(leaving_line)} != {"AXIS_A", "AXIS_B"}:
-            continue
+        arriving_line, leaving_line = line_of[arriving], line_of[leaving]
         convex = angle < pi
         wanted = 1.0 if (arriving_axis == "AXIS_A") == convex else -1.0
         relative = wanted * signs[arriving] * signs[leaving]
@@ -566,22 +559,17 @@ def orient_lines_by_corners(
             tied = set(factor_by_line)
     for line_id in sorted(conflicts):
         diagnostics.append(f"corner handedness conflict on island line: {line_id} -> unsigned")
-    signed_axis_lines = {
-        line_of[e.id] for e in runs
-        if e.id in signs and axis_by_line.get(line_of.get(e.id)) in ("AXIS_A", "AXIS_B")
-    }
+    signed_axis_lines = {line_of[key] for key in signed_axes}
     if not tied:  # no corner links at all: the longest signed axis line stands for itself
         tied = set(next(([line_id] for line_id in longest_first if line_id in signed_axis_lines), ()))
     for line_id in sorted(signed_axis_lines - tied):
         diagnostics.append(f"island line not tied to the longest line by right corners: {line_id}")
-    for e in runs:
-        line_id = line_of.get(e.id)
-        if e.id not in signs or line_id is None:
-            continue
+    for key in signed_axes:
+        line_id = line_of[key]
         if line_id in conflicts:
-            del signs[e.id]
+            del signs[key]
         elif factor_by_line.get(line_id, 1.0) < 0.0:
-            signs[e.id] = -signs[e.id]
+            signs[key] = -signs[key]
 
 
 def bridge_vectors(runs, roles, signs, bridged_corners, diagnostics) -> dict[str, tuple[float, float]]:

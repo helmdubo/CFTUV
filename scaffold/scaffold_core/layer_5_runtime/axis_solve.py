@@ -79,6 +79,8 @@ class AxisSolve:
     equations: tuple[tuple[str, str, float, str], ...] = ()
     # A row already satisfied adds provenance without changing the solution.
     rows: tuple[AxisRow, ...] = field(default=(), compare=False)
+    # Row corrections use the very components that yielded these equations.
+    component_by_node: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
 def axis_components(runs, roles, role_name, node_by_run_end):
@@ -92,36 +94,32 @@ def axis_components(runs, roles, role_name, node_by_run_end):
     return component_roots(links, nodes)
 
 
-def solve_axis(
-    axis_name, runs, roles, signs, node_by_run_end, diagnostics, drift=None, length_of=None,
-    frame_coordinate_by_node=None, bridge_offset_by_run=None, unmeasured_run_ids=frozenset(),
-):
-    """P7 semantics: the A coordinate lives on COLUMN components (nodes
-    connected by AXIS_B runs share one A value) and is constrained by
-    AXIS_A run lengths; symmetric for B on ROW components.
+@dataclass(frozen=True)
+class AxisFit:
+    """One unplaced fit. Both drift and placement read this same measurement."""
 
-    Each own-axis run with a sign adds sign * length between the components
-    of its START and END; the sign is used as given.
-    length_of overrides run lengths (a strip island's scaled lengths).
-    frame_coordinate_by_node gives, in an island with a rigid unfolded frame,
-    each node's frame coordinate along this axis; None without a frame.
-    bridge_offset_by_run gives, for an OBLIQUE bridge run of a bridged right
-    corner, its END minus START coordinate along this axis: one equation
-    between the components of its two ends. It unions no nodes. Ends in one
-    component add it only when the offset is not zero within
-    RESIDUAL_TOLERANCE; then the residual check judges it.
-    unmeasured_run_ids: runs that add no length equation although they keep
-    their role (their nodes still share the cross coordinate).
-    drift is the residual the solve absorbs; None takes it from this axis'
-    own span alone (axis_span), which the skeleton never relies on.
-    The result names the runs of the contradictory equations
-    (contradiction_by_run) together with their residuals.
-    """
+    axis: str
+    components: Mapping[str, str]
+    equations: tuple[tuple[str, str, float, str], ...]
+    length_count: int
+    coords: Mapping[str, float]
+    residuals: list[float]
+    groups: list[list[str]]
 
-    component_of, equations = _axis_equations(
-        axis_name, runs, roles, signs, node_by_run_end, length_of, bridge_offset_by_run, unmeasured_run_ids,
-    )
-    coords, residuals, groups = _lstsq(equations)
+    @property
+    def drift(self):
+        return RESIDUAL_TOLERANCE_PER_SPAN * _span(self.coords, self.groups)
+
+
+def solve_axis(fit, diagnostics, drift=None, frame_coordinate_by_node=None, unmeasured_run_ids=frozenset()):
+    """Place one fit. Yielding removes measures only, never cross-axis identities."""
+    axis_name, component_of, equations = fit.axis, fit.components, fit.equations
+    coords, residuals, groups = fit.coords, fit.residuals, fit.groups
+    if unmeasured_run_ids:
+        # A yielded rail relinquishes its lengths, never a bridge offset.
+        equations = tuple(eq for i, eq in enumerate(equations)
+                          if i >= fit.length_count or eq[3] not in unmeasured_run_ids)
+        coords, residuals, groups = _lstsq(equations)
     if drift is None:
         drift = RESIDUAL_TOLERANCE_PER_SPAN * _span(coords, groups)
     # In a rigid frame the jog check and the solve share one drift (plan Slice U).
@@ -150,25 +148,8 @@ def solve_axis(
     frame_only = frozenset(node for node, component in component_of.items() if component in alone)
     return AxisSolve(
         axis_name, coordinate_by_node, residual_max, tuple(bad), len(equations), frame_only, contradiction_by_run,
-        equations=tuple(sorted(equations)),
+        equations=tuple(sorted(equations)), component_by_node=component_of,
     )
-
-
-def axis_span(axis_name, runs, roles, signs, node_by_run_end, length_of=None, bridge_offset_by_run=None) -> float:
-    """The island's span along one axis: the largest coordinate range of an equation group, all equations kept.
-
-    An island without a rigid frame absorbs drift per metre of the larger
-    of its two axis spans (skeleton.py): an equation on one axis compares
-    distances between rows that run along the other axis, so its error
-    grows with the island's extent along that other axis. Every signed
-    own-axis run counts, also one the skeleton later solves unmeasured.
-    """
-
-    _component_of, equations = _axis_equations(
-        axis_name, runs, roles, signs, node_by_run_end, length_of, bridge_offset_by_run,
-    )
-    coords, _, groups = _lstsq(equations)
-    return _span(coords, groups)
 
 
 def _span(coords, groups) -> float:
@@ -179,31 +160,24 @@ def _span(coords, groups) -> float:
     )
 
 
-def _axis_equations(
-    axis_name, runs, roles, signs, node_by_run_end, length_of, bridge_offset_by_run, unmeasured_run_ids=frozenset(),
-):
-    """The components of one axis and its equations (start, end, value, run id).
-
-    Each value is the run's sign times its length, as given: runs between
-    the same two cross components are not compared by their 3D directions
-    (plan Slice AM; an unsigned run adds no equation).
+def fit_axis(axis_name, runs, roles, signs, node_by_run_end, length_of=None, bridge_offset_by_run=None):
+    """Signed lengths act between components welded by cross-axis runs.
+    Oblique bridges supply signed offsets without welding their endpoints.
     """
-
-    own_role = "AXIS_A" if axis_name == "AXIS_A" else "AXIS_B"
+    own_role = axis_name
     cross_role = "AXIS_B" if axis_name == "AXIS_A" else "AXIS_A"
     component_of = axis_components(runs, roles, cross_role, node_by_run_end)
     equations = []
     for e in runs:
         if roles.get(e.id) != own_role or e.id not in signs:
             continue  # an unsigned run (unordered island rail) adds no equation
-        if e.id in unmeasured_run_ids:
-            continue  # a line the mark made: straight, its length unknown (plan Slice AL)
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])
         if start is None or end is None or start == end:
             continue
         run_length = e.length if length_of is None else length_of[e.id]
         equations.append((start, end, signs[e.id] * run_length, e.id))
+    length_count = len(equations)
     for e in runs:
         offset = (bridge_offset_by_run or {}).get(e.id)
         if offset is None or roles.get(e.id) in (own_role, cross_role):
@@ -213,7 +187,7 @@ def _axis_equations(
         if start is None or end is None or (start == end and abs(offset) <= RESIDUAL_TOLERANCE):
             continue
         equations.append((start, end, offset, e.id))
-    return component_of, equations
+    return AxisFit(axis_name, component_of, tuple(equations), length_count, *_lstsq(equations))
 
 
 def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coordinate_by_node, diagnostics):
@@ -316,13 +290,10 @@ def _equation_groups(equations):
         yield group, rows[key]
 
 
-def row_groups(skeleton, runs, axis, rows):
+def row_groups(solve, rows):
     """Group rows only where they share components or the same frame gauge."""
-
-    components, equations = _axis_equations(
-        axis, runs, skeleton.axis_role_by_run, skeleton.orientation_by_run, skeleton.node_by_run_end, None, None,
-    )
-    links = [(a, b) for a, b, _, _ in equations]
+    components = solve.component_by_node
+    links = [(a, b) for a, b, _, _ in solve.equations]
     for _, pairs in rows:
         nodes = [components[n] for pair in pairs for site in pair for n in site]
         links.extend((nodes[0], n) for n in nodes)
@@ -337,7 +308,7 @@ def row_groups(skeleton, runs, axis, rows):
 MAX_ROW_CONSTRAINTS = 128  # Bound the extra dense solve per connected block.
 
 
-def align_axis_rows(solve, runs, roles, signs, node_by_run_end, frame, drift, equalities, locked):
+def align_axis_rows(solve, frame, drift, equalities, locked):
     """Move only participating components, preserving each group's framed mean.
 
     Each equality is a difference between two existing node interpolants.
@@ -347,7 +318,7 @@ def align_axis_rows(solve, runs, roles, signs, node_by_run_end, frame, drift, eq
 
     if solve.unconstrained_components or solve.contradiction_by_run:
         return solve, "CONTRADICTION"
-    components, equations = _axis_equations(solve.axis, runs, roles, signs, node_by_run_end, None, None)
+    components, equations = solve.component_by_node, solve.equations
     before = solve.coordinate_by_node
     fixed = {components[n] for n in locked | solve.frame_only_nodes}
     constraints = []

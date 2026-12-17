@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from heapq import heappop, heappush
-from math import cos, fsum
+from itertools import chain
+from math import cos, fsum, isclose
 
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, max_station_error, normalize
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
@@ -87,9 +88,10 @@ def surface_support(runs, line_of, lengths, stitched, fixed_uses):
     return seeds, frozenset(free)
 
 
-def _support_seed(lengths, edges):
+def _support_seed(lengths, edges, parallels):
     """Rank each connected component once, counting only supported lengths."""
     seen = set()
+    visited = set()
     choices = []
     for start in lengths:
         if start in seen:
@@ -101,13 +103,52 @@ def _support_seed(lengths, edges):
             line = pending.pop()
             if line in lengths:
                 members.append(line)
-            for other, _ in edges.get(line, ()):
+            neighbours = [edges.get(line, ())]
+            for peers, _ in parallels.get(line, ()):
+                if peers not in visited:
+                    visited.add(peers)
+                    neighbours.append(peers)
+            for other, _ in chain.from_iterable(neighbours):
                 if other not in seen:
                     seen.add(other)
                     pending.append(other)
-        seed = min(members, key=lambda line: (-lengths[line], line))
-        choices.append((-fsum(lengths[line] for line in members), -lengths[seed], seed))
-    return min(choices)[2]
+        choices.append((fsum(lengths[line] for line in members), members))
+    weight = max(total for total, _ in choices)
+    candidates = [line for total, lines in choices if isclose(total, weight) for line in lines]
+    longest = max(lengths[line] for line in candidates)
+    return min(line for line in candidates if isclose(lengths[line], longest))
+
+
+def _parallel_sets(group, directions, drift):
+    """A coarse alignment can contain multiple directions. Measure each
+    against its longest members, never by chaining near-parallel pairs.
+    Tied supports must agree on the entire set of tied witnesses.
+    """
+    pending = sorted(group, key=lambda e: -e.length)
+    while len(pending) > 1:
+        strongest = {directions[e.id] for e in pending if isclose(e.length, pending[0].length)}
+        votes = defaultdict(list)
+        for e in pending:
+            d = directions[e.id]
+            support = frozenset(k for k in strongest if length(cross(k, d)) * e.length <= drift)
+            votes[support].append(e)
+        pending = votes.pop(frozenset(), [])
+        for support, members in votes.items():
+            if len(members) > 1 and support.issubset(directions[e.id] for e in members):
+                yield members
+
+
+def _parallel_targets(memberships, group, sent):
+    """Send each direction once. On a fold the source loop waits for another loop to confirm it."""
+    for peers, loop in memberships:
+        key = peers, group
+        if key not in sent:
+            sent[key] = loop
+            yield from (line for line, witness in peers if loop is None or witness != loop)
+        elif sent[key] is not None and sent[key] != loop:
+            remaining = sent[key]
+            sent[key] = None
+            yield from (line for line, witness in peers if witness == remaining)
 
 
 def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None, chords=(), drift=0.,
@@ -146,6 +187,7 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                 continue
         link(a, b, 1)
 
+    parallels = defaultdict(list)
     if alignment_by_run:
         by_alignment = defaultdict(list)
         for key in directions:
@@ -161,37 +203,51 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                 group = [e for e in group if normals and all(
                     structural_match(abs(dot(directions[e.id], n)), error)
                     for n, error in normals)]
-            if len(group) < 2:
-                continue
-            reference = max(group, key=lambda e: (e.length, e.id))
-            direction = directions[reference.id]
-            for e in group:
-                if ((patch in flat or e.loop_id != reference.loop_id)
-                        and length(cross(direction, directions[e.id])) * e.length <= drift):
-                    link(reference.id, e.id, 0)
+            for parallel in _parallel_sets(group, directions, drift):
+                peers = frozenset((line_of[e.id], None if patch in flat else e.loop_id) for e in parallel)
+                if patch not in flat and len({loop for _, loop in peers}) < 2:
+                    continue
+                for line, loop in peers:
+                    parallels[line].append((peers, loop))
 
-    seed = anchor if anchor is not None else _support_seed(lengths, edges)
+    seed = anchor if anchor is not None else _support_seed(lengths, edges, parallels)
     # Decide a line only after its stronger neighbours. Equal candidates
     # that contradict each other cannot be distinguished by their IDs.
     groups = {}
+    sent = {}
     pending = [(-lengths.get(seed, 0.), seed, 0)]
     while pending:
         priority = pending[0][0]
         votes = defaultdict(set)
-        while pending and pending[0][0] == priority:
+        while pending and isclose(pending[0][0], priority):
             _, line, group = heappop(pending)
             if line not in groups:
                 votes[line].add(group)
         agreed = {line: next(iter(v)) for line, v in votes.items() if len(v) == 1}
+        # Equal-strength proposals see every peer, even when no direction
+        # has yet reached the longest member of their parallel set.
+        witnesses = defaultdict(set)
+        for line, group in agreed.items():
+            for peers, loop in parallels.get(line, ()):
+                witnesses[peers, group].add(loop)
         for line in sorted(votes):
             group = agreed.get(line)
             if group is not None and any(other in agreed and agreed[other] != (group ^ parity)
                                          for other, parity in edges[line]):
                 group = None
+            if group is not None:
+                for peers, loop in parallels.get(line, ()):
+                    opposite = witnesses.get((peers, group ^ 1))
+                    if opposite and (loop is None or opposite != {loop}):
+                        group = None
+                        break
             groups[line] = group
         for line in votes:
             if groups[line] is not None:
                 for other, parity in edges[line]:
                     if other not in groups:
                         heappush(pending, (-lengths.get(other, 0.), other, groups[line] ^ parity))
+                for other in _parallel_targets(parallels.get(line, ()), groups[line], sent):
+                    if other not in groups:
+                        heappush(pending, (-lengths.get(other, 0.), other, groups[line]))
     return groups

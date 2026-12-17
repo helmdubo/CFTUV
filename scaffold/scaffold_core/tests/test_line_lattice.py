@@ -11,7 +11,7 @@ from math import dist, sqrt
 
 import pytest
 
-from scaffold_core.layer_5_runtime import skeleton
+from scaffold_core.layer_5_runtime import axis_solve, skeleton
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
@@ -45,6 +45,21 @@ def test_line_groups_are_fixed_before_rigid_placement(monkeypatch, source, conne
         assert not rigid.axis_b.equations and not free.axis_b.equations
 
 
+def test_two_axes_share_the_original_fits_when_no_metric_is_rejected(monkeypatch):
+    ctx = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
+    calls, fit = [], axis_solve._lstsq
+
+    def count(equations):
+        calls.append(tuple(sorted(equations)))
+        return fit(equations)
+
+    monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
+    monkeypatch.setattr(axis_solve, "_lstsq", count)
+    solved, = run_skeleton_solve(ctx).skeletons
+    assert calls == [solved.axis_a.equations, solved.axis_b.equations]
+    assert all(calls)
+
+
 def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it():
     ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
     full = run_skeleton_solve(ctx)
@@ -55,6 +70,30 @@ def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it()
     assert {p.source_vertex_id for p in isolated.vertices if p.pinned} == {
         p.source_vertex_id for p in full.vertices if p.pinned
     } - window
+
+
+def test_metric_places_each_run_end_once_and_checks_only_supported_directions(monkeypatch):
+    ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
+    ctx = replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=()))
+    points, directions = [], []
+    point = skeleton._IslandFrame.point
+    direction = skeleton._IslandFrame.direction
+
+    def project(frame, patch, vertex, positions):
+        points.append((patch, vertex))
+        return point(frame, patch, vertex, positions)
+
+    def measure(frame, run):
+        directions.append(run.id)
+        return direction(frame, run)
+
+    monkeypatch.setattr(skeleton._IslandFrame, "point", project)
+    monkeypatch.setattr(skeleton._IslandFrame, "direction", measure)
+    sk, = run_skeleton_solve(ctx).skeletons
+    assert "OBLIQUE" in sk.axis_role_by_run.values()
+    assert sorted(directions) == sorted(sk.orientation_by_run)
+    assert points == [(e.patch_id, v) for e in ctx.relation_snapshot.patch_chain_directional_evidence
+                      for v in (e.start_source_vertex_id, e.end_source_vertex_id)]
 
 
 def test_planar_projection_cannot_sign_the_unordered_rim_of_a_closed_shell():

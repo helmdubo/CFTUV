@@ -436,12 +436,12 @@ def _ladder(rung_length: float):
 
 
 def test_solve_absorbs_modelling_drift_relative_to_the_island_span() -> None:
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis as _solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis as _solve_axis
 
     for rung_length, contradictory in ((10.005, False), (10.05, True)):
         runs, roles, signs, node_by_run_end = _ladder(rung_length)
         diagnostics: list[str] = []
-        solve = _solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, diagnostics)
+        solve = _solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), diagnostics)
         # 5 mm over 10 m is drift (1 mm per metre); 5 cm is a contradiction
         assert bool(diagnostics) is contradictory, (rung_length, diagnostics)
         assert bool(solve.coordinate_by_node) is not contradictory
@@ -465,20 +465,21 @@ def _band(length, first_width, second_width):
 def test_frame_free_drift_is_per_metre_of_the_island_not_of_the_solved_axis() -> None:
     # plan Slice AK: the user's rounded wall, +Z: a band 7 m long and 0.42 m wide whose width is measured
     # 0.4218 and 0.4207; the drift of the band's own width (0.42 mm) called that noise a contradiction.
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis as _solve_axis
-    from scaffold_core.layer_5_runtime.skeleton import _island_drift
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis as _solve_axis
+    from scaffold_core.layer_5_runtime.skeleton import _fit_axes
 
     for second_width, contradictory in ((0.301, False), (0.35, True)):  # 1 mm of noise; a 5 cm taper
         runs, roles, signs, node_by_run_end = _band(10.0, 0.3, second_width)
-        drift = _island_drift(runs, roles, signs, node_by_run_end, None, {})
+        fits = _fit_axes(runs, roles, signs, node_by_run_end, None, {})
+        drift = max(fit.drift for fit in fits)
         assert drift == pytest.approx(0.01)  # 1 mm per metre of the band's 10 m, on both axes
         diagnostics: list[str] = []
-        solve = _solve_axis("AXIS_B", runs, roles, signs, node_by_run_end, diagnostics, drift)
+        solve = _solve_axis(fits[1], diagnostics, drift)
         assert bool(diagnostics) is contradictory, (second_width, diagnostics)
         assert bool(solve.coordinate_by_node) is not contradictory
     # Paired negative: per metre of the solved axis alone (0.3 m across) the 1 mm of noise is a contradiction.
     own_span: list[str] = []
-    _solve_axis("AXIS_B", *_band(10.0, 0.3, 0.301), own_span)
+    _solve_axis(fit_axis("AXIS_B", *_band(10.0, 0.3, 0.301)), own_span)
     assert own_span == ["AXIS_B: 2 contradictory equations -> UNCONSTRAINED components"]
 
 
@@ -486,17 +487,17 @@ def test_equation_signs_are_the_run_signs_never_turned_by_3d_directions() -> Non
     # plan Slice AM: two AXIS_A runs between the same two columns whose 3D directions point opposite ways (a
     # band bent more than 90 degrees between two lines the mark made) but whose signs agree are one length.
     # The old pair normalisation flipped the second by the 3D dot and called them contradictory.
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     runs, roles, signs, node_by_run_end = _ladder(10.0)
     bent = tuple(SimpleNamespace(id=e.id, length=e.length, direction=(-1.0, 0.0, 0.0)) if e.id == "a1" else e for e in runs)
     diagnostics: list[str] = []
-    solve = solve_axis("AXIS_A", bent, roles, signs, node_by_run_end, diagnostics, drift=0.01)
+    solve = solve_axis(fit_axis("AXIS_A", bent, roles, signs, node_by_run_end), diagnostics, drift=0.01)
     assert diagnostics == [] and solve.contradiction_by_run == {}
     assert solve.coordinate_by_node["n1"] - solve.coordinate_by_node["n0"] == pytest.approx(10.0)
     # Paired negative: opposite signs with the same 3D directions contradict; the signs decide, nothing else.
     flipped: list[str] = []
-    against = solve_axis("AXIS_A", runs, roles, {**signs, "a1": -1.0}, node_by_run_end, flipped, drift=0.01)
+    against = solve_axis(fit_axis("AXIS_A", runs, roles, {**signs, "a1": -1.0}, node_by_run_end), flipped, drift=0.01)
     assert flipped == ["AXIS_A: 2 contradictory equations -> UNCONSTRAINED components"]
     assert set(against.contradiction_by_run) == {"a0", "a1"}
 
@@ -508,13 +509,12 @@ def _marked(*lines):
 
 
 def _yielding(runs, roles, signs, node_by_run_end, marked, axis="AXIS_A", drift=0.01):
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis
     from scaffold_core.layer_5_runtime.skeleton import _solve_axis_yielding
 
     diagnostics: list[str] = []
-    solve, yielded = _solve_axis_yielding(
-        axis, marked, diagnostics, runs=runs, roles=roles, signs=signs, node_by_run_end=node_by_run_end,
-        drift=drift, length_of=None, frame_coordinate_by_node=None, bridge_offset_by_run={},
-    )
+    fit = fit_axis(axis, runs, roles, signs, node_by_run_end)
+    solve, yielded = _solve_axis_yielding(fit, marked, diagnostics, roles, signs, drift)
     return solve, yielded, diagnostics
 
 
@@ -566,15 +566,14 @@ def test_the_drift_does_not_shrink_when_marked_lines_yield() -> None:
     node_by_run_end = {(run_id, role): node for run_id, pair in ends.items() for role, node in zip(("START", "END"), pair)}
     roles = {run_id: ("AXIS_A" if run_id.startswith("a") else "AXIS_B") for run_id in ends}
     signs = {run_id: 1.0 for run_id in ends}
-    from scaffold_core.layer_5_runtime.skeleton import _island_drift, _solve_axis_yielding
+    from scaffold_core.layer_5_runtime.skeleton import _fit_axes, _solve_axis_yielding
 
-    drift = _island_drift(runs, roles, signs, node_by_run_end, None, {})
+    fits = _fit_axes(runs, roles, signs, node_by_run_end, None, {})
+    drift = max(fit.drift for fit in fits)
     assert drift == pytest.approx(0.0106, abs=1e-4)
     diagnostics: list[str] = []
-    solve, yielded = _solve_axis_yielding(
-        "AXIS_A", _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0)), diagnostics, runs=runs, roles=roles, signs=signs,
-        node_by_run_end=node_by_run_end, drift=drift, length_of=None, frame_coordinate_by_node=None, bridge_offset_by_run={},
-    )
+    marked = _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0))
+    solve, yielded = _solve_axis_yielding(fits[0], marked, diagnostics, roles, signs, drift)
     assert set(yielded) == {("chain", "L0"), ("chain", "L1")}
     assert diagnostics == [] and solve.equation_count == 2
     assert solve.coordinate_by_node["n4"] - solve.coordinate_by_node["n1"] == pytest.approx(0.3025)
@@ -582,13 +581,10 @@ def test_the_drift_does_not_shrink_when_marked_lines_yield() -> None:
     # lines go no longer removes every contradiction (nor any other one), so they keep their lengths and all
     # four equations are reported.
     left = {run_id: sign for run_id, sign in signs.items() if run_id not in ("a0", "a1")}
-    shrunk = _island_drift(runs, roles, left, node_by_run_end, None, {})
+    shrunk = max(fit.drift for fit in _fit_axes(runs, roles, left, node_by_run_end, None, {}))
     assert shrunk == pytest.approx(0.002)
     narrow: list[str] = []
-    _yielding_solve, _ = _solve_axis_yielding(
-        "AXIS_A", _marked(("L0", "a0", 10.0), ("L1", "a1", 10.0)), narrow, runs=runs, roles=roles, signs=signs,
-        node_by_run_end=node_by_run_end, drift=shrunk, length_of=None, frame_coordinate_by_node=None, bridge_offset_by_run={},
-    )
+    _solve_axis_yielding(fits[0], marked, narrow, roles, signs, shrunk)
     assert narrow == ["AXIS_A: 4 contradictory equations -> UNCONSTRAINED components"]
 
 
@@ -601,10 +597,10 @@ def test_a_marked_line_that_contradicts_a_line_layer_3_holds_yields_and_a_hard_c
     assert solve.coordinate_by_node["n1"] - solve.coordinate_by_node["n0"] == pytest.approx(10.5)
     # A contradiction that holds no run of a marked line is the solve's own, exactly as without marked lines:
     # here the only marked line is a rung on the other axis.
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     plain: list[str] = []
-    expected = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, plain, drift=0.01, bridge_offset_by_run={})
+    expected = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), plain, drift=0.01)
     solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L0", "b0", 2.0)))
     assert not yielded and diagnostics == plain == ["AXIS_A: 2 contradictory equations -> UNCONSTRAINED components"]
     assert solve == expected
@@ -643,12 +639,12 @@ def test_a_marked_line_whose_disagreement_shows_only_on_a_hard_run_still_yields(
     lengths = {f"s{i}{side}": (f"c{i}", f"c{i + 1}", 1.02) for i in range(5) for side in "ab"}
     lengths["h"] = ("c0", "c5", 5.0)
     runs, roles, signs, node_by_run_end = _columns(lengths, 0.3)
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
     from scaffold_core.layer_5_runtime.frame_free import MarkedLine
 
     marked = (MarkedLine("chain", "L", tuple(sorted(run_id for run_id in lengths if run_id != "h")), 5.1),)
     measured: list[str] = []
-    first = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, measured, drift=0.02, bridge_offset_by_run={})
+    first = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), measured, drift=0.02)
     assert set(first.contradiction_by_run) == {"h"}  # the disagreement shows on the hard run alone
     solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked, drift=0.02)
     assert set(yielded) == {("chain", "L")} and diagnostics == []
@@ -663,10 +659,10 @@ def test_a_marked_line_a_hard_contradiction_smears_onto_keeps_its_length() -> No
     runs, roles, signs, node_by_run_end = _columns(
         {"h0": ("c0", "c1", 10.0), "h1": ("c0", "c1", 10.05), "s": ("c0", "c1", 10.0)}, 2.0
     )
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     plain: list[str] = []
-    expected = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, plain, drift=0.015, bridge_offset_by_run={})
+    expected = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), plain, drift=0.015)
     assert set(expected.contradiction_by_run) == {"h0", "h1", "s"}  # the smear reaches the marked run
     solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, _marked(("L", "s", 10.0)), drift=0.015)
     assert not yielded and solve == expected
@@ -778,14 +774,14 @@ def test_stated_limit_a_marked_line_through_a_node_beside_a_hard_taper_keeps_its
     lengths = {"h0": ("c0", "c1", 10.0), "h1": ("c0", "c1", 10.03), "S1": ("c0", "x", 5.5), "S2": ("x", "c1", 5.5),
                "k": ("x", "y", 1.0)}
     runs, roles, signs, node_by_run_end = _columns(lengths, 1.0)
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
     from scaffold_core.layer_5_runtime.frame_free import MarkedLine
 
     marked = (MarkedLine("chain", "S", ("S1", "S2"), 11.0),)
     solve, yielded, diagnostics = _yielding(runs, roles, signs, node_by_run_end, marked)
     assert not yielded and diagnostics == ["AXIS_A: 4 contradictory equations -> UNCONSTRAINED components"]
     assert not {"x_S1", "x_S2", "x_k", "y_k"} & set(solve.coordinate_by_node)
-    slice_al = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, [], drift=0.01, bridge_offset_by_run={},
+    slice_al = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), [], drift=0.01,
                           unmeasured_run_ids=frozenset({"S1", "S2"}))
     assert {"x_k", "y_k"} <= set(slice_al.coordinate_by_node)
 
@@ -796,7 +792,7 @@ def test_a_contradiction_carried_by_a_bridge_offset_lets_a_marked_line_yield() -
     # with an OBLIQUE bridge that offsets n0 to n3 by 10.3 m on AXIS_A: the least squares puts 0.2 m on the bridge,
     # 0.1 m on each soft run, and only the bridge is over the 0.15 m drift. Without the marked line's lengths no
     # contradiction is left, so it yields and the bridge lays the columns.
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
     from scaffold_core.layer_5_runtime.frame_free import MarkedLine
     from scaffold_core.layer_5_runtime.skeleton import _solve_axis_yielding
 
@@ -805,14 +801,15 @@ def test_a_contradiction_carried_by_a_bridge_offset_lets_a_marked_line_yield() -
     roles = {**roles, "o": "OBLIQUE"}
     node_by_run_end = {**node_by_run_end, ("o", "START"): "n0", ("o", "END"): "n3"}
     bridges = {"o": 10.3}
-    measured = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, [], drift=0.15, bridge_offset_by_run=bridges)
+    fit = fit_axis("AXIS_A", runs, roles, signs, node_by_run_end, bridge_offset_by_run=bridges)
+    measured = solve_axis(fit, [], drift=0.15)
     assert set(measured.contradiction_by_run) == {"o"}
+    released = solve_axis(fit, [], drift=.15, unmeasured_run_ids={"o", "a0", "a1"})
+    assert released.equations == (("n0", "n1", 10.3, "o"),)
+    assert solve_axis(fit, [], drift=.15) == measured
     diagnostics: list[str] = []
-    solve, yielded = _solve_axis_yielding(
-        "AXIS_A", (MarkedLine("chain", "L", ("a0", "a1"), 10.0),), diagnostics, runs=runs, roles=roles, signs=signs,
-        node_by_run_end=node_by_run_end, drift=0.15, length_of=None, frame_coordinate_by_node=None,
-        bridge_offset_by_run=bridges,
-    )
+    marked = (MarkedLine("chain", "L", ("a0", "a1"), 10.0),)
+    solve, yielded = _solve_axis_yielding(fit, marked, diagnostics, roles, signs, 0.15)
     assert set(yielded) == {("chain", "L")} and diagnostics == []
     assert solve.coordinate_by_node["n3"] - solve.coordinate_by_node["n0"] == pytest.approx(10.3)
 
@@ -834,13 +831,13 @@ def test_framed_solve_uses_the_frame_drift_shared_with_the_jog_check() -> None:
     # plan Slice U: a long thin island (buildings walls.010, 8.5 x 0.5 m) lets
     # a 4.6 mm offset pass the jog check; the solve must absorb the same drift
     # instead of its much smaller span along the short axis.
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis as _solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis as _solve_axis
 
     runs, roles, signs, node_by_run_end = _ladder(10.05)
     own_span: list[str] = []
-    _solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, own_span)
+    _solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), own_span)
     frame_drift: list[str] = []
-    solve = _solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, frame_drift, drift=0.1)
+    solve = _solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), frame_drift, drift=0.1)
 
     assert own_span and not frame_drift
     assert solve.coordinate_by_node
@@ -1601,13 +1598,15 @@ def _turn_corner(arriving: str, leaving: str, convex: bool):
 def test_corner_handedness_orients_lines_and_unsigns_a_contradicted_line() -> None:
     from scaffold_core.layer_5_runtime.frame_free import orient_lines_by_corners
 
-    lengths = {"x1": 3.0, "x2": 2.0, "y1": 1.0, "y2": 1.0, "z1": 1.0, "w1": 1.0}
-    runs = tuple(SimpleNamespace(id=run_id, length=length) for run_id, length in lengths.items())
-    line_of = {run_id: run_id[0] for run_id in lengths}
-    axis_by_line = {"x": "AXIS_A", "y": "AXIS_B", "z": "AXIS_B", "w": "AXIS_B"}
-    signs = {run_id: 1.0 for run_id in lengths}
+    lengths = {"x": 5.0, "y": 2.0, "z": 1.0, "w": 1.0}
+    signed_axes = {"x1": "AXIS_A", "x2": "AXIS_A", "y1": "AXIS_B", "y2": "AXIS_B", "z1": "AXIS_B", "w1": "AXIS_B"}
+    line_of = {run_id: run_id[0] for run_id in signed_axes}
+    signs = {run_id: 1.0 for run_id in signed_axes}
     signs["z1"] = -1.0
+    # A tangent left to the fill can share an ordered rail without supporting an axis.
+    line_of["tangent"], signs["tangent"] = "x", 1.
     corners = (
+        _turn_corner("tangent", "w1", convex=False),
         # Arriving on AXIS_A at a convex corner: the two signs agree. Line x
         # (longest) keeps its signs; z flips to agree with it.
         _turn_corner("x1", "z1", convex=True),
@@ -1628,7 +1627,7 @@ def test_corner_handedness_orients_lines_and_unsigns_a_contradicted_line() -> No
     )
     diagnostics: list[str] = []
 
-    orient_lines_by_corners(runs, line_of, axis_by_line, signs, corners, diagnostics)
+    orient_lines_by_corners(signed_axes, line_of, signs, corners, diagnostics, (), lengths)
 
     assert diagnostics == [
         "corner handedness conflict on island line: y -> unsigned",
@@ -2083,6 +2082,7 @@ def test_frame_free_band_islands_keep_every_run_on_an_axis(capture, island_id, p
 def test_node_frame_mismatch_names_a_node_whose_occurrences_sit_apart() -> None:
     from scaffold_core.layer_5_runtime.skeleton import (
         _IslandFrame,
+        _frame_points_by_node,
         _identity,
         _node_frame_mismatches,
     )
@@ -2106,8 +2106,11 @@ def test_node_frame_mismatch_names_a_node_whose_occurrences_sit_apart() -> None:
             normal=(0.0, 0.0, 1.0),
         )
 
-    assert _node_frame_mismatches(frame(0.0), runs, node_by_run_end, positions) == ()
-    assert _node_frame_mismatches(frame(0.5), runs, node_by_run_end, positions) == ("node:v",)
+    for shift, station_bounds, expected in ((0., {}, ()), (.5, {}, ("node:v",)), (.5, {"v": .5}, ())):
+        checked = replace(frame(shift), station_bounds=station_bounds)
+        points, bounds, extent = _frame_points_by_node(checked, runs, node_by_run_end, positions)
+        assert extent == 2. + shift
+        assert _node_frame_mismatches(points, bounds, extent) == expected
 
 
 def test_self_seam_sides_keep_their_own_pins() -> None:
@@ -2369,13 +2372,13 @@ def _two_group_axis():
 
 
 def test_axis_solve_anchors_every_group_to_the_frame_by_its_mean() -> None:
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     runs, roles, signs, node_by_run_end = _two_group_axis()
     frame = {"n0": 100.0, "n1": 110.0, "n2": 103.0, "n3": 105.0, "n4": 108.0, "n5": 50.0, "n6": 50.2}
     diagnostics: list[str] = []
     solve = solve_axis(
-        "AXIS_A", runs, roles, signs, node_by_run_end, diagnostics, drift=0.01, frame_coordinate_by_node=frame
+        fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), diagnostics, drift=0.01, frame_coordinate_by_node=frame
     )
     coords = solve.coordinate_by_node
 
@@ -2394,23 +2397,23 @@ def test_axis_solve_anchors_every_group_to_the_frame_by_its_mean() -> None:
 
 
 def test_frame_free_axis_solve_keeps_only_the_largest_group() -> None:
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     runs, roles, signs, node_by_run_end = _two_group_axis()
     diagnostics: list[str] = []
-    solve = solve_axis("AXIS_A", runs, roles, signs, node_by_run_end, diagnostics, drift=0.01)
+    solve = solve_axis(fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), diagnostics, drift=0.01)
 
     assert set(solve.coordinate_by_node) == {"n2", "n3", "n4"}
     assert diagnostics == ["AXIS_A: 2 nodes in 1 equation groups not tied to the gauge -> unpinned"]
     # Paired: the main group solves exactly as it does alone.
     main_only = tuple(e for e in runs if e.id.startswith("h"))
-    alone = solve_axis("AXIS_A", main_only, roles, signs, node_by_run_end, [], drift=0.01)
+    alone = solve_axis(fit_axis("AXIS_A", main_only, roles, signs, node_by_run_end), [], drift=0.01)
     assert solve.coordinate_by_node == alone.coordinate_by_node
     # A tie in size keeps the group holding the lexically smallest node id.
     tie_runs = (runs[0], SimpleNamespace(id="k", length=4.0, direction=(1.0, 0.0, 0.0)))
     tie_ends = dict(node_by_run_end)
     tie_ends[("k", "START")], tie_ends[("k", "END")] = "m0", "m1"
-    tie = solve_axis("AXIS_A", tie_runs, {"g1": "AXIS_A", "k": "AXIS_A"}, {"g1": 1.0, "k": 1.0}, tie_ends, [])
+    tie = solve_axis(fit_axis("AXIS_A", tie_runs, {"g1": "AXIS_A", "k": "AXIS_A"}, {"g1": 1.0, "k": 1.0}, tie_ends), [])
     assert set(tie.coordinate_by_node) == {"m0", "m1"}
 
 
@@ -2523,13 +2526,13 @@ def test_unconstrained_components_get_no_coordinate_with_or_without_a_frame(fram
     # an equation: a framed island gives it its frame coordinate, a frame-free
     # island drops it. Y, Z, W stay UNCONSTRAINED, frame or not (HEAD left X
     # at -5.0, a leftover of the contradicted solve).
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     runs, roles, signs, node_by_run_end = _contradicted_axis()
     frame = {"X": 10.0, "Y": 11.0, "Z": 12.0, "W": 13.0} if framed else None
     diagnostics: list[str] = []
     solve = solve_axis(
-        "AXIS_A", runs, roles, signs, node_by_run_end, diagnostics, drift=0.01, frame_coordinate_by_node=frame
+        fit_axis("AXIS_A", runs, roles, signs, node_by_run_end), diagnostics, drift=0.01, frame_coordinate_by_node=frame
     )
 
     assert any("contradictory" in diagnostic for diagnostic in diagnostics)
@@ -2769,7 +2772,7 @@ def _write_with_fake_bmesh(monkeypatch, source, result, mode: str) -> dict:
 def _bridge_on_one_component(offset):
     """Axis A solve: c bridges two nodes that the AXIS_B run b joins into one component."""
 
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     runs = (
         SimpleNamespace(id="a", length=1.0, direction=(1.0, 0.0, 0.0)),
@@ -2784,8 +2787,8 @@ def _bridge_on_one_component(offset):
     roles = {"a": "AXIS_A", "b": "AXIS_B", "c": "OBLIQUE"}
     diagnostics: list[str] = []
     solve = solve_axis(
-        "AXIS_A", runs, roles, {"a": 1.0, "b": 1.0}, node_by_run_end, diagnostics,
-        bridge_offset_by_run={"c": offset},
+        fit_axis("AXIS_A", runs, roles, {"a": 1.0, "b": 1.0}, node_by_run_end, bridge_offset_by_run={"c": offset}),
+        diagnostics,
     )
     return solve, diagnostics
 

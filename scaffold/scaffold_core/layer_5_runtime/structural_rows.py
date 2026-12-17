@@ -189,7 +189,7 @@ def align_rows(context, skeleton, runs, lookups, frame, drift, stations, corners
         if not candidates:
             continue
         accepted = []
-        for group in row_groups(skeleton, runs, name, candidates):
+        for group in row_groups(getattr(skeleton, attr), candidates):
             axis = getattr(result, attr)
             pending = []
             for (label, records), pairs in group:
@@ -204,8 +204,7 @@ def align_rows(context, skeleton, runs, lookups, frame, drift, stations, corners
                 reason = "FRAME"
             else:
                 adjusted, reason = align_axis_rows(
-                    axis, runs, skeleton.axis_role_by_run, skeleton.orientation_by_run, skeleton.node_by_run_end,
-                    frame[name], drift, [pair for _, pairs in group for pair in pairs], locked,
+                    axis, frame[name], drift, [pair for _, pairs in group for pair in pairs], locked,
                 )
                 if not reason:
                     trial = replace(result, **{attr: adjusted})

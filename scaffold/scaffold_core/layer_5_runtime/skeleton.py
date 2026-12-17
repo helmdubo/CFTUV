@@ -91,8 +91,8 @@ from scaffold_core.layer_5_runtime.axis_solve import (
     RESIDUAL_TOLERANCE,
     RESIDUAL_TOLERANCE_PER_SPAN,
     AxisSolve,
-    axis_span,
     component_roots,
+    fit_axis,
     solve_axis,
 )
 from scaffold_core.layer_5_runtime.islands import (
@@ -376,6 +376,8 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")
             for e in runs
         }
+        # Only ordered rails with a committed axis can be oriented by either path.
+        signed_axes = {key: role for key, role in roles.items() if key in signs and role != "OBLIQUE"}
         if not ladders:
             frame = _unfolded_frame(island, assembly, geometry, lookups)
         metric = frame
@@ -385,7 +387,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                       if patch in flat else None)
         if metric is None:
             frame_free.orient_lines_by_corners(
-                available, line_of, axis_by_line, signs, lines.corners, diagnostics, lines.bridged, length_by_line
+                signed_axes, line_of, signs, lines.corners, diagnostics, lines.bridged, length_by_line
             )
             if ladders:
                 length_of, ladder_ties, ladder_outcomes = quilt_ladders.read_quilt_ladders(
@@ -394,13 +396,14 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             bridge_vectors = frame_free.bridge_vectors(runs, roles, signs, lines.bridged, diagnostics)
             frame_free.report_unreached_lines(runs, line_of, axis_by_line, bridge_vectors, diagnostics)
             mismatches: tuple[str, ...] = ()
-            drift = _island_drift(runs, roles, signs, node_by_run_end, length_of, bridge_vectors)
+            drift = None  # both axes share the larger measured span below
         else:
             framed = tuple(e for e in runs if str(e.patch_id) in metric.rotation_by_patch)
             ladder_outcomes = quilt_ladders.rigid_frame_outcomes(ladders, metric.rotation_by_patch, diagnostics)
             for patch_id in sorted(patch_ids - set(metric.rotation_by_patch)):
                 diagnostics.append(f"patch outside the rigid island frame: {patch_id} -> OBLIQUE")
-            drift = RESIDUAL_TOLERANCE_PER_SPAN * _frame_extent(metric, framed, lookups.position_of_source)
+            points, bounds, extent = _frame_points_by_node(metric, framed, node_by_run_end, lookups.position_of_source)
+            drift = RESIDUAL_TOLERANCE_PER_SPAN * extent
             for e in framed:
                 if e.patch_id in metric.developments and e.id in errors:
                     errors[e.id] = max_station_error(
@@ -408,21 +411,15 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                     )
             straight = tuple(e for e in framed if e.id in errors and errors[e.id] <= max(drift, RESIDUAL_TOLERANCE))
             fill_runs |= frozenset(e.id for e in framed) - {e.id for e in straight}
-            # An unordered segment has no transported sign. Projecting its endpoints
-            # cannot make a closed or branched rail an ordered line.
-            ordered = tuple(e for e in straight if e.id in signs)
+            ordered = tuple(e for e in straight if e.id in signed_axes)
             signs, axes = _measure_supports(
-                ordered, roles, line_of, {e.id: metric.direction(e) for e in ordered}, metric.normal, diagnostics, drift,
-                seed=next(iter(axis_by_line), None),
+                ordered, signed_axes, line_of, {e.id: metric.direction(e) for e in ordered},
+                metric.normal, diagnostics, drift, seed=next(iter(axis_by_line), None),
             )
             roles = {key: role if key in signs else "OBLIQUE" for key, role in roles.items()}
-            mismatches = () if frame is None else _node_frame_mismatches(
-                frame, framed, node_by_run_end, lookups.position_of_source
-            )
+            mismatches = () if frame is None else _node_frame_mismatches(points, bounds, extent)
             if axes is not None:
-                frame_coordinates = _frame_coordinates(
-                    metric, framed, node_by_run_end, lookups.position_of_source, axes
-                )
+                frame_coordinates = _frame_coordinates(points, axes)
     # A strip island takes its axes from the constraint, not from its lines:
     # the rail/line check does not apply to it. The check compares the rail
     # pieces with the lines cut from them, before stitched sides are joined.
@@ -430,14 +427,14 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         () if strip_layout is not None
         else _island_rail_conflicts(rail_segments, rail_line_of, roles, signs, frame is not None)
     )
+    fits = _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors)
+    if drift is None and strip_layout is None:
+        drift = max(fit.drift for fit in fits)
     yielded: dict[tuple[str, str], frame_free.MarkedYield] = {}
     solves = []
-    for index, axis_name in enumerate(("AXIS_A", "AXIS_B")):
+    for fit in fits:
         solve, axis_yielded = _solve_axis_yielding(
-            axis_name, marked_lines, diagnostics, runs=runs, roles=roles, signs=signs,
-            node_by_run_end=node_by_run_end, drift=drift, length_of=length_of,
-            frame_coordinate_by_node=frame_coordinates[axis_name],
-            bridge_offset_by_run={run_id: vector[index] for run_id, vector in bridge_vectors.items()},
+            fit, marked_lines, diagnostics, roles, signs, drift, frame_coordinates[fit.axis],
         )
         solves.append(solve)
         yielded.update(axis_yielded)
@@ -556,7 +553,7 @@ def _join_marked_rails(partition, runs, line_of, signs, length_by_line, rail_use
     return joined_line_of, joined_signs, seed_lengths, axis_by_line, rails
 
 
-def _solve_axis_yielding(axis_name, marked_lines, diagnostics, **solve):
+def _solve_axis_yielding(fit, marked_lines, diagnostics, roles, signs, drift, frame=None):
     """Solve one axis; a line the mark made keeps its length unless yielding it helps (plan Slice AM).
 
     The axis is solved with every soft run (frame_free.MarkedLine run_ids)
@@ -578,8 +575,8 @@ def _solve_axis_yielding(axis_name, marked_lines, diagnostics, **solve):
     between hard lines may smear onto a marked line's runs. Only the kept
     solve's diagnostics are appended. Cost: a round with m groups left
     makes at most 2m - 1 trials and every yield takes at least one group,
-    so an axis with n groups takes at most 1 + n^2 solves. solve holds the
-    keyword arguments of solve_axis but diagnostics and unmeasured_run_ids.
+    so an axis with n groups takes at most 1 + n^2 solves. The initial
+    fit sets the drift before any trial can yield a length.
     Returns the kept AxisSolve and, per (chain_id, line_id) of a line that
     yielded, its frame_free.MarkedYield (the effect of the yield it was
     part of, at that step: a later yield does not refresh it).
@@ -590,12 +587,11 @@ def _solve_axis_yielding(axis_name, marked_lines, diagnostics, **solve):
         unmeasured = frozenset(
             run_id for line in marked_lines if (line.chain_id, line.line_id) in yielded for run_id in line.run_ids
         )
-        return solve_axis(axis_name, diagnostics=attempt, unmeasured_run_ids=unmeasured, **solve), attempt
+        return solve_axis(fit, attempt, drift, frame, unmeasured), attempt
 
-    roles, signs = solve["roles"], solve["signs"]
     on_axis = [
         line for line in marked_lines
-        if any(roles.get(run_id) == axis_name and run_id in signs for run_id in line.run_ids)
+        if any(roles.get(run_id) == fit.axis and run_id in signs for run_id in line.run_ids)
     ]
     yielded: dict[tuple[str, str], frame_free.MarkedYield] = {}
     result, kept_diagnostics = run(yielded)
@@ -619,27 +615,16 @@ def _solve_axis_yielding(axis_name, marked_lines, diagnostics, **solve):
     return result, yielded
 
 
-def _island_drift(runs, roles, signs, node_by_run_end, length_of, bridge_vectors) -> float:
-    """The drift a frame-free island absorbs on both axes: per metre of its larger axis span.
+def _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors):
+    """Measure both axes once, before any marked rail can yield.
 
-    Only frame-free islands: a strip island (STRAIGHT_STRIP) keeps the drift
-    of each axis' own span, and a framed island the drift of its frame.
-    Every signed run counts, the soft runs of a line the mark made too: the
-    drift is taken once, before any of them yields (plan Slice AM).
-
-    The layout puts every line exactly on its axis, while a real line may run
-    off it by the drift (1 mm per metre, plan Slice S); the error that leaves
-    in the cross coordinate grows with the line's length. An equation on one
-    axis compares distances between rows that run along the other axis, so
-    its disagreement grows with the island's extent along that other axis,
-    not with the solved axis' own span (a band 7 m long and 0.4 m wide gets
-    7 mm on both axes, not 0.4 mm across).
+    An unframed band absorbs drift across its width according to its
+    full length. A strip uses each axis separately. A frame sets its own drift.
     """
-
-    return RESIDUAL_TOLERANCE_PER_SPAN * max(
-        axis_span(axis_name, runs, roles, signs, node_by_run_end, length_of,
-                  {run_id: vector[index] for run_id, vector in bridge_vectors.items()})
-        for index, axis_name in enumerate(("AXIS_A", "AXIS_B"))
+    return tuple(
+        fit_axis(axis, runs, roles, signs, node_by_run_end, length_of,
+                 {k: vector[i] for k, vector in bridge_vectors.items()})
+        for i, axis in enumerate(("AXIS_A", "AXIS_B"))
     )
 
 
@@ -970,33 +955,23 @@ def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, d
     return signs, (axis_a, axis_b)
 
 
-def _frame_extent(frame, runs, position_of_source) -> float:
-    """Largest coordinate range of the framed run ends in the unfolded frame."""
+def _frame_points_by_node(frame, runs, node_by_run_end, position_of_source):
+    """Project each framed run end once for drift, occurrence checks and axis anchors."""
 
-    points = []
+    points_by_node = defaultdict(list)
+    bounds = {}
     for e in runs:
-        for source_vertex in (e.start_source_vertex_id, e.end_source_vertex_id):
-            points.append(frame.point(e.patch_id, source_vertex, position_of_source))
-    if not points:
-        return 0.0
-    return max(max(point[i] for point in points) - min(point[i] for point in points) for i in range(3))
+        for role, vertex in (("START", e.start_source_vertex_id), ("END", e.end_source_vertex_id)):
+            node = node_by_run_end[e.id, role]
+            points_by_node[node].append(frame.point(e.patch_id, vertex, position_of_source))
+            if vertex in frame.station_bounds:
+                bounds[node] = frame.station_bounds[vertex]
+    points = [point for node_points in points_by_node.values() for point in node_points]
+    extent = max(max(p[i] for p in points) - min(p[i] for p in points) for i in range(3)) if points else 0.
+    return points_by_node, bounds, extent
 
 
-def _frame_points_by_node(frame, runs, node_by_run_end, position_of_source) -> dict[str, list]:
-    """Unfolded frame positions of each solve node, one per framed run end."""
-
-    run_by_id = {e.id: e for e in runs}
-    points_by_node: dict[str, list] = {}
-    for (run_id, role), node in node_by_run_end.items():
-        e = run_by_id.get(run_id)
-        if e is None:
-            continue
-        source_vertex = e.start_source_vertex_id if role == "START" else e.end_source_vertex_id
-        points_by_node.setdefault(node, []).append(frame.point(e.patch_id, source_vertex, position_of_source))
-    return points_by_node
-
-
-def _frame_coordinates(frame, runs, node_by_run_end, position_of_source, axes):
+def _frame_coordinates(points_by_node, axes):
     """Each framed node's mean unfolded position projected on AXIS_A and AXIS_B.
 
     The axis solve anchors every equation group to these coordinates, so all
@@ -1004,30 +979,17 @@ def _frame_coordinates(frame, runs, node_by_run_end, position_of_source, axes):
     """
 
     coordinates: dict[str, dict[str, float]] = {"AXIS_A": {}, "AXIS_B": {}}
-    for node, points in _frame_points_by_node(frame, runs, node_by_run_end, position_of_source).items():
+    for node, points in points_by_node.items():
         mean = tuple(sum(point[i] for point in points) / len(points) for i in range(3))
         for axis_name, axis in zip(("AXIS_A", "AXIS_B"), axes):
             coordinates[axis_name][node] = dot(mean, axis)
     return coordinates
 
 
-def _node_frame_mismatches(frame, runs, node_by_run_end, position_of_source) -> tuple[str, ...]:
+def _node_frame_mismatches(points_by_node, bounds, extent) -> tuple[str, ...]:
     """Solve nodes whose occurrences sit apart in the rigid unfolded frame."""
 
-    points_by_node = _frame_points_by_node(frame, runs, node_by_run_end, position_of_source)
-    points = [point for node_points in points_by_node.values() for point in node_points]
-    if not points:
-        return ()
-    extent = max(
-        max(point[i] for point in points) - min(point[i] for point in points)
-        for i in range(3)
-    )
     tolerance = NODE_FRAME_TOLERANCE * max(extent, 1.0)
-    bounds = {}
-    for e in runs:
-        for role, vertex in (("START", e.start_source_vertex_id), ("END", e.end_source_vertex_id)):
-            if vertex in frame.station_bounds:
-                bounds[node_by_run_end[e.id, role]] = frame.station_bounds[vertex]
     mismatched = []
     for node, node_points in sorted(points_by_node.items()):
         spread = max(dist(a, b) for a in node_points for b in node_points) if node in bounds else max(

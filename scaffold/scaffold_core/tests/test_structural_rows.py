@@ -109,8 +109,8 @@ def _axis(edges, frame):
     roles = {i: role for i, (_, _, _, role) in enumerate(edges)}
     signs = {i: 1. for i in roles}
     ends = {(i, end): node for i, (a, b, _, _) in enumerate(edges) for end, node in (("START", a), ("END", b))}
-    solve = axis_solve.solve_axis("AXIS_A", runs, roles, signs, ends, [], 0.001, frame_coordinate_by_node=frame)
-    return solve, runs, roles, signs, ends, frame, 0.001
+    fit = axis_solve.fit_axis("AXIS_A", runs, roles, signs, ends)
+    return axis_solve.solve_axis(fit, [], 0.001, frame), frame, 0.001
 
 
 def test_frame_drift_checked_on_indirectly_moved_component_members():
@@ -140,10 +140,9 @@ def test_locked_group_does_not_veto_a_separate_gauge():
         ("base", "a", 0.9998, "AXIS_A"), ("base", "b", 1.0002, "AXIS_A"),
         ("root", "c", 0.9998, "AXIS_A"), ("root", "d", 1.0002, "AXIS_A"),
     ], frame)
-    solve, runs, roles, signs, ends, _, _ = args
-    sk = SimpleNamespace(axis_role_by_run=roles, orientation_by_run=signs, node_by_run_end=ends)
+    solve = args[0]
     rows = [("1", [({"a": 1.}, {"b": 1.})]), ("2", [({"c": 1.}, {"d": 1.})])]
-    first, second = axis_solve.row_groups(sk, runs, "AXIS_A", rows)
+    first, second = axis_solve.row_groups(solve, rows)
     good, reason = axis_solve.align_axis_rows(*args, first[0][1], {"c", "d"})
     assert not reason and good.coordinate_by_node["a"] == pytest.approx(good.coordinate_by_node["b"])
     assert good.coordinate_by_node["c"] == solve.coordinate_by_node["c"]

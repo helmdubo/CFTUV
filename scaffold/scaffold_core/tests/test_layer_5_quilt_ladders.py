@@ -781,16 +781,14 @@ def test_a_marked_rail_whose_disagreement_shows_only_on_a_hard_run_still_yields(
         " of its axis have no contradictory equation, laid at 5.0000 m (-0.0396 m)" in marked[0]
     # The disagreement indeed shows on the hard run alone: with the rail measured, the far side's run is the only
     # contradictory equation (the solve rule B discards).
-    from scaffold_core.layer_5_runtime.axis_solve import solve_axis
+    from scaffold_core.layer_5_runtime.axis_solve import fit_axis, solve_axis
 
     axis = _rail_axis(context, skeleton, _ladder(context, patch_id).ladder.rail_a_patch_chain_ids)
     axis_name = ("AXIS_A", "AXIS_B")[axis]
     evidence = context.relation_snapshot.patch_chain_directional_evidence
     runs = tuple(e for e in evidence if e.id in skeleton.axis_role_by_run)
-    measured = solve_axis(
-        axis_name, runs, skeleton.axis_role_by_run, skeleton.orientation_by_run, skeleton.node_by_run_end, [],
-        drift=0.006, bridge_offset_by_run={},
-    )
+    fit = fit_axis(axis_name, runs, skeleton.axis_role_by_run, skeleton.orientation_by_run, skeleton.node_by_run_end)
+    measured = solve_axis(fit, [], drift=0.006)
     assert measured.contradiction_by_run and not set(measured.contradiction_by_run) & set(skeleton.unmeasured_run_ids)
 
 
