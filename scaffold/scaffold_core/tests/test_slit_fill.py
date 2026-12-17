@@ -8,15 +8,52 @@ Rules:
 
 from math import dist
 from statistics import median
+from types import SimpleNamespace
 
 import pytest
 
+from scaffold_core.layer_5_runtime.quilt_fill import refine_quilts
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import score_chart, stored_uv, uv_sites
+from scaffold_core.tests.test_quilt_fill import _slit
 
 
 _SOURCE = "otlsabcabc"
+
+
+@pytest.mark.parametrize("guard", ["free", "pinned", "no_scale", "no_stations", "distortion"])
+def test_free_terminal_uses_the_physical_radius_only_inside_both_stretch_budgets(guard):
+    result, faces, points, tris, _ = _slit(0.)
+    if guard != "no_stations":
+        result.constraints[0].station_axis = (1., 0., 0.)
+    result.vertices = tuple(SimpleNamespace(island_id="i", patch_id="p", vertex_id=site,
+                                            source="RELIEF_LEVEL", pinned=True)
+                            for site in (("0", "f3") if guard == "pinned" else ("0",)))
+    # A poor triangle away from the mouth must not license damage near it.
+    ring = ((1.005, .002), (0., 1.), (-1.2, 0.), (0., -1.), (.996, -.002))
+    seed = {f: ((0., 0.), ring[i], ring[i+1]) for i, f in enumerate(faces)}
+    if guard == "distortion":
+        points[1] = (1.1, 0., 0.)
+        points[2], points[4] = (0., 1.1, 0.), (0., -1.1, 0.)
+
+    def layout(data):
+        return {f: tuple(stored_uv((.25*x + 2, .25*y)) for x, y in row) for f, row in data.items()}, {}
+
+    if guard != "no_scale":
+        layout.mesh_scale = .25
+    before, _ = layout(seed)
+    out, _, notes = refine_quilts(result, faces, points, tris, seed, layout)
+    if guard != "free":
+        assert out == before and "LOCAL_SLIT_BANKS" not in notes.get("i", "")
+        return
+    assert notes["i"].startswith("LOCAL_SLIT_BANKS")
+    assert {(f, i) for f in faces for i in range(3) if out[f][i] != before[f][i]} == {("f0", 1), ("f3", 2)}
+    root = out["f0"][0]
+    a, b = out["f0"][1], out["f3"][2]
+    assert a[1] > root[1] > b[1]
+    assert [dist(root, a), dist(root, b)] == pytest.approx([.25, .25], rel=1.e-5)
+    assert all(stored_uv(p) == p for p in (a, b))
 
 
 def _saddle():

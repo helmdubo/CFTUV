@@ -60,7 +60,9 @@ def partial_levels(panel, source, plan, fixed, steps, step_limit, protected):
         if lo > hi:
             declined.append(("INCOMPATIBLE_BOUNDS", group))
             continue
-        target = median(fixed[v] for v in locked) if locked else median(readings)
+        # The whole physical row votes. Seams decide which vertices
+        # carry bounds, not how many times a station contributes.
+        target = median(readings)
         value = min(hi, max(lo, target))
         selected.update(dict.fromkeys(locked, value))
         levels.append(Level(group, value))

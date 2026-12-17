@@ -14,7 +14,9 @@ import pytest
 
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_fill import _keeps_station
-from scaffold_core.pipeline.relief_stations import _bounded_stations, _integrate, apply_stations, plan_stations
+from scaffold_core.pipeline.relief_stations import (
+    _BANK, _CLEAN, _RULING, _bounded_stations, _integrate, apply_stations, plan_stations,
+)
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.layer_4_features.model import FeatureOptions
@@ -93,12 +95,19 @@ def test_graph_shows_the_two_measured_border_spans_only_after_station_transfer()
 
 
 def test_interval_support_is_local_and_independent_of_subdivision():
-    a = _integrate([(0, 1, 1, True), (1, 2, 1.1, True), (0, 3, 3.6, False)])
-    b = _integrate([(0, 1, 1, True), (1, 1.5, .55, True), (1.5, 2, .55, True), (0, 3, 3.6, False)])
+    a = _integrate([(0, 1, 1, _CLEAN), (1, 2, 1.1, _CLEAN), (0, 3, 3.6, _BANK)])
+    b = _integrate([(0, 1, 1, _CLEAN), (1, 1.5, .55, _CLEAN), (1.5, 2, .55, _CLEAN), (0, 3, 3.6, _BANK)])
     assert a[0][-1][1] == b[0][-1][1] == pytest.approx(3.3)
     assert a[0][1][1] == 1.
     assert a[0][2][1] == pytest.approx(2.1)
-    assert _integrate([(0, 1, 1, True), (0, 1, 1.1, True)])[1] == 1
+    assert _integrate([(0, 1, 1, _CLEAN), (0, 1, 1.1, _CLEAN)])[1] == 1
+
+
+def test_only_the_uncovered_part_of_a_ruling_uses_the_bank_estimate():
+    steps = [(0., 3., (1.5, 1.5), _BANK), (1., 3., (3., 3.), _RULING), (2., 3., 1., _CLEAN)]
+    expected = ((0., 0., .5), (1., .5, 1.5), (2., 2., 1.), (3., 3., 1.))
+    assert _integrate(steps) == (expected, 0)
+    assert _integrate([*reversed(steps), (1.5, 2.5, 10., _BANK)]) == (expected, 0)
 
 
 def test_conflict_respects_both_banks_and_both_ends():

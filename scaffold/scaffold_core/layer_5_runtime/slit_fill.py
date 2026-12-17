@@ -23,6 +23,9 @@ from scaffold_core.layer_5_runtime.uv_quality import (
     bank_step, preserves_overlap, score_chart, storage_step, stored_uv,
 )
 
+# A length correction may spend at most 1% anisotropy on either incident fan.
+_TERMINAL_STRETCH_LIMIT = 1.01
+
 
 def slit_drift(source, edges):
     """One bank may use at most the frame drift of the slit and both adjacent faces."""
@@ -144,6 +147,30 @@ def _allowed(old, new, base):
             <= sum(s > base.stretch_p95 for s in old.stretches))
 
 
+def _match_terminal(points, tris, trial, incident, previous, pair, scale, base):
+    """Transfer the last physical step along each existing ray without changing its support."""
+    ends = tuple(trial[i] for i in pair)
+    starts = tuple(trial[i] for i in previous)
+    spans = tuple(map(dist, starts, ends))
+    radius = scale * dist(points[previous[0]], points[pair[0]])
+    if radius <= 0 or not min(spans) or max(spans) - min(spans) <= SELF_SEAM_REL_TOLERANCE * max(spans):
+        return
+    goals = [tuple(x + (y-x) * radius/span for x, y in zip(a, b))
+             for a, b, span in zip(starts, ends, spans)]
+    limit = min(base.stretch_p95, _TERMINAL_STRETCH_LIMIT)
+    placed = _terminal(points, tris, trial, incident, previous, pair, goals, limit)
+    lengths = (*map(dist, starts, placed), radius)
+    if placed[0] == placed[1] or max(lengths) - min(lengths) > SELF_SEAM_REL_TOLERANCE * min(lengths):
+        return
+    i, j = pair
+    local = [tris[k] for k in incident[i] | incident[j]]
+    old = score_chart(points, local, trial)
+    trial[i], trial[j] = placed
+    new = score_chart(points, local, trial)
+    if new.stretch_max > limit or not _allowed(old, new, base):
+        trial[i], trial[j] = ends
+
+
 def _stations(points, tris, trial, root, banks, base, *, fixed_ends=False):
     """Redistribute free intermediate pairs only between agreed endpoints."""
     walk = [(root, root), *banks]
@@ -189,9 +216,9 @@ def _stations(points, tris, trial, root, banks, base, *, fixed_ends=False):
             trial[i] = point
 
 
-def refine_slits(points, tris, uv, paths, locked, base):
-    """Separate crossed banks at a saddle or between fixed ends, preserving the UV cut."""
-    if not base.overlaps or base.flipped or base.collapsed:
+def refine_slits(points, tris, uv, paths, locked, base, *, mesh_scale=None, comparisons=()):
+    """Repair crossings or match free terminal lengths on an already valid station chart."""
+    if (not base.overlaps and not mesh_scale) or base.flipped or base.collapsed:
         return None
     incident = defaultdict(set)
     for k, tri in enumerate(tris):
@@ -202,6 +229,12 @@ def refine_slits(points, tris, uv, paths, locked, base):
     fixed = locked | {root for root, _ in paths} | {i for i in claims if claims[i] != 1}
     for root, banks in paths:
         if not banks:
+            continue
+        if base.valid:
+            i, j = banks[-1]
+            if fixed.isdisjoint((i, j)) and incident[i].isdisjoint(incident[j]):
+                previous = banks[-2] if len(banks) > 1 else (root, root)
+                _match_terminal(points, tris, trial, incident, previous, (i, j), mesh_scale, base)
             continue
         if not _saddle(points, (tris[k] for k in incident[root]), root):
             # A subdivided slit can cross inside its span even at a convex tip.
@@ -239,9 +272,18 @@ def refine_slits(points, tris, uv, paths, locked, base):
                 if not _allowed(old, score_chart(points, local, trial), base):
                     trial[i], trial[j] = uv[i], uv[j]
     if trial != uv:
-        after = score_chart(points, tris, trial)
-        if (after.overlaps <= base.overlaps and not after.flipped and not after.collapsed
-                and after.stretch_p95 <= base.stretch_p95 and after.stretch_max <= base.stretch_max
-                and preserves_overlap(tris, uv, trial, base, after, strict=True)):
-            return trial
+        moved = {i for i, p in enumerate(uv) if trial[i] != p}
+        for cells in (tris, *comparisons):
+            before = base if cells is tris else score_chart(points, cells, uv)
+            after = score_chart(points, cells, trial)
+            if (after.overlaps > before.overlaps or after.flipped or after.collapsed
+                    or after.stretch_p95 > before.stretch_p95 or after.stretch_max > before.stretch_max
+                    or not preserves_overlap(cells, uv, trial, before, after, strict=True)):
+                return None
+            if base.valid and cells is not tris:
+                # An alternate diagonal can put a different neighbour on the moving bank.
+                local = [t for t in cells if not moved.isdisjoint(t)]
+                if score_chart(points, local, trial).stretch_max > _TERMINAL_STRETCH_LIMIT:
+                    return None
+        return trial
     return None

@@ -38,10 +38,11 @@ def test_removing_redirecting_and_restoring_one_turn_reconsiders_the_entire_bran
 
 
 def test_a_conflicting_turn_stops_at_the_weaker_line_or_both_equal_lines():
-    for strength, accepted in ((4., 1), (8., None)):
+    for strength, expected in ((4., dict(a=0, b=1, c=None)), (8., dict(a=0, b=None, c=None)),
+                               (9., dict(a=0, b=None, c=1, d=0, e=1))):
         lengths = dict(a=12., b=8., c=strength, d=3., e=2.)
         for triangle in permutations(("ab", "ac", "bc")):
-            assert _turns(lengths, (*triangle, "cd", "de")) == dict(a=0, b=accepted, c=None)
+            assert _turns(lengths, (*triangle, "cd", "de")) == expected
         assert _turns(lengths, ("ab", "bc", "cd", "de")) == dict(a=0, b=1, c=0, d=1, e=0)
 
 

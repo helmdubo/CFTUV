@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from heapq import heappop, heappush
-from itertools import chain
 from math import cos, fsum, isclose
 
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, max_station_error, normalize
@@ -103,12 +102,12 @@ def _support_seed(lengths, edges, parallels):
             line = pending.pop()
             if line in lengths:
                 members.append(line)
-            neighbours = [edges.get(line, ())]
+            neighbours = list(edges.get(line, ()))
             for peers, _ in parallels.get(line, ()):
                 if peers not in visited:
                     visited.add(peers)
-                    neighbours.append(peers)
-            for other, _ in chain.from_iterable(neighbours):
+                    neighbours.extend(other for other, _ in peers)
+            for other in neighbours:
                 if other not in seen:
                     seen.add(other)
                     pending.append(other)
@@ -167,12 +166,6 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
     members = {e.id: e for e in runs if e.id in line_of}
     edges = defaultdict(set)
 
-    def link(a, b, different):
-        first, second = line_of[a], line_of[b]
-        if first != second:
-            edges[first].add((second, different))
-            edges[second].add((first, different))
-
     pairs = [(c.first_directional_evidence_id, c.second_directional_evidence_id, c)
              for c in corners if c.kind is RunCornerKind.RIGHT]
     pairs.extend((c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c) for c in bridged)
@@ -185,7 +178,10 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                          else cos(corner.interior_angle_sum))
             if abs(deviation) * min(members[a].length, members[b].length) > drift:
                 continue
-        link(a, b, 1)
+        first, second = line_of[a], line_of[b]
+        if first != second:
+            edges[first].add(second)
+            edges[second].add(first)
 
     parallels = defaultdict(list)
     if alignment_by_run:
@@ -218,36 +214,37 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
     pending = [(-lengths.get(seed, 0.), seed, 0)]
     while pending:
         priority = pending[0][0]
-        votes = defaultdict(set)
+        votes = {}
         while pending and isclose(pending[0][0], priority):
             _, line, group = heappop(pending)
-            if line not in groups:
-                votes[line].add(group)
-        agreed = {line: next(iter(v)) for line, v in votes.items() if len(v) == 1}
-        # Equal-strength proposals see every peer, even when no direction
-        # has yet reached the longest member of their parallel set.
-        witnesses = defaultdict(set)
-        for line, group in agreed.items():
-            for peers, loop in parallels.get(line, ()):
-                witnesses[peers, group].add(loop)
-        for line in sorted(votes):
-            group = agreed.get(line)
-            if group is not None and any(other in agreed and agreed[other] != (group ^ parity)
-                                         for other, parity in edges[line]):
-                group = None
-            if group is not None:
+            votes[line] = group if votes.get(line, group) == group else None
+        if len(votes) == 1:
+            groups.update(votes)
+        else:
+            # Check simultaneous proposals against the same unchanged votes.
+            witnesses = defaultdict(set)
+            for line, group in votes.items():
+                if group is not None:
+                    for peers, loop in parallels.get(line, ()):
+                        witnesses[peers, group].add(loop)
+            for line in sorted(votes):
+                group = votes[line]
+                if group is None or any(votes.get(other) == group for other in edges.get(line, ())):
+                    groups[line] = None
+                    continue
                 for peers, loop in parallels.get(line, ()):
                     opposite = witnesses.get((peers, group ^ 1))
                     if opposite and (loop is None or opposite != {loop}):
                         group = None
                         break
-            groups[line] = group
+                groups[line] = group
         for line in votes:
-            if groups[line] is not None:
-                for other, parity in edges[line]:
+            group = groups[line]
+            if group is None:
+                continue
+            for proposal, targets in ((group ^ 1, edges.get(line, ())),
+                                      (group, _parallel_targets(parallels.get(line, ()), group, sent))):
+                for other in targets:
                     if other not in groups:
-                        heappush(pending, (-lengths.get(other, 0.), other, groups[line] ^ parity))
-                for other in _parallel_targets(parallels.get(line, ()), groups[line], sent):
-                    if other not in groups:
-                        heappush(pending, (-lengths.get(other, 0.), other, groups[line]))
+                        heappush(pending, (-lengths.get(other, 0.), other, proposal))
     return groups

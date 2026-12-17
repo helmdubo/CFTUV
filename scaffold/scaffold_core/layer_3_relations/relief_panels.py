@@ -43,6 +43,7 @@ class PanelLevels:
     # A terminal extension may carry an extra station but cannot rotate
     # the measure of the repeated rows.
     bank_normals: tuple = ()
+    profile_steps: tuple = ()
 
 
 def _components(graph):
@@ -293,12 +294,25 @@ def _end_cells(source, axis, boundary, uncovered, tips):
     opposite step, so it cannot set the normal of the repeated profile.
     """
     ends = {}
+    if not tips:
+        return ends
+    # A triangulation may subdivide a terminal. Its internal diagonals
+    # neither extend the hinge nor supply an extra transverse contact.
+    links = {f: set() for f in uncovered}
+    across = {}
     for f in uncovered:
-        internal = set(source.faces[f].edge_ids) - boundary
-        contacts = [e for e in internal if not tips.isdisjoint(source.edges[e].vertex_ids)
+        for e in set(source.faces[f].edge_ids) - boundary:
+            g = across.setdefault(e, f)
+            if g != f:
+                links[f].add(g)
+                links[g].add(f)
+    for group in _components(links):
+        counts = Counter(e for f in group for e in source.faces[f].edge_ids)
+        rim = {e for e, n in counts.items() if n == 1} - boundary
+        contacts = [e for e in rim if not tips.isdisjoint(source.edges[e].vertex_ids)
                     and _transverse(source, e, axis)]
-        if len(internal) <= 2 and len(contacts) == 1:
-            ends[f] = contacts[0]
+        if len(rim) <= 2 and len(contacts) == 1:
+            ends.update(dict.fromkeys(group, contacts[0]))
     return ends
 
 
@@ -345,6 +359,13 @@ def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, end_ce
     # Require one unbranched interior contour, advancing along the family.
     rim = Counter(e for f in region for e in source.faces[f].edge_ids)
     other = set(patch.source_face_ids) - region
+    # Count contacts per recovered cell, including both triangles of
+    # the same step when its diagonal separates the two contacts.
+    for e, count in rim.items():
+        if count == 1:
+            for opposite, a, b, faces in steps[e]:
+                if any(rim[k] == 1 for k in (opposite, a, b)) and other.issuperset(faces):
+                    region.update(faces)
     region.update(f for f in other if sum(rim[e] == 1 for e in source.faces[f].edge_ids) >= 2)
     other.difference_update(region)
     rim = {e for f in region for e in source.faces[f].edge_ids}
@@ -380,14 +401,23 @@ def _turns(source, top, geometry, axis, sides, along, repeated, rulings):
     by_patch = defaultdict(list)
     for use in sides:
         by_patch[use.patch_id].append(use)
-    turns, normals = [], []
+    turns, normals, bends = [], [], defaultdict(list)
     for p, uses in by_patch.items():
         patch = top.patches[p]
         boundary = {e for loop in patch.loop_ids for u in top.loops[loop].patch_chain_ids
                     for e in top.chains[top.patch_chains[u].chain_id].source_edge_ids}
-        _, uncovered, steps = rulings[p]
+        rows, uncovered, steps = rulings[p]
         if steps is None:
             steps, uncovered = _step_index(source, patch, along, axis)
+        # The two rows incident to a longitudinal edge measure its depth
+        # on this bank. The other witness may be on either side of a cut.
+        for e, cells in steps.items():
+            for _, a, b, _ in cells:
+                if a in rows and b in rows:
+                    u, w = (vertex_vector(source.vertices, *source.edges[k].vertex_ids) for k in (a, b))
+                    sign = 1 if dot(u, w) >= 0 else -1
+                    ray = tuple(x + sign*y for x, y in zip(u, w))
+                    bends[e].append(normalize(cross(axis, ray)))
         mouths = {v for e in repeated & boundary for v in source.edges[e].vertex_ids}
         tips = {geometry.chain_facts[u.chain_id].source_vertex_run[i] for u in uses for i in (0, -1)}
         ends = _end_cells(source, axis, boundary, uncovered, tips & mouths)
@@ -399,7 +429,9 @@ def _turns(source, top, geometry, axis, sides, along, repeated, rulings):
         elif not found and ends and steps:
             bank = set(patch.source_face_ids) - ends.keys()
             normals.append((p, _bank_normal(patch, geometry.patch_facts[p], bank)))
-    return tuple(turns), tuple(normals)
+    profiles = tuple((e, tuple(pair)) for e, pair in sorted(bends.items())
+                     if len(pair) == 2 and all(map(any, pair)) and abs(dot(*pair)) < cos(GEODESIC_STRAIGHT_TOLERANCE))
+    return tuple(turns), tuple(normals), profiles
 
 
 def panel_levels(source, top, geometry, axis, sides, supports):
@@ -461,6 +493,6 @@ def panel_levels(source, top, geometry, axis, sides, supports):
             graph[b].add(a)
     groups = tuple(_components(graph))
     order = _order(groups, traces, patches, len(graph) == len(sites))
-    turns, normals = (
-        _turns(source, top, geometry, axis, sides, along, repeated, rulings) if supports and not order else ((), ()))
-    return PanelLevels(groups, order, frozenset(contacts), turns, normals)
+    turns, normals, profiles = (
+        _turns(source, top, geometry, axis, sides, along, repeated, rulings) if supports and not order else ((), (), ()))
+    return PanelLevels(groups, order, frozenset(contacts), turns, normals, profiles)

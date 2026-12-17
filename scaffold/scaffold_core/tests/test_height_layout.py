@@ -146,6 +146,7 @@ def test_closed_moulding_registers_all_panels_without_changing_the_fill(reverse,
             row = tuple((-v, u) for u, v in row)
         initial[f] = row
     layout = make_height_layout(source, result, mode="NEAREST", matrix_world=_matrix(factor=2), scale=.25)
+    assert layout.mesh_scale == .5
     out, stats = layout(initial)
     assert all(c["profile_aligned"] for c in stats["charts"].values())
     levels = {}
@@ -339,6 +340,67 @@ def test_flat_roof_keeps_its_shape_and_orientation_at_its_elevation():
     assert out["f1"] == ((0., .5), (.5, .5), (.5, 1.), (0., 1.))
     assert stats["aligned"] == stats["unsupported"] == 1
     assert stats["diagnostics"] == ["HEIGHT_NO_UPRIGHT_EDGE B"]
+
+
+@pytest.mark.parametrize("capture, face", [("004_selection", "f133"), ("005", "f8")])
+def test_tied_supports_choose_the_same_world_direction_after_renumbering_and_rotation(capture, face):
+    from struct import pack, unpack
+
+    from scaffold_core.tests.test_layer_5_runtime import _load_capture, _solve as solve
+    from scaffold_core.tests.test_structural_identity import _permuted
+
+    data = _load_capture(f"artist_walls_{capture}.json")
+    order = data.faces[face].vertex_ids
+    ids = {v: v for v in data.vertices}
+    before, placed = set(), {}
+    for _ in range(3):
+        fid = next(f for f, row in data.faces.items() if {ids[v] for v in row.vertex_ids} == set(order))
+        result = solve(data)
+        result = replace(result, patch_by_source_face={fid: result.patch_by_source_face[fid]})
+        uv = _wall_uv(data, result)
+        corners = [ids[v] for v in data.faces[fid].vertex_ids]
+        i, j = (corners.index(v) for v in order[1:3])
+        before.add(uv[fid][j][0] > uv[fid][i][0])
+        for angle in (0, 30, 120, 180):
+            c, s = cos(radians(angle)), sin(radians(angle))
+            matrix = ((c, -s, 0., 0.), (s, c, 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+            out, info = make_height_layout(data, result, mode="NEAREST", matrix_world=matrix)(uv)
+            assert info["unsupported"] == 1
+            direction = out[fid][j][0] > out[fid][i][0]
+            assert direction == placed.setdefault(angle, direction)
+            for k, p in enumerate(out[fid]):
+                assert dist(p, out[fid][k-1]) == pytest.approx(dist(uv[fid][k], uv[fid][k-1]), abs=5e-6)
+            if angle == 30:
+                vertices = {v: replace(ref, position=unpack("fff", pack("fff", c*x-s*y, s*x+c*y, z)))
+                            for v, ref in data.vertices.items() for x, y, z in (ref.position,)}
+                rotated = replace(data, vertices=vertices)
+                trial = replace(solve(rotated), patch_by_source_face=result.patch_by_source_face)
+                row = make_height_layout(rotated, trial, mode="NEAREST", matrix_world=_matrix())(
+                    _wall_uv(rotated, trial))[0][fid]
+                assert (row[j][0] > row[i][0]) == direction
+        data, ids = _permuted(data, ids)
+    assert len(before) == 2
+    assert placed[0] == placed[30] != placed[180]
+
+
+def test_a_level_chart_keeps_its_sign_when_the_second_leader_loses_support():
+    from scaffold_core.tests.test_layer_5_runtime import _load_capture, _solve as solve
+
+    source = _load_capture("artist_walls_004_selection.json")
+    result = solve(source)
+    patch = result.patch_by_source_face["f133"]
+    result = replace(result, patch_by_source_face={"f133": patch})
+    uv = _wall_uv(source, result)
+    snapshot, = (s for s in result.constraints if s.island_id == result.assembly.island_by_patch_id[patch])
+    a, b = (r for r in snapshot.runs if r.delta_a_available)
+    original, _ = make_height_layout(source, result, mode="WORLD", matrix_world=_matrix())(uv)
+    for change in (dict(released_kind=b.kind, kind="FREE"), dict(delta_a=b.delta_a * .99),
+                   dict(line_id=a.line_id), dict(issues=("CONTRADICTION_A",))):
+        runs = tuple(replace(r, **change) if r is b else r for r in snapshot.runs)
+        trial = replace(result, constraints=(replace(snapshot, runs=runs),))
+        out, info = make_height_layout(source, trial, mode="NEAREST", matrix_world=_matrix())(uv)
+        assert out == original
+        assert info["diagnostics"] == [f"HEIGHT_NO_UPRIGHT_EDGE {snapshot.island_id}"]
 
 
 def test_wrong_unwrap_length_is_reported_not_silently_stretched():

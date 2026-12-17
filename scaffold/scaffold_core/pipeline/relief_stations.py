@@ -80,33 +80,42 @@ class StationPlan:
         return h + (d - z) * slope
 
 
+# A missing ruling falls back locally. It never changes the evidence on
+# another interval or inserts a breakpoint into a stronger measurement.
+_BANK, _CLEAN, _RULING = range(3)
+
+
 def _integrate(steps):
     # Sweep the union of projected breakpoints. Each physical support gets
     # one vote per interval, regardless of its subdivision on either side.
     events = defaultdict(list)
-    for i, (a, b, own, clean) in enumerate(steps):
+    for i, (a, b, own, kind) in enumerate(steps):
         lo, hi = sorted((a, b))
         if hi > lo:
             # One event per physical edge. With no clean support, keep both
             # mitre estimates in the median; averaging them first biases it.
             lengths = own if isinstance(own, tuple) else (own,)
-            events[lo].append((clean, i, tuple(size / (hi - lo) for size in lengths)))
-            events[hi].append((clean, i, None))
-    active = ({}, {})
+            events[lo].append((kind, i, tuple(size / (hi - lo) for size in lengths)))
+            events[hi].append((kind, i, None))
+    active = ({}, {}, {})
     rows, conflicts = [], 0
     height = 0.
     for z in sorted(events):
-        if rows:
-            height += (z - rows[-1][0]) * rows[-1][2]
-        for clean, i, slope in events[z]:
+        for kind, i, slope in events[z]:
             if slope is None:
-                del active[clean][i]
+                del active[kind][i]
             else:
-                active[clean][i] = slope
-        votes = [v for group in (active[True] or active[False]).values() for v in group]
-        if len(active[True]) > 1 and max(votes) - min(votes) > RESIDUAL_TOLERANCE_PER_SPAN:
+                active[kind][i] = slope
+        current = active[_CLEAN] or active[_RULING] or active[_BANK]
+        votes = [v for group in current.values() for v in group]
+        if len(active[_CLEAN]) > 1 and max(votes) - min(votes) > RESIDUAL_TOLERANCE_PER_SPAN:
             conflicts += 1
-        rows.append((z, height, median(votes) if votes else 1.))
+        slope = median(votes) if votes else 1.
+        if rows:
+            if current and slope == rows[-1][2]:
+                continue
+            height += (z - rows[-1][0]) * rows[-1][2]
+        rows.append((z, height, slope))
     return tuple(rows), conflicts
 
 
@@ -195,7 +204,12 @@ def _measure(family, geometry, source, protected, crossings):
             if edge.source_edge_id in seen:
                 continue
             seen.add(edge.source_edge_id)
-            steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, True))
+            steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, _CLEAN))
+    for edge, pair in family.levels.profile_steps:
+        v, w = source.edges[edge].vertex_ids
+        a, b = (dot(axis, source.vertices[k].position) for k in (v, w))
+        d = vertex_vector(source.vertices, v, w)
+        steps.append((a, b, tuple(hypot(b - a, dot(d, n)) for n in pair), _RULING))
     # Removing a seam through a right turn leaves both physical readings
     # intact. Use its interior walk for measurement only, never as a cut.
     turns = {t.patch: t for t in family.levels.turns if len(patches[t.patch]) == 1}
@@ -207,7 +221,7 @@ def _measure(family, geometry, source, protected, crossings):
             a, b = (dot(axis, source.vertices[k].position) for k in (v, w))
             d = vertex_vector(source.vertices, v, w)
             pair = tuple(hypot(b - a, dot(d, n)) for n in local)
-            steps.append((a, b, pair, False))
+            steps.append((a, b, pair, _BANK))
             sizes.append(pair)
         interior.append((turn.vertices, sizes))
     normals = dict(family.levels.bank_normals)
@@ -229,7 +243,7 @@ def _measure(family, geometry, source, protected, crossings):
             edge = chain.segments[i]
             a, b = dot(axis, edge.start_position), dot(axis, edge.end_position)
             lengths = tuple(hypot(b - a, dot(edge.vector, depths[uid])) for uid, _ in interval.sides)
-            steps.append((a, b, lengths, False))
+            steps.append((a, b, lengths, _BANK))
             traces[interval.chain_id].append((edge, interval.sides, lengths))
     samples, conflicts = _integrate(steps)
     plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals,

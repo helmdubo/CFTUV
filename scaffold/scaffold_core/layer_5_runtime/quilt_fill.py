@@ -752,7 +752,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 contacts = ()
                 if base.source_degenerate:
                     contacts = {i for tri in tris if not source_area([points[j] for j in tri]) for i in tri}
-                if island in slits and base.overlaps:
+                mesh_scale = getattr(layout, "mesh_scale", None) if stations else None
+                if island in slits and (base.overlaps or mesh_scale):
                     keys = {(f, f"v{faces[f][i]}"): (j, f"v{faces[f][(i+1) % len(faces[f])]}")
                             for (f, i), j in index.items()}
                     paths = tuple(slit_paths(slits[island], keys))
@@ -763,7 +764,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     if paths and None not in locked and groups is not None:
                         locked.update(i for line in groups[0] + groups[1] for i in line)
                         locked.update(contacts)
-                        slit_data[island] = points, tris, coords, rings, paths, locked, guides
+                        slit_data[island] = points, tris, coords, rings, paths, locked, guides, mesh_scale
                 trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
@@ -899,23 +900,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         output, info = dict(original), base_info
         corrected, reoriented, measured = set(), set(), {}
     proposals = {}
-    for island, (points, tris, coords, rings, paths, locked, guides) in slit_data.items():
-        stored = [output[f][i] for f, i in coords]
-        for i, j in guides:
-            if stored[i][0] == stored[j][0] or stored[i][1] == stored[j][1]:
-                locked.update((i, j))
-        quality = measured.get(island) or _score(points, tris, stored)
-        try:
-            fixed = refine_slits(points, tris, stored, paths, locked, quality)
-        except OverflowError:
-            diagnostics[island] = f"SLIT_FLOAT32_OVERFLOW {diagnostics.get(island, 'BASE_FILL')}"
-            continue
-        if fixed is None:
-            continue
-        proposals[island] = rows(rings, fixed)
-    slit_updates = set(proposals)
     for island, chart in contours.items():
-        stored = chart.values(proposals.get(island, output))
+        stored = chart.values(output)
         if None in chart.roles:
             diagnostics[island] = f"CONTOUR_SITE_AMBIGUOUS {diagnostics.get(island, 'BASE_FILL')}"
             continue
@@ -940,6 +926,29 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             diagnostics[island] = f"CONTOUR_STATION_MOVED {diagnostics[island]}"
             continue
         proposals[island] = rows(chart.rings, fixed)
+    # The stored contour can resolve unrelated crossings. Judge both banks
+    # against that accepted map, retaining its contacts and alternative ears.
+    slit_updates = set()
+    for island, (points, tris, coords, rings, paths, locked, guides, scale) in slit_data.items():
+        mapped = proposals.get(island, output)
+        stored = [mapped[f][i] for f, i in coords]
+        chart = contours.get(island)
+        if chart:
+            locked.update(chart.protected)
+        for i, j in guides:
+            if stored[i][0] == stored[j][0] or stored[i][1] == stored[j][1]:
+                locked.update((i, j))
+        quality = None if island in proposals else measured.get(island)
+        try:
+            fixed = refine_slits(points, tris, stored, paths, locked, quality or _score(points, tris, stored),
+                                 mesh_scale=scale, comparisons=chart.comparisons if chart else ())
+        except OverflowError:
+            diagnostics[island] = f"SLIT_FLOAT32_OVERFLOW {diagnostics.get(island, 'BASE_FILL')}"
+            continue
+        if fixed is None or (chart and contour_fold(chart.cycles, fixed)):
+            continue
+        proposals[island] = rows(rings, fixed)
+        slit_updates.add(island)
     # Verify the global cut once. On contact, withdraw only affected
     # proposals and check again against the restored neighbours.
     while proposals:

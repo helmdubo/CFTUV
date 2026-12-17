@@ -16,7 +16,8 @@ from struct import error as StructError
 from typing import Callable
 
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
-from scaffold_core.layer_2_geometry.measures import dot, length, normalize, scale as times, subtract
+from scaffold_core.layer_2_geometry.measures import dot, float32_radius, length, normalize, scale as times, subtract
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_5_runtime.pins import AXIS_PARALLEL_TOLERANCE, SolveResult
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
 from scaffold_core.layer_5_runtime.uv_quality import stored_uv
@@ -34,6 +35,7 @@ class HeightLayout:
     place: Callable
     axis_edges: frozenset[tuple[str, int, int]]
     measure: Callable
+    mesh_scale: float | None = None  # UV units per object-space unit.
 
     def __call__(self, uv):
         return self.place(uv)
@@ -360,6 +362,28 @@ def _band_placement(edge_ids, source, chart, uv, points, heights, unit):
     return dx, dy, offset, "SLOPE_BAND_ALIGNED"
 
 
+def _reverse_tied_supports(snapshot, source, chart, uv, points, heights, unit):
+    """Only choose the sign of U, by the same world traverse as a band."""
+    measured = []
+    for r in snapshot.runs:
+        if not r.line_id or r.issues or r.released_kind:
+            continue
+        if (r.kind == "SHARED_B" and r.delta_a_available) or (r.kind == "SHARED_A" and r.delta_b_available):
+            radius = fsum(float32_radius(source.vertices[e.source_vertex_id].position) for e in (r.start, r.end))
+            measured.append((abs(r.delta_a if r.kind == "SHARED_B" else r.delta_b), radius, r))
+    longest, error = max(((size, radius) for size, radius, _ in measured), default=(0., 0.))
+    tied = [r for size, radius, r in measured
+            if size and roundoff_match((longest - size) / longest, (error + radius) / longest)]
+    if len({r.line_id for r in tied}) < 2 or any(r.kind != "SHARED_B" for r in tied):
+        return False
+    edges = tuple(edge for r in tied for edge in r.source_edge_ids)
+    try:
+        dx, dy, _, _ = _band_placement(edges, source, chart, uv, points, heights, unit)
+    except ValueError:
+        return False  # No common traverse survived the fill.
+    return dx < 0 and abs(dy) <= unit * AXIS_PARALLEL_TOLERANCE
+
+
 def _profile_levels(result, heights):
     """One height datum only where the entire band agrees on the order of its rows."""
     families = defaultdict(dict)
@@ -472,7 +496,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                 # the stations to different heights on either bank of a cut.
                 dy = unit if rise > 0 else -unit
                 station_frames[snapshot.island_id] = (0., dy, dy * snapshot.station_origin - base, None)
-    frames = {s.island_id: s.frame for s in getattr(result, "constraints", ())}
+    snapshots = {s.island_id: s for s in getattr(result, "constraints", ())}
     charts = defaultdict(dict)
     for fid, patch in result.patch_by_source_face.items():
         charts[result.assembly.island_by_patch_id[patch]][fid] = faces[fid]
@@ -503,7 +527,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
             raise
         output, notes, occupied = {}, {}, set()
         for cid, chart in sorted(charts.items()):
-            frame = frames.get(cid)
+            frame = snapshots[cid].frame if cid in snapshots else None
             descending = frame == DEVELOPED_FRAME and _descending_cut(
                 source, chart, result.uv_cut_source_edge_ids, heights, uv
             )
@@ -522,6 +546,10 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                 placement = _belt_placement(anchors_by_island[cid], chart, result.patch_by_source_face, raw,
                                             heights, unit, placement)
             dx, dy, offset, reason = placement
+            if (mode == "NEAREST" and frame == "UNFOLDED" and reason == "HEIGHT_NO_UPRIGHT_EDGE"
+                    and _reverse_tied_supports(snapshots[cid], source, chart, uv, points, heights, unit)):
+                levels = [v for fid in chart for _, v in uv[fid]]
+                dy, offset, reason = -dy, offset + dy * (min(levels) + max(levels)), "HEIGHT_SUPPORT_TURNED"
             left = min(dy * x - dx * y for fid in chart for x, y in uv[fid])
             # Independent storeys share U=0. Offset a chart only if otherwise
             # the two sides of a cut would become the same edge in Blender.
@@ -594,5 +622,5 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
         if (levels := face_levels(fid, vs)) for i, b in enumerate(vs)
         if _upright(vs[i - 1], b, guide_points, levels)
     )
-    return HeightLayout(layout, support, measure)
+    return HeightLayout(layout, support, measure, unit * scale)
 
