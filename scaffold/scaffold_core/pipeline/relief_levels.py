@@ -27,21 +27,21 @@ class Level:
         return self.value + next((h for v, h in self.offsets if v == vertex), 0.)
 
 
-def partial_levels(panel, source, plan, step_limit, protected):
+def partial_levels(panel, source, plan, fixed, steps, step_limit, protected):
     """Interrupted traces can share levels locally without identifying two whole walks."""
-    fixed = dict(plan.stations)
     levels, declined = [], []
     tolerance = RESIDUAL_TOLERANCE_PER_SPAN * plan.samples[-1][1]
     # Reserve half the slack at either end of a step. Intersecting these
     # envelopes lets neighbouring levels move simultaneously, in any order.
     bounds = {v: (h - tolerance, h + tolerance) for v, h in fixed.items()}
     neighbours = defaultdict(set)
-    for s in plan.spans:
-        a, b = sorted((s.start, s.end), key=fixed.get)
-        neighbours[s.use, a].add(b)
-        neighbours[s.use, b].add(a)
-        grow = max(0., step_limit * s.own - s.inherited) / 2
-        shrink = max(0., s.inherited - s.own / step_limit) / 2
+    for use, start, end, own in steps:
+        a, b = sorted((start, end), key=fixed.get)
+        neighbours[use, a].add(b)
+        neighbours[use, b].add(a)
+        length = fixed[b] - fixed[a]
+        grow = max(0., step_limit * own - length) / 2
+        shrink = max(0., length - own / step_limit) / 2
         for v, lo, hi in ((a, grow, shrink), (b, shrink, grow)):
             bounds[v] = max(bounds[v][0], fixed[v]-lo), min(bounds[v][1], fixed[v]+hi)
     for (_, v), peers in neighbours.items():
@@ -49,11 +49,12 @@ def partial_levels(panel, source, plan, step_limit, protected):
             bounds[v] = fixed[v], fixed[v]
     selected = fixed.copy()
     for group in panel.groups:
-        if any(s.vertex in protected for s in group):
+        vertices = {s.vertex for s in group}
+        if vertices & protected:
             declined.append(("SLIT_CONTACT", group))
             continue
-        locked = {s.vertex for s in group if s.vertex in fixed}
-        readings = [plan.height(source.vertices[v].position) for v in {s.vertex for s in group}]
+        locked = vertices & fixed.keys()
+        readings = [plan.height(source.vertices[v].position) for v in vertices]
         lo = max([max(readings)-tolerance] + [bounds[v][0] for v in locked])
         hi = min([min(readings)+tolerance] + [bounds[v][1] for v in locked])
         if lo > hi:
@@ -63,12 +64,7 @@ def partial_levels(panel, source, plan, step_limit, protected):
         value = min(hi, max(lo, target))
         selected.update(dict.fromkeys(locked, value))
         levels.append(Level(group, value))
-    spans = []
-    for s in plan.spans:
-        length = abs(selected[s.end] - selected[s.start])
-        spans.append(replace(s, inherited=length, ratio=length/s.own))
-    return replace(plan, levels=tuple(levels), declined=tuple(declined), spans=tuple(spans),
-                   stations=tuple(sorted(selected.items())))
+    return selected, tuple(levels), tuple(declined)
 
 
 def ordered_levels(panel, traces, step_limit, span_drift, axis, source):

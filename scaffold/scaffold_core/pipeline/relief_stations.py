@@ -194,12 +194,12 @@ def _measure(family, geometry, source, protected, crossings):
                 continue
             seen.add(edge.source_edge_id)
             steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, True))
-    for use in family.sides:
+    for uid, bank in banks.items():
         # Remove the lateral mitre travel from the measurement of this side.
-        normal = _normal(geometry, patches[use.patch_id])
+        normal = _normal(geometry, bank)
         if not normal or not any(cross(normal, axis)):
             return None
-        depths[use.id] = normalize(cross(axis, cross(normal, axis)))
+        depths[uid] = normalize(cross(axis, cross(normal, axis)))
     traces = defaultdict(list)
     for interval in family.intervals:
         chain = geometry.chain_facts[interval.chain_id]
@@ -224,29 +224,30 @@ def _measure(family, geometry, source, protected, crossings):
         ordered = {s.vertex: level.height(s.vertex) for level in levels for s in level.sites}
     # Span breaks identify the two owners, but do not create extra fixed
     # levels. Bound each step on both banks and drift over the whole trace.
-    stations, spans = {}, []
+    stations = {}
     for run, lengths in _through_traces(traces, continued, banks, geometry):
-        reference = [ordered[v] if plan.levels else plan.height(source.vertices[v].position) for v in run]
+        reference = [ordered[v] if plan.ordered else plan.height(source.vertices[v].position) for v in run]
         if not all((b-a)*(reference[-1]-reference[0]) > 0 for a, b in zip(reference, reference[1:])):
             return None
-        selected = reference if plan.levels else _bounded_stations(reference, lengths)
+        selected = reference if plan.ordered else _bounded_stations(reference, lengths)
         if not selected:
             return None
         for v, h in zip(run, selected, strict=True):
             if stations.setdefault(v, h) != h:
                 return None
-    for rows in traces.values():
-        for edge, sides, lengths in rows:
-            start, end = edge.start_source_vertex_id, edge.end_source_vertex_id
-            if start not in stations or end not in stations:
-                return None
-            size = abs(stations[end] - stations[start])
-            for (uid, _), own in zip(sides, lengths, strict=True):
-                spans.append(StationInterval(uid, start, end, own, size, size / own))
-    plan = replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
-    if not plan.levels:
-        return partial_levels(family.levels, source, plan, STEP_LIMIT, protected)
-    return plan
+    segments = [(uid, edge.start_source_vertex_id, edge.end_source_vertex_id, own)
+                for rows in traces.values() for edge, sides, lengths in rows
+                for (uid, _), own in zip(sides, lengths, strict=True)]
+    if any(a not in stations or b not in stations for _, a, b, _ in segments):
+        return None
+    if not plan.ordered:
+        stations, levels, declined = partial_levels(family.levels, source, plan, stations, segments, STEP_LIMIT, protected)
+        plan = replace(plan, levels=levels, declined=declined)
+    spans = []
+    for uid, a, b, own in segments:
+        size = abs(stations[b] - stations[a])
+        spans.append(StationInterval(uid, a, b, own, size, size / own))
+    return replace(plan, spans=tuple(spans), stations=tuple(sorted(stations.items())))
 
 
 def plan_stations(context, topology, excluded):
@@ -356,7 +357,7 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
             for v in (step.start_source_vertex_id, step.end_source_vertex_id):
                 site = result.vertex_by_face_corner[face, v]
                 pos = context.source_snapshot.vertices[v].position
-                targets[pc.patch_id, site] = (v, dot(tangent, pos), measured.get(v, plan.height(pos)))
+                targets[pc.patch_id, site] = (v, dot(tangent, pos), measured[v] if v in measured else plan.height(pos))
                 if shared:
                     sewn.add((pc.patch_id, site))
 

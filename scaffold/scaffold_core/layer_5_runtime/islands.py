@@ -275,40 +275,35 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     decisions: list[StitchDecision] = []
     rigidity = seam_rigidity(context)
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
-    # Tree-edge priority: rigid seams first (plan Slice P), so a planar patch
-    # joins through a hinge the rigid frame can cross whenever it has one,
-    # and warped n-gons or bent hinges only fill in what is left; longest
-    # seam first inside each group. LEVEL_B_PLACEHOLDER: semantic stitch
-    # preferences belong to the future Layer 4 grammar.
     directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
-    intrinsic = getattr(getattr(getattr(context, "filter_snapshot", None), "options", None), "intrinsic", False)
-    adjacencies = sorted(
-        relations.patch_adjacencies.values(),
-        key=lambda item: _tree_edge_priority(item, rigidity, context.geometry_facts, directive_by_adjacency, intrinsic),
-    )
-    ties = _order_equal_contacts(adjacencies, context, rigidity, directive_by_adjacency) if intrinsic else set()
+    adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
-    gate_by_adjacency = {
-        str(a.id): _gate(source, topology, str(a.chain_id), angle_by_source_vertex, cut_chains_by_vertex, border_vertices)
-        for a in adjacencies
-    }
+    gate_by_adjacency = {}
+    ordinary = set()
+    strips = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_STRIP)
+    straight, bent = set(), set()
     lines = {uid: spans[0] for uid, spans in relations.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE
              and not spans[0].one_sided}
     for adjacency in adjacencies:
-        key = str(adjacency.id)
-        _, reason, defects, tested = gate_by_adjacency[key]
+        key, chain_id = adjacency.id, adjacency.chain_id
+        gate = _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vertex, border_vertices)
+        _, reason, defects, tested = gate
         if (reason == STITCH_DEFECT_REASON and key not in directive_by_adjacency
                 and _paired_line_gate(context, adjacency, lines, dict(defects), tested)):
-            gate_by_adjacency[key] = True, STITCH_PAIRED_LINE_REASON, defects, tested
-    candidates = {
-        str(a.id): gate_by_adjacency[str(a.id)] for a in adjacencies
-        if str(a.chain_id) not in self_seam_chain_ids and a.first_patch_id != a.second_patch_id
-        and str(a.id) not in directive_by_adjacency
-    }
-    leaving_patch_ids = _leaving_strip_patch_ids(context, adjacencies, candidates, rigidity)
+            gate = True, STITCH_PAIRED_LINE_REASON, defects, tested
+        gate_by_adjacency[key] = gate
+        if (key in directive_by_adjacency or chain_id in self_seam_chain_ids
+                or adjacency.first_patch_id == adjacency.second_patch_id):
+            continue
+        ordinary.add(chain_id)
+        if strips and gate[0]:
+            # A seam to a ladder still counts here, before the ladder veto.
+            contacts = straight if chain_id in rigidity.straight_chain_ids else bent
+            contacts.update((adjacency.first_patch_id, adjacency.second_patch_id))
+    leaving_patch_ids = (strips & straight) - bent
     # A ladder patch is laid by itself unless the filter joins it to its quilt.
     joined_patch_ids = {
         str(patch_id) for d in directive_by_adjacency.values() if d.kind is SeamDirectiveKind.JOIN
@@ -316,7 +311,6 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     }
     ladder_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_LADDER) - joined_patch_ids
     supports = _partial_corners(context, adjacencies, gate_by_adjacency, rigidity)
-    ordinary = {a.chain_id for a in adjacencies if a.id in candidates}
     partial = {k: pair for k, pair in supports.items() if k in ordinary and ordinary.issuperset(pair)}
     if partial:
         # Only postpone a continuation until its transverse contact has a verdict.
@@ -332,7 +326,8 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         directive = directive_by_adjacency.get(str(adjacency.id))
         passed, gate_reason, defects, tested = gate_by_adjacency[str(adjacency.id)]
         checked, overlap = False, ()
-        a, b = placements[find(first)], placements[find(second)]
+        first_root, second_root = find(first), find(second)
+        a, b = placements[first_root], placements[second_root]
         flexible_join = directive is not None and (a is None or b is None)
         roundoff = []
         blocked_by = ()
@@ -344,14 +339,14 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             outcome, reason = StitchOutcome.LADDER, STITCH_BEVEL_LADDER_REASON
         elif first in invalid_transitions or second in invalid_transitions:
             outcome, reason = StitchOutcome.FRAME_BARRIER, STITCH_TRANSITION_INVALID
-        elif not passed and not (directive and (flexible_join or find(first) == find(second))):
+        elif not passed and not (directive and (flexible_join or first_root == second_root)):
             outcome, reason = StitchOutcome.GATE, gate_reason
         elif not directive and (first in leaving_patch_ids or second in leaving_patch_ids):
             outcome, reason = StitchOutcome.LEAVING_STRIP, STITCH_LEAVING_STRIP_REASON
         elif chain_id in partial and partial[chain_id][1] in sewn:
             blocked_by = partial[chain_id]
             outcome, reason = StitchOutcome.PARTIAL_CORNER, "continuation of an angle-rejected corner"
-        elif find(first) == find(second):
+        elif first_root == second_root:
             # The final tree must still have a verifiable common frame.
             outcome, reason = StitchOutcome.CYCLE, STITCH_NON_TREE_REASON
         else:
@@ -361,8 +356,8 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
             else:
-                root = min(find(first), find(second))
-                parents[max(find(first), find(second))] = root
+                root, child = sorted((first_root, second_root))
+                parents[child] = root
                 placements[root] = placement
                 sewn.add(chain_id)
                 outcome = StitchOutcome.TREE
@@ -550,31 +545,6 @@ def _tree_path(parents, first, second):
     return (*left, *reversed(right))
 
 
-def _leaving_strip_patch_ids(context, adjacencies, gate_by_adjacency, rigidity: SeamRigidity) -> set[str]:
-    """STRAIGHT_STRIP patches whose stitch candidates are all straight hinges.
-
-    A stitch candidate is a non-SEAM_SELF adjacency of the patch that the
-    angle gate accepts; a patch without candidates is an island anyway.
-    Known and left: a seam to a STRAIGHT_LADDER patch still counts as a
-    candidate here although it is never stitched, so a strip whose only bent
-    seam goes to a ladder patch does not leave its island (no capture shows it).
-    """
-
-    strip_patch_ids = _constrained_patch_ids(context, FeatureConstraintKind.STRAIGHT_STRIP)
-    candidates: dict[str, list[str]] = {}
-    for adjacency in adjacencies:
-        gate = gate_by_adjacency.get(str(adjacency.id))
-        if gate is None or not gate[0]:
-            continue
-        for patch_id in {str(adjacency.first_patch_id), str(adjacency.second_patch_id)} & strip_patch_ids:
-            candidates.setdefault(patch_id, []).append(str(adjacency.chain_id))
-    return {
-        patch_id
-        for patch_id, chain_ids in candidates.items()
-        if all(chain_id in rigidity.straight_chain_ids for chain_id in chain_ids)
-    }
-
-
 def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
     features = getattr(context, "feature_snapshot", None)
     if features is None:
@@ -582,13 +552,21 @@ def _constrained_patch_ids(context, kind: FeatureConstraintKind) -> set[str]:
     return {str(constraint.patch_id) for constraint in features.constraints if constraint.kind is kind}
 
 
-def _order_equal_contacts(rows, context, rigidity, directives):
+def _ordered_contacts(context, rigidity, directives):
     """Resolve indistinguishable lengths by the two boundary neighbourhoods.
 
     Compare to the first contact of the group, never chain near-equalities.
     Keep a witness of any remaining symmetry before choosing a representative.
     """
     topology, geometry = context.topology_snapshot, context.geometry_facts
+    rows = context.relation_snapshot.patch_adjacencies.values()
+    options = getattr(getattr(context, "filter_snapshot", None), "options", None)
+    if not getattr(options, "intrinsic", False):
+        return sorted(rows, key=lambda a: _tree_edge_priority(a, rigidity, geometry, directives)), set()
+
+    priorities = {a.id: _tree_edge_priority(a, rigidity, geometry, directives, True) for a in rows}
+    rows = sorted(rows, key=lambda a: priorities[a.id])
+
     def neighbours(row):
         sides = (row.first_patch_chain_id, row.second_patch_chain_id)
         return tuple(sorted((len(topology.patches[u.patch_id].loop_ids),
@@ -600,7 +578,7 @@ def _order_equal_contacts(rows, context, rigidity, directives):
     for i in range(len(rows) + 1):
         if i < len(rows):
             row = rows[i]
-            group, neg = _tree_edge_priority(row, rigidity, geometry, directives, True)
+            group, neg = priorities[row.id]
             error = fsum(float32_radius(s.start_position) + float32_radius(s.end_position)
                          for s in geometry.chain_facts[row.chain_id].segments)
             if not i:
@@ -618,7 +596,7 @@ def _order_equal_contacts(rows, context, rigidity, directives):
             rows[start:i] = [a for key in sorted(pairs) for a in pairs[key]]
         if i < len(rows):
             first, anchor, radius, start = group, neg, error, i
-    return tied
+    return rows, tied
 
 
 def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_by_adjacency=None, intrinsic=False) -> tuple:
@@ -778,15 +756,8 @@ def _closure(context, rigidity, part, path_patches, d, angles_ok):
     first, second, chain = d.first_patch_id, d.second_patch_id, d.chain_id
     if part is None or not (path_patches | {first, second}) <= part.rotation_by_patch.keys():
         return FrameClosure("NO_SHARED_RIGID_FRAME")
-    if first in part.developments or second in part.developments:
-        delta = _rail_turn(part, part, first, second, chain, context, rigidity)
-        if delta is None:
-            return FrameClosure("NON_RIGID_SEAM")
-    elif is_rigid_seam(rigidity, chain, first, second):
-        rotations = part.rotation_by_patch
-        expected = unfold_rotation(rigidity, context.geometry_facts, chain, first, second, rotations[first])
-        delta = compose(expected, _transpose(rotations[second]))
-    else:
+    delta = _seam_turn(part, part, first, second, chain, context, rigidity)
+    if delta is None:
         return FrameClosure("NON_RIGID_SEAM")
     # Frobenius distance divided by sqrt(2) equals 2 sin(turn / 2).
     turn = (sum(dist(a, b) ** 2 for a, b in zip(delta, identity())) / 2) ** 0.5
@@ -1033,8 +1004,13 @@ def _rail_basis(part, patch, neighbour, chain, context, rigidity):
     return cross(across, normal), across, normal
 
 
-def _rail_turn(a, b, first, second, chain, context, rigidity):
-    """Both planes face the same way and both sides follow the same source stations."""
+def _seam_turn(a, b, first, second, chain, context, rigidity):
+    """Rotate the second frame into the first for both joins and cycle closures."""
+    if first not in a.developments and second not in b.developments:
+        if not is_rigid_seam(rigidity, chain, first, second):
+            return None
+        expected = unfold_rotation(rigidity, context.geometry_facts, chain, first, second, a.rotation_by_patch[first])
+        return compose(expected, _transpose(b.rotation_by_patch[second]))
     target = _rail_basis(a, first, second, chain, context, rigidity)
     moving = _rail_basis(b, second, first, chain, context, rigidity)
     if target and moving:
@@ -1054,14 +1030,8 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     geometry, source = context.geometry_facts, context.source_snapshot
     stations = geometry.chain_facts[chain].source_vertex_run
     proof = None
-    if first in first_part.developments or second in second_part.developments:
-        turn = _rail_turn(first_part, second_part, first, second, chain, context, rigidity)
-        if turn is None:
-            return None, STITCH_FRAME_BARRIER, False, ()
-    elif is_rigid_seam(rigidity, chain, first, second):
-        child_rotation = unfold_rotation(rigidity, geometry, chain, first, second, first_part.rotation_by_patch[first])
-        turn = compose(child_rotation, _transpose(second_part.rotation_by_patch[second]))
-    else:
+    turn = _seam_turn(first_part, second_part, first, second, chain, context, rigidity)
+    if turn is None:
         return None, STITCH_FRAME_BARRIER, False, ()
     target = first_part.point(first, stations[0], source)
     moved = rotate(turn, second_part.point(second, stations[0], source))

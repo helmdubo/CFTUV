@@ -19,7 +19,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.height_layout import make_height_layout
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.pipeline.relief_levels import partial_levels
-from scaffold_core.pipeline.relief_stations import STEP_LIMIT, StationInterval, StationPlan
+from scaffold_core.pipeline.relief_stations import STEP_LIMIT, StationPlan
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_height_layout import _matrix, _wall_uv
 
@@ -109,15 +109,14 @@ def test_shelf_budget_has_three_explicit_outcomes(ratio, expected):
 def test_partial_groups_keep_each_end_fixed_and_preserve_cut_contacts():
     heights = dict(a=0., b=.5, c=1., d=.0005, e=.5004, f=1.)
     source = SimpleNamespace(vertices={v: SimpleNamespace(position=(0., 0., h)) for v, h in heights.items()})
-    spans = tuple(StationInterval(use, u, v, .5, heights[v]-heights[u], 1.)
-                  for use in ("abc", "def") for u, v in zip(use, use[1:]))
-    plan = StationPlan((0., 0., 1.), 0., ((0., 0., 1.), (1., 1., 1.)), spans, (), 0, (),
-                       tuple(heights.items()))
+    steps = [(use, u, v, .5) for use in ("abc", "def") for u, v in zip(use, use[1:])]
+    plan = StationPlan((0., 0., 1.), 0., ((0., 0., 1.), (1., 1., 1.)), (), (), 0, ())
     panel = PanelLevels(tuple(tuple(LevelSite("p", v, "face") for v in row) for row in ("ad", "be", "cf")))
-    result = partial_levels(panel, source, plan, STEP_LIMIT, {"c"})
-    assert result.declined == (("INCOMPATIBLE_BOUNDS", panel.groups[0]), ("SLIT_CONTACT", panel.groups[2]))
-    assert dict(result.stations) == dict(heights, b=.5002, e=.5002)
-    assert all(1 / STEP_LIMIT <= s.ratio <= STEP_LIMIT for s in result.spans)
+    selected, levels, declined = partial_levels(panel, source, plan, heights, steps, STEP_LIMIT, {"c"})
+    assert declined == (("INCOMPATIBLE_BOUNDS", panel.groups[0]), ("SLIT_CONTACT", panel.groups[2]))
+    assert selected == dict(heights, b=.5002, e=.5002)
+    assert levels[0].sites == panel.groups[1] and levels[0].value == .5002
+    assert all(1 / STEP_LIMIT <= (selected[b] - selected[a]) / own <= STEP_LIMIT for _, a, b, own in steps)
 
 
 def test_closed_ring_reuses_the_same_measure_with_and_without_rectangularization():
