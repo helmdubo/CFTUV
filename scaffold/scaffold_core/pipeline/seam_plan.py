@@ -48,7 +48,7 @@ class SeamProposal:
 
 
 RING_RULE = "closed wall ring: largest support turn, then local position"
-INCLINED_RULE = "closed wall ring: prefer upright supports, then turn and local position"
+INCLINED_RULE = "closed wall ring: prefer upright supports, then turn"
 _STAGES = {
     "JOIN_BEVELS": "bevel_joins", "SLOPE_BAND": "slope_bands", "WALL_BELT": "wall_belts",
     "CYCLE_CUT": "cycle_cut", "BELT_CUT": "belt_cut",
@@ -145,6 +145,7 @@ class CycleOpening:
     turn_cosine: float
     position: tuple[float, float, float]
     default_by_position: bool
+    default_by_source: bool = False
 
 
 def _ring(top, spine, seams, lines):
@@ -217,6 +218,10 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         return tuple(round((x - lo) / span, 9) for x, lo in zip(point, minima))
 
     points = {u.chain_id: tuple((x+y)/2 for x, y in zip(a, b)) for u, a, b in zip(rails, starts, ends)}
+    intrinsic = context.filter_snapshot and context.filter_snapshot.options.intrinsic
+    def witness(chain):
+        return tuple(sorted(geo.chain_facts[chain].source_vertex_run))
+
     seams = [u.chain_id for u in rails]
     panels = [u.patch_id for u in rails]
     candidates = []
@@ -240,7 +245,12 @@ def _support_opening(context, rails, bridges, rules, adjacent):
             return None
         cosine = dot(a, b)
         position = _support_anchor(a, b, points[pair[0]], points[pair[-1]], cosine)
-        rank = min(preference.values()), round(cosine, 9), spatial_key(position)
+        if intrinsic:
+            support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
+            tie_key = min(map(witness, choices))
+        else:
+            support, tie_key = (), spatial_key(position)
+        rank = min(preference.values()), round(cosine, 9), support, tie_key
         candidates.append((rank, patch, other, pair, preference, position))
     if not candidates:
         return None
@@ -248,12 +258,14 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     winners = [c for c in candidates if c[0] == rank]
     if len(winners) != 1:
         raise ValueError("CYCLE_CUT_AMBIGUOUS_SUPPORT")
-    (score, cosine, _), a, b, pair, preference, position = winners[0]
+    (score, cosine, *_), a, b, pair, preference, position = winners[0]
     weakest = [k for k, value in preference.items() if value == score]
     if len({points[k] for k in weakest}) != len(weakest):
         raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
-    tied = len(weakest) > 1 or sum(c[0][:2] == rank[:2] for c in candidates) > 1
-    return CycleOpening(frozenset((a, b)), frozenset(pair), min(weakest, key=points.get), score, cosine, position, tied)
+    tied = len(weakest) > 1 or sum(c[0][:-1] == rank[:-1] for c in candidates) > 1
+    cut = min(weakest, key=witness if intrinsic else points.get)
+    return CycleOpening(frozenset((a, b)), frozenset(pair), cut, score, cosine, position,
+                        tied and not intrinsic, bool(tied and intrinsic))
 
 
 def cycle_proposals(context, structure):
@@ -280,6 +292,8 @@ def cycle_proposals(context, structure):
             continue
         a = seams[opening.cut]
         rule = INCLINED_RULE if opening.alignment < 1 else RING_RULE
+        if rule == RING_RULE and context.filter_snapshot and context.filter_snapshot.options.intrinsic:
+            rule = "closed wall ring: support turn and neighbourhood"
         split = SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, rule)
         scope = proposal_scope(top, "CYCLE_CUT", (u.patch_id for u in rails), keys)
         yield SeamProposal(scope, (split,), opening)

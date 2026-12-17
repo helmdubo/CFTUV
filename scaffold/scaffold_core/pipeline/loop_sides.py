@@ -38,7 +38,8 @@ class LoopSides:
     @property
     def surface_lines(self) -> tuple[bool, ...]:
         """A whole G3 line on this use can have measurable interior turns."""
-        return tuple(self.status != "UNRESOLVED" and side in ("LINE", "SIDE_TURNS")
+        # G3 certifies a rail even if accumulated roundoff cannot certify an exact line.
+        return tuple(self.status != "UNRESOLVED" and side in ("LINE", "SIDE_TURNS", "UNCERTAIN")
                      for side in self.side_status)
 
 
@@ -77,6 +78,8 @@ def line_precision(turns, total):
 
 
 def _rectangle(side_status, angles, lengths, angle_errors, length_errors):
+    if "UNCERTAIN" in side_status:
+        return "UNCERTAIN"
     if "NOT_ONE_SURFACE_LINE" in side_status:
         return "NOT_ONE_SURFACE_LINE"
     for i in (0, 1):
@@ -125,7 +128,7 @@ def _measure(context, loop, fans, shapes):
     if len({u.start_vertex_id for u in uses}) != 4:
         return unresolved("REPEATED_CORNER")
     for side in status:
-        if side not in ("LINE", "NOT_ONE_SURFACE_LINE", "SIDE_TURNS"):
+        if side not in ("LINE", "NOT_ONE_SURFACE_LINE", "SIDE_TURNS", "UNCERTAIN"):
             return unresolved(side)
     if None in angles:
         return unresolved("FAN_UNRESOLVED")

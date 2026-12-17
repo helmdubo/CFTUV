@@ -143,7 +143,7 @@ def _links(context, loops, linear, border, runs):
             contacts[a, -1].extend(candidates)
             contacts[b, 0].extend(candidates)
     noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
-             if status == "SIDE_TURNS" and u.id in linear}
+             if status in ("SIDE_TURNS", "UNCERTAIN") and u.id in linear}
     turns = {p.patch_chain_id: p.measured_turns for p in relations.patch_chain_shape_relations
              if p.patch_chain_id in noisy and p.measured_turns}
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)

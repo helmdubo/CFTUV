@@ -88,6 +88,7 @@ def test_artist_arch_uses_the_same_chain_as_a_surface_line_and_a_curve():
     other = by_patch["patch:seed:f0"]
     assert not other.rectangular and other.reason == "UNCERTAIN"
     side, = [u for u, status in zip(other.uses, other.side_status) if status == "UNCERTAIN"]
+    assert other.status == "FOUR_SIDED" and other.surface_lines[other.uses.index(side)]
     piece, = [p for p in context.relation_snapshot.patch_chain_shape_relations if p.patch_chain_id == side.id]
     assert 1.e-6 < abs(piece.surface_turning_total) < 1.e-4 < sum(e for _, e in piece.measured_turns)
 

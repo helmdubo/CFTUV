@@ -111,6 +111,21 @@ def test_arc_density_does_not_choose_a_different_end(reverse, n):
     _assert_opening(_belt(panels, reverse), {"outer", "left"})
 
 
+def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes():
+    points = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
+    cuts = []
+    for shape in (points, [(-y, x) for x, y in points]):
+        context, _, _ = _belt([(f"wall{i}", [p]) for i, p in enumerate(shape)], False)
+        filters = context.filter_snapshot
+        plan = plan_quilts(replace(context, filter_snapshot=replace(
+            filters, options=replace(filters.options, intrinsic=True))))
+        opening, = plan.cycle_openings
+        assert not opening.default_by_position and opening.default_by_source
+        assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
+        cuts.append(opening.cut)
+    assert cuts[0] == cuts[1]
+
+
 def test_same_seam_conflict_refused_in_both_submission_orders():
     context, binding = _corner()
     proposal, = bevel_proposals(context, binding)
