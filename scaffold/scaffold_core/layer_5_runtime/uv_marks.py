@@ -15,14 +15,16 @@ from math import sqrt
 from struct import Struct
 from zlib import crc32
 
-from scaffold_core.layer_5_runtime.uv_quality import measure_uv_quality, uv_sites
+from scaffold_core.layer_5_runtime.axis_solve import merge_sites
+from scaffold_core.layer_5_runtime.uv_quality import (
+    edge_sites, edge_uses, score_chart, signed_double_area as area, stored_uv, uv_sites,
+)
 
 
 _U, _V, _LINE, _EDGE = 1, 2, 3, 3
 _BREAK, _ANCHOR = 4, 8
 _EDGES = {"U": _U, "V": _V, "LINE": _LINE}
 _POINTS = {"BREAK": _BREAK, "ANCHOR": _ANCHOR}
-_PAIR = Struct("ff")
 _SIDE = Struct("<III")
 UV = tuple[float, float]
 
@@ -101,10 +103,6 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
     if not (groups[_U] or groups[_V] or lines or any(start[i] != p for i, p in anchors.items())):
         return start
 
-    def area(coords, tri):
-        a, b, c = (coords[i] for i in tri)
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
     # A mirrored map has the same shape constraints in its own orientation.
     reference_area = sum(area(start, tri) for tri in triangles)
     if auto_guides and reference_area <= 0:
@@ -145,17 +143,13 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
             du = min(old_u) - min(new_u)
             dv = (min(old_v) + max(old_v) - min(new_v) - max(new_v)) / 2
             points = tuple((x + du, y + dv) for x, y in points)
-    answer = tuple(_PAIR.unpack(_PAIR.pack(*p)) for p in points)
-    if any(answer[i] != _PAIR.unpack(_PAIR.pack(*p)) for i, p in anchors.items()):
+    answer = tuple(map(stored_uv, points))
+    if any(answer[i] != stored_uv(p) for i, p in anchors.items()):
         raise ValueError("MARK_MOVED_ANCHOR")
     if any(answer[i][k] != answer[j][k] for k, kind in enumerate((_U, _V)) for i, j in groups[kind]):
         raise ValueError("MARK_AXIS_MISMATCH")
 
-    def quality(coords):
-        return measure_uv_quality((0, n, tuple(xyz[i] for i in t), tuple(coords[i] for i in t))
-                                  for n, t in enumerate(triangles))[0]
-
-    after = quality(answer)
+    after = score_chart(xyz, triangles, answer, track_pairs=False)
     if auto_guides:
         if not after.valid:
             raise ValueError("INVALID_EMBEDDING")
@@ -167,36 +161,34 @@ def _solve(xyz, triangles, start, current, edge_marks, point_marks, pins, *, aut
         raise ValueError("MARK_DEGENERATE")
     if after.flipped and any(area(answer, tri) < 0 <= area(start, tri) for tri in triangles):
         raise ValueError("MARK_NEW_FLIP")
-    if after.overlaps and after.overlaps > quality(start).overlaps:
+    if after.overlaps and after.overlaps > score_chart(xyz, triangles, start, track_pairs=False).overlaps:
         raise ValueError("MARK_NEW_OVERLAP")
     return answer
 
 
 def _charts(faces, sites, triangles):
     """Chart connectivity uses shared sites, never a source vertex alone."""
-    parent = list(sites)
     following = []
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
     for face in faces:
         offset = len(following)
         following.extend(range(offset + 1, offset + len(face)))
         following.append(offset)
-        for i in range(offset + 1, offset + len(face)):
-            a, b = root(offset), root(i)
-            parent[max(a, b)] = min(a, b)
+    roots = merge_sites(sites, enumerate(following))
     corners = defaultdict(list)
     tessellation = defaultdict(list)
-    for i in range(len(parent)):
-        corners[root(i)].append(i)
+    for i, root in enumerate(roots):
+        corners[root].append(i)
     for tri in triangles:
-        tessellation[root(tri[0])].append(tri)
+        tessellation[roots[tri[0]]].append(tri)
     return corners, tessellation, following
+
+
+def _chart_sides(loops, sites, following):
+    reps = sorted({sites[i] for i in loops})
+    index = {v: j for j, v in enumerate(reps)}
+    local = {i: index[sites[i]] for i in loops}
+    edges = {i: tuple(sorted((local[i], local[following[i]]))) for i in loops}
+    return reps, local, edges
 
 
 def _signatures(loops, source, following):
@@ -264,11 +256,11 @@ def edit_map(xyz, faces, triangles, uv, action, *, edges=(), points=(), pins=(),
     selected = points | edges
     if not selected:
         raise ValueError("MARK_SELECT_EDGES" if action in _EDGES else "MARK_SELECT_POINTS")
-    sites = uv_sites(faces, uv)
+    size, uses = edge_uses(faces)
+    sites = edge_sites(size, uses, uv)
     corners, tessellation, following = _charts(faces, sites, triangles)
     source = tuple(i for f in faces for i in f)
     mesh_edges = [tuple(sorted((source[i], source[j]))) for i, j in enumerate(following)]
-    incidence = Counter(mesh_edges)
     state = list(previous) if previous is not None else [None] * len(uv)
     if mesh_selection and action in _EDGES:
         uv_edges = {i: tuple(sorted((sites[i], sites[following[i]]))) for i in edges}
@@ -292,16 +284,13 @@ def edit_map(xyz, faces, triangles, uv, action, *, edges=(), points=(), pins=(),
                 state[i] = None
             count += 1
             continue
-        if any(incidence[mesh_edges[i]] > 2 for i in loops):
+        if any(len(uses[mesh_edges[i]]) > 2 for i in loops):
             raise ValueError("MARK_NONMANIFOLD_EDGE")
         signatures = _signatures(loops, source, following)
         if active and any(state[i] is None or state[i].side != signatures[i]
                           or state[i].written != uv[i] for i in loops):
             raise ValueError("MARK_STALE Use Finish to keep the current UVs and discard old marks")
-        reps = sorted({sites[i] for i in loops})
-        index = {site: j for j, site in enumerate(reps)}
-        local = {i: index[sites[i]] for i in loops}
-        sides = {i: tuple(sorted((local[i], local[following[i]]))) for i in loops}
+        reps, local, sides = _chart_sides(loops, sites, following)
         # High bits retain the generated edges even after the artist unmarks
         # the last one. Only Finish retires the original grid on this chart.
         generated = {sides[i]: state[i].marks >> 4 for i in loops
@@ -347,7 +336,7 @@ def edit_map(xyz, faces, triangles, uv, action, *, edges=(), points=(), pins=(),
         point_count += len(pm)
     if not count:
         raise ValueError("MARK_NOTHING_SELECTED No marks in this selection")
-    if uv_sites(faces, updated) != sites:
+    if edge_sites(size, uses, updated) != sites:
         raise ValueError("MARK_CUT_CHANGED")
     return Edit(tuple(updated), tuple(state), count, edge_count, point_count)
 
@@ -381,10 +370,7 @@ def _guide_paths(sides, edges):
 
 
 def _joined_trial(xyz, source, loops, sites, following, sides, triangles, uv, centered):
-    reps = sorted({sites[i] for i in loops})
-    index = {v: j for j, v in enumerate(reps)}
-    local = {i: index[sites[i]] for i in loops}
-    edges = {i: tuple(sorted((local[i], local[following[i]]))) for i in loops}
+    reps, local, edges = _chart_sides(loops, sites, following)
     paths = _guide_paths(sides, edges)
     start = tuple(uv[i] for i in reps)
     # Choose once for the entire pair, independent of tessellation and winding.
@@ -410,15 +396,12 @@ def solve_joined_guides(xyz, faces, triangles, uv, groups, *, centered=False, ou
     rail/end order. Each side identifies edges by their outgoing flat corners.
     A rejected island contributes neither coordinates nor generated marks.
     """
-    sites = uv_sites(faces, uv)
+    size, uses = edge_uses(faces)
+    sites = edge_sites(size, uses, uv)
     corners, tessellation, following = _charts(faces, sites, triangles)
     source = tuple(v for face in faces for v in face)
     owners = tuple((f, j) for f, face in enumerate(faces) for j in range(len(face)))
     charts = {frozenset(owners[i][0] for i in loops): key for key, loops in corners.items()}
-    uses = defaultdict(list)
-    for i, j in enumerate(following):
-        a, b = source[i], source[j]
-        uses[min(a, b), max(a, b)].append((i, j) if a < b else (j, i))
     claimed = Counter(frozenset(fs) for fs, _ in groups.values())
     output, marks, diagnostics = list(uv), [], []
     for name, (fs, sides) in sorted(groups.items()):

@@ -25,7 +25,7 @@ from scaffold_core.layer_5_runtime.self_seams import slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import (
     comparison_triangulations, preserves_overlap, score_chart as _score, source_area, storage_step as _step,
-    stored_uv as _stored, uv_sites,
+    edge_sites, signed_double_area, stored_uv as _stored, edge_uses, uv_sites,
 )
 
 
@@ -140,8 +140,7 @@ def _slope_anchors(xyz, faces, uv, groups, spans, protected):
 
 def _flips(uv, triangles):
     for i, tri in enumerate(triangles):
-        (a, b), (u, v), (x, y) = (uv[j] for j in tri)
-        if (u - a) * (y - b) < (v - b) * (x - a):
+        if signed_double_area(uv, tri) < 0:
             yield i
 
 
@@ -196,7 +195,7 @@ class _ContourChart:
     points: list
     triangles: list
     coords: list
-    index: dict
+    rings: dict
     roles: dict
     comparisons: tuple
     cycles: list
@@ -215,8 +214,7 @@ def _restore_orientation(points, triangles, initial, *, keep_middle=False, relia
     while True:
         bad = []
         for tri in triangles:
-            a, b, c = (placed[i] for i in tri)
-            signed = (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
+            signed = signed_double_area(placed, tri)
             if signed <= 0:
                 area = source_area([points[i] for i in tri])
                 if area:
@@ -657,14 +655,20 @@ def _released_runs(snapshot, sites, seed, fixed, *, placed=None):
 def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False, assignments=None,
                   released_runs=None, cyclic=None):
     """Faces and triangle corners use source face IDs and polygon-local indices."""
-    charts, uses = defaultdict(list), defaultdict(list)
-    for f, vs in faces.items():
-        island = result.assembly.island_by_patch_id[result.patch_by_source_face[f]]
+    owners = {f: result.assembly.island_by_patch_id[result.patch_by_source_face[f]] for f in faces}
+    charts = defaultdict(list)
+    for f, island in owners.items():
         charts[island].append(f)
-        for k, b in enumerate(vs):
-            a = vs[k - 1]
-            uses[min(a, b), max(a, b)].append(island)
-    unsafe = {island for sides in uses.values() if len(sides) > 2 for island in sides}
+    corner_owner = [owners[f] for f in faces for _ in faces[f]]
+    size, uses = edge_uses(faces.values())
+    unsafe = {corner_owner[i] for sides in uses.values() if len(sides) > 2 for i, _ in sides}
+
+    def partition(mapped):
+        return edge_sites(size, uses, [p for f in faces for p in mapped[f]])
+
+    def rows(rings, values):
+        return {f: tuple(values[i] for i in ring) for f, ring in rings.items()}
+
     support = defaultdict(list)
     for f, i, j in getattr(layout, "axis_edges", ()):
         support[f].append((i, j))
@@ -673,16 +677,12 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if pin.pinned:
             supported[pin.island_id].append(pin)
     seed = seed_levels(result, faces, uv, supported)
-    if seed is not uv:
-        def partition(mapped):
-            return uv_sites(list(faces.values()), [p for f in faces for p in mapped[f]])
-        if partition(seed) != partition(uv):
-            raise ValueError("RELIEF_LEVEL_CUT_CHANGED")
-        uv = seed
+    if seed is not uv and partition(seed) != partition(uv):
+        raise ValueError("RELIEF_LEVEL_CUT_CHANGED")
+    uv = seed
     original, base_info = layout(uv) if layout else (uv, {})
     trial, diagnostics, checks = dict(uv), {}, {}
-    releases, repairs, precision = {}, {}, {}
-    contacts, contours = {}, {}
+    releases, repairs, contours = {}, {}, {}
     slits, slit_data = defaultdict(list), {}
     for edge in getattr(result, "self_seam_edges", ()):
         if edge.slit:
@@ -713,7 +713,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 key = result.patch_by_source_face[f], vid
                 if sites.setdefault(key, j) != j:
                     sites[key] = None
-        points = [xyz[faces[f][i]] for f, i in (corners[n] for n in reps)]
+        coords = [corners[n] for n in reps]
+        points = [xyz[faces[f][i]] for f, i in coords]
         tris = [tuple(index[f, i] for i in triplet) for f in fs for triplet in triangles[f]]
         if not tris or len(tris) != len(corners) - 2 * len(fs):
             diagnostics[island] = "INCOMPLETE_TESSELLATION"
@@ -721,11 +722,12 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         guides = sorted({tuple(sorted((index[f, i], index[f, j]))) for f in fs for i, j in support[f]})
         try:
             initial = [flat[n] for n in reps]
-            polygons = tuple(tuple(index[f, i] for i in range(len(faces[f]))) for f in fs)
+            rings = {f: tuple(index[f, i] for i in range(len(faces[f]))) for f in fs}
+            polygons = tuple(rings.values())
             if profile:
                 guides = set()
                 candidate, reason = _profile(snapshot, points, tris, initial, sites, polygons, guides)
-                for f, ring in zip(fs, polygons):
+                for f, ring in rings.items():
                     for i, a in enumerate(ring):
                         j = (i + 1) % len(ring)
                         if tuple(sorted((a, ring[j]))) in guides:
@@ -736,11 +738,12 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                 if stations and cyclic and any(len(p) >= 4 for p in polygons):
                     roles = {sites.get((p.patch_id, p.vertex_id)): p.source for p in supported[island]}
                     contours[island] = _ContourChart(
-                        points, tris, [corners[n] for n in reps], index, roles,
+                        points, tris, coords, rings, roles,
                         comparison_triangulations(points, tris, polygons),
                         *contour_checks(points, tris, polygons, cyclic))
+                contacts = ()
                 if base.source_degenerate:
-                    contacts[island] = {i for tri in tris if not source_area([points[j] for j in tri]) for i in tri}
+                    contacts = {i for tri in tris if not source_area([points[j] for j in tri]) for i in tri}
                 if island in slits and base.overlaps:
                     keys = {(f, f"v{faces[f][i]}"): (j, f"v{faces[f][(i+1) % len(faces[f])]}")
                             for (f, i), j in index.items()}
@@ -751,8 +754,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     groups = _groups(snapshot, sites, tris)
                     if paths and None not in locked and groups is not None:
                         locked.update(i for line in groups[0] + groups[1] for i in line)
-                        locked.update(contacts.get(island, ()))
-                        slit_data[island] = points, tris, [corners[n] for n in reps], index, paths, locked, guides
+                        locked.update(contacts)
+                        slit_data[island] = points, tris, coords, rings, paths, locked, guides
                 trial_args = points, tris, initial, sites, guides, supported.get(island), polygons, base
                 candidate, reason = _trial(snapshot, *trial_args)
                 # The frame and the ordered rail disagree. A reversal only
@@ -769,15 +772,13 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     banks = (sites.get((edge.patch_id, result.vertex_by_face_corner.get((f, v))))
                              for edge in slits.get(island, ()) for f in edge.faces for v in edge.vertices)
                     target = _precision_target(points, tris, base, snapshot, sites, supported[island], guides, banks)
-                    if target:
-                        precision[island] = target
-                        if reason == "UNCHANGED":
-                            reason = "BASE_FILL"
+                    if target and reason == "UNCHANGED":
+                        reason = "BASE_FILL"
                     # The common station datum is a second float32 write.
                     # A thin ear may lose its sign only at that last write.
                     orientation = base
                     if getattr(snapshot, "station_axis", None) and not (base.flipped or base.collapsed):
-                        orientation = _score(points, tris, [original[f][i] for f, i in (corners[n] for n in reps)])
+                        orientation = _score(points, tris, [original[f][i] for f, i in coords])
                     orient = 0 < orientation.flipped + orientation.collapsed < len(tris) - base.source_degenerate
                     if island in contours and contour_fold(contours[island].cycles, contours[island].values(original)):
                         # Avoid a preliminary move driven by one arbitrary
@@ -786,8 +787,8 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     if target or orient:
                         # Wait for the final layout. Blender's temporary island
                         # offsets and rotation are not the final float32 grid.
-                        repairs[island] = snapshot, sites, index, orient
-                        checks[island] = points, tris, [corners[n] for n in reps]
+                        repairs[island] = snapshot, sites, rings, orient, target, contacts
+                        checks[island] = points, tris, coords
         except OverflowError:
             candidate, reason = None, "FLOAT32_OVERFLOW"
         if reason != "UNCHANGED":
@@ -795,16 +796,15 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         if candidate is None:
             continue
         releases[island] = tuple(_released_runs(snapshot, sites, initial, candidate))
-        checks[island] = points, tris, [corners[n] for n in reps]
-        for f in fs:
-            trial[f] = tuple(candidate[index[f, i]] for i in range(len(faces[f])))
+        checks[island] = points, tris, coords
+        trial.update(rows(rings, candidate))
 
     if not checks and not slit_data and not contours:
         return original, base_info, diagnostics
-    shape = list(faces.values())
-    owners = {f: island for island, fs in charts.items() for f in fs}
-    corner_owner = [owners[f] for f in faces for _ in faces[f]]
-    baseline = uv_sites(shape, [p for f in faces for p in original[f]])
+    baseline = partition(original)
+
+    def changed_cuts(mapped):
+        return {corner_owner[k] for a, b in zip(baseline, partition(mapped), strict=True) if a != b for k in (a, b)}
 
     def place(active):
         data = {f: trial[f] if owners[f] in active else uv[f] for f in faces}
@@ -837,21 +837,21 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             before = _score(points, tris, seed_map)
             stored = [output[f][i] for f, i in coords]
             if island in repairs:
-                snapshot, sites, index, orient = repairs[island]
+                snapshot, sites, rings, orient, target, contacts = repairs[island]
                 fixed, quality = None, before
                 if orient:
                     fixed, quality = _best_orientation(points, tris, stored, before)
                     if fixed:
                         reoriented.add(island)
-                if island in precision and quality and not (quality.flipped or quality.collapsed):
-                    improved = _restore_precision(points, tris, fixed or stored, precision[island], quality)
+                if target and quality and not (quality.flipped or quality.collapsed):
+                    improved = _restore_precision(points, tris, fixed or stored, target, quality)
                     if improved:
                         fixed, quality = improved
                         corrected.add(island)
                 if fixed is None:
                     rejected[island] = "STORED_QUALITY"
                     continue
-                if any(fixed[i] != stored[i] for i in contacts.get(island, ())):
+                if any(fixed[i] != stored[i] for i in contacts):
                     rejected[island] = "SOURCE_CONTACT_MOVED"
                     continue
                 if getattr(snapshot, "station_axis", None):
@@ -864,8 +864,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                         continue
                 seed = [uv[f][i] for f, i in coords]
                 releases[island] = tuple(_released_runs(snapshot, sites, seed, fixed, placed=stored))
-                for f in charts[island]:
-                    output[f] = tuple(fixed[index[f, i]] for i in range(len(faces[f])))
+                output.update(rows(rings, fixed))
             else:
                 quality = _score(points, tris, stored)
                 if not _improved(before, quality, strict_stretch=diagnostics[island].startswith("LOCAL_FREE")):
@@ -879,8 +878,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                     rejected[island] = "STORED_DIAGONAL_QUALITY"
             if island in slit_data:
                 measured[island] = quality
-        current = uv_sites(shape, [p for f in faces for p in output[f]])
-        changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}
+        changed = changed_cuts(output)
         if changed:
             rejected.update(dict.fromkeys(active.intersection(changed) or active, "CUT_CHANGED"))
         if not rejected:
@@ -893,7 +891,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
         output, info = dict(original), base_info
         corrected, reoriented, measured = set(), set(), {}
     proposals = {}
-    for island, (points, tris, coords, index, paths, locked, guides) in slit_data.items():
+    for island, (points, tris, coords, rings, paths, locked, guides) in slit_data.items():
         stored = [output[f][i] for f, i in coords]
         for i, j in guides:
             if stored[i][0] == stored[j][0] or stored[i][1] == stored[j][1]:
@@ -906,7 +904,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             continue
         if fixed is None:
             continue
-        proposals[island] = {f: tuple(fixed[index[f, i]] for i in range(len(faces[f]))) for f in charts[island]}
+        proposals[island] = rows(rings, fixed)
     slit_updates = set(proposals)
     for island, chart in contours.items():
         stored = chart.values(proposals.get(island, output))
@@ -928,18 +926,17 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
                for i, role in chart.roles.items()):
             diagnostics[island] = f"CONTOUR_STATION_MOVED {diagnostics[island]}"
             continue
-        proposals[island] = {f: tuple(fixed[chart.index[f, i]] for i in range(len(faces[f]))) for f in charts[island]}
+        proposals[island] = rows(chart.rings, fixed)
     # Verify the global cut once. On contact, withdraw only affected
     # proposals and check again against the restored neighbours.
     while proposals:
         placed = dict(output)
         for update in proposals.values():
             placed.update(update)
-        current = uv_sites(shape, [p for f in faces for p in placed[f]])
-        if current == baseline:
+        changed = changed_cuts(placed)
+        if not changed:
             output = placed
             break
-        changed = {corner_owner[k] for a, b in zip(baseline, current) if a != b for k in (a, b)}
         for island in (proposals.keys() & changed) or set(proposals):
             del proposals[island]
             code = "SLIT_CUT_CHANGED" if island in slit_updates else "CONTOUR_CUT_CHANGED"

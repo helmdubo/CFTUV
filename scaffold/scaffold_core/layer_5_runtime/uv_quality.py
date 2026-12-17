@@ -16,6 +16,7 @@ from math import frexp, fsum, hypot, isfinite, sqrt, ulp
 from typing import Iterable
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract
+from scaffold_core.layer_5_runtime.axis_solve import merge_sites
 from scaffold_core.layer_5_runtime.islands import _triangles_overlap
 
 _Id = int | str
@@ -45,9 +46,14 @@ def storage_step(value):
     return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
 
 
-def score_chart(xyz, triangles, uv):
+def signed_double_area(uv, tri):
+    a, b, c = (uv[i] for i in tri)
+    return (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
+
+
+def score_chart(xyz, triangles, uv, *, track_pairs=True):
     rows = ((0, i, tuple(xyz[j] for j in tri), tuple(uv[j] for j in tri)) for i, tri in enumerate(triangles))
-    return measure_uv_quality(rows, track_pairs=True)[0]
+    return measure_uv_quality(rows, track_pairs=track_pairs)[0]
 
 
 def comparison_triangulations(xyz, triangles, faces):
@@ -193,36 +199,38 @@ def overlap_area(tris, uv, pairs) -> float:
     return fsum(intersection(i, j) for i, j in pairs)
 
 
-def uv_sites(faces, uv):
-    """Flat corner representatives. Only a continuous two-sided edge joins fans."""
-    parent = list(range(len(uv)))
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
+def edge_uses(faces):
+    """Source edge uses in flat corner order, reusable across candidate UV maps."""
     uses = defaultdict(list)
     offset = 0
     for face in faces:
         for k, a in enumerate(face):
             b = face[k - 1]
             i, j = offset + k, offset + (k - 1) % len(face)
-            if a != b:
-                uses[min(a, b), max(a, b)].append((i, j) if a < b else (j, i))
+            uses[min(a, b), max(a, b)].append((i, j) if a < b else (j, i))
         offset += len(face)
-    if offset != len(uv):
+    return offset, uses
+
+
+def edge_sites(size, uses, uv):
+    """Only a continuous two-sided edge joins fans. Retest both ends after each move."""
+    if size != len(uv):
         raise ValueError("UV_SITE_CORNER_COUNT")
-    for sides in uses.values():
-        if len(sides) != 2:
-            continue
-        (a, b), (c, d) = sides
-        if tuple(uv[a]) == tuple(uv[c]) and tuple(uv[b]) == tuple(uv[d]):
-            for i, j in ((a, c), (b, d)):
-                x, y = root(i), root(j)
-                parent[max(x, y)] = min(x, y)
-    return tuple(root(i) for i in range(len(parent)))
+
+    def linked():
+        for (u, v), sides in uses.items():
+            if u == v or len(sides) != 2:
+                continue
+            (a, b), (c, d) = sides
+            if tuple(uv[a]) == tuple(uv[c]) and tuple(uv[b]) == tuple(uv[d]):
+                yield a, c
+                yield b, d
+
+    return merge_sites(range(size), linked())
+
+
+def uv_sites(faces, uv):
+    return edge_sites(*edge_uses(faces), uv)
 
 
 def strip_grid(faces, rails) -> tuple[tuple[int, ...], ...]:

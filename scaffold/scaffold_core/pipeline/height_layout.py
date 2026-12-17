@@ -12,13 +12,14 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from math import cos, fsum, hypot, isfinite, radians
-from struct import error as StructError, pack, unpack
+from struct import error as StructError
 from typing import Callable
 
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_2_geometry.measures import dot, length, normalize, scale as times, subtract
 from scaffold_core.layer_5_runtime.pins import AXIS_PARALLEL_TOLERANCE, SolveResult
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
+from scaffold_core.layer_5_runtime.uv_quality import stored_uv
 
 
 _UP = (0., 0., 1.)
@@ -247,12 +248,9 @@ def _placement(faces, points, heights, uv, ratio, *, profile=False, descending_c
 
 def _f32(row):
     try:
-        points = tuple(unpack("<ff", pack("<ff", *point)) for point in row)
+        return tuple(map(stored_uv, row))
     except OverflowError as exc:
         raise ValueError("HEIGHT_UV_OUT_OF_RANGE") from exc
-    if any(not (isfinite(x) and isfinite(y)) for x, y in points):
-        raise ValueError("HEIGHT_UV_OUT_OF_RANGE")
-    return points
 
 
 def _area(row):
