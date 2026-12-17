@@ -23,8 +23,7 @@ from scaffold_core.layer_3_relations.model import (
 )
 
 
-OPPOSITE_COLLINEAR_MAX_DOT = -0.996
-SAME_RAY_COLLINEAR_MIN_DOT = 0.996
+DIRECTION_COMPATIBILITY_MIN_DOT = 0.996
 ORTHOGONAL_MAX_ABS_DOT = 0.2
 POLICY_NAME = "patch_chain_endpoint_relation_v0"
 
@@ -93,9 +92,14 @@ def _direction_relation(
         or length(second_tangent) <= EPSILON
     ):
         return EndpointDirectionRelationKind.DEGENERATE
-    if direction_dot <= OPPOSITE_COLLINEAR_MAX_DOT:
+    return direction_kind(direction_dot)
+
+
+def direction_kind(direction_dot: float) -> EndpointDirectionRelationKind:
+    """Relation between outward unit rays, before applying surface context."""
+    if direction_dot <= -DIRECTION_COMPATIBILITY_MIN_DOT:
         return EndpointDirectionRelationKind.OPPOSITE_COLLINEAR
-    if direction_dot >= SAME_RAY_COLLINEAR_MIN_DOT:
+    if direction_dot >= DIRECTION_COMPATIBILITY_MIN_DOT:
         return EndpointDirectionRelationKind.SAME_RAY_COLLINEAR
     if abs(direction_dot) <= ORTHOGONAL_MAX_ABS_DOT:
         return EndpointDirectionRelationKind.ORTHOGONAL

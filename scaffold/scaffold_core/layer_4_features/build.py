@@ -23,7 +23,7 @@ from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
 from scaffold_core.layer_4_features.transitions import frame_transitions
 from scaffold_core.layer_4_features.model import (
@@ -268,7 +268,7 @@ def _straight_contacts(group, opposite, fans, continuations, geometry, junctions
         left = geometry.chain_facts[a.chain_id].segments[-1 if a.orientation_sign > 0 else 0]
         right = geometry.chain_facts[b.chain_id].segments[0 if b.orientation_sign > 0 else -1]
         delta = subtract(scale(left.direction, a.orientation_sign), scale(right.direction, b.orientation_sign))
-        if not roundoff_match(length(delta), segment_error(left) + segment_error(right)):
+        if not roundoff_match(length(delta), left.direction_error + right.direction_error):
             return False
     return True
 

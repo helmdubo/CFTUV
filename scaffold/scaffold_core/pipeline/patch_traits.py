@@ -18,7 +18,7 @@ from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.ids import PatchChainId, PatchId
 from scaffold_core.layer_2_geometry.measures import EPSILON, add, cross, dot, length, normalize, scale, subtract
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.build import (
     STRIP_OPPOSITE_PAIRS, strip_candidates, strip_is_rail_pair, strip_long_sides_curved,
 )
@@ -27,7 +27,6 @@ from scaffold_core.pipeline.bevel_belts import _loop_points
 from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.layer_3_relations.surface_paths import _corners
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure
@@ -172,17 +171,15 @@ def _bridge_pair(sides, top, by_use, corners, bridges):
 def _bridged_corners(g3, top, loops):
     if not g3.run_bridged_corner_relations:
         return {}
-    runs, by_use, by_loop = {}, defaultdict(list), defaultdict(list)
-    for run in g3.patch_chain_directional_evidence:
-        runs[run.id] = run
+    lines = PatchChainLines(g3)
+    by_use, by_loop = defaultdict(list), defaultdict(list)
+    for run in lines.runs.values():
         by_use[run.patch_chain_id].append(run)
-    for bridge in g3.run_bridged_corner_relations:
-        run = runs.get(bridge.bridge_directional_evidence_id)
+    for bridge in lines.bridged:
+        run = lines.runs.get(bridge.bridge_directional_evidence_id)
         if run:
             by_loop[run.loop_id].append(bridge)
-    junctions = {j.id: j for j in g3.run_endpoint_junctions}
-    records = _corners(g3, runs, junctions)
-    corners = {_arriving_leaving(cs[0]): cs[0] for cs in records.values() if len(cs) == 1}
+    corners = lines.unique_turns
     result = {}
     for lid, pair in by_loop.items():
         sides = loops.get(lid)

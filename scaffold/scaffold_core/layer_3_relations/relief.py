@@ -13,7 +13,7 @@ from itertools import groupby
 from math import fsum, sin
 
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, scale
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainSpan
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
@@ -143,7 +143,7 @@ def relief_crossings(topology, geometry, relations, pairs=None):
             yield bridge, tuple(ends)
 
 
-def _profile_directions(facts, crossings):
+def _profile_directions(facts, crossings, vertices):
     """A verified transverse seam subdivides the walk, never its direction."""
     paths = {}
     for _, ends in crossings:
@@ -154,18 +154,14 @@ def _profile_directions(facts, crossings):
     directions = {k: f.chord_direction for k, f in facts.items()}
     for group in {frozenset(g) for g in paths.values()}:
         # Internal stations cancel. Only two terminal stations define an axis.
-        endpoints = {}
+        endpoints = set()
         for k in group:
             edges = facts[k].segments
-            for v, xyz in ((edges[0].start_source_vertex_id, edges[0].start_position),
-                           (edges[-1].end_source_vertex_id, edges[-1].end_position)):
-                if v in endpoints:
-                    del endpoints[v]
-                else:
-                    endpoints[v] = xyz
+            for v in (edges[0].start_source_vertex_id, edges[-1].end_source_vertex_id):
+                endpoints.symmetric_difference_update((v,))
         if len(endpoints) == 2:
-            a, b = (endpoints[v] for v in sorted(endpoints))
-            d = normalize(tuple(x - y for x, y in zip(a, b)))
+            a, b = sorted(endpoints)
+            d = normalize(vertex_vector(vertices, b, a))
             if any(d):
                 directions.update(dict.fromkeys(group, d))
     return directions
@@ -207,7 +203,7 @@ def relief_families(topology, geometry, relations, source):
             if _returns(steps, axis) or _returns(steps, axis, panel=True):
                 piece = SurfaceSupport(use.patch_id, uid, use.chain_id, indices)
                 clean[use.patch_id].append((axis, piece))
-    directions = _profile_directions(facts, crossings)
+    directions = _profile_directions(facts, crossings, source.vertices)
     left = set().union(*at.values())
     for seed in sorted(left):
         if seed not in left:

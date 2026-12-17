@@ -40,6 +40,8 @@ def test_tall_skin_does_not_inherit_a_large_disconnected_skins_basis():
     for ctx in (first,mixed):
         fs = ctx.filter_snapshot
         assert not fs.directives
+        assert fs.options.world_up is None
+        assert fs.axes.keys() == ctx.topology_snapshot.patches.keys()
         for c in fs.patch_classes:
             assert c.patch_class.value == "VERTICAL"
             face = ctx.topology_snapshot.patches[c.patch_id].source_face_ids[0]

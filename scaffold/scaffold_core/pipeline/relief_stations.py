@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from math import copysign, fsum, hypot
 from statistics import median
 
-from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, scale
+from scaffold_core.layer_2_geometry.measures import cross, dot, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.relief import SharedInterval, relief_families
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
@@ -64,6 +64,7 @@ class StationPlan:
     ordered: bool = False
     crossings: frozenset = frozenset()
     continued: frozenset = frozenset()
+    turns: tuple = ()
 
     @property
     def centre(self):
@@ -194,9 +195,25 @@ def _measure(family, geometry, source, protected, crossings):
                 continue
             seen.add(edge.source_edge_id)
             steps.append((dot(axis, edge.start_position), dot(axis, edge.end_position), edge.length, True))
+    # Removing a seam through a right turn leaves both physical readings
+    # intact. Use its interior walk for measurement only, never as a cut.
+    turns = {t.patch: t for t in family.levels.turns if len(patches[t.patch]) == 1}
+    interior = []
+    for turn in turns.values():
+        local = [normalize(cross(axis, cross(n, axis))) for n in turn.normals]
+        sizes = []
+        for v, w in zip(turn.vertices, turn.vertices[1:]):
+            a, b = (dot(axis, source.vertices[k].position) for k in (v, w))
+            d = vertex_vector(source.vertices, v, w)
+            pair = tuple(hypot(b - a, dot(d, n)) for n in local)
+            steps.append((a, b, pair, False))
+            sizes.append(pair)
+        interior.append((turn.vertices, sizes))
     for uid, bank in banks.items():
         # Remove the lateral mitre travel from the measurement of this side.
         normal = _normal(geometry, bank)
+        if len(bank) == 1 and (turn := turns.get(next(iter(bank)))):
+            normal = turn.normals[uid != turn.use]
         if not normal or not any(cross(normal, axis)):
             return None
         depths[uid] = normalize(cross(axis, cross(normal, axis)))
@@ -211,7 +228,7 @@ def _measure(family, geometry, source, protected, crossings):
             traces[interval.chain_id].append((edge, interval.sides, lengths))
     samples, conflicts = _integrate(steps)
     plan = StationPlan(axis, samples[0][0], samples, (), family.supports, conflicts, family.intervals,
-                       crossings=frozenset(crossings), continued=continued)
+                       crossings=frozenset(crossings), continued=continued, turns=tuple(turns.values()))
     if family.levels.order:
         levels = ordered_levels(family.levels, traces, STEP_LIMIT, SPAN_DRIFT, axis, source)
         if not levels:
@@ -241,7 +258,18 @@ def _measure(family, geometry, source, protected, crossings):
     if any(a not in stations or b not in stations for _, a, b, _ in segments):
         return None
     if not plan.ordered:
-        stations, levels, declined = partial_levels(family.levels, source, plan, stations, segments, STEP_LIMIT, protected)
+        # Interior witnesses keep the same vote and bounds at a ruling.
+        # They introduce neither a boundary pin nor a separate UV island.
+        fixed, readings = stations.copy(), list(segments)
+        for run, lengths in interior:
+            selected = _bounded_stations([plan.height(source.vertices[v].position) for v in run], lengths)
+            if not selected or not fixed.keys().isdisjoint(run):
+                return None
+            fixed.update(zip(run, selected))
+            readings.extend((side, v, w, size) for v, w, pair in zip(run, run[1:], lengths)
+                            for side, size in enumerate(pair))
+        selected, levels, declined = partial_levels(family.levels, source, plan, fixed, readings, STEP_LIMIT, protected)
+        stations = {v: selected[v] for v in stations}
         plan = replace(plan, levels=levels, declined=declined)
     spans = []
     for uid, a, b, own in segments:
@@ -296,6 +324,8 @@ def plan_stations(context, topology, excluded):
         if proposal is None:
             notes.append(f"RELIEF_MEASURE_INCOMPATIBLE {scope}")
             continue
+        for turn in proposal.turns:
+            notes.append(f"RELIEF_PANEL_TURN {turn.patch} STEPS {len(turn.vertices)-1} WIDTH {turn.lost_width:.8g}")
         excess = [max(s.ratio, 1. / s.ratio) for s in proposal.spans if s.over_budget]
         if excess:
             notes.append(f"RELIEF_STEP_OVERRUN {len(excess)} MAX {max(excess):.8g} LIMIT {STEP_LIMIT:.8g} {scope}")
@@ -351,6 +381,12 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
     if not any(tangent):
         raise ValueError("NO_TRANSVERSE")
     targets, ends, sewn = {}, Counter(), set()
+    offsets = {}
+    for turn in plan.turns:
+        if turn.use in uses:
+            pc = top.patch_chains[turn.use]
+            sense = pc.orientation_sign * dot(plan.axis, geometry.chain_facts[pc.chain_id].chord_direction)
+            offsets[turn.use] = copysign(turn.lost_width, sense)
 
     def add(use, indices, shared=False):
         pc = top.patch_chains[use]
@@ -361,7 +397,8 @@ def _pins(context, result, plan, island, uses, stitched, slits, measured):
             for v in (step.start_source_vertex_id, step.end_source_vertex_id):
                 site = result.vertex_by_face_corner[face, v]
                 pos = context.source_snapshot.vertices[v].position
-                targets[pc.patch_id, site] = (v, dot(tangent, pos), measured[v] if v in measured else plan.height(pos))
+                u = dot(tangent, pos) + offsets.get(use, 0.)
+                targets[pc.patch_id, site] = (v, u, measured[v] if v in measured else plan.height(pos))
                 if shared:
                     sewn.add((pc.patch_id, site))
 

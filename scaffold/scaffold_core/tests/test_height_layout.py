@@ -41,11 +41,11 @@ def _result(**charts):
 def test_rotating_the_object_cannot_rotate_the_fill_constraints():
     wall, result = _wall(), _result(f0="a", f1="b")
     guides = [make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(a),
-                                 structural_axis=(0., 0., 1.)).axis_edges for a in (0, 30, 45, 90)]
+                                 structural_axes=dict.fromkeys(("f0", "f1"), (0., 0., 1.))).axis_edges for a in (0, 30, 45, 90)]
     assert all(g == guides[0] for g in guides)
     assert len(guides[0]) == 4
     assert not make_height_layout(wall, result, mode="NEAREST", matrix_world=_matrix(),
-                                  structural_axis=None).axis_edges
+                                  structural_axes={}).axis_edges
 
 
 def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():

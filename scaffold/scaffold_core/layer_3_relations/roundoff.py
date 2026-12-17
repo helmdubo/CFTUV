@@ -7,7 +7,7 @@ Rules:
 """
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
-from scaffold_core.layer_2_geometry.measures import EPSILON, direction_roundoff, dot, float32_radius
+from scaffold_core.layer_2_geometry.measures import EPSILON, direction_roundoff, dot, interval_chord
 
 # Dimensionless shape budget. It never relaxes a winding or contact certificate.
 STRUCTURAL_TOLERANCE = 1.e-4
@@ -33,12 +33,7 @@ def roundoff_match(residual, error):
         return True
     if residual > error:
         return False
-    return True if error <= 1.e-4 else None
-
-
-def segment_error(segment):
-    radius = float32_radius(segment.start_position) + float32_radius(segment.end_position)
-    return direction_roundoff(segment.length, radius)
+    return True if error <= STRUCTURAL_TOLERANCE else None
 
 
 def straight_chord_error(facts):
@@ -49,5 +44,5 @@ def straight_chord_error(facts):
     if (facts.chord_deviation > budget or abs(facts.length - facts.chord_length) > budget
             or any(dot(s.direction, facts.chord_direction) <= 0. for s in facts.segments)):
         return None
-    radius = float32_radius(facts.segments[0].start_position) + float32_radius(facts.segments[-1].end_position)
+    _, radius = interval_chord(facts.segments[0], facts.segments[-1])
     return direction_roundoff(facts.chord_length, radius)

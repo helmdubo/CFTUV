@@ -23,7 +23,6 @@ from scaffold_core.layer_5_runtime.uv_quality import stored_uv
 
 
 _UP = (0., 0., 1.)
-_EXPLICIT = object()
 _PARALLEL = cos(radians(0.1))
 _SEARCH_CONE = cos(radians(45)) - 1e-8
 
@@ -426,7 +425,7 @@ def _wall_scales(chart, placed, heights, scale, patch_by_face, pinned):
 
 
 def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode="OFF", matrix_world, scale=1., up=_UP,
-                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axis=_EXPLICIT, structural_axes=None):
+                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axes=None):
     """Return a post-unwrap layout callback. The datum includes the full source selection even for a local cut."""
     if mode == "OFF":
         return None
@@ -435,20 +434,25 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
     faces, points, translation, unit = _geometry(source, matrix_world)
     axis, messages = _axis(faces, points, mode, up)
     local_axis = None
-    if structural_axis is not _EXPLICIT:
-        if structural_axis:
-            directions = {c.station_axis for c in getattr(result, "constraints", ())
-                          if getattr(c, "station_axis", None)}
-            if len(directions) == 1:
-                # Use the measured station direction, not the mean of a family
-                # which may also contain slightly tapered chains.
-                structural_axis, = directions
-            if belt_anchors or wall_islands or len(directions) == 1:
-                # One common datum even if the object is resting on its side.
-                guide = normalize(tuple(dot(row[:3], structural_axis) for row in matrix_world[:3]))
-                sign = -1 if dot(guide, up) < 0 else 1
-                local_axis = times(structural_axis, sign * unit)
-                axis, messages = times(guide, sign), []
+    structural_axis = None
+    if structural_axes:
+        # A shared datum requires evidence on every participating patch.
+        axes = {structural_axes.get(pid) for pid in result.patch_by_source_face.values()}
+        if len(axes) == 1:
+            structural_axis, = axes
+    if structural_axis:
+        directions = {c.station_axis for c in getattr(result, "constraints", ())
+                      if getattr(c, "station_axis", None)}
+        if len(directions) == 1:
+            # Use the measured station direction, not the mean of a family
+            # which may also contain slightly tapered chains.
+            structural_axis, = directions
+        if belt_anchors or wall_islands or len(directions) == 1:
+            # One common datum even if the object is resting on its side.
+            guide = normalize(tuple(dot(row[:3], structural_axis) for row in matrix_world[:3]))
+            sign = -1 if dot(guide, up) < 0 else 1
+            local_axis = times(structural_axis, sign * unit)
+            axis, messages = times(guide, sign), []
     if belt_anchors and messages:
         raise ValueError(f"BELT_HEIGHT_AXIS {messages[0]}")
     # Avoid a second projection through a rounded object matrix when
@@ -576,7 +580,7 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
                     unsupported=len(charts) - aligned, max_error=worst, diagnostics=diagnostics, charts=notes)
 
     guide_points, guide_heights = points, heights
-    if structural_axis is not _EXPLICIT:
+    if structural_axes is not None:
         guide_points = {v: source.vertices[v].position for v in points}
         guide_heights = {v: dot(structural_axis, p) for v, p in guide_points.items()} if structural_axis else {}
     def face_levels(fid, vs):

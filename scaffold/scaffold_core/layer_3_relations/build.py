@@ -24,6 +24,7 @@ from scaffold_core.layer_3_relations.chain_refinement import (
 )
 from scaffold_core.layer_3_relations.continuation import build_chain_continuations
 from scaffold_core.layer_3_relations.direction_families import (
+    RunEnds,
     build_connected_direction_families,
     connected_direction_family_diagnostics,
 )
@@ -117,12 +118,8 @@ def build_relation_snapshot(
         patch_chain_directional_evidence,
         scaffold_nodes,
     )
-    run_corner_relations = build_run_corner_relations(
-        geometry,
-        patch_chain_directional_evidence,
-        patch_chain_endpoint_samples,
-        run_endpoint_junctions,
-    )
+    ends = RunEnds(patch_chain_directional_evidence, patch_chain_endpoint_samples)
+    run_corner_relations = build_run_corner_relations(geometry, ends, run_endpoint_junctions)
     patch_chain_spans = build_patch_chain_spans(
         topology, patch_chain_directional_evidence, run_corner_relations, patch_chain_shape_relations,
     )
@@ -158,11 +155,11 @@ def build_relation_snapshot(
         topology,
         geometry,
         patch_adjacencies,
-        patch_chain_directional_evidence,
-        patch_chain_endpoint_samples,
+        ends,
         scaffold_nodes,
         scaffold_edges,
         run_endpoint_junctions,
+        run_corner_relations,
         scaffold_node_incident_edge_relations,
         shared_chain_patch_chain_relations,
     )

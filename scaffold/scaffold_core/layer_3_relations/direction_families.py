@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import groupby
-from math import atan2, cos, pi, sin
+from math import atan2, cos, sin
 from typing import Iterable, Mapping, Sequence
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
@@ -27,7 +27,7 @@ from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceVertexId, VertexId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
-from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale
+from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.model import (
     ConnectedDirectionFamily,
     CrossingRecord,
@@ -37,6 +37,8 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole,
     PatchChainEndpointSample,
     PatchChainShapeKind,
+    RunCornerKind,
+    RunCornerRelation,
     RunEndpointJunction,
     ScaffoldEdge,
     ScaffoldNode,
@@ -46,12 +48,12 @@ from scaffold_core.layer_3_relations.model import (
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, segment_error, straight_chord_error
+from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
+from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
 POLICY_NAME = "connected_direction_family_v1"
-DIRECTION_COMPATIBILITY_MIN_DOT = 0.996
 GEODESIC_STRAIGHT_TOLERANCE = 0.1
 SHARED_CHAIN_NORMAL_MIN_DOT = 0.9
 SHARED_CHAIN_HINGE_MAX_RUNS = 1
@@ -60,35 +62,71 @@ OPPOSITE_PATCH_SIDES_CODE = "FAMILY_SPANS_OPPOSITE_PATCH_SIDES"
 CROSSING_KIND_PRIORITY = {"IN_PATCH_GEODESIC": 0, "SHARED_CHAIN": 1, "SCAFFOLD_NODE": 2}
 
 
-@dataclass(frozen=True)
-class _CrossingCandidate:
-    first_directional_evidence_id: str
-    second_directional_evidence_id: str
-    record: CrossingRecord
-    confidence: float
+def _crossing(first, second, kind, confidence, *, node=None, adjacency=None, corner=None,
+              signed_dihedral=0., direction_dot=1., normal_dot=None) -> CrossingRecord:
+    """Retain the exact pair of occurrences from proposal through both projections."""
+    return CrossingRecord(
+        kind=kind, confidence=confidence, scaffold_node_id=node,
+        shared_chain_id=adjacency.chain_id if adjacency else None,
+        patch_adjacency_id=adjacency.id if adjacency else None,
+        first_directional_evidence_id=first.id, second_directional_evidence_id=second.id,
+        first_patch_chain_id=first.patch_chain_id, second_patch_chain_id=second.patch_chain_id,
+        first_patch_id=first.patch_id, second_patch_id=second.patch_id,
+        signed_dihedral_radians=signed_dihedral, transported_direction_dot=direction_dot,
+        transported_normal_dot=normal_dot, measured_angle_radians=corner.interior_angle_sum if corner else None,
+        run_endpoint_junction_id=corner.run_endpoint_junction_id if corner else None,
+    )
+
+
+class RunEnds:
+    """One transient index for corner pairs and crossings, including local segment samples."""
+
+    def __init__(self, runs, samples):
+        self.runs = {e.id: e for e in sorted(runs, key=lambda e: e.id)
+                     if e.confidence > 0.0 and length(e.direction) > EPSILON}
+        self.by_use = {}
+        for run in self.runs.values():
+            self.by_use.setdefault(run.patch_chain_id, []).append(run)
+        self.samples = {s.id: s for s in sorted(samples, key=lambda s: s.id)}
+        self.runs_by_sample = {}
+        self.samples_by_run = {}
+        for sample in self.samples.values():
+            ids = self._run_ids(sample)
+            self.runs_by_sample[sample.id] = ids
+            for key in ids:
+                self.samples_by_run.setdefault(key, []).append(sample)
+
+    def _run_ids(self, sample):
+        if sample.directional_evidence_id in self.runs:
+            return (sample.directional_evidence_id,)
+        if not sample.evidence:
+            return ()
+        # A local endpoint may address a particular edge or station instead of a full run.
+        data = sample.evidence[0].data
+        edge, index = data.get("source_edge_id"), data.get("segment_index")
+        return tuple(e.id for e in self.by_use.get(sample.patch_chain_id, ())
+                     if (edge is not None and str(edge) in map(str, e.source_edge_ids))
+                     or (isinstance(index, int) and index in e.segment_indices))
 
 
 def build_connected_direction_families(
     topology: SurfaceModel,
     geometry: GeometryFactSnapshot,
     patch_adjacencies: Mapping[str, PatchAdjacency],
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
+    ends: RunEnds,
     scaffold_nodes: tuple[ScaffoldNode, ...],
     scaffold_edges: tuple[ScaffoldEdge, ...],
     run_endpoint_junctions: tuple[RunEndpointJunction, ...],
+    run_corners: tuple[RunCornerRelation, ...],
     scaffold_node_incident_edge_relations,
     shared_chain_relations: tuple[SharedChainPatchChainRelation, ...],
 ) -> tuple[ConnectedDirectionFamily, ...]:
     """Build DD-43/DD-45 connectivity-propagated direction-family evidence."""
 
-    seeds, evidence_by_id, evidence_by_patch_chain, sample_evidence_ids_by_sample_id, samples_by_evidence_id = (
-        _seed_lookups(directional_evidence_items, endpoint_samples)
-    )
-    if not seeds:
+    evidence_by_id = ends.runs
+    if not evidence_by_id:
         return ()
 
-    sample_by_id = {sample.id: sample for sample in endpoint_samples}
     edge_by_patch_chain_id = {edge.patch_chain_id: edge for edge in scaffold_edges}
     adjacency_by_patch_pair = _adjacency_by_patch_pair(patch_adjacencies)
     self_seam_chain_ids = _self_seam_chain_ids(topology)
@@ -97,8 +135,8 @@ def build_connected_direction_families(
         geometry,
         patch_adjacencies,
         shared_chain_relations,
-        evidence_by_patch_chain,
-        samples_by_evidence_id,
+        ends.by_use,
+        ends.samples_by_run,
     )
     crossing_candidates = (
         *shared_chain_candidates,
@@ -106,18 +144,17 @@ def build_connected_direction_families(
             geometry,
             scaffold_nodes,
             scaffold_node_incident_edge_relations,
-            sample_by_id,
-            sample_evidence_ids_by_sample_id,
+            ends.samples,
+            ends.runs_by_sample,
             evidence_by_id,
             edge_by_patch_chain_id,
             adjacency_by_patch_pair,
             self_seam_chain_ids,
         ),
         *_in_patch_geodesic_crossings(
-            geometry,
-            run_endpoint_junctions,
+            run_corners,
+            {j.id: j for j in run_endpoint_junctions},
             evidence_by_id,
-            samples_by_evidence_id,
             self_seam_chain_ids,
         ),
     )
@@ -143,7 +180,7 @@ def build_connected_direction_families(
             member_ids,
             evidence_by_id,
             edge_by_patch_chain_id,
-            samples_by_evidence_id,
+            ends.samples_by_run,
         )
         confidence_values = [member.confidence for member in members]
         confidence_values.extend(crossing.confidence for crossing in crossings)
@@ -184,8 +221,7 @@ class InPatchRunEndPair:
 
 def in_patch_run_end_pairs(
     geometry: GeometryFactSnapshot,
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
+    ends: RunEnds,
     run_endpoint_junctions: tuple[RunEndpointJunction, ...],
 ) -> tuple[InPatchRunEndPair, ...]:
     """The run-end pairs of DD-45 in-patch continuation, with a usable angle.
@@ -196,161 +232,57 @@ def in_patch_run_end_pairs(
     a seam side meets its rim at a corner of the patch like any other chain.
     """
 
-    _seeds, evidence_by_id, _by_patch_chain, _sample_ids, samples_by_evidence_id = _seed_lookups(
-        directional_evidence_items,
-        endpoint_samples,
-    )
-    return _in_patch_run_end_pairs(
-        geometry,
-        run_endpoint_junctions,
-        evidence_by_id,
-        samples_by_evidence_id,
-        set(),
-    )
-
-
-def _seed_lookups(
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
-):
-    seeds = tuple(
-        sorted(
-            (
-                item
-                for item in directional_evidence_items
-                if item.confidence > 0.0 and length(item.direction) > EPSILON
-            ),
-            key=lambda item: item.id,
-        )
-    )
-    evidence_by_id = {item.id: item for item in seeds}
-    evidence_by_patch_chain = _evidence_by_patch_chain(seeds)
-    sample_evidence_ids_by_sample_id = _sample_evidence_ids_by_sample_id(
-        endpoint_samples,
-        evidence_by_id,
-        evidence_by_patch_chain,
-    )
-    samples_by_evidence_id = _samples_by_evidence_id(endpoint_samples, sample_evidence_ids_by_sample_id)
-    return seeds, evidence_by_id, evidence_by_patch_chain, sample_evidence_ids_by_sample_id, samples_by_evidence_id
-
-
-def _in_patch_run_end_pairs(
-    geometry: GeometryFactSnapshot,
-    run_endpoint_junctions: tuple[RunEndpointJunction, ...],
-    evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    samples_by_evidence_id: Mapping[str, tuple[PatchChainEndpointSample, ...]],
-    self_seam_chain_ids: set[ChainId],
-) -> tuple[InPatchRunEndPair, ...]:
+    evidence_by_id = ends.runs
     local_face_fans = _local_face_fans_by_patch_vertex(geometry)
     pairs: list[InPatchRunEndPair] = []
     for junction in sorted(run_endpoint_junctions, key=lambda item: item.id):
-        occurrences = tuple(junction.incident_run_endpoint_occurrences)
-        for first_index, first_occurrence in enumerate(occurrences):
-            first_id, first_role = first_occurrence
+        occurrences = junction.incident_run_endpoint_occurrences
+        for first_index, (first_id, first_role) in enumerate(occurrences):
             first = evidence_by_id.get(first_id)
             if first is None:
                 continue
             for second_id, second_role in occurrences[first_index + 1:]:
                 second = evidence_by_id.get(second_id)
-                if second is None:
+                if (second is None or first.id == second.id
+                        or first.patch_id != second.patch_id or first.loop_id != second.loop_id):
                     continue
-                if not _can_attempt_in_patch_geodesic(
-                    first,
-                    second,
-                    self_seam_chain_ids,
-                ):
-                    continue
-                vertex_ids = _pair_endpoint_vertex_ids(
-                    samples_by_evidence_id,
-                    first.id,
-                    first_role,
-                    second.id,
-                    second_role,
-                    junction.topology_vertex_ids,
+                vertices = _pair_endpoint_vertex_ids(
+                    ends.samples_by_run, first.id, first_role, second.id, second_role, junction.topology_vertex_ids,
                 )
-                angle = _patch_occurrence_angle(local_face_fans, first.patch_id, vertex_ids)
-                if angle is None:
-                    continue
-                pairs.append(InPatchRunEndPair(
-                    junction=junction,
-                    first=first,
-                    first_role=first_role,
-                    second=second,
-                    second_role=second_role,
-                    vertex_ids=vertex_ids,
-                    angle=angle,
-                ))
+                angle = _patch_occurrence_angle(local_face_fans, first.patch_id, vertices)
+                if angle is not None:
+                    pairs.append(InPatchRunEndPair(junction, first, first_role, second, second_role, vertices, angle))
     return tuple(pairs)
 
 
 def _in_patch_geodesic_crossings(
-    geometry: GeometryFactSnapshot,
-    run_endpoint_junctions: tuple[RunEndpointJunction, ...],
+    corners: tuple[RunCornerRelation, ...],
+    junctions: Mapping[str, RunEndpointJunction],
     evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    samples_by_evidence_id: Mapping[str, tuple[PatchChainEndpointSample, ...]],
     self_seam_chain_ids: set[ChainId],
-) -> tuple[_CrossingCandidate, ...]:
-    candidates: list[_CrossingCandidate] = []
-    for pair in _in_patch_run_end_pairs(
-        geometry,
-        run_endpoint_junctions,
-        evidence_by_id,
-        samples_by_evidence_id,
-        self_seam_chain_ids,
-    ):
-        junction, first, second, angle = pair.junction, pair.first, pair.second, pair.angle
+) -> tuple[CrossingRecord, ...]:
+    """Only an existing straight corner at one materialized occurrence can continue."""
+    candidates: list[CrossingRecord] = []
+    for corner in corners:
+        if corner.kind is not RunCornerKind.STRAIGHT:
+            continue
+        first = evidence_by_id[corner.first_directional_evidence_id]
+        second = evidence_by_id[corner.second_directional_evidence_id]
+        if first.parent_chain_id in self_seam_chain_ids or second.parent_chain_id in self_seam_chain_ids:
+            continue
         # Tangency at a support is local. The two ends of a sampled bend
         # cannot make their supports one line by transitive continuation.
         if (first.patch_chain_id == second.patch_chain_id and first.shape_kind != second.shape_kind
                 and PatchChainShapeKind.SURFACE_CURVE in (first.shape_kind, second.shape_kind)):
             continue
-        if abs(angle - pi) > GEODESIC_STRAIGHT_TOLERANCE:
-            continue
-        confidence = min(first.confidence, second.confidence, junction.confidence)
-        candidates.append(_CrossingCandidate(
-            first_directional_evidence_id=first.id,
-            second_directional_evidence_id=second.id,
-            record=CrossingRecord(
-                kind="IN_PATCH_GEODESIC",
-                scaffold_node_id=junction.anchor_scaffold_node_id,
-                shared_chain_id=None,
-                patch_adjacency_id=None,
-                first_directional_evidence_id=first.id,
-                second_directional_evidence_id=second.id,
-                first_patch_chain_id=first.patch_chain_id,
-                second_patch_chain_id=second.patch_chain_id,
-                first_patch_id=first.patch_id,
-                second_patch_id=second.patch_id,
-                signed_dihedral_radians=0.0,
-                transported_direction_dot=1.0,
-                transported_normal_dot=None,
-                confidence=confidence,
-                measured_angle_radians=angle,
-                run_endpoint_junction_id=junction.id,
-            ),
-            confidence=confidence,
-        ))
-    return tuple(_deduplicate_crossings(candidates))
-
-
-def _can_attempt_in_patch_geodesic(
-    first: PatchChainDirectionalEvidence,
-    second: PatchChainDirectionalEvidence,
-    self_seam_chain_ids: set[ChainId],
-) -> bool:
-    """Endpoint roles are not compared: runs of different Chains keep their own
-    source-edge orientation, so two collinear runs may both end at the junction.
-    DD-45 decides by the in-patch angle alone."""
-
-    if first.id == second.id:
-        return False
-    if first.patch_id != second.patch_id or first.loop_id != second.loop_id:
-        return False
-    return first.parent_chain_id not in self_seam_chain_ids and second.parent_chain_id not in self_seam_chain_ids
+        junction = junctions[corner.run_endpoint_junction_id]
+        candidates.append(_crossing(first, second, "IN_PATCH_GEODESIC", corner.confidence,
+                                    node=junction.anchor_scaffold_node_id, corner=corner))
+    return _deduplicate_crossings(candidates)
 
 
 def _pair_endpoint_vertex_ids(
-    samples_by_evidence_id: Mapping[str, tuple[PatchChainEndpointSample, ...]],
+    samples_by_evidence_id: Mapping[str, Sequence[PatchChainEndpointSample]],
     first_id: str,
     first_role: PatchChainEndpointRole,
     second_id: str,
@@ -415,10 +347,10 @@ def _shared_chain_crossings(
     geometry: GeometryFactSnapshot,
     patch_adjacencies: Mapping[str, PatchAdjacency],
     shared_chain_relations: tuple[SharedChainPatchChainRelation, ...],
-    evidence_by_patch_chain: Mapping[PatchChainId, tuple[PatchChainDirectionalEvidence, ...]],
-    samples_by_evidence_id: Mapping[str, tuple[PatchChainEndpointSample, ...]],
-) -> tuple[_CrossingCandidate, ...]:
-    candidates: list[_CrossingCandidate] = []
+    evidence_by_patch_chain: Mapping[PatchChainId, Sequence[PatchChainDirectionalEvidence]],
+    samples_by_evidence_id: Mapping[str, Sequence[PatchChainEndpointSample]],
+) -> tuple[CrossingRecord, ...]:
+    candidates: list[CrossingRecord] = []
     for relation in sorted(shared_chain_relations, key=lambda item: item.id):
         sides = (relation.first_patch_chain_id, relation.second_patch_chain_id)
         if not is_straight_hinge(geometry, relation.chain_id, (evidence_by_patch_chain.get(pc, ()) for pc in sides)):
@@ -460,27 +392,9 @@ def _shared_chain_crossings(
                 if not normal_gate:
                     continue
                 confidence = min(first.confidence, second.confidence, relation.confidence)
-                candidates.append(_CrossingCandidate(
-                    first_directional_evidence_id=first.id,
-                    second_directional_evidence_id=second.id,
-                    record=CrossingRecord(
-                        kind="SHARED_CHAIN",
-                        scaffold_node_id=None,
-                        shared_chain_id=relation.chain_id,
-                        patch_adjacency_id=relation.patch_adjacency_id,
-                        first_directional_evidence_id=first.id,
-                        second_directional_evidence_id=second.id,
-                        first_patch_chain_id=first.patch_chain_id,
-                        second_patch_chain_id=second.patch_chain_id,
-                        first_patch_id=first.patch_id,
-                        second_patch_id=second.patch_id,
-                        signed_dihedral_radians=signed_dihedral,
-                        transported_direction_dot=transport_dot,
-                        transported_normal_dot=normal_dot,
-                        confidence=confidence,
-                    ),
-                    confidence=confidence,
-                ))
+                candidates.append(_crossing(first, second, "SHARED_CHAIN", confidence, adjacency=adjacency,
+                                            signed_dihedral=signed_dihedral, direction_dot=transport_dot,
+                                            normal_dot=normal_dot))
     return tuple(candidates)
 
 
@@ -561,9 +475,9 @@ def _opposite_side_pair(
 ) -> tuple[PatchChainDirectionalEvidence, PatchChainDirectionalEvidence] | None:
     ordered = sorted(members, key=lambda item: item.id)
     for first_index, first in enumerate(ordered):
-        first_start = _member_start_position(first.id, member_map, geometry)
+        first_start = member_map[first.id][2] if first.id in member_map else None
         first_direction = normalize(first.direction)
-        if first_start is None or length(first_direction) <= EPSILON:
+        if first_start not in geometry.vertex_facts or length(first_direction) <= EPSILON:
             continue
         for second in ordered[first_index + 1:]:
             if second.patch_chain_id == first.patch_chain_id:
@@ -572,27 +486,15 @@ def _opposite_side_pair(
                 continue  # one continuous in-patch line bending over a fold
             if abs(dot(first_direction, normalize(second.direction))) < DIRECTION_COMPATIBILITY_MIN_DOT:
                 continue
-            second_start = _member_start_position(second.id, member_map, geometry)
-            if second_start is None:
+            second_start = member_map[second.id][2] if second.id in member_map else None
+            if second_start not in geometry.vertex_facts:
                 continue
-            offset = tuple(b - a for a, b in zip(first_start, second_start))
+            offset = vertex_vector(geometry.vertex_facts, first_start, second_start)
             along = dot(offset, first_direction)
             perpendicular = tuple(o - along * d for o, d in zip(offset, first_direction))
             if length(perpendicular) > OPPOSITE_SIDE_MIN_OFFSET:
                 return first, second
     return None
-
-
-def _member_start_position(
-    member_id: str,
-    member_map: Mapping[str, tuple[PatchChainId, str | None, VertexId | None, VertexId | None]],
-    geometry: GeometryFactSnapshot,
-) -> Vector3 | None:
-    member = member_map.get(member_id)
-    if member is None or member[2] is None:
-        return None
-    facts = geometry.vertex_facts.get(member[2])
-    return None if facts is None else facts.position
 
 
 def is_straight_hinge(
@@ -625,9 +527,9 @@ def _node_crossings(
     edge_by_patch_chain_id: Mapping[PatchChainId, ScaffoldEdge],
     adjacency_by_patch_pair: Mapping[frozenset[PatchId], tuple[PatchAdjacency, ...]],
     self_seam_chain_ids: set[ChainId],
-) -> tuple[_CrossingCandidate, ...]:
+) -> tuple[CrossingRecord, ...]:
     node_by_id = {node.id: node for node in scaffold_nodes}
-    candidates: list[_CrossingCandidate] = []
+    candidates: list[CrossingRecord] = []
     for relation in sorted(scaffold_node_incident_edge_relations, key=lambda item: item.id):
         node = node_by_id.get(relation.scaffold_node_id)
         if node is None:
@@ -685,96 +587,10 @@ def _node_crossings(
                 if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
                     continue
                 confidence = min(first.confidence, second.confidence, first_sample.confidence, second_sample.confidence)
-                candidates.append(_CrossingCandidate(
-                    first_directional_evidence_id=first.id,
-                    second_directional_evidence_id=second.id,
-                    record=CrossingRecord(
-                        kind="SCAFFOLD_NODE",
-                        scaffold_node_id=relation.scaffold_node_id,
-                        shared_chain_id=adjacency.chain_id if adjacency is not None else None,
-                        patch_adjacency_id=adjacency.id if adjacency is not None else None,
-                        first_directional_evidence_id=first.id,
-                        second_directional_evidence_id=second.id,
-                        first_patch_chain_id=first.patch_chain_id,
-                        second_patch_chain_id=second.patch_chain_id,
-                        first_patch_id=first.patch_id,
-                        second_patch_id=second.patch_id,
-                        signed_dihedral_radians=signed_dihedral,
-                        transported_direction_dot=transport_dot,
-                        transported_normal_dot=None,
-                        confidence=confidence,
-                    ),
-                    confidence=confidence,
-                ))
-    return tuple(_deduplicate_crossings(candidates))
-
-
-def _evidence_by_patch_chain(
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-) -> dict[PatchChainId, tuple[PatchChainDirectionalEvidence, ...]]:
-    items: dict[PatchChainId, list[PatchChainDirectionalEvidence]] = {}
-    for item in directional_evidence_items:
-        items.setdefault(item.patch_chain_id, []).append(item)
-    return {
-        patch_chain_id: tuple(sorted(values, key=lambda item: item.id))
-        for patch_chain_id, values in items.items()
-    }
-
-
-def _sample_evidence_ids_by_sample_id(
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
-    evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    evidence_by_patch_chain: Mapping[PatchChainId, tuple[PatchChainDirectionalEvidence, ...]],
-) -> dict[str, tuple[str, ...]]:
-    sample_evidence_ids: dict[str, tuple[str, ...]] = {}
-    for sample in endpoint_samples:
-        if sample.directional_evidence_id in evidence_by_id:
-            sample_evidence_ids[sample.id] = (sample.directional_evidence_id,)
-            continue
-        source_edge_id = _sample_source_edge_id(sample)
-        segment_index = _sample_segment_index(sample)
-        candidates = tuple(
-            item.id
-            for item in evidence_by_patch_chain.get(sample.patch_chain_id, ())
-            if (
-                source_edge_id is not None
-                and source_edge_id in {str(edge_id) for edge_id in item.source_edge_ids}
-            )
-            or (
-                segment_index is not None
-                and segment_index in item.segment_indices
-            )
-        )
-        sample_evidence_ids[sample.id] = tuple(sorted(candidates))
-    return sample_evidence_ids
-
-
-def _samples_by_evidence_id(
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
-    sample_evidence_ids_by_sample_id: Mapping[str, tuple[str, ...]],
-) -> dict[str, tuple[PatchChainEndpointSample, ...]]:
-    samples: dict[str, list[PatchChainEndpointSample]] = {}
-    for sample in endpoint_samples:
-        for evidence_id in sample_evidence_ids_by_sample_id.get(sample.id, ()):
-            samples.setdefault(evidence_id, []).append(sample)
-    return {
-        evidence_id: tuple(sorted(values, key=lambda item: item.id))
-        for evidence_id, values in samples.items()
-    }
-
-
-def _sample_source_edge_id(sample: PatchChainEndpointSample) -> str | None:
-    if not sample.evidence:
-        return None
-    value = sample.evidence[0].data.get("source_edge_id")
-    return str(value) if value is not None else None
-
-
-def _sample_segment_index(sample: PatchChainEndpointSample) -> int | None:
-    if not sample.evidence:
-        return None
-    value = sample.evidence[0].data.get("segment_index")
-    return int(value) if isinstance(value, int) else None
+                candidates.append(_crossing(first, second, "SCAFFOLD_NODE", confidence, node=node.id,
+                                            adjacency=adjacency, signed_dihedral=signed_dihedral,
+                                            direction_dot=transport_dot))
+    return _deduplicate_crossings(candidates)
 
 
 def _adjacency_by_patch_pair(
@@ -829,7 +645,7 @@ def _transport_axis(
     ]
     if not segments or any(
         not roundoff_match(length(cross(s.direction, segments[0].direction)),
-                           segment_error(s) + segment_error(segments[0])) for s in segments[1:]
+                           s.direction_error + segments[0].direction_error) for s in segments[1:]
     ):
         return (0.0, 0.0, 0.0)
     return segments[0].direction
@@ -885,8 +701,8 @@ def _rotate_around_axis(vector: Vector3, axis: Vector3, angle: float) -> Vector3
 
 
 def _max_endpoint_normal_dot(
-    first_samples: tuple[PatchChainEndpointSample, ...],
-    second_samples: tuple[PatchChainEndpointSample, ...],
+    first_samples: Sequence[PatchChainEndpointSample],
+    second_samples: Sequence[PatchChainEndpointSample],
     axis: Vector3,
     signed_dihedral: float,
 ) -> float | None:
@@ -910,40 +726,18 @@ def _is_degraded_sample(sample: PatchChainEndpointSample) -> bool:
     return sample.confidence <= 0.0 or length(sample.tangent_away_from_vertex) <= EPSILON
 
 
-def _deduplicate_crossings(
-    candidates: list[_CrossingCandidate],
-) -> tuple[_CrossingCandidate, ...]:
-    seen: set[tuple[str, str, str, str, str, str]] = set()
-    unique: list[_CrossingCandidate] = []
-    for candidate in sorted(
-        candidates,
-        key=lambda item: (
-            min(item.first_directional_evidence_id, item.second_directional_evidence_id),
-            max(item.first_directional_evidence_id, item.second_directional_evidence_id),
-            item.record.kind,
-            item.record.scaffold_node_id or "",
-            item.record.run_endpoint_junction_id or "",
-            str(item.record.shared_chain_id or ""),
-        ),
-    ):
-        key = (
-            min(candidate.first_directional_evidence_id, candidate.second_directional_evidence_id),
-            max(candidate.first_directional_evidence_id, candidate.second_directional_evidence_id),
-            candidate.record.kind,
-            candidate.record.scaffold_node_id or "",
-            candidate.record.run_endpoint_junction_id or "",
-            str(candidate.record.shared_chain_id or ""),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(candidate)
-    return tuple(unique)
+def _deduplicate_crossings(candidates: list[CrossingRecord]) -> tuple[CrossingRecord, ...]:
+    unique = {}
+    for c in candidates:
+        a, b = sorted((c.first_directional_evidence_id, c.second_directional_evidence_id))
+        key = (a, b, c.kind, c.scaffold_node_id or "", c.run_endpoint_junction_id or "", str(c.shared_chain_id or ""))
+        unique.setdefault(key, c)
+    return tuple(unique[key] for key in sorted(unique))
 
 
 def _connected_components(
     evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
-    crossing_candidates: tuple[_CrossingCandidate, ...],
+    crossing_candidates: tuple[CrossingRecord, ...],
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, int]]:
     """Union crossings into families that visit each patch at most once.
 
@@ -988,7 +782,7 @@ def _connected_components(
     ordered = sorted(crossing_candidates, key=_crossing_priority)
     for _, group in groupby(ordered, key=lambda c: _crossing_priority(c)[:2]):
         candidates = tuple(group)
-        kind = candidates[0].record.kind
+        kind = candidates[0].kind
         ambiguous = set()
         if kind == "SCAFFOLD_NODE" and len(candidates) > 1:
             # Equally supported continuations into distinct segments of the
@@ -1019,11 +813,11 @@ def _connected_components(
     )
 
 
-def _crossing_priority(crossing: _CrossingCandidate) -> tuple:
-    rank = CROSSING_KIND_PRIORITY.get(crossing.record.kind, len(CROSSING_KIND_PRIORITY))
+def _crossing_priority(crossing: CrossingRecord) -> tuple:
+    rank = CROSSING_KIND_PRIORITY.get(crossing.kind, len(CROSSING_KIND_PRIORITY))
     return (
         rank,
-        -(crossing.record.transported_direction_dot or 0.0),
+        -(crossing.transported_direction_dot or 0.0),
         crossing.first_directional_evidence_id,
         crossing.second_directional_evidence_id,
     )
@@ -1031,7 +825,7 @@ def _crossing_priority(crossing: _CrossingCandidate) -> tuple:
 
 def _crossings_by_component(
     components: Mapping[str, tuple[str, ...]],
-    crossing_candidates: tuple[_CrossingCandidate, ...],
+    crossing_candidates: tuple[CrossingRecord, ...],
 ) -> dict[tuple[str, ...], tuple[CrossingRecord, ...]]:
     component_by_member_id = {
         member_id: tuple(member_ids)
@@ -1044,7 +838,7 @@ def _crossings_by_component(
         second_component = component_by_member_id[candidate.second_directional_evidence_id]
         if first_component != second_component:
             continue
-        crossings.setdefault(first_component, []).append(candidate.record)
+        crossings.setdefault(first_component, []).append(candidate)
     return {
         member_ids: tuple(records)
         for member_ids, records in crossings.items()
@@ -1096,7 +890,7 @@ def _family_member_map(
     member_ids: tuple[str, ...],
     evidence_by_id: Mapping[str, PatchChainDirectionalEvidence],
     edge_by_patch_chain_id: Mapping[PatchChainId, ScaffoldEdge],
-    samples_by_evidence_id: Mapping[str, tuple[PatchChainEndpointSample, ...]],
+    samples_by_evidence_id: Mapping[str, Sequence[PatchChainEndpointSample]],
 ) -> Mapping[str, tuple[PatchChainId, str | None, VertexId | None, VertexId | None]]:
     member_map: dict[str, tuple[PatchChainId, str | None, VertexId | None, VertexId | None]] = {}
     for member_id in member_ids:
@@ -1113,7 +907,7 @@ def _family_member_map(
 
 
 def _sample_vertex_id(
-    samples: tuple[PatchChainEndpointSample, ...],
+    samples: Sequence[PatchChainEndpointSample],
     role: PatchChainEndpointRole,
 ) -> VertexId | None:
     role_samples = tuple(sample for sample in samples if sample.endpoint_role is role)

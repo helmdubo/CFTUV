@@ -15,9 +15,7 @@ from typing import Mapping
 
 from scaffold_core.core.diagnostics import Diagnostic
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceEdgeId, SourceFaceId, SourceVertexId, VertexId
-
-
-Vector3 = tuple[float, float, float]
+from scaffold_core.layer_2_geometry.measures import Vector3, direction_roundoff, float32_radius
 
 
 class ChainShapeHint(str, Enum):
@@ -56,6 +54,14 @@ class ChainSegmentGeometryFacts:
     vector: Vector3
     length: float
     direction: Vector3
+
+    @property
+    def length_error(self) -> float:
+        return float32_radius(self.start_position) + float32_radius(self.end_position)
+
+    @property
+    def direction_error(self) -> float:
+        return direction_roundoff(self.length, self.length_error)
 
 
 @dataclass(frozen=True)

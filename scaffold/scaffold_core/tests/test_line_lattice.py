@@ -1,0 +1,85 @@
+"""
+Layer: tests
+
+Rules:
+- A common placement cannot create a line relation.
+- A contour needs a measured relationship to participate in another contour's partition.
+"""
+
+from dataclasses import replace
+from math import dist, sqrt
+
+import pytest
+
+from scaffold_core.layer_5_runtime import skeleton
+from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
+from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
+from scaffold_core.tests.test_layer_5_runtime import _window_wall_source
+
+
+@pytest.mark.parametrize("source", (make_t_vertex_wall_source, make_capped_square_prism_all_seams_source))
+@pytest.mark.parametrize("connected", (False, True))
+def test_line_groups_are_fixed_before_rigid_placement(monkeypatch, source, connected):
+    ctx = run_pass_1_relations(run_pass_0(source()))
+    if not connected:
+        # The identical source still projects perfectly onto a rectangle.
+        rel = replace(ctx.relation_snapshot, run_corner_relations=(), run_bridged_corner_relations=(),
+                      alignment_classes=())
+        ctx = replace(ctx, relation_snapshot=rel)
+    rigid, = run_skeleton_solve(ctx).skeletons
+    monkeypatch.setattr(skeleton, "_unfolded_frame", lambda *args: None)
+    free, = run_skeleton_solve(ctx).skeletons
+    assert (rigid.frame, free.frame) == ("UNFOLDED", "FRAME_FREE")
+    assert rigid.line_by_run == free.line_by_run
+    assert rigid.axis_role_by_run == free.axis_role_by_run
+    if connected:
+        assert set(rigid.axis_role_by_run.values()) == {"AXIS_A", "AXIS_B"}
+    else:
+        # A lone support keeps its own direction, with no inferred second direction.
+        assert set(rigid.axis_role_by_run.values()) == {"AXIS_A", "OBLIQUE"}
+        assert len({rigid.line_by_run[k] for k, role in rigid.axis_role_by_run.items() if role == "AXIS_A"}) == 1
+        assert not rigid.axis_b.equations and not free.axis_b.equations
+
+
+def test_the_window_requires_a_shared_alignment_before_the_frame_can_anchor_it():
+    ctx = run_pass_1_relations(run_pass_0(_window_wall_source()))
+    full = run_skeleton_solve(ctx)
+    isolated = run_skeleton_solve(replace(ctx, relation_snapshot=replace(ctx.relation_snapshot, alignment_classes=())))
+    assert full.skeletons[0].frame == isolated.skeletons[0].frame == "UNFOLDED"
+    window = {"v5", "v6", "v9", "v10"}
+    assert window <= {p.source_vertex_id for p in full.vertices if p.pinned}
+    assert {p.source_vertex_id for p in isolated.vertices if p.pinned} == {
+        p.source_vertex_id for p in full.vertices if p.pinned
+    } - window
+
+
+def test_planar_projection_cannot_sign_the_unordered_rim_of_a_closed_shell():
+    ctx = run_pass_1_relations(run_pass_0(make_closed_shared_boundary_loop_source()))
+    result = run_skeleton_solve(ctx)
+    rim, = (s for s in result.skeletons if s.frame == "FRAME_FREE")
+    assert any(d.startswith("unordered island rail:") for d in rim.diagnostics)
+    assert not rim.orientation_by_run and not rim.axis_a.equations and not rim.axis_b.equations
+    assert len(result.vertices) == 4
+    assert {p.source_vertex_id for p in result.vertices if p.pinned and p.island_id != rim.island_id} == {
+        "v0", "v1", "v2", "v3"
+    }
+
+
+def test_a_right_corner_bisected_by_a_fold_survives_a_sixty_degree_chord_angle():
+    # Two 45 degree face angles at o on opposite sides of hinge o-c.
+    points = {"o": (0., 0., 0.), "a": (1., -1., 0.), "c": (1., 0., 0.), "b": (1., 0., 1.)}
+    source = _mesh("fold", points, {"f0": ("o", "a", "c"), "f1": ("o", "c", "b")})
+    ctx = run_pass_1_relations(run_pass_0(source))
+    result = run_skeleton_solve(ctx)
+    sk, = result.skeletons
+    legs = [e for e in ctx.relation_snapshot.patch_chain_directional_evidence
+            if "o" in (e.start_source_vertex_id, e.end_source_vertex_id)]
+    assert {sk.axis_role_by_run[e.id] for e in legs} == {"AXIS_A", "AXIS_B"}
+    pins = {p.source_vertex_id: p.uv for p in result.vertices if p.pinned}
+    assert dist(pins["o"], pins["a"]) == pytest.approx(sqrt(2.))
+    assert dist(pins["o"], pins["b"]) == pytest.approx(sqrt(2.))
+    assert dist(pins["a"], pins["b"]) == pytest.approx(2.)

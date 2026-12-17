@@ -18,6 +18,7 @@ from typing import Mapping
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, VertexId
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
+from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import direction_kind
 from scaffold_core.layer_3_relations.model import (
     AlignmentClass,
     EndpointDirectionRelationKind,
@@ -45,9 +46,6 @@ NODE_INCIDENT_EDGE_POLICY_NAME = "scaffold_node_incident_edge_relation_v1"
 SIDE_SURFACE_CONTINUITY_POLICY_NAME = "side_surface_continuity_evidence_v1"
 SURFACE_FLOW_COMPATIBILITY_POLICY_NAME = "surface_flow_compatibility_evidence_v0"
 SHARED_CHAIN_POLICY_NAME = "shared_chain_patch_chain_relation_v0"
-OPPOSITE_COLLINEAR_MAX_DOT = -0.996
-SAME_RAY_COLLINEAR_MIN_DOT = 0.996
-ORTHOGONAL_MAX_ABS_DOT = 0.2
 COMPATIBLE_NORMAL_MIN_DOT = 0.7
 DIVERGENT_NORMAL_MAX_DOT = 0.25
 SLIDING_BASE_KINDS = frozenset({
@@ -376,8 +374,7 @@ def _mixed_cycle(facts):
     if not facts or not facts.segments or facts.source_vertex_run[0] != facts.source_vertex_run[-1]:
         return False
     turns = (-dot(facts.segments[i-1].direction, s.direction) for i, s in enumerate(facts.segments))
-    return len({(d <= OPPOSITE_COLLINEAR_MAX_DOT, abs(d) <= ORTHOGONAL_MAX_ABS_DOT,
-                 d >= SAME_RAY_COLLINEAR_MIN_DOT) for d in turns}) > 1
+    return len(set(map(direction_kind, turns))) > 1
 
 
 def _incident_edge_relation(
@@ -466,14 +463,15 @@ def _incident_edge_kind(
         )
     ):
         return ScaffoldNodeIncidentEdgeRelationKind.DEGRADED
-    if direction_dot >= SAME_RAY_COLLINEAR_MIN_DOT:
+    direction = endpoint_relation.direction_relation if endpoint_relation else direction_kind(direction_dot)
+    if direction is EndpointDirectionRelationKind.SAME_RAY_COLLINEAR:
         return ScaffoldNodeIncidentEdgeRelationKind.SAME_RAY_AMBIGUOUS
     has_strong_normal_evidence = _has_strong_normal_evidence(
         first.endpoint_sample,
         second.endpoint_sample,
         normal_dot,
     )
-    if direction_dot <= OPPOSITE_COLLINEAR_MAX_DOT:
+    if direction is EndpointDirectionRelationKind.OPPOSITE_COLLINEAR:
         if (
             has_strong_normal_evidence
             and normal_dot is not None
@@ -487,7 +485,7 @@ def _incident_edge_kind(
         ):
             return ScaffoldNodeIncidentEdgeRelationKind.SURFACE_CONTINUATION_CANDIDATE
         return ScaffoldNodeIncidentEdgeRelationKind.STRAIGHT_CONTINUATION_CANDIDATE
-    if abs(direction_dot) <= ORTHOGONAL_MAX_ABS_DOT:
+    if direction is EndpointDirectionRelationKind.ORTHOGONAL:
         return ScaffoldNodeIncidentEdgeRelationKind.ORTHOGONAL_CORNER
     if has_strong_normal_evidence and normal_dot is not None and normal_dot <= DIVERGENT_NORMAL_MAX_DOT:
         return ScaffoldNodeIncidentEdgeRelationKind.CROSS_SURFACE_CONNECTOR

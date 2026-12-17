@@ -164,7 +164,7 @@ def test_a_short_mitred_return_inherits_the_direction_of_the_certified_walk():
     changed = dict(facts)
     for a, b in ends:
         changed[b] = replace(facts[b], chord_direction=(.2, 0., .98))
-    whole = _profile_directions(changed, crossings)
+    whole = _profile_directions(changed, crossings, ctx.source_snapshot.vertices)
     for a, b in ends:
         assert whole[a] == whole[b] and abs(whole[a][2]) == pytest.approx(1.)
-        assert _profile_directions(changed, ())[b] == changed[b].chord_direction
+        assert _profile_directions(changed, (), ctx.source_snapshot.vertices)[b] == changed[b].chord_direction

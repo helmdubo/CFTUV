@@ -40,11 +40,11 @@ from scaffold_core.layer_2_geometry.measures import (
     float32_half_widths,
     length,
     max_line_distance,
-    max_plane_distance,
     normalize,
     plane_tilt,
     polygon_vector_error,
-    polyline_plane_normal,
+    polyline_plane,
+    segment_points,
     polyline_chord_area_vector,
     scale,
     subtract,
@@ -387,8 +387,8 @@ def _build_chain_geometry_facts(
             )
         )
 
-    points = _chain_vertex_points(segments)
-    plane_normal = polyline_plane_normal(points) if len(points) >= 3 else None
+    points = segment_points(segments)
+    plane_normal, deviation = polyline_plane(points)
 
     return ChainGeometryFacts(
         chain_id=chain.id,
@@ -401,23 +401,10 @@ def _build_chain_geometry_facts(
         source_vertex_run=source_vertex_run,
         segments=segments,
         plane_normal=plane_normal,
-        plane_deviation=max_plane_distance(_distinct_closed_points(points), plane_normal),
+        plane_deviation=deviation,
         chord_deviation=max_line_distance(points, start_point, end_point),
         chord_area_vector=polyline_chord_area_vector(points),
     )
-
-
-def _chain_vertex_points(segments: tuple[ChainSegmentGeometryFacts, ...]) -> tuple[Vector3, ...]:
-    if not segments:
-        return ()
-    return (segments[0].start_position,) + tuple(segment.end_position for segment in segments)
-
-
-def _distinct_closed_points(points: tuple[Vector3, ...]) -> tuple[Vector3, ...]:
-    # A closed chain repeats its first vertex at the end; count it once.
-    if len(points) > 1 and length(subtract(points[-1], points[0])) <= EPSILON:
-        return points[:-1]
-    return points
 
 
 def _source_vertex_run_for_chain(

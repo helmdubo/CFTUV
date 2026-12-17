@@ -84,7 +84,7 @@ def prepare_quilts(context: PipelineContext, binding: BevelBinding | None = None
     if binding and not binding.strips:
         notes, binding = ("BEVEL_JOIN_NO_STRIPS",), None
     elif (binding and automatic and (filters := context.filter_snapshot) and filters.options.intrinsic
-          and filters.options.world_up is None and not filters.patch_classes):
+          and not filters.patch_classes):
         # Keep the measured contacts in structure. No automatic support owns this tie.
         notes, binding = ("BEVEL_JOIN_AXIS_UNRESOLVED",), None
     proposals = bevel_proposals(context, binding, structure=structure) if binding else ()
@@ -110,6 +110,10 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     openings = cycle_proposals(context, structure) if structure else ()
     context, cycles = resolve_seams(context, openings)
     notes, refinements = list(prepared.notes), []
+    uncertain = {d.entity_ids[0] for d in context.relation_snapshot.diagnostics
+                 if d.code == "PATCH_CHAIN_ARC_UNCERTAIN"}
+    if uncertain:
+        notes.append(f"PATCH_CHAIN_ARC_UNCERTAIN USES {len(uncertain)}")
     notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
                  for p in cycles if p.evidence.default_by_position)
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"

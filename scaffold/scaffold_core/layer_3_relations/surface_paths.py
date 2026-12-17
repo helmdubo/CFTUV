@@ -17,7 +17,8 @@ from math import pi
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
-from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind
+from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainSpan, RunCornerKind
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
@@ -64,55 +65,6 @@ class SurfaceSpine:
                 and (bool(self.member_spans) or self.uses[0].start_vertex_id != self.uses[-1].end_vertex_id))
 
 
-def _corners(relations, runs, junctions):
-    """Match END to START on the same occurrence, even on a two-use loop."""
-    by_key = defaultdict(list)
-    for corner in relations.run_corner_relations:
-        ends = {corner.first_endpoint_role: runs.get(corner.first_directional_evidence_id),
-                corner.second_endpoint_role: runs.get(corner.second_directional_evidence_id)}
-        a, b = ends.get(PatchChainEndpointRole.END), ends.get(PatchChainEndpointRole.START)
-        junction = junctions.get(corner.run_endpoint_junction_id)
-        if (a and b and junction and len(corner.vertex_ids) == 1
-                and a.patch_id == b.patch_id == corner.patch_id and a.loop_id == b.loop_id
-                and a.end_source_vertex_id == b.start_source_vertex_id == junction.source_vertex_id
-                and corner.vertex_ids[0] in junction.topology_vertex_ids):
-            by_key[a.patch_chain_id, b.patch_chain_id, corner.vertex_ids[0]].append(corner)
-    return by_key
-
-
-def _crossings(relations, runs, junctions):
-    # Require the endpoints of these runs. The same patches can meet at
-    # several nodes, and a shared-chain station is never a successive step.
-    nodes = {n.id: n for n in relations.scaffold_nodes}
-    by_key = defaultdict(list)
-    for family in relations.connected_direction_families:
-        for c in family.crossing_records:
-            if c.kind not in ("SCAFFOLD_NODE", "IN_PATCH_GEODESIC"):
-                continue
-            a, b = runs.get(c.first_directional_evidence_id), runs.get(c.second_directional_evidence_id)
-            if (not a or not b or a.parent_chain_id == b.parent_chain_id
-                    or (a.patch_chain_id, b.patch_chain_id) != (c.first_patch_chain_id, c.second_patch_chain_id)
-                    or (a.patch_id, b.patch_id) != (c.first_patch_id, c.second_patch_id)):
-                continue
-            if c.kind == "SCAFFOLD_NODE":
-                node = nodes.get(c.scaffold_node_id)
-                adj = relations.patch_adjacencies.get(c.patch_adjacency_id)
-                if (not node or not adj or adj.chain_id != c.shared_chain_id
-                        or {a.patch_id, b.patch_id} != {adj.first_patch_id, adj.second_patch_id}):
-                    continue
-                sources = node.source_vertex_ids
-            else:
-                junction = junctions.get(c.run_endpoint_junction_id)
-                if not junction or c.shared_chain_id is not None or a.loop_id != b.loop_id:
-                    continue
-                sources = (junction.source_vertex_id,)
-            for left, right in ((a, b), (b, a)):
-                if left.end_source_vertex_id == right.start_source_vertex_id in sources:
-                    key = left.patch_chain_id, right.patch_chain_id, left.end_source_vertex_id, c.shared_chain_id
-                    by_key[key].append(c)
-    return by_key
-
-
 def _supports_turn(angle, error, kind, turns, before, after, hinge):
     """The target must lie within the incident directions actually sampled on the surface."""
     target = pi if kind is RunCornerKind.STRAIGHT else min(RIGHT_CORNER_ANGLES, key=lambda r: abs(angle - r))
@@ -130,20 +82,18 @@ def _supports_turn(angle, error, kind, turns, before, after, hinge):
     return low <= target <= high
 
 
-def _links(context, loops, linear, border, runs):
+def _links(context, loops, linear, border, graph):
     top = context.topology_snapshot
-    relations = context.relation_snapshot
-    junctions = {j.id: j for j in relations.run_endpoint_junctions}
-    crossings = _crossings(relations, runs, junctions)
-    corners = _corners(relations, runs, junctions)
-    contacts = defaultdict(list)
-    for (a, b, _, hinge), candidates in crossings.items():
-        if hinge:
-            contacts[a, -1].extend(candidates)
-            contacts[b, 0].extend(candidates)
+    crossings, contacts = defaultdict(list), defaultdict(list)
+    for a, b, c in graph.contacts():
+        crossings[a.patch_chain_id, b.patch_chain_id, a.end_source_vertex_id, c.shared_chain_id].append(c)
+        if c.shared_chain_id:
+            contacts[a.patch_chain_id, -1].append(c)
+            contacts[b.patch_chain_id, 0].append(c)
     noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
              if status in ("SIDE_TURNS", "UNCERTAIN") and u.id in linear}
-    turns = border.measured_turns(noisy)
+    turns = {uid: spans[0].measured_turns for uid in noisy
+             if (spans := graph.spans.get(uid)) and len(spans) == 1 and spans[0].measured_turns}
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
                 if status == "NOT_ONE_SURFACE_LINE"}
     following, angles, twins = {}, {}, {}
@@ -207,7 +157,10 @@ def _links(context, loops, linear, border, runs):
         samples = turns | local_turns if local_turns else turns
         noise = any(u.id in samples for u in (a, b, *hinge_uses))
         semantic = status
-        if noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN", "UNCERTAIN"):
+        # The local corner supplies both the right-turn and continuation
+        # evidence. Precision can narrow either claim, never create one.
+        local_claim = hinge is None and status in ("ORTHOGONAL", "CONTINUES")
+        if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN", "UNCERTAIN")):
             kind = run_corner_kind(angle)
             if kind is RunCornerKind.OTHER or (
                     status == "TURN" and not _supports_turn(angle, error, kind, samples, a, b, hinge_uses)):
@@ -218,7 +171,7 @@ def _links(context, loops, linear, border, runs):
                 elif kind is RunCornerKind.STRAIGHT:
                     semantic = continuation
             else:
-                records = corners.get((a.id, b.id, a.end_vertex_id), ())
+                records = graph.terminal_turns(a, b)
                 if not records:
                     semantic = "UNRESOLVED"
                 elif len(records) != 1 or records[0].kind is not kind or records[0].interior_angle_sum != angle:
@@ -253,12 +206,11 @@ def _unambiguous(links, field):
                  else link for link in links)
 
 
-def surface_paths(context, loops: tuple[LoopSides, ...]):
+def surface_paths(context, loops: tuple[LoopSides, ...], graph: PatchChainLines):
     """Maximal one-to-one walks within the measured directional families."""
     linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
-    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    border = BoundaryLines(context.relation_snapshot, runs)
-    links = _unambiguous(tuple(_links(context, loops, linear, border, runs)), "status")
+    border = BoundaryLines(graph)
+    links = _unambiguous(tuple(_links(context, loops, linear, border, graph)), "status")
     links = _unambiguous(links, "semantic_status")
     following, ribs = {}, defaultdict(dict)
     # The graph is over intervals. Two ends of a mixed border must never

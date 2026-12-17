@@ -11,7 +11,7 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import pi, radians, sin
+from math import pi, radians
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.core.evidence import Evidence
@@ -26,24 +26,22 @@ from scaffold_core.layer_2_geometry.facts import (
     Vector3,
 )
 from scaffold_core.layer_2_geometry.measures import (
-    COLLINEAR_SINE,
     EPSILON,
-    angle_between,
     cross,
-    direction_roundoff,
     dot,
-    float32_radius,
+    interval_chord,
     length,
-    max_plane_distance,
-    normalize,
     plane_tilt,
-    polyline_plane_normal,
+    polyline_plane,
+    segment_points,
     scale,
     subtract,
+    surface_turn_error,
+    tangent_mismatch,
 )
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, roundoff_match, segment_error, structural_match
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, roundoff_match, structural_match
 
 
 POLICY_NAME = "patch_chain_shape_v0"
@@ -135,11 +133,10 @@ def _tangent_arcs(segments, turns, closed, use, diagnostics):
     limit = STRUCTURAL_TOLERANCE * sum(s.length for s in segments)
     for start in range(n) if closed else range(1, n - 2):
         tangent = segments[start-1].direction
-        origin = segments[start].start_position
         chords = []
         interior = []
         for i in range(start, start + n - 2 if closed else n - 1):
-            chord = subtract(segments[i % n].end_position, origin)
+            chord, radius = interval_chord(segments[start], segments[i % n])
             span = length(chord)
             # A returning arc (more than half a circle) reverses progress
             # along the entry tangent. It cannot be an intervening side.
@@ -154,14 +151,9 @@ def _tangent_arcs(segments, turns, closed, use, diagnostics):
             if chords and length(subtract(chords[-1][0], scale(curvature, chords[-1][1]))) > (
                     1 + chords[-1][1] / span**2) * limit:
                 break
-            reflected = subtract(scale(chord, 2 * dot(tangent, chord) / span**2), tangent)
             end = (i + 1) % n
-            mismatch = length(subtract(reflected, segments[end].direction))
             if interior:
-                # A rotation of the reflecting chord doubles the angular
-                # error. Propagate both measured support directions too.
-                radius = float32_radius(origin) + float32_radius(segments[end].start_position)
-                error = segment_error(segments[start-1]) + segment_error(segments[end]) + 2*direction_roundoff(span, radius)
+                mismatch, error = tangent_mismatch(segments[start-1], segments[end], chord, span, radius)
                 if mismatch <= STRUCTURAL_TOLERANCE + error and not is_surface_line(interior):
                     drift = max(length(subtract(v, scale(curvature, d))) for v, d in chords) / span
                     residual = max(mismatch, drift)
@@ -308,26 +300,8 @@ def _vertex_turn(
     if fan is None:
         return _VertexTurn(source_vertex_id, None, None)
     surface_turn = fan.interior_angle_sum - pi
-    return _VertexTurn(source_vertex_id, surface_turn, _law_error(previous, following, fan, surface_turn),
+    return _VertexTurn(source_vertex_id, surface_turn, surface_turn_error(previous, following, fan, surface_turn),
                        fan.angle_error_radians)
-
-
-def _law_error(
-    previous: ChainSegmentGeometryFacts,
-    following: ChainSegmentGeometryFacts,
-    fan: LocalFaceFanGeometryFacts,
-    surface_turn: float,
-) -> float | None:
-    """|3D turn x sin(local tilt) - |surface turn||, or None without a local plane."""
-
-    normal = cross(previous.vector, following.vector)
-    if length(normal) <= COLLINEAR_SINE * previous.length * following.length:
-        return None
-    local_tilt = plane_tilt(normalize(normal), fan.normal)
-    if local_tilt is None:
-        return None
-    predicted = angle_between(previous.vector, following.vector) * sin(local_tilt)
-    return abs(predicted - abs(surface_turn))
 
 
 def _piece_record(
@@ -339,12 +313,8 @@ def _piece_record(
     tangent_arc: bool = False,
 ) -> PatchChainShapeRelation:
     piece_length = sum(segment.length for segment in segments)
-    points = (segments[0].start_position,) + tuple(segment.end_position for segment in segments)
-    plane_normal = polyline_plane_normal(points) if len(points) >= 3 else None
-    is_planar = plane_normal is None or (
-        max_plane_distance(_distinct_closed_points(points), plane_normal)
-        <= PLANAR_RELATIVE_DEVIATION * piece_length
-    )
+    plane_normal, deviation = polyline_plane(segment_points(segments))
+    is_planar = deviation <= PLANAR_RELATIVE_DEVIATION * piece_length
     tilts = (
         tuple(
             tilt
@@ -423,13 +393,6 @@ def _accumulated_turn(turns: tuple[float, ...]) -> float:
         total += turn
         largest = max(largest, abs(total))
     return largest
-
-
-def _distinct_closed_points(points: tuple[Vector3, ...]) -> tuple[Vector3, ...]:
-    # A closed piece repeats its first vertex at the end; count it once.
-    if len(points) > 1 and length(subtract(points[-1], points[0])) <= EPSILON:
-        return points[:-1]
-    return points
 
 
 def _piece_diagnostics(

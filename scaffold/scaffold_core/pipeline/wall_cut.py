@@ -100,7 +100,7 @@ def _wall_cycle(context, chain_id):
     return selected[0], frozenset(patches), frozenset(chains), cycle
 
 
-def _check_rims(context, faces, cycle, chi):
+def _check_rims(context, faces, cycle, chi, up):
     # Cancel opposite face walks on each interior edge. A twisted strip also
     # has a cycle of patches and Euler characteristic zero.
     boundary = {}
@@ -130,7 +130,6 @@ def _check_rims(context, faces, cycle, chi):
     if rim_count < 2 or chi != 2 - rim_count:
         raise ValueError("WALL_CUT_AMBIGUOUS_RIM")
 
-    up = normalize(context.filter_snapshot.options.world_up)
     spans = set()
     for cid in cycle:
         facts = context.geometry_facts.chain_facts[cid]
@@ -157,7 +156,8 @@ def _local_context(context, seam, patches, chains, cycle):
     incidence = selected_edge_incidence(source, tuple(source.selected_face_ids))
     if any(len(incidence[e]) > 2 for e in edges):
         raise ValueError("WALL_CUT_NOT_A_CLOSED_BELT")
-    _check_rims(context, faces, cycle, len(vertices) - len(edges) + len(faces))
+    _check_rims(context, faces, cycle, len(vertices) - len(edges) + len(faces),
+                normalize(context.filter_snapshot.axis_for(seam.first_patch_id)))
 
     # G5's overlap tolerance uses the extent of all source vertices.
     local = _structure(replace(

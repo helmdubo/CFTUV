@@ -15,6 +15,7 @@ from scaffold_core.ids import PatchId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, normalize
+from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT, ORTHOGONAL_MAX_ABS_DOT
 from scaffold_core.layer_3_relations.model import (
     AlignmentClass,
     AlignmentClassKind,
@@ -24,8 +25,6 @@ from scaffold_core.layer_3_relations.model import (
 )
 
 
-ALIGNMENT_DIRECTION_COS_TOLERANCE = 0.996
-PATCH_AXES_NON_PARALLEL_MAX_DOT = 0.2
 POLICY_NAME = "g3c2_alignment_classes"
 PATCH_AXES_POLICY_NAME = "patch_axes_v0_no_world_bias"
 
@@ -85,7 +84,7 @@ def _is_direction_compatible(left: Vector3, right: Vector3) -> bool:
     right_direction = normalize(right)
     if left_direction == (0.0, 0.0, 0.0) or right_direction == (0.0, 0.0, 0.0):
         return False
-    return abs(dot(left_direction, right_direction)) >= ALIGNMENT_DIRECTION_COS_TOLERANCE
+    return abs(dot(left_direction, right_direction)) >= DIRECTION_COMPATIBILITY_MIN_DOT
 
 
 def _alignment_class(
@@ -96,7 +95,7 @@ def _alignment_class(
     confidence = _confidence(members, dominant_direction)
     kind = (
         AlignmentClassKind.LINEAR
-        if confidence >= ALIGNMENT_DIRECTION_COS_TOLERANCE
+        if confidence >= DIRECTION_COMPATIBILITY_MIN_DOT
         else AlignmentClassKind.UNKNOWN
     )
     return AlignmentClass(
@@ -151,7 +150,7 @@ def _evidence(members: tuple[PatchChainDirectionalEvidence, ...]) -> Evidence:
         data={
             "policy": POLICY_NAME,
             "member_count": len(members),
-            "cos_tolerance": ALIGNMENT_DIRECTION_COS_TOLERANCE,
+            "cos_tolerance": DIRECTION_COMPATIBILITY_MIN_DOT,
         },
     )
 
@@ -211,7 +210,7 @@ def _patch_alignment_score(
 
 
 def _non_parallel(first: Vector3, second: Vector3) -> bool:
-    return abs(dot(normalize(first), normalize(second))) <= PATCH_AXES_NON_PARALLEL_MAX_DOT
+    return abs(dot(normalize(first), normalize(second))) <= ORTHOGONAL_MAX_ABS_DOT
 
 
 def _patch_axes(

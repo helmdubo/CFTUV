@@ -52,7 +52,7 @@ class SeamDirectiveKind(str, Enum):
 class FilterOptions:
     """User options of the over filter.
 
-    world_up None (the default) means no filter: no class, no directive, and
+    Without an explicit axis or an intrinsic request there is no filter: no class, no directive, and
     every output equals a run without this stage. With a world_up a patch is
     HORIZONTAL when its normal lies within horizontal_angle_degrees of +up or
     -up, else VERTICAL.
@@ -119,6 +119,7 @@ class FilterSnapshot:
     diagnostics: tuple[Diagnostic, ...] = ()
     directive_changes: tuple[SeamDirectiveChange, ...] = ()
 
+    # Intrinsic support only. Unsupported shells keep no implicit reference.
     axes: Mapping[PatchId, tuple[float, float, float]] = field(default_factory=dict)
 
     def axis_for(self, patch_id):

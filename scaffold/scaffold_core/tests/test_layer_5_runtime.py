@@ -849,7 +849,7 @@ def test_framed_solve_uses_the_frame_drift_shared_with_the_jog_check() -> None:
 def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> None:
     from math import cos, radians, sin
 
-    from scaffold_core.layer_5_runtime.skeleton import _support_roles
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
 
     def run(run_id, degrees, run_length=1.0):
         angle = radians(degrees)
@@ -858,10 +858,11 @@ def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> N
     runs = (run("seed", 0.0, 10.0), run("drift", 3.0), run("slope", 11.25), run("cross", 90.0))
     line_of = {e.id: e.id for e in runs}
     direction_of = {e.id: e.direction for e in runs}
-    roles, _signs, _ = _support_roles(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), [])
+    claimed = {"seed": "AXIS_A", "drift": "AXIS_A", "slope": "AXIS_A", "cross": "AXIS_B"}
+    signs, _ = _measure_supports(runs, claimed, line_of, direction_of, (0.0, 0.0, 1.0), [])
 
     # a 32-gon cap edge 11.25 degrees off no longer snaps to an axis
-    assert roles == {"seed": "AXIS_A", "drift": "AXIS_A", "slope": "OBLIQUE", "cross": "AXIS_B"}
+    assert signs == {"seed": 1., "drift": 1., "cross": 1.}
 
 
 def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() -> None:
@@ -870,7 +871,7 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
     # it contradicted the whole column. It alone goes OBLIQUE, its line stays.
     from math import cos, radians, sin
 
-    from scaffold_core.layer_5_runtime.skeleton import _support_roles
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
 
     def run(run_id, degrees, run_length):
         angle = radians(degrees)
@@ -880,11 +881,12 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
     line_of = {"seed": "line", "straight": "line", "jog": "line", "lone": "lone"}
     direction_of = {e.id: e.direction for e in runs}
     diagnostics: list[str] = []
-    roles, _signs, _ = _support_roles(
-        runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics, drift=0.0087
+    claimed = {e.id: "AXIS_A" for e in runs}
+    signs, _ = _measure_supports(
+        runs, claimed, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics, drift=0.0087
     )
 
-    assert roles == {"seed": "AXIS_A", "straight": "AXIS_A", "jog": "OBLIQUE", "lone": "OBLIQUE"}
+    assert signs == {"seed": 1., "straight": 1.}
     # a line made only of such runs is simply oblique, with no jog diagnostic
     assert diagnostics == ["island line jogs in the unfolded frame: jog -> OBLIQUE"]
 
@@ -1178,7 +1180,7 @@ def test_bent_hinge_between_tilted_patches_stays_cut_between_two_rigid_islands()
 
 
 def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
-    from scaffold_core.layer_5_runtime.skeleton import _support_roles
+    from scaffold_core.layer_5_runtime.skeleton import _measure_supports
 
     runs = (
         SimpleNamespace(id="seed", length=4.0),
@@ -1195,9 +1197,10 @@ def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
     }
     diagnostics: list[str] = []
 
-    roles, signs, _ = _support_roles(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
+    claimed = {"seed": "AXIS_A", "rung": "AXIS_B", "bent_a": "AXIS_A", "bent_b": "AXIS_A"}
+    signs, _ = _measure_supports(runs, claimed, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
 
-    assert roles == {"seed": "AXIS_A", "rung": "AXIS_B", "bent_a": "OBLIQUE", "bent_b": "OBLIQUE"}
+    assert set(signs) == {"seed", "rung"}
     assert diagnostics == ["island line not straight in the unfolded frame: line:bent -> OBLIQUE"]
     assert signs["seed"] == 1.0  # AXIS_A follows the seed run itself
     assert signs["rung"] == -1.0  # AXIS_B = normal x AXIS_A points along -y
@@ -1442,7 +1445,7 @@ def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
     lengths = {"x": 5.0, "y": 2.0, "z": 2.0, "w": 1.0, "v": 1.0}
     runs = tuple(SimpleNamespace(id=f"run_{line}", length=length) for line, length in lengths.items())
     line_of = {f"run_{line}": line for line in lengths}
-    # x-y, x-z, y-z is an odd cycle: y becomes OBLIQUE. v hangs on y alone.
+    # x-y, x-z, y-z is an odd cycle. A weaker support cannot propagate to its dependent.
     corners = (
         _corner("run_x", "run_y"),
         _corner("run_x", "run_z"),
@@ -1455,8 +1458,13 @@ def test_oblique_line_from_a_bipartition_conflict_passes_no_axis_on() -> None:
 
     axis = bipartition_families(runs, line_of, corners, diagnostics)
 
-    assert axis == {"x": "AXIS_A", "y": "OBLIQUE", "z": "AXIS_B", "w": "AXIS_A"}
-    assert diagnostics == ["axis bipartition conflict: y -> OBLIQUE"]
+    assert axis == {"x": "AXIS_A", "y": "OBLIQUE", "z": "OBLIQUE"}
+    assert diagnostics == [f"axis bipartition conflict: {line} -> OBLIQUE" for line in ("y", "z")]
+    for weak, strong, leaf in (("y", "z", "w"), ("z", "y", "v")):
+        diagnostics.clear()
+        axis = bipartition_families(runs, line_of, corners, diagnostics, length_by_line={**lengths, strong: 3.})
+        assert axis == {"x": "AXIS_A", weak: "OBLIQUE", strong: "AXIS_B", leaf: "AXIS_A"}
+        assert diagnostics == [f"axis bipartition conflict: {weak} -> OBLIQUE"]
 
 
 def test_bipartition_links_only_runs_of_this_island() -> None:

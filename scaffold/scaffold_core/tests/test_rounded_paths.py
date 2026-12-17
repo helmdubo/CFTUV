@@ -85,14 +85,19 @@ def test_translated_float32_profile_keeps_the_same_tangency_stations(k):
     assert len(ctx.relation_snapshot.run_bridged_corner_relations) == 4
 
 
-def test_insufficient_precision_reports_the_measured_arc_instead_of_increasing_the_budget():
-    src = _rounded(12, .3).source_snapshot
+@pytest.mark.parametrize('k', (12, 24))
+def test_insufficient_precision_reports_the_measured_arc_instead_of_increasing_the_budget(k):
+    src = _rounded(k, .3).source_snapshot
     vertices = {key: replace(v, position=unpack('fff', pack('fff', *(x+1024 for x in v.position))))
                 for key, v in src.vertices.items()}
     ctx = _context(replace(src, vertices=vertices))
     assert not ctx.relation_snapshot.run_bridged_corner_relations
     notes = [d for d in ctx.relation_snapshot.diagnostics if d.code == 'PATCH_CHAIN_ARC_UNCERTAIN']
-    assert len(notes) == 4
+    ends = {(str(i), str(i+k)) for i in range(0, 4*(k+1), k+1)}
+    assert ends <= {note.entity_ids[1:] for note in notes}
+    if k == 12:
+        assert len(notes) == 4
+    assert "PATCH_CHAIN_ARC_UNCERTAIN USES 1" in plan_quilts(ctx).notes
     for note in notes:
         assert len(note.entity_ids) == 3
         e = note.evidence

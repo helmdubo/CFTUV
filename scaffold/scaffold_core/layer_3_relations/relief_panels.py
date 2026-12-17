@@ -8,9 +8,10 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import cos, sin
+from math import cos, fsum, sin
+from statistics import median
 
-from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, cross, dot, length, normalize, subtract
+from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, cross, dot, length, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 
 
@@ -22,11 +23,23 @@ class LevelSite:
 
 
 @dataclass(frozen=True)
+class PanelTurn:
+    """An interior profile witnessed across a whole incident strip of a PatchChain."""
+    use: str
+    patch: str
+    faces: frozenset
+    vertices: tuple
+    normals: tuple
+    lost_width: float
+
+
+@dataclass(frozen=True)
 class PanelLevels:
     groups: tuple[tuple[LevelSite, ...], ...] = ()
     # Only a complete traversal of all profiles certifies an order.
     order: tuple[int, ...] = ()
     slit_contacts: frozenset[tuple[str, str]] = frozenset()
+    turns: tuple[PanelTurn, ...] = ()
 
 
 def _components(graph):
@@ -100,8 +113,7 @@ def _ordered_rulings(source, patch, runs, axis):
             neighbours[b].add((a, e))
     seen, edges, directions = set(), set(), []
     for a, b in zip(*runs):
-        goal = source.vertices[b].position
-        direction = normalize(subtract(goal, source.vertices[a].position))
+        direction = normalize(vertex_vector(source.vertices, a, b))
         if abs(dot(direction, axis)) >= length(cross(direction, axis)):
             return None
         directions.append(direction)
@@ -109,11 +121,9 @@ def _ordered_rulings(source, patch, runs, axis):
             if a in seen:
                 return None
             seen.add(a)
-            origin = source.vertices[a].position
             choices = [(w, e) for w, e in neighbours[a]
-                       if dot(normalize(subtract(source.vertices[w].position, origin)), direction) > 0
-                       and length(cross(normalize(subtract(source.vertices[w].position, origin)), direction))
-                       <= COLLINEAR_SINE]
+                       for ray in (normalize(vertex_vector(source.vertices, a, w)),)
+                       if dot(ray, direction) > 0 and length(cross(ray, direction)) <= COLLINEAR_SINE]
             if len(choices) != 1:
                 return None
             a, e = choices[0]
@@ -141,7 +151,7 @@ def _opposed_steps(source, faces, along, axis):
                     sectors[e].append((fid, face.edge_ids[i - 2], face.edge_ids[i - 1], face.vertex_ids[i - 1]))
 
     def vector(v, w):
-        return subtract(source.vertices[w].position, source.vertices[v].position)
+        return vertex_vector(source.vertices, v, w)
 
     def candidate(row, edges):
         if along.intersection(edges[1::2]):
@@ -182,11 +192,33 @@ def _opposed_steps(source, faces, along, axis):
         claims[f].append(item)
         claims[g].append(item)
 
-    chosen = {}
+    chosen, preferred = {}, {}
     for f, options in claims.items():
         best = min(options, key=lambda x: x[0])
-        if all(o is best or o[0] > best[0] + EPSILON for o in options):
+        preferred[f] = [o for o in options if o[0] <= best[0] + EPSILON]
+        if len(preferred[f]) == 1:
             chosen[f] = best
+    # On a subdivided ruling a second diagonal can have the same tilt.
+    # A simple even path of mutually preferred pairs has a unique cover,
+    # forced from either end. Require a measured support on this path.
+    peers = defaultdict(dict)
+    for f, options in preferred.items():
+        for item in options:
+            a, b = item[-1]
+            g = b if a == f else a
+            if item in preferred[g]:
+                peers[f][g] = item
+    for group in _components({f: set(row) for f, row in peers.items()}):
+        ends = [f for f in group if len(peers[f]) == 1]
+        if len(group) < 4 or len(group) % 2 or len(ends) != 2 or any(len(peers[f]) > 2 for f in group):
+            continue
+        path = [ends[0]]
+        while path[-1] != ends[1]:
+            step, = peers[path[-1]].keys() - set(path[-2:])
+            path.append(step)
+        pairs = [peers[f][g] for f, g in zip(path[::2], path[1::2])]
+        if any(along.intersection(item[1][::2]) for item in pairs):
+            chosen.update((f, item) for item in pairs for f in item[-1])
     confirmed = {f for f, item in chosen.items() if all(chosen.get(g) is item for g in item[-1])}
 
     def interrupted(edge, v, w, b, c):
@@ -222,7 +254,7 @@ def _rulings(source, patch, along, axis, runs, repeated, contacts):
 
     def transverse(edge):
         v, w = source.edges[edge].vertex_ids
-        direction = normalize(subtract(source.vertices[v].position, source.vertices[w].position))
+        direction = normalize(vertex_vector(source.vertices, w, v))
         return any(direction) and abs(dot(direction, axis)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
 
     frontier = along.intersection(steps)
@@ -236,6 +268,98 @@ def _rulings(source, patch, along, axis, runs, repeated, contacts):
     # A return can present both walks through the same quad. Never promote
     # a disputed direction by using an angle to break the topological tie.
     return {e for e in across - sections if transverse(e)}, uncovered
+
+
+def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary):
+    """Follow each rung through the run losing most of its projected width."""
+    tangent = normalize(cross(axis, facts.normal))
+    region, stops, losses = set(), set(), []
+    for edge in rail:
+        visited, paths, direction = set(), {}, None
+        while True:
+            next_rows = [row for row in steps[edge] if visited.isdisjoint(row[-1])]
+            if len(next_rows) != 1:
+                break
+            opposite, a, b, faces = next_rows[0]
+            # A transverse slit may border a rung. Never cross it or count
+            # either bank as an interior step, even within the same Patch.
+            if opposite in boundary:
+                break
+            rungs = [source.edges[k].vertex_ids for k in (a, b)]
+            legs = [vertex_vector(source.vertices, *rung) for rung in rungs]
+            if all(2 * abs(dot(tangent, d)) < length(cross(axis, d)) for d in legs):
+                if any(abs(dot(axis, normalize(d))) > sin(GEODESIC_STRAIGHT_TOLERANCE) for d in legs):
+                    return None
+                if not paths:
+                    paths = {v: v for v in source.edges[edge].vertex_ids}
+                    direction = normalize(legs[0])
+                if any(abs(dot(direction, normalize(d))) < cos(GEODESIC_STRAIGHT_TOLERANCE) for d in legs):
+                    return None
+                links = {v: w for pair in rungs for v, w in (pair, pair[::-1])}
+                paths = {v: links[w] for v, w in paths.items()}
+            elif paths:
+                break
+            visited.update(faces)
+            edge = opposite
+        if not paths:
+            return None
+        # Internal subdivisions of a straight ruling carry no independent vote.
+        for v, w in paths.items():
+            delta = vertex_vector(source.vertices, v, w)
+            losses.append(length(cross(axis, delta)) - abs(dot(tangent, delta)))
+        region.update(visited)
+        stops.add(edge)
+    # A mitred terminal can leave a single cell bounded by two traced sides.
+    # Require one unbranched interior contour, advancing along the family.
+    rim = Counter(e for f in region for e in source.faces[f].edge_ids)
+    other = set(patch.source_face_ids) - region
+    region.update(f for f in other if sum(rim[e] == 1 for e in source.faces[f].edge_ids) >= 2)
+    other.difference_update(region)
+    interior = {e for f in other for e in source.faces[f].edge_ids} & {
+        e for f in region for e in source.faces[f].edge_ids}
+    if len(stops) != len(rail) or not stops <= interior or not interior.isdisjoint(boundary):
+        return None
+    links = defaultdict(set)
+    for e in interior:
+        a, b = source.edges[e].vertex_ids
+        links[a].add(b)
+        links[b].add(a)
+    ends = [v for v in links if len(links[v]) == 1]
+    if len(ends) != 2 or any(len(row) > 2 for row in links.values()):
+        return None
+    path = [ends[0] if dot(axis, vertex_vector(source.vertices, *ends)) > 0 else ends[1]]
+    while links[path[-1]]:
+        v, = links[path[-1]]
+        links[v].remove(path[-1])
+        if dot(axis, vertex_vector(source.vertices, path[-1], v)) <= 0:
+            return None
+        path.append(v)
+    vectors = {f: scale(n, area) for f, (n, _), area in zip(
+        patch.source_face_ids, facts.face_normals, facts.face_areas)}
+    normals = tuple(normalize(tuple(map(fsum, zip(*(vectors[f] for f in bank))))) for bank in (region, other))
+    if (len(path) != len(interior) + 1 or not all(any(n) for n in normals)
+            or abs(dot(*normals)) > sin(GEODESIC_STRAIGHT_TOLERANCE)):
+        return None
+    return PanelTurn(use.id, patch.id, frozenset(region), tuple(path), normals, median(losses))
+
+
+def _turns(source, top, geometry, axis, sides, along):
+    by_patch = defaultdict(list)
+    for use in sides:
+        by_patch[use.patch_id].append(use)
+    for p, uses in by_patch.items():
+        patch = top.patches[p]
+        boundary = {e for loop in patch.loop_ids for u in top.loops[loop].patch_chain_ids
+                    for e in top.chains[top.patch_chains[u].chain_id].source_edge_ids}
+        steps = defaultdict(list)
+        for edges, faces in _opposed_steps(source, patch.source_face_ids, along, axis):
+            for i, edge in enumerate(edges):
+                steps[edge].append((edges[i-2], edges[i-1], edges[(i+1) % 4], faces))
+        observed = [_turned_panel(source, patch, geometry.patch_facts[p], axis, use,
+                                  top.chains[use.chain_id].source_edge_ids, steps, boundary) for use in uses]
+        turns = [turn for turn in observed if turn]
+        if len(turns) == 1:
+            yield turns[0]
 
 
 def panel_levels(source, top, geometry, axis, sides, supports):
@@ -258,7 +382,7 @@ def panel_levels(source, top, geometry, axis, sides, supports):
         indices = support.segment_indices
         vertices = tuple(chain.segments[i].start_source_vertex_id for i in indices)
         vertices += (chain.segments[indices[-1]].end_source_vertex_id,)
-        if dot(axis, subtract(source.vertices[vertices[-1]].position, source.vertices[vertices[0]].position)) < 0:
+        if dot(axis, vertex_vector(source.vertices, vertices[0], vertices[-1])) < 0:
             vertices = vertices[::-1]
         runs[support.patch_id].append(vertices)
 
@@ -297,4 +421,5 @@ def panel_levels(source, top, geometry, axis, sides, supports):
             graph[b].add(a)
     groups = tuple(_components(graph))
     order = _order(groups, traces, patches, len(graph) == len(sites))
-    return PanelLevels(groups, order, frozenset(contacts))
+    turns = tuple(_turns(source, top, geometry, axis, sides, along)) if supports and not order else ()
+    return PanelLevels(groups, order, frozenset(contacts), turns)

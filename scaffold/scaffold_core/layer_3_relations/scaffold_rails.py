@@ -2,7 +2,7 @@
 Layer: 3 - Relations
 
 Rules:
-- Build ScaffoldTrace and ScaffoldRail evidence views from existing Layer 3 records.
+- Project oriented contacts and cut stations from the same PatchChain spans, turns and crossings.
 - Do not mutate topology, ScaffoldGraph, ConnectedDirectionFamily, or directional evidence.
 - Do not choose paths through branches or open closed loops without an explicit structural cut.
 - Do not derive coordinates, pins, packing, feature labels, world roles, or runtime behavior.
@@ -14,6 +14,7 @@ consecutive members; stations connect through node crossings at trace nodes.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
@@ -23,12 +24,14 @@ from scaffold_core.layer_3_relations.model import (
     CrossingRecord,
     PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
+    RelationSnapshot,
     RunEndpointJunction,
     ScaffoldRail,
     ScaffoldRailSegment,
     ScaffoldTrace,
     ScaffoldTraceMember,
 )
+from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
 POLICY_NAME = "scaffold_trace_rail_v1"
@@ -41,6 +44,108 @@ class MemberTraceEndpoints:
 
     start_trace_node_id: str | None
     end_trace_node_id: str | None
+
+
+def _corners(relations, runs, junctions):
+    """Match END to START on the same occurrence, even on a two-use loop."""
+    records = defaultdict(list)
+    for corner in relations.run_corner_relations:
+        pair = _arriving_leaving(corner)
+        if not pair:
+            continue
+        a, b = map(runs.get, pair)
+        junction = junctions.get(corner.run_endpoint_junction_id)
+        if (a and b and junction and len(corner.vertex_ids) == 1
+                and a.patch_id == b.patch_id == corner.patch_id and a.loop_id == b.loop_id
+                and a.end_source_vertex_id == b.start_source_vertex_id == junction.source_vertex_id
+                and corner.vertex_ids[0] in junction.topology_vertex_ids):
+            records[a.patch_chain_id, b.patch_chain_id, corner.vertex_ids[0]].append(corner)
+    return records
+
+
+class PatchChainLines:
+    """Indexes over G3 records. A span belongs to one use, even at a shared station."""
+
+    def __init__(self, relations: RelationSnapshot):
+        self._relations = relations
+        self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+        self.alignment_by_run = {m: a.id for a in relations.alignment_classes for m in a.member_directional_evidence_ids}
+        self.spans = relations.patch_chain_spans
+        self.corners = relations.run_corner_relations
+        self.bridged = relations.run_bridged_corner_relations
+        self.endpoints = rail_member_endpoints(relations.run_endpoint_junctions)
+        self._families = relations.connected_direction_families
+        self._family_of = {m: f for f in self._families for m in f.member_directional_evidence_ids}
+        self._junctions = {j.id: j for j in relations.run_endpoint_junctions}
+        self._turns = _corners(relations, self.runs, self._junctions)
+
+    def sections(self, runs, joined_chain_ids):
+        """Restrict the existing families by member and hinge, keeping twins distinct.
+
+        A crossing at a local tangent may transfer a line across a bend only
+        when both uses have the same partition into directional intervals.
+        """
+        kept = set(joined_chain_ids)
+        partitions = defaultdict(lambda: defaultdict(set))
+        members = defaultdict(set)
+        families = {}
+        for run in runs:
+            if run.parent_chain_id in kept:
+                partitions[run.parent_chain_id][run.patch_chain_id].add(run.segment_indices)
+            family = self._family_of.get(run.id)
+            if family is not None:
+                families[family.id] = family
+                members[family.id].add(run.id)
+        for chain, sides in partitions.items():
+            if len({frozenset(intervals) for intervals in sides.values()}) > 1:
+                kept.remove(chain)
+        for key in sorted(members):
+            yield families[key], self.endpoints, members[key], kept
+
+    def terminal(self, uid, end):
+        spans = self.spans.get(uid)
+        ids = spans[end].directional_evidence_ids if spans else ()
+        return ids[end] if ids else None
+
+    def terminal_turns(self, before, after):
+        """Match END to START on the same occurrence, even on a two-use loop."""
+        pair = self.terminal(before.id, -1), self.terminal(after.id, 0)
+        return tuple(c for c in self._turns.get((before.id, after.id, before.end_vertex_id), ())
+                     if _arriving_leaving(c) == pair)
+
+    @property
+    def unique_turns(self):
+        return {_arriving_leaving(cs[0]): cs[0] for cs in self._turns.values() if len(cs) == 1}
+
+    def contacts(self):
+        """Only a transition between the actual terminal spans is a step between uses."""
+        relations = self._relations
+        sources = {n.id: n.source_vertex_ids for n in relations.scaffold_nodes}
+        for family in self._families:
+            for c in family.crossing_records:
+                if c.kind == STATION_CROSSING_KIND:
+                    continue
+                a, b = self.runs.get(c.first_directional_evidence_id), self.runs.get(c.second_directional_evidence_id)
+                if (not a or not b or a.parent_chain_id == b.parent_chain_id
+                        or (a.patch_chain_id, b.patch_chain_id) != (c.first_patch_chain_id, c.second_patch_chain_id)
+                        or (a.patch_id, b.patch_id) != (c.first_patch_id, c.second_patch_id)):
+                    continue
+                if c.kind == "SCAFFOLD_NODE":
+                    adj = relations.patch_adjacencies.get(c.patch_adjacency_id)
+                    if (not adj or adj.chain_id != c.shared_chain_id
+                            or {a.patch_id, b.patch_id} != {adj.first_patch_id, adj.second_patch_id}):
+                        continue
+                    vertices = sources.get(c.scaffold_node_id, ())
+                elif (c.kind == "IN_PATCH_GEODESIC" and c.shared_chain_id is None and a.loop_id == b.loop_id
+                      and (junction := self._junctions.get(c.run_endpoint_junction_id))):
+                    vertices = (junction.source_vertex_id,)
+                else:
+                    continue
+                for left, right in ((a, b), (b, a)):
+                    if (left.end_source_vertex_id == right.start_source_vertex_id in vertices
+                            and left.id == self.terminal(left.patch_chain_id, -1)
+                            and right.id == self.terminal(right.patch_chain_id, 0)):
+                        yield left, right, c
 
 
 @dataclass(frozen=True)

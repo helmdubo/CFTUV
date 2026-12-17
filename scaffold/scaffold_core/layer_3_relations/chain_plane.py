@@ -9,13 +9,12 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import fsum, isfinite
 from typing import Iterable
 
-from scaffold_core.ids import PatchChainId, SourceVertexId
+from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_2_geometry.facts import Vector3
-from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, cross, dot, length, scale, subtract
+from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, group_plane, segment_problem
 
 
 @dataclass(frozen=True)
@@ -48,13 +47,7 @@ def chain_geometry_problem(chain, facts, use: PatchChain) -> str | None:
                 or segment.source_edge_id != chain.source_edge_ids[i]
                 or (segment.start_source_vertex_id, segment.end_source_vertex_id) != run[i:i + 2]):
             return "SEGMENT_MISMATCH"
-        a, b = segment.start_position, segment.end_position
-        if (not isfinite(segment.length) or segment.length <= EPSILON
-                or not all(map(isfinite, a + b)) or length(subtract(b, a)) <= EPSILON):
-            return "DEGENERATE_SEGMENT"
-        if i and facts.segments[i - 1].end_position != a:
-            return "INCONSISTENT_POSITION"
-    return None
+    return segment_problem(facts.segments)
 
 
 def start_offset(top, use, vertices, count):
@@ -97,7 +90,7 @@ def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainP
         return unresolved("EMPTY_GROUP")
     if topology is None or geometry is None:
         return unresolved("MISSING_SNAPSHOT")
-    points: dict[SourceVertexId, Vector3] = {}
+    segments = []
     measured = set()
     for use, span in zip(uses, spans or (None,) * len(uses), strict=True):
         if topology.patch_chains.get(use.id) is not use:
@@ -111,30 +104,16 @@ def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainP
         problem = chain_geometry_problem(chain, facts, use)
         if problem:
             return unresolved(problem)
-        run = facts.source_vertex_run
-        for i in span.segment_indices if span is not None else range(len(facts.segments)):
-            segment = facts.segments[i]
-            a, b = segment.start_position, segment.end_position
-            if points.setdefault(run[i], a) != a or points.setdefault(run[i + 1], b) != b:
-                return unresolved("INCONSISTENT_POSITION")
-    return _measure(ids, points)
-
-
-def _measure(ids: tuple[PatchChainId, ...], points: dict[SourceVertexId, Vector3]) -> ChainPlane:
-    # Work locally to preserve precision far from the origin. ID ties make
-    # the two spanning vectors independent of traversal order and winding.
-    origin = points[min(points)]
-    center = tuple(fsum(p[i] - origin[i] for p in points.values()) / len(points) for i in range(3))
-    vectors = {k: subtract(subtract(p, origin), center) for k, p in points.items()}
-    extent, first = max((length(v), k) for k, v in vectors.items())
-    axis = scale(vectors[first], 1.0 / extent)
-    # The widest triangle gives a witness even if opposite bends cancel.
-    # Measure every point against it, with no pairwise scan.
-    width, second = max((length(cross(axis, v)), k) for k, v in vectors.items())
-    if width <= COLLINEAR_SINE * extent:
+        if span is None:
+            segments.extend(facts.segments)
+        else:
+            segments.extend(facts.segments[i] for i in span.segment_indices)
+    measurement = group_plane(segments)
+    if measurement is None:
+        return unresolved("INCONSISTENT_POSITION")
+    normal, deviation, extent = measurement
+    if normal is None:
         return ChainPlane(ids, "COLLINEAR", extent=extent, reason="NO_UNIQUE_PLANE")
-    normal = scale(cross(axis, vectors[second]), 1.0 / width)
-    deviation = max(abs(dot(normal, v)) for v in vectors.values())
     if deviation > COLLINEAR_SINE * extent:
         return ChainPlane(ids, "NONPLANAR", normal, deviation, extent, "OUT_OF_PLANE")
     return ChainPlane(ids, "PLANAR", normal, deviation, extent)

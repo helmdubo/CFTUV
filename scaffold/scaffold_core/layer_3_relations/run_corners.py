@@ -18,12 +18,11 @@ from math import fsum, pi
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_3_relations.direction_families import (
     GEODESIC_STRAIGHT_TOLERANCE,
+    RunEnds,
     in_patch_run_end_pairs,
 )
 from scaffold_core.layer_3_relations.model import (
-    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
-    PatchChainEndpointSample,
     PatchChainShapeKind,
     RunBridgedCornerRelation,
     RunCornerKind,
@@ -37,17 +36,11 @@ RIGHT_CORNER_ANGLES = (pi / 2.0, 3.0 * pi / 2.0)
 
 def build_run_corner_relations(
     geometry: GeometryFactSnapshot,
-    directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
-    endpoint_samples: tuple[PatchChainEndpointSample, ...],
+    ends: RunEnds,
     run_endpoint_junctions: tuple[RunEndpointJunction, ...],
 ) -> tuple[RunCornerRelation, ...]:
     records: dict[str, RunCornerRelation] = {}
-    for pair in in_patch_run_end_pairs(
-        geometry,
-        directional_evidence_items,
-        endpoint_samples,
-        run_endpoint_junctions,
-    ):
+    for pair in in_patch_run_end_pairs(geometry, ends, run_endpoint_junctions):
         if len(pair.vertex_ids) != 1:
             continue  # the two ends sit on different seam sides: no corner of the patch
         record_id = (

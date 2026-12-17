@@ -28,7 +28,6 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import replace
 from itertools import combinations
 from collections import defaultdict
 from math import acos, cos, degrees, fsum, radians, ulp
@@ -159,7 +158,7 @@ def _structural_axis(geometry, families):
 
 
 def build_filter_snapshot(topology, geometry, relations, features, options: FilterOptions) -> FilterSnapshot:
-    """Patch classes and seam directives; an empty snapshot when options.world_up is None."""
+    """Patch classes and seam directives; keep inferred shell axes separate from explicit requests."""
 
     diagnostics: list[Diagnostic] = []
     axes = {}
@@ -182,8 +181,6 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
                 axes.update(dict.fromkeys(shell.patch_ids, axis))
         if not axes:
             return FilterSnapshot(options=options, diagnostics=tuple(diagnostics))
-        if len(axes) == len(topology.patches) and len(set(axes.values())) == 1:
-            options = replace(options, world_up=next(iter(axes.values())))
     elif options.world_up is None:
         return FilterSnapshot(options=options)
     else:

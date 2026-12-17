@@ -39,8 +39,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from math import cos, fsum, pi, sin
+from math import cos, pi, sin
 
+from scaffold_core.layer_3_relations.line_lattice import partition_lines
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
 
@@ -464,106 +465,19 @@ def line_lengths(runs, line_of) -> dict[str, float]:
     return length_by_line
 
 
-def _support_seed(lengths, edges):
-    """Rank each connected component once, counting only supported lengths."""
-
-    seen = set()
-    choices = []
-    for start in lengths:
-        if start in seen:
-            continue
-        pending = [start]
-        seen.add(start)
-        members = []
-        while pending:
-            line = pending.pop()
-            if line in lengths:
-                members.append(line)
-            for other in edges.get(line, ()):
-                if other not in seen:
-                    seen.add(other)
-                    pending.append(other)
-        seed = min(members, key=lambda line: (-lengths[line], line))
-        choices.append((-fsum(lengths[line] for line in members), -lengths[seed], seed))
-    return min(choices)[2]
-
-
-def support_graph(runs, family_of, run_corner_relations, bridged_corners, length_by_line, perpendicular=None):
-    """Right corners on the patch surface that can support hard equalities.
-
-    Two island lines are orthogonal when two of their runs, both in this island,
-    meet at a Layer 3 RunCornerRelation of kind RIGHT: a right corner of one
-    patch's own surface (convex or reflex), or are the arriving and leaving
-    runs of a RunBridgedCornerRelation (a right corner turned over one bridge
-    run; the bridge takes no part). A common metric can reject a sloping
-    corner even within the recognition tolerance.
-    Line lengths are those join_stitched_lines returns, else the sum of the
-    runs.
-    """
-
-    length_by_family = line_lengths(runs, family_of) if length_by_line is None else length_by_line
-    if not length_by_family:
-        return None, {}
-    island_run_ids = {e.id for e in runs}
-    edges: dict[str, set[str]] = {}
-    pairs = [
-        (corner.first_directional_evidence_id, corner.second_directional_evidence_id)
-        for corner in run_corner_relations
-        if corner.kind is RunCornerKind.RIGHT
-    ]
-    pairs.extend(
-        (corner.arriving_directional_evidence_id, corner.leaving_directional_evidence_id)
-        for corner in bridged_corners
-    )
-    for first_id, second_id in pairs:
-        if first_id not in island_run_ids or second_id not in island_run_ids:
-            continue
-        fam_a, fam_b = family_of.get(first_id), family_of.get(second_id)
-        if fam_a is None or fam_b is None or fam_a == fam_b:
-            continue
-        if perpendicular is not None and not perpendicular(first_id, second_id):
-            continue
-        edges.setdefault(fam_a, set()).add(fam_b)
-        edges.setdefault(fam_b, set()).add(fam_a)
-    return _support_seed(length_by_family, edges), edges
-
-
 def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
-                         *, anchor=None, perpendicular=None):
-    seed, edges = support_graph(runs, family_of, run_corner_relations, bridged_corners, length_by_line, perpendicular)
-    return color_supports(anchor if anchor is not None else seed, edges, diagnostics)
-
-
-def color_supports(seed, edges, diagnostics, across=None):
-    """Color the strongest support. A metric can also tie detached pieces
-    (e.g. a window) to the seed, and veto lines outside the drift budget.
-    """
-
-    if seed is None:
-        return {}
-    axis_by_family = {}
-    # The component's right corners propagate the color. A detached
-    # component needs only one measured relation to the main support.
-    for root in [seed, *(across or ())]:
-        if root in axis_by_family or (across is not None and root not in across):
-            continue
-        axis_by_family[root] = "AXIS_B" if across and across[root] else "AXIS_A"
-        pending = [root]
-        while pending:
-            current = pending.pop()
-            if axis_by_family[current] == "OBLIQUE":
-                continue
-            opposite = "AXIS_B" if axis_by_family[current] == "AXIS_A" else "AXIS_A"
-            for neighbor in sorted(edges.get(current, ())):
-                if across is not None and neighbor not in across:
-                    continue
-                if neighbor not in axis_by_family:
-                    axis_by_family[neighbor] = opposite
-                    pending.append(neighbor)
-                elif axis_by_family[neighbor] != opposite:
-                    diagnostics.append(f"axis bipartition conflict: {neighbor} -> OBLIQUE")
-                    axis_by_family[neighbor] = "OBLIQUE"
-    return axis_by_family
+                         *, anchor=None, chords=(), drift=0., alignment_by_run=None, flat=(), patch_facts=None):
+    """Translate the committed line partition into local solver labels."""
+    lengths = line_lengths(runs, family_of) if length_by_line is None else length_by_line
+    groups = partition_lines(
+        runs, family_of, lengths, run_corner_relations, bridged_corners, anchor=anchor,
+        chords=chords, drift=drift, alignment_by_run=alignment_by_run, flat=flat, patch_facts=patch_facts,
+    )
+    roles = {0: "AXIS_A", 1: "AXIS_B", None: "OBLIQUE"}
+    for line, group in groups.items():
+        if group is None:
+            diagnostics.append(f"axis bipartition conflict: {line} -> OBLIQUE")
+    return {line: roles[group] for line, group in groups.items()}
 
 
 def orient_lines_by_corners(

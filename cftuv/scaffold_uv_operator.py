@@ -294,9 +294,7 @@ def _unwrap(context, straighten_strips, trace):
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
-                        wall_islands=plan.walls, **({"structural_axis": plan.context.filter_snapshot.options.world_up,
-                                                      "structural_axes": plan.context.filter_snapshot.axes}
-                                                   if automatic else {}))
+                        wall_islands=plan.walls, structural_axes=plan.context.filter_snapshot.axes if automatic else None)
     fill_options = {}
     if constrained:
         fill_options["constrained"] = True

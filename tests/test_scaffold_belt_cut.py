@@ -87,7 +87,7 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        filters = NS(options=NS(world_up=(1., 0., 0.)), axes={})
+        filters = NS(axes={"patch": (1., 0., 0.)})
         raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=filters)
         joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True, filter_snapshot=filters)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
@@ -158,7 +158,7 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     api.layout.assert_called_once()
     assert api.layout.call_args.args[1] is h.result
     assert api.layout.call_args.kwargs["mode"] == ("NEAREST" if auto else "OFF")
-    assert api.layout.call_args.kwargs.get("structural_axis") == ((1., 0., 0.) if auto else None)
+    assert api.layout.call_args.kwargs.get("structural_axes") == ({"patch": (1., 0., 0.)} if auto else None)
     assert api.layout.call_args.kwargs["band_axes"] == dict(plan.axes)
     assert api.layout.call_args.kwargs["belt_anchors"] == (plan.belt.anchors if plan.belt else ())
     expected = dict(preserve_flags=True, layout=h.info["layout"])

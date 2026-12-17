@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from math import isfinite
 
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind, PatchChain
-from scaffold_core.layer_2_geometry.measures import float32_radius
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
@@ -70,8 +69,7 @@ def _measure(context, loop, fans, shapes):
     corners = tuple(fans.get((u.patch_id, u.start_vertex_id)) for u in uses)
     angles = tuple(f.interior_angle_sum if f else None for f in corners)
     angle_errors = tuple(f.angle_error_radians if f else 0.0 for f in corners)
-    length_errors = tuple(sum(float32_radius(s.start_position) + float32_radius(s.end_position)
-                              for s in f.segments) if f else 0.0 for f in facts)
+    length_errors = tuple(sum(s.length_error for s in f.segments) if f else 0.0 for f in facts)
     status = tuple(shapes.get(u.id, "SHAPE_UNRESOLVED") for u in uses)
 
     def unresolved(reason):

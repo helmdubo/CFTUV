@@ -19,6 +19,7 @@ from typing import Iterator
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
+from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
 from scaffold_core.layer_3_relations.roundoff import roundoff_match
 
 from scaffold_core.core.evidence import Evidence
@@ -44,12 +45,9 @@ from scaffold_core.layer_3_relations.patch_chain_shape import is_surface_line
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
-DIRECTION_RUN_COS_TOLERANCE = 0.996
 # Split runs of a Chain that also keeps its chord run for another use are
 # "directional_run:{chain}:split:{index}"; the chord run stays ":0".
 SPLIT_BESIDE_CHORD_RUN_ID_PART = "split"
-# A succession of small turns can still deviate from the common chord.
-RUN_TURN_TOLERANCE = DIRECTION_RUN_COS_TOLERANCE
 POLICY_NAME = "g3c0_directional_runs"
 
 
@@ -198,28 +196,18 @@ def side_status_index(context):
 class BoundaryLines:
     """Local line witnesses on true borders, indexed by the end of a use."""
 
-    def __init__(self, relations, runs):
-        self.spans = relations.patch_chain_spans
-        self.runs = runs
-        self.pieces = {p.id: p for p in relations.patch_chain_shape_relations}
-        self.corners = {}
-        for corner in relations.run_corner_relations:
-            key = _arriving_leaving(corner)
-            if key:
-                self.corners[key] = corner.kind if key not in self.corners else None
-
-    def measured_turns(self, use_ids):
-        return {p.patch_chain_id: p.measured_turns for p in self.pieces.values()
-                if p.patch_chain_id in use_ids and p.measured_turns}
+    def __init__(self, lines):
+        self.lines = lines
+        self.corners = lines.unique_turns
 
     def terminal(self, use, end, crossing):
-        spans = self.spans.get(use.id)
+        spans = self.lines.spans.get(use.id)
         if not spans or not spans[0].one_sided or use.start_vertex_id == use.end_vertex_id:
             return None
         span = spans[end]
         if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
             return None
-        run_id = span.directional_evidence_ids[end] if span.directional_evidence_ids else None
+        run_id = self.lines.terminal(use.id, end)
         if crossing and run_id not in (crossing.first_directional_evidence_id, crossing.second_directional_evidence_id):
             return None
         return self._line(use, span, end, crossing is not None)
@@ -227,40 +215,44 @@ class BoundaryLines:
     def _line(self, use, span, end, supported):
         if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
             return None
-        run = self.runs.get(span.directional_evidence_ids[end])
+        run = self.lines.runs.get(span.directional_evidence_ids[end])
         if not run or not run.segment_indices or run.patch_chain_id != use.id:
             return None
-        piece = self.pieces.get(run.shape_relation_id)
-        if not piece or len(piece.measured_turns) + 1 != len(piece.segment_indices):
+        if len(span.measured_turns) + 1 != len(span.segment_indices):
             return None
         if span.kind == PatchChainShapeKind.SURFACE_LINE:
-            return span, piece.measured_turns
+            return span, span.measured_turns
 
         # A crossing may reach a short straight end even when the shape
         # classifier groups it with a bend. Do not extend along the bend.
         ids = span.directional_evidence_ids
-        if not supported or len(ids) < 2 or run.segment_indices[0] not in piece.segment_indices:
+        indices = span.segment_indices[::use.orientation_sign]  # measured turns follow the physical Chain
+        if not supported or len(ids) < 2 or run.segment_indices[0] not in indices:
             return None
-        boundary = self.corners.get(ids[-2:] if end == -1 else ids[:2])
+        corner = self.corners.get(ids[-2:] if end == -1 else ids[:2])
+        boundary = corner.kind if corner else None
         if boundary not in (RunCornerKind.RIGHT, RunCornerKind.OTHER):
             return None
-        first = piece.segment_indices.index(run.segment_indices[0])
+        first = indices.index(run.segment_indices[0])
         last = first + len(run.segment_indices)
-        turns = piece.measured_turns[first:last - 1]
-        if (piece.segment_indices[first:last] != run.segment_indices
+        turns = span.measured_turns[first:last - 1]
+        if (indices[first:last] != run.segment_indices
                 or not is_surface_line(tuple(a for a, _ in turns))):
             return None
         edges = run.source_edge_ids[::use.orientation_sign]
         line = PatchChainSpan(run.segment_indices[::use.orientation_sign], (run.id,),
                               PatchChainShapeKind.SURFACE_LINE, span.turn_after if end == -1 else boundary,
-                              True, (run.start_source_vertex_id, run.end_source_vertex_id), (edges[0], edges[-1]))
+                              True, (run.start_source_vertex_id, run.end_source_vertex_id), (edges[0], edges[-1]), turns)
         return line, turns
 
     def perpendicular(self, use, span):
         """Only adjacent measured intervals can form a rib inside one border."""
-        spans = self.spans[use.id]
+        spans = self.lines.spans[use.id]
         for a, b in zip(spans, spans[1:]):
-            if a.turn_after != RunCornerKind.RIGHT:
+            if not a.directional_evidence_ids or not b.directional_evidence_ids:
+                continue
+            corner = self.corners.get((a.directional_evidence_ids[-1], b.directional_evidence_ids[0]))
+            if not corner or corner.kind is not RunCornerKind.RIGHT:
                 continue
             if a.directional_evidence_ids[-1] == span.directional_evidence_ids[-1]:
                 other = self._line(use, b, 0, True)
@@ -324,11 +316,11 @@ def _gradual_bend(segments: tuple[ChainSegmentGeometryFacts, ...]) -> bool:
     """Local steps below the split angle can still turn through a full circle."""
 
     if len(segments) < 2 or any(
-        dot(a.direction, b.direction) < RUN_TURN_TOLERANCE for a, b in zip(segments, segments[1:])
+        dot(a.direction, b.direction) < DIRECTION_COMPATIBILITY_MIN_DOT for a, b in zip(segments, segments[1:])
     ):
         return False
     chord = _aggregate_direction(segments)
-    return any(dot(s.direction, chord) < RUN_TURN_TOLERANCE for s in segments)
+    return any(dot(s.direction, chord) < DIRECTION_COMPATIBILITY_MIN_DOT for s in segments)
 
 
 def _shape_relations_by_patch_chain(
@@ -359,7 +351,7 @@ def _is_monotone_turning(segments: tuple[ChainSegmentGeometryFacts, ...]) -> boo
     reference_axis: Vector3 | None = None
     significant_turns = 0
     for previous, current in zip(segments, segments[1:]):
-        if dot(previous.direction, current.direction) >= RUN_TURN_TOLERANCE:
+        if dot(previous.direction, current.direction) >= DIRECTION_COMPATIBILITY_MIN_DOT:
             continue
         axis = normalize(_cross(previous.direction, current.direction))
         if axis == (0.0, 0.0, 0.0):
@@ -387,7 +379,7 @@ def _split_intervals(
 
     start = 0
     for i, segment in enumerate(segments, 1):
-        if i < len(segments) and dot(segment.direction, segments[i].direction) >= DIRECTION_RUN_COS_TOLERANCE:
+        if i < len(segments) and dot(segment.direction, segments[i].direction) >= DIRECTION_COMPATIBILITY_MIN_DOT:
             continue
         group = segments[start:i]
         if _gradual_bend(group):
@@ -482,7 +474,7 @@ def _evidence(
             "policy": POLICY_NAME,
             "parent_shape_hint": chain_facts.shape_hint.value,
             "segment_count": len(segments),
-            "cos_tolerance": DIRECTION_RUN_COS_TOLERANCE,
+            "cos_tolerance": DIRECTION_COMPATIBILITY_MIN_DOT,
         },
     )
 

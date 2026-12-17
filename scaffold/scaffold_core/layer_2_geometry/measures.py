@@ -10,9 +10,9 @@ Rules:
 from __future__ import annotations
 
 from itertools import product
-from math import acos, asin, frexp, hypot, ldexp, pi, sqrt
+from math import acos, asin, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
 
-from scaffold_core.layer_2_geometry.facts import Vector3
+Vector3 = tuple[float, float, float]
 
 
 EPSILON = 1.0e-9
@@ -170,6 +170,55 @@ def triangle_area_normal_centroid(
     return area, area_vector, centroid
 
 
+def vertex_vector(vertices, start, end) -> Vector3:
+    return subtract(vertices[end].position, vertices[start].position)
+
+
+def interval_chord(first, last) -> tuple[Vector3, float]:
+    """Displacement and absolute storage uncertainty over a closed interval of segments."""
+    a, b = first.start_position, last.end_position
+    return subtract(b, a), float32_radius(a) + float32_radius(b)
+
+
+def segment_points(segments) -> tuple[Vector3, ...]:
+    return (segments[0].start_position,) + tuple(s.end_position for s in segments) if segments else ()
+
+
+def max_station_error(segments, indices, positions=None) -> float:
+    """Check the chord and each arc-length station against the original step lengths."""
+    if not indices:
+        return float("inf")
+    if not all(0 <= i < len(segments) and segments[i].segment_index == i for i in indices):
+        segments = {s.segment_index: s for s in segments}
+        if any(i not in segments for i in indices):
+            return float("inf")
+    path = tuple(segments[i] for i in indices)
+    if any(a.end_source_vertex_id != b.start_source_vertex_id for a, b in zip(path, path[1:])):
+        return float("inf")
+    if positions is None:
+        points = segment_points(path)
+    else:
+        points = (positions[path[0].start_source_vertex_id],) + tuple(positions[s.end_source_vertex_id] for s in path)
+    chord = subtract(points[-1], points[0])
+    span = fsum(s.length for s in path)
+    if span <= EPSILON or length(chord) <= EPSILON:
+        return float("inf")
+    error = abs(span - length(chord))
+    walked = 0.
+    for step, point in zip(path, points[1:-1]):
+        walked += step.length
+        offset = subtract(point, points[0])
+        error = max(error, length(subtract(offset, scale(chord, walked / span))))
+    return error
+
+
+def polyline_plane(points) -> tuple[Vector3 | None, float]:
+    normal = polyline_plane_normal(points) if len(points) >= 3 else None
+    if len(points) > 1 and length(subtract(points[-1], points[0])) <= EPSILON:
+        points = points[:-1]  # Count a repeated endpoint once in the centroid.
+    return normal, max_plane_distance(points, normal)
+
+
 def polyline_plane_normal(points: tuple[Vector3, ...]) -> Vector3 | None:
     """Unit normal of the plane a polyline lies in, or None when it is collinear.
 
@@ -259,3 +308,63 @@ def plane_tilt(plane_normal: Vector3, surface_normal: Vector3) -> float | None:
     if length(unit) <= EPSILON:
         return None
     return asin(min(1.0, abs(dot(plane_normal, unit))))
+
+
+def segment_problem(segments) -> str | None:
+    for i, segment in enumerate(segments):
+        a, b = segment.start_position, segment.end_position
+        if (not isfinite(segment.length) or segment.length <= EPSILON
+                or not all(map(isfinite, a + b)) or length(subtract(b, a)) <= EPSILON):
+            return "DEGENERATE_SEGMENT"
+        if i and segments[i - 1].end_position != a:
+            return "INCONSISTENT_POSITION"
+    return None
+
+
+def group_plane(segments) -> tuple[Vector3 | None, float, float] | None:
+    """Unordered plane witness through distinct vertices, or None for inconsistent samples."""
+    points = {}
+    for s in segments:
+        if (points.setdefault(s.start_source_vertex_id, s.start_position) != s.start_position
+                or points.setdefault(s.end_source_vertex_id, s.end_position) != s.end_position):
+            return None
+    if not points:
+        return None
+    # Work locally to preserve precision far from the origin. ID ties make
+    # the two spanning vectors independent of traversal order and winding.
+    origin = points[min(points)]
+    center = tuple(fsum(p[i] - origin[i] for p in points.values()) / len(points) for i in range(3))
+    vectors = {k: subtract(subtract(p, origin), center) for k, p in points.items()}
+    extent, first = max((length(v), k) for k, v in vectors.items())
+    if not extent:
+        return None, 0.0, extent
+    axis = scale(vectors[first], 1.0 / extent)
+    # The widest triangle gives a witness even if opposite bends cancel.
+    # Measure every point against it, with no pairwise scan.
+    width, second = max((length(cross(axis, v)), k) for k, v in vectors.items())
+    if width <= COLLINEAR_SINE * extent:
+        return None, 0.0, extent
+    normal = scale(cross(axis, vectors[second]), 1.0 / width)
+    deviation = max(abs(dot(normal, v)) for v in vectors.values())
+    return normal, deviation, extent
+
+
+def tangent_mismatch(entry, exit_segment, chord, span, radius):
+    """Outgoing tangent residual, with twice the measured chord rotation error."""
+    tangent = entry.direction
+    reflected = subtract(scale(chord, 2 * dot(tangent, chord) / span**2), tangent)
+    error = entry.direction_error + exit_segment.direction_error + 2 * direction_roundoff(span, radius)
+    return length(subtract(reflected, exit_segment.direction)), error
+
+
+def surface_turn_error(previous, following, fan, surface_turn) -> float | None:
+    """|3D turn x sin(local tilt) - |surface turn||, or None without a local plane."""
+
+    normal = cross(previous.vector, following.vector)
+    if length(normal) <= COLLINEAR_SINE * previous.length * following.length:
+        return None
+    local_tilt = plane_tilt(normalize(normal), fan.normal)
+    if local_tilt is None:
+        return None
+    predicted = angle_between(previous.vector, following.vector) * sin(local_tilt)
+    return abs(predicted - abs(surface_turn))
