@@ -1,0 +1,283 @@
+"""
+Layer: tests
+
+Rules:
+- The gate of the lattice scheme, no more decision places, is an executable budget.
+- Count the decision places of scaffold_core outside tests by an AST walk, per group, category and file.
+- Groups follow the phases: the lattice (Layers 2-4), the plan (pipeline, user_filters), the solver
+  (Layer 5); shared code below them is its own group.
+- A category of a group above its budget fails; below it fails too until the budget is lowered (a ratchet).
+  The files behind each number must match lattice_budget.json exactly.
+- A rewrite that only hides a place (an alias, a wrapper, a hoisted literal, a default argument, a getter
+  key, a format spec) still counts it.
+- lattice_budget.json holds the budgets, the files behind them and the measures of the
+  scheme each category decides.
+- No production logic here.
+"""
+
+import ast
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+CORE = Path(__file__).resolve().parents[1]
+BUDGET = Path(__file__).with_name("lattice_budget.json")
+CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares", "raw_value_keys", "round_calls",
+              "position_reads")
+TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
+    "roundoff_match", "structural_match", "run_corner_kind", "straight_chord_error", "isclose",
+    "float32_radius", "direction_roundoff", "line_precision", "surface_turn_error", "tangent_mismatch",
+    "max_station_error", "is_surface_line", "profile_translation", "interval_chord",
+}
+UNSIGNED = {0., 1.}  # a sign test or a unit bound is no threshold; 0.5 and 2.0 are
+ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan", "acos", "asin", "atan", "atan2"}
+RAW_VALUES = {"length", "area", "shared_length", "chord_length", "span", "weight", "total"}
+RAW_CONTAINERS = re.compile(r"length|area|weight|span|total|point|position")
+ORDERING = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+ROUNDING = {"int", "floor", "ceil", "trunc"}
+DIGITS = re.compile(r"\.\d")
+POSITIONS = {"position", "start_position", "end_position"}
+POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
+POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
+GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
+    "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
+    "plan": ("pipeline/", "user_filters/"),
+    "solver": ("layer_5_runtime/",),
+}
+
+
+def _name(func):
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _floats(node):
+    """Float literals other than 0 and 1 under a node, by their place in the file."""
+    places = {(n.lineno, n.col_offset) for n in ast.walk(node)
+              if isinstance(n, ast.Constant) and type(n.value) is float and n.value not in UNSIGNED}
+    powers = {(n.lineno, n.col_offset) for n in ast.walk(node)  # 10 ** -k
+              if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow)
+              and isinstance(n.left, ast.Constant) and n.left.value == 10}
+    return places | powers
+
+
+def _raw_read(node):
+    """A read of a raw length, area or position: an attribute, or a container named after one."""
+    for n in ast.walk(node):
+        if isinstance(n, ast.Attribute) and n.attr in RAW_VALUES:
+            return True
+        if isinstance(n, ast.Subscript) and RAW_CONTAINERS.search(_name(n.value) or ""):
+            return True
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get"
+                and RAW_CONTAINERS.search(_name(n.func.value) or "")):
+            return True
+    return False
+
+
+def _raw_key(key):
+    """A sort key or priority that orders by a raw value: a lambda, a getter or a bound lookup."""
+    if isinstance(key, ast.Lambda):  # a subscript orders by whatever the entry holds, often a raw score
+        return _raw_read(key.body) or any(isinstance(n, ast.Subscript) for n in ast.walk(key.body))
+    if isinstance(key, ast.Call) and _name(key.func) in {"attrgetter", "itemgetter"}:
+        return any(isinstance(a, ast.Constant) and isinstance(a.value, str)
+                   and (a.value in RAW_VALUES or RAW_CONTAINERS.search(a.value)) for a in key.args)
+    if isinstance(key, ast.Attribute) and key.attr in {"get", "__getitem__"}:
+        return bool(RAW_CONTAINERS.search(_name(key.value) or ""))
+    return False
+
+
+def _tolerance_names(tree):
+    """Counted predicates, their aliases and every function of the module that wraps one."""
+    names = set(TOLERANCE_CALLS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names |= {a.asname for a in node.names if a.asname and a.name in TOLERANCE_CALLS}
+    bodies = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bodies[node.name] = node
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
+            bodies.update((t.id, node.value) for t in node.targets if isinstance(t, ast.Name))
+    while True:
+        wrappers = {name for name, body in bodies.items() if name not in names and any(
+            isinstance(n, ast.Call) and _name(n.func) in names for n in ast.walk(body))}
+        if not wrappers:
+            return names
+        names |= wrappers
+
+
+def _threshold_names(tree):
+    """Names bound to a float threshold: module-level assignments of any case and float defaults."""
+    names = set()
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        if getattr(node, "value", None) is not None and _floats(node.value):
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = node.args.posonlyargs + node.args.args
+            names |= {a.arg for a, d in zip(arguments[len(arguments) - len(node.args.defaults):], node.args.defaults)
+                      if _floats(d)}
+            names |= {a.arg for a, d in zip(node.args.kwonlyargs, node.args.kw_defaults)
+                      if d is not None and _floats(d)}
+    return names
+
+
+def _named_threshold(compare, names):
+    """A comparison against an UPPER_CASE name; an ordering also against an UPPER_CASE attribute
+    (module.CONSTANT) or a name bound to a float threshold. An enum member compared for equality
+    reads a relation kind, not a threshold."""
+    ordering = any(isinstance(op, ORDERING) for op in compare.ops)
+    for operand in (compare.left, *compare.comparators):
+        for n in ast.walk(operand):
+            if isinstance(n, ast.Name) and ((n.id.isupper() and len(n.id) > 1) or (ordering and n.id in names)):
+                return True
+            if ordering and isinstance(n, ast.Attribute) and n.attr.isupper() and len(n.attr) > 1:
+                return True
+    return False
+
+
+def _rounding(call):
+    """round(), a scale-and-truncate, or a format spec with digits."""
+    called = _name(call.func)
+    if called == "round" and isinstance(call.func, ast.Name):
+        return True
+    if called in ROUNDING and any(
+            isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Mult, ast.Div)) and any(
+                isinstance(side, ast.Constant) and isinstance(side.value, (int, float)) and abs(side.value) >= 10
+                for side in (n.left, n.right))
+            for a in call.args for n in ast.walk(a)):
+        return True
+    if called == "format" and isinstance(call.func, ast.Name):
+        return any(isinstance(a, ast.Constant) and isinstance(a.value, str) and DIGITS.search(a.value)
+                   for a in call.args[1:])
+    if called == "format" and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Constant):
+        return bool(re.search(r"\{[^}]*:[^}]*\.\d", str(call.func.value.value)))
+    return False
+
+
+def _count(tree, path):
+    found = Counter()
+    thresholds = set()
+    positions = path.startswith(POSITION_LAYERS) and path not in POSITION_EXEMPT
+    tolerance, threshold_names = _tolerance_names(tree), _threshold_names(tree)
+    for node in tree.body:  # module-level constants of any case
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            thresholds |= _floats(node.value)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            thresholds |= _floats(node)
+            found["named_threshold_compares"] += _named_threshold(node, threshold_names)
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.Assign, ast.AnnAssign)) and item.value is not None:
+                    thresholds |= _floats(item.value)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
+                thresholds |= _floats(default)
+        elif isinstance(node, ast.FormattedValue):
+            found["round_calls"] += bool(node.format_spec and DIGITS.search(ast.unparse(node.format_spec)))
+        elif isinstance(node, ast.Attribute):
+            found["position_reads"] += positions and node.attr in POSITIONS
+        elif isinstance(node, ast.Call):
+            called, builtin = _name(node.func), isinstance(node.func, ast.Name)
+            found["tolerance_calls"] += called in tolerance
+            found["position_reads"] += positions and (called == "vertex_vector" or (
+                called == "getattr" and any(isinstance(a, ast.Constant) and a.value in POSITIONS for a in node.args)))
+            found["round_calls"] += _rounding(node)
+            keys = [k.value for k in node.keywords if k.arg == "key"]
+            sorting = (builtin and called in {"max", "min", "sorted"}) or (not builtin and called == "sort")
+            found["raw_value_keys"] += sorting and any(_raw_key(key) for key in keys)
+            found["raw_value_keys"] += (builtin and called in {"max", "min"} and not keys and len(node.args) == 1
+                                        and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp))
+                                        and _raw_read(node.args[0].elt))
+            found["raw_value_keys"] += called in {"heappush", "heappushpop", "heapreplace"} and len(node.args) > 1 \
+                and _raw_read(node.args[1])
+            if called in ANGLE_CALLS:
+                for argument in node.args:
+                    thresholds |= _floats(argument)
+    found["float_thresholds"] = len(thresholds)
+    return found
+
+
+def group_of(path):
+    """The phase group of a file: the lattice, the plan, the solver, or shared code below them."""
+    return next((group for group, dirs in GROUPS.items() if path.startswith(dirs)), "shared")
+
+
+def decision_places():
+    """{group: {category: {file: count}}} over scaffold_core outside tests."""
+    places = {group: {category: {} for category in CATEGORIES} for group in (*GROUPS, "shared")}
+    for file in sorted(CORE.rglob("*.py")):
+        path = file.relative_to(CORE).as_posix()
+        if path.startswith("tests/"):
+            continue
+        for category, count in _count(ast.parse(file.read_text(encoding="utf-8")), path).items():
+            if count:
+                places[group_of(path)][category][path] = count
+    return places
+
+
+@pytest.fixture(scope="module")
+def places():
+    return decision_places()
+
+
+@pytest.fixture(scope="module")
+def budget():
+    return json.loads(BUDGET.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("group", (*GROUPS, "shared"))
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_decision_places_stay_within_the_lattice_budget(group, category, places, budget):
+    found, limit, known = places[group][category], budget["budget"][group][category], budget["files"][group][category]
+    total = sum(found.values())
+    grown = {path: f"{known.get(path, 0)} -> {count}" for path, count in found.items() if count > known.get(path, 0)}
+    where = f"{group} ({budget['groups'][group]['name']}) {category}"
+    assert total <= limit, f"{where}: {total} decision places over the budget {limit}; grown: {grown}"
+    assert total >= limit, f"{where}: {total} < {limit}: опусти бюджет до {total} (and the files in {BUDGET.name})"
+    moved = {path: f"{known.get(path, 0)} -> {found.get(path, 0)}" for path in {*found, *known}
+             if found.get(path, 0) != known.get(path, 0)}
+    assert not moved, f"{where}: the same total in other files; update the files in {BUDGET.name}: {moved}"
+
+
+def test_every_category_names_the_measures_it_decides(budget):
+    measures = {"прямая", "прямой угол", "оси", "роли"}
+    assert set(budget["measures"]) == set(CATEGORIES)
+    assert all(names and set(names) <= measures for names in budget["measures"].values())
+    assert set(budget["groups"]) == set(budget["budget"]) == set(budget["files"]) == {*GROUPS, "shared"}
+    assert all(tuple(budget["groups"][group]["dirs"]) == dirs for group, dirs in GROUPS.items())
+    for group in budget["budget"]:
+        assert set(budget["budget"][group]) == set(budget["files"][group]) == set(CATEGORIES)
+        assert all(sum(budget["files"][group][c].values()) == budget["budget"][group][c] for c in CATEGORIES)
+
+
+@pytest.mark.parametrize("hidden,plain", [
+    ("from r import structural_match as ok\nok(a, b)\nok(c, d)\n", "structural_match(a, b)\nstructural_match(c, d)\n"),
+    ("def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n",
+     "structural_match(a, b)\nstructural_match(c, d)\nstructural_match(e, f)\n"),
+    ("lim = 1e-3\nif a < lim: pass\nif b < lim: pass\nif c < lim: pass\n",
+     "if a < 1e-3: pass\nif b < 1e-3: pass\nif c < 1e-3: pass\n"),
+    ("def f(x, lim=1e-3):\n    return x < lim\n", "def f(x):\n    return x < 1e-3\n"),
+    ("from operator import attrgetter\nm = max(rs, key=attrgetter('length'))\n",
+     "m = max(rs, key=lambda e: e.length)\n"),
+    ("rs.sort(key=lambda e: -e.area)\n", "rs = sorted(rs, key=lambda e: -e.area)\n"),
+    ("a = min(ls, key=lambda l: -lengths[l])\n", "a = min(ls, key=lambda l: -l.length)\n"),
+    ("scores.sort(key=lambda entry: -entry[0])\n", "scores.sort(key=lambda entry: -entry.area)\n"),
+    ("m = max(lengths[l] for l in ls)\n", "m = max(ls, key=lambda l: l.length).length\n"),
+    ("k = int(x * 1e6 + .5)\n", "k = round(x, 6)\n"),
+    ("k = f'{x:.9g}'\n", "k = round(x, 9)\n"),
+    ("p = getattr(v, 'position')\n", "p = v.position\n"),
+    ("if d > 1 - sin(.0436) ** 2 / 2: pass\n", "if d > cos(radians(5.)): pass\n"),
+    ("if dot(a, b) > .5: pass\n", "if dot(a, b) > .51: pass\n"),
+    ("class K:\n    LIMIT = 1e-3\n", "LIMIT = 1e-3\n"),
+    ("if x < 10 ** -6: pass\n", "if x < 1e-6: pass\n"),
+    ("if x < roundoff.STRUCTURAL_TOLERANCE: pass\n", "if x < 1e-4: pass\n"),
+])
+def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
+    path = "layer_3_relations/x.py"
+    assert sum(_count(ast.parse(hidden), path).values()) >= sum(_count(ast.parse(plain), path).values()) >= 1

@@ -1,0 +1,265 @@
+"""
+Layer: tests
+
+Rules:
+- Phase I of the lattice programme: every gap between the relations of the
+  code and the lattice scheme is an executable red test, xfail(strict=True)
+  with its phase, slice, goal and source. A green test here is a closed gap.
+- Read only relations, structures and L4 records (passes 0-2, Layer 3
+  line_lattice). Quilts, pins, skeleton signs and UV are phase II and III
+  (test_lattice_gaps_planner).
+- Only an AssertionError of the goal is an expected failure. A broken premise,
+  a mesh outside the envelope R <= 3000 or a broken import fails for real.
+- Every compared case keeps the residuals the code decides at least 0.3 tau
+  from tau (a premise): rule C makes no promise nearer, so no gap is set there.
+- The goal names the expected value, not only its invariance.
+- A tie fixture puts first in source order a line whose id is the larger, so
+  source order and the order of ids give different answers.
+- The tolerance decides a relation; uncertainty only marks UNCERTAIN (LAT-3).
+- A tie within tolerance is recorded and decided by source order; a rule that
+  changes a relation names its outcome (LAT-4).
+- No production logic here.
+"""
+
+from dataclasses import replace
+from math import fsum, isclose, pi, radians, tan
+from types import SimpleNamespace
+
+import pytest
+
+from scaffold_core.layer_3_relations.chain_refinement import side_status_index
+from scaffold_core.layer_3_relations.line_lattice import chord_errors, partition_lines
+from scaffold_core.layer_3_relations.model import RunCornerKind
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_lattice_invariance import (
+    UNREACHED, _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
+    patch_lattice, premise, relation_signature, relations,
+)
+from scaffold_core.tests.test_noisy_hinges import _ring
+from scaffold_core.tests.test_rounded_paths import _rounded
+
+MICRON = 1.e-6
+
+
+def _signature(source, what=""):
+    """relation_signature of a mesh whose decided residuals all lie clear of tau (a premise)."""
+    return clear_of_tau(lambda s: relation_signature(relations(s)), source, what)
+
+
+def _differing(reference, cases):
+    """The cases whose value differs from the reference, for a readable failure."""
+    return {case: value for case, value in cases.items() if value != reference}
+
+
+def _fields(signature, *keys):
+    return {key: signature[key] for key in keys}
+
+
+# =========================================================================== LAT-3: tolerance decides a relation
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: the same L4 FRAME_TRANSFER records under noise up to 10 um inside the envelope R <= 3000 "
+    "[K1; profile_translation declines VARIABLE_PROFILE by its float32_radius budget]"))
+def test_bent_wall_ring_keeps_its_frame_transfer_records():
+    def records(*case):  # R reaches 240 at 200 m
+        return list(_signature(_bent_ring(*case), f"{case}")["features"])
+
+    reference = records(0, 0, 0.)
+    premise([r[:3] for r in reference] == [("Transition", "FRAME_TRANSFER", "patch:seed:f0")],
+            "the bent wall has one transfer")
+    cases = {(um, seed, offset): records(um, seed, offset)
+             for um in (1, 10) for seed in (200, 201) for offset in (0., 64., 200.)}
+    assert _differing(reference, cases) == {}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: the same surface links and closed lines far from the origin as at it, inside the envelope "
+    "R <= 3000 [K3'; surface_paths: an UNCERTAIN link yields no CONTINUES]"))
+@pytest.mark.parametrize("rows,microns,seed", [(4, 10, 14), (4, 10, 17), (4, 10, 23)])
+def test_noisy_ring_keeps_its_links_and_closed_lines_far_from_the_origin(rows, microns, seed):
+    # 100 um puts link residuals at 0.7-1.3 tau and moves them by 0.13 tau: no target there.
+    near, far = (_signature(_ring(rows, microns, seed, offset).source_snapshot, f"at {offset} m")
+                 for offset in (0., 200.))  # R 470
+    premise(sum(status == "CLOSED" for status, _ in near["spines"]) == 2, "two closed lines at the origin")
+    assert _fields(far, "links", "spines") == _fields(near, "links", "spines")
+
+
+ARC = ("shapes", "bridged", "lattice")  # the arc, its bridged corners and the lattice they support
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: a rounding of 2-3 cm segments keeps its shapes, bridged corners and lattice inside the envelope "
+    "R <= 3000 [KS; patch_chain_shape tangent arc UNCERTAIN, residual 0.1-0.6 tau, error 0.8-1.3 tau]"))
+@pytest.mark.parametrize("k,radius,offset,zone", [
+    (4, .064, 30., (2000., 3000.)),  # four 2.5 cm segments a quarter
+    (2, .039, 16., (1000., 2000.)),  # a 4 cm rounding of 3 cm segments, the zone of the real scenes
+])
+def test_rounding_of_centimetre_segments_keeps_its_arc_inside_the_envelope(k, radius, offset, zone):
+    source = _rounded(k, .3, radius=radius).source_snapshot
+    near = _signature(moved(source), "at the origin")
+    premise(len(near["bridged"]) == 4, "four bridged corners at the origin")
+    cases = {}
+    for degrees, microns in ((0., 0), (13., 0), (0., 1)):
+        placed = moved(source, degrees, offset, microns, 5)
+        premise(zone[0] <= envelope_ratio(placed) <= zone[1], f"R = {envelope_ratio(placed):.0f} lies in {zone}")
+        cases[degrees, microns] = _fields(_signature(placed, f"{degrees} deg, {microns} um"), *ARC)
+    assert _differing(_fields(near, *ARC), cases) == {}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: the 0.6 m rounded profile keeps its shapes, bridged corners and lattice rotated or noisy "
+    "at R 760-2240 inside the envelope R <= 3000 [K2; patch_chain_shape tangent arc UNCERTAIN]"))
+@pytest.mark.parametrize("k", (2, 4, 6))
+def test_rounded_profile_keeps_its_arc_rotated_or_noisy_inside_the_envelope(k):
+    source = _rounded(k, .3).source_snapshot
+    near = _signature(moved(source), "at the origin")
+    premise(len(near["bridged"]) == 4, "four bridged corners at the origin")
+    cases = {(degrees, microns): _fields(_signature(moved(source, degrees, 200., microns, 5), f"{degrees} deg"), *ARC)
+             for degrees, microns in ((13., 0), (0., 10))}
+    assert _differing(_fields(near, *ARC), cases) == {}
+
+
+def _side_status(context):
+    """Side status of the uses through source vertex 1, the middle of the bottom of wall f0."""
+    facts = context.geometry_facts.chain_facts
+    status = side_status_index(context)
+    return {u.id: status[u.id] for u in context.topology_snapshot.patch_chains.values()
+            if "1" in facts[u.chain_id].source_vertex_run}
+
+
+def _bend_status(rise, offset):
+    """Side status of the bottom of wall f0 whose middle vertex rises by `rise` in the wall plane."""
+    source = _ring(2, 0, 0, offset).source_snapshot
+    x, y, z = source.vertices["1"].position
+    bent = replace(source.vertices["1"], position=_f32((x, y, z + rise)))
+    source = enveloped(replace(source, vertices={**source.vertices, "1": bent}))
+    return clear_of_tau(lambda s: _side_status(run_pass_1_relations(run_pass_0(s))), source, f"{rise} m at {offset} m")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: a side bent by 5-20 um (0.05-0.2 tau) is a LINE at every translation inside the envelope "
+    "R <= 3000 [R1; chain_refinement.line_precision decides by roundoff_match, not by tau]"))
+def test_side_status_of_a_micron_bend_does_not_depend_on_translation():
+    offsets = (0., 64., 200.)
+    turned_ = {offset: set(_bend_status(1.e-3, offset).values()) for offset in offsets}
+    premise(turned_ == dict.fromkeys(offsets, {"SIDE_TURNS"}), f"a 1 mm bend turns the side: {turned_}")
+    cases = {(rise, offset): _bend_status(rise * MICRON, offset) for rise in (5, 10, 20) for offset in offsets}
+    premise(all(cases.values()), "the bent side is found")
+    assert {case: status for case, status in cases.items() if set(status.values()) != {"LINE"}} == {}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-3: no L4 record on a flat ring for noise up to 10 um inside the envelope R <= 3000 "
+    "[L4F; a noisy flat wall is read as a FRAME_TRANSFER ladder by profile_translation]"))
+def test_flat_ring_keeps_the_same_frame_transfer_records_under_noise_and_translation():
+    def records(*case):
+        return list(_signature(_ring(2, *case).source_snapshot, f"{case}")["features"])
+
+    reference = records(0, 0)
+    premise(reference == [], "the exact flat ring has no L4 record")
+    cases = {(um, seed, offset): records(um, seed, offset)
+             for um in (1, 10) for seed in (11, 61) for offset in (0., 64., 200.)}
+    assert _differing(reference, cases) == {}
+
+
+# =========================================================================== LAT-4: ties, raw values, silent rules
+
+
+def _leaning_quad(degrees, width=3., height=2.):
+    """A 2 x 2 quad wall whose right side leans by `degrees` in its own plane."""
+    lean = tan(radians(degrees))
+    points = {f"{i}{j}": (width * i / 2 + height * j / 2 * lean * i / 2, 0., height * j / 2)
+              for i in range(3) for j in range(3)}
+    faces = [(f"{i}{j}", f"{i + 1}{j}", f"{i + 1}{j + 1}", f"{i}{j + 1}") for j in range(2) for i in range(2)]
+    return _mesh("lean", points, faces)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-4: line_lattice never drops a line of a Layer 3 RIGHT corner silently: it keeps a group or names "
+    "a conflict [K6; partition_lines skips a corner whose chords deviate by more than drift, silently]"))
+def test_the_chord_veto_never_drops_a_right_corner_line_silently():
+    context = relations(_leaning_quad(.5))
+    relations_ = context.relation_snapshot
+    corners = relations_.run_corner_relations
+    premise(len(corners) == 4 and all(c.kind is RunCornerKind.RIGHT for c in corners),
+            "Layer 3 reads four right corners")
+    runs = relations_.patch_chain_directional_evidence
+    patch, = {e.patch_id for e in runs}
+    drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # tau per span; the solver uses 1e-3 per span
+    chords = {run for run, error in chord_errors(runs, context.geometry_facts).items() if error <= drift}
+    lattice = patch_lattice(context, patch, chords=chords, drift=drift)
+    cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
+    assert sorted(run for line, group in lattice.items() if group == UNREACHED for run in line if run in cornered) == []
+
+
+SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids
+
+
+def _two_rectangles(eps):
+    """partition_lines over two disconnected right-corner rectangles in SOURCE_ORDER; L1 longer by a relative eps."""
+    lengths = {f"L{i}": 2. if i % 2 else 1. for i in SOURCE_ORDER}
+    lengths["L1"] *= 1 + eps
+    runs = [SimpleNamespace(id=f"r{i}", length=lengths[f"L{i}"], patch_id="p", loop_id="l") for i in SOURCE_ORDER]
+    corners = [SimpleNamespace(kind=RunCornerKind.RIGHT, first_directional_evidence_id=f"r{base + k + 1}",
+                               second_directional_evidence_id=f"r{base + (k + 1) % 4 + 1}", interior_angle_sum=pi / 2)
+               for base in (4, 0) for k in range(4)]
+    return partition_lines(runs, {f"r{i}": f"L{i}" for i in SOURCE_ORDER}, lengths, corners)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-4: supports equal within tau give the line_lattice support to the first in source order "
+    "[K5; line_lattice _support_seed ties by isclose 1e-9, then by the smallest id]"))
+def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
+    cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
+    premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
+    premise(all(len(groups) == 4 for groups in cases.values()), "one rectangle is reached")
+    assert _differing({"L5": 0, "L6": 1, "L7": 0, "L8": 1}, cases) == {}
+
+
+def _tied_firsts(context, source, signature):
+    """Per patch, the longest lines of right corners within tau of each other: the first in source order
+    (by its first source edge) and the first by id."""
+    order = {edge: index for index, edge in enumerate(source.edges)}
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    pairs = [(a, b) for a, b, kind in signature["corners"] if kind == "RIGHT"]
+    firsts = {}
+    for patch, groups in signature["lattice"].items():
+        line_of = {run: line for line in groups for run in line}
+        size = {line_of[run]: fsum(runs[r].length for r in line_of[run]) for pair in pairs for run in pair
+                if run in line_of}
+        tied = [line for line in size if isclose(size[line], max(size.values()), abs_tol=STRUCTURAL_TOLERANCE)]
+        if len(tied) > 1:
+            firsts[patch] = (min(tied, key=lambda line: min(order[e] for r in line for e in runs[r].source_edge_ids)),
+                             min(tied, key=min))
+    return firsts
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-4: of sides that tie in length the first in source order is the support (group 0), under "
+    "rotation and 1 um noise [the wide stair wall of external audit E1 and the 3 x 3 m ring walls; line_lattice "
+    "_support_seed by raw length, then by the smallest id]"))
+@pytest.mark.parametrize("mesh,degrees,offset,microns,seed", [
+    ("stair", 40., 0., 0, 0), ("stair", 13., 64., 0, 0), ("stair", 0., 0., 1, 6), ("ring", 13., 0., 0, 0),
+])
+def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns, seed):
+    # The stair is listed with its edges reversed, so its right side comes first in source order; in the ring
+    # the side 0:1 of each 3 x 3 m wall comes first. Either has the larger id of its tie.
+    source = replace(_stair(3., 1., 3., 0.), edges=dict(reversed(_stair(3., 1., 3., 0.).edges.items()))) \
+        if mesh == "stair" else _exact_ring()
+    context = relations(moved(source))
+    reference = relation_signature(context)
+    premise([f for f in lattice_faults(context, reference) if f[1] == "no group"] == [],
+            "every line of a right corner has a group")
+    firsts = _tied_firsts(context, source, reference)
+    premise(any(first != by_id and reference["lattice"][patch][first] != reference["lattice"][patch][by_id]
+                for patch, (first, by_id) in firsts.items()),
+            "source order and ids pick lines of different groups")
+    actual = _signature(moved(source, degrees, offset, microns, seed))  # R 230 at 64 m
+    supports = {case: {patch: signature["lattice"][patch][first] for patch, (first, _) in firsts.items()}
+                for case, signature in (("reference", reference), ("placed", actual))}
+    assert supports == {case: dict.fromkeys(firsts, 0) for case in supports}
+    assert actual["lines"] == reference["lines"]
+    assert actual["lattice"] == reference["lattice"]
