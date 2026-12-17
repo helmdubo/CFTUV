@@ -143,6 +143,34 @@ def relief_crossings(topology, geometry, relations, pairs=None):
             yield bridge, tuple(ends)
 
 
+def _profile_directions(facts, crossings):
+    """A verified transverse seam subdivides the walk, never its direction."""
+    paths = {}
+    for _, ends in crossings:
+        for a, b in ends:
+            group = paths.get(a, {a}) | paths.get(b, {b})
+            for k in group:
+                paths[k] = group
+    directions = {k: f.chord_direction for k, f in facts.items()}
+    for group in {frozenset(g) for g in paths.values()}:
+        # Internal stations cancel. Only two terminal stations define an axis.
+        endpoints = {}
+        for k in group:
+            edges = facts[k].segments
+            for v, xyz in ((edges[0].start_source_vertex_id, edges[0].start_position),
+                           (edges[-1].end_source_vertex_id, edges[-1].end_position)):
+                if v in endpoints:
+                    del endpoints[v]
+                else:
+                    endpoints[v] = xyz
+        if len(endpoints) == 2:
+            a, b = (endpoints[v] for v in sorted(endpoints))
+            d = normalize(tuple(x - y for x, y in zip(a, b)))
+            if any(d):
+                directions.update(dict.fromkeys(group, d))
+    return directions
+
+
 def relief_families(topology, geometry, relations, source):
     """A shared run of grooves supported by independent straight surface traces."""
     facts = geometry.chain_facts
@@ -179,6 +207,7 @@ def relief_families(topology, geometry, relations, source):
             if _returns(steps, axis) or _returns(steps, axis, panel=True):
                 piece = SurfaceSupport(use.patch_id, uid, use.chain_id, indices)
                 clean[use.patch_id].append((axis, piece))
+    directions = _profile_directions(facts, crossings)
     left = set().union(*at.values())
     for seed in sorted(left):
         if seed not in left:
@@ -189,13 +218,13 @@ def relief_families(topology, geometry, relations, source):
             k = stack.pop()
             for use in pairs[k]:
                 peers = {j for j in at[use.patch_id] & left
-                         if _parallel(facts[j].chord_direction, facts[k].chord_direction)}
+                         if _parallel(directions[j], directions[k])}
                 left.difference_update(peers)
                 group.update(peers)
                 stack.extend(peers)
         uses = tuple(u for k in sorted(group) for u in pairs[k])
         supports = [(d, piece) for p in {u.patch_id for u in uses} for d, piece in clean[p]
-                    if all(_parallel(d, facts[k].chord_direction) for k in group)]
+                    if all(_parallel(d, directions[k]) for k in group)]
         if len(group) < 2:
             continue
         # Choose an observed axis rather than tilting it towards a mitred end.
@@ -204,7 +233,7 @@ def relief_families(topology, geometry, relations, source):
         if not dirs:
             dirs = tuple(_direction(facts[k].segments) for k in group)
         axis = _axis(dirs)
-        if all(_parallel(facts[k].chord_direction, axis) for k in group):
+        if all(_parallel(directions[k], axis) for k in group):
             intervals = tuple(piece for k in sorted(group)
                               for piece in _shared_intervals(topology.chains[k], pairs[k], relations.patch_chain_spans))
             ordered = tuple(sorted((s for _, s in supports), key=lambda s: (s.patch_chain_id, s.segment_indices)))

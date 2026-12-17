@@ -29,11 +29,15 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import combinations
+from collections import defaultdict
 from math import acos, cos, degrees, fsum, radians, ulp
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
+from scaffold_core.layer_3_relations.alignment import build_alignment_classes
 from scaffold_core.layer_3_relations.model import DihedralKind
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     FeatureInstanceStatus,
@@ -105,22 +109,22 @@ def rail_preferences(patch, supports, classes):
     return tuple(owner in side for side in votes), rule
 
 
-def rib_preference(filters, facts):
+def rib_preference(filters, facts, owner):
     """Alignment along the whole rib. Treat near-parallel supports as peers."""
-    if not filters or filters.options.world_up is None:
+    if not filters or (up := filters.axis_for(owner)) is None:
         return 1.
-    score = abs(dot(facts.chord_direction, normalize(filters.options.world_up))) * facts.straightness
-    return 1. if score >= cos(radians(.1)) else round(score, 9)
+    score = abs(dot(facts.chord_direction, normalize(up))) * facts.straightness
+    return 1. if score >= cos(radians(.1)) else score
 
 
-def _structural_axis(geometry, relations):
+def _structural_axis(geometry, families):
     """Rank existing multi-patch direction families by supported tangent area.
 
     A curved patch votes through its faces, once per family irrespective of
     the number of pChain segments. No choice of a world or storage axis on ties.
     """
     scores = []
-    for family in relations.alignment_classes:
+    for family in families:
         if len(family.patch_ids) < 2:
             continue
         d = family.dominant_direction
@@ -136,6 +140,17 @@ def _structural_axis(geometry, relations):
     scores.sort(key=lambda entry: -entry[0])
     if not scores or scores[0][0] <= 0:
         return None, "FILTER_AXIS_UNSUPPORTED", ()
+    # Three interchangeable orthogonal belts do not encode which end
+    # should be the roof. Changing the aspect ratio supplies no such evidence.
+    patch_ids = {p for _, family, _ in scores for p in family.patch_ids}
+    if (len(scores) == 3
+            and all(any(sign * dot(n, f.dominant_direction) > 0
+                        and length(cross(n, f.dominant_direction)) <= STRUCTURAL_TOLERANCE
+                        for p in patch_ids for n, _ in geometry.patch_facts[p].face_normals)
+                    for _, f, _ in scores for sign in (1, -1))
+            and all(abs(dot(a.dominant_direction, b.dominant_direction)) <= STRUCTURAL_TOLERANCE
+                    for (_, a, _), (_, b, _) in combinations(scores, 2))):
+        return None, "FILTER_AXIS_AMBIGUOUS", tuple(f.id for _, f, _ in scores)
     best, winner, uncertainty = scores[0]
     peers = tuple(f.id for value, f, e in scores if best - value <= uncertainty + e + best * EPSILON)
     if len(peers) != 1 or uncertainty >= best:
@@ -147,24 +162,42 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
     """Patch classes and seam directives; an empty snapshot when options.world_up is None."""
 
     diagnostics: list[Diagnostic] = []
+    axes = {}
     if options.intrinsic and options.world_up is None:
-        axis, code, witnesses = _structural_axis(geometry, relations)
-        options = replace(options, world_up=axis)
-        diagnostics.append(Diagnostic(code=code, severity=DiagnosticSeverity.INFO,
-                                      message="Automatic direction from shared pChain alignments",
-                                      source="user_filters.build_filter_snapshot", entity_ids=witnesses))
-    if options.world_up is None:
-        return FilterSnapshot(options=options, diagnostics=tuple(diagnostics))
-    up = normalize(tuple(float(value) for value in options.world_up))
-    if length(up) <= EPSILON:
-        raise ValueError("FilterOptions.world_up must not be the zero vector")
+        # Global alignment evidence remains available for comparisons across shells.
+        # Automatic direction uses only the evidence of its own component.
+        local = defaultdict(list)
+        if len(topology.shells) > 1:
+            for item in relations.patch_chain_directional_evidence:
+                local[topology.patches[item.patch_id].shell_id].append(item)
+        for shell in topology.shells.values():
+            families = build_alignment_classes(tuple(local[shell.id])) if local else relations.alignment_classes
+            axis, code, witnesses = _structural_axis(geometry, families)
+            if local:
+                witnesses = tuple(f.member_directional_evidence_ids[0] for f in families if f.id in witnesses)
+            diagnostics.append(Diagnostic(code=code, severity=DiagnosticSeverity.INFO,
+                                          message="Automatic direction from shared pChain alignments",
+                                          source="user_filters.build_filter_snapshot", entity_ids=(shell.id, *witnesses)))
+            if axis:
+                axes.update(dict.fromkeys(shell.patch_ids, axis))
+        if not axes:
+            return FilterSnapshot(options=options, diagnostics=tuple(diagnostics))
+        if len(axes) == len(topology.patches) and len(set(axes.values())) == 1:
+            options = replace(options, world_up=next(iter(axes.values())))
+    elif options.world_up is None:
+        return FilterSnapshot(options=options)
+    else:
+        up = normalize(tuple(float(value) for value in options.world_up))
+        if length(up) <= EPSILON:
+            raise ValueError("FilterOptions.world_up must not be the zero vector")
+        axes = dict.fromkeys(topology.patches, up)
     strips, junctions = _bevels_by_mark(features)
     bevel_ids = set(strips) | set(junctions)
     angle_by_patch = {
-        str(patch_id): _angle_to_up(geometry, patch_id, up) for patch_id in topology.patches
+        str(patch_id): _angle_to_up(geometry, patch_id, up) for patch_id, up in axes.items()
     }
     limit = options.horizontal_angle_degrees
-    errors = {p: _angle_error(geometry.patch_facts[p], up, a) if a is not None else 0.0
+    errors = {p: _angle_error(geometry.patch_facts[p], axes[p], a) if a is not None else 0.0
               for p, a in angle_by_patch.items()}
 
     def near_limit(angle, error):
@@ -198,6 +231,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
         peers = tuple(sorted({q for p in group for q in neighbours[p]}))
         votes = {angle_by_patch[p] <= limit for p in peers}
         normals = [item for p in group for item in geometry.patch_facts[p].face_normals]
+        up = axes[seed]
         faces = [(degrees(acos(min(1., abs(dot(n, up))))), degrees(e))
                  for n, e in normals if length(n) > EPSILON]
         votes.update(a <= limit for a, e in faces if not near_limit(a, e))
@@ -237,7 +271,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
     for patch_id in sorted(angle_by_patch):
         if patch_id not in bevel_ids:
             records[patch_id] = by_normal(patch_id)
-    for patch_id in sorted(strips):
+    for patch_id in sorted(strips.keys() & axes.keys()):
         bevel = strips[patch_id]
         surfaces = {
             str(neighbour)
@@ -267,7 +301,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
                 patch_id,
             ))
             records[patch_id] = by_normal(patch_id)
-    for patch_id in sorted(junctions):
+    for patch_id in sorted(junctions.keys() & axes.keys()):
         bevel = junctions[patch_id]
         joined = {str(contact.strip_patch_id) for contact in bevel.joined_strips} & set(strips)
         horizontal = sum(1 for s in joined if records[s].patch_class is PatchClass.HORIZONTAL)
@@ -311,7 +345,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
         elif first in bevel_ids or second in bevel_ids:
             kind, rule = SeamDirectiveKind.JOIN, RULE_BEVEL_WITH_ITS_SURFACES
         elif (records[first].patch_class is PatchClass.VERTICAL
-              and _wall_axes_conflict(adjacency, topology, geometry, up, limit)):
+              and _wall_axes_conflict(adjacency, topology, geometry, axes[first], limit)):
             kind, rule = SeamDirectiveKind.SPLIT, RULE_WALL_FRAME
         else:
             continue
@@ -323,7 +357,7 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
             rule=rule,
         ))
     return FilterSnapshot(
-        options=options,
+        options=options, axes=axes if options.world_up is None else {},
         patch_classes=tuple(records[patch_id] for patch_id in sorted(records)),
         directives=tuple(directives),
         diagnostics=tuple(diagnostics),

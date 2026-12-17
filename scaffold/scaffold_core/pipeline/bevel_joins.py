@@ -24,7 +24,7 @@ from scaffold_core.pipeline.bevel_binding import (
 )
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.surface_paths import paired_sections
+from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.pipeline.seam_plan import (
     INCLINED_RULE, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
 )
@@ -422,7 +422,7 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
             # Unequal wall arcs alone cannot identify an inclined end. Keep
             # the same four inclined rails between two upright witnesses.
             facts = plan.geometry_facts.chain_facts
-            if any((rib_preference(filters, facts[rails[(i+k) % n]]) == 1.) != (k in (-2, 3))
+            if any((rib_preference(filters, facts[rails[(i+k) % n]], owner) == 1.) != (k in (-2, 3))
                    for k in range(-2, 4)):
                 continue
             outer = frozenset((uses[0].chain_id, uses[-1].chain_id))

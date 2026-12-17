@@ -3,7 +3,8 @@ Layer: 5 - Runtime
 
 Rules:
 - A slit has one shared root and two distinct walks on one patch.
-- Only free bank sites may move. Use intrinsic distances along the same
+- Before fill, release coincident straight guides only at a proven cut.
+- After fill only free bank sites may move. Use intrinsic distances along the same
   path for both sides, and test the actual float32 sites before acceptance.
 - The transfer rechecks the partition across the other quilts.
 """
@@ -15,10 +16,79 @@ from statistics import median
 from scaffold_core.layer_2_geometry.measures import (
     cross, direction_roundoff, dot, float32_radius, length, subtract,
 )
-from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.layer_5_runtime.islands import station_depth
+from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, slit_paths
 from scaffold_core.layer_5_runtime.uv_quality import (
     bank_step, preserves_overlap, score_chart, storage_step, stored_uv,
 )
+
+
+def slit_drift(source, edges):
+    """One bank may use at most the frame drift of the slit and both adjacent faces."""
+    arc, depth = 0., float("inf")
+    for edge in edges:
+        a, b = (source.vertices[v].position for v in edge.vertices)
+        arc += dist(a, b)
+        for face in edge.faces:
+            depth = min(depth, station_depth(source, face, a, b))
+    return RESIDUAL_TOLERANCE_PER_SPAN * min(arc, depth)
+
+
+def slit_targets(source, result):
+    """Open two superposed axis runs in their own frame. Keep the tip and
+    the transverse support at the mouth. Split fans come from the source
+    before coincident UVs can erase their distinction in the fill.
+    """
+    paths = defaultdict(list)
+    for edge in result.self_seam_edges:
+        if edge.slit:
+            paths[edge.chain_id].append(edge)
+    if not paths:
+        return
+    pins = {(p.patch_id, p.vertex_id): p.uv for p in result.vertices
+            if p.pinned and p.source in ("RUN_END", "STATION")}
+    eligible = {q.id for q in result.assembly.islands if not q.stitched_chain_ids}
+    runs = defaultdict(list)
+    for snapshot in result.constraints:
+        if (snapshot.island_id in eligible and snapshot.frame == "UNFOLDED"
+                and not snapshot.rows_a and not snapshot.rows_b):
+            for run in snapshot.runs:
+                runs[run.parent_chain_id].append(run)
+    for chain, edges in paths.items():
+        pair = runs[chain]
+        if (len(pair) != 2 or pair[0].kind != pair[1].kind or pair[0].kind not in ("SHARED_A", "SHARED_B")
+                or any(r.issues or len(r.source_edge_ids) != len(edges) for r in pair)
+                or any(e.source_edge_id not in result.uv_cut_source_edge_ids or None in e.faces for e in edges)):
+            continue
+        patch = edges[0].patch_id
+        corners = {}
+        for face in {f for e in edges for f in e.faces}:
+            ring = source.faces[face].vertex_ids
+            for v, w in zip(ring, ring[1:] + ring[:1]):
+                site = (patch, result.vertex_by_face_corner.get((face, v)))
+                if site in pins:
+                    corners[face, v] = site, w
+        for tip, banks in slit_paths(edges, corners):
+            origin = pins[tip]
+            mouth = pins[banks[-1][0]]
+            span = dist(origin, mouth)
+            if not span or any(dist(pins[i], pins[j]) > span * SELF_SEAM_REL_TOLERANCE for i, j in banks):
+                continue
+            # The two rays can only coincide under both shared-coordinate
+            # equations. Maximize their opening within the local drift,
+            # tapering linearly by each station's solved distance to the tip.
+            drift = slit_drift(source, edges)
+            if not drift:
+                continue
+            dx, dy = ((x - y) / span for x, y in zip(mouth, origin))
+            targets = {}
+            for i, j in banks:
+                for site, sign in ((i, 1), (j, -1)):
+                    u, v = pins[site]
+                    step = sign * drift * dist(origin, (u, v)) / span
+                    targets[site] = u - dy * step, v + dx * step
+            yield chain, drift, targets
 
 
 def _saddle(points, tris, root):

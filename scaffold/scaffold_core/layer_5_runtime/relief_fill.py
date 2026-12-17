@@ -10,6 +10,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from math import dist, fsum
 
 try:
@@ -18,6 +19,8 @@ except ImportError:
     np = None
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract, triangle_signs
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN, component_roots
 from scaffold_core.layer_5_runtime.uv_quality import (
     score_chart, signed_double_area as _area, source_area, storage_step, stored_uv,
 )
@@ -188,6 +191,72 @@ def contour_checks(points, triangles, polygons, cyclic):
     return checks, protected, skipped
 
 
+def support_contours(points, triangles, roles, cyclic):
+    """Read simple disks between levels independently of the internal diagonals.
+
+    Bound departure from each resolved supporting plane.
+    A sliver can locate its vertices but cannot determine a reliable normal.
+    Keep the original ears as separate checks.
+    """
+    if "RELIEF_LEVEL" not in roles.values() or "RELIEF_SUPPORT" not in roles.values():
+        return []
+    normals, spans, sides, links = {}, {}, {}, []
+    for i, tri in enumerate(triangles):
+        if any(roles.get(v) in ("RELIEF_LEVEL", "RELIEF_END") for v in tri):
+            continue
+        a, b, c = (points[v] for v in tri)
+        n = cross(subtract(b, a), subtract(c, a))
+        if not length(n):
+            continue
+        normals[i], spans[i] = n, _span(points, tri)
+        for k, v in enumerate(tri):
+            u = tri[k-1]
+            sides[u, v] = i
+            j = sides.get((v, u))
+            if j is None:
+                continue
+            drift = RESIDUAL_TOLERANCE_PER_SPAN * max(spans[i], spans[j])
+            witnesses = [(x, y) for x, y in ((i, j), (j, i))
+                         if length(normals[x]) > STRUCTURAL_TOLERANCE * spans[x]**2]
+            if all(abs(dot(normals[x], subtract(points[w], points[u]))) <= drift * length(normals[x])
+                   for x, y in witnesses for w in triangles[y] if w not in (u, v)):
+                links.append((i, j))
+    groups = defaultdict(list)
+    for i, root in component_roots(links).items():
+        groups[root].append(i)
+    checks = []
+    for group in groups.values():
+        if not 3 <= len(group) <= _MAX_CYCLIC_CORNERS - 2:
+            continue
+        # Adjacent slivers can join the same disk only if it has a
+        # well-supported plane for all their vertices.
+        anchor = max(group, key=lambda i: length(normals[i]))
+        area = length(normals[anchor])
+        if area <= STRUCTURAL_TOLERANCE * spans[anchor]**2 or any(
+                dot(normals[anchor], normals[i]) <= 0 for i in group):
+            continue
+        origin = points[triangles[anchor][0]]
+        drift = RESIDUAL_TOLERANCE_PER_SPAN * max(spans[i] for i in group)
+        if any(abs(dot(normals[anchor], subtract(points[v], origin))) > drift * area
+               for i in group for v in triangles[i]):
+            continue
+        cells = [triangles[i] for i in group]
+        vertices = {i for t in cells for i in t}
+        if len(vertices) != len(group) + 2 or vertices <= roles.keys():
+            continue
+        edges = {(t[k-1], i) for t in cells for k, i in enumerate(t)}
+        boundary = {i: j for i, j in edges if (j, i) not in edges}
+        if boundary.keys() != vertices or set(boundary.values()) != vertices:
+            continue
+        ring = [min(vertices)]
+        while boundary[ring[-1]] != ring[0]:
+            ring.append(boundary[ring[-1]])
+        if len(ring) == len(vertices):
+            cycles, _, _ = contour_checks(points, cells, [tuple(ring)], cyclic)
+            checks.extend(cycles)
+    return checks
+
+
 def _failed(cells, uv):
     for tri, area in cells.items():
         if area and _area(uv, tri) <= 1.e-12 * _span(uv, tri)**2:
@@ -218,7 +287,7 @@ def _free_tips(points, ring, normal, stored, roles, protected):
             yield i, targets[0]
 
 
-def guard_contours(points, triangles, checks, stored, roles, protected, *, support_limits=None):
+def guard_contours(points, triangles, checks, stored, roles, protected, *, support_limits=None, required=()):
     """Check cyclic ears jointly, then certify one actual Blender triangulation."""
     affected = []
     limits, tips = {}, {}
@@ -258,7 +327,7 @@ def guard_contours(points, triangles, checks, stored, roles, protected, *, suppo
     # Include touching ears in the check, without moving sites outside
     # the affected polygons or expanding the search to unrelated contours.
     sites = {i for ring in affected for i in ring}
-    cells = {t: area for _, members in checks for t, area in members.items() if not sites.isdisjoint(t)}
+    cells = {t: area for _, members in (*checks, *required) for t, area in members.items() if not sites.isdisjoint(t)}
     start = {i: stored[i] for tri in cells for i in tri}
     locked = protected | {i for i in start if i not in sites or roles.get(i) == "RELIEF_END"}
     targets = {}

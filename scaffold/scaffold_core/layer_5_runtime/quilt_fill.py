@@ -20,7 +20,9 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.conformal import DEFAULT_PROXIMITY, edge_components, solve_conformal
-from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours, seed_levels
+from scaffold_core.layer_5_runtime.relief_fill import (
+    contour_checks, contour_fold, guard_contours, seed_levels, support_contours,
+)
 from scaffold_core.layer_5_runtime.self_seams import slit_paths
 from scaffold_core.layer_5_runtime.slit_fill import refine_slits
 from scaffold_core.layer_5_runtime.uv_quality import (
@@ -504,6 +506,12 @@ def _fit(snapshot, xyz, triangles, uv, sites, guides, pins, faces, base, fixed):
         levels = getattr(snapshot, "level_anchors", ()) or any(p.source == "RELIEF_LEVEL" for p in pins or ())
         if base.valid and levels:
             return None, "RELIEF_LEVEL_SEED"
+        # A complete, sound station transfer has no fabric left to fill.
+        # Fitting again would let the choice of diagonal move a measured rail.
+        if base.valid and not base.exceeds_guide_budget and pins and {
+                sites.get((p.patch_id, p.vertex_id)) for p in pins
+                if p.source in ("RELIEF", "RELIEF_END")} == set(range(len(uv))):
+            return None, "RELIEF_STATION_SEED"
         # Only the station coordinate is structural. Let the energy choose
         # the transverse motion, keeping slit banks and the gauge distinct.
         anchors = {i: uv[i] for i in fixed}
@@ -735,7 +743,7 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             else:
                 base = _score(points, tris, initial)
                 stations = getattr(snapshot, "station_axis", None)
-                if stations and cyclic and any(len(p) >= 4 for p in polygons):
+                if stations and cyclic:
                     roles = {sites.get((p.patch_id, p.vertex_id)): p.source for p in supported[island]}
                     contours[island] = _ContourChart(
                         points, tris, coords, rings, roles,
@@ -912,8 +920,13 @@ def refine_quilts(result, faces, xyz, triangles, uv, layout, *, strip_rows=False
             diagnostics[island] = f"CONTOUR_SITE_AMBIGUOUS {diagnostics.get(island, 'BASE_FILL')}"
             continue
         limits = {}
-        fixed, note = guard_contours(chart.points, chart.triangles, chart.cycles, stored, chart.roles,
-                                     chart.protected, support_limits=limits)
+        shared = support_contours(chart.points, chart.triangles, chart.roles, cyclic)
+        covered = [set(r) for r, _ in shared]
+        checks = shared + [(r, m) for r, m in chart.cycles if not any(c.issuperset(r) for c in covered)]
+        fixed, note = guard_contours(chart.points, chart.triangles, checks, stored, chart.roles,
+                                     chart.protected, support_limits=limits, required=chart.cycles if shared else ())
+        if shared and note:
+            note = f"SUPPORT_CONTOUR {note}"
         if chart.skipped:
             note = f"CYCLIC_LIMIT {chart.skipped} {note}".strip()
         if note:

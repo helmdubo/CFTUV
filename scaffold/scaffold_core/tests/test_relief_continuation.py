@@ -149,3 +149,22 @@ def test_a_ramp_keeps_the_measured_rise_and_each_occurrence_has_one_level(slope,
 def test_one_disputed_row_disallows_a_steep_inferred_order():
     plan = _steps(1., slope=(.30, .20), kink=.001, ratio=1.)
     assert not any(p.ordered for p in plan.station_plans)
+
+
+def test_a_short_mitred_return_inherits_the_direction_of_the_certified_walk():
+    from scaffold_core.layer_3_relations.relief import _profile_directions
+    # Subdivide two long profiles at a groove. Each individual fragment
+    # can exceed the direction budget, while the complete walk returns.
+    plan = _split(row=4)
+    ctx = plan.context
+    facts = ctx.geometry_facts.chain_facts
+    from scaffold_core.layer_3_relations.relief import relief_crossings
+    crossings = tuple(relief_crossings(ctx.topology_snapshot, ctx.geometry_facts, ctx.relation_snapshot))
+    (_, ends), = crossings
+    changed = dict(facts)
+    for a, b in ends:
+        changed[b] = replace(facts[b], chord_direction=(.2, 0., .98))
+    whole = _profile_directions(changed, crossings)
+    for a, b in ends:
+        assert whole[a] == whole[b] and abs(whole[a][2]) == pytest.approx(1.)
+        assert _profile_directions(changed, ())[b] == changed[b].chord_direction

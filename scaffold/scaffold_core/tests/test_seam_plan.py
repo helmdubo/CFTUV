@@ -77,6 +77,8 @@ def _assert_opening(data, pair):
     assert decision.outcome is StitchOutcome.SPLIT and decision.directive.rule == RING_RULE
     assert decision.directive_history[-1].stage == "cycle_cut" and decision.closure is None
     scope, = (s for s in plan.scopes if s.kind == "CYCLE_CUT")
+    selected, = (p for p in plan.accepted if p.scope == scope)
+    assert selected.evidence is opening
     assert scope.patch_ids == owners.keys()
     assert len(scope.patch_chain_ids) == 2 * len(scope.chain_ids)
 

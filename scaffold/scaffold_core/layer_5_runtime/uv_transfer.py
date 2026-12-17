@@ -51,7 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.layer_5_runtime.self_seams import measure_self_seams
-from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality
+from scaffold_core.layer_5_runtime.uv_quality import IslandQuality, measure_uv_quality, storage_step
 
 # The pinned layout's scale. Layer 5 lays the Layer 2 lengths as they are,
 # measured in the mesh's own coordinates (Layer 0 reads vertex.co), so one UV
@@ -328,7 +328,7 @@ def _measure_charts(mesh, result, island_ids, *, fill=None):
         faces = {f for f, island in islands.items() if island in wanted}
         if not wanted.issubset(islands.values()):
             raise ValueError("BEVEL_JOIN_MISSING_ISLAND no solved faces")
-        _check_quilt_edges(mesh, layer.uv, islands, faces, result.uv_cut_source_edge_ids)
+        _check_quilt_edges(mesh, layer.uv, islands, faces, result)
         mesh.calc_loop_triangles()
         remaining = {f: len(mesh.polygons[_polygon_index(f)].loop_indices) - 2 for f in faces}
         if fill is not None and (fill.keys() != faces or any(len(fill[f]) != remaining[f] + 2 for f in faces)):
@@ -446,7 +446,32 @@ def refine_joined_uvs(mesh, result: SolveResult, guides, *, centered=False):
     return tuple(a for a in assignments if a[0] in kept), outcomes, tuple(notes)
 
 
-def _check_quilt_edges(mesh, uv, islands, faces, cuts):
+def _check_slit(result, edge, first, second, anchors):
+    # The first directed edge has its polygon to the left. Project on its
+    # normal: even a large displacement along a bank cannot open the cut.
+    (u, v), (s, t) = first.values()
+    dx, dy = s - u, t - v
+    for k, (x, y) in first.items():
+        a, b = second[k]
+        left, right = (result.vertex_by_face_corner[f, f"v{k}"] for f in edge.faces)
+        if left == right:
+            if (x, y) != (a, b):
+                raise ValueError(f"SLIT_SPLIT_TIP {edge.source_edge_id} v{k}")
+            continue
+        if (edge.patch_id, left) not in anchors or (edge.patch_id, right) not in anchors:
+            # Independent free fans may overlap, turn or meet at a station.
+            # Their physical edge still has to pass the partition check.
+            continue
+        rounding = (abs(dx) * storage_step(max(abs(y), abs(b), abs(dx))) * (y != b) +
+                    abs(dy) * storage_step(max(abs(x), abs(a), abs(dy))) * (x != a))
+        if dx * (y - b) - dy * (x - a) <= rounding:
+            raise ValueError(f"SLIT_CLOSED {edge.source_edge_id} v{k}")
+
+
+def _check_quilt_edges(mesh, uv, islands, faces, result):
+    cuts = result.uv_cut_source_edge_ids
+    slits = {e.source_edge_id: e for e in getattr(result, "self_seam_edges", ()) if e.slit}
+    anchors = {(p.patch_id, p.vertex_id) for p in result.vertices if p.pinned} if slits else set()
     sides = defaultdict(list)
     for polygon in mesh.polygons:
         face = f"f{polygon.index}"
@@ -469,12 +494,15 @@ def _check_quilt_edges(mesh, uv, islands, faces, cuts):
         (a, i, j), (b, x, y) = uses
         # Both loop ends must match exactly on this same physical edge.
         # UV coincidence elsewhere, including a stacked island, is allowed.
-        sewn = endpoints(i, j) == endpoints(x, y)
+        first, second = endpoints(i, j), endpoints(x, y)
+        sewn = first == second
         if edge not in cuts:
             if not sewn or islands[a] != islands[b]:
                 raise ValueError(f"BEVEL_JOIN_BROKEN_EDGE {edge} {a} {b}")
             links.append((a, b))
-        elif sewn:
+        elif edge in slits:
+            _check_slit(result, slits[edge], first, second, anchors)
+        if sewn and edge in cuts:
             raise ValueError(f"BEVEL_JOIN_UNEXPECTED_STITCH {edge} {a} {b}")
     if len(set(component_roots(links, faces).values())) != len({islands[f] for f in faces}):
         raise ValueError("BEVEL_JOIN_DISCONNECTED split chart")

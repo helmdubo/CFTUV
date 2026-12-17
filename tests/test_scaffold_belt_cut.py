@@ -60,14 +60,17 @@ def host(monkeypatch):
     monkeypatch.setattr(bpy, "types", NS(Operator=object), raising=False)
     from cftuv import scaffold_uv_operator as uv
 
-    marks = NS(ensure_fresh_name=Mock(), seed_grid=Mock())
+    marks = NS(ensure_fresh_name=Mock(), seed_grid=Mock(), _names=lambda name, slot: (f"{slot}-{name}",))
     monkeypatch.setitem(sys.modules, "cftuv.envelope_production_operator",
                         NS(_session=lambda ctx: NS(width_drag_active=False, width_live=None)))
     monkeypatch.setitem(sys.modules, "cftuv.scaffold_uv_marks", marks)
     layers = _Layers()
     matrix = MagicMock()
     matrix.to_3x3.return_value.inverted.return_value.__matmul__.side_effect = lambda v: v
-    mesh = NS(uv_layers=layers, users=1, library=None)
+    class Mesh(dict):
+        uv_layers, users, library = layers, 1, None
+
+    mesh = Mesh()
     obj = NS(mode="OBJECT", library=None, matrix_world=matrix, data=mesh)
     options = NS(uv_respect_bevels=False, uv_constrained_fill=False, uv_structural_rows=False)
     scene = NS(hotspotuv_decal_mesh=options, hotspotuv_settings=NS(straighten_strips=False))
@@ -84,7 +87,7 @@ def host(monkeypatch):
         else:
             monkeypatch.setattr(scaffold_bevel, "query", Mock(return_value=(binding, bevel and inferred)))
         source = NS(faces={"f0": object()})
-        filters = NS(options=NS(world_up=(1., 0., 0.)))
+        filters = NS(options=NS(world_up=(1., 0., 0.)), axes={})
         raw = NS(source_snapshot=source, diagnostics=NS(has_blocking=False), filter_snapshot=filters)
         joined = NS(source_snapshot=source, diagnostics=raw.diagnostics, joined=True, filter_snapshot=filters)
         read = Mock(side_effect=lambda ctx, api, roles, *_: (raw, "", roles))
@@ -146,6 +149,8 @@ def test_one_plan_one_solve_one_write(host, case, observe):
     capture = {} if observe else None
     auto = case != "manual"
     h.build(True if auto else None, capture)
+    from cftuv.scaffold_uv_operator import inspection_mode
+    assert inspection_mode(h.mesh) is auto
     api, plan = h.api, h.plan
     api.prepare_quilts.assert_called_once_with(h.raw, h.binding, automatic=auto)
     api.assemble_quilts.assert_called_once_with(h.joined)

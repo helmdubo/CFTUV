@@ -184,7 +184,7 @@ def _quilt_triangles(mesh, ownership):
 def _inspect(context):
     api = bridge._scaffold(inspection=True, graph=True)
     _, prepared, _, _, warnings = uv._prepare(
-        context, straighten_strips=False, automatic=True, inspection_api=api)
+        context, straighten_strips=uv.inspection_mode(context.active_object.data), automatic=True, inspection_api=api)
     base, graph = prepared.context, prepared.structure
     names = api.chain_labels(base.topology_snapshot)
     traits = api.patch_traits(base, graph)
@@ -225,6 +225,7 @@ class _Overlay:
     def __init__(self, context, points, counts, labels):
         self.obj, self.layer = context.active_object, context.view_layer
         self.mesh = self.obj.data
+        self.straighten = uv.inspection_mode(self.mesh)
         self.selected = self.obj.select_get(view_layer=self.layer)
         self.masked = False
         self.labels, self.quilts, self.surface = labels, None, None
@@ -250,6 +251,7 @@ class _Overlay:
     def current(self, context):
         return (context.mode == "OBJECT" and context.view_layer == self.layer
                 and self.layer.objects.active == self.obj and self.obj.data == self.mesh
+                and self.straighten == uv.inspection_mode(self.mesh)
                 and context.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
 
     def mask_source(self, hide):

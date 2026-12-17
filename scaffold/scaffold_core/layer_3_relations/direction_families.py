@@ -299,6 +299,11 @@ def _in_patch_geodesic_crossings(
         self_seam_chain_ids,
     ):
         junction, first, second, angle = pair.junction, pair.first, pair.second, pair.angle
+        # Tangency at a support is local. The two ends of a sampled bend
+        # cannot make their supports one line by transitive continuation.
+        if (first.patch_chain_id == second.patch_chain_id and first.shape_kind != second.shape_kind
+                and PatchChainShapeKind.SURFACE_CURVE in (first.shape_kind, second.shape_kind)):
+            continue
         if abs(angle - pi) > GEODESIC_STRAIGHT_TOLERANCE:
             continue
         confidence = min(first.confidence, second.confidence, junction.confidence)
@@ -598,9 +603,7 @@ def is_straight_hinge(
     """Rigid transport needs the same complete 3D line on every side."""
 
     facts = geometry.chain_facts.get(chain_id)
-    if facts is None or facts.chord_length <= EPSILON or not facts.segments:
-        return False
-    if len(facts.segments) > 1 and straight_chord_error(facts) is None:
+    if facts is None or straight_chord_error(facts) is None:
         return False
     indices = tuple(segment.segment_index for segment in facts.segments)
     sides = tuple(runs_by_use)

@@ -144,14 +144,17 @@ def _accepted_solve(context, straighten):
 
 
 def quilt_faces(context):
-    with _accepted_solve(context, False) as capture:
+    mode = scaffold_uv_operator.inspection_mode(context.view_layer.objects.active.data)
+    with _accepted_solve(context, mode) as capture:
         result = capture["result"]
         islands = result.assembly.island_by_patch_id
         return {int(fid[1:]): islands[pid] for fid, pid in result.patch_by_source_face.items()}
 
 
-def snapshot(context, straighten=False):
+def snapshot(context, straighten=None):
     source = context.view_layer.objects.active
+    if straighten is None:
+        straighten = scaffold_uv_operator.inspection_mode(source.data)
     api = bridge._scaffold(inspection=True, graph=True)
     with _accepted_solve(context, straighten) as capture:
         graph = api.uv_graph(capture["plan"], capture["binding"], capture["result"],
@@ -198,7 +201,7 @@ def write_viewer(graph, folder):
 class HOTSPOTUV_OT_InspectUVGraph(bpy.types.Operator):
     bl_idname = "hotspotuv.inspect_uv_graph"
     bl_label = "Inspect UV Graph"
-    bl_description = ("Inspect Unwrap in a local browser tab. Shift-click for Unwrap + Straighten Strips. "
+    bl_description = ("Inspect the active map's Scaffold mode. Shift-click for Unwrap + Straighten Strips. "
                       "Run on a temporary copy without changing the source UVs")
 
     straighten_strips: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -210,12 +213,14 @@ class HOTSPOTUV_OT_InspectUVGraph(bpy.types.Operator):
                 and context.scene.hotspotuv_decal_mesh.uv_mapping_mode == "SCAFFOLD")
 
     def invoke(self, context, event):
-        self.straighten_strips = event.shift
+        if event.shift:
+            self.straighten_strips = True
         return self.execute(context)
 
     def execute(self, context):
         try:
-            graph = snapshot(context, self.straighten_strips)
+            explicit = self.properties.is_property_set("straighten_strips")
+            graph = snapshot(context, self.straighten_strips if explicit else None)
             folder = bpy.utils.user_resource("DATAFILES", path="cftuv/uv-graph", create=True)
             if not folder:
                 raise OSError("UV graph data folder unavailable")

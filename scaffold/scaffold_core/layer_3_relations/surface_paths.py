@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: 3 - Relations
 
 Rules:
 - Read oriented uses and local boundary witnesses, G2 corner angles and existing G3 corners and crossings.
@@ -16,13 +16,12 @@ from math import pi
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines
+from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
 from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
-from scaffold_core.pipeline.chain_plane import ChainPlane, measure_chain_plane
-from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.loop_sides import LoopSides, line_precision
+from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
+from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
 
 @dataclass(frozen=True)
@@ -144,8 +143,7 @@ def _links(context, loops, linear, border, runs):
             contacts[b, 0].extend(candidates)
     noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
              if status in ("SIDE_TURNS", "UNCERTAIN") and u.id in linear}
-    turns = {p.patch_chain_id: p.measured_turns for p in relations.patch_chain_shape_relations
-             if p.patch_chain_id in noisy and p.measured_turns}
+    turns = border.measured_turns(noisy)
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
                 if status == "NOT_ONE_SURFACE_LINE"}
     following, angles, twins = {}, {}, {}
@@ -182,6 +180,13 @@ def _links(context, loops, linear, border, runs):
                     span = candidate
             parts.append(span)
         plane = measure_chain_plane(context, (a, b), parts)
+        # A short bevel and its wall form one measured path across a
+        # certified hinge. Bound lateral drift on the shorter arm relative
+        # to the longer support. Keep local corner precision unchanged.
+        lever = 1.
+        if crossing and hinge and not any(parts) and a.id in linear and b.id in linear:
+            lengths = [context.geometry_facts.chain_facts[u.chain_id].length for u in (a, b)]
+            lever = min(lengths) / max(lengths)
         continuation = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
         if angle is None or plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
@@ -189,9 +194,9 @@ def _links(context, loops, linear, border, runs):
             status = "NOT_TWO_LINES"
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
-        elif (straight := roundoff_match(abs(angle - pi), error)):
+        elif (straight := structural_match(abs(angle - pi) * lever, error * lever)):
             status = continuation
-        elif (right := roundoff_match(min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error)):
+        elif (right := structural_match(min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error)):
             status = "ORTHOGONAL"
         elif straight is None or right is None:
             status = "UNCERTAIN"
@@ -248,7 +253,7 @@ def _unambiguous(links, field):
                  else link for link in links)
 
 
-def surface_paths(context: PipelineContext, loops: tuple[LoopSides, ...]):
+def surface_paths(context, loops: tuple[LoopSides, ...]):
     """Maximal one-to-one walks within the measured directional families."""
     linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
@@ -401,78 +406,3 @@ def paired_sections(graph):
         if all(a.end.chain_id == b.start.chain_id and a.end.orientation_sign == -b.start.orientation_sign
                for a, b in zip(rows, rows[1:] + (rows[:1] if closed else ()))):
             yield first, second, rows
-
-
-def complete_belt_spines(context, loops, links, spines, pairs):
-    """Extend a unique pair of strict runs around reciprocal exterior belts.
-
-    A measured turn stays a turn. Only the scope of the two paths changes.
-    """
-    if not pairs:
-        return spines
-    peers = {a.uses[0].id: b for pair in opposite_spines(spines, loops) for a, b in (pair, pair[::-1])
-             if a.status == "OPEN" and len(a.uses) > 1}
-    if not peers:
-        return spines
-    owners = {u.id: s for s in spines if not s.member_spans for u in s.uses}
-    sides = {loop.loop.id: loop for loop in loops}
-    measured = {u.id for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
-    crossings = defaultdict(list)
-    for link in links:
-        if (link.before.id in measured and link.after.id in measured
-                and link.semantic_status in ("CONTINUES", "TURN")
-                and link.crossing and link.crossing.kind == "SCAFFOLD_NODE"):
-            crossings[link.before.id, link.hinge].append(link.after.id)
-
-    def extend(belt):
-        path = []
-        for i, step in enumerate(belt.steps):
-            a, end, b = step.incoming, step.profile.end_use, step.outgoing
-            if (end is None or crossings[a.use.id, a.rail.chain_id] != [end.id]
-                    or crossings[end.id, b.rail.chain_id] != [b.use.id]
-                    or b.use is not belt.steps[(i + 1) % len(belt.steps)].incoming.use):
-                return None
-            path.extend((a.use, end))
-
-        members = {u.id for u in path}
-        parts = {s.uses[0].id: s for u in path if (s := owners.get(u.id)) is not None}
-        runs = [s for s in parts.values() if s.status != "SINGLE"]
-        if len(members) != len(path) or len(runs) != 1:
-            return None
-        run, = runs
-        head = run.uses[0]
-        if head.id not in peers or head.id not in members:
-            return None
-        start = path.index(head)
-        cycle = tuple(path[start:] + path[:start])
-        n = len(run.uses)
-        if cycle[:n] != run.uses:
-            return None
-        plane = measure_chain_plane(context, cycle)
-        if plane.status == "UNRESOLVED":
-            return None
-        ribs = {(u.id, z.key if z else ()): (u, z)
-                for s in parts.values() for u, z in s.portions(True) if u.id not in members}
-        intervals = tuple(z for _, z in ribs.values())
-        return SurfaceSpine(cycle, tuple(u for u, _ in ribs.values()), plane, "CLOSED", cycle[n:],
-                            rib_spans=intervals if any(intervals) else ())
-
-    candidates = []
-    for pair in pairs:
-        if (pair.status != "PAIRED" or len(pair.belts) != 2
-                or any(s.winding != "POSITIVE" for s in pair.supports)
-                or any(b.status != "CLOSED" or b.center is None or b.center_status != "CONFIRMED"
-                       or b.center_winding != "POSITIVE" or len(b.steps) != len(pair.supports)
-                       for b in pair.belts)):
-            continue
-        a, b = map(extend, pair.belts)
-        if (a and b and peers[a.uses[0].id] is owners[b.uses[0].id]
-                and opposite_spines((a, b), (sides[u.loop_id] for u in a.uses))):
-            candidates.append((a, b))
-
-    # Competing claims invalidate both pairs, independent of discovery order.
-    claims = Counter(u.id for pair in candidates for s in pair for u in s.uses)
-    accepted = [s for pair in candidates if all(claims[u.id] == 1 for p in pair for u in p.uses) for s in pair]
-    absorbed = {u.id for s in accepted for u in s.deviations}
-    replacements = {s.uses[0].id: s for s in accepted}
-    return tuple(replacements.get(s.uses[0].id, s) for s in spines if s.uses[0].id not in absorbed)

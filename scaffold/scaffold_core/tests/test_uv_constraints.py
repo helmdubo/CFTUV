@@ -82,8 +82,12 @@ def test_stitched_sites_keep_both_origins_and_share_a_node_even_after_spine_retr
         ends[0][1].a = 42.
 
 
-def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown():
-    ctx, result, patch = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"))
+@pytest.mark.parametrize("right_corners", [False, True])
+def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown(right_corners):
+    # The detached end has two connected RIGHT corners unless its outer corner moves.
+    moved = () if right_corners else (("eb0", (4., -.3, 0.)),)
+    ctx, result, patch = ladders._synthetic(ladders.STRAIGHT_A, ladders.LIFTED_B, joins=("A",), splits=("B", "EB"),
+                                            moved=moved)
     ladder = ladders._ladder(ctx, patch).ladder
     (quilt,) = [c for c in result.constraints if c.ladder_ties]
     assert len(quilt.ladder_ties) == len(ladder.profile_lines) == 4
@@ -91,7 +95,8 @@ def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown():
     applied = sorted((p.vertex_id, patch) for p in result.vertices
                      if p.patch_id == patch and p.source_vertex_id in {"p1_1", "p2_1"})
     assert len(applied) == 2 and quilt.applied_ladder_keys == tuple(applied)
-    assert len(result.skeleton_vertices) == 20 and len(result.vertices) == 22
+    expected = 20 if right_corners else 16
+    assert len(result.skeleton_vertices) == expected and len(result.vertices) == expected + 2
     assert len(result.pin_changes) == 2
     assert all(c.action == "ADDED" and c.reason == "LADDER_TIE" for c in result.pin_changes)
     _assert_replay(result)
@@ -99,10 +104,15 @@ def test_stitched_end_controls_width_and_unsolved_axis_remains_unknown():
     # This end measures 0.3. Its target follows the 0.2 stitched end.
     assert end.kind == "SHARED_A" and end.delta_b == pytest.approx(0.2)
     assert end.delta_b_available and end.delta_a is None
-    (partial,) = [c for c in result.constraints if not any(p.island_id == c.island_id for p in result.vertices)]
-    (run,) = [r for r in partial.runs if r.kind == "SHARED_B"]
-    assert run.delta_a_available and run.start.a != run.end.a
-    assert run.start.b is run.end.b is None
+    if right_corners:
+        detached, = [c for c in result.constraints if any(r.start.source_vertex_id == "eb0" for r in c.runs)]
+        assert [r.kind for r in detached.runs] == ["SHARED_B", "SHARED_A", "OBLIQUE", "SHARED_A"]
+    partial = [c for c in result.constraints if not any(p.island_id == c.island_id for p in result.vertices)]
+    assert len(partial) == (1 if right_corners else 2)
+    for piece in partial:
+        (run,) = [r for r in piece.runs if r.kind == "SHARED_B"]
+        assert run.delta_a_available and run.start.a != run.end.a
+        assert run.start.b is run.end.b is None
 
 
 def test_unmeasured_rail_stays_straight_without_reintroducing_length():

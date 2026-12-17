@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: 3 - Relations
 
 Rules:
 - Preserve every oriented BoundaryLoop and its original PatchChain occurrences.
@@ -7,18 +7,14 @@ Rules:
 - Report structural evidence only. A tolerant line or right corner alone proves no rectangle.
 """
 
-from collections import defaultdict
 from dataclasses import dataclass
-from math import isclose, isfinite
+from math import isfinite
 
-from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind, PatchChain
 from scaffold_core.layer_2_geometry.measures import float32_radius
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match
+from scaffold_core.layer_3_relations.chain_refinement import side_status_index
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
-from scaffold_core.pipeline.chain_plane import chain_geometry_problem
-from scaffold_core.pipeline.context import PipelineContext
 
 
 @dataclass(frozen=True)
@@ -43,40 +39,6 @@ class LoopSides:
                      for side in self.side_status)
 
 
-def _side_status(chain, facts, use, pieces):
-    problem = chain_geometry_problem(chain, facts, use)
-    if problem:
-        return "SIDE_DEGENERATE" if problem == "DEGENERATE_SEGMENT" else "SIDE_INCOMPLETE"
-    if (not isfinite(facts.length) or facts.length <= 0
-            or any(not any(s.direction)
-                   or not all(map(isfinite, s.direction)) for s in facts.segments)):
-        return "SIDE_DEGENERATE"
-    indices = sorted(i for piece in pieces for i in piece.segment_indices)
-    if (indices != list(range(len(facts.segments)))
-            or not isclose(sum(p.length for p in pieces), facts.length, rel_tol=DEFAULT_FLOAT_EPSILON)
-            or any(piece.chain_id != use.chain_id or piece.patch_id != use.patch_id
-                   or not piece.segment_indices or piece.kind is PatchChainShapeKind.UNRESOLVED
-                   for piece in pieces)):
-        return "SHAPE_UNRESOLVED"
-    if len(pieces) != 1 or pieces[0].kind is not PatchChainShapeKind.SURFACE_LINE:
-        return "NOT_ONE_SURFACE_LINE"
-    piece = pieces[0]
-    if len(piece.measured_turns) != len(facts.segments) - 1:
-        return "SHAPE_UNRESOLVED"
-    return line_precision(piece.measured_turns, piece.surface_turning_total)
-
-
-def line_precision(turns, total):
-    if (all(abs(a) <= DEFAULT_FLOAT_EPSILON for a, _ in turns)
-            and abs(total) <= DEFAULT_FLOAT_EPSILON):
-        return "LINE"
-    matches = [roundoff_match(abs(a), e) for a, e in turns]
-    matches.append(roundoff_match(abs(total), sum(e for _, e in turns)))
-    if False in matches:
-        return "SIDE_TURNS"
-    return "UNCERTAIN" if None in matches else "LINE"
-
-
 def _rectangle(side_status, angles, lengths, angle_errors, length_errors):
     if "UNCERTAIN" in side_status:
         return "UNCERTAIN"
@@ -84,13 +46,13 @@ def _rectangle(side_status, angles, lengths, angle_errors, length_errors):
         return "NOT_ONE_SURFACE_LINE"
     for i in (0, 1):
         scale = max(lengths[i], lengths[i + 2])
-        match = roundoff_match(abs(lengths[i] - lengths[i + 2]) / scale,
+        match = structural_match(abs(lengths[i] - lengths[i + 2]) / scale,
                                (length_errors[i] + length_errors[i + 2]) / scale)
         if not match:
             return "UNCERTAIN" if match is None else "OPPOSITE_LENGTH_MISMATCH"
-    # G3 tolerates small bends and shear. Only roundoff is admissible here.
+    # G3 tolerates small bends and shear. Test the entire opposing pair within the structural budget.
     right = min(RIGHT_CORNER_ANGLES, key=lambda r: max(abs(a - r) for a in angles))
-    matches = tuple(roundoff_match(abs(a - right), e) for a, e in zip(angles, angle_errors))
+    matches = tuple(structural_match(abs(a - right), e) for a, e in zip(angles, angle_errors))
     if False in matches:
         return "NOT_ALL_RIGHT"
     if None in matches:
@@ -110,8 +72,7 @@ def _measure(context, loop, fans, shapes):
     angle_errors = tuple(f.angle_error_radians if f else 0.0 for f in corners)
     length_errors = tuple(sum(float32_radius(s.start_position) + float32_radius(s.end_position)
                               for s in f.segments) if f else 0.0 for f in facts)
-    status = tuple(_side_status(top.chains.get(u.chain_id), f, u, shapes.get(u.id, ()))
-                   for u, f in zip(uses, facts))
+    status = tuple(shapes.get(u.id, "SHAPE_UNRESOLVED") for u in uses)
 
     def unresolved(reason):
         return LoopSides(loop, uses, (), angles, lengths, status, "UNRESOLVED", False, reason,
@@ -138,7 +99,7 @@ def _measure(context, loop, fans, shapes):
                      angle_errors, length_errors)
 
 
-def loop_sides(context: PipelineContext) -> tuple[LoopSides, ...]:
+def loop_sides(context) -> tuple[LoopSides, ...]:
     """One reading per G1 loop, retaining measurements even at other arities."""
     if context.topology_snapshot is None or context.geometry_facts is None:
         raise ValueError("LOOP_SIDES_REQUIRES_TOPOLOGY_AND_GEOMETRY")
@@ -147,8 +108,5 @@ def loop_sides(context: PipelineContext) -> tuple[LoopSides, ...]:
         key = fan.patch_id, fan.vertex_id
         angle = fan.interior_angle_sum
         fans[key] = fan if key not in fans and isfinite(angle) and angle > 0 else None
-    shapes = defaultdict(list)
-    if context.relation_snapshot is not None:
-        for piece in context.relation_snapshot.patch_chain_shape_relations:
-            shapes[piece.patch_chain_id].append(piece)
+    shapes = side_status_index(context)
     return tuple(_measure(context, loop, fans, shapes) for loop in context.topology_snapshot.loops.values())

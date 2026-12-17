@@ -363,6 +363,7 @@ def _buttons(mesh):
                 [(edge.use_seam, edge.select) for edge in mesh.edges])
 
     api = bridge._scaffold(bands=True)
+    button_maps = []
     with patch.object(bridge, "_scaffold", return_value=api), \
             patch.object(api, "features", wraps=api.features) as features, \
             patch.object(api, "layout", wraps=api.layout) as layout, \
@@ -380,6 +381,7 @@ def _buttons(mesh):
             assert stage.call_args.kwargs["constrained"] is True
             assert stage.call_args.kwargs["strip_rows"] is expected
             assert "reset_free" not in stage.call_args.kwargs
+            button_maps.append(mesh.uv_layers.active_index)
 
         # A scripted call with no property must not reuse the last button.
         with patch.object(bevel_native, "whole_mesh_roles") as read:
@@ -388,6 +390,8 @@ def _buttons(mesh):
         assert layout.call_args.kwargs["mode"] == "OFF"
         assert not solve.call_args.kwargs["enabled"] and not features.call_args.kwargs["straighten_strips"]
         assert "constrained" not in stage.call_args.kwargs
+
+    _inspection_modes(mesh, button_maps)
 
     # Do not read rejected native evidence a second time as a G4 request.
     previous = _maps(mesh)[-3][2]
@@ -399,6 +403,32 @@ def _buttons(mesh):
         assert read.call_args.kwargs["include_face_strength"] is False
     assert _maps(mesh)[-1][2] == previous
     assert tuple(row.value for row in mesh.attributes[bf.FACE_STRENGTH_ATTRIBUTE].data) == values
+
+
+def _inspection_modes(mesh, slots):
+    from cftuv import scaffold_graph as graph, scaffold_overlay as overlay, scaffold_uv_operator as uv
+
+    ctx = bpy.context
+    before, old = _maps(mesh), mesh.uv_layers.active_index
+    try:
+        for slot, expected in ((slots[1], True), (slots[0], False), (slots[1], True), (0, False)):
+            mesh.uv_layers.active_index = slot
+            with patch.object(uv, "_prepare", wraps=uv._prepare) as prepare, \
+                    patch.object(uv, "_build", wraps=uv._build) as build:
+                overlay._inspect(ctx)
+                assert prepare.call_args.kwargs["straighten_strips"] is expected
+                build.assert_not_called()
+                assert graph.quilt_faces(ctx)
+                assert build.call_args.args[1] is expected
+                snapshot = graph.snapshot(ctx)
+                assert build.call_args.args[1] is expected
+                assert snapshot["mode"] == ("Unwrap + Straighten Strips" if expected else "Unwrap")
+                assert mesh.uv_layers.active_index == slot and _maps(mesh) == before
+        assert graph.snapshot(ctx, True)["mode"] == "Unwrap + Straighten Strips"
+        mesh.uv_layers.active_index = slots[1]
+        assert graph.snapshot(ctx, False)["mode"] == "Unwrap"
+    finally:
+        mesh.uv_layers.active_index = old
 
 
 def _automatic_bevels():

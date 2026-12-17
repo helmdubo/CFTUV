@@ -16,7 +16,7 @@ from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import cross, dot, normalize
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.chain_relations import contour_points
-from scaffold_core.pipeline.surface_paths import paired_sections
+from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.user_filters.model import PatchClass
 
 
@@ -122,9 +122,8 @@ def compound_structures(context, graph, relations, traits):
         if members:
             yield Compound("BEVEL_TRANSITION", tuple(members))
 
-    if filters and filters.options.world_up:
-        up = normalize(filters.options.world_up)
+    if filters and filters.patch_classes:
         for patch in context.topology_snapshot.patches.values():
             if (patch.id in vertical and len(patch.loop_ids) >= 2
                     and not {"BEVEL_STRIP", "BEVEL_JUNCTION", "BAND"}.intersection(traits[patch.id]["tags"])):
-                yield from _facade_rows(context, patch, relations, up)
+                yield from _facade_rows(context, patch, relations, normalize(filters.axis_for(patch.id)))

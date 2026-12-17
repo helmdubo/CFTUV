@@ -14,7 +14,8 @@ from math import cos, pi, sin
 import pytest
 
 from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_pipeline_context
-from scaffold_core.pipeline.surface_paths import complete_belt_spines, opposite_spines, spine_sections
+from scaffold_core.pipeline.chain_structure import complete_belt_spines
+from scaffold_core.layer_3_relations.surface_paths import opposite_spines, spine_sections
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source

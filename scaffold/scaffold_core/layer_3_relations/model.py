@@ -635,6 +635,7 @@ class PatchChainShapeRelation:
     evidence: tuple[Evidence, ...] = ()
     # Interior fan turns and absolute angular error bounds in segment order.
     measured_turns: tuple[tuple[float, float], ...] = ()
+    tangent_arc: bool = False
 
 
 class RunCornerKind(str, Enum):
@@ -694,7 +695,7 @@ class RunCornerRelation:
 
 @dataclass(frozen=True)
 class RunBridgedCornerRelation:
-    """Evidence-only right corner of one patch surface turned over one bridge run.
+    """Evidence-only right corner over a chamfer or a measured curved span.
 
     In one patch and loop the arriving run's END meets the bridge run's START
     and the bridge's END meets the leaving run's START, both at a
@@ -702,15 +703,15 @@ class RunBridgedCornerRelation:
     boundary turns only at the two corners; interior_angle_sum is the angle
     the two corners make together (first + second - pi): within the DD-45
     tolerance of pi/2 (convex) or 3*pi/2 (reflex), as for a RIGHT corner.
-    Each record spans exactly one bridge run (two consecutive corners); a
-    chain of OTHER corners may give overlapping records. It sets no role and
+    A curved bridge also includes all interior turns in the angle and names
+    its runs in walk order. It sets no role and
     creates no family, crossing, rail or node.
     """
 
     id: str
     patch_id: PatchId
     arriving_directional_evidence_id: str
-    bridge_directional_evidence_id: str
+    bridge_directional_evidence_id: str | None
     leaving_directional_evidence_id: str
     arriving_corner_id: str
     leaving_corner_id: str
@@ -719,6 +720,7 @@ class RunBridgedCornerRelation:
     interior_angle_sum: float
     confidence: float
     evidence: tuple[Evidence, ...] = ()
+    bridge_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,30 @@ from . import envelope_wall_cut as bridge
 from .envelope_decal_rebind import local_editable
 
 
+_MAP_MODES = "_cftuv_scaffold_modes_v1"
+
+
+def _layer_key(layer, slot):
+    from .scaffold_uv_marks import _names
+    return _names(layer.name, slot)[0]
+
+
+def inspection_mode(mesh):
+    """Unmarked maps use Unwrap. The map key follows the UV marks' name and slot."""
+    layers = mesh.uv_layers
+    if layers.active is None:
+        return False
+    return mesh.get(_MAP_MODES, {}).get(_layer_key(layers.active, layers.active_index)) == "S"
+
+
+def _record_mode(mesh, straighten):
+    layers = mesh.uv_layers
+    live = {_layer_key(layer, i) for i, layer in enumerate(layers)}
+    modes = {k: v for k, v in mesh.get(_MAP_MODES, {}).items() if k in live}
+    modes[_layer_key(layers.active, layers.active_index)] = "S" if straighten else "U"
+    mesh[_MAP_MODES] = modes
+
+
 def _checked(pipeline):
     if pipeline.diagnostics.has_blocking:
         issue = next(d for d in pipeline.diagnostics.diagnostics if d.severity == "BLOCKING")
@@ -270,7 +294,8 @@ def _unwrap(context, straighten_strips, trace):
         raise ValueError("SCAFFOLD_UV_INCOMPLETE")
     layout = api.layout(plan.context.source_snapshot, result, mode=mode, matrix_world=tuple(map(tuple, obj.matrix_world)),
                         scale=scale, belt_anchors=plan.belt_anchors, band_axes=dict(plan.axes),
-                        wall_islands=plan.walls, **({"structural_axis": plan.context.filter_snapshot.options.world_up}
+                        wall_islands=plan.walls, **({"structural_axis": plan.context.filter_snapshot.options.world_up,
+                                                      "structural_axes": plan.context.filter_snapshot.axes}
                                                    if automatic else {}))
     fill_options = {}
     if constrained:
@@ -318,6 +343,7 @@ def _unwrap(context, straighten_strips, trace):
             reason = "Verified with quality warnings" if issues else "Verified all quilts"
             trace.accept(plan.context, binding, result, reason, belt=plan.belt, quilt_plan=plan)
             trace.publish(info, rows_info, warnings, summary)
+        _record_mode(mesh, straighten_strips)
     except Exception:
         if obj.mode == "OBJECT" and name in maps:
             maps.remove(maps[name])

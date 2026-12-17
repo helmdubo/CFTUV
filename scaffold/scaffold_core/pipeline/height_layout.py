@@ -426,7 +426,7 @@ def _wall_scales(chart, placed, heights, scale, patch_by_face, pinned):
 
 
 def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode="OFF", matrix_world, scale=1., up=_UP,
-                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axis=_EXPLICIT):
+                       belt_anchors=(), band_axes=None, wall_islands=(), structural_axis=_EXPLICIT, structural_axes=None):
     """Return a post-unwrap layout callback. The datum includes the full source selection even for a local cut."""
     if mode == "OFF":
         return None
@@ -579,9 +579,16 @@ def make_height_layout(source: SourceMeshSnapshot, result: SolveResult, *, mode=
     if structural_axis is not _EXPLICIT:
         guide_points = {v: source.vertices[v].position for v in points}
         guide_heights = {v: dot(structural_axis, p) for v, p in guide_points.items()} if structural_axis else {}
+    def face_levels(fid, vs):
+        if not structural_axes or structural_axis:
+            return guide_heights
+        direction = structural_axes.get(result.patch_by_source_face[fid])
+        return {v: dot(direction, guide_points[v]) for v in vs} if direction else {}
+
     support = frozenset(
-        (fid, (i - 1) % len(vs), i) for fid, vs in faces.items() for i, b in enumerate(vs)
-        if guide_heights and _upright(vs[i - 1], b, guide_points, guide_heights)
+        (fid, (i - 1) % len(vs), i) for fid, vs in faces.items()
+        if (levels := face_levels(fid, vs)) for i, b in enumerate(vs)
+        if _upright(vs[i - 1], b, guide_points, levels)
     )
     return HeightLayout(layout, support, measure)
 

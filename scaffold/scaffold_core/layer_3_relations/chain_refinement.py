@@ -14,7 +14,12 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 from itertools import groupby
+from math import isclose, isfinite
 from typing import Iterator
+
+from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
+from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
+from scaffold_core.layer_3_relations.roundoff import roundoff_match
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -148,6 +153,48 @@ def build_patch_chain_spans(topology, evidence, corners, pieces):
     return spans
 
 
+def _side_status(chain, facts, use, pieces):
+    problem = chain_geometry_problem(chain, facts, use)
+    if problem:
+        return "SIDE_DEGENERATE" if problem == "DEGENERATE_SEGMENT" else "SIDE_INCOMPLETE"
+    if (not isfinite(facts.length) or facts.length <= 0
+            or any(not any(s.direction)
+                   or not all(map(isfinite, s.direction)) for s in facts.segments)):
+        return "SIDE_DEGENERATE"
+    indices = sorted(i for piece in pieces for i in piece.segment_indices)
+    if (indices != list(range(len(facts.segments)))
+            or not isclose(sum(p.length for p in pieces), facts.length, rel_tol=DEFAULT_FLOAT_EPSILON)
+            or any(piece.chain_id != use.chain_id or piece.patch_id != use.patch_id
+                   or not piece.segment_indices or piece.kind is PatchChainShapeKind.UNRESOLVED
+                   for piece in pieces)):
+        return "SHAPE_UNRESOLVED"
+    if len(pieces) != 1 or pieces[0].kind is not PatchChainShapeKind.SURFACE_LINE:
+        return "NOT_ONE_SURFACE_LINE"
+    piece = pieces[0]
+    if len(piece.measured_turns) != len(facts.segments) - 1:
+        return "SHAPE_UNRESOLVED"
+    return line_precision(piece.measured_turns, piece.surface_turning_total)
+
+
+def line_precision(turns, total):
+    if (all(abs(a) <= DEFAULT_FLOAT_EPSILON for a, _ in turns)
+            and abs(total) <= DEFAULT_FLOAT_EPSILON):
+        return "LINE"
+    matches = [roundoff_match(abs(a), e) for a, e in turns]
+    matches.append(roundoff_match(abs(total), sum(e for _, e in turns)))
+    if False in matches:
+        return "SIDE_TURNS"
+    return "UNCERTAIN" if None in matches else "LINE"
+
+
+def side_status_index(context):
+    """Read raw pieces here, exposing only the validated whole-use precision."""
+    top, relations = context.topology_snapshot, context.relation_snapshot
+    groups = _shape_relations_by_patch_chain(relations.patch_chain_shape_relations) if relations else {}
+    return {u.id: _side_status(top.chains.get(u.chain_id), context.geometry_facts.chain_facts.get(u.chain_id),
+                               u, groups.get(u.id, ())) for u in top.patch_chains.values()}
+
+
 class BoundaryLines:
     """Local line witnesses on true borders, indexed by the end of a use."""
 
@@ -160,6 +207,10 @@ class BoundaryLines:
             key = _arriving_leaving(corner)
             if key:
                 self.corners[key] = corner.kind if key not in self.corners else None
+
+    def measured_turns(self, use_ids):
+        return {p.patch_chain_id: p.measured_turns for p in self.pieces.values()
+                if p.patch_chain_id in use_ids and p.measured_turns}
 
     def terminal(self, use, end, crossing):
         spans = self.spans.get(use.id)

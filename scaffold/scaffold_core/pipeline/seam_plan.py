@@ -9,11 +9,12 @@ Rules:
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from math import fsum
+from math import acos, fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
@@ -238,7 +239,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         choices = [k for k in pair if k not in rules or rules[k].rule == RULE_BEVEL_WITH_ITS_SURFACES]
         if not choices:
             continue
-        preference = {k: rib_preference(context.filter_snapshot, geo.chain_facts[k]) for k in choices}
+        preference = {k: rib_preference(context.filter_snapshot, geo.chain_facts[k], patch) for k in choices}
         a = _support_normal(geo, adjacent[pair[0]], patch)
         b = _support_normal(geo, adjacent[pair[-1]], other)
         if a is None or b is None:
@@ -250,22 +251,34 @@ def _support_opening(context, rails, bridges, rules, adjacent):
             tie_key = min(map(witness, choices))
         else:
             support, tie_key = (), spatial_key(position)
-        rank = min(preference.values()), round(cosine, 9), support, tie_key
+        rank = min(preference.values()), cosine, support, tie_key
         candidates.append((rank, patch, other, pair, preference, position))
     if not candidates:
         return None
-    rank = min(c[0] for c in candidates)
-    winners = [c for c in candidates if c[0] == rank]
+    # Tie relative to the minimum at each priority. Rounding into buckets
+    # makes the same symmetric support lose a tie at a bucket boundary.
+    def tied(value, best):
+        # Both scores are cosines. A fixed difference in cosine would
+        # erase an inclination of nearly a degree at a vertical rail.
+        return acos(max(-1., min(1., best))) - acos(max(-1., min(1., value))) <= STRUCTURAL_TOLERANCE
+
+    for i in range(2):
+        best = min(c[0][i] for c in candidates)
+        candidates = [c for c in candidates if tied(c[0][i], best)]
+    support = min(c[0][2] for c in candidates)
+    peers = [c for c in candidates if c[0][2] == support]
+    key = min(c[0][3] for c in peers)
+    winners = [c for c in peers if c[0][3] == key]
     if len(winners) != 1:
         raise ValueError("CYCLE_CUT_AMBIGUOUS_SUPPORT")
     (score, cosine, *_), a, b, pair, preference, position = winners[0]
-    weakest = [k for k, value in preference.items() if value == score]
+    weakest = [k for k, value in preference.items() if tied(value, score)]
     if len({points[k] for k in weakest}) != len(weakest):
         raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
-    tied = len(weakest) > 1 or sum(c[0][:-1] == rank[:-1] for c in candidates) > 1
+    by_default = len(weakest) > 1 or len(peers) > 1
     cut = min(weakest, key=witness if intrinsic else points.get)
     return CycleOpening(frozenset((a, b)), frozenset(pair), cut, score, cosine, position,
-                        tied and not intrinsic, bool(tied and intrinsic))
+                        by_default and not intrinsic, bool(by_default and intrinsic))
 
 
 def cycle_proposals(context, structure):

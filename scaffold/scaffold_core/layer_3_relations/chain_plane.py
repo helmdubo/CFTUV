@@ -1,5 +1,5 @@
 """
-Layer: pipeline
+Layer: 3 - Relations
 
 Rules:
 - Measure all segment endpoints of existing PatchChain occurrences together.
@@ -16,7 +16,6 @@ from scaffold_core.ids import PatchChainId, SourceVertexId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_2_geometry.facts import Vector3
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, cross, dot, length, scale, subtract
-from scaffold_core.pipeline.context import PipelineContext
 
 
 @dataclass(frozen=True)
@@ -85,7 +84,7 @@ def oriented_segments(top, geometry, use):
     return edges, vertices, faces, normals
 
 
-def measure_chain_plane(context: PipelineContext, uses: Iterable[PatchChain], spans=()) -> ChainPlane:
+def measure_chain_plane(context, uses: Iterable[PatchChain], spans=()) -> ChainPlane:
     """Keep both sides of shared chains in the evidence, counting each point once."""
     uses = tuple(uses)
     ids = tuple(use.id for use in uses)

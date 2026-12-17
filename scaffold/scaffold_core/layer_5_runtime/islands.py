@@ -51,7 +51,7 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, roundoff_match, straight_chord_error
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
@@ -579,11 +579,9 @@ def _ordered_contacts(context, rigidity, directives):
         if i < len(rows):
             row = rows[i]
             group, neg = priorities[row.id]
-            error = fsum(float32_radius(s.start_position) + float32_radius(s.end_position)
-                         for s in geometry.chain_facts[row.chain_id].segments)
             if not i:
-                first, anchor, radius = group, neg, error
-            if first == group and neg - anchor <= error + radius:
+                first, anchor = group, neg
+            if first == group and neg - anchor <= STRUCTURAL_TOLERANCE * abs(anchor):
                 continue
         if i - start > 1:
             pairs = defaultdict(list)
@@ -592,10 +590,12 @@ def _ordered_contacts(context, rigidity, directives):
             for peers in pairs.values():
                 if len(peers) > 1:
                     tied.update(a.chain_id for a in peers)
-                    peers.sort(key=lambda a: sorted(geometry.chain_facts[a.chain_id].source_vertex_run))
+                    # The last JOIN closes the cycle and is cut. Reserve
+                    # the same lowest physical witness as the belt opening.
+                    peers.sort(key=lambda a: sorted(geometry.chain_facts[a.chain_id].source_vertex_run), reverse=True)
             rows[start:i] = [a for key in sorted(pairs) for a in pairs[key]]
         if i < len(rows):
-            first, anchor, radius, start = group, neg, error, i
+            first, anchor, start = group, neg, i
     return rows, tied
 
 
@@ -767,6 +767,13 @@ def _closure(context, rigidity, part, path_patches, d, angles_ok):
     return _station_proof(context, d, gaps, turn, normal_error, angles_ok)
 
 
+def station_depth(source, face, a, b):
+    """Transverse reach of an incident face from the station edge."""
+    axis = normalize(subtract(b, a))
+    return max(length(cross(axis, subtract(source.vertices[v].position, a)))
+               for v in source.faces[face].vertex_ids)
+
+
 def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
     """One physical coincidence budget for transported rails, closures and solve nodes."""
     uses = context.topology_snapshot.patch_chains
@@ -787,10 +794,7 @@ def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
         for segment, face in zip(facts.segments, faces):
             a = source.vertices[segment.start_source_vertex_id].position
             b = source.vertices[segment.end_source_vertex_id].position
-            axis = normalize(subtract(b, a))
-            depth = max(length(cross(axis, subtract(source.vertices[v].position, a)))
-                        for v in source.faces[face].vertex_ids)
-            span = min(span, depth)
+            span = min(span, station_depth(source, face, a, b))
     drift = RESIDUAL_TOLERANCE_PER_SPAN * span
     if not angles_ok:
         reason = "ANGLE_CONFLICT"
@@ -958,7 +962,7 @@ def _initial_placements(context, rigidity: SeamRigidity, transitions):
         rigid = key in rigidity.planar_patch_ids and key not in rigidity.warped_patch_ids
         # The ordinary rigid frame has precedence. A small bend can be
         # detectable in the profile while still inside its planarity budget.
-        if transition and not (window and rigid):
+        if transition and not rigid:
             chart = develop_transition(source, topology, transition)
             if chart is None:
                 refusals[key] = "METRIC_OR_WINDING"
@@ -1036,15 +1040,33 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context, roun
     target = first_part.point(first, stations[0], source)
     moved = rotate(turn, second_part.point(second, stations[0], source))
     shift = subtract(target, moved)
-    if first in first_part.developments or second in second_part.developments:
-        gaps = tuple((v, dist(first_part.point(first, v, source),
-                              _place(turn, shift, second_part.point(second, v, source)))) for v in stations)
+    transfer = first in first_part.developments or second in second_part.developments
+    fixed = {}
+    if transfer or (len(stations) > 2 and chain in rigidity.straight_chain_ids):
+        targets = {v: first_part.point(first, v, source) for v in stations}
+        gaps = tuple((v, dist(targets[v], _place(turn, shift, second_part.point(second, v, source))))
+                     for v in stations)
+        # Endpoints of an ordinary hinge are on its rotation axis. Interior
+        # stations acquire a common position only across this pair of uses.
+        fixed = {v: targets[v] for v, gap in gaps[1:-1] if gap > EPSILON}
+    if transfer or fixed:
         proof = _station_proof(context, adjacency, gaps)
         if proof.reason != "CLOSED":
-            return None, f"transition rail: {proof.reason}", False, ()
+            kind = "transition rail" if transfer else "hinge"
+            return None, f"{kind}: {proof.reason}", False, ()
     moved_triangles = [
         tuple(_place(turn, shift, point) for point in triangle) for triangle in second_part.triangles
     ]
+    if fixed:
+        for i, (patch, sites) in enumerate(zip(second_part.triangle_patches, second_part.source_sites)):
+            if patch != second or not any(v in fixed for v, _ in sites):
+                continue
+            before = moved_triangles[i]
+            after = tuple(fixed.get(v, p) for (v, _), p in zip(sites, before))
+            a, b = (dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after))
+            if not a * b > 0.:
+                return None, "station projection reverses winding", False, ()
+            moved_triangles[i] = after
     witness = []
     if _overlaps(first_part, moved_triangles, witness=witness, sites=second_part.source_sites, bounds=roundoff):
         a, b = witness

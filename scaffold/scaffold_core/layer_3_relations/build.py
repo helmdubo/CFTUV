@@ -41,7 +41,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
 from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
-from scaffold_core.layer_3_relations.roundoff import roundoff_match
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_3_relations.run_corners import (
     build_run_bridged_corner_relations,
     build_run_corner_relations,
@@ -123,10 +123,11 @@ def build_relation_snapshot(
         patch_chain_endpoint_samples,
         run_endpoint_junctions,
     )
-    run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations)
     patch_chain_spans = build_patch_chain_spans(
         topology, patch_chain_directional_evidence, run_corner_relations, patch_chain_shape_relations,
     )
+    rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
+    run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
     alignment_classes = build_alignment_classes(patch_chain_directional_evidence)
     patch_axes = build_patch_axes(
         topology,
@@ -240,7 +241,7 @@ def _build_patch_adjacency(
         if not angles or None in angles:
             status = "INCOMPLETE"
         else:
-            flat = [roundoff_match(abs(s.signed_angle_radians), s.angle_error_radians) for s in samples]
+            flat = [structural_match(abs(s.signed_angle_radians), s.angle_error_radians) for s in samples]
             kinds = {_dihedral_kind(angle, coplanar) for angle, coplanar in zip(angles, flat)}
             if len(kinds) != 1:
                 status = "MIXED"

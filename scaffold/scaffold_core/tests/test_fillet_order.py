@@ -13,7 +13,9 @@ from struct import pack, unpack
 import pytest
 
 from scaffold_core.layer_4_features.model import FeatureOptions
-from scaffold_core.layer_5_runtime.islands import StitchOutcome, normalize, rotate, rotation_about, seam_rigidity
+from scaffold_core.layer_5_runtime.islands import (
+    StitchOutcome, is_rigid_seam, normalize, rotate, rotation_about, seam_rigidity,
+)
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -103,7 +105,7 @@ def test_outward_neighbours_retain_both_seams_and_a_closed_belt_keeps_one_cut(re
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_four_row_strip_transports_both_supports_without_promoting_a_float32_hinge(reverse):
+def test_four_row_strip_has_straight_rails_but_requires_a_verified_development(reverse):
     rotation = rotation_about(normalize((.5, .3, .7)), 2.34)
 
     def point(x, y, z):
@@ -118,6 +120,11 @@ def test_four_row_strip_transports_both_supports_without_promoting_a_float32_hin
     context = passes.run_pass_2_features(passes.run_pass_1_relations(passes.run_pass_0(source)))
     context = passes.run_pass_3_filters(context, FilterOptions(world_up=rotate(rotation, (0., 0., 1.))))
     contacts = _contacts(context)
-    assert not {d.chain_id for d in contacts} & seam_rigidity(context).straight_chain_ids
+    rigidity = seam_rigidity(context)
+    assert all(d.chain_id in rigidity.straight_chain_ids for d in contacts)
+    assert not any(is_rigid_seam(rigidity, d.chain_id, d.first_patch_id, d.second_patch_id) for d in contacts)
+    island, = plan_quilts(context).topology.assembly.islands
+    transfer, = context.feature_snapshot.transitions
+    assert set(dict(island.frame.developments)) == {transfer.patch_id}
     assert len({d.chain_id for d in contacts}) == 2
     assert all(d.accepted and d.overlap_checked and not d.gate_bypassed for d in contacts)

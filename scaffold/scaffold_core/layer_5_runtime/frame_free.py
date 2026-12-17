@@ -2,14 +2,14 @@
 Layer: 5 - Runtime
 
 Rules:
-- The frame-free consumer of an island without a rigid unfolded frame
+- The consumer of an island's structural lines
   (G0 DD-47, DD-49, DD-51, DD-52): the island lines of the two sides of a
   stitched Chain (runs over the same Chain segments) are joined into one line,
   its island lines are bipartitioned into
   axes by Layer 3 right corners (plain or bridged), whole lines are oriented
   by the corner turn law, an OBLIQUE bridge run is laid by its two corner
-  turns, and a line the corners never reach is reported. The longest line
-  seeds both; a joined line counts its stitched Chain once and keeps the id
+  turns, and a line the corners never reach is reported. The strongest
+  connected support seeds both; a joined line counts its stitched Chain once and keeps the id
   and orientation of its longest part.
 - The stitched rail of a marked ladder strip in the quilt (the uses
   quilt_ladders.stitched_rail_uses names) is one island line between the
@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from math import cos, pi, sin
+from math import cos, fsum, pi, sin
 
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
@@ -275,10 +275,10 @@ def _corner_vertices(chain_id, run_by_id, run_corner_relations, bridged_corners)
         if corner.kind is RunCornerKind.RIGHT and on_chain(first) and on_chain(second):
             cut |= ends(first) & ends(second)
     for corner in bridged_corners:
-        bridge = corner.bridge_directional_evidence_id
-        if all(on_chain(run_id) for run_id in (corner.arriving_directional_evidence_id, bridge,
-                                                corner.leaving_directional_evidence_id)):
-            cut |= ends(bridge)
+        path = corner.bridge_path or (corner.bridge_directional_evidence_id,)
+        a, b = corner.arriving_directional_evidence_id, corner.leaving_directional_evidence_id
+        if all(on_chain(run_id) for run_id in (a, *path, b)):
+            cut |= (ends(a) & ends(path[0])) | (ends(path[-1]) & ends(b))
     return cut
 
 
@@ -464,25 +464,46 @@ def line_lengths(runs, line_of) -> dict[str, float]:
     return length_by_line
 
 
-def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None):
-    """Axis classes via right corners on the patch surface (frame-free).
+def _support_seed(lengths, edges):
+    """Rank each connected component once, counting only supported lengths."""
 
-    Derivation for curved islands, which have no rigid unfolded frame. Two
-    island lines are orthogonal iff two of their runs, both in this island,
+    seen = set()
+    choices = []
+    for start in lengths:
+        if start in seen:
+            continue
+        pending = [start]
+        seen.add(start)
+        members = []
+        while pending:
+            line = pending.pop()
+            if line in lengths:
+                members.append(line)
+            for other in edges.get(line, ()):
+                if other not in seen:
+                    seen.add(other)
+                    pending.append(other)
+        seed = min(members, key=lambda line: (-lengths[line], line))
+        choices.append((-fsum(lengths[line] for line in members), -lengths[seed], seed))
+    return min(choices)[2]
+
+
+def support_graph(runs, family_of, run_corner_relations, bridged_corners, length_by_line, perpendicular=None):
+    """Right corners on the patch surface that can support hard equalities.
+
+    Two island lines are orthogonal when two of their runs, both in this island,
     meet at a Layer 3 RunCornerRelation of kind RIGHT: a right corner of one
     patch's own surface (convex or reflex), or are the arriving and leaving
     runs of a RunBridgedCornerRelation (a right corner turned over one bridge
-    run; the bridge takes no part). The seed (longest) line is AXIS_A;
-    lines meeting it at a right corner are AXIS_B, and so on by BFS.
-    Contradictions degrade the line to OBLIQUE with a diagnostic - never
-    silently forced - and an OBLIQUE line passes no axis to its neighbours.
+    run; the bridge takes no part). A common metric can reject a sloping
+    corner even within the recognition tolerance.
     Line lengths are those join_stitched_lines returns, else the sum of the
     runs.
     """
 
     length_by_family = line_lengths(runs, family_of) if length_by_line is None else length_by_line
     if not length_by_family:
-        return {}
+        return None, {}
     island_run_ids = {e.id for e in runs}
     edges: dict[str, set[str]] = {}
     pairs = [
@@ -500,23 +521,48 @@ def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bri
         fam_a, fam_b = family_of.get(first_id), family_of.get(second_id)
         if fam_a is None or fam_b is None or fam_a == fam_b:
             continue
+        if perpendicular is not None and not perpendicular(first_id, second_id):
+            continue
         edges.setdefault(fam_a, set()).add(fam_b)
         edges.setdefault(fam_b, set()).add(fam_a)
-    seed = sorted(length_by_family, key=lambda fid: (-length_by_family[fid], fid))[0]
-    axis_by_family: dict[str, str] = {seed: "AXIS_A"}
-    pending = [seed]
-    while pending:
-        current = pending.pop()
-        if axis_by_family[current] == "OBLIQUE":
+    return _support_seed(length_by_family, edges), edges
+
+
+def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
+                         *, anchor=None, perpendicular=None):
+    seed, edges = support_graph(runs, family_of, run_corner_relations, bridged_corners, length_by_line, perpendicular)
+    return color_supports(anchor if anchor is not None else seed, edges, diagnostics)
+
+
+def color_supports(seed, edges, diagnostics, across=None):
+    """Color the strongest support. A metric can also tie detached pieces
+    (e.g. a window) to the seed, and veto lines outside the drift budget.
+    """
+
+    if seed is None:
+        return {}
+    axis_by_family = {}
+    # The component's right corners propagate the color. A detached
+    # component needs only one measured relation to the main support.
+    for root in [seed, *(across or ())]:
+        if root in axis_by_family or (across is not None and root not in across):
             continue
-        opposite = "AXIS_B" if axis_by_family[current] == "AXIS_A" else "AXIS_A"
-        for neighbor in sorted(edges.get(current, ())):
-            if neighbor not in axis_by_family:
-                axis_by_family[neighbor] = opposite
-                pending.append(neighbor)
-            elif axis_by_family[neighbor] != opposite:
-                diagnostics.append(f"axis bipartition conflict: {neighbor} -> OBLIQUE")
-                axis_by_family[neighbor] = "OBLIQUE"
+        axis_by_family[root] = "AXIS_B" if across and across[root] else "AXIS_A"
+        pending = [root]
+        while pending:
+            current = pending.pop()
+            if axis_by_family[current] == "OBLIQUE":
+                continue
+            opposite = "AXIS_B" if axis_by_family[current] == "AXIS_A" else "AXIS_A"
+            for neighbor in sorted(edges.get(current, ())):
+                if across is not None and neighbor not in across:
+                    continue
+                if neighbor not in axis_by_family:
+                    axis_by_family[neighbor] = opposite
+                    pending.append(neighbor)
+                elif axis_by_family[neighbor] != opposite:
+                    diagnostics.append(f"axis bipartition conflict: {neighbor} -> OBLIQUE")
+                    axis_by_family[neighbor] = "OBLIQUE"
     return axis_by_family
 
 
@@ -642,6 +688,8 @@ def bridge_vectors(runs, roles, signs, bridged_corners, diagnostics) -> dict[str
     run_by_id = {e.id: e for e in runs}
     vectors_by_bridge: dict[str, list[tuple[float, float]]] = {}
     for corner in bridged_corners:
+        if corner.bridge_directional_evidence_id is None:
+            continue  # The endpoints carry the relation. The arc remains free.
         arriving = corner.arriving_directional_evidence_id
         bridge = corner.bridge_directional_evidence_id
         leaving = corner.leaving_directional_evidence_id

@@ -24,10 +24,10 @@ from scaffold_core.layer_4_features.build import (
 )
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus
 from scaffold_core.pipeline.bevel_belts import _loop_points
-from scaffold_core.pipeline.chain_plane import measure_chain_plane
+from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.chain_relations import ChainRelations, chain_relations
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.surface_paths import _corners
+from scaffold_core.layer_3_relations.surface_paths import _corners
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure

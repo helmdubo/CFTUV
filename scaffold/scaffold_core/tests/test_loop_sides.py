@@ -13,7 +13,7 @@ import pytest
 
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.run_corners import run_corner_kind
-from scaffold_core.pipeline.loop_sides import loop_sides
+from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_layer_5_runtime import _load_capture

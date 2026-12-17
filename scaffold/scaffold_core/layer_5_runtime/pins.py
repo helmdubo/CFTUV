@@ -36,6 +36,7 @@ from scaffold_core.layer_5_runtime.islands import IslandAssembly, QuiltTopology,
 from scaffold_core.layer_5_runtime.quilt_ladders import tie_free_rails
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
 from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, STRIP_LAYOUT, IslandSkeleton, _run_path, build_island_skeletons
+from scaffold_core.layer_5_runtime.slit_fill import slit_targets
 from scaffold_core.layer_5_runtime.structural_rows import align_rows
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME, certified_pins, develop_strip
 
@@ -283,7 +284,31 @@ def _solve_assembly(context, topology: QuiltTopology, structural_rows, *, develo
         uv_cut_chain_ids=topology.uv_cut_chain_ids,
         uv_cut_source_edge_ids=topology.uv_cut_source_edge_ids,
     )
-    return _check_self_seam_pins(result)
+    return _open_slits(context.source_snapshot, _check_self_seam_pins(result))
+
+
+def _open_slits(source, result):
+    targets, released, notes = {}, set(), []
+    for chain, drift, positions in slit_targets(source, result):
+        targets.update(positions)
+        released.add(chain)
+        notes.append(f"SLIT_OPEN {chain} DRIFT {drift:.8g}")
+    if not targets:
+        return result
+    changes = []
+    vertices = []
+    for pin in result.vertices:
+        uv = targets.get((pin.patch_id, pin.vertex_id))
+        if uv is not None:
+            after = replace(pin, uv=uv, source="SLIT_BANK")
+            changes.append(PinChange(pin, after, "SLIT_OPEN"))
+            pin = after
+        vertices.append(pin)
+    constraints = tuple(replace(s, runs=tuple(
+        replace(r, released_kind=r.kind, kind="FREE") if r.parent_chain_id in released else r
+        for r in s.runs)) for s in result.constraints)
+    return replace(result, vertices=tuple(vertices), constraints=constraints,
+                   pin_changes=result.pin_changes + tuple(changes), diagnostics=result.diagnostics + tuple(notes))
 
 
 def _island_vertices(

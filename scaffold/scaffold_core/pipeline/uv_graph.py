@@ -23,7 +23,7 @@ from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, compone
 from scaffold_core.layer_5_runtime.constraints import ladder_transfer_status, run_transfer_status
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.chain_plane import oriented_segments, start_offset
+from scaffold_core.layer_3_relations.chain_plane import oriented_segments, start_offset
 from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
@@ -375,26 +375,18 @@ def _constraint_status(side, scope, kind, status):
 def _decisions(plan, result, ids, nodes, add):
     """Link each accepted planning scope back to occurrences and the actual cut set."""
     stitches = {n["attrs"]["chain_id"]: n["id"] for n in nodes.values() if n["kind"] == "Stitch"}
-    records = {
-        "CYCLE_CUT": iter(map(asdict, plan.cycle_openings)),
-        "BELT_CUT": iter(dict(previous=b.previous_cut, cut=b.cut, splits=b.outer_cuts, joins=b.rejoined,
-                              anchors=b.anchors, anchor_uses=b.anchor_use_ids) for b in plan.belt_cuts),
-        "WALL_BELT": iter(map(asdict, plan.wall_belts)),
-        "SLOPE_BAND": iter(map(asdict, plan.slopes)),
-        "PROFILE_RAIL": iter(map(asdict, plan.profiles.proposals)),
-    }
     outcomes = {s.island_id: s for s in result.profile_outcomes}
     decisions = {d.chain_id: d for d in result.assembly.decisions}
-    for i, scope in enumerate(plan.scopes, 1):
-        data = next(records[scope.kind]) if scope.kind in records else {}
+    for i, proposal in enumerate(plan.accepted, 1):
+        scope, evidence = proposal.scope, proposal.evidence
+        if scope.kind == "BELT_CUT":
+            data = dict(previous=evidence.previous_cut, cut=evidence.cut, splits=evidence.outer_cuts,
+                        joins=evidence.rejoined, anchors=evidence.anchors, anchor_uses=evidence.anchor_use_ids)
+        else:
+            data = {} if scope.kind == "JOIN_BEVELS" else asdict(evidence)
         state = "APPLIED"
         if scope.kind == "JOIN_BEVELS":
-            requested = set()
-            for c in scope.chain_ids:
-                if d := decisions.get(c):
-                    command = next((h.after for h in d.directive_history if h.stage == "bevel_joins"), d.directive)
-                    if command and command.kind.value == "JOIN":
-                        requested.add(c)
+            requested = {d.chain_id for d in proposal.directives if d.kind.value == "JOIN"}
             sewn = requested & result.stitched_chain_ids
             missing = requested - sewn
             data = dict(requested=requested, sewn=sewn, missing=missing)
@@ -557,7 +549,8 @@ def _run_support(context, ids, nodes, transfers, structure, station_support):
             contacts[corner.second_directional_evidence_id].add("RIGHT")
     for corner in g3.run_bridged_corner_relations:
         contacts[corner.arriving_directional_evidence_id].add("BRIDGED_SIDE")
-        contacts[corner.bridge_directional_evidence_id].add("BRIDGE")
+        for run in corner.bridge_path or (corner.bridge_directional_evidence_id,):
+            contacts[run].add("BRIDGE")
         contacts[corner.leaving_directional_evidence_id].add("BRIDGED_SIDE")
     by_use = defaultdict(list)
     for piece in g3.patch_chain_directional_evidence:

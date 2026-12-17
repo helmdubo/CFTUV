@@ -12,10 +12,10 @@ Rules:
   of the two uses of a stitched Chain that cover the same Chain segments are
   one line (one UV per vertex in a quilt; frame_free.join_stitched_lines,
   plan Slice AK); a rigid frame already places both sides alike.
-- Axis roles and run orientation come from the island's unfolded frame
-  (stitch-tree parallel transport) when every patch is planar or developed;
-  an island without one bipartitions its lines into axes by the right
-  corners of its patch surfaces (Layer 3 RunCornerRelation), takes
+- Ordinary islands use one support graph and one bipartition. A metric
+  from rigid transport or a metric-preserving boundary projection measures slope, supplies
+  relative directions for detached lines and anchors their equations.
+  Without a common metric the graph uses surface corners alone and takes
   in-line run signs from its ordered island rails and one sign per line
   from the handedness of those right corners (convex turns left, reflex
   right); an unordered rail or a line the corners contradict stays
@@ -85,6 +85,7 @@ from typing import Any, Mapping
 
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, normalize, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, ScaffoldRailSegment
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.layer_3_relations.scaffold_rails import cut_scaffold_rail, rail_member_endpoints
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
@@ -315,6 +316,9 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
     marked_rails: tuple[frame_free.MarkedRail, ...] = ()
     marked_lines: tuple[frame_free.MarkedLine, ...] = ()
     fill_runs: frozenset[str] = frozenset()
+    metric = frame
+    if len(patch_ids) == 1 and development is None and strip_layout is None and not ladders:
+        metric = _boundary_metric(runs, geometry, lookups.position_of_source)
     if development is not None:
         # A patch may bend. Its individual run vectors are metric bridges
         # in one common frame, with no snapping of sloping profiles.
@@ -331,7 +335,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         roles, signs, length_of = strip_layout
         mismatches = ()
         drift = None  # a strip island: each axis absorbs drift per metre of its own span
-    elif frame is None:
+    elif metric is None:
         bridged = relations.run_bridged_corner_relations
         signs = _rail_signs(rail_segments, line_of, diagnostics)
         line_of, signs, length_by_line = frame_free.join_stitched_lines(
@@ -347,15 +351,27 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                   for u in c.ladder.rail_a_patch_chain_ids + c.ladder.rail_b_patch_chain_ids}
         length_by_line, fill_runs = _surface_support(runs, line_of, length_by_line, island.stitched_chain_ids, marked)
         available = tuple(e for e in runs if e.id not in fill_runs)
+        # An explicit ladder keeps the pre-join anchor throughout the mark trial and fallback.
+        anchor = min(length_by_line, key=lambda line: (-length_by_line[line], line), default=None) if marked else None
         if ladders:
             line_of, signs, length_by_line, axis_by_line, marked_rails = _join_marked_rails(
-                available, runs, line_of, signs, length_by_line, rail_uses, relations, lookups, diagnostics,
+                available, runs, line_of, signs, length_by_line, rail_uses, relations, lookups, diagnostics, anchor,
             )
             # The rail's Chain on a line the mark made is straight; its length holds unless it contradicts.
             marked_lines = frame_free.marked_lines(marked_rails, runs, line_of)
         if axis_by_line is None:
+            perpendicular = None
+            if len(patch_ids) == 1 and not ladders:
+                # A warped outline cannot anchor positions. Two independently
+                # straight chords still measure their mutual angle.
+                span = max((e.length for e in available), default=0.)
+                tolerance = RESIDUAL_TOLERANCE_PER_SPAN * span
+                directions = {e.id: normalize(e.direction) for e in available
+                              if _chord_fits_frame(e, geometry, lookups.position_of_source, tolerance)}
+                perpendicular = _support_angle(available, directions, tolerance)
             axis_by_line = frame_free.bipartition_families(
-                available, line_of, relations.run_corner_relations, diagnostics, bridged, length_by_line
+                available, line_of, relations.run_corner_relations, diagnostics, bridged, length_by_line,
+                anchor=anchor, perpendicular=perpendicular,
             )
         roles = {
             e.id: "OBLIQUE" if e.id in fill_runs else axis_by_line.get(line_of.get(e.id), "OBLIQUE")
@@ -373,25 +389,26 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
         mismatches: tuple[str, ...] = ()
         drift = _island_drift(runs, roles, signs, node_by_run_end, length_of, bridge_vectors)
     else:
-        framed = tuple(e for e in runs if str(e.patch_id) in frame.rotation_by_patch)
-        ladder_outcomes = quilt_ladders.rigid_frame_outcomes(ladders, frame.rotation_by_patch, diagnostics)
-        direction_of = {e.id: e.direction for e in runs}
-        direction_of.update({e.id: frame.direction(e) for e in framed})
-        for patch_id in sorted(patch_ids - set(frame.rotation_by_patch)):
+        framed = tuple(e for e in runs if str(e.patch_id) in metric.rotation_by_patch)
+        ladder_outcomes = quilt_ladders.rigid_frame_outcomes(ladders, metric.rotation_by_patch, diagnostics)
+        direction_of = {e.id: metric.direction(e) for e in framed}
+        for patch_id in sorted(patch_ids - set(metric.rotation_by_patch)):
             diagnostics.append(f"patch outside the rigid island frame: {patch_id} -> OBLIQUE")
-        drift = RESIDUAL_TOLERANCE_PER_SPAN * _frame_extent(frame, framed, lookups.position_of_source)
+        drift = RESIDUAL_TOLERANCE_PER_SPAN * _frame_extent(metric, framed, lookups.position_of_source)
         straight = tuple(e for e in framed if _chord_fits_frame(
-            e, geometry, frame.developments.get(e.patch_id, lookups.position_of_source), drift
+            e, geometry, metric.developments.get(e.patch_id, lookups.position_of_source), drift
         ))
         fill_runs = frozenset(e.id for e in framed) - {e.id for e in straight}
-        roles, signs = _frame_roles_and_signs(
-            runs, straight, line_of, direction_of, frame.normal, diagnostics, drift
+        roles, signs, axes = _support_roles(
+            runs, straight, line_of, direction_of, metric.normal, diagnostics, drift,
+            relations.run_corner_relations, relations.run_bridged_corner_relations,
         )
-        mismatches = _node_frame_mismatches(frame, framed, node_by_run_end, lookups.position_of_source)
-        axes = _frame_axes(straight, line_of, direction_of, frame.normal)
+        mismatches = () if frame is None else _node_frame_mismatches(
+            frame, framed, node_by_run_end, lookups.position_of_source
+        )
         if axes is not None:
             frame_coordinates = _frame_coordinates(
-                frame, framed, node_by_run_end, lookups.position_of_source, axes
+                metric, framed, node_by_run_end, lookups.position_of_source, axes
             )
     # A strip island takes its axes from the constraint, not from its lines:
     # the rail/line check does not apply to it. The check compares the rail
@@ -523,7 +540,7 @@ def _surface_support(runs, line_of, lengths, stitched, marked):
     return seeds, frozenset(free)
 
 
-def _join_marked_rails(available, runs, line_of, signs, length_by_line, rail_uses, relations, lookups, diagnostics):
+def _join_marked_rails(available, runs, line_of, signs, length_by_line, rail_uses, relations, lookups, diagnostics, anchor):
     """The mark joins of a frame-free quilt, made together or not at all (plan Slice AL).
 
     The stitched rail of each ladder strip the quilt could read is made one
@@ -558,7 +575,7 @@ def _join_marked_rails(available, runs, line_of, signs, length_by_line, rail_use
         return line_of, signs, length_by_line, None, rails
     seed_lengths = {line_id: length_by_line[line_id] for line_id in set(joined_line_of.values()) if line_id in length_by_line}
     axis_by_line = frame_free.bipartition_families(
-        available, joined_line_of, relations.run_corner_relations, scratch, bridged, seed_lengths
+        available, joined_line_of, relations.run_corner_relations, scratch, bridged, seed_lengths, anchor=anchor
     )
     if "OBLIQUE" in axis_by_line.values():  # a conflict: the joins are not made
         patches = sorted({rail.patch_id for rail in rails if rail.line_count > 1})
@@ -983,6 +1000,34 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
     return _IslandFrame(rotation, offset, normalize(facts[root].normal), station_bounds=bounds)
 
 
+def _boundary_metric(runs, geometry, positions):
+    """Measure the contour independently of the interior's transport mode.
+
+    Only the boundary nodes can anchor equations. There is no transport
+    through the interior or across a hinge.
+    """
+
+    patches = {e.patch_id for e in runs}
+    if len(patches) != 1:
+        return None
+    patch, = patches
+    normal = normalize(geometry.patch_facts[patch].normal)
+    paths = [_run_path(e, geometry) for e in runs]
+    if not all(paths) or dot(normal, normal) < EPSILON:
+        return None
+    # A tilted step may leave the mean plane yet retain its length in
+    # projection. Require projected length >= (1 - tau) * length at every step.
+    for run, path in zip(runs, paths):
+        previous = positions[run.start_source_vertex_id]
+        for step, _, vertex in path:
+            point = positions[vertex]
+            height = dot(subtract(point, previous), normal)
+            if height**2 > STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE) * step**2:
+                return None
+            previous = point
+    return _IslandFrame({patch: _identity()}, {patch: (0., 0., 0.)}, normal)
+
+
 def _chord_fits_frame(e, geometry, positions, drift):
     """A rigid frame cannot straighten stations that would leave it."""
 
@@ -1006,79 +1051,66 @@ def _chord_fits_frame(e, geometry, positions, drift):
     return True
 
 
-def _frame_axes(framed, line_of, direction_of, normal):
-    """AXIS_A along the longest island line's longest run, AXIS_B = normal x AXIS_A.
+def _support_angle(runs, directions, drift):
+    lengths = {e.id: e.length for e in runs}
 
-    None when no framed run lies on an island line.
+    def perpendicular(a, b):
+        return (drift is None or a not in directions or b not in directions
+                or abs(dot(directions[a], directions[b])) * min(lengths[a], lengths[b]) <= drift)
+
+    return perpendicular
+
+
+def _support_roles(runs, framed, line_of, direction_of, normal, diagnostics, drift=None, corners=(), bridged=()):
+    """Measure slope against the strongest compatible support, including
+    disconnected parts in the same chart. Only a jog, not its whole line,
+    loses support when a run leaves that line by more than drift.
     """
 
-    length_by_line: dict[str, float] = {}
-    runs_by_line: dict[str, list] = {}
-    for e in framed:
-        line_id = line_of.get(e.id)
-        if line_id is None:
-            continue
-        length_by_line[line_id] = length_by_line.get(line_id, 0.0) + e.length
-        runs_by_line.setdefault(line_id, []).append(e)
-    if not length_by_line:
-        return None
-    seed = sorted(length_by_line, key=lambda line_id: (-length_by_line[line_id], line_id))[0]
-    seed_run = max(runs_by_line[seed], key=lambda e: (e.length, e.id))
-    axis_a = normalize(direction_of[seed_run.id])
-    return axis_a, normalize(cross(normal, axis_a))
-
-
-def _frame_roles_and_signs(runs, framed, line_of, direction_of, normal, diagnostics, drift=None):
-    """Island-line axis roles and run orientation in the unfolded frame.
-
-    AXIS_A follows the longest island line; AXIS_B = normal x AXIS_A keeps the
-    island unmirrored. A run's sign says whether it points along or against its
-    axis. A line whose framed members disagree is not straight in the island
-    frame and degrades to OBLIQUE with a diagnostic. Runs outside the frame
-    stay OBLIQUE.
-    """
-
+    directions = {e.id: normalize(direction_of[e.id]) for e in framed}
+    perpendicular = _support_angle(framed, directions, drift)
+    seed, edges = frame_free.support_graph(framed, line_of, corners, bridged, None, perpendicular)
     roles = {e.id: "OBLIQUE" for e in runs}
     signs = {e.id: 1.0 for e in runs}
-    axes = _frame_axes(framed, line_of, direction_of, normal)
-    if axes is None:
-        return roles, signs
-    axis_a, axis_b = axes
-    runs_by_line: dict[str, list] = {}
+    if seed is None:
+        return roles, signs, None
+    runs_by_line = defaultdict(list)
     for e in framed:
-        if line_of.get(e.id) is not None:
-            runs_by_line.setdefault(line_of[e.id], []).append(e)
+        if e.id in line_of:
+            runs_by_line[line_of[e.id]].append(e)
+    seed_run = max(runs_by_line[seed], key=lambda e: (e.length, e.id))
+    axis_a = directions[seed_run.id]
+    axis_b = normalize(cross(normal, axis_a))
+    across = {}
+    jogs = set()
     for line_id in sorted(runs_by_line):
         members = runs_by_line[line_id]
-        member_roles = set()
-        jogs = []
+        alignment = set()
         for e in members:
-            direction = normalize(direction_of[e.id])
+            direction = directions[e.id]
             along_a, along_b = dot(direction, axis_a), dot(direction, axis_b)
             if drift is not None and e.length * min(abs(along_a), abs(along_b)) > drift:
-                jogs.append(e)  # a jog: it leaves its axis by more than drift
+                jogs.add(e.id)
             elif abs(along_a) >= AXIS_CLASS_MIN_COS:
-                member_roles.add("AXIS_A")
+                alignment.add(False)
                 signs[e.id] = 1.0 if along_a > 0.0 else -1.0
             elif abs(along_b) >= AXIS_CLASS_MIN_COS:
-                member_roles.add("AXIS_B")
+                alignment.add(True)
                 signs[e.id] = 1.0 if along_b > 0.0 else -1.0
             else:
-                member_roles.add("OBLIQUE")
-        if len(member_roles) == 1:
-            role = next(iter(member_roles))
-        elif not member_roles:
-            role = "OBLIQUE"  # every member leaves its axis: an oblique line
-        else:
-            role = "OBLIQUE"
+                alignment.add(None)
+        if len(alignment) > 1:
             diagnostics.append(f"island line not straight in the unfolded frame: {line_id} -> OBLIQUE")
-        for e in members:
-            roles[e.id] = role
-        for e in jogs:
-            if role != "OBLIQUE":
-                diagnostics.append(f"island line jogs in the unfolded frame: {e.id} -> OBLIQUE")
-            roles[e.id] = "OBLIQUE"
-    return roles, signs
+        elif alignment and None not in alignment:
+            across[line_id] = alignment.pop()
+            for e in members:
+                if e.id in jogs:
+                    diagnostics.append(f"island line jogs in the unfolded frame: {e.id} -> OBLIQUE")
+    by_line = frame_free.color_supports(seed, edges, diagnostics, across)
+    for e in framed:
+        if e.id not in jogs:
+            roles[e.id] = by_line.get(line_of.get(e.id), "OBLIQUE")
+    return roles, signs, (axis_a, axis_b)
 
 
 def _frame_extent(frame, runs, position_of_source) -> float:

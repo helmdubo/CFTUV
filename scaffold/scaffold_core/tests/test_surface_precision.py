@@ -17,7 +17,7 @@ from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.surface_paths import paired_sections
+from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, PatchClass
 

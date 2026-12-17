@@ -39,10 +39,14 @@ class QuiltPlan:
     profiles: ProfileRailPlan
     checked: frozenset[str]
     notes: tuple[str, ...]
-    scopes: tuple[ProposalScope, ...]
+    accepted: tuple[SeamProposal, ...]
     structure: ChainStructure | None = None
     cycle_openings: tuple[CycleOpening, ...] = ()
     station_plans: tuple[StationPlan, ...] = ()
+
+    @property
+    def scopes(self) -> tuple[ProposalScope, ...]:
+        return tuple(p.scope for p in self.accepted)
 
     @property
     def belt(self):
@@ -99,7 +103,6 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     context, binding = prepared.context, prepared.binding
     structure, automatic = prepared.structure, prepared.automatic
     top = context.topology_snapshot
-    scopes = [p.scope for p in prepared.proposals]
     slopes = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "SLOPE_BAND")
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     # Only now are the joined supports known. A second rim of the same
@@ -127,7 +130,6 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
                 refinements.append(belt)
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
-    scopes.extend(p.scope for p in (*cycles, *refined))
     assembly = build_islands(context, transitions=structure.transitions if structure else ())
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
@@ -151,9 +153,11 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         stations, messages = plan_stations(context, topology, checked.union(walls))
         notes.extend(messages)
         profiles, stations = resolve_profile_levels(profiles, stations, notes)
-    scopes.extend(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)) for p in profiles.proposals)
+    accepted = prepared.proposals + cycles + refined + tuple(
+        SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
+    )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     belts, walls, profiles, checked, tuple(notes), tuple(scopes), structure,
+                     belts, walls, profiles, checked, tuple(notes), accepted, structure,
                      tuple(p.evidence for p in cycles), stations)
 
 

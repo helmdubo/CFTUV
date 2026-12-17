@@ -60,9 +60,9 @@ def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
     for order in ((a, b), (b, a)):
         r = ns(alignment_classes=order)
         geo = ns(patch_facts=dict(p=patch(x, 100), q=patch(z)))
-        assert _structural_axis(geo, r)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
+        assert _structural_axis(geo, r.alignment_classes)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
         geo.patch_facts["q"] = patch((0., 1., 0.))
-        assert _structural_axis(geo, r)[0] == z
+        assert _structural_axis(geo, r.alignment_classes)[0] == z
 
 
 def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():

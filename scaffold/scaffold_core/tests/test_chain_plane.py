@@ -13,7 +13,7 @@ import pytest
 
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, dot, length
-from scaffold_core.pipeline.chain_plane import measure_chain_plane
+from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.pipeline.passes import run_pass_0
 from scaffold_core.tests.fixtures.chain_shape_surfaces import make_cone_frustum_band_source, make_single_pentagon_source
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source

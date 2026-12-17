@@ -13,7 +13,8 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Mapping
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
@@ -117,6 +118,11 @@ class FilterSnapshot:
     directives: tuple[SeamDirective, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     directive_changes: tuple[SeamDirectiveChange, ...] = ()
+
+    axes: Mapping[PatchId, tuple[float, float, float]] = field(default_factory=dict)
+
+    def axis_for(self, patch_id):
+        return self.axes.get(patch_id, self.options.world_up)
 
     def with_directives(self, stage: str, directives: tuple[SeamDirective, ...]) -> FilterSnapshot:
         before = {d.seam: d for d in self.directives}

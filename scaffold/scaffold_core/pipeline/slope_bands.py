@@ -37,7 +37,6 @@ class SlopeBand:
 
 def _candidates(context, seams, rules):
     top, rel, filters = context.topology_snapshot, context.relation_snapshot, context.filter_snapshot
-    up = filters.options.world_up
     classes = {c.patch_id: c.patch_class for c in filters.patch_classes
                if not c.is_bevel and c.angle_degrees is not None}
     primary = {p: a.primary_alignment_class_id for p, a in rel.patch_axes.items()}
@@ -68,6 +67,7 @@ def _candidates(context, seams, rules):
 
     def trace(left, right):
         centre = left.patch_id
+        up = filters.axis_for(centre)
         axes = family(left), family(right)
         if None in axes or axes[0] == axes[1] or primary.get(centre) is None or primary[centre] in axes:
             return
@@ -125,7 +125,7 @@ def _candidates(context, seams, rules):
 def slope_proposals(context: PipelineContext):
     """Submit both rails and the precise class cuts that may yield together."""
     filters = context.filter_snapshot
-    if not filters or not filters.options.world_up or not filters.directives:
+    if not filters or not filters.patch_classes or not filters.directives:
         return
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in filters.directives}

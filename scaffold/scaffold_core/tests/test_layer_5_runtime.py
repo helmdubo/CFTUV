@@ -849,7 +849,7 @@ def test_framed_solve_uses_the_frame_drift_shared_with_the_jog_check() -> None:
 def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> None:
     from math import cos, radians, sin
 
-    from scaffold_core.layer_5_runtime.skeleton import _frame_roles_and_signs
+    from scaffold_core.layer_5_runtime.skeleton import _support_roles
 
     def run(run_id, degrees, run_length=1.0):
         angle = radians(degrees)
@@ -858,7 +858,7 @@ def test_rigid_frame_gives_an_axis_only_within_the_planar_tolerance_angle() -> N
     runs = (run("seed", 0.0, 10.0), run("drift", 3.0), run("slope", 11.25), run("cross", 90.0))
     line_of = {e.id: e.id for e in runs}
     direction_of = {e.id: e.direction for e in runs}
-    roles, _signs = _frame_roles_and_signs(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), [])
+    roles, _signs, _ = _support_roles(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), [])
 
     # a 32-gon cap edge 11.25 degrees off no longer snaps to an axis
     assert roles == {"seed": "AXIS_A", "drift": "AXIS_A", "slope": "OBLIQUE", "cross": "AXIS_B"}
@@ -870,7 +870,7 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
     # it contradicted the whole column. It alone goes OBLIQUE, its line stays.
     from math import cos, radians, sin
 
-    from scaffold_core.layer_5_runtime.skeleton import _frame_roles_and_signs
+    from scaffold_core.layer_5_runtime.skeleton import _support_roles
 
     def run(run_id, degrees, run_length):
         angle = radians(degrees)
@@ -880,7 +880,7 @@ def test_a_run_that_leaves_its_axis_by_more_than_drift_is_a_jog_of_its_line() ->
     line_of = {"seed": "line", "straight": "line", "jog": "line", "lone": "lone"}
     direction_of = {e.id: e.direction for e in runs}
     diagnostics: list[str] = []
-    roles, _signs = _frame_roles_and_signs(
+    roles, _signs, _ = _support_roles(
         runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics, drift=0.0087
     )
 
@@ -1178,7 +1178,7 @@ def test_bent_hinge_between_tilted_patches_stays_cut_between_two_rigid_islands()
 
 
 def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
-    from scaffold_core.layer_5_runtime.skeleton import _frame_roles_and_signs
+    from scaffold_core.layer_5_runtime.skeleton import _support_roles
 
     runs = (
         SimpleNamespace(id="seed", length=4.0),
@@ -1195,7 +1195,7 @@ def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
     }
     diagnostics: list[str] = []
 
-    roles, signs = _frame_roles_and_signs(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
+    roles, signs, _ = _support_roles(runs, runs, line_of, direction_of, (0.0, 0.0, 1.0), diagnostics)
 
     assert roles == {"seed": "AXIS_A", "rung": "AXIS_B", "bent_a": "OBLIQUE", "bent_b": "OBLIQUE"}
     assert diagnostics == ["island line not straight in the unfolded frame: line:bent -> OBLIQUE"]

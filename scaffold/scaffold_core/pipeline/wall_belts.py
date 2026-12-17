@@ -35,7 +35,6 @@ class WallBelt:
 
 def _cycles(context, vertical, winding, seams, structure):
     top = context.topology_snapshot
-    up = context.filter_snapshot.options.world_up
     links = defaultdict(list)
     for link in structure.links:
         if link.hinge and link.crossing and link.crossing.kind == "SCAFFOLD_NODE":
@@ -55,6 +54,7 @@ def _cycles(context, vertical, winding, seams, structure):
                 or {(x.before.loop_id, x.after.loop_id) for x in pair} != {(u.loop_id, v.loop_id), (v.loop_id, u.loop_id)}
                 or {x.before.end_vertex_id for x in pair} != {u.start_vertex_id, u.end_vertex_id}):
             continue
+        up = context.filter_snapshot.axis_for(u.patch_id)
         segments = context.geometry_facts.chain_facts[k].segments
         if not any(all(sign * dot(up, s.direction) > 0 for s in segments) for sign in (1, -1)):
             continue
@@ -111,7 +111,7 @@ def _reveals(top, seams, winding, members, inner):
 def wall_proposals(context: PipelineContext, *, structure=None):
     """Pair convex and concave rings independently at their opening contacts."""
     fs, top = context.filter_snapshot, context.topology_snapshot
-    if not fs or not fs.options.world_up:
+    if not fs or not fs.patch_classes:
         return
     vertical = {p.patch_id for p in fs.patch_classes if p.patch_class is PatchClass.VERTICAL and not p.is_bevel}
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}

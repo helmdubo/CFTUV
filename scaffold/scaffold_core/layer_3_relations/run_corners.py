@@ -4,8 +4,8 @@ Layer: 3 - Relations
 Rules:
 - Build RunCornerRelation v0 evidence: the patch's own interior angle where
   two directional-run ends meet in one patch-use view.
-- Build RunBridgedCornerRelation v0 evidence from those corners: two OTHER
-  corners joined by one bridge run that together turn by a right angle.
+- Build RunBridgedCornerRelation evidence from the complete signed turn
+  between supports, retaining every tangent of a curved bridge.
 - Reuse the DD-45 in-patch pairing and angle source; no second angle rule.
 - Evidence only: create no family, crossing, rail, node or Layer 1 identity.
 - Do not use world directions, UV, solve, feature, API, UI or runtime semantics.
@@ -13,7 +13,7 @@ Rules:
 
 from __future__ import annotations
 
-from math import pi
+from math import fsum, pi
 
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_3_relations.direction_families import (
@@ -24,6 +24,7 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     PatchChainEndpointSample,
+    PatchChainShapeKind,
     RunBridgedCornerRelation,
     RunCornerKind,
     RunCornerRelation,
@@ -79,36 +80,53 @@ def run_corner_kind(angle: float) -> RunCornerKind:
 
 def build_run_bridged_corner_relations(
     run_corner_relations: tuple[RunCornerRelation, ...],
+    patch_chain_spans=None,
+    rounded=(),
 ) -> tuple[RunBridgedCornerRelation, ...]:
-    """Right corners of a patch surface turned over exactly one bridge run.
+    """Right corners over a curved span or a single chamfer.
 
     A directional run is straight on the surface, so along it the boundary
     does not turn; it turns only at corners, by pi - interior angle. For
     arriving run A, bridge C and leaving run B of one loop, with A.END-C.START
     and C.END-B.START both OTHER corners, the turn from A to B is the sum of
     the two turns: the corners together make the angle first + second - pi.
-    A record is emitted when run_corner_kind calls that angle RIGHT. No length
-    is read; C may be any length. Corners of kind RIGHT or STRAIGHT never
-    take part. Only two consecutive corners are summed, so each record spans
-    exactly one bridge run; a chain of OTHER corners may give several
-    overlapping records, one per bridge whose two corners add up to a right
-    angle. The record says nothing about C's axis role.
+    A curve adds its own interior turns. Its outer contacts may approach
+    tangency as the sampling density increases. A path has no length limit.
     """
 
+    paths, lines, arcs = {}, set(), set()
+    if rounded:
+        for use, spans in patch_chain_spans.items():
+            for span in spans:
+                ids = span.directional_evidence_ids
+                if span.kind is PatchChainShapeKind.SURFACE_LINE:
+                    lines.update(ids)
+                elif ids and (use, frozenset(span.segment_indices)) in rounded:
+                    arcs.update(ids)
+                    paths[ids[0]] = span
     other_corners: list[tuple[str, str, RunCornerRelation]] = []
     for corner in run_corner_relations:
         pair = _arriving_leaving(corner)
-        if corner.kind is RunCornerKind.OTHER and pair is not None:
+        if pair is not None and (corner.kind is RunCornerKind.OTHER or paths):
             other_corners.append((pair[0], pair[1], corner))
     corners_by_arriving_run: dict[str, list[tuple[str, RunCornerRelation]]] = {}
     for arriving, leaving, corner in other_corners:
         corners_by_arriving_run.setdefault(arriving, []).append((leaving, corner))
     records: dict[str, RunBridgedCornerRelation] = {}
     for arriving, bridge, first in other_corners:
-        for leaving, second in corners_by_arriving_run.get(bridge, ()):
+        span = paths.get(bridge)
+        path = span.directional_evidence_ids if span else ()
+        for leaving, second in corners_by_arriving_run.get(path[-1] if path else bridge, ()):
             if len({arriving, bridge, leaving}) != 3 or first.patch_id != second.patch_id:
                 continue
             angle = first.interior_angle_sum + second.interior_angle_sum - pi
+            if path:
+                if arriving not in lines or leaving not in lines:
+                    continue
+                angle += fsum(t for t, _ in span.measured_turns)
+            elif (first.kind is not RunCornerKind.OTHER or second.kind is not RunCornerKind.OTHER
+                  or arcs.intersection((arriving, bridge, leaving))):
+                continue
             if run_corner_kind(angle) is not RunCornerKind.RIGHT:
                 continue
             record_id = f"run_bridged_corner:{first.id}+{second.id}"
@@ -116,7 +134,8 @@ def build_run_bridged_corner_relations(
                 id=record_id,
                 patch_id=first.patch_id,
                 arriving_directional_evidence_id=arriving,
-                bridge_directional_evidence_id=bridge,
+                bridge_directional_evidence_id=None if path else bridge,
+                bridge_path=path,
                 leaving_directional_evidence_id=leaving,
                 arriving_corner_id=first.id,
                 leaving_corner_id=second.id,

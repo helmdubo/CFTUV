@@ -27,7 +27,7 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
 from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.chain_plane import oriented_segments
+from scaffold_core.layer_3_relations.chain_plane import oriented_segments
 from scaffold_core.pipeline.chain_relations import chain_relations
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.compound_structures import compound_structures

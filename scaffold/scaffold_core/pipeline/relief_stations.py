@@ -19,8 +19,8 @@ from scaffold_core.layer_3_relations.relief import SharedInterval, relief_famili
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.pins import PinChange, PinnedVertex
-from scaffold_core.layer_5_runtime.self_seams import self_seam_edges
-from scaffold_core.layer_5_runtime.uv_quality import storage_step
+from scaffold_core.layer_5_runtime.self_seams import SELF_SEAM_REL_TOLERANCE, self_seam_edges
+from scaffold_core.layer_5_runtime.slit_fill import slit_drift
 from scaffold_core.pipeline.relief_levels import Level, ordered_levels, partial_levels
 
 
@@ -317,10 +317,9 @@ def plan_stations(context, topology, excluded):
 
 def _bank_pins(context, result, proposal, pins, sewn, slits):
     # A slit terminal can have two distinct corner fans at the same level.
-    # Open it on its free side by one chart-spacing unit along the transverse
-    # coordinate. The sewn occurrence must remain identical on both patches.
+    # Use the same local drift as straight slits. Here the sewn occurrence
+    # and the level are fixed, so only the free side can open transversely.
     source = context.source_snapshot
-    delta = storage_step(max(abs(j.uv[0]) for j in pins.values()))
     for edge in slits:
         for v, w in (edge.vertices, edge.vertices[::-1]):
             banks = [(edge.patch_id, result.vertex_by_face_corner[f, v]) for f in edge.faces]
@@ -336,6 +335,11 @@ def _bank_pins(context, result, proposal, pins, sewn, slits):
             step = proposal.height(source.vertices[w].position) - proposal.centre - h
             if not step:
                 raise ValueError("TRANSVERSE_SLIT")
+            # Only one bank moves. Its length can change by at most the
+            # displacement, and the measured height bounds the span below.
+            delta = min(slit_drift(source, (edge,)), abs(step) * SELF_SEAM_REL_TOLERANCE)
+            if not delta:
+                raise ValueError(f"SLIT_NO_SUPPORT {edge.source_edge_id}")
             pins[bank] = replace(other, vertex_id=bank[1], uv=(u - order * copysign(delta, step), h))
 
 

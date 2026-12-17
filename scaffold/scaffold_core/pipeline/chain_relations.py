@@ -17,7 +17,7 @@ from scaffold_core.ids import BoundaryLoopId, PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import structural_match, straight_chord_error
 from scaffold_core.pipeline.belt_openings import projection_contains
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
@@ -68,7 +68,7 @@ def _parallel(first, second):
     errors = (straight_chord_error(first), straight_chord_error(second))
     if None in errors:
         return False
-    return roundoff_match(min(length(add(a, b)), length(subtract(a, b))), sum(errors))
+    return structural_match(min(length(add(a, b)), length(subtract(a, b))), sum(errors))
 
 
 def _bevel_links(transitions):
