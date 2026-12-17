@@ -10,7 +10,7 @@ from types import SimpleNamespace as Record
 
 import pytest
 
-from scaffold_core.layer_5_runtime import quilt_fill as fill
+from scaffold_core.layer_5_runtime import quilt_fill as fill, relief_fill
 from scaffold_core.layer_5_runtime.constraints import LevelAnchor
 from scaffold_core.layer_5_runtime.relief_fill import contour_checks, contour_fold, guard_contours
 from scaffold_core.layer_5_runtime.uv_quality import score_chart, stored_uv
@@ -153,3 +153,16 @@ def test_a_one_sided_level_cannot_split_an_existing_stitch():
                     vertex_by_face_corner={(f, f"v{v}"): v for f, vs in faces.items() for v in vs})
     with pytest.raises(ValueError, match="RELIEF_LEVEL_CUT_CHANGED"):
         fill.refine_quilts(result, faces, xyz, {f: [(0, 1, 2)] for f in faces}, uv, None)
+
+def test_one_projection_prioritizes_winding_over_restoring_an_ear_area(monkeypatch):
+    # A tip must stay between y=0 and .04. The second ear has a larger
+    # source area but a shallower fold and a second free site (3).
+    seed = [(0., 0.), (1., 0.), (.5, -.2), (.49, -.1), (1.49, -.1), (1., .04), (0., .04)]
+    source = [(*p, 0.) for p in seed]
+    source[2], source[3], source[4] = (.5, .01, 0.), (.49, -.2, 0.), (1.49, -.2, 0.)
+    cells = {(0, 1, 2): .01, (3, 4, 2): .21, (5, 6, 2): .03}
+    start = dict(enumerate(map(stored_uv, seed)))
+    monkeypatch.setattr(relief_fill, "_MAX_ROUNDS", 1)
+    fixed = relief_fill._positive(source, start, {}, {0, 1, 4, 5, 6}, cells, {})
+    assert fixed and 0 < fixed[2][1] < .04
+    assert all(fixed[i] == start[i] for i in start if i != 2)

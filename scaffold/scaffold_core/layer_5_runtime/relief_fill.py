@@ -107,6 +107,14 @@ def _steps(uv, seed, roles, locked, tri, target, limits):
             yield trial
 
 
+def _winding_deficit(area, source, span):
+    # A zero source area may remain zero. Every resolved ear must be positive.
+    threshold = 1.e-12 * span**2 if source else 0.
+    if area < 0 or (source and area <= threshold):
+        return threshold - area
+    return None
+
+
 def _positive(points, start, roles, locked, cells, limits):
     """Keep a bounded set of joint projections when several ears share a site."""
     rows = []
@@ -120,9 +128,9 @@ def _positive(points, start, roles, locked, cells, limits):
     def rank(uv):
         bad = []
         for tri, span, goal in rows:
-            d = _area(uv, tri)
-            if d < 0 or (goal and d <= 1.e-12 * span**2):
-                bad.append(((goal - d) / span, span, goal, tri))
+            deficit = _winding_deficit(_area(uv, tri), goal, span)
+            if deficit is not None:
+                bad.append((deficit / span, span, goal, tri))
         if not bad:
             return None
         _, _, target, focus = max(bad, key=lambda item: item[:3])
@@ -264,8 +272,7 @@ def support_contours(points, triangles, roles, cyclic):
 
 def _failed(cells, uv):
     for tri, area in cells.items():
-        d = _area(uv, tri)
-        if d < 0 or (area and d <= 1.e-12 * _span(uv, tri)**2):
+        if _winding_deficit(_area(uv, tri), area, _span(uv, tri)) is not None:
             yield tri
 
 
