@@ -157,17 +157,22 @@ def marks(context):
 
     shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs; loop: uses of a
     marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
-    marked contact; patch: patches of a marked profile or flatness. Each set names what it marks.
+    marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
+    relation, in a patch or at a node; defect: vertices of a marked angle defect. Each set names what it marks.
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
     links, _ = surface_paths(context, loops, PatchChainLines(relations))
+    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts)
+    paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     found = {
         "shape": {s.patch_chain_id for s in relations.patch_chain_shape_relations if s.uncertain},
         "corner": {(c.first_directional_evidence_id, c.second_directional_evidence_id)
                    for c in relations.run_corner_relations if c.uncertain},
         "link": {(link.before.id, link.after.id) for link in links if link.uncertain},
         "loop": {u.id for loop in loops if loop.uncertain for u in loop.uses},
+        "pair": {(r.first_run_id, r.second_run_id) for r in paired if r.uncertain},
+        "defect": {d.source_vertex_id for d in mesh.defects if d.uncertain},
         "chain": set(), "contact": set(), "patch": set(),
     }
     features = context.feature_snapshot.diagnostics if context.feature_snapshot else ()
@@ -199,16 +204,27 @@ def _excused(key, item, m):
 
     A run's shape comes from its use's pieces; corners and lines from runs; links and sides from loop sides;
     spines from links; families also from hinge axes; L4 records from profiles, flatness, contacts and shapes.
+    The lattice also from its own relations: the groups of a patch and of the skeleton, the pairs at a node and
+    the rings from the marked pairs (pair), a defect from its own mark (defect).
     """
     use = m["run_use"].get
     corner_runs = {run for pair in m["corner"] for run in pair}
+    paired = {run for pair in m["pair"] for run in pair}
     shaped = m["shape"] | m["loop"]
     if key == "shapes":
         return use(item[0]) in m["shape"]
     if key in ("corners", "bridged"):
         return tuple(item[:2]) in m["corner"] or any(use(run) in m["shape"] for run in item[:2])
-    if key in ("families", "lines", "lattice"):
+    if key in ("families", "lines"):
         return any(run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item)
+    if key == "pairs":
+        return tuple(item[1:3]) in m["pair"] or any(
+            run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item[1:3])
+    if key in ("lattice", "skeleton", "rings", "regions"):
+        return any(run in corner_runs | paired or use(run) in m["shape"] | m["chain"]
+                   for run in (item[0] if key == "regions" else item))
+    if key == "defects":
+        return item[0] in m["defect"]
     if key == "links":
         return tuple(item[:2]) in m["link"] or any(u in shaped for u in item[:2])
     if key == "spines":

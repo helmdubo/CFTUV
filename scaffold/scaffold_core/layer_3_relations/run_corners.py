@@ -41,10 +41,7 @@ def build_run_corner_relations(
     run_endpoint_junctions: tuple[RunEndpointJunction, ...],
 ) -> tuple[RunCornerRelation, ...]:
     records: dict[str, RunCornerRelation] = {}
-    errors: dict[tuple, float] = {}
-    for fan in geometry.local_face_fan_facts.values():
-        key = fan.patch_id, fan.vertex_id
-        errors[key] = max(errors.get(key, 0.), fan.angle_error_radians)
+    errors = fan_angle_errors(geometry)
     for pair in in_patch_run_end_pairs(geometry, ends, run_endpoint_junctions):
         if len(pair.vertex_ids) != 1:
             continue  # the two ends sit on different seam sides: no corner of the patch
@@ -64,11 +61,26 @@ def build_run_corner_relations(
             second_endpoint_role=pair.second_role,
             interior_angle_sum=pair.angle,
             confidence=min(pair.first.confidence, pair.second.confidence, pair.junction.confidence),
-            uncertain=uncertain_near(min(abs(pair.angle - target) for target in (pi, *RIGHT_CORNER_ANGLES)),
+            uncertain=uncertain_near(corner_residual(pair.angle),
                                      max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids),
                                      GEODESIC_STRAIGHT_TOLERANCE),
         )
     return tuple(records[record_id] for record_id in sorted(records))
+
+
+def fan_angle_errors(geometry: GeometryFactSnapshot) -> dict[tuple, float]:
+    """The error of a corner's angle at each vertex occurrence of a patch: its largest Layer 2 fan error there."""
+    errors: dict[tuple, float] = {}
+    for fan in geometry.local_face_fan_facts.values():
+        key = fan.patch_id, fan.vertex_id
+        errors[key] = max(errors.get(key, 0.), fan.angle_error_radians)
+    return errors
+
+
+def corner_residual(angle: float) -> float:
+    """How far an angle lies from the nearest corner target, straight or right: run_corner_kind compares it with
+    the corner tolerance, and rule C marks it within its error of that tolerance."""
+    return min(abs(angle - target) for target in (pi, *RIGHT_CORNER_ANGLES))
 
 
 def run_corner_kind(angle: float) -> RunCornerKind:

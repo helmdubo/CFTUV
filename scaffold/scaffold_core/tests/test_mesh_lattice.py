@@ -7,6 +7,7 @@ Rules:
   slit), a pair read across straight hinge runs, or a pair at the node only. The skeleton joins supports
   across straight hinge runs; odd cycles and rings are named, not cut; every vertex on a patch boundary
   inside the mesh has an angle defect, present by the corner tolerance alone (rule C).
+- Rule C (LAT-3): a tolerance decides each relation; its measurement error only marks it UNCERTAIN.
 - Every component of carrying relations is a support, a contradictory one too; its seed is its strongest
   line (the longest tier, a tie by source order, never float noise). Parallels are measured in the patch.
 - The lattice reads Layers 1-3 only: no plan, quilt, filter or solver frame.
@@ -42,6 +43,7 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_window_reveal_source,
 )
 from scaffold_core.tests.test_lattice_invariance import _exact_ring, moved, relation_signature
+from scaffold_core.tests.test_surface_precision import _panels
 
 RIGHT, STRAIGHT, OTHER = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT, RunCornerKind.OTHER
 
@@ -562,3 +564,49 @@ def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_mark
     assert NodeDefect("v", tolerance * (1. + 1e-9), 1e-6).present is True
     assert NodeDefect("v", tolerance * (1. + 1e-9), 1e-6).uncertain is True
     assert NodeDefect("v", 1e-10, 1e-14).uncertain is False and NodeDefect("v", 1e-10, 1e-14).present is False
+
+
+def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corner_tolerance():
+    # The corner tolerance alone decides the kind of each development; the error of the corners only marks it.
+    pair = line_lattice.LatticeRelation(Kind.ACROSS_HINGE, "a", "b", None, None, True)
+    edge = pi / 2 + GEODESIC_STRAIGHT_TOLERANCE
+    for angle, error, kind, carries, marked in ((edge - 1e-9, 1e-6, RIGHT, True, True),
+                                                (edge - 1e-9, 1e-12, RIGHT, True, False),
+                                                (edge + 1e-9, 1e-6, OTHER, False, True),
+                                                (pi / 2, 1e-6, RIGHT, True, False)):
+        classed = line_lattice._classified(pair, [line_lattice.run_corner_kind(angle)], (angle,), (error,))
+        assert (classed.angle_kind, classed.carries, classed.uncertain) == (kind, carries, marked)
+    # Two readings: a mark of either marks the pair, and they carry nothing whatever the marks.
+    classed = line_lattice._classified(pair, [RIGHT, STRAIGHT], (pi / 2, edge - 1e-9), (1e-6, 1e-6))
+    assert (classed.carries, classed.uncertain) == (False, True)
+
+
+@pytest.mark.parametrize("turn,joined,marked", ((-1e-6, True, True), (-1e-3, True, False), (1e-6, False, False)))
+def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, joined, marked):
+    # The hole is turned by the corner tolerance plus `turn` degrees: the tolerance alone decides whether it
+    # joins the outline's parallel classes. A turn within the error of the run directions only marks its
+    # parallels; a hole that does not join is in no relation with the outline, so nothing is marked.
+    mesh = _Mesh(make_turned_hole_slab_source(degrees(GEODESIC_STRAIGHT_TOLERANCE) + turn))
+    slab = mesh.lattice.patch("patch:seed:f0")
+    parallels = [r for r in slab.relations if r.kind is Kind.PARALLEL]
+    across = [r for r in parallels if mesh.name(r.first_run_id)[1][0] != mesh.name(r.second_run_id)[1][0]]
+    assert len(slab.supports) == (1 if joined else 2) and len(across) == (4 if joined else 0)
+    assert all(r.uncertain is marked for r in across)
+    assert not any(r.uncertain for r in slab.relations if r not in across)
+
+
+def test_rule_c_marks_the_coplanar_seams_far_from_the_origin_and_keeps_their_kind():
+    # The 2 mm/m sheared panels (R 1977 at 256 m): far from the origin the error of a hinge dihedral exceeds
+    # tau. The structural tolerance still decides COPLANAR as at the origin; the error only marks the pairs.
+    base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
+
+    def seams(source):
+        return {(node, r.first_run_id, r.second_run_id): (r.dihedral_kind, r.uncertain)
+                for node, pairs in _Mesh(source).lattice.node_relations.items() for r in pairs
+                if r.kind is Kind.SAME_CHAIN}
+
+    near, far = seams(moved(base)), seams(moved(base, 0., 256.18248336009935, 0, 937))
+    assert near.keys() == far.keys() and {key: kind for key, (kind, _) in far.items()} == {
+        key: kind for key, (kind, _) in near.items()}
+    assert not any(mark for _, mark in near.values())
+    assert {kind for kind, mark in far.values() if mark} == {DihedralKind.COPLANAR}

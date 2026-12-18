@@ -9,6 +9,7 @@ Rules:
 - Where both the patch lattice and the Layer 5 island decide a run, they agree up to exchanging the
   two groups of a support.
 - The overlay marks are additive: runs where the lattice and the drawn structure say different things.
+- The overlay draws what rule C marks UNCERTAIN (LAT-3) at the edge slots of each marked record.
 - No production logic here.
 """
 
@@ -18,12 +19,16 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, mesh_lattice
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.pipeline.inspection import SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, inspect_lattice
+from scaffold_core.pipeline.inspection import (
+    SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, UncertainView, inspect_lattice, inspect_uncertain,
+)
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair
+from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, moved
+from scaffold_core.tests.test_rule_c_mark import flipped
+from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.user_filters.model import FilterOptions
 
 AXES = {"AXIS_A": "AXIS_B", "AXIS_B": "AXIS_A"}
@@ -264,3 +269,52 @@ def test_parallel_spines_are_grouped_by_their_parallel():
 def test_a_structure_without_turns_or_spines_has_no_marks(name):
     _, view = _view(FIXTURES[name]())
     assert view.divergence_by_run == {}
+
+
+def _uncertain(source):
+    prepared, view = _view(source)
+    return prepared, view, inspect_uncertain(prepared.context, prepared.structure, view)
+
+
+def test_the_overlay_shows_the_coplanar_seams_rule_c_marks_far_from_the_origin():
+    # The 2 mm/m sheared panels at 256 m (R 1977): the error of a seam's dihedral exceeds tau, so rule C marks
+    # the SAME_CHAIN pairs of its coplanar seams and the surface links across them. Near the origin: nothing.
+    base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
+    assert _uncertain(moved(base))[2] == UncertainView()
+    prepared, view, marks = _uncertain(moved(base, 0., 256.18248336009935, 0, 937))
+    runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
+    marked = {tuple(sorted((r.first_run_id, r.second_run_id)))
+              for pairs in view.mesh.node_relations.values() for r in pairs if r.uncertain}
+    assert marked and len(marks.pairs) == len(marked) and set(marks.pairs) == {
+        tuple((runs[run].patch_chain_id, i) for run in pair for i in runs[run].segment_indices) for pair in marked}
+    assert len(marks.links) == sum(link.uncertain for link in prepared.structure.links) > 0
+    assert marks.corners == marks.pieces == ()
+    # Without the lattice the other marks remain.
+    assert inspect_uncertain(prepared.context, prepared.structure) == UncertainView(links=marks.links)
+
+
+def test_the_overlay_draws_each_marked_record_at_its_own_segments():
+    # Every mark set: each record of the ring of walls gives its slots. The two ends of a corner meet at its
+    # vertex, the two uses of a surface link meet where one ends and the other starts, a piece and a pair
+    # cover their segments; each run pair once.
+    with flipped(True):
+        prepared, view, marks = _uncertain(_exact_ring())
+    relations, chains = prepared.context.relation_snapshot, prepared.context.geometry_facts.chain_facts
+    uses = prepared.context.topology_snapshot.patch_chains
+
+    def ends(use, i):
+        segment = chains[uses[use].chain_id].segments[i]
+        return segment.start_source_vertex_id, segment.end_source_vertex_id
+
+    assert len(marks.corners) == len(relations.run_corner_relations) > 0
+    assert all(set(ends(*a)) & set(ends(*b)) for a, b in marks.corners)
+    assert len(marks.links) == len(prepared.structure.links) > 0
+    for (before, i), (after, j) in marks.links:
+        last = ends(before, i)[1 if uses[before].orientation_sign > 0 else 0]
+        assert last == ends(after, j)[0 if uses[after].orientation_sign > 0 else 1]
+    assert {(slots[0][0], tuple(i for _, i in slots)) for slots in marks.pieces} == {
+        (s.patch_chain_id, s.segment_indices) for s in relations.patch_chain_shape_relations}
+    measured = {tuple(sorted((r.first_run_id, r.second_run_id))) for p in view.mesh.patches for r in p.relations}
+    measured |= {tuple(sorted((r.first_run_id, r.second_run_id)))
+                 for pairs in view.mesh.node_relations.values() for r in pairs if r.angle is not None}
+    assert len(marks.pairs) == len(measured) == len(set(marks.pairs))

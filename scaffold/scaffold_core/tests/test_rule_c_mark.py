@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.layer_3_relations import roundoff
+from scaffold_core.layer_3_relations import line_lattice, roundoff
 from scaffold_core.layer_3_relations.roundoff import (
     STRUCTURAL_TOLERANCE, structural_match, uncertain_near, uncertain_reached, uncertain_within,
 )
@@ -39,8 +39,10 @@ from scaffold_core.tests.test_window_transitions import _wall
 CORE = Path(__file__).resolve().parents[1]
 OWNER = "layer_3_relations/roundoff.py"
 REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the mark, they decide nothing
-# A file that declares a mark and fills it may read only these mark fields of its own records.
-FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"}}
+# A file that declares a mark and fills it may read only these mark fields of its own records. The lattice
+# (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it.
+FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"},
+           "layer_3_relations/line_lattice.py": {"uncertain"}}
 MARK_CALLS = {"uncertain_near", "uncertain_within", "uncertain_reached", "uncertain_count"}
 MUTATORS = {"append", "extend", "add", "update", "insert", "setdefault"}
 BUILTINS = {"any", "all", "sum", "tuple", "list", "set", "frozenset", "zip", "max", "min", "sorted", "bool",
@@ -438,6 +440,13 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             context = relations(source)
             corners = context.relation_snapshot.run_corner_relations
             assert corners and {c.uncertain for c in corners} == {mark}  # the flip reached the records
+            # And the lattice: every measured relation of a patch or a node, every ring that closes through
+            # relations, every defect.
+            mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts)
+            paired = [r for p in mesh.patches for r in p.relations]
+            paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
+            assert paired and {r.uncertain for r in paired} == {mark}
+            assert {r.uncertain for r in mesh.rings if r.relations} | {d.uncertain for d in mesh.defects} <= {mark}
             counted = {d.evidence["kind"] for d in context.feature_snapshot.diagnostics
                        if d.code == roundoff.UNCERTAIN_CODE}
             assert REACHED.get(case, set()) <= counted if mark else not counted

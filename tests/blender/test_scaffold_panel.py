@@ -186,6 +186,76 @@ def _overlay_lattice(overlay, view, obj, base, graph):
         view.counts["Lattice"] = supports
 
 
+def _overlay_uncertain(overlay, view, obj, base, graph):
+    """What rule C marks UNCERTAIN is drawn on tracks of its own; a row with points is enabled."""
+    from cftuv import envelope_wall_cut as bridge
+
+    assert overlay._LAYERS["Uncertain"] == ("Corner", "Shape piece", "Lattice pair", "Link")
+    assert "Uncertain" not in view.hidden and all(overlay._STYLE[key][2] > 0 for key in overlay._LAYERS["Uncertain"])
+    # The exact cube marks nothing: its row is disabled.
+    marks = bridge._scaffold(graph=True).uncertain(base, graph, bridge._scaffold(graph=True).lattice(base, graph))
+    assert marks == type(marks)() and view.counts["Uncertain"] == 0
+    assert not any(view.points[key] for key in overlay._LAYERS["Uncertain"])
+    ui = MagicMock()
+    ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
+    overlay.draw_panel(ui, bpy.context)
+    rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
+    assert rows["Uncertain  ·  0"] == "HIDE_ON"
+    # One record of each kind, at the slot of a side of the cube (one segment each).
+    a, b = graph.loops[0].uses[:2]
+    marked = replace(marks, corners=(((a.id, 0), (b.id, 0)),), pieces=(((a.id, 0),),), pairs=(((a.id, 0), (b.id, 0)),),
+                     links=(((a.id, 0), (b.id, 0)),))
+    points, counts = overlay._uncertain(obj, base, graph, marked)
+    assert counts == {"Corner": 1, "Shape piece": 1, "Lattice pair": 1, "Link": 1, "Uncertain": 4}
+    assert [len(points[key]) for key in overlay._LAYERS["Uncertain"]] == [4, 2, 4, 4]
+    # Each on its own track: off the pChain and the lattice strokes; the corner and the link on one track.
+    drawn = {tuple(round(c, 6) for c in p) for key in ("Line", "Group 0", "Group 1") for p in view.points[key]}
+    assert not drawn.intersection(tuple(round(c, 6) for c in p) for key in overlay._LAYERS["Uncertain"]
+                                  for p in points[key])
+    assert points["Corner"] == points["Link"] and points["Corner"][:2] == points["Shape piece"]
+    assert points["Lattice pair"][:2] != points["Corner"][:2]
+    saved_points, saved_counts = {key: view.points[key] for key in points}, dict(view.counts)
+    view.points.update(points)
+    view.counts.update(counts)
+    try:
+        ui.reset_mock()
+        overlay.draw_panel(ui, bpy.context)
+        rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
+        assert rows["Uncertain  ·  4"] == "HIDE_OFF"
+        legend = {c.kwargs["text"] for c in ui.label.call_args_list}
+        assert {"Corner · 1", "Shape piece · 1", "Lattice pair · 1", "Link · 1"} <= legend
+    finally:
+        view.points.update(saved_points)
+        view.counts.clear()
+        view.counts.update(saved_counts)
+
+
+def _overlay_without_marks(overlay, toggle):
+    """An error of the marks skips their layer; the lattice and the other layers are drawn and it is logged."""
+    import contextlib
+    import io
+
+    from cftuv import bevel_native, envelope_wall_cut as bridge
+
+    scaffold = bridge._scaffold
+
+    def failing(*args, **kwargs):
+        api = scaffold(*args, **kwargs)
+        if hasattr(api, "uncertain"):
+            api.uncertain = MagicMock(side_effect=RuntimeError("TEST_UNCERTAIN_FAILED"))
+        return api
+
+    log = io.StringIO()
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")), \
+            patch.object(bridge, "_scaffold", side_effect=failing), contextlib.redirect_stdout(log):
+        assert toggle() == {"FINISHED"}
+    view = overlay._active
+    assert view is not None and "Uncertain marks skipped" in log.getvalue() and "TEST_UNCERTAIN_FAILED" in log.getvalue()
+    assert view.counts["Uncertain"] == 0 and not any(view.points[key] for key in overlay._LAYERS["Uncertain"])
+    assert view.counts["Lattice"] == 6 and view.counts["pChains"] == 24 and len(view.points["Line"]) == 48
+    assert toggle() == {"FINISHED"} and overlay._active is None
+
+
 def _overlay_without_lattice(overlay, toggle):
     """An error of the lattice skips its two layers; the other layers are drawn and the error is logged."""
     import contextlib
@@ -207,6 +277,8 @@ def _overlay_without_lattice(overlay, toggle):
         assert toggle() == {"FINISHED"}
     view = overlay._active
     assert view is not None and "TEST_LATTICE_FAILED" in log.getvalue()
+    # The marks are still read without the lattice; the cube has none.
+    assert "Uncertain marks skipped" not in log.getvalue() and view.counts["Uncertain"] == 0
     assert view.counts["Lattice"] == view.counts["Conflicts"] == 0 and view.counts["pChains"] == 24
     assert not any(view.points[key] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"])
     assert len(view.points["Line"]) == 48
@@ -240,7 +312,7 @@ def _overlay(mesh):
     assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
                            "Spines": 0, "Rib": 0, "Openings": 0,
                            "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
-                           "Conflicts": 15, "Odd cycle": 1, "Ring": 6, "Defect +": 8}
+                           "Conflicts": 15, "Odd cycle": 1, "Ring": 6, "Defect +": 8, "Uncertain": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
     assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
     assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
@@ -251,6 +323,7 @@ def _overlay(mesh):
     chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains"}]
     assert len(chains) == len(names) == 24 and {text for text, _ in chains} == set(names.values())
     _overlay_lattice(overlay, view, obj, base, graph)
+    _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
     a, b = uses[:2]
     rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
@@ -340,6 +413,7 @@ def _overlay(mesh):
             raise AssertionError("The injected inspection error was lost")
         assert overlay._active is None and source.select_get() and not source.hide_get()
     _overlay_without_lattice(overlay, toggle)
+    _overlay_without_marks(overlay, toggle)
 
 
 def _run():
