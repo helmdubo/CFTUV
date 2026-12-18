@@ -149,11 +149,16 @@ class CycleOpening:
     default_by_source: bool = False
 
 
-def _ring(top, spine, seams, lines):
-    """Each step across the spine must share the same opposite rib on the next panel."""
-    walk = spine.uses
-    if spine.status != "CLOSED" or len(walk) < 3 or len({u.patch_id for u in walk}) != len(walk):
+def _ring(top, steps, seams, lines):
+    """The seams around a ring. steps: each use with the one it goes on into, in the ring's order either way around.
+
+    Each step must share the same opposite rib on the next panel, so a ring with a step missing has none.
+    """
+    walk = [top.patch_chains[u] for u in steps]
+    if len(walk) < 3:
         return ()
+    if steps[walk[0].id] != walk[1].id:
+        walk.reverse()
     rails = []
     for a, b in zip(walk[-1:] + walk[:-1], walk):
         before, after = (top.loops[u.loop_id].patch_chain_ids for u in (a, b))
@@ -282,8 +287,13 @@ def _support_opening(context, rails, bridges, rules, adjacent):
 
 
 def cycle_proposals(context, structure):
-    """Open each structural wall ring once, even when both rims have a closed spine."""
-    top = context.topology_snapshot
+    """Open each wall ring once, even when both its rims return.
+
+    A ring is a line of the lattice that returns to itself (DD-56) as one line of one family (DD-43): a contact
+    of the family leads over every hinge. How exactly the walls develop is not asked: a wall of faces that are
+    not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
+    """
+    top, lattice = context.topology_snapshot, context.relation_snapshot.line_lattice
     lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
@@ -291,11 +301,11 @@ def cycle_proposals(context, structure):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
+    contacts = {frozenset((a.id, b.id)): (a.patch_chain_id, b.patch_chain_id) for a, b, _ in lattice.contacts}
     seen = set()
-    for spine in structure.spines:
-        if spine.member_spans:  # an open border interval cannot authorize a whole seam
-            continue
-        rails = _ring(top, spine, seams, lines)
+    for ring in lattice.rings:
+        pairs = [frozenset((r.first_run_id, r.second_run_id)) for r in ring.relations]
+        rails = _ring(top, dict(contacts[p] for p in pairs if p in contacts), seams, lines)
         keys = frozenset(u.chain_id for u in rails)
         if not rails or keys in seen:
             continue
