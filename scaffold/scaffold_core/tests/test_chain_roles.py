@@ -7,7 +7,7 @@ Rules:
 """
 
 import ast
-from math import cos, pi, radians, sin, tan
+from math import cos, degrees, pi, radians, sin, tan
 from pathlib import Path
 
 import pytest
@@ -17,7 +17,9 @@ from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
 from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_bevel_joins import _curved_input
 
 
 def _roles(points, faces, seams=()):
@@ -81,9 +83,9 @@ def test_the_joints_inside_a_stepped_side_tie_its_five_pieces():
 
 
 @pytest.mark.parametrize("turn", [1, -1])
-@pytest.mark.parametrize("degrees,compound,marked", [(0., 2, 0), (1.85, 2, 1), (7., 1, 0)])
-def test_the_class_ties_a_sloped_threshold_and_the_closure_only_marks_it(degrees, compound, marked, turn):
-    slope = -tan(radians(degrees))
+@pytest.mark.parametrize("angle,compound,marked", [(0., 2, 0), (1.85, 2, 1), (7., 1, 0)])
+def test_the_class_ties_a_sloped_threshold_and_the_closure_only_marks_it(angle, compound, marked, turn):
+    slope = -tan(radians(angle))
     # The sides of the bottom have two edges each (m, n), so a mark must find the edge at the joint.
     points = dict(a=(0., 0., 0.), m=(1., 0., 0.), b=(4., 0., 0.), n=(5., slope, 0.), c=(8., 4. * slope, 0.),
                   d=(8., 2., 0.), e=(4., 2., 0.), f=(0., 2., 0.))
@@ -144,6 +146,21 @@ def test_the_planner_keeps_its_exact_spine_where_the_role_goes_on():
     context, roles, _ = _roles(points, dict(one=tuple("abef"), two=tuple("bcde")), [("b", "e")])
     assert roles.compound == 2
     assert sum(len(s.uses) > 1 for s in inspect_chain_structure(context).spines) == 1
+
+
+def test_a_belt_keeps_its_cut_where_a_straight_joint_is_half_a_degree_off():
+    # Around the lower end of the wall base10 the belt goes straight over a joint that closes 0.6 degrees off: one
+    # line of the display, marked; a turn of the planner, whose cut of the belt stays.
+    context, binding = _curved_input(bend=.0087)
+    top, roles = context.topology_snapshot, patch_chain_roles(context.relation_snapshot)
+    joint = {"chain:e_v11_v51", "chain:e_v51_v52"}
+    link, = (link for link in inspect_chain_structure(context, binding).links if link.hinge
+             and {link.before.chain_id, link.after.chain_id} == joint and link.before.patch_id == "patch:seed:base10")
+    assert link.status == "TURN" and .4 < degrees(link.relation.closure.residual) < .7
+    assert roles.pieces[link.before.id] == roles.pieces[link.after.id] == ("Spine",)
+    assert {link.before.id, link.after.id} in [{use for use, _, _ in tie} for tie in roles.inexact]
+    proposal = plan_belt_cut(plan_bevel_joins(context, binding), binding)
+    assert proposal.outer_cuts == {"chain:e_v11_v51", "chain:e_v31_v71"}
 
 
 def test_only_the_uv_graph_reads_the_roles_in_the_core():
