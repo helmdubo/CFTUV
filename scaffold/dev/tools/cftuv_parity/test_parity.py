@@ -183,13 +183,18 @@ def test_scaffold_use_line_and_failures():
     assert _scaffold_use(runs, laid, "P", {key: (2.0, uv[0]) for key, uv in on_line.items()}, 3.0)[:2] == (AXIS_LINE, "AXIS_B")
 
 
-@pytest.mark.parametrize("name", ["Main_wall", "Arc"])
-def test_reference_right_corners_turn_by_the_corner_law(name):
+@pytest.mark.parametrize("name,laid", [("Main_wall", 31), ("Arc", 10)])
+def test_reference_right_corners_turn_by_the_corner_law(name, laid):
     # Frame-free islands orient their lines from corner handedness: no
     # corner against the law, no mirrored island (Main_wall was twisted).
+    # laid: the corners whose two lines the bare solve gives a place. The Arc
+    # had 13 while the tree took one of two equal rims by its id; by position
+    # (ARCH-38-48) it takes the other, and the cap behind it has no right
+    # corner tied to the longest line. The quilt plan of the add-on cuts the
+    # ring elsewhere and lays all 15.
     context, solve = _replay(REFERENCE_DIR / f"{name}.capture.json", STRAIGHTEN_STRIPS[name])
     with_law, checked, mirrored = corner_turns(context.relation_snapshot, solve)
-    assert checked > 10
+    assert checked >= laid
     assert with_law == checked
     assert mirrored == 0
 

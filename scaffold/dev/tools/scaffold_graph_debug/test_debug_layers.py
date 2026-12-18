@@ -750,7 +750,10 @@ def test_report_shows_the_user_filter_and_the_quilts() -> None:
     assert "user filter: up=(0.0, 0.0, 1.0) angle=45: horizontal=14 vertical=6" in report
     assert "  SPLIT (vertical apart from horizontal): 12" in report
     assert "  JOIN (a bevel lies with its surfaces): 24" in report
-    assert f"quilts: 3 (largest 7 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 17" in report
-    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 17" in report
+    # Ten of the 24 joins are refused: the noisy strips prove no transfer of a rigid frame (ARCH-38-48; the same
+    # seven quilts as in test_layer_5_quilts).
+    assert f"quilts: 7 (largest 6 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 13" in report
+    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 13" in report
+    assert "cut: frame cannot cross between rigid parts: 10" in report
     assert "cut: split by a user filter: vertical apart from horizontal: 12" in report
     assert "user filter: off" in _run("artist_walls_004")[2]["report"]
