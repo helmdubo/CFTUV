@@ -78,7 +78,7 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     ctx = _panels(.15, offset=offset, midpoint=0.)
     graph = inspect_chain_structure(ctx)
     counts = Counter(link.status for link in graph.links)
-    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (14, 20, 0)
+    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)  # LAT-6a: one status
     assert sum(c.kind == "SHARED_CHAIN" for f in ctx.relation_snapshot.connected_direction_families
                for c in f.crossing_records) == 10
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
@@ -101,7 +101,7 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     context = _panels(scale, tilt=tilt)
     graph = inspect_chain_structure(context)
     counts = Counter(l.status for l in graph.links)
-    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (14, 20, 0)
+    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)  # LAT-6a: one status
     if tilt:
         assert any(1e-6 < abs(l.angle - pi) <= l.angle_error_radians
                    for l in graph.links if l.status == "CONTINUES")
@@ -112,7 +112,7 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
 
 
 def _links(graph):
-    return sorted((l.before.id, l.after.id, l.status, l.semantic_status, l.crossing is not None) for l in graph.links)
+    return sorted((l.before.id, l.after.id, l.status, l.crossing is not None) for l in graph.links)
 
 
 def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction():

@@ -57,6 +57,13 @@ def _corners(relations, runs, junctions):
     return records
 
 
+def unique_turns(relations: RelationSnapshot):
+    """The corner of each pair of terminal runs (arriving, leaving) that is the only one on its occurrence."""
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+    turns = _corners(relations, runs, {j.id: j for j in relations.run_endpoint_junctions})
+    return {_arriving_leaving(cs[0]): cs[0] for cs in turns.values() if len(cs) == 1}
+
+
 def span_terminal(spans, uid, end):
     """The run at the start (0) or the end (-1) of a use, by its PatchChainSpans."""
     found = spans.get(uid)
@@ -101,27 +108,18 @@ def family_contacts(relations: RelationSnapshot):
 
 
 class PatchChainLines:
-    """Indexes over G3 records. A span belongs to one use, even at a shared station."""
+    """The rails of the families by run, for the lattice and the Layer 5 island: runs, corners, bridges and
+    family ends (LAT-6a: the spines read the lattice, not this index). A span belongs to one use, even at a
+    shared station."""
 
     def __init__(self, relations: RelationSnapshot):
-        self._relations = relations
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.alignment_by_run = {m: a.id for a in relations.alignment_classes for m in a.member_directional_evidence_ids}
-        self.spans = relations.patch_chain_spans
         self.corners = relations.run_corner_relations
         self.bridged = relations.run_bridged_corner_relations
         self.endpoints = rail_member_endpoints(relations.run_endpoint_junctions)
         self._families = relations.connected_direction_families
         self._family_of = {m: f for f in self._families for m in f.member_directional_evidence_ids}
-        self._junctions = {j.id: j for j in relations.run_endpoint_junctions}
-        self._read_turns = None
-
-    @property
-    def _turns(self):
-        """The unique corners by use pair and vertex, read when asked (the lattice does not ask)."""
-        if self._read_turns is None:
-            self._read_turns = _corners(self._relations, self.runs, self._junctions)
-        return self._read_turns
 
     def sections(self, runs, joined_chain_ids):
         """Restrict the existing families by member and hinge, keeping twins distinct.
@@ -145,23 +143,6 @@ class PatchChainLines:
                 kept.remove(chain)
         for key in sorted(members):
             yield families[key], self.endpoints, members[key], kept
-
-    def terminal(self, uid, end):
-        return span_terminal(self.spans, uid, end)
-
-    def terminal_turns(self, before, after):
-        """Match END to START on the same occurrence, even on a two-use loop."""
-        pair = self.terminal(before.id, -1), self.terminal(after.id, 0)
-        return tuple(c for c in self._turns.get((before.id, after.id, before.end_vertex_id), ())
-                     if _arriving_leaving(c) == pair)
-
-    @property
-    def unique_turns(self):
-        return {_arriving_leaving(cs[0]): cs[0] for cs in self._turns.values() if len(cs) == 1}
-
-    def contacts(self):
-        """Only a transition between the actual terminal spans is a step between uses."""
-        return family_contacts(self._relations)
 
 
 @dataclass(frozen=True)

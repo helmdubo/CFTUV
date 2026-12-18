@@ -2,24 +2,26 @@
 Layer: 3 - Relations
 
 Rules:
-- Read oriented uses and local boundary witnesses, G2 corner angles and existing G3 corners and crossings.
-- Keep precision and measured turns separate from the paths supported by G3.
-- A crossing from a family is necessary but cannot overrule an actual bend.
+- Read oriented uses, local boundary witnesses, the family crossings and the stored line lattice (G0 DD-56).
+- A link between two lines is the lattice relation of its two end runs at their node (LAT-6a): a carrying
+  STRAIGHT continues and a carrying RIGHT is orthogonal when the lattice closes it exactly on the chords of
+  the two runs (LatticeClosure, by tau; its error only marks it); anything else turns. No tolerance of this
+  module decides a link.
+- A crossing from a family is necessary for a continuation but cannot overrule the lattice.
 - A perpendicular side can be a rib of another path and have its own path.
 - Keep cycles and surface lines without a common plane. Choose no cut or UV axis.
 """
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from itertools import accumulate
-from math import pi
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
-from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainSpan, RunCornerKind
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
-from scaffold_core.layer_3_relations.roundoff import angle_kind, nearest_right, structural_match, uncertain_near
+from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines
+from scaffold_core.layer_3_relations.model import (
+    CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
+)
+from scaffold_core.layer_3_relations.scaffold_rails import family_contacts, span_terminal
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
@@ -34,11 +36,10 @@ class SurfaceLink:
     plane: ChainPlane
     status: str
     angle_error_radians: float
-    semantic_status: str
     before_span: PatchChainSpan | None = None
     after_span: PatchChainSpan | None = None
-    # Rule C mark: the straight or right angle that decided the status lies
-    # within its error of the tolerance. No decision reads it.
+    # Rule C mark: the closure that decided the status lies within its error
+    # of the tolerance. No decision reads it.
     uncertain: bool = False
 
     @property
@@ -67,40 +68,60 @@ class SurfaceSpine:
                 and (bool(self.member_spans) or self.uses[0].start_vertex_id != self.uses[-1].end_vertex_id))
 
 
-def _turn_gap(angle, error, kind, turns, before, after, hinge):
-    """How far the target lies outside the incident directions actually sampled on the surface, and its error.
-
-    Rule C: the gap decides by the tolerance; the error of the corner and of the samples only marks it.
-    """
-    target = pi if kind is RunCornerKind.STRAIGHT else nearest_right(angle)
-    low = high = angle
-    # The two sectors through a hinge end at the same vertex. Walk away
-    # from it on each side, respecting each patch's own signed fan turns.
-    for use, incoming in zip((before, after, *hinge), (True, False, False, True)):
-        samples = turns.get(use.id)
-        if samples:
-            if incoming == (use.orientation_sign == 1):
-                samples = reversed(samples)
-            samples = tuple(samples)
-            offsets = tuple(accumulate((a for a, _ in samples), initial=0.))
-            low += min(offsets)
-            high += max(offsets)
-            error += sum(e for _, e in samples)
-    return max(0., low - target, target - high), error
+def _lattice_pairs(relations):
+    """The stored lattice relations by node and pair of runs, and the node of each run end."""
+    mesh = relations.line_lattice
+    if mesh is None:
+        raise ValueError("SURFACE_PATHS_REQUIRE_LINE_LATTICE")
+    pairs = defaultdict(list)
+    for node, found in mesh.node_relations.items():
+        for r in found:
+            pairs[node, frozenset((r.first_run_id, r.second_run_id))].append(r)
+    node_of = {(run, role): junction.anchor_scaffold_node_id or junction.id
+               for junction in relations.run_endpoint_junctions
+               for run, role in junction.incident_run_endpoint_occurrences}
+    return pairs, node_of
 
 
-def _links(context, loops, linear, border, graph):
+def _relations_of(pairs, node_of, arriving, leaving, hinge):
+    """The lattice relations of the end of the arriving run and the start of the leaving run at their node: in
+    a patch its CORNER, across a hinge its ACROSS_HINGE or AT_NODE pair."""
+    node = node_of.get((arriving, PatchChainEndpointRole.END)) if arriving and leaving else None
+    if node is None or node != node_of.get((leaving, PatchChainEndpointRole.START)):
+        return ()
+    kinds = ("CORNER",) if hinge is None else ("ACROSS_HINGE", "AT_NODE")
+    return tuple(r for r in pairs.get((node, frozenset((arriving, leaving))), ())
+                 if r.kind.value in kinds and (hinge is None or r.hinge_chain_id in (None, hinge)))
+
+
+def _status(found, continuation):
+    """The status of a link between two lines from the lattice relations of its end runs: none UNRESOLVED,
+    several AMBIGUOUS. A carrying STRAIGHT or RIGHT whose closure is exact gives the continuation or
+    ORTHOGONAL; one without a closure (an end segment without a side normal) is UNRESOLVED; anything else
+    is a TURN."""
+    if len(found) != 1:
+        return "AMBIGUOUS" if found else "UNRESOLVED"
+    relation, = found
+    if not relation.carries or relation.angle_kind not in (RunCornerKind.STRAIGHT, RunCornerKind.RIGHT):
+        return "TURN"
+    if relation.closure is None:
+        return "UNRESOLVED"
+    if not relation.closure.exact:
+        return "TURN"
+    return continuation if relation.angle_kind is RunCornerKind.STRAIGHT else "ORTHOGONAL"
+
+
+def _lattice_links(context, loops, linear, border):
     top = context.topology_snapshot
+    relations = context.relation_snapshot
+    spans = relations.patch_chain_spans
+    pairs, node_of = _lattice_pairs(relations)
     crossings, contacts = defaultdict(list), defaultdict(list)
-    for a, b, c in graph.contacts():
+    for a, b, c in family_contacts(relations):
         crossings[a.patch_chain_id, b.patch_chain_id, a.end_source_vertex_id, c.shared_chain_id].append(c)
         if c.shared_chain_id:
             contacts[a.patch_chain_id, -1].append(c)
             contacts[b.patch_chain_id, 0].append(c)
-    noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
-             if status == "SIDE_TURNS" and u.id in linear}
-    turns = {uid: spans[0].measured_turns for uid in noisy
-             if (spans := graph.spans.get(uid)) and len(spans) == 1 and spans[0].measured_turns}
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
                 if status == "NOT_ONE_SURFACE_LINE"}
     following, angles, twins = {}, {}, {}
@@ -110,7 +131,7 @@ def _links(context, loops, linear, border, graph):
         for i, use in enumerate(loop.uses):
             following[loop.uses[i - 1].id] = use
             angles[use.id] = loop.angles[i], loop.angle_errors[i]
-    for adj in context.relation_snapshot.patch_adjacencies.values():
+    for adj in relations.patch_adjacencies.values():
         a, b = top.patch_chains[adj.first_patch_chain_id], top.patch_chains[adj.second_patch_chain_id]
         if a.orientation_sign != b.orientation_sign and a.id in following and b.id in following:
             twins[a.id], twins[b.id] = b, a
@@ -120,30 +141,16 @@ def _links(context, loops, linear, border, graph):
         vertex = top.vertices[a.end_vertex_id]
         evidence = [record for v in vertex.source_vertex_ids for record in crossings.get((a.id, b.id, v, hinge), ())]
         crossing = evidence[0] if len(evidence) == 1 else None
-        parts, local_turns = [], {}
+        parts = []
         for use, end in ((a, -1), (b, 0)):
             # An orthogonal contact on this patch can share the same
             # terminal witness as the continuation through its hinge.
             supporting = contacts.get((use.id, end), ())
             witness = crossing or (supporting[0] if len(supporting) == 1 and not evidence else None)
             item = border.terminal(use, end, witness) if use.id in eligible else None
-            span = None
-            if item:
-                candidate, samples = item
-                if line_precision(samples, sum(x for x, _ in samples)) == "SIDE_TURNS":
-                    local_turns[use.id] = samples
-                span = candidate
-            parts.append(span)
+            parts.append(item[0] if item else None)
         plane = measure_chain_plane(context, (a, b), parts)
-        # A short bevel and its wall form one measured path across a
-        # certified hinge. Bound lateral drift on the shorter arm relative
-        # to the longer support. Keep local corner precision unchanged.
-        lever = 1.
-        if crossing and hinge and not any(parts) and a.id in linear and b.id in linear:
-            lengths = [context.geometry_facts.chain_facts[u.chain_id].length for u in (a, b)]
-            lever = min(lengths) / max(lengths)
-        continuation = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
-        marks = ()
+        found = ()
         if angle is None or plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
         elif (a.id not in linear and not parts[0]) or (b.id not in linear and not parts[1]):
@@ -151,49 +158,14 @@ def _links(context, loops, linear, border, graph):
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
         else:
-            straight = abs(angle - pi) * lever, error * lever
-            right = abs(angle - nearest_right(angle)), error
-            marks = uncertain_near(*straight), uncertain_near(*right)
-            if structural_match(*straight):
-                status = continuation
-            elif structural_match(*right):
-                status = "ORTHOGONAL"
-            else:
-                status = "TURN"
-
-        noisy_side = a.id in noisy or b.id in noisy or bool(local_turns)
-        samples = turns | local_turns if local_turns else turns
-        noise = any(u.id in samples for u in (a, b, *hinge_uses))
-        semantic = status
-        # The local corner supplies both the right-turn and continuation
-        # evidence. Precision can narrow either claim, never create one.
-        local_claim = hinge is None and status in ("ORTHOGONAL", "CONTINUES")
-        if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN")):
-            kind = angle_kind(angle)
-            # A measured turn supports the target only if the sampled directions reach it within the tolerance.
-            sampled = kind is not RunCornerKind.OTHER and status == "TURN"
-            gap = _turn_gap(angle, error, kind, samples, a, b, hinge_uses) if sampled else (0., 0.)
-            marks = (*marks, sampled and uncertain_near(*gap))
-            if kind is RunCornerKind.OTHER or not structural_match(*gap):
-                semantic = "TURN"
-            elif hinge is not None:
-                if any(u.id not in linear for u in hinge_uses):
-                    semantic = "NOT_TWO_LINES" if noisy_side else status
-                elif kind is RunCornerKind.STRAIGHT:
-                    semantic = continuation
-            else:
-                records = graph.terminal_turns(a, b)
-                if not records:
-                    semantic = "UNRESOLVED"
-                elif len(records) != 1 or records[0].kind is not kind or records[0].interior_angle_sum != angle:
-                    semantic = "AMBIGUOUS"
-                else:
-                    semantic = "ORTHOGONAL" if kind is RunCornerKind.RIGHT else continuation
-        # Precision status describes whole uses. A local claim is only
-        # valid over the two recorded intervals, even at an exact angle.
-        if (noisy_side or any(parts)) and status != "UNRESOLVED":
-            status = "NOT_TWO_LINES"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, semantic, *parts, any(marks))
+            arriving = parts[0].directional_evidence_ids[-1] if parts[0] else span_terminal(spans, a.id, -1)
+            leaving = parts[1].directional_evidence_ids[0] if parts[1] else span_terminal(spans, b.id, 0)
+            found = _relations_of(pairs, node_of, arriving, leaving, hinge)
+            status = _status(found, "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING"))
+        # The mark of the closure that decided the status, copied (rule C: no decision reads it).
+        closure = found[0].closure if len(found) == 1 else None
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts,
+                           closure is not None and closure.uncertain)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
@@ -208,21 +180,20 @@ def _links(context, loops, linear, border, graph):
             yield measure(incoming, leaving, combined, e1 + e2, (side, twin))
 
 
-def _unambiguous(links, field):
-    candidates = [link for link in links if getattr(link, field) == "CONTINUES"]
+def _unambiguous(links):
+    candidates = [link for link in links if link.status == "CONTINUES"]
     outgoing = Counter(link.before.id for link in candidates)
     incoming = Counter(link.after.id for link in candidates)
-    return tuple(replace(link, **{field: "AMBIGUOUS"})
-                 if getattr(link, field) == "CONTINUES" and (outgoing[link.before.id] > 1 or incoming[link.after.id] > 1)
+    return tuple(replace(link, status="AMBIGUOUS")
+                 if link.status == "CONTINUES" and (outgoing[link.before.id] > 1 or incoming[link.after.id] > 1)
                  else link for link in links)
 
 
-def surface_paths(context, loops: tuple[LoopSides, ...], graph: PatchChainLines):
-    """Maximal one-to-one walks within the measured directional families."""
+def surface_paths(context, loops: tuple[LoopSides, ...]):
+    """Maximal one-to-one walks within the measured directional families, over the stored lattice."""
     linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
-    border = BoundaryLines(graph)
-    links = _unambiguous(tuple(_links(context, loops, linear, border, graph)), "status")
-    links = _unambiguous(links, "semantic_status")
+    border = BoundaryLines(context.relation_snapshot)
+    links = _unambiguous(tuple(_lattice_links(context, loops, linear, border)))
     following, ribs = {}, defaultdict(dict)
     # The graph is over intervals. Two ends of a mixed border must never
     # connect just because their parent occurrence is the same.
@@ -234,10 +205,10 @@ def surface_paths(context, loops: tuple[LoopSides, ...], graph: PatchChainLines)
     for link in links:
         a, b = link.before, link.after
         x, y = key(a, link.before_span), key(b, link.after_span)
-        if link.semantic_status == "CONTINUES":
+        if link.status == "CONTINUES":
             following[x] = y
             lines[x], lines[y] = (a, link.before_span), (b, link.after_span)
-        elif link.semantic_status == "ORTHOGONAL" and link.hinge is None:
+        elif link.status == "ORTHOGONAL" and link.hinge is None:
             ribs[x][y] = b, link.after_span
             ribs[y][x] = a, link.before_span
 

@@ -225,7 +225,10 @@ def test_sections_keep_both_transverse_uses_at_turns_and_curved_sides(monkeypatc
         assert sections[i - 1].end.chain_id == s.start.chain_id
         assert sections[i - 1].end.orientation_sign == -s.start.orientation_sign
     corners = {(s.start.id, s.first.id) for s in sections} | {(s.first.id, s.end.id) for s in sections}
-    assert {"TURN", "NOT_TWO_LINES"} <= {l.status for l in graph.links if (l.before.id, l.after.id) in corners}
+    assert "TURN" in {l.status for l in graph.links if (l.before.id, l.after.id) in corners}
+    # LAT-6a: a link reads the lattice, not the side status; a side that turns changes no link.
+    assert ({(l.before.id, l.after.id, l.hinge, l.status) for l in graph.links}
+            == {(l.before.id, l.after.id, l.hinge, l.status) for l in original.links})
 
 
 def test_opposite_runs_around_a_window_do_not_complete_exterior_spines(monkeypatch):
@@ -272,3 +275,40 @@ def test_no_continuation_without_relation_pass():
     ctx = _wall()
     with pytest.raises(ValueError, match="CHAIN_STRUCTURE_REQUIRES_RELATIONS"):
         inspect_chain_structure(replace(ctx, relation_snapshot=None))
+
+
+def test_a_link_whose_closure_cannot_be_measured_is_unresolved_and_named():
+    # LAT-6a decision 8: a side face without a normal (a degenerate face) leaves the chord of its run unmeasured.
+    # The lattice keeps the pair's class, names it in a diagnostic and gives no closure; the link that reads the
+    # pair is UNRESOLVED, the chain structure still builds, every other link keeps its status.
+    from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
+    from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
+    from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
+    from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
+
+    context = run_pass_1_relations(run_pass_0(make_box_corner_source()))
+    clean = inspect_chain_structure(context)
+    geometry, rel = context.geometry_facts, context.relation_snapshot
+    side_id = sorted(geometry.patch_chain_facts)[0]
+    side = geometry.patch_chain_facts[side_id]
+    broken = replace(geometry, patch_chain_facts={
+        **geometry.patch_chain_facts,
+        side_id: replace(side, segment_side_normals=(None,) * len(side.segment_side_normals))})
+    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, geometry,
+                                                 rel.patch_chain_directional_evidence)
+    lattice = mesh_lattice(rel, broken, context.topology_snapshot, context.source_snapshot, samples)
+    diagnostic, = lattice.diagnostics
+    assert diagnostic.code == "LATTICE_CLOSURE_UNMEASURED"
+    graph = inspect_chain_structure(replace(context, relation_snapshot=replace(rel, line_lattice=lattice)))
+    old = {(l.before.id, l.after.id, l.hinge): l.status for l in clean.links}
+    new = {(l.before.id, l.after.id, l.hinge): l.status for l in graph.links}
+    spans = rel.patch_chain_spans
+
+    def named(key):  # the pair of the link's end runs is one the diagnostic names
+        ends = span_terminal(spans, key[0], -1), span_terminal(spans, key[1], 0)
+        return any(all(f":{run}" in item for run in ends) for item in diagnostic.entity_ids)
+
+    changed = {key for key in old if old[key] != new[key]}
+    assert changed and all(new[key] == "UNRESOLVED" and named(key) for key in changed)
+    # Negative control: a link whose pair the diagnostic does not name keeps its status.
+    assert all(new[key] == old[key] for key in old if not named(key))
