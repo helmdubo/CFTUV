@@ -100,3 +100,15 @@ def test_a_side_crosses_a_folded_node_when_it_continues_within_tau_angle(skew, c
              if record.kind == "SCAFFOLD_NODE" and record.first_patch_id != record.second_patch_id]
     assert len(found) == crossings
 
+
+@pytest.mark.parametrize("chords,step,runs", [(8, 1.5, [8, 1]), (12, 1.5, [1] * 13), (3, 5.5, [3, 1])])
+def test_a_gentle_arc_is_one_run_and_an_arc_beyond_tau_line_is_one_run_per_chord(chords, step, runs):
+    # A circular segment: an arc of chords turning by step each, closed by its chord. Every step lies within
+    # tau_angle; the arc is a line while no two of its chords are more than tau_line apart (DD-48): 8 chords
+    # of 1.5 deg span 10.5 deg and form one run (the old rule, a chord 5.13 deg off the group's chord, made 8
+    # runs); 12 span 16.5 deg, a gradual bend, and each chord is its own run; 3 chords of 5.5 deg span 11 deg
+    # and form one run (the old step, cos 0.996, cut each).
+    outline = [(4. * cos(radians(step * k)), 4. * sin(radians(step * k)), 0.) for k in range(chords + 1)]
+    relations = _relations(_fan(f"arc{chords}", outline))
+    assert sorted((len(e.segment_indices) for e in relations.patch_chain_directional_evidence),
+                  reverse=True) == runs
