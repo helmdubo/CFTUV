@@ -38,7 +38,6 @@ from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_3_relations.surface_paths import surface_paths
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
@@ -155,8 +154,8 @@ def clear_of_tau(build, source, what=""):
 def marks(context):
     """What rule C marks UNCERTAIN in one placement, by kind: records, views and counters.
 
-    shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs; loop: uses of a
-    marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
+    shape: uses with a marked piece; corner: marked run pairs; link: the uses of a marked lattice pair; loop:
+    uses of a marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
     marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
     relation, in a patch or at a node; defect: vertices of a marked angle defect; support and region: runs of
     a support whose seed, or a region whose root, a marked length tier chose (LAT-4). Each set names what it
@@ -164,7 +163,6 @@ def marks(context):
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
-    links, _ = surface_paths(context, loops, PatchChainLines(relations))
     mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     lattices = {p.patch_id: p for p in mesh.patches}
@@ -172,7 +170,6 @@ def marks(context):
         "shape": {s.patch_chain_id for s in relations.patch_chain_shape_relations if s.uncertain},
         "corner": {(c.first_directional_evidence_id, c.second_directional_evidence_id)
                    for c in relations.run_corner_relations if c.uncertain},
-        "link": {(link.before.id, link.after.id) for link in links if link.uncertain},
         "loop": {u.id for loop in loops if loop.uncertain for u in loop.uses},
         "pair": {(r.first_run_id, r.second_run_id) for r in paired if r.uncertain},
         "defect": {d.source_vertex_id for d in mesh.defects if d.uncertain},
@@ -196,6 +193,9 @@ def marks(context):
             else:
                 found["chain"] |= {u.id for u in top.patch_chains.values() if u.chain_id == entity}
     found["run_use"] = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    # A link is the lattice relation of its two end runs (LAT-5): its mark is the mark of that pair.
+    use = found["run_use"]
+    found["link"] = {(use[a], use[b]) for pair in found["pair"] for a, b in (pair, pair[::-1])}
     return found
 
 
@@ -348,7 +348,7 @@ def relation_signature(context):
     differs from a record once.
     """
     relations = context.relation_snapshot
-    links, spines = surface_paths(context, loop_sides(context), PatchChainLines(relations))
+    links, spines = surface_paths(context, loop_sides(context))
     patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
     mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     every = patch_lattices(context, mesh)
@@ -364,7 +364,7 @@ def relation_signature(context):
                                 for b in relations.run_bridged_corner_relations)),
         "families": tuple(sorted(tuple(sorted(f.member_directional_evidence_ids))
                                  for f in relations.connected_direction_families)),
-        "links": tuple(sorted((link.before.id, link.after.id, link.semantic_status) for link in links)),
+        "links": tuple(sorted((link.before.id, link.after.id, link.status) for link in links)),
         "spines": tuple(sorted((spine.status, tuple(u.id for u in spine.uses)) for spine in spines)),
         "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),
         "lattice": lattice,
@@ -560,17 +560,22 @@ def test_rounded_profile_keeps_its_relations_and_plan_under_noise_translation_an
 # --------------------------------------------------------------------------- sheared panels near the envelope
 
 
-@pytest.mark.parametrize("degrees,offset,microns,seed", [
-    (0., 256.18248336009935, 0, 937),  # R 1977: the error reaches 8 tau, residuals clear of the 0.3 tau band
-    (84.40, 370.298, 1, 729), (0., 307.886, 3, 993), (127.16, 145.752, 10, 145),
+@pytest.mark.parametrize("degrees,offset,microns,seed,differs", [
+    (0., 256.18248336009935, 0, 937, True),  # R 1977: the error reaches 8 tau, residuals clear of the 0.3 tau band
+    (84.40, 370.298, 1, 729, False), (0., 307.886, 3, 993, False), (127.16, 145.752, 10, 145, False),
 ])
-def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degrees, offset, microns, seed):
+def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degrees, offset, microns, seed, differs):
     # The 2 mm/m shear of test_surface_precision (20 tau). Far from the origin the error of a turn exceeds
     # tau: rule C still decides by tau, the decision may flip with the placement, and the flip is marked.
+    # LAT-5: a link is the lattice relation of its end runs, classed by tau_angle; a 2 mm/m shear lies far
+    # inside it, so the links no longer flip with the placement and three placements differ in nothing.
     from scaffold_core.tests.test_surface_precision import _panels
     base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
     reference, placed = relations(moved(base)), relations(moved(base, degrees, offset, microns, seed))
     a, b = relation_signature(reference), relation_signature(placed)
+    if not differs:
+        assert unmarked_differences(a, b, None, swap=True) == []
+        return
     premise(unmarked_differences(a, b, None, swap=True), "the placement changes a relation of the panels")
     assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
 

@@ -219,7 +219,7 @@ def _structure_report(context, graph):
                        before_span=l.before_span.key if l.before_span else None,
                        after_span=l.after_span.key if l.after_span else None,
                        angle_error_radians=l.angle_error_radians,
-                       status=l.semantic_status, precision_status=l.status,
+                       status=l.status,
                        plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
                   for l in graph.links],
         "spines": spines,

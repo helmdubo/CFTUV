@@ -345,11 +345,10 @@ def _counted(monkeypatch, calls, name, original, label=None):
             monkeypatch.setattr(module, name, counting)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: the chain structure builds no line graph of its own: no second index of lines, no second "
-    "lattice, no link status measured by a tolerance of its own [chain_structure builds PatchChainLines; "
-    "surface_paths._links measures straight and right by tau with a lever, a second predicate of the right "
-    "corner beside the lattice's tau_angle]"))
+# Closed by LAT-5, was red: the chain structure builds no line graph of its own: no second index of lines, no
+# second lattice, no link status measured by a tolerance of its own [chain_structure built PatchChainLines;
+# surface_paths._links measured straight and right by tau with a lever, a second predicate of the right corner
+# beside the lattice's tau_angle]
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
@@ -376,8 +375,8 @@ BETWEEN_LINES = (*STRAIGHT_LINKS, "ORTHOGONAL", "TURN")  # the statuses of a lin
 
 
 def _spine_status(link):
-    """The status the spines read: semantic_status while a link has two."""
-    return getattr(link, "semantic_status", link.status)
+    """The status the spines read, the one a link has."""
+    return link.status
 
 
 def _link_relations(context, structure, mesh):
@@ -402,12 +401,10 @@ def _link_relations(context, structure, mesh):
     return out
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: a spine link between two lines is the lattice relation of its two end runs: ORTHOGONAL "
-    "exactly at a carrying RIGHT, a straight continuation exactly at a carrying STRAIGHT [surface_paths._links: "
-    "tau decides straight and right where the lattice decides by tau_angle (the saddle: TURN at RIGHT), and a "
-    "family crossing continues through a hinge whose sides differ in shape (the folded strip: CONTINUES at "
-    "AT_NODE)]"))
+# Closed by LAT-5, was red: a spine link between two lines is the lattice relation of its two end runs:
+# ORTHOGONAL exactly at a carrying RIGHT, a straight continuation exactly at a carrying STRAIGHT [surface_paths.
+# _links: tau decided straight and right where the lattice decides by tau_angle (the saddle: TURN at RIGHT), and
+# a family crossing continued through a hinge whose sides differ in shape (the folded strip: CONTINUES at AT_NODE)]
 @pytest.mark.parametrize("make,kinds", [
     (make_saddle_source, {RunCornerKind.RIGHT}),
     (make_folded_strip_with_cap_source, {None}),  # None: a pair at a node that carries nothing

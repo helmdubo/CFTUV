@@ -75,7 +75,7 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
 def test_missing_or_duplicate_crossing_cannot_certify_a_local_continuation(copies):
     ctx = run_pass_1_relations(run_pass_0(_panels("bc")))
     graph = inspect_chain_structure(ctx)
-    link, = (l for l in graph.links if l.local and l.semantic_status == "CONTINUES"
+    link, = (l for l in graph.links if l.local and l.status == "CONTINUES"
              and l.crossing.kind == "IN_PATCH_GEODESIC")
     rel = ctx.relation_snapshot
     families = tuple(replace(f, crossing_records=tuple(

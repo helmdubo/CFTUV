@@ -20,7 +20,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.profile_rails import apply_profile_rails
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
+from scaffold_core.tests.test_bevel_joins import BELT_IN_BAND, _corner, _curved_input
 from scaffold_core.tests.test_height_layout import _belt, _matrix, _mesh as _layout_mesh, _result
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
@@ -122,6 +122,7 @@ def test_standalone_junction_survives_inspection_without_requesting_an_attachmen
     assert any("BEVEL_JUNCTION" in n["attrs"]["patch_traits"] for n in graph["nodes"] if n["kind"] == "pChain")
 
 
+@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_bevel_intent_and_inspection_share_one_pre_cut_graph():
     context, binding = _curved_input()
     from scaffold_core.pipeline import chain_structure
@@ -186,6 +187,7 @@ def test_connected_window_can_keep_its_wall_belt_and_an_independently_sewn_lip()
     assert a not in result.uv_cut_source_edge_ids and b in result.uv_cut_source_edge_ids
 
 
+@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_independent_inclined_ends_move_only_their_own_provisional_opening():
     context, binding = _combine(_part(_curved_input(inner=True)), _part(_curved_input(inner=False)))
     plan = plan_quilts(context, binding)

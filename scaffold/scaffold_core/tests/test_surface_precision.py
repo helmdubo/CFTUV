@@ -78,7 +78,8 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     ctx = _panels(.15, offset=offset, midpoint=0.)
     graph = inspect_chain_structure(ctx)
     counts = Counter(link.status for link in graph.links)
-    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (14, 20, 0)
+    # One status per link (LAT-5): the links of the subdivided sides count by their lattice relation too.
+    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)
     assert sum(c.kind == "SHARED_CHAIN" for f in ctx.relation_snapshot.connected_direction_families
                for c in f.crossing_records) == 10
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
@@ -101,7 +102,7 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     context = _panels(scale, tilt=tilt)
     graph = inspect_chain_structure(context)
     counts = Counter(l.status for l in graph.links)
-    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (14, 20, 0)
+    assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)
     if tilt:
         assert any(1e-6 < abs(l.angle - pi) <= l.angle_error_radians
                    for l in graph.links if l.status == "CONTINUES")
@@ -112,35 +113,44 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
 
 
 def _links(graph):
-    return sorted((l.before.id, l.after.id, l.status, l.semantic_status, l.crossing is not None) for l in graph.links)
+    return sorted((l.before.id, l.after.id, l.status, l.crossing is not None) for l in graph.links)
 
 
-def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction():
-    near_context = _panels(.15, shear=.002)
+def _marked_pairs(context):
+    return sum(r.uncertain for rs in context.relation_snapshot.line_lattice.node_relations.values() for r in rs)
+
+
+@pytest.mark.parametrize("shear", [.2, .002])
+def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction(shear):
+    # LAT-5: a link is the lattice relation of its end runs. A shear past tau_angle (.2) is a turn; the 2 mm/m
+    # shear (20 tau) lies inside tau_angle and the lattice reads it straight, where tau made it a turn. The loops
+    # keep their own reading by tau: no rectangle either way.
+    near_context = _panels(.15, shear=shear)
     near = inspect_chain_structure(near_context)
-    assert any(l.status == "TURN" and l.crossing for l in near.links)
+    assert any(l.status == "TURN" for l in near.links) == (shear > .1)
     assert all(s.reason == "NOT_ALL_RIGHT" for s in near.loops if s.opposites)
     # LAT-3, rule C: the far case was at (3000, 1200, 400), R 14500, outside the envelope R <= 3000 of the
     # lattice programme, where the old rule answered UNCERTAIN links and made them ambiguous. It moved inside
     # the envelope to R 970, every decided residual 0.3 tau clear of tau. There the tolerance decides as at the
     # origin: the 2 mm/m shear (20 tau) keeps the same turns, continuations and loops; poor resolution only marks.
-    far_context = clear_of_tau(lambda offset: _panels(.15, shear=.002, offset=offset), (200, 80, 27), "R 970")
+    far_context = clear_of_tau(lambda offset: _panels(.15, shear=shear, offset=offset), (200, 80, 27), "R 970")
     assert envelope_ratio(far_context.source_snapshot) <= 3000
     far = inspect_chain_structure(far_context)
     assert not any(s.rectangular for s in far.loops)
     assert _links(far) == _links(near)
-    assert any(l.uncertain for l in far.links) and not any(l.uncertain for l in near.links)
+    assert _marked_pairs(near_context) == 0
     rows, reference = chain_relations(far_context, far), chain_relations(near_context, near)
     assert {k: (r.continues, r.ambiguous) for k, r in rows.items()} == {
         k: (r.continues, r.ambiguous) for k, r in reference.items()}
-    # Outside the envelope (R 14500) rule C promises no invariance but still decides by tau: the shear stays
-    # a turn, no rectangle and no continuation through it. An error that widened tau (residual <= tau + error)
-    # would continue through the shear here and prove a rectangle.
-    outside_context = _panels(.15, shear=.002, offset=(3000, 1200, 400))
+    # Outside the envelope (R 14500) rule C promises no invariance but still decides by its tolerances: no
+    # rectangle, and a continuation through the shear only where tau_angle reads it straight. An error that
+    # widened a tolerance (residual <= tolerance + error) would prove a rectangle here.
+    outside_context = _panels(.15, shear=shear, offset=(3000, 1200, 400))
     assert envelope_ratio(outside_context.source_snapshot) > 3000
     outside = inspect_chain_structure(outside_context)
     assert not any(s.rectangular for s in outside.loops)
-    assert not any(r.continues for r in chain_relations(outside_context, outside).values())
+    continues = {k for k, r in chain_relations(outside_context, outside).items() if r.continues}
+    assert continues == {k for k, r in reference.items() if r.continues}
 
 
 def _extrude(profile, seams, reverse):

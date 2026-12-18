@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 100,
+      "tolerance_calls": 95,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -124,7 +124,6 @@
         "layer_3_relations/roundoff.py": 11,
         "layer_3_relations/run_corners.py": 2,
         "layer_3_relations/scaffold_graph_relations.py": 2,
-        "layer_3_relations/surface_paths.py": 5,
         "layer_4_features/build.py": 2,
         "layer_4_features/transitions.py": 6
       },

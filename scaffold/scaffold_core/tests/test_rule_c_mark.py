@@ -269,8 +269,6 @@ def test_every_known_way_to_read_a_mark_is_caught(name):
      "if any(f.uncertain for f in folds): return False"),
     ("layer_4_features/transitions.py", "error = straight_chord_error(facts[k])",
      "if getattr(pieces, 'uncer' + 'tain', False): continue"),
-    ("layer_3_relations/surface_paths.py", "local_claim = hinge is None and status in",
-     "local_claim = local_claim and not any(marks)"),
     ("layer_3_relations/patch_chain_shape.py", "corners = {i for i, t in enumerate(turns) if t and t.corner}",
      "corners = {i for i in corners if not turns[i].uncertain_corner}"),
 ])
