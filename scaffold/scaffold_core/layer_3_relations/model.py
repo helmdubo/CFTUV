@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from scaffold_core.core.diagnostics import Diagnostic
 from scaffold_core.core.evidence import Evidence
@@ -26,6 +26,9 @@ from scaffold_core.ids import (
     VertexId,
 )
 from scaffold_core.layer_2_geometry.facts import Vector3
+
+if TYPE_CHECKING:  # the lattice records live beside their builder, which reads this module
+    from scaffold_core.layer_3_relations.line_lattice import MeshLattice
 
 
 class DihedralKind(str, Enum):
@@ -640,4 +643,7 @@ class RelationSnapshot:
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     patch_chain_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
+    # The lattice of the mesh (G0 DD-56), built last from the records above and the Layer 0 source order;
+    # None when the snapshot is built without the source.
+    line_lattice: MeshLattice | None = None
 

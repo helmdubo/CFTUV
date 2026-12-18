@@ -6,8 +6,9 @@ Rules:
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
-  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is computed
-  on demand and stored nowhere. Every pair has a relation; whether it carries a
+  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
+  once, last in build_relation_snapshot, and stored as RelationSnapshot.line_lattice; every reader
+  reads that record. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -254,10 +255,9 @@ class MeshLattice:
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order,
-                 lines: PatchChainLines | None):
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order):
         self.relations, self.geometry = relations, geometry
-        self.lines = PatchChainLines(relations) if lines is None else lines
+        self.lines = PatchChainLines(relations)
         self.runs = self.lines.runs
         self.runs_by_patch = defaultdict(list)
         self.runs_by_use = defaultdict(list)
@@ -568,8 +568,6 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    *,
-    lines: PatchChainLines | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -587,10 +585,9 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    Nothing is stored.
+    build_relation_snapshot calls it once and stores the result as RelationSnapshot.line_lattice.
     """
-    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source),
-                   lines)
+    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source))
     patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)
