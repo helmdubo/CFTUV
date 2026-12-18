@@ -3,7 +3,7 @@ current_phase: G5a
 canonical_docs:
   architecture: G0.md
   agent_router: AGENTS.md
-  anti_over_editing: SKILL.md
+  core_work: SKILL.md
 
 phase_allowed_dirs:
   G1:
