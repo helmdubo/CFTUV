@@ -23,13 +23,12 @@ from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON
-from scaffold_core.layer_1_topology.queries import self_seam_kinds
+from scaffold_core.layer_1_topology.queries import SelfSeamKind, self_seam_kinds
 from scaffold_core.layer_3_relations.chain_refinement import build_chain_directional_runs
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build_patch_chain_endpoint_relations
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.scaffold_junctions import build_scaffold_junctions
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
@@ -318,9 +317,47 @@ def graph_records(topology: SurfaceModel, geometry: GeometryFactSnapshot, relati
     )
     return SimpleNamespace(
         chain_directional_runs=runs, patch_chain_endpoint_samples=samples, patch_chain_endpoint_relations=endpoints,
-        scaffold_edges=edges, scaffold_junctions=build_scaffold_junctions(relations.scaffold_nodes, edges,
-                                                                          self_seam_kinds(topology)),
+        scaffold_edges=edges, scaffold_junctions=scaffold_junctions(topology, relations.scaffold_nodes, edges),
         scaffold_node_incident_edge_relations=incident, shared_chain_patch_chain_relations=shared)
+
+
+def scaffold_junctions(topology: SurfaceModel, nodes, edges) -> tuple[InspectionDict, ...]:
+    """The junction kinds of the ScaffoldNodes, for a report (LAT-5: a query, no Layer 3 record), node by node.
+
+    SELF_SEAM: both sides of a TWO_SIDES Chain (the Layer 1 query self_seam_kinds) meet at the node on one
+    patch. CROSS_PATCH: the edges at the node reach more than one patch.
+    """
+    two_sides = {chain for chain, kind in self_seam_kinds(topology).items() if kind is SelfSeamKind.TWO_SIDES}
+    edge_of = {edge.patch_chain_id: edge for edge in edges}
+    found = []
+
+    def junction(node, kind, at, query, matched=None, patch=None):
+        return {
+            "id": f"scaffold_junction:{kind.lower()}:{node.id}" + (f":{matched}:{patch}" if matched else ""),
+            "kind": kind, "policy": query, "scaffold_node_id": node.id,
+            "matched_chain_id": None if matched is None else str(matched),
+            "patch_id": None if patch is None else str(patch),
+            "chain_ids": sorted({str(e.chain_id) for e in at}), "patch_ids": sorted({str(e.patch_id) for e in at}),
+            "loop_ids": sorted({str(e.loop_id) for e in at}), "scaffold_edge_ids": [e.id for e in at],
+            "patch_chain_ids": [str(e.patch_chain_id) for e in at],
+            "confidence": min((node.confidence, *(e.confidence for e in at))),
+            "evidence": [{"source": "pipeline.inspection.scaffold_junctions", "summary": query, "data": {}}],
+        }
+
+    for node in sorted(nodes, key=lambda n: n.id):
+        at = sorted((edge_of[u] for u in node.incident_patch_chain_ids if u in edge_of), key=lambda e: e.id)
+        seams = defaultdict(list)
+        for e in at:
+            if e.chain_id in two_sides:
+                seams[e.chain_id, e.patch_id].append(e)
+        for chain, patch in sorted(seams):
+            sides = seams[chain, patch]
+            if len(sides) > 1:
+                found.append(junction(node, "SELF_SEAM", sides, "both sides of a TWO_SIDES Chain on one patch",
+                                      chain, patch))
+        if len({e.patch_id for e in at}) > 1:
+            found.append(junction(node, "CROSS_PATCH", at, "incident edges on more than one patch"))
+    return tuple(found)
 
 
 def _lattice_counts(mesh: MeshLattice | None) -> InspectionDict:
@@ -718,8 +755,7 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
             for edge in sorted(_graph(relations, "scaffold_edges"), key=lambda item: item.id)
         ],
         "scaffold_junctions": [
-            _scaffold_junction_to_dict(junction)
-            for junction in sorted(_graph(relations, "scaffold_junctions"), key=lambda item: item.id)
+            junction for junction in _graph(relations, "scaffold_junctions")
         ],
         "run_endpoint_junction_count": len(relations.run_endpoint_junctions),
         "run_endpoint_junctions": [
@@ -831,7 +867,7 @@ def scaffold_graph_to_node_link_dict(
 
     The payload loads via networkx.node_link_graph(data) as an undirected
     multigraph: parallel ScaffoldEdges between one node pair keep distinct
-    "key" entries. ScaffoldJunction kind rides along as a node attribute for
+    "key" entries. The junction kind (scaffold_junctions) rides along as a node attribute for
     visual overlays; when geometry is provided, nodes carry a measured 3D
     "position" for spatial layouts. Without ScaffoldEdges there is no graph.
     """
@@ -840,7 +876,7 @@ def scaffold_graph_to_node_link_dict(
         return None
 
     junction_kind_by_node_id = {
-        junction.scaffold_node_id: junction.kind.value
+        junction["scaffold_node_id"]: junction["kind"]
         for junction in _graph(relations, "scaffold_junctions")
     }
     node_by_id = {node.id: node for node in relations.scaffold_nodes}
@@ -964,8 +1000,10 @@ def scaffold_graph_overlay_to_dict(
         "nodes": nodes_payload,
         "edges": edges_payload,
         "junctions": [
-            _scaffold_junction_overlay_to_dict(junction, node_positions)
-            for junction in sorted(_graph(relations, "scaffold_junctions"), key=lambda item: item.id)
+            {**{key: junction[key] for key in ("id", "scaffold_node_id", "kind")},
+             "position": list(node_positions.get(junction["scaffold_node_id"], (0.0, 0.0, 0.0))),
+             **{key: junction[key] for key in ("confidence", "evidence")}}
+            for junction in _graph(relations, "scaffold_junctions")
         ],
         "incident_relations": [
             _incident_relation_overlay_to_dict(
@@ -1072,24 +1110,6 @@ def _scaffold_edge_source(edge) -> str:
         if edge_source is not None:
             return str(edge_source)
     return "FINAL_PATCH_CHAIN"
-
-
-def _scaffold_junction_overlay_to_dict(junction, node_positions: dict[str, list[float]]) -> dict[str, object]:
-    return {
-        "id": junction.id,
-        "scaffold_node_id": junction.scaffold_node_id,
-        "kind": str(junction.kind.value),
-        "position": list(node_positions.get(junction.scaffold_node_id, (0.0, 0.0, 0.0))),
-        "confidence": junction.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in junction.evidence
-        ],
-    }
 
 
 def _incident_relation_overlay_to_dict(
@@ -1298,42 +1318,6 @@ def _scaffold_edge_to_dict(edge) -> dict[str, object]:
                 "data": dict(evidence.data),
             }
             for evidence in edge.evidence
-        ],
-    }
-
-
-def _scaffold_junction_to_dict(junction) -> dict[str, object]:
-    return {
-        "id": junction.id,
-        "kind": str(junction.kind.value),
-        "policy": junction.policy,
-        "scaffold_node_id": junction.scaffold_node_id,
-        "matched_chain_id": (
-            str(junction.matched_chain_id)
-            if junction.matched_chain_id is not None
-            else None
-        ),
-        "patch_id": (
-            str(junction.patch_id)
-            if junction.patch_id is not None
-            else None
-        ),
-        "chain_ids": [str(chain_id) for chain_id in junction.chain_ids],
-        "patch_ids": [str(patch_id) for patch_id in junction.patch_ids],
-        "loop_ids": [str(loop_id) for loop_id in junction.loop_ids],
-        "scaffold_edge_ids": list(junction.scaffold_edge_ids),
-        "patch_chain_ids": [
-            str(patch_chain_id)
-            for patch_chain_id in junction.patch_chain_ids
-        ],
-        "confidence": junction.confidence,
-        "evidence": [
-            {
-                "source": evidence.source,
-                "summary": evidence.summary,
-                "data": dict(evidence.data),
-            }
-            for evidence in junction.evidence
         ],
     }
 

@@ -21,7 +21,6 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointSample,
     OwnerNormalSource,
     ScaffoldEdge,
-    ScaffoldJunctionKind,
     ScaffoldNode,
     ScaffoldNodeIncidentEdgeRelationKind,
     SharedChainPatchChainRelationKind,
@@ -366,9 +365,9 @@ def test_cross_patch_node_has_incident_edge_pair_evidence_in_snapshot_and_inspec
     snapshot = context.relation_snapshot
     assert snapshot is not None
     cross_patch_node_ids = {
-        junction.scaffold_node_id
+        junction["scaffold_node_id"]
         for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
-        if junction.kind is ScaffoldJunctionKind.CROSS_PATCH
+        if junction["kind"] == "CROSS_PATCH"
     }
     relation_node_ids = {
         relation.scaffold_node_id
