@@ -326,7 +326,10 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
     else:
         signs = _rail_signs(rail_segments, line_of, diagnostics)
         # Shared G3 stations are already one line. Only a split rail
-        # needs the parity join of matching intervals on its sewn sides.
+        # needs the parity join of matching intervals on its sewn sides,
+        # in any island: with a rigid frame the frame lays the lines and
+        # the join changes nothing (LAT-5 step 7: off in 16 framed islands
+        # of 15 runs, all 189 runs and Tier 3 the same).
         sewn = {key: set() for key in island.stitched_chain_ids}
         for e in runs:
             if e.parent_chain_id in sewn and e.id in line_of:
