@@ -14,6 +14,7 @@ from math import acos, fsum
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
+from scaffold_core.layer_3_relations.alignment import source_order
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
@@ -292,8 +293,14 @@ def cycle_proposals(context, structure):
     A ring is a line of the lattice that returns to itself (DD-56) as one line of one family (DD-43): a contact
     of the family leads over every hinge. How exactly the walls develop is not asked: a wall of faces that are
     not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
+    The rings come in source order, not in the order the lattice names them.
     """
     top, lattice = context.topology_snapshot, context.relation_snapshot.line_lattice
+    order = source_order(context.relation_snapshot.patch_chain_directional_evidence, top, context.source_snapshot)
+
+    def place(ring):
+        return sorted(order[run] for r in ring.relations for run in (r.first_run_id, r.second_run_id))
+
     lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
@@ -303,7 +310,7 @@ def cycle_proposals(context, structure):
                     for t in structure.bevel_transitions if t.supported})
     contacts = {frozenset((a.id, b.id)): (a.patch_chain_id, b.patch_chain_id) for a, b, _ in lattice.contacts}
     seen = set()
-    for ring in lattice.rings:
+    for ring in sorted(lattice.rings, key=place):
         pairs = [frozenset((r.first_run_id, r.second_run_id)) for r in ring.relations]
         rails = _ring(top, dict(contacts[p] for p in pairs if p in contacts), seams, lines)
         keys = frozenset(u.chain_id for u in rails)

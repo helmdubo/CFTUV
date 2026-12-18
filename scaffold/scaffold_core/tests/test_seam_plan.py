@@ -173,6 +173,52 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
         assert result.uv_cut_chain_ids == (opening.cut,)
 
 
+def _same_rings_named_otherwise(context):
+    """The rings of the lattice under other names, in another order, from another line, and either way around."""
+    mesh = context.relation_snapshot.line_lattice
+    for start in range(4):
+        for step in (1, -1):
+            yield replace(context, relation_snapshot=replace(context.relation_snapshot, line_lattice=replace(
+                mesh, rings=tuple(replace(ring, line_ids=tuple(f"{i}:{k}" for k in range(len(ring.line_ids))),
+                                          relations=(*ring.relations[start:], *ring.relations[:start])[::step])
+                                  for i, ring in enumerate(mesh.rings[::step])))))
+
+
+@pytest.mark.parametrize("radius", [0., .3])
+def test_the_opening_does_not_depend_on_how_the_lattice_names_its_rings(radius):
+    plan_of_walls = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
+    panels = []
+    for i, (x, y) in enumerate(plan_of_walls):
+        if radius:  # a bound bevel at each corner: the opening is one of two seams
+            dx, dy = (1 if not x else -1), (1 if not y else -1)
+            ends = [(x, y + dy * radius), (x + dx * radius, y)]
+            first, last = ends if i % 2 == 0 else ends[::-1]
+            panels.append((f"corner{i}", [first]))
+            x, y = last
+        panels.append((f"wall{i}", [(x, y)]))
+    context, binding, _ = _belt(panels, False)
+    base = plan_quilts(context, binding)
+    opening, = base.cycle_openings
+    for other in _same_rings_named_otherwise(context):
+        plan = plan_quilts(other, binding)
+        assert plan.cycle_openings == (opening,) and plan.topology.uv_cut_chain_ids == base.topology.uv_cut_chain_ids
+
+
+def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
+    points, faces, seams = {}, [], []
+    for name, x0 in (("b", 0.), ("a", 9.)):
+        for i, (x, y) in enumerate(((0., 0.), (6., 0.), (6., 4.), (0., 4.))):
+            points[f"{name}b{i}"], points[f"{name}t{i}"] = (x0 + x, y, 0.), (x0 + x, y, 3.)
+            faces.append((f"{name}b{i}", f"{name}b{(i+1) % 4}", f"{name}t{(i+1) % 4}", f"{name}t{i}"))
+            seams.append((f"{name}b{i}", f"{name}t{i}"))
+    context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
+        _mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
+    openings = plan_quilts(context).cycle_openings
+    assert [o.position[0] // 9. for o in openings] == [0., 1.]
+    for other in _same_rings_named_otherwise(context):
+        assert plan_quilts(other).cycle_openings == openings
+
+
 def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_joins():
     # The walls of a closed box are rings of the lattice three ways, but the family of a rim breaks at the caps:
     # it would pass each cap twice (DD-43).
