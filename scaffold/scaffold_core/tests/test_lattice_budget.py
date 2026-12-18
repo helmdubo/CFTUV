@@ -50,8 +50,8 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 6  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
-# base for the lattice); LAT-5 paid 4 (Incident, SharedChain, Junction, the B-fields); a paid debt lowers it
+DEBTS = 8  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (the spine graph, a long
+# base for the lattice); LAT-5 paid 2 (Junction, the B-fields); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),
@@ -324,8 +324,12 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
     for debt in debts:
         assert debt["removes"] and debt["why"] and re.fullmatch(r"LAT-\d+", debt["slice"]), debt
         assert debt["anchors"], f"{debt['removes']}: a debt names the code that leaves with it"
-        paid = [anchor for anchor in debt["anchors"] if not _defines(*anchor.split("::"))]
-        assert not paid, f"{debt['removes']}: {paid} is gone; the debt is paid, remove it and lower DEBTS"
+        # A debt is paid only when every anchor is gone; an anchor gone while others stay leaves the list.
+        gone = [anchor for anchor in debt["anchors"] if not _defines(*anchor.split("::"))]
+        assert len(gone) < len(debt["anchors"]), f"{debt['removes']}: every anchor is gone; the debt is paid, " \
+                                                 "remove it and lower DEBTS"
+        assert not gone, f"{debt['removes']}: {gone} is gone and the rest stays: drop it from the anchors, the debt " \
+                         "is still owed"
     # A group grows only as a recorded debt.
     assert set(budget["growth"]) <= {debt.get("growth") for debt in debts}
 

@@ -360,12 +360,32 @@
         "growth": "LAT-2"
       },
       {
+        "removes": "ScaffoldNodeIncidentEdgeRelation",
+        "slice": "LAT-7",
+        "why": "решает пересечения семейств направлений в узле (direction_families._node_crossings); семейства читают хребты (LAT-6) и линии острова Layer 5 (LAT-7): уходит, когда пары концов прогонов в узле берутся из отношений решётки DD-56 (MeshLattice.node_relations). LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
+        "anchors": [
+          "layer_3_relations/model.py::ScaffoldNodeIncidentEdgeRelation"
+        ]
+      },
+      {
+        "removes": "SharedChainPatchChainRelation",
+        "slice": "LAT-7",
+        "why": "решает пересечения семейств через общую Chain (direction_families._shared_chain_crossings); две стороны одной Chain — отношения SAME_CHAIN и ACROSS_HINGE решётки DD-56. Уходит вместе с семействами, когда линии острова берутся из решётки. LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
+        "anchors": [
+          "layer_3_relations/model.py::SharedChainPatchChainRelation"
+        ]
+      },
+      {
         "removes": "граф хребтов (surface_paths._links, _turn_gap)",
         "slice": "LAT-6",
-        "why": "строгость хребта — по замыканию развёртки на длинной базе внутри решётки (голономия кольца), а не по точности каждого угла веера вершины; находка LAT-5, ветка claude/lattice-lat5-one-graph-attempt: связь как отношение решётки потребовала 12 xfail на шуме, рычаг и потеряла замкнутые кольца на реальных мешах",
+        "why": "строгость хребта — по замыканию развёртки на длинной базе внутри решётки (голономия кольца), а не по точности каждого угла веера вершины; находка LAT-5, ветка claude/lattice-lat5-one-graph-attempt: связь как отношение решётки потребовала 12 xfail на шуме, рычаг и потеряла замкнутые кольца на реальных мешах; с ним уходят правило стилей оверлея (side_styles, метка TURNS_WITH_GROUP) и второй индекс линий (PatchChainLines в chain_structure и patch_traits)",
         "anchors": [
           "layer_3_relations/surface_paths.py::_links",
-          "layer_3_relations/surface_paths.py::_turn_gap"
+          "layer_3_relations/surface_paths.py::_turn_gap",
+          "pipeline/inspection.py::side_styles",
+          "pipeline/inspection.py::TURNS_WITH_GROUP",
+          "pipeline/chain_structure.py::PatchChainLines",
+          "pipeline/patch_traits.py::PatchChainLines"
         ]
       },
       {
