@@ -334,7 +334,7 @@ def scaffold_junctions(topology: SurfaceModel, nodes, edges) -> tuple[Inspection
     def junction(node, kind, at, query, matched=None, patch=None):
         return {
             "id": f"scaffold_junction:{kind.lower()}:{node.id}" + (f":{matched}:{patch}" if matched else ""),
-            "kind": kind, "policy": query, "scaffold_node_id": node.id,
+            "kind": kind, "policy": f"scaffold_junction_{kind.lower()}_v0", "scaffold_node_id": node.id,
             "matched_chain_id": None if matched is None else str(matched),
             "patch_id": None if patch is None else str(patch),
             "chain_ids": sorted({str(e.chain_id) for e in at}), "patch_ids": sorted({str(e.patch_id) for e in at}),
