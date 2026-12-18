@@ -84,6 +84,7 @@ from typing import Any, Mapping
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, max_station_error, normalize, subtract
 from scaffold_core.layer_3_relations.line_lattice import boundary_normals, chord_errors, surface_support
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, ScaffoldRailSegment
+from scaffold_core.layer_3_relations.roundoff import is_parallel
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
 from scaffold_core.layer_5_runtime import frame_free, quilt_ladders
@@ -96,7 +97,6 @@ from scaffold_core.layer_5_runtime.axis_solve import (
     solve_axis,
 )
 from scaffold_core.layer_5_runtime.islands import (
-    PLANAR_PATCH_MIN_NORMAL_DOT,
     IslandAssembly,
     SeamRigidity,
     identity as _identity,
@@ -107,9 +107,8 @@ from scaffold_core.layer_5_runtime.islands import (
 )
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME
 
-# A run takes an axis in the rigid unfolded frame only within the planar
-# tolerance angle (~5 degrees, plan Slice S); steeper runs stay OBLIQUE.
-AXIS_CLASS_MIN_COS = PLANAR_PATCH_MIN_NORMAL_DOT
+# A run takes an axis in the rigid unfolded frame only parallel to it within tau_angle (roundoff.is_parallel,
+# plan Slice S); steeper runs stay OBLIQUE.
 NODE_FRAME_TOLERANCE = 1e-6  # relative to the island extent
 UNFOLDED_FRAME = "UNFOLDED"
 FRAME_FREE = "FRAME_FREE"
@@ -941,7 +940,7 @@ def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, d
             value = dot(direction, along)
             if drift is not None and e.length * abs(dot(direction, across)) > drift:
                 jogs.append(e.id)
-            elif abs(value) < AXIS_CLASS_MIN_COS:
+            elif not is_parallel(direction, along):
                 if len(group) > 1:
                     diagnostics.append(f"island line not straight in the unfolded frame: {line} -> OBLIQUE")
                 break

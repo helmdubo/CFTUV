@@ -41,7 +41,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from math import atan2, cos, dist, fsum, isfinite, pi, sin
+from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -51,7 +51,9 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, roundoff_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import (
+    STRUCTURAL_TOLERANCE, angle_match, is_same_direction, roundoff_match, straight_chord_error, vector_angle,
+)
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_transition
@@ -67,7 +69,6 @@ STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
 STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
 STITCH_DEFECT_TOLERANCE = 1e-3
-PLANAR_PATCH_MIN_NORMAL_DOT = 0.996  # every face-fan normal within ~5 degrees of the patch normal
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
 
 
@@ -229,7 +230,7 @@ def is_rigid_seam(rigidity: SeamRigidity, chain_id: str, first_patch_id: str, se
         return True
     first_normal = normalize(rigidity.normal_by_patch[first_patch_id])
     second_normal = normalize(rigidity.normal_by_patch[second_patch_id])
-    return dot(first_normal, second_normal) >= PLANAR_PATCH_MIN_NORMAL_DOT
+    return any(first_normal) and any(second_normal) and is_same_direction(first_normal, second_normal)
 
 
 def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: str, child_id: str, parent_rotation):
@@ -808,20 +809,23 @@ def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
 
 
 def _planar_patch_ids(geometry) -> set[str]:
-    """Patches without curvature: every face-fan normal stays close to the patch normal."""
+    """Patches without curvature: every face-fan normal lies within tau_angle of the patch normal.
+
+    The flatness of Layer 5 is the agreement of normals by the angle predicate; the lattice's flat patch
+    (line_lattice.boundary_normals) asks instead that the boundary develops without a change of length.
+    """
 
     # A face without measurable width cannot carry a frame. This relative
     # G2 test is independent of the absolute epsilon for normal construction.
-    worst = {d.entity_ids[0]: -1. for d in geometry.diagnostics if d.code == "GEOMETRY_FACE_NEAR_ZERO_AREA"}
+    worst = {d.entity_ids[0]: pi for d in geometry.diagnostics if d.code == "GEOMETRY_FACE_NEAR_ZERO_AREA"}
     for fan in geometry.local_face_fan_facts.values():
         patch_id = str(fan.patch_id)
         facts = geometry.patch_facts.get(fan.patch_id)
         if facts is None or length(facts.normal) <= EPSILON or length(fan.normal) <= EPSILON:
-            worst[patch_id] = -1.0
+            worst[patch_id] = pi
             continue
-        agreement = dot(normalize(fan.normal), normalize(facts.normal))
-        worst[patch_id] = min(worst.get(patch_id, 1.0), agreement)
-    return {patch_id for patch_id, agreement in worst.items() if agreement >= PLANAR_PATCH_MIN_NORMAL_DOT}
+        worst[patch_id] = max(worst.get(patch_id, 0.), vector_angle(fan.normal, facts.normal))
+    return {patch_id for patch_id, angle in worst.items() if angle_match(angle)}
 
 
 def _warped_patch_ids(geometry, directional_evidence) -> set[str]:
@@ -831,17 +835,17 @@ def _warped_patch_ids(geometry, directional_evidence) -> set[str]:
     so the fan test cannot see the warp; its runs can. A run leaves the plane
     when it climbs out of it by more than the planar tolerance at the patch
     scale (square root of the area), so a centimetre-long edge with a tilted
-    direction does not warp a metre-wide face.
+    direction does not warp a metre-wide face: the climb over that scale,
+    as the sine of an angle, lies within tau_angle.
     """
 
-    max_out_of_plane = (1.0 - PLANAR_PATCH_MIN_NORMAL_DOT ** 2) ** 0.5
     warped: set[str] = set()
     for e in directional_evidence:
         facts = geometry.patch_facts.get(e.patch_id)
         if facts is None or length(facts.normal) <= EPSILON:
             continue
         climb = abs(dot(normalize(e.direction), normalize(facts.normal))) * e.length
-        if climb > max_out_of_plane * facts.area ** 0.5:
+        if not angle_match(asin(min(1., climb / facts.area ** 0.5))):
             warped.add(str(e.patch_id))
     return warped
 

@@ -1158,12 +1158,13 @@ def test_bent_hinge_between_nearly_coplanar_patches_joins_without_rotation() -> 
 
 
 def test_bent_hinge_between_tilted_patches_stays_cut_between_two_rigid_islands() -> None:
-    # The corner quad tilts 5.7 degrees away from the panel yet stays within
-    # the planarity tolerance; an L-shaped hinge has no rotation axis, so the
+    # The corner quad tilts 6.5 degrees away from the panel, beyond tau_angle
+    # (0.1 rad, LAT-4), yet stays within the planarity tolerance of its own
+    # fans; an L-shaped hinge has no rotation axis, so the
     # quad must not be rotated about the chord of the L. Since plan Slice U
     # the seam stays cut (the frame cannot cross between two rigid parts), so
     # the quad keeps its own rigid frame instead of hanging outside one.
-    result = _solve(make_bent_hinge_panels_source(corner_lift=0.14))
+    result = _solve(make_bent_hinge_panels_source(corner_lift=0.16))
 
     (decision,) = result.assembly.decisions
     assert not decision.accepted

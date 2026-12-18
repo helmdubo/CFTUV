@@ -20,7 +20,7 @@ from typing import Iterator
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import is_line, structural_match
+from scaffold_core.layer_3_relations.roundoff import is_line, straight_chord_error, structural_match
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -276,7 +276,8 @@ def _runs_for_chain(
     by_index = {s.segment_index: s for s in segments}
     chord_run = None
     if (chain_facts.chord_length > EPSILON
-            and chain_facts.shape_hint in (ChainShapeHint.STRAIGHT, ChainShapeHint.SAWTOOTH_STRAIGHT)
+            and (chain_facts.shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT
+                 or straight_chord_error(chain_facts) is not None)
             and not _is_monotone_turning(segments)
             and not _gradual_bend(segments)):
         chord_run = _run_from_segments(chain_id, chain_facts, 0, segments, chain_facts.chord_direction)

@@ -49,7 +49,7 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import is_parallel, straight_chord_error, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
@@ -489,7 +489,7 @@ def _opposite_side_pair(
                 continue
             if segment_of.get(first.id) == segment_of.get(second.id):
                 continue  # one continuous in-patch line bending over a fold
-            if abs(dot(first_direction, normalize(second.direction))) < DIRECTION_COMPATIBILITY_MIN_DOT:
+            if not is_parallel(first_direction, second.direction):
                 continue
             second_start = member_map[second.id][2] if second.id in member_map else None
             if second_start not in geometry.vertex_facts:

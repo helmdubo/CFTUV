@@ -15,7 +15,7 @@ from scaffold_core.ids import PatchId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, normalize
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT, ORTHOGONAL_MAX_ABS_DOT
+from scaffold_core.layer_3_relations.roundoff import is_parallel, is_perpendicular
 from scaffold_core.layer_3_relations.model import (
     AlignmentClass,
     AlignmentClassKind,
@@ -39,7 +39,7 @@ def build_alignment_classes(
         if not _is_eligible(directional_evidence):
             continue
         for group in groups:
-            if _is_direction_compatible(directional_evidence.direction, group[0].direction):
+            if is_parallel(directional_evidence.direction, group[0].direction):
                 group.append(directional_evidence)
                 break
         else:
@@ -79,14 +79,6 @@ def _is_eligible(directional_evidence: PatchChainDirectionalEvidence) -> bool:
     )
 
 
-def _is_direction_compatible(left: Vector3, right: Vector3) -> bool:
-    left_direction = normalize(left)
-    right_direction = normalize(right)
-    if left_direction == (0.0, 0.0, 0.0) or right_direction == (0.0, 0.0, 0.0):
-        return False
-    return abs(dot(left_direction, right_direction)) >= DIRECTION_COMPATIBILITY_MIN_DOT
-
-
 def _alignment_class(
     index: int,
     members: tuple[PatchChainDirectionalEvidence, ...],
@@ -95,7 +87,8 @@ def _alignment_class(
     confidence = _confidence(members, dominant_direction)
     kind = (
         AlignmentClassKind.LINEAR
-        if confidence >= DIRECTION_COMPATIBILITY_MIN_DOT
+        if dominant_direction != (0.0, 0.0, 0.0)
+        and all(is_parallel(member.direction, dominant_direction) for member in members)
         else AlignmentClassKind.UNKNOWN
     )
     return AlignmentClass(
@@ -150,7 +143,6 @@ def _evidence(members: tuple[PatchChainDirectionalEvidence, ...]) -> Evidence:
         data={
             "policy": POLICY_NAME,
             "member_count": len(members),
-            "cos_tolerance": DIRECTION_COMPATIBILITY_MIN_DOT,
         },
     )
 
@@ -184,7 +176,7 @@ def _patch_axes_for_patch(
         (
             candidate
             for candidate in ordered[1:]
-            if _non_parallel(primary[0].dominant_direction, candidate[0].dominant_direction)
+            if is_perpendicular(primary[0].dominant_direction, candidate[0].dominant_direction)
         ),
         None,
     )
@@ -207,10 +199,6 @@ def _patch_alignment_score(
         alignment_class,
         sum(lengths_by_patch.get(patch_id, ())),
     )
-
-
-def _non_parallel(first: Vector3, second: Vector3) -> bool:
-    return abs(dot(normalize(first), normalize(second))) <= ORTHOGONAL_MAX_ABS_DOT
 
 
 def _patch_axes(
@@ -316,6 +304,6 @@ def _candidate_selection(
         return "PRIMARY"
     if secondary is not None and alignment_class.id == secondary.id:
         return "SECONDARY"
-    if primary is not None and not _non_parallel(alignment_class.dominant_direction, primary.dominant_direction):
+    if primary is not None and not is_perpendicular(alignment_class.dominant_direction, primary.dominant_direction):
         return "REJECTED_PARALLEL"
     return "REJECTED_LOWER_SCORE"

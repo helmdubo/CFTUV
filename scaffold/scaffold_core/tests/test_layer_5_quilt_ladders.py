@@ -1256,7 +1256,9 @@ def test_a_band_between_two_marked_strips_is_laid_whole_with_the_longer_rail_lea
 
 
 def _split_band(*, flexible_outer):
-    source = make_marked_split_band_source(8.0, 10, (10.0, 20.0, 30.0), 0.05)
+    # A 6 cm wobble leaves the outer strip's fan normals 6.6 degrees from its normal, beyond tau_angle (LAT-4: Layer 5
+    # flatness is the agreement of normals within 0.1 rad, formerly cos 0.996 = 5.13 degrees, where 5 cm sufficed).
+    source = make_marked_split_band_source(8.0, 10, (10.0, 20.0, 30.0), 0.06)
     if flexible_outer:
         # Bend only the free rail. Keep all three competing lines unchanged.
         outer = source.vertices["oo5"]
