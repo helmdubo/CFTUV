@@ -553,12 +553,12 @@ def test_a_corner_pair_at_a_node_joins_no_supports():
 def test_only_the_defects_at_nodes_of_the_skeleton_are_shown():
     # Every rim vertex of the cylinder has a defect record; the overlay shows those where at least two carrying
     # relations between lines with a group meet: the seam nodes, not the bends of the caps' rims.
-    view = LatticeView((), {}, _Mesh(make_capped_cylinder_source()).lattice)
+    view = LatticeView((), _Mesh(make_capped_cylinder_source()).lattice)
     assert view.defects_total == 32 and len(view.mesh.defects) == 32
     assert {d.source_vertex_id for d in view.defects} == {"t0", "b0"}
-    box = LatticeView((), {}, _Mesh(make_box_corner_source()).lattice)
+    box = LatticeView((), _Mesh(make_box_corner_source()).lattice)
     assert [d.source_vertex_id for d in box.defects] == ["0"] and box.defects_total == 1
-    flat = LatticeView((), {}, _Mesh(make_seamed_flat_wall_source()).lattice)
+    flat = LatticeView((), _Mesh(make_seamed_flat_wall_source()).lattice)
     assert flat.defects == () and flat.defects_total == 0
 
 

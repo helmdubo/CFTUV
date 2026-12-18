@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, fields
 from operator import itemgetter
 from types import SimpleNamespace
-from typing import Any, Mapping
+from typing import Any
 
 from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
@@ -41,7 +41,7 @@ from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments
-from scaffold_core.pipeline.chain_relations import chain_relations, patch_chain_roles
+from scaffold_core.pipeline.chain_relations import chain_relations
 from scaffold_core.pipeline.chain_structure import ChainStructure, inspect_chain_structure
 from scaffold_core.pipeline.compound_structures import compound_structures
 from scaffold_core.pipeline.context import PipelineContext
@@ -59,25 +59,17 @@ def inspect_semantics(context, graph):
     return relations, traits, groups
 
 
-# A run of a line with a group on a side the Structure Overlay draws as Turns.
-TURNS_WITH_GROUP = "TURNS_WITH_GROUP"
-# The pChain styles of the Structure Overlay, by surface piece.
-_PIECE_STYLES = {PatchChainShapeKind.SURFACE_LINE: "Line", PatchChainShapeKind.SURFACE_CURVE: "Turns"}
-# A run of a compound spine or rib whose line has no group in its patch lattice.
-SPINE_WITHOUT_GROUP = "SPINE_WITHOUT_GROUP"
-
-
 @dataclass(frozen=True)
 class LatticeView:
-    """The lattice of a mesh (G0 DD-56) beside the structure the overlay draws.
+    """The lattice of a mesh (G0 DD-56), the one the relation snapshot stores, as the overlay draws it.
 
-    Display and inspection only: the marks change no plan decision. lattices
-    are the patch lattices; the skeleton colouring, the conflicts and the node
-    defects are read from mesh. Pairs of a node are shown as a count only.
+    Display and inspection only. lattices are the patch lattices; the skeleton
+    colouring, the conflicts, the ring holonomy and the node defects are read
+    from mesh. Pairs of a node are shown as a count only. Nothing here compares
+    the lattice with another reading of the lines (LAT-6a): the spines read it.
     """
 
     lattices: tuple[PatchLattice, ...]
-    divergence_by_run: Mapping[str, tuple[str, ...]]
     mesh: MeshLattice | None = None
 
     @property
@@ -110,6 +102,12 @@ class LatticeView:
         return tuple(tuple(run for line in ring.line_ids for run in runs[line]) for ring in self.mesh.rings)
 
     @property
+    def ring_holonomy(self) -> tuple[tuple[float | None, float | None], ...]:
+        """The holonomy of each ring (LAT-6a): its rotation (radians) and its drift (a fraction of the perimeter),
+        None where a relation of the ring has no closure. Display only."""
+        return () if self.mesh is None else tuple((r.rotation, r.drift) for r in self.mesh.rings)
+
+    @property
     def defects(self) -> tuple[NodeDefect, ...]:
         """The defects shown: present (by the corner tolerance) at a node of the skeleton, where at least two
         carrying relations between lines with a group meet. The mesh records a defect at every vertex on a
@@ -134,67 +132,15 @@ class LatticeView:
         return 0 if self.mesh is None else sum(len(pairs) for pairs in self.mesh.node_relations.values())
 
 
-def side_styles(graph, relations, loop, local=None):
-    """The pChain style of each side of one loop, by the Structure Overlay's one rule.
-
-    A side with a boundary span or a local span role (local, graph.span_roles
-    when omitted) is drawn by its surface pieces: a tuple of styles in the
-    order of its PatchChainSpans, Line for a surface line and Turns for a
-    surface curve. Any other side is drawn whole by its loop side: Line, or
-    Line · bends where the side turns, when it is one surface line; Turns
-    when its loop is resolved and it is not one surface line; else Unknown.
-    """
-    local = graph.span_roles if local is None else local
-    styles = []
-    for use, status, linear in zip(loop.uses, loop.side_status, loop.surface_lines, strict=True):
-        if use.id in graph.boundary_spans or use.id in local:
-            styles.append(tuple(_PIECE_STYLES.get(span.kind, "Unknown") for span in relations.patch_chain_spans[use.id]))
-        elif linear:
-            styles.append("Line · bends" if status == "SIDE_TURNS" else "Line")
-        elif loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
-            styles.append("Turns")
-        else:
-            styles.append("Unknown")
-    return tuple(styles)
-
-
 def inspect_lattice(context, graph) -> LatticeView:
-    """The lattice of the mesh by Layer 3 and the runs where it and the drawn structure say different things.
-
-    The lattice is the one the relation snapshot stores (G0 DD-56): built from
-    the relation records, the end samples of the runs, the Layer 2 facts and the Layer 0
-    source order; it reads no drift, chord, quilt or solver frame. A run is drawn as Turns by
-    the overlay's own rule (side_styles); spines and ribs are those of
-    compound paths. A mark compares a run's group in its patch.
-    """
+    """The lattice of the mesh by Layer 3: the one the relation snapshot stores (G0 DD-56), built from the
+    relation records, the end samples of the runs, the Layer 2 facts and the Layer 0 source order; it reads no
+    drift, chord, quilt or solver frame. Nothing is computed here."""
     graph.require_topology(context)
-    relations = context.relation_snapshot
-    mesh = relations.line_lattice
+    mesh = context.relation_snapshot.line_lattice
     if mesh is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
-    runs_of = defaultdict(list)
-    for e in relations.patch_chain_directional_evidence:
-        runs_of[e.patch_chain_id].append(e.id)
-    group = {run: g for lattice in mesh.patches for run, g in lattice.group_by_run.items()}
-    local = graph.span_roles
-    turns = []
-    for loop in graph.loops:
-        for use, style in zip(loop.uses, side_styles(graph, relations, loop, local), strict=True):
-            if isinstance(style, tuple):
-                turns.extend(run for span, piece in zip(relations.patch_chain_spans[use.id], style, strict=True)
-                             if piece == "Turns" for run in span.directional_evidence_ids)
-            elif style == "Turns":
-                turns.extend(runs_of[use.id])
-    framed = [run for use in patch_chain_roles(graph) for run in runs_of[use]]
-    framed.extend(run for row in local.values() for span in row.values() for run in span.directional_evidence_ids)
-    marks = defaultdict(list)
-    for run in dict.fromkeys(turns):
-        if group.get(run) is not None:
-            marks[run].append(TURNS_WITH_GROUP)
-    for run in dict.fromkeys(framed):
-        if group.get(run) is None:
-            marks[run].append(SPINE_WITHOUT_GROUP)
-    return LatticeView(mesh.patches, {run: tuple(kinds) for run, kinds in marks.items()}, mesh)
+    return LatticeView(mesh.patches, mesh)
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,7 @@ import pytest
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.pipeline.inspection import (
-    SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, UncertainView, inspect_lattice, inspect_uncertain,
+    UncertainView, inspect_lattice, inspect_uncertain,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
@@ -202,9 +202,11 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
     plan, result = _solve(context)
     assert _divergences(plan.context, result) == (2, [])
-    # The back line ends a gentle curve piece: the overlay draws that piece as Turns, the lattice groups it.
-    _, view = _view(_two_components())
-    assert view.divergence_by_run == {back.split("@")[1]: (TURNS_WITH_GROUP,)}
+    # The back line ends a gentle curve piece: the overlay draws that piece as Turns (its DD-48 piece), the
+    # lattice groups it. Both are shown; nothing compares them (LAT-6a: the divergence marks are gone).
+    prepared, view = _view(_two_components())
+    run = back.split("@")[1]
+    assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.group_by_run[run] is not None
 
 
 def test_no_chord_vetoes_a_right_corner_of_the_lattice():
@@ -231,22 +233,34 @@ def _view(source):
     return prepared, inspect_lattice(prepared.context, prepared.structure)
 
 
-def test_a_grouped_line_on_a_side_drawn_as_turns_is_marked():
+def _piece_kinds(prepared):
+    """The DD-48 piece kind of each run: the style the overlay draws it in."""
+    return {run: span.kind.value for spans in prepared.context.relation_snapshot.patch_chain_spans.values()
+            for span in spans for run in span.directional_evidence_ids}
+
+
+def test_a_stepped_side_is_drawn_by_its_line_pieces_and_grouped():
+    # The overlay drew the stepped side whole as Turns by its own rule while the lattice grouped its runs
+    # (TURNS_WITH_GROUP before LAT-6a). Drawn by its DD-48 pieces it is three surface lines, each grouped.
     prepared, view = _view(_stepped_seam())
     stepped = {e.id for e in prepared.context.relation_snapshot.patch_chain_directional_evidence
                if e.patch_chain_id.endswith(":0:1")}
     assert len(stepped) == 6
-    assert view.divergence_by_run == dict.fromkeys(stepped, (TURNS_WITH_GROUP,))
+    kinds = _piece_kinds(prepared)
+    assert all(kinds[run] == "SURFACE_LINE" and view.group_by_run[run] is not None for run in stepped)
     assert all(lattice.ungrouped_line_ids == () for lattice in view.lattices)
 
 
-def test_a_spine_run_whose_line_has_no_group_is_marked():
+def test_a_spine_run_on_a_patch_without_supports_has_no_group():
+    # The spine of the pair runs over b-e of B, a patch without supports at top 1.6, so the line of that run
+    # has no group. Until LAT-6a the overlay marked it (SPINE_WITHOUT_GROUP); both readings are shown now and
+    # nothing compares them.
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
-    marked = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id)
-              for run in view.divergence_by_run}
-    assert marked == {("patch:seed:B", "b", "e")}
-    assert set(view.divergence_by_run.values()) == {(SPINE_WITHOUT_GROUP,)}
+    spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
+             view.group_by_run.get(run) for row in prepared.structure.span_roles.values()
+             for (_, role), span in row.items() if role == "Spine" for run in span.directional_evidence_ids}
+    assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
     lattices = {lattice.patch_id: lattice for lattice in view.lattices}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1
 
@@ -262,13 +276,6 @@ def test_parallel_spines_are_grouped_by_their_parallel():
                                                                    (side.id, (side.id, seam.id))]
     assert [(line.group, line.support, line.via) for line in b.lines] == [
         (0, 0, None), (0, 1, None), (0, 0, PARALLEL), (0, 1, PARALLEL)]
-    assert view.divergence_by_run == {}
-
-
-@pytest.mark.parametrize("name", ("ring", "planar_stair", "notched_sheet", "floor_wall"))
-def test_a_structure_without_turns_or_spines_has_no_marks(name):
-    _, view = _view(FIXTURES[name]())
-    assert view.divergence_by_run == {}
 
 
 def _uncertain(source):

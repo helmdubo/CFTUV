@@ -23,7 +23,7 @@ Rules:
 
 import sys
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import fields, replace
 from math import fsum, isclose, pi, radians, tan
 from types import SimpleNamespace
 
@@ -454,10 +454,8 @@ def test_overlay_reads_the_stored_lattice():
     assert view.mesh is not None and view.mesh is _stored_lattice(context)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the overlay draws the lattice alone, with nothing to diverge from [inspection.inspect_lattice "
-    "marks TURNS_WITH_GROUP by the overlay's own rule side_styles, a third reading of a line, and the spines of "
-    "the chain structure beside the lattice]"))
 def test_overlay_marks_no_divergence_from_the_lattice():
+    # LAT-6a: the spines read the lattice and the pChains are drawn by their DD-48 pieces; the view holds the
+    # stored lattice and nothing that compares it with another reading of the lines.
     _, view = _overlay_view()
-    assert getattr(view, "divergence_by_run", {}) == {}
+    assert [f.name for f in fields(view)] == ["lattices", "mesh"]
