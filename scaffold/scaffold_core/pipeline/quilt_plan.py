@@ -110,10 +110,6 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     openings = cycle_proposals(context, structure) if structure else ()
     context, cycles = resolve_seams(context, openings)
     notes, refinements = list(prepared.notes), []
-    uncertain = {d.entity_ids[0] for d in context.relation_snapshot.diagnostics
-                 if d.code == "PATCH_CHAIN_ARC_UNCERTAIN"}
-    if uncertain:
-        notes.append(f"PATCH_CHAIN_ARC_UNCERTAIN USES {len(uncertain)}")
     notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
                  for p in cycles if p.evidence.default_by_position)
     notes.extend(f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {p.evidence.cut}"

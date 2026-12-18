@@ -23,7 +23,7 @@ from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import length, scale, subtract
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match
+from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_count, uncertain_near
 from scaffold_core.layer_4_features.bevels import bevel_instances, ladder_constraints
 from scaffold_core.layer_4_features.transitions import frame_transitions
 from scaffold_core.layer_4_features.model import (
@@ -70,7 +70,8 @@ def build_feature_snapshot(
     bevels, bevel_diagnostics = bevel_instances(topology, relations, source, bound_bevel_roles)
     junctions = {b.patch_id for b in bevels if b.kind is FeatureKind.BEVEL_JUNCTION
                  and b.status is FeatureInstanceStatus.ACCEPTED}
-    candidates = strip_candidates(topology, geometry, relations, junctions, source=source)
+    contact_marks = []
+    candidates = strip_candidates(topology, geometry, relations, junctions, source=source, contact_marks=contact_marks)
     straight_sides = {frozenset(side.patch_chain_ids) for c in candidates for side in c.sides
                       if len(side.sections) > 1 and side.is_surface_line}
     ladders, ladder_diagnostics = ladder_constraints(bevels, relations, geometry, options, straight_sides)
@@ -92,7 +93,8 @@ def build_feature_snapshot(
         instances=instances,
         constraints=constraints,
         bevels=bevels,
-        diagnostics=bevel_diagnostics + ladder_diagnostics + transfer_notes,
+        diagnostics=bevel_diagnostics + ladder_diagnostics + transfer_notes
+        + uncertain_count("STRIP_STRAIGHT_CONTACT", contact_marks),
         transitions=transitions,
     )
 
@@ -121,8 +123,13 @@ def strip_candidates(
     relations: RelationSnapshot,
     junctions=frozenset(),
     *, source: SourceMeshSnapshot | None = None,
+    contact_marks: list | None = None,
 ) -> tuple[FeatureCandidate, ...]:
-    """Keep four-use matches, including returns. A split side needs a complete ladder and a straight T contact."""
+    """Keep four-use matches, including returns. A split side needs a complete ladder and a straight T contact.
+
+    contact_marks, when given, collects (use, rule C mark) of every straight contact decided.
+    """
+    contact_marks = [] if contact_marks is None else contact_marks
 
     pieces_by_use: dict[str, list] = {}
     for piece in relations.patch_chain_shape_relations:
@@ -181,7 +188,7 @@ def strip_candidates(
                                              peer.patch_id if peer else None, station, end))
                 station = end
             if len(group) > 1 and (not line or not _straight_contacts(
-                    group, opposite, fans, continuations, geometry, junctions)):
+                    group, opposite, fans, continuations, geometry, junctions, contact_marks)):
                 break
             sides.append(
                 StripSide(
@@ -255,20 +262,27 @@ def _ladder_sides(uses, readings):
     return tuple((uses + uses)[i:j] for i, j in zip(starts, starts[1:] + [starts[0] + len(uses)]))
 
 
-def _straight_contacts(group, opposite, fans, continuations, geometry, junctions):
+def _straight_contacts(group, opposite, fans, continuations, geometry, junctions, contact_marks):
+    """Rule C: each contact is straight on the surface and in space within the tolerance; the error only marks."""
     for a, b in zip(group, group[1:]):
         x, y = opposite.get(a.id), opposite.get(b.id)
         fan = fans.get((a.patch_id, b.start_vertex_id))
         if (not x or not y or x.patch_id == y.patch_id or {x.patch_id, y.patch_id} & junctions
                 or a.orientation_sign == x.orientation_sign or b.orientation_sign == y.orientation_sign
                 or a.end_vertex_id != b.start_vertex_id or frozenset((a.id, b.id)) not in continuations
-                or not fan or not roundoff_match(abs(fan.interior_angle_sum - pi), fan.angle_error_radians)):
+                or not fan):
+            return False
+        surface = abs(fan.interior_angle_sum - pi), fan.angle_error_radians
+        contact_marks.append((a.id, uncertain_near(*surface)))
+        if not structural_match(*surface):
             return False
         # A fold can be straight intrinsically and still turn in space.
         left = geometry.chain_facts[a.chain_id].segments[-1 if a.orientation_sign > 0 else 0]
         right = geometry.chain_facts[b.chain_id].segments[0 if b.orientation_sign > 0 else -1]
         delta = subtract(scale(left.direction, a.orientation_sign), scale(right.direction, b.orientation_sign))
-        if not roundoff_match(length(delta), left.direction_error + right.direction_error):
+        space = length(delta), left.direction_error + right.direction_error
+        contact_marks.append((a.id, uncertain_near(*space)))
+        if not structural_match(*space):
             return False
     return True
 

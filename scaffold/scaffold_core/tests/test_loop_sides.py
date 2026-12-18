@@ -84,13 +84,17 @@ def test_artist_arch_uses_the_same_chain_as_a_surface_line_and_a_curve():
     assert front.status == "FOUR_SIDED" and not front.rectangular
     assert front.reason == "NOT_ONE_SURFACE_LINE"
     assert by_patch["patch:seed:f123"].reason == "NOT_ONE_SURFACE_LINE"
-    # On the other rim the accumulated error is too large to certify a line.
+    # LAT-3, rule C: on the other rim the accumulated error of the two long sides exceeds tau while their turns
+    # stay far below it. Before LAT-3 that error left one side UNCERTAIN and the rim no rectangle. The tolerance
+    # decides: the rim is a surface rectangle like f85, and the shape pieces of both long sides carry the mark.
     other = by_patch["patch:seed:f0"]
-    assert not other.rectangular and other.reason == "UNCERTAIN"
-    side, = [u for u, status in zip(other.uses, other.side_status) if status == "UNCERTAIN"]
-    assert other.status == "FOUR_SIDED" and other.surface_lines[other.uses.index(side)]
-    piece, = [p for p in context.relation_snapshot.patch_chain_shape_relations if p.patch_chain_id == side.id]
-    assert 1.e-6 < abs(piece.surface_turning_total) < 1.e-4 < sum(e for _, e in piece.measured_turns)
+    assert other.rectangular and other.reason == "SURFACE_RECTANGLE" and set(other.side_status) == {"LINE"}
+    uses = {u.id for u in other.uses}
+    marked = [p for p in context.relation_snapshot.patch_chain_shape_relations
+              if p.patch_chain_id in uses and p.uncertain]
+    assert len(marked) == 2 and {p.patch_chain_id for p in marked} == {other.uses[0].id, other.uses[2].id}
+    assert all(abs(p.surface_turning_total) < 1.e-4 < sum(e for _, e in p.measured_turns) for p in marked)
+    assert not other.uncertain and not rim.uncertain
 
 
 @pytest.mark.parametrize("damage, reason", [

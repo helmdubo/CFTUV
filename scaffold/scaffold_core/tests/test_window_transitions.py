@@ -6,12 +6,15 @@ Rules:
 - The loop with most edges need not be the exterior. A slit is not a hole.
 """
 
+from math import cos, pi, sin
+
 import pytest
 
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
 from scaffold_core.tests.fixtures.perforated_wall import make_perforated_wall_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_lattice_invariance import envelope_ratio, moved
 
 
 def _wall(*, windows=2, reverse=False, rotated=False, slit=False, unpaired=False, dense=False):
@@ -99,3 +102,29 @@ def test_parallel_bowed_edges_on_a_flat_sheet_keep_the_existing_rigid_placement(
                   [source.edges[m.target_id].vertex_ids for m in source.marks])
     c = run_pass_2_features(run_pass_1_relations(run_pass_0(sheet)))
     assert not c.feature_snapshot.transitions
+
+
+def _sagging_wall(sag):
+    """The arc wall of make_perforated_wall_source with its 4 m arc flattened to `sag` of its radius."""
+    angles = (0, 8, 19, 34, 42, 51, 65, 78, 90)
+    arc = [(4. * sin(a * pi / 180), sag * 4. * (1. - cos(a * pi / 180))) for a in angles]
+    profile = [(-2., 0.), *arc, (4., sag * 4. + 3.)]
+    points = {f"v{i}{j}": (x, y, z) for i, (x, y) in enumerate(profile) for j, z in enumerate((0., .8, 2.4, 3.))}
+    faces = [(f"v{i}{j}", f"v{i+1}{j}", f"v{i+1}{j+1}", f"v{i}{j+1}") for i in range(10) for j in range(3)
+             if not (j == 1 and any(s <= i < s + 2 for s in (2, 6)))]
+    seams = tuple((f"v{i}{j}", f"v{i}{j+1}") for i in (1, 9) for j in range(3))
+    return _mesh("sagging window wall", points, faces, seams)
+
+
+@pytest.mark.parametrize("sag,transfer", [(5e-6, False), (2e-5, True)])
+def test_the_tolerance_not_the_placement_decides_whether_a_perforated_wall_is_flat(sag, transfer):
+    # LAT-3, rule C (the advisor's counterexample). A 20 um sag turns the face normals by 0.42 tau: flat.
+    # Before, the error decided: the record was made at R 67 and lost after a pure translation of every
+    # coordinate by 48.95 m (R 1036). An 80 um sag turns them by 1.55-1.7 tau: curved at every placement,
+    # also at R 2006 where the error of a face exceeds 0.55 tau and tau + error would call the wall flat.
+    for offset in (0., 48.95197581864402, 97.90395163728804):
+        source = moved(_sagging_wall(sag), 0., offset)
+        assert envelope_ratio(source) <= 3000
+        context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
+        made = [t for t in context.feature_snapshot.transitions if t.kind is FeatureConstraintKind.FRAME_TRANSFER]
+        assert bool(made) is transfer, offset

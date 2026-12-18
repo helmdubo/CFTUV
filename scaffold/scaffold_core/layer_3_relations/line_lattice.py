@@ -36,7 +36,7 @@ from scaffold_core.layer_3_relations.model import (
     RelationSnapshot,
     RunCornerKind,
 )
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.run_corners import run_corner_kind
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 
@@ -183,7 +183,7 @@ class NodeDefect:
 
     @property
     def uncertain(self) -> bool:
-        return abs(abs(self.defect) - GEODESIC_STRAIGHT_TOLERANCE) <= self.error
+        return uncertain_near(abs(self.defect), self.error, GEODESIC_STRAIGHT_TOLERANCE)
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ from math import isfinite
 
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind, PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_reached
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
 
 
@@ -29,33 +29,37 @@ class LoopSides:
     reason: str
     angle_errors: tuple[float, ...]
     length_errors: tuple[float, ...]
+    # Rule C mark: an opposite length or a corner that decided the reason lies
+    # within its error of the tolerance. No decision reads it.
+    uncertain: bool = False
 
     @property
     def surface_lines(self) -> tuple[bool, ...]:
         """A whole G3 line on this use can have measurable interior turns."""
         # G3 certifies a rail even if accumulated roundoff cannot certify an exact line.
-        return tuple(self.status != "UNRESOLVED" and side in ("LINE", "SIDE_TURNS", "UNCERTAIN")
+        return tuple(self.status != "UNRESOLVED" and side in ("LINE", "SIDE_TURNS")
                      for side in self.side_status)
 
 
-def _rectangle(side_status, angles, lengths, angle_errors, length_errors):
-    if "UNCERTAIN" in side_status:
-        return "UNCERTAIN"
-    if "NOT_ONE_SURFACE_LINE" in side_status:
-        return "NOT_ONE_SURFACE_LINE"
+def _groups(angles, lengths, angle_errors, length_errors):
+    """The (residual, error) groups of a rectangle in the order they are decided: two opposite pairs, all corners."""
+    groups = []
     for i in (0, 1):
         scale = max(lengths[i], lengths[i + 2])
-        match = structural_match(abs(lengths[i] - lengths[i + 2]) / scale,
-                               (length_errors[i] + length_errors[i + 2]) / scale)
-        if not match:
-            return "UNCERTAIN" if match is None else "OPPOSITE_LENGTH_MISMATCH"
+        groups.append(((abs(lengths[i] - lengths[i + 2]) / scale, (length_errors[i] + length_errors[i + 2]) / scale),))
     # G3 tolerates small bends and shear. Test the entire opposing pair within the structural budget.
     right = min(RIGHT_CORNER_ANGLES, key=lambda r: max(abs(a - r) for a in angles))
-    matches = tuple(structural_match(abs(a - right), e) for a, e in zip(angles, angle_errors))
-    if False in matches:
-        return "NOT_ALL_RIGHT"
-    if None in matches:
-        return "UNCERTAIN"
+    groups.append(tuple((abs(a - right), e) for a, e in zip(angles, angle_errors)))
+    return groups
+
+
+def _rectangle(side_status, passed):
+    """The reason of a four-sided loop from the decisions of its groups (_groups) in order."""
+    if "NOT_ONE_SURFACE_LINE" in side_status:
+        return "NOT_ONE_SURFACE_LINE"
+    for reason, decided in zip(("OPPOSITE_LENGTH_MISMATCH",) * 2 + ("NOT_ALL_RIGHT",), passed):
+        if not decided:
+            return reason
     if "SIDE_TURNS" in side_status:
         return "SIDE_TURNS"
     return "SURFACE_RECTANGLE"
@@ -87,14 +91,18 @@ def _measure(context, loop, fans, shapes):
     if len({u.start_vertex_id for u in uses}) != 4:
         return unresolved("REPEATED_CORNER")
     for side in status:
-        if side not in ("LINE", "NOT_ONE_SURFACE_LINE", "SIDE_TURNS", "UNCERTAIN"):
+        if side not in ("LINE", "NOT_ONE_SURFACE_LINE", "SIDE_TURNS"):
             return unresolved(side)
     if None in angles:
         return unresolved("FAN_UNRESOLVED")
     pairs = ((uses[0], uses[2]), (uses[1], uses[3]))
-    reason = _rectangle(status, angles, lengths, angle_errors, length_errors)
+    groups = _groups(angles, lengths, angle_errors, length_errors)
+    passed = [all(structural_match(residual, error) for residual, error in group) for group in groups]
+    reason = _rectangle(status, passed)
+    # Rule C mark of the groups the reason reached; a loop that is not one line on every side reached none.
+    uncertain = "NOT_ONE_SURFACE_LINE" not in status and uncertain_reached(groups, passed)
     return LoopSides(loop, uses, pairs, angles, lengths, status, "FOUR_SIDED", reason == "SURFACE_RECTANGLE", reason,
-                     angle_errors, length_errors)
+                     angle_errors, length_errors, uncertain)
 
 
 def loop_sides(context) -> tuple[LoopSides, ...]:

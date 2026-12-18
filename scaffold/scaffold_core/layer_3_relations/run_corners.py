@@ -21,6 +21,7 @@ from scaffold_core.layer_3_relations.direction_families import (
     RunEnds,
     in_patch_run_end_pairs,
 )
+from scaffold_core.layer_3_relations.roundoff import uncertain_near
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole,
     PatchChainShapeKind,
@@ -40,6 +41,10 @@ def build_run_corner_relations(
     run_endpoint_junctions: tuple[RunEndpointJunction, ...],
 ) -> tuple[RunCornerRelation, ...]:
     records: dict[str, RunCornerRelation] = {}
+    errors: dict[tuple, float] = {}
+    for fan in geometry.local_face_fan_facts.values():
+        key = fan.patch_id, fan.vertex_id
+        errors[key] = max(errors.get(key, 0.), fan.angle_error_radians)
     for pair in in_patch_run_end_pairs(geometry, ends, run_endpoint_junctions):
         if len(pair.vertex_ids) != 1:
             continue  # the two ends sit on different seam sides: no corner of the patch
@@ -59,6 +64,9 @@ def build_run_corner_relations(
             second_endpoint_role=pair.second_role,
             interior_angle_sum=pair.angle,
             confidence=min(pair.first.confidence, pair.second.confidence, pair.junction.confidence),
+            uncertain=uncertain_near(min(abs(pair.angle - target) for target in (pi, *RIGHT_CORNER_ANGLES)),
+                                     max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids),
+                                     GEODESIC_STRAIGHT_TOLERANCE),
         )
     return tuple(records[record_id] for record_id in sorted(records))
 

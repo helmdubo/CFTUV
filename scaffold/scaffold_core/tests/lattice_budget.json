@@ -71,9 +71,9 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 85,
+      "tolerance_calls": 80,
       "float_thresholds": 24,
-      "named_threshold_compares": 157,
+      "named_threshold_compares": 147,
       "raw_value_keys": 16,
       "round_calls": 1,
       "position_reads": 12
@@ -109,18 +109,18 @@
         "layer_2_geometry/build.py": 5,
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
-        "layer_2_geometry/profile_translation.py": 6,
+        "layer_2_geometry/profile_translation.py": 2,
         "layer_3_relations/build.py": 3,
-        "layer_3_relations/chain_refinement.py": 10,
+        "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/direction_families.py": 7,
         "layer_3_relations/line_lattice.py": 10,
-        "layer_3_relations/loop_sides.py": 4,
-        "layer_3_relations/patch_chain_shape.py": 14,
+        "layer_3_relations/loop_sides.py": 2,
+        "layer_3_relations/patch_chain_shape.py": 13,
         "layer_3_relations/roundoff.py": 2,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/surface_paths.py": 7,
+        "layer_3_relations/surface_paths.py": 8,
         "layer_4_features/build.py": 4,
-        "layer_4_features/transitions.py": 5
+        "layer_4_features/transitions.py": 7
       },
       "float_thresholds": {
         "layer_2_geometry/build.py": 3,
@@ -137,26 +137,26 @@
       "named_threshold_compares": {
         "layer_2_geometry/build.py": 12,
         "layer_2_geometry/measures.py": 16,
-        "layer_2_geometry/profile_translation.py": 6,
+        "layer_2_geometry/profile_translation.py": 4,
         "layer_3_relations/alignment.py": 8,
         "layer_3_relations/build.py": 1,
         "layer_3_relations/chain_plane.py": 1,
-        "layer_3_relations/chain_refinement.py": 9,
+        "layer_3_relations/chain_refinement.py": 7,
         "layer_3_relations/direction_families.py": 17,
-        "layer_3_relations/line_lattice.py": 7,
+        "layer_3_relations/line_lattice.py": 6,
         "layer_3_relations/patch_chain_endpoint_relations.py": 5,
         "layer_3_relations/patch_chain_endpoint_samples.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 12,
+        "layer_3_relations/patch_chain_shape.py": 10,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief.py": 3,
         "layer_3_relations/relief_panels.py": 11,
-        "layer_3_relations/roundoff.py": 6,
+        "layer_3_relations/roundoff.py": 4,
         "layer_3_relations/run_corners.py": 2,
         "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
         "layer_4_features/build.py": 4,
-        "layer_4_features/transitions.py": 2
+        "layer_4_features/transitions.py": 1
       },
       "raw_value_keys": {
         "layer_2_geometry/build.py": 1,
@@ -334,6 +334,13 @@
           "layer_3_relations/line_lattice.py": 1
         }
       }
+    }
+  },
+  "moves": {
+    "note": "Рост файла внутри группы, которая не выросла: не долг (долг — рост группы, см. growth и debts). Ключ — срез, который сдвинул место; текст называет срез, который его снимет.",
+    "LAT-3": {
+      "lattice tolerance_calls layer_4_features/transitions.py 5 -> 7": "rule C (LAT-3) decides by tau what profile_translation in Layer 2 and the flatness of a perforated patch compared with a float32 error (named_threshold_compares there 8 -> 5): one structural_match over the profile measures and one over the face normals. LAT-4 (one predicate per concept) takes the straight profile into the line predicate and the translation and flatness into one",
+      "lattice tolerance_calls layer_3_relations/surface_paths.py 7 -> 8": "rule C (LAT-3): the sampled sector of a noisy turn reaches its straight or right target within tau, where the error used to widen the sector; LAT-4 folds it into the one predicate of a straight and a right angle"
     }
   },
   "debts": {

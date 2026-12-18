@@ -17,7 +17,7 @@ from scaffold_core.ids import BoundaryLoopId, PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.roundoff import structural_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match, uncertain_near
 from scaffold_core.pipeline.belt_openings import projection_contains
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
@@ -51,6 +51,9 @@ class ChainRelations:
     through_opening: tuple[PatchChainId, ...]
     enclosure_slit: bool
     reason: str | None
+    # Rule C mark of the parallel opposite: its directions lie within their error of the tolerance.
+    # No decision reads it.
+    parallel_uncertain: bool = False
 
 
 def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str, ...]]:
@@ -63,12 +66,12 @@ def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str
 
 
 def _parallel(first, second):
-    """Compare entire G2 unit directions, allowing roundoff and reversed traversal."""
+    """Entire G2 unit directions against each other in either traversal: (residual, error), or None unmeasured."""
     a, b = first.chord_direction, second.chord_direction
     errors = (straight_chord_error(first), straight_chord_error(second))
     if None in errors:
-        return False
-    return structural_match(min(length(add(a, b)), length(subtract(a, b))), sum(errors))
+        return None
+    return min(length(add(a, b)), length(subtract(a, b))), sum(errors)
 
 
 def _bevel_links(transitions):
@@ -170,7 +173,7 @@ def chain_relations(
     structure.require_topology(context)
     incidence = build_chain_patch_chain_incidence_index(top)
     facts = context.geometry_facts.chain_facts
-    previous, following, opposite, parallel, reasons = {}, {}, {}, {}, {}
+    previous, following, opposite, parallel, reasons, parallel_marks = {}, {}, {}, {}, {}, {}
     for sides in structure.loops:
         for i, use in enumerate(sides.uses):
             if sides.reason != "LOOP_INCOMPLETE":
@@ -179,8 +182,12 @@ def chain_relations(
             reasons[use.id] = sides.reason if sides.status == "UNRESOLVED" else sides.side_status[i]
         for a, b in sides.opposites:
             opposite[a.id], opposite[b.id] = b.id, a.id
-            if reasons[a.id] == reasons[b.id] == "LINE" and _parallel(facts[a.chain_id], facts[b.chain_id]):
-                parallel[a.id], parallel[b.id] = (b.id,), (a.id,)
+            measured = _parallel(facts[a.chain_id], facts[b.chain_id]) if reasons[a.id] == reasons[b.id] == "LINE" \
+                else None
+            if measured is not None:
+                parallel_marks[a.id] = parallel_marks[b.id] = uncertain_near(*measured)
+                if structural_match(*measured):
+                    parallel[a.id], parallel[b.id] = (b.id,), (a.id,)
 
     continues, ambiguous = defaultdict(set), defaultdict(set)
     common, orthogonal = defaultdict(set), defaultdict(set)
@@ -192,7 +199,7 @@ def chain_relations(
         if status == "CONTINUES":
             continues[a].add(b)
         for x, y in ((a, b), (b, a)):
-            if status in ("AMBIGUOUS", "UNCERTAIN"):
+            if status == "AMBIGUOUS":
                 ambiguous[x].add(y)
             if link.plane.status in ("PLANAR", "COLLINEAR"):
                 common[x].add(y)
@@ -242,5 +249,6 @@ def chain_relations(
             opening_loops=openings.get(use.loop_id, ()), through_opening=tuple(sorted(through[uid])),
             enclosure_slit=uid in slits,
             reason="NO_SPINE" if reason == "LINE" else reason,
+            parallel_uncertain=parallel_marks.get(uid, False),
         )
     return result

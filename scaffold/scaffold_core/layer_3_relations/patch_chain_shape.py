@@ -10,6 +10,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from math import pi, radians
 
@@ -41,7 +42,9 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, roundoff_match, structural_match
+from scaffold_core.layer_3_relations.roundoff import (
+    STRUCTURAL_TOLERANCE, structural_match, uncertain_near, uncertain_within,
+)
 
 
 POLICY_NAME = "patch_chain_shape_v0"
@@ -75,15 +78,14 @@ class _VertexTurn:
 
     @property
     def corner(self):
-        # Do not fuse adjacent pieces if the measured turn can be a corner.
-        # An unresolved fan cannot supply that evidence.
-        return (self.surface_turn is not None and
-                (abs(self.surface_turn) >= SURFACE_CORNER_MIN_TURN or self.uncertain_corner))
+        # Rule C: the polygon corner threshold decides; the error only marks
+        # (uncertain_corner). An unresolved fan cannot supply that evidence.
+        return self.surface_turn is not None and abs(self.surface_turn) >= SURFACE_CORNER_MIN_TURN
 
     @property
     def uncertain_corner(self):
-        return (self.surface_turn is not None and self.angle_error > 0
-                and roundoff_match(abs(abs(self.surface_turn) - SURFACE_CORNER_MIN_TURN), self.angle_error) is True)
+        return (self.surface_turn is not None
+                and uncertain_near(abs(self.surface_turn), self.angle_error, SURFACE_CORNER_MIN_TURN))
 
 
 def build_patch_chain_shape_relations(
@@ -122,12 +124,14 @@ def _fans_by_patch_source_vertex(
     return {key: tuple(sorted(values, key=lambda item: item.id)) for key, values in fans.items()}
 
 
-def _tangent_arcs(segments, turns, closed, use, diagnostics):
+def _tangent_arcs(segments, turns, closed, marked):
     """Identify a circular profile from its tangent at both ends and all chords.
 
     Reflecting the incoming tangent in a chord gives the outgoing tangent.
     The cross product divided by chord length is the oriented inverse diameter.
     No condition on the relative lengths of the arc and its supports.
+    Rule C: the tolerance decides an end and an arc; marked takes the mark of
+    every candidate arc's segments.
     """
     n = len(segments)
     limit = STRUCTURAL_TOLERANCE * sum(s.length for s in segments)
@@ -152,21 +156,17 @@ def _tangent_arcs(segments, turns, closed, use, diagnostics):
                     1 + chords[-1][1] / span**2) * limit:
                 break
             end = (i + 1) % n
-            if interior:
+            if interior and not is_surface_line(interior):
                 mismatch, error = tangent_mismatch(segments[start-1], segments[end], chord, span, radius)
-                if mismatch <= STRUCTURAL_TOLERANCE + error and not is_surface_line(interior):
-                    drift = max(length(subtract(v, scale(curvature, d))) for v, d in chords) / span
-                    residual = max(mismatch, drift)
-                    verdict = structural_match(residual, error)
-                    if verdict:
+                drift = max(length(subtract(v, scale(curvature, d))) for v, d in chords) / span
+                # The end is tangent within the tolerance; the arc also keeps one curvature within it.
+                tangent_end, arc = (structural_match(residual, error) for residual in (mismatch, drift))
+                mark = any((uncertain_near(mismatch, error), tangent_end and uncertain_near(drift, error)))
+                for j in range(start, i + 1):
+                    marked[segments[j % n].segment_index] |= mark
+                if tangent_end:
+                    if arc:
                         yield start, end, tuple(j % n for j in range(start + 1, i + 1))
-                    elif verdict is None:
-                        diagnostics.append(Diagnostic(
-                            "PATCH_CHAIN_ARC_UNCERTAIN", DiagnosticSeverity.INFO,
-                            "Insufficient precision to distinguish a tangent arc", SOURCE,
-                            (use, segments[start].start_source_vertex_id, segments[end].start_source_vertex_id),
-                            {"residual": residual, "error": error, "budget": STRUCTURAL_TOLERANCE},
-                        ))
                     break
             turn = turns[end].surface_turn
             if turn is None or (interior and interior[0] * turn <= 0.):
@@ -211,18 +211,30 @@ def _patch_chain_shape(
     # Even one real corner supplies the start and end of the whole arc.
     # A cut ring instead has two occurrences, so its start stays fixed.
     corners = {i for i, t in enumerate(turns) if t and t.corner}
-    ambiguous = [t for t in turns if t and t.uncertain_corner]
+    # Rule C marks by segment index: a corner or an arc that bounds a piece
+    # was decided within the measurement error of its tolerance.
+    marked = defaultdict(bool)
+    for index, turn in enumerate(turns):
+        if turn is not None:
+            for j in (index - 1, index):
+                marked[segments[j].segment_index] |= turn.uncertain_corner
     # A solitary turn can separate two measured lines even below the
     # polygon corner threshold. Require a straight station on both sides.
     for index in range(len(turns)) if closed else range(2, len(turns)-1):
         turn = turns[index]
-        if (turn.surface_turn is not None and abs(turn.surface_turn) > GEODESIC_STRAIGHT_TOLERANCE
-                and all(t.surface_turn is not None and structural_match(abs(t.surface_turn), t.angle_error)
-                        for t in (turns[index-1], turns[(index+1) % len(turns)]))):
+        sides = (turns[index-1], turns[(index+1) % len(turns)])
+        if turn.surface_turn is None or any(t.surface_turn is None for t in sides):
+            continue
+        if (abs(turn.surface_turn) > GEODESIC_STRAIGHT_TOLERANCE
+                and all(structural_match(abs(t.surface_turn), t.angle_error) for t in sides)):
             corners.add(index)
+        # The turn exceeds the line tolerance as the residual of the threshold over the turn lies within 0.
+        mark = uncertain_within(((GEODESIC_STRAIGHT_TOLERANCE - abs(turn.surface_turn), turn.angle_error, 0.),
+                                 *((abs(t.surface_turn), t.angle_error, STRUCTURAL_TOLERANCE) for t in sides)))
+        for j in (index - 1, index):
+            marked[segments[j].segment_index] |= mark
     arcs = set()
-    diagnostics = []
-    for start, end, interior in _tangent_arcs(segments, turns, closed, patch_chain.id, diagnostics):
+    for start, end, interior in _tangent_arcs(segments, turns, closed, marked):
         arcs.add(tuple(segments[i].segment_index for i in (start, *interior)))
         corners.difference_update(interior)
         corners.update((start, end))
@@ -236,12 +248,7 @@ def _patch_chain_shape(
     pieces = [(a, b - 1) for a, b in zip(breaks, breaks[1:])]
 
     records: list[PatchChainShapeRelation] = []
-    diagnostics.extend(Diagnostic(
-        code="PATCH_CHAIN_CORNER_UNCERTAIN", severity=DiagnosticSeverity.INFO,
-        message="Kept the span boundary inside the measured angular uncertainty",
-        source=SOURCE, entity_ids=(str(patch_chain.id), str(t.source_vertex_id)),
-        evidence={"angle": t.surface_turn, "error": t.angle_error},
-    ) for t in ambiguous)
+    diagnostics = []
     for piece_index, (first, last) in enumerate(pieces):
         interior = tuple(turns[first + 1:last + 1])
         record = _piece_record(
@@ -251,6 +258,7 @@ def _patch_chain_shape(
             tuple(side_normals[first:last + 1]),
             interior,
             tuple(s.segment_index for s in segments[first:last + 1]) in arcs,
+            any(marked[s.segment_index] for s in segments[first:last + 1]),
         )
         records.append(record)
         diagnostics.extend(_piece_diagnostics(record, interior))
@@ -311,6 +319,7 @@ def _piece_record(
     side_normals: tuple[Vector3 | None, ...],
     interior: tuple[_VertexTurn, ...],
     tangent_arc: bool = False,
+    bounded_uncertain: bool = False,
 ) -> PatchChainShapeRelation:
     piece_length = sum(segment.length for segment in segments)
     plane_normal, deviation = polyline_plane(segment_points(segments))
@@ -337,6 +346,15 @@ def _piece_record(
         kind = PatchChainShapeKind.SURFACE_LINE
     else:
         kind = PatchChainShapeKind.SURFACE_CURVE
+    measured = tuple((t.surface_turn, t.angle_error) for t in interior if t.surface_turn is not None)
+    # Rule C marks of the kind and, on a line, of its precision (chain_refinement.line_precision).
+    errors = sum(e for _, e in measured)
+    shape = [(abs(t), e, GEODESIC_STRAIGHT_TOLERANCE) for t, e in measured]
+    shape.append((_accumulated_turn(resolved_turns), errors, SURFACE_LINE_MAX_ACCUMULATED_TURN))
+    precision = [(abs(t), e, STRUCTURAL_TOLERANCE) for t, e in measured]
+    precision.append((abs(sum(t for t, _ in measured)), errors, STRUCTURAL_TOLERANCE))
+    uncertain = any((bounded_uncertain, kind is not PatchChainShapeKind.UNRESOLVED and uncertain_within(shape),
+                     kind is PatchChainShapeKind.SURFACE_LINE and uncertain_within(precision)))
     return PatchChainShapeRelation(
         id=f"patch_chain_shape:{patch_chain.id}:{piece_index}",
         patch_chain_id=patch_chain.id,
@@ -349,8 +367,9 @@ def _piece_record(
         length=piece_length,
         surface_turn_max=max((abs(turn) for turn in resolved_turns), default=0.0),
         surface_turning_total=sum(resolved_turns),
-        measured_turns=tuple((t.surface_turn, t.angle_error) for t in interior if t.surface_turn is not None),
+        measured_turns=measured,
         tangent_arc=tangent_arc and kind is PatchChainShapeKind.SURFACE_CURVE,
+        uncertain=uncertain,
         tilt_min=min(tilts) if tilts else None,
         tilt_max=max(tilts) if tilts else None,
         is_planar=is_planar,

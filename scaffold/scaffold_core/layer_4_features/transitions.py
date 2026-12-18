@@ -6,6 +6,10 @@ Rules:
 - Require whole neighboring pChain occurrences on both supports.
 - Metric, winding and overlap proof belongs to assembly.
 - Keep surface shape, transport eligibility and choice of a cut independent.
+- Rule C: the structural tolerance decides a profile, the flatness of a
+  perforated patch and a contact; the error only counts UNCERTAIN verdicts in
+  a diagnostic. The winding of a boundary loop is a certificate of a sign, not
+  a structural match: there the error decides whether the sign is known.
 """
 
 from collections import defaultdict
@@ -16,7 +20,10 @@ from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, subtract
 from scaffold_core.layer_2_geometry.profile_translation import profile_translation
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import (
+    STRUCTURAL_TOLERANCE, straight_chord_error, structural_match, uncertain_count, uncertain_near, uncertain_reached,
+    uncertain_within,
+)
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource, FeatureConstraintKind, FeatureInstanceStatus, FeatureKind, Transition, WindowProfile,
 )
@@ -37,7 +44,7 @@ def frame_transitions(topology, geometry, relations, source, bevels):
     # Structural ladder similarity alone does not establish bevel ownership.
     roles = {b.patch_id: b for b in bevels if b.status is FeatureInstanceStatus.ACCEPTED
              and b.source is not BevelEvidenceSource.STRUCTURE}
-    results, notes = [], []
+    results, notes, profile_marks, contact_marks, planar_marks = [], [], [], [], []
     for relation in relations.patch_quad_ladder_relations:
         patch = relation.patch_id
         role = roles.get(patch)
@@ -58,13 +65,21 @@ def frame_transitions(topology, geometry, relations, source, bevels):
                 continue
             metric = profile_translation(source, reading.profile_vertex_ids)
             if isinstance(metric, str):
-                if metric != 'PLANAR':
-                    declines.append(metric)
+                declines.append(metric)
+                continue
+            groups = metric.stations, metric.obliquity, metric.bends
+            passed = [all(structural_match(residual, error) for residual, error in group) for group in groups]
+            profile_marks.append((patch, uncertain_reached(groups, passed)))
+            reason = _profile_reason(passed)
+            if reason:
+                if reason != 'PLANAR':
+                    declines.append(reason)
                 continue
             matches.append(Transition(
                 id=f'transfer:{patch}', kind=FeatureConstraintKind.FRAME_TRANSFER,
                 instance_id=role.id if role else relation.id, patch_id=patch, patch_chain_ids=a + b,
-                target_lengths=metric, reading=reading, origin='BEVEL' if role else 'GEOMETRY',
+                target_lengths=(metric.rail_length, metric.profile_length), reading=reading,
+                origin='BEVEL' if role else 'GEOMETRY',
                 rail_a_supports=tuple(supports[k][0] for k in a), rail_b_supports=tuple(supports[k][0] for k in b),
             ))
         if len(matches) == 1:
@@ -82,13 +97,26 @@ def frame_transitions(topology, geometry, relations, source, bevels):
         for patch in perforated.values():
             if patch.id in roles:
                 continue
-            candidate = _window_transition(patch, topology, geometry, pieces, hosts, fans)
+            candidate = _window_transition(patch, topology, geometry, pieces, hosts, fans, contact_marks,
+                                           planar_marks)
             if isinstance(candidate, str):
                 notes.append(Diagnostic('FRAME_TRANSFER_UNPROVEN', DiagnosticSeverity.INFO, candidate,
                                         'frame_transitions', (patch.id,)))
             elif candidate:
                 results.append(candidate)
+    notes += uncertain_count("PROFILE_TRANSLATION", profile_marks)
+    notes += uncertain_count("WINDOW_CONTACT", contact_marks)
+    notes += uncertain_count("WINDOW_PLANAR", planar_marks)
     return tuple(results), tuple(notes)
+
+
+def _profile_reason(passed):
+    """A reason to decline a translated profile, PLANAR, or None for a transfer, from the decisions of its
+    stations, obliquity and bends in order."""
+    for reason, decided in zip(('VARIABLE_PROFILE', 'OBLIQUE_PROFILE', None), passed):
+        if not decided:
+            return reason
+    return 'PLANAR'
 
 
 def _boundary_roles(loops, runs, fans):
@@ -107,6 +135,8 @@ def _boundary_roles(loops, runs, fans):
         if None in local:
             return 'WINDOW_MISSING_FAN'
         turn = fsum(pi - f.interior_angle_sum for f in local)
+        # A certificate of the sign of the winding (+-2 pi), not a structural match: the sign is known only
+        # when the turn exceeds its error. Rule C does not apply to a sign.
         if abs(turn) <= fsum(f.angle_error_radians for f in local):
             return 'WINDOW_UNCERTAIN_WINDING'
         (exterior if turn > 0 else holes).append(loop)
@@ -115,12 +145,15 @@ def _boundary_roles(loops, runs, fans):
     return exterior[0], holes
 
 
-def _window_transition(patch, topology, geometry, pieces, hosts, fans):
+def _window_transition(patch, topology, geometry, pieces, hosts, fans, contact_marks, planar_marks):
     """Find the unique curved pair and the transverse supports on the patch's own side."""
     # Bowed edges on a flat patch already have an ordinary rigid placement.
+    # Rule C: the patch is flat when every face normal lies within the tolerance of the patch normal.
     surface = geometry.patch_facts[patch.id]
-    if not any(length(subtract(n, surface.normal)) > error + surface.normal_error_radians + EPSILON
-               for n, error in surface.face_normals):
+    deviations = [(length(subtract(n, surface.normal)), error + surface.normal_error_radians)
+                  for n, error in surface.face_normals]
+    planar_marks.append((patch.id, uncertain_within((d, e, STRUCTURAL_TOLERANCE) for d, e in deviations)))
+    if all(structural_match(deviation, error) for deviation, error in deviations):
         return None
     loops = [topology.loops[k] for k in patch.loop_ids]
     uses = topology.patch_chains
@@ -157,10 +190,13 @@ def _window_transition(patch, topology, geometry, pieces, hosts, fans):
             if k not in hosts or pieces[k] != [PatchChainShapeKind.SURFACE_LINE]:
                 continue
             error = straight_chord_error(facts[k])
+            if error is None:
+                continue
             # A contact transverse to either profile may carry the frame.
             # Only the complete development can prove both profiles together.
-            if error is None or not any(roundoff_match(length(cross(axis, facts[k].chord_direction)), error)
-                                        for axis in axes):
+            residuals = [length(cross(axis, facts[k].chord_direction)) for axis in axes]
+            contact_marks.append((k, any(uncertain_near(residual, error) for residual in residuals)))
+            if not any(structural_match(residual, error) for residual in residuals):
                 continue
             if hosts[k] is None:
                 return 'WINDOW_SUPPORT_INCOMPLETE'

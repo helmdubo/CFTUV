@@ -86,19 +86,23 @@ def test_translated_float32_profile_keeps_the_same_tangency_stations(k):
 
 
 @pytest.mark.parametrize('k', (12, 24))
-def test_insufficient_precision_reports_the_measured_arc_instead_of_increasing_the_budget(k):
+def test_insufficient_precision_marks_the_measured_arc_instead_of_increasing_the_budget(k):
+    # LAT-3, rule C: at 1024 m (R 22700 and 45300, outside the envelope R <= 3000 of the lattice programme)
+    # the tolerance still decides and the error only marks. Before LAT-3 each arc was UNCERTAIN: a
+    # PATCH_CHAIN_ARC_UNCERTAIN diagnostic at its two ends and a plan note. Now the tangent residual exceeds tau,
+    # so there is no arc and no bridged corner, as before: the error never widens tau. The shape pieces that
+    # hold the arc ends carry the mark; no diagnostic and no plan note read it.
     src = _rounded(k, .3).source_snapshot
     vertices = {key: replace(v, position=unpack('fff', pack('fff', *(x+1024 for x in v.position))))
                 for key, v in src.vertices.items()}
     ctx = _context(replace(src, vertices=vertices))
-    assert not ctx.relation_snapshot.run_bridged_corner_relations
-    notes = [d for d in ctx.relation_snapshot.diagnostics if d.code == 'PATCH_CHAIN_ARC_UNCERTAIN']
-    ends = {(str(i), str(i+k)) for i in range(0, 4*(k+1), k+1)}
-    assert ends <= {note.entity_ids[1:] for note in notes}
-    if k == 12:
-        assert len(notes) == 4
-    assert "PATCH_CHAIN_ARC_UNCERTAIN USES 1" in plan_quilts(ctx).notes
-    for note in notes:
-        assert len(note.entity_ids) == 3
-        e = note.evidence
-        assert abs(e['residual'] - e['budget']) <= e['error']
+    relations = ctx.relation_snapshot
+    assert not relations.run_bridged_corner_relations
+    assert not any(p.tangent_arc for p in relations.patch_chain_shape_relations)
+    segments = {p.chain_id: ctx.geometry_facts.chain_facts[p.chain_id].segments
+                for p in relations.patch_chain_shape_relations}
+    marked = {v for p in relations.patch_chain_shape_relations if p.uncertain for i in p.segment_indices
+              for v in (segments[p.chain_id][i].start_source_vertex_id, segments[p.chain_id][i].end_source_vertex_id)}
+    assert {str(i + j) for i in range(0, 4*(k+1), k+1) for j in (0, k)} <= marked
+    assert not any("UNCERTAIN" in d.code for d in relations.diagnostics if d.code != 'STRUCTURAL_UNCERTAIN')
+    assert not any("UNCERTAIN" in note for note in plan_quilts(ctx).notes)
