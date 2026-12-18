@@ -20,7 +20,7 @@ from math import acos, atan2, pi, radians
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, interval_chord, length
-from scaffold_core.layer_3_relations.model import EndpointDirectionRelationKind, RunCornerKind
+from scaffold_core.layer_3_relations.model import DihedralKind, EndpointDirectionRelationKind, RunCornerKind
 
 # tau, equality: a residual in radians or a relative length that is zero. It never relaxes a winding or contact
 # certificate.
@@ -72,6 +72,19 @@ def keeps_projected_length(along_normal, step_length):
     return along_normal ** 2 <= STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE) * step_length ** 2
 
 
+def in_tau(residual):
+    """A residual in units of tau, for a report."""
+    return residual / STRUCTURAL_TOLERANCE
+
+
+def classify_dihedral(signed_angle, error):
+    """The class of a signed dihedral (convex > 0), the one the PatchAdjacency and the SAME_CHAIN pairs of the
+    lattice (DD-56) read: coplanar within tau, else convex or concave by its sign."""
+    if structural_match(abs(signed_angle), error):
+        return DihedralKind.COPLANAR
+    return DihedralKind.CONVEX if signed_angle > 0. else DihedralKind.CONCAVE
+
+
 def structural_measures(pairs):
     """The (residual, error, tolerance) measures of structural_match over (residual, error) pairs, for
     uncertain_within."""
@@ -108,6 +121,9 @@ def angle_kind(angle):
 def nearest_right(*angles):
     """The right angle, convex (pi/2) or reflex (3 pi/2), nearest to all the given angles: the one reader of
     RIGHT_CORNER_ANGLES."""
+    if len(angles) == 1:  # the common case, read without a generator per target
+        angle = angles[0]
+        return min(RIGHT_CORNER_ANGLES, key=lambda right: abs(angle - right))
     return min(RIGHT_CORNER_ANGLES, key=lambda right: max(abs(angle - right) for angle in angles))
 
 
@@ -115,6 +131,12 @@ def corner_residual(angle):
     """How far an angle lies from the nearest corner target, straight or right: angle_kind compares it with
     tau_angle, and rule C marks it within its error of tau_angle."""
     return min(abs(angle - pi), abs(angle - nearest_right(angle)))
+
+
+def development_residual(angle, kind):
+    """How far a developed angle lies from the target of its class: pi for STRAIGHT, the nearest right angle
+    otherwise (a closure on a long base: structural_match decides it by tau, the error marks it)."""
+    return abs(angle - pi) if kind is RunCornerKind.STRAIGHT else abs(angle - nearest_right(angle))
 
 
 def angle_uncertain(residual, error):

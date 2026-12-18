@@ -7,11 +7,12 @@ Rules:
 """
 
 from dataclasses import replace
-from math import cos, pi, radians, sin
+from math import acos, cos, dist, pi, radians, sin
 
 import pytest
 
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -19,7 +20,9 @@ from scaffold_core.pipeline.quilt_plan import plan_quilts
 from scaffold_core.pipeline.seam_plan import RING_RULE, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.test_bevel_joins import _corner
+from scaffold_core.tests.test_lattice_invariance import premise, solve
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import (
     FilterOptions, PatchClassRule, RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, SeamDirectiveKind,
@@ -126,6 +129,102 @@ def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes(
         assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
         cuts.append(opening.cut)
     assert cuts[0] == cuts[1]
+
+
+def _court(rise, first, reverse):
+    """Four walls around a court with one sharp corner, seam 0; only the bottom rim returns, seam 2 is higher. Each
+    wall is four triangles around a vertex 1.5 m up its middle, which stands out by rise. first: the wall that comes
+    first in the source order. reverse: the walls face the other way."""
+    plan = [(0., 0.), (4., 0.), (4., 3.), (.5, 3.)]
+    points, faces, seams = {}, [], []
+    for k in range(4):
+        i, j = (first + k) % 4, (first + k + 1) % 4
+        (x, y), (u, v) = plan[i], plan[j]
+        size = dist(plan[i], plan[j])
+        points.update({f"b{i}": (x, y, 0.), f"t{i}": (x, y, 4. if i == 2 else 3.),
+                       f"m{i}": ((x + u) / 2 + rise * (v - y) / size, (y + v) / 2 + rise * (x - u) / size, 1.5)})
+        rim = (f"b{i}", f"b{j}", f"t{j}", f"t{i}")[::-1 if reverse else 1]
+        faces.extend((a, b, f"m{i}") for a, b in zip(rim, rim[1:] + rim[:1]))
+        seams.append((f"b{i}", f"t{i}"))
+    return _mesh("court", points, faces, seams)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("first", range(4))
+def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_ring(first, reverse):
+    for rise in (0., .04):
+        source = _court(rise, first, reverse)
+        context, plan, result = solve(source)
+        # Drawn flat, a corner of a wall is the two angles of its triangles there, over the right angle by tau times:
+        over = []
+        for i in range(4):
+            b, m, side = (source.vertices[k].position for k in (f"b{i}", f"m{i}", f"b{(i + 1) % 4}"))
+            over.append((acos(dist(b, side) / 2 / dist(b, m)) + acos(1.5 / dist(b, m)) - pi / 2) / 1e-4)
+        ring, = context.relation_snapshot.line_lattice.rings
+        assert len(ring.relations) == 4
+        for r in ring.relations:
+            i = int(r.node_id[-1])
+            assert r.closure.residual / 1e-4 == pytest.approx((over[i - 1] + over[i]) * r.closure.lever, abs=1e-6)
+            premise(1. < r.closure.residual / 1e-4 < 10. if rise else r.closure.exact, "1 to 10 tau off, or flat")
+        # The spine asks for an exact development, the ring does not.
+        assert any(s.status == "CLOSED" for s in inspect_chain_structure(context).spines) is not bool(rise)
+        opening, = plan.cycle_openings
+        assert set(context.geometry_facts.chain_facts[opening.cut].source_vertex_run) == {"b0", "t0"}
+        assert result.uv_cut_chain_ids == (opening.cut,)
+
+
+def _same_rings_named_otherwise(context):
+    """The rings of the lattice under other names, in another order, from another line, and either way around."""
+    mesh = context.relation_snapshot.line_lattice
+    for start in range(4):
+        for step in (1, -1):
+            yield replace(context, relation_snapshot=replace(context.relation_snapshot, line_lattice=replace(
+                mesh, rings=tuple(replace(ring, line_ids=tuple(f"{i}:{k}" for k in range(len(ring.line_ids))),
+                                          relations=(*ring.relations[start:], *ring.relations[:start])[::step])
+                                  for i, ring in enumerate(mesh.rings[::step])))))
+
+
+@pytest.mark.parametrize("radius", [0., .3])
+def test_the_opening_does_not_depend_on_how_the_lattice_names_its_rings(radius):
+    plan_of_walls = [(0., 0.), (6., 0.), (6., 4.), (0., 4.)]
+    panels = []
+    for i, (x, y) in enumerate(plan_of_walls):
+        if radius:  # a bound bevel at each corner: the opening is one of two seams
+            dx, dy = (1 if not x else -1), (1 if not y else -1)
+            ends = [(x, y + dy * radius), (x + dx * radius, y)]
+            first, last = ends if i % 2 == 0 else ends[::-1]
+            panels.append((f"corner{i}", [first]))
+            x, y = last
+        panels.append((f"wall{i}", [(x, y)]))
+    context, binding, _ = _belt(panels, False)
+    base = plan_quilts(context, binding)
+    opening, = base.cycle_openings
+    for other in _same_rings_named_otherwise(context):
+        plan = plan_quilts(other, binding)
+        assert plan.cycle_openings == (opening,) and plan.topology.uv_cut_chain_ids == base.topology.uv_cut_chain_ids
+
+
+def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
+    points, faces, seams = {}, [], []
+    for name, x0 in (("b", 0.), ("a", 9.)):
+        for i, (x, y) in enumerate(((0., 0.), (6., 0.), (6., 4.), (0., 4.))):
+            points[f"{name}b{i}"], points[f"{name}t{i}"] = (x0 + x, y, 0.), (x0 + x, y, 3.)
+            faces.append((f"{name}b{i}", f"{name}b{(i+1) % 4}", f"{name}t{(i+1) % 4}", f"{name}t{i}"))
+            seams.append((f"{name}b{i}", f"{name}t{i}"))
+    context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
+        _mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
+    openings = plan_quilts(context).cycle_openings
+    assert [o.position[0] // 9. for o in openings] == [0., 1.]
+    for other in _same_rings_named_otherwise(context):
+        assert plan_quilts(other).cycle_openings == openings
+
+
+def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_joins():
+    # The walls of a closed box are rings of the lattice three ways, but the family of a rim breaks at the caps:
+    # it would pass each cap twice (DD-43).
+    context, plan, result = solve(make_capped_square_prism_all_seams_source())
+    assert len(context.relation_snapshot.line_lattice.rings) == 6
+    assert plan.cycle_openings == ()
 
 
 def test_same_seam_conflict_refused_in_both_submission_orders():

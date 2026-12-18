@@ -9,13 +9,14 @@ Rules:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from math import atan2, cos, fsum, sin
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
-from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, length, scale
+from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
+from scaffold_core.layer_2_geometry.measures import cross, direction_roundoff, length, scale, signed_dihedral
 from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
@@ -27,6 +28,7 @@ from scaffold_core.layer_3_relations.direction_families import (
     build_connected_direction_families,
     connected_direction_family_diagnostics,
 )
+from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
 from scaffold_core.layer_3_relations.loop_corners import build_loop_corners
 from scaffold_core.layer_3_relations.model import (
     DihedralKind, PatchAdjacency, RelationSnapshot, SegmentDihedral,
@@ -38,7 +40,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
 from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
-from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_count, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import classify_dihedral, uncertain_count, uncertain_near
 from scaffold_core.layer_3_relations.run_corners import (
     build_run_bridged_corner_relations,
     build_run_corner_relations,
@@ -56,9 +58,10 @@ def build_relation_snapshot(
 ) -> RelationSnapshot:
     """Build G3a derived relations.
 
-    The quad ladder readings need the Layer 0 source faces: without source
-    (the default, kept for callers that only need the other relations)
-    patch_quad_ladder_relations is empty. Pass 1 always passes it.
+    The quad ladder readings and the lattice of the mesh (G0 DD-56) need the
+    Layer 0 source: without source (the default, kept for callers that only
+    need the other relations) patch_quad_ladder_relations is empty and
+    line_lattice is None. Pass 1 always passes it.
     """
 
     chain_patch_chain_incidence = build_chain_patch_chain_incidence_index(topology)
@@ -116,9 +119,8 @@ def build_relation_snapshot(
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    alignment_classes = build_alignment_classes(
-        patch_chain_directional_evidence, source_order(patch_chain_directional_evidence, topology, source),
-    )
+    order = source_order(patch_chain_directional_evidence, topology, source)
+    alignment_classes = build_alignment_classes(patch_chain_directional_evidence, order)
     patch_axes = build_patch_axes(
         topology,
         patch_chain_directional_evidence,
@@ -146,7 +148,7 @@ def build_relation_snapshot(
         shared_chain_patch_chain_relations,
         hinge_marks=hinge_marks,
     )
-    return RelationSnapshot(
+    snapshot = RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
         patch_chain_spans=patch_chain_spans,
@@ -170,6 +172,11 @@ def build_relation_snapshot(
                        for s in a.segment_dihedrals if s.signed_angle_radians is not None))
             for a in patch_adjacencies.values())) + uncertain_count("HINGE_TRANSPORT_AXIS", hinge_marks),
     )
+    if source is None:
+        return snapshot
+    # Last, from the records above and the end samples.
+    lattice = mesh_lattice(snapshot, geometry, topology, source, patch_chain_endpoint_samples, order)
+    return replace(snapshot, line_lattice=lattice, diagnostics=snapshot.diagnostics + lattice.diagnostics)
 
 
 def is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
@@ -234,31 +241,3 @@ def _build_patch_adjacency(
         segment_dihedrals=tuple(samples),
         dihedral_status=status,
     )
-
-
-def signed_dihedral(
-    first_normal: Vector3,
-    second_normal: Vector3,
-    edge_direction: Vector3,
-) -> float | None:
-    """The signed dihedral about an edge, convex > 0. The lattice (DD-56) also measures a slit with it."""
-    # Compare the two normals in the plane normal to the edge. A warped
-    # polygon's measured face normal need not be perpendicular to it.
-    a, b = cross(edge_direction, first_normal), cross(edge_direction, second_normal)
-    if min(length(a), length(b)) <= EPSILON:
-        return None
-    sine = dot(cross(a, b), edge_direction)
-    cosine = dot(a, b)
-    return atan2(sine, cosine)
-
-
-def classify_dihedral(signed_angle: float, error: float) -> DihedralKind:
-    """By rule C: coplanar within tau (structural_match), else convex or concave by its sign. The PatchAdjacency
-    and the lattice's SAME_CHAIN pairs (DD-56) read this one classing."""
-    if structural_match(abs(signed_angle), error):
-        return DihedralKind.COPLANAR
-    if signed_angle > 0.0:
-        return DihedralKind.CONVEX
-    if signed_angle < 0.0:
-        return DihedralKind.CONCAVE
-    return DihedralKind.UNDEFINED

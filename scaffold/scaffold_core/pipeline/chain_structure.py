@@ -15,7 +15,6 @@ from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_3_relations.model import PatchChainSpan
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.model import Transition
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
 from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
@@ -68,8 +67,7 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
     if context.relation_snapshot is None:
         raise ValueError("CHAIN_STRUCTURE_REQUIRES_RELATIONS")
     loops = loop_sides(context)
-    lines = PatchChainLines(context.relation_snapshot)
-    links, spines = surface_paths(context, loops, lines)
+    links, spines = surface_paths(context, loops)
     roles = transitions = pairs = ()
     if binding is not None:
         roles = bevel_chain_roles(context, binding)
@@ -79,7 +77,7 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
     opposite = opposite_spines(tuple(whole_sections(context, spines)), loops)
     # A composite border has local sides even when it cannot participate
     # as one whole side of a spine. Keep the original loop and its arity.
-    borders = {uid: spans for uid, spans in lines.spans.items()
+    borders = {uid: spans for uid, spans in context.relation_snapshot.patch_chain_spans.items()
                if len(spans) > 1 and spans[0].one_sided}
     return ChainStructure(loops, links, spines, opposite, pairs, belt_openings(context, pairs),
                           spine_sections(opposite, loops), binding, roles, transitions, context.topology_snapshot,
@@ -103,7 +101,7 @@ def complete_belt_spines(context, loops, links, spines, pairs):
     crossings = defaultdict(list)
     for link in links:
         if (link.before.id in measured and link.after.id in measured
-                and link.semantic_status in ("CONTINUES", "TURN")
+                and link.status in ("CONTINUES", "TURN")
                 and link.crossing and link.crossing.kind == "SCAFFOLD_NODE"):
             crossings[link.before.id, link.hinge].append(link.after.id)
 

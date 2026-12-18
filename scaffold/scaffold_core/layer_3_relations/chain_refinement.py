@@ -43,6 +43,7 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerKind,
 )
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
+from scaffold_core.layer_3_relations.scaffold_rails import span_terminal, unique_turns
 
 
 # Split runs of a Chain that also keeps its chord run for another use are
@@ -191,18 +192,19 @@ def side_status_index(context):
 class BoundaryLines:
     """Local line witnesses on true borders, indexed by the end of a use."""
 
-    def __init__(self, lines):
-        self.lines = lines
-        self.corners = lines.unique_turns
+    def __init__(self, relations):
+        self.spans = relations.patch_chain_spans
+        self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+        self.corners = unique_turns(relations)
 
     def terminal(self, use, end, crossing):
-        spans = self.lines.spans.get(use.id)
+        spans = self.spans.get(use.id)
         if not spans or not spans[0].one_sided or use.start_vertex_id == use.end_vertex_id:
             return None
         span = spans[end]
         if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
             return None
-        run_id = self.lines.terminal(use.id, end)
+        run_id = span_terminal(self.spans, use.id, end)
         if crossing and run_id not in (crossing.first_directional_evidence_id, crossing.second_directional_evidence_id):
             return None
         return self._line(use, span, end, crossing is not None)
@@ -210,7 +212,7 @@ class BoundaryLines:
     def _line(self, use, span, end, supported):
         if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
             return None
-        run = self.lines.runs.get(span.directional_evidence_ids[end])
+        run = self.runs.get(span.directional_evidence_ids[end])
         if not run or not run.segment_indices or run.patch_chain_id != use.id:
             return None
         if len(span.measured_turns) + 1 != len(span.segment_indices):
@@ -242,7 +244,7 @@ class BoundaryLines:
 
     def perpendicular(self, use, span):
         """Only adjacent measured intervals can form a rib inside one border."""
-        spans = self.lines.spans[use.id]
+        spans = self.spans[use.id]
         for a, b in zip(spans, spans[1:]):
             if not a.directional_evidence_ids or not b.directional_evidence_ids:
                 continue

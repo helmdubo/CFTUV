@@ -10,7 +10,7 @@ Rules:
 from __future__ import annotations
 
 from itertools import product
-from math import acos, asin, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
+from math import acos, asin, atan2, frexp, fsum, hypot, isfinite, ldexp, pi, sin, sqrt
 
 Vector3 = tuple[float, float, float]
 
@@ -148,6 +148,16 @@ def angle_between(left: Vector3, right: Vector3) -> float:
         return 0.0
     cosine = max(-1.0, min(1.0, dot(left_normal, right_normal)))
     return acos(cosine)
+
+
+def signed_dihedral(first_normal: Vector3, second_normal: Vector3, edge_direction: Vector3) -> float | None:
+    """The signed dihedral of two sides about an edge, convex > 0; None where a normal lies along the edge."""
+    # Compare the two normals in the plane normal to the edge. A warped
+    # polygon's measured face normal need not be perpendicular to it.
+    a, b = cross(edge_direction, first_normal), cross(edge_direction, second_normal)
+    if min(length(a), length(b)) <= EPSILON:
+        return None
+    return atan2(dot(cross(a, b), edge_direction), dot(a, b))
 
 
 def average(points: tuple[Vector3, ...]) -> Vector3:

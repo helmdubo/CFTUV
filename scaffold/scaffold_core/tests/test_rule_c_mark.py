@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.layer_3_relations import line_lattice, roundoff
+from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.layer_3_relations.roundoff import (
     STRUCTURAL_TOLERANCE, structural_match, uncertain_near, uncertain_reached, uncertain_within,
 )
@@ -41,9 +41,11 @@ CORE = Path(__file__).resolve().parents[1]
 OWNER = "layer_3_relations/roundoff.py"
 REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the mark, they decide nothing
 # A file that declares a mark and fills it may read only these mark fields of its own records. The lattice
-# (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it.
+# (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it;
+# a spine link shows the marks of its lattice relation and of its closure.
 FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"},
-           "layer_3_relations/line_lattice.py": {"uncertain"}}
+           "layer_3_relations/line_lattice.py": {"uncertain"},
+           "layer_3_relations/surface_paths.py": {"uncertain"}}
 # The producers of a mark, read from the rule: every function of roundoff named after the mark, and (below, once
 # the walk is defined) every function of roundoff that returns one.
 MARK_CALLS = {node.name for node in ast.parse((CORE / OWNER).read_text(encoding="utf-8")).body
@@ -270,8 +272,10 @@ def test_every_known_way_to_read_a_mark_is_caught(name):
      "if any(f.uncertain for f in folds): return False"),
     ("layer_4_features/transitions.py", "error = straight_chord_error(facts[k])",
      "if getattr(pieces, 'uncer' + 'tain', False): continue"),
-    ("layer_3_relations/surface_paths.py", "local_claim = hinge is None and status in",
-     "local_claim = local_claim and not any(marks)"),
+    ("layer_3_relations/surface_paths.py", "relation = _relation(pairs, node_of, arriving, leaving, hinge)",
+     "relation = None if relation is not None and relation.closure.uncertain else relation"),
+    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind) * lever",
+     "residual = residual if not uncertain_near(residual, error * lever) else 0."),
     ("layer_3_relations/patch_chain_shape.py", "corners = {i for i, t in enumerate(turns) if t and t.corner}",
      "corners = {i for i in corners if not turns[i].uncertain_corner}"),
 ])
@@ -468,6 +472,9 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             paired = [r for p in mesh.patches for r in p.relations]
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
             assert paired and {r.uncertain for r in paired} == {mark}
+            # The closures on the chords of the runs (LAT-6a), measured where the lattice decides them.
+            closures = [r.closure for rs in mesh.node_relations.values() for r in rs if r.closure is not None]
+            assert {c.uncertain for c in closures} <= {mark}
             assert {r.uncertain for r in mesh.rings if r.relations} | {d.uncertain for d in mesh.defects} <= {mark}
             # The length tiers: the seed of every support and the root of every region (LAT-4).
             assert {s.uncertain for p in mesh.patches for s in p.supports} | {r.uncertain for r in mesh.regions} == {

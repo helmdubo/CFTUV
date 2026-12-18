@@ -40,7 +40,7 @@ def test_supported_ring_keeps_the_same_relations_cut_roles_and_pins():
         ctx = passes.run_pass_3_filters(_ring(2, noise, 11, offset), FilterOptions(intrinsic=True))
         plan = quilt_plan.plan_quilts(ctx)
         solved, _ = quilt_plan.solve_quilts(plan, structural_rows=True)
-        links = {(link.before.id, link.after.id, link.semantic_status) for link in plan.structure.links}
+        links = {(link.before.id, link.after.id, link.status) for link in plan.structure.links}
         roles = {k: v for skeleton in solved.skeletons for k, v in skeleton.axis_role_by_run.items()}
         pins = {(v.patch_id, v.vertex_id) for v in solved.vertices if v.pinned}
         return links, solved.uv_cut_chain_ids, roles, pins

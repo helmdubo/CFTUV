@@ -195,7 +195,7 @@ def chain_relations(
         a, b = link.before.id, link.after.id
         if a == b or link.local:
             continue
-        status = link.semantic_status
+        status = link.status
         if status == "CONTINUES":
             continues[a].add(b)
         for x, y in ((a, b), (b, a)):

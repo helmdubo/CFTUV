@@ -335,11 +335,11 @@ def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
     # On the recessed face the corner exceeds the local variation of the rail.
     # Its twin can still be a rib of the adjacent wall.
     for s in sides:
-        assert s["turn_to_next_precision_status"] == "NOT_TWO_LINES"
         assert s["turn_to_next"] == ("ORTHOGONAL" if s in ribs else "TURN")
         if s not in ribs:
             assert any(t["chain_id"] == s["chain_id"] for t in ribs)
-    assert any(n["detail"] == "CONTINUES" and n["attrs"].get("precision_status") == "TURN"
+    # A continuation through a node whose fan is off straight: the lattice closes it on the chords (LAT-6a).
+    assert any(n["detail"] == "CONTINUES" and abs(n["attrs"]["angle_radians"] - pi) > 1e-3
                and n["attrs"]["crossing"] == "SCAFFOLD_NODE" for n in nodes.values())
     assert any(a["chain_id"] == b["chain_id"] and a["constraint_status"] != b["constraint_status"]
                for a in sides for b in sides)

@@ -23,7 +23,7 @@ Rules:
 
 import sys
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import fields, replace
 from math import fsum, isclose, pi, radians, tan
 from types import SimpleNamespace
 
@@ -43,8 +43,8 @@ from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, lattice_of,
-    mesh_signature, moved, patch_lattice, premise, relation_signature, relations, solve,
+    _bent_ring, _chamfered, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, lattice_of,
+    moved, patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_rounded_paths import _rounded
@@ -313,27 +313,21 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
 
 
 def _stored_lattice(context):
-    """The lattice the relation snapshot stores (G0 DD-56), None while it is built on demand only."""
-    return getattr(context.relation_snapshot, "line_lattice", None)
+    """The lattice the relation snapshot stores (G0 DD-56)."""
+    return context.relation_snapshot.line_lattice
 
 
-# LAT-5 stored the lattice (step 2) and took the storage back: with the spines deferred (SPINE_ON_A_LONG_BASE)
-# only the overlay and the inspection read it, and every pass 1 paid about half its time for a record nobody
-# read. It is stored when the pipeline reads it.
-STORED_WHEN_READ = ("the lattice is stored when the pipeline reads it (the spines, the planner) "
-                    "[line_lattice.mesh_lattice is built on demand by the overlay and the inspection]")
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the relation snapshot stores the lattice of the mesh, the one every reader reads; "
-    + STORED_WHEN_READ))
-@pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
+# The spine links, the overlay and the inspection read one stored lattice, built from the final records.
+@pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source, lambda: _chamfered(1.5e-4)])
 def test_relation_snapshot_stores_the_line_lattice(make):
     context = run_pass_1_relations(run_pass_0(enveloped(make())))
     stored = _stored_lattice(context)
     assert stored is not None
     computed = lattice_of(context)
-    assert mesh_signature(stored) == mesh_signature(computed)
+    assert stored == computed
+    # Negative control: a snapshot built without the Layer 0 source stores none.
+    from scaffold_core.layer_3_relations.build import build_relation_snapshot
+    assert build_relation_snapshot(context.topology_snapshot, context.geometry_facts).line_lattice is None
 
 
 # The predicates a link status was measured with in surface_paths before LAT-5: tau for straight and right.
@@ -352,20 +346,12 @@ def _counted(monkeypatch, calls, name, original, label=None):
             monkeypatch.setattr(module, name, counting)
 
 
-# LAT-5 tried to close the two spine gaps below and the divergence half of the overlay gap (branch
-# claude/lattice-lat5-one-graph-attempt): with the link a lattice relation, the strictness of a spine became the
-# exactness of one local angle, the fan of a vertex, which noise breaks. The chain structure holds it on a long
-# base (the sampled turns of a side, the lever of a hinge); the lattice has no measure of the closure of its
-# development on a long base yet. Deferred to phase II, LAT-6, with the planner reading the rings.
-SPINE_ON_A_LONG_BASE = ("the strictness of a spine needs a measure of the closure of the development on a long base, "
-                        "which the lattice does not have [debt LAT-6; found by LAT-5]")
+# LAT-5 tried to close the two spine gaps below (branch claude/lattice-lat5-one-graph-attempt): with the link a
+# lattice relation, the strictness of a spine became the exactness of one local angle, the fan of a vertex, which
+# noise breaks. LAT-6a closes them with the measure of the closure on a long base: the lattice closes each
+# carrying STRAIGHT or RIGHT pair on the chords of its two runs (LatticeClosure), and a spine link reads it.
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the chain structure builds no line graph of its own: no second index of lines, no second "
-    "lattice, no link status measured by a tolerance of its own [chain_structure builds PatchChainLines; "
-    "surface_paths._links measures straight and right by tau with a lever, a second predicate of the right "
-    "corner beside the lattice's tau_angle]; " + SPINE_ON_A_LONG_BASE))
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
@@ -391,11 +377,6 @@ STRAIGHT_LINKS = ("CONTINUES", "NO_CROSSING", "AMBIGUOUS")  # a straight continu
 BETWEEN_LINES = (*STRAIGHT_LINKS, "ORTHOGONAL", "TURN")  # the statuses of a link between two lines
 
 
-def _spine_status(link):
-    """The status the spines read: semantic_status while a link has two."""
-    return getattr(link, "semantic_status", link.status)
-
-
 def _link_relations(context, structure, mesh):
     """Each link between two lines with the lattice relation of its terminal runs: CORNER inside the patch,
     ACROSS_HINGE or AT_NODE through its hinge."""
@@ -406,7 +387,7 @@ def _link_relations(context, structure, mesh):
             pairs[frozenset((r.first_run_id, r.second_run_id))].append(r)
     out = []
     for link in structure.links:
-        if _spine_status(link) not in BETWEEN_LINES:
+        if link.status not in BETWEEN_LINES:
             continue
         before = link.before_span or spans[link.before.id][-1]
         after = link.after_span or spans[link.after.id][0]
@@ -418,27 +399,40 @@ def _link_relations(context, structure, mesh):
     return out
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: a spine link between two lines is the lattice relation of its two end runs: ORTHOGONAL "
-    "exactly at a carrying RIGHT, a straight continuation exactly at a carrying STRAIGHT [surface_paths._links: "
-    "tau decides straight and right where the lattice decides by tau_angle (the saddle: TURN at RIGHT), and a "
-    "family crossing continues through a hinge whose sides differ in shape (the folded strip: CONTINUES at "
-    "AT_NODE)]; " + SPINE_ON_A_LONG_BASE))
-@pytest.mark.parametrize("make,kinds", [
-    (make_saddle_source, {RunCornerKind.RIGHT}),
-    (make_folded_strip_with_cap_source, {None}),  # None: a pair at a node that carries nothing
+@pytest.mark.parametrize("make,kinds,inexact", [
+    (make_saddle_source, {RunCornerKind.RIGHT}, True),  # a carrying RIGHT whose closure is not exact: a TURN
+    (make_folded_strip_with_cap_source, {None}, False),  # None: a pair at a node that carries nothing
 ])
-def test_spine_links_are_the_lattice_relations(make, kinds):
+def test_spine_links_are_the_lattice_relations(make, kinds, inexact):
+    """A link between two lines reads the lattice relation of its two end runs (LAT-6a): a positive link (a
+    straight continuation or ORTHOGONAL) has a carrying relation of the same class, and a carrying STRAIGHT or
+    RIGHT relation whose closure on the chords of the runs is exact by tau gives a positive link. A carrying
+    relation whose closure is not exact turns: the class by tau_angle is necessary, the closure decides."""
     context = relations(make())
-    mesh = lattice_of(context)
+    mesh = context.relation_snapshot.line_lattice
     linked = _link_relations(context, inspect_chain_structure(context), mesh)
     premise(all(r is not None for _, r in linked), "every link between two lines has one lattice relation")
     premise(kinds <= {r.angle_kind if r.carries else None for _, r in linked}, f"the lattice reads {kinds}")
-    faults = [(link.before.id, link.after.id, link.hinge, _spine_status(link), r.kind.value,
+
+    def kind(r):
+        return r.angle_kind if r.carries else None
+
+    def exact(r):
+        return r.carries and r.angle_kind in (RunCornerKind.STRAIGHT, RunCornerKind.RIGHT) and r.closure.exact
+
+    premise(inexact == any(r.carries and r.angle_kind is RunCornerKind.RIGHT and not exact(r) for _, r in linked),
+            f"a carrying RIGHT without an exact closure: {inexact}")
+    faults = [(link.before.id, link.after.id, link.hinge, link.status, r.kind.value,
                r.angle_kind and r.angle_kind.value, r.carries) for link, r in linked
-              if (_spine_status(link) == "ORTHOGONAL") != (r.carries and r.angle_kind is RunCornerKind.RIGHT)
-              or (_spine_status(link) in STRAIGHT_LINKS) != (r.carries and r.angle_kind is RunCornerKind.STRAIGHT)]
+              if (link.status == "ORTHOGONAL" and kind(r) is not RunCornerKind.RIGHT)
+              or (link.status in STRAIGHT_LINKS and kind(r) is not RunCornerKind.STRAIGHT)
+              or (exact(r) and link.status not in (STRAIGHT_LINKS if kind(r) is RunCornerKind.STRAIGHT
+                                                    else ("ORTHOGONAL",)))
+              or (link.status in (*STRAIGHT_LINKS, "ORTHOGONAL") and not exact(r))]
     assert faults == []
+    # Negative control: every carrying RIGHT that the closure does not make exact is a TURN, not ORTHOGONAL.
+    assert all(link.status == "TURN" for link, r in linked
+               if r.carries and r.angle_kind is RunCornerKind.RIGHT and not exact(r))
 
 
 def _overlay_view():
@@ -454,17 +448,14 @@ def _overlay_view():
     return context, view
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the overlay reads the stored lattice; " + STORED_WHEN_READ))
 def test_overlay_reads_the_stored_lattice():
     context, view = _overlay_view()
-    assert view.mesh is not None and view.mesh is _stored_lattice(context)
+    assert view.mesh is _stored_lattice(context)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the overlay draws the lattice alone, with nothing to diverge from [inspection.inspect_lattice "
-    "marks TURNS_WITH_GROUP by the overlay's own rule side_styles, a third reading of a line, and the spines of "
-    "the chain structure beside the lattice]; " + SPINE_ON_A_LONG_BASE))
 def test_overlay_marks_no_divergence_from_the_lattice():
+    # LAT-6a: the spines read the lattice and the pChains are drawn by their DD-48 pieces; the view holds the
+    # stored lattice with the holonomy of its rings, and nothing that compares it with another reading of the
+    # lines.
     _, view = _overlay_view()
-    assert getattr(view, "divergence_by_run", {}) == {}
+    assert [f.name for f in fields(view)] == ["mesh", "ring_holonomy"]

@@ -16,6 +16,7 @@ from scaffold_core.layer_5_runtime.islands import build_islands
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.wall_belts import plan_wall_belts, wall_belt_islands, wall_proposals
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_lattice_invariance import damaged
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
@@ -104,7 +105,7 @@ def test_losing_one_endpoint_crossing_or_protecting_a_contact_abstains():
                     if x.kind == "SCAFFOLD_NODE" and x.shared_chain_id == belt.cut)
     families = tuple(replace(f, crossing_records=tuple(x for x in f.crossing_records if x is not crossing))
                      for f in old.connected_direction_families)
-    missing = replace(c, relation_snapshot=replace(old, connected_direction_families=families))
+    missing = damaged(c, connected_direction_families=families)
     assert plan_wall_belts(missing) == (missing, ())
     d = next(d for d in trial.filter_snapshot.directives if d.chain_id in belt.contacts)
     protected = replace(d, kind=SeamDirectiveKind.JOIN, rule="explicit attachment")

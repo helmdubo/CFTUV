@@ -102,6 +102,10 @@ class PatchChainGeometryFacts:
     segment_side_face_ids: tuple[SourceFaceId | None, ...] = ()
     segment_side_normals: tuple[Vector3 | None, ...] = ()
     segment_side_normal_errors: tuple[float, ...] = ()
+    # Per vertex between two segments, in segment order (a closed chain ends with the one before its first
+    # segment): the unit normals and their errors of the faces of this patch around the vertex strictly between
+    # the two side faces, in order; None when one has no normal or they do not meet edge by edge.
+    segment_fan_normals: tuple[tuple[tuple[Vector3, float], ...] | None, ...] = ()
 
 
 @dataclass(frozen=True)
