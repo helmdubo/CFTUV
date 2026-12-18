@@ -24,7 +24,6 @@ from scaffold_core.layer_3_relations.model import (
 )
 
 
-DIRECTION_COMPATIBILITY_MIN_DOT = 0.996
 POLICY_NAME = "patch_chain_endpoint_relation_v0"
 
 

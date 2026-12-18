@@ -46,8 +46,9 @@ from scaffold_core.layer_3_relations.model import (
     ScaffoldNodeIncidentEdgeRelationKind,
     SharedChainPatchChainRelation,
 )
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import is_parallel, straight_chord_error, structural_match, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import (
+    is_parallel, is_same_direction, straight_chord_error, structural_match, uncertain_near,
+)
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
@@ -378,9 +379,11 @@ def _shared_chain_crossings(
                     second.patch_id,
                     adjacency.signed_angle_radians,
                 )
-                transport_dot = _transport_direction_dot(first.direction, second.direction, axis, signed_dihedral)
-                if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
+                # Parallel after transport about the hinge within tau_angle (LAT-4; formerly cos 0.996).
+                transported = _rotate_around_axis(first.direction, axis, signed_dihedral)
+                if not (any(transported) and any(second.direction) and is_parallel(transported, second.direction)):
                     continue
+                transport_dot = _transport_direction_dot(first.direction, second.direction, axis, signed_dihedral)
                 normal_dot = _max_endpoint_normal_dot(
                     samples_by_evidence_id.get(first.id, ()),
                     samples_by_evidence_id.get(second.id, ()),
@@ -582,10 +585,12 @@ def _node_crossings(
                         continue
                 # Both tangents leave their own occurrence. A continuation
                 # points the opposite way after transport, never back on itself.
+                # Opposite within tau_angle (LAT-4; formerly cos 0.996).
                 transported = _rotate_around_axis(first_sample.tangent_away_from_vertex, axis, signed_dihedral)
-                transport_dot = -dot(transported, second_sample.tangent_away_from_vertex)
-                if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
+                leaving = scale(second_sample.tangent_away_from_vertex, -1.)
+                if not (any(transported) and any(leaving) and is_same_direction(transported, leaving)):
                     continue
+                transport_dot = -dot(transported, second_sample.tangent_away_from_vertex)
                 confidence = min(first.confidence, second.confidence, first_sample.confidence, second_sample.confidence)
                 candidates.append(_crossing(first, second, "SCAFFOLD_NODE", confidence, node=node.id,
                                             adjacency=adjacency, signed_dihedral=signed_dihedral,
@@ -931,7 +936,6 @@ def _family_evidence(
             "policy": POLICY_NAME,
             "member_count": len(member_ids),
             "crossing_count": len(crossings),
-            "direction_compatibility_min_dot": DIRECTION_COMPATIBILITY_MIN_DOT,
             "compatible_normal_min_dot": COMPATIBLE_NORMAL_MIN_DOT,
             "shared_chain_normal_min_dot": SHARED_CHAIN_NORMAL_MIN_DOT,
             "shared_chain_hinge_max_runs": SHARED_CHAIN_HINGE_MAX_RUNS,
