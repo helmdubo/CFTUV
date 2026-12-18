@@ -204,7 +204,6 @@ PatchChainEndpointRelation v0
 LoopCorner v0
 ScaffoldNode v0
 ScaffoldEdge v0
-ScaffoldJunction v0 SELF_SEAM/CROSS_PATCH classification overlay
 LocalFaceFanGeometryFacts
 ScaffoldNodeIncidentEdgeRelation v1 all-pairs edge-end occurrence matrix
 ConnectedDirectionFamily v1 (G0 DD-43/DD-45) occurrence-aware geodesic families
@@ -215,7 +214,7 @@ RunCornerRelation v0 (G0 DD-49; plan Slice X) evidence: STRAIGHT / RIGHT / OTHER
 RunBridgedCornerRelation v0 (G0 DD-52; plan Slice AD) evidence: a right corner turned over exactly one bridge run between two OTHER corners; read by the Layer 5 frame-free bipartition, line orientation and bridge equations
 PatchQuadLadderRelation v0 (G0 DD-53; plan Slice AE-1) evidence: the zero, one or two quad-ladder readings of an all-quad patch (columns, rails, ends, profile lines), pure topology; read by the Layer 4 bevel rule
 Direction conventions and the corner turn law (G0 DD-51; plan Slice AA): a use walks its loop as its faces wind, an evidence follows its use, a reflex face corner is measured as reflex
-Mesh lattice (G0 DD-56; lattice programme LAT-2): line_lattice.mesh_lattice gives, on demand from the relation snapshot and the Layer 2 facts (no drift, no chord), each patch's lines (rail pieces of its families inside the patch, no Chain joined) and supports: every component of carrying relations (RIGHT and bridged corners, two groups; parallels, one group: the surface-line runs within the corner tolerance of their class's anchor, its longest run (a tie by source order), never a chain of neighbours, measured in the patch, on a fold only along a tangent common to all its faces, no AlignmentClass) is a support, a contradictory one too, with its odd cycle named; its seed, group 0, is its strongest line (the longest; lengths within the line tolerance tie and a tie goes by source order), and each line records the relation it entered by; at each node (a ScaffoldNode or a bend of a Chain, its RunEndpointJunction) every pair of run ends has a relation: CORNER, SAME_CHAIN (the two sides of one source edge, of a Chain or of a slit, with its signed dihedral), ACROSS_HINGE (developed about the hinge runs at the node; it carries only through straight hinge runs, those along the same source edges on both sides, when every development is STRAIGHT or every one RIGHT, never OTHER) or AT_NODE (never carries); the skeleton joins supports by those carrying pairs into regions with one colouring or a named odd cycle; rings are named, and every vertex on a patch boundary inside the mesh has an angle defect, present by the corner tolerance alone (rule C; the Layer 2 error only marks it uncertain); stored nowhere, read by the Structure Overlay (layers Lattice and Conflicts; it shows a defect only at a node of the skeleton, where two carrying relations between lines with a group meet, and counts the rest) and inspection (pipeline.inspection.inspect_lattice), not by Layer 5 before LAT-5
+Mesh lattice (G0 DD-56; lattice programme LAT-2, stored since LAT-5): line_lattice.mesh_lattice builds, last in build_relation_snapshot as RelationSnapshot.line_lattice (None without the Layer 0 source), from the relation records, the Layer 2 facts and the Layer 0 indices of source order (no drift, no chord), each patch's lines (rail pieces of its families inside the patch, no Chain joined) and supports: every component of carrying relations (RIGHT and bridged corners, two groups; parallels, one group: the surface-line runs within the corner tolerance of their class's anchor, its longest run (a tie by source order), never a chain of neighbours, measured in the patch, on a fold only along a tangent common to all its faces, no AlignmentClass) is a support, a contradictory one too, with its odd cycle named; its seed, group 0, is its strongest line (the longest; lengths within the line tolerance tie and a tie goes by source order), and each line records the relation it entered by; at each node (a ScaffoldNode or a bend of a Chain, its RunEndpointJunction) every pair of run ends has a relation: CORNER, SAME_CHAIN (the two sides of one source edge, of a Chain or of a slit, with its signed dihedral), ACROSS_HINGE (developed about the hinge runs at the node; it carries only through straight hinge runs, those along the same source edges on both sides, when every development is STRAIGHT or every one RIGHT, never OTHER) or AT_NODE (never carries); the skeleton joins supports by those carrying pairs into regions with one colouring or a named odd cycle; rings are named, and every vertex on a patch boundary inside the mesh has an angle defect, present by the corner tolerance alone (rule C; the Layer 2 error only marks it uncertain); read by the Structure Overlay (layers Lattice and Conflicts; it shows a defect only at a node of the skeleton, where two carrying relations between lines with a group meet, and counts the rest) and inspection (pipeline.inspection.inspect_lattice); not yet by the spines of the chain structure (a closure measure on a long base is a debt to LAT-6) and not by Layer 5 before LAT-7
 Layer 4 v0 (G0 DD-50; plan Slice Y): strip feature candidates, instances and the STRAIGHT_STRIP constraint behind the user option straighten_strips (off by default); plan Slice AJ: the rails are a rail pair, two opposite sides not straight on the surface whose Layer 2 chord area vectors, oriented by their uses, point opposite ways (they bend the same way); mirrored sides are no strip (NO_RAIL_PAIR); an end that is not one surface line is a free end, left to the fill
 Layer 4 bevel kinds (G0 DD-54; plan Slices AE-2, AF): BEVEL_STRIP / BEVEL_JUNCTION records by the Layer 0 Blender Face Strength mark, or without it by a structural rule (candidates); a strip by mark emits a STRAIGHT_LADDER constraint behind straighten_bevel_strips (on by default), unless both its rails are straight on its surface (plan Slice AI: it unfolds straight as it is, an INFO diagnostic says so), and Layer 5 lays it from the constraint (frame LADDER) when it is an island by itself; the STRIP rule accepts only long sides that are not straight on the surface
 User-filter stage (G0 DD-55; plan Slice AH): scaffold_core/user_filters/, pass 3 between Layer 4 and Layer 5; with the user option world_up (a direction in the mesh's own space; None by default, and then the stage emits nothing) each patch is HORIZONTAL or VERTICAL, and a seam gets a SeamDirective: SPLIT between the two classes, JOIN between a bevel by mark and a patch of its class. Layer 5 islands are quilts; island assembly reads only the SeamDirectives, and the solve states the UV cut set; uv_transfer.write_quilt_uvs lays each quilt as one chart by Blender's conformal unwrap and restores the user's seams. The vertical is not WorldOrientation and feeds nothing into Layers 1-4
@@ -264,7 +263,6 @@ be imported by scaffold_core and must not move solve logic into the core.
 Deferred in G3:
 
 ```text
-ScaffoldJunction kinds beyond SELF_SEAM/CROSS_PATCH
 ScaffoldCircuit
 ScaffoldRail branch resolution
 WorldOrientation
@@ -288,14 +286,11 @@ ScaffoldNode v0 is graph-level evidence assembled from LoopCorners and endpoint
 evidence. It is not Layer 1 identity and must not mutate Vertex, Chain or
 PatchChain records.
 
-ScaffoldJunction is a graph-level classification overlay on existing
-ScaffoldNode, not a separate graph node identity. Ordinary ScaffoldNodes remain
-unclassified unless a ScaffoldJunction classifier emits a record. SELF_SEAM v0
-is implemented for the supported SEAM_SELF case where two incident final
-PatchChains share the same ChainId and same PatchId. CROSS_PATCH v0 is
-implemented where an existing ScaffoldNode's incident final ScaffoldEdges
-reference more than one distinct PatchId. All other ScaffoldJunction kinds
-remain future/deferred.
+ScaffoldJunction was removed in LAT-5 (G0 DD-35, v1.24): only the reports
+read it. Its kinds are a report query: SELF_SEAM by the Layer 1 query
+self_seam_kinds (TWO_SIDES), CROSS_PATCH where a ScaffoldNode's incident final
+ScaffoldEdges reference more than one PatchId. Further node kinds stay
+future/deferred.
 
 ---
 
