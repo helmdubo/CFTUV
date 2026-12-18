@@ -158,13 +158,16 @@ def marks(context):
     shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs; loop: uses of a
     marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
     marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
-    relation, in a patch or at a node; defect: vertices of a marked angle defect. Each set names what it marks.
+    relation, in a patch or at a node; defect: vertices of a marked angle defect; support and region: runs of
+    a support whose seed, or a region whose root, a marked length tier chose (LAT-4). Each set names what it
+    marks.
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
     links, _ = surface_paths(context, loops, PatchChainLines(relations))
     mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, tuple(context.source_snapshot.edges))
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
+    lattices = {p.patch_id: p for p in mesh.patches}
     found = {
         "shape": {s.patch_chain_id for s in relations.patch_chain_shape_relations if s.uncertain},
         "corner": {(c.first_directional_evidence_id, c.second_directional_evidence_id)
@@ -173,6 +176,9 @@ def marks(context):
         "loop": {u.id for loop in loops if loop.uncertain for u in loop.uses},
         "pair": {(r.first_run_id, r.second_run_id) for r in paired if r.uncertain},
         "defect": {d.source_vertex_id for d in mesh.defects if d.uncertain},
+        "support": {run for p in mesh.patches for s in p.supports if s.uncertain for run in _support_runs(p, s)},
+        "region": {run for region in mesh.regions if region.uncertain for patch, i in region.supports
+                   for run in _support_runs(lattices[patch], lattices[patch].supports[i])},
         "chain": set(), "contact": set(), "patch": set(),
     }
     features = context.feature_snapshot.diagnostics if context.feature_snapshot else ()
@@ -205,7 +211,8 @@ def _excused(key, item, m):
     A run's shape comes from its use's pieces; corners and lines from runs; links and sides from loop sides;
     spines from links; families also from hinge axes; L4 records from profiles, flatness, contacts and shapes.
     The lattice also from its own relations: the groups of a patch and of the skeleton, the pairs at a node and
-    the rings from the marked pairs (pair), a defect from its own mark (defect).
+    the rings from the marked pairs (pair), a defect from its own mark (defect); the seed and the groups of a
+    support from its tier (support), the root and the skeleton groups of a region from its tier (region).
     """
     use = m["run_use"].get
     corner_runs = {run for pair in m["corner"] for run in pair}
@@ -220,8 +227,9 @@ def _excused(key, item, m):
     if key == "pairs":
         return tuple(item[1:3]) in m["pair"] or any(
             run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item[1:3])
-    if key in ("lattice", "skeleton", "rings", "regions"):
-        return any(run in corner_runs | paired or use(run) in m["shape"] | m["chain"]
+    if key in ("lattice", "skeleton", "rings", "regions", "supports"):
+        tiered = m["support"] if key in ("lattice", "supports") else m["region"] if key != "rings" else set()
+        return any(run in corner_runs | paired | tiered or use(run) in m["shape"] | m["chain"]
                    for run in (item[0] if key == "regions" else item))
     if key == "defects":
         return item[0] in m["defect"]
@@ -304,11 +312,20 @@ def patch_lattices(context, mesh=None):
                                for line in lattice.lines} for lattice in mesh.patches}
 
 
+def _support_runs(lattice, support):
+    """The runs of the lines of one support."""
+    lines = {line.id: line for line in lattice.lines}
+    return [run for line in support.line_ids for run in lines[line].run_ids]
+
+
 def mesh_signature(mesh):
-    """The lattice of a mesh beyond its patches, keyed by stable ids: the nodes, the relation of every pair at a
-    node, the skeleton colouring, its regions and rings, and the angle defects (by the corner tolerance)."""
+    """The lattice of a mesh beyond its patches, keyed by stable ids: the seed of each support, the nodes, the
+    relation of every pair at a node, the skeleton colouring, its regions and rings, and the angle defects (by
+    the corner tolerance)."""
     runs = {line.id: frozenset(line.run_ids) for lattice in mesh.patches for line in lattice.lines}
     return {
+        "supports": {frozenset(_support_runs(p, s)): tuple(sorted(runs[s.seed_line_id]))
+                     for p in mesh.patches for s in p.supports},
         "nodes": tuple(sorted(mesh.node_relations)),
         "pairs": tuple(sorted(
             (node, r.first_run_id, r.second_run_id, r.kind.value, r.angle_kind and r.angle_kind.value, r.carries,
@@ -555,6 +572,30 @@ def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degree
     reference, placed = relations(moved(base)), relations(moved(base, degrees, offset, microns, seed))
     a, b = relation_signature(reference), relation_signature(placed)
     premise(unmarked_differences(a, b, None, swap=True), "the placement changes a relation of the panels")
+    assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
+
+
+# --------------------------------------------------------------------------- a length tie far from the origin
+
+
+def _chamfered(spread):
+    """A 2 x 1 m wall of three quads with 2 cm chamfers at two opposite corners, one wider by spread (relative).
+    The two chamfer lines are parallel: one support, whose seed their length tier chooses (LAT-4)."""
+    a, b = .02, .02 * (1. + spread)
+    points = {"A": (a, 0., 0.), "B": (2., 0., 0.), "B2": (2., b, 0.), "C": (2., 1. - b, 0.), "D": (2. - b, 1., 0.),
+              "E": (0., 1., 0.), "E2": (0., 1. - a, 0.), "F": (0., a, 0.)}
+    return _mesh("chamfered", points, {"f0": ["F", "A", "B", "B2"], "f1": ["F", "B2", "C", "E2"],
+                                       "f2": ["E2", "C", "D", "E"]})
+
+
+@pytest.mark.parametrize("spread,degrees,offset", [(1.e-4, 13., 20.), (1.5e-4, 0., 20.)])
+def test_a_seed_chosen_by_a_length_tie_differs_between_placements_only_where_rule_c_marks(spread, degrees, offset):
+    # 2.8 cm chamfers about 30 m out (R near 2600): the float32 error of a chamfer length reaches tau times it.
+    # The tier still decides by tau, the seed may flip with the placement, and the flip is marked in one of them.
+    base = _chamfered(spread)
+    reference, placed = relations(moved(base)), relations(moved(base, degrees, offset))
+    a, b = relation_signature(reference), relation_signature(placed)
+    premise(a["supports"] != b["supports"], "the placement changes the seed of the chamfer support")
     assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
 
 

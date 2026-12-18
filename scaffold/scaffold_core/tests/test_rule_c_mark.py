@@ -30,7 +30,7 @@ from scaffold_core.layer_3_relations.roundoff import (
 )
 from scaffold_core.tests.test_bevel_joins import _corner
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _stair, moved, plan_signature, relation_signature, relations, solve,
+    _bent_ring, _chamfered, _exact_ring, _stair, moved, plan_signature, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_rounded_paths import _rounded
 from scaffold_core.tests.test_surface_precision import _panels
@@ -109,6 +109,10 @@ def _taint(tree):
                     functions.add(n.name)
         if (len(tainted), len(functions)) == before:
             return tainted, functions
+
+
+# The rule's own functions that return a mark (relative_uncertain, angle_uncertain, ...) carry one where they are called.
+MARK_CALLS |= _taint(ast.parse((CORE / OWNER).read_text(encoding="utf-8")))[1]
 
 
 def _identity_with_none(node):
@@ -344,6 +348,7 @@ def test_the_places_where_an_error_still_decides_never_grow():
     "for m in (uncertain_within(ms),):\n    assert m\n",
     "d[k] |= uncertain_near(a, b)\nwhile d:\n    pass\n",
     "x = table[r.uncertain]\n",
+    "m = relative_uncertain(a, b, c)\nif m:\n    pass\n",
 ])
 def test_the_walk_finds_a_mark_in_a_branch(hidden):
     assert mark_branches(ast.parse(hidden))
@@ -423,6 +428,7 @@ CASES = {
     "exact ring": _exact_ring,
     "perforated wall with jambs": lambda: _wall().source_snapshot,
     "bevel strip with a split rail": lambda: _corner(cuts=("e1",))[0].source_snapshot,
+    "chamfers a length tie apart 20 m out": lambda: moved(_chamfered(1.5e-4), 0., 20.),
 }
 REACHED = {  # a counter the flip must reach on that fixture
     "perforated wall with jambs": {"WINDOW_CONTACT", "WINDOW_PLANAR"},
@@ -448,6 +454,9 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
             assert paired and {r.uncertain for r in paired} == {mark}
             assert {r.uncertain for r in mesh.rings if r.relations} | {d.uncertain for d in mesh.defects} <= {mark}
+            # The length tiers: the seed of every support and the root of every region (LAT-4).
+            assert {s.uncertain for p in mesh.patches for s in p.supports} | {r.uncertain for r in mesh.regions} == {
+                mark}
             counted = {d.evidence["kind"] for d in context.feature_snapshot.diagnostics
                        if d.code == roundoff.UNCERTAIN_CODE}
             assert REACHED.get(case, set()) <= counted if mark else not counted

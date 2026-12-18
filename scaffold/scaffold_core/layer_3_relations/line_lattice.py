@@ -12,8 +12,9 @@ Rules:
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
   index), never by float noise or by an id.
-  The measurement error only marks a relation, a ring or a defect UNCERTAIN; no
-  decision reads the mark (test_rule_c_mark).
+  The measurement error only marks a relation, a ring, a defect, the seed of a
+  support or the root of a region (by its length tier) UNCERTAIN; no decision
+  reads the mark (test_rule_c_mark).
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from scaffold_core.layer_3_relations.model import (
 )
 from scaffold_core.layer_3_relations.roundoff import (
     angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, keeps_projected_length, relative_match,
-    structural_match,
+    relative_uncertain, structural_match,
     uncertain_near, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
@@ -140,6 +141,7 @@ class LatticeSupport:
     seed_line_id: str
     line_ids: tuple[str, ...]
     odd_cycle: LatticeOddCycle | None = None
+    uncertain: bool = False  # rule C: the tier of the seed is marked (_snap), the seed may change
 
 
 @dataclass(frozen=True)
@@ -213,6 +215,7 @@ class SkeletonRegion:
     supports: tuple[tuple[PatchId, int], ...]
     seed_line_id: str
     odd_cycle: LatticeOddCycle | None
+    uncertain: bool = False  # rule C: the tier of the root support or a support tied with it is marked
 
 
 @dataclass(frozen=True)
@@ -292,17 +295,34 @@ def _strongest(items, rank):
     return min(items, key=rank.__getitem__)
 
 
-def _snap(lengths):
+def _snap(lengths, errors=None, tops=None, tier_marks=None):
     """Each length snapped to the longest of its tier, in the order given.
 
     Lengths within the line tolerance (relative) of the longest of a tier tie
-    (DD-56), so float noise never orders them.
+    (DD-56), so float noise never orders them. Given the length errors, tops
+    receives the top of each key's tier and tier_marks the rule C mark of each
+    tier by its top (LAT-4): a decision against the top lies within its errors
+    of tau (a member may leave, a rejected key may join), the top's own
+    rejection does (it may join the tier above), or the tier above is marked
+    and the top lies within 2 tau of it (that top may move by tau). Only
+    records read the mark.
     """
     top, tier = None, {}
     for key in sorted(lengths, key=lengths.__getitem__, reverse=True):
-        if top is None or not relative_match(top - lengths[key], top):
-            top = lengths[key]
-        tier[key] = top
+        above = top
+        if top is None or not relative_match(lengths[top] - lengths[key], lengths[top]):
+            top = key
+        tier[key] = lengths[top]
+        if errors is None:
+            continue
+        tops[key] = top
+        tier_marks.setdefault(top, False)
+        if above is not None:
+            gap, error, scale = lengths[above] - lengths[key], errors[above] + errors[key], lengths[above]
+            mark = relative_uncertain(gap, error, scale)
+            tier_marks[above] = tier_marks[above] or mark
+            if top == key:
+                tier_marks[key] = mark or tier_marks[above] and relative_uncertain(gap, error, scale, 2)
     return {key: tier[key] for key in lengths}
 
 
@@ -335,6 +355,9 @@ class _PatchLines(NamedTuple):
     strength: Mapping[str, float]
     rank: Mapping[str, tuple]
     measured: frozenset
+    errors: Mapping[str, float]  # the length error of each line: the Layer 2 length_error of its segments, summed
+    tops: Mapping[str, str]  # the top of each line's tier (_snap)
+    tier_marks: Mapping[str, bool]  # the rule C mark of each tier, by its top
 
 
 def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
@@ -357,14 +380,22 @@ def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
             order[line_of[e.id]] = min(order.get(line_of[e.id], index.order[e.id]), index.order[e.id])
     ordered = tuple(sorted(order, key=order.__getitem__))
     total = {line: fsum(index.runs[run].length for run in members[line]) for line in ordered}
-    strength = _snap(total)
+    errors = {line: fsum(_length_error(index, index.runs[run]) for run in members[line]) for line in ordered}
+    tops, tier_marks = {}, {}
+    strength = _snap(total, errors, tops, tier_marks)
     return _PatchLines(
         runs, tuple(index.corners_by_patch.get(patch_id, ())), tuple(index.bridged_by_patch.get(patch_id, ())),
         line_of, family_of, members, frozenset(closed), order, {e.id: index.order[e.id] for e in runs}, ordered,
         total, strength,
         {line: (-strength[line], order[line]) for line in ordered},
-        frozenset(e.id for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE),
+        frozenset(e.id for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE), errors, tops, tier_marks,
     )
+
+
+def _length_error(index: _Index, e) -> float:
+    """The length error of a run: the Layer 2 length_error of its segments, summed (as loop_sides does)."""
+    segments = index.geometry.chain_facts[e.parent_chain_id].segments
+    return fsum(segments[i].length_error for i in e.segment_indices)
 
 
 def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncertain):
@@ -431,7 +462,7 @@ def _patch_record(patch_id, view: _PatchLines, groups, components, classes, inde
         support_of.update(dict.fromkeys(component, len(supports)))
         via.update(_entries(seed, adjacent))
         supports.append(LatticeSupport(seed, tuple(line for line in view.ordered if line in inside),
-                                       _odd_cycle(seed, adjacent)))
+                                       _odd_cycle(seed, adjacent), view.tier_marks[view.tops[seed]]))
     lines = tuple(
         LatticeLine(line, view.family_of[line], tuple(view.members[line]), view.total[line], groups.get(line),
                     support_of.get(line), via.get(line), line in view.closed)
@@ -577,7 +608,8 @@ def mesh_lattice(
         for node, pairs in _node_relations(index).items()
     }
     order = {line: key for view in views for line, key in view.order.items()}
-    regions, group_by_line = _skeleton(patches, node_relations, line_of, order)
+    errors = {line: error for view in views for line, error in view.errors.items()}
+    regions, group_by_line = _skeleton(patches, node_relations, line_of, order, errors)
     return MeshLattice(patches, node_relations, regions, group_by_line,
                        _rings(patches, node_relations, line_of), _defects(index))
 
@@ -716,21 +748,25 @@ def _end_deviation(index, end):
     return index.geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
 
 
-def _skeleton(patches, node_relations, line_of, order):
+def _skeleton(patches, node_relations, line_of, order, errors=None):
     """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
 
     The root of a region is its heaviest support by tier, a tie by the source order of its seed line."""
-    support_of, group_of, weight, seed_of, keys = {}, {}, {}, {}, []
+    support_of, group_of, weight, seed_of, keys, weight_error, marked = {}, {}, {}, {}, [], {}, {}
+    errors = errors or {}
     for p in patches:
         for i, support in enumerate(p.supports):
             key = (p.patch_id, i)
             keys.append(key)
             seed_of[key] = support.seed_line_id
+            marked[key] = support.uncertain
             weight[key] = fsum(line.length for line in p.lines if line.support == i)
+            weight_error[key] = fsum(errors.get(line.id, 0.) for line in p.lines if line.support == i)
         for line in p.lines:
             if line.support is not None and line.group is not None:
                 support_of[line.id], group_of[line.id] = (p.patch_id, line.support), line.group
-    strength = _snap(weight)
+    tops, tier_marks = {}, {}
+    strength = _snap(weight, weight_error, tops, tier_marks)
     rank = {key: (-strength[key], order[seed_of[key]], i) for i, key in enumerate(keys)}
     edges = defaultdict(list)
     for relations in node_relations.values():
@@ -759,7 +795,9 @@ def _skeleton(patches, node_relations, line_of, order):
         root = _strongest(component, rank)
         flips, odd = _flips(root, edges, line_of)
         inside = set(component)
-        regions.append(SkeletonRegion(tuple(key for key in keys if key in inside), seed_of[root], odd))
+        tied = [marked[key] for key in component if tops[key] == tops[root]]  # the root is a tie by seed order
+        regions.append(SkeletonRegion(tuple(key for key in keys if key in inside), seed_of[root], odd,
+                                      tier_marks[tops[root]] or any(tied)))
         for line, key in support_of.items():
             if key in inside:
                 group_by_line[line] = group_of[line] ^ (0 if odd else flips[key])

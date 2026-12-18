@@ -52,6 +52,16 @@ def relative_match(difference, scale):
     return difference <= STRUCTURAL_TOLERANCE * scale
 
 
+def relative_uncertain(difference, error, scale, reach=1):
+    """The rule C mark of relative_match: the difference lies within its error of tau times the scale.
+
+    reach 2 marks the band from tau to 2 tau, widened by the error: what a scale that may itself move by tau
+    could still match (a tier top of line_lattice._snap whose tier is marked).
+    """
+    tau = STRUCTURAL_TOLERANCE * scale
+    return uncertain_near(difference, error + (reach - 1) * tau / 2, (reach + 1) * tau / 2)
+
+
 def keeps_projected_length(along_normal, step_length):
     """A step keeps its length in projection within tau, (1 - tau) of it at least: its component along the
     normal squared is at most tau (2 - tau) of its length squared (the lattice's flat patch, DD-56)."""
