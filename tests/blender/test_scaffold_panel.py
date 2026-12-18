@@ -124,20 +124,36 @@ def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
 
 
 def _overlay_lattice(overlay, view, obj, base, graph):
-    """Each run of a patch lattice is drawn on its own inner track, coloured by its group."""
+    """Each run of the lattice is drawn on its own inner track, coloured by the skeleton; conflicts are named."""
     from cftuv import envelope_wall_cut as bridge
 
-    assert overlay._LAYERS["Lattice"] == ("Diverges", "Seed", "Group 0", "Group 1", "No group")
-    assert "Lattice" not in view.hidden
-    widths = {key: overlay._STYLE[key][2] for key in overlay._LAYERS["Lattice"]}
+    assert overlay._LAYERS["Lattice"] == ("Diverges", "Seed", "Group 0", "Group 1", "No group", "Node pairs")
+    assert overlay._LAYERS["Conflicts"] == ("Odd cycle", "Ring", "Defect +", "Defect −")
+    assert "Lattice" not in view.hidden and "Conflicts" not in view.hidden
+    widths = {key: overlay._STYLE[key][2] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"]}
     assert widths["Diverges"] > widths["Seed"] > widths["Group 0"] == widths["Group 1"] >= widths["No group"] > 0
+    assert widths["Odd cycle"] == widths["Ring"] > widths["Seed"]
     lattice = bridge._scaffold(graph=True).lattice(base, graph)
     assert len(lattice.lattices) == 6 and lattice.divergence_by_run == {}
     assert all(len(p.supports) == 1 and [line.group for line in p.lines].count(0) == 2 for p in lattice.lattices)
-    # One segment per run: two points; each seed line is one of the group 0 lines of its patch.
-    assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24 and len(view.points["Seed"]) == 12
-    assert not view.points["No group"] and not view.points["Diverges"]
+    # The six faces join across straight hinges into one skeleton region; each box corner is an odd cycle,
+    # the first is named, and the supports keep their own colourings.
+    region, = lattice.mesh.regions
+    assert len(region.supports) == 6 and region.odd_cycle is not None
+    assert lattice.group_by_run == {run: line.group for p in lattice.lattices for line in p.lines
+                                    for run in line.run_ids}
+    # One segment per run: two points; the seed line of the region is one of the group 0 lines.
+    assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24 and len(view.points["Seed"]) == 2
+    assert not view.points["No group"] and not view.points["Diverges"] and not view.points["Node pairs"]
     assert all(any(p is q for q in view.points["Group 0"]) for p in view.points["Seed"])
+    # Conflicts: the three runs of the witness cycle, six rings of four runs round the cube, a cross of three
+    # arms at each corner, whose 90 degree defect sets their length.
+    assert len(view.points["Odd cycle"]) == 6 and len(view.points["Ring"]) == 48
+    assert len(view.points["Defect +"]) == 48 and not view.points["Defect −"]
+    corners = {tuple(round(c, 5) for c in v.co) for v in obj.data.vertices}
+    crosses = view.points["Defect +"]
+    assert {tuple(round(c, 5) for c in (a + b) / 2) for a, b in zip(crosses[::2], crosses[1::2])} == corners
+    assert len({round((a - b).length, 6) for a, b in zip(crosses[::2], crosses[1::2])}) == 1
     # The inner track lies off the pChain track, so both stay legible side by side.
     line = {tuple(round(c, 6) for c in p) for p in view.points["Line"]}
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
@@ -154,9 +170,47 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     ui = MagicMock()
     ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
     overlay.draw_panel(ui, bpy.context)
-    assert "Patch lattice  ·  6" in [c.kwargs.get("text") for c in ui.operator.call_args_list]
+    rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
+    assert rows["Patch lattice  ·  6"] == rows["Conflicts  ·  15"] == "HIDE_OFF"
     legend = {c.kwargs["text"] for c in ui.label.call_args_list}
-    assert {"Seed · 6", "Group 0 · 12", "Group 1 · 12"} <= legend
+    assert {"Seed · 1", "Group 0 · 12", "Group 1 · 12", "Node pairs · 120", "Odd cycle · 1", "Ring · 6",
+            "Defect + · 8"} <= legend
+    # A lattice row is enabled by its points: a mesh without supports can still hide its grey lines.
+    supports = view.counts.pop("Lattice")
+    try:
+        ui.reset_mock()
+        overlay.draw_panel(ui, bpy.context)
+        rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
+        assert rows["Patch lattice"] == "HIDE_OFF"
+    finally:
+        view.counts["Lattice"] = supports
+
+
+def _overlay_without_lattice(overlay, toggle):
+    """An error of the lattice skips its two layers; the other layers are drawn and the error is logged."""
+    import contextlib
+    import io
+
+    from cftuv import bevel_native, envelope_wall_cut as bridge
+
+    scaffold = bridge._scaffold
+
+    def failing(*args, **kwargs):
+        api = scaffold(*args, **kwargs)
+        if hasattr(api, "lattice"):
+            api.lattice = MagicMock(side_effect=RuntimeError("TEST_LATTICE_FAILED"))
+        return api
+
+    log = io.StringIO()
+    with patch.object(bevel_native, "whole_mesh_roles", side_effect=RuntimeError("BEVEL_NATIVE_UNAVAILABLE")), \
+            patch.object(bridge, "_scaffold", side_effect=failing), contextlib.redirect_stdout(log):
+        assert toggle() == {"FINISHED"}
+    view = overlay._active
+    assert view is not None and "TEST_LATTICE_FAILED" in log.getvalue()
+    assert view.counts["Lattice"] == view.counts["Conflicts"] == 0 and view.counts["pChains"] == 24
+    assert not any(view.points[key] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"])
+    assert len(view.points["Line"]) == 48
+    assert toggle() == {"FINISHED"} and overlay._active is None
 
 
 def _overlay(mesh):
@@ -185,7 +239,8 @@ def _overlay(mesh):
     assert source.hide_get() and overlay._active is view
     assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
                            "Spines": 0, "Rib": 0, "Openings": 0,
-                           "Lattice": 6, "Seed": 6, "Group 0": 12, "Group 1": 12}
+                           "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
+                           "Conflicts": 15, "Odd cycle": 1, "Ring": 6, "Defect +": 8}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
     assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
     assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
@@ -284,6 +339,7 @@ def _overlay(mesh):
         else:
             raise AssertionError("The injected inspection error was lost")
         assert overlay._active is None and source.select_get() and not source.hide_get()
+    _overlay_without_lattice(overlay, toggle)
 
 
 def _run():

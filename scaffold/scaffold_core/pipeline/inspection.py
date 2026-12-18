@@ -21,7 +21,7 @@ from scaffold_core.layer_1_topology.invariants import validate_topology
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
-from scaffold_core.layer_3_relations.line_lattice import PatchLattice, patch_lattice
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
@@ -60,13 +60,69 @@ SPINE_WITHOUT_GROUP = "SPINE_WITHOUT_GROUP"
 
 @dataclass(frozen=True)
 class LatticeView:
-    """The patch lattices of a mesh (G0 DD-56) beside the structure the overlay draws.
+    """The lattice of a mesh (G0 DD-56) beside the structure the overlay draws.
 
-    Display and inspection only: the marks change no plan decision.
+    Display and inspection only: the marks change no plan decision. lattices
+    are the patch lattices; the skeleton colouring, the conflicts and the node
+    defects are read from mesh. Pairs of a node are shown as a count only.
     """
 
     lattices: tuple[PatchLattice, ...]
     divergence_by_run: Mapping[str, tuple[str, ...]]
+    mesh: MeshLattice | None = None
+
+    @property
+    def group_by_run(self) -> dict[str, int | None]:
+        """The skeleton colouring: the group of each run after the joins across straight hinges."""
+        if self.mesh is None:
+            return {run: g for lattice in self.lattices for run, g in lattice.group_by_run.items()}
+        return self.mesh.group_by_run
+
+    @property
+    def seed_line_ids(self) -> tuple[str, ...]:
+        """The seed of each skeleton region: its strongest support's seed, group 0."""
+        if self.mesh is None:
+            return tuple(s.seed_line_id for lattice in self.lattices for s in lattice.supports)
+        return tuple(region.seed_line_id for region in self.mesh.regions)
+
+    @property
+    def odd_cycle_runs(self) -> tuple[tuple[str, ...], ...]:
+        """The runs of the relations of each witness cycle."""
+        cycles = () if self.mesh is None else self.mesh.odd_cycles
+        return tuple(tuple(dict.fromkeys(run for r in c.relations for run in (r.first_run_id, r.second_run_id)))
+                     for c in cycles)
+
+    @property
+    def ring_runs(self) -> tuple[tuple[str, ...], ...]:
+        """The runs of the lines of each ring."""
+        if self.mesh is None:
+            return ()
+        runs = {line.id: line.run_ids for lattice in self.lattices for line in lattice.lines}
+        return tuple(tuple(run for line in ring.line_ids for run in runs[line]) for ring in self.mesh.rings)
+
+    @property
+    def defects(self) -> tuple[NodeDefect, ...]:
+        """The defects shown: present (by the corner tolerance) at a node of the skeleton, where at least two
+        carrying relations between lines with a group meet. The mesh records a defect at every vertex on a
+        patch boundary inside it; defects_total counts the present ones."""
+        if self.mesh is None:
+            return ()
+        groups = self.mesh.group_by_run
+
+        def carrying(node):
+            return sum(r.carries and groups.get(r.first_run_id) is not None and groups.get(r.second_run_id) is not None
+                       for r in self.mesh.node_relations.get(node, ()))
+
+        return tuple(d for d in self.mesh.defects if d.present and d.node_id is not None and carrying(d.node_id) > 1)
+
+    @property
+    def defects_total(self) -> int:
+        """The vertices on patch boundaries inside the mesh whose defect is present, shown or not."""
+        return 0 if self.mesh is None else sum(d.present for d in self.mesh.defects)
+
+    @property
+    def node_pair_count(self) -> int:
+        return 0 if self.mesh is None else sum(len(pairs) for pairs in self.mesh.node_relations.values())
 
 
 def side_styles(graph, relations, loop, local=None):
@@ -94,11 +150,12 @@ def side_styles(graph, relations, loop, local=None):
 
 
 def inspect_lattice(context, graph) -> LatticeView:
-    """Each patch lattice by Layer 3 and the runs where it and the drawn structure say different things.
+    """The lattice of the mesh by Layer 3 and the runs where it and the drawn structure say different things.
 
-    The lattice reads no drift (G0 DD-56), so no chord vetoes a right corner
-    here. A run is drawn as Turns by the overlay's own rule (side_styles).
-    Spines and ribs are those of compound paths.
+    The lattice is computed from the relation snapshot and the Layer 2 facts
+    alone (G0 DD-56): it reads no drift, chord, quilt or solver frame. A run is
+    drawn as Turns by the overlay's own rule (side_styles); spines and ribs
+    are those of compound paths. A mark compares a run's group in its patch.
     """
     graph.require_topology(context)
     relations = context.relation_snapshot
@@ -106,11 +163,8 @@ def inspect_lattice(context, graph) -> LatticeView:
     runs_of = defaultdict(list)
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
-    lattices = tuple(
-        patch_lattice(relations, context.geometry_facts, patch, lines=lines)
-        for patch in dict.fromkeys(e.patch_id for e in relations.patch_chain_directional_evidence)
-    )
-    group = {run: g for lattice in lattices for run, g in lattice.group_by_run.items()}
+    mesh = mesh_lattice(relations, context.geometry_facts, lines=lines)
+    group = {run: g for lattice in mesh.patches for run, g in lattice.group_by_run.items()}
     local = graph.span_roles
     turns = []
     for loop in graph.loops:
@@ -129,7 +183,7 @@ def inspect_lattice(context, graph) -> LatticeView:
     for run in dict.fromkeys(framed):
         if group.get(run) is None:
             marks[run].append(SPINE_WITHOUT_GROUP)
-    return LatticeView(lattices, {run: tuple(kinds) for run, kinds in marks.items()})
+    return LatticeView(mesh.patches, {run: tuple(kinds) for run, kinds in marks.items()}, mesh)
 
 
 def _structure_report(context, graph):

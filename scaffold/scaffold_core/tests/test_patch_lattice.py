@@ -16,7 +16,7 @@ from math import cos, radians, sin
 
 import pytest
 
-from scaffold_core.layer_3_relations.line_lattice import patch_lattice
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, mesh_lattice
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.pipeline.inspection import SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
@@ -27,6 +27,7 @@ from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair
 from scaffold_core.user_filters.model import FilterOptions
 
 AXES = {"AXIS_A": "AXIS_B", "AXIS_B": "AXIS_A"}
+PARALLEL = LatticeRelationKind.PARALLEL
 INTRINSIC = FilterOptions(intrinsic=True)
 
 
@@ -71,13 +72,15 @@ def _stepped_seam():
     return _mesh("stepped_seam", points, faces, seam_edges=[("c", "d"), ("d", "e"), ("e", "f")])
 
 
-def _spine_pair():
+def _spine_pair(top=1.):
     """A rectangle-like A with right corners and a parallelogram B behind an oblique seam.
 
-    The bottom and the top continue straight from A into B: two compound spines. B has no right corner.
+    The bottom and the top continue straight from A into B: two compound spines. B has no right corner;
+    its bottom and top are parallel, one support of group 0 (G0 DD-56). top lifts B's top corner f: then
+    only the bottom continues, and no side of B is parallel to another.
     """
     points = {"a": (0., 0., 0.), "b": (2., 0., 0.), "c": (2.5, 1., 0.), "d": (0., 1., 0.), "e": (4., 0., 0.),
-              "f": (4.5, 1., 0.)}
+              "f": (4.5, top, 0.)}
     return _mesh("spine_pair", points, {"A": ("a", "b", "c", "d"), "B": ("b", "e", "f", "c")}, seam_edges=[("b", "c")])
 
 
@@ -99,9 +102,7 @@ def _relations(source):
 
 
 def _lattices(context):
-    relations = context.relation_snapshot
-    patches = dict.fromkeys(e.patch_id for e in relations.patch_chain_directional_evidence)
-    return {patch: patch_lattice(relations, context.geometry_facts, patch) for patch in patches}
+    return {p.patch_id: p for p in mesh_lattice(context.relation_snapshot, context.geometry_facts).patches}
 
 
 def _solve(base, filters=INTRINSIC):
@@ -165,7 +166,10 @@ def test_every_right_corner_puts_its_two_lines_in_different_groups(name):
             assert {groups[first], groups[second]} == {0, 1}, (lattice.patch_id, first, second)
         for index, support in enumerate(lattice.supports):
             assert groups[support.seed_line_id] == 0
-            assert {groups[line] for line in support.line_ids} == {0, 1}
+            line_of = {run: line.id for line in lattice.lines for run in line.run_ids}
+            turns = any(r.parity == 1 and line_of[r.first_run_id] in support.line_ids for r in lattice.relations)
+            # A support held by parallels alone is all of group 0; a corner gives it both groups.
+            assert {groups[line] for line in support.line_ids} == ({0, 1} if turns else {0})
             assert {line.id for line in lattice.lines if line.support == index} == set(support.line_ids)
         assert lattice.ungrouped_line_ids == tuple(line.id for line in lattice.lines if line.group is None)
 
@@ -232,14 +236,28 @@ def test_a_grouped_line_on_a_side_drawn_as_turns_is_marked():
 
 
 def test_a_spine_run_whose_line_has_no_group_is_marked():
-    prepared, view = _view(_spine_pair())
+    prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
     marked = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id)
               for run in view.divergence_by_run}
-    assert marked == {("patch:seed:B", "b", "e"), ("patch:seed:B", "f", "c")}
+    assert marked == {("patch:seed:B", "b", "e")}
     assert set(view.divergence_by_run.values()) == {(SPINE_WITHOUT_GROUP,)}
     lattices = {lattice.patch_id: lattice for lattice in view.lattices}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1
+
+
+def test_parallel_spines_are_grouped_by_their_parallel():
+    # B of the spine pair, a parallelogram, has no right corner: its two pairs of parallel sides are two
+    # supports of group 0 each (G0 DD-56), the bottom and top first (their lines are the longer).
+    prepared, view = _view(_spine_pair())
+    lattices = {lattice.patch_id: lattice for lattice in view.lattices}
+    b = lattices["patch:seed:B"]
+    bottom, side, top, seam = b.lines
+    assert [(s.seed_line_id, s.line_ids) for s in b.supports] == [(bottom.id, (bottom.id, top.id)),
+                                                                   (side.id, (side.id, seam.id))]
+    assert [(line.group, line.support, line.via) for line in b.lines] == [
+        (0, 0, None), (0, 1, None), (0, 0, PARALLEL), (0, 1, PARALLEL)]
+    assert view.divergence_by_run == {}
 
 
 @pytest.mark.parametrize("name", ("ring", "planar_stair", "notched_sheet", "floor_wall"))

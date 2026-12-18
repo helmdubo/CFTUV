@@ -151,18 +151,29 @@ def test_patch_chain_endpoint_samples_at_open_use_ends_come_from_its_runs() -> N
 
 
 def test_local_segment_samples_serve_a_closed_chain_used_from_a_seam() -> None:
-    # The ring's use starts at the seam vertex v7, not at the Chain's start:
-    # no run ends there, so both use ends take the local segment.
+    # Since LAT-2 the ring's use starts where its other side gives the Chain ends, the seam occurrence
+    # v5, no longer at v7 where its face cycle starts (layer_1_topology _refine_shared_run): runs end
+    # there, so both use ends are sampled from runs and the ring needs no local segment.
     context = run_pass_1_relations(run_pass_0(_load_capture("artist_cross_band.json")))
+    ring = context.topology_snapshot.patch_chains["patch_chain:patch:seed:f4:0:0"]
+    assert ring.start_vertex_id == ring.end_vertex_id == VertexId("vertex:v5")
+    samples = context.relation_snapshot.patch_chain_endpoint_samples
+    assert not [sample for sample in samples if sample.evidence[0].data["sample_source"] == "LOCAL_SEGMENT"]
+    assert {sample.evidence[0].data["sample_source"] for sample in samples
+            if sample.patch_chain_id == ring.id and sample.vertex_id == ring.start_vertex_id} == {"RUN_DERIVED"}
+
+    # A closed Chain still read from a vertex no run ends at takes the local segment at both use ends:
+    # the border ring of artist_walls_007 starts at v1 in the middle of a straight run.
+    context = run_pass_1_relations(run_pass_0(_load_capture("artist_walls_007.json")))
     samples = context.relation_snapshot.patch_chain_endpoint_samples
     local = [sample for sample in samples if sample.evidence[0].data["sample_source"] == "LOCAL_SEGMENT"]
 
     assert {(str(sample.patch_chain_id), sample.endpoint_role, sample.vertex_id) for sample in local} == {
-        ("patch_chain:patch:seed:f4:0:0", PatchChainEndpointRole.START, VertexId("vertex:v7")),
-        ("patch_chain:patch:seed:f4:0:0", PatchChainEndpointRole.END, VertexId("vertex:v7")),
+        ("patch_chain:patch:seed:f0:0:0", PatchChainEndpointRole.START, VertexId("vertex:v1")),
+        ("patch_chain:patch:seed:f0:0:0", PatchChainEndpointRole.END, VertexId("vertex:v1")),
     }
     start, end = sorted(local, key=lambda sample: sample.endpoint_role.value != "START")
-    # The two ends leave v7 in opposite directions along the ring.
+    # The two ends leave v1 in opposite directions along the ring.
     assert sum(a * b for a, b in zip(start.tangent_away_from_vertex, end.tangent_away_from_vertex)) < -0.99
 
 

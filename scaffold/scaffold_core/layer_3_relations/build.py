@@ -198,7 +198,7 @@ def _build_patch_adjacency(
             axis = scale(segment.direction, first_use.orientation_sign)
             n1 = a.segment_side_normals[i] if a and i < len(a.segment_side_normals) else None
             n2 = b.segment_side_normals[i] if b and i < len(b.segment_side_normals) else None
-            angle = _signed_angle(n1, n2, axis) if n1 and n2 else None
+            angle = signed_dihedral(n1, n2, axis) if n1 and n2 else None
             # For a coplanarity test use the same measured projection axis
             # on both sides. A perturbation of equal normals moves both together.
             error = sum(direction_roundoff(length(cross(axis, normal)), 2 * sin(side.segment_side_normal_errors[i] / 2))
@@ -239,11 +239,12 @@ def _build_patch_adjacency(
     )
 
 
-def _signed_angle(
+def signed_dihedral(
     first_normal: Vector3,
     second_normal: Vector3,
     edge_direction: Vector3,
 ) -> float | None:
+    """The signed dihedral about an edge, convex > 0. The lattice (DD-56) also measures a slit with it."""
     # Compare the two normals in the plane normal to the edge. A warped
     # polygon's measured face normal need not be perpendicular to it.
     a, b = cross(edge_direction, first_normal), cross(edge_direction, second_normal)
