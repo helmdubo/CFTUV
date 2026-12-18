@@ -2,20 +2,26 @@
 Layer: tests
 
 Rules:
-- An id is a label. Renaming every vertex, edge and face of Layer 0 changes no relation, no plan and no UV.
-- The adversary keeps the Layer 0 order and turns the string order of all names around, so a choice by the
-  order of ids goes the other way.
+- An id is a label. Renaming every vertex, edge and face of Layer 0 changes no relation, no plan and no pin,
+  neither its place nor its UV. The fill of Blender is not run here.
+- One mesh is named three times in the same Layer 0 order: the string order of the names is that order, its
+  reverse, or the one of Blender, where v10 comes before v9. The last two are compared with the first.
 - Records are compared by their place in the source (rows of vertices, edges and faces), never by id. No mark
   excuses a difference here: both meshes have the same coordinates.
+- MESHES lists the fields the names still change. The list only shrinks: a new field fails, and so does a listed
+  field that no longer changes. Inside a listed field a second choice by a name stays unseen until CUT-1 empties
+  the list.
 """
 
+from collections import Counter
 from dataclasses import replace
-from functools import cache
+from math import dist
 
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
 from scaffold_core.layer_0_source.snapshot import MeshEdgeRef, MeshVertexRef
+from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.structural_identity import build_structural_identity
@@ -23,17 +29,26 @@ from scaffold_core.tests.fixtures import (
     capped_prism, lattice_meshes, non_manifold, perforated_wall, strip_patches,
 )
 from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_lattice_invariance import (
-    plan_signature, relation_signature, unmarked_differences,
+    plan_signature, premise, relation_signature, unmarked_differences,
 )
 from scaffold_core.tests.test_layer_5_runtime import DATA
+from scaffold_core.tests.test_mixed_bevels import _infer, _split
 from scaffold_core.user_filters.model import FilterOptions
 
 
-def renamed(source):
-    """The same mesh in the same Layer 0 order, with all names in reverse string order."""
+NAMES = {
+    "in order": lambda i, count: f"{i:06d}",
+    "reversed": lambda i, count: f"{count - 1 - i:06d}",
+    "of Blender": lambda i, count: f"{i}",
+}
+
+
+def named(source, how):
+    """The same mesh in the same Layer 0 order under other names."""
     def names(rows, letter):
-        return {key: f"{letter}_{len(rows) - 1 - i:06d}" for i, key in enumerate(rows)}
+        return {key: letter + NAMES[how](i, len(rows)) for i, key in enumerate(rows)}
 
     v, e, f = names(source.vertices, "v"), names(source.edges, "e"), names(source.faces, "f")
     every = {**v, **e, **f}
@@ -51,12 +66,16 @@ def renamed(source):
     )
 
 
-def pressed(source):
-    """The automatic path of the U / S button without its fill."""
-    features = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
-    context = run_pass_3_filters(features, FilterOptions(intrinsic=True))
-    plan = plan_quilts(context)
-    return context, plan, solve_quilts(plan, structural_rows=True)[0]
+def pressed(source, mode):
+    """The path of a button without its fill: U, S, or S with the bevels read from the seams."""
+    context, binding = run_pass_1_relations(run_pass_0(source)), None
+    if mode == "S bevels":
+        binding = _infer(context)
+        premise(binding.strips and binding.junctions, "the seams give strips and junctions")
+        context = replace(context, bound_bevel_roles=binding.feature_roles)
+    features = run_pass_2_features(context, FeatureOptions(straighten_strips=mode != "U"))
+    plan = plan_quilts(run_pass_3_filters(features, FilterOptions(intrinsic=True)), binding)
+    return plan.context, plan, solve_quilts(plan, structural_rows=True)[0]
 
 
 def _places(context):
@@ -97,6 +116,25 @@ def by_place(context, signature):
     return {key: again.get(key, at)(value) for key, value in signature.items()}
 
 
+def changed_fields(before, after):
+    """What the names change: the fields of the relations, and of the plan with the UV of its pins."""
+    relations = {field for field, *_ in unmarked_differences(
+        *(by_place(built[0], relation_signature(built[0])) for built in (before, after)), None)}
+    plans = [by_place(built[0], plan_signature(*built)) for built in (before, after)]
+    plan = {field for field in plans[0] if plans[0][field] != plans[1][field]}
+    pins, inside = [], []
+    for context, _, result in (before, after):
+        place = _places(context)
+        pins.append({(place[v.patch_id], place[v.vertex_id]): v.uv for v in result.vertices if v.pinned})
+        inside.append(Counter((frozenset((place[r.first_run_id], place[r.second_run_id])), r.kind)
+                              for patch in context.relation_snapshot.line_lattice.patches for r in patch.relations))
+    if inside[0] != inside[1]:  # the relations inside a patch, which relation_signature leaves out
+        relations.add("inside")
+    if any(dist(uv, pins[1][key]) > UV_ROUNDOFF for key, uv in pins[0].items() if key in pins[1]):
+        plan.add("uv")
+    return relations, plan
+
+
 def _bevel_case(name):
     return load_source_snapshot(DATA / f"bevel_cases/{name}.capture.json")
 
@@ -106,48 +144,41 @@ def _fixture(name):
     return next(getattr(module, name) for module in modules if hasattr(module, name))()
 
 
-CUT_1 = "CUT-1 orders by the source, not by id: "
-# mesh -> what the names decide in its relations and in its plan today; None where they decide nothing
+def _beveled_cube(_):
+    return _split(_cube()[0].source_snapshot, "mixed")
+
+
+UV_ROUNDOFF = 1.e-6  # metres on the sheet; the order of a sum moves a pin by less
+# mesh, button -> the fields of the relations and of the plan the names change today. CUT-1 empties both columns.
 MESHES = {
-    "a_cube_s1": (_bevel_case, "where a closed spine starts", "which of equal seams stay open"),
-    "d_cyl_s2": (_bevel_case, "the start vertex of a closed loop", "which of two equal seams joins a quilt"),
-    "e_arch_s2_n20": (_bevel_case, None, None),
-    "make_box_corner_source": (_fixture, None, None),
-    "make_l_fold_source": (_fixture, None, None),
-    "make_window_reveal_source": (_fixture, "where a loop and a closed spine start",
-                                  "which of two equal seams closes a cycle"),
-    "make_saddle_source": (_fixture, None, "which hinge of four stays open"),
-    "make_arc_band_source": (_fixture, "the start vertex of a loop", "the pins of a closed rim"),
-    "make_annulus_with_tab_source": (_fixture, "the seed line of a support", None),
-    "make_three_quad_non_manifold_source": (_fixture, "the pairs at the edge of three faces", None),
-    "make_perforated_wall_source": (_fixture, "the start vertex of a loop, the rails of a window", None),
-    "make_capped_square_prism_all_seams_source": (_fixture, None, "which of equal seams stays open"),
-    "make_capped_hex_prism_uneven_strips_source": (_fixture, "where a closed spine starts",
-                                                   "which of equal seams stays open"),
+    # Where a closed spine starts; which of equal seams stays open.
+    ("a_cube_s1", "U"): (_bevel_case, "spines", "cuts pins seams uv"),
+    ("make_capped_hex_prism_uneven_strips_source", "U"): (_fixture, "spines", "cuts pins seams uv"),
+    ("make_window_reveal_source", "U"): (_fixture, "nodes pairs spines", "cuts quilts seams uv"),
+    ("cube with mixed diagonals", "S bevels"): (_beveled_cube, "spines", "cuts pins seams uv"),
+    # Which of equal seams stays open.
+    ("make_saddle_source", "U"): (_fixture, "", "cuts pins quilts seams uv"),
+    ("make_capped_square_prism_all_seams_source", "U"): (_fixture, "", "cuts seams uv"),
+    # Where a loop starts, and from it the pins and the rails of a strip.
+    ("d_cyl_s2", "U"): (_bevel_case, "defects nodes pairs", "cuts pins quilts seams uv"),
+    ("make_arc_band_source", "U"): (_fixture, "nodes pairs", "pins"),
+    ("make_perforated_wall_source", "U"): (_fixture, "features nodes pairs", "uv"),
+    ("make_ring_sector_between_quads_source", "S"): (_fixture, "features", "uv"),
+    ("make_ring_sector_between_quads_with_band_source", "S"): (_fixture, "features", ""),
+    # The seed line of a support; the pairs at the edge of three faces.
+    ("make_annulus_with_tab_source", "U"): (_fixture, "regions supports", "uv"),
+    ("make_cut_annulus_source", "S"): (_fixture, "features regions supports", "uv"),
+    ("make_three_quad_non_manifold_source", "U"): (_fixture, "pairs regions", "uv"),
+    # Which end of the sheet is its origin.
+    ("e_arch_s2_n20", "U"): (_bevel_case, "", "uv"),
+    ("make_box_corner_source", "U"): (_fixture, "", "uv"),
+    ("make_l_fold_source", "U"): (_fixture, "", "uv"),
 }
 
 
-def _cases(column):
-    for name, (_, *reasons) in MESHES.items():
-        reason = reasons[column]
-        expected = [pytest.mark.xfail(strict=True, raises=AssertionError, reason=CUT_1 + reason)] if reason else []
-        yield pytest.param(name, marks=expected, id=name)
-
-
-@cache
-def _both(name):
-    source = MESHES[name][0](name)
-    return pressed(source), pressed(renamed(source))
-
-
-@pytest.mark.parametrize("name", _cases(0))
-def test_names_decide_no_relation(name):
-    (before, *_), (after, *_) = _both(name)
-    assert not unmarked_differences(by_place(before, relation_signature(before)),
-                                    by_place(after, relation_signature(after)), None)
-
-
-@pytest.mark.parametrize("name", _cases(1))
-def test_names_decide_no_cut_no_quilt_and_no_pin(name):
-    before, after = (by_place(built[0], plan_signature(*built)) for built in _both(name))
-    assert [key for key in before if before[key] != after[key]] == []
+@pytest.mark.parametrize("name,mode", MESHES)
+def test_names_change_nothing_beyond_the_list_of_cut_1(name, mode):
+    make, *listed = MESHES[name, mode]
+    first, *others = (pressed(named(make(name), how), mode) for how in NAMES)
+    changed = [changed_fields(first, other) for other in others]
+    assert tuple(set().union(*fields) for fields in zip(*changed)) == tuple(set(fields.split()) for fields in listed)

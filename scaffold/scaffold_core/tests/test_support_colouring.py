@@ -6,6 +6,7 @@ Rules:
 - The answer comes from the definition of DD-56 alone: a line is in the support when relations reach it, it enters
   by the weakest relation on its strongest path, and a colouring exists or an odd cycle is named.
 - No decision of the product is repeated here.
+- Not checked: which odd cycle is named when there are several, and the groups themselves (test_patch_lattice).
 """
 
 from itertools import combinations, product

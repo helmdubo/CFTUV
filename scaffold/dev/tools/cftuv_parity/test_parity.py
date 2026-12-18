@@ -190,8 +190,8 @@ def test_reference_right_corners_turn_by_the_corner_law(name, laid):
     # laid: the corners whose two lines the bare solve gives a place. The Arc
     # had 13 while the tree took one of two equal rims by its id; by position
     # (ARCH-38-48) it takes the other, and the cap behind it has no right
-    # corner tied to the longest line. The quilt plan of the add-on cuts the
-    # ring elsewhere and lays all 15.
+    # corner tied to the longest line. The add-on does not take this path: its
+    # quilt plan cuts the ring elsewhere.
     context, solve = _replay(REFERENCE_DIR / f"{name}.capture.json", STRAIGHTEN_STRIPS[name])
     with_law, checked, mirrored = corner_turns(context.relation_snapshot, solve)
     assert checked >= laid

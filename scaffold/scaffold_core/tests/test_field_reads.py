@@ -101,7 +101,8 @@ UNREAD = {
         "PatchLattice": "relations",
         "SkeletonRegion": "odd_cycle seed_line_id supports",
     },
-    # The declared forms of a patch. The button reads no Face Strength, so no strip by mark and no ladder.
+    # The declared forms of a patch. The button reads no Face Strength, so no strip by mark and no ladder. Move Wall
+    # UV Cut does read it (cftuv/envelope_wall_cut.py): look there before one of these goes.
     "CUT-F": {
         "BevelInstance": "column_count corner_kind end_a_patch_chain_ids end_b_patch_chain_ids faces_per_column "
                          "is_closed joined_strips other_neighbour_patch_ids rail_a_neighbour_patch_ids "
