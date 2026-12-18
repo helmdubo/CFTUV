@@ -45,8 +45,6 @@ from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from scaffold_core.layer_1_topology.model import SelfSeamKind
-from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
@@ -260,8 +258,6 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     angle_by_source_vertex = _angle_by_source_vertex(context)
     cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
     border_vertices = _border_source_vertices(source)
-    self_seam_chain_ids = {str(chain) for chain, kind in self_seam_kinds(topology).items()
-                           if kind is SelfSeamKind.TWO_SIDES}
 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 
@@ -294,8 +290,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
                 and _paired_line_gate(context, adjacency, lines, dict(defects), tested)):
             gate = True, STITCH_PAIRED_LINE_REASON, defects, tested
         gate_by_adjacency[key] = gate
-        if (key in directive_by_adjacency or chain_id in self_seam_chain_ids
-                or adjacency.first_patch_id == adjacency.second_patch_id):
+        if key in directive_by_adjacency or adjacency.first_patch_id == adjacency.second_patch_id:
             continue
         ordinary.add(chain_id)
         if strips and gate[0]:
@@ -330,7 +325,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         flexible_join = directive is not None and (a is None or b is None)
         roundoff = []
         blocked_by = ()
-        if chain_id in self_seam_chain_ids or first == second:
+        if first == second:
             outcome, reason = StitchOutcome.SELF_SEAM, "SEAM_SELF always splits"
         elif directive and directive.kind is SeamDirectiveKind.SPLIT:
             outcome, reason = StitchOutcome.SPLIT, STITCH_SPLIT_BY_FILTER_PREFIX + directive.rule
