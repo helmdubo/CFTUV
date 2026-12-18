@@ -122,9 +122,11 @@ surface_turn_max, surface_turning_total, tilt range, piece vertices
 ```
 
 Since plan Slice AJ (G0 DD-48) the evidence data of a piece also records
-`accumulated_turn` and the bound SURFACE_LINE_MAX_ACCUMULATED_TURN (15
-degrees). A piece whose every vertex turn is within the tolerance but whose
-accumulated turn exceeds the bound is a SURFACE_CURVE: a slow arc. Over the
+`accumulated_turn`. The bound is tau_line, 15 degrees: since LAT-4 it is
+`roundoff.LINE_TURN_TOLERANCE`, read only by `roundoff.line_measures`
+(`roundoff.is_line` decides), and the evidence does not store it. A piece
+whose every vertex turn is within tau_angle but whose accumulated turn
+exceeds tau_line is a SURFACE_CURVE: a slow arc. Over the
 801 SURFACE_LINE pieces with inner vertices on all captures and the
 buildings the accumulated turn is at most 1.91 degrees on the buildings and
 5.48 on Main_wall; the next values are 36.5 (collumn f1's bottom ring) and
