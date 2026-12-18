@@ -379,10 +379,8 @@ def _shared_chain_crossings(
                     second.patch_id,
                     adjacency.signed_angle_radians,
                 )
-                # Parallel after transport about the hinge within tau_angle (LAT-4; formerly cos 0.996).
-                transported = _rotate_around_axis(first.direction, axis, signed_dihedral)
-                if not (any(transported) and any(second.direction) and is_parallel(transported, second.direction)):
-                    continue
+                # A straight hinge holds one SURFACE_LINE run per side over all its segments: each runs along the
+                # chord, the axis, which the transport keeps, so no direction check is needed (LAT-4 review).
                 transport_dot = _transport_direction_dot(first.direction, second.direction, axis, signed_dihedral)
                 normal_dot = _max_endpoint_normal_dot(
                     samples_by_evidence_id.get(first.id, ()),
