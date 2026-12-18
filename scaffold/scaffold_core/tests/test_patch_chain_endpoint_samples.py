@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import PatchId, SourceVertexId, VertexId
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
@@ -53,7 +54,7 @@ def test_patch_chain_endpoint_samples_are_built_for_each_directional_evidence_en
     geometry = build_geometry_facts(source, topology)
     snapshot = build_relation_snapshot(topology, geometry)
 
-    samples = snapshot.patch_chain_endpoint_samples
+    samples = graph_records(topology, geometry, snapshot).patch_chain_endpoint_samples
 
     assert len(snapshot.patch_chain_directional_evidence) == 8
     assert len(samples) == 16
@@ -80,8 +81,8 @@ def test_patch_chain_endpoint_sample_tangent_points_away_from_endpoint() -> None
         and item.end_source_vertex_id == SourceVertexId("v1")
     )
 
-    start_sample = _sample(snapshot.patch_chain_endpoint_samples, directional_evidence.id, PatchChainEndpointRole.START)
-    end_sample = _sample(snapshot.patch_chain_endpoint_samples, directional_evidence.id, PatchChainEndpointRole.END)
+    start_sample = _sample(graph_records(topology, geometry, snapshot).patch_chain_endpoint_samples, directional_evidence.id, PatchChainEndpointRole.START)
+    end_sample = _sample(graph_records(topology, geometry, snapshot).patch_chain_endpoint_samples, directional_evidence.id, PatchChainEndpointRole.END)
 
     assert start_sample.vertex_id == VertexId("vertex:v0")
     assert end_sample.vertex_id == VertexId("vertex:v1")
@@ -99,7 +100,7 @@ def test_patch_chain_endpoint_sample_owner_normal_prefers_local_face_fan_normal(
     geometry = build_geometry_facts(source, topology)
     snapshot = build_relation_snapshot(topology, geometry)
 
-    for sample in snapshot.patch_chain_endpoint_samples:
+    for sample in graph_records(topology, geometry, snapshot).patch_chain_endpoint_samples:
         assert sample.owner_normal_source is OwnerNormalSource.LOCAL_FACE_FAN_NORMAL
         assert sample.confidence == 1.0
 
@@ -115,20 +116,20 @@ def test_cylinder_patch_chain_endpoint_samples_use_nonzero_local_face_fan_normal
     assert geometry is not None
     assert snapshot is not None
     assert next(iter(geometry.patch_facts.values())).normal == (0.0, 0.0, 0.0)
-    assert snapshot.patch_chain_endpoint_samples
+    assert graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples
     assert {
         sample.owner_normal_source
-        for sample in snapshot.patch_chain_endpoint_samples
+        for sample in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples
     } == {OwnerNormalSource.LOCAL_FACE_FAN_NORMAL}
-    assert all(sample.owner_normal != (0.0, 0.0, 0.0) for sample in snapshot.patch_chain_endpoint_samples)
-    assert all(sample.confidence > 0.0 for sample in snapshot.patch_chain_endpoint_samples)
+    assert all(sample.owner_normal != (0.0, 0.0, 0.0) for sample in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples)
+    assert all(sample.confidence > 0.0 for sample in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples)
 
 
 def test_patch_chain_endpoint_samples_at_open_use_ends_come_from_its_runs() -> None:
     # The runs follow the use from its start vertex, so its topology ends are
     # run ends and need no LOCAL_SEGMENT fallback.
     context = run_pass_1_relations(run_pass_0(make_l_corridor_tunnel_seamed_folds_source()))
-    samples = context.relation_snapshot.patch_chain_endpoint_samples
+    samples = graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot).patch_chain_endpoint_samples
     patch_chain_id = "patch_chain:patch:seed:f_wall:0:2"
 
     start_sample = _sample_at_vertex(
@@ -157,7 +158,7 @@ def test_local_segment_samples_serve_a_closed_chain_used_from_a_seam() -> None:
     context = run_pass_1_relations(run_pass_0(_load_capture("artist_cross_band.json")))
     ring = context.topology_snapshot.patch_chains["patch_chain:patch:seed:f4:0:0"]
     assert ring.start_vertex_id == ring.end_vertex_id == VertexId("vertex:v5")
-    samples = context.relation_snapshot.patch_chain_endpoint_samples
+    samples = graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot).patch_chain_endpoint_samples
     assert not [sample for sample in samples if sample.evidence[0].data["sample_source"] == "LOCAL_SEGMENT"]
     assert {sample.evidence[0].data["sample_source"] for sample in samples
             if sample.patch_chain_id == ring.id and sample.vertex_id == ring.start_vertex_id} == {"RUN_DERIVED"}
@@ -165,7 +166,7 @@ def test_local_segment_samples_serve_a_closed_chain_used_from_a_seam() -> None:
     # A closed Chain still read from a vertex no run ends at takes the local segment at both use ends:
     # the border ring of artist_walls_007 starts at v1 in the middle of a straight run.
     context = run_pass_1_relations(run_pass_0(_load_capture("artist_walls_007.json")))
-    samples = context.relation_snapshot.patch_chain_endpoint_samples
+    samples = graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot).patch_chain_endpoint_samples
     local = [sample for sample in samples if sample.evidence[0].data["sample_source"] == "LOCAL_SEGMENT"]
 
     assert {(str(sample.patch_chain_id), sample.endpoint_role, sample.vertex_id) for sample in local} == {

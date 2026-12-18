@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
@@ -36,26 +37,26 @@ def test_cylinder_builds_two_self_seam_scaffold_junctions() -> None:
     assert snapshot is not None
     assert len(snapshot.loop_corners) == 4
     assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_junctions) == 2
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 4
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions) == 2
     assert sum(
         junction.kind == ScaffoldJunctionKind.SELF_SEAM
-        for junction in snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
     ) == 2
     assert sum(
         junction.kind == ScaffoldJunctionKind.CROSS_PATCH
-        for junction in snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
     ) == 0
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
+    assert {junction.kind for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions} == {
         ScaffoldJunctionKind.SELF_SEAM,
     }
     assert {
         junction.scaffold_node_id
-        for junction in snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
     } == {node.id for node in snapshot.scaffold_nodes}
-    assert all(len(junction.scaffold_edge_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.patch_chain_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(junction.evidence[0].data["policy"] == junction.policy for junction in snapshot.scaffold_junctions)
+    assert all(len(junction.scaffold_edge_ids) == 2 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(len(junction.patch_chain_ids) == 2 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(junction.evidence[0].data["policy"] == junction.policy for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
 
 
 def test_two_patch_boundary_builds_cross_patch_but_not_self_seam_junctions() -> None:
@@ -67,22 +68,22 @@ def test_two_patch_boundary_builds_cross_patch_but_not_self_seam_junctions() -> 
 
     assert snapshot is not None
     assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_junctions) == 2
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 4
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions) == 2
+    assert {junction.kind for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions} == {
         ScaffoldJunctionKind.CROSS_PATCH,
     }
     assert {
         junction.scaffold_node_id
-        for junction in snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
     } == {node.id for node in snapshot.scaffold_nodes}
-    assert all(junction.matched_chain_id is None for junction in snapshot.scaffold_junctions)
-    assert all(junction.patch_id is None for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.patch_ids) > 1 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.scaffold_edge_ids) == 4 for junction in snapshot.scaffold_junctions)
+    assert all(junction.matched_chain_id is None for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(junction.patch_id is None for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(len(junction.patch_ids) > 1 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(len(junction.scaffold_edge_ids) == 4 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
     assert all(
         junction.evidence[0].data["classification_policy"] == "scaffold_junction_cross_patch_v0"
-        for junction in snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
     )
 
 
@@ -95,13 +96,13 @@ def test_closed_shared_two_patch_boundary_builds_cross_patch_from_existing_edges
 
     assert snapshot is not None
     assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 2
-    assert len(snapshot.scaffold_junctions) == 2
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 2
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions) == 2
+    assert {junction.kind for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions} == {
         ScaffoldJunctionKind.CROSS_PATCH,
     }
-    assert all(len(junction.patch_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.scaffold_edge_ids) == 2 for junction in snapshot.scaffold_junctions)
+    assert all(len(junction.patch_ids) == 2 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
+    assert all(len(junction.scaffold_edge_ids) == 2 for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
 
 
 def test_ordinary_single_patch_node_remains_unclassified() -> None:
@@ -113,8 +114,8 @@ def test_ordinary_single_patch_node_remains_unclassified() -> None:
 
     assert snapshot is not None
     assert len(snapshot.scaffold_nodes) == 1
-    assert len(snapshot.scaffold_edges) == 1
-    assert snapshot.scaffold_junctions == ()
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 1
+    assert graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions == ()
 
 
 def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -> None:
@@ -126,15 +127,15 @@ def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -
     original_chains = dict(topology.chains)
     original_patch_chains = dict(topology.patch_chains)
     original_nodes = tuple(snapshot.scaffold_nodes)
-    original_edges = tuple(snapshot.scaffold_edges)
+    original_edges = tuple(graph_records(topology, geometry, snapshot).scaffold_edges)
 
-    build_scaffold_junctions(snapshot.scaffold_nodes, snapshot.scaffold_edges, self_seam_kinds(topology))
+    build_scaffold_junctions(snapshot.scaffold_nodes, graph_records(topology, geometry, snapshot).scaffold_edges, self_seam_kinds(topology))
 
     assert dict(topology.vertices) == original_vertices
     assert dict(topology.chains) == original_chains
     assert dict(topology.patch_chains) == original_patch_chains
     assert snapshot.scaffold_nodes == original_nodes
-    assert snapshot.scaffold_edges == original_edges
+    assert graph_records(topology, geometry, snapshot).scaffold_edges == original_edges
 
 
 def test_inspection_json_includes_scaffold_junctions() -> None:

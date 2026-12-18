@@ -39,6 +39,7 @@ from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihe
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
     PatchChainEndpointRole,
+    PatchChainEndpointSample,
     PatchChainShapeKind,
     RelationSnapshot,
     RunCornerKind,
@@ -48,6 +49,7 @@ from scaffold_core.layer_3_relations.roundoff import (
     relative_match, relative_uncertain, structural_match,
     uncertain_near, vector_angle,
 )
+from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 
@@ -575,6 +577,7 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
+    samples: tuple[PatchChainEndpointSample, ...] | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -592,8 +595,11 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it once and stores the result as RelationSnapshot.line_lattice.
+    build_relation_snapshot calls it once with its end samples and stores the result as
+    RelationSnapshot.line_lattice; without samples (a test that rebuilds the lattice) they are built here.
     """
+    if samples is None:
+        samples = build_patch_chain_endpoint_samples(topology, geometry, relations.patch_chain_directional_evidence)
     index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source))
     patches, views = [], []
     for patch_id in index.patch_ids:
@@ -615,7 +621,7 @@ def mesh_lattice(
         node: tuple(_classified(pair, [angle_kind(angle) for angle in developed], developed, deviations)
                     if developed else pair
                     for pair, developed, deviations in pairs)
-        for node, pairs in _node_relations(index).items()
+        for node, pairs in _node_relations(index, samples).items()
     }
     order = {line: key for view in views for line, key in view.order.items()}
     errors = {line: error for view in views for line, error in view.errors.items()}
@@ -663,7 +669,7 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _node_relations(index: _Index):
+def _node_relations(index: _Index, samples):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a ScaffoldNode, or a junction of runs inside a Chain (its bend).
@@ -686,7 +692,7 @@ def _node_relations(index: _Index):
                     (corner.second_directional_evidence_id, corner.second_endpoint_role)):
             corner_of.setdefault(end, corner)
     tangents = {(s.directional_evidence_id, s.endpoint_role): s.tangent_away_from_vertex
-                for s in relations.patch_chain_endpoint_samples}
+                for s in samples}
     result = {}
     for node, found in ends_by_node.items():
         ends = list(dict.fromkeys(found))

@@ -45,6 +45,8 @@ from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from scaffold_core.layer_1_topology.model import SelfSeamKind
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
@@ -258,11 +260,8 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     angle_by_source_vertex = _angle_by_source_vertex(context)
     cut_chains_by_vertex = _chain_ids_by_source_vertex(source, topology)
     border_vertices = _border_source_vertices(source)
-    self_seam_chain_ids = {
-        str(junction.matched_chain_id)
-        for junction in relations.scaffold_junctions
-        if junction.kind.value == "SELF_SEAM" and junction.matched_chain_id is not None
-    }
+    self_seam_chain_ids = {str(chain) for chain, kind in self_seam_kinds(topology).items()
+                           if kind is SelfSeamKind.TWO_SIDES}
 
     parents = {str(patch_id): str(patch_id) for patch_id in topology.patches}
 

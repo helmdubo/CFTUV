@@ -236,6 +236,12 @@ def test_inspection_default_output_is_compact() -> None:
         "patch_quad_ladder_closed_count": 0,
         "patch_quad_ladder_patches_not_all_quads": 0,
         "patch_quad_ladder_quad_patches_without_reading": 1,
+        # The stored lattice (LAT-5): the box ring and its loop seam close one ring across the hinge.
+        "lattice_line_count": 5,
+        "lattice_node_relation_kind_counts": {"ACROSS_HINGE": 8, "CORNER": 8, "SAME_CHAIN": 8},
+        "lattice_region_count": 1,
+        "lattice_ring_count": 1,
+        "lattice_defect_count": 4,
     }
 
 

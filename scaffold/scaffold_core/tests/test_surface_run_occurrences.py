@@ -11,6 +11,7 @@ from math import cos, dist, pi, sin
 
 import pytest
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_4_features.model import FeatureOptions
@@ -75,6 +76,7 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
     assert max(v) - min(v) == pytest.approx(1.)
     assert all(len(f.patch_ids) == 1 for f in rel.connected_direction_families)
     fans = {(f.patch_id, f.vertex_id): f for f in ctx.geometry_facts.local_face_fan_facts.values()}
+    samples = graph_records(top, ctx.geometry_facts, rel).patch_chain_endpoint_samples
     for pc in top.patch_chains.values():
         if len(top.chains[pc.chain_id].source_edge_ids) == 1:
             continue
@@ -83,7 +85,7 @@ def test_caps_and_cut_side_keep_separate_shape_and_own_tangents(n, caps_first, s
         assert all(e.shape_kind is expected and any(e.direction) for e in runs)
         assert all(a.end_source_vertex_id == b.start_source_vertex_id for a, b in zip(runs, runs[1:]))
         for run, vertex, role in ((runs[0], pc.start_vertex_id, "START"), (runs[-1], pc.end_vertex_id, "END")):
-            sample, = [s for s in rel.patch_chain_endpoint_samples
+            sample, = [s for s in samples
                        if s.directional_evidence_id == run.id and s.endpoint_role.value == role]
             assert sample.vertex_id == vertex
             assert run.source_edge_ids[0] in {

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import (
     STITCH_BEVEL_LADDER_REASON,
@@ -180,7 +181,7 @@ def test_the_uv_cut_set_is_the_complement_of_the_stitched_seams(capture: Path, w
     shared = {chain_id for (chain_id, _edge_id), count in sides.items() if count >= 2}
     self_seams = {
         str(junction.matched_chain_id)
-        for junction in context.relation_snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot).scaffold_junctions
         if junction.kind.value == "SELF_SEAM" and junction.matched_chain_id is not None
     }
 
@@ -226,7 +227,7 @@ def test_a_seam_self_chain_is_a_cut() -> None:
     context, solve = _plain_solve(make_cylinder_tube_without_caps_with_one_seam_source())
     self_seams = {
         str(junction.matched_chain_id)
-        for junction in context.relation_snapshot.scaffold_junctions
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot).scaffold_junctions
         if junction.kind.value == "SELF_SEAM"
     }
 

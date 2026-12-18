@@ -15,7 +15,6 @@ from math import atan2, cos, fsum, sin
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
-from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, length, scale
 from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
@@ -48,7 +47,6 @@ from scaffold_core.layer_3_relations.run_corners import (
 from scaffold_core.layer_3_relations.run_endpoint_junctions import build_run_endpoint_junctions
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.scaffold_junctions import build_scaffold_junctions
 from scaffold_core.layer_3_relations.scaffold_nodes import build_scaffold_nodes
 
 
@@ -107,7 +105,6 @@ def build_relation_snapshot(
         patch_chain_endpoint_relations,
     )
     scaffold_edges = build_scaffold_graph(topology, scaffold_nodes)
-    scaffold_junctions = build_scaffold_junctions(scaffold_nodes, scaffold_edges, self_seam_kinds(topology))
     run_endpoint_junctions = build_run_endpoint_junctions(
         topology,
         geometry,
@@ -153,20 +150,13 @@ def build_relation_snapshot(
     )
     snapshot = RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
-        chain_directional_runs=chain_directional_runs,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
         patch_chain_spans=patch_chain_spans,
         loop_corners=loop_corners,
-        patch_chain_endpoint_samples=patch_chain_endpoint_samples,
-        patch_chain_endpoint_relations=patch_chain_endpoint_relations,
         scaffold_nodes=scaffold_nodes,
-        scaffold_edges=scaffold_edges,
-        scaffold_junctions=scaffold_junctions,
         run_endpoint_junctions=run_endpoint_junctions,
         run_corner_relations=run_corner_relations,
         run_bridged_corner_relations=run_bridged_corner_relations,
-        scaffold_node_incident_edge_relations=scaffold_node_incident_edge_relations,
-        shared_chain_patch_chain_relations=shared_chain_patch_chain_relations,
         connected_direction_families=connected_direction_families,
         alignment_classes=alignment_classes,
         patch_axes=patch_axes,
@@ -184,10 +174,12 @@ def build_relation_snapshot(
     )
     if source is None:
         return snapshot
-    # The lattice reads the records above; line_lattice reads the dihedral classing of this module.
+    # The lattice reads the records above and the end samples; line_lattice reads the dihedral classing of this
+    # module.
     from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
 
-    return replace(snapshot, line_lattice=mesh_lattice(snapshot, geometry, topology, source))
+    return replace(snapshot, line_lattice=mesh_lattice(snapshot, geometry, topology, source, patch_chain_endpoint_samples))
+
 
 
 def is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:
