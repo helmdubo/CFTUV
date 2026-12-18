@@ -371,7 +371,7 @@ def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     stored = {id(r) for rs in context.relation_snapshot.line_lattice.node_relations.values() for r in rs}
     read = []
     exact = paths._exact
-    monkeypatch.setattr(paths, "_exact", lambda relation: (read.append(relation), exact(relation))[1])
+    monkeypatch.setattr(paths, "_exact", lambda relation, *lever: (read.append(relation), exact(relation, *lever))[1])
     structure = inspect_chain_structure(context)
     premise(structure.links and structure.spines, "the saddle has links and spines")
     measured = [r for r in read if r is not None and r.angle is not None]

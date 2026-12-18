@@ -105,13 +105,15 @@ def _lattice_relation(pairs, node_of, arriving, leaving, hinge):
     return found[0] if len(found) == 1 else None
 
 
-def _exact(relation):
+def _exact(relation, lever=1.):
     """Whether the angle of a lattice relation is exact: its residual from the nearest target (pi or a right
-    angle) matches by tau (structural_match, the owner of equality), and the rule C mark by its error."""
+    angle) matches by tau (structural_match, the owner of equality), and the rule C mark by its error. The
+    lever scales both: across a hinge between two whole lines it is the shorter length over the longer, so a
+    short bevel and its wall are exact by the lateral drift on the shorter arm (the rule before LAT-5)."""
     if relation is None or relation.angle is None:
         return False, False
-    residual = corner_residual(relation.angle)
-    return structural_match(residual, relation.error), uncertain_near(residual, relation.error)
+    residual = corner_residual(relation.angle) * lever
+    return structural_match(residual, relation.error * lever), uncertain_near(residual, relation.error * lever)
 
 
 def _links(context, loops, linear, border):
@@ -171,7 +173,12 @@ def _links(context, loops, linear, border):
                 status = "ORTHOGONAL"
             else:
                 status = "TURN"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts, relation, *_exact(relation))
+        lever = 1.
+        if crossing and hinge and not any(parts) and a.id in linear and b.id in linear:
+            lengths = [context.geometry_facts.chain_facts[u.chain_id].length for u in (a, b)]
+            lever = min(lengths) / max(lengths)
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts, relation,
+                           *_exact(relation, lever))
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
