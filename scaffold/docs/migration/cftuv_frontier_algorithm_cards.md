@@ -1,6 +1,6 @@
 # CFTUV Frontier & Skeleton Solve — Algorithm Cards
 
-Extracted from the CFTUV source (dev/tools/CFTUV) as behavior invariants for
+Extracted from the CFTUV source (`git show 19381fd2:scaffold/dev/tools/CFTUV/<file>`) as behavior invariants for
 G5 migration. CFTUV is the production-proven behavior oracle; SCAFFOLD ports
 invariants, never code (see cftuv_lessons.md). Spike v2 on a real wall mesh
 (walls.004) showed why these layers matter: the spike had none of them and

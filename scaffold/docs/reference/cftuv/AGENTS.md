@@ -2,17 +2,16 @@
 
 This folder contains SCAFFOLD-side reference notes for CFTUV migration.
 
-The CFTUV source oracle lives in:
+The CFTUV source oracle is kept in Git history only:
 
 ```text
-dev/tools/CFTUV/
-  *.py
-  docs/*.md
+git ls-tree -r --name-only 19381fd2:scaffold/dev/tools/CFTUV
+git show 19381fd2:scaffold/dev/tools/CFTUV/<file>.py
+git show 19381fd2:scaffold/dev/tools/CFTUV/docs/<file>.md
 ```
 
-Do not import from `dev/tools/CFTUV/`.
-Do not run files from `dev/tools/CFTUV/` as SCAFFOLD code.
-Do not edit CFTUV reference files during SCAFFOLD implementation tasks.
+Do not import it or run its files as SCAFFOLD code.
+Do not bring it back into the tree.
 Do not read CFTUV source in ordinary SCAFFOLD sessions.
 
 Read CFTUV source only when:

@@ -4,23 +4,23 @@ This folder contains SCAFFOLD-side reference notes for CFTUV migration.
 
 It is not the CFTUV source-code location.
 
-CFTUV source/reference code lives in:
+CFTUV source/reference code is kept in Git history only:
 
 ```text
-dev/tools/CFTUV/
-  *.py
-  docs/*.md
+git ls-tree -r --name-only 19381fd2:scaffold/dev/tools/CFTUV
+git show 19381fd2:scaffold/dev/tools/CFTUV/<file>.py
+git show 19381fd2:scaffold/dev/tools/CFTUV/docs/<file>.md
 ```
 
-Use `dev/tools/CFTUV/` only as a read-only algorithm oracle during explicit
-CFTUV migration / Algorithm Card tasks.
+Use it only as a read-only algorithm oracle during explicit CFTUV migration /
+Algorithm Card tasks.
 
 Use this folder for lightweight reference notes that help agents understand how
 CFTUV should be treated during migration.
 
 Rules:
 
-- ordinary SCAFFOLD tasks should not read `dev/tools/CFTUV/`;
+- ordinary SCAFFOLD tasks should not read CFTUV source;
 - CFTUV source reading should be done by `scaffold_explorer`;
 - SCAFFOLD implementation should normally consume an Algorithm Card, not CFTUV source directly;
 - do not import or run CFTUV files from SCAFFOLD code/tests.

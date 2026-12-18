@@ -33,25 +33,26 @@ reference notes. They are safe for ordinary planning/migration tasks.
 
 ### CFTUV source oracle
 
-CFTUV source/reference code lives in:
+CFTUV source/reference code is kept in Git history only (deleted from the tree
+in slice CUT-0):
 
 ```text
-dev/tools/CFTUV/
-  *.py
-  docs/*.md
+git ls-tree -r --name-only 19381fd2:scaffold/dev/tools/CFTUV
+git show 19381fd2:scaffold/dev/tools/CFTUV/<file>.py
+git show 19381fd2:scaffold/dev/tools/CFTUV/docs/<file>.md
 ```
 
-This directory is a read-only algorithm oracle. It is not part of Scaffold Core.
+This copy is a read-only algorithm oracle. It is not part of Scaffold Core.
 It must not be imported by SCAFFOLD runtime code, tests, or pipeline modules.
 
-Read `dev/tools/CFTUV/` only when a Task Card explicitly asks for CFTUV migration
-analysis or an Algorithm Card.
+Read it only when a Task Card explicitly asks for CFTUV migration analysis or an
+Algorithm Card.
 
 ## CFTUV source oracle rules
 
-- Do not import from `dev/tools/CFTUV/` in SCAFFOLD code.
-- Do not run files from `dev/tools/CFTUV/` as part of SCAFFOLD tests or pipeline.
-- Do not edit CFTUV reference files during SCAFFOLD implementation tasks.
+- Do not import CFTUV source in SCAFFOLD code.
+- Do not run CFTUV files as part of SCAFFOLD tests or pipeline.
+- Do not bring the CFTUV copy back into the tree.
 - Do not read CFTUV source in ordinary SCAFFOLD tasks.
 - Use `scaffold_explorer` for CFTUV source reading.
 - Name exact CFTUV files to inspect whenever possible.
@@ -139,8 +140,8 @@ CFTUV behavior:
   <behavior name>
 
 Source files inspected:
-  - dev/tools/CFTUV/<file>.py
-  - dev/tools/CFTUV/docs/<file>.md
+  - 19381fd2:scaffold/dev/tools/CFTUV/<file>.py
+  - 19381fd2:scaffold/dev/tools/CFTUV/docs/<file>.md
 
 Observed behavior:
   <what CFTUV does from the user's point of view>
@@ -197,7 +198,7 @@ Use Codex subagents when possible:
 
 ```text
 scaffold_explorer:
-  reads selected CFTUV files from dev/tools/CFTUV/;
+  reads selected CFTUV files with git show 19381fd2:scaffold/dev/tools/CFTUV/<file>;
   outputs Algorithm Card;
   writes no SCAFFOLD code.
 
