@@ -108,6 +108,9 @@ def angle_kind(angle):
 def nearest_right(*angles):
     """The right angle, convex (pi/2) or reflex (3 pi/2), nearest to all the given angles: the one reader of
     RIGHT_CORNER_ANGLES."""
+    if len(angles) == 1:  # the common case, read without a generator per target (LAT-6a: pass 1 reads it often)
+        angle = angles[0]
+        return min(RIGHT_CORNER_ANGLES, key=lambda right: abs(angle - right))
     return min(RIGHT_CORNER_ANGLES, key=lambda right: max(abs(angle - right) for angle in angles))
 
 

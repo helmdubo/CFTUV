@@ -72,8 +72,10 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     # LAT-3, rule C: the far case was at (3000, 1200, 400), R 29000, outside the envelope R <= 3000 of the
     # lattice programme, where the old rule answered UNCERTAIN links and no continuation. It moved inside the
     # envelope to R 1940, every decided residual 0.3 tau clear of tau: the tolerance decides as at the origin,
-    # the same paths, ribs and links without a rectangle, and the error only marks.
-    context = clear_of_tau(lambda offset: _panels(.15, midpoint=.002, offset=offset), (200, 80, 27), "R 1940")
+    # the same paths, ribs and links without a rectangle, and the error only marks. LAT-6a: pass 1 decides the
+    # closures on the chords of the runs too; at R 1940 three lie at 0.75 tau, so the far case is R 1167, where
+    # the largest is 0.46 tau.
+    context = clear_of_tau(lambda offset: _panels(.15, midpoint=.002, offset=offset), (120, 48, 16), "R 1167")
     assert envelope_ratio(context.source_snapshot) <= 3000
     far = inspect_chain_structure(context)
     assert [(s.uses, s.ribs) for s in far.spines] == [(s.uses, s.ribs) for s in noisy.spines]

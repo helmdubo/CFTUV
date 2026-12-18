@@ -114,7 +114,14 @@ class PatchChainLines:
         self._families = relations.connected_direction_families
         self._family_of = {m: f for f in self._families for m in f.member_directional_evidence_ids}
         self._junctions = {j.id: j for j in relations.run_endpoint_junctions}
-        self._turns = _corners(relations, self.runs, self._junctions)
+        self._read_turns = None
+
+    @property
+    def _turns(self):
+        """The unique corners by use pair and vertex, read when asked (the lattice does not ask)."""
+        if self._read_turns is None:
+            self._read_turns = _corners(self._relations, self.runs, self._junctions)
+        return self._read_turns
 
     def sections(self, runs, joined_chain_ids):
         """Restrict the existing families by member and hinge, keeping twins distinct.

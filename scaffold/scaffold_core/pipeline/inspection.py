@@ -30,7 +30,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -161,19 +161,17 @@ def side_styles(graph, relations, loop, local=None):
 def inspect_lattice(context, graph) -> LatticeView:
     """The lattice of the mesh by Layer 3 and the runs where it and the drawn structure say different things.
 
-    The lattice is built here, once per call (G0 DD-56): from the relation
-    records, the end samples of the runs, the Layer 2 facts and the Layer 0
+    The lattice is the one the relation snapshot stores (G0 DD-56): built from
+    the relation records, the end samples of the runs, the Layer 2 facts and the Layer 0
     source order; it reads no drift, chord, quilt or solver frame. A run is drawn as Turns by
     the overlay's own rule (side_styles); spines and ribs are those of
     compound paths. A mark compares a run's group in its patch.
     """
     graph.require_topology(context)
     relations = context.relation_snapshot
-    if context.source_snapshot is None:
+    mesh = relations.line_lattice
+    if mesh is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
-    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, context.geometry_facts,
-                                                 relations.patch_chain_directional_evidence)
-    mesh = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot, samples)
     runs_of = defaultdict(list)
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
@@ -436,9 +434,7 @@ def inspect_pipeline_context(
     records = lattice = None
     if relations is not None and context.topology_snapshot is not None and context.geometry_facts is not None:
         records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
-        if context.source_snapshot is not None:
-            lattice = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot,
-                                   context.source_snapshot, records.patch_chain_endpoint_samples)
+        lattice = relations.line_lattice
         report["relations"] = relation_summary_to_dict(relations, records, lattice, detail=detail)
         if context.source_snapshot is not None:
             report["relations"].update(_quad_ladder_absence_counts(context))
@@ -622,7 +618,7 @@ def relation_summary_to_dict(
     relations: RelationSnapshot, records, lattice: MeshLattice | None, detail: str = "compact",
 ) -> InspectionDict:
     """Return compact relation snapshot summary. records: the construction records of the scaffold graph
-    (graph_records); lattice: the lattice of the mesh built for the report (None without the Layer 0 source)."""
+    (graph_records); lattice: the stored lattice of the mesh (None without the Layer 0 source)."""
 
     summary: InspectionDict = {
         "patch_adjacency_count": len(relations.patch_adjacencies),

@@ -9,6 +9,7 @@ Rules:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from math import atan2, cos, fsum, sin
 
 from scaffold_core.ids import ChainId
@@ -56,9 +57,10 @@ def build_relation_snapshot(
 ) -> RelationSnapshot:
     """Build G3a derived relations.
 
-    The quad ladder readings need the Layer 0 source faces: without source
-    (the default, kept for callers that only need the other relations)
-    patch_quad_ladder_relations is empty. Pass 1 always passes it.
+    The quad ladder readings and the lattice of the mesh (G0 DD-56) need the
+    Layer 0 source: without source (the default, kept for callers that only
+    need the other relations) patch_quad_ladder_relations is empty and
+    line_lattice is None. Pass 1 always passes it.
     """
 
     chain_patch_chain_incidence = build_chain_patch_chain_incidence_index(topology)
@@ -116,9 +118,8 @@ def build_relation_snapshot(
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    alignment_classes = build_alignment_classes(
-        patch_chain_directional_evidence, source_order(patch_chain_directional_evidence, topology, source),
-    )
+    order = source_order(patch_chain_directional_evidence, topology, source)
+    alignment_classes = build_alignment_classes(patch_chain_directional_evidence, order)
     patch_axes = build_patch_axes(
         topology,
         patch_chain_directional_evidence,
@@ -146,7 +147,7 @@ def build_relation_snapshot(
         shared_chain_patch_chain_relations,
         hinge_marks=hinge_marks,
     )
-    return RelationSnapshot(
+    snapshot = RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
         patch_chain_directional_evidence=patch_chain_directional_evidence,
         patch_chain_spans=patch_chain_spans,
@@ -170,6 +171,14 @@ def build_relation_snapshot(
                        for s in a.segment_dihedrals if s.signed_angle_radians is not None))
             for a in patch_adjacencies.values())) + uncertain_count("HINGE_TRANSPORT_AXIS", hinge_marks),
     )
+    if source is None:
+        return snapshot
+    # The lattice is built last, once, from the records above and the end samples (LAT-6a: the spine links
+    # read it); line_lattice reads the dihedral classing of this module.
+    from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
+
+    lattice = mesh_lattice(snapshot, geometry, topology, source, patch_chain_endpoint_samples, order)
+    return replace(snapshot, line_lattice=lattice, diagnostics=snapshot.diagnostics + lattice.diagnostics)
 
 
 def is_normal_patch_adjacency(uses: tuple[PatchChain, ...]) -> bool:

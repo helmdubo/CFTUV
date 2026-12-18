@@ -313,20 +313,12 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
 
 
 def _stored_lattice(context):
-    """The lattice the relation snapshot stores (G0 DD-56), None while it is built on demand only."""
-    return getattr(context.relation_snapshot, "line_lattice", None)
+    """The lattice the relation snapshot stores (G0 DD-56)."""
+    return context.relation_snapshot.line_lattice
 
 
-# LAT-5 stored the lattice (step 2) and took the storage back: with the spines deferred (SPINE_ON_A_LONG_BASE)
-# only the overlay and the inspection read it, and every pass 1 paid about half its time for a record nobody
-# read. It is stored when the pipeline reads it.
-STORED_WHEN_READ = ("the lattice is stored when the pipeline reads it (the spines, the planner) "
-                    "[line_lattice.mesh_lattice is built on demand by the overlay and the inspection]")
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the relation snapshot stores the lattice of the mesh, the one every reader reads; "
-    + STORED_WHEN_READ))
+# LAT-5 stored the lattice (step 2) and took the storage back while only the overlay and the inspection read it.
+# LAT-6a stores it again: the spine links read it (decision 3 of the card; pass 0+1 at most 35 % dearer).
 @pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
 def test_relation_snapshot_stores_the_line_lattice(make):
     context = run_pass_1_relations(run_pass_0(enveloped(make())))
@@ -334,6 +326,9 @@ def test_relation_snapshot_stores_the_line_lattice(make):
     assert stored is not None
     computed = lattice_of(context)
     assert mesh_signature(stored) == mesh_signature(computed)
+    # Negative control: a snapshot built without the Layer 0 source stores none.
+    from scaffold_core.layer_3_relations.build import build_relation_snapshot
+    assert build_relation_snapshot(context.topology_snapshot, context.geometry_facts).line_lattice is None
 
 
 # The predicates a link status was measured with in surface_paths before LAT-5: tau for straight and right.
@@ -454,8 +449,6 @@ def _overlay_view():
     return context, view
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: the overlay reads the stored lattice; " + STORED_WHEN_READ))
 def test_overlay_reads_the_stored_lattice():
     context, view = _overlay_view()
     assert view.mesh is not None and view.mesh is _stored_lattice(context)
