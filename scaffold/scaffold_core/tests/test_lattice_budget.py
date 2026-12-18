@@ -18,7 +18,9 @@ Rules:
 - One tolerance per concept (LAT-4): the tolerance names are read only inside the predicates of roundoff, the
   concepts "прямая" and "прямой угол" of the lattice group have one owner each, and the retired names and the
   literals 0.996 and 0.2 are gone. That is the measure of LAT-4, not the sum of places: the places its
-  predicates moved are noted in the lattice group and leave with LAT-5.
+  predicates moved are noted in the lattice group and leave with LAT-5. Outside roundoff no ordering of the
+  lattice group compares with an angle constant (pi, radians, degrees, a trig of a constant) or a name bound to
+  one, and nothing reads roundoff by getattr; the one exception is a debt's anchor.
 - No production logic here.
 """
 
@@ -36,7 +38,7 @@ CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares",
               "position_reads")
 TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
     "roundoff_match", "structural_match", "relative_match", "keeps_projected_length", "angle_match", "angle_kind", "is_line", "is_direction_line", "is_parallel",
-    "is_perpendicular", "is_same_direction", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff",
+    "is_perpendicular", "is_same_direction", "is_surface_corner", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff",
     "line_precision", "surface_turn_error", "tangent_mismatch", "max_station_error", "profile_translation", "interval_chord",
 }
 UNSIGNED = {0., 1.}  # a sign test or a unit bound is no threshold; 0.5 and 2.0 are
@@ -395,3 +397,71 @@ def test_the_retired_names_and_literals_are_gone():
                     if isinstance(target, ast.Name) and target.id in RETIRED_NAMES:
                         found.setdefault(path, set()).add(target.id)
     assert found == {}
+
+
+# The angle constants of the lattice (LAT-4 review, D). The tests above find the tau names; these find an angle
+# that decides without them: an ordering with pi, radians(..), degrees(..), a trig of a constant or a name bound
+# to one, and a getattr of roundoff.
+CONSTANT_ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan"}
+ANGLE_DEBTS = {"LAW_ERROR_MAX"}  # the anchor of a LAT-5 debt (the law at 5 degrees); it leaves with the debt
+
+
+def _constant(node):
+    """Numbers and pi under arithmetic and the angle calls."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float))
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        return _name(node) == "pi"
+    if isinstance(node, ast.BinOp):
+        return _constant(node.left) and _constant(node.right)
+    if isinstance(node, ast.UnaryOp):
+        return _constant(node.operand)
+    return (isinstance(node, ast.Call) and _name(node.func) in CONSTANT_ANGLE_CALLS
+            and all(_constant(a) for a in node.args))
+
+
+def _angle_constant(node):
+    """A constant expression that names an angle."""
+    return _constant(node) and any(_name(n) == "pi" or (isinstance(n, ast.Call) and _name(n.func) in CONSTANT_ANGLE_CALLS)
+                                   for n in ast.walk(node) if isinstance(n, (ast.Name, ast.Attribute, ast.Call)))
+
+
+def angle_constant_decisions(tree):
+    """Lines where an ordering compares with an angle constant or a name bound to one, or getattr reads roundoff."""
+    bound = {t.id for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
+             and _angle_constant(n.value) for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+             if isinstance(t, ast.Name)} - ANGLE_DEBTS
+    modules = {"roundoff"} | {a.asname for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                              for a in n.names if a.asname and a.name.rsplit(".", 1)[-1] == "roundoff"}
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Compare) and any(isinstance(op, ORDERING) for op in n.ops):
+            if any((isinstance(sub, ast.expr) and _angle_constant(sub)) or (isinstance(sub, ast.Name) and sub.id in bound)
+                   for operand in (n.left, *n.comparators) for sub in ast.walk(operand)):
+                found.append(n.lineno)
+        elif isinstance(n, ast.Call) and _name(n.func) == "getattr" and n.args and _name(n.args[0]) in modules:
+            found.append(n.lineno)
+    return found
+
+
+def test_no_angle_constant_decides_in_the_lattice_outside_roundoff(budget):
+    found = {path: lines for path, tree in _sources() if group_of(path) == "lattice" and path != ROUNDOFF
+             if (lines := angle_constant_decisions(tree))}
+    assert found == {}
+    anchors = {anchor.rpartition("::")[2] for debt in budget["debts"]["entries"] for anchor in debt["anchors"]}
+    assert ANGLE_DEBTS <= anchors, "the debt is paid: remove its name from ANGLE_DEBTS"
+
+
+ANGLE_BYPASSES = {  # the review's probes (LAT-4 review, D)
+    "getattr": ("from scaffold_core.layer_3_relations import roundoff as _module\n"
+                "def _probe(a):\n    return a <= getattr(_module, 'ANGLE_' + 'TOLERANCE')\n"),
+    "radians_of_an_int": "from math import radians\n_limit = radians(6)\ndef _probe(a):\n    return a <= _limit\n",
+    "pi_fraction": "from math import pi\ndef _probe(a):\n    return abs(a - pi / 2) <= pi / 31\n",
+    "right_target": "from math import pi\ndef _probe(a, b):\n    return abs(a - pi / 2) <= b\n",
+    "cos_of_a_literal": "from math import cos\ndef _probe(u, v):\n    return u[0] * v[0] >= cos(0.0894)\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ANGLE_BYPASSES))
+def test_an_angle_constant_or_a_getattr_of_roundoff_is_caught(name):
+    assert angle_constant_decisions(ast.parse(ANGLE_BYPASSES[name]))

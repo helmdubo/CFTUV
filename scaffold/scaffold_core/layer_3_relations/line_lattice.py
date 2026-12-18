@@ -40,8 +40,8 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerKind,
 )
 from scaffold_core.layer_3_relations.roundoff import (
-    angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, keeps_projected_length, relative_match,
-    relative_uncertain, structural_match,
+    angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, keeps_projected_length, nearest_right,
+    relative_match, relative_uncertain, structural_match,
     uncertain_near, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
@@ -419,8 +419,8 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
     tangency = dict.fromkeys(deviation, False)
     if normal is None:
         runs = [e for e in runs if faces and all(is_perpendicular(e.direction, n) for n, _ in faces)]
-        tangency.update((e.id, any(angle_uncertain(abs(vector_angle(e.direction, n) - pi / 2),
-                                                   deviation[e.id] + face_error) for n, face_error in faces if any(n)))
+        tangency.update((e.id, any(angle_uncertain(abs(angle - nearest_right(angle)), deviation[e.id] + face_error)
+                                   for n, face_error in faces if any(n) for angle in [vector_angle(e.direction, n)]))
                         for e in runs)
         normal = faces[0][0] if faces else None
     if normal is None or len(runs) < 2:

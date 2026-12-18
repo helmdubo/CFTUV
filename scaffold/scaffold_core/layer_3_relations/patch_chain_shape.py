@@ -42,17 +42,14 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
 from scaffold_core.layer_3_relations.roundoff import (
-    accumulated_turn, beyond_angle, is_line, line_measures, relative_match, structural_match, structural_measures,
-    uncertain_near, uncertain_within,
+    SURFACE_CORNER_MIN_TURN, accumulated_turn, beyond_angle, is_line, is_surface_corner, line_measures,
+    relative_match, structural_match, structural_measures, surface_corner_uncertain, uncertain_near, uncertain_within,
 )
 
 
 POLICY_NAME = "patch_chain_shape_v0"
 SOURCE = "layer_3_relations.patch_chain_shape"
-# Surface turns on real meshes cluster at 0-3, 6-30 and 80-100 degrees. 42
-# sits between a regular 9-gon (40) and an 8-gon (45): an 8-gon is cornered,
-# a 9-gon and finer is a curve.
-SURFACE_CORNER_MIN_TURN = radians(42.0)
+# A piece ends at a surface corner: roundoff.is_surface_corner (42 degrees).
 # A surface line is roundoff.is_line: tau_angle per vertex and tau_line in total.
 LAW_ERROR_MAX = radians(5.0)
 PLANAR_RELATIVE_DEVIATION = 0.01
@@ -73,12 +70,11 @@ class _VertexTurn:
     def corner(self):
         # Rule C: the polygon corner threshold decides; the error only marks
         # (uncertain_corner). An unresolved fan cannot supply that evidence.
-        return self.surface_turn is not None and abs(self.surface_turn) >= SURFACE_CORNER_MIN_TURN
+        return self.surface_turn is not None and is_surface_corner(self.surface_turn)
 
     @property
     def uncertain_corner(self):
-        return (self.surface_turn is not None
-                and uncertain_near(abs(self.surface_turn), self.angle_error, SURFACE_CORNER_MIN_TURN))
+        return self.surface_turn is not None and surface_corner_uncertain(self.surface_turn, self.angle_error)
 
 
 def build_patch_chain_shape_relations(

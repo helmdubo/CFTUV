@@ -11,7 +11,7 @@ from math import cos, radians, sin
 
 import pytest
 
-from scaffold_core.layer_3_relations import patch_chain_shape
+from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
@@ -44,7 +44,7 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
     src = _panels(seam, reverse)
     signatures = []
     for degrees in (38, 42, 46):
-        monkeypatch.setattr(patch_chain_shape, "SURFACE_CORNER_MIN_TURN", radians(degrees))
+        monkeypatch.setattr(roundoff, "SURFACE_CORNER_MIN_TURN", radians(degrees))
         ctx = run_pass_1_relations(run_pass_0(src))
         graph = inspect_chain_structure(ctx)
         topo = ctx.topology_snapshot

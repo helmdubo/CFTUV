@@ -35,6 +35,10 @@ ANGLE_TOLERANCE = 0.1
 LINE_TURN_TOLERANCE = radians(15.)
 # A right corner is convex (pi/2) or reflex (3 pi/2).
 RIGHT_CORNER_ANGLES = (pi / 2., 3. * pi / 2.)
+# A shape piece ends at a surface corner (the per-side shape of DD-48). Surface turns on real meshes cluster at 0-3, 6-30
+# and 80-100 degrees. 42 sits between a regular 9-gon (40) and an 8-gon (45): an 8-gon is cornered, a 9-gon and
+# finer is a curve.
+SURFACE_CORNER_MIN_TURN = radians(42.)
 UNCERTAIN_CODE = "STRUCTURAL_UNCERTAIN"
 
 
@@ -160,6 +164,16 @@ def direction_kind(direction_dot):
     if kind is RunCornerKind.RIGHT:
         return EndpointDirectionRelationKind.ORTHOGONAL
     return EndpointDirectionRelationKind.OBLIQUE
+
+
+def is_surface_corner(turn):
+    """A vertex surface turn that ends a shape piece: |turn| reaches SURFACE_CORNER_MIN_TURN."""
+    return abs(turn) >= SURFACE_CORNER_MIN_TURN
+
+
+def surface_corner_uncertain(turn, error):
+    """The rule C mark of is_surface_corner: |turn| lies within its error of SURFACE_CORNER_MIN_TURN."""
+    return uncertain_near(abs(turn), error, SURFACE_CORNER_MIN_TURN)
 
 
 def accumulated_turn(turns):

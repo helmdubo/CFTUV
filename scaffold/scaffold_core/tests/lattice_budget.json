@@ -1,7 +1,7 @@
 {
   "gate": "Lattice scheme gate: no more decision places. test_lattice_budget.py counts them by an AST walk over scaffold_core outside tests, per phase group. A slice that removes places lowers the budget of its group and category and the files behind it.",
   "counted": {
-    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, relative_match, keeps_projected_length, angle_match, angle_kind, is_line, is_direction_line, is_parallel, is_perpendicular, is_same_direction, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, profile_translation, interval_chord) and their import aliases. Each place in the source counts once: a call of a function that wraps one is not counted again, as a call of a function that compares with a named threshold is not (LAT-4)",
+    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, relative_match, keeps_projected_length, angle_match, angle_kind, is_line, is_direction_line, is_parallel, is_perpendicular, is_same_direction, is_surface_corner, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, profile_translation, interval_chord) and their import aliases. Each place in the source counts once: a call of a function that wraps one is not counted again, as a call of a function that compares with a named threshold is not (LAT-4)",
     "float_thresholds": "float literals other than 0.0 and 1.0 and 10 ** k in comparisons, in angle-function arguments, in module-level and class-level assignments and in default arguments",
     "named_threshold_compares": "comparisons with an UPPER_CASE name operand (any operator); orderings (<, <=, >, >=) also with an UPPER_CASE attribute (module.CONSTANT) or a name bound to a float at module level or by a default argument. Equality against an enum member (kind is RunCornerKind.RIGHT) reads a relation and is not counted",
     "raw_value_keys": "max/min/sorted/.sort keys and heap priorities that order by a raw value: a lambda that reads length, area, span, weight or total, or subscripts an entry; attrgetter/itemgetter of such a name; .get of a container named after a length, area, point or position; and max/min over a generator of such reads",
@@ -48,7 +48,7 @@
         "layer_3_relations/",
         "layer_4_features/"
       ],
-      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. По симметричному правилу (каждое место один раз, вызов обёртки не транзитивен) LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: tolerance_calls 51 -> 97, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21, сумма 222 -> 232 (+10: предикаты владельцев в roundoff.py +17, relief.py +5 — помощник сравнивал один раз, теперь его вызовы зовут предикат, — alignment.py +2 (метка кандидата осей следует за is_parallel, разбор E), chain_refinement.py +1, остальные файлы -15). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 107 (inspection.py +1: is_direction_stable читает прямую DD-48, разбор F) и солвер 142 -> 141 не выросли."
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. По симметричному правилу (каждое место один раз, вызов обёртки не транзитивен) LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: tolerance_calls 51 -> 98, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21, сумма 222 -> 233 (+11: предикаты владельцев в roundoff.py +17, relief.py +5 — помощник сравнивал один раз, теперь его вызовы зовут предикат, — alignment.py +2 (метка кандидата осей следует за is_parallel, разбор E), chain_refinement.py +1, patch_chain_shape.py +1 (is_surface_corner: порог угла куска, 42°, ушёл в roundoff, разбор D), остальные файлы -15). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 107 (inspection.py +1: is_direction_stable читает прямую DD-48, разбор F) и солвер 142 -> 141 не выросли."
     },
     "plan": {
       "name": "план",
@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 97,
+      "tolerance_calls": 98,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -117,7 +117,7 @@
         "layer_3_relations/direction_families.py": 5,
         "layer_3_relations/line_lattice.py": 12,
         "layer_3_relations/loop_sides.py": 1,
-        "layer_3_relations/patch_chain_shape.py": 11,
+        "layer_3_relations/patch_chain_shape.py": 12,
         "layer_3_relations/relief.py": 8,
         "layer_3_relations/relief_panels.py": 7,
         "layer_3_relations/roundoff.py": 11,
@@ -130,9 +130,9 @@
         "layer_2_geometry/build.py": 2,
         "layer_2_geometry/measures.py": 2,
         "layer_3_relations/direction_families.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 3,
+        "layer_3_relations/patch_chain_shape.py": 2,
         "layer_3_relations/relief_panels.py": 3,
-        "layer_3_relations/roundoff.py": 6,
+        "layer_3_relations/roundoff.py": 7,
         "layer_3_relations/scaffold_graph_relations.py": 2,
         "layer_4_features/build.py": 1
       },
@@ -148,10 +148,10 @@
         "layer_3_relations/line_lattice.py": 1,
         "layer_3_relations/patch_chain_endpoint_relations.py": 2,
         "layer_3_relations/patch_chain_endpoint_samples.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 5,
+        "layer_3_relations/patch_chain_shape.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 4,
-        "layer_3_relations/roundoff.py": 7,
+        "layer_3_relations/roundoff.py": 8,
         "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
