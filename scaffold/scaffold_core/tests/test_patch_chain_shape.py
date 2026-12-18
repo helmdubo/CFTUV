@@ -597,13 +597,17 @@ def test_only_refinement_reads_the_raw_shape_records_in_relations_and_runtime() 
     assert readers == ["chain_refinement.py"]
 
 
-def test_quantized_turn_keeps_the_boundary_only_with_resolved_uncertainty():
+def test_quantized_turn_keeps_the_boundary_by_its_threshold_and_only_marks_the_uncertainty():
+    # LAT-3, rule C: the 42 degree polygon corner threshold decides a piece boundary; the angular error only
+    # marks it (uncertain_corner). Before LAT-3 a turn 3 urad short of the threshold with an error of 70 urad
+    # (an error within tau) was a corner, so the error decided: that boundary is gone and the mark stays.
     from scaffold_core.layer_3_relations.patch_chain_shape import _VertexTurn, SURFACE_CORNER_MIN_TURN
     for sign in (-1, 1):
         def turn(delta, error):
-            return _VertexTurn("v", sign * (SURFACE_CORNER_MIN_TURN + delta), None, error)
-        assert turn(.00009, .00007).corner
-        assert turn(-.000003, .00007).uncertain_corner
-        assert turn(-.000003, .00007).corner
-        assert not turn(-.000003, .000001).corner
-        assert not turn(-.000003, .3).corner
+            item = _VertexTurn("v", sign * (SURFACE_CORNER_MIN_TURN + delta), None, error)
+            return item.corner, item.uncertain_corner
+        assert turn(.00009, .00007) == (True, False)
+        assert turn(.000003, .00007) == (True, True)
+        assert turn(-.000003, .00007) == (False, True)
+        assert turn(-.000003, .000001) == (False, False)
+        assert turn(-.000003, .3) == (False, True)

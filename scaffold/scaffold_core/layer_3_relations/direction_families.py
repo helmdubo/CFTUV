@@ -49,7 +49,7 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import roundoff_match, straight_chord_error
+from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
@@ -120,8 +120,13 @@ def build_connected_direction_families(
     run_corners: tuple[RunCornerRelation, ...],
     scaffold_node_incident_edge_relations,
     shared_chain_relations: tuple[SharedChainPatchChainRelation, ...],
+    *,
+    hinge_marks: list,
 ) -> tuple[ConnectedDirectionFamily, ...]:
-    """Build DD-43/DD-45 connectivity-propagated direction-family evidence."""
+    """Build DD-43/DD-45 connectivity-propagated direction-family evidence.
+
+    hinge_marks collects (hinge Chain, rule C mark) of every node transport axis.
+    """
 
     evidence_by_id = ends.runs
     if not evidence_by_id:
@@ -150,6 +155,7 @@ def build_connected_direction_families(
             edge_by_patch_chain_id,
             adjacency_by_patch_pair,
             self_seam_chain_ids,
+            hinge_marks,
         ),
         *_in_patch_geodesic_crossings(
             run_corners,
@@ -358,7 +364,7 @@ def _shared_chain_crossings(
         adjacency = patch_adjacencies.get(relation.patch_adjacency_id or "")
         if adjacency is None or adjacency.dihedral_status != "LOCAL":
             continue
-        axis = _transport_axis(geometry, relation.chain_id, ())
+        axis = _transport_axis(geometry, relation.chain_id, (), [])
         # The stored sign follows the first use. The chain axis may face
         # the other way, independently of the order of the two patches.
         if dot(axis, adjacency.segment_dihedrals[0].axis) < 0:
@@ -527,6 +533,7 @@ def _node_crossings(
     edge_by_patch_chain_id: Mapping[PatchChainId, ScaffoldEdge],
     adjacency_by_patch_pair: Mapping[frozenset[PatchId], tuple[PatchAdjacency, ...]],
     self_seam_chain_ids: set[ChainId],
+    hinge_marks: list,
 ) -> tuple[CrossingRecord, ...]:
     node_by_id = {node.id: node for node in scaffold_nodes}
     candidates: list[CrossingRecord] = []
@@ -572,7 +579,7 @@ def _node_crossings(
                     )
                     if adjacency is None:
                         continue
-                    axis = _transport_axis(geometry, adjacency.chain_id, node.source_vertex_ids)
+                    axis = _transport_axis(geometry, adjacency.chain_id, node.source_vertex_ids, hinge_marks)
                     if length(axis) <= EPSILON:
                         continue
                     # A node compares the endpoint fans. Never substitute
@@ -630,6 +637,7 @@ def _transport_axis(
     geometry: GeometryFactSnapshot,
     chain_id,
     node_source_vertex_ids: tuple[SourceVertexId, ...],
+    hinge_marks: list,
 ) -> Vector3:
     facts = geometry.chain_facts.get(chain_id)
     if facts is None:
@@ -643,10 +651,11 @@ def _transport_axis(
             or segment.end_source_vertex_id in node_source_vertex_ids
         )
     ]
-    if not segments or any(
-        not roundoff_match(length(cross(s.direction, segments[0].direction)),
-                           s.direction_error + segments[0].direction_error) for s in segments[1:]
-    ):
+    # Rule C: the hinge is one direction at the node within the tolerance; the error only marks.
+    turns = [(length(cross(s.direction, segments[0].direction)), s.direction_error + segments[0].direction_error)
+             for s in segments[1:]]
+    hinge_marks.append((chain_id, any(uncertain_near(*turn) for turn in turns)))
+    if not segments or not all(structural_match(*turn) for turn in turns):
         return (0.0, 0.0, 0.0)
     return segments[0].direction
 

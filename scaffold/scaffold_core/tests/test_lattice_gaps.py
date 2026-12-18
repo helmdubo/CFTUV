@@ -30,7 +30,7 @@ import pytest
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations.line_lattice import chord_errors, partition_lines
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
@@ -60,9 +60,8 @@ def _fields(signature, *keys):
 # =========================================================================== LAT-3: tolerance decides a relation
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: the same L4 FRAME_TRANSFER records under noise up to 10 um inside the envelope R <= 3000 "
-    "[K1; profile_translation declines VARIABLE_PROFILE by its float32_radius budget]"))
+# Closed by LAT-3 (rule C), was red: the same L4 FRAME_TRANSFER records under noise up to 10 um inside the envelope
+# R <= 3000 [K1; profile_translation declines VARIABLE_PROFILE by its float32_radius budget]
 def test_bent_wall_ring_keeps_its_frame_transfer_records():
     def records(*case):  # R reaches 240 at 200 m
         return list(_signature(_bent_ring(*case), f"{case}")["features"])
@@ -75,9 +74,8 @@ def test_bent_wall_ring_keeps_its_frame_transfer_records():
     assert _differing(reference, cases) == {}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: the same surface links and closed lines far from the origin as at it, inside the envelope "
-    "R <= 3000 [K3'; surface_paths: an UNCERTAIN link yields no CONTINUES]"))
+# Closed by LAT-3 (rule C), was red: the same surface links and closed lines far from the origin as at it, inside
+# the envelope R <= 3000 [K3'; surface_paths: an UNCERTAIN link yields no CONTINUES]
 @pytest.mark.parametrize("rows,microns,seed", [(4, 10, 14), (4, 10, 17), (4, 10, 23)])
 def test_noisy_ring_keeps_its_links_and_closed_lines_far_from_the_origin(rows, microns, seed):
     # 100 um puts link residuals at 0.7-1.3 tau and moves them by 0.13 tau: no target there.
@@ -90,9 +88,9 @@ def test_noisy_ring_keeps_its_links_and_closed_lines_far_from_the_origin(rows, m
 ARC = ("shapes", "bridged", "lattice")  # the arc, its bridged corners and the lattice they support
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: a rounding of 2-3 cm segments keeps its shapes, bridged corners and lattice inside the envelope "
-    "R <= 3000 [KS; patch_chain_shape tangent arc UNCERTAIN, residual 0.1-0.6 tau, error 0.8-1.3 tau]"))
+# Closed by LAT-3 (rule C), was red: a rounding of 2-3 cm segments keeps its shapes, bridged corners and lattice
+# inside the envelope R <= 3000 [KS; patch_chain_shape tangent arc UNCERTAIN, residual 0.1-0.6 tau, error 0.8-1.3
+# tau]
 @pytest.mark.parametrize("k,radius,offset,zone", [
     (4, .064, 30., (2000., 3000.)),  # four 2.5 cm segments a quarter
     (2, .039, 16., (1000., 2000.)),  # a 4 cm rounding of 3 cm segments, the zone of the real scenes
@@ -109,9 +107,8 @@ def test_rounding_of_centimetre_segments_keeps_its_arc_inside_the_envelope(k, ra
     assert _differing(_fields(near, *ARC), cases) == {}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: the 0.6 m rounded profile keeps its shapes, bridged corners and lattice rotated or noisy "
-    "at R 760-2240 inside the envelope R <= 3000 [K2; patch_chain_shape tangent arc UNCERTAIN]"))
+# Closed by LAT-3 (rule C), was red: the 0.6 m rounded profile keeps its shapes, bridged corners and lattice rotated
+# or noisy at R 760-2240 inside the envelope R <= 3000 [K2; patch_chain_shape tangent arc UNCERTAIN]
 @pytest.mark.parametrize("k", (2, 4, 6))
 def test_rounded_profile_keeps_its_arc_rotated_or_noisy_inside_the_envelope(k):
     source = _rounded(k, .3).source_snapshot
@@ -139,9 +136,8 @@ def _bend_status(rise, offset):
     return clear_of_tau(lambda s: _side_status(run_pass_1_relations(run_pass_0(s))), source, f"{rise} m at {offset} m")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: a side bent by 5-20 um (0.05-0.2 tau) is a LINE at every translation inside the envelope "
-    "R <= 3000 [R1; chain_refinement.line_precision decides by roundoff_match, not by tau]"))
+# Closed by LAT-3 (rule C), was red: a side bent by 5-20 um (0.05-0.2 tau) is a LINE at every translation inside the
+# envelope R <= 3000 [R1; chain_refinement.line_precision decides by roundoff_match, not by tau]
 def test_side_status_of_a_micron_bend_does_not_depend_on_translation():
     offsets = (0., 64., 200.)
     turned_ = {offset: set(_bend_status(1.e-3, offset).values()) for offset in offsets}
@@ -151,9 +147,37 @@ def test_side_status_of_a_micron_bend_does_not_depend_on_translation():
     assert {case: status for case, status in cases.items() if set(status.values()) != {"LINE"}} == {}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-3: no L4 record on a flat ring for noise up to 10 um inside the envelope R <= 3000 "
-    "[L4F; a noisy flat wall is read as a FRAME_TRANSFER ladder by profile_translation]"))
+def _bent_side(rise, offset):
+    """Side status, (turn, error) and mark of the bottom of wall f0 bent by `rise`, its residual near tau on purpose."""
+    source = _ring(2, 0, 0, offset).source_snapshot
+    x, y, z = source.vertices["1"].position
+    bent = replace(source.vertices["1"], position=_f32((x, y, z + rise)))
+    context = run_pass_1_relations(run_pass_0(enveloped(replace(source, vertices={**source.vertices, "1": bent}))))
+    status = _side_status(context)
+    premise(len(status) == 1, "one use walks the bent side")
+    (use, side), = status.items()
+    piece, = [p for p in context.relation_snapshot.patch_chain_shape_relations if p.patch_chain_id == use]
+    (turn, error), = piece.measured_turns
+    return side, abs(turn), error, getattr(piece, "uncertain", None)
+
+
+# Closed by LAT-3 (rule C), was red: negative control of rule C, a residual in (tau, tau + error] gives no relation
+# and one in [tau - error, tau] gives it with the UNCERTAIN mark: the error never widens tau [structural_match
+# returns None in the band; chain_refinement.line_precision decides by roundoff_match]
+def test_the_error_only_marks_and_never_widens_the_tolerance():
+    tau = STRUCTURAL_TOLERANCE
+    cases = {band: structural_match(residual * tau, .6 * tau) for band, residual in (("above", 1.3), ("below", .7))}
+    for rise, band in ((130, "above"), (70, "below")):  # at 200 m the error is 0.62 tau, R 235
+        side, residual, error, mark = _bent_side(rise * MICRON, 200.)
+        low, high = (tau, tau + error) if band == "above" else (tau - error, tau)
+        premise(low < residual <= high and abs(residual - tau) >= .2 * tau,
+                f"{rise} um: residual {residual / tau:.3f} tau, error {error / tau:.3f} tau, band {band}")
+        cases[band] = cases[band], side, mark
+    assert cases == {"above": (False, "SIDE_TURNS", True), "below": (True, "LINE", True)}
+
+
+# Closed by LAT-3 (rule C), was red: no L4 record on a flat ring for noise up to 10 um inside the envelope R <= 3000
+# [L4F; a noisy flat wall is read as a FRAME_TRANSFER ladder by profile_translation]
 def test_flat_ring_keeps_the_same_frame_transfer_records_under_noise_and_translation():
     def records(*case):
         return list(_signature(_ring(2, *case).source_snapshot, f"{case}")["features"])

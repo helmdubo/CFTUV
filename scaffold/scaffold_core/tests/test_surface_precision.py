@@ -19,6 +19,7 @@ from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.layer_3_relations.surface_paths import paired_sections
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio
 from scaffold_core.user_filters.model import FilterOptions, PatchClass
 
 
@@ -110,17 +111,36 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     assert [(a.status, len(rows)) for a, b, rows in paired_sections(box)] == [("OPEN", 3)] * 2
 
 
+def _links(graph):
+    return sorted((l.before.id, l.after.id, l.status, l.semantic_status, l.crossing is not None) for l in graph.links)
+
+
 def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction():
-    graph = inspect_chain_structure(_panels(.15, shear=.002))
-    assert any(l.status == "TURN" and l.crossing for l in graph.links)
-    assert all(s.reason == "NOT_ALL_RIGHT" for s in graph.loops if s.opposites)
-    far = _panels(.15, shear=.002, offset=(3000, 1200, 400))
-    graph = inspect_chain_structure(far)
-    assert not any(s.rectangular for s in graph.loops)
-    unresolved = [l for l in graph.links if l.status == "UNCERTAIN" and l.crossing]
-    assert unresolved and not any(l.status == "CONTINUES" for l in graph.links)
-    rows = chain_relations(far, graph)
-    assert all(l.after.id in rows[l.before.id].ambiguous for l in unresolved)
+    near_context = _panels(.15, shear=.002)
+    near = inspect_chain_structure(near_context)
+    assert any(l.status == "TURN" and l.crossing for l in near.links)
+    assert all(s.reason == "NOT_ALL_RIGHT" for s in near.loops if s.opposites)
+    # LAT-3, rule C: the far case was at (3000, 1200, 400), R 14500, outside the envelope R <= 3000 of the
+    # lattice programme, where the old rule answered UNCERTAIN links and made them ambiguous. It moved inside
+    # the envelope to R 970, every decided residual 0.3 tau clear of tau. There the tolerance decides as at the
+    # origin: the 2 mm/m shear (20 tau) keeps the same turns, continuations and loops; poor resolution only marks.
+    far_context = clear_of_tau(lambda offset: _panels(.15, shear=.002, offset=offset), (200, 80, 27), "R 970")
+    assert envelope_ratio(far_context.source_snapshot) <= 3000
+    far = inspect_chain_structure(far_context)
+    assert not any(s.rectangular for s in far.loops)
+    assert _links(far) == _links(near)
+    assert any(l.uncertain for l in far.links) and not any(l.uncertain for l in near.links)
+    rows, reference = chain_relations(far_context, far), chain_relations(near_context, near)
+    assert {k: (r.continues, r.ambiguous) for k, r in rows.items()} == {
+        k: (r.continues, r.ambiguous) for k, r in reference.items()}
+    # Outside the envelope (R 14500) rule C promises no invariance but still decides by tau: the shear stays
+    # a turn, no rectangle and no continuation through it. An error that widened tau (residual <= tau + error)
+    # would continue through the shear here and prove a rectangle.
+    outside_context = _panels(.15, shear=.002, offset=(3000, 1200, 400))
+    assert envelope_ratio(outside_context.source_snapshot) > 3000
+    outside = inspect_chain_structure(outside_context)
+    assert not any(s.rectangular for s in outside.loops)
+    assert not any(r.continues for r in chain_relations(outside_context, outside).values())
 
 
 def _extrude(profile, seams, reverse):

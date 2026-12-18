@@ -13,9 +13,10 @@ Rules:
 - A noise-free reference carries its own expected values: every line of a
   right corner has a group, one corner never joins one group, the strongest
   support is group 0, and the L4 record names its rails and lengths.
-- A noisy case is a guard only where every residual the code decides lies at
-  least 0.3 tau from tau (rule C promises nothing nearer); otherwise its
-  premise fails for real.
+- Rule C promises: a relation that differs between two placements is marked
+  UNCERTAIN in at least one of them. A guard compares two placements up to
+  the relations a mark covers (unmarked_differences), and their plans only
+  when no relation differs. clear_of_tau stays a premise of single tests.
 - A threshold of the solver is found by bisection, never written as a constant.
 - A field left out of a guard is a red test in test_lattice_gaps, or noise
   beyond the tolerance.
@@ -151,6 +152,130 @@ def clear_of_tau(build, source, what=""):
     return built
 
 
+def marks(context):
+    """What rule C marks UNCERTAIN in one placement, by kind: records, views and counters.
+
+    shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs; loop: uses of a
+    marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
+    marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
+    relation, in a patch or at a node; defect: vertices of a marked angle defect. Each set names what it marks.
+    """
+    relations, top = context.relation_snapshot, context.topology_snapshot
+    loops = loop_sides(context)
+    links, _ = surface_paths(context, loops, PatchChainLines(relations))
+    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts)
+    paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
+    found = {
+        "shape": {s.patch_chain_id for s in relations.patch_chain_shape_relations if s.uncertain},
+        "corner": {(c.first_directional_evidence_id, c.second_directional_evidence_id)
+                   for c in relations.run_corner_relations if c.uncertain},
+        "link": {(link.before.id, link.after.id) for link in links if link.uncertain},
+        "loop": {u.id for loop in loops if loop.uncertain for u in loop.uses},
+        "pair": {(r.first_run_id, r.second_run_id) for r in paired if r.uncertain},
+        "defect": {d.source_vertex_id for d in mesh.defects if d.uncertain},
+        "chain": set(), "contact": set(), "patch": set(),
+    }
+    features = context.feature_snapshot.diagnostics if context.feature_snapshot else ()
+    for diagnostic in (*relations.diagnostics, *features):
+        if diagnostic.code != "STRUCTURAL_UNCERTAIN":
+            continue
+        for entity in diagnostic.entity_ids:
+            if entity in top.patch_chains:
+                found["contact"].add(entity)
+            elif entity in top.patches:
+                found["patch"].add(entity)
+            elif entity in relations.patch_adjacencies:
+                pair = relations.patch_adjacencies[entity]
+                found["chain"] |= {pair.first_patch_chain_id, pair.second_patch_chain_id}
+            else:
+                found["chain"] |= {u.id for u in top.patch_chains.values() if u.chain_id == entity}
+    found["run_use"] = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    return found
+
+
+def _joined(first, second):
+    """The marks of two placements together."""
+    return {kind: (first[kind] | second[kind]) if kind != "run_use" else {**second[kind], **first[kind]}
+            for kind in first}
+
+
+def _excused(key, item, m):
+    """Whether a differing record of a signature is marked, itself or through the records it is made from.
+
+    A run's shape comes from its use's pieces; corners and lines from runs; links and sides from loop sides;
+    spines from links; families also from hinge axes; L4 records from profiles, flatness, contacts and shapes.
+    The lattice also from its own relations: the groups of a patch and of the skeleton, the pairs at a node and
+    the rings from the marked pairs (pair), a defect from its own mark (defect).
+    """
+    use = m["run_use"].get
+    corner_runs = {run for pair in m["corner"] for run in pair}
+    paired = {run for pair in m["pair"] for run in pair}
+    shaped = m["shape"] | m["loop"]
+    if key == "shapes":
+        return use(item[0]) in m["shape"]
+    if key in ("corners", "bridged"):
+        return tuple(item[:2]) in m["corner"] or any(use(run) in m["shape"] for run in item[:2])
+    if key in ("families", "lines"):
+        return any(run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item)
+    if key == "pairs":
+        return tuple(item[1:3]) in m["pair"] or any(
+            run in corner_runs or use(run) in m["shape"] | m["chain"] for run in item[1:3])
+    if key in ("lattice", "skeleton", "rings", "regions"):
+        return any(run in corner_runs | paired or use(run) in m["shape"] | m["chain"]
+                   for run in (item[0] if key == "regions" else item))
+    if key == "defects":
+        return item[0] in m["defect"]
+    if key == "links":
+        return tuple(item[:2]) in m["link"] or any(u in shaped for u in item[:2])
+    if key == "spines":
+        linked = {u for pair in m["link"] for u in pair}
+        return any(u in linked | shaped for u in item[1])
+    if key == "sides":
+        return item in shaped
+    if key == "features":
+        return item[2] in m["patch"] or any(u in m["contact"] | m["shape"] for u in item[3])
+    return False
+
+
+def unmarked_differences(reference, actual, marked, *, skip=(), swap=False):
+    """The relation records that differ between two placements and that no mark excuses (_excused).
+
+    Records are compared as multisets; the lattice and the sides by their keys. marked=None excuses nothing.
+    """
+    if swap:
+        reference = {**reference, "lattice": labels_up_to_a_swap(reference["lattice"])}
+        actual = {**actual, "lattice": labels_up_to_a_swap(actual["lattice"])}
+    excused = (lambda key, item: False) if marked is None else (lambda key, item: _excused(key, item, marked))
+    found = []
+    for key in (k for k in reference if k not in skip):
+        a, b = reference[key], actual[key]
+        if key == "lattice":
+            for patch in sorted(set(a) | set(b)):
+                left, right = a.get(patch, {}), b.get(patch, {})
+                found += [(key, patch, sorted(line)) for line in set(left) | set(right)
+                          if left.get(line) != right.get(line) and not excused(key, line)]
+        elif isinstance(a, dict):
+            found += [(key, k) for k in set(a) | set(b) if a.get(k) != b.get(k) and not excused(key, k)]
+        else:
+            gone, new = Counter(a) - Counter(b), Counter(b) - Counter(a)
+            found += [(key, "only in one", item) for item in (*gone, *new) if not excused(key, item)]
+    return found
+
+
+def alike(reference, placed, *, skip=(), swap=False):
+    """A placement against its reference, both solved: the relation records no mark covers, then the plan.
+
+    The plan may differ only where a relation differs, and every relation that differs is marked.
+    """
+    (context_a, *solved_a), (context_b, *solved_b) = reference, placed
+    a, b = relation_signature(context_a), relation_signature(context_b)
+    faults = unmarked_differences(a, b, _joined(marks(context_a), marks(context_b)), skip=skip, swap=swap)
+    same = not unmarked_differences(a, b, None, skip=skip, swap=swap)
+    if same and plan_signature(context_a, *solved_a) != plan_signature(context_b, *solved_b):
+        faults.append(("plan", "differs while every relation agrees"))
+    return faults
+
+
 def planarity_threshold(frame_free, low, high, step=MICRON):
     """Bisect [low, high] down to a pair at most step apart: rigid at low, frame-free at high."""
     premise(not frame_free(low) and frame_free(high), f"rigid at {low}, frame-free at {high}")
@@ -279,14 +404,6 @@ def labels_up_to_a_swap(lattice):
     return canonical
 
 
-def assert_same_relations(reference, actual, *, skip=(), swap=False):
-    keys = [key for key in reference if key not in skip]
-    if swap:
-        reference = {**reference, "lattice": labels_up_to_a_swap(reference["lattice"])}
-        actual = {**actual, "lattice": labels_up_to_a_swap(actual["lattice"])}
-    assert {key: actual[key] for key in keys} == {key: reference[key] for key in keys}
-
-
 @cache
 def _exact_ring(rows=2):
     return _ring(rows, 0, 0).source_snapshot
@@ -334,27 +451,21 @@ def _stair(width, left, right, bump, turn=None):
 @pytest.mark.parametrize("degrees,offset", [(d, o) for d in (0., 13., 40., 77., 190.) for o in (0., 64., 200.)][1:])
 def test_ring_relations_and_plan_are_independent_of_placement(degrees, offset):
     # The 3 x 3 m walls tie their sides: exact labels are LAT-4 (test_lattice_gaps). R 240 at 200 m.
-    context = relations(_exact_ring())
-    reference = relation_signature(context)
-    assert sum(status == "CLOSED" for status, _ in reference["spines"]) == 2
-    assert lattice_faults(context, reference) == []
-    actual = clear_of_tau(lambda s: relation_signature(relations(s)), moved(_exact_ring(), degrees, offset))
-    assert_same_relations(reference, actual, swap=True)
-    assert plan_signature(*solve(moved(_exact_ring(), degrees, offset))) == plan_signature(*solve(_exact_ring()))
+    reference = solve(_exact_ring())
+    signature = relation_signature(reference[0])
+    assert sum(status == "CLOSED" for status, _ in signature["spines"]) == 2
+    assert lattice_faults(reference[0], signature) == []
+    assert alike(reference, solve(moved(_exact_ring(), degrees, offset)), swap=True) == []
 
 
 @pytest.mark.parametrize("seed", (11, 23, 61))
 def test_ring_relations_and_plan_survive_micron_noise(seed):
-    # Sides under noise are R1, L4 records L4F, labels of tied sides LAT-4 (test_lattice_gaps).
-    # 100 um puts hinge residuals at 0.7-1.3 tau: inside the band of rule C, so no guard there.
-    context = relations(_exact_ring())
-    reference, plan = relation_signature(context), plan_signature(*solve(_exact_ring()))
-    assert lattice_faults(context, reference) == []
+    # Labels of tied sides are LAT-4 (test_lattice_gaps). Sides (R1) and L4 records (L4F) agree since LAT-3.
+    reference = solve(_exact_ring())
+    assert lattice_faults(reference[0], relation_signature(reference[0])) == []
     for microns, offset in [(m, o) for m in (1, 10) for o in (0., 64., 200.)]:
-        noisy = moved(_exact_ring(), 0., offset, microns, seed)
-        actual = clear_of_tau(lambda s: relation_signature(relations(s)), noisy, f"{microns} um at {offset} m")
-        assert_same_relations(reference, actual, skip=("sides", "features"), swap=True)
-        assert clear_of_tau(lambda s: plan_signature(*solve(s)), noisy, f"{microns} um at {offset} m") == plan
+        noisy = solve(moved(_exact_ring(), 0., offset, microns, seed))
+        assert alike(reference, noisy, swap=True) == [], f"{microns} um at {offset} m"
 
 
 # --------------------------------------------------------------------------- E1: the stair wall, wide and tall
@@ -373,17 +484,14 @@ def test_stair_wall_keeps_its_relations_and_plan_through_an_interior_bump(width,
 @pytest.mark.parametrize("bump", (0., .15))
 def test_tall_stair_wall_keeps_its_relations_and_plan_under_noise_translation_and_rotation(bump):
     # The wide wall ties its base with its right side: its labels are LAT-4. R 530 at 200 m.
-    # 100 um puts its corners at 0.9-1.15 tau: inside the band of rule C, so no guard there.
     source = _stair(2., 4., 5., bump)
-    context = relations(moved(source))
-    reference, plan = relation_signature(context), plan_signature(*solve(moved(source)))
-    assert lattice_faults(context, reference) == []
+    reference = solve(moved(source))
+    assert lattice_faults(reference[0], relation_signature(reference[0])) == []
     cases = [(m, 0., o) for m in (1, 10) for o in (0., 64., 200.)]
     cases += [(0, d, o) for d in (13., 40., 77., 190.) for o in (0., 64., 200.)]
     for microns, degrees, offset in cases:
-        placed, what = moved(source, degrees, offset, microns, 3), f"{microns} um, {degrees} deg, {offset} m"
-        assert clear_of_tau(lambda s: relation_signature(relations(s)), placed, what) == reference
-        assert clear_of_tau(lambda s: plan_signature(*solve(s)), placed, what) == plan
+        placed = solve(moved(source, degrees, offset, microns, 3))
+        assert alike(reference, placed) == [], f"{microns} um, {degrees} deg, {offset} m"
 
 
 # --------------------------------------------------------------------------- E2: the lattice along a growing peak
@@ -421,15 +529,32 @@ def test_rounded_profile_keeps_its_relations_and_plan_under_noise_translation_an
     # (test_lattice_gaps). R reaches 2240 for k = 6 at 200 m here. 100 um on these
     # 0.16-0.46 m segments is 2-6 tau: beyond the tolerance, no target.
     source = _exact_rounded(k, bump)
-    context = relations(moved(source))
-    reference, plan = relation_signature(context), plan_signature(*solve(moved(source)))
-    assert len(reference["bridged"]) == 4
-    assert lattice_faults(context, reference) == []
+    reference = solve(moved(source))
+    signature = relation_signature(reference[0])
+    assert len(signature["bridged"]) == 4
+    assert lattice_faults(reference[0], signature) == []
     for microns, degrees, offset in ((1, 0., 0.), (10, 0., 0.), (1, 0., 64.), (10, 0., 64.),
                                      (0, 13., 0.), (0, 77., 64.), (0, 190., 64.), (0, 0., 200.)):
-        placed, what = moved(source, degrees, offset, microns, 5), f"{microns} um, {degrees} deg, {offset} m"
-        assert clear_of_tau(lambda s: relation_signature(relations(s)), placed, what) == reference
-        assert clear_of_tau(lambda s: plan_signature(*solve(s)), placed, what) == plan
+        placed = solve(moved(source, degrees, offset, microns, 5))
+        assert alike(reference, placed) == [], f"{microns} um, {degrees} deg, {offset} m"
+
+
+# --------------------------------------------------------------------------- sheared panels near the envelope
+
+
+@pytest.mark.parametrize("degrees,offset,microns,seed", [
+    (0., 256.18248336009935, 0, 937),  # R 1977: the error reaches 8 tau, residuals clear of the 0.3 tau band
+    (84.40, 370.298, 1, 729), (0., 307.886, 3, 993), (127.16, 145.752, 10, 145),
+])
+def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degrees, offset, microns, seed):
+    # The 2 mm/m shear of test_surface_precision (20 tau). Far from the origin the error of a turn exceeds
+    # tau: rule C still decides by tau, the decision may flip with the placement, and the flip is marked.
+    from scaffold_core.tests.test_surface_precision import _panels
+    base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
+    reference, placed = relations(moved(base)), relations(moved(base, degrees, offset, microns, seed))
+    a, b = relation_signature(reference), relation_signature(placed)
+    premise(unmarked_differences(a, b, None, swap=True), "the placement changes a relation of the panels")
+    assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
 
 
 # --------------------------------------------------------------------------- the L4 record of the bent wall

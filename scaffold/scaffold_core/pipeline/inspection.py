@@ -22,7 +22,9 @@ from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
-from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RelationSnapshot, RunCornerKind
+from scaffold_core.layer_3_relations.model import (
+    PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
+)
 from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
@@ -184,6 +186,54 @@ def inspect_lattice(context, graph) -> LatticeView:
         if group.get(run) is None:
             marks[run].append(SPINE_WITHOUT_GROUP)
     return LatticeView(mesh.patches, {run: tuple(kinds) for run, kinds in marks.items()}, mesh)
+
+
+@dataclass(frozen=True)
+class UncertainView:
+    """What rule C marks UNCERTAIN (LAT-3), as the edge slots the Structure Overlay draws.
+
+    Display only: no decision reads a mark. Each item lists the (use, physical
+    segment index) slots of one marked record. corners: the end segments of the
+    two runs of a RunCornerRelation; pieces: the segments of a
+    PatchChainShapeRelation; pairs: the segments of the two runs of a lattice
+    relation, in a patch or at a node, each pair once; links: the end segments
+    of the two uses a SurfaceLink joins.
+    """
+
+    corners: tuple[tuple[tuple[str, int], ...], ...] = ()
+    pieces: tuple[tuple[tuple[str, int], ...], ...] = ()
+    pairs: tuple[tuple[tuple[str, int], ...], ...] = ()
+    links: tuple[tuple[tuple[str, int], ...], ...] = ()
+
+
+def inspect_uncertain(context, graph, lattice: LatticeView | None = None) -> UncertainView:
+    """The records rule C marks: corners and pieces of Layer 3, the pairs of the lattice (none without it) and the
+    surface links of the drawn structure."""
+    graph.require_topology(context)
+    relations, chains = context.relation_snapshot, context.geometry_facts.chain_facts
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+
+    def end(run, role):
+        e = runs[run]
+        return e.patch_chain_id, e.segment_indices[0 if (role is PatchChainEndpointRole.START) == (
+            e.orientation_sign > 0) else -1]
+
+    def walk_end(use, last):
+        return use.id, len(chains[use.chain_id].segments) - 1 if last == (use.orientation_sign > 0) else 0
+
+    corners = tuple((end(c.first_directional_evidence_id, c.first_endpoint_role),
+                     end(c.second_directional_evidence_id, c.second_endpoint_role))
+                    for c in relations.run_corner_relations if c.uncertain)
+    pieces = tuple(tuple((s.patch_chain_id, i) for i in s.segment_indices)
+                   for s in relations.patch_chain_shape_relations if s.uncertain)
+    mesh = lattice.mesh if lattice is not None else None
+    paired = () if mesh is None else (*(r for p in mesh.patches for r in p.relations),
+                                      *(r for pairs in mesh.node_relations.values() for r in pairs))
+    marked = dict.fromkeys(tuple(sorted((r.first_run_id, r.second_run_id))) for r in paired if r.uncertain)
+    pairs = tuple(tuple((runs[run].patch_chain_id, i) for run in pair for i in runs[run].segment_indices)
+                  for pair in marked)
+    links = tuple((walk_end(link.before, True), walk_end(link.after, False)) for link in graph.links if link.uncertain)
+    return UncertainView(corners, pieces, pairs, links)
 
 
 def _structure_report(context, graph):

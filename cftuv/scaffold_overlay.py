@@ -28,6 +28,7 @@ _LAYERS = {
     # Drawn first, so the wider marks stay visible under the group of each run.
     "Lattice": ("Diverges", "Seed", "Group 0", "Group 1", "No group", "Node pairs"),
     "Conflicts": ("Odd cycle", "Ring", "Defect +", "Defect −"),
+    "Uncertain": ("Corner", "Shape piece", "Lattice pair", "Link"),
     "Openings": ("Reveal", "Rim"),
 }
 # Legend icon, RGBA and width in screen pixels.
@@ -67,6 +68,12 @@ _STYLE = {
     "Ring": ("COLLECTION_COLOR_03", (1., .75, 0., 1.), 9),
     "Defect +": ("COLLECTION_COLOR_02", (1., .5, .1, 1.), 3),
     "Defect −": ("COLLECTION_COLOR_05", (.2, .6, 1., 1.), 3),
+    # What rule C marks UNCERTAIN, each on its own track beside the stroke it marks: corners, pieces and links
+    # between the edge and the pChain track, lattice pairs between the pChain and the lattice tracks.
+    "Corner": ("COLLECTION_COLOR_07", (1., .12, .85, 1.), 4),
+    "Shape piece": ("COLLECTION_COLOR_03", (1., .9, .1, 1.), 4),
+    "Lattice pair": ("COLLECTION_COLOR_05", (.1, .95, 1., 1.), 4),
+    "Link": ("COLLECTION_COLOR_02", (1., .55, .05, 1.), 4),
     "Reveal": ("COLLECTION_COLOR_04", (.08, .85, .42, .56), 0),
     "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 2),
 }
@@ -178,6 +185,24 @@ def _geometry(obj, base, graph, traits, names, roles):
     return points, counts, labels
 
 
+def _tracks(obj, base, graph, scale, limit):
+    """Each use's track inset by scale of the bounding diagonal: its edge slots in physical Chain order."""
+    mesh = obj.data
+    coords = [v.co.copy() for v in mesh.vertices]
+    inside = {}
+    for tri in mesh.loop_triangles:
+        a, b, c = tri.vertices
+        inside[a, b], inside[b, c], inside[c, a] = c, a, b
+    pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * scale
+    pairs = {}
+    for loop in graph.loops:
+        tracks = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad, limit)
+        for use, segments in zip(loop.uses, tracks, strict=True):
+            # The original edge slots in physical Chain order, as for intervals.
+            pairs[use.id] = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+    return pairs
+
+
 def _lattice(obj, base, graph, view):
     """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
     of the skeleton regions, the divergence marks; the runs of each odd cycle and ring; a cross at each node
@@ -186,19 +211,8 @@ def _lattice(obj, base, graph, view):
     A line is captioned by its direction family, the same across hinges. Everything is computed here, once:
     the draw callback only draws these points.
     """
-    mesh = obj.data
-    coords = [v.co.copy() for v in mesh.vertices]
-    inside = {}
-    for tri in mesh.loop_triangles:
-        a, b, c = tri.vertices
-        inside[a, b], inside[b, c], inside[c, a] = c, a, b
     pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .0075
-    pairs = {}
-    for loop in graph.loops:
-        tracks = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad, .3)
-        for use, segments in zip(loop.uses, tracks, strict=True):
-            # The original edge slots in physical Chain order, as for intervals.
-            pairs[use.id] = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+    pairs = _tracks(obj, base, graph, .0075, .3)
     runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
     group = view.group_by_run
     seeds = set(view.seed_line_ids)
@@ -238,6 +252,21 @@ def _lattice(obj, base, graph, view):
     return points, +counts, labels
 
 
+def _uncertain(obj, base, graph, view):
+    """What rule C marks UNCERTAIN (view: the edge slots of each marked record), each kind on its own track:
+    corners, pieces and links beside the pChain track, lattice pairs beside the lattice track. Computed here,
+    once: the draw callback only draws these points."""
+    chains, lattice = _tracks(obj, base, graph, .0015, .08), _tracks(obj, base, graph, .005, .23)
+    points, counts = {key: [] for key in _LAYERS["Uncertain"]}, Counter()
+    for key, items, track in (("Corner", view.corners, chains), ("Shape piece", view.pieces, chains),
+                              ("Lattice pair", view.pairs, lattice), ("Link", view.links, chains)):
+        for item in items:
+            points[key].extend(p for use, i in item for p in track[use][i])
+        counts[key] = len(items)
+    counts["Uncertain"] = sum(counts.values())
+    return points, +counts
+
+
 def _quilt_triangles(mesh, ownership):
     """One flat colour per accepted island, using Blender's source tessellation."""
     if ownership.keys() != set(range(len(mesh.polygons))):
@@ -263,17 +292,27 @@ def _inspect(context):
     traits = api.patch_traits(base, graph)
     obj = context.active_object
     points, counts, labels = _geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    view = None
     try:
-        lattice_points, lattice_counts, lattice_labels = _lattice(obj, base, graph, api.lattice(base, graph))
+        view = api.lattice(base, graph)
+        lattice_points, lattice_counts, lattice_labels = _lattice(obj, base, graph, view)
     except Exception as exc:
         # The lattice is inspection only: without it the other layers are still drawn.
         print(f"[CFTUV] Patch lattice skipped: {type(exc).__name__}: {exc}", flush=True)
         lattice_points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
         lattice_counts, lattice_labels = Counter(), []
+    try:
+        # The marks are inspection only too; without the lattice they show no lattice pair.
+        uncertain_points, uncertain_counts = _uncertain(obj, base, graph, api.uncertain(base, graph, view))
+    except Exception as exc:
+        print(f"[CFTUV] Uncertain marks skipped: {type(exc).__name__}: {exc}", flush=True)
+        uncertain_points, uncertain_counts = {key: [] for key in _LAYERS["Uncertain"]}, Counter()
     points.update(lattice_points)
+    points.update(uncertain_points)
     counts.update(lattice_counts)
-    counts.setdefault("Lattice", 0)
-    counts.setdefault("Conflicts", 0)
+    counts.update(uncertain_counts)
+    for layer in ("Lattice", "Conflicts", "Uncertain"):
+        counts.setdefault(layer, 0)
     return points, counts, labels + lattice_labels, warnings
 
 
@@ -538,8 +577,9 @@ def draw_panel(layout, context):
         row = box.row(align=True)
         count = _active.counts.get(name)
         filled = "Quilts" not in _active.hidden
-        # A lattice row is enabled by what it draws: grey lines of a mesh without supports can be hidden.
-        drawn = any(_active.points[key] for key in styles) if name in ("Lattice", "Conflicts") else count != 0
+        # A lattice or mark row is enabled by what it draws: grey lines of a mesh without supports can be hidden.
+        drawn = (any(_active.points[key] for key in styles) if name in ("Lattice", "Conflicts", "Uncertain")
+                 else count != 0)
         row.enabled = drawn and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
         label = {"Spines": "Compound spines", "Lattice": "Patch lattice"}.get(name, name)

@@ -16,6 +16,7 @@ from scaffold_core.layer_3_relations.run_corners import run_corner_kind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
+from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.tests.test_wall_belts import _walls
 
@@ -68,9 +69,22 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     assert [(s.uses, s.ribs) for s in clean.spines] == [(s.uses, s.ribs) for s in noisy.spines]
     assert any(l.status == "NOT_TWO_LINES" and l.semantic_status == "CONTINUES" for l in noisy.links)
     assert any(s.rectangular for s in clean.loops) and not any(s.rectangular for s in noisy.loops)
-    far = inspect_chain_structure(_panels(.15, midpoint=.002, offset=(3000, 1200, 400)))
-    assert any(l.semantic_status == "UNCERTAIN" and l.crossing for l in far.links)
-    assert not any(l.semantic_status == "CONTINUES" for l in far.links)
+    # LAT-3, rule C: the far case was at (3000, 1200, 400), R 29000, outside the envelope R <= 3000 of the
+    # lattice programme, where the old rule answered UNCERTAIN links and no continuation. It moved inside the
+    # envelope to R 1940, every decided residual 0.3 tau clear of tau: the tolerance decides as at the origin,
+    # the same paths, ribs and links without a rectangle, and the error only marks.
+    context = clear_of_tau(lambda offset: _panels(.15, midpoint=.002, offset=offset), (200, 80, 27), "R 1940")
+    assert envelope_ratio(context.source_snapshot) <= 3000
+    far = inspect_chain_structure(context)
+    assert [(s.uses, s.ribs) for s in far.spines] == [(s.uses, s.ribs) for s in noisy.spines]
+    assert sorted((l.before.id, l.after.id, l.status, l.semantic_status) for l in far.links) == sorted(
+        (l.before.id, l.after.id, l.status, l.semantic_status) for l in noisy.links)
+    assert not any(s.rectangular for s in far.loops) and any(l.uncertain for l in far.links)
+    # Outside the envelope (R 29000) rule C promises no invariance but still decides by tau: the noisy sides
+    # prove no rectangle. An error that widened tau (residual <= tau + error) would prove one here.
+    outside_context = _panels(.15, midpoint=.002, offset=(3000, 1200, 400))
+    assert envelope_ratio(outside_context.source_snapshot) > 3000
+    assert not any(s.rectangular for s in inspect_chain_structure(outside_context).loops)
 
 
 @pytest.mark.parametrize("copies, expected", [(0, "NO_CROSSING"), (2, "AMBIGUOUS")])

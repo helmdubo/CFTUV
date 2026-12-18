@@ -456,6 +456,10 @@ class PatchChainShapeRelation:
     # Interior fan turns and absolute angular error bounds in segment order.
     measured_turns: tuple[tuple[float, float], ...] = ()
     tangent_arc: bool = False
+    # Rule C mark: a decision that shaped this piece (its kind, its line
+    # precision, a corner or tangent arc that bounds it) lies within the
+    # measurement error of its tolerance. The tolerance decided; no decision reads this.
+    uncertain: bool = False
 
 
 class RunCornerKind(str, Enum):
@@ -511,6 +515,9 @@ class RunCornerRelation:
     interior_angle_sum: float
     confidence: float
     evidence: tuple[Evidence, ...] = ()
+    # Rule C mark: the angle lies within its measurement error of the corner
+    # tolerance, so rounding could change the kind. No decision reads this.
+    uncertain: bool = False
 
 
 @dataclass(frozen=True)

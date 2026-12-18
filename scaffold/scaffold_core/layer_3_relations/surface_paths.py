@@ -19,7 +19,7 @@ from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
 from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainSpan, RunCornerKind
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
 from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
@@ -38,6 +38,9 @@ class SurfaceLink:
     semantic_status: str
     before_span: PatchChainSpan | None = None
     after_span: PatchChainSpan | None = None
+    # Rule C mark: the straight or right angle that decided the status lies
+    # within its error of the tolerance. No decision reads it.
+    uncertain: bool = False
 
     @property
     def local(self):
@@ -65,10 +68,13 @@ class SurfaceSpine:
                 and (bool(self.member_spans) or self.uses[0].start_vertex_id != self.uses[-1].end_vertex_id))
 
 
-def _supports_turn(angle, error, kind, turns, before, after, hinge):
-    """The target must lie within the incident directions actually sampled on the surface."""
+def _turn_gap(angle, error, kind, turns, before, after, hinge):
+    """How far the target lies outside the incident directions actually sampled on the surface, and its error.
+
+    Rule C: the gap decides by the tolerance; the error of the corner and of the samples only marks it.
+    """
     target = pi if kind is RunCornerKind.STRAIGHT else min(RIGHT_CORNER_ANGLES, key=lambda r: abs(angle - r))
-    low, high = angle - error, angle + error
+    low = high = angle
     # The two sectors through a hinge end at the same vertex. Walk away
     # from it on each side, respecting each patch's own signed fan turns.
     for use, incoming in zip((before, after, *hinge), (True, False, False, True)):
@@ -76,10 +82,12 @@ def _supports_turn(angle, error, kind, turns, before, after, hinge):
         if samples:
             if incoming == (use.orientation_sign == 1):
                 samples = reversed(samples)
+            samples = tuple(samples)
             offsets = tuple(accumulate((a for a, _ in samples), initial=0.))
             low += min(offsets)
             high += max(offsets)
-    return low <= target <= high
+            error += sum(e for _, e in samples)
+    return max(0., low - target, target - high), error
 
 
 def _links(context, loops, linear, border, graph):
@@ -91,7 +99,7 @@ def _links(context, loops, linear, border, graph):
             contacts[a.patch_chain_id, -1].append(c)
             contacts[b.patch_chain_id, 0].append(c)
     noisy = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
-             if status in ("SIDE_TURNS", "UNCERTAIN") and u.id in linear}
+             if status == "SIDE_TURNS" and u.id in linear}
     turns = {uid: spans[0].measured_turns for uid in noisy
              if (spans := graph.spans.get(uid)) and len(spans) == 1 and spans[0].measured_turns}
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
@@ -123,11 +131,9 @@ def _links(context, loops, linear, border, graph):
             span = None
             if item:
                 candidate, samples = item
-                precision = line_precision(samples, sum(x for x, _ in samples))
-                if precision == "SIDE_TURNS":
+                if line_precision(samples, sum(x for x, _ in samples)) == "SIDE_TURNS":
                     local_turns[use.id] = samples
-                if precision != "UNCERTAIN":
-                    span = candidate
+                span = candidate
             parts.append(span)
         plane = measure_chain_plane(context, (a, b), parts)
         # A short bevel and its wall form one measured path across a
@@ -138,20 +144,23 @@ def _links(context, loops, linear, border, graph):
             lengths = [context.geometry_facts.chain_facts[u.chain_id].length for u in (a, b)]
             lever = min(lengths) / max(lengths)
         continuation = "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING")
+        marks = ()
         if angle is None or plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
         elif (a.id not in linear and not parts[0]) or (b.id not in linear and not parts[1]):
             status = "NOT_TWO_LINES"
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
-        elif (straight := structural_match(abs(angle - pi) * lever, error * lever)):
-            status = continuation
-        elif (right := structural_match(min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error)):
-            status = "ORTHOGONAL"
-        elif straight is None or right is None:
-            status = "UNCERTAIN"
         else:
-            status = "TURN"
+            straight = abs(angle - pi) * lever, error * lever
+            right = min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error
+            marks = uncertain_near(*straight), uncertain_near(*right)
+            if structural_match(*straight):
+                status = continuation
+            elif structural_match(*right):
+                status = "ORTHOGONAL"
+            else:
+                status = "TURN"
 
         noisy_side = a.id in noisy or b.id in noisy or bool(local_turns)
         samples = turns | local_turns if local_turns else turns
@@ -160,10 +169,13 @@ def _links(context, loops, linear, border, graph):
         # The local corner supplies both the right-turn and continuation
         # evidence. Precision can narrow either claim, never create one.
         local_claim = hinge is None and status in ("ORTHOGONAL", "CONTINUES")
-        if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN", "UNCERTAIN")):
+        if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN")):
             kind = run_corner_kind(angle)
-            if kind is RunCornerKind.OTHER or (
-                    status == "TURN" and not _supports_turn(angle, error, kind, samples, a, b, hinge_uses)):
+            # A measured turn supports the target only if the sampled directions reach it within the tolerance.
+            sampled = kind is not RunCornerKind.OTHER and status == "TURN"
+            gap = _turn_gap(angle, error, kind, samples, a, b, hinge_uses) if sampled else (0., 0.)
+            marks = (*marks, sampled and uncertain_near(*gap))
+            if kind is RunCornerKind.OTHER or not structural_match(*gap):
                 semantic = "TURN"
             elif hinge is not None:
                 if any(u.id not in linear for u in hinge_uses):
@@ -182,7 +194,7 @@ def _links(context, loops, linear, border, graph):
         # valid over the two recorded intervals, even at an exact angle.
         if (noisy_side or any(parts)) and status != "UNRESOLVED":
             status = "NOT_TWO_LINES"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, semantic, *parts)
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, semantic, *parts, any(marks))
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]

@@ -38,7 +38,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import (
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
 from scaffold_core.layer_3_relations.quad_ladders import build_patch_quad_ladder_relations
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_count, uncertain_near
 from scaffold_core.layer_3_relations.run_corners import (
     build_run_bridged_corner_relations,
     build_run_corner_relations,
@@ -132,6 +132,7 @@ def build_relation_snapshot(
         patch_adjacencies,
         chain_facts=geometry.chain_facts,
     )
+    hinge_marks = []
     connected_direction_families = build_connected_direction_families(
         topology,
         geometry,
@@ -143,6 +144,7 @@ def build_relation_snapshot(
         run_corner_relations,
         scaffold_node_incident_edge_relations,
         shared_chain_patch_chain_relations,
+        hinge_marks=hinge_marks,
     )
     return RelationSnapshot(
         patch_adjacencies=patch_adjacencies,
@@ -170,7 +172,10 @@ def build_relation_snapshot(
             connected_direction_families,
             patch_chain_directional_evidence,
             geometry,
-        ) + patch_chain_shape_diagnostics,
+        ) + patch_chain_shape_diagnostics + uncertain_count("PATCH_ADJACENCY_COPLANAR", (
+            (a.id, any(uncertain_near(abs(s.signed_angle_radians), s.angle_error_radians)
+                       for s in a.segment_dihedrals if s.signed_angle_radians is not None))
+            for a in patch_adjacencies.values())) + uncertain_count("HINGE_TRANSPORT_AXIS", hinge_marks),
     )
 
 
@@ -214,9 +219,9 @@ def _build_patch_adjacency(
             if len(kinds) != 1:
                 status = "MIXED"
             else:
-                # Preserve the measured turn on a poorly resolved face.
-                # Only LOCAL can authorize a transport or coplanar link.
-                status = "UNCERTAIN" if None in flat else "LOCAL"
+                # Rule C: the tolerance decides coplanarity; only LOCAL can
+                # authorize a transport or coplanar link.
+                status = "LOCAL"
                 dihedral_kind, = kinds
                 signed_angle = atan2(
                     fsum(s.length * sin(t) for s, t in zip(chain.segments, angles)),
@@ -255,7 +260,7 @@ def signed_dihedral(
     return atan2(sine, cosine)
 
 
-def _dihedral_kind(signed_angle: float, coplanar: bool | None) -> DihedralKind:
+def _dihedral_kind(signed_angle: float, coplanar: bool) -> DihedralKind:
     if coplanar:
         return DihedralKind.COPLANAR
     if signed_angle > 0.0:

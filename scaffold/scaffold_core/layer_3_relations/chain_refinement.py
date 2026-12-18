@@ -20,7 +20,7 @@ from typing import Iterator
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import roundoff_match
+from scaffold_core.layer_3_relations.roundoff import structural_match
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -175,14 +175,9 @@ def _side_status(chain, facts, use, pieces):
 
 
 def line_precision(turns, total):
-    if (all(abs(a) <= DEFAULT_FLOAT_EPSILON for a, _ in turns)
-            and abs(total) <= DEFAULT_FLOAT_EPSILON):
-        return "LINE"
-    matches = [roundoff_match(abs(a), e) for a, e in turns]
-    matches.append(roundoff_match(abs(total), sum(e for _, e in turns)))
-    if False in matches:
-        return "SIDE_TURNS"
-    return "UNCERTAIN" if None in matches else "LINE"
+    """Rule C: a line within the tolerance at every vertex and in total; the shape piece carries the mark."""
+    measures = [(abs(a), e) for a, e in turns] + [(abs(total), sum(e for _, e in turns))]
+    return "LINE" if all(structural_match(residual, error) for residual, error in measures) else "SIDE_TURNS"
 
 
 def side_status_index(context):
