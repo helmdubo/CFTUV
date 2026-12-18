@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import PatchChainId, PatchId, VertexId
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build_patch_chain_endpoint_relations
 from scaffold_core.layer_3_relations.model import (
@@ -125,11 +126,11 @@ def test_pipeline_builds_closed_loop_patch_chain_endpoint_relations() -> None:
 
     snapshot = context.relation_snapshot
     assert snapshot is not None
-    assert len(snapshot.patch_chain_endpoint_samples) == 16
-    assert len(snapshot.patch_chain_endpoint_relations) == 24
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples) == 16
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_relations) == 24
     assert {
         relation.kind
-        for relation in snapshot.patch_chain_endpoint_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_relations
     } >= {
         PatchChainEndpointRelationKind.CORNER_CONNECTOR,
         PatchChainEndpointRelationKind.AMBIGUOUS,
@@ -143,10 +144,10 @@ def test_cylinder_endpoint_relations_use_local_face_fan_normals() -> None:
 
     snapshot = context.relation_snapshot
     assert snapshot is not None
-    assert snapshot.patch_chain_endpoint_relations
+    assert graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_relations
     assert all(
         relation.kind is not PatchChainEndpointRelationKind.DEGENERATE
-        for relation in snapshot.patch_chain_endpoint_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_relations
     )
 
 

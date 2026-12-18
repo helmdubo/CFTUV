@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import ChainId, SourceEdgeId, SourceVertexId
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
@@ -74,7 +75,7 @@ def test_opposite_patch_chain_orientation_reverses_direction_and_endpoints() -> 
     snapshot = build_relation_snapshot(topology, geometry)
     parent_run = next(
         run
-        for run in snapshot.chain_directional_runs
+        for run in graph_records(topology, geometry, snapshot).chain_directional_runs
         if run.source_edge_ids == (SourceEdgeId("e10"),)
     )
 

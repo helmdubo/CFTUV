@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
@@ -97,11 +98,11 @@ def test_cylinder_scaffold_nodes_group_materialized_seam_vertices_by_source_vert
 
     samples_by_id = {
         sample.id: sample
-        for sample in snapshot.patch_chain_endpoint_samples
+        for sample in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples
     }
     relations_by_id = {
         relation.id: relation
-        for relation in snapshot.patch_chain_endpoint_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_relations
     }
     for node in snapshot.scaffold_nodes:
         node_vertex_ids = set(node.vertex_ids)
@@ -127,8 +128,8 @@ def test_scaffold_node_builder_does_not_change_layer_1_identity() -> None:
     build_scaffold_nodes(
         topology,
         snapshot.loop_corners,
-        snapshot.patch_chain_endpoint_samples,
-        snapshot.patch_chain_endpoint_relations,
+        graph_records(topology, geometry, snapshot).patch_chain_endpoint_samples,
+        graph_records(topology, geometry, snapshot).patch_chain_endpoint_relations,
     )
 
     assert dict(topology.chains) == original_chains
@@ -182,9 +183,9 @@ def test_scaffold_node_code_does_not_introduce_deferred_terms() -> None:
 def test_scaffold_node_member_ids_equal_a_scan_over_all_records() -> None:
     # The builder indexes records by vertex id; each node must still list
     # exactly the records a full scan would find, sorted by id.
-    snapshot = run_pass_1_relations(
-        run_pass_0(make_segmented_cylinder_tube_without_caps_with_one_seam_source())
-    ).relation_snapshot
+    context = run_pass_1_relations(run_pass_0(make_segmented_cylinder_tube_without_caps_with_one_seam_source()))
+    snapshot = context.relation_snapshot
+    records = graph_records(context.topology_snapshot, context.geometry_facts, snapshot)
 
     assert snapshot.scaffold_nodes
     for node in snapshot.scaffold_nodes:
@@ -193,10 +194,10 @@ def test_scaffold_node_member_ids_equal_a_scan_over_all_records() -> None:
             corner.id for corner in snapshot.loop_corners if corner.vertex_id in vertex_ids
         ))
         assert node.patch_chain_endpoint_sample_ids == tuple(sorted(
-            sample.id for sample in snapshot.patch_chain_endpoint_samples if sample.vertex_id in vertex_ids
+            sample.id for sample in records.patch_chain_endpoint_samples if sample.vertex_id in vertex_ids
         ))
         assert node.patch_chain_endpoint_relation_ids == tuple(sorted(
-            relation.id for relation in snapshot.patch_chain_endpoint_relations if relation.vertex_id in vertex_ids
+            relation.id for relation in records.patch_chain_endpoint_relations if relation.vertex_id in vertex_ids
         ))
 
 

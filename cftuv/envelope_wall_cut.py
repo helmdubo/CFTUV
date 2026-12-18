@@ -81,6 +81,9 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.guides, api.refine_joined = joined_strip_guides, refine_joined_uvs
         if not inspection:
             return api
+        from scaffold_core.pipeline.inspection import graph_records
+        # The scaffold graph records the relation snapshot no longer stores (LAT-5), rebuilt for a report.
+        api.graph_records = graph_records
         if not graph:
             return api
         from scaffold_core.pipeline.chain_relations import patch_chain_roles

@@ -326,7 +326,7 @@
   },
   "growth": {
     "LAT-2": {
-      "note": "LAT-2, снимается долгом 5 в LAT-5: line_lattice.mesh_lattice (G0 DD-56) разбивает каждый патч тем же partition_lines, которым солвер разбивает остров (layer_5_runtime/frame_free.py), и третий вызов boundary_normals (плоский патч; сам вызов местом решения не считается). Пока Layer 5 не читает решётку, разбиение считается дважды; в LAT-5 Layer 5 читает группы решётки и его копия уходит вместе с параллелями по AlignmentClass. Новое в LAT-2 (3/3): run_corner_kind классифицирует каждую развёртку пары в узле (тот же допуск, что у RunCornerRelation, одно место); _snap ставит длины линий и веса опор в ярусы допуска линии τ (сортировка по длине, сравнение с STRUCTURAL_TOLERANCE), и затравка — первая по ярусу, ничья по порядку исходников; параллели патча — допуск прямого угла (касательная к граням на сгибе и зазор углов); двугранный угол ≡ компланарен по τ (правило C); дефект вершины решает допуск прямого угла, погрешность только метит. Вето хордой и пролёт ушли из решётки в LAT-2 (2/3); chord_errors остаётся в line_lattice.py как мера солвера, её читает skeleton.py. Против первой версии LAT-2 (tol 85, named 159, raw 16) рост не больше.",
+      "note": "LAT-2, снимается долгом 5 в LAT-7 (метка перенесена в LAT-5): line_lattice.mesh_lattice (G0 DD-56) разбивает каждый патч тем же partition_lines, которым солвер разбивает остров (layer_5_runtime/frame_free.py), и третий вызов boundary_normals (плоский патч; сам вызов местом решения не считается). Пока Layer 5 не читает решётку, разбиение считается дважды; в LAT-5 Layer 5 читает группы решётки и его копия уходит вместе с параллелями по AlignmentClass. Новое в LAT-2 (3/3): run_corner_kind классифицирует каждую развёртку пары в узле (тот же допуск, что у RunCornerRelation, одно место); _snap ставит длины линий и веса опор в ярусы допуска линии τ (сортировка по длине, сравнение с STRUCTURAL_TOLERANCE), и затравка — первая по ярусу, ничья по порядку исходников; параллели патча — допуск прямого угла (касательная к граням на сгибе и зазор углов); двугранный угол ≡ компланарен по τ (правило C); дефект вершины решает допуск прямого угла, погрешность только метит. Вето хордой и пролёт ушли из решётки в LAT-2 (2/3); chord_errors остаётся в line_lattice.py как мера солвера, её читает skeleton.py. Против первой версии LAT-2 (tol 85, named 159, raw 16) рост не больше.",
       "lattice": {
         "tolerance_calls": {
           "layer_3_relations/line_lattice.py": 2
@@ -351,46 +351,8 @@
     "note": "Долги решётки: что удаляется, каким срезом, почему. anchors — имена в scaffold_core, которые уходят вместе с долгом (путь::Имя или путь::Класс.поле). Тест бюджета падает, если долгов больше, чем записано в DEBTS теста, если якорь долга уже снят (долг оплачен: убери запись и опусти DEBTS) и если рост из раздела growth не назван долгом.",
     "entries": [
       {
-        "removes": "ScaffoldNodeIncidentEdgeRelation",
-        "slice": "LAT-5",
-        "why": "пары концов прогонов в узле дают отношения решётки DD-56 (MeshLattice.node_relations)",
-        "anchors": [
-          "layer_3_relations/model.py::ScaffoldNodeIncidentEdgeRelation",
-          "layer_3_relations/model.py::RelationSnapshot.scaffold_node_incident_edge_relations"
-        ]
-      },
-      {
-        "removes": "SharedChainPatchChainRelation",
-        "slice": "LAT-5",
-        "why": "две стороны одной Chain — отношение ≡ (SAME_CHAIN) решётки DD-56",
-        "anchors": [
-          "layer_3_relations/model.py::SharedChainPatchChainRelation",
-          "layer_3_relations/model.py::RelationSnapshot.shared_chain_patch_chain_relations"
-        ]
-      },
-      {
-        "removes": "ScaffoldJunction",
-        "slice": "LAT-5",
-        "why": "SELF_SEAM и CROSS_PATCH — запрос к топологии L1, не хранимая запись",
-        "anchors": [
-          "layer_3_relations/model.py::ScaffoldJunction",
-          "layer_3_relations/model.py::RelationSnapshot.scaffold_junctions"
-        ]
-      },
-      {
-        "removes": "B-поля снимка: прогоны Chain, образцы и отношения концов, рёбра",
-        "slice": "LAT-5",
-        "why": "промежуточные записи построения; из хранения RelationSnapshot уходят, когда их читатели читают решётку",
-        "anchors": [
-          "layer_3_relations/model.py::RelationSnapshot.chain_directional_runs",
-          "layer_3_relations/model.py::RelationSnapshot.patch_chain_endpoint_samples",
-          "layer_3_relations/model.py::RelationSnapshot.patch_chain_endpoint_relations",
-          "layer_3_relations/model.py::RelationSnapshot.scaffold_edges"
-        ]
-      },
-      {
         "removes": "разбиение острова в Layer 5 (frame_free.partition_lines, skeleton.surface_support)",
-        "slice": "LAT-5",
+        "slice": "LAT-7",
         "why": "Layer 5 читает группы решётки вместо своего разбиения; тогда разбиение считается один раз, и рост LAT-2 (копия partition_lines в mesh_lattice) оплачен",
         "anchors": [
           "layer_5_runtime/frame_free.py::partition_lines",
@@ -425,7 +387,7 @@
       },
       {
         "removes": "LAW_ERROR_MAX: сверка закона поверхности с 3D-поворотом по 5°, не по τ_angle",
-        "slice": "LAT-5",
+        "slice": "LAT-6",
         "why": "LAT-4 (6b) откатан: закон по τ_angle (0,1 рад) меняет квилты u_rounded_wall_noise_top (f110 переходит в квилт f30/f33/f94, тот становится FRAME_FREE; +5 линий без прямых углов в auto, +1 в up_z); Tier 3 шести мешей без изменений. Нужен разбор кусков, которые закон 5..5,73° держит UNRESOLVED",
         "anchors": [
           "layer_3_relations/patch_chain_shape.py::LAW_ERROR_MAX"

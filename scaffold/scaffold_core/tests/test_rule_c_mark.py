@@ -291,13 +291,13 @@ KNOWN_ERROR_DECISIONS = {
     ("layer_3_relations/patch_chain_shape.py", "_piece_record"): (1, "RESIDUAL", "a law residual against 5 deg"),
     ("layer_3_relations/patch_chain_shape.py", "_piece_diagnostics"): (1, "RESIDUAL", "the same, a diagnostic"),
     ("layer_4_features/transitions.py", "_boundary_roles"): (1, "CERTIFICATE", "the sign of a winding, +-2 pi"),
-    ("layer_5_runtime/islands.py", "_same_corner_support"): (3, "LAT-5", "roundoff_match joins corner supports"),
-    ("layer_5_runtime/islands.py", "_station_proof"): (1, "LAT-5", "a normal error gates a stitch proof"),
-    ("layer_5_runtime/islands.py", "_overlaps"): (1, "LAT-5", "a contact error widens the overlap limit"),
+    ("layer_5_runtime/islands.py", "_same_corner_support"): (3, "LAT-7", "roundoff_match joins corner supports"),
+    ("layer_5_runtime/islands.py", "_station_proof"): (1, "LAT-6", "a normal error gates a stitch proof"),
+    ("layer_5_runtime/islands.py", "_overlaps"): (1, "LAT-6", "a contact error widens the overlap limit"),
     ("layer_5_runtime/quilt_fill.py", "_uncertain_tip"): (1, "CERTIFICATE", "the sign of a tip triangle"),
-    ("layer_5_runtime/relief_fill.py", "_free_tips"): (2, "LAT-5", "a storage step decides a free tip"),
-    ("layer_5_runtime/skeleton.py", "_island_skeleton"): (2, "LAT-5", "run errors decide straight solver lines"),
-    ("layer_5_runtime/slit_fill.py", "_separate"): (1, "LAT-5", "a storage step separates slit banks"),
+    ("layer_5_runtime/relief_fill.py", "_free_tips"): (2, "LAT-10", "a storage step decides a free tip"),
+    ("layer_5_runtime/skeleton.py", "_island_skeleton"): (2, "LAT-7", "run errors decide straight solver lines"),
+    ("layer_5_runtime/slit_fill.py", "_separate"): (1, "LAT-10", "a storage step separates slit banks"),
     ("pipeline/bevel_joins.py", "_rank_contacts"): (1, "LAT-6", "an error ties contact lengths"),
     ("pipeline/height_layout.py", "_band_placement"): (1, "LAT-6", "roundoff_match picks a band direction"),
     ("pipeline/height_layout.py", "_reverse_tied_supports"): (1, "LAT-6", "roundoff_match ties supports"),
@@ -346,8 +346,10 @@ def test_the_places_where_an_error_still_decides_never_grow():
     known = Counter({place: count for place, (count, _, _) in KNOWN_ERROR_DECISIONS.items()})
     assert found - known == Counter(), "a new place lets the error decide: decide by tau (rule C) instead"
     assert known - found == Counter(), "a known place is gone: remove it from KNOWN_ERROR_DECISIONS"
+    # LAT-5 moved its places to the slices that remove them (study LAT-5 §4): island assembly and seams LAT-6,
+    # island lines and groups LAT-7, the fillers LAT-10. Only moved: the places are the same.
     assert {label for _, label, _ in KNOWN_ERROR_DECISIONS.values()} <= {
-        "LAT-5", "LAT-6", "CERTIFICATE", "RESIDUAL", "NO_DECISION"}
+        "LAT-6", "LAT-7", "LAT-10", "CERTIFICATE", "RESIDUAL", "NO_DECISION"}
 
 
 @pytest.mark.parametrize("hidden", [

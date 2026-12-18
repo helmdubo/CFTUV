@@ -622,20 +622,18 @@ class PatchQuadLadderRelation:
 
 @dataclass(frozen=True)
 class RelationSnapshot:
+    """The stored relations of Layer 3. The construction records of the scaffold graph (Chain runs, end samples
+    and their relations, ScaffoldEdges, ScaffoldJunctions, the incident-edge and shared-Chain relations) are built
+    and read in build_relation_snapshot and not stored (LAT-5): their readers read the lattice; a report rebuilds
+    them with pipeline.inspection.graph_records."""
+
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
-    chain_directional_runs: tuple[ChainDirectionalRun, ...] = ()
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()
     loop_corners: tuple[LoopCorner, ...] = ()
-    patch_chain_endpoint_samples: tuple[PatchChainEndpointSample, ...] = ()
-    patch_chain_endpoint_relations: tuple[PatchChainEndpointRelation, ...] = ()
     scaffold_nodes: tuple[ScaffoldNode, ...] = ()
-    scaffold_edges: tuple[ScaffoldEdge, ...] = ()
-    scaffold_junctions: tuple[ScaffoldJunction, ...] = ()
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
     run_bridged_corner_relations: tuple[RunBridgedCornerRelation, ...] = ()
-    scaffold_node_incident_edge_relations: tuple[ScaffoldNodeIncidentEdgeRelation, ...] = ()
-    shared_chain_patch_chain_relations: tuple[SharedChainPatchChainRelation, ...] = ()
     connected_direction_families: tuple[ConnectedDirectionFamily, ...] = ()
     alignment_classes: tuple[AlignmentClass, ...] = ()
     patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
@@ -199,36 +200,36 @@ def test_scaffold_graph_overlay_uses_existing_graph_records() -> None:
     assert snapshot is not None
     overlay = report["scaffold_graph_overlay"]
     assert overlay["scaffold_node_count"] == len(snapshot.scaffold_nodes)
-    assert overlay["scaffold_edge_count"] == len(snapshot.scaffold_edges)
-    assert overlay["scaffold_junction_count"] == len(snapshot.scaffold_junctions)
+    assert overlay["scaffold_edge_count"] == len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
+    assert overlay["scaffold_junction_count"] == len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions)
     assert overlay["scaffold_node_incident_edge_relation_count"] == len(
-        snapshot.scaffold_node_incident_edge_relations
+        graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     )
     assert overlay["shared_chain_patch_chain_relation_count"] == len(
-        snapshot.shared_chain_patch_chain_relations
+        graph_records(context.topology_snapshot, context.geometry_facts, snapshot).shared_chain_patch_chain_relations
     )
     assert [node["id"] for node in overlay["nodes"]] == sorted(node.id for node in snapshot.scaffold_nodes)
-    assert [edge["id"] for edge in overlay["edges"]] == sorted(edge.id for edge in snapshot.scaffold_edges)
+    assert [edge["id"] for edge in overlay["edges"]] == sorted(edge.id for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
     assert {
         edge["patch_chain_id"]
         for edge in overlay["edges"]
     } == {
         str(edge.patch_chain_id)
-        for edge in snapshot.scaffold_edges
+        for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges
     }
     assert {
         relation["id"]
         for relation in overlay["incident_relations"]
     } == {
         relation.id
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     }
     assert {
         relation["id"]
         for relation in overlay["shared_chain_relations"]
     } == {
         relation.id
-        for relation in snapshot.shared_chain_patch_chain_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).shared_chain_patch_chain_relations
     }
 
 
