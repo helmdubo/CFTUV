@@ -169,23 +169,11 @@ def test_inspection_marks_closed_coalesced_chain_and_vertex_run() -> None:
     assert closed_chain["source_edge_count"] == 4
     assert closed_chain["source_vertex_run"] == ["v0", "v1", "v2", "v3", "v0"]
     assert geometry_chain["is_closed"]
-    assert not geometry_chain["is_direction_stable"]
     assert geometry_chain["source_vertex_run"] == ["v0", "v1", "v2", "v3", "v0"]
     assert len(geometry_chain["segments"]) == 4
     assert geometry_chain["segments"][0]["source_edge_id"] == "e10"
     assert geometry_chain["segments"][0]["start_source_vertex_id"] == "v0"
     assert geometry_chain["segments"][0]["end_source_vertex_id"] == "v1"
-
-
-def test_a_straight_chain_is_direction_stable() -> None:
-    # LAT-4 removed the Layer 2 STRAIGHT hint; the report reads the line of DD-48 instead. Every Chain of a
-    # capped square prism is a straight edge run (it read False after the hint went: 12 of 12).
-    from scaffold_core.pipeline.inspection import geometry_summary_to_dict
-    from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
-
-    context = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
-    chains = geometry_summary_to_dict(context.geometry_facts, detail="full")["chains"]
-    assert len(chains) == 12 and all(chain["is_direction_stable"] for chain in chains)
 
 
 def test_inspection_output_order_is_stable() -> None:

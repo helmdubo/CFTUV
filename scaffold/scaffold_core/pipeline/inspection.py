@@ -30,7 +30,6 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
-from scaffold_core.layer_3_relations.roundoff import is_direction_line
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
 from scaffold_core.pipeline.bevel_binding import BevelBinding
@@ -462,12 +461,6 @@ def geometry_summary_to_dict(geometry: GeometryFactSnapshot, detail: str = "comp
                 "plane_deviation": facts.plane_deviation,
                 "chord_deviation": facts.chord_deviation,
                 "is_closed": facts.chord_length <= EPSILON,
-                # One direction along the whole Chain: the line of DD-48 on its 3D segment directions (LAT-4;
-                # formerly the Layer 2 STRAIGHT hint, which LAT-4 removed).
-                "is_direction_stable": (
-                    facts.chord_length > EPSILON
-                    and is_direction_line(segment.direction for segment in facts.segments)
-                ),
                 "source_vertex_run": [
                     str(source_vertex_id)
                     for source_vertex_id in facts.source_vertex_run
