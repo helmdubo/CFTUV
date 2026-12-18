@@ -106,8 +106,9 @@ def test_two_sides_only_bridge_same_class_surfaces(up, both):
         check_bevel_joins(replace(result, stitched_chain_ids=frozenset()), binding)
 
 
-@pytest.mark.parametrize("profile,closed", [((), True), (((1, 1, .4),), False)])
-def test_junction_is_a_leaf_and_only_a_proven_cycle_sews_both_rails(profile, closed):
+# A flat profile leaves four equal contacts: the first in source order is sewn.
+@pytest.mark.parametrize("profile,closed,contact", [((), True, "chain:e6"), (((1, 1, .4),), False, "chain:e10")])
+def test_junction_is_a_leaf_and_only_a_proven_cycle_sews_both_rails(profile, closed, contact):
     ctx, binding = _cross(profile=profile)
     plan = plan_bevel_joins(ctx, binding)
     assert plan == plan_bevel_joins(ctx, replace(binding, contacts=binding.contacts[::-1]))
@@ -118,7 +119,7 @@ def test_junction_is_a_leaf_and_only_a_proven_cycle_sews_both_rails(profile, clo
     assert len(result.stitched_chain_ids) == 8 + int(closed)
     assert len(check_bevel_joins(result, binding)) == 1
     contacts = {c.sides[0].use.chain_id for c in binding.contacts}
-    assert contacts & result.stitched_chain_ids == {"chain:e10"}
+    assert contacts & result.stitched_chain_ids == {contact}
     for changed in (result.stitched_chain_ids - contacts, result.stitched_chain_ids | contacts):
         with pytest.raises(ValueError, match="BEVEL_JOIN_JUNCTION"):
             check_bevel_joins(replace(result, stitched_chain_ids=changed), binding)

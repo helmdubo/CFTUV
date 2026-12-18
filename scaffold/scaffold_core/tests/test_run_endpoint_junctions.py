@@ -136,14 +136,14 @@ def test_l_corridor_single_patch_has_junction_at_every_closed_border_turn() -> N
     relations = context.relation_snapshot
 
     # The single closed PatchChain is an eight-segment folded border. Each
-    # consecutive run changes direction, including the wrap back to w0.
+    # consecutive run changes direction, including the wrap back to g0, where the first face of the source starts.
     assert len(relations.run_endpoint_junctions) == 8
     assert {
         str(junction.source_vertex_id)
         for junction in relations.run_endpoint_junctions
     } == {"g0", "g1", "g2", "g3", "w0", "w1", "t0", "t1"}
-    assert _junction_by_source(relations, "w0").anchor_scaffold_node_id is not None
-    for source_vertex_id in ("g0", "g1", "g2", "g3", "w1", "t0", "t1"):
+    assert _junction_by_source(relations, "g0").anchor_scaffold_node_id is not None
+    for source_vertex_id in ("w0", "g1", "g2", "g3", "w1", "t0", "t1"):
         assert _junction_by_source(relations, source_vertex_id).anchor_scaffold_node_id is None
 
 

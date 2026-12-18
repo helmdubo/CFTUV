@@ -210,7 +210,7 @@ def test_contradictory_equations_are_excluded_with_diagnostics() -> None:
     from scaffold_core.layer_5_runtime.axis_solve import _lstsq
 
     _, residuals, groups = _lstsq([("e", "d", 1., "e0"), ("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2")])
-    assert groups == [["a", "b", "c"], ["d", "e"]]
+    assert groups == [["e", "d"], ["a", "b", "c"]]  # in the order of the equations, never of the names
     assert max(abs(r) for r in residuals) < 1e-9
     _, residuals, groups = _lstsq(
         [("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2"), ("a", "c", 5.0, "e3")]
@@ -2040,8 +2040,9 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
     assert result.stitched_chain_ids == {"chain:e225:e96", "chain:e245:e200"}
     skeletons = _skeleton_by_island(result)
 
-    for island_id, rim_patch in (("island:0", "patch:seed:f0"), ("island:1", "patch:seed:f85")):
-        skeleton = skeletons[island_id]
+    island_of = result.assembly.island_by_patch_id
+    for rim_patch in ("patch:seed:f0", "patch:seed:f85"):
+        skeleton = skeletons[island_of[rim_patch]]
         assert skeleton.frame == "FRAME_FREE"
         assert not [d for d in skeleton.diagnostics if "bipartition" in d]
         # Counted on the rim patch alone: an end chain's line also holds its stitched partner (plan Slice AK).
@@ -2064,7 +2065,8 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
         assert arc_roles | end_roles == {"AXIS_A", "AXIS_B"}
     pins = Counter(vertex.island_id for vertex in result.vertices)
     # 37/27/3 run-end pins plus 3/3/4 station pins on multi-segment axis runs (plan Slice Z)
-    assert (pins["island:0"], pins["island:1"], pins["island:2"]) == (40, 30, 7)
+    rims = [island_of["patch:seed:f0"], island_of["patch:seed:f85"]]
+    assert [pins.pop(island) for island in rims] == [40, 30] and list(pins.values()) == [7]
 
 
 @pytest.mark.parametrize(
@@ -2259,7 +2261,9 @@ def test_mid_chain_links_follow_source_identity_only_on_a_stitched_pair():
         island = SimpleNamespace(patch_ids=tuple(uses), stitched_chain_ids=stitched)
         args = SimpleNamespace(loop_corners=()), lookup, None
         nodes, vertices = _node_map(island, runs, *args)
-        assert _node_map(island, reversed(runs), *args) == (nodes, vertices)
+        again, same = _node_map(island, reversed(runs), *args)
+        assert same == vertices
+        assert all((again[a] == again[b]) == (nodes[a] == nodes[b]) for a in nodes for b in nodes)  # a key is a label
         for side in ("START", "END"):
             assert (nodes["left", side] == nodes["right", side]) == bool(stitched)
         assert len(set(nodes.values())) == (2 if stitched else 4)
@@ -2415,12 +2419,12 @@ def test_frame_free_axis_solve_keeps_only_the_largest_group() -> None:
     main_only = tuple(e for e in runs if e.id.startswith("h"))
     alone = solve_axis(fit_axis("AXIS_A", main_only, roles, signs, node_by_run_end), [], drift=0.01)
     assert solve.coordinate_by_node == alone.coordinate_by_node
-    # A tie in size keeps the group holding the lexically smallest node id.
+    # A tie in size keeps the first group in the order of the runs, whatever its nodes are called.
     tie_runs = (runs[0], SimpleNamespace(id="k", length=4.0, direction=(1.0, 0.0, 0.0)))
     tie_ends = dict(node_by_run_end)
     tie_ends[("k", "START")], tie_ends[("k", "END")] = "m0", "m1"
     tie = solve_axis(fit_axis("AXIS_A", tie_runs, {"g1": "AXIS_A", "k": "AXIS_A"}, {"g1": 1.0, "k": 1.0}, tie_ends), [])
-    assert set(tie.coordinate_by_node) == {"m0", "m1"}
+    assert set(tie.coordinate_by_node) == {"n0", "n1"}
 
 
 def test_stations_pin_inner_vertices_of_a_straight_run_at_arc_length() -> None:

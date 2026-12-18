@@ -57,7 +57,7 @@ def build_run_corner_relations(
             uncertain=angle_uncertain(corner_residual(pair.angle),
                                       max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids)),
         )
-    return tuple(records[record_id] for record_id in sorted(records))
+    return tuple(records.values())  # in the order of the junctions: source order
 
 
 def fan_angle_errors(geometry: GeometryFactSnapshot) -> dict[tuple, float]:
@@ -135,7 +135,7 @@ def build_run_bridged_corner_relations(
                 interior_angle_sum=angle,
                 confidence=min(first.confidence, second.confidence),
             )
-    return tuple(records[record_id] for record_id in sorted(records))
+    return tuple(records.values())  # in the order of the junctions: source order
 
 
 def _arriving_leaving(corner: RunCornerRelation) -> tuple[str, str] | None:

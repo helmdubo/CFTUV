@@ -221,8 +221,13 @@ def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
     assert mesh.relation("a", down, up).kind is Kind.SAME_CHAIN
     # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: an odd cycle.
     assert mesh.line(*down) != mesh.line(*up)
+    # Where the slit opens, b-a goes straight on as a-f across it, and their groups differ too: a second odd cycle.
+    before, after = ("X", "b", "a"), ("X", "a", "f")
+    group = mesh.lattice.group_by_line
+    assert mesh.relation("a", before, after).parity == 0 and group[mesh.line(*before).id] != group[mesh.line(*after).id]
+    # The witness is the first in source order (G0 DD-56): the walk of the loop starts at a-f and ends with the slit.
     region, = mesh.lattice.regions
-    assert set(mesh.names(region.odd_cycle.line_ids)) == {down, up}
+    assert [mesh.names(region.odd_cycle.line_ids), len(region.odd_cycle.relations)] == [[after, before], 1]
     assert _present(mesh) == {"0": 90.}
 
 

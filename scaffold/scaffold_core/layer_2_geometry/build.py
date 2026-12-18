@@ -751,9 +751,9 @@ def _source_vertex_face_components(
     boundary_mark_edge_ids: set[SourceEdgeId],
     edge_ids_by_vertex: dict[SourceVertexId, list[SourceEdgeId]],
 ) -> tuple[tuple[SourceFaceId, ...], ...]:
-    face_set = set(source_face_ids)
+    face_set = dict.fromkeys(source_face_ids)  # in source order, as Layer 1 numbers the occurrences
     if len(face_set) <= 1:
-        return (tuple(sorted(face_set, key=str)),)
+        return (tuple(face_set),)
 
     parents = {source_face_id: source_face_id for source_face_id in face_set}
 
@@ -788,12 +788,7 @@ def _source_vertex_face_components(
     components: dict[SourceFaceId, list[SourceFaceId]] = defaultdict(list)
     for source_face_id in face_set:
         components[find(source_face_id)].append(source_face_id)
-    return tuple(
-        sorted(
-            (tuple(sorted(component, key=str)) for component in components.values()),
-            key=lambda component: str(component[0]),
-        )
-    )
+    return tuple(map(tuple, components.values()))
 
 
 def _vertex_id_for_fan_component(

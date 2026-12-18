@@ -75,7 +75,8 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   over a rigid seam, otherwise it joins and the larger part's frame is
   kept. Tree order: rigid seams, then the other seams (more edges first),
   then the JOIN seams (longer 3D length, PatchAdjacency.shared_length to
-  9 significant digits, first), then by id. A STRAIGHT_LADDER patch with a JOIN seam lies in its
+  9 significant digits, first), then by place, then in source order (G0
+  DD-56; a name decides nothing). A STRAIGHT_LADDER patch with a JOIN seam lies in its
   quilt and is not laid by its ladder as an island of its own; a quilt
   without a rigid frame may keep its two rails together (quilt_ladders.py).
   UV cut set (islands.uv_cut_chain_ids; SolveResult.uv_cut_chain_ids and

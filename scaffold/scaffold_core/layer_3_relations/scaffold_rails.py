@@ -194,7 +194,7 @@ def cut_scaffold_rail(
 
     kept_members = set(member_ids)
     kept_chains = {str(chain_id) for chain_id in kept_chain_ids}
-    members = sorted(member for member in family.member_directional_evidence_ids if member in kept_members)
+    members = [member for member in family.member_directional_evidence_ids if member in kept_members]  # source order
     crossings = [
         crossing
         for crossing in family.crossing_records
@@ -241,17 +241,14 @@ def _connected_pieces(
         first_root = find(crossing.first_directional_evidence_id)
         second_root = find(crossing.second_directional_evidence_id)
         if first_root != second_root:
-            parents[max(first_root, second_root)] = min(first_root, second_root)
+            parents[second_root] = first_root
     members_by_root: dict[str, list[str]] = {}
     for member in members:
         members_by_root.setdefault(find(member), []).append(member)
     crossings_by_root: dict[str, list[CrossingRecord]] = {}
     for crossing in crossings:
         crossings_by_root.setdefault(find(crossing.first_directional_evidence_id), []).append(crossing)
-    return [
-        (sorted(members_by_root[root]), crossings_by_root.get(root, []))
-        for root in sorted(members_by_root)
-    ]
+    return [(piece, crossings_by_root.get(root, [])) for root, piece in members_by_root.items()]
 
 
 def _station_rail(
@@ -279,7 +276,7 @@ def _station_rail(
             first_root = find(crossing.first_directional_evidence_id)
             second_root = find(crossing.second_directional_evidence_id)
             if first_root != second_root:
-                parents[max(first_root, second_root)] = min(first_root, second_root)
+                parents[second_root] = first_root
     station_of = {member: find(member) for member in members}
     members_of: dict[str, list[str]] = {}
     for member in members:
@@ -372,7 +369,7 @@ def _station_rail(
 
 
 def _station_order(links: Mapping[str, list[tuple[str, str | None]]]) -> list[str]:
-    leaves = sorted(station for station, station_links in links.items() if len(station_links) <= 1)
+    leaves = [station for station, station_links in links.items() if len(station_links) <= 1]
     if not leaves:
         return []
     order: list[str] = []

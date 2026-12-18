@@ -194,8 +194,11 @@ def test_artist_cyl32_side_rings_bridge_across_seam_bounded_patches() -> None:
     # per segment like f6's (8 + 24 run atoms per ring, was 1 + 24).
     assert len(top_ring.member_directional_evidence_ids) == 32
     assert len(bottom_ring.member_directional_evidence_ids) == 32
-    assert _single_family_with_member_fragment(relations, "patch:seed:f6:0:0").id == top_ring.id
-    assert _single_family_with_member_fragment(relations, "patch:seed:f6:0:2").id == bottom_ring.id
+    # Each ring runs around one rim: the two sides of the wall at one height.
+    height = {e.id: context.source_snapshot.vertices[e.start_source_vertex_id].position[2]
+              for e in relations.patch_chain_directional_evidence}
+    assert [{height[run] for run in ring.member_directional_evidence_ids} for ring in (top_ring, bottom_ring)] == [
+        {1.0}, {-1.0}]
 
     cap_side_families = tuple(
         family

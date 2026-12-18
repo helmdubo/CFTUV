@@ -297,7 +297,8 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
             return _ladder_skeleton(island, ladder_layout, node_by_run_end, vertex_by_run_end, line_of,
                                     rail_segments, diagnostics)
         strip = None
-    strip_layout = None if strip is None else _strip_layout(strip, runs, node_by_run_end, diagnostics)
+    strip_layout = None if strip is None else _strip_layout(
+        strip, runs, node_by_run_end, diagnostics, lookups.vertices_of_edge)
     frame = None
     length_of = None
     frame_coordinates = {"AXIS_A": None, "AXIS_B": None}
@@ -630,7 +631,7 @@ def _fit_axes(runs, roles, signs, node_by_run_end, length_of, bridge_vectors):
     )
 
 
-def _strip_layout(strip, runs, node_by_run_end, diagnostics):
+def _strip_layout(strip, runs, node_by_run_end, diagnostics, source_edges):
     """Axis roles, signs and run lengths of a STRAIGHT_STRIP island.
 
     The constraint lists four logical sides in loop order. Sides at positions 0 and
@@ -659,10 +660,13 @@ def _strip_layout(strip, runs, node_by_run_end, diagnostics):
     sides = [[run for pc in group for run in runs_by_use[str(pc)]] for group in groups]
     if strip.rail_pair is not None:
         # A change of diagonals can rotate the starting use of the loop.
-        # Choose the positive rail by its own profile, never by face order.
+        # Choose the positive rail by its own profile, never by face order:
+        # a tie by its first edge in the source (alignment.chain_order).
+        place = {edge: i for i, edge in enumerate(source_edges)}
+
         def rank(index):
             rail = sides[index]
-            return -fsum(e.length for e in rail), tuple(sorted(str(e.start_source_vertex_id) for e in rail))
+            return -fsum(e.length for e in rail), min(place[edge] for e in rail for edge in e.source_edge_ids)
 
         first_a = min((strip.rail_pair, strip.rail_pair + 2), key=rank)
     else:
@@ -903,7 +907,7 @@ def _unfolded_frame(island, assembly, geometry, lookups) -> _IslandFrame | None:
             tree.setdefault(decision.first_patch_id, []).append((decision.second_patch_id, decision.chain_id))
             tree.setdefault(decision.second_patch_id, []).append((decision.first_patch_id, decision.chain_id))
     facts = {patch_id: geometry.patch_facts[patch_id] for patch_id in patch_ids}
-    root = max(rigid_patch_ids, key=lambda patch_id: (facts[patch_id].area, patch_id))
+    root = max(rigid_patch_ids, key=lambda patch_id: facts[patch_id].area)  # a tie: the first in source order
     rotation = {root: _identity()}
     offset = {root: (0.0, 0.0, 0.0)}
     pending = [root]
@@ -928,7 +932,7 @@ def _measure_supports(runs, roles, line_of, direction_of, normal, diagnostics, d
         if roles[e.id] != "OBLIQUE":
             members[line_of[e.id]].append(e)
     reference = max((e for e in runs if roles[e.id] == "AXIS_A"),
-                    key=lambda e: (line_of[e.id] == seed, e.length, e.id), default=None)
+                    key=lambda e: (line_of[e.id] == seed, e.length), default=None)  # a tie: the first in source order
     if reference is None:
         return {}, None
     axis_a = normalize(direction_of[reference.id])

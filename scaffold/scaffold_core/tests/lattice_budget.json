@@ -75,7 +75,7 @@
       "tolerance_calls": 98,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
-      "raw_value_keys": 15,
+      "raw_value_keys": 13,
       "round_calls": 1,
       "position_reads": 12
     },
@@ -99,7 +99,7 @@
       "tolerance_calls": 0,
       "float_thresholds": 1,
       "named_threshold_compares": 0,
-      "raw_value_keys": 2,
+      "raw_value_keys": 1,
       "round_calls": 0,
       "position_reads": 0
     }
@@ -159,13 +159,11 @@
         "layer_4_features/transitions.py": 1
       },
       "raw_value_keys": {
-        "layer_2_geometry/build.py": 1,
         "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
         "layer_3_relations/line_lattice.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 2,
-        "layer_3_relations/run_endpoint_junctions.py": 1,
         "layer_3_relations/scaffold_nodes.py": 1
       },
       "round_calls": {
@@ -315,7 +313,7 @@
       },
       "named_threshold_compares": {},
       "raw_value_keys": {
-        "layer_1_topology/build.py": 2
+        "layer_1_topology/build.py": 1
       },
       "round_calls": {},
       "position_reads": {}

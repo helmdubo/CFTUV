@@ -84,8 +84,7 @@ class RunEnds:
     """
 
     def __init__(self, runs, samples):
-        self.runs = {e.id: e for e in sorted(runs, key=lambda e: e.id)
-                     if e.confidence > 0.0 and length(e.direction) > EPSILON}
+        self.runs = {e.id: e for e in runs if e.confidence > 0.0 and length(e.direction) > EPSILON}
         self.by_use = {}
         for run in self.runs.values():
             self.by_use.setdefault(run.patch_chain_id, []).append(run)
@@ -174,7 +173,7 @@ def build_connected_direction_families(
     family_crossings = _crossings_by_component(components, crossing_candidates)
 
     families: list[ConnectedDirectionFamily] = []
-    for index, member_ids in enumerate(sorted(components.values(), key=lambda ids: tuple(ids))):
+    for index, member_ids in enumerate(components.values()):  # in source order, each by its first run
         members = tuple(evidence_by_id[member_id] for member_id in member_ids)
         crossings = tuple(sorted(
             family_crossings.get(tuple(member_ids), ()),
@@ -248,7 +247,7 @@ def in_patch_run_end_pairs(
 
     local_face_fans = _local_face_fans_by_patch_vertex(geometry)
     pairs: list[InPatchRunEndPair] = []
-    for junction in sorted(run_endpoint_junctions, key=lambda item: item.id):
+    for junction in run_endpoint_junctions:
         occurrences = junction.incident_run_endpoint_occurrences
         for arriving in occurrences:
             leaving = ends.following.get(arriving[0]), PatchChainEndpointRole.START
@@ -791,8 +790,10 @@ def _connected_components(
         return True
 
     blocked: dict[str, int] = {}
-    ordered = sorted(crossing_candidates, key=_crossing_priority)
-    for _, group in groupby(ordered, key=lambda c: _crossing_priority(c)[:2]):
+    place = {evidence_id: i for i, evidence_id in enumerate(evidence_by_id)}  # source order decides a tie
+    ordered = sorted(crossing_candidates, key=lambda c: (*_crossing_priority(c), *sorted(map(
+        place.get, (c.first_directional_evidence_id, c.second_directional_evidence_id)))))
+    for _, group in groupby(ordered, key=_crossing_priority):
         candidates = tuple(group)
         kind = candidates[0].kind
         ambiguous = set()
@@ -817,7 +818,7 @@ def _connected_components(
                 blocked[evidence_id] = blocked.get(evidence_id, 0) + 1
 
     components: dict[str, list[str]] = {}
-    for evidence_id in sorted(evidence_by_id):
+    for evidence_id in evidence_by_id:
         components.setdefault(find(evidence_id), []).append(evidence_id)
     return (
         {root: tuple(member_ids) for root, member_ids in components.items()},
@@ -830,8 +831,6 @@ def _crossing_priority(crossing: CrossingRecord) -> tuple:
     return (
         rank,
         -(crossing.transported_direction_dot or 0.0),
-        crossing.first_directional_evidence_id,
-        crossing.second_directional_evidence_id,
     )
 
 

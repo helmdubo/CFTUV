@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from scaffold_core.core.evidence import Evidence
-from scaffold_core.ids import PatchId
+from scaffold_core.ids import ChainId, PatchId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import Vector3
@@ -56,6 +56,15 @@ def source_order(
                        e.position_in_loop, walk[e.patch_chain_id])
         walk[e.patch_chain_id] += 1
     return order
+
+
+def chain_order(topology: SurfaceModel, source: SourceMeshSnapshot) -> dict[ChainId, int]:
+    """The source order of Chains: their smallest Layer 0 edge index, the first key of source_order.
+
+    The one witness that parts seams no measure can part. Two Chains share no edge, so it never ties.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)}
+    return {key: min(edge_index[edge] for edge in chain.source_edge_ids) for key, chain in topology.chains.items()}
 
 
 def build_alignment_classes(

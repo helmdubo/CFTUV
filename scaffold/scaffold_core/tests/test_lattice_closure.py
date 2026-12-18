@@ -71,8 +71,12 @@ class _Sheet:
         runs = [self.runs[relation.first_run_id], self.runs[relation.second_run_id]]
         arrives = [e.end_source_vertex_id == vertex for e in runs]
         if arrives[0] == arrives[1]:  # one is a side of the hinge itself: its twin walks it the other way
-            twin = [e.parent_chain_id for e in runs].index(relation.hinge_chain_id)
-            arrives[twin] = not arrives[twin]
+            # Where one Chain turns at the vertex both are: the pair is read through two hinges, the smaller counts.
+            twins = [i for i, e in enumerate(runs) if e.parent_chain_id == relation.hinge_chain_id]
+            return min(self._turn(vertex, runs, [a != (i == twin) for i, a in enumerate(arrives)]) for twin in twins)
+        return self._turn(vertex, runs, arrives)
+
+    def _turn(self, vertex, runs, arrives):
         ox, oy = self.flat[vertex]
         far = [self.flat[e.start_source_vertex_id if e.end_source_vertex_id == vertex else e.end_source_vertex_id]
                for e in runs]

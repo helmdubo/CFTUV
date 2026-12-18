@@ -40,7 +40,7 @@ def build_run_endpoint_junctions(
     patch_ids_by_key: dict[tuple[str, str], set] = {}
     confidence_by_key: dict[tuple[str, str], list[float]] = {}
 
-    for directional_evidence in sorted(directional_evidence_items, key=lambda item: item.id):
+    for directional_evidence in directional_evidence_items:  # in source order, so are the ends at a junction
         for role in (PatchChainEndpointRole.START, PatchChainEndpointRole.END):
             vertex_ids, source_vertex_id = _endpoint_vertices(
                 topology,
@@ -76,7 +76,7 @@ def build_run_endpoint_junctions(
         )
         for key in topology_vertex_ids_by_key
     ]
-    return tuple(sorted(junctions, key=lambda item: item.id))
+    return tuple(junctions)  # in source order, each by its first run
 
 
 def _endpoint_vertices(
@@ -300,12 +300,6 @@ def _junction(
     node_ids_by_vertex: dict[VertexId, list[str]],
 ) -> RunEndpointJunction:
     sorted_vertex_ids = tuple(sorted(topology_vertex_ids, key=str))
-    sorted_occurrences = tuple(
-        sorted(
-            occurrences,
-            key=lambda occurrence: (occurrence[0], occurrence[1].value),
-        )
-    )
     sorted_patch_ids = tuple(sorted(patch_ids, key=str))
     anchor_scaffold_node_id = _anchor_scaffold_node_id(
         node_ids_by_source_vertex,
@@ -317,7 +311,7 @@ def _junction(
         id=_junction_id(key),
         topology_vertex_ids=sorted_vertex_ids,
         source_vertex_id=source_vertex_id,
-        incident_run_endpoint_occurrences=sorted_occurrences,
+        incident_run_endpoint_occurrences=tuple(occurrences),
         incident_patch_ids=sorted_patch_ids,
         anchor_scaffold_node_id=anchor_scaffold_node_id,
         confidence=min(confidence_values) if confidence_values else 0.0,
@@ -325,7 +319,7 @@ def _junction(
             _evidence(
                 sorted_vertex_ids,
                 source_vertex_id,
-                len(sorted_occurrences),
+                len(occurrences),
                 anchor_scaffold_node_id,
             ),
         ),

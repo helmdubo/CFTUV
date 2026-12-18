@@ -233,11 +233,13 @@ def uv_sites(faces, uv):
     return edge_sites(*edge_uses(faces), uv)
 
 
-def strip_grid(faces, rails) -> tuple[tuple[int, ...], ...]:
+def strip_grid(faces, rails, order=None) -> tuple[tuple[int, ...], ...]:
     """Prove a complete quad grid between two supplied boundary rails.
 
     Rows follow the first rail's face winding. A cell between (a, b) and
     (d, c) therefore has cycle (a, b, c, d). No tessellation edges enter.
+    The first rail is the one whose head comes first: by the vertex itself
+    (its source row), or by order where the vertices are names.
     """
     width, odd = divmod(len(rails), 2)
     if odd or not width or not faces or len(faces) % width:
@@ -264,7 +266,7 @@ def strip_grid(faces, rails) -> tuple[tuple[int, ...], ...]:
     heads = along.keys() - set(along.values())
     if len(heads) != 2:
         return ()
-    first = [min(heads)]
+    first = [min(heads, key=order)]
     for _ in range(width):
         if first[-1] not in along:
             return ()

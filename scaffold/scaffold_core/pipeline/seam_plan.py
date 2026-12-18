@@ -14,7 +14,7 @@ from math import acos, fsum
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
-from scaffold_core.layer_3_relations.alignment import source_order
+from scaffold_core.layer_3_relations.alignment import chain_order, source_order
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
@@ -223,9 +223,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
 
     points = {u.chain_id: tuple((x+y)/2 for x, y in zip(a, b)) for u, a, b in zip(rails, starts, ends)}
     intrinsic = context.filter_snapshot and context.filter_snapshot.options.intrinsic
-    def witness(chain):
-        return tuple(sorted(geo.chain_facts[chain].source_vertex_run))
-
+    order = chain_order(context.topology_snapshot, context.source_snapshot)
     seams = [u.chain_id for u in rails]
     panels = [u.patch_id for u in rails]
     candidates = []
@@ -251,7 +249,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         position = _support_anchor(a, b, points[pair[0]], points[pair[-1]], cosine)
         if intrinsic:
             support = tuple(sorted(len(context.topology_snapshot.patches[p].loop_ids) for p in (patch, other)))
-            tie_key = min(map(witness, choices))
+            tie_key = min(map(order.get, choices))
         else:
             support, tie_key = (), spatial_key(position)
         rank = min(preference.values()), cosine, support, tie_key
@@ -279,7 +277,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     if len({points[k] for k in weakest}) != len(weakest):
         raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
     by_default = len(weakest) > 1 or len(peers) > 1
-    cut = min(weakest, key=witness if intrinsic else points.get)
+    cut = min(weakest, key=order.get if intrinsic else points.get)
     return CycleOpening(cut, score, position, by_default and not intrinsic, bool(by_default and intrinsic))
 
 
