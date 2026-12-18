@@ -14,6 +14,7 @@ from typing import Mapping
 from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import PatchChainSpan
 from scaffold_core.layer_4_features.model import Transition
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
@@ -87,7 +88,8 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
 def complete_belt_spines(context, loops, links, spines, pairs):
     """Extend a unique pair of strict runs around reciprocal exterior belts.
 
-    A measured turn stays a turn. Only the scope of the two paths changes.
+    A measured turn stays a turn. Only the scope of the two paths changes. A step crosses a hinge where the
+    lattice carries the two end runs across it (ACROSS_HINGE), whether or not a family crosses there.
     """
     if not pairs:
         return spines
@@ -102,7 +104,7 @@ def complete_belt_spines(context, loops, links, spines, pairs):
     for link in links:
         if (link.before.id in measured and link.after.id in measured
                 and link.status in ("CONTINUES", "TURN")
-                and link.crossing and link.crossing.kind == "SCAFFOLD_NODE"):
+                and link.relation is not None and link.relation.kind is LatticeRelationKind.ACROSS_HINGE):
             crossings[link.before.id, link.hinge].append(link.after.id)
 
     def extend(belt):

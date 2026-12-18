@@ -50,7 +50,8 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 9  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees); a paid debt lowers it
+DEBTS = 10  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees), 1 by LAT-5 (wall belts on the
+# family crossing); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),

@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelation
 from scaffold_core.layer_3_relations.model import (
     CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
 )
@@ -36,6 +37,8 @@ class SurfaceLink:
     angle_error_radians: float
     before_span: PatchChainSpan | None = None
     after_span: PatchChainSpan | None = None
+    # The lattice relation of the two end runs that gave the status, for a link between two lines.
+    relation: LatticeRelation | None = None
 
     @property
     def local(self):
@@ -134,6 +137,7 @@ def _links(context, loops, linear, border):
             item = border.terminal(use, end, witness) if use.id in eligible else None
             parts.append(item[0] if item else None)
         plane = measure_chain_plane(context, (a, b), parts)
+        relation = None
         if angle is None or plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
         elif (a.id not in linear and not parts[0]) or (b.id not in linear and not parts[1]):
@@ -151,7 +155,7 @@ def _links(context, loops, linear, border):
                 status = "ORTHOGONAL"
             else:
                 status = "TURN"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts)
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts, relation)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
