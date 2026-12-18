@@ -9,8 +9,10 @@ Rules:
 - A category of a group above its budget fails; below it fails too until the budget is lowered (a ratchet).
   The files behind each number must match lattice_budget.json exactly.
 - A rewrite that only hides a place (an alias, a hoisted literal, a default argument, a getter key, a format
-  spec) still counts it. Each place in the source counts once: a call of a function that wraps a predicate is
-  not counted again, as a call of a function that compares with a named threshold is not (LAT-4).
+  spec, a predicate passed without a call) still counts it. Each place in the source counts once: a call of a
+  function that wraps a predicate is not counted again, as a call of a function that compares with a named
+  threshold is not (LAT-4). The tolerance predicates of roundoff are derived from it: every public function
+  that decides by one of its constants.
 - lattice_budget.json holds the budgets, the files behind them and the measures of the
   scheme each category decides.
 - Its debts are what a later slice removes. They never grow: DEBTS is their number (a ratchet), each debt
@@ -38,11 +40,6 @@ CORE = Path(__file__).resolve().parents[1]
 BUDGET = Path(__file__).with_name("lattice_budget.json")
 CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares", "raw_value_keys", "round_calls",
               "position_reads")
-TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
-    "roundoff_match", "structural_match", "relative_match", "keeps_projected_length", "angle_match", "angle_kind", "is_line", "is_direction_line", "is_parallel",
-    "is_perpendicular", "is_same_direction", "is_surface_corner", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff",
-    "line_precision", "surface_turn_error", "tangent_mismatch", "max_station_error", "profile_translation", "interval_chord",
-}
 UNSIGNED = {0., 1.}  # a sign test or a unit bound is no threshold; 0.5 and 2.0 are
 ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan", "acos", "asin", "atan", "atan2"}
 RAW_VALUES = {"length", "area", "shared_length", "chord_length", "span", "weight", "total"}
@@ -63,6 +60,39 @@ GROUPS = {  # the three phases of the programme; the rest of the package is shar
 
 def _name(func):
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+ROUNDOFF_FILE = CORE / "layer_3_relations" / "roundoff.py"
+
+
+def roundoff_predicates(tree):
+    """The public predicates of roundoff that decide by a tolerance (LAT-4 review, second round): a function
+    that reads a module constant of roundoff, itself or through a function it calls, and decides, by an ordering
+    or by a call of such a predicate. A mark (uncertain in its name) decides nothing; a measure compares nothing."""
+    constants = {t.id for node in tree.body if isinstance(node, ast.Assign) for t in node.targets
+                 if isinstance(t, ast.Name) and not isinstance(getattr(node.value, "value", None), str)}
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    called = {name: {_name(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)} & set(functions)
+              for name, f in functions.items()}
+    reads = {name for name, f in functions.items()
+             if any(isinstance(n, ast.Name) and n.id in constants for n in ast.walk(f))}
+    while more := {name for name in functions if called[name] & reads} - reads:
+        reads |= more
+    ordering = {name for name, f in functions.items()
+                if any(isinstance(n, ast.Compare) and any(isinstance(op, ORDERING) for op in n.ops)
+                       for n in ast.walk(f))}
+    public = {name for name in reads if not name.startswith("_") and "uncertain" not in name}
+    decides = public & ordering
+    while more := {name for name in public if called[name] & decides} - decides:
+        decides |= more
+    return decides
+
+
+TOLERANCE_CALLS = roundoff_predicates(ast.parse(ROUNDOFF_FILE.read_text(encoding="utf-8"))) | {
+    # the helpers outside roundoff that measure against a tolerance
+    "isclose", "float32_radius", "direction_roundoff", "line_precision", "surface_turn_error", "tangent_mismatch",
+    "max_station_error", "profile_translation", "interval_chord",
+}
 
 
 def _floats(node):
@@ -101,13 +131,27 @@ def _raw_key(key):
 
 
 def _tolerance_names(tree):
-    """The counted predicates and their import aliases. A function that wraps one is the place of its call,
-    once; its own calls are not counted again (each place in the source counts once, LAT-4)."""
+    """The counted predicates and their aliases, by import or by assignment. A function that wraps one is the
+    place of its call, once; its own calls are not counted again (each place in the source counts once, LAT-4)."""
     names = set(TOLERANCE_CALLS)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names |= {a.asname for a in node.names if a.asname and a.name in TOLERANCE_CALLS}
+        elif isinstance(node, ast.Assign) and _name(node.value) in TOLERANCE_CALLS:
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
     return names
+
+
+def _references(tree, names):
+    """Reads of a counted predicate other than the callee of a call: map(angle_match, xs), key=roundoff.is_line
+    (an attribute only on an imported name: a record field of the same name is no predicate)."""
+    callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    imported = {a.asname or a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                for a in n.names}
+    return sum(id(n) not in callees and _name(n) in names and isinstance(n.ctx, ast.Load)
+               and (isinstance(n, ast.Name) or (isinstance(n, ast.Attribute) and _name(n.value) in imported
+                                                and isinstance(n.value, ast.Name)))
+               for n in ast.walk(tree) if isinstance(n, (ast.Name, ast.Attribute)))
 
 
 def _threshold_names(tree):
@@ -202,6 +246,7 @@ def _count(tree, path):
                 for argument in node.args:
                     thresholds |= _floats(argument)
     found["float_thresholds"] = len(thresholds)
+    found["tolerance_calls"] += _references(tree, tolerance)
     return found
 
 
@@ -303,6 +348,9 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
     ("class K:\n    LIMIT = 1e-3\n", "LIMIT = 1e-3\n"),
     ("if x < 10 ** -6: pass\n", "if x < 1e-6: pass\n"),
     ("if x < roundoff.STRUCTURAL_TOLERANCE: pass\n", "if x < 1e-4: pass\n"),
+    ("from r import angle_match\nok = all(map(angle_match, xs))\n", "ok = all(angle_match(x) for x in xs)\n"),
+    ("ok = angle_match\nok(a)\nok(b)\n", "angle_match(a)\nangle_match(b)\n"),
+    ("from s import roundoff\nks = map(roundoff.direction_kind, ds)\n", "ks = [direction_kind(d) for d in ds]\n"),
 ])
 def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
     path = "layer_3_relations/x.py"
@@ -316,6 +364,26 @@ def test_a_wrapper_counts_once_like_a_function_that_compares_with_a_named_thresh
     wrapped = "def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n"
     compared = "def ok(r):\n    return r < LIMIT\nok(a)\nok(c)\nok(e)\n"
     assert sum(_count(ast.parse(wrapped), path).values()) == sum(_count(ast.parse(compared), path).values()) == 1
+
+
+def test_the_tolerance_predicates_are_the_deciding_public_functions_of_roundoff():
+    # LAT-4 review, second round: the counted names follow roundoff; direction_kind decides by tau_angle too.
+    derived = roundoff_predicates(ast.parse(ROUNDOFF_FILE.read_text(encoding="utf-8")))
+    assert {"structural_match", "relative_match", "angle_match", "angle_kind", "is_line", "is_direction_line",
+            "is_parallel", "is_perpendicular", "is_same_direction", "direction_kind", "is_surface_corner"} <= derived
+    marks_and_measures = {"uncertain_near", "relative_uncertain", "angle_uncertain", "uncertain_within",
+                          "line_measures", "structural_measures", "beyond_angle", "nearest_right", "corner_residual",
+                          "vector_angle", "accumulated_turn"}
+    assert not derived & marks_and_measures
+    assert derived <= TOLERANCE_CALLS
+    probe = ast.parse("from scaffold_core.layer_3_relations.roundoff import direction_kind\n"
+                      "def _probe(d):\n    return direction_kind(d)\n")
+    assert _count(probe, "layer_3_relations/relief.py")["tolerance_calls"] == 1
+
+
+def test_a_record_field_named_like_a_predicate_is_no_reference():
+    field = "def parity(self):\n    return {0: 1}.get(self.angle_kind)\n"
+    assert _count(ast.parse(field), "layer_3_relations/x.py")["tolerance_calls"] == 0
 
 
 # =========================================================================== LAT-4: one tolerance per concept
