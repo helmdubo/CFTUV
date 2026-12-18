@@ -282,8 +282,8 @@ def test_a_spine_run_on_a_patch_without_supports_has_no_group():
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
     spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
-             view.mesh.group_by_run.get(run) for row in prepared.structure.span_roles.values()
-             for (_, role), span in row.items() if role == "Spine" for run in span.directional_evidence_ids}
+             view.mesh.group_by_run.get(run) for path in prepared.structure.spines if len(path.uses) > 1
+             for _, span in path.portions() if span for run in span.directional_evidence_ids}
     assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
     lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1

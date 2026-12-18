@@ -60,14 +60,9 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
             }
         else:
             assert by_edges["e_a_b", "e_b_c"] == ["e_c_d"]
-        ids = set()
-        for spine in paths:
-            for ribs, role in ((False, "Spine"), (True, "Rib")):
-                for use, part in spine.portions(ribs):
-                    if part:
-                        assert part.one_sided and part.endpoints and part.terminal_edges
-                        assert (part.key, role) in graph.span_roles[use.id]
-                        ids.add((use.id, role, part.key))
+        ids = {(use.id, ribs, part.key) for spine in paths for ribs in (False, True)
+               for use, part in spine.portions(ribs) if part and part.one_sided and part.endpoints and part.terminal_edges}
+        assert ids
         signatures.append((topo, by_edges, ids))
     assert signatures[0] == signatures[1] == signatures[2]
 
@@ -108,12 +103,12 @@ def test_graph_keeps_local_contacts_separate_from_end_to_end_springs():
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_panels("be"))))
     graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))
     rows = [node["attrs"] for node in graph["nodes"] if node["kind"] == "pChain"]
-    # The 40 degree kink is a free slot between two local ribs.
+    # The side with the two 40 degree kinks is one curve piece: the lines beside it have a role, it has none.
     border, = (row for row in rows if "e_g_h" in row["source_edge_ids"])
     assert not border["structure_roles"]
     roles = {border["source_edge_ids"][i]: part["role"]
              for part in border["structure_intervals"] for i in part["segments"]}
-    assert roles == {"e_a_b": "Spine", "e_e_f": "Spine", "e_a_g": "Rib", "e_f_h": "Rib"}
+    assert roles == {"e_a_b": "Spine", "e_e_f": "Spine"}
     assert len(rows) == 4 and all(row["turn_to_next_intervals"] for row in rows)
     across = [node["attrs"] for node in graph["nodes"] if node["kind"] == "Relation"
               and node["attrs"].get("status") == "CONTINUES"]

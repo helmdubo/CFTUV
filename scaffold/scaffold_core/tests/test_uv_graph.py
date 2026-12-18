@@ -16,6 +16,7 @@ import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
+from scaffold_core.pipeline.chain_relations import patch_chain_roles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
@@ -311,10 +312,15 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
     ribs = {e["source"] for e in graph["edges"] if e["role"] == "Rib"}
     assert members & ribs
     sides = {k: n["attrs"] for k, n in nodes.items() if n["kind"] == "pChain"}
+    # One answer for the overlay and the graph: the role of each piece by the lattice.
+    roles = patch_chain_roles(ctx.relation_snapshot).pieces
+    assert {role for pieces in roles.values() for role in pieces} == {"Spine", "Rib", None}
     for key, side in sides.items():
-        assert side["structure_roles"] == [role for role, group in (("Spine", members), ("Rib", ribs)) if key in group]
-    assert any(not s["structure_roles"] and c["status"] == "APPLIED" and c["scope"] == "RUN"
-               for s in sides.values() for c in s["constraint_status"])
+        pieces = roles[side["patch_chain_id"]]
+        told = [part["role"] for part in side.get("structure_intervals", ())] or side["structure_roles"]
+        assert told == [role for role in pieces if role]
+        # The planner's path is never longer than the line the lattice carries.
+        assert key not in members or side["structure_roles"] == ["Spine"]
     statuses = {c["status"] for k in members & ribs for c in sides[k]["constraint_status"] if c["scope"] == "RUN"}
     assert "APPLIED" in statuses
     if offset:
@@ -331,13 +337,11 @@ def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
     sides = [n["attrs"] for n in nodes.values() if n["attrs"].get("side_status") == "SIDE_TURNS"]
     assert len(sides) == 8 and all(s["surface_line"] for s in sides)
     ribs = [s for s in sides if "Rib" in s["structure_roles"]]
-    assert len(ribs) == (6 if recess else 8)
-    # On the recessed face the corner exceeds the local variation of the rail.
-    # Its twin can still be a rib of the adjacent wall.
-    for s in sides:
-        assert s["turn_to_next"] == ("ORTHOGONAL" if s in ribs else "TURN")
-        if s not in ribs:
-            assert any(t["chain_id"] == s["chain_id"] for t in ribs)
+    assert len(ribs) == 8
+    # On the recessed face the corner exceeds the local variation of the rail: no exact closure, so the planner
+    # turns there. The lattice still carries the right corner, so the side is a rib.
+    turns = Counter(s["turn_to_next"] for s in sides)
+    assert turns == ({"ORTHOGONAL": 6, "TURN": 2} if recess else {"ORTHOGONAL": 8})
     # A continuation through a node whose fan is off straight: the lattice closes it on the chords (LAT-6a).
     assert any(n["detail"] == "CONTINUES" and abs(n["attrs"]["angle_radians"] - pi) > 1e-3
                and n["attrs"]["crossing"] == "SCAFFOLD_NODE" for n in nodes.values())

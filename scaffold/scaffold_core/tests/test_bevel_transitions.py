@@ -113,18 +113,18 @@ def test_contact_must_reference_the_original_junction_occurrence():
     assert t.supported
 
 
-@pytest.mark.parametrize("fixture,expected", [(_cross, ("Spine", "Rib")), (_cube, ())])
-def test_contacts_join_the_common_structure_only_with_independent_path_evidence(fixture, expected):
+@pytest.mark.parametrize("fixture,free", [(_cross, 0), (_cube, 1)])
+def test_contacts_relate_the_two_sides_and_give_them_no_role(fixture, free):
     ctx, binding = fixture()
-    plain = patch_chain_roles(inspect_chain_structure(ctx))
     graph = inspect_chain_structure(ctx, binding)
     rows, _, groups = inspect_semantics(ctx, graph)
-    roles = patch_chain_roles(graph)
+    roles = patch_chain_roles(ctx.relation_snapshot).pieces  # by the lattice alone, whatever the binding says
     for t in graph.bevel_transitions:
         for r in t.contacts:
             a, b = r.use.id, r.opposite.id
             assert rows[a].bevel_contacts == (b,) and rows[b].bevel_contacts == (a,)
-            assert roles.get(a, ()) == plain.get(a, ()) == expected
+            # The triangle between three bevels of the cube has no right corner, so its side stays free.
+            assert (roles[a] + roles[b]).count(None) == free
             if fixture is _cube:
                 group, = [g for g in groups if g.kind == "BEVEL_TRANSITION" and a in g.members]
                 assert b in group.members
