@@ -178,6 +178,9 @@ MESHES = {
     ("make_ring_sector_between_quads_source", "S"): _fixture,
     ("make_ring_sector_between_quads_with_band_source", "S"): _fixture,
     ("ring of profiles", "S"): lambda _: _ring(),
+    # Which of two equal rails of a strip is the positive one.
+    ("strip of equal rails", "S"): lambda _: strip_patches.make_flat_strip_with_flaps_source(
+        lambda s, t: (4. * s, t + s * s), 4, 1),
     # The seed line of a support; the pairs at the edge of three faces.
     ("make_annulus_with_tab_source", "U"): _fixture,
     ("make_cut_annulus_source", "S"): _fixture,
