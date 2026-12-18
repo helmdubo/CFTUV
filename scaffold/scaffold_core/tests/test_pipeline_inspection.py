@@ -13,9 +13,14 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_3_relations.model import RelationSnapshot
 from scaffold_core.pipeline.inspection import (
     describe_active_blender_mesh_topology,
+    graph_records,
     inspect_pipeline_context,
     scaffold_graph_to_node_link_dict,
 )
@@ -236,6 +241,12 @@ def test_inspection_default_output_is_compact() -> None:
         "patch_quad_ladder_closed_count": 0,
         "patch_quad_ladder_patches_not_all_quads": 0,
         "patch_quad_ladder_quad_patches_without_reading": 1,
+        # The stored lattice (LAT-5): the box ring and its loop seam close one ring across the hinge.
+        "lattice_line_count": 5,
+        "lattice_node_relation_kind_counts": {"ACROSS_HINGE": 8, "CORNER": 8, "SAME_CHAIN": 8},
+        "lattice_region_count": 1,
+        "lattice_ring_count": 1,
+        "lattice_defect_count": 4,
     }
 
 
@@ -267,7 +278,13 @@ def test_scaffold_graph_node_link_export_is_networkx_compatible_multigraph() -> 
 
 
 def test_scaffold_graph_node_link_export_returns_none_without_graph() -> None:
-    assert scaffold_graph_to_node_link_dict(RelationSnapshot()) is None
+    relations = RelationSnapshot()
+    records = graph_records(SurfaceModel(id="empty"), GeometryFactSnapshot(), relations)
+    assert records.scaffold_edges == ()
+    assert scaffold_graph_to_node_link_dict(relations, records) is None
+    # The relation snapshot does not store the graph (LAT-5): read for it, it fails, it is never silently empty.
+    with pytest.raises(AttributeError):
+        scaffold_graph_to_node_link_dict(relations, relations)
 
 
 def test_inspection_reports_pass_stage_timings() -> None:

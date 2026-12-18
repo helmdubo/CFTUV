@@ -88,13 +88,6 @@ class PatchChainEndpointRelationKind(str, Enum):
     DEGENERATE = "DEGENERATE"
 
 
-class ScaffoldJunctionKind(str, Enum):
-    """Implemented ScaffoldJunction classification kinds."""
-
-    SELF_SEAM = "SELF_SEAM"
-    CROSS_PATCH = "CROSS_PATCH"
-
-
 class ScaffoldNodeIncidentEdgeRelationKind(str, Enum):
     """Node-local relation kinds between incident ScaffoldEdges."""
 
@@ -274,25 +267,6 @@ class ScaffoldEdge:
     loop_id: BoundaryLoopId
     start_scaffold_node_id: str
     end_scaffold_node_id: str
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldJunction:
-    """Graph-level classification overlay on one existing ScaffoldNode."""
-
-    id: str
-    kind: ScaffoldJunctionKind
-    policy: str
-    scaffold_node_id: str
-    matched_chain_id: ChainId | None
-    patch_id: PatchId | None
-    chain_ids: tuple[ChainId, ...]
-    patch_ids: tuple[PatchId, ...]
-    loop_ids: tuple[BoundaryLoopId, ...]
-    scaffold_edge_ids: tuple[str, ...]
-    patch_chain_ids: tuple[PatchChainId, ...]
     confidence: float
     evidence: tuple[Evidence, ...] = ()
 
@@ -619,20 +593,20 @@ class PatchQuadLadderRelation:
 
 @dataclass(frozen=True)
 class RelationSnapshot:
+    """The stored relations of Layer 3. The construction records of the scaffold graph (Chain runs, end samples
+    and their relations, ScaffoldEdges, the incident-edge and shared-Chain relations) are built in
+    build_relation_snapshot and not stored (LAT-5): the direction families read them there (crossings at nodes
+    and across shared Chains); a report rebuilds them with pipeline.inspection.graph_records, and queries the
+    junction kinds of the nodes there. The lattice of the mesh (G0 DD-56) is built on demand
+    (line_lattice.mesh_lattice) by its readers, the overlay and the inspection."""
+
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
-    chain_directional_runs: tuple[ChainDirectionalRun, ...] = ()
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()
     loop_corners: tuple[LoopCorner, ...] = ()
-    patch_chain_endpoint_samples: tuple[PatchChainEndpointSample, ...] = ()
-    patch_chain_endpoint_relations: tuple[PatchChainEndpointRelation, ...] = ()
     scaffold_nodes: tuple[ScaffoldNode, ...] = ()
-    scaffold_edges: tuple[ScaffoldEdge, ...] = ()
-    scaffold_junctions: tuple[ScaffoldJunction, ...] = ()
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
     run_bridged_corner_relations: tuple[RunBridgedCornerRelation, ...] = ()
-    scaffold_node_incident_edge_relations: tuple[ScaffoldNodeIncidentEdgeRelation, ...] = ()
-    shared_chain_patch_chain_relations: tuple[SharedChainPatchChainRelation, ...] = ()
     connected_direction_families: tuple[ConnectedDirectionFamily, ...] = ()
     alignment_classes: tuple[AlignmentClass, ...] = ()
     patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)

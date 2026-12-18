@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import (
     BoundaryLoopId,
     ChainId,
@@ -552,9 +553,11 @@ def test_every_directional_occurrence_belongs_to_its_own_shape_piece() -> None:
     sources = [_load_capture(path.name) for path in sorted(DATA.glob("*.json"))] + _canonical_sources()
     assert len(sources) >= 17
     for source in sources:
-        relations = _relations(source)
+        context = run_pass_1_relations(run_pass_0(source))
+        relations = context.relation_snapshot
         pieces = {piece.id: piece for piece in relations.patch_chain_shape_relations}
-        runs = {run.id: run for run in relations.chain_directional_runs}
+        records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
+        runs = {run.id: run for run in records.chain_directional_runs}
         occurrences = {e.id: e for e in relations.patch_chain_directional_evidence}
         for uid, spans in relations.patch_chain_spans.items():
             for span in spans:

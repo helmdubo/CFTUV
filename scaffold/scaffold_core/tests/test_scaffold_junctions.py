@@ -2,7 +2,8 @@
 Layer: tests
 
 Rules:
-- Layer 3 ScaffoldJunction tests only.
+- The junction kinds of ScaffoldNodes are a report query (pipeline.inspection.scaffold_junctions, LAT-5): SELF_SEAM
+  by the Layer 1 query self_seam_kinds, CROSS_PATCH by the patches of the edges at a node. No Layer 3 record.
 - Tests may import Scaffold Core but must not define production logic.
 """
 
@@ -10,13 +11,9 @@ from __future__ import annotations
 
 import json
 
-from scaffold_core.layer_1_topology.build import build_topology_snapshot
-from scaffold_core.layer_1_topology.queries import self_seam_kinds
-from scaffold_core.layer_2_geometry.build import build_geometry_facts
-from scaffold_core.layer_3_relations.build import build_relation_snapshot
-from scaffold_core.layer_3_relations.model import ScaffoldJunctionKind
-from scaffold_core.layer_3_relations.scaffold_junctions import build_scaffold_junctions
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
+import pytest
+
+from scaffold_core.pipeline.inspection import inspect_pipeline_context, reported_relations
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import (
@@ -26,115 +23,30 @@ from scaffold_core.tests.fixtures.l_shape import make_two_patch_source_with_two_
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 
 
-def test_cylinder_builds_two_self_seam_scaffold_junctions() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_segmented_cylinder_tube_without_caps_with_one_seam_source())
-    )
-
-    snapshot = context.relation_snapshot
-
-    assert snapshot is not None
-    assert len(snapshot.loop_corners) == 4
-    assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_junctions) == 2
-    assert sum(
-        junction.kind == ScaffoldJunctionKind.SELF_SEAM
-        for junction in snapshot.scaffold_junctions
-    ) == 2
-    assert sum(
-        junction.kind == ScaffoldJunctionKind.CROSS_PATCH
-        for junction in snapshot.scaffold_junctions
-    ) == 0
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
-        ScaffoldJunctionKind.SELF_SEAM,
-    }
-    assert {
-        junction.scaffold_node_id
-        for junction in snapshot.scaffold_junctions
-    } == {node.id for node in snapshot.scaffold_nodes}
-    assert all(len(junction.scaffold_edge_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.patch_chain_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(junction.evidence[0].data["policy"] == junction.policy for junction in snapshot.scaffold_junctions)
+# The policy names of the ScaffoldJunction records the query replaced, kept in the report (the evidence of a
+# junction now names the query: source pipeline.inspection.scaffold_junctions, its rule as summary, no data).
+POLICY = {"SELF_SEAM": "scaffold_junction_self_seam_v0", "CROSS_PATCH": "scaffold_junction_cross_patch_v0"}
 
 
-def test_two_patch_boundary_builds_cross_patch_but_not_self_seam_junctions() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_two_patch_source_with_two_edge_seam_run())
-    )
-
-    snapshot = context.relation_snapshot
-
-    assert snapshot is not None
-    assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_junctions) == 2
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
-        ScaffoldJunctionKind.CROSS_PATCH,
-    }
-    assert {
-        junction.scaffold_node_id
-        for junction in snapshot.scaffold_junctions
-    } == {node.id for node in snapshot.scaffold_nodes}
-    assert all(junction.matched_chain_id is None for junction in snapshot.scaffold_junctions)
-    assert all(junction.patch_id is None for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.patch_ids) > 1 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.scaffold_edge_ids) == 4 for junction in snapshot.scaffold_junctions)
-    assert all(
-        junction.evidence[0].data["classification_policy"] == "scaffold_junction_cross_patch_v0"
-        for junction in snapshot.scaffold_junctions
-    )
-
-
-def test_closed_shared_two_patch_boundary_builds_cross_patch_from_existing_edges() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_closed_shared_boundary_loop_source())
-    )
-
-    snapshot = context.relation_snapshot
-
-    assert snapshot is not None
-    assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 2
-    assert len(snapshot.scaffold_junctions) == 2
-    assert {junction.kind for junction in snapshot.scaffold_junctions} == {
-        ScaffoldJunctionKind.CROSS_PATCH,
-    }
-    assert all(len(junction.patch_ids) == 2 for junction in snapshot.scaffold_junctions)
-    assert all(len(junction.scaffold_edge_ids) == 2 for junction in snapshot.scaffold_junctions)
-
-
-def test_ordinary_single_patch_node_remains_unclassified() -> None:
-    context = run_pass_1_relations(
-        run_pass_0(make_single_quad_source())
-    )
-
-    snapshot = context.relation_snapshot
-
-    assert snapshot is not None
-    assert len(snapshot.scaffold_nodes) == 1
-    assert len(snapshot.scaffold_edges) == 1
-    assert snapshot.scaffold_junctions == ()
-
-
-def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -> None:
-    source = make_segmented_cylinder_tube_without_caps_with_one_seam_source()
-    topology = build_topology_snapshot(source)
-    geometry = build_geometry_facts(source, topology)
-    snapshot = build_relation_snapshot(topology, geometry)
-    original_vertices = dict(topology.vertices)
-    original_chains = dict(topology.chains)
-    original_patch_chains = dict(topology.patch_chains)
-    original_nodes = tuple(snapshot.scaffold_nodes)
-    original_edges = tuple(snapshot.scaffold_edges)
-
-    build_scaffold_junctions(snapshot.scaffold_nodes, snapshot.scaffold_edges, self_seam_kinds(topology))
-
-    assert dict(topology.vertices) == original_vertices
-    assert dict(topology.chains) == original_chains
-    assert dict(topology.patch_chains) == original_patch_chains
-    assert snapshot.scaffold_nodes == original_nodes
-    assert snapshot.scaffold_edges == original_edges
+@pytest.mark.parametrize("make,kinds,nodes,graph_edges,edges", [
+    (make_segmented_cylinder_tube_without_caps_with_one_seam_source, ["SELF_SEAM", "SELF_SEAM"], 2, 4, 2),
+    (make_two_patch_source_with_two_edge_seam_run, ["CROSS_PATCH", "CROSS_PATCH"], 2, 4, 4),
+    (make_closed_shared_boundary_loop_source, ["CROSS_PATCH", "CROSS_PATCH"], 2, 2, 2),
+    (make_single_quad_source, [], 1, 1, 0),
+])
+def test_junction_kinds_are_a_query_over_the_nodes_and_their_edges(make, kinds, nodes, graph_edges, edges):
+    relations = reported_relations(run_pass_1_relations(run_pass_0(make())))
+    junctions = relations.scaffold_junctions
+    assert len(relations.scaffold_nodes) == nodes and len(relations.scaffold_edges) == graph_edges
+    assert [j["kind"] for j in junctions] == kinds
+    assert [j["id"] for j in junctions] == sorted(j["id"] for j in junctions)
+    assert {j["scaffold_node_id"] for j in junctions} == ({n.id for n in relations.scaffold_nodes} if kinds else set())
+    assert all(j["policy"] == POLICY[j["kind"]] for j in junctions)
+    assert all(len(j["scaffold_edge_ids"]) == len(j["patch_chain_ids"]) == edges for j in junctions)
+    for j in junctions:
+        assert (j["matched_chain_id"] is not None) == (j["kind"] == "SELF_SEAM")
+        assert (j["patch_id"] is not None) == (j["kind"] == "SELF_SEAM")
+        assert len(j["patch_ids"]) == (1 if j["kind"] == "SELF_SEAM" else 2)
 
 
 def test_inspection_json_includes_scaffold_junctions() -> None:

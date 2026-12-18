@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from dev.tools.scaffold_graph_debug.snapshot_io import load_source_snapshot
+from scaffold_core.layer_1_topology.queries import SelfSeamKind, self_seam_kinds
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import (
     STITCH_BEVEL_LADDER_REASON,
@@ -178,11 +179,8 @@ def test_the_uv_cut_set_is_the_complement_of_the_stitched_seams(capture: Path, w
         for edge_id in topology.chains[patch_chain.chain_id].source_edge_ids
     )
     shared = {chain_id for (chain_id, _edge_id), count in sides.items() if count >= 2}
-    self_seams = {
-        str(junction.matched_chain_id)
-        for junction in context.relation_snapshot.scaffold_junctions
-        if junction.kind.value == "SELF_SEAM" and junction.matched_chain_id is not None
-    }
+    self_seams = {str(chain) for chain, kind in self_seam_kinds(context.topology_snapshot).items()
+                  if kind is SelfSeamKind.TWO_SIDES}
 
     assert set(solve.uv_cut_chain_ids) == shared - solve.stitched_chain_ids
     assert solve.stitched_chain_ids == {d.chain_id for d in solve.assembly.decisions if d.accepted}
@@ -224,11 +222,8 @@ def test_a_slit_seam_inside_a_patch_is_a_cut() -> None:
 def test_a_seam_self_chain_is_a_cut() -> None:
     # The tube's one seam: a Chain with two uses in the same patch (SEAM_SELF).
     context, solve = _plain_solve(make_cylinder_tube_without_caps_with_one_seam_source())
-    self_seams = {
-        str(junction.matched_chain_id)
-        for junction in context.relation_snapshot.scaffold_junctions
-        if junction.kind.value == "SELF_SEAM"
-    }
+    self_seams = {str(chain) for chain, kind in self_seam_kinds(context.topology_snapshot).items()
+                  if kind is SelfSeamKind.TWO_SIDES}
 
     assert self_seams == {"chain:e_v0"}
     assert solve.uv_cut_chain_ids == ("chain:e_v0",)

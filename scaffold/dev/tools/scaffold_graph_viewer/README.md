@@ -50,7 +50,7 @@ python dev/tools/scaffold_graph_viewer/export_networkx_graph.py extruded_cross -
 ```
 
 `--draw` also renders a PNG next to the JSON (requires optional
-`pip install networkx matplotlib`). Node color encodes ScaffoldJunction kind,
+`pip install networkx matplotlib`). Node color encodes the junction kind of the node (a report query),
 edge color encodes the patch id, node positions use measured
 Layer 2 geometry projected onto the two widest axes.
 

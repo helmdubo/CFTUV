@@ -18,6 +18,7 @@ from math import cos, pi, radians, sin, tan
 
 import pytest
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import PatchChainId, PatchId, SourceVertexId, VertexId
 from scaffold_core.layer_0_source.snapshot import MeshVertexRef
 from scaffold_core.layer_3_relations.model import (
@@ -53,9 +54,11 @@ def test_a_polygon_turning_by_5_6_degrees_is_straight_at_every_vertex(sides, tur
     # continuation: the two rays are opposite within tau_angle, the corner STRAIGHT, one family runs round the
     # patch through in-patch geodesic crossings, and each AlignmentClass holds two neighbouring directions.
     outline = [(cos(2 * pi * i / sides), sin(2 * pi * i / sides), 0.) for i in range(sides)]
-    relations = _relations(_fan(f"gon{sides}", outline))
+    context = run_pass_1_relations(run_pass_0(_fan(f"gon{sides}", outline)))
+    relations = context.relation_snapshot
+    records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
     assert len(relations.patch_chain_directional_evidence) == sides
-    assert Counter(r.direction_relation.value for r in relations.patch_chain_endpoint_relations) == {endpoint: sides}
+    assert Counter(r.direction_relation.value for r in records.patch_chain_endpoint_relations) == {endpoint: sides}
     assert Counter(c.kind.value for c in relations.run_corner_relations) == {corner: sides}
     assert len(relations.connected_direction_families) == families
     assert len(relations.alignment_classes) == classes

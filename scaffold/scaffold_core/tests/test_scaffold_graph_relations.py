@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, VertexId
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
@@ -20,7 +21,6 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointSample,
     OwnerNormalSource,
     ScaffoldEdge,
-    ScaffoldJunctionKind,
     ScaffoldNode,
     ScaffoldNodeIncidentEdgeRelationKind,
     SharedChainPatchChainRelationKind,
@@ -365,31 +365,31 @@ def test_cross_patch_node_has_incident_edge_pair_evidence_in_snapshot_and_inspec
     snapshot = context.relation_snapshot
     assert snapshot is not None
     cross_patch_node_ids = {
-        junction.scaffold_node_id
-        for junction in snapshot.scaffold_junctions
-        if junction.kind is ScaffoldJunctionKind.CROSS_PATCH
+        junction["scaffold_node_id"]
+        for junction in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_junctions
+        if junction["kind"] == "CROSS_PATCH"
     }
     relation_node_ids = {
         relation.scaffold_node_id
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     }
 
     assert cross_patch_node_ids
     assert cross_patch_node_ids <= relation_node_ids
     assert all(
         relation.first_endpoint_role and relation.second_endpoint_role
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     )
-    assert snapshot.shared_chain_patch_chain_relations
+    assert graph_records(context.topology_snapshot, context.geometry_facts, snapshot).shared_chain_patch_chain_relations
 
     report = inspect_pipeline_context(context, detail="full")
     json.dumps(report)
     relations = report["relations"]
     assert relations["scaffold_node_incident_edge_relation_count"] == len(
-        snapshot.scaffold_node_incident_edge_relations
+        graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     )
     assert relations["shared_chain_patch_chain_relation_count"] == len(
-        snapshot.shared_chain_patch_chain_relations
+        graph_records(context.topology_snapshot, context.geometry_facts, snapshot).shared_chain_patch_chain_relations
     )
     assert relations["scaffold_node_incident_edge_relations"]
     assert relations["shared_chain_patch_chain_relations"]
@@ -402,20 +402,20 @@ def test_closed_shared_loop_emits_one_pair_per_node_local_edge_occurrence_pair()
 
     snapshot = context.relation_snapshot
     assert snapshot is not None
-    assert len(snapshot.scaffold_node_incident_edge_relations) == 2
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations) == 2
     assert {
         relation.kind
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     } == {
         ScaffoldNodeIncidentEdgeRelationKind.ORTHOGONAL_CORNER,
     }
     assert len({
         relation.patch_chain_endpoint_relation_id
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     }) == 2
     assert len({
         relation.id
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     }) == 2
 
 
@@ -429,24 +429,24 @@ def test_cylinder_seam_nodes_emit_complete_incident_edge_occurrence_matrix() -> 
     assert context.topology_snapshot is not None
     assert len(context.topology_snapshot.patch_chains) == 4
     assert len(snapshot.scaffold_nodes) == 2
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_node_incident_edge_relations) == 12
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 4
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations) == 12
     sample_by_id = {
         sample.id: sample
-        for sample in snapshot.patch_chain_endpoint_samples
+        for sample in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).patch_chain_endpoint_samples
     }
     node_by_id = {
         node.id: node
         for node in snapshot.scaffold_nodes
     }
-    for relation in snapshot.scaffold_node_incident_edge_relations:
+    for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations:
         node_vertex_ids = set(node_by_id[relation.scaffold_node_id].vertex_ids)
         for sample_id in (relation.first_endpoint_sample_id, relation.second_endpoint_sample_id):
             assert sample_id is None or sample_by_id[sample_id].vertex_id in node_vertex_ids
     relation_counts_by_node = {
         node.id: len([
             relation
-            for relation in snapshot.scaffold_node_incident_edge_relations
+            for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
             if relation.scaffold_node_id == node.id
         ])
         for node in snapshot.scaffold_nodes
@@ -454,7 +454,7 @@ def test_cylinder_seam_nodes_emit_complete_incident_edge_occurrence_matrix() -> 
     assert set(relation_counts_by_node.values()) == {6}
     relation_kinds = {
         relation.kind
-        for relation in snapshot.scaffold_node_incident_edge_relations
+        for relation in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_node_incident_edge_relations
     }
     assert ScaffoldNodeIncidentEdgeRelationKind.MISSING_ENDPOINT_EVIDENCE not in relation_kinds
     assert ScaffoldNodeIncidentEdgeRelationKind.DEGRADED not in relation_kinds
@@ -582,8 +582,9 @@ def test_isolated_mixed_cycle_keeps_its_real_turns_without_electing_a_corner():
         ring = tuple("abcde")
         points = dict(zip(ring, ((0.,0.,0.), (1.,0.,0.), (2.,1.,0.), (2.,2.,0.), (0.,2.,0.))))
         mesh = _mesh("pentagon", points, [ring[start:] + ring[:start]])
-        r = run_pass_1_relations(run_pass_0(mesh)).relation_snapshot
-        pair, = r.scaffold_node_incident_edge_relations
+        context = run_pass_1_relations(run_pass_0(mesh))
+        r = context.relation_snapshot
+        pair, = graph_records(context.topology_snapshot, context.geometry_facts, r).scaffold_node_incident_edge_relations
         assert pair.kind is ScaffoldNodeIncidentEdgeRelationKind.DEGRADED
         assert pair.evidence[-1].summary == "MIXED_CYCLIC_TURNS"
         assert pair.confidence == 0 and pair.direction_dot is not None

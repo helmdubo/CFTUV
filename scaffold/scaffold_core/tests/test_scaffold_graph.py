@@ -12,6 +12,7 @@ import ast
 import json
 from pathlib import Path
 
+from scaffold_core.pipeline.inspection import graph_records
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
@@ -64,15 +65,15 @@ def test_cylinder_scaffold_edges_follow_final_patch_chains_and_node_grouping() -
 
     assert topology is not None
     assert snapshot is not None
-    assert len(snapshot.scaffold_edges) == 4
-    assert len(snapshot.scaffold_edges) == len(topology.patch_chains)
-    assert {edge.patch_chain_id for edge in snapshot.scaffold_edges} == set(topology.patch_chains)
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 4
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == len(topology.patch_chains)
+    assert {edge.patch_chain_id for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges} == set(topology.patch_chains)
     node_ids = {node.id for node in snapshot.scaffold_nodes}
-    assert all(edge.start_scaffold_node_id in node_ids for edge in snapshot.scaffold_edges)
-    assert all(edge.end_scaffold_node_id in node_ids for edge in snapshot.scaffold_edges)
-    assert all(edge.evidence[0].data["edge_source"] == "FINAL_PATCH_CHAIN" for edge in snapshot.scaffold_edges)
-    assert _node_for_source(snapshot.scaffold_nodes, "v_a_t").id in _edge_endpoint_node_ids(snapshot.scaffold_edges)
-    assert _node_for_source(snapshot.scaffold_nodes, "v_a_b").id in _edge_endpoint_node_ids(snapshot.scaffold_edges)
+    assert all(edge.start_scaffold_node_id in node_ids for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
+    assert all(edge.end_scaffold_node_id in node_ids for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
+    assert all(edge.evidence[0].data["edge_source"] == "FINAL_PATCH_CHAIN" for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
+    assert _node_for_source(snapshot.scaffold_nodes, "v_a_t").id in _edge_endpoint_node_ids(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
+    assert _node_for_source(snapshot.scaffold_nodes, "v_a_b").id in _edge_endpoint_node_ids(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges)
 
 
 def test_closed_shared_loop_builds_graph_edge_per_patch_chain_occurrence() -> None:
@@ -87,9 +88,9 @@ def test_closed_shared_loop_builds_graph_edge_per_patch_chain_occurrence() -> No
     assert snapshot is not None
     assert len(topology.chains) == 1
     assert len(topology.patch_chains) == 2
-    assert len(snapshot.scaffold_edges) == 2
-    assert {edge.patch_chain_id for edge in snapshot.scaffold_edges} == set(topology.patch_chains)
-    assert len({edge.chain_id for edge in snapshot.scaffold_edges}) == 1
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == 2
+    assert {edge.patch_chain_id for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges} == set(topology.patch_chains)
+    assert len({edge.chain_id for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges}) == 1
 
 
 def test_simple_fixture_graph_counts_and_endpoint_nodes_resolve() -> None:
@@ -102,10 +103,10 @@ def test_simple_fixture_graph_counts_and_endpoint_nodes_resolve() -> None:
 
     assert topology is not None
     assert snapshot is not None
-    assert len(snapshot.scaffold_edges) == len(topology.patch_chains)
-    assert [edge.patch_chain_id for edge in snapshot.scaffold_edges] == sorted(topology.patch_chains, key=str)
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == len(topology.patch_chains)
+    assert [edge.patch_chain_id for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges] == sorted(topology.patch_chains, key=str)
     node_ids = {node.id for node in snapshot.scaffold_nodes}
-    for edge in snapshot.scaffold_edges:
+    for edge in graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges:
         assert edge.start_scaffold_node_id in node_ids
         assert edge.end_scaffold_node_id in node_ids
 
@@ -121,7 +122,7 @@ def test_degraded_non_manifold_graph_preserves_ambiguity_without_path_choices() 
     assert topology is not None
     assert snapshot is not None
     assert any(diagnostic.code == "TOPOLOGY_CHAIN_NON_MANIFOLD" for diagnostic in context.diagnostics.diagnostics)
-    assert len(snapshot.scaffold_edges) == len(topology.patch_chains)
+    assert len(graph_records(context.topology_snapshot, context.geometry_facts, snapshot).scaffold_edges) == len(topology.patch_chains)
     assert not hasattr(snapshot, "scaffold_circuits")
     assert snapshot.connected_direction_families
 

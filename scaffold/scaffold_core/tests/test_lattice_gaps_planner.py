@@ -15,17 +15,23 @@ Rules:
 - No production logic here.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 import pytest
 
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_marked_ladder_strip_source
+from scaffold_core.tests.fixtures.lattice_meshes import (
+    make_arc_band_source, make_bent_seam_wall_source, make_box_corner_source, make_l_fold_source,
+    make_saddle_source, make_seamed_flat_wall_source, make_slab_with_hole_source, make_window_reveal_source,
+)
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_lattice_invariance import (
-    _exact_ring, _f32, enveloped, moved, plan_signature, planarity_threshold, premise, solve, turned,
+    _exact_ring, _exact_rounded, _f32, _stair, enveloped, lattice_of, moved, plan_signature, planarity_threshold,
+    premise, solve, turned,
 )
 from scaffold_core.tests.test_layer_5_quilt_ladders import FLAT_B, STRAIGHT_A, _synthetic
 from scaffold_core.tests.test_noisy_hinges import _ring
@@ -205,3 +211,75 @@ def test_flat_marked_sheet_keeps_its_quilts_under_a_rise_below_tolerance():
         premise(rise < STRUCTURAL_TOLERANCE * size, "the rise is below tau times the sheet")
         quilts[rise] = sorted(sorted(q) for q in plan_signature(*solve(source))["quilts"])
     assert quilts[4.5e-4] == quilts[1.e-7]
+
+
+# =========================================================================== LAT-5 (DD-47) and LAT-7: island lines
+
+
+def _mesh_lattice(context):
+    """The lattice of the mesh by Layer 3 (G0 DD-56)."""
+    return lattice_of(context)
+
+
+def _pieces_against_lattice(context, result):
+    """The island rail pieces of each patch that are not one lattice line of that patch (the solver's cut view,
+    before any join), and the lattice lines of the island patches no piece covers."""
+    mesh = _mesh_lattice(context)
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    line_of = {run: line.id for p in mesh.patches for line in p.lines for run in line.run_ids}
+    members = {line.id: frozenset(line.run_ids) for p in mesh.patches for line in p.lines}
+    patch_of = {line.id: p.patch_id for p in mesh.patches for line in p.lines}
+    faults, uncovered = [], []
+    for island, skeleton in zip(result.assembly.islands, result.skeletons, strict=True):
+        pieces = defaultdict(set)
+        for segment in skeleton.rail_segments:
+            ids = segment.ordered_member_directional_evidence_ids
+            for run in ids:
+                pieces[segment.direction_family_id, min(ids), runs[run].patch_id].add(run)
+        covered = set()
+        for key, found in pieces.items():
+            lines = {line_of.get(run) for run in found}
+            covered |= lines
+            if len(lines) != 1 or None in lines or members[next(iter(lines))] != found:
+                faults.append((key, sorted(found)))
+        uncovered += [line for line in members if patch_of[line] in island.patch_ids and line not in covered]
+    return faults, uncovered
+
+
+GUARDED = {
+    "box corner": make_box_corner_source, "seamed wall": make_seamed_flat_wall_source,
+    "window reveal": make_window_reveal_source, "L fold": make_l_fold_source, "slab with hole": make_slab_with_hole_source,
+    "bent seam wall": make_bent_seam_wall_source, "saddle": make_saddle_source, "arc band": make_arc_band_source,
+    "ring": _exact_ring, "stair": lambda: _stair(3., 1., 3., 0.), "rounded": lambda: _exact_rounded(2, 0.),
+}
+
+
+# A guard of DD-47 (LAT-5), green: inside one patch an island line of the solver is one line of the lattice, and
+# every lattice line of the island's patches is a piece of an island line. Both cut the same family rails.
+@pytest.mark.parametrize("filters", [FilterOptions(), FilterOptions(world_up=(0., 0., 1.))], ids=["auto", "up_z"])
+@pytest.mark.parametrize("name", sorted(GUARDED))
+def test_island_lines_in_a_patch_are_lattice_lines(name, filters):
+    context, _, result = solve(GUARDED[name](), filters)
+    premise(result.skeletons, "the mesh has islands")
+    assert _pieces_against_lattice(context, result) == ([], [])
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-II LAT-7: two island lines the lattice carries straight across a stitched hinge (ACROSS_HINGE "
+    "STRAIGHT) are one island line [skeleton._lines_from_segments joins by family identity and "
+    "frame_free.join_stitched_lines; a family that cannot enter a patch twice stops at the box corner]"))
+def test_island_lines_join_by_lattice_relations():
+    context, _, result = solve(make_box_corner_source(), FilterOptions())
+    mesh = _mesh_lattice(context)
+    apart = []
+    for island, skeleton in zip(result.assembly.islands, result.skeletons, strict=True):
+        line = skeleton.line_by_run
+        for pairs in mesh.node_relations.values():
+            for r in pairs:
+                if (r.kind is LatticeRelationKind.ACROSS_HINGE and r.parity == 0
+                        and r.hinge_chain_id in island.stitched_chain_ids
+                        and r.first_run_id in line and r.second_run_id in line):
+                    apart += [(r.hinge_chain_id, r.first_run_id, r.second_run_id)] * (
+                        line[r.first_run_id] != line[r.second_run_id])
+    premise(len(result.assembly.islands) == 1, "the box corner is one island")
+    assert apart == []

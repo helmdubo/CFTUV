@@ -24,7 +24,7 @@ from scaffold_core.layer_2_geometry.measures import angle_between
 from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
-from scaffold_core.layer_3_relations.line_lattice import NodeDefect, mesh_lattice
+from scaffold_core.layer_3_relations.line_lattice import NodeDefect
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
 from scaffold_core.pipeline.inspection import LatticeView
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
@@ -42,7 +42,7 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_turned_holes_row_source,
     make_window_reveal_source,
 )
-from scaffold_core.tests.test_lattice_invariance import _exact_ring, moved, relation_signature
+from scaffold_core.tests.test_lattice_invariance import _exact_ring, lattice_of, moved, relation_signature
 from scaffold_core.tests.test_surface_precision import _panels
 
 RIGHT, STRAIGHT, OTHER = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT, RunCornerKind.OTHER
@@ -54,7 +54,7 @@ class _Mesh:
     def __init__(self, source):
         self.context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
         relations = self.context.relation_snapshot
-        self.lattice = mesh_lattice(relations, self.context.geometry_facts, self.context.topology_snapshot, self.context.source_snapshot)
+        self.lattice = lattice_of(self.context, relations)
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.run_by_name = {self.name(run): run for run in self.runs}
         self.line_of = {run: line for p in self.lattice.patches for line in p.lines for run in line.run_ids}

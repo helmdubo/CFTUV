@@ -15,8 +15,8 @@ from dataclasses import asdict
 from math import isfinite
 
 from scaffold_core.ids import PatchChainId
-from scaffold_core.layer_1_topology.model import SurfaceModel
-from scaffold_core.layer_1_topology.queries import patch_chain_vertices
+from scaffold_core.layer_1_topology.model import SelfSeamKind, SurfaceModel
+from scaffold_core.layer_1_topology.queries import patch_chain_vertices, self_seam_kinds
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE, component_roots
@@ -314,8 +314,8 @@ def _seams(context, result, ids, incidence, rail_sections, spines, belts, add):
     adjacencies = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     decisions = {d.chain_id: d for d in result.assembly.decisions}
     cuts = set(result.uv_cut_chain_ids)
-    self_seams = {j.matched_chain_id for j in context.relation_snapshot.scaffold_junctions
-                  if j.kind.value == "SELF_SEAM"}
+    self_seams = {chain for chain, kind in self_seam_kinds(context.topology_snapshot).items()
+                  if kind is SelfSeamKind.TWO_SIDES}
     self_seams.update(edge.chain_id for edge in result.self_seam_edges)
     focus = None
     priority = -1

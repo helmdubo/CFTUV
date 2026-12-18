@@ -10,6 +10,7 @@ Rules:
 
 from __future__ import annotations
 
+from scaffold_core.pipeline.inspection import reported_relations
 from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.model import ScaffoldNodeIncidentEdgeRelationKind
 from scaffold_core.pipeline.context import PipelineContext
@@ -83,7 +84,7 @@ def _assert_run_endpoint_junction_count(relation_snapshot, expected: int) -> Non
 def test_detached_parallel_walls_share_no_topology() -> None:
     context = _run(make_detached_parallel_walls_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.shells) == 2
     assert len(topology.patches) == 2
@@ -97,7 +98,7 @@ def test_detached_parallel_walls_merge_into_world_alignment_families() -> None:
     # having no adjacency path. A connectivity-aware direction family must
     # keep them apart. Flip this test when connected direction families land.
     context = _run(make_detached_parallel_walls_source())
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(relations.alignment_classes) == 2
     for alignment_class in relations.alignment_classes:
@@ -108,7 +109,7 @@ def test_detached_parallel_walls_merge_into_world_alignment_families() -> None:
 def test_beveled_wall_corner_baseline_topology() -> None:
     context = _run(make_beveled_wall_corner_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.shells) == 1
     assert len(topology.patches) == 3
@@ -118,7 +119,7 @@ def test_beveled_wall_corner_baseline_topology() -> None:
 
 def test_beveled_wall_corner_vertical_family_spans_all_patches() -> None:
     context = _run(make_beveled_wall_corner_source())
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     vertical_classes = _classes_along(relations, (0.0, 0.0, 1.0))
     assert len(vertical_classes) == 1
@@ -136,7 +137,7 @@ def test_beveled_wall_corner_horizontal_flow_is_currently_lost() -> None:
     # in G0 v1.22.) This is the primary middle-poly production case the
     # continuity layer must eventually support.
     context = _run(make_beveled_wall_corner_source())
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     horizontal_classes = tuple(
         alignment_class
@@ -158,7 +159,7 @@ def test_beveled_wall_corner_horizontal_flow_is_currently_lost() -> None:
 def test_rounded_wall_corner_matches_single_chamfer_baseline() -> None:
     context = _run(make_rounded_wall_corner_two_segment_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.patches) == 3
     assert len(relations.patch_adjacencies) == 2
@@ -177,7 +178,7 @@ def test_rounded_wall_corner_matches_single_chamfer_baseline() -> None:
 def test_l_corridor_tunnel_single_patch_coalesces_one_border_chain() -> None:
     context = _run(make_l_corridor_tunnel_single_patch_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.patches) == 1
     assert len(topology.chains) == 1
@@ -190,7 +191,7 @@ def test_l_corridor_tunnel_single_patch_coalesces_one_border_chain() -> None:
 def test_l_corridor_tunnel_seamed_folds_baseline_topology() -> None:
     context = _run(make_l_corridor_tunnel_seamed_folds_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.patches) == 3
     assert len(relations.patch_adjacencies) == 2
@@ -212,7 +213,7 @@ def test_l_corridor_tunnel_seamed_folds_length_flow_is_currently_lost() -> None:
     # ScaffoldContinuityComponents that stayed singletons here were removed
     # in G0 v1.22.)
     context = _run(make_l_corridor_tunnel_seamed_folds_source())
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     length_x_classes = _classes_along(relations, (1.0, 0.0, 0.0))
     assert len(length_x_classes) == 1
@@ -232,7 +233,7 @@ def test_l_corridor_tunnel_seamed_folds_length_flow_is_currently_lost() -> None:
 def test_tube_with_cap_baseline_topology() -> None:
     context = _run(make_tube_with_cap_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.shells) == 1
     assert len(topology.patches) == 2
@@ -254,7 +255,7 @@ def test_tube_with_cap_keeps_cap_and_side_continuity_separate() -> None:
     # relation touching the cap is a continuation candidate, and no
     # ConnectedDirectionFamily reaches both the cap and the side.
     context = _run(make_tube_with_cap_source())
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     continuation_touching_cap = tuple(
         relation
@@ -276,7 +277,7 @@ def test_tube_with_two_seams_keeps_cross_patch_side_ring_flow() -> None:
     # ring flow, where owner normals diverge around the curved surface.
     context = _run(make_cylinder_tube_without_caps_with_two_seams_source())
     topology = context.topology_snapshot
-    relations = context.relation_snapshot
+    relations = reported_relations(context)
 
     assert len(topology.patches) == 2
     # I5 curved-run policy: each 90-degree ring half splits at its mid

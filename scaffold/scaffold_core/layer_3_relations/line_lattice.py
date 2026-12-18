@@ -20,7 +20,7 @@ Rules:
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from heapq import heappop, heappush
 from math import atan2, fsum, isclose, pi
@@ -38,6 +38,7 @@ from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihe
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
     PatchChainEndpointRole,
+    PatchChainEndpointSample,
     PatchChainShapeKind,
     RelationSnapshot,
     RunCornerKind,
@@ -254,10 +255,9 @@ class MeshLattice:
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order,
-                 lines: PatchChainLines | None):
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order):
         self.relations, self.geometry = relations, geometry
-        self.lines = PatchChainLines(relations) if lines is None else lines
+        self.lines = PatchChainLines(relations)
         self.runs = self.lines.runs
         self.runs_by_patch = defaultdict(list)
         self.runs_by_use = defaultdict(list)
@@ -282,6 +282,15 @@ class _Index:
         patches = set(geometry.patch_facts)
         self.patch_ids = [p for p in geometry.patch_facts if p in self.runs_by_patch]
         self.patch_ids += [p for p in self.runs_by_patch if p not in patches]
+        self._segment_errors = {}
+
+    def segment_errors(self, e, i):
+        """The Layer 2 length and direction errors of segment i of a run's Chain, read once per segment."""
+        key = e.parent_chain_id, i
+        if key not in self._segment_errors:
+            segment = self.geometry.chain_facts[e.parent_chain_id].segments[i]
+            self._segment_errors[key] = segment.length_error, segment.direction_error
+        return self._segment_errors[key]
 
 
 def _strongest(items, rank):
@@ -397,11 +406,10 @@ def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
 
 def _length_error(index: _Index, e) -> float:
     """The length error of a run: the Layer 2 length_error of its segments, summed (as loop_sides does)."""
-    segments = index.geometry.chain_facts[e.parent_chain_id].segments
-    return fsum(segments[i].length_error for i in e.segment_indices)
+    return fsum(index.segment_errors(e, i)[0] for i in e.segment_indices)
 
 
-def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncertain):
+def _parallel_classes(view: _PatchLines, faces, normal, index: _Index, parallel_uncertain):
     """The parallel classes of a patch (DD-56), each ((line, run), ...) with its anchor first.
 
     The anchor of a class is its longest surface-line run (lengths within the
@@ -417,8 +425,7 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
     """
     by_id = {e.id: e for e in view.runs if e.id in view.measured and e.id in view.line_of}
     runs = [by_id[run] for run in sorted(by_id, key=view.run_order.__getitem__)]  # in source order
-    deviation = {e.id: max(geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
-                           for i in e.segment_indices) for e in runs}
+    deviation = {e.id: max(index.segment_errors(e, i)[1] for i in e.segment_indices) for e in runs}
     tangency = dict.fromkeys(deviation, False)
     if normal is None:
         runs = [e for e in runs if faces and all(is_perpendicular(e.direction, n) for n, _ in faces)]
@@ -568,8 +575,7 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    *,
-    lines: PatchChainLines | None = None,
+    samples: tuple[PatchChainEndpointSample, ...],
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -587,10 +593,10 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    Nothing is stored.
+    samples: the end samples of the runs (patch_chain_endpoint_samples), which the relation snapshot does not
+    store. Nothing is stored: a reader builds the lattice when it reads it.
     """
-    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source),
-                   lines)
+    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source))
     patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)
@@ -598,7 +604,7 @@ def mesh_lattice(
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
         classes = _parallel_classes(view, facts.face_normals if facts else (),
-                                    boundary_normals(view.runs, geometry).get(patch_id), geometry, parallel_uncertain)
+                                    boundary_normals(view.runs, geometry).get(patch_id), index, parallel_uncertain)
         components = []
         groups = partition_lines(view.runs, view.line_of, view.strength, view.corners, view.bridged,
                                  rank=view.rank, components=components,
@@ -611,7 +617,7 @@ def mesh_lattice(
         node: tuple(_classified(pair, [angle_kind(angle) for angle in developed], developed, deviations)
                     if developed else pair
                     for pair, developed, deviations in pairs)
-        for node, pairs in _node_relations(index).items()
+        for node, pairs in _node_relations(index, samples).items()
     }
     order = {line: key for view in views for line, key in view.order.items()}
     errors = {line: error for view in views for line, error in view.errors.items()}
@@ -625,9 +631,10 @@ def _classified(pair, kinds, developed, deviations):
     are all STRAIGHT or all RIGHT (DD-56: OTHER never carries, and two readings of one pair carry nothing).
     Rule C marks the pair when any development lies within its error (deviations) of the corner tolerance."""
     carries = pair.carries and len(set(kinds)) == 1 and kinds[0] is not RunCornerKind.OTHER
-    return replace(pair, angle_kind=kinds[0], carries=carries, uncertain=any(
-        angle_uncertain(corner_residual(angle), deviation)
-        for angle, deviation in zip(developed, deviations, strict=True)))
+    return LatticeRelation(pair.kind, pair.first_run_id, pair.second_run_id, pair.angle, kinds[0], carries,
+                           pair.hinge_chain_id, pair.node_id, pair.dihedral_kind, any(
+                               angle_uncertain(corner_residual(angle), deviation)
+                               for angle, deviation in zip(developed, deviations, strict=True)))
 
 
 def _terminal_edge(e, role):
@@ -658,7 +665,7 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _node_relations(index: _Index):
+def _node_relations(index: _Index, samples):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a ScaffoldNode, or a junction of runs inside a Chain (its bend).
@@ -681,7 +688,7 @@ def _node_relations(index: _Index):
                     (corner.second_directional_evidence_id, corner.second_endpoint_role)):
             corner_of.setdefault(end, corner)
     tangents = {(s.directional_evidence_id, s.endpoint_role): s.tangent_away_from_vertex
-                for s in relations.patch_chain_endpoint_samples}
+                for s in samples}
     result = {}
     for node, found in ends_by_node.items():
         ends = list(dict.fromkeys(found))
@@ -750,8 +757,7 @@ def _pair(index, node, x, y, fans, partner, corner_of, tangents):
 def _end_deviation(index, end):
     """The angular error of a run's tangent at one end: the direction error of its terminal Layer 2 segment."""
     e = index.runs[end[0]]
-    i = e.segment_indices[e.source_edge_ids.index(_terminal_edge(e, end[1]))]
-    return index.geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
+    return index.segment_errors(e, e.segment_indices[e.source_edge_ids.index(_terminal_edge(e, end[1]))])[1]
 
 
 def _skeleton(patches, node_relations, line_of, order, errors=None):

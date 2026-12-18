@@ -277,7 +277,10 @@ def relation_tables(plan, face_ids, vertex_ids, result):
         signatures[key] = tuple(sorted(side))
         for span in r.patch_chain_spans.get(key, ()):
             spans.append((sorted(side[i] for i in span.segment_indices), span.kind.value))
-    pairs = r.scaffold_node_incident_edge_relations
+    pairs = getattr(r, "scaffold_node_incident_edge_relations", None)
+    if pairs is None:  # the relation snapshot stores no graph records since LAT-5: rebuild them for the table
+        from cftuv.envelope_wall_cut import _scaffold
+        pairs = _scaffold(inspection=True).graph_records(t, g, r).scaffold_node_incident_edge_relations
     node_vertices = {n.id: sorted(map(vertex, n.source_vertex_ids)) for n in r.scaffold_nodes}
     for p in pairs:
         a, b = p.first_patch_chain_id, p.second_patch_chain_id
