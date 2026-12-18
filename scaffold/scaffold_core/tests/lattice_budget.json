@@ -361,7 +361,7 @@
       {
         "removes": "ScaffoldNodeIncidentEdgeRelation",
         "slice": "LAT-7",
-        "why": "решает пересечения семейств направлений в узле (direction_families._node_crossings); семейства читают хребты (LAT-6) и линии острова Layer 5 (LAT-7): уходит, когда пары концов прогонов в узле берутся из отношений решётки DD-56 (MeshLattice.node_relations). LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
+        "why": "решает пересечения семейств направлений в узле (direction_families._node_crossings); семейства читают линии и замыкание решётки и линии острова Layer 5 (LAT-7), хребты с LAT-6a читают саму решётку: уходит, когда пары концов прогонов в узле берутся из отношений решётки DD-56 (MeshLattice.node_relations). LAT-5 снял поле снимка; запись строится и читается в build_relation_snapshot",
         "anchors": [
           "layer_3_relations/model.py::ScaffoldNodeIncidentEdgeRelation"
         ]
