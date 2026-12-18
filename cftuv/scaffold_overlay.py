@@ -243,7 +243,8 @@ def _nodes(obj, base, markers):
         points[key].extend(drawn)
         counts[key] += 1
         if marker.turn is not None:
-            labels.append((f"{degrees(marker.turn):+.0f}°", drawn, frozenset({"Nodes"})))
+            turn = round(degrees(marker.turn))  # a straight border reads 0 without the sign of its noise
+            labels.append((f"{turn:+d}°" if turn else "0°", drawn, frozenset({"Nodes"})))
         if marker.defect is not None:
             star = "Defect +" if marker.defect > 0 else "Defect −"
             arm = diagonal * .06 * abs(marker.defect) / pi

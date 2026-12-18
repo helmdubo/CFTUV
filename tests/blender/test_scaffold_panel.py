@@ -218,6 +218,8 @@ def _overlay_nodes(overlay, view, obj, base, graph):
     assert len(points["Border"]) == 24 and len(points["Bend"]) == 24 and not points["Defect +"]
     (text, drawn, layers), = labels
     assert text == "+90°" and drawn == points["Border"] and layers == {"Nodes"}
+    straight = overlay._nodes(obj, base, (replace(border, turn=-1e-9), replace(border, turn=-.7853981633974483)))
+    assert [text for text, _, _ in straight[2]] == ["0°", "-45°"]
 
 
 def _overlay_uncertain(overlay, view, obj, base, graph):
