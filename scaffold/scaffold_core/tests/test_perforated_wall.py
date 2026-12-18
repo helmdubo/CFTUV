@@ -15,8 +15,9 @@ from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline import passes
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.perforated_wall import ROTATED_UP, make_perforated_wall_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.user_filters.model import FilterOptions
 
 

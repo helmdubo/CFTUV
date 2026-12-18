@@ -12,7 +12,7 @@ from dataclasses import FrozenInstanceError, asdict, replace
 import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.chain_relations import chain_relations, enclosed_loops, patch_chain_roles
+from scaffold_core.pipeline.chain_relations import _enclosures, chain_relations, patch_chain_roles
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
@@ -79,22 +79,21 @@ def test_all_occurrences_keep_loop_order_spines_local_ribs_and_unassigned_reason
     rows = chain_relations(context, structure)
     assert rows.keys() == context.topology_snapshot.patch_chains.keys()
     assert json.loads(json.dumps({k: asdict(r) for k, r in rows.items()}, allow_nan=False)).keys() == rows.keys()
-    assert [r.reason for r in rows.values() if r.spine is None] == ["NOT_ONE_SURFACE_LINE"] * 2
+    members = {u.id for spine in structure.spines for u in spine.uses}
+    assert [r.reason for uid, r in rows.items() if uid not in members] == ["NOT_ONE_SURFACE_LINE"] * 2
     for uid, row in rows.items():
         assert rows[row.previous].next == rows[row.next].previous == uid
-        assert (row.reason is None) == (row.spine is not None)
+        assert (row.reason is None) == (uid in members)
         if row.twin is not None:
             assert rows[row.twin].twin == uid and row.twin_status == "TWIN"
         else:
             assert row.twin_status == "BOUNDARY"
-    for i, spine in enumerate(structure.spines):
-        assert all(rows[u.id].spine == i for u in spine.uses)
-        assert {r.id for r in spine.ribs} == {uid for uid, row in rows.items() if i in row.rib_of}
+    for spine in structure.spines:
         assert {r.id for r in spine.ribs} == {r for u in spine.uses for r in rows[u.id].ribs}
         for a, b in zip(spine.uses, spine.uses[1:]):
             assert rows[a.id].continues == (b.id,) and rows[b.id].previous != a.id
     with pytest.raises(FrozenInstanceError):
-        row.spine = 42
+        row.next = None
 
 
 def test_opposite_does_not_imply_parallel_and_common_plane_does_not_imply_continuation():
@@ -103,7 +102,7 @@ def test_opposite_does_not_imply_parallel_and_common_plane_does_not_imply_contin
     rows = chain_relations(context, graph)
     wall, opening = (s for s in graph.loops if s.opposites)
     assert sum(bool(rows[u.id].parallel) for u in wall.uses) == 2
-    assert enclosed_loops(context) == {wall.loop.id: (opening.loop.id,)}
+    assert _enclosures(context)[0] == {wall.loop.id: (opening.loop.id,)}
     assert all(rows[u.id].opening_loops == (opening.loop.id,) for u in wall.uses)
     for sides in (wall, opening):
         for a, b in sides.opposites:

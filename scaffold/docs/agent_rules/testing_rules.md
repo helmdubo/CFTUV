@@ -21,7 +21,7 @@ It must fail on:
 
 - future-phase directories during G1;
 - lower layers importing higher layers;
-- layer files importing `pipeline.passes` or `pipeline.validator`;
+- layer files importing `pipeline.passes`;
 - `model.py` files importing builders, pipeline, higher layers or Blender modules;
 - forbidden generic module names like `utils.py`, `helpers.py`, `manager.py`, `service.py`.
 

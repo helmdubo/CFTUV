@@ -94,6 +94,7 @@ Before coding, read only the routed docs needed for the task.
 
 | Task | Read |
 |---|---|
+| Any change or review of the core: order of work, proof, report | `SKILL.md` |
 | Any architecture question | `G0.md` |
 | Active slice / Task Card roadmap | `docs/plans/uv_tracer_revision_plan.md` |
 | Planning / Architect workflow | `docs/agent_rules/planning_workflow.md` |
@@ -314,7 +315,6 @@ Layers must not import:
 
 ```text
 pipeline.passes
-pipeline.validator
 ```
 
 Limited exception: layer builders may type-import `pipeline.context.PipelineContext` if needed.

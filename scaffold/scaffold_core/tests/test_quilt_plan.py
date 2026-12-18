@@ -15,6 +15,7 @@ from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands, pins, skeleton
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
@@ -62,7 +63,7 @@ def _profile():
 ))
 def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, calls, monkeypatch):
     context, binding = source()
-    plan = quilt_plan.plan_quilts(context, binding, automatic=automatic)
+    plan = plan_quilts(context, binding, automatic=automatic)
     assert calls == PLANNED
     assert plan.route == route
     if plan.belt:
@@ -76,7 +77,7 @@ def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, call
     def replan(*args, **kwargs):
         pytest.fail("A selected quilt must not reopen structural planning during placement")
 
-    for name in ("plan_quilts", "belt_proposal", "slope_proposals", "wall_proposals",
+    for name in ("prepare_quilts", "assemble_quilts", "belt_proposal", "slope_proposals", "wall_proposals",
                  "bevel_proposals", "cycle_proposals", "resolve_seams",
                  "slope_axes", "wall_belt_islands", "plan_profile_rails"):
         monkeypatch.setattr(quilt_plan, name, replan)
@@ -96,7 +97,7 @@ def test_plan_then_solve_reuses_the_only_assembly(source, automatic, route, call
 def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute):
     context = _pitch()
     if not substitute:
-        plan = quilt_plan.plan_quilts(context)
+        plan = plan_quilts(context)
         assert calls == PLANNED
         band, = plan.slopes
         assert plan.topology.stitched_chain_ids == set(band.stitch_chain_ids)
@@ -120,13 +121,13 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
 
     monkeypatch.setattr(quilt_plan, "build_islands", transverse_tree)
     with pytest.raises(ValueError, match="^SLOPE_BAND_STITCH_MISMATCH$"):
-        quilt_plan.plan_quilts(context)
+        plan_quilts(context)
     assert calls == PLANNED
 
 
 @pytest.mark.parametrize("field", ("assembly", "stitched_chain_ids", "uv_cut_chain_ids", "uv_cut_source_edge_ids"))
 def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, monkeypatch):
-    plan = quilt_plan.plan_quilts(*_corner())
+    plan = plan_quilts(*_corner())
     assert calls == PLANNED
     original = getattr(plan.topology, field)
     assert original
@@ -146,13 +147,13 @@ def test_changed_topology_is_rejected_without_a_second_attempt(field, calls, mon
 
 
 def test_reveal_cuts_are_verified_even_if_neither_side_is_on_the_outer_island():
-    plan = quilt_plan.plan_quilts(_single_defect(reveal=True))
+    plan = plan_quilts(_single_defect(reveal=True))
     assert len(plan.checked) == 1 and plan.checked.isdisjoint(plan.walls)
     assert len(next(i for i in plan.topology.assembly.islands if i.id in plan.checked).patch_ids) == 1
 
 
 def test_a_wall_cannot_lose_its_skeleton_or_its_axis_proof(monkeypatch):
-    plan = quilt_plan.plan_quilts(_single_defect())
+    plan = plan_quilts(_single_defect())
     result = pins.solve_quilt_topology(plan.context, plan.topology)
     wall, = (s for s in result.skeletons if s.island_id in plan.walls)
     for frames in ((), (replace(wall, axis_a=replace(wall.axis_a, contradiction_by_run={"run": True})),)):

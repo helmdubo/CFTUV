@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,9 +28,12 @@ from scaffold_core.tests.fixtures.extruded_cross import make_extruded_cross_sour
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 
+ROOT = Path(__file__).resolve().parents[3]
+DATA = ROOT / "scaffold_core/tests/data"
+
 
 def _capture(name):
-    return lambda: load_source_snapshot(f"scaffold_core/tests/data/{name}.json")
+    return lambda: load_source_snapshot(DATA / f"{name}.json")
 
 
 CASES = {
@@ -43,7 +47,7 @@ CASES = {
     "artist_arch_bevel_strips_on": (_capture("artist_arch_bevel"), True),
     "artist_arch_bevel_strips_off": (_capture("artist_arch_bevel"), False),
     "rounded_wall_bevel_marks": (_capture("bevel_cases/u_rounded_wall_noise_top.capture"), False),
-    "column_strips_on": (lambda: load_source_snapshot("dev/tools/cftuv_parity/reference/collumn.capture.json"), True),
+    "column_strips_on": (lambda: load_source_snapshot(ROOT / "dev/tools/cftuv_parity/reference/collumn.capture.json"), True),
 }
 # Written out here, not read from the module: AXIS_A yellow, AXIS_B cyan.
 ROLE_RGBA = {"AXIS_A": [1.0, 0.85, 0.0, 1.0], "AXIS_B": [0.0, 0.85, 0.85, 1.0]}
@@ -293,7 +297,7 @@ LADDER_CASES = ("b_ring_s1", "a_cube_s3", "f_border", "d_cyl_s2")
 
 
 def _bevel_payload(name: str, *, marks: bool = True):
-    source = load_source_snapshot(f"scaffold_core/tests/data/bevel_cases/{name}.capture.json")
+    source = load_source_snapshot(DATA / f"bevel_cases/{name}.capture.json")
     if not marks:
         from dataclasses import replace
 
@@ -427,7 +431,7 @@ def test_bevel_strips_laid_from_their_ladder_have_their_island_layer_and_report_
     assert "bevel strips laid from their ladder: 5 by itself, 0 kept together in a quilt, of 5 constraints" in payload["report"]
     assert f"  not laid: patch:seed:f94: {develops}" in payload["report"]
     # A closed ring by mark gets no constraint and is named with its reason.
-    ring = load_source_snapshot("scaffold_core/tests/data/bevel_cases/b_ring_s1.capture.json")
+    ring = load_source_snapshot(DATA / "bevel_cases/b_ring_s1.capture.json")
     context = run_pass_2_features(run_pass_1_relations(run_pass_0(ring)))
     ring_payload = build_debug_payload(context, run_skeleton_solve(context), object_name="ring")
     assert ring_payload["bevel_ladders"]["not_laid"] == [("patch:seed:f8", "the reading is a closed ring")]
@@ -477,7 +481,7 @@ def test_bevel_layers_show_a_bevel_patch_that_is_not_isolated() -> None:
     from scaffold_core.layer_0_source.marks import SourceFaceStrength
 
     # One face of a many-face main surface marked as a bevel face: that patch is shown red.
-    source = load_source_snapshot("scaffold_core/tests/data/bevel_cases/u_rounded_wall_noise_top.capture.json")
+    source = load_source_snapshot(DATA / "bevel_cases/u_rounded_wall_noise_top.capture.json")
     topology = run_pass_0(source).topology_snapshot
     patch = next(patch for patch in topology.patches.values() if len(patch.source_face_ids) > 1
                  and source.faces[patch.source_face_ids[0]].face_strength is SourceFaceStrength.STRONG)
@@ -739,7 +743,7 @@ def test_report_shows_the_user_filter_and_the_quilts() -> None:
     from scaffold_core.pipeline.passes import run_pass_3_filters
     from scaffold_core.user_filters.model import FilterOptions
 
-    source = load_source_snapshot("scaffold_core/tests/data/bevel_cases/u_rounded_wall_noise_top.capture.json")
+    source = load_source_snapshot(DATA / "bevel_cases/u_rounded_wall_noise_top.capture.json")
     context = run_pass_3_filters(
         run_pass_2_features(run_pass_1_relations(run_pass_0(source))), FilterOptions(world_up=(0.0, 0.0, 1.0))
     )
@@ -750,7 +754,10 @@ def test_report_shows_the_user_filter_and_the_quilts() -> None:
     assert "user filter: up=(0.0, 0.0, 1.0) angle=45: horizontal=14 vertical=6" in report
     assert "  SPLIT (vertical apart from horizontal): 12" in report
     assert "  JOIN (a bevel lies with its surfaces): 24" in report
-    assert f"quilts: 3 (largest 7 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 17" in report
-    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 17" in report
+    # Ten of the 24 joins are refused: the noisy strips prove no transfer of a rigid frame (ARCH-38-48; the same
+    # seven quilts as in test_layer_5_quilts).
+    assert f"quilts: 7 (largest 6 patches); UV cut chains: {len(solve.uv_cut_chain_ids)}, stitched: 13" in report
+    assert "stitched: joined by a user filter: a bevel lies with its surfaces: 13" in report
+    assert "cut: frame cannot cross between rigid parts: 10" in report
     assert "cut: split by a user filter: vertical apart from horizontal: 12" in report
     assert "user filter: off" in _run("artist_walls_004")[2]["report"]

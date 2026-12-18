@@ -1397,8 +1397,8 @@ Findings to keep:
   that surface and lines on the rims. Without Straighten Strips CFTUV pins
   one V chain there and Blender's unwrap does the rest (user statement).
 - The CFTUV add-on installed in the user's Blender 4.3 is not the copy in
-  `dev/tools/CFTUV`: it has no `solve_skeleton.py` (P7 global solve). The
-  algorithm cards in `docs/migration/` describe the repo copy.
+  Git (`19381fd2:scaffold/dev/tools/CFTUV`): it has no `solve_skeleton.py`
+  (P7 global solve). The algorithm cards in `docs/migration/` describe the Git copy.
 - Branch rails: the 4 unordered island rails are forks (a line along a
   stitched hinge that parts into two continuations); two of the three
   distinct cases are an unwelded corner. Any ordering rule needs a DD-46 or
@@ -1425,7 +1425,7 @@ of duplicating core graph logic. Do not import Blender into Scaffold Core.
   `scaffold_core/user_filters/` (a guard test checks it) and reaches
   Layer 5 only as SeamDirectives.
 - Do not import higher layers from lower layers.
-- Do not import `pipeline.passes` or `pipeline.validator` from layer code.
+- Do not import `pipeline.passes` from layer code.
 - Do not touch `G0.md` unless the task is explicitly an architecture amendment.
 - For bug fixes, use Minimal Patch Protocol.
 

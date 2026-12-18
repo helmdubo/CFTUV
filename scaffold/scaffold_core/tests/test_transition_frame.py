@@ -13,7 +13,8 @@ from math import dist
 import pytest
 
 from scaffold_core.layer_5_runtime.islands import STITCH_TRANSITION_INVALID, StitchOutcome, build_islands
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_fillet_order import _corner
 from scaffold_core.tests.test_frame_closures import _facade

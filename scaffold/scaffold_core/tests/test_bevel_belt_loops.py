@@ -9,15 +9,15 @@ Rules:
 from collections import Counter
 from dataclasses import replace
 from itertools import product
-from math import atan, fsum
 
 import pytest
 
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.pipeline import bevel_belts
 from scaffold_core.pipeline.bevel_belts import inspect_bevel_belts
-from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.planning import bevel_profiles
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 
 
@@ -101,7 +101,7 @@ def test_chamfered_cube_has_three_reciprocal_pairs_and_six_exact_original_loops(
     assert not context.diagnostics.has_blocking
     assert len(topology.patches) == 26
     assert (len(binding.strips), len(binding.junctions), len(binding.contacts)) == (12, 8, 24)
-    pairs = inspect_bevel_belts(context, binding)
+    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
     assert len(pairs) == 3
     centers, uses = [], []
     for pair in pairs:
@@ -130,7 +130,7 @@ def test_equal_size_hole_and_perimeter_do_not_swap_when_the_hole_is_renumbered(p
     context, binding = _cube(hole=prefix)
     top = context.topology_snapshot
     patch, = (p for p in top.patches.values() if "wall0" in p.source_face_ids)
-    pairs = inspect_bevel_belts(context, binding)
+    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
     belt, = (b for p in pairs for b in p.belts if b.center.patch_id == patch.id)
     assert belt.center_winding == "POSITIVE"
     spans = [s for p in pairs for s in p.supports if s.loop.patch_id == patch.id]
@@ -144,7 +144,7 @@ def test_cancelling_normals_keep_the_confirmed_topological_center_without_claimi
     facts = context.geometry_facts
     patches = {k: replace(p, normal=(0., 0., 0.)) for k, p in facts.patch_facts.items()}
     context = replace(context, geometry_facts=replace(facts, patch_facts=patches))
-    pairs = inspect_bevel_belts(context, binding)
+    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
     assert len(pairs) == 3 and all(p.status == "PAIRED" for p in pairs)
     assert all(b.center_status == "CONFIRMED" and b.center_winding == "UNRESOLVED"
                for p in pairs for b in p.belts)
@@ -153,69 +153,39 @@ def test_cancelling_normals_keep_the_confirmed_topological_center_without_claimi
 @pytest.mark.parametrize("reason", ("NON_RECIPROCAL_RAILS", "SUPPORT_TURN_UNRESOLVED"))
 def test_equal_strip_sets_cannot_override_conflicting_evidence(monkeypatch, reason):
     context, binding = _cube()
-    first, *others = bevel_belts.bevel_profiles(context, binding)
+    first, *others = bevel_profiles(context, binding)
     port, peer = first.ports
     changed = (replace(port, rail=replace(port.rail)) if reason == "NON_RECIPROCAL_RAILS"
                else replace(port, inner_turns=None))
     profiles = (replace(first, ports=(changed, peer)), *others)
-    monkeypatch.setattr(bevel_belts, "bevel_profiles", lambda *_: profiles)
-    pairs = inspect_bevel_belts(context, binding)
+    monkeypatch.setattr(bevel_belts, "transition_profiles", lambda *_: profiles)
+    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
     assert Counter(p.status for p in pairs) == {"PAIRED": 2, reason: 1}
     failure, = (p for p in pairs if p.status == reason)
     assert len(failure.belts) == 2 and not failure.supports
 
 
-def test_one_profile_cycle_does_not_count_its_turns_twice_as_a_support_span(monkeypatch):
+def test_one_profile_cycle_is_not_a_support_span(monkeypatch):
     context, binding = _cube()
-    profile = bevel_belts.bevel_profiles(context, binding)[0]
+    profile = bevel_profiles(context, binding)[0]
     incoming, outgoing = sorted(profile.ports, key=lambda p: p.endpoint)
     use = incoming.use
     vertex, = context.topology_snapshot.vertices[use.start_vertex_id].source_vertex_ids
     rail = replace(outgoing.rail, patch_id=use.patch_id, loop_id=use.loop_id)
     returning = replace(outgoing, use=use, rail=rail, source_vertex_id=vertex)
     profile = replace(profile, ports=(incoming, returning))
-    monkeypatch.setattr(bevel_belts, "bevel_profiles", lambda *_: (profile,))
-    pair, = inspect_bevel_belts(context, binding)
+    monkeypatch.setattr(bevel_belts, "transition_profiles", lambda *_: (profile,))
+    pair, = inspect_bevel_belts(context, bevel_transitions(context, binding))
     belt, = pair.belts
-    assert belt.status == "CLOSED" and belt.turns == profile.turns
+    assert belt.status == "CLOSED"
     assert pair.status == "SINGLE_STRIP_LOOP" and not pair.supports
-
-
-@pytest.mark.parametrize("side,slope", product((0, 1), (0., .002, -.125, .25)))
-def test_a_sloping_end_moves_the_turn_to_that_support_on_both_boundaries(side, slope):
-    # In each planar flank the moving end changes an interior angle by
-    # atan(slope). Across the end panel one walks through BOTH flanks.
-    def change(x, y, z):
-        if (x > 0) == side:
-            x += slope * z
-        return 3 * z, 3 * x, 3 * y  # rotate and rescale without changing the metric angles
-
-    context, binding = _cube(transform=change)
-    pairs = inspect_bevel_belts(context, binding)
-    assert len(pairs) == 3 and all(p.status == "PAIRED" for p in pairs)
-    face = lambda pid: context.topology_snapshot.patches[pid].source_face_ids[0]
-    ring, = (p for p in pairs if {face(b.center.patch_id) for b in p.belts} == {"base20", "base21"})
-    angle = abs(atan(slope))
-    for support in ring.supports:
-        name = face(support.first.entry.outgoing.use.patch_id)
-        factor = {f"base0{side}": 2, f"base0{1 - side}": 0, "base10": 1, "base11": 1}[name]
-        assert abs(support.first.net_turn) == pytest.approx(factor * angle)
-        assert support.second.net_turn == pytest.approx(-support.first.net_turn)
-    for belt in ring.belts:
-        assert len(belt.turns) == 8
-        assert abs(fsum(belt.turns)) == pytest.approx(2 * angle)
-    if slope:
-        # A different path sees equal and opposite changes, despite a
-        # non-zero bend. Its compensated sum cannot prove straightness.
-        assert any(abs(span.net_turn) < 1.e-12 and span.total_bend > angle
-                   for p in pairs for s in p.supports for span in (s.first, s.second))
 
 
 @pytest.mark.parametrize("i,side,other", product(range(3), (0, 1), (0, 1)))
 def test_omitting_a_strip_breaks_two_belts_and_invalidates_two_other_centers(i, side, other):
     context, binding = _cube(omit=f"strip{i}{side}{other}")
     topology = context.topology_snapshot
-    pairs = inspect_bevel_belts(context, binding)
+    pairs = inspect_bevel_belts(context, bevel_transitions(context, binding))
     assert Counter(p.status for p in pairs) == {"PAIRED": 2, "OPEN_PAIR": 1}
     j, k = (i + 1) % 3, (i + 2) % 3
     seen = set()

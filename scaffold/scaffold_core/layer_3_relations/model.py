@@ -576,9 +576,9 @@ class PatchQuadLadderRelation:
     kept, in a fixed order: more columns first, then by the first face of the
     first column, then by the first rail A edge (patch face order and source
     edge order). This order has no meaning: a tie in column count is decided
-    by ids. Layer 3 does not choose a reading. closed_column_count counts
-    edge rings of the patch that close on themselves (an annulus read along
-    its length); they are never ladder columns. A Moebius ring has no closed
+    by ids. Layer 3 does not choose a reading. Edge rings of the patch that
+    close on themselves (an annulus read along its length) are never ladder
+    columns. A Moebius ring has no closed
     reading (its columns cannot be oriented one way). Only patches with at
     least one reading get a record. It reads the Layer 0 faces of the patch
     (vertex cycles and edges) and Layer 1 chains and uses; it sets no role
@@ -589,7 +589,6 @@ class PatchQuadLadderRelation:
     patch_id: PatchId
     face_count: int
     readings: tuple[PatchQuadLadderReading, ...]
-    closed_column_count: int
     confidence: float
     evidence: tuple[Evidence, ...] = ()
 

@@ -13,7 +13,7 @@ import pytest
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.pipeline.belt_openings import belt_openings
 from scaffold_core.pipeline.bevel_belts import inspect_bevel_belts
-from scaffold_core.pipeline.bevel_binding import bind_bevels
+from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
@@ -46,7 +46,7 @@ def _window(omit=None, offset=0., with_binding=False):
         rails=tuple(("OPEN", edges(s.rail_a), edges(s.rail_b), edges(s.start), edges(s.end))
                     for s in marks.strips),
         contacts=tuple((c.strip_index, c.junction_index, edges(c.sides)) for c in marks.contacts))
-    return context, binding if with_binding else inspect_bevel_belts(context, binding)
+    return context, binding if with_binding else inspect_bevel_belts(context, bevel_transitions(context, binding))
 
 
 def test_partial_outer_geometry_cannot_be_closed_by_an_implicit_chord():
@@ -62,7 +62,7 @@ def test_partial_outer_geometry_cannot_be_closed_by_an_implicit_chord():
         chains = dict(facts.chain_facts)
         chains[outer.chain_id] = replace(outer, segments=segments)
         broken = replace(context, geometry_facts=replace(facts, chain_facts=chains))
-        pairs = inspect_bevel_belts(broken, binding)
+        pairs = inspect_bevel_belts(broken, bevel_transitions(broken, binding))
         openings = belt_openings(broken, pairs)
         assert sum(o.status == "ENCLOSURE_UNRESOLVED" for o in openings) == 1
         assert not any(o.status == "THROUGH_OPENING" for o in openings)

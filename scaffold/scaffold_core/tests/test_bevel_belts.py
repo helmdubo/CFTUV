@@ -12,10 +12,11 @@ from itertools import permutations
 
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.pipeline.bevel_belts import trace_bevel_belts
-from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile, bevel_profiles
+from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
+from scaffold_core.tests.fixtures.planning import bevel_profiles
 
 
 def _real_profiles():
@@ -82,22 +83,6 @@ def test_cycle_order_cannot_be_reversed_to_prefer_an_id():
     assert tuple(s.profile for s in belt.steps) == profiles
     for order in permutations(profiles):
         assert _trace(order) == (belt,)
-
-
-def test_whole_path_counts_each_profile_and_interior_turn_once_and_does_not_close_open_tips():
-    a, b, c = map(_use, "abc")
-    first = _profile("a", a, b, reverse=True)
-    second = _profile("b", b, c)
-    start, outside = first.ports
-    end, tip = second.ports
-    first = replace(first, ports=(replace(start, inner_turns=(.1, .2)), replace(outside, inner_turns=None)))
-    second = replace(second, ports=(replace(end, inner_turns=(.1, .2)), replace(tip, inner_turns=None)))
-    path, = _trace((second, first))
-    assert path.status == "OPEN" and path.turns == (-.2, .3, .1, .2, .3, -.2)
-    for missing in (None, (.2, .1)):
-        changed = replace(second, ports=(replace(end, inner_turns=missing), tip))
-        path, = _trace((first, changed))
-        assert path.turns is None
 
 
 def test_uses_of_the_same_chain_on_outer_inner_and_seam_sides_do_not_connect():

@@ -396,7 +396,6 @@ def _hand_built(points, fans, side_faces, start_vertex="v0", side_normals=None):
                 chord_length=0.0,
                 chord_direction=(0.0, 0.0, 0.0),
                 straightness=0.0,
-                detour_ratio=0.0,
                 segments=segments,
             )
         },

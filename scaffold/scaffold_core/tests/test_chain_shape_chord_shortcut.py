@@ -13,7 +13,6 @@ from dataclasses import replace
 
 import pytest
 
-from scaffold_core.pipeline.inspection import reported_relations
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations import chain_refinement
@@ -29,6 +28,7 @@ from scaffold_core.tests.fixtures.chain_shape_surfaces import (
     make_folded_strip_with_cap_source,
     make_stepped_seam_source,
 )
+from scaffold_core.tests.fixtures.graph_relations import reported_relations
 from scaffold_core.tests.test_layer_5_runtime import DATA, _load_capture
 from scaffold_core.tests.test_patch_chain_shape import (
     ARCH_FOOT_CAPS,

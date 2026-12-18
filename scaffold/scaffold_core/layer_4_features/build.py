@@ -179,13 +179,11 @@ def strip_candidates(
             station = 0.
             line = True
             for use in group:
-                peer = opposite.get(use.id)
                 pieces = pieces_by_use.get(str(use.id), ())
                 edges = topology.chains[use.chain_id].source_edge_ids[::use.orientation_sign]
                 line &= len(pieces) == 1 and pieces[0].kind is PatchChainShapeKind.SURFACE_LINE
                 end = station + geometry.chain_facts[use.chain_id].length
-                sections.append(StripSection(use.id, use.chain_id, edges, peer.id if peer else None,
-                                             peer.patch_id if peer else None, station, end))
+                sections.append(StripSection(use.id, use.chain_id, edges, station, end))
                 station = end
             if len(group) > 1 and (not line or not _straight_contacts(
                     group, opposite, fans, continuations, geometry, junctions, contact_marks)):

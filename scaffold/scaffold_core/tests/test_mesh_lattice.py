@@ -109,6 +109,10 @@ def _present(mesh):
     return {d.source_vertex_id: round(degrees(d.defect), 4) for d in mesh.lattice.defects if d.present}
 
 
+def _patch(mesh, patch_id):
+    return next(p for p in mesh.lattice.patches if p.patch_id == patch_id)
+
+
 def _rotate_face(source, face, k):
     """The same face with its vertex cycle started k vertices later."""
     ref = source.faces[face]
@@ -417,7 +421,7 @@ def test_parallels_are_measured_in_their_patch_alone(far_quad):
     # The hole is turned by 4 degrees, within the corner tolerance of the outline: one support. A quad
     # elsewhere, turned or named in any way, changes nothing (no AlignmentClass of the mesh is read).
     mesh = _Mesh(make_turned_hole_slab_source(4., far_quad))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     support, = slab.supports
     assert len(support.line_ids) == 8 and support.odd_cycle is None
     outline = {mesh.line("f0", f"o{i}", f"o{(i + 1) % 4}").id for i in range(4)}
@@ -428,7 +432,7 @@ def test_parallels_are_measured_in_their_patch_alone(far_quad):
 def _parallel_lines(mesh, patch):
     """The lines of each parallel class of a patch: its relations are stars about the anchor."""
     classes = defaultdict(set)
-    for r in mesh.lattice.patch(patch).relations:
+    for r in _patch(mesh, patch).relations:
         if r.kind is Kind.PARALLEL:
             classes[r.first_run_id].update((mesh.line_of[r.first_run_id].id, mesh.line_of[r.second_run_id].id))
     return list(classes.values())
@@ -438,7 +442,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
     # Holes turned by 3 degrees more each, through 21 degrees: each is within the corner tolerance of the next,
     # but a class takes only lines within it of its anchor, the longest run (the outline's 24 m side).
     mesh = _Mesh(make_turned_holes_row_source())
-    patch = mesh.lattice.patch("patch:seed:f0_0")
+    patch = _patch(mesh, "patch:seed:f0_0")
     for r in patch.relations:
         if r.kind is Kind.PARALLEL:
             turn = angle_between(mesh.runs[r.first_run_id].direction, mesh.runs[r.second_run_id].direction)
@@ -460,7 +464,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
 def test_a_hole_turned_beyond_the_corner_tolerance_is_its_own_support():
     assert degrees(ANGLE_TOLERANCE) < 30.
     mesh = _Mesh(make_turned_hole_slab_source(30.))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     assert len(slab.supports) == 2
     # Opposite sides of each loop are parallel; no parallel joins the hole to the outline.
     support = {run: line.support for line in slab.lines for run in line.run_ids}
@@ -495,7 +499,7 @@ def test_a_hinge_whose_sides_are_cut_into_different_runs_carries_nothing():
     assert _present(mesh) == {"p1_0": -90., "p2_0": 90.}
     # The strip is folded: only its runs along the fold are tangent to all its faces, and they are its one
     # parallel class; the cross run is not compared with the far edge in the plane of one face.
-    strip = mesh.lattice.patch("patch:seed:f_strip0")
+    strip = _patch(mesh, "patch:seed:f_strip0")
     parallels = {frozenset((mesh.name(r.first_run_id), mesh.name(r.second_run_id)))
                  for r in strip.relations if r.kind is Kind.PARALLEL}
     assert parallels == {frozenset((("f_strip0", "p3_0", "p3_2"), ("f_strip0", "p0_2", "p0_0")))}
@@ -600,7 +604,7 @@ def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, 
     # joins the outline's parallel classes. A turn within the error of the run directions only marks its
     # parallels; a hole that does not join is in no relation with the outline, so nothing is marked.
     mesh = _Mesh(make_turned_hole_slab_source(degrees(ANGLE_TOLERANCE) + turn))
-    slab = mesh.lattice.patch("patch:seed:f0")
+    slab = _patch(mesh, "patch:seed:f0")
     parallels = [r for r in slab.relations if r.kind is Kind.PARALLEL]
     across = [r for r in parallels if mesh.name(r.first_run_id)[1][0] != mesh.name(r.second_run_id)[1][0]]
     assert len(slab.supports) == (1 if joined else 2) and len(across) == (4 if joined else 0)

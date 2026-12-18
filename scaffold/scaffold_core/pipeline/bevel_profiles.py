@@ -13,7 +13,7 @@ from math import isfinite, pi
 
 from scaffold_core.ids import PatchId, SourceEdgeId, SourceVertexId
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, BevelTransition, bevel_transitions
+from scaffold_core.pipeline.bevel_binding import BevelTransition
 from scaffold_core.pipeline.context import PipelineContext
 
 
@@ -143,16 +143,6 @@ def _measure(context, transition, slot, edges, fans):
         end = None
     return BevelProfile(strip.patch.id, slot, ports, tuple(a - pi for a in angles),
                         "MEASURED", junction, edges, end)
-
-
-def bevel_profiles(context: PipelineContext, binding: BevelBinding, *, roles=None) -> tuple[BevelProfile, ...]:
-    """Report both ends in binding order. An unresolved end cannot connect two supports."""
-    if roles is not None:
-        roles = tuple(roles)
-        if any(type(r.strip_index) is not int or not 0 <= r.strip_index < len(binding.strips)
-               for r in roles if r.role is not BevelChainKind.JUNCTION_BOUNDARY):
-            raise ValueError("BEVEL_PROFILE_STRIP_INDEX")
-    return transition_profiles(context, bevel_transitions(context, binding, roles=roles))
 
 
 def transition_profiles(context: PipelineContext, transitions: tuple[BevelTransition, ...]) -> tuple[BevelProfile, ...]:

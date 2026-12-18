@@ -38,7 +38,7 @@ def test_automatic_path_never_reinterprets_a_filter_request_as_measured_support(
 def test_supported_ring_keeps_the_same_relations_cut_roles_and_pins():
     def signature(noise, offset=0):
         ctx = passes.run_pass_3_filters(_ring(2, noise, 11, offset), FilterOptions(intrinsic=True))
-        plan = quilt_plan.plan_quilts(ctx)
+        plan = quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(ctx))
         solved, _ = quilt_plan.solve_quilts(plan, structural_rows=True)
         links = {(link.before.id, link.after.id, link.status) for link in plan.structure.links}
         roles = {k: v for skeleton in solved.skeletons for k, v in skeleton.axis_role_by_run.items()}

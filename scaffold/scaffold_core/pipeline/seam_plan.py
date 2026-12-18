@@ -140,11 +140,8 @@ def resolve_seams(context, proposals):
 
 @dataclass(frozen=True)
 class CycleOpening:
-    support_patch_ids: frozenset[str]
-    rail_chain_ids: frozenset[str]
     cut: str
     alignment: float
-    turn_cosine: float
     position: tuple[float, float, float]
     default_by_position: bool
     default_by_source: bool = False
@@ -258,7 +255,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
         else:
             support, tie_key = (), spatial_key(position)
         rank = min(preference.values()), cosine, support, tie_key
-        candidates.append((rank, patch, other, pair, preference, position))
+        candidates.append((rank, preference, position))
     if not candidates:
         return None
     # Tie relative to the minimum at each priority. Rounding into buckets
@@ -277,14 +274,13 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     winners = [c for c in peers if c[0][3] == key]
     if len(winners) != 1:
         raise ValueError("CYCLE_CUT_AMBIGUOUS_SUPPORT")
-    (score, cosine, *_), a, b, pair, preference, position = winners[0]
+    (score, *_), preference, position = winners[0]
     weakest = [k for k, value in preference.items() if tied(value, score)]
     if len({points[k] for k in weakest}) != len(weakest):
         raise ValueError("CYCLE_CUT_AMBIGUOUS_RAIL")
     by_default = len(weakest) > 1 or len(peers) > 1
     cut = min(weakest, key=witness if intrinsic else points.get)
-    return CycleOpening(frozenset((a, b)), frozenset(pair), cut, score, cosine, position,
-                        by_default and not intrinsic, bool(by_default and intrinsic))
+    return CycleOpening(cut, score, position, by_default and not intrinsic, bool(by_default and intrinsic))
 
 
 def cycle_proposals(context, structure):

@@ -17,10 +17,10 @@ from scaffold_core.layer_4_features.bevel_boundaries import seam_network
 from scaffold_core.layer_4_features.model import BevelBoundary, BevelEvidenceSource, FeatureKind
 from scaffold_core.pipeline.bevel_binding import bevel_transitions, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
-from scaffold_core.pipeline.bevel_profiles import bevel_profiles
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source, make_open_slab_source
+from scaffold_core.tests.fixtures.planning import bevel_profiles, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source, make_quad_ring_source
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_bevel_binding import REQUEST, _context
@@ -72,7 +72,7 @@ def test_closed_components_preserve_actual_owners_and_rails(mode):
     assert result.stitched_chain_ids == before.stitched_chain_ids
     for record in features.bevels:
         if record.kind is FeatureKind.BEVEL_JUNCTION:
-            assert len(record.joined_strips) == 3 and all(c.strip_end for c in record.joined_strips)
+            assert len(record.joined_strips) == 3
         else:
             assert record.rail_a_patch_chain_ids and record.rail_b_patch_chain_ids
             assert record.end_a_patch_chain_ids and record.end_b_patch_chain_ids

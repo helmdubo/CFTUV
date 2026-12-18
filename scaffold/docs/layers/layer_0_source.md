@@ -13,7 +13,6 @@ Layer 0 converts Blender/BMesh state into immutable source data that the rest of
 - `MeshEdgeRef`
 - `MeshFaceRef`
 - `SourceMark`
-- `UserOverride`
 - checksums / fingerprints
 - source selection scope
 - Blender mesh-read boundary

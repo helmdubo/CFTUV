@@ -17,7 +17,7 @@ from scaffold_core.ids import BoundaryLoopId, PatchChainId
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import add, length, subtract
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
-from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match, uncertain_near
+from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match
 from scaffold_core.pipeline.belt_openings import projection_contains
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ChainRelations:
-    """Continuation follows the walk. Spine indices address ChainStructure.spines."""
+    """Continuation follows the walk."""
 
     previous: PatchChainId | None
     next: PatchChainId | None
@@ -43,17 +43,12 @@ class ChainRelations:
     opposite: PatchChainId | None
     across_bevel: tuple[PatchChainId, ...]
     bevel_contacts: tuple[PatchChainId, ...]
-    spine: int | None
     ribs: tuple[PatchChainId, ...]
-    rib_of: tuple[int, ...]
     outer_loops: tuple[BoundaryLoopId, ...]
     opening_loops: tuple[BoundaryLoopId, ...]
     through_opening: tuple[PatchChainId, ...]
     enclosure_slit: bool
     reason: str | None
-    # Rule C mark of the parallel opposite: its directions lie within their error of the tolerance.
-    # No decision reads it.
-    parallel_uncertain: bool = False
 
 
 def patch_chain_roles(structure: ChainStructure) -> dict[PatchChainId, tuple[str, ...]]:
@@ -132,10 +127,6 @@ def contour_points(context, loop, slits):
     return tuple(keep)
 
 
-def enclosed_loops(context: PipelineContext) -> dict[BoundaryLoopId, tuple[BoundaryLoopId, ...]]:
-    return _enclosures(context)[0]
-
-
 def _enclosures(context):
     """Require a unique exterior and a disjoint, enclosed contour in its patch projection."""
     top = context.topology_snapshot
@@ -173,7 +164,7 @@ def chain_relations(
     structure.require_topology(context)
     incidence = build_chain_patch_chain_incidence_index(top)
     facts = context.geometry_facts.chain_facts
-    previous, following, opposite, parallel, reasons, parallel_marks = {}, {}, {}, {}, {}, {}
+    previous, following, opposite, parallel, reasons = {}, {}, {}, {}, {}
     for sides in structure.loops:
         for i, use in enumerate(sides.uses):
             if sides.reason != "LOOP_INCOMPLETE":
@@ -184,10 +175,8 @@ def chain_relations(
             opposite[a.id], opposite[b.id] = b.id, a.id
             measured = _parallel(facts[a.chain_id], facts[b.chain_id]) if reasons[a.id] == reasons[b.id] == "LINE" \
                 else None
-            if measured is not None:
-                parallel_marks[a.id] = parallel_marks[b.id] = uncertain_near(*measured)
-                if structural_match(*measured):
-                    parallel[a.id], parallel[b.id] = (b.id,), (a.id,)
+            if measured is not None and structural_match(*measured):
+                parallel[a.id], parallel[b.id] = (b.id,), (a.id,)
 
     continues, ambiguous = defaultdict(set), defaultdict(set)
     common, orthogonal = defaultdict(set), defaultdict(set)
@@ -244,11 +233,9 @@ def chain_relations(
             common_support=tuple(sorted(common[uid])), orthogonal=tuple(sorted(orthogonal[uid])),
             parallel=parallel.get(uid, ()), opposite=opposite.get(uid), across_bevel=tuple(across.get(uid, ())),
             bevel_contacts=tuple(contacts.get(uid, ())),
-            spine=index, ribs=tuple(sorted(ribs)),
-            rib_of=tuple(rib_of[uid]), outer_loops=outer.get(use.loop_id, ()),
+            ribs=tuple(sorted(ribs)), outer_loops=outer.get(use.loop_id, ()),
             opening_loops=openings.get(use.loop_id, ()), through_opening=tuple(sorted(through[uid])),
             enclosure_slit=uid in slits,
             reason="NO_SPINE" if reason == "LINE" else reason,
-            parallel_uncertain=parallel_marks.get(uid, False),
         )
     return result

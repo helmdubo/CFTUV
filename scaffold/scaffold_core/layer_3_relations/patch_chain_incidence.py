@@ -19,9 +19,8 @@ def build_chain_patch_chain_incidence_index(
 ) -> dict[ChainId, tuple[PatchChain, ...]]:
     """Return one deterministic Chain -> referencing PatchChains index.
 
-    Per-chain use order must stay identical to the
-    queries.patch_chains_for_chain scan order: PatchAdjacency construction
-    unpacks the first/second use pair from it.
+    Per-chain use order is the order of topology.patch_chains: PatchAdjacency
+    construction unpacks the first/second use pair from it.
     """
 
     uses_by_chain: dict[ChainId, list[PatchChain]] = {

@@ -83,7 +83,7 @@ def _junction(patch_id, strips):
     return BevelInstance(
         id=f"bevel:{patch_id}", kind=FeatureKind.BEVEL_JUNCTION, patch_id=patch_id,
         status=FeatureInstanceStatus.ACCEPTED, source=BevelEvidenceSource.SOURCE_MARK,
-        joined_strips=tuple(BevelJunctionContact(strip, None) for strip in strips),
+        joined_strips=tuple(BevelJunctionContact(strip) for strip in strips),
     )
 
 

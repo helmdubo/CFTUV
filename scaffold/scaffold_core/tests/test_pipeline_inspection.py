@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +18,6 @@ from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_3_relations.model import RelationSnapshot
 from scaffold_core.pipeline.inspection import (
-    describe_active_blender_mesh_topology,
     graph_records,
     inspect_pipeline_context,
     scaffold_graph_to_node_link_dict,
@@ -48,57 +46,6 @@ FORBIDDEN_TOKENS = frozenset({
     "Solve",
     "UV",
 })
-
-
-def test_describe_active_blender_mesh_topology_reports_g1_counts() -> None:
-    vertices = [
-        SimpleNamespace(index=0, co=SimpleNamespace(x=0.0, y=0.0, z=0.0)),
-        SimpleNamespace(index=1, co=SimpleNamespace(x=1.0, y=0.0, z=0.0)),
-        SimpleNamespace(index=2, co=SimpleNamespace(x=1.0, y=1.0, z=0.0)),
-        SimpleNamespace(index=3, co=SimpleNamespace(x=0.0, y=1.0, z=0.0)),
-    ]
-    edges = [
-        SimpleNamespace(index=0, vertices=(0, 1), use_seam=False, use_edge_sharp=False),
-        SimpleNamespace(index=1, vertices=(1, 2), use_seam=False, use_edge_sharp=False),
-        SimpleNamespace(index=2, vertices=(2, 3), use_seam=False, use_edge_sharp=False),
-        SimpleNamespace(index=3, vertices=(3, 0), use_seam=False, use_edge_sharp=False),
-    ]
-    polygons = [
-        SimpleNamespace(
-            index=0,
-            vertices=(0, 1, 2, 3),
-            edge_keys=((0, 1), (1, 2), (2, 3), (0, 3)),
-            select=True,
-        )
-    ]
-    mesh = SimpleNamespace(
-        name="mesh",
-        vertices=vertices,
-        edges=edges,
-        polygons=polygons,
-    )
-    active_object = SimpleNamespace(
-        name="object",
-        type="MESH",
-        data=mesh,
-        update_from_editmode=lambda: True,
-    )
-
-    report = describe_active_blender_mesh_topology(SimpleNamespace(object=active_object))
-
-    assert "source faces: 1" in report
-    assert "selected faces: 1" in report
-    assert "shells: 1" in report
-    assert "patches: 1" in report
-    assert "chains: 1" in report
-    assert "patch chains: 1" in report
-    assert "shell shell:0: patches ('patch:seed:f0',)" in report
-    assert "patch patch:seed:f0: shell shell:0 faces ('f0',) loops ('loop:patch:seed:f0:0',)" in report
-    assert "chain chain:e0:e1:e2:e3: edges ('e0', 'e1', 'e2', 'e3') uses 1" in report
-    assert (
-        "patch chain patch_chain:patch:seed:f0:0:0: chain chain:e0:e1:e2:e3 "
-        "patch patch:seed:f0 loop loop:patch:seed:f0:0 orientation 1"
-    ) in report
 
 
 def test_inspect_pipeline_context_reports_single_patch_topology_tree() -> None:

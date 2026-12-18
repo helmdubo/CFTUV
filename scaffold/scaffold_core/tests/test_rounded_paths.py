@@ -13,7 +13,8 @@ from struct import pack, unpack
 import pytest
 
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_transition_constraints import _context
 

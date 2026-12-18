@@ -12,8 +12,9 @@ import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.bevel_joins import _guide_sides, joined_strip_guides, plan_bevel_joins
+from scaffold_core.pipeline.bevel_joins import _guide_sides, joined_strip_guides
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
+from scaffold_core.tests.fixtures.planning import plan_bevel_joins
 from scaffold_core.tests.fixtures.strip_patches import _mesh, make_flat_strip_with_flaps_source
 from scaffold_core.tests.test_bevel_binding import _context
 from scaffold_core.tests.test_layer_4_features import ON, _quarter_annulus

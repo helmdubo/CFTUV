@@ -17,8 +17,9 @@ from scaffold_core.layer_5_runtime.slit_fill import slit_drift
 from scaffold_core.layer_5_runtime.uv_quality import storage_step, stored_uv
 from scaffold_core.layer_5_runtime.uv_transfer import _check_slit
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.relief_stations import StationPlan, _bank_pins
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions
 

@@ -10,7 +10,6 @@ Rules:
 
 from __future__ import annotations
 
-from scaffold_core.pipeline.inspection import reported_relations
 from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.model import ScaffoldNodeIncidentEdgeRelationKind
 from scaffold_core.pipeline.context import PipelineContext
@@ -25,6 +24,7 @@ from scaffold_core.tests.fixtures.cylinder_tube import (
 from scaffold_core.tests.fixtures.detached_parallel_walls import (
     make_detached_parallel_walls_source,
 )
+from scaffold_core.tests.fixtures.graph_relations import reported_relations
 from scaffold_core.tests.fixtures.l_corridor_tunnel import (
     make_l_corridor_tunnel_seamed_folds_source,
     make_l_corridor_tunnel_single_patch_source,

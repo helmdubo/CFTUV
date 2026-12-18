@@ -15,13 +15,13 @@ from math import pi
 import pytest
 
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
-from scaffold_core.pipeline.bevel_joins import plan_belt_cut, plan_bevel_joins
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
+from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins
 from scaffold_core.tests.fixtures.run_corner_sheets import (
     _sheet, make_folded_cut_corner_source, make_folded_l_sheet_source, make_outline_face_source,
 )
@@ -447,7 +447,8 @@ def test_submitted_bridge_needs_placed_coordinates(turns, state):
 
 def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_structure(monkeypatch):
     from scaffold_core.pipeline import uv_graph
-    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.pipeline.quilt_plan import solve_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.tests.test_profile_rails import _ring
 
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(_ring())))
@@ -472,7 +473,8 @@ def test_accepted_graph_reads_pins_after_profile_transfer_without_rediscovering_
 
 
 def test_verified_closure_exposes_its_proof_and_original_requested_seam():
-    from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+    from scaffold_core.pipeline.quilt_plan import solve_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.tests.test_frame_closures import _facade
 
     ctx, binding = _facade(.0001, True)

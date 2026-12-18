@@ -27,7 +27,6 @@ from scaffold_core.layer_4_features import build as feature_build
 from scaffold_core.layer_4_features.model import (
     BevelCornerKind,
     BevelEvidenceSource,
-    BevelStripEnd,
     FeatureConstraintKind,
     FeatureInstanceStatus,
     FeatureKind,
@@ -89,6 +88,21 @@ def _truth_by_patch(context, truth) -> dict[str, str]:
         assert len(classes) == 1  # the generator cut one patch per strip run and junction
         out[str(patch_id)] = classes.pop()
     return out
+
+
+def _ends_met(context, junction) -> set[tuple[str, str]]:
+    """(strip patch, "A" or "B") for every end of a strip's chosen reading with an edge on the junction's border."""
+    top = context.topology_snapshot
+    border = {edge for use in top.patch_chains.values() if use.patch_id == junction.patch_id
+              for edge in top.chains[use.chain_id].source_edge_ids}
+    ladders = {relation.patch_id: relation for relation in context.relation_snapshot.patch_quad_ladder_relations}
+    met = set()
+    for patch_id, strip in _accepted(context, FeatureKind.BEVEL_STRIP).items():
+        if strip.reading_index is not None:
+            reading = ladders[strip.patch_id].readings[strip.reading_index]
+            met |= {(patch_id, name) for name, edges in (("A", reading.end_a_source_edge_ids),
+                                                         ("B", reading.end_b_source_edge_ids)) if border & set(edges)}
+    return met
 
 
 def _accepted(context, kind: FeatureKind) -> dict[str, object]:
@@ -178,16 +192,12 @@ def test_by_mark_junctions_list_the_strips_they_join_with_their_ends() -> None:
     for junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).values():
         assert len(junction.joined_strips) == 3  # a cube corner joins three edge strips
         assert {str(contact.strip_patch_id) for contact in junction.joined_strips} <= set(strips)
-        assert all(contact.strip_end in (BevelStripEnd.A, BevelStripEnd.B) for contact in junction.joined_strips)
         assert junction.other_neighbour_patch_ids == ()
         assert not junction.touches_mesh_border
     # Every strip end meets exactly one junction.
-    ends = [
-        (str(contact.strip_patch_id), contact.strip_end)
-        for junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).values()
-        for contact in junction.joined_strips
-    ]
-    assert sorted(ends) == sorted((patch_id, end) for patch_id in strips for end in (BevelStripEnd.A, BevelStripEnd.B))
+    ends = [end for junction in _accepted(context, FeatureKind.BEVEL_JUNCTION).values()
+            for end in _ends_met(context, junction)]
+    assert sorted(ends) == sorted((patch_id, end) for patch_id in strips for end in "AB")
 
 
 def test_by_mark_the_users_mesh_junctions_join_strips_at_their_ends() -> None:
@@ -197,9 +207,8 @@ def test_by_mark_the_users_mesh_junctions_join_strips_at_their_ends() -> None:
     assert (len(strips), len(junctions)) == (9, 6)
     for junction in junctions.values():
         assert junction.joined_strips
-        for contact in junction.joined_strips:
-            assert str(contact.strip_patch_id) in strips
-            assert contact.strip_end in (BevelStripEnd.A, BevelStripEnd.B)
+        assert {str(contact.strip_patch_id) for contact in junction.joined_strips} == {
+            strip for strip, _end in _ends_met(context, junction)}
 
 
 # --------------------------------------------------------------------------- Rule B: by structure
@@ -276,17 +285,11 @@ def test_rule_b_reads_a_marked_ladder_patch_as_a_ladder() -> None:
     assert set(records) == set(before)
     # Every unmarked patch, the junctions at both ends of the marked strip
     # included, is decided by structure exactly as on the fully unmarked mesh:
-    # Rule B reads the marked strip as a decided ladder. Only a junction's
-    # contact with the marked strip names no strip end (see below).
-    def without_end_on_kept(record):
-        return replace(record, joined_strips=tuple(
-            replace(c, strip_end=None) if str(c.strip_patch_id) == kept else c for c in record.joined_strips
-        ))
-
+    # Rule B reads the marked strip as a decided ladder.
     touching = 0
     for patch_id, record in records.items():
         if patch_id != kept:
-            assert record == without_end_on_kept(before[patch_id]), patch_id
+            assert record == before[patch_id], patch_id
             touching += any(str(c.strip_patch_id) == kept for c in record.joined_strips)
     assert touching == 2  # the junctions at its two ends
     junctions = {p for p, r in records.items() if r.kind is FeatureKind.BEVEL_JUNCTION}
@@ -380,10 +383,10 @@ def test_a_marked_quad_with_bevel_faces_across_the_rails_of_both_readings_fits_n
         if d.entity_ids == ("patch:seed:f0",) and d.code == feature_bevels.BEVEL_UNRESOLVED_CODE
     ]
     assert diagnostic.evidence["reason"] == feature_bevels.UNRESOLVED_NO_READING_FITS_MARKS
-    # A junction across an end of an unresolved strip: the contact has no end.
+    # A junction across an end of an unresolved strip still joins it.
     for junction_id in ("patch:seed:f1", "patch:seed:f2"):
         (contact,) = _accepted(context, FeatureKind.BEVEL_JUNCTION)[junction_id].joined_strips
-        assert contact.strip_patch_id == "patch:seed:f0" and contact.strip_end is None
+        assert contact.strip_patch_id == "patch:seed:f0"
 
 
 def test_a_marked_strip_with_two_fitting_readings_is_accepted_unresolved() -> None:
@@ -457,7 +460,8 @@ def test_a_slab_with_an_open_bottom_is_a_known_false_positive() -> None:
     }
     for junction in junctions.values():
         (contact,) = junction.joined_strips
-        assert contact.strip_end is not None and junction.touches_mesh_border
+        assert [strip for strip, _end in _ends_met(context, junction)] == [contact.strip_patch_id]
+        assert junction.touches_mesh_border
 
 
 @pytest.mark.parametrize("name", ("a_cube_s1", "a_cube_s3", "g_short"))
@@ -549,7 +553,7 @@ def _signature(context, face_map=None):
             )
         else:
             extra = (
-                frozenset((faces_of[c.strip_patch_id], c.strip_end is None) for c in record.joined_strips),
+                frozenset(faces_of[c.strip_patch_id] for c in record.joined_strips),
                 frozenset(faces_of[p] for p in record.other_neighbour_patch_ids),
                 record.touches_mesh_border,
             )
@@ -624,7 +628,7 @@ def test_a_junction_touching_a_main_surface_is_no_pure_junction() -> None:
     assert {strip.rail_a_neighbour_patch_ids, strip.rail_b_neighbour_patch_ids} == {("patch:seed:f2",), ("patch:seed:f3",)}
     junction = _accepted(control, FeatureKind.BEVEL_JUNCTION)["patch:seed:f1"]
     (contact,) = junction.joined_strips
-    assert str(contact.strip_patch_id) == "patch:seed:f0" and contact.strip_end is not None
+    assert str(contact.strip_patch_id) == "patch:seed:f0" and len(_ends_met(control, junction)) == 1
     assert junction.touches_mesh_border
 
 
@@ -755,9 +759,7 @@ def test_junction_contacts_follow_the_boundary_loop_and_lie_on_strip_ends(marks)
             contacts = [str(contact.strip_patch_id) for contact in junction.joined_strips]
             assert contacts == _contact_order(context, junction_id, strips)
             differs_from_ids |= contacts != sorted(contacts)
-            for contact in junction.joined_strips:
-                strip = strips[str(contact.strip_patch_id)]
-                assert contact.strip_end is not None and strip.reading_index is not None
+            assert set(contacts) == {strip for strip, _end in _ends_met(context, junction)}
     assert differs_from_ids  # loop order is not id order on these meshes
 
 

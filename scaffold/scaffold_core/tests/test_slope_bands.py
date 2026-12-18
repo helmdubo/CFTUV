@@ -13,7 +13,8 @@ import pytest
 from scaffold_core.layer_5_runtime.islands import build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.pins import solve_quilt_topology
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.slope_bands import check_slope_frames, plan_slope_bands, slope_axes
+from scaffold_core.pipeline.slope_bands import check_slope_frames, slope_axes
+from scaffold_core.tests.fixtures.planning import plan_slope_bands
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 

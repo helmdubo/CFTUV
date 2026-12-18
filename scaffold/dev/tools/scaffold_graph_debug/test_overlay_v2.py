@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from pathlib import Path
 
 from dev.tools.scaffold_graph_debug.overlay_v2 import build_debug_payload
 from dev.tools.scaffold_graph_debug.rail_offsets import RAIL_NORMAL_HOVER_FACTOR, RAIL_OFFSET_FACTOR
@@ -11,6 +12,8 @@ from dev.tools.scaffold_graph_debug.snapshot_io import dump_source_snapshot, loa
 from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
+
+DATA = Path(__file__).resolve().parents[3] / "scaffold_core/tests/data"
 
 
 def _context_payload(source):
@@ -58,7 +61,7 @@ def test_winding_rule_puts_each_edge_direction_on_its_own_face() -> None:
 
 
 def test_snapshot_capture_records_empty_selection_fallback(tmp_path) -> None:
-    source = load_source_snapshot("scaffold_core/tests/data/artist_cyl32.json")
+    source = load_source_snapshot(DATA / "artist_cyl32.json")
     path = dump_source_snapshot(source, tmp_path / "snapshot.json")
     payload = json.loads(path.read_text())
 
@@ -68,7 +71,7 @@ def test_snapshot_capture_records_empty_selection_fallback(tmp_path) -> None:
 
 
 def test_face_strength_mark_round_trips_through_the_capture(tmp_path) -> None:
-    source = load_source_snapshot("scaffold_core/tests/data/bevel_cases/a_cube_s3.capture.json")
+    source = load_source_snapshot(DATA / "bevel_cases/a_cube_s3.capture.json")
     counts: dict[str, int] = {}
     for face in source.faces.values():
         counts[face.face_strength.value] = counts.get(face.face_strength.value, 0) + 1
@@ -80,7 +83,7 @@ def test_face_strength_mark_round_trips_through_the_capture(tmp_path) -> None:
 
 
 def test_captures_without_the_mark_load_unmarked_and_dump_unchanged(tmp_path) -> None:
-    path = "scaffold_core/tests/data/artist_walls_006.json"
+    path = DATA / "artist_walls_006.json"
     source = load_source_snapshot(path)
     assert all(face.face_strength is None for face in source.faces.values())
     dumped = json.loads(dump_source_snapshot(source, tmp_path / "plain.json").read_text())
@@ -89,7 +92,7 @@ def test_captures_without_the_mark_load_unmarked_and_dump_unchanged(tmp_path) ->
 
 
 def test_artist_arch_bevel_chain_shape_pieces_per_patch_side() -> None:
-    context, payload = _context_payload(load_source_snapshot("scaffold_core/tests/data/artist_arch_bevel.json"))
+    context, payload = _context_payload(load_source_snapshot(DATA / "artist_arch_bevel.json"))
     records = context.relation_snapshot.patch_chain_shape_relations
     pieces = payload["chain_shape_pieces"]
     assert pieces is payload["layers"]["Scaffold_Patch_Sides"]

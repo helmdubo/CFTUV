@@ -93,7 +93,6 @@ G2b facts:
 
 ```text
 straightness
-detour ratio
 shape_hint
 sawtooth-straight geometry classifier
 ```
@@ -104,9 +103,8 @@ to runtime roles or H/V labels.
 G2b acceptance:
 
 1. Chain straightness is measured.
-2. Chain detour ratio is measured.
-3. Chain shape hints remain raw geometry facts.
-4. Sawtooth-straight classification does not derive roles, alignment,
+2. Chain shape hints remain raw geometry facts.
+3. Sawtooth-straight classification does not derive roles, alignment,
    world orientation, feature facts, pin facts or UV facts.
 
 G2c facts (G0 DD-48, plan Slice W Stage A):
@@ -170,7 +168,6 @@ Layer 2 must not import:
 
 ```text
 pipeline.passes
-pipeline.validator
 layer_3_relations
 layer_4_features
 layer_5_runtime

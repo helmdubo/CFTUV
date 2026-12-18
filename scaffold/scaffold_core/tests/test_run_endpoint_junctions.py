@@ -194,7 +194,6 @@ def test_mid_run_endpoint_uses_canonical_vertex_when_duplicate_occurrences_are_o
                 chord_length=2.0,
                 chord_direction=(1.0, 0.0, 0.0),
                 straightness=1.0,
-                detour_ratio=1.0,
                 source_vertex_run=(v3, v4, v5),
                 segments=(
                     ChainSegmentGeometryFacts(
@@ -290,7 +289,6 @@ def test_mid_run_endpoint_preserves_same_patch_duplicate_occurrence_ambiguity() 
                 chord_length=2.0,
                 chord_direction=(1.0, 0.0, 0.0),
                 straightness=1.0,
-                detour_ratio=1.0,
                 source_vertex_run=(v3, v4, v5),
                 segments=(
                     ChainSegmentGeometryFacts(

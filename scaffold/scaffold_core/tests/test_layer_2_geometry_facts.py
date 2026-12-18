@@ -85,7 +85,6 @@ def test_single_quad_geometry_facts_are_measured() -> None:
     assert chain.chord_length == 0.0
     assert chain.chord_direction == (0.0, 0.0, 0.0)
     assert chain.straightness == 0.0
-    assert chain.detour_ratio == 0.0
     assert chain.shape_hint is ChainShapeHint.UNKNOWN
     assert chain.source_vertex_run == (
         SourceVertexId("v0"),
@@ -189,7 +188,7 @@ def test_degenerate_geometry_emits_degraded_diagnostics() -> None:
     )
 
 
-def test_chain_shape_hints_measure_straightness_and_detour() -> None:
+def test_chain_shape_hints_measure_straightness_and_sawtooth() -> None:
     source, topology = make_chain_shape_source_and_topology()
 
     facts = build_geometry_facts(source, topology)
@@ -198,14 +197,12 @@ def test_chain_shape_hints_measure_straightness_and_detour() -> None:
     assert straight.length == 2.0
     assert straight.chord_length == 2.0
     assert straight.straightness == 1.0
-    assert straight.detour_ratio == 1.0
     assert straight.shape_hint is ChainShapeHint.UNKNOWN  # Layer 3 decides a straight Chain (LAT-4)
 
     sawtooth = facts.chain_facts[ChainId("chain:sawtooth")]
     assert sawtooth.chord_length == 3.0
     assert sawtooth.length > sawtooth.chord_length
     assert isclose(sawtooth.straightness, sawtooth.chord_length / sawtooth.length)
-    assert isclose(sawtooth.detour_ratio, sawtooth.length / sawtooth.chord_length)
     assert sawtooth.shape_hint is ChainShapeHint.SAWTOOTH_STRAIGHT
 
 

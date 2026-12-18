@@ -12,9 +12,10 @@ import pickle
 
 from scaffold_core.layer_5_runtime import islands
 from scaffold_core.pipeline.passes import run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.uv_graph import build_uv_graph
 from scaffold_core.tests.fixtures.perforated_wall import ROTATED_UP, make_perforated_wall_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_transition_constraints import _context
 from scaffold_core.tests.test_window_transitions import _wall
 from scaffold_core.user_filters.model import FilterOptions

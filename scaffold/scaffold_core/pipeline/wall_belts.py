@@ -19,7 +19,7 @@ from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope, resolve_seams
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.user_filters.model import PatchClass, SeamDirective, SeamDirectiveKind
 
@@ -181,11 +181,6 @@ def wall_proposals(context: PipelineContext, *, structure=None):
             {"cut": cut, "blocked_rails": failed, "defects": tuple(defects[k] for k in failed)},
         ) if failed else None
         yield SeamProposal(scope, directives, belt, refusal=refusal)
-
-
-def plan_wall_belts(context: PipelineContext, *, structure=None) -> tuple[PipelineContext, tuple[WallBelt, ...]]:
-    trial, accepted = resolve_seams(context, wall_proposals(context, structure=structure))
-    return trial, tuple(p.evidence for p in accepted)
 
 
 def wall_belt_islands(belts, assembly) -> frozenset[str]:

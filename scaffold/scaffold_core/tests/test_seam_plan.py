@@ -16,9 +16,9 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts
 from scaffold_core.pipeline.seam_plan import RING_RULE, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
+from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.test_bevel_joins import _corner
@@ -65,21 +65,30 @@ def _belt(panels, reverse):
     return context, binding, owners
 
 
+def _walls_beside(top, owners, seam):
+    """The names of the two walls a seam lies between. A corner bevel beside it is passed to its other rail."""
+    def sides(chains):
+        return {u.patch_id for u in top.patch_chains.values() if u.chain_id in chains}
+
+    beside = sides({seam})
+    for bevel in [p for p in beside if owners[p].startswith("corner")]:
+        beside |= sides({u.chain_id for u in top.patch_chains.values() if u.patch_id == bevel})
+    return {owners[p] for p in beside if not owners[p].startswith("corner")}
+
+
 def _assert_opening(data, pair):
     context, binding, owners = data
     plan = plan_quilts(context, binding)
-    opening, = plan.cycle_openings
-    assert {owners[k] for k in opening.support_patch_ids} == pair
-    assert opening.cut in opening.rail_chain_ids
+    opening, = cycle_openings(plan)
+    assert _walls_beside(context.topology_snapshot, owners, opening.cut) == pair
     assert opening.default_by_position
     assert any(s.startswith(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {opening.cut} ") for s in plan.notes)
-    assert len(opening.rail_chain_ids) == (2 if binding else 1)
     assert len(plan.topology.assembly.islands) == 1
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
     assert decision.chain_id == opening.cut
     assert decision.outcome is StitchOutcome.SPLIT and decision.directive.rule == RING_RULE
     assert decision.directive_history[-1].stage == "cycle_cut" and decision.closure is None
-    scope, = (s for s in plan.scopes if s.kind == "CYCLE_CUT")
+    scope, = (p.scope for p in plan.accepted if p.scope.kind == "CYCLE_CUT")
     selected, = (p for p in plan.accepted if p.scope == scope)
     assert selected.evidence is opening
     assert scope.patch_ids == owners.keys()
@@ -124,7 +133,7 @@ def test_symmetric_intrinsic_ring_reports_source_tie_without_sorting_world_axes(
         filters = context.filter_snapshot
         plan = plan_quilts(replace(context, filter_snapshot=replace(
             filters, options=replace(filters.options, intrinsic=True))))
-        opening, = plan.cycle_openings
+        opening, = cycle_openings(plan)
         assert not opening.default_by_position and opening.default_by_source
         assert f"CYCLE_CUT_DEFAULT_SOURCE_ORDER {opening.cut}" in plan.notes
         cuts.append(opening.cut)
@@ -168,7 +177,7 @@ def test_a_ring_of_walls_that_are_not_planar_opens_at_the_corner_of_the_flat_rin
             premise(1. < r.closure.residual / 1e-4 < 10. if rise else r.closure.exact, "1 to 10 tau off, or flat")
         # The spine asks for an exact development, the ring does not.
         assert any(s.status == "CLOSED" for s in inspect_chain_structure(context).spines) is not bool(rise)
-        opening, = plan.cycle_openings
+        opening, = cycle_openings(plan)
         assert set(context.geometry_facts.chain_facts[opening.cut].source_vertex_run) == {"b0", "t0"}
         assert result.uv_cut_chain_ids == (opening.cut,)
 
@@ -198,10 +207,10 @@ def test_the_opening_does_not_depend_on_how_the_lattice_names_its_rings(radius):
         panels.append((f"wall{i}", [(x, y)]))
     context, binding, _ = _belt(panels, False)
     base = plan_quilts(context, binding)
-    opening, = base.cycle_openings
+    opening, = cycle_openings(base)
     for other in _same_rings_named_otherwise(context):
         plan = plan_quilts(other, binding)
-        assert plan.cycle_openings == (opening,) and plan.topology.uv_cut_chain_ids == base.topology.uv_cut_chain_ids
+        assert cycle_openings(plan) == (opening,) and plan.topology.uv_cut_chain_ids == base.topology.uv_cut_chain_ids
 
 
 def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
@@ -213,10 +222,10 @@ def test_wall_rings_open_in_source_order_not_in_the_order_of_ids():
             seams.append((f"{name}b{i}", f"{name}t{i}"))
     context = run_pass_3_filters(run_pass_2_features(run_pass_1_relations(run_pass_0(
         _mesh("rings", points, faces, seams)))), FilterOptions((0., 0., 1.)))
-    openings = plan_quilts(context).cycle_openings
+    openings = cycle_openings(plan_quilts(context))
     assert [o.position[0] // 9. for o in openings] == [0., 1.]
     for other in _same_rings_named_otherwise(context):
-        assert plan_quilts(other).cycle_openings == openings
+        assert cycle_openings(plan_quilts(other)) == openings
 
 
 def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_joins():
@@ -224,7 +233,7 @@ def test_a_ring_of_the_lattice_that_is_no_line_of_one_family_is_left_to_the_join
     # it would pass each cap twice (DD-43).
     context, plan, result = solve(make_capped_square_prism_all_seams_source())
     assert len(context.relation_snapshot.line_lattice.rings) == 6
-    assert plan.cycle_openings == ()
+    assert cycle_openings(plan) == ()
 
 
 def test_same_seam_conflict_refused_in_both_submission_orders():
@@ -262,7 +271,7 @@ def test_bound_request_and_slope_claiming_a_panel_have_one_named_outcome_in_eith
     conflict, = [d for d in first.filter_snapshot.diagnostics if d.code == "SLOPE_BAND_AMBIGUOUS"]
     assert conflict.evidence["conflicts"] == ("JOIN_BEVELS",)
     plan = plan_quilts(context, binding)
-    assert not plan.slopes and plan.scopes == (bevel.scope,)
+    assert not plan.slopes and tuple(p.scope for p in plan.accepted) == (bevel.scope,)
     assert "chain:e9" in plan.topology.stitched_chain_ids and "chain:e12" in plan.topology.uv_cut_chain_ids
 
 
