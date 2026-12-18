@@ -73,7 +73,6 @@ def _faces(reading) -> list[str]:
 def test_quad_grid_has_two_readings_across_and_along() -> None:
     relation = _only(make_quad_grid_source(3, 2))
     assert relation.face_count == 6
-    assert relation.closed_column_count == 0
     first, second = relation.readings
     # More columns first: three columns of two faces, then two columns of three.
     assert (len(first.columns), first.faces_per_column) == (3, 2)
@@ -118,7 +117,6 @@ def test_single_quad_reads_both_ways_with_one_column_each() -> None:
 
 def test_ring_is_one_closed_reading_and_its_along_rings_are_closed_columns() -> None:
     relation = _only(make_quad_ring_source(8, 2))
-    assert relation.closed_column_count == 2
     (reading,) = relation.readings
     assert reading.is_closed
     assert (len(reading.columns), reading.faces_per_column) == (8, 2)

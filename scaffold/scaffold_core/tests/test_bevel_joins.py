@@ -223,7 +223,9 @@ def test_t_splits_preserve_all_sections_of_a_single_straight_rail(cuts):
     assert len(candidate.sides) == 4
     side, = [s for s in candidate.sides if strip.rail_a[0].use.id in s.patch_chain_ids]
     assert len(side.sections) == len(cuts) + 1
-    assert len({s.neighbour_patch_id for s in side.sections}) == len(side.sections)
+    beyond = [{u.patch_id for u in ctx.topology_snapshot.patch_chains.values() if u.chain_id == s.chain_id}
+              - {strip.patch.id} for s in side.sections]
+    assert all(len(b) == 1 for b in beyond) and len(set().union(*beyond)) == len(side.sections)
     assert side.sections[0].start == 0 and side.sections[-1].end == 3
     assert all(a.end == b.start for a, b in zip(side.sections, side.sections[1:]))
     assert {e for s in side.sections for e in s.source_edge_ids} == {"e0", "e10", "e17"}

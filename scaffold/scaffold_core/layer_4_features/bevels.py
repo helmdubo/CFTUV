@@ -40,7 +40,6 @@ from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     BevelInstance,
     BevelJunctionContact,
-    BevelStripEnd,
     BoundBevelRole,
     FeatureConstraint,
     FeatureConstraintKind,
@@ -531,8 +530,7 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
 
     A junction never lies across a rail edge of a strip's chosen reading: by
     mark a rail has no bevel-marked face across, by structure a rail edge
-    breaks a junction. So a contact is on an end of the strip's reading, and
-    strip_end is None only when the strip has no chosen reading (by mark).
+    breaks a junction. So a contact is on an end of the strip's reading.
     """
 
     contacts: list[BevelJunctionContact] = []
@@ -545,7 +543,7 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
             if kind == ACROSS_BORDER:
                 border = True
             elif kind == ACROSS_PATCH and other in accepted_strips:
-                contact = BevelJunctionContact(other, _strip_end(mesh, accepted_strips[other], edge_id))
+                contact = BevelJunctionContact(other)
                 if not loop_contacts or loop_contacts[-1] != contact:
                     loop_contacts.append(contact)
             elif kind == ACROSS_PATCH and other not in others:
@@ -563,22 +561,6 @@ def _with_junction_contacts(mesh, record: BevelInstance, accepted_strips: dict) 
         other_neighbour_patch_ids=tuple(others),
         touches_mesh_border=border,
     )
-
-
-def _strip_end(mesh, strip: BevelInstance, edge_id: SourceEdgeId) -> BevelStripEnd | None:
-    if strip.reading_index is None:
-        for end, uses in ((BevelStripEnd.A, strip.end_a_patch_chain_ids),
-                          (BevelStripEnd.B, strip.end_b_patch_chain_ids)):
-            if any(edge_id in mesh.topology.chains[mesh.topology.patch_chains[u].chain_id].source_edge_ids
-                   for u in uses):
-                return end
-        return None
-    reading = mesh.ladders[strip.patch_id].readings[strip.reading_index]
-    if edge_id in reading.end_a_source_edge_ids:
-        return BevelStripEnd.A
-    if edge_id in reading.end_b_source_edge_ids:
-        return BevelStripEnd.B
-    return None
 
 
 class _BevelMesh:

@@ -71,7 +71,6 @@ class ChainGeometryFacts:
     chord_length: float
     chord_direction: Vector3
     straightness: float
-    detour_ratio: float
     shape_hint: ChainShapeHint = ChainShapeHint.UNKNOWN
     source_vertex_run: tuple[SourceVertexId, ...] = ()
     segments: tuple[ChainSegmentGeometryFacts, ...] = ()

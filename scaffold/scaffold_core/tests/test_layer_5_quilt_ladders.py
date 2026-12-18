@@ -432,9 +432,11 @@ def _synthetic(rail_a, rail_b, joins=(), splits=(), beyond_a=None, moved=(), end
         bevels = context.feature_snapshot.bevels
         (strip,) = [r for r in bevels if r.kind is FeatureKind.BEVEL_STRIP]
         neighbour = {"A": str(strip.rail_a_neighbour_patch_ids[0]), "B": str(strip.rail_b_neighbour_patch_ids[0])}
-        for junction in (r for r in bevels if r.kind is FeatureKind.BEVEL_JUNCTION):
-            (contact,) = junction.joined_strips
-            neighbour["E" + contact.strip_end.value] = str(junction.patch_id)
+        uses = context.topology_snapshot.patch_chains
+        for name, ends in (("EA", strip.end_a_patch_chain_ids), ("EB", strip.end_b_patch_chain_ids)):
+            chains = {uses[u].chain_id for u in ends}
+            neighbour.update({name: str(u.patch_id) for u in uses.values()
+                              if u.chain_id in chains and u.patch_id != strip.patch_id})
         directives = []
         for adjacency in context.relation_snapshot.patch_adjacencies.values():
             pair = {str(adjacency.first_patch_id), str(adjacency.second_patch_id)}

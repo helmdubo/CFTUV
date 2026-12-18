@@ -72,7 +72,7 @@ def test_closed_components_preserve_actual_owners_and_rails(mode):
     assert result.stitched_chain_ids == before.stitched_chain_ids
     for record in features.bevels:
         if record.kind is FeatureKind.BEVEL_JUNCTION:
-            assert len(record.joined_strips) == 3 and all(c.strip_end for c in record.joined_strips)
+            assert len(record.joined_strips) == 3
         else:
             assert record.rail_a_patch_chain_ids and record.rail_b_patch_chain_ids
             assert record.end_a_patch_chain_ids and record.end_b_patch_chain_ids

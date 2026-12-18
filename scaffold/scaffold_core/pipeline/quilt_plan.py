@@ -19,10 +19,10 @@ from scaffold_core.pipeline.profile_rails import (
 )
 from scaffold_core.pipeline.relief_stations import StationPlan, apply_stations, plan_stations
 from scaffold_core.pipeline.seam_plan import (
-    CycleOpening, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
+    SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
 )
 from scaffold_core.pipeline.slope_bands import SlopeBand, check_slope_frames, slope_axes, slope_proposals
-from scaffold_core.pipeline.wall_belts import WallBelt, wall_belt_islands, wall_proposals
+from scaffold_core.pipeline.wall_belts import wall_belt_islands, wall_proposals
 
 
 @dataclass(frozen=True)
@@ -34,14 +34,12 @@ class QuiltPlan:
     belt_islands: tuple[str, ...]
     slopes: tuple[SlopeBand, ...]
     axes: tuple[tuple[str, tuple[str, ...]], ...]
-    wall_belts: tuple[WallBelt, ...]
     walls: frozenset[str]
     profiles: ProfileRailPlan
     checked: frozenset[str]
     notes: tuple[str, ...]
     accepted: tuple[SeamProposal, ...]
     structure: ChainStructure | None = None
-    cycle_openings: tuple[CycleOpening, ...] = ()
     station_plans: tuple[StationPlan, ...] = ()
 
     @property
@@ -148,8 +146,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
         SeamProposal(proposal_scope(top, "PROFILE_RAIL", (p.patch_id,)), (), p) for p in profiles.proposals
     )
     return QuiltPlan(context, topology, binding, cuts, parts, slopes, tuple(axes.items()),
-                     belts, walls, profiles, checked, tuple(notes), accepted, structure,
-                     tuple(p.evidence for p in cycles), stations)
+                     walls, profiles, checked, tuple(notes), accepted, structure, stations)
 
 
 def solve_quilts(plan: QuiltPlan, *, structural_rows: bool):

@@ -170,7 +170,6 @@ def test_seam_self_chain_does_not_build_patch_adjacency() -> None:
                 chord_length=1.0,
                 chord_direction=(1.0, 0.0, 0.0),
                 straightness=1.0,
-                detour_ratio=1.0,
             )
         },
         vertex_facts={

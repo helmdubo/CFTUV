@@ -208,7 +208,6 @@ def _make_geometry_snapshot(
                 chord_length=1.0,
                 chord_direction=(0.0, 0.0, 0.0),
                 straightness=0.0,
-                detour_ratio=0.0,
                 shape_hint=ChainShapeHint.UNKNOWN,
                 segments=segments,
             )

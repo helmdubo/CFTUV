@@ -27,7 +27,7 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_arc_band_source, make_bent_seam_wall_source, make_box_corner_source, make_l_fold_source,
     make_saddle_source, make_seamed_flat_wall_source, make_slab_with_hole_source, make_window_reveal_source,
 )
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_lattice_invariance import (
@@ -170,7 +170,7 @@ def test_explicit_up_keeps_one_cut_decided_by_source_order():
     cuts = {}
     for degrees in range(0, 91, 5):
         _, plan, result = solve(moved(_exact_ring(), degrees), FilterOptions(world_up=turned((0., 0., 1.), degrees)))
-        opening, = plan.cycle_openings
+        opening, = cycle_openings(plan)
         cuts[degrees] = (tuple(sorted(result.uv_cut_chain_ids)), opening.default_by_source, opening.default_by_position)
     assert len({cut for cut, _, _ in cuts.values()}) == 1, cuts
     assert all(by_source and not by_position for _, by_source, by_position in cuts.values()), cuts

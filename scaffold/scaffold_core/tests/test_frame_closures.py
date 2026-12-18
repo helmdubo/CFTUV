@@ -19,7 +19,7 @@ from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
-from scaffold_core.tests.fixtures.planning import plan_quilts
+from scaffold_core.tests.fixtures.planning import cycle_openings, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_slope_bands import _pitch
@@ -39,7 +39,7 @@ def test_a_long_slit_is_not_permission_to_weld_a_narrow_tube(width, height):
     plan = plan_quilts(context)
     decision, = (d for d in plan.topology.assembly.decisions if not d.accepted)
     assert decision.outcome is StitchOutcome.SPLIT and decision.directive_history[-1].stage == "cycle_cut"
-    assert plan.cycle_openings[0].cut == decision.chain_id
+    assert cycle_openings(plan)[0].cut == decision.chain_id
     assert plan.topology.uv_cut_chain_ids == (decision.chain_id,)
     result, _ = solve_quilts(plan, structural_rows=True)
     assert len({p.uv for p in result.vertices}) >= 8

@@ -53,3 +53,8 @@ def _resolved(context, proposals):
 
 def bevel_profiles(context, binding, *, roles=None):
     return transition_profiles(context, bevel_transitions(context, binding, roles=roles))
+
+
+def cycle_openings(plan):
+    """The openings of the wall rings a plan accepted, in its order."""
+    return tuple(p.evidence for p in plan.accepted if p.scope.kind == "CYCLE_CUT")

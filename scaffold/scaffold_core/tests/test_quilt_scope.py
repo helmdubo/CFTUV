@@ -152,9 +152,10 @@ def test_two_buildings_and_a_slope_use_one_structure_and_one_assembly():
         plan = plan_quilts(context)
         result, _ = solve_quilts(plan, structural_rows=True)
     assert structure.call_count == build.call_count == 1 and plan.structure is not None
-    assert len(plan.wall_belts) == len(plan.walls) == 2 and len(plan.slopes) == 1
+    belts = [p.evidence for p in plan.accepted if p.scope.kind == "WALL_BELT"]
+    assert len(belts) == len(plan.walls) == 2 and len(plan.slopes) == 1
     assert len({p.scope.shell_id for p in plan.accepted}) == 3
-    for belt in plan.wall_belts:
+    for belt in belts:
         assert belt.cut in result.uv_cut_chain_ids
         assert belt.rails - {belt.cut} <= result.stitched_chain_ids
 

@@ -101,13 +101,6 @@ class BevelCornerKind(str, Enum):
     UNDEFINED = "UNDEFINED"
 
 
-class BevelStripEnd(str, Enum):
-    """End A or end B of a bevel strip's chosen ladder reading (Layer 3 end_a / end_b)."""
-
-    A = "A"
-    B = "B"
-
-
 class FeatureConstraintKind(str, Enum):
     FRAME_TRANSFER = "FRAME_TRANSFER"
     STRAIGHT_STRIP = "STRAIGHT_STRIP"
@@ -137,8 +130,6 @@ class StripSection:
     patch_chain_id: PatchChainId
     chain_id: ChainId
     source_edge_ids: tuple[SourceEdgeId, ...]
-    opposite_patch_chain_id: PatchChainId | None
-    neighbour_patch_id: PatchId | None
     start: float
     end: float
 
@@ -290,17 +281,14 @@ class Transition(FeatureConstraint):
 
 @dataclass(frozen=True)
 class BevelJunctionContact:
-    """One bevel strip a junction joins, at end A or end B of the strip's chosen reading.
+    """One bevel strip a junction joins, at an end of the strip's chosen reading.
 
     A junction never lies across a rail of a strip's chosen reading (by
     mark a rail has no bevel-marked face across; by structure a rail edge
-    breaks a junction), so a contact is always on an end. strip_end is None
-    only for a strip by mark with no chosen reading (direction unresolved);
-    a junction by structure always has a strip_end.
+    breaks a junction), so a contact is always on an end.
     """
 
     strip_patch_id: PatchId
-    strip_end: BevelStripEnd | None
 
 
 @dataclass(frozen=True)

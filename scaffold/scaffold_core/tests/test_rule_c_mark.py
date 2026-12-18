@@ -247,7 +247,7 @@ BYPASSES = {
     "set_difference": "bad = {r for r in rs if r.uncertain}\n",
     "set_difference2": "bad = set(map(lambda r: r.id, filter(lambda r: r.uncertain, rs)))\n",
     "helper_of_another_module": "def is_sure(r):\n    return not r.uncertain\n",
-    "parallel_field": "if rows[k].parallel_uncertain:\n    pass\n",
+    "corner_field": "if turns[k].uncertain_corner:\n    pass\n",
     "the_counter_code": "from scaffold_core.layer_3_relations.roundoff import UNCERTAIN_CODE\nx = UNCERTAIN_CODE\n",
     # The LAT-4 review: a wrapper of the rule and a producer under another name.
     "angle_uncertain_branch": "for r in rs:\n    if angle_uncertain(r.residual, r.error):\n        continue\n",

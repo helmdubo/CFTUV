@@ -438,7 +438,6 @@ def _build_chain_geometry_facts(
         chord_length=chord_length,
         chord_direction=chord_direction,
         straightness=straightness,
-        detour_ratio=detour_ratio,
         shape_hint=shape_hint,
         source_vertex_run=source_vertex_run,
         segments=segments,
