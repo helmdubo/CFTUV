@@ -34,13 +34,13 @@ def _check():
     rv = SimpleNamespace(view_matrix=m, perspective_matrix=m, is_perspective=False)
     ctx = SimpleNamespace(region=region, region_data=rv, preferences=bpy.context.preferences)
     obj = SimpleNamespace(matrix_world=m)
-    items = [("3P16C", line, {"pChains", "Spines"}), ("5P2C", line, {"pChains", "Openings"})]
+    items = [("3P16C", line, {"pChains", "Lattice"}), ("5P2C", line, {"pChains", "Openings"})]
     surface = BVHTree.FromPolygons([(-1,-1,.4), (1,-1,.4), (0,1,.4)], [(0,1,2)]), .0001
     for hidden, mask, expected in [
         (set(), None, ["3P16C", "5P2C"]),
         ({"pChains", "Openings"}, None, ["3P16C"]),
-        ({"pChains", "Spines"}, None, ["5P2C"]),
-        ({"pChains", "Spines", "Openings"}, None, []),
+        ({"pChains", "Lattice"}, None, ["5P2C"]),
+        ({"pChains", "Lattice", "Openings"}, None, []),
         (set(), surface, []),
     ]:
         with patch.object(labels.blf, "draw") as draw:

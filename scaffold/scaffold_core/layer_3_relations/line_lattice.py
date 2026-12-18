@@ -832,17 +832,15 @@ def _flips(root, edges, line_of):
     return flips, odd
 
 
-def _rings(patches, node_relations, line_of):
-    """Lines that return to themselves through STRAIGHT relations, in a patch or across straight hinge runs.
+def _continuations(node_relations, line_of):
+    """The STRAIGHT pairs across straight hinge runs that continue one line into another, as (first line,
+    second line, relation).
 
     A STRAIGHT pair across a hinge continues one line into another only where
     both end there: a run that goes on in its own line through the node (a
     corner of the line at the node) does not end there, as where the lines on
-    the two sides of a bent seam overlap. relations: the continuations on the
-    path of the cycle, then the closing one.
+    the two sides of a bent seam overlap.
     """
-    rings = [LatticeRing((line.id,), ()) for p in patches for line in p.lines if line.closed]
-    parent, tree = {}, defaultdict(list)
     for relations in node_relations.values():
         through = {run for r in relations if r.kind is LatticeRelationKind.CORNER
                    and line_of.get(r.first_run_id) == line_of.get(r.second_run_id)
@@ -852,18 +850,42 @@ def _rings(patches, node_relations, line_of):
                     or relation.first_run_id in through or relation.second_run_id in through):
                 continue
             first, second = line_of.get(relation.first_run_id), line_of.get(relation.second_run_id)
-            if first is None or second is None:
-                continue
-            if _root(parent, first) == _root(parent, second):
-                path = _tree_path(tree, first, second) + (relation,)
-                rings.append(LatticeRing(tuple(dict.fromkeys(
-                    line_of[run] for r in path for run in (r.first_run_id, r.second_run_id))), path,
-                    any(r.uncertain for r in path)))
-                continue
-            parent[_root(parent, first)] = _root(parent, second)
-            tree[first].append((second, relation))
-            tree[second].append((first, relation))
+            if first is not None and second is not None:
+                yield first, second, relation
+
+
+def _rings(patches, node_relations, line_of):
+    """Lines that return to themselves through STRAIGHT relations, in a patch or across straight hinge runs
+    (_continuations). relations: the continuations on the path of the cycle, then the closing one.
+    """
+    rings = [LatticeRing((line.id,), ()) for p in patches for line in p.lines if line.closed]
+    parent, tree = {}, defaultdict(list)
+    for first, second, relation in _continuations(node_relations, line_of):
+        if _root(parent, first) == _root(parent, second):
+            path = _tree_path(tree, first, second) + (relation,)
+            rings.append(LatticeRing(tuple(dict.fromkeys(
+                line_of[run] for r in path for run in (r.first_run_id, r.second_run_id))), path,
+                any(r.uncertain for r in path)))
+            continue
+        parent[_root(parent, first)] = _root(parent, second)
+        tree[first].append((second, relation))
+        tree[second].append((first, relation))
     return tuple(rings)
+
+
+def straight_paths(mesh: MeshLattice) -> tuple[tuple[str, ...], ...]:
+    """The lines that continue one another across hinges (the continuations a ring closes), each path of two
+    lines or more with its lines in the source order of the mesh: what the overlay draws as a spine."""
+    line_of = {run: line.id for p in mesh.patches for line in p.lines for run in line.run_ids}
+    parent = {}
+    for first, second, _ in _continuations(mesh.node_relations, line_of):
+        parent[_root(parent, first)] = _root(parent, second)
+    paths = defaultdict(list)
+    for p in mesh.patches:
+        for line in p.lines:
+            if line.id in parent:
+                paths[_root(parent, line.id)].append(line.id)
+    return tuple(tuple(lines) for lines in paths.values() if len(lines) > 1)
 
 
 def _tree_path(tree, start, goal):

@@ -8,7 +8,8 @@ Rules:
   own support, whose seed is group 0.
 - Where both the patch lattice and the Layer 5 island decide a run, they agree up to exchanging the
   two groups of a support.
-- The overlay marks are additive: runs where the lattice and the drawn structure say different things.
+- The overlay draws the stored lattice alone: a spine is a path of lattice lines that continue one
+  another across hinges, never a reading of its own.
 - The overlay draws what rule C marks UNCERTAIN (LAT-3) at the edge slots of each marked record.
 - No production logic here.
 """
@@ -19,9 +20,7 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, mesh_lattice
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.pipeline.inspection import (
-    SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, UncertainView, inspect_lattice, inspect_uncertain,
-)
+from scaffold_core.pipeline.inspection import UncertainView, inspect_lattice, inspect_uncertain
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
@@ -203,9 +202,6 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
     plan, result = _solve(context)
     assert _divergences(plan.context, result) == (2, [])
-    # The back line ends a gentle curve piece: the overlay draws that piece as Turns, the lattice groups it.
-    _, view = _view(_two_components())
-    assert view.divergence_by_run == {back.split("@")[1]: (TURNS_WITH_GROUP,)}
 
 
 def test_no_chord_vetoes_a_right_corner_of_the_lattice():
@@ -232,24 +228,40 @@ def _view(source):
     return prepared, inspect_lattice(prepared.context, prepared.structure)
 
 
-def test_a_grouped_line_on_a_side_drawn_as_turns_is_marked():
-    prepared, view = _view(_stepped_seam())
-    stepped = {e.id for e in prepared.context.relation_snapshot.patch_chain_directional_evidence
-               if e.patch_chain_id.endswith(":0:1")}
-    assert len(stepped) == 6
-    assert view.divergence_by_run == dict.fromkeys(stepped, (TURNS_WITH_GROUP,))
-    assert all(lattice.ungrouped_line_ids == () for lattice in view.lattices)
-
-
-def test_a_spine_run_whose_line_has_no_group_is_marked():
-    prepared, view = _view(_spine_pair(top=1.6))
+def _spines(source):
+    """The spines the overlay draws, each as its runs (patch, start, end) in the order of its lines."""
+    prepared, view = _view(source)
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
-    marked = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id)
-              for run in view.divergence_by_run}
-    assert marked == {("patch:seed:B", "b", "e")}
-    assert set(view.divergence_by_run.values()) == {(SPINE_WITHOUT_GROUP,)}
+    return prepared, view, [[(runs[run].patch_id.rpartition(":")[2], runs[run].start_source_vertex_id,
+                              runs[run].end_source_vertex_id) for run in spine] for spine in view.spine_runs]
+
+
+def test_the_overlay_reads_the_stored_lattice_and_draws_its_spines_as_paths_of_lines():
+    # The bottom and the top of the spine pair continue straight from A into B across the oblique seam: two
+    # spines of two lattice lines each, joined by ACROSS_HINGE STRAIGHT pairs.
+    prepared, view, spines = _spines(_spine_pair())
+    assert view.mesh is prepared.context.relation_snapshot.line_lattice
+    assert spines == [[("A", "a", "b"), ("B", "b", "e")], [("A", "c", "d"), ("B", "f", "c")]]
+    # Negative control: lifting B's top corner f breaks the straight continuation of the top; the bottom stays.
+    # A line with no group in its patch is still drawn on its spine: no second reading compares them.
+    prepared, view, spines = _spines(_spine_pair(top=1.6))
+    assert spines == [[("A", "a", "b"), ("B", "b", "e")]]
     lattices = {lattice.patch_id: lattice for lattice in view.lattices}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1
+
+
+def test_a_ring_of_the_lattice_is_a_closed_spine():
+    # The bottom and the top of the ring of walls each return to themselves across the four hinges.
+    _, view, spines = _spines(_exact_ring())
+    assert len(view.ring_runs) == len(view.spine_runs) == 2
+    assert {frozenset(ring) for ring in view.ring_runs} == {frozenset(spine) for spine in view.spine_runs}
+    assert [len(spine) for spine in spines] == [4, 4] and all(len({p for p, _, _ in s}) == 4 for s in spines)
+
+
+def test_without_a_straight_continuation_across_a_hinge_there_is_no_spine():
+    # A single patch, a notched sheet, two right-corner components: no hinge, no spine.
+    for name in ("planar_stair", "notched_sheet", "two_components"):
+        assert _spines(FIXTURES[name]())[2] == [], name
 
 
 def test_parallel_spines_are_grouped_by_their_parallel():
@@ -263,13 +275,6 @@ def test_parallel_spines_are_grouped_by_their_parallel():
                                                                    (side.id, (side.id, seam.id))]
     assert [(line.group, line.support, line.via) for line in b.lines] == [
         (0, 0, None), (0, 1, None), (0, 0, PARALLEL), (0, 1, PARALLEL)]
-    assert view.divergence_by_run == {}
-
-
-@pytest.mark.parametrize("name", ("ring", "planar_stair", "notched_sheet", "floor_wall"))
-def test_a_structure_without_turns_or_spines_has_no_marks(name):
-    _, view = _view(FIXTURES[name]())
-    assert view.divergence_by_run == {}
 
 
 def _uncertain(source):
@@ -279,7 +284,7 @@ def _uncertain(source):
 
 def test_the_overlay_shows_the_coplanar_seams_rule_c_marks_far_from_the_origin():
     # The 2 mm/m sheared panels at 256 m (R 1977): the error of a seam's dihedral exceeds tau, so rule C marks
-    # the SAME_CHAIN pairs of its coplanar seams and the surface links across them. Near the origin: nothing.
+    # the SAME_CHAIN pairs of its coplanar seams. Near the origin: nothing.
     base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
     assert _uncertain(moved(base))[2] == UncertainView()
     prepared, view, marks = _uncertain(moved(base, 0., 256.18248336009935, 0, 937))
@@ -288,16 +293,14 @@ def test_the_overlay_shows_the_coplanar_seams_rule_c_marks_far_from_the_origin()
               for pairs in view.mesh.node_relations.values() for r in pairs if r.uncertain}
     assert marked and len(marks.pairs) == len(marked) and set(marks.pairs) == {
         tuple((runs[run].patch_chain_id, i) for run in pair for i in runs[run].segment_indices) for pair in marked}
-    assert len(marks.links) == sum(link.uncertain for link in prepared.structure.links) > 0
     assert marks.corners == marks.pieces == ()
-    # Without the lattice the other marks remain.
-    assert inspect_uncertain(prepared.context, prepared.structure) == UncertainView(links=marks.links)
+    # Without the lattice no pair is marked.
+    assert inspect_uncertain(prepared.context, prepared.structure) == UncertainView()
 
 
 def test_the_overlay_draws_each_marked_record_at_its_own_segments():
     # Every mark set: each record of the ring of walls gives its slots. The two ends of a corner meet at its
-    # vertex, the two uses of a surface link meet where one ends and the other starts, a piece and a pair
-    # cover their segments; each run pair once.
+    # vertex, a piece and a pair cover their segments; each run pair once.
     with flipped(True):
         prepared, view, marks = _uncertain(_exact_ring())
     relations, chains = prepared.context.relation_snapshot, prepared.context.geometry_facts.chain_facts
@@ -309,10 +312,6 @@ def test_the_overlay_draws_each_marked_record_at_its_own_segments():
 
     assert len(marks.corners) == len(relations.run_corner_relations) > 0
     assert all(set(ends(*a)) & set(ends(*b)) for a, b in marks.corners)
-    assert len(marks.links) == len(prepared.structure.links) > 0
-    for (before, i), (after, j) in marks.links:
-        last = ends(before, i)[1 if uses[before].orientation_sign > 0 else 0]
-        assert last == ends(after, j)[0 if uses[after].orientation_sign > 0 else 1]
     assert {(slots[0][0], tuple(i for _, i in slots)) for slots in marks.pieces} == {
         (s.patch_chain_id, s.segment_indices) for s in relations.patch_chain_shape_relations}
     measured = {tuple(sorted((r.first_run_id, r.second_run_id))) for p in view.mesh.patches for r in p.relations}

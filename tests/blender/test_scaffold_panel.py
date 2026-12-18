@@ -81,7 +81,7 @@ def _overlay_traits(overlay, obj, base, graph, names):
         ("PLANAR", "BEVEL_JUNCTION"), ("CYLINDRICAL", "BAND"), ("VARIABLE_RADIUS", "STRIP"), (),
     ]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names)
     assert counts["Patches"] == 5 and counts["PatchTotal"] == 6
     assert counts["Planar"] == 3 and counts["Rect"] == 2
     assert counts["Band"] == counts["Strip"] == 1
@@ -100,41 +100,43 @@ def _overlay_traits(overlay, obj, base, graph, names):
     assert not any("Window" in text for text in legend)
     tags = [("TRAPEZOID",), ("CONICAL",), ("STRIP",), ("BAND",), ("RECTANGLE",), ("PLANAR",)]
     traits = {pid: dict(tags=row) for pid, row in zip(patches, tags, strict=True)}
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names)
     assert counts["Patches"] == counts["PatchTotal"] == 6
     assert all(len(points[key]) == 6 for key in ("Trapezoid", "Cone", "Strip", "Band", "Rect", "Planar"))
     traits[next(iter(patches))] = dict(tags=("BRIDGED_CORNERS", "PLANAR"))
-    points, counts, _ = overlay._geometry(obj, base, graph, traits, names, {})
+    points, counts, _ = overlay._geometry(obj, base, graph, traits, names)
     assert counts["Bridged corners"] == 1 and counts["Planar"] == 2
     assert len(points["Bridged corners"]) == 6 and not points["Trapezoid"]
 
 
-def _overlay_surface_lines(overlay, obj, base, graph, traits, names):
+def _overlay_plain_chains(overlay, obj, base, graph, traits, names):
+    """A pChain is drawn plain whatever its side status: the lattice is the one reading of its lines."""
+    plain, _, _ = overlay._geometry(obj, base, graph, traits, names)
     measured = ("LINE", "SIDE_TURNS", "NOT_ONE_SURFACE_LINE", "LINE")
     first, second, *rest = graph.loops
     valid = replace(first, side_status=measured)
     unknown = replace(second, status="UNRESOLVED", side_status=(*measured[:3], "SHAPE_UNRESOLVED"))
-    graph = replace(graph, loops=(valid, unknown, *rest))
-    points, _, labels = overlay._geometry(obj, base, graph, traits, names, {})
+    points, _, labels = overlay._geometry(obj, base, replace(graph, loops=(valid, unknown, *rest)), traits, names)
+    assert overlay._LAYERS["pChains"] == ("pChain",) and len(points["pChain"]) == len(plain["pChain"]) == 48
+    assert points["pChain"] == plain["pChain"]
     lines = {text: segments for text, segments, _ in labels}
-    assert points["Line · bends"] == lines[names[first.uses[1].id]]
-    assert points["Turns"] == lines[names[first.uses[2].id]]
-    assert points["Unknown"] == [p for u in second.uses for p in lines[names[u.id]]]
-    assert len(points["Line"]) == 36
+    assert points["pChain"][:8] == [p for u in first.uses for p in lines[names[u.id]]]
 
 
 def _overlay_lattice(overlay, view, obj, base, graph):
     """Each run of the lattice is drawn on its own inner track, coloured by the skeleton; conflicts are named."""
     from cftuv import envelope_wall_cut as bridge
 
-    assert overlay._LAYERS["Lattice"] == ("Diverges", "Seed", "Group 0", "Group 1", "No group", "Node pairs")
+    assert overlay._LAYERS["Lattice"] == ("Spine", "Seed", "Group 0", "Group 1", "No group", "Node pairs")
     assert overlay._LAYERS["Conflicts"] == ("Odd cycle", "Ring", "Defect +", "Defect −")
     assert "Lattice" not in view.hidden and "Conflicts" not in view.hidden
     widths = {key: overlay._STYLE[key][2] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"]}
-    assert widths["Diverges"] > widths["Seed"] > widths["Group 0"] == widths["Group 1"] >= widths["No group"] > 0
+    assert widths["Spine"] > widths["Seed"] > widths["Group 0"] == widths["Group 1"] >= widths["No group"] > 0
     assert widths["Odd cycle"] == widths["Ring"] > widths["Seed"]
     lattice = bridge._scaffold(graph=True).lattice(base, graph)
-    assert len(lattice.lattices) == 6 and lattice.divergence_by_run == {}
+    # The overlay reads the lattice the relation snapshot stores; nothing is computed for it.
+    assert lattice.mesh is base.relation_snapshot.line_lattice and len(lattice.lattices) == 6
+    assert not hasattr(lattice, "divergence_by_run")
     assert all(len(p.supports) == 1 and [line.group for line in p.lines].count(0) == 2 for p in lattice.lattices)
     # The six faces join across straight hinges into one skeleton region; each box corner is an odd cycle,
     # the first is named, and the supports keep their own colourings.
@@ -144,8 +146,14 @@ def _overlay_lattice(overlay, view, obj, base, graph):
                                     for run in line.run_ids}
     # One segment per run: two points; the seed line of the region is one of the group 0 lines.
     assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24 and len(view.points["Seed"]) == 2
-    assert not view.points["No group"] and not view.points["Diverges"] and not view.points["Node pairs"]
+    assert not view.points["No group"] and not view.points["Node pairs"]
     assert all(any(p is q for q in view.points["Group 0"]) for p in view.points["Seed"])
+    # The spines are paths of lattice lines across the hinges: the six rings round the cube, each a halo under
+    # its four runs on the same points as their groups.
+    assert len(lattice.spine_runs) == 6 and {frozenset(s) for s in lattice.spine_runs} == {
+        frozenset(r) for r in lattice.ring_runs}
+    grouped = view.points["Group 0"] + view.points["Group 1"]
+    assert len(view.points["Spine"]) == 48 and all(any(p is q for q in grouped) for p in view.points["Spine"])
     # Conflicts: the three runs of the witness cycle, six rings of four runs round the cube, a cross of three
     # arms at each corner, whose 90 degree defect sets their length.
     assert len(view.points["Odd cycle"]) == 6 and len(view.points["Ring"]) == 48
@@ -155,26 +163,20 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert {tuple(round(c, 5) for c in (a + b) / 2) for a, b in zip(crosses[::2], crosses[1::2])} == corners
     assert len({round((a - b).length, 6) for a, b in zip(crosses[::2], crosses[1::2])}) == 1
     # The inner track lies off the pChain track, so both stay legible side by side.
-    line = {tuple(round(c, 6) for c in p) for p in view.points["Line"]}
+    line = {tuple(round(c, 6) for c in p) for p in view.points["pChain"]}
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
                                  for p in view.points[key])
     captions = [(text, segments) for text, segments, layers in view.labels if layers == {"Lattice"}]
     families = {line.id: line.direction_family_id.rpartition(":")[2] for p in lattice.lattices for line in p.lines}
     assert sorted(text for text, _ in captions) == sorted(f"F{n}" for n in families.values())
-    # A marked run gets the divergence halo under its group, on the same points.
-    run = lattice.lattices[0].lines[1].run_ids[0]
-    marked = replace(lattice, divergence_by_run={run: ("SPINE_WITHOUT_GROUP",)})
-    points, counts, _ = overlay._lattice(obj, base, graph, marked)
-    assert counts["Diverges"] == 1 and len(points["Diverges"]) == 2
-    assert all(any(p is q for q in points["Group 1"]) for p in points["Diverges"])
     ui = MagicMock()
     ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
     overlay.draw_panel(ui, bpy.context)
     rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
     assert rows["Patch lattice  ·  6"] == rows["Conflicts  ·  15"] == "HIDE_OFF"
     legend = {c.kwargs["text"] for c in ui.label.call_args_list}
-    assert {"Seed · 1", "Group 0 · 12", "Group 1 · 12", "Node pairs · 120", "Odd cycle · 1", "Ring · 6",
-            "Defect + · 8"} <= legend
+    assert {"Spine · 6", "Seed · 1", "Group 0 · 12", "Group 1 · 12", "Node pairs · 120", "Odd cycle · 1",
+            "Ring · 6", "Defect + · 8"} <= legend
     # A lattice row is enabled by its points: a mesh without supports can still hide its grey lines.
     supports = view.counts.pop("Lattice")
     try:
@@ -190,7 +192,7 @@ def _overlay_uncertain(overlay, view, obj, base, graph):
     """What rule C marks UNCERTAIN is drawn on tracks of its own; a row with points is enabled."""
     from cftuv import envelope_wall_cut as bridge
 
-    assert overlay._LAYERS["Uncertain"] == ("Corner", "Shape piece", "Lattice pair", "Link")
+    assert overlay._LAYERS["Uncertain"] == ("Corner", "Shape piece", "Lattice pair")
     assert "Uncertain" not in view.hidden and all(overlay._STYLE[key][2] > 0 for key in overlay._LAYERS["Uncertain"])
     # The exact cube marks nothing: its row is disabled.
     marks = bridge._scaffold(graph=True).uncertain(base, graph, bridge._scaffold(graph=True).lattice(base, graph))
@@ -203,16 +205,15 @@ def _overlay_uncertain(overlay, view, obj, base, graph):
     assert rows["Uncertain  ·  0"] == "HIDE_ON"
     # One record of each kind, at the slot of a side of the cube (one segment each).
     a, b = graph.loops[0].uses[:2]
-    marked = replace(marks, corners=(((a.id, 0), (b.id, 0)),), pieces=(((a.id, 0),),), pairs=(((a.id, 0), (b.id, 0)),),
-                     links=(((a.id, 0), (b.id, 0)),))
+    marked = replace(marks, corners=(((a.id, 0), (b.id, 0)),), pieces=(((a.id, 0),),), pairs=(((a.id, 0), (b.id, 0)),))
     points, counts = overlay._uncertain(obj, base, graph, marked)
-    assert counts == {"Corner": 1, "Shape piece": 1, "Lattice pair": 1, "Link": 1, "Uncertain": 4}
-    assert [len(points[key]) for key in overlay._LAYERS["Uncertain"]] == [4, 2, 4, 4]
-    # Each on its own track: off the pChain and the lattice strokes; the corner and the link on one track.
-    drawn = {tuple(round(c, 6) for c in p) for key in ("Line", "Group 0", "Group 1") for p in view.points[key]}
+    assert counts == {"Corner": 1, "Shape piece": 1, "Lattice pair": 1, "Uncertain": 3}
+    assert [len(points[key]) for key in overlay._LAYERS["Uncertain"]] == [4, 2, 4]
+    # Each on its own track: off the pChain and the lattice strokes; the corner and the piece on one track.
+    drawn = {tuple(round(c, 6) for c in p) for key in ("pChain", "Group 0", "Group 1") for p in view.points[key]}
     assert not drawn.intersection(tuple(round(c, 6) for c in p) for key in overlay._LAYERS["Uncertain"]
                                   for p in points[key])
-    assert points["Corner"] == points["Link"] and points["Corner"][:2] == points["Shape piece"]
+    assert points["Corner"][:2] == points["Shape piece"]
     assert points["Lattice pair"][:2] != points["Corner"][:2]
     saved_points, saved_counts = {key: view.points[key] for key in points}, dict(view.counts)
     view.points.update(points)
@@ -221,9 +222,9 @@ def _overlay_uncertain(overlay, view, obj, base, graph):
         ui.reset_mock()
         overlay.draw_panel(ui, bpy.context)
         rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
-        assert rows["Uncertain  ·  4"] == "HIDE_OFF"
+        assert rows["Uncertain  ·  3"] == "HIDE_OFF"
         legend = {c.kwargs["text"] for c in ui.label.call_args_list}
-        assert {"Corner · 1", "Shape piece · 1", "Lattice pair · 1", "Link · 1"} <= legend
+        assert {"Corner · 1", "Shape piece · 1", "Lattice pair · 1"} <= legend
     finally:
         view.points.update(saved_points)
         view.counts.clear()
@@ -252,7 +253,7 @@ def _overlay_without_marks(overlay, toggle):
     view = overlay._active
     assert view is not None and "Uncertain marks skipped" in log.getvalue() and "TEST_UNCERTAIN_FAILED" in log.getvalue()
     assert view.counts["Uncertain"] == 0 and not any(view.points[key] for key in overlay._LAYERS["Uncertain"])
-    assert view.counts["Lattice"] == 6 and view.counts["pChains"] == 24 and len(view.points["Line"]) == 48
+    assert view.counts["Lattice"] == 6 and view.counts["pChains"] == 24 and len(view.points["pChain"]) == 48
     assert toggle() == {"FINISHED"} and overlay._active is None
 
 
@@ -281,7 +282,7 @@ def _overlay_without_lattice(overlay, toggle):
     assert "Uncertain marks skipped" not in log.getvalue() and view.counts["Uncertain"] == 0
     assert view.counts["Lattice"] == view.counts["Conflicts"] == 0 and view.counts["pChains"] == 24
     assert not any(view.points[key] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"])
-    assert len(view.points["Line"]) == 48
+    assert len(view.points["pChain"]) == 48
     assert toggle() == {"FINISHED"} and overlay._active is None
 
 
@@ -309,60 +310,36 @@ def _overlay(mesh):
     assert not source.hide_get() and source.select_get() and overlay._MASK not in bpy.context.view_layer
     overlay._after_save()
     assert source.hide_get() and overlay._active is view
-    assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
-                           "Spines": 0, "Rib": 0, "Openings": 0,
-                           "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
+    assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24, "Openings": 0,
+                           "Lattice": 6, "Spine": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
                            "Conflicts": 15, "Odd cycle": 1, "Ring": 6, "Defect +": 8, "Uncertain": 0}
-    assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
-    assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
-    assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
-    obj, base, graph, traits, names, roles = geometry.call_args.args
-    assert not roles
+    assert len(view.points["Rect"]) == 36 and len(view.points["pChain"]) == 48 and not view.points["Rim"]
+    # No layer of compound spines, ribs or crosses: a spine is a path of lattice lines (the Lattice layer).
+    assert "Spines" not in overlay._LAYERS and not {"Deviation", "Rib", "Cross", "Diverges", "Link"} & set(overlay._STYLE)
+    obj, base, graph, traits, names = geometry.call_args.args
     _overlay_traits(overlay, obj, base, graph, names)
-    _overlay_surface_lines(overlay, obj, base, graph, traits, names)
+    _overlay_plain_chains(overlay, obj, base, graph, traits, names)
     chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains"}]
     assert len(chains) == len(names) == 24 and {text for text, _ in chains} == set(names.values())
     _overlay_lattice(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
     a, b = uses[:2]
-    rib, = (u for u in uses if u.chain_id == a.chain_id and u.id != a.id)
-    cross, = (u for u in uses if u.chain_id == b.chain_id and u.id != b.id)
-    sections = (SimpleNamespace(start=a, end=b), SimpleNamespace(start=rib, end=cross))
-    path = replace(graph.spines[0], status="OPEN", uses=(a, b), deviations=(b,), ribs=(rib,))
-    other = replace(path, deviations=())
+    # The spines of the chain structure are not drawn: a structure with compound spines draws the same points.
+    path = replace(graph.spines[0], status="OPEN", uses=(a, b))
     opening = SimpleNamespace(status="THROUGH_OPENING", reveals=(), sides=((a, b),))
-    graph = replace(graph, spines=(path, other), openings=(opening,), spine_sections=sections)
-    api = bridge._scaffold(graph=True)
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 1
+    graph = replace(graph, spines=(path,), openings=(opening,))
+    points, counts, labels = overlay._geometry(obj, base, graph, traits, names)
+    assert counts["Openings"] == 1 and len(points["pChain"]) == 48
     memberships = {text: layers for text, _, layers in labels}
-    assert len(memberships) == len(labels) == len(uses)
-    for use in (a, b):
-        assert memberships[names[use.id]] == {"pChains", "Spines", "Openings"}
-    for use in (rib, cross):
-        assert memberships[names[use.id]] == {"pChains", "Spines"}
-    for start in range(0, len(points["Line"]), 8):
-        corners = points["Line"][start:start + 8]
+    assert len(memberships) == len(labels) == len(uses) == len(names)
+    for use in uses:
+        assert memberships[names[use.id]] == ({"pChains", "Openings"} if use in (a, b) else {"pChains"})
+    for start in range(0, len(points["pChain"]), 8):
+        corners = points["pChain"][start:start + 8]
         assert all(corners[i - 1] is corners[i] for i in range(0, 8, 2))
-    assert len(points["Rim"]) == 4 and all(p is points["Line"][i] for i, p in enumerate(points["Rim"]))
-    for key, use in (("Spine", a), ("Deviation", b), ("Rib", rib), ("Cross", cross)):
-        start = 2 * uses.index(use)
-        assert len(points[key]) == 2
-        assert all(p is points["Line"][start + i] for i, p in enumerate(points[key]))
-    assert points["Spine"] != points["Rib"][::-1]
-    # All three ribs also belong to compound paths, including a via-belt segment.
-    other = replace(path, uses=(rib, uses[2]), deviations=(), ribs=(a, b))
-    single = replace(path, status="SINGLE", uses=(cross,), deviations=(), ribs=(uses[3],))
-    graph = replace(graph, spines=(path, other, single))
-    points, counts, labels = overlay._geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
-    assert counts["Spines"] == 2 and counts["Rib"] == 3
-    assert len(labels) == len(names)
-    assert len(points["Rib"]) == len(points["Spine"]) == 6
-    assert all(x is y for x, y in zip(points["Rib"], points["Line"][:4] + points["Spine"][-2:], strict=True))
-    assert points["Deviation"] == points["Rib"][2:4]
-    assert overlay._STYLE["Spine"][2] == overlay._STYLE["Deviation"][2] > overlay._STYLE["Rib"][2]
-    assert overlay._STYLE["Rib"][2] > overlay._STYLE["Rim"][2]
+    assert len(points["Rim"]) == 4 and all(p is points["pChain"][i] for i, p in enumerate(points["Rim"]))
+    assert overlay._STYLE["pChain"][2] == overlay._STYLE["Rim"][2]
     with patch.object(overlay.scaffold_graph, "quilt_faces", side_effect=ValueError("NO_QUILTS")):
         try:
             toggle(layer="Quilts")
@@ -715,7 +692,7 @@ def _automatic_bevels():
         plans.assert_called_once()
         solve.assert_not_called()
         stage.assert_not_called()
-        _, base, graph, _, labels, _ = geometry.call_args.args
+        _, base, graph, _, labels = geometry.call_args.args
         inspect_traits.assert_called_once_with(base, graph)
         assert base.topology_snapshot.patches == accepted.patches
         assert labels == api.chain_labels(accepted)

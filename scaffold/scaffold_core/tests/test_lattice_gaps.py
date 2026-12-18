@@ -426,10 +426,9 @@ def test_spine_links_are_the_lattice_relations(make, kinds):
     assert faults == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: the overlay reads the stored lattice and draws it alone, with nothing to diverge from "
-    "[inspection.inspect_lattice recomputes the lattice and marks TURNS_WITH_GROUP by the overlay's own rule "
-    "side_styles, a third reading of a line]"))
+# Closed by LAT-5, was red: the overlay reads the stored lattice and draws it alone, with nothing to diverge
+# from [inspection.inspect_lattice recomputed the lattice and marked TURNS_WITH_GROUP by the overlay's own rule
+# side_styles, a third reading of a line]
 def test_overlay_reads_only_the_stored_lattice():
     context = relations(make_folded_strip_with_cap_source())
     structure = inspect_chain_structure(context)
