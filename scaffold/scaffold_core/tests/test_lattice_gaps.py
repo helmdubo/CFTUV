@@ -320,9 +320,6 @@ def _tier_boundary():
     return _mesh("tier", dict(zip(names, points)), [tuple(names)])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "CUT-1: a parallel whose class has its anchor by a length tier within the error is marked UNCERTAIN, as the seed "
-    "of a support is (LAT-4) [_parallel_classes snaps the lengths without their errors]"))
 def test_a_parallel_at_the_length_tier_of_its_anchor_is_marked_where_it_changes():
     source, found = _tier_boundary(), []
     for degrees in (0., 13., 40., 77.):

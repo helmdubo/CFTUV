@@ -49,8 +49,8 @@ from scaffold_core.layer_3_relations.model import (
 )
 from scaffold_core.layer_3_relations.roundoff import (
     angle_kind, angle_match, angle_uncertain, classify_dihedral, corner_residual, development_residual,
-    keeps_projected_length, nearest_right, relative_match, relative_uncertain, structural_match,
-    uncertain_near, vector_angle,
+    keeps_projected_length, nearest_right, order_uncertain, projection_measure, relative_match, relative_uncertain,
+    structural_match, uncertain_near, uncertain_within, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail, family_contacts
@@ -449,7 +449,17 @@ def _length_error(index: _Index, e) -> float:
     return fsum(index.length_error(e, i) for i in e.segment_indices)
 
 
-def _parallel_classes(view: _PatchLines, faces, normal, index: _Index, parallel_uncertain):
+def _flatness_uncertain(runs, facts, index: _Index):
+    """The rule C mark of a patch at the edge of boundary_normals: flat or not, by the error of its steps and normal."""
+    normal = normalize(facts.normal) if facts else (0., 0., 0.)
+    if not any(normal):
+        return False
+    segments = (index.geometry.chain_facts[e.parent_chain_id].segments[i] for e in runs for i in e.segment_indices)
+    return uncertain_within(projection_measure(dot(s.vector, normal), s.length, s.direction_error
+                                               + facts.normal_error_radians) for s in segments if s.length)
+
+
+def _parallel_classes(view: _PatchLines, facts, normal, index: _Index, parallel_uncertain):
     """The parallel classes of a patch (DD-56), each ((line, run), ...) with its anchor first.
 
     The anchor of a class is its longest surface-line run (lengths within the
@@ -460,16 +470,20 @@ def _parallel_classes(view: _PatchLines, faces, normal, index: _Index, parallel_
     anchor takes it. Measured on the patch itself; a patch that is not flat
     (normal None) takes only runs along a common tangent to all its faces, read
     in the plane of its first face. parallel_uncertain receives the rule C mark
-    of each member run but the anchor: its turn from the anchor, or the tangency
-    of either on a curved patch, lies within the error of the corner tolerance.
+    of each member run. Within the error of the corner tolerance lies its turn
+    from the anchor, the turn of either from an anchor before, or the tangency
+    of either on a curved patch; or the patch is flat within the error of tau;
+    or a third run within that tolerance of either could be the anchor: its
+    tier and the anchor's are marked (_snap) and their order may change.
     """
     by_id = {e.id: e for e in view.runs if e.id in view.measured and e.id in view.line_of}
     runs = [by_id[run] for run in sorted(by_id, key=view.run_order.__getitem__)]  # in source order
     deviation = {e.id: max(index.direction_error(e, i) for i in e.segment_indices) for e in runs}
-    tangency = dict.fromkeys(deviation, False)
+    doubt = dict.fromkeys(deviation, _flatness_uncertain(view.runs, facts, index))
     if normal is None:
         # A run along a common tangent is perpendicular to every face normal (is_perpendicular, its angle read
         # once for the test and the mark); faces that share a normal and its error are read once.
+        faces = facts.face_normals if facts else ()
         distinct, tangent = tuple(dict.fromkeys(faces)), []
         for e in runs if faces else ():
             angles = []
@@ -480,28 +494,41 @@ def _parallel_classes(view: _PatchLines, faces, normal, index: _Index, parallel_
                 angles.append((angle, face_error))
             else:
                 tangent.append(e)
-                tangency[e.id] = any(angle_uncertain(abs(angle - nearest_right(angle)), deviation[e.id] + face_error)
-                                     for angle, face_error in angles if angle is not None)
+                doubt[e.id] = doubt[e.id] or any(
+                    angle_uncertain(abs(angle - nearest_right(angle)), deviation[e.id] + face_error)
+                    for angle, face_error in angles if angle is not None)
         runs = tangent
         normal = faces[0][0] if faces else None
     if normal is None or len(runs) < 2:
         return ()
-    u = normalize(cross(normal, min(((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), key=lambda a: abs(dot(a, normal)))))
+    u = normalize(cross(cross(normal, runs[0].direction), normal))  # the first run, laid in the plane
     v = cross(normal, u)
     angle = {e.id: atan2(dot(e.direction, v), dot(e.direction, u)) % pi for e in runs}
-    tier = _snap({e.id: e.length for e in runs})  # in source order: a stable sort keeps it within a tier
+    lengths, errors = {e.id: e.length for e in runs}, {e.id: _length_error(index, e) for e in runs}
+    tops, tier_marks = {}, {}
+    tier = _snap(lengths, errors, tops, tier_marks)  # in source order: a stable sort keeps it within a tier
+
+    def turn(a, b):
+        found = abs(angle[a] - angle[b]) % pi
+        return min(found, pi - found)
+
+    def near(a, b):
+        return angle_match(turn(a, b))
+
     classes, taken, remaining = [], set(), runs
     for anchor in sorted(tier, key=tier.__getitem__, reverse=True):
         if view.line_of[anchor] in taken:
             continue
         members = {view.line_of[anchor]: anchor}
         for e in remaining:
-            turn = abs(angle[e.id] - angle[anchor]) % pi
-            if view.line_of[e.id] not in members and angle_match(min(turn, pi - turn)):
+            doubt[e.id] = doubt[e.id] or angle_uncertain(turn(e.id, anchor), deviation[e.id] + deviation[anchor])
+            if view.line_of[e.id] not in members and near(e.id, anchor):
                 members[view.line_of[e.id]] = e.id
-                parallel_uncertain[e.id] = any((
-                    angle_uncertain(min(turn, pi - turn), deviation[e.id] + deviation[anchor]),
-                    tangency[e.id], tangency[anchor]))
+        tied = tier_marks[tops[anchor]]
+        parallel_uncertain.update((run, doubt[run] or doubt[anchor] or tied and any(
+            tier_marks[tops[third]] and third not in (anchor, run) and (near(third, anchor) or near(third, run))
+            and order_uncertain(abs(lengths[third] - lengths[anchor]), errors[third] + errors[anchor], lengths[anchor])
+            for third in tier)) for run in members.values())
         taken.update(members)
         remaining = [e for e in remaining if view.line_of[e.id] not in taken]
         if len(members) > 1:
@@ -658,8 +685,8 @@ def mesh_lattice(
         views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
-        classes = _parallel_classes(view, facts.face_normals if facts else (),
-                                    boundary_normals(view.runs, geometry).get(patch_id), index, parallel_uncertain)
+        classes = _parallel_classes(view, facts, boundary_normals(view.runs, geometry).get(patch_id), index,
+                                    parallel_uncertain)
         components = []
         groups = partition_lines(view.runs, view.line_of, view.strength, view.corners, view.bridged,
                                  rank=view.rank, components=components,
