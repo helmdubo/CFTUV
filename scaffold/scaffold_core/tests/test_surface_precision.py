@@ -84,7 +84,7 @@ def test_midpoint_subdivision_preserves_intrinsic_sides_and_physical_hinges(offs
     solved = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0., 0., 1.)))
     assert Counter(d.outcome.value for d in build_islands(solved).decisions) == {"TREE": 7, "CLOSURE": 3}
     graph = inspect_chain_structure(_panels(.15, box=True, offset=offset, midpoint=0.))
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(graph)] == [("OPEN", 3)] * 2
+    assert [(a.status, len(rows)) for a, b, rows in paired_sections(graph)] == [("CLOSED", 8)]
 
 
 @pytest.mark.parametrize("offset,midpoint", [((30, 12, 4), .002), ((3000, 1200, 400), 0.)])
@@ -97,7 +97,7 @@ def test_midpoint_kink_or_poor_resolution_cannot_create_a_hinge(offset, midpoint
 
 @pytest.mark.parametrize("scale", [1., .15])
 @pytest.mark.parametrize("tilt", [0, 30])
-def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(scale, tilt):
+def test_placed_panels_retain_their_measured_angles_and_one_closed_belt_around_the_box(scale, tilt):
     context = _panels(scale, tilt=tilt)
     graph = inspect_chain_structure(context)
     counts = Counter(l.status for l in graph.links)
@@ -107,7 +107,8 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     assert sum(s.rectangular for s in graph.loops) == 4
     assert sum(bool(r.parallel) for r in chain_relations(context, graph).values()) == 16
     box = inspect_chain_structure(_panels(scale, box=True, tilt=tilt))
-    assert [(a.status, len(rows)) for a, b, rows in paired_sections(box)] == [("OPEN", 3)] * 2
+    # The eight panels around the box are one closed row: the lattice carries all eight joints.
+    assert [(a.status, len(rows)) for a, b, rows in paired_sections(box)] == [("CLOSED", 8)]
 
 
 def _links(graph):

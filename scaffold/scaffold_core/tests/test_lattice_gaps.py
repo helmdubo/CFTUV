@@ -398,7 +398,7 @@ def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     assert calls == Counter()
 
 
-STRAIGHT_LINKS = ("CONTINUES", "NO_CROSSING", "AMBIGUOUS")  # a straight continuation, ambiguous when shared
+STRAIGHT_LINKS = ("CONTINUES", "AMBIGUOUS")  # a straight continuation, ambiguous when shared
 BETWEEN_LINES = (*STRAIGHT_LINKS, "ORTHOGONAL", "TURN")  # the statuses of a link between two lines
 
 
