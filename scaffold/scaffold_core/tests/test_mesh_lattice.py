@@ -576,17 +576,19 @@ def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_mark
 
 def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corner_tolerance():
     # The corner tolerance alone decides the kind of each development; the error of the corners only marks it.
-    pair = line_lattice.LatticeRelation(Kind.ACROSS_HINGE, "a", "b", None, None, True)
+    pair = Kind.ACROSS_HINGE, ("a", "b"), None, "n"
     edge = pi / 2 + ANGLE_TOLERANCE
     for angle, error, kind, carries, marked in ((edge - 1e-9, 1e-6, RIGHT, True, True),
                                                 (edge - 1e-9, 1e-12, RIGHT, True, False),
                                                 (edge + 1e-9, 1e-6, OTHER, False, True),
                                                 (pi / 2, 1e-6, RIGHT, True, False)):
-        classed = line_lattice._classified(pair, [line_lattice.angle_kind(angle)], (angle,), (error,))
+        classed = line_lattice._classified(*pair, [line_lattice.angle_kind(angle)], (angle,), (error,))
         assert (classed.angle_kind, classed.carries, classed.uncertain) == (kind, carries, marked)
     # Two readings: a mark of either marks the pair, and they carry nothing whatever the marks.
-    classed = line_lattice._classified(pair, [RIGHT, STRAIGHT], (pi / 2, edge - 1e-9), (1e-6, 1e-6))
+    classed = line_lattice._classified(*pair, [RIGHT, STRAIGHT], (pi / 2, edge - 1e-9), (1e-6, 1e-6))
     assert (classed.carries, classed.uncertain) == (False, True)
+    # Through a hinge run that is not straight a pair carries nothing, whatever its class (AT_NODE).
+    assert line_lattice._classified(Kind.AT_NODE, *pair[1:], [RIGHT], (pi / 2,), (1e-6,)).carries is False
 
 
 @pytest.mark.parametrize("turn,joined,marked", ((-1e-6, True, True), (-1e-3, True, False), (1e-6, False, False)))

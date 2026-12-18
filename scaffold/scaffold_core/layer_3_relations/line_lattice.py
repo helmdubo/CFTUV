@@ -424,14 +424,17 @@ def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
     tier first, a tie by source order."""
     runs = tuple(index.runs_by_patch.get(patch_id, ()))
     line_of, family_of, members, closed = {}, {}, defaultdict(list), set()
-    for section in index.lines.sections(runs, ()):
-        for piece in cut_scaffold_rail(*section):
-            ids = piece.ordered_member_directional_evidence_ids
-            line = f"{piece.direction_family_id}@{min(ids)}"
-            family_of[line] = piece.direction_family_id
+    for family, endpoints, found, joined in index.lines.sections(runs, ()):
+        # A family with one run in the patch is one line: no rail to order, and a loop takes two stations.
+        pieces = [(tuple(found), ())] if len(found) == 1 else [
+            (piece.ordered_member_directional_evidence_ids, piece.diagnostics)
+            for piece in cut_scaffold_rail(family, endpoints, found, joined)]
+        for ids, diagnostics in pieces:
+            line = f"{family.id}@{min(ids)}"
+            family_of[line] = family.id
             members[line].extend(ids)
             line_of.update(dict.fromkeys(ids, line))
-            if "closed_loop" in piece.diagnostics:
+            if "closed_loop" in diagnostics:
                 closed.add(line)
     order = {}
     for e in runs:
@@ -674,17 +677,13 @@ def mesh_lattice(
         patches.append(_patch_record(patch_id, view, groups, components, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
-    # The corner tolerance classes every development of a pair at a node, here only; tau decides how exactly
-    # a carrying corner or hinge pair closes on the chords of its runs (LAT-6a).
+    # The corner tolerance classes every development of a pair at a node (_pair, there only); tau decides how
+    # exactly a carrying corner or hinge pair closes on the chords of its runs (LAT-6a).
     offsets, levers, unmeasured, node_relations = _chord_offsets(index), _levers(index), [], {}
     for node, readings in _node_relations(index, samples).items():
         closed = []
         for reading in readings:
-            relation = reading.relation
-            if reading.developed:
-                relation = _classified(relation, [angle_kind(angle) for angle in reading.developed],
-                                       reading.developed, reading.deviations)
-            relation, measured = _closed(relation, reading, offsets, levers)
+            relation, measured = _closed(reading.relation, reading, offsets, levers)
             if not measured:
                 unmeasured.append(f"{node}:{relation.first_run_id}:{relation.second_run_id}")
             closed.append(relation)
@@ -707,27 +706,26 @@ def mesh_lattice(
 
 
 class _Reading(NamedTuple):
-    """A pair at a node before it is classed: its relation, the developments of its angle and their errors;
-    ends: the pair's own two run ends; chord_ends: the run ends whose end segments the smallest development
-    turns at (the two of a corner, or those of the two fans about a hinge); error: the error of that angle."""
+    """A pair at a node before its closure: its relation; ends: the pair's own two run ends; chord_ends: the run
+    ends whose end segments the smallest development turns at (the two of a corner, or those of the two fans
+    about a hinge); error: the error of that angle."""
 
     relation: LatticeRelation
-    developed: tuple[float, ...] = ()
-    deviations: tuple[float, ...] = ()
     ends: tuple = ()
     chord_ends: tuple = ()
     error: float = 0.
 
 
-def _classified(pair, kinds, developed, deviations):
-    """The kind of the smallest development; it carries only through straight hinge runs whose developments
-    are all STRAIGHT or all RIGHT (DD-56: OTHER never carries, and two readings of one pair carry nothing).
-    Rule C marks the pair when any development lies within its error (deviations) of the corner tolerance."""
-    carries = pair.carries and len(set(kinds)) == 1 and kinds[0] is not RunCornerKind.OTHER
-    return LatticeRelation(pair.kind, pair.first_run_id, pair.second_run_id, pair.angle, kinds[0], carries,
-                           pair.hinge_chain_id, pair.node_id, pair.dihedral_kind, any(
-                               angle_uncertain(corner_residual(angle), deviation)
-                               for angle, deviation in zip(developed, deviations, strict=True)))
+def _classified(kind, pair, hinge, node, kinds, developed, deviations):
+    """The relation of a developed pair: the kind of its smallest development; it carries only through straight
+    hinge runs (ACROSS_HINGE) whose developments are all STRAIGHT or all RIGHT (DD-56: OTHER never carries, and
+    two readings of one pair carry nothing). Rule C marks the pair when any development lies within its error
+    (deviations) of the corner tolerance."""
+    carries = (kind is LatticeRelationKind.ACROSS_HINGE and len(set(kinds)) == 1
+               and kinds[0] is not RunCornerKind.OTHER)
+    return LatticeRelation(kind, *pair, developed[0], kinds[0], carries, hinge, node, None, any(
+        angle_uncertain(corner_residual(angle), deviation)
+        for angle, deviation in zip(developed, deviations, strict=True)))
 
 
 def _terminal_edge(e, role):
@@ -767,8 +765,8 @@ def _node_relations(index: _Index, samples):
     SAME_CHAIN): the two sides of a Chain, or of a slit inside one pChain. Two
     ends whose fans hold partners are read across that hinge: each development
     is the sum of their corner angles to the hinge sides, zero where an end is
-    the side itself. Yields a _Reading per pair, the developments not yet
-    classed.
+    the side itself. Yields a _Reading per pair, its closure not yet
+    measured.
     """
     relations = index.relations
     ends_by_node = defaultdict(list)
@@ -846,10 +844,13 @@ def _pair(index, node, x, y, fans, partner, corner_of, tangents) -> _Reading:
     elif x in tangents and y in tangents:
         developed = (angle_between(tangents[x], tangents[y]),)
         deviations = (_end_deviation(index, x) + _end_deviation(index, y),)
-    kind = LatticeRelationKind.ACROSS_HINGE if straight else LatticeRelationKind.AT_NODE
-    return _Reading(LatticeRelation(kind, x[0], y[0], developed[0] if developed else None, None,
-                                    bool(straight and developed), chain, node),
-                    developed, deviations, (x, y), chord_ends if straight else (), deviations[0] if deviations else 0.)
+    if not developed:
+        return _Reading(LatticeRelation(LatticeRelationKind.AT_NODE, x[0], y[0], None, None, False, chain, node),
+                        ends=(x, y))
+    return _Reading(_classified(
+        LatticeRelationKind.ACROSS_HINGE if straight else LatticeRelationKind.AT_NODE, (x[0], y[0]), chain, node,
+        [angle_kind(angle) for angle in developed], developed, deviations),
+        (x, y), chord_ends if straight else (), deviations[0])
 
 
 def _end_deviation(index, end):
