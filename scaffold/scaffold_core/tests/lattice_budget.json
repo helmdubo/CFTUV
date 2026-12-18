@@ -360,6 +360,15 @@
         "growth": "LAT-2"
       },
       {
+        "removes": "граф хребтов (surface_paths._links, _turn_gap)",
+        "slice": "LAT-6",
+        "why": "строгость хребта — по замыканию развёртки на длинной базе внутри решётки (голономия кольца), а не по точности каждого угла веера вершины; находка LAT-5, ветка claude/lattice-lat5-one-graph-attempt: связь как отношение решётки потребовала 12 xfail на шуме, рычаг и потеряла замкнутые кольца на реальных мешах",
+        "anchors": [
+          "layer_3_relations/surface_paths.py::_links",
+          "layer_3_relations/surface_paths.py::_turn_gap"
+        ]
+      },
+      {
         "removes": "PatchAxes",
         "slice": "LAT-6",
         "why": "оси патча — группы решётки",

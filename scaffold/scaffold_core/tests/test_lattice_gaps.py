@@ -345,11 +345,20 @@ def _counted(monkeypatch, calls, name, original, label=None):
             monkeypatch.setattr(module, name, counting)
 
 
+# LAT-5 tried to close the two spine gaps below and the divergence half of the overlay gap (branch
+# claude/lattice-lat5-one-graph-attempt): with the link a lattice relation, the strictness of a spine became the
+# exactness of one local angle, the fan of a vertex, which noise breaks. The chain structure holds it on a long
+# base (the sampled turns of a side, the lever of a hinge); the lattice has no measure of the closure of its
+# development on a long base yet. Deferred to phase II, LAT-6, with the planner reading the rings.
+SPINE_ON_A_LONG_BASE = ("the strictness of a spine needs a measure of the closure of the development on a long base, "
+                        "which the lattice does not have [debt LAT-6; found by LAT-5]")
+
+
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: the chain structure builds no line graph of its own: no second index of lines, no second "
+    "PHASE-II LAT-6: the chain structure builds no line graph of its own: no second index of lines, no second "
     "lattice, no link status measured by a tolerance of its own [chain_structure builds PatchChainLines; "
     "surface_paths._links measures straight and right by tau with a lever, a second predicate of the right "
-    "corner beside the lattice's tau_angle]"))
+    "corner beside the lattice's tau_angle]; " + SPINE_ON_A_LONG_BASE))
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
@@ -403,11 +412,11 @@ def _link_relations(context, structure, mesh):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: a spine link between two lines is the lattice relation of its two end runs: ORTHOGONAL "
+    "PHASE-II LAT-6: a spine link between two lines is the lattice relation of its two end runs: ORTHOGONAL "
     "exactly at a carrying RIGHT, a straight continuation exactly at a carrying STRAIGHT [surface_paths._links: "
     "tau decides straight and right where the lattice decides by tau_angle (the saddle: TURN at RIGHT), and a "
     "family crossing continues through a hinge whose sides differ in shape (the folded strip: CONTINUES at "
-    "AT_NODE)]"))
+    "AT_NODE)]; " + SPINE_ON_A_LONG_BASE))
 @pytest.mark.parametrize("make,kinds", [
     (make_saddle_source, {RunCornerKind.RIGHT}),
     (make_folded_strip_with_cap_source, {None}),  # None: a pair at a node that carries nothing
@@ -426,18 +435,29 @@ def test_spine_links_are_the_lattice_relations(make, kinds):
     assert faults == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: the overlay reads the stored lattice and draws it alone, with nothing to diverge from "
-    "[inspection.inspect_lattice recomputes the lattice and marks TURNS_WITH_GROUP by the overlay's own rule "
-    "side_styles, a third reading of a line]"))
-def test_overlay_reads_only_the_stored_lattice():
+def _overlay_view():
+    """The overlay's lattice view of the folded strip, where a pChain that is not one surface line has runs with
+    a group, and its context."""
     context = relations(make_folded_strip_with_cap_source())
-    structure = inspect_chain_structure(context)
-    view = inspect_lattice(context, structure)
+    view = inspect_lattice(context, inspect_chain_structure(context))
     broken = {u.id for loop in loop_sides(context) for u, status in zip(loop.uses, loop.side_status)
               if status == "NOT_ONE_SURFACE_LINE"}
     grouped = {e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence
                if view.mesh.group_by_run.get(e.id) is not None}
     premise(broken & grouped, "a pChain that is not one surface line has runs with a group")
+    return context, view
+
+
+# Closed by LAT-5, was red: the overlay reads the stored lattice [inspection.inspect_lattice recomputed it]
+def test_overlay_reads_the_stored_lattice():
+    context, view = _overlay_view()
     assert view.mesh is not None and view.mesh is _stored_lattice(context)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-II LAT-6: the overlay draws the lattice alone, with nothing to diverge from [inspection.inspect_lattice "
+    "marks TURNS_WITH_GROUP by the overlay's own rule side_styles, a third reading of a line, and the spines of "
+    "the chain structure beside the lattice]; " + SPINE_ON_A_LONG_BASE))
+def test_overlay_marks_no_divergence_from_the_lattice():
+    _, view = _overlay_view()
     assert getattr(view, "divergence_by_run", {}) == {}
