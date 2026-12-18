@@ -21,21 +21,30 @@ Rules:
 - No production logic here.
 """
 
+import sys
+from collections import Counter, defaultdict
 from dataclasses import replace
 from math import fsum, isclose, pi, radians, tan
 from types import SimpleNamespace
 
 import pytest
 
+from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import chord_errors, partition_lines
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, chord_errors, partition_lines
+from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_with_cap_source
+from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
-    patch_lattice, premise, relation_signature, relations, solve,
+    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults,
+    mesh_signature, moved, patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_rounded_paths import _rounded
@@ -298,3 +307,138 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
     assert supports == {case: dict.fromkeys(firsts, 0) for case in supports}
     assert actual["lines"] == reference["lines"]
     assert actual["lattice"] == reference["lattice"]
+
+
+# =========================================================================== LAT-5: one graph of lines
+
+
+def _stored_lattice(context):
+    """The lattice the relation snapshot stores (G0 DD-56), None while it is computed on demand only."""
+    return getattr(context.relation_snapshot, "line_lattice", None)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-5: the relation snapshot stores the lattice of the mesh, the one every reader reads "
+    "[line_lattice.mesh_lattice is computed on demand and stored nowhere; the overlay recomputes it]"))
+@pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
+def test_relation_snapshot_stores_the_line_lattice(make):
+    context = run_pass_1_relations(run_pass_0(enveloped(make())))
+    stored = _stored_lattice(context)
+    assert stored is not None
+    computed = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
+                                         context.topology_snapshot, context.source_snapshot)
+    assert mesh_signature(stored) == mesh_signature(computed)
+
+
+# The predicates a link status was measured with in surface_paths before LAT-5: tau for straight and right.
+LINK_MEASURES = ("structural_match", "angle_kind", "nearest_right", "uncertain_near", "line_precision")
+
+
+def _counted(monkeypatch, calls, name, original, label=None):
+    """Count the calls of one function under every name it has in scaffold_core."""
+    def counting(*args, **kwargs):
+        calls[label or name] += 1
+        return original(*args, **kwargs)
+
+    for module_name, module in list(sys.modules.items()):
+        if (module_name.startswith("scaffold_core.") and not module_name.startswith("scaffold_core.tests")
+                and module.__dict__.get(name) is original):
+            monkeypatch.setattr(module, name, counting)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-5: the chain structure builds no line graph of its own: no second index of lines, no second "
+    "lattice, no link status measured by a tolerance of its own [chain_structure builds PatchChainLines; "
+    "surface_paths._links measures straight and right by tau with a lever, a second predicate of the right "
+    "corner beside the lattice's tau_angle]"))
+def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
+    context = relations(make_saddle_source())
+    calls = Counter()
+    original = PatchChainLines.__init__
+
+    def init(self, *args, **kwargs):
+        calls["PatchChainLines"] += 1
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PatchChainLines, "__init__", init)
+    _counted(monkeypatch, calls, "mesh_lattice", line_lattice.mesh_lattice)
+    paths = sys.modules["scaffold_core.layer_3_relations.surface_paths"]
+    for name in LINK_MEASURES:
+        if callable(paths.__dict__.get(name)):
+            monkeypatch.setattr(paths, name, (lambda name, f: lambda *a, **k: (calls.update((name,)), f(*a, **k))[1])(
+                f"surface_paths.{name}", paths.__dict__[name]))
+    structure = inspect_chain_structure(context)
+    premise(structure.links and structure.spines, "the saddle has links and spines")
+    assert calls == Counter()
+
+
+STRAIGHT_LINKS = ("CONTINUES", "NO_CROSSING", "AMBIGUOUS")  # a straight continuation, ambiguous when shared
+BETWEEN_LINES = (*STRAIGHT_LINKS, "ORTHOGONAL", "TURN")  # the statuses of a link between two lines
+
+
+def _spine_status(link):
+    """The status the spines read: semantic_status while a link has two."""
+    return getattr(link, "semantic_status", link.status)
+
+
+def _link_relations(context, structure, mesh):
+    """Each link between two lines with the lattice relation of its terminal runs: CORNER inside the patch,
+    ACROSS_HINGE or AT_NODE through its hinge."""
+    spans = context.relation_snapshot.patch_chain_spans
+    pairs = defaultdict(list)
+    for found in mesh.node_relations.values():
+        for r in found:
+            pairs[frozenset((r.first_run_id, r.second_run_id))].append(r)
+    out = []
+    for link in structure.links:
+        if _spine_status(link) not in BETWEEN_LINES:
+            continue
+        before = link.before_span or spans[link.before.id][-1]
+        after = link.after_span or spans[link.after.id][0]
+        kinds = (LatticeRelationKind.CORNER,) if link.hinge is None else (
+            LatticeRelationKind.ACROSS_HINGE, LatticeRelationKind.AT_NODE)
+        found = [r for r in pairs[frozenset((before.directional_evidence_ids[-1], after.directional_evidence_ids[0]))]
+                 if r.kind in kinds and (link.hinge is None or r.hinge_chain_id in (None, link.hinge))]
+        out.append((link, found[0] if len(found) == 1 else None))
+    return out
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-5: a spine link between two lines is the lattice relation of its two end runs: ORTHOGONAL "
+    "exactly at a carrying RIGHT, a straight continuation exactly at a carrying STRAIGHT [surface_paths._links: "
+    "tau decides straight and right where the lattice decides by tau_angle (the saddle: TURN at RIGHT), and a "
+    "family crossing continues through a hinge whose sides differ in shape (the folded strip: CONTINUES at "
+    "AT_NODE)]"))
+@pytest.mark.parametrize("make,kinds", [
+    (make_saddle_source, {RunCornerKind.RIGHT}),
+    (make_folded_strip_with_cap_source, {None}),  # None: a pair at a node that carries nothing
+])
+def test_spine_links_are_the_lattice_relations(make, kinds):
+    context = relations(make())
+    mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
+                                     context.topology_snapshot, context.source_snapshot)
+    linked = _link_relations(context, inspect_chain_structure(context), mesh)
+    premise(all(r is not None for _, r in linked), "every link between two lines has one lattice relation")
+    premise(kinds <= {r.angle_kind if r.carries else None for _, r in linked}, f"the lattice reads {kinds}")
+    faults = [(link.before.id, link.after.id, link.hinge, _spine_status(link), r.kind.value,
+               r.angle_kind and r.angle_kind.value, r.carries) for link, r in linked
+              if (_spine_status(link) == "ORTHOGONAL") != (r.carries and r.angle_kind is RunCornerKind.RIGHT)
+              or (_spine_status(link) in STRAIGHT_LINKS) != (r.carries and r.angle_kind is RunCornerKind.STRAIGHT)]
+    assert faults == []
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-I LAT-5: the overlay reads the stored lattice and draws it alone, with nothing to diverge from "
+    "[inspection.inspect_lattice recomputes the lattice and marks TURNS_WITH_GROUP by the overlay's own rule "
+    "side_styles, a third reading of a line]"))
+def test_overlay_reads_only_the_stored_lattice():
+    context = relations(make_folded_strip_with_cap_source())
+    structure = inspect_chain_structure(context)
+    view = inspect_lattice(context, structure)
+    broken = {u.id for loop in loop_sides(context) for u, status in zip(loop.uses, loop.side_status)
+              if status == "NOT_ONE_SURFACE_LINE"}
+    grouped = {e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence
+               if view.mesh.group_by_run.get(e.id) is not None}
+    premise(broken & grouped, "a pChain that is not one surface line has runs with a group")
+    assert view.mesh is not None and view.mesh is _stored_lattice(context)
+    assert getattr(view, "divergence_by_run", {}) == {}
