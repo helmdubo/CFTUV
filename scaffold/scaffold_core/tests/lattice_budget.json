@@ -48,7 +48,7 @@
         "layer_3_relations/",
         "layer_4_features/"
       ],
-      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. Правило счёта (второй круг разбора LAT-4): предикаты допуска выводятся из roundoff (roundoff_predicates: публичная функция, которая читает константу roundoff и решает упорядочивающим сравнением или вызовом такого предиката; метка uncertain и мера не решают), плюс помощники вне roundoff; место — вызов, ссылка без вызова (map(direction_kind, turns)) и вызов псевдонима (импорт или присваивание); вызов обёртки не транзитивен. По этому правилу база 080aa0df: tolerance_calls 51, named_threshold_compares 147, float_thresholds 24, сумма 222. LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: 102 / 114 / 21, сумма 237 (+15): roundoff.py +19 (предикаты владельцев), relief.py +5 (помощник сравнивал один раз, теперь его вызовы зовут предикат), scaffold_graph_relations.py +2 (direction_kind вместо cos 0.996 и |cos| 0.2, ссылка в map считается), alignment.py +2 (метка кандидата осей следует за предикатом), line_lattice.py +1 (окно пометок _snap: ничья с любой более длинной длиной), chain_refinement.py +1; run_corners.py -5, patch_chain_endpoint_relations.py -4, patch_chain_shape.py -3, layer_2_geometry/build.py -2, direction_families.py -1. Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 105 (поле отчёта is_direction_stable удалено: его читали только отчёт и тесты, разбор второго круга) и солвер 142 -> 141 не выросли."
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. Правило счёта (второй круг разбора LAT-4): предикаты допуска выводятся из roundoff (roundoff_predicates: публичная функция, которая читает константу roundoff и решает упорядочивающим сравнением или вызовом такого предиката; метка uncertain и мера не решают), плюс помощники вне roundoff; место — вызов, ссылка без вызова (map(direction_kind, turns)) и вызов псевдонима (импорт или присваивание); вызов обёртки не транзитивен. По этому правилу база 080aa0df: tolerance_calls 51, named_threshold_compares 147, float_thresholds 24, сумма 222. LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: 101 / 114 / 21, сумма 236 (+14): roundoff.py +19 (предикаты владельцев), relief.py +5 (помощник сравнивал один раз, теперь его вызовы зовут предикат), scaffold_graph_relations.py +2 (direction_kind вместо cos 0.996 и |cos| 0.2, ссылка в map считается), alignment.py +1 (метка REJECTED_PARALLEL кандидата осей следует за is_parallel; метка OBLIQUE разбора E снята во втором круге), line_lattice.py +1 (окно пометок _snap: ничья с любой более длинной длиной), chain_refinement.py +1; run_corners.py -5, patch_chain_endpoint_relations.py -4, patch_chain_shape.py -3, layer_2_geometry/build.py -2, direction_families.py -1. Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 105 (поле отчёта is_direction_stable удалено: его читали только отчёт и тесты, разбор второго круга) и солвер 142 -> 141 не выросли."
     },
     "plan": {
       "name": "план",
@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 102,
+      "tolerance_calls": 101,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -111,7 +111,7 @@
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/alignment.py": 5,
+        "layer_3_relations/alignment.py": 4,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/direction_families.py": 5,

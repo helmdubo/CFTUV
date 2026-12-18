@@ -177,13 +177,14 @@ def test_patch_axes_evidence_marks_candidate_rejection_reasons() -> None:
 
 @pytest.mark.parametrize("degrees,source,label", [
     (87., PatchAxisSource.DUAL_ALIGNMENT, "SECONDARY"),  # within tau_angle (5.73 deg) of a right angle
-    (82., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_OBLIQUE"),  # the old |cos| <= 0.2 (78.5 deg) took it as right
-    (40., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_OBLIQUE"),
+    (82., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_LOWER_SCORE"),  # the old |cos| <= 0.2 (78.5 deg) took it as right
+    (40., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_LOWER_SCORE"),
     (5.5, PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_PARALLEL"),  # within tau_angle of the primary
 ])
 def test_the_second_axis_is_right_within_tau_angle_and_its_label_follows_the_predicate(degrees, source, label):
     # LAT-4: PatchAxes takes a second axis only perpendicular to the first by tau_angle; a candidate is rejected
-    # as PARALLEL only when it is parallel by tau_angle, else as OBLIQUE (LAT-4 review, E).
+    # as PARALLEL only when it is parallel by tau_angle, else as LOWER_SCORE, the label of the base (LAT-4 review,
+    # E; the second round removed the OBLIQUE label E had added).
     patch_id = PatchId("patch:angle")
     turn = radians(degrees)
     first = _directional_evidence("directional_evidence:first", patch_id, (1.0, 0.0, 0.0), 2.0)
