@@ -117,6 +117,12 @@ def corner_residual(angle):
     return min(abs(angle - pi), abs(angle - nearest_right(angle)))
 
 
+def development_residual(angle, kind):
+    """How far a developed angle lies from the target of its class: pi for STRAIGHT, the nearest right angle
+    otherwise (a closure on a long base, LAT-6a: structural_match decides it by tau, the error marks it)."""
+    return abs(angle - pi) if kind is RunCornerKind.STRAIGHT else abs(angle - nearest_right(angle))
+
+
 def angle_uncertain(residual, error):
     """The rule C mark of an angle decision: its residual from the target lies within its error of tau_angle."""
     return uncertain_near(residual, error, ANGLE_TOLERANCE)

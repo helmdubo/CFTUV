@@ -618,3 +618,106 @@ def test_rule_c_marks_the_coplanar_seams_far_from_the_origin_and_keeps_their_kin
         key: kind for key, (kind, _) in near.items()}
     assert not any(mark for _, mark in near.values())
     assert {kind for kind, mark in far.values() if mark} == {DihedralKind.COPLANAR}
+
+
+# =========================================================================== LAT-6a: the closure on a long base
+
+
+def _closures(context):
+    """Every pair at a node with its class and closure (LatticeClosure or None), and the lattice."""
+    mesh = lattice_of(context)
+    return [r for found in mesh.node_relations.values() for r in found], mesh
+
+
+@pytest.mark.parametrize("make", [make_box_corner_source, make_folded_strip_with_cap_source, _exact_ring])
+def test_clean_corners_and_hinges_close_exactly_on_the_chords_of_their_runs(make):
+    pairs, mesh = _closures(_Mesh(make()).context)
+    closed = [r for r in pairs if r.kind in (Kind.CORNER, Kind.ACROSS_HINGE) and r.carries
+              and r.angle_kind in (STRAIGHT, RIGHT)]
+    assert closed and all(r.closure is not None and r.closure.exact for r in closed)
+    assert all(r.closure.residual < 1e-9 for r in closed) and mesh.diagnostics == ()
+    # Every other pair has no closure: it carries nothing, or it is ≡, or it is read at the node only.
+    assert all(r.closure is None for r in pairs if r not in closed)
+
+
+def test_a_kink_out_of_the_face_plane_turns_no_chord():
+    # The middle of the long panels is pushed 2 mm out of their plane: every vertex of a long side turns on its
+    # surface (the internal development of its runs sums those turns) and the fans across the hinges lie
+    # 2.7-5.3 milliradians from pi. The kink lies out of each side face's plane, so the chords do not turn:
+    # every carrying pair closes exactly on them (the hybrid of the study, LAT-6a §1).
+    clean, noisy = (_closures(_panels(.15, midpoint=m))[0] for m in (0., .002))
+    context = _panels(.15, midpoint=.002)
+    shapes = {p.id: p for p in context.relation_snapshot.patch_chain_shape_relations}
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+
+    def internal(r):
+        return sum(abs(t) for run in (r.first_run_id, r.second_run_id)
+                   for t, _ in shapes[runs[run].shape_relation_id].measured_turns)
+
+    straight = [r for r in noisy if r.closure is not None and r.angle_kind is STRAIGHT]
+    bent = [r for r in straight if abs(r.angle - pi) > 1e-3]
+    assert bent and all(r.closure.exact for r in noisy if r.closure is not None)
+    # Negative control: their internal development turns by more than tau, the fans alone are not exact.
+    assert all(internal(r) > 1e-3 and not line_lattice.structural_match(abs(r.angle - pi), 0.) for r in bent)
+    assert len(clean) == len(noisy) and all(r.closure.exact for r in clean if r.closure is not None)
+
+
+def test_a_turn_in_the_face_plane_turns_the_chord():
+    # The fold of test_noisy_surface_paths: the side b-m-e of the first panel turns 2 cm in the panel's own plane.
+    # At its ends the fans lie 0.02 rad from the right angle, a turn in the side face's plane: the chord b-e
+    # turns with it and the corners close exactly on the chord.
+    from scaffold_core.tests.test_noisy_surface_paths import _fold
+    pairs, _ = _closures(_fold())
+    runs = {e.id: e for e in _fold().relation_snapshot.patch_chain_directional_evidence}
+    bent = [r for r in pairs if r.closure is not None and r.angle_kind is RIGHT and abs(r.angle - pi / 2) > 1e-2]
+    assert bent and all(r.closure.exact for r in bent)
+    assert all(max(len(runs[run].segment_indices) for run in (r.first_run_id, r.second_run_id)) == 2 for r in bent)
+    # Negative control: the saddle's corners are right by the corner tolerance, 4.7 degrees off on the surface,
+    # and no chord straightens them; the slope of the fold's far panel leaves 4e-4 rad on a one-segment chord.
+    saddle, _ = _closures(_Mesh(make_saddle_source()).context)
+    assert all(not r.closure.exact and r.closure.residual > 1e-2 for r in saddle
+               if r.closure is not None and r.kind is Kind.CORNER)
+    assert any(r.closure is not None and not r.closure.exact for r in pairs)
+
+
+def test_a_side_face_without_a_normal_leaves_its_pairs_unmeasured_and_named():
+    # LAT-6a decision 8: a chord on a side face without a normal (a degenerate face) cannot be measured. The pair
+    # keeps its class and carries, but has no closure, and the lattice names it; nothing fails.
+    context = _Mesh(make_box_corner_source()).context
+    geometry = context.geometry_facts
+    side_id = sorted(geometry.patch_chain_facts)[0]
+    side = geometry.patch_chain_facts[side_id]
+    broken = replace(side, segment_side_normals=(None,) * len(side.segment_side_normals))
+    damaged = replace(context, geometry_facts=replace(
+        geometry, patch_chain_facts={**geometry.patch_chain_facts, side_id: broken}))
+    pairs, mesh = _closures(damaged)
+    runs = {e.id for e in context.relation_snapshot.patch_chain_directional_evidence if e.patch_chain_id == side_id}
+    touched = [r for r in pairs if {r.first_run_id, r.second_run_id} & runs and r.kind is Kind.CORNER]
+    assert touched and all(r.carries and r.closure is None for r in touched)
+    diagnostic, = mesh.diagnostics
+    assert diagnostic.code == "LATTICE_CLOSURE_UNMEASURED"
+    assert all(any(r.first_run_id in item and r.second_run_id in item for item in diagnostic.entity_ids)
+               for r in touched)
+    # The other pairs still close (negative control).
+    assert all(r.closure is not None and r.closure.exact for r in pairs
+               if r.carries and r.kind is Kind.CORNER and not {r.first_run_id, r.second_run_id} & runs)
+
+
+def test_the_holonomy_of_a_ring_is_shown_and_decides_nothing():
+    # LAT-6a decision 2: walked by the lengths of its lines and turned by pi minus each closure, an exact ring of
+    # walls returns to its start; a closure moved by 1e-3 turns the return by 1e-3. Only the record changes.
+    mesh = _Mesh(_exact_ring()).lattice
+    assert mesh.rings and all(abs(r.rotation) < 1e-12 and abs(r.drift) < 1e-12 for r in mesh.rings)
+    ring = mesh.rings[0]
+    moved_ring = replace(ring, relations=(
+        replace(ring.relations[0], closure=replace(ring.relations[0].closure,
+                                                   angle=ring.relations[0].closure.angle - 1e-3)),
+        *ring.relations[1:]))
+    runs = {e.id: e for e in _Mesh(_exact_ring()).context.relation_snapshot.patch_chain_directional_evidence}
+    vertices = defaultdict(set)
+    for j in _Mesh(_exact_ring()).context.relation_snapshot.run_endpoint_junctions:
+        vertices[j.anchor_scaffold_node_id or j.id].add(j.source_vertex_id)
+    line_of = {run: line.id for p in mesh.patches for line in p.lines for run in line.run_ids}
+    lengths = {line.id: line.length for p in mesh.patches for line in p.lines}
+    turned = line_lattice._holonomy(replace(moved_ring, rotation=None, drift=None), lengths, line_of, runs, vertices)
+    assert isclose(abs(turned.rotation), 1e-3, rel_tol=1e-6) and turned.drift != 0.

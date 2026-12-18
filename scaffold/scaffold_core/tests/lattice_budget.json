@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 100,
+      "tolerance_calls": 101,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 15,
@@ -115,7 +115,7 @@
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/direction_families.py": 4,
-        "layer_3_relations/line_lattice.py": 13,
+        "layer_3_relations/line_lattice.py": 14,
         "layer_3_relations/loop_sides.py": 1,
         "layer_3_relations/patch_chain_endpoint_relations.py": 1,
         "layer_3_relations/patch_chain_shape.py": 12,
