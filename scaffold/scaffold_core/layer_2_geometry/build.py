@@ -131,6 +131,7 @@ def _build_patch_chain_geometry_facts(
         for source_face_id in patch.source_face_ids
     }
     edge_incidence = _selected_edge_incidence(source, tuple(face_to_patch_id))
+    boundary_mark_edge_ids = _marked_patch_boundary_edge_ids(source)
     face_normals = {f: item for p in topology.patches.values()
                     for f, item in zip(p.source_face_ids, patch_facts[p.id].face_normals)}
     facts: dict[PatchChainId, PatchChainGeometryFacts] = {}
@@ -142,6 +143,8 @@ def _build_patch_chain_geometry_facts(
         use_follows_segments = (
             _segments_follow_chain(topology, chain, chain_fact) == (patch_chain.orientation_sign == 1)
         )
+        run = chain_fact.source_vertex_run
+        is_closed = len(run) > 1 and run[0] == run[-1]
         side_face_ids: list[SourceFaceId | None] = []
         side_normals: list[Vector3 | None] = []
         for segment in chain_fact.segments:
@@ -179,8 +182,48 @@ def _build_patch_chain_geometry_facts(
             segment_side_face_ids=tuple(side_face_ids),
             segment_side_normals=tuple(side_normals),
             segment_side_normal_errors=tuple(face_normals[f][1] if f is not None else pi for f in side_face_ids),
+            segment_fan_normals=tuple(
+                _fan_normals(source, segment, first, last, edge_incidence, boundary_mark_edge_ids, face_normals)
+                for segment, first, last in zip(
+                    chain_fact.segments, side_face_ids, side_face_ids[1:] + side_face_ids[:1 if is_closed else 0])
+            ),
         )
     return facts
+
+
+def _fan_normals(
+    source: SourceMeshSnapshot,
+    segment: ChainSegmentGeometryFacts,
+    first_face_id: SourceFaceId | None,
+    last_face_id: SourceFaceId | None,
+    edge_incidence: dict[SourceEdgeId, tuple[SourceFaceId, ...]],
+    boundary_mark_edge_ids: set[SourceEdgeId],
+    face_normals: dict[SourceFaceId, tuple[Vector3, float]],
+) -> tuple[tuple[Vector3, float], ...] | None:
+    """The normals of the faces between two side faces around the end vertex of a segment, walked edge by edge."""
+
+    if first_face_id == last_face_id:
+        return ()
+    if first_face_id is None or last_face_id is None:
+        return None
+    vertex_id = segment.end_source_vertex_id
+    face_id, edge_id, between = first_face_id, segment.source_edge_id, []
+    for _ in range(len(face_normals)):
+        across = [e for e in source.faces[face_id].edge_ids
+                  if e != edge_id and vertex_id in source.edges[e].vertex_ids]
+        if len(across) != 1:
+            return None
+        edge_id, = across
+        incident = edge_incidence[edge_id]
+        if _is_patch_boundary_edge(edge_id, incident, boundary_mark_edge_ids):
+            return None
+        face_id = incident[0] if incident[1] == face_id else incident[1]
+        if face_id == last_face_id:
+            return tuple(between)
+        if not any(face_normals[face_id][0]):
+            return None
+        between.append(face_normals[face_id])
+    return None
 
 
 def _segments_follow_chain(
