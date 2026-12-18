@@ -1,0 +1,325 @@
+{
+  "gate": "Lattice scheme gate: no more decision places. test_lattice_budget.py counts them by an AST walk over scaffold_core outside tests, per phase group. A slice that removes places lowers the budget of its group and category and the files behind it.",
+  "counted": {
+    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, run_corner_kind, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, is_surface_line, profile_translation, interval_chord), their import aliases and every function of the same module that wraps one",
+    "float_thresholds": "float literals other than 0.0 and 1.0 and 10 ** k in comparisons, in angle-function arguments, in module-level and class-level assignments and in default arguments",
+    "named_threshold_compares": "comparisons with an UPPER_CASE name operand (any operator); orderings (<, <=, >, >=) also with an UPPER_CASE attribute (module.CONSTANT) or a name bound to a float at module level or by a default argument. Equality against an enum member (kind is RunCornerKind.RIGHT) reads a relation and is not counted",
+    "raw_value_keys": "max/min/sorted/.sort keys and heap priorities that order by a raw value: a lambda that reads length, area, span, weight or total, or subscripts an entry; attrgetter/itemgetter of such a name; .get of a container named after a length, area, point or position; and max/min over a generator of such reads",
+    "round_calls": "round() with any arguments, int/floor/ceil/trunc of a value scaled by 10 or more, format() and str.format with digits, and f-string format specs with digits (:.4f, :.9g)",
+    "position_reads": "position, start_position, end_position, getattr of them and vertex_vector in Layers 3-4, pipeline and Layer 5, except uv_transfer.py, uv_quality.py and height_layout.py"
+  },
+  "measures": {
+    "tolerance_calls": [
+      "прямая",
+      "прямой угол",
+      "оси"
+    ],
+    "float_thresholds": [
+      "прямая",
+      "прямой угол",
+      "оси",
+      "роли"
+    ],
+    "named_threshold_compares": [
+      "прямая",
+      "прямой угол",
+      "оси",
+      "роли"
+    ],
+    "raw_value_keys": [
+      "оси",
+      "роли"
+    ],
+    "round_calls": [
+      "оси"
+    ],
+    "position_reads": [
+      "прямая",
+      "прямой угол",
+      "оси",
+      "роли"
+    ]
+  },
+  "groups": {
+    "lattice": {
+      "name": "решётка",
+      "dirs": [
+        "layer_2_geometry/",
+        "layer_3_relations/",
+        "layer_4_features/"
+      ]
+    },
+    "plan": {
+      "name": "план",
+      "dirs": [
+        "pipeline/",
+        "user_filters/"
+      ]
+    },
+    "solver": {
+      "name": "солвер",
+      "dirs": [
+        "layer_5_runtime/"
+      ]
+    },
+    "shared": {
+      "name": "общее",
+      "dirs": [
+        "the package root, core/, ids, layer_0_source/, layer_1_topology/"
+      ]
+    }
+  },
+  "budget": {
+    "lattice": {
+      "tolerance_calls": 83,
+      "float_thresholds": 24,
+      "named_threshold_compares": 159,
+      "raw_value_keys": 15,
+      "round_calls": 1,
+      "position_reads": 12
+    },
+    "plan": {
+      "tolerance_calls": 29,
+      "float_thresholds": 53,
+      "named_threshold_compares": 67,
+      "raw_value_keys": 12,
+      "round_calls": 8,
+      "position_reads": 37
+    },
+    "solver": {
+      "tolerance_calls": 28,
+      "float_thresholds": 38,
+      "named_threshold_compares": 89,
+      "raw_value_keys": 35,
+      "round_calls": 12,
+      "position_reads": 22
+    },
+    "shared": {
+      "tolerance_calls": 0,
+      "float_thresholds": 1,
+      "named_threshold_compares": 0,
+      "raw_value_keys": 2,
+      "round_calls": 0,
+      "position_reads": 0
+    }
+  },
+  "files": {
+    "lattice": {
+      "tolerance_calls": {
+        "layer_2_geometry/build.py": 5,
+        "layer_2_geometry/facts.py": 3,
+        "layer_2_geometry/measures.py": 3,
+        "layer_2_geometry/profile_translation.py": 6,
+        "layer_3_relations/build.py": 3,
+        "layer_3_relations/chain_refinement.py": 10,
+        "layer_3_relations/direction_families.py": 7,
+        "layer_3_relations/line_lattice.py": 8,
+        "layer_3_relations/loop_sides.py": 4,
+        "layer_3_relations/patch_chain_shape.py": 14,
+        "layer_3_relations/roundoff.py": 2,
+        "layer_3_relations/run_corners.py": 2,
+        "layer_3_relations/surface_paths.py": 7,
+        "layer_4_features/build.py": 4,
+        "layer_4_features/transitions.py": 5
+      },
+      "float_thresholds": {
+        "layer_2_geometry/build.py": 3,
+        "layer_2_geometry/measures.py": 2,
+        "layer_3_relations/direction_families.py": 3,
+        "layer_3_relations/patch_chain_endpoint_relations.py": 2,
+        "layer_3_relations/patch_chain_shape.py": 4,
+        "layer_3_relations/relief_panels.py": 3,
+        "layer_3_relations/roundoff.py": 1,
+        "layer_3_relations/run_corners.py": 3,
+        "layer_3_relations/scaffold_graph_relations.py": 2,
+        "layer_4_features/build.py": 1
+      },
+      "named_threshold_compares": {
+        "layer_2_geometry/build.py": 12,
+        "layer_2_geometry/measures.py": 16,
+        "layer_2_geometry/profile_translation.py": 6,
+        "layer_3_relations/alignment.py": 8,
+        "layer_3_relations/build.py": 1,
+        "layer_3_relations/chain_plane.py": 1,
+        "layer_3_relations/chain_refinement.py": 9,
+        "layer_3_relations/direction_families.py": 17,
+        "layer_3_relations/line_lattice.py": 1,
+        "layer_3_relations/patch_chain_endpoint_relations.py": 5,
+        "layer_3_relations/patch_chain_endpoint_samples.py": 2,
+        "layer_3_relations/patch_chain_shape.py": 12,
+        "layer_3_relations/quad_ladders.py": 3,
+        "layer_3_relations/relief.py": 3,
+        "layer_3_relations/relief_panels.py": 11,
+        "layer_3_relations/roundoff.py": 6,
+        "layer_3_relations/run_corners.py": 2,
+        "layer_3_relations/scaffold_continuity.py": 5,
+        "layer_3_relations/scaffold_graph_relations.py": 13,
+        "layer_3_relations/scaffold_rails.py": 3,
+        "layer_4_features/bevels.py": 17,
+        "layer_4_features/build.py": 4,
+        "layer_4_features/transitions.py": 2
+      },
+      "raw_value_keys": {
+        "layer_2_geometry/build.py": 1,
+        "layer_3_relations/alignment.py": 2,
+        "layer_3_relations/chain_refinement.py": 1,
+        "layer_3_relations/line_lattice.py": 3,
+        "layer_3_relations/quad_ladders.py": 3,
+        "layer_3_relations/relief_panels.py": 2,
+        "layer_3_relations/run_endpoint_junctions.py": 1,
+        "layer_3_relations/scaffold_junctions.py": 1,
+        "layer_3_relations/scaffold_nodes.py": 1
+      },
+      "round_calls": {
+        "layer_3_relations/patch_chain_shape.py": 1
+      },
+      "position_reads": {
+        "layer_3_relations/direction_families.py": 1,
+        "layer_3_relations/relief.py": 1,
+        "layer_3_relations/relief_panels.py": 10
+      }
+    },
+    "plan": {
+      "tolerance_calls": {
+        "pipeline/bevel_joins.py": 8,
+        "pipeline/chain_relations.py": 4,
+        "pipeline/height_layout.py": 9,
+        "pipeline/patch_traits.py": 4,
+        "pipeline/wall_belts.py": 2,
+        "pipeline/wall_cut.py": 2
+      },
+      "float_thresholds": {
+        "pipeline/height_layout.py": 18,
+        "pipeline/inspection.py": 27,
+        "pipeline/patch_traits.py": 1,
+        "pipeline/relief_stations.py": 2,
+        "user_filters/build.py": 4,
+        "user_filters/model.py": 1
+      },
+      "named_threshold_compares": {
+        "pipeline/bevel_belts.py": 1,
+        "pipeline/bevel_joins.py": 6,
+        "pipeline/height_layout.py": 12,
+        "pipeline/inspection.py": 2,
+        "pipeline/patch_traits.py": 14,
+        "pipeline/profile_rails.py": 3,
+        "pipeline/relief_levels.py": 2,
+        "pipeline/relief_stations.py": 5,
+        "pipeline/seam_plan.py": 10,
+        "pipeline/slope_bands.py": 1,
+        "pipeline/uv_graph.py": 1,
+        "pipeline/wall_belts.py": 1,
+        "pipeline/wall_cut.py": 1,
+        "user_filters/build.py": 8
+      },
+      "raw_value_keys": {
+        "pipeline/bevel_belts.py": 3,
+        "pipeline/bevel_joins.py": 2,
+        "pipeline/height_layout.py": 1,
+        "pipeline/inspection.py": 2,
+        "pipeline/profile_rails.py": 1,
+        "pipeline/slope_bands.py": 1,
+        "pipeline/uv_graph.py": 1,
+        "user_filters/build.py": 1
+      },
+      "round_calls": {
+        "pipeline/height_layout.py": 2,
+        "pipeline/relief_stations.py": 5,
+        "pipeline/seam_plan.py": 1
+      },
+      "position_reads": {
+        "pipeline/bevel_belts.py": 4,
+        "pipeline/bevel_binding.py": 2,
+        "pipeline/bevel_joins.py": 2,
+        "pipeline/inspection.py": 8,
+        "pipeline/patch_traits.py": 2,
+        "pipeline/profile_rails.py": 1,
+        "pipeline/quilt_plan.py": 1,
+        "pipeline/relief_levels.py": 2,
+        "pipeline/relief_stations.py": 13,
+        "pipeline/seam_plan.py": 2
+      }
+    },
+    "solver": {
+      "tolerance_calls": {
+        "layer_5_runtime/islands.py": 17,
+        "layer_5_runtime/self_seams.py": 1,
+        "layer_5_runtime/skeleton.py": 2,
+        "layer_5_runtime/slit_fill.py": 4,
+        "layer_5_runtime/transition_frame.py": 4
+      },
+      "float_thresholds": {
+        "layer_5_runtime/axis_solve.py": 5,
+        "layer_5_runtime/conformal.py": 9,
+        "layer_5_runtime/frame_free.py": 2,
+        "layer_5_runtime/islands.py": 5,
+        "layer_5_runtime/pins.py": 2,
+        "layer_5_runtime/quilt_fill.py": 4,
+        "layer_5_runtime/self_seams.py": 1,
+        "layer_5_runtime/skeleton.py": 1,
+        "layer_5_runtime/slit_fill.py": 1,
+        "layer_5_runtime/structural_rows.py": 1,
+        "layer_5_runtime/uv_marks.py": 1,
+        "layer_5_runtime/uv_quality.py": 5,
+        "layer_5_runtime/uv_transfer.py": 1
+      },
+      "named_threshold_compares": {
+        "layer_5_runtime/axis_solve.py": 3,
+        "layer_5_runtime/conformal.py": 1,
+        "layer_5_runtime/constraints.py": 3,
+        "layer_5_runtime/frame_free.py": 2,
+        "layer_5_runtime/islands.py": 23,
+        "layer_5_runtime/pins.py": 3,
+        "layer_5_runtime/quilt_fill.py": 1,
+        "layer_5_runtime/quilt_ladders.py": 5,
+        "layer_5_runtime/relief_fill.py": 5,
+        "layer_5_runtime/skeleton.py": 5,
+        "layer_5_runtime/slit_fill.py": 5,
+        "layer_5_runtime/strip_development.py": 3,
+        "layer_5_runtime/structural_rows.py": 3,
+        "layer_5_runtime/transition_frame.py": 5,
+        "layer_5_runtime/uv_marks.py": 9,
+        "layer_5_runtime/uv_quality.py": 11,
+        "layer_5_runtime/uv_transfer.py": 2
+      },
+      "raw_value_keys": {
+        "layer_5_runtime/axis_solve.py": 2,
+        "layer_5_runtime/frame_free.py": 3,
+        "layer_5_runtime/islands.py": 7,
+        "layer_5_runtime/pins.py": 1,
+        "layer_5_runtime/quilt_fill.py": 4,
+        "layer_5_runtime/relief_fill.py": 6,
+        "layer_5_runtime/skeleton.py": 7,
+        "layer_5_runtime/transition_frame.py": 2,
+        "layer_5_runtime/uv_marks.py": 1,
+        "layer_5_runtime/uv_quality.py": 2
+      },
+      "round_calls": {
+        "layer_5_runtime/frame_free.py": 3,
+        "layer_5_runtime/pins.py": 4,
+        "layer_5_runtime/relief_fill.py": 2,
+        "layer_5_runtime/slit_fill.py": 1,
+        "layer_5_runtime/uv_marks.py": 2
+      },
+      "position_reads": {
+        "layer_5_runtime/islands.py": 15,
+        "layer_5_runtime/skeleton.py": 2,
+        "layer_5_runtime/slit_fill.py": 1,
+        "layer_5_runtime/strip_development.py": 2,
+        "layer_5_runtime/transition_frame.py": 2
+      }
+    },
+    "shared": {
+      "tolerance_calls": {},
+      "float_thresholds": {
+        "constants.py": 1
+      },
+      "named_threshold_compares": {},
+      "raw_value_keys": {
+        "layer_1_topology/build.py": 2
+      },
+      "round_calls": {},
+      "position_reads": {}
+    }
+  }
+}

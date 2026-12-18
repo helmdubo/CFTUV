@@ -1,0 +1,447 @@
+"""
+Layer: tests
+
+Rules:
+- Guard the decisions the lattice already keeps: a noise-free reference
+  against float32 noise, translation and rotation inside the program
+  envelope R <= 3000, where R is the distance of the farthest vertex from the
+  mesh origin over the shortest edge. A mesh outside it is no test.
+- relation_signature is phase I: Layers 2-4 only, no filter, plan or solver
+  mode. plan_signature is phase II: it shows the lattice reached the plan.
+  Each guard compares relations first, then the plan.
+- Compare record by record, never as a set: a record twice is a fault.
+- A noise-free reference carries its own expected values: every line of a
+  right corner has a group, one corner never joins one group, the strongest
+  support is group 0, and the L4 record names its rails and lengths.
+- A noisy case is a guard only where every residual the code decides lies at
+  least 0.3 tau from tau (rule C promises nothing nearer); otherwise its
+  premise fails for real.
+- A threshold of the solver is found by bisection, never written as a constant.
+- A field left out of a guard is a red test in test_lattice_gaps, or noise
+  beyond the tolerance.
+- No production logic here.
+"""
+
+import sys
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from dataclasses import replace
+from functools import cache
+from math import cos, dist, fsum, isclose, radians, sin, sqrt, tan
+from random import Random
+from struct import pack, unpack
+
+import pytest
+
+from scaffold_core.layer_3_relations.chain_refinement import side_status_index
+from scaffold_core.layer_3_relations.line_lattice import boundary_normals, partition_lines
+from scaffold_core.layer_3_relations.loop_sides import loop_sides
+from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
+from scaffold_core.layer_3_relations.surface_paths import surface_paths
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_noisy_hinges import _ring
+from scaffold_core.tests.test_rounded_paths import _rounded
+from scaffold_core.tests.test_support_axes import _wall
+from scaffold_core.user_filters.model import FilterOptions
+
+AXIS = (.7, -.3, 2.)  # the rotation axis of both external audits
+ENVELOPE = 3000.  # R of the program: the farthest vertex from the origin over the shortest edge
+UNREACHED = "UNREACHED"  # a line the partition never decided: no group and no conflict
+CLEAR = .3  # rule C promises invariance only for residuals at least 0.3 tau away from tau
+MICRON = 1.e-6
+RECORDS = ("shapes", "corners", "bridged", "families", "links", "spines", "features")
+
+
+def premise(condition, what):
+    """A precondition of a test. Its failure is real, never an expected one."""
+    if not condition:
+        pytest.fail(f"premise moved: {what}", pytrace=False)
+
+
+def turned(point, degrees):
+    """Rotate a point about AXIS through the origin."""
+    norm = sqrt(sum(a * a for a in AXIS))
+    u, v, w = (a / norm for a in AXIS)
+    c, s = cos(radians(degrees)), sin(radians(degrees))
+    x, y, z = point
+    d = u * x + v * y + w * z
+    return (u * d * (1 - c) + x * c + (-w * y + v * z) * s,
+            v * d * (1 - c) + y * c + (w * x - u * z) * s,
+            w * d * (1 - c) + z * c + (-v * x + u * y) * s)
+
+
+def envelope_ratio(source):
+    """R of a mesh: its farthest vertex from the origin over its shortest edge."""
+    position = {key: vertex.position for key, vertex in source.vertices.items()}
+    far = max(sqrt(sum(c * c for c in p)) for p in position.values())
+    return far / min(dist(position[a], position[b]) for a, b in (e.vertex_ids for e in source.edges.values()))
+
+
+def enveloped(source):
+    """The mesh itself once it lies inside the envelope; never an expected failure."""
+    ratio = envelope_ratio(source)
+    if ratio > ENVELOPE:
+        raise ValueError(f"R = {ratio:.0f} is outside the envelope R <= {ENVELOPE:.0f}")
+    return source
+
+
+def moved(source, degrees=0., offset=0., microns=0., seed=0):
+    """Noise, rotation about AXIS, the offset added to every coordinate, float32 storage like Blender."""
+    noise = Random(seed)
+
+    def place(point):
+        if microns:
+            point = tuple(c + microns * 1.e-6 * noise.uniform(-1., 1.) for c in point)
+        if degrees:
+            point = turned(point, degrees)
+        return unpack("fff", pack("fff", *(c + offset for c in point)))
+
+    vertices = {k: replace(v, position=place(v.position)) for k, v in sorted(source.vertices.items())}
+    return replace(source, vertices=vertices)
+
+
+@contextmanager
+def tau_residuals():
+    """Record residual / tau of every tolerance predicate the code decides inside the block."""
+    seen, patched = [], []
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("scaffold_core.") or name.startswith("scaffold_core.tests"):
+            continue
+        for predicate in ("structural_match", "roundoff_match"):
+            original = module.__dict__.get(predicate)
+            if callable(original):
+                def recorded(residual, error, original=original):
+                    seen.append(residual / STRUCTURAL_TOLERANCE)
+                    return original(residual, error)
+                setattr(module, predicate, recorded)
+                patched.append((module, predicate, original))
+    try:
+        yield seen
+    finally:
+        for module, predicate, original in reversed(patched):
+            setattr(module, predicate, original)
+
+
+def near_tau(residuals):
+    """The residuals inside the band of rule C around tau, where no invariance is promised."""
+    return sorted(round(x, 3) for x in residuals if abs(x - 1.) < CLEAR)
+
+
+def relations(source):
+    """Passes 0-2 only: relations, structures and L4 records. No filter, plan or solver."""
+    return run_pass_2_features(run_pass_1_relations(run_pass_0(enveloped(source))))
+
+
+def solve(source, filters=FilterOptions(intrinsic=True)):
+    """The automatic path of the U/S button: pass 3 by structure, one frozen plan, structural rows."""
+    context = run_pass_3_filters(relations(source), filters)
+    plan = plan_quilts(context)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    return context, plan, result
+
+
+def clear_of_tau(build, source, what=""):
+    """build(source) whose every decided residual lies at least CLEAR tau from tau, as a premise."""
+    with tau_residuals() as residuals:
+        built = build(source)
+    premise(not near_tau(residuals), f"{what} residuals {near_tau(residuals)[:6]} tau lie within {CLEAR} tau of tau")
+    return built
+
+
+def planarity_threshold(frame_free, low, high, step=MICRON):
+    """Bisect [low, high] down to a pair at most step apart: rigid at low, frame-free at high."""
+    premise(not frame_free(low) and frame_free(high), f"rigid at {low}, frame-free at {high}")
+    while high - low > step:
+        middle = (low + high) / 2
+        low, high = (low, middle) if frame_free(middle) else (middle, high)
+    return low, high
+
+
+def patch_lattice(context, patch_id, *, chords=(), drift=0.):
+    """The lattice of one patch alone by Layer 3: its rail lines and their two groups.
+
+    No quilt is chosen, so no Chain stays joined. The groups are relative to
+    the strongest support; None is a named conflict, UNREACHED a silent line.
+    Without chords no RIGHT corner is vetoed: today the solver supplies chords
+    and drift (skeleton.py, from axis_solve.RESIDUAL_TOLERANCE_PER_SPAN).
+    """
+    relations, geometry = context.relation_snapshot, context.geometry_facts
+    lines = PatchChainLines(relations)
+    runs = tuple(e for e in lines.runs.values() if e.patch_id == patch_id)
+    members = defaultdict(set)
+    for section in lines.sections(runs, ()):
+        for piece in cut_scaffold_rail(*section):
+            line = min(piece.ordered_member_directional_evidence_ids)
+            members[line].update(piece.ordered_member_directional_evidence_ids)
+    line_of = {run: line for line, runs_of_line in members.items() for run in runs_of_line}
+    lengths = {line: fsum(lines.runs[run].length for run in runs_of_line) for line, runs_of_line in members.items()}
+    groups = partition_lines(runs, line_of, lengths, lines.corners, lines.bridged, chords=chords, drift=drift,
+                             alignment_by_run=lines.alignment_by_run, flat=boundary_normals(runs, geometry),
+                             patch_facts=geometry.patch_facts)
+    return {frozenset(runs_of_line): groups.get(line, UNREACHED) for line, runs_of_line in members.items()}
+
+
+def relation_signature(context):
+    """Phase I: the relations, structures and L4 records of a mesh, keyed by stable ids.
+
+    Every record field is a sorted tuple that keeps duplicates: a record twice
+    differs from a record once.
+    """
+    relations = context.relation_snapshot
+    links, spines = surface_paths(context, loop_sides(context), PatchChainLines(relations))
+    patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
+    lattice = {patch: patch_lattice(context, patch) for patch in patches}
+    features = context.feature_snapshot
+    return {
+        "sides": side_status_index(context),
+        "shapes": tuple(sorted((e.id, e.shape_kind.value) for e in relations.patch_chain_directional_evidence)),
+        "corners": tuple(sorted((c.first_directional_evidence_id, c.second_directional_evidence_id, c.kind.value)
+                                for c in relations.run_corner_relations)),
+        "bridged": tuple(sorted((b.arriving_directional_evidence_id, b.leaving_directional_evidence_id)
+                                for b in relations.run_bridged_corner_relations)),
+        "families": tuple(sorted(tuple(sorted(f.member_directional_evidence_ids))
+                                 for f in relations.connected_direction_families)),
+        "links": tuple(sorted((link.before.id, link.after.id, link.semantic_status) for link in links)),
+        "spines": tuple(sorted((spine.status, tuple(u.id for u in spine.uses)) for spine in spines)),
+        "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),
+        "lattice": lattice,
+        "features": tuple(sorted(
+            (type(record).__name__, record.kind.value, str(record.patch_id), tuple(record.patch_chain_ids),
+             tuple(getattr(record, "rail_a_supports", ())), tuple(getattr(record, "rail_b_supports", ())))
+            for record in features.transitions + features.constraints)),
+    }
+
+
+def lattice_faults(context, signature):
+    """What a noise-free reference must never show; empty when it is sound.
+
+    A record twice; a line of a Layer 3 right corner, plain or bridged,
+    without a group; one group on both sides of a right corner; the longest
+    lines of a corner outside group 0 when they share a group.
+    """
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    pairs = [(a, b) for a, b, kind in signature["corners"] if kind == "RIGHT"] + list(signature["bridged"])
+    faults = [(key, "twice", record) for key in RECORDS for record, n in Counter(signature[key]).items() if n > 1]
+    for patch, groups in signature["lattice"].items():
+        line_of = {run: line for line in groups for run in line}
+        crossing = [(line_of[a], line_of[b]) for a, b in pairs
+                    if a in line_of and b in line_of and line_of[a] != line_of[b]]
+        cornered = {line for pair in crossing for line in pair}
+        faults += [(patch, "no group", sorted(line)) for line in cornered if groups[line] not in (0, 1)]
+        faults += [(patch, "one group across a right corner", sorted(a)) for a, b in crossing
+                   if groups[a] == groups[b] and groups[a] in (0, 1)]
+        if cornered:
+            size = {line: fsum(runs[run].length for run in line) for line in cornered}
+            # Supports within tau of each other tie (LAT-4 decides a tie by source order): no fault then.
+            strongest = {groups[line] for line in cornered
+                         if isclose(size[line], max(size.values()), rel_tol=STRUCTURAL_TOLERANCE)}
+            if len(strongest) == 1 and strongest != {0}:
+                faults.append((patch, "the strongest support is not group 0", strongest))
+    return faults
+
+
+def plan_signature(context, plan, result):
+    """Phase II: what the plan made of the lattice."""
+    return {
+        "quilts": frozenset(frozenset(island.patch_ids) for island in result.assembly.islands),
+        "cuts": frozenset(result.uv_cut_chain_ids),
+        "seams": {d.chain_id: d.outcome for d in result.assembly.decisions},
+        "pins": frozenset((v.patch_id, v.vertex_id) for v in result.vertices if v.pinned),
+    }
+
+
+def labels_up_to_a_swap(lattice):
+    """Groups of each patch up to exchanging 0 and 1: what a tie of equal supports may flip (LAT-4)."""
+    canonical = {}
+    for patch, groups in lattice.items():
+        first = next((groups[line] for line in sorted(groups, key=sorted) if groups[line] in (0, 1)), 0)
+        canonical[patch] = {line: group ^ first if group in (0, 1) else group for line, group in groups.items()}
+    return canonical
+
+
+def assert_same_relations(reference, actual, *, skip=(), swap=False):
+    keys = [key for key in reference if key not in skip]
+    if swap:
+        reference = {**reference, "lattice": labels_up_to_a_swap(reference["lattice"])}
+        actual = {**actual, "lattice": labels_up_to_a_swap(actual["lattice"])}
+    assert {key: actual[key] for key in keys} == {key: reference[key] for key in keys}
+
+
+@cache
+def _exact_ring(rows=2):
+    return _ring(rows, 0, 0).source_snapshot
+
+
+def _f32(point):
+    return unpack("fff", pack("fff", *point))
+
+
+def _bent_ring(microns, seed, offset, bend=.3):
+    """test_noisy_hinges._ring whose wall f0 is pushed out by 30 cm in its middle column: not rigid."""
+    source = _ring(2, microns, seed, offset).source_snapshot
+
+    def push(key, vertex):
+        x, y, z = vertex.position
+        return replace(vertex, position=_f32((x, y - bend, z))) if int(key) % 8 == 1 else vertex
+
+    return replace(source, vertices={k: push(k, v) for k, v in source.vertices.items()})
+
+
+@cache
+def _exact_rounded(k, bump):
+    return _rounded(k, bump).source_snapshot
+
+
+def _stair(width, left, right, bump, turn=None):
+    """test_support_axes._wall as a source: a sloping or peaked top, interior vertices bumped."""
+    n = 4 if turn is None else 3
+    points, faces = {}, {}
+    for j in range(3):
+        for i in range(n):
+            t = i / (n - 1)
+            peak = width / 2 * tan(radians(turn / 2)) if turn is not None and i == 1 else 0.
+            a = j * n + i
+            height = (left + (right - left) * t + peak) * j / 2
+            points[str(a)] = (t * width, bump if j == 1 and 0 < i < n - 1 else 0., height)
+            if j < 2 and i < n - 1:
+                faces[str(a)] = tuple(map(str, (a, a + 1, a + n + 1, a + n)))
+    return _mesh("stair", points, faces)
+
+
+# --------------------------------------------------------------------------- E6: the ring of four walls
+
+
+@pytest.mark.parametrize("degrees,offset", [(d, o) for d in (0., 13., 40., 77., 190.) for o in (0., 64., 200.)][1:])
+def test_ring_relations_and_plan_are_independent_of_placement(degrees, offset):
+    # The 3 x 3 m walls tie their sides: exact labels are LAT-4 (test_lattice_gaps). R 240 at 200 m.
+    context = relations(_exact_ring())
+    reference = relation_signature(context)
+    assert sum(status == "CLOSED" for status, _ in reference["spines"]) == 2
+    assert lattice_faults(context, reference) == []
+    actual = clear_of_tau(lambda s: relation_signature(relations(s)), moved(_exact_ring(), degrees, offset))
+    assert_same_relations(reference, actual, swap=True)
+    assert plan_signature(*solve(moved(_exact_ring(), degrees, offset))) == plan_signature(*solve(_exact_ring()))
+
+
+@pytest.mark.parametrize("seed", (11, 23, 61))
+def test_ring_relations_and_plan_survive_micron_noise(seed):
+    # Sides under noise are R1, L4 records L4F, labels of tied sides LAT-4 (test_lattice_gaps).
+    # 100 um puts hinge residuals at 0.7-1.3 tau: inside the band of rule C, so no guard there.
+    context = relations(_exact_ring())
+    reference, plan = relation_signature(context), plan_signature(*solve(_exact_ring()))
+    assert lattice_faults(context, reference) == []
+    for microns, offset in [(m, o) for m in (1, 10) for o in (0., 64., 200.)]:
+        noisy = moved(_exact_ring(), 0., offset, microns, seed)
+        actual = clear_of_tau(lambda s: relation_signature(relations(s)), noisy, f"{microns} um at {offset} m")
+        assert_same_relations(reference, actual, skip=("sides", "features"), swap=True)
+        assert clear_of_tau(lambda s: plan_signature(*solve(s)), noisy, f"{microns} um at {offset} m") == plan
+
+
+# --------------------------------------------------------------------------- E1: the stair wall, wide and tall
+
+
+@pytest.mark.parametrize("width,left,right", [(3., 1., 3.), (2., 4., 5.)])
+def test_stair_wall_keeps_its_relations_and_plan_through_an_interior_bump(width, left, right):
+    planar, bumped = (solve(moved(_stair(width, left, right, bump))) for bump in (0., .15))
+    assert [r.skeletons[0].frame for _, _, r in (planar, bumped)] == ["UNFOLDED", "FRAME_FREE"]
+    reference = relation_signature(planar[0])
+    assert lattice_faults(planar[0], reference) == []
+    assert relation_signature(bumped[0]) == reference
+    assert plan_signature(*bumped) == plan_signature(*planar)
+
+
+@pytest.mark.parametrize("bump", (0., .15))
+def test_tall_stair_wall_keeps_its_relations_and_plan_under_noise_translation_and_rotation(bump):
+    # The wide wall ties its base with its right side: its labels are LAT-4. R 530 at 200 m.
+    # 100 um puts its corners at 0.9-1.15 tau: inside the band of rule C, so no guard there.
+    source = _stair(2., 4., 5., bump)
+    context = relations(moved(source))
+    reference, plan = relation_signature(context), plan_signature(*solve(moved(source)))
+    assert lattice_faults(context, reference) == []
+    cases = [(m, 0., o) for m in (1, 10) for o in (0., 64., 200.)]
+    cases += [(0, d, o) for d in (13., 40., 77., 190.) for o in (0., 64., 200.)]
+    for microns, degrees, offset in cases:
+        placed, what = moved(source, degrees, offset, microns, 3), f"{microns} um, {degrees} deg, {offset} m"
+        assert clear_of_tau(lambda s: relation_signature(relations(s)), placed, what) == reference
+        assert clear_of_tau(lambda s: plan_signature(*solve(s)), placed, what) == plan
+
+
+# --------------------------------------------------------------------------- E2: the lattice along a growing peak
+
+
+def _axis_edges(context):
+    """The group of each boundary edge of a one-patch mesh in its lattice."""
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    patch, = {e.patch_id for e in runs.values()}
+    return {edge: group for line, group in patch_lattice(context, patch).items()
+            for run in line for edge in runs[run].source_edge_ids}
+
+
+@pytest.mark.parametrize("bump", (0., .15))
+def test_peaked_top_loses_its_axis_once(bump):
+    # The bump tilts the faces at the peak: its intrinsic angle differs by 0.1 degree, so the two
+    # walls cross the corner windows at slightly different turns. Each wall is monotone on its own.
+    previous = None
+    for turn in [.25 * k for k in range(49)]:
+        axes = {edge for edge, group in _axis_edges(relations(moved(_stair(3., 2., 2., bump, turn)))).items()
+                if group in (0, 1)}
+        assert previous is None or axes <= previous
+        previous = axes
+        assert turn or len(axes) == 8
+    assert previous == {"e_0_1", "e_1_2", "e_2_5", "e_5_8", "e_0_3", "e_3_6"}  # the peak lost its axis
+
+
+# --------------------------------------------------------------------------- E3: rounded profile, k = 2 ... 6
+
+
+@pytest.mark.parametrize("k", (2, 3, 4, 5, 6))
+@pytest.mark.parametrize("bump", (0., .3))
+def test_rounded_profile_keeps_its_relations_and_plan_under_noise_translation_and_rotation(k, bump):
+    # Rotation or noise at 200 m (R 760-2240) and roundings of 2-3 cm segments are LAT-3
+    # (test_lattice_gaps). R reaches 2240 for k = 6 at 200 m here. 100 um on these
+    # 0.16-0.46 m segments is 2-6 tau: beyond the tolerance, no target.
+    source = _exact_rounded(k, bump)
+    context = relations(moved(source))
+    reference, plan = relation_signature(context), plan_signature(*solve(moved(source)))
+    assert len(reference["bridged"]) == 4
+    assert lattice_faults(context, reference) == []
+    for microns, degrees, offset in ((1, 0., 0.), (10, 0., 0.), (1, 0., 64.), (10, 0., 64.),
+                                     (0, 13., 0.), (0, 77., 64.), (0, 190., 64.), (0, 0., 200.)):
+        placed, what = moved(source, degrees, offset, microns, 5), f"{microns} um, {degrees} deg, {offset} m"
+        assert clear_of_tau(lambda s: relation_signature(relations(s)), placed, what) == reference
+        assert clear_of_tau(lambda s: plan_signature(*solve(s)), placed, what) == plan
+
+
+# --------------------------------------------------------------------------- the L4 record of the bent wall
+
+
+@pytest.mark.parametrize("degrees,offset", [(0., 0.), (13., 0.), (40., 64.), (77., 200.), (190., 64.)])
+def test_bent_wall_keeps_the_rails_and_lengths_of_its_frame_transfer_record(degrees, offset):
+    # Noise on this ring is K1 (test_lattice_gaps). R 240 at 200 m.
+    source = moved(_bent_ring(0, 0, 0.), degrees, offset)
+    transfer, = relations(source).feature_snapshot.transitions
+    assert (transfer.kind.value, transfer.patch_id, transfer.origin) == ("FRAME_TRANSFER", "patch:seed:f0", "GEOMETRY")
+    assert transfer.patch_chain_ids == ("patch_chain:patch:seed:f0:0:3", "patch_chain:patch:seed:f0:0:1")
+    assert (transfer.rail_a_supports, transfer.rail_b_supports) == (("patch:seed:f6",), ("patch:seed:f2",))
+    rows = [[source.vertices[v].position for v in row] for row in transfer.reading.profile_vertex_ids]
+    rail, profile = dist(rows[0][0], rows[-1][0]), fsum(dist(p, q) for p, q in zip(rows[0], rows[0][1:]))
+    premise(profile - rail > .5, "the bent profile is longer than the rail: an exchange shows")
+    assert transfer.target_lengths == pytest.approx((rail, profile), rel=1.e-6)
+
+
+# --------------------------------------------------------------------------- M4: the mode sets only the metric
+
+
+@pytest.mark.parametrize("right,twist", [(1.082, 0.), (1 + 3 * tan(radians(3)), .001)])
+def test_simple_wall_coordinates_do_not_move_through_the_planarity_threshold(right, twist):
+    # M4, a green guard of phase II: here the mode already sets only the metric. The first wall is the one
+    # of the 82 mm jump. test_support_axes checks distances only.
+    below, above = planarity_threshold(lambda bump: _wall(3, 1, right, bump, twist=twist)[0] == "FRAME_FREE", .03, .1)
+    walls = (_wall(3, 1, right, bump, twist=twist) for bump in (below, above))
+    (frame_a, roles_a, pins_a), (frame_b, roles_b, pins_b) = walls
+    assert (frame_a, frame_b) == ("UNFOLDED", "FRAME_FREE")
+    assert roles_b == roles_a and pins_b.keys() == pins_a.keys()
+    assert max(dist(pins_a[k], pins_b[k]) for k in pins_a) <= MICRON
