@@ -221,7 +221,7 @@ def test_reveal_already_ineligible_for_stitching_is_not_reclassified_as_a_belt_c
                 if d.chain_id in belt.contacts and belt.inner_members.intersection((d.first_patch_id, d.second_patch_id))
                 and not belt.members.intersection((d.first_patch_id, d.second_patch_id)))
     defects = wall_belts._defects(c, c.topology_snapshot.chains)
-    defects[contact] = 2 * wall_belts.STITCH_DEFECT_TOLERANCE
+    defects[contact] = 2 * wall_belts.RESIDUAL_TOLERANCE_PER_SPAN
     with patch.object(wall_belts, "_defects", return_value=defects):
         amended, (other,) = plan_wall_belts(c)
     assert other.contacts == belt.contacts - {contact}

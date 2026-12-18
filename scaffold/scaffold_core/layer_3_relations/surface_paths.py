@@ -19,8 +19,7 @@ from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
 from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainSpan, RunCornerKind
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
-from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
-from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import angle_kind, nearest_right, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
@@ -73,7 +72,7 @@ def _turn_gap(angle, error, kind, turns, before, after, hinge):
 
     Rule C: the gap decides by the tolerance; the error of the corner and of the samples only marks it.
     """
-    target = pi if kind is RunCornerKind.STRAIGHT else min(RIGHT_CORNER_ANGLES, key=lambda r: abs(angle - r))
+    target = pi if kind is RunCornerKind.STRAIGHT else nearest_right(angle)
     low = high = angle
     # The two sectors through a hinge end at the same vertex. Walk away
     # from it on each side, respecting each patch's own signed fan turns.
@@ -153,7 +152,7 @@ def _links(context, loops, linear, border, graph):
             status = "SAME_CHAIN"
         else:
             straight = abs(angle - pi) * lever, error * lever
-            right = min(abs(angle - r) for r in RIGHT_CORNER_ANGLES), error
+            right = abs(angle - nearest_right(angle)), error
             marks = uncertain_near(*straight), uncertain_near(*right)
             if structural_match(*straight):
                 status = continuation
@@ -170,7 +169,7 @@ def _links(context, loops, linear, border, graph):
         # evidence. Precision can narrow either claim, never create one.
         local_claim = hinge is None and status in ("ORTHOGONAL", "CONTINUES")
         if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN")):
-            kind = run_corner_kind(angle)
+            kind = angle_kind(angle)
             # A measured turn supports the target only if the sampled directions reach it within the tolerance.
             sampled = kind is not RunCornerKind.OTHER and status == "TURN"
             gap = _turn_gap(angle, error, kind, samples, a, b, hinge_uses) if sampled else (0., 0.)

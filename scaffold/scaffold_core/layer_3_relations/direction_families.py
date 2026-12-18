@@ -25,7 +25,8 @@ from typing import Iterable, Mapping, Sequence
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceVertexId, VertexId
-from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_1_topology.model import SelfSeamKind, SurfaceModel
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.model import (
@@ -45,16 +46,13 @@ from scaffold_core.layer_3_relations.model import (
     ScaffoldNodeIncidentEdgeRelationKind,
     SharedChainPatchChainRelation,
 )
-from scaffold_core.layer_3_relations.patch_chain_incidence import (
-    build_chain_patch_chain_incidence_index,
+from scaffold_core.layer_3_relations.roundoff import (
+    is_parallel, is_same_direction, straight_chord_error, structural_match, uncertain_near,
 )
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_NORMAL_MIN_DOT
 
 
 POLICY_NAME = "connected_direction_family_v1"
-GEODESIC_STRAIGHT_TOLERANCE = 0.1
 SHARED_CHAIN_NORMAL_MIN_DOT = 0.9
 SHARED_CHAIN_HINGE_MAX_RUNS = 1
 OPPOSITE_SIDE_MIN_OFFSET = 1.0e-6
@@ -341,12 +339,8 @@ def _patch_occurrence_angle(
 
 
 def _self_seam_chain_ids(topology: SurfaceModel) -> set[ChainId]:
-    self_seam_chain_ids: set[ChainId] = set()
-    for chain_id, uses in build_chain_patch_chain_incidence_index(topology).items():
-        patch_ids = tuple(use.patch_id for use in uses)
-        if len(patch_ids) != len(set(patch_ids)):
-            self_seam_chain_ids.add(chain_id)
-    return self_seam_chain_ids
+    """The SEAM_SELF Chains with two sides in one patch (a slit is no SEAM_SELF for a family)."""
+    return {chain_id for chain_id, kind in self_seam_kinds(topology).items() if kind is SelfSeamKind.TWO_SIDES}
 
 
 def _shared_chain_crossings(
@@ -385,9 +379,9 @@ def _shared_chain_crossings(
                     second.patch_id,
                     adjacency.signed_angle_radians,
                 )
+                # A straight hinge holds one SURFACE_LINE run per side over all its segments: each runs along the
+                # chord, the axis, which the transport keeps, so no direction check is needed (LAT-4 review).
                 transport_dot = _transport_direction_dot(first.direction, second.direction, axis, signed_dihedral)
-                if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
-                    continue
                 normal_dot = _max_endpoint_normal_dot(
                     samples_by_evidence_id.get(first.id, ()),
                     samples_by_evidence_id.get(second.id, ()),
@@ -490,7 +484,7 @@ def _opposite_side_pair(
                 continue
             if segment_of.get(first.id) == segment_of.get(second.id):
                 continue  # one continuous in-patch line bending over a fold
-            if abs(dot(first_direction, normalize(second.direction))) < DIRECTION_COMPATIBILITY_MIN_DOT:
+            if not is_parallel(first_direction, second.direction):
                 continue
             second_start = member_map[second.id][2] if second.id in member_map else None
             if second_start not in geometry.vertex_facts:
@@ -589,10 +583,12 @@ def _node_crossings(
                         continue
                 # Both tangents leave their own occurrence. A continuation
                 # points the opposite way after transport, never back on itself.
+                # Opposite within tau_angle (LAT-4; formerly cos 0.996).
                 transported = _rotate_around_axis(first_sample.tangent_away_from_vertex, axis, signed_dihedral)
-                transport_dot = -dot(transported, second_sample.tangent_away_from_vertex)
-                if transport_dot < DIRECTION_COMPATIBILITY_MIN_DOT:
+                leaving = scale(second_sample.tangent_away_from_vertex, -1.)
+                if not (any(transported) and any(leaving) and is_same_direction(transported, leaving)):
                     continue
+                transport_dot = -dot(transported, second_sample.tangent_away_from_vertex)
                 confidence = min(first.confidence, second.confidence, first_sample.confidence, second_sample.confidence)
                 candidates.append(_crossing(first, second, "SCAFFOLD_NODE", confidence, node=node.id,
                                             adjacency=adjacency, signed_dihedral=signed_dihedral,
@@ -938,8 +934,6 @@ def _family_evidence(
             "policy": POLICY_NAME,
             "member_count": len(member_ids),
             "crossing_count": len(crossings),
-            "direction_compatibility_min_dot": DIRECTION_COMPATIBILITY_MIN_DOT,
-            "geodesic_straight_tolerance": GEODESIC_STRAIGHT_TOLERANCE,
             "compatible_normal_min_dot": COMPATIBLE_NORMAL_MIN_DOT,
             "shared_chain_normal_min_dot": SHARED_CHAIN_NORMAL_MIN_DOT,
             "shared_chain_hinge_max_runs": SHARED_CHAIN_HINGE_MAX_RUNS,

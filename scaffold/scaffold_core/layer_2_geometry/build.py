@@ -52,7 +52,6 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 
 
-STRAIGHTNESS_TOLERANCE = 1.0e-6
 SAWTOOTH_DETOUR_RATIO = 1.02
 # A face whose area is below this fraction of its perimeter squared has no
 # width at its own scale (a square has 1/16); the absolute EPSILON on the
@@ -505,10 +504,9 @@ def _chain_shape_hint(
     segment_vectors: list[Vector3],
     chord_direction: Vector3,
 ) -> ChainShapeHint:
+    # A straight chain is decided in Layer 3 (roundoff.straight_chord_error, tau): Layer 2 measures the detour only.
     if length_total <= EPSILON or chord_length <= EPSILON:
         return ChainShapeHint.UNKNOWN
-    if abs(1.0 - (chord_length / length_total)) <= STRAIGHTNESS_TOLERANCE:
-        return ChainShapeHint.STRAIGHT
     if detour_ratio >= SAWTOOTH_DETOUR_RATIO and _segments_advance_along_chord(
         segment_vectors,
         chord_direction,

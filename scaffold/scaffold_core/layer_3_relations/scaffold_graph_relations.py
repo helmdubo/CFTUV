@@ -18,7 +18,7 @@ from typing import Mapping
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import direction_kind
+from scaffold_core.layer_3_relations.roundoff import direction_kind
 from scaffold_core.layer_3_relations.model import (
     EndpointDirectionRelationKind,
     OwnerNormalSource,

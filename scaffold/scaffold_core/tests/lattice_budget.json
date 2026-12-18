@@ -1,7 +1,7 @@
 {
   "gate": "Lattice scheme gate: no more decision places. test_lattice_budget.py counts them by an AST walk over scaffold_core outside tests, per phase group. A slice that removes places lowers the budget of its group and category and the files behind it.",
   "counted": {
-    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, run_corner_kind, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, is_surface_line, profile_translation, interval_chord), their import aliases and every function of the same module that wraps one",
+    "tolerance_calls": "calls of the tolerance predicates of roundoff (derived: a public function that reads a roundoff constant, itself or through a function it calls, and decides by an ordering or a call of such a predicate; marks and measures are not predicates) and of the helpers outside roundoff (isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, profile_translation, interval_chord), calls of their aliases by import or assignment, and reads of them without a call (map(angle_match, xs); an attribute only on an imported name). Each place in the source counts once: a call of a function that wraps one is not counted again, as a call of a function that compares with a named threshold is not (LAT-4)",
     "float_thresholds": "float literals other than 0.0 and 1.0 and 10 ** k in comparisons, in angle-function arguments, in module-level and class-level assignments and in default arguments",
     "named_threshold_compares": "comparisons with an UPPER_CASE name operand (any operator); orderings (<, <=, >, >=) also with an UPPER_CASE attribute (module.CONSTANT) or a name bound to a float at module level or by a default argument. Equality against an enum member (kind is RunCornerKind.RIGHT) reads a relation and is not counted",
     "raw_value_keys": "max/min/sorted/.sort keys and heap priorities that order by a raw value: a lambda that reads length, area, span, weight or total, or subscripts an entry; attrgetter/itemgetter of such a name; .get of a container named after a length, area, point or position; and max/min over a generator of such reads",
@@ -47,7 +47,8 @@
         "layer_2_geometry/",
         "layer_3_relations/",
         "layer_4_features/"
-      ]
+      ],
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. Правило счёта (второй круг разбора LAT-4): предикаты допуска выводятся из roundoff (roundoff_predicates: публичная функция, которая читает константу roundoff и решает упорядочивающим сравнением или вызовом такого предиката; метка uncertain и мера не решают), плюс помощники вне roundoff; место — вызов, ссылка без вызова (map(direction_kind, turns)) и вызов псевдонима (импорт или присваивание); вызов обёртки не транзитивен. По этому правилу база 080aa0df: tolerance_calls 51, named_threshold_compares 147, float_thresholds 24, сумма 222. LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: 100 / 114 / 21, сумма 235 (+13): roundoff.py +19 (предикаты владельцев), relief.py +5 (помощник сравнивал один раз, теперь его вызовы зовут предикат), scaffold_graph_relations.py +2 (direction_kind вместо cos 0.996 и |cos| 0.2, ссылка в map считается), alignment.py +1 (метка REJECTED_PARALLEL кандидата осей следует за is_parallel; метка OBLIQUE разбора E снята во втором круге), line_lattice.py +1 (окно пометок _snap: ничья с любой более длинной длиной), chain_refinement.py +1; run_corners.py -5, patch_chain_endpoint_relations.py -4, patch_chain_shape.py -3, layer_2_geometry/build.py -2, direction_families.py -2 (проверка переноса через прямой шарнир SHARED_CHAIN была тавтологией и снята во втором круге). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 105 (поле отчёта is_direction_stable удалено: его читали только отчёт и тесты, разбор второго круга) и солвер 142 -> 141 не выросли."
     },
     "plan": {
       "name": "план",
@@ -71,25 +72,25 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 80,
-      "float_thresholds": 24,
-      "named_threshold_compares": 147,
+      "tolerance_calls": 100,
+      "float_thresholds": 21,
+      "named_threshold_compares": 114,
       "raw_value_keys": 16,
       "round_calls": 1,
       "position_reads": 12
     },
     "plan": {
-      "tolerance_calls": 29,
-      "float_thresholds": 27,
-      "named_threshold_compares": 67,
+      "tolerance_calls": 16,
+      "float_thresholds": 26,
+      "named_threshold_compares": 63,
       "raw_value_keys": 12,
       "round_calls": 8,
       "position_reads": 37
     },
     "solver": {
-      "tolerance_calls": 28,
-      "float_thresholds": 38,
-      "named_threshold_compares": 88,
+      "tolerance_calls": 23,
+      "float_thresholds": 36,
+      "named_threshold_compares": 82,
       "raw_value_keys": 34,
       "round_calls": 12,
       "position_reads": 22
@@ -106,52 +107,53 @@
   "files": {
     "lattice": {
       "tolerance_calls": {
-        "layer_2_geometry/build.py": 5,
+        "layer_2_geometry/build.py": 3,
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/build.py": 3,
+        "layer_3_relations/alignment.py": 4,
+        "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
-        "layer_3_relations/direction_families.py": 7,
-        "layer_3_relations/line_lattice.py": 10,
-        "layer_3_relations/loop_sides.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 13,
-        "layer_3_relations/roundoff.py": 2,
+        "layer_3_relations/direction_families.py": 4,
+        "layer_3_relations/line_lattice.py": 13,
+        "layer_3_relations/loop_sides.py": 1,
+        "layer_3_relations/patch_chain_endpoint_relations.py": 1,
+        "layer_3_relations/patch_chain_shape.py": 12,
+        "layer_3_relations/relief.py": 8,
+        "layer_3_relations/relief_panels.py": 7,
+        "layer_3_relations/roundoff.py": 11,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/surface_paths.py": 8,
-        "layer_4_features/build.py": 4,
-        "layer_4_features/transitions.py": 7
+        "layer_3_relations/scaffold_graph_relations.py": 2,
+        "layer_3_relations/surface_paths.py": 5,
+        "layer_4_features/build.py": 2,
+        "layer_4_features/transitions.py": 6
       },
       "float_thresholds": {
-        "layer_2_geometry/build.py": 3,
+        "layer_2_geometry/build.py": 2,
         "layer_2_geometry/measures.py": 2,
-        "layer_3_relations/direction_families.py": 3,
-        "layer_3_relations/patch_chain_endpoint_relations.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 4,
+        "layer_3_relations/direction_families.py": 2,
+        "layer_3_relations/patch_chain_shape.py": 2,
         "layer_3_relations/relief_panels.py": 3,
-        "layer_3_relations/roundoff.py": 1,
-        "layer_3_relations/run_corners.py": 3,
+        "layer_3_relations/roundoff.py": 7,
         "layer_3_relations/scaffold_graph_relations.py": 2,
         "layer_4_features/build.py": 1
       },
       "named_threshold_compares": {
-        "layer_2_geometry/build.py": 12,
+        "layer_2_geometry/build.py": 11,
         "layer_2_geometry/measures.py": 16,
         "layer_2_geometry/profile_translation.py": 4,
-        "layer_3_relations/alignment.py": 8,
+        "layer_3_relations/alignment.py": 5,
         "layer_3_relations/build.py": 1,
         "layer_3_relations/chain_plane.py": 1,
-        "layer_3_relations/chain_refinement.py": 7,
-        "layer_3_relations/direction_families.py": 17,
-        "layer_3_relations/line_lattice.py": 6,
-        "layer_3_relations/patch_chain_endpoint_relations.py": 5,
+        "layer_3_relations/chain_refinement.py": 3,
+        "layer_3_relations/direction_families.py": 14,
+        "layer_3_relations/line_lattice.py": 1,
+        "layer_3_relations/patch_chain_endpoint_relations.py": 2,
         "layer_3_relations/patch_chain_endpoint_samples.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 10,
+        "layer_3_relations/patch_chain_shape.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
-        "layer_3_relations/relief.py": 3,
-        "layer_3_relations/relief_panels.py": 11,
-        "layer_3_relations/roundoff.py": 4,
-        "layer_3_relations/run_corners.py": 2,
+        "layer_3_relations/relief_panels.py": 4,
+        "layer_3_relations/roundoff.py": 8,
         "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
@@ -180,16 +182,17 @@
     },
     "plan": {
       "tolerance_calls": {
-        "pipeline/bevel_joins.py": 8,
-        "pipeline/chain_relations.py": 4,
-        "pipeline/height_layout.py": 9,
-        "pipeline/patch_traits.py": 4,
-        "pipeline/wall_belts.py": 2,
-        "pipeline/wall_cut.py": 2
+        "pipeline/bevel_joins.py": 2,
+        "pipeline/chain_relations.py": 3,
+        "pipeline/height_layout.py": 4,
+        "pipeline/patch_traits.py": 2,
+        "pipeline/seam_plan.py": 1,
+        "pipeline/wall_belts.py": 1,
+        "pipeline/wall_cut.py": 1,
+        "user_filters/build.py": 2
       },
       "float_thresholds": {
         "pipeline/height_layout.py": 18,
-        "pipeline/inspection.py": 1,
         "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
         "user_filters/build.py": 4,
@@ -199,17 +202,17 @@
         "pipeline/bevel_belts.py": 1,
         "pipeline/bevel_joins.py": 6,
         "pipeline/height_layout.py": 12,
-        "pipeline/inspection.py": 2,
+        "pipeline/inspection.py": 1,
         "pipeline/patch_traits.py": 14,
         "pipeline/profile_rails.py": 3,
         "pipeline/relief_levels.py": 2,
         "pipeline/relief_stations.py": 5,
-        "pipeline/seam_plan.py": 10,
+        "pipeline/seam_plan.py": 9,
         "pipeline/slope_bands.py": 1,
         "pipeline/uv_graph.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 8
+        "user_filters/build.py": 6
       },
       "raw_value_keys": {
         "pipeline/bevel_belts.py": 3,
@@ -241,17 +244,18 @@
     },
     "solver": {
       "tolerance_calls": {
-        "layer_5_runtime/islands.py": 17,
+        "layer_5_runtime/islands.py": 14,
+        "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
         "layer_5_runtime/skeleton.py": 2,
-        "layer_5_runtime/slit_fill.py": 4,
-        "layer_5_runtime/transition_frame.py": 4
+        "layer_5_runtime/slit_fill.py": 3,
+        "layer_5_runtime/transition_frame.py": 1
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 5,
         "layer_5_runtime/conformal.py": 9,
         "layer_5_runtime/frame_free.py": 2,
-        "layer_5_runtime/islands.py": 5,
+        "layer_5_runtime/islands.py": 3,
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/self_seams.py": 1,
@@ -267,12 +271,12 @@
         "layer_5_runtime/conformal.py": 1,
         "layer_5_runtime/constraints.py": 3,
         "layer_5_runtime/frame_free.py": 2,
-        "layer_5_runtime/islands.py": 23,
+        "layer_5_runtime/islands.py": 20,
         "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
         "layer_5_runtime/quilt_ladders.py": 5,
-        "layer_5_runtime/relief_fill.py": 5,
-        "layer_5_runtime/skeleton.py": 5,
+        "layer_5_runtime/relief_fill.py": 3,
+        "layer_5_runtime/skeleton.py": 4,
         "layer_5_runtime/slit_fill.py": 5,
         "layer_5_runtime/strip_development.py": 3,
         "layer_5_runtime/structural_rows.py": 3,
@@ -339,8 +343,8 @@
   "moves": {
     "note": "Рост файла внутри группы, которая не выросла: не долг (долг — рост группы, см. growth и debts). Ключ — срез, который сдвинул место; текст называет срез, который его снимет.",
     "LAT-3": {
-      "lattice tolerance_calls layer_4_features/transitions.py 5 -> 7": "rule C (LAT-3) decides by tau what profile_translation in Layer 2 and the flatness of a perforated patch compared with a float32 error (named_threshold_compares there 8 -> 5): one structural_match over the profile measures and one over the face normals. LAT-4 (one predicate per concept) takes the straight profile into the line predicate and the translation and flatness into one",
-      "lattice tolerance_calls layer_3_relations/surface_paths.py 7 -> 8": "rule C (LAT-3): the sampled sector of a noisy turn reaches its straight or right target within tau, where the error used to widen the sector; LAT-4 folds it into the one predicate of a straight and a right angle"
+      "lattice tolerance_calls layer_4_features/transitions.py 5 -> 7": "rule C (LAT-3) decides by tau what profile_translation in Layer 2 and the flatness of a perforated patch compared with a float32 error (named_threshold_compares there 8 -> 5): one structural_match over the profile measures and one over the face normals. LAT-4 (STUDY §1.7) оставил оба «равенством» (structural_match, τ): профиль и плоскость решаются точно, не τ_angle; место закрыто",
+      "lattice tolerance_calls layer_3_relations/surface_paths.py 7 -> 8": "rule C (LAT-3): the sampled sector of a noisy turn reaches its straight or right target within tau, where the error used to widen the sector. LAT-4 (STUDY §1.7, У5) оставил статус звена «равенством» (structural_match, τ), цель — nearest_right; место закрыто"
     }
   },
   "debts": {
@@ -406,9 +410,25 @@
       {
         "removes": "AlignmentClass в автоверхе фильтра",
         "slice": "LAT-8",
-        "why": "автоверх читает группы решётки, а не классы направлений",
+        "why": "автоверх читает группы решётки, а не классы направлений. До тех пор user_filters/build.py строит AlignmentClass оболочки в порядке id (build_alignment_classes без порядка исходников): опорный прогон класса — первый по id, не по порядку исходников (alignment.source_order: наименьший индекс ребра L0, затем грани L0 патча, LAT-4), и ничья направлений автоверха зависит от имён",
         "anchors": [
           "user_filters/build.py::build_alignment_classes"
+        ]
+      },
+      {
+        "removes": "ничья затравки острова по порядку исходников",
+        "slice": "LAT-7",
+        "why": "K5: partition_lines без rank — путь солвера (frame_free.bipartition_families); _support_seed берёт ничью по isclose 1e-9, затем наименьший id. Решётка (ранг по ярусам τ и порядку рёбер L0) с LAT-4 ничьи решает; затравка острова в фазе I не меняется (test_supports_equal_within_tolerance_keep_the_support_of_source_order, PHASE-II LAT-7)",
+        "anchors": [
+          "layer_3_relations/line_lattice.py::_support_seed"
+        ]
+      },
+      {
+        "removes": "LAW_ERROR_MAX: сверка закона поверхности с 3D-поворотом по 5°, не по τ_angle",
+        "slice": "LAT-5",
+        "why": "LAT-4 (6b) откатан: закон по τ_angle (0,1 рад) меняет квилты u_rounded_wall_noise_top (f110 переходит в квилт f30/f33/f94, тот становится FRAME_FREE; +5 линий без прямых углов в auto, +1 в up_z); Tier 3 шести мешей без изменений. Нужен разбор кусков, которые закон 5..5,73° держит UNRESOLVED",
+        "anchors": [
+          "layer_3_relations/patch_chain_shape.py::LAW_ERROR_MAX"
         ]
       }
     ]

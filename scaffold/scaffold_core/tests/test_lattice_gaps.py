@@ -35,7 +35,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
     _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
-    patch_lattice, premise, relation_signature, relations,
+    patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_rounded_paths import _rounded
@@ -201,12 +201,9 @@ def _leaning_quad(degrees, width=3., height=2.):
     return _mesh("lean", points, faces)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: line_lattice never drops a line of a Layer 3 RIGHT corner silently: it keeps a group or names "
-    "a conflict [K6; partition_lines skips a corner whose chords deviate by more than drift, silently. Since G0 "
-    "DD-56 (second edition) the patch lattice reads no drift; the veto lives where the Layer 5 island calls "
-    "partition_lines with chords and a drift (skeleton.py)]"))
 def test_the_chord_veto_never_drops_a_right_corner_line_silently():
+    # K6, closed by LAT-4: the chord veto moved into Layer 5 (frame_free.veto_right_corners), which names each
+    # corner it leaves out (RIGHT_CORNER_VETOED, test_support_axes); partition_lines ties every corner it gets.
     context = relations(_leaning_quad(.5))
     relations_ = context.relation_snapshot
     corners = relations_.run_corner_relations
@@ -224,6 +221,13 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     groups = partition_lines(runs, line_of, lengths, corners, chords=chords, drift=drift)
     cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
     assert sorted(run for line in lattice if line not in groups for run in line if run in cornered) == []
+    # And the island (Layer 5): the veto names each right corner its chords leave out, in its skeleton (INFO).
+    from scaffold_core.layer_5_runtime.frame_free import RIGHT_CORNER_VETOED
+    _, _, result = solve(_leaning_quad(.5))
+    skeleton, = result.skeletons
+    named = [d for d in skeleton.diagnostics if d.startswith(RIGHT_CORNER_VETOED)]
+    pairs = [f"{c.first_directional_evidence_id} / {c.second_directional_evidence_id}" for c in corners]
+    assert len(named) == 2 and all(sum(pair in d for pair in pairs) == 1 for d in named)
 
 
 SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids
@@ -241,8 +245,10 @@ def _two_rectangles(eps):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: supports equal within tau give the line_lattice support to the first in source order "
-    "[K5; line_lattice _support_seed ties by isclose 1e-9, then by the smallest id]"))
+    "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
+    "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
+    "isclose 1e-9, then by the smallest id. The lattice (rank by tiers and the Layer 0 edge order) passes since "
+    "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
     premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
@@ -268,14 +274,12 @@ def _tied_firsts(context, source, signature):
     return firsts
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: of sides that tie in length the first in source order is the support (group 0), under "
-    "rotation and 1 um noise [the wide stair wall of external audit E1 and the 3 x 3 m ring walls; line_lattice "
-    "_support_seed by raw length, then by the smallest id]"))
 @pytest.mark.parametrize("mesh,degrees,offset,microns,seed", [
     ("stair", 40., 0., 0, 0), ("stair", 13., 64., 0, 0), ("stair", 0., 0., 1, 6), ("ring", 13., 0., 0, 0),
 ])
 def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns, seed):
+    # Closed by LAT-4: of sides that tie in length the first in source order (its smallest Layer 0 edge index,
+    # an input of the lattice since then) is the support (group 0), under rotation and 1 um noise.
     # The stair is listed with its edges reversed, so its right side comes first in source order; in the ring
     # the side 0:1 of each 3 x 3 m wall comes first. Either has the larger id of its tie.
     source = replace(_stair(3., 1., 3., 0.), edges=dict(reversed(_stair(3., 1., 3., 0.).edges.items()))) \

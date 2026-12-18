@@ -36,6 +36,13 @@ class BoundaryLoopKind(str, Enum):
     DEGRADED = "DEGRADED"
 
 
+class SelfSeamKind(str, Enum):
+    """How a Chain is a seam of one Patch with itself (SEAM_SELF), queries.self_seam_kinds."""
+
+    TWO_SIDES = "TWO_SIDES"  # two uses of the Chain lie in one Patch
+    SLIT = "SLIT"  # the one use of the Chain walks a source edge out and back
+
+
 @dataclass(frozen=True)
 class Vertex:
     id: VertexId

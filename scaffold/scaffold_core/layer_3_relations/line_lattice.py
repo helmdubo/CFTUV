@@ -5,14 +5,16 @@ Rules:
 - Partition a cut view of the lines by relative direction, independently of placement.
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
-- The lattice (G0 DD-56) reads only the relation snapshot and the Layer 2 facts:
-  no drift or solver metric, plan, solver mode, feature or filter. It is computed
+- The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
+  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is computed
   on demand and stored nowhere. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
-  line tolerance tie and a tie is decided by source order, never by float noise.
-  The measurement error only marks a relation, a ring or a defect UNCERTAIN; no
-  decision reads the mark (test_rule_c_mark).
+  line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
+  index), never by float noise or by an id.
+  The measurement error only marks a relation, a ring, a defect, the seed of a
+  support or the root of a region (by its length tier) UNCERTAIN; no decision
+  reads the mark (test_rule_c_mark).
 """
 
 from __future__ import annotations
@@ -21,16 +23,18 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from enum import Enum
 from heapq import heappop, heappush
-from math import atan2, cos, fsum, isclose, pi, sin
+from math import atan2, fsum, isclose, pi
 from typing import Mapping, NamedTuple
 
 from scaffold_core.ids import ChainId, PatchId
+from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
+from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale,
 )
-from scaffold_core.layer_3_relations.build import signed_dihedral
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
+from scaffold_core.layer_3_relations.alignment import source_order
+from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihedral
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
     PatchChainEndpointRole,
@@ -38,8 +42,12 @@ from scaffold_core.layer_3_relations.model import (
     RelationSnapshot,
     RunCornerKind,
 )
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match, uncertain_near
-from scaffold_core.layer_3_relations.run_corners import corner_residual, fan_angle_errors, run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import (
+    angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, keeps_projected_length, nearest_right,
+    relative_match, relative_uncertain, structural_match,
+    uncertain_near, vector_angle,
+)
+from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 
 
@@ -62,7 +70,7 @@ class LatticeRelation:
     """The relation of one pair of runs; angle_kind classes the angle by the corner tolerance.
 
     For SAME_CHAIN the angle is the signed dihedral of the shared source edge
-    at the node (convex > 0) and dihedral_kind classes it by rule C. For
+    at the node (convex > 0) and classify_dihedral classes it by rule C. For
     ACROSS_HINGE the angle is the smallest development through the straight
     hinge runs at the node; the pair carries only when every such development
     is STRAIGHT, or every one RIGHT. hinge_chain_id names the Chain of that
@@ -136,6 +144,7 @@ class LatticeSupport:
     seed_line_id: str
     line_ids: tuple[str, ...]
     odd_cycle: LatticeOddCycle | None = None
+    uncertain: bool = False  # rule C: the tier of the seed is marked (_snap), the seed may change
 
 
 @dataclass(frozen=True)
@@ -190,11 +199,11 @@ class NodeDefect:
 
     @property
     def present(self) -> bool:
-        return abs(self.defect) > GEODESIC_STRAIGHT_TOLERANCE
+        return not angle_match(abs(self.defect))
 
     @property
     def uncertain(self) -> bool:
-        return uncertain_near(abs(self.defect), self.error, GEODESIC_STRAIGHT_TOLERANCE)
+        return angle_uncertain(abs(self.defect), self.error)
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,7 @@ class SkeletonRegion:
     supports: tuple[tuple[PatchId, int], ...]
     seed_line_id: str
     odd_cycle: LatticeOddCycle | None
+    uncertain: bool = False  # rule C: the tier of the root support or a support tied with it is marked
 
 
 @dataclass(frozen=True)
@@ -244,7 +254,8 @@ class MeshLattice:
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, lines: PatchChainLines | None):
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order,
+                 lines: PatchChainLines | None):
         self.relations, self.geometry = relations, geometry
         self.lines = PatchChainLines(relations) if lines is None else lines
         self.runs = self.lines.runs
@@ -267,13 +278,8 @@ class _Index:
                              for c in relations.run_corner_relations}
         self.turn_error = {tuple(span.directional_evidence_ids): fsum(e for _, e in span.measured_turns)
                            for spans in relations.patch_chain_spans.values() for span in spans}
-        # Source order: the patch order of Layer 2, then the loop, the use in the loop and the run on its walk.
-        patches = {patch: i for i, patch in enumerate(geometry.patch_facts)}
-        self.order = {}
-        for runs in self.runs_by_use.values():
-            for walk, e in enumerate(runs):
-                loop = int(str(e.loop_id).rpartition(":")[2])
-                self.order[e.id] = (patches.get(e.patch_id, len(patches)), loop, e.position_in_loop, walk)
+        self.order = order  # source order (DD-56, LAT-4): alignment.source_order, one definition with AlignmentClass
+        patches = set(geometry.patch_facts)
         self.patch_ids = [p for p in geometry.patch_facts if p in self.runs_by_patch]
         self.patch_ids += [p for p in self.runs_by_patch if p not in patches]
 
@@ -283,17 +289,43 @@ def _strongest(items, rank):
     return min(items, key=rank.__getitem__)
 
 
-def _snap(lengths):
+def _snap(lengths, errors=None, tops=None, tier_marks=None):
     """Each length snapped to the longest of its tier, in the order given.
 
     Lengths within the line tolerance (relative) of the longest of a tier tie
-    (DD-56), so float noise never orders them.
+    (DD-56), so float noise never orders them. Given the length errors, tops
+    receives the top of each key's tier and tier_marks the rule C mark of each
+    tier by its top (LAT-4): a key's tie with any longer key lies within their
+    errors of tau (either may cross to the other's side of a top, so both
+    tiers are marked), or the tier above is marked and the top lies within
+    2 tau of it (that top may move by tau). Only records read the mark. Each
+    key looks at the next longer one and on through the window of longer keys
+    whose gap is within tau and the largest error: beyond it no tie can be
+    within its errors of tau.
     """
-    top, tier = None, {}
-    for key in sorted(lengths, key=lengths.__getitem__, reverse=True):
-        if top is None or top - lengths[key] > STRUCTURAL_TOLERANCE * top:
-            top = lengths[key]
-        tier[key] = top
+    top, tier, ordered, largest = None, {}, sorted(lengths, key=lengths.__getitem__, reverse=True), 0.
+    for place, key in enumerate(ordered):
+        if top is None or not relative_match(lengths[top] - lengths[key], lengths[top]):
+            top = key
+        tier[key] = lengths[top]
+        if errors is None:
+            continue
+        tops[key] = top
+        tier_marks.setdefault(top, False)
+        largest = max(largest, errors[key])
+        for before in range(place - 1, -1, -1):
+            longer = ordered[before]
+            gap = lengths[longer] - lengths[key]
+            mark = relative_uncertain(gap, errors[longer] + errors[key], lengths[longer])
+            tier_marks[tops[longer]] = tier_marks[tops[longer]] or mark
+            tier_marks[top] = tier_marks[top] or mark
+            if not relative_match(gap - errors[key] - largest, lengths[longer]):
+                break
+    if errors is not None:
+        heads = [key for key in ordered if tops[key] == key]
+        for above, key in zip(heads, heads[1:]):
+            gap, error, scale = lengths[above] - lengths[key], errors[above] + errors[key], lengths[above]
+            tier_marks[key] = tier_marks[key] or tier_marks[above] and relative_uncertain(gap, error, scale, 2)
     return {key: tier[key] for key in lengths}
 
 
@@ -320,15 +352,20 @@ class _PatchLines(NamedTuple):
     members: Mapping[str, list]
     closed: frozenset
     order: Mapping[str, tuple]
+    run_order: Mapping[str, tuple]
     ordered: tuple[str, ...]
     total: Mapping[str, float]
     strength: Mapping[str, float]
     rank: Mapping[str, tuple]
     measured: frozenset
+    errors: Mapping[str, float]  # the length error of each line: the Layer 2 length_error of its segments, summed
+    tops: Mapping[str, str]  # the top of each line's tier (_snap)
+    tier_marks: Mapping[str, bool]  # the rule C mark of each tier, by its top
 
 
 def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
-    """Lines in the source order of their first runs; rank: the longest tier first, a tie by source order."""
+    """Lines in source order (the first of their runs, by alignment.source_order); rank: the longest
+    tier first, a tie by source order."""
     runs = tuple(index.runs_by_patch.get(patch_id, ()))
     line_of, family_of, members, closed = {}, {}, defaultdict(list), set()
     for section in index.lines.sections(runs, ()):
@@ -343,16 +380,25 @@ def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
     order = {}
     for e in runs:
         if e.id in line_of:
-            order.setdefault(line_of[e.id], index.order[e.id])
+            order[line_of[e.id]] = min(order.get(line_of[e.id], index.order[e.id]), index.order[e.id])
     ordered = tuple(sorted(order, key=order.__getitem__))
     total = {line: fsum(index.runs[run].length for run in members[line]) for line in ordered}
-    strength = _snap(total)
+    errors = {line: fsum(_length_error(index, index.runs[run]) for run in members[line]) for line in ordered}
+    tops, tier_marks = {}, {}
+    strength = _snap(total, errors, tops, tier_marks)
     return _PatchLines(
         runs, tuple(index.corners_by_patch.get(patch_id, ())), tuple(index.bridged_by_patch.get(patch_id, ())),
-        line_of, family_of, members, frozenset(closed), order, ordered, total, strength,
+        line_of, family_of, members, frozenset(closed), order, {e.id: index.order[e.id] for e in runs}, ordered,
+        total, strength,
         {line: (-strength[line], order[line]) for line in ordered},
-        frozenset(e.id for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE),
+        frozenset(e.id for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE), errors, tops, tier_marks,
     )
+
+
+def _length_error(index: _Index, e) -> float:
+    """The length error of a run: the Layer 2 length_error of its segments, summed (as loop_sides does)."""
+    segments = index.geometry.chain_facts[e.parent_chain_id].segments
+    return fsum(segments[i].length_error for i in e.segment_indices)
 
 
 def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncertain):
@@ -369,15 +415,15 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
     of each member run but the anchor: its turn from the anchor, or the tangency
     of either on a curved patch, lies within the error of the corner tolerance.
     """
-    runs = [e for e in view.runs if e.id in view.measured and e.id in view.line_of]
+    by_id = {e.id: e for e in view.runs if e.id in view.measured and e.id in view.line_of}
+    runs = [by_id[run] for run in sorted(by_id, key=view.run_order.__getitem__)]  # in source order
     deviation = {e.id: max(geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
                            for i in e.segment_indices) for e in runs}
     tangency = dict.fromkeys(deviation, False)
     if normal is None:
-        runs = [e for e in runs if faces and all(
-            abs(dot(e.direction, n)) <= sin(GEODESIC_STRAIGHT_TOLERANCE) for n, _ in faces)]
-        tangency.update((e.id, any(uncertain_near(abs(dot(e.direction, n)), deviation[e.id] + face_error,
-                                                  sin(GEODESIC_STRAIGHT_TOLERANCE)) for n, face_error in faces))
+        runs = [e for e in runs if faces and all(is_perpendicular(e.direction, n) for n, _ in faces)]
+        tangency.update((e.id, any(angle_uncertain(abs(angle - nearest_right(angle)), deviation[e.id] + face_error)
+                                   for n, face_error in faces if any(n) for angle in [vector_angle(e.direction, n)]))
                         for e in runs)
         normal = faces[0][0] if faces else None
     if normal is None or len(runs) < 2:
@@ -393,11 +439,11 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
         members = {view.line_of[anchor]: anchor}
         for e in remaining:
             turn = abs(angle[e.id] - angle[anchor]) % pi
-            if view.line_of[e.id] not in members and min(turn, pi - turn) <= GEODESIC_STRAIGHT_TOLERANCE:
+            if view.line_of[e.id] not in members and angle_match(min(turn, pi - turn)):
                 members[view.line_of[e.id]] = e.id
                 parallel_uncertain[e.id] = any((
-                    uncertain_near(min(turn, pi - turn), deviation[e.id] + deviation[anchor],
-                                   GEODESIC_STRAIGHT_TOLERANCE), tangency[e.id], tangency[anchor]))
+                    angle_uncertain(min(turn, pi - turn), deviation[e.id] + deviation[anchor]),
+                    tangency[e.id], tangency[anchor]))
         taken.update(members)
         remaining = [e for e in remaining if view.line_of[e.id] not in taken]
         if len(members) > 1:
@@ -419,7 +465,7 @@ def _patch_record(patch_id, view: _PatchLines, groups, components, classes, inde
         support_of.update(dict.fromkeys(component, len(supports)))
         via.update(_entries(seed, adjacent))
         supports.append(LatticeSupport(seed, tuple(line for line in view.ordered if line in inside),
-                                       _odd_cycle(seed, adjacent)))
+                                       _odd_cycle(seed, adjacent), view.tier_marks[view.tops[seed]]))
     lines = tuple(
         LatticeLine(line, view.family_of[line], tuple(view.members[line]), view.total[line], groups.get(line),
                     support_of.get(line), via.get(line), line in view.closed)
@@ -460,7 +506,7 @@ def _bridged_uncertain(index: _Index, bridged) -> bool:
                if c in index.corner_by_id]
     error = fsum(index.corner_error[c.id] for c in corners) + index.turn_error.get(tuple(bridged.bridge_path), 0.)
     return any((*(c.uncertain for c in corners),
-                uncertain_near(corner_residual(bridged.interior_angle_sum), error, GEODESIC_STRAIGHT_TOLERANCE)))
+                angle_uncertain(corner_residual(bridged.interior_angle_sum), error)))
 
 
 _ENTRY = (LatticeRelationKind.CORNER, LatticeRelationKind.BRIDGED_CORNER, LatticeRelationKind.PARALLEL)
@@ -520,10 +566,18 @@ def _witness(parent, first, second, closing):
 def mesh_lattice(
     relations: RelationSnapshot,
     geometry: GeometryFactSnapshot,
+    topology: SurfaceModel,
+    source: SourceMeshSnapshot,
     *,
     lines: PatchChainLines | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
+
+    The inputs (DD-56): the relation snapshot, the Layer 2 facts, and the
+    Layer 1 patches with the Layer 0 edges and faces in their source order,
+    which decide every tie within tolerance (alignment.source_order, as for
+    AlignmentClass): a run comes in source order, a line by its first run, a
+    support by its seed line.
 
     In a patch the carrying relations are RIGHT and bridged corners (the two
     lines in different groups) and the parallel classes of the patch (one
@@ -535,10 +589,12 @@ def mesh_lattice(
     cycles and rings are named; choosing the hinge to cut is the planner's.
     Nothing is stored.
     """
-    index = _Index(relations, geometry, lines)
-    patches = []
+    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source),
+                   lines)
+    patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)
+        views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
         classes = _parallel_classes(view, facts.face_normals if facts else (),
@@ -552,12 +608,14 @@ def mesh_lattice(
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
     # The corner tolerance classes every development of a pair at a node, here only.
     node_relations = {
-        node: tuple(_classified(pair, [run_corner_kind(angle) for angle in developed], developed, deviations)
+        node: tuple(_classified(pair, [angle_kind(angle) for angle in developed], developed, deviations)
                     if developed else pair
                     for pair, developed, deviations in pairs)
         for node, pairs in _node_relations(index).items()
     }
-    regions, group_by_line = _skeleton(patches, node_relations, line_of)
+    order = {line: key for view in views for line, key in view.order.items()}
+    errors = {line: error for view in views for line, error in view.errors.items()}
+    regions, group_by_line = _skeleton(patches, node_relations, line_of, order, errors)
     return MeshLattice(patches, node_relations, regions, group_by_line,
                        _rings(patches, node_relations, line_of), _defects(index))
 
@@ -568,7 +626,7 @@ def _classified(pair, kinds, developed, deviations):
     Rule C marks the pair when any development lies within its error (deviations) of the corner tolerance."""
     carries = pair.carries and len(set(kinds)) == 1 and kinds[0] is not RunCornerKind.OTHER
     return replace(pair, angle_kind=kinds[0], carries=carries, uncertain=any(
-        uncertain_near(corner_residual(angle), deviation, GEODESIC_STRAIGHT_TOLERANCE)
+        angle_uncertain(corner_residual(angle), deviation)
         for angle, deviation in zip(developed, deviations, strict=True)))
 
 
@@ -598,15 +656,6 @@ def _dihedral(index, first, second, edge):
     segment = index.geometry.chain_facts[first.parent_chain_id].segments[
         first.segment_indices[first.source_edge_ids.index(edge)]]
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
-
-
-def _dihedral_kind(angle):
-    """By rule C: coplanar within the structural tolerance, else convex or concave by its sign."""
-    if angle is None:
-        return None
-    if abs(angle) <= STRUCTURAL_TOLERANCE:
-        return DihedralKind.COPLANAR
-    return DihedralKind.CONVEX if angle > 0. else DihedralKind.CONCAVE
 
 
 def _node_relations(index: _Index):
@@ -670,7 +719,7 @@ def _pair(index, node, x, y, fans, partner, corner_of, tangents):
     if partner.get(x) == y:
         angle, deviation = _dihedral(index, first, second, _terminal_edge(first, x[1]))
         return LatticeRelation(LatticeRelationKind.SAME_CHAIN, x[0], y[0], angle, None, _straight(first, second),
-                               first.parent_chain_id, node, _dihedral_kind(angle),
+                               first.parent_chain_id, node, None if angle is None else classify_dihedral(angle, deviation),
                                angle is not None and uncertain_near(abs(angle), deviation)), (), ()
     corner = corner_of.get(x)
     if corner is not None and corner is corner_of.get(y):
@@ -705,20 +754,26 @@ def _end_deviation(index, end):
     return index.geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
 
 
-def _skeleton(patches, node_relations, line_of):
-    """Supports joined across straight hinge runs; one colouring per region without an odd cycle."""
-    support_of, group_of, weight, seed_of, keys = {}, {}, {}, {}, []
+def _skeleton(patches, node_relations, line_of, order, errors=None):
+    """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
+
+    The root of a region is its heaviest support by tier, a tie by the source order of its seed line."""
+    support_of, group_of, weight, seed_of, keys, weight_error, marked = {}, {}, {}, {}, [], {}, {}
+    errors = errors or {}
     for p in patches:
         for i, support in enumerate(p.supports):
             key = (p.patch_id, i)
             keys.append(key)
             seed_of[key] = support.seed_line_id
+            marked[key] = support.uncertain
             weight[key] = fsum(line.length for line in p.lines if line.support == i)
+            weight_error[key] = fsum(errors.get(line.id, 0.) for line in p.lines if line.support == i)
         for line in p.lines:
             if line.support is not None and line.group is not None:
                 support_of[line.id], group_of[line.id] = (p.patch_id, line.support), line.group
-    strength = _snap(weight)
-    rank = {key: (-strength[key], i) for i, key in enumerate(keys)}
+    tops, tier_marks = {}, {}
+    strength = _snap(weight, weight_error, tops, tier_marks)
+    rank = {key: (-strength[key], order[seed_of[key]], i) for i, key in enumerate(keys)}
     edges = defaultdict(list)
     for relations in node_relations.values():
         for relation in relations:
@@ -746,7 +801,9 @@ def _skeleton(patches, node_relations, line_of):
         root = _strongest(component, rank)
         flips, odd = _flips(root, edges, line_of)
         inside = set(component)
-        regions.append(SkeletonRegion(tuple(key for key in keys if key in inside), seed_of[root], odd))
+        tied = [marked[key] for key in component if tops[key] == tops[root]]  # the root is a tie by seed order
+        regions.append(SkeletonRegion(tuple(key for key in keys if key in inside), seed_of[root], odd,
+                                      tier_marks[tops[root]] or any(tied)))
         for line, key in support_of.items():
             if key in inside:
                 group_by_line[line] = group_of[line] ^ (0 if odd else flips[key])
@@ -856,7 +913,6 @@ def _defects(index: _Index):
 def boundary_normals(runs, geometry):
     """Keep patch normals where every boundary step preserves its length in projection."""
     normals = {patch: normalize(geometry.patch_facts[patch].normal) for patch in {e.patch_id for e in runs}}
-    limit = STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE)
     seen = set()
     for e in runs:
         key = e.patch_id, e.parent_chain_id
@@ -866,7 +922,7 @@ def boundary_normals(runs, geometry):
         normal = normals[e.patch_id]
         segments = geometry.chain_facts[e.parent_chain_id].segments
         if (not segments or dot(normal, normal) < EPSILON
-                or any(dot(s.vector, normal)**2 > limit * s.length**2 for s in segments)):
+                or not all(keeps_projected_length(dot(s.vector, normal), s.length) for s in segments)):
             del normals[e.patch_id]
     return normals
 
@@ -1014,9 +1070,12 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                     alignment_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
     """Return the two groups relative to the strongest support, or None on conflict.
 
-    RIGHT is a candidate. Two measured chords can disprove it even within
-    recognition tolerance. Curved surfaces need their intrinsic turns.
-    On a flat outline parallel members of the same alignment can tie
+    Every Layer 3 RIGHT corner and bridged corner between two lines ties
+    them: a line of such a corner keeps a group or is named in a conflict,
+    never dropped. A caller that disproves a corner by its own measure (the
+    Layer 5 chord veto, frame_free.veto_right_corners) leaves it out of
+    corners and names it (LAT-4, K6). Chords and drift serve the parallels:
+    on a flat outline parallel members of the same alignment can tie
     otherwise disconnected stretches. Across a fold, compare only distinct
     loops along a common tangent to all faces of the patch. This direction
     is invariant under transport about each hinge.
@@ -1038,14 +1097,9 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
              for c in corners if c.kind is RunCornerKind.RIGHT]
     pairs.extend((c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c) for c in bridged)
     directions = {key: normalize(e.direction) for key, e in members.items() if key in chords}
-    for a, b, corner in pairs:
+    for a, b, _ in pairs:
         if a not in members or b not in members:
             continue
-        if a in directions and b in directions:
-            deviation = (dot(directions[a], directions[b]) if members[a].patch_id in flat
-                         else cos(corner.interior_angle_sum))
-            if abs(deviation) * min(members[a].length, members[b].length) > drift:
-                continue
         first, second = line_of[a], line_of[b]
         if first != second:
             edges[first].add(second)

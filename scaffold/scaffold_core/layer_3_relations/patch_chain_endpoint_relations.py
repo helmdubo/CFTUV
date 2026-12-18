@@ -15,6 +15,7 @@ from itertools import combinations
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import VertexId
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, normalize
+from scaffold_core.layer_3_relations.roundoff import direction_kind
 from scaffold_core.layer_3_relations.model import (
     EndpointDirectionRelationKind,
     PatchChainEndpointRelationKind,
@@ -23,8 +24,6 @@ from scaffold_core.layer_3_relations.model import (
 )
 
 
-DIRECTION_COMPATIBILITY_MIN_DOT = 0.996
-ORTHOGONAL_MAX_ABS_DOT = 0.2
 POLICY_NAME = "patch_chain_endpoint_relation_v0"
 
 
@@ -93,17 +92,6 @@ def _direction_relation(
     ):
         return EndpointDirectionRelationKind.DEGENERATE
     return direction_kind(direction_dot)
-
-
-def direction_kind(direction_dot: float) -> EndpointDirectionRelationKind:
-    """Relation between outward unit rays, before applying surface context."""
-    if direction_dot <= -DIRECTION_COMPATIBILITY_MIN_DOT:
-        return EndpointDirectionRelationKind.OPPOSITE_COLLINEAR
-    if direction_dot >= DIRECTION_COMPATIBILITY_MIN_DOT:
-        return EndpointDirectionRelationKind.SAME_RAY_COLLINEAR
-    if abs(direction_dot) <= ORTHOGONAL_MAX_ABS_DOT:
-        return EndpointDirectionRelationKind.ORTHOGONAL
-    return EndpointDirectionRelationKind.OBLIQUE
 
 
 def _relation_kind(

@@ -12,7 +12,7 @@ from math import pi, radians
 import pytest
 
 from scaffold_core.layer_0_source.marks import SourceFaceStrength
-from scaffold_core.layer_3_relations import patch_chain_shape
+from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureOptions, FeatureSuppressionReason
 from scaffold_core.pipeline.inspection import feature_summary_to_dict, inspect_chain_structure
@@ -86,7 +86,7 @@ def test_return_suppression_is_inspectable_even_with_straightening_off():
 
 @pytest.mark.parametrize("limit", (38, 42, 46))
 def test_polygonal_arcs_remain_rails_across_surface_piece_boundaries(monkeypatch, limit):
-    monkeypatch.setattr(patch_chain_shape, "SURFACE_CORNER_MIN_TURN", radians(limit))
+    monkeypatch.setattr(roundoff, "SURFACE_CORNER_MIN_TURN", radians(limit))
     source = _mesh("arc", *_ring(8, 2 * pi, closed=True), seam_edges=(("i0", "o0"),))
     base = run_pass_1_relations(run_pass_0(source))
     spans = [s for s in base.relation_snapshot.patch_chain_spans.values() if s[0].one_sided]

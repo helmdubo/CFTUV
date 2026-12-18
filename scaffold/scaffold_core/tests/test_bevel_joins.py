@@ -389,7 +389,8 @@ def test_no_belt_cut_on_a_regular_box():
     assert bevel_joins.plan_belt_cut(plan, binding) is None
 
 
-def _curved_input(lean=.13, bend=.1, side=1, inner=True, top_bend=None):
+def _curved_input(lean=.13, bend=.12, side=1, inner=True, top_bend=None):
+    # bend .12 m over 2 m turns the rails 6.9 degrees, beyond tau_angle (0.1 rad, LAT-4); .1 (5.7) sat on it.
     # Split the four longitudinal bevels and their supports into two facets
     # along X. The far end stays upright. The near end leans toward +X.
     from scaffold_core.tests.test_bevel_belt_loops import _cube

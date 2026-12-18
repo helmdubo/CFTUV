@@ -10,14 +10,14 @@ Rules:
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import groupby
-from math import fsum, sin
+from math import fsum
 
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, scale, vertex_vector
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainSpan
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.relief_panels import PanelLevels, panel_levels
+from scaffold_core.layer_3_relations.roundoff import is_parallel, is_perpendicular
 
 
 @dataclass(frozen=True)
@@ -46,10 +46,6 @@ class ReliefFamily:
     crossings: tuple = ()
 
 
-def _parallel(a, b):
-    return length(cross(a, b)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
-
-
 def _returns(segments, axis, *, panel=False):
     return _reversals(tuple(s.vector for s in segments), axis, panel)
 
@@ -60,13 +56,13 @@ def _reversals(vectors, axis, panel=False):
     last = None
     turns = 0
     sign = dot(vectors[0], axis)
-    if panel and (not sign or not all(_parallel(normalize(v), axis) for v in (vectors[0], vectors[-1]))):
+    if panel and (not sign or not all(is_parallel(v, axis) for v in (vectors[0], vectors[-1]))):
         return False
     for v in vectors:
         advance = dot(v, axis)
-        if advance * sign <= 0 and not (panel and abs(advance) <= length(v) * sin(GEODESIC_STRAIGHT_TOLERANCE)):
+        if advance * sign <= 0 and not (panel and is_perpendicular(v, axis)):
             return False
-        if _parallel(normalize(v), axis):
+        if is_parallel(v, axis):
             continue
         step = cross(axis, v)
         if last and dot(last, step) < 0:
@@ -131,7 +127,7 @@ def relief_crossings(topology, geometry, relations, pairs=None):
             walk = tuple(scale(e.vector, u.orientation_sign) for u in (a, b)
                          for e in facts[u.chain_id].segments[::u.orientation_sign])
             axis = normalize(tuple(map(fsum, zip(*walk))))
-            if not _reversals(walk, axis) or any(abs(dot(axis, e.direction)) > sin(GEODESIC_STRAIGHT_TOLERANCE)
+            if not _reversals(walk, axis) or any(not is_perpendicular(axis, e.direction)
                                                  for e in facts[bridge].segments):
                 continue
             matches[bridge].append((a.chain_id, b.chain_id))
@@ -139,7 +135,7 @@ def relief_crossings(topology, geometry, relations, pairs=None):
         if len(ends) != 2 or len({k for pair in ends for k in pair}) != 4:
             continue
         n, m = (geometry.patch_facts[u.patch_id].normal for u in pairs[bridge])
-        if dot(n, m) > 0 and _parallel(n, m):
+        if dot(n, m) > 0 and is_parallel(n, m):
             yield bridge, tuple(ends)
 
 
@@ -214,13 +210,13 @@ def relief_families(topology, geometry, relations, source):
             k = stack.pop()
             for use in pairs[k]:
                 peers = {j for j in at[use.patch_id] & left
-                         if _parallel(directions[j], directions[k])}
+                         if is_parallel(directions[j], directions[k])}
                 left.difference_update(peers)
                 group.update(peers)
                 stack.extend(peers)
         uses = tuple(u for k in sorted(group) for u in pairs[k])
         supports = [(d, piece) for p in {u.patch_id for u in uses} for d, piece in clean[p]
-                    if all(_parallel(d, directions[k]) for k in group)]
+                    if all(is_parallel(d, directions[k]) for k in group)]
         if len(group) < 2:
             continue
         # Choose an observed axis rather than tilting it towards a mitred end.
@@ -229,7 +225,7 @@ def relief_families(topology, geometry, relations, source):
         if not dirs:
             dirs = tuple(_direction(facts[k].segments) for k in group)
         axis = _axis(dirs)
-        if all(_parallel(directions[k], axis) for k in group):
+        if all(is_parallel(directions[k], axis) for k in group):
             intervals = tuple(piece for k in sorted(group)
                               for piece in _shared_intervals(topology.chains[k], pairs[k], relations.patch_chain_spans))
             ordered = tuple(sorted((s for _, s in supports), key=lambda s: (s.patch_chain_id, s.segment_indices)))

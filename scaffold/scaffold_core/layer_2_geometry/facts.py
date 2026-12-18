@@ -19,10 +19,10 @@ from scaffold_core.layer_2_geometry.measures import Vector3, direction_roundoff,
 
 
 class ChainShapeHint(str, Enum):
-    """Raw geometric shape hint for a Chain."""
+    """Raw geometric shape hint for a Chain: its detour only. A straight Chain is decided in Layer 3
+    (roundoff.straight_chord_error by tau); Layer 2 stores its straightness as a measure."""
 
     UNKNOWN = "UNKNOWN"
-    STRAIGHT = "STRAIGHT"
     SAWTOOTH_STRAIGHT = "SAWTOOTH_STRAIGHT"
 
 

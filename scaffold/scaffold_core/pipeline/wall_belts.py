@@ -15,7 +15,8 @@ from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_5_runtime.islands import STITCH_DEFECT_TOLERANCE, seam_rigidity
+from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
+from scaffold_core.layer_5_runtime.islands import seam_rigidity
 from scaffold_core.pipeline.bevel_belts import _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope, resolve_seams
@@ -121,7 +122,7 @@ def wall_proposals(context: PipelineContext, *, structure=None):
     if not bridges:
         return
     defects = _defects(context, seams)
-    noisy = {k for k, value in defects.items() if value > STITCH_DEFECT_TOLERANCE}
+    noisy = {k for k, value in defects.items() if value > RESIDUAL_TOLERANCE_PER_SPAN}
     if not noisy:
         return
     winding = {l.id: _projected_winding(context, l) for l in top.loops.values() if l.patch_id in vertical}

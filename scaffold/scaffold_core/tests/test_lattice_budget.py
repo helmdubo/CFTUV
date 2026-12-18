@@ -8,12 +8,23 @@ Rules:
   (Layer 5); shared code below them is its own group.
 - A category of a group above its budget fails; below it fails too until the budget is lowered (a ratchet).
   The files behind each number must match lattice_budget.json exactly.
-- A rewrite that only hides a place (an alias, a wrapper, a hoisted literal, a default argument, a getter
-  key, a format spec) still counts it.
+- A rewrite that only hides a place (an alias, a hoisted literal, a default argument, a getter key, a format
+  spec, a predicate passed without a call) still counts it. Each place in the source counts once: a call of a
+  function that wraps a predicate is not counted again, as a call of a function that compares with a named
+  threshold is not (LAT-4). The tolerance predicates of roundoff are derived from it: every public function
+  that decides by one of its constants.
 - lattice_budget.json holds the budgets, the files behind them and the measures of the
   scheme each category decides.
 - Its debts are what a later slice removes. They never grow: DEBTS is their number (a ratchet), each debt
   names the code that leaves with it, and every growth of a group is a debt.
+- One tolerance per concept (LAT-4): the tolerance names are read only inside the predicates of roundoff, the
+  concepts "прямая" and "прямой угол" of the lattice group have one owner each, and the retired names and the
+  literals 0.996 and 0.2 are gone. That is the measure of LAT-4, not the sum of places: the places its
+  predicates moved are noted in the lattice group and leave with LAT-5. Outside roundoff no ordering of the
+  lattice group compares with an angle constant (pi, radians, degrees, a trig of a constant, under any alias) or
+  a name bound to one, in its own module or the one it is imported from, and nothing reads roundoff by getattr;
+  the one exception is a debt's anchor in its own file. Known limit: a predicate given a scaled input
+  (angle_match(turn * 2 / 3)) is invisible to a static count; the behavioural band tests hold it.
 - No production logic here.
 """
 
@@ -29,11 +40,6 @@ CORE = Path(__file__).resolve().parents[1]
 BUDGET = Path(__file__).with_name("lattice_budget.json")
 CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares", "raw_value_keys", "round_calls",
               "position_reads")
-TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
-    "roundoff_match", "structural_match", "run_corner_kind", "straight_chord_error", "isclose",
-    "float32_radius", "direction_roundoff", "line_precision", "surface_turn_error", "tangent_mismatch",
-    "max_station_error", "is_surface_line", "profile_translation", "interval_chord",
-}
 UNSIGNED = {0., 1.}  # a sign test or a unit bound is no threshold; 0.5 and 2.0 are
 ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan", "acos", "asin", "atan", "atan2"}
 RAW_VALUES = {"length", "area", "shared_length", "chord_length", "span", "weight", "total"}
@@ -44,7 +50,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 7  # recorded by LAT-2; a slice that pays a debt removes its entry and lowers this number
+DEBTS = 9  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),
@@ -54,6 +60,39 @@ GROUPS = {  # the three phases of the programme; the rest of the package is shar
 
 def _name(func):
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+ROUNDOFF_FILE = CORE / "layer_3_relations" / "roundoff.py"
+
+
+def roundoff_predicates(tree):
+    """The public predicates of roundoff that decide by a tolerance (LAT-4 review, second round): a function
+    that reads a module constant of roundoff, itself or through a function it calls, and decides, by an ordering
+    or by a call of such a predicate. A mark (uncertain in its name) decides nothing; a measure compares nothing."""
+    constants = {t.id for node in tree.body if isinstance(node, ast.Assign) for t in node.targets
+                 if isinstance(t, ast.Name) and not isinstance(getattr(node.value, "value", None), str)}
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    called = {name: {_name(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)} & set(functions)
+              for name, f in functions.items()}
+    reads = {name for name, f in functions.items()
+             if any(isinstance(n, ast.Name) and n.id in constants for n in ast.walk(f))}
+    while more := {name for name in functions if called[name] & reads} - reads:
+        reads |= more
+    ordering = {name for name, f in functions.items()
+                if any(isinstance(n, ast.Compare) and any(isinstance(op, ORDERING) for op in n.ops)
+                       for n in ast.walk(f))}
+    public = {name for name in reads if not name.startswith("_") and "uncertain" not in name}
+    decides = public & ordering
+    while more := {name for name in public if called[name] & decides} - decides:
+        decides |= more
+    return decides
+
+
+TOLERANCE_CALLS = roundoff_predicates(ast.parse(ROUNDOFF_FILE.read_text(encoding="utf-8"))) | {
+    # the helpers outside roundoff that measure against a tolerance
+    "isclose", "float32_radius", "direction_roundoff", "line_precision", "surface_turn_error", "tangent_mismatch",
+    "max_station_error", "profile_translation", "interval_chord",
+}
 
 
 def _floats(node):
@@ -92,23 +131,27 @@ def _raw_key(key):
 
 
 def _tolerance_names(tree):
-    """Counted predicates, their aliases and every function of the module that wraps one."""
+    """The counted predicates and their aliases, by import or by assignment. A function that wraps one is the
+    place of its call, once; its own calls are not counted again (each place in the source counts once, LAT-4)."""
     names = set(TOLERANCE_CALLS)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names |= {a.asname for a in node.names if a.asname and a.name in TOLERANCE_CALLS}
-    bodies = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bodies[node.name] = node
-        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
-            bodies.update((t.id, node.value) for t in node.targets if isinstance(t, ast.Name))
-    while True:
-        wrappers = {name for name, body in bodies.items() if name not in names and any(
-            isinstance(n, ast.Call) and _name(n.func) in names for n in ast.walk(body))}
-        if not wrappers:
-            return names
-        names |= wrappers
+        elif isinstance(node, ast.Assign) and _name(node.value) in TOLERANCE_CALLS:
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    return names
+
+
+def _references(tree, names):
+    """Reads of a counted predicate other than the callee of a call: map(angle_match, xs), key=roundoff.is_line
+    (an attribute only on an imported name: a record field of the same name is no predicate)."""
+    callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    imported = {a.asname or a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                for a in n.names}
+    return sum(id(n) not in callees and _name(n) in names and isinstance(n.ctx, ast.Load)
+               and (isinstance(n, ast.Name) or (isinstance(n, ast.Attribute) and _name(n.value) in imported
+                                                and isinstance(n.value, ast.Name)))
+               for n in ast.walk(tree) if isinstance(n, (ast.Name, ast.Attribute)))
 
 
 def _threshold_names(tree):
@@ -203,6 +246,7 @@ def _count(tree, path):
                 for argument in node.args:
                     thresholds |= _floats(argument)
     found["float_thresholds"] = len(thresholds)
+    found["tolerance_calls"] += _references(tree, tolerance)
     return found
 
 
@@ -287,8 +331,6 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
 
 @pytest.mark.parametrize("hidden,plain", [
     ("from r import structural_match as ok\nok(a, b)\nok(c, d)\n", "structural_match(a, b)\nstructural_match(c, d)\n"),
-    ("def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n",
-     "structural_match(a, b)\nstructural_match(c, d)\nstructural_match(e, f)\n"),
     ("lim = 1e-3\nif a < lim: pass\nif b < lim: pass\nif c < lim: pass\n",
      "if a < 1e-3: pass\nif b < 1e-3: pass\nif c < 1e-3: pass\n"),
     ("def f(x, lim=1e-3):\n    return x < lim\n", "def f(x):\n    return x < 1e-3\n"),
@@ -306,7 +348,301 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
     ("class K:\n    LIMIT = 1e-3\n", "LIMIT = 1e-3\n"),
     ("if x < 10 ** -6: pass\n", "if x < 1e-6: pass\n"),
     ("if x < roundoff.STRUCTURAL_TOLERANCE: pass\n", "if x < 1e-4: pass\n"),
+    ("from r import angle_match\nok = all(map(angle_match, xs))\n", "ok = all(angle_match(x) for x in xs)\n"),
+    ("ok = angle_match\nok(a)\nok(b)\n", "angle_match(a)\nangle_match(b)\n"),
+    ("from s import roundoff\nks = map(roundoff.direction_kind, ds)\n", "ks = [direction_kind(d) for d in ds]\n"),
 ])
 def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
     path = "layer_3_relations/x.py"
     assert sum(_count(ast.parse(hidden), path).values()) >= sum(_count(ast.parse(plain), path).values()) >= 1
+
+
+def test_a_wrapper_counts_once_like_a_function_that_compares_with_a_named_threshold():
+    # The symmetric rule (LAT-4): the place is the call of the predicate or the comparison, once; the calls of
+    # the function that holds it are not places. Moving a comparison into a predicate moves the place only.
+    path = "layer_3_relations/x.py"
+    wrapped = "def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n"
+    compared = "def ok(r):\n    return r < LIMIT\nok(a)\nok(c)\nok(e)\n"
+    assert sum(_count(ast.parse(wrapped), path).values()) == sum(_count(ast.parse(compared), path).values()) == 1
+
+
+def test_the_tolerance_predicates_are_the_deciding_public_functions_of_roundoff():
+    # LAT-4 review, second round: the counted names follow roundoff; direction_kind decides by tau_angle too.
+    derived = roundoff_predicates(ast.parse(ROUNDOFF_FILE.read_text(encoding="utf-8")))
+    assert {"structural_match", "relative_match", "angle_match", "angle_kind", "is_line", "is_direction_line",
+            "is_parallel", "is_perpendicular", "is_same_direction", "direction_kind", "is_surface_corner"} <= derived
+    marks_and_measures = {"uncertain_near", "relative_uncertain", "angle_uncertain", "uncertain_within",
+                          "line_measures", "structural_measures", "beyond_angle", "nearest_right", "corner_residual",
+                          "vector_angle", "accumulated_turn"}
+    assert not derived & marks_and_measures
+    assert derived <= TOLERANCE_CALLS
+    probe = ast.parse("from scaffold_core.layer_3_relations.roundoff import direction_kind\n"
+                      "def _probe(d):\n    return direction_kind(d)\n")
+    assert _count(probe, "layer_3_relations/relief.py")["tolerance_calls"] == 1
+
+
+def test_a_record_field_named_like_a_predicate_is_no_reference():
+    field = "def parity(self):\n    return {0: 1}.get(self.angle_kind)\n"
+    assert _count(ast.parse(field), "layer_3_relations/x.py")["tolerance_calls"] == 0
+
+
+# =========================================================================== LAT-4: one tolerance per concept
+
+TAU_NAMES = {"STRUCTURAL_TOLERANCE", "ANGLE_TOLERANCE", "LINE_TURN_TOLERANCE", "RIGHT_CORNER_ANGLES"}
+ROUNDOFF = "layer_3_relations/roundoff.py"
+# The concepts of the scheme and the one name each is defined by: the reader of that name owns the concept.
+CONCEPT_NAMES = {"прямая": "LINE_TURN_TOLERANCE", "прямой угол": "RIGHT_CORNER_ANGLES"}
+OWNERS = {"прямая": "line_measures", "прямой угол": "nearest_right"}
+RETIRED_NAMES = {  # the names LAT-4 removed: the old tolerances of one concept and their private predicates
+    "DIRECTION_COMPATIBILITY_MIN_DOT", "ORTHOGONAL_MAX_ABS_DOT", "GEODESIC_STRAIGHT_TOLERANCE",
+    "SURFACE_LINE_MAX_ACCUMULATED_TURN", "PLANAR_PATCH_MIN_NORMAL_DOT", "AXIS_CLASS_MIN_COS", "STRAIGHTNESS_TOLERANCE",
+    "STITCH_DEFECT_TOLERANCE", "DIRECTION_STABLE_EPSILON", "is_surface_line", "run_corner_kind", "_dihedral_kind",
+    "_is_direction_compatible", "_non_parallel",
+}
+RETIRED_LITERALS = {.996, .2}  # cos 5.13 degrees and |cos| 11.5 degrees
+
+
+def _sources():
+    for file in sorted(CORE.rglob("*.py")):
+        path = file.relative_to(CORE).as_posix()
+        if not path.startswith("tests/"):
+            yield path, ast.parse(file.read_text(encoding="utf-8"))
+
+
+def _readers(tree, names):
+    """{name: {function}} of the functions (or <module>) that read each name."""
+    readers = {}
+
+    def walk(node, owner):
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id in names:
+                readers.setdefault(child.id, set()).add(owner)
+            if isinstance(child, ast.Attribute) and child.attr in names:
+                readers.setdefault(child.attr, set()).add(owner)
+            walk(child, inner)
+
+    walk(tree, "<module>")
+    return readers
+
+
+def test_the_tolerance_names_are_read_only_inside_the_predicates_of_roundoff():
+    outside = {path: sorted(names) for path, tree in _sources() if path != ROUNDOFF
+               for names in [set(_readers(tree, TAU_NAMES))] if names}
+    imported = {path for path, tree in _sources() if path != ROUNDOFF and any(
+        isinstance(node, ast.ImportFrom) and any(alias.name in TAU_NAMES for alias in node.names)
+        for node in ast.walk(tree))}
+    assert outside == {} and imported == set(), (outside, imported)
+    readers = _readers(dict(_sources())[ROUNDOFF], TAU_NAMES)
+    assert all("<module>" not in functions for functions in readers.values()), readers
+
+
+def test_each_concept_of_the_lattice_has_one_owner():
+    # The measure of the scheme (STUDY section 1.7): "прямая" and "прямой угол" in the group "решётка" equal 1.
+    owners = {concept: set() for concept in CONCEPT_NAMES}
+    for path, tree in _sources():
+        if group_of(path) != "lattice":
+            continue
+        readers = _readers(tree, set(CONCEPT_NAMES.values()))
+        for concept, name in CONCEPT_NAMES.items():
+            owners[concept] |= {f"{path}::{function}" for function in readers.get(name, ())}
+    assert {concept: len(functions) for concept, functions in owners.items()} == dict.fromkeys(CONCEPT_NAMES, 1)
+    assert owners == {concept: {f"{ROUNDOFF}::{OWNERS[concept]}"} for concept in CONCEPT_NAMES}
+
+
+def test_the_retired_names_and_literals_are_gone():
+    found = {}
+    for path, tree in _sources():
+        for node in ast.walk(tree):  # a read, a definition or an import of a retired name (a record field may stay)
+            name = (node.id if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                    else node.name if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.alias)) else None)
+            if name in RETIRED_NAMES:
+                found.setdefault(path, set()).add(name)
+            if (group_of(path) == "lattice" and isinstance(node, ast.Constant) and isinstance(node.value, float)
+                    and node.value in RETIRED_LITERALS):
+                found.setdefault(path, set()).add(repr(node.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in RETIRED_NAMES:
+                        found.setdefault(path, set()).add(target.id)
+    assert found == {}
+
+
+# The angle constants of the lattice (LAT-4 review, D). The tests above find the tau names; these find an angle
+# that decides without them: an ordering with pi, radians(..), degrees(..), a trig of a constant or a name bound
+# to one, and a getattr of roundoff. An alias of pi or an angle call (an import as, an assignment) is resolved,
+# and a name another module binds to an angle constant is one where it is imported (LAT-4 review, second round).
+# A known limit: a predicate given a scaled input (angle_match(turn * 2 / 3)) widens its tolerance and is no
+# constant; the static count cannot see it, the behavioural band tests (test_tau_angle_band) hold it.
+CONSTANT_ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan"}
+ANGLE_NAMES = CONSTANT_ANGLE_CALLS | {"pi"}
+# The anchor of a LAT-5 debt (the law at 5 degrees), in its own file only; it leaves with the debt.
+ANGLE_DEBTS = {("layer_3_relations/patch_chain_shape.py", "LAW_ERROR_MAX")}
+
+
+def _module(path):
+    return "scaffold_core." + path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def _attribute(node):
+    """module.name of an attribute read on a module alias, as angle_constant_names binds it."""
+    return f"{node.value.id}.{node.attr}" if isinstance(node.value, ast.Name) else None
+
+
+def _angle_aliases(tree):
+    """{local name: pi or an angle call} of the aliases a module makes: an import as, an assignment of the name."""
+    aliases = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module == "math":
+            aliases |= {a.asname: a.name for a in n.names if a.asname and a.name in ANGLE_NAMES}
+        elif isinstance(n, ast.Assign) and isinstance(n.value, (ast.Name, ast.Attribute)):
+            if (name := _name(n.value)) in ANGLE_NAMES:
+                aliases |= {t.id: name for t in n.targets if isinstance(t, ast.Name) and t.id != name}
+    return aliases
+
+
+def _constant(node, aliases, bound):
+    """Numbers, pi and the names bound to an angle constant under arithmetic and the angle calls."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float))
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id) == "pi" or node.id in bound
+    if isinstance(node, ast.Attribute):
+        return node.attr == "pi" or _attribute(node) in bound
+    if isinstance(node, ast.BinOp):
+        return _constant(node.left, aliases, bound) and _constant(node.right, aliases, bound)
+    if isinstance(node, ast.UnaryOp):
+        return _constant(node.operand, aliases, bound)
+    return (isinstance(node, ast.Call) and aliases.get(_name(node.func), _name(node.func)) in CONSTANT_ANGLE_CALLS
+            and all(_constant(a, aliases, bound) for a in node.args))
+
+
+def _angle_constant(node, aliases=None, bound=frozenset()):
+    """A constant expression that names an angle: pi, an angle call or a name bound to one is in it."""
+    aliases = aliases or {}
+    return _constant(node, aliases, bound) and any(
+        aliases.get(_name(n), _name(n)) == "pi" or (isinstance(n, ast.Name) and n.id in bound)
+        or (isinstance(n, ast.Attribute) and _attribute(n) in bound) or (isinstance(n, ast.Call) and aliases.get(_name(n.func), _name(n.func)) in CONSTANT_ANGLE_CALLS)
+        for n in ast.walk(node) if isinstance(n, (ast.Name, ast.Attribute, ast.Call)))
+
+
+def angle_constant_names(tree, path="", imported=None):
+    """The names a module binds to an angle constant, with those it imports from a module that binds them
+    (imported: {module: names}) and their attributes on an imported module, as "alias.name"."""
+    aliases, imported = _angle_aliases(tree), imported or {}
+    bound = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module:
+            bound |= {a.asname or a.name for a in n.names if a.name in imported.get(n.module, ())}
+            bound |= {f"{a.asname or a.name}.{name}" for a in n.names
+                      for name in imported.get(f"{n.module}.{a.name}", ())}
+        elif isinstance(n, ast.Import):
+            bound |= {f"{a.asname}.{name}" for a in n.names if a.asname for name in imported.get(a.name, ())}
+    while True:
+        more = {t.id for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
+                and _angle_constant(n.value, aliases, bound)
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
+        if more <= bound:
+            return bound - {name for owner, name in ANGLE_DEBTS if owner == path}
+        bound |= more
+
+
+def module_angle_constants():
+    """{module: the names it binds to an angle constant} over scaffold_core outside tests, through imports."""
+    trees = dict(_sources())
+    found = {}
+    while True:
+        now = {_module(path): {name for name in angle_constant_names(tree, "", found) if "." not in name}
+               for path, tree in trees.items()}
+        if now == found:
+            return found
+        found = now
+
+
+def angle_constant_decisions(tree, path="", imported=None):
+    """Lines where an ordering compares with an angle constant or a name bound to one, or getattr reads roundoff."""
+    aliases, bound = _angle_aliases(tree), angle_constant_names(tree, path, imported)
+    modules = {"roundoff"} | {a.asname for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                              for a in n.names if a.asname and a.name.rsplit(".", 1)[-1] == "roundoff"}
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Compare) and any(isinstance(op, ORDERING) for op in n.ops):
+            if any(isinstance(sub, ast.expr) and _angle_constant(sub, aliases, bound)
+                   for operand in (n.left, *n.comparators) for sub in ast.walk(operand)):
+                found.append(n.lineno)
+        elif isinstance(n, ast.Call) and _name(n.func) == "getattr" and n.args and _name(n.args[0]) in modules:
+            found.append(n.lineno)
+    return found
+
+
+@pytest.fixture(scope="module")
+def angle_constants():
+    return module_angle_constants()
+
+
+def test_no_angle_constant_decides_in_the_lattice_outside_roundoff(budget, angle_constants):
+    found = {path: lines for path, tree in _sources() if group_of(path) == "lattice" and path != ROUNDOFF
+             if (lines := angle_constant_decisions(tree, path, angle_constants))}
+    assert found == {}
+    anchors = {tuple(anchor.split("::")) for debt in budget["debts"]["entries"] for anchor in debt["anchors"]}
+    assert ANGLE_DEBTS <= anchors, "the debt is paid: remove its anchor from ANGLE_DEBTS"
+    assert all(name in angle_constants[_module(path)] for path, name in ANGLE_DEBTS)
+
+
+ANGLE_BYPASSES = {  # the review's probes (LAT-4 review, D and the second round's bypass2.py)
+    "getattr": ("from scaffold_core.layer_3_relations import roundoff as _module\n"
+                "def _probe(a):\n    return a <= getattr(_module, 'ANGLE_' + 'TOLERANCE')\n"),
+    "radians_of_an_int": "from math import radians\n_limit = radians(6)\ndef _probe(a):\n    return a <= _limit\n",
+    "pi_fraction": "from math import pi\ndef _probe(a):\n    return abs(a - pi / 2) <= pi / 31\n",
+    "right_target": "from math import pi\ndef _probe(a, b):\n    return abs(a - pi / 2) <= b\n",
+    "cos_of_a_literal": "from math import cos\ndef _probe(u, v):\n    return u[0] * v[0] >= cos(0.0894)\n",
+    "math_alias_attr": "import math as m\ndef _probe(a):\n    return a <= m.pi / 31\n",
+    "pi_alias_lower": "from math import pi as half_turn\ndef _probe(a):\n    return abs(a - half_turn / 2) <= half_turn / 31\n",
+    "radians_alias": "from math import radians as _r\n_limit = _r(5)\ndef _probe(a):\n    return a <= _limit\n",
+    "radians_assigned": "from math import radians\n_r = radians\ndef _probe(a):\n    return a <= _r(5)\n",
+    "a_bound_name_of_a_bound_name": "from math import pi\nhalf = pi / 2\nlimit = half / 31\ndef _probe(a):\n    return a <= limit\n",
+    "law_name_reused": "from math import radians\nLAW_ERROR_MAX = radians(9)\ndef _probe(a):\n    return a <= LAW_ERROR_MAX\n",
+}
+IMPORTED_BYPASSES = {  # a name another module binds to an angle constant: (that module's source, the probe)
+    "lowercase_from_shared": (
+        "scaffold_core.core.evidence", "from math import radians as _r\nturn_limit = _r(5)\n",
+        "from scaffold_core.core.evidence import turn_limit\ndef _probe(a):\n    return a <= turn_limit\n"),
+    "law_name_imported": (
+        "scaffold_core.layer_3_relations.patch_chain_shape", "from math import radians\nLAW_ERROR_MAX = radians(5.0)\n",
+        "from scaffold_core.layer_3_relations.patch_chain_shape import LAW_ERROR_MAX\n"
+        "def _probe(a):\n    return a <= LAW_ERROR_MAX\n"),
+    "module_attribute": (
+        "scaffold_core.core.evidence", "from math import radians\nturn_limit = radians(5)\n",
+        "from scaffold_core.core import evidence as ev\ndef _probe(a):\n    return a <= ev.turn_limit * 2\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ANGLE_BYPASSES))
+def test_an_angle_constant_or_a_getattr_of_roundoff_is_caught(name):
+    assert angle_constant_decisions(ast.parse(ANGLE_BYPASSES[name]), "layer_3_relations/relief.py")
+
+
+@pytest.mark.parametrize("name", sorted(IMPORTED_BYPASSES))
+def test_a_name_another_module_binds_to_an_angle_constant_is_caught_where_it_is_imported(name):
+    module, source, probe = IMPORTED_BYPASSES[name]
+    imported = {module: angle_constant_names(ast.parse(source))}
+    assert angle_constant_decisions(ast.parse(probe), "layer_3_relations/relief.py", imported)
+
+
+def test_the_other_probes_of_the_second_round_are_caught_by_the_count_or_the_tau_names():
+    # bypass2.py: a bare literal is a float threshold of the count; a tau name read at a module's top level (in
+    # roundoff) or imported elsewhere fails the tau names test.
+    bare = ast.parse("def _probe(a):\n    return a <= 0.0873\n")
+    assert _count(bare, "layer_3_relations/relief.py")["float_thresholds"] == 1
+    imported = ast.parse("from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE\n"
+                         "tau = ANGLE_TOLERANCE * 1.5\ndef _probe(a):\n    return a <= tau\n")
+    assert _readers(imported, TAU_NAMES) == {"ANGLE_TOLERANCE": {"<module>"}}
+    in_roundoff = ast.parse("ANGLE_TOLERANCE = 0.1\nturn_limit = ANGLE_TOLERANCE * 1.5\n")
+    assert "<module>" in _readers(in_roundoff, TAU_NAMES)["ANGLE_TOLERANCE"]
+
+
+def test_the_debt_of_the_law_is_excused_only_in_its_own_file():
+    source = "from math import radians\nLAW_ERROR_MAX = radians(5.0)\ndef _probe(a):\n    return a > LAW_ERROR_MAX\n"
+    assert not angle_constant_decisions(ast.parse(source), "layer_3_relations/patch_chain_shape.py")
+    assert angle_constant_decisions(ast.parse(source), "layer_3_relations/relief.py")

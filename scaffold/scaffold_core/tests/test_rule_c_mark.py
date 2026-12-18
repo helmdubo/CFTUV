@@ -30,7 +30,7 @@ from scaffold_core.layer_3_relations.roundoff import (
 )
 from scaffold_core.tests.test_bevel_joins import _corner
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _stair, moved, plan_signature, relation_signature, relations, solve,
+    _bent_ring, _chamfered, _exact_ring, _stair, moved, plan_signature, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_rounded_paths import _rounded
 from scaffold_core.tests.test_surface_precision import _panels
@@ -43,7 +43,10 @@ REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the ma
 # (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it.
 FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"},
            "layer_3_relations/line_lattice.py": {"uncertain"}}
-MARK_CALLS = {"uncertain_near", "uncertain_within", "uncertain_reached", "uncertain_count"}
+# The producers of a mark, read from the rule: every function of roundoff named after the mark, and (below, once
+# the walk is defined) every function of roundoff that returns one.
+MARK_CALLS = {node.name for node in ast.parse((CORE / OWNER).read_text(encoding="utf-8")).body
+              if isinstance(node, ast.FunctionDef) and "uncertain" in node.name}
 MUTATORS = {"append", "extend", "add", "update", "insert", "setdefault"}
 BUILTINS = {"any", "all", "sum", "tuple", "list", "set", "frozenset", "zip", "max", "min", "sorted", "bool",
             "reversed", "enumerate", "iter", "next", "filter", "map", "int", "float", "abs"}
@@ -86,8 +89,11 @@ def _targets(node):
 
 
 def _taint(tree):
-    """Names and module functions that carry a mark, to a fixpoint. Coarse on purpose: a name is one per module."""
-    tainted, functions = set(), set()
+    """Names and module functions that carry a mark, to a fixpoint. Coarse on purpose: a name is one per module.
+    A producer imported under another name is a producer."""
+    tainted = set()
+    functions = {alias.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                 for alias in node.names if alias.asname and alias.name in MARK_CALLS}
     while True:
         before = len(tainted), len(functions)
         for n in ast.walk(tree):
@@ -109,6 +115,9 @@ def _taint(tree):
                     functions.add(n.name)
         if (len(tainted), len(functions)) == before:
             return tainted, functions
+
+
+MARK_CALLS |= _taint(ast.parse((CORE / OWNER).read_text(encoding="utf-8")))[1]
 
 
 def _identity_with_none(node):
@@ -237,6 +246,13 @@ BYPASSES = {
     "helper_of_another_module": "def is_sure(r):\n    return not r.uncertain\n",
     "parallel_field": "if rows[k].parallel_uncertain:\n    pass\n",
     "the_counter_code": "from scaffold_core.layer_3_relations.roundoff import UNCERTAIN_CODE\nx = UNCERTAIN_CODE\n",
+    # The LAT-4 review: a wrapper of the rule and a producer under another name.
+    "angle_uncertain_branch": "for r in rs:\n    if angle_uncertain(r.residual, r.error):\n        continue\n",
+    "relative_uncertain_branch": "x = 1 if relative_uncertain(a, b, c) else 2\n",
+    "alias_within": ("from scaffold_core.layer_3_relations.roundoff import uncertain_within as sure\n"
+                     "for r in rs:\n    if sure(r.measures):\n        continue\n"),
+    "alias_near_module": ("from scaffold_core.layer_3_relations import roundoff as r\n"
+                          "if r.uncertain_near(a, b):\n    pass\n"),
 }
 
 
@@ -344,6 +360,7 @@ def test_the_places_where_an_error_still_decides_never_grow():
     "for m in (uncertain_within(ms),):\n    assert m\n",
     "d[k] |= uncertain_near(a, b)\nwhile d:\n    pass\n",
     "x = table[r.uncertain]\n",
+    "m = relative_uncertain(a, b, c)\nif m:\n    pass\n",
 ])
 def test_the_walk_finds_a_mark_in_a_branch(hidden):
     assert mark_branches(ast.parse(hidden))
@@ -378,11 +395,12 @@ def test_the_tolerance_decides_and_the_error_only_marks():
 def flipped(mark):
     """Every mark of rule C set to `mark`: each producer, in the rule and in every module that bound it."""
     patched = []
+    producers = {id(roundoff.uncertain_near), id(roundoff.uncertain_within)}
     for name, module in list(sys.modules.items()):
         if name.startswith("scaffold_core.") and not name.startswith("scaffold_core.tests"):
-            for producer in ("uncertain_near", "uncertain_within"):
-                if module.__dict__.get(producer) is getattr(roundoff, producer, None):
-                    patched.append((module, producer, module.__dict__[producer]))
+            for bound, value in list(module.__dict__.items()):  # under its own name or an alias
+                if callable(value) and id(value) in producers:
+                    patched.append((module, bound, value))
     for module, producer, _ in patched:
         setattr(module, producer, lambda *args, **kwargs: mark)
     try:
@@ -423,6 +441,7 @@ CASES = {
     "exact ring": _exact_ring,
     "perforated wall with jambs": lambda: _wall().source_snapshot,
     "bevel strip with a split rail": lambda: _corner(cuts=("e1",))[0].source_snapshot,
+    "chamfers a length tie apart 20 m out": lambda: moved(_chamfered(1.5e-4), 0., 20.),
 }
 REACHED = {  # a counter the flip must reach on that fixture
     "perforated wall with jambs": {"WINDOW_CONTACT", "WINDOW_PLANAR"},
@@ -442,11 +461,15 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             assert corners and {c.uncertain for c in corners} == {mark}  # the flip reached the records
             # And the lattice: every measured relation of a patch or a node, every ring that closes through
             # relations, every defect.
-            mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts)
+            mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
+                                              context.topology_snapshot, context.source_snapshot)
             paired = [r for p in mesh.patches for r in p.relations]
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
             assert paired and {r.uncertain for r in paired} == {mark}
             assert {r.uncertain for r in mesh.rings if r.relations} | {d.uncertain for d in mesh.defects} <= {mark}
+            # The length tiers: the seed of every support and the root of every region (LAT-4).
+            assert {s.uncertain for p in mesh.patches for s in p.supports} | {r.uncertain for r in mesh.regions} == {
+                mark}
             counted = {d.evidence["kind"] for d in context.feature_snapshot.diagnostics
                        if d.code == roundoff.UNCERTAIN_CODE}
             assert REACHED.get(case, set()) <= counted if mark else not counted

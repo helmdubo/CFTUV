@@ -272,6 +272,18 @@ ARTIST_WALL_CAPTURES = (
     "artist_walls_007.json",
 )
 
+@pytest.mark.parametrize("make", [make_capped_square_prism_all_seams_source,
+                                  make_l_corridor_tunnel_seamed_folds_source, make_beveled_wall_corner_source])
+def test_a_straight_hinge_transports_its_runs_onto_each_other(make) -> None:
+    # A straight hinge holds one SURFACE_LINE run per side over all its segments, along the chord that is the
+    # transport axis; so SHARED_CHAIN keeps no direction check (LAT-4 review, second round). If the hinge rule
+    # admits another run, a transported direction can leave its partner and the check must come back.
+    relations = run_pass_1_relations(run_pass_0(make())).relation_snapshot
+    dots = [crossing.transported_direction_dot for family in relations.connected_direction_families
+            for crossing in family.crossing_records if crossing.kind == "SHARED_CHAIN"]
+    assert dots and all(abs(value - 1.) <= 1.e-9 for value in dots)
+
+
 def test_capped_odd_strip_prism_keeps_rims_and_caps_separate() -> None:
     # Slice L1 straight-hinge rule: each 5-segment strip rim is a curved
     # multi-run shared Chain, so SHARED_CHAIN transport must not cross into

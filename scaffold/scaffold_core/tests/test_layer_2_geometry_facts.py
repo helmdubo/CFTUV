@@ -199,7 +199,7 @@ def test_chain_shape_hints_measure_straightness_and_detour() -> None:
     assert straight.chord_length == 2.0
     assert straight.straightness == 1.0
     assert straight.detour_ratio == 1.0
-    assert straight.shape_hint is ChainShapeHint.STRAIGHT
+    assert straight.shape_hint is ChainShapeHint.UNKNOWN  # Layer 3 decides a straight Chain (LAT-4)
 
     sawtooth = facts.chain_facts[ChainId("chain:sawtooth")]
     assert sawtooth.chord_length == 3.0

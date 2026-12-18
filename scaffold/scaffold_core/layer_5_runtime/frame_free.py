@@ -41,6 +41,7 @@ from collections import deque
 from dataclasses import dataclass
 from math import cos, pi, sin
 
+from scaffold_core.layer_2_geometry.measures import dot, normalize
 from scaffold_core.layer_3_relations.line_lattice import partition_lines
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
@@ -465,10 +466,51 @@ def line_lengths(runs, line_of) -> dict[str, float]:
     return length_by_line
 
 
+RIGHT_CORNER_VETOED = "RIGHT_CORNER_VETOED"
+
+
+def veto_right_corners(runs, corners, bridged, chords, drift, flat, diagnostics):
+    """The island's own disproof of a Layer 3 right corner, named (LAT-4, K6).
+
+    RIGHT is a candidate of Layer 3 within tau_angle. Two measured chords
+    disprove it when they turn from a right angle by more than the island's
+    drift over the shorter run: on a flat patch by the chord directions, else
+    by the corner's intrinsic angle. A vetoed corner is left out of the
+    bipartition; its lines stay outside axis_by_line unless another corner
+    reaches them, and the island gets one INFO per vetoed corner.
+    """
+
+    members = {e.id: e for e in runs}
+    directions = {key: normalize(e.direction) for key, e in members.items() if key in chords}
+
+    def vetoed(a, b, corner):
+        if a not in directions or b not in directions:
+            return False
+        deviation = dot(directions[a], directions[b]) if members[a].patch_id in flat else cos(corner.interior_angle_sum)
+        reach = abs(deviation) * min(members[a].length, members[b].length)
+        if reach <= drift:
+            return False
+        diagnostics.append(f"{RIGHT_CORNER_VETOED}: {a} / {b}: the chords turn {reach} m from a right angle "
+                           f"over the shorter run, beyond the drift {drift} m -> left out of the bipartition")
+        return True
+
+    kept = tuple(c for c in corners if c.kind is not RunCornerKind.RIGHT or not vetoed(
+        c.first_directional_evidence_id, c.second_directional_evidence_id, c))
+    kept_bridged = tuple(c for c in bridged if not vetoed(
+        c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c))
+    return kept, kept_bridged
+
+
 def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
                          *, anchor=None, chords=(), drift=0., alignment_by_run=None, flat=(), patch_facts=None):
-    """Translate the committed line partition into local solver labels."""
+    """Translate the committed line partition into local solver labels.
+
+    The chord veto (veto_right_corners) runs first and names what it leaves out.
+    """
     lengths = line_lengths(runs, family_of) if length_by_line is None else length_by_line
+    members = tuple(e for e in runs if e.id in family_of)
+    run_corner_relations, bridged_corners = veto_right_corners(
+        members, run_corner_relations, bridged_corners, chords, drift, flat, diagnostics)
     groups = partition_lines(
         runs, family_of, lengths, run_corner_relations, bridged_corners, anchor=anchor,
         chords=chords, drift=drift, alignment_by_run=alignment_by_run, flat=flat, patch_facts=patch_facts,

@@ -11,7 +11,10 @@ from __future__ import annotations
 import ast
 import json
 from dataclasses import fields
+from math import cos, radians, sin
 from pathlib import Path
+
+import pytest
 
 from scaffold_core.ids import (
     BoundaryLoopId,
@@ -170,6 +173,29 @@ def test_patch_axes_evidence_marks_candidate_rejection_reasons() -> None:
             "selected_as": "REJECTED_ZERO_PATCH_LENGTH",
         },
     ]
+
+
+@pytest.mark.parametrize("degrees,source,label", [
+    (87., PatchAxisSource.DUAL_ALIGNMENT, "SECONDARY"),  # within tau_angle (5.73 deg) of a right angle
+    (82., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_LOWER_SCORE"),  # the old |cos| <= 0.2 (78.5 deg) took it as right
+    (40., PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_LOWER_SCORE"),
+    (5.5, PatchAxisSource.SINGLE_ALIGNMENT, "REJECTED_PARALLEL"),  # within tau_angle of the primary
+])
+def test_the_second_axis_is_right_within_tau_angle_and_its_label_follows_the_predicate(degrees, source, label):
+    # LAT-4: PatchAxes takes a second axis only perpendicular to the first by tau_angle; a candidate is rejected
+    # as PARALLEL only when it is parallel by tau_angle, else as LOWER_SCORE, the label of the base (LAT-4 review,
+    # E; the second round removed the OBLIQUE label E had added).
+    patch_id = PatchId("patch:angle")
+    turn = radians(degrees)
+    first = _directional_evidence("directional_evidence:first", patch_id, (1.0, 0.0, 0.0), 2.0)
+    second = _directional_evidence("directional_evidence:second", patch_id, (cos(turn), sin(turn), 0.0), 1.5)
+    alignment_classes = (
+        _alignment_class("alignment:first", (first.id,), (patch_id,), first.direction),
+        _alignment_class("alignment:second", (second.id,), (patch_id,), second.direction),
+    )
+    patch_axes = build_patch_axes(_topology_with_patch(patch_id), (first, second), alignment_classes)[patch_id]
+    assert patch_axes.source is source
+    assert [item["selected_as"] for item in _candidate_scores(patch_axes)] == ["PRIMARY", label]
 
 
 def test_inspection_json_includes_patch_axes() -> None:

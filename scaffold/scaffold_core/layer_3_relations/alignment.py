@@ -10,12 +10,15 @@ Rules:
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import PatchId
+from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, normalize
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT, ORTHOGONAL_MAX_ABS_DOT
+from scaffold_core.layer_3_relations.roundoff import is_parallel, is_perpendicular
 from scaffold_core.layer_3_relations.model import (
     AlignmentClass,
     AlignmentClassKind,
@@ -29,17 +32,49 @@ POLICY_NAME = "g3c2_alignment_classes"
 PATCH_AXES_POLICY_NAME = "patch_axes_v0_no_world_bias"
 
 
+def source_order(
+    runs: tuple[PatchChainDirectionalEvidence, ...],
+    topology: SurfaceModel,
+    source: SourceMeshSnapshot | None,
+) -> dict[str, tuple[int, ...]]:
+    """The source order of runs (DD-56, LAT-4), one definition for the lattice and AlignmentClass; never an id.
+
+    The smallest Layer 0 edge index of a run; the two sides of one Chain share it, so then the smallest Layer 0
+    face index of the run's patch, the loop's place in its patch, the use's place in the loop and the run's place
+    on its use's walk. Without the source the edge and face keys tie and the rest decides.
+    """
+    edge_index = {edge: i for i, edge in enumerate(source.edges)} if source is not None else {}
+    face_index = {face: i for i, face in enumerate(source.faces)} if source is not None else {}
+    first_face = {patch_id: min((face_index[face] for face in patch.source_face_ids if face in face_index),
+                                default=len(face_index)) for patch_id, patch in topology.patches.items()}
+    loop_place = {loop_id: i for patch in topology.patches.values() for i, loop_id in enumerate(patch.loop_ids)}
+    walk = defaultdict(int)
+    order = {}
+    for e in runs:
+        first_edge = min((edge_index[edge] for edge in e.source_edge_ids if edge in edge_index), default=len(edge_index))
+        order[e.id] = (first_edge, first_face.get(e.patch_id, len(face_index)), loop_place.get(e.loop_id, 0),
+                       e.position_in_loop, walk[e.patch_chain_id])
+        walk[e.patch_chain_id] += 1
+    return order
+
+
 def build_alignment_classes(
     directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
+    order=None,
 ) -> tuple[AlignmentClass, ...]:
-    """Group directional run uses into sign-insensitive direction families."""
+    """Group directional run uses into sign-insensitive direction families.
 
+    Runs are taken in source order (source_order; LAT-4): the first run of a class is its reference. Without
+    an order they are taken by id (the filter's auto-up, a LAT-8 debt).
+    """
+
+    by_id = {item.id: item for item in directional_evidence_items}
     groups: list[list[PatchChainDirectionalEvidence]] = []
-    for directional_evidence in sorted(directional_evidence_items, key=lambda item: item.id):
+    for directional_evidence in (by_id[run] for run in sorted(by_id, key=order.__getitem__ if order else None)):
         if not _is_eligible(directional_evidence):
             continue
         for group in groups:
-            if _is_direction_compatible(directional_evidence.direction, group[0].direction):
+            if is_parallel(directional_evidence.direction, group[0].direction):
                 group.append(directional_evidence)
                 break
         else:
@@ -79,14 +114,6 @@ def _is_eligible(directional_evidence: PatchChainDirectionalEvidence) -> bool:
     )
 
 
-def _is_direction_compatible(left: Vector3, right: Vector3) -> bool:
-    left_direction = normalize(left)
-    right_direction = normalize(right)
-    if left_direction == (0.0, 0.0, 0.0) or right_direction == (0.0, 0.0, 0.0):
-        return False
-    return abs(dot(left_direction, right_direction)) >= DIRECTION_COMPATIBILITY_MIN_DOT
-
-
 def _alignment_class(
     index: int,
     members: tuple[PatchChainDirectionalEvidence, ...],
@@ -95,7 +122,8 @@ def _alignment_class(
     confidence = _confidence(members, dominant_direction)
     kind = (
         AlignmentClassKind.LINEAR
-        if confidence >= DIRECTION_COMPATIBILITY_MIN_DOT
+        if dominant_direction != (0.0, 0.0, 0.0)
+        and all(is_parallel(member.direction, dominant_direction) for member in members)
         else AlignmentClassKind.UNKNOWN
     )
     return AlignmentClass(
@@ -150,7 +178,6 @@ def _evidence(members: tuple[PatchChainDirectionalEvidence, ...]) -> Evidence:
         data={
             "policy": POLICY_NAME,
             "member_count": len(members),
-            "cos_tolerance": DIRECTION_COMPATIBILITY_MIN_DOT,
         },
     )
 
@@ -184,7 +211,7 @@ def _patch_axes_for_patch(
         (
             candidate
             for candidate in ordered[1:]
-            if _non_parallel(primary[0].dominant_direction, candidate[0].dominant_direction)
+            if is_perpendicular(primary[0].dominant_direction, candidate[0].dominant_direction)
         ),
         None,
     )
@@ -207,10 +234,6 @@ def _patch_alignment_score(
         alignment_class,
         sum(lengths_by_patch.get(patch_id, ())),
     )
-
-
-def _non_parallel(first: Vector3, second: Vector3) -> bool:
-    return abs(dot(normalize(first), normalize(second))) <= ORTHOGONAL_MAX_ABS_DOT
 
 
 def _patch_axes(
@@ -316,6 +339,7 @@ def _candidate_selection(
         return "PRIMARY"
     if secondary is not None and alignment_class.id == secondary.id:
         return "SECONDARY"
-    if primary is not None and not _non_parallel(alignment_class.dominant_direction, primary.dominant_direction):
+    # PARALLEL follows its predicate, parallel within tau_angle; any other candidate scored lower.
+    if primary is not None and is_parallel(alignment_class.dominant_direction, primary.dominant_direction):
         return "REJECTED_PARALLEL"
     return "REJECTED_LOWER_SCORE"

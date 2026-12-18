@@ -67,3 +67,27 @@ def test_shared_chain_is_represented_as_info_diagnostic() -> None:
 
     assert len(shared) == 1
     assert shared[0].severity is DiagnosticSeverity.INFO
+
+
+def test_self_seam_kinds_is_the_one_seam_self_query() -> None:
+    # LAT-4: SEAM_SELF has one definition in Layer 1, read by the cardinality diagnostic, the Layer 3 families
+    # and junctions and the Layer 5 self seams. A Chain with two sides in one patch is TWO_SIDES; a Chain with
+    # one use walking its edges out and back is a SLIT; a shared Chain between two patches is neither.
+    from scaffold_core.layer_1_topology.model import SelfSeamKind
+    from scaffold_core.layer_1_topology.queries import self_seam_kinds
+    from scaffold_core.tests.fixtures.cylinder_tube import (
+        make_segmented_cylinder_tube_without_caps_with_one_seam_source,
+    )
+    from scaffold_core.tests.test_slit_pins import _grid_context
+
+    tube = build_topology_snapshot(make_segmented_cylinder_tube_without_caps_with_one_seam_source())
+    assert set(self_seam_kinds(tube).values()) == {SelfSeamKind.TWO_SIDES}
+    two_sides = {
+        diagnostic.entity_ids[0]
+        for diagnostic in validate_chain_cardinality(tube)
+        if diagnostic.code == "TOPOLOGY_CHAIN_SEAM_SELF"
+    }
+    assert two_sides == {str(chain_id) for chain_id in self_seam_kinds(tube)}
+    slit = _grid_context(4, 2, False, False).topology_snapshot
+    assert set(self_seam_kinds(slit).values()) == {SelfSeamKind.SLIT}
+    assert not self_seam_kinds(build_topology_snapshot(make_two_quad_l_source_with_seam_on_shared_edge()))

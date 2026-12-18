@@ -40,27 +40,17 @@ from scaffold_core.layer_2_geometry.measures import (
     surface_turn_error,
     tangent_mismatch,
 )
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
 from scaffold_core.layer_3_relations.roundoff import (
-    STRUCTURAL_TOLERANCE, structural_match, uncertain_near, uncertain_within,
+    SURFACE_CORNER_MIN_TURN, accumulated_turn, beyond_angle, is_line, is_surface_corner, line_measures,
+    relative_match, structural_match, structural_measures, surface_corner_uncertain, uncertain_near, uncertain_within,
 )
 
 
 POLICY_NAME = "patch_chain_shape_v0"
 SOURCE = "layer_3_relations.patch_chain_shape"
-# Surface turns on real meshes cluster at 0-3, 6-30 and 80-100 degrees. 42
-# sits between a regular 9-gon (40) and an 8-gon (45): an 8-gon is cornered,
-# a 9-gon and finer is a curve.
-SURFACE_CORNER_MIN_TURN = radians(42.0)
-# A surface line is also straight in total: the largest |partial sum| of its
-# signed vertex surface turns (a zigzag stays small, a slow arc grows). Over
-# every line piece of the captures and buildings that sum is at most 1.9
-# degrees on the buildings and 5.5 on Main_wall (its hole rims, two inner
-# vertices each), and next comes the bottom ring of collumn|f1 at 36.5
-# (16 segments, at most 3.9 per vertex) and the rail of u_rounded|f111 at 90.
-# 15 sits in that gap.
-SURFACE_LINE_MAX_ACCUMULATED_TURN = radians(15.0)
+# A piece ends at a surface corner: roundoff.is_surface_corner (42 degrees).
+# A surface line is roundoff.is_line: tau_angle per vertex and tau_line in total.
 LAW_ERROR_MAX = radians(5.0)
 PLANAR_RELATIVE_DEVIATION = 0.01
 LAW_MISMATCH_CODE = "PATCH_CHAIN_SHAPE_LAW_MISMATCH"
@@ -80,12 +70,11 @@ class _VertexTurn:
     def corner(self):
         # Rule C: the polygon corner threshold decides; the error only marks
         # (uncertain_corner). An unresolved fan cannot supply that evidence.
-        return self.surface_turn is not None and abs(self.surface_turn) >= SURFACE_CORNER_MIN_TURN
+        return self.surface_turn is not None and is_surface_corner(self.surface_turn)
 
     @property
     def uncertain_corner(self):
-        return (self.surface_turn is not None
-                and uncertain_near(abs(self.surface_turn), self.angle_error, SURFACE_CORNER_MIN_TURN))
+        return self.surface_turn is not None and surface_corner_uncertain(self.surface_turn, self.angle_error)
 
 
 def build_patch_chain_shape_relations(
@@ -134,7 +123,7 @@ def _tangent_arcs(segments, turns, closed, marked):
     every candidate arc's segments.
     """
     n = len(segments)
-    limit = STRUCTURAL_TOLERANCE * sum(s.length for s in segments)
+    total = sum(s.length for s in segments)
     for start in range(n) if closed else range(1, n - 2):
         tangent = segments[start-1].direction
         chords = []
@@ -144,19 +133,19 @@ def _tangent_arcs(segments, turns, closed, marked):
             span = length(chord)
             # A returning arc (more than half a circle) reverses progress
             # along the entry tangent. It cannot be an intervening side.
-            if span <= EPSILON or dot(tangent, chord) < -STRUCTURAL_TOLERANCE * span:
+            if span <= EPSILON or not relative_match(-dot(tangent, chord), span):
                 break
             normal = cross(tangent, chord)
-            if i == start and length(normal) <= STRUCTURAL_TOLERANCE * span:
+            if i == start and relative_match(length(normal), span):
                 break
             curvature = scale(normal, 1. / span**2)
             # Stop if even the entire chain cannot cover the discrepancy
             # between two successive estimates of the inverse diameter.
-            if chords and length(subtract(chords[-1][0], scale(curvature, chords[-1][1]))) > (
-                    1 + chords[-1][1] / span**2) * limit:
+            if chords and not relative_match(length(subtract(chords[-1][0], scale(curvature, chords[-1][1]))),
+                                             (1 + chords[-1][1] / span**2) * total):
                 break
             end = (i + 1) % n
-            if interior and not is_surface_line(interior):
+            if interior and not is_line(interior):
                 mismatch, error = tangent_mismatch(segments[start-1], segments[end], chord, span, radius)
                 drift = max(length(subtract(v, scale(curvature, d))) for v, d in chords) / span
                 # The end is tangent within the tolerance; the arc also keeps one curvature within it.
@@ -225,12 +214,12 @@ def _patch_chain_shape(
         sides = (turns[index-1], turns[(index+1) % len(turns)])
         if turn.surface_turn is None or any(t.surface_turn is None for t in sides):
             continue
-        if (abs(turn.surface_turn) > GEODESIC_STRAIGHT_TOLERANCE
+        if (not is_line((turn.surface_turn,))
                 and all(structural_match(abs(t.surface_turn), t.angle_error) for t in sides)):
             corners.add(index)
         # The turn exceeds the line tolerance as the residual of the threshold over the turn lies within 0.
-        mark = uncertain_within(((GEODESIC_STRAIGHT_TOLERANCE - abs(turn.surface_turn), turn.angle_error, 0.),
-                                 *((abs(t.surface_turn), t.angle_error, STRUCTURAL_TOLERANCE) for t in sides)))
+        mark = uncertain_within((beyond_angle(abs(turn.surface_turn), turn.angle_error),
+                                 *structural_measures((abs(t.surface_turn), t.angle_error) for t in sides)))
         for j in (index - 1, index):
             marked[segments[j].segment_index] |= mark
     arcs = set()
@@ -342,17 +331,15 @@ def _piece_record(
     law_mismatch = law_error_max > LAW_ERROR_MAX
     if occurrence_unresolved or law_mismatch:
         kind = PatchChainShapeKind.UNRESOLVED
-    elif is_surface_line(resolved_turns):
+    elif is_line(resolved_turns):
         kind = PatchChainShapeKind.SURFACE_LINE
     else:
         kind = PatchChainShapeKind.SURFACE_CURVE
     measured = tuple((t.surface_turn, t.angle_error) for t in interior if t.surface_turn is not None)
     # Rule C marks of the kind and, on a line, of its precision (chain_refinement.line_precision).
     errors = sum(e for _, e in measured)
-    shape = [(abs(t), e, GEODESIC_STRAIGHT_TOLERANCE) for t, e in measured]
-    shape.append((_accumulated_turn(resolved_turns), errors, SURFACE_LINE_MAX_ACCUMULATED_TURN))
-    precision = [(abs(t), e, STRUCTURAL_TOLERANCE) for t, e in measured]
-    precision.append((abs(sum(t for t, _ in measured)), errors, STRUCTURAL_TOLERANCE))
+    shape = line_measures(measured)
+    precision = structural_measures([(abs(t), e) for t, e in measured] + [(abs(sum(t for t, _ in measured)), errors)])
     uncertain = any((bounded_uncertain, kind is not PatchChainShapeKind.UNRESOLVED and uncertain_within(shape),
                      kind is PatchChainShapeKind.SURFACE_LINE and uncertain_within(precision)))
     return PatchChainShapeRelation(
@@ -382,9 +369,7 @@ def _piece_record(
                 data={
                     "policy": POLICY_NAME,
                     "surface_corner_min_turn": SURFACE_CORNER_MIN_TURN,
-                    "surface_line_tolerance": GEODESIC_STRAIGHT_TOLERANCE,
-                    "surface_line_max_accumulated_turn": SURFACE_LINE_MAX_ACCUMULATED_TURN,
-                    "accumulated_turn": _accumulated_turn(resolved_turns),
+                    "accumulated_turn": accumulated_turn(resolved_turns),
                     "law_error_max_allowed": LAW_ERROR_MAX,
                     "interior_source_vertex_ids": tuple(str(turn.source_vertex_id) for turn in interior),
                     "surface_turns": tuple(turn.surface_turn for turn in interior),
@@ -395,23 +380,6 @@ def _piece_record(
             ),
         ),
     )
-
-
-def is_surface_line(turns):
-    """Use the same local and accumulated evidence for a piece or a subinterval."""
-    return (all(abs(turn) <= GEODESIC_STRAIGHT_TOLERANCE for turn in turns)
-            and _accumulated_turn(turns) <= SURFACE_LINE_MAX_ACCUMULATED_TURN)
-
-
-def _accumulated_turn(turns: tuple[float, ...]) -> float:
-    """Largest |partial sum| of the signed vertex turns, walked along the piece."""
-
-    total = 0.0
-    largest = 0.0
-    for turn in turns:
-        total += turn
-        largest = max(largest, abs(total))
-    return largest
 
 
 def _piece_diagnostics(

@@ -14,9 +14,10 @@ from math import atan2, cos, fsum, sin
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, length, scale
-from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes
+from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
     build_patch_chain_spans,
@@ -104,7 +105,7 @@ def build_relation_snapshot(
         patch_chain_endpoint_relations,
     )
     scaffold_edges = build_scaffold_graph(topology, scaffold_nodes)
-    scaffold_junctions = build_scaffold_junctions(scaffold_nodes, scaffold_edges)
+    scaffold_junctions = build_scaffold_junctions(scaffold_nodes, scaffold_edges, self_seam_kinds(topology))
     run_endpoint_junctions = build_run_endpoint_junctions(
         topology,
         geometry,
@@ -118,7 +119,9 @@ def build_relation_snapshot(
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    alignment_classes = build_alignment_classes(patch_chain_directional_evidence)
+    alignment_classes = build_alignment_classes(
+        patch_chain_directional_evidence, source_order(patch_chain_directional_evidence, topology, source),
+    )
     patch_axes = build_patch_axes(
         topology,
         patch_chain_directional_evidence,
@@ -214,8 +217,7 @@ def _build_patch_adjacency(
         if not angles or None in angles:
             status = "INCOMPLETE"
         else:
-            flat = [structural_match(abs(s.signed_angle_radians), s.angle_error_radians) for s in samples]
-            kinds = {_dihedral_kind(angle, coplanar) for angle, coplanar in zip(angles, flat)}
+            kinds = {classify_dihedral(s.signed_angle_radians, s.angle_error_radians) for s in samples}
             if len(kinds) != 1:
                 status = "MIXED"
             else:
@@ -260,8 +262,10 @@ def signed_dihedral(
     return atan2(sine, cosine)
 
 
-def _dihedral_kind(signed_angle: float, coplanar: bool) -> DihedralKind:
-    if coplanar:
+def classify_dihedral(signed_angle: float, error: float) -> DihedralKind:
+    """By rule C: coplanar within tau (structural_match), else convex or concave by its sign. The PatchAdjacency
+    and the lattice's SAME_CHAIN pairs (DD-56) read this one classing."""
+    if structural_match(abs(signed_angle), error):
         return DihedralKind.COPLANAR
     if signed_angle > 0.0:
         return DihedralKind.CONVEX

@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import ast
 import json
+from math import cos, radians, sin
 from pathlib import Path
+
+import pytest
 
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceVertexId
 from scaffold_core.layer_2_geometry.facts import Vector3
@@ -75,6 +78,41 @@ def test_opposite_directions_group_into_one_alignment_class() -> None:
     assert alignment_class.dominant_direction == (1.0, 0.0, 0.0)
 
 
+@pytest.mark.parametrize("degrees,classes", [(5.2, 1), (5.6, 1), (174.5, 1), (6., 2), (12., 2)])
+def test_runs_join_one_alignment_class_within_tau_angle(degrees, classes) -> None:
+    # LAT-4: one class holds the runs parallel by tau_angle (0.1 rad, 5.73 deg), sign-insensitive; the old
+    # cos 0.996 (5.13 deg) split runs 5.2 and 5.6 deg apart.
+    turn = radians(degrees)
+    directional_evidence_items = (
+        _directional_evidence("directional_evidence:a", (1.0, 0.0, 0.0), PatchId("patch:a")),
+        _directional_evidence("directional_evidence:b", (cos(turn), sin(turn), 0.0), PatchId("patch:a")),
+    )
+    assert len(build_alignment_classes(directional_evidence_items)) == classes
+
+
+def test_the_two_sides_of_a_seam_come_in_the_source_order_of_their_patches_not_by_id() -> None:
+    # LAT-4 review G: the two sides of one Chain share their smallest Layer 0 edge index; the side whose patch
+    # holds the smaller Layer 0 face index comes first (alignment.source_order, as in the lattice), never the id.
+    # Face fb comes first in the source but its patch id sorts after fa's.
+    from scaffold_core.layer_3_relations.alignment import source_order
+    from scaffold_core.tests.fixtures.strip_patches import _mesh
+
+    points = {"a": (0., 0., 0.), "b": (1., 0., 0.), "c": (1., 1., 0.), "d": (0., 1., 0.), "e": (2., 0., 0.),
+              "f": (2., 1., 0.)}
+    source = _mesh("two_sides", points, {"fb": ["b", "e", "f", "c"], "fa": ["a", "b", "c", "d"]},
+                   seam_edges=(("b", "c"),))
+    context = run_pass_1_relations(run_pass_0(source))
+    runs = context.relation_snapshot.patch_chain_directional_evidence
+    order = source_order(runs, context.topology_snapshot, context.source_snapshot)
+    seam = sorted((e for e in runs if e.source_edge_ids == ("e_b_c",)), key=lambda e: order[e.id])
+    assert [str(e.patch_id) for e in seam] == ["patch:seed:fb", "patch:seed:fa"]
+    assert [e.id for e in seam] != sorted(e.id for e in seam)
+    alignment_class, = (c for c in context.relation_snapshot.alignment_classes
+                        if seam[0].id in c.member_directional_evidence_ids)
+    assert alignment_class.member_directional_evidence_ids.index(seam[0].id) < (
+        alignment_class.member_directional_evidence_ids.index(seam[1].id))
+
+
 def test_alignment_members_are_patch_chain_directional_evidence_ids() -> None:
     context = run_pass_1_relations(
         run_pass_0(make_closed_shared_boundary_loop_source())
@@ -116,10 +154,10 @@ def test_inspection_json_includes_alignment_classes() -> None:
     assert first_alignment == {
         "id": "alignment:0",
         "kind": "LINEAR",
-        "member_directional_evidence_ids": [
+        "member_directional_evidence_ids": [  # in source order (LAT-4): the smallest Layer 0 edge index
             "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:0",
-            "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:2",
             "patch_chain_directional_evidence:patch_chain:patch:seed:f1:0:0:0",
+            "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:2",
             "patch_chain_directional_evidence:patch_chain:patch:seed:f1:0:0:2",
         ],
         "patch_ids": ["patch:seed:f0", "patch:seed:f1"],
