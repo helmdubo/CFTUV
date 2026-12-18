@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import ast
 import json
+from math import cos, radians, sin
 from pathlib import Path
+
+import pytest
 
 from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, SourceVertexId
 from scaffold_core.layer_2_geometry.facts import Vector3
@@ -73,6 +76,18 @@ def test_opposite_directions_group_into_one_alignment_class() -> None:
     assert alignment_class.member_directional_evidence_ids == ("directional_evidence:a", "directional_evidence:b")
     assert alignment_class.patch_ids == (PatchId("patch:a"), PatchId("patch:b"))
     assert alignment_class.dominant_direction == (1.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("degrees,classes", [(5.2, 1), (5.6, 1), (174.5, 1), (6., 2), (12., 2)])
+def test_runs_join_one_alignment_class_within_tau_angle(degrees, classes) -> None:
+    # LAT-4: one class holds the runs parallel by tau_angle (0.1 rad, 5.73 deg), sign-insensitive; the old
+    # cos 0.996 (5.13 deg) split runs 5.2 and 5.6 deg apart.
+    turn = radians(degrees)
+    directional_evidence_items = (
+        _directional_evidence("directional_evidence:a", (1.0, 0.0, 0.0), PatchId("patch:a")),
+        _directional_evidence("directional_evidence:b", (cos(turn), sin(turn), 0.0), PatchId("patch:a")),
+    )
+    assert len(build_alignment_classes(directional_evidence_items)) == classes
 
 
 def test_alignment_members_are_patch_chain_directional_evidence_ids() -> None:
