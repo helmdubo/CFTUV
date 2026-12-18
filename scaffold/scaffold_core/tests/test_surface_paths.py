@@ -201,6 +201,18 @@ def test_a_spine_never_branches_and_closes_only_along_a_ring_of_the_lattice(make
     assert steps == {(l.before.id, l.after.id) for l in graph.links if l.status == "CONTINUES"}
 
 
+def test_the_graph_shows_a_continuation_without_a_family_crossing():
+    from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+    from scaffold_core.pipeline.uv_graph import build_uv_graph
+
+    ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(make_window_reveal_source())))
+    links = [l for l in inspect_chain_structure(ctx).links if l.status == "CONTINUES"]
+    assert len(links) == 8 and sum(l.crossing is None for l in links) == 4
+    graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))
+    shown = [n["attrs"] for n in graph["nodes"] if n["kind"] == "Relation" and n["attrs"].get("status") == "CONTINUES"]
+    assert len(shown) == 8 and sum("crossing" in attrs for attrs in shown) == 4
+
+
 def test_tapered_envelope_and_rectangular_inner_loop_on_one_patch():
     context = _window(n=7, taper=.05)
     graph = inspect_chain_structure(context)
