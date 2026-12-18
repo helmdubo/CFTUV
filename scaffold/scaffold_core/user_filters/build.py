@@ -36,7 +36,7 @@ from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
 from scaffold_core.layer_3_relations.alignment import build_alignment_classes
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     FeatureInstanceStatus,
@@ -144,10 +144,10 @@ def _structural_axis(geometry, families):
     patch_ids = {p for _, family, _ in scores for p in family.patch_ids}
     if (len(scores) == 3
             and all(any(sign * dot(n, f.dominant_direction) > 0
-                        and length(cross(n, f.dominant_direction)) <= STRUCTURAL_TOLERANCE
+                        and structural_match(length(cross(n, f.dominant_direction)), 0.)
                         for p in patch_ids for n, _ in geometry.patch_facts[p].face_normals)
                     for _, f, _ in scores for sign in (1, -1))
-            and all(abs(dot(a.dominant_direction, b.dominant_direction)) <= STRUCTURAL_TOLERANCE
+            and all(structural_match(abs(dot(a.dominant_direction, b.dominant_direction)), 0.)
                     for (_, a, _), (_, b, _) in combinations(scores, 2))):
         return None, "FILTER_AXIS_AMBIGUOUS", tuple(f.id for _, f, _ in scores)
     best, winner, uncertainty = scores[0]

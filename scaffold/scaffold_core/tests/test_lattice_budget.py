@@ -14,6 +14,9 @@ Rules:
   scheme each category decides.
 - Its debts are what a later slice removes. They never grow: DEBTS is their number (a ratchet), each debt
   names the code that leaves with it, and every growth of a group is a debt.
+- One tolerance per concept (LAT-4): the tolerance names are read only inside the predicates of roundoff, the
+  concepts "прямая" and "прямой угол" of the lattice group have one owner each, and the retired names and the
+  literals 0.996 and 0.2 are gone.
 - No production logic here.
 """
 
@@ -30,7 +33,7 @@ BUDGET = Path(__file__).with_name("lattice_budget.json")
 CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares", "raw_value_keys", "round_calls",
               "position_reads")
 TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
-    "roundoff_match", "structural_match", "angle_match", "angle_kind", "is_line", "is_direction_line", "is_parallel",
+    "roundoff_match", "structural_match", "relative_match", "keeps_projected_length", "angle_match", "angle_kind", "is_line", "is_direction_line", "is_parallel",
     "is_perpendicular", "is_same_direction", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff",
     "line_precision", "surface_turn_error", "tangent_mismatch", "max_station_error", "profile_translation", "interval_chord",
 }
@@ -44,7 +47,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 8  # 7 recorded by LAT-2, one by LAT-4 (K5, the seed of an island, LAT-7); a paid debt lowers it
+DEBTS = 10  # 7 recorded by LAT-2, 3 by LAT-4 (K5 seed, the law at 5 degrees, the wrapper rule); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),
@@ -310,3 +313,86 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
 def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
     path = "layer_3_relations/x.py"
     assert sum(_count(ast.parse(hidden), path).values()) >= sum(_count(ast.parse(plain), path).values()) >= 1
+
+
+# =========================================================================== LAT-4: one tolerance per concept
+
+TAU_NAMES = {"STRUCTURAL_TOLERANCE", "ANGLE_TOLERANCE", "LINE_TURN_TOLERANCE", "RIGHT_CORNER_ANGLES"}
+ROUNDOFF = "layer_3_relations/roundoff.py"
+# The concepts of the scheme and the one name each is defined by: the reader of that name owns the concept.
+CONCEPT_NAMES = {"прямая": "LINE_TURN_TOLERANCE", "прямой угол": "RIGHT_CORNER_ANGLES"}
+OWNERS = {"прямая": "line_measures", "прямой угол": "nearest_right"}
+RETIRED_NAMES = {  # the names LAT-4 removed: the old tolerances of one concept and their private predicates
+    "DIRECTION_COMPATIBILITY_MIN_DOT", "ORTHOGONAL_MAX_ABS_DOT", "GEODESIC_STRAIGHT_TOLERANCE",
+    "SURFACE_LINE_MAX_ACCUMULATED_TURN", "PLANAR_PATCH_MIN_NORMAL_DOT", "AXIS_CLASS_MIN_COS", "STRAIGHTNESS_TOLERANCE",
+    "STITCH_DEFECT_TOLERANCE", "DIRECTION_STABLE_EPSILON", "is_surface_line", "run_corner_kind", "_dihedral_kind",
+    "_is_direction_compatible", "_non_parallel",
+}
+RETIRED_LITERALS = {.996, .2}  # cos 5.13 degrees and |cos| 11.5 degrees
+
+
+def _sources():
+    for file in sorted(CORE.rglob("*.py")):
+        path = file.relative_to(CORE).as_posix()
+        if not path.startswith("tests/"):
+            yield path, ast.parse(file.read_text(encoding="utf-8"))
+
+
+def _readers(tree, names):
+    """{name: {function}} of the functions (or <module>) that read each name."""
+    readers = {}
+
+    def walk(node, owner):
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id in names:
+                readers.setdefault(child.id, set()).add(owner)
+            if isinstance(child, ast.Attribute) and child.attr in names:
+                readers.setdefault(child.attr, set()).add(owner)
+            walk(child, inner)
+
+    walk(tree, "<module>")
+    return readers
+
+
+def test_the_tolerance_names_are_read_only_inside_the_predicates_of_roundoff():
+    outside = {path: sorted(names) for path, tree in _sources() if path != ROUNDOFF
+               for names in [set(_readers(tree, TAU_NAMES))] if names}
+    imported = {path for path, tree in _sources() if path != ROUNDOFF and any(
+        isinstance(node, ast.ImportFrom) and any(alias.name in TAU_NAMES for alias in node.names)
+        for node in ast.walk(tree))}
+    assert outside == {} and imported == set(), (outside, imported)
+    readers = _readers(dict(_sources())[ROUNDOFF], TAU_NAMES)
+    assert all("<module>" not in functions for functions in readers.values()), readers
+
+
+def test_each_concept_of_the_lattice_has_one_owner():
+    # The measure of the scheme (STUDY section 1.7): "прямая" and "прямой угол" in the group "решётка" equal 1.
+    owners = {concept: set() for concept in CONCEPT_NAMES}
+    for path, tree in _sources():
+        if group_of(path) != "lattice":
+            continue
+        readers = _readers(tree, set(CONCEPT_NAMES.values()))
+        for concept, name in CONCEPT_NAMES.items():
+            owners[concept] |= {f"{path}::{function}" for function in readers.get(name, ())}
+    assert {concept: len(functions) for concept, functions in owners.items()} == dict.fromkeys(CONCEPT_NAMES, 1)
+    assert owners == {concept: {f"{ROUNDOFF}::{OWNERS[concept]}"} for concept in CONCEPT_NAMES}
+
+
+def test_the_retired_names_and_literals_are_gone():
+    found = {}
+    for path, tree in _sources():
+        for node in ast.walk(tree):  # a read, a definition or an import of a retired name (a record field may stay)
+            name = (node.id if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                    else node.name if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.alias)) else None)
+            if name in RETIRED_NAMES:
+                found.setdefault(path, set()).add(name)
+            if (group_of(path) == "lattice" and isinstance(node, ast.Constant) and isinstance(node.value, float)
+                    and node.value in RETIRED_LITERALS):
+                found.setdefault(path, set()).add(repr(node.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in RETIRED_NAMES:
+                        found.setdefault(path, set()).add(target.id)
+    assert found == {}

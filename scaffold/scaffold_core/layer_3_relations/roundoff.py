@@ -8,9 +8,11 @@ Rules:
 - No decision reads the UNCERTAIN mark (test_rule_c_mark).
 - A large uncertainty cannot justify a correction.
 - One tolerance and one predicate per concept (LAT-4): equality by tau
-  (structural_match), an angle by tau_angle (angle_kind: straight, right,
-  parallel, the same angle), a line by tau_angle per vertex and tau_line in
-  total (is_line). The tolerance names are read only here.
+  (structural_match, relative_match), an angle by tau_angle (angle_kind:
+  straight, right, parallel, the same angle), a line by tau_angle per vertex
+  and tau_line in total (is_line). The tolerance names are read only here, the
+  right angles only by nearest_right and tau_line only by line_measures
+  (test_lattice_budget, the owners test).
 """
 
 from math import acos, atan2, pi, radians
@@ -44,6 +46,24 @@ def structural_match(residual, error):
     return residual <= STRUCTURAL_TOLERANCE
 
 
+def relative_match(difference, scale):
+    """Equality relative to a scale: a difference within tau of the scale (lengths of one tier, a side's
+    deviation against its span, an area against a span squared)."""
+    return difference <= STRUCTURAL_TOLERANCE * scale
+
+
+def keeps_projected_length(along_normal, step_length):
+    """A step keeps its length in projection within tau, (1 - tau) of it at least: its component along the
+    normal squared is at most tau (2 - tau) of its length squared (the lattice's flat patch, DD-56)."""
+    return along_normal ** 2 <= STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE) * step_length ** 2
+
+
+def structural_measures(pairs):
+    """The (residual, error, tolerance) measures of structural_match over (residual, error) pairs, for
+    uncertain_within."""
+    return [(residual, error, STRUCTURAL_TOLERANCE) for residual, error in pairs]
+
+
 def uncertain_near(residual, error, tolerance=STRUCTURAL_TOLERANCE):
     """The UNCERTAIN mark of rule C: the error reaches across the tolerance. Only records read it."""
     return abs(residual - tolerance) <= error
@@ -66,15 +86,21 @@ def angle_kind(angle):
     """
     if angle_match(abs(angle - pi)):
         return RunCornerKind.STRAIGHT
-    if any(angle_match(abs(angle - right)) for right in RIGHT_CORNER_ANGLES):
+    if angle_match(abs(angle - nearest_right(angle))):
         return RunCornerKind.RIGHT
     return RunCornerKind.OTHER
+
+
+def nearest_right(*angles):
+    """The right angle, convex (pi/2) or reflex (3 pi/2), nearest to all the given angles: the one reader of
+    RIGHT_CORNER_ANGLES."""
+    return min(RIGHT_CORNER_ANGLES, key=lambda right: max(abs(angle - right) for angle in angles))
 
 
 def corner_residual(angle):
     """How far an angle lies from the nearest corner target, straight or right: angle_kind compares it with
     tau_angle, and rule C marks it within its error of tau_angle."""
-    return min(abs(angle - target) for target in (pi, *RIGHT_CORNER_ANGLES))
+    return min(abs(angle - pi), abs(angle - nearest_right(angle)))
 
 
 def angle_uncertain(residual, error):
@@ -135,28 +161,33 @@ def accumulated_turn(turns):
     return largest
 
 
-def is_line(turns):
-    """The one predicate of the line (DD-48): every signed vertex turn within tau_angle and the accumulated turn
-    within tau_line. A piece and any interval of it are read alike."""
-    return all(angle_match(abs(turn)) for turn in turns) and accumulated_turn(turns) <= LINE_TURN_TOLERANCE
+def is_line(turns, accumulated=None):
+    """The one predicate of the line (DD-48): every vertex turn within tau_angle and the accumulated turn within
+    tau_line (line_measures). A piece and any interval of it are read alike; a 3D walk, whose turns have no
+    sign, passes its accumulated turn (is_direction_line)."""
+    *steps, (total, _, limit) = line_measures(((turn, 0.) for turn in turns),
+                                              None if accumulated is None else (accumulated, 0.))
+    return all(angle_match(residual) for residual, _, _ in steps) and total <= limit
 
 
 def is_direction_line(directions):
     """The line predicate on the 3D directions of a walk (directional runs, DD-48): every step within tau_angle
     and no two directions more than tau_line apart, the accumulated turn of a walk whose turns have no sign."""
     directions = tuple(directions)
-    if not all(is_same_direction(a, b) for a, b in zip(directions, directions[1:])):
-        return False
-    return all((vector_angle(a, b) or 0.) <= LINE_TURN_TOLERANCE
-               for i, a in enumerate(directions) for b in directions[i + 1:])
+    steps = [vector_angle(a, b) or 0. for a, b in zip(directions, directions[1:])]
+    spread = max((vector_angle(a, b) or 0. for i, a in enumerate(directions) for b in directions[i + 1:]),
+                 default=0.)
+    return is_line(steps, spread)
 
 
-def line_measures(measured):
-    """The (residual, error, tolerance) measures of is_line over (turn, error) pairs, for uncertain_within."""
+def line_measures(measured, accumulated=None):
+    """The (residual, error, tolerance) measures of a line over (turn, error) pairs, the one reader of tau_line:
+    each turn against tau_angle and the accumulated turn (by default the largest |partial sum| of the turns,
+    with the sum of their errors) against tau_line. is_line decides them; uncertain_within marks them."""
     measured = tuple(measured)
-    return ([(abs(turn), error, ANGLE_TOLERANCE) for turn, error in measured]
-            + [(accumulated_turn(tuple(turn for turn, _ in measured)), sum(error for _, error in measured),
-                LINE_TURN_TOLERANCE)])
+    if accumulated is None:
+        accumulated = accumulated_turn(tuple(turn for turn, _ in measured)), sum(error for _, error in measured)
+    return [(abs(turn), error, ANGLE_TOLERANCE) for turn, error in measured] + [(*accumulated, LINE_TURN_TOLERANCE)]
 
 
 def uncertain_within(measures):

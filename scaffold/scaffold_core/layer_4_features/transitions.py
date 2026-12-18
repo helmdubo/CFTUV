@@ -21,7 +21,7 @@ from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length,
 from scaffold_core.layer_2_geometry.profile_translation import profile_translation
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import (
-    STRUCTURAL_TOLERANCE, straight_chord_error, structural_match, uncertain_count, uncertain_near, uncertain_reached,
+    straight_chord_error, structural_match, structural_measures, uncertain_count, uncertain_near, uncertain_reached,
     uncertain_within,
 )
 from scaffold_core.layer_4_features.model import (
@@ -152,7 +152,7 @@ def _window_transition(patch, topology, geometry, pieces, hosts, fans, contact_m
     surface = geometry.patch_facts[patch.id]
     deviations = [(length(subtract(n, surface.normal)), error + surface.normal_error_radians)
                   for n, error in surface.face_normals]
-    planar_marks.append((patch.id, uncertain_within((d, e, STRUCTURAL_TOLERANCE) for d, e in deviations)))
+    planar_marks.append((patch.id, uncertain_within(structural_measures(deviations))))
     if all(structural_match(deviation, error) for deviation, error in deviations):
         return None
     loops = [topology.loops[k] for k in patch.loop_ids]

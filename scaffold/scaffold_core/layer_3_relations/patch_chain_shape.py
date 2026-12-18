@@ -42,8 +42,8 @@ from scaffold_core.layer_2_geometry.measures import (
 )
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, PatchChainShapeRelation
 from scaffold_core.layer_3_relations.roundoff import (
-    STRUCTURAL_TOLERANCE, accumulated_turn, beyond_angle, is_line, line_measures, structural_match, uncertain_near,
-    uncertain_within,
+    accumulated_turn, beyond_angle, is_line, line_measures, relative_match, structural_match, structural_measures,
+    uncertain_near, uncertain_within,
 )
 
 
@@ -127,7 +127,7 @@ def _tangent_arcs(segments, turns, closed, marked):
     every candidate arc's segments.
     """
     n = len(segments)
-    limit = STRUCTURAL_TOLERANCE * sum(s.length for s in segments)
+    total = sum(s.length for s in segments)
     for start in range(n) if closed else range(1, n - 2):
         tangent = segments[start-1].direction
         chords = []
@@ -137,16 +137,16 @@ def _tangent_arcs(segments, turns, closed, marked):
             span = length(chord)
             # A returning arc (more than half a circle) reverses progress
             # along the entry tangent. It cannot be an intervening side.
-            if span <= EPSILON or dot(tangent, chord) < -STRUCTURAL_TOLERANCE * span:
+            if span <= EPSILON or not relative_match(-dot(tangent, chord), span):
                 break
             normal = cross(tangent, chord)
-            if i == start and length(normal) <= STRUCTURAL_TOLERANCE * span:
+            if i == start and relative_match(length(normal), span):
                 break
             curvature = scale(normal, 1. / span**2)
             # Stop if even the entire chain cannot cover the discrepancy
             # between two successive estimates of the inverse diameter.
-            if chords and length(subtract(chords[-1][0], scale(curvature, chords[-1][1]))) > (
-                    1 + chords[-1][1] / span**2) * limit:
+            if chords and not relative_match(length(subtract(chords[-1][0], scale(curvature, chords[-1][1]))),
+                                             (1 + chords[-1][1] / span**2) * total):
                 break
             end = (i + 1) % n
             if interior and not is_line(interior):
@@ -223,7 +223,7 @@ def _patch_chain_shape(
             corners.add(index)
         # The turn exceeds the line tolerance as the residual of the threshold over the turn lies within 0.
         mark = uncertain_within((beyond_angle(abs(turn.surface_turn), turn.angle_error),
-                                 *((abs(t.surface_turn), t.angle_error, STRUCTURAL_TOLERANCE) for t in sides)))
+                                 *structural_measures((abs(t.surface_turn), t.angle_error) for t in sides)))
         for j in (index - 1, index):
             marked[segments[j].segment_index] |= mark
     arcs = set()
@@ -343,8 +343,7 @@ def _piece_record(
     # Rule C marks of the kind and, on a line, of its precision (chain_refinement.line_precision).
     errors = sum(e for _, e in measured)
     shape = line_measures(measured)
-    precision = [(abs(t), e, STRUCTURAL_TOLERANCE) for t, e in measured]
-    precision.append((abs(sum(t for t, _ in measured)), errors, STRUCTURAL_TOLERANCE))
+    precision = structural_measures([(abs(t), e) for t, e in measured] + [(abs(sum(t for t, _ in measured)), errors)])
     uncertain = any((bounded_uncertain, kind is not PatchChainShapeKind.UNRESOLVED and uncertain_within(shape),
                      kind is PatchChainShapeKind.SURFACE_LINE and uncertain_within(precision)))
     return PatchChainShapeRelation(

@@ -39,7 +39,8 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerKind,
 )
 from scaffold_core.layer_3_relations.roundoff import (
-    STRUCTURAL_TOLERANCE, angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, structural_match,
+    angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, keeps_projected_length, relative_match,
+    structural_match,
     uncertain_near, vector_angle,
 )
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
@@ -299,7 +300,7 @@ def _snap(lengths):
     """
     top, tier = None, {}
     for key in sorted(lengths, key=lengths.__getitem__, reverse=True):
-        if top is None or top - lengths[key] > STRUCTURAL_TOLERANCE * top:
+        if top is None or not relative_match(top - lengths[key], top):
             top = lengths[key]
         tier[key] = top
     return {key: tier[key] for key in lengths}
@@ -868,7 +869,6 @@ def _defects(index: _Index):
 def boundary_normals(runs, geometry):
     """Keep patch normals where every boundary step preserves its length in projection."""
     normals = {patch: normalize(geometry.patch_facts[patch].normal) for patch in {e.patch_id for e in runs}}
-    limit = STRUCTURAL_TOLERANCE * (2 - STRUCTURAL_TOLERANCE)
     seen = set()
     for e in runs:
         key = e.patch_id, e.parent_chain_id
@@ -878,7 +878,7 @@ def boundary_normals(runs, geometry):
         normal = normals[e.patch_id]
         segments = geometry.chain_facts[e.parent_chain_id].segments
         if (not segments or dot(normal, normal) < EPSILON
-                or any(dot(s.vector, normal)**2 > limit * s.length**2 for s in segments)):
+                or not all(keeps_projected_length(dot(s.vector, normal), s.length) for s in segments)):
             del normals[e.patch_id]
     return normals
 

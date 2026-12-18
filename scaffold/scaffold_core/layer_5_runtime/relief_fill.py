@@ -19,7 +19,7 @@ except ImportError:
     np = None
 
 from scaffold_core.layer_2_geometry.measures import cross, dot, length, subtract, triangle_signs
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import relative_match
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN, component_roots
 from scaffold_core.layer_5_runtime.uv_quality import (
     score_chart, signed_double_area as _area, source_area, storage_step, stored_uv,
@@ -224,7 +224,7 @@ def support_contours(points, triangles, roles, cyclic):
                 continue
             drift = RESIDUAL_TOLERANCE_PER_SPAN * max(spans[i], spans[j])
             witnesses = [(x, y) for x, y in ((i, j), (j, i))
-                         if length(normals[x]) > STRUCTURAL_TOLERANCE * spans[x]**2]
+                         if not relative_match(length(normals[x]), spans[x]**2)]
             if all(abs(dot(normals[x], subtract(points[w], points[u]))) <= drift * length(normals[x])
                    for x, y in witnesses for w in triangles[y] if w not in (u, v)):
                 links.append((i, j))
@@ -242,7 +242,7 @@ def support_contours(points, triangles, roles, cyclic):
         # A rounded ear can point backwards even on the same flat support.
         # Only a resolved reversal vetoes the disk. Its original triangles
         # still participate in the independent stored-UV winding check.
-        if area <= STRUCTURAL_TOLERANCE * spans[anchor]**2 or any(
+        if relative_match(area, spans[anchor]**2) or any(
                 dot(normals[anchor], normals[i]) <= 0 and
                 triangle_signs(tuple(points[v] for v in triangles[i]), normals[anchor])[2] <= 0
                 for i in group):

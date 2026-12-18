@@ -52,7 +52,7 @@ from scaffold_core.layer_2_geometry.measures import (
 from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import (
-    STRUCTURAL_TOLERANCE, angle_match, is_same_direction, roundoff_match, straight_chord_error, vector_angle,
+    angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,
 )
 from scaffold_core.layer_4_features.model import FeatureConstraintKind, WindowProfile
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
@@ -581,7 +581,7 @@ def _ordered_contacts(context, rigidity, directives):
             group, neg = priorities[row.id]
             if not i:
                 first, anchor = group, neg
-            if first == group and neg - anchor <= STRUCTURAL_TOLERANCE * abs(anchor):
+            if first == group and relative_match(neg - anchor, abs(anchor)):
                 continue
         if i - start > 1:
             pairs = defaultdict(list)

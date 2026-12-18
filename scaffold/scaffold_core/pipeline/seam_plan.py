@@ -14,7 +14,7 @@ from math import acos, fsum
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_VERTICAL_APART_FROM_HORIZONTAL,
@@ -260,7 +260,7 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     def tied(value, best):
         # Both scores are cosines. A fixed difference in cosine would
         # erase an inclination of nearly a degree at a vertical rail.
-        return acos(max(-1., min(1., best))) - acos(max(-1., min(1., value))) <= STRUCTURAL_TOLERANCE
+        return structural_match(acos(max(-1., min(1., best))) - acos(max(-1., min(1., value))), 0.)
 
     for i in range(2):
         best = min(c[0][i] for c in candidates)
