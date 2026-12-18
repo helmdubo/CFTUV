@@ -23,6 +23,7 @@ from scaffold_core.layer_0_source.snapshot import (
     SourceMeshSnapshot,
 )
 from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_3_relations.direction_families import RunEnds
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -207,6 +208,14 @@ def test_artist_cyl32_side_rings_bridge_across_seam_bounded_patches() -> None:
         and any("f0" in str(patch_id) or "f6" in str(patch_id) for patch_id in family.patch_ids)
     )
     assert cap_side_families == ()
+
+
+def test_a_run_alone_in_its_loop_does_not_follow_itself() -> None:
+    runs = run_pass_1_relations(run_pass_0(make_single_quad_source())).relation_snapshot.patch_chain_directional_evidence
+    ids = [run.id for run in runs]
+    assert RunEnds(runs, ()).following == dict(zip(ids, ids[1:] + ids[:1]))
+    assert RunEnds(runs[:2], ()).following == {ids[0]: ids[1], ids[1]: ids[0]}
+    assert RunEnds(runs[:1], ()).following == {}
 
 
 def test_in_patch_geodesic_merges_folded_single_patch_but_not_quad_corners() -> None:

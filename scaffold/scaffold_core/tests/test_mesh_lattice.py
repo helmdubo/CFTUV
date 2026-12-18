@@ -43,7 +43,9 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
     make_turned_holes_row_source,
     make_window_reveal_source,
 )
-from scaffold_core.tests.test_lattice_invariance import _exact_ring, lattice_of, moved, relation_signature
+from scaffold_core.tests.test_lattice_invariance import (
+    _exact_ring, damaged, lattice_of, moved, relation_signature,
+)
 from scaffold_core.tests.test_surface_precision import _panels
 
 RIGHT, STRAIGHT, OTHER = RunCornerKind.RIGHT, RunCornerKind.STRAIGHT, RunCornerKind.OTHER
@@ -222,14 +224,27 @@ def test_a_slit_is_two_sides_of_one_edge_inside_one_patch():
     assert mesh.relation("a", down, up).kind is Kind.SAME_CHAIN
     # In the patch the two sides meet at a right corner (270 degrees), so their groups differ: an odd cycle.
     assert mesh.line(*down) != mesh.line(*up)
-    # Where the slit opens, b-a goes straight on as a-f across it, and their groups differ too: a second odd cycle.
-    before, after = ("X", "b", "a"), ("X", "a", "f")
-    group = mesh.lattice.group_by_line
-    assert mesh.relation("a", before, after).parity == 0 and group[mesh.line(*before).id] != group[mesh.line(*after).id]
-    # The witness is the first in source order (G0 DD-56): the walk of the loop starts at a-f and ends with the slit.
-    region, = mesh.lattice.regions
-    assert [mesh.names(region.odd_cycle.line_ids), len(region.odd_cycle.relations)] == [[after, before], 1]
     assert _present(mesh) == {"0": 90.}
+    # Where the slit opens, b-a is at a right angle to 0-a across it, yet one group holds both: a second odd cycle.
+    before, group = ("X", "b", "a"), mesh.lattice.group_by_line
+    assert mesh.relation("a", before, up).parity == 1 and group[mesh.line(*before).id] == group[mesh.line(*up).id]
+    # The witness is the first in source order (G0 DD-56): the edge a-b comes before 0-a, then 0-a before all.
+    source = mesh.context.source_snapshot
+    first = replace(source, edges={"e_0_a": source.edges["e_0_a"], **source.edges})
+    for found, witness in ((mesh, {before, up}), (_Mesh(first), {down, up})):
+        region, = found.lattice.regions
+        assert set(found.names(region.odd_cycle.line_ids)) == witness and len(region.odd_cycle.relations) == 1
+
+
+@pytest.mark.parametrize("seams", (False, ("a",), True))
+def test_the_witness_of_an_odd_cycle_does_not_depend_on_the_order_of_the_records(seams):
+    context = run_pass_1_relations(run_pass_0(make_box_corner_source(seams=seams)))
+    rel = context.relation_snapshot
+    again = damaged(context, run_corner_relations=rel.run_corner_relations[::-1],
+                    run_endpoint_junctions=rel.run_endpoint_junctions[::-1])
+    cycles = [[cycle.line_ids, [{r.first_run_id, r.second_run_id} for r in cycle.relations]]
+              for lattice in (rel.line_lattice, again.relation_snapshot.line_lattice) for cycle in lattice.odd_cycles]
+    assert len(cycles) == 2 and cycles[0] == cycles[1]
 
 
 # ------------------------------------------------------------------ the capped cylinder
@@ -556,7 +571,8 @@ def test_a_corner_pair_at_a_node_joins_no_supports():
     patches = tuple(line_lattice.PatchLattice(patch, (line,), (line_lattice.LatticeSupport(line.id, (line.id,)),), ())
                     for patch, line in (("P", first), ("Q", second)))
     corner = line_lattice.LatticeRelation(Kind.CORNER, "ra", "rb", pi / 2, RIGHT, True, None, "n")
-    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)})
+    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)},
+                                             {"ra": (0,), "rb": (1,)})
     assert len(regions) == 2 and groups == {"a": 0, "b": 0}
 
 

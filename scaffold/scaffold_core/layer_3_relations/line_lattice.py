@@ -540,7 +540,7 @@ def _patch_record(patch_id, view: _PatchLines, groups, components, classes, inde
     """Supports, their seeds, conflicts and the relation each line entered by, from one partition."""
     relations = _patch_relations(view, classes, index, parallel_uncertain)
     adjacent = defaultdict(list)
-    for relation in relations:
+    for relation in _in_source_order(relations, view.run_order):
         first, second = view.line_of[relation.first_run_id], view.line_of[relation.second_run_id]
         adjacent[first].append((second, relation))
         adjacent[second].append((first, relation))
@@ -612,6 +612,14 @@ def _entries(seed, adjacent):
                 level[other] = step
                 heappush(pending, (step, other))
     return {line: None if step < 0 else _ENTRY[step] for line, step in level.items()}
+
+
+def _in_source_order(relations, run_order):
+    """The relations by the source order of their runs: the first odd cycle in it is the witness (DD-56)."""
+    def place(relation):
+        return sorted((run_order[relation.first_run_id], run_order[relation.second_run_id]))
+
+    return sorted(relations, key=place)
 
 
 def _odd_cycle(seed, adjacent):
@@ -701,7 +709,7 @@ def mesh_lattice(
                         and r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))
     order = {line: key for view in views for line, key in view.order.items()}
     errors = {line: error for view in views for line, error in view.errors.items()}
-    regions, group_by_line = _skeleton(patches, node_relations, line_of, order, errors)
+    regions, group_by_line = _skeleton(patches, node_relations, line_of, order, index.order, errors)
     rings = _rings(patches, node_relations, line_of)
     diagnostics = () if not unmeasured else (Diagnostic(
         "LATTICE_CLOSURE_UNMEASURED", DiagnosticSeverity.WARNING,
@@ -936,7 +944,7 @@ def _closures(index: _Index, contacts):
     return closure
 
 
-def _skeleton(patches, node_relations, line_of, order, errors=None):
+def _skeleton(patches, node_relations, line_of, order, run_order, errors=None):
     """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
 
     The root of a region is its heaviest support by tier, a tie by the source order of its seed line."""
@@ -957,17 +965,16 @@ def _skeleton(patches, node_relations, line_of, order, errors=None):
     strength = _snap(weight, weight_error, tops, tier_marks)
     rank = {key: (-strength[key], order[seed_of[key]], i) for i, key in enumerate(keys)}
     edges = defaultdict(list)
-    for relations in node_relations.values():
-        for relation in relations:
-            first, second = line_of.get(relation.first_run_id), line_of.get(relation.second_run_id)
-            if (relation.kind is LatticeRelationKind.CORNER or relation.parity is None
-                    or first not in support_of or second not in support_of):
-                continue
-            flip = group_of[first] ^ group_of[second] ^ relation.parity
-            a, b = support_of[first], support_of[second]
-            edges[a].append((b, flip, relation))
-            if a != b:
-                edges[b].append((a, flip, relation))
+    for relation in _in_source_order((r for found in node_relations.values() for r in found), run_order):
+        first, second = line_of.get(relation.first_run_id), line_of.get(relation.second_run_id)
+        if (relation.kind is LatticeRelationKind.CORNER or relation.parity is None
+                or first not in support_of or second not in support_of):
+            continue
+        flip = group_of[first] ^ group_of[second] ^ relation.parity
+        a, b = support_of[first], support_of[second]
+        edges[a].append((b, flip, relation))
+        if a != b:
+            edges[b].append((a, flip, relation))
     regions, group_by_line, seen = [], {}, set()
     for start in keys:
         if start in seen:

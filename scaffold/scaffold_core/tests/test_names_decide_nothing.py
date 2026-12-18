@@ -13,7 +13,6 @@ Rules:
   holds such ties; source order decides them (G0 DD-56).
 """
 
-from collections import Counter
 from dataclasses import replace
 from math import dist
 
@@ -110,7 +109,8 @@ def by_place(context, signature):
     again = {
         "supports": lambda value: {at(key): unordered(seed) for key, seed in value.items()},
         "regions": lambda value: tuple((unordered(seed), *rest) for seed, *rest in value),
-        "corners": lambda value: tuple((unordered((a, b)), kind) for a, b, kind in value),
+        **dict.fromkeys(("corners", "inside"), lambda value: tuple(
+            (unordered((a, b)), kind) for a, b, kind in value)),
         "pairs": lambda value: tuple((at(node), unordered((a, b)), *at(tuple(rest))) for node, a, b, *rest in value),
         **dict.fromkeys(("families", "lines", "rings"), lambda value: tuple(map(unordered, value))),
     }
@@ -131,15 +131,11 @@ def changed_fields(before, after):
         *(by_place(built[0], relation_signature(built[0])) for built in (before, after)), None)}
     plans = [by_place(built[0], plan_signature(*built)) for built in (before, after)]
     plan = {field for field in plans[0] if plans[0][field] != plans[1][field]}
-    pins, inside, cycles = [], [], []
+    pins, cycles = [], []
     for context, _, result in (before, after):
         place = _places(context)
         cycles.append(_cycles(context, place))
         pins.append({(place[v.patch_id], place[v.vertex_id]): v.uv for v in result.vertices if v.pinned})
-        inside.append(Counter((frozenset((place[r.first_run_id], place[r.second_run_id])), r.kind)
-                              for patch in context.relation_snapshot.line_lattice.patches for r in patch.relations))
-    if inside[0] != inside[1]:  # the relations inside a patch, which relation_signature leaves out
-        relations.add("inside")
     if cycles[0] != cycles[1]:  # the witness of an odd cycle is the first in source order
         relations.add("cycles")
     if any(dist(uv, pins[1][key]) > UV_ROUNDOFF for key, uv in pins[0].items() if key in pins[1]):
