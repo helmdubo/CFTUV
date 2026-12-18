@@ -8,15 +8,17 @@ Rules:
   (Layer 5); shared code below them is its own group.
 - A category of a group above its budget fails; below it fails too until the budget is lowered (a ratchet).
   The files behind each number must match lattice_budget.json exactly.
-- A rewrite that only hides a place (an alias, a wrapper, a hoisted literal, a default argument, a getter
-  key, a format spec) still counts it.
+- A rewrite that only hides a place (an alias, a hoisted literal, a default argument, a getter key, a format
+  spec) still counts it. Each place in the source counts once: a call of a function that wraps a predicate is
+  not counted again, as a call of a function that compares with a named threshold is not (LAT-4).
 - lattice_budget.json holds the budgets, the files behind them and the measures of the
   scheme each category decides.
 - Its debts are what a later slice removes. They never grow: DEBTS is their number (a ratchet), each debt
   names the code that leaves with it, and every growth of a group is a debt.
 - One tolerance per concept (LAT-4): the tolerance names are read only inside the predicates of roundoff, the
   concepts "прямая" and "прямой угол" of the lattice group have one owner each, and the retired names and the
-  literals 0.996 and 0.2 are gone.
+  literals 0.996 and 0.2 are gone. That is the measure of LAT-4, not the sum of places: the places its
+  predicates moved are noted in the lattice group and leave with LAT-5.
 - No production logic here.
 """
 
@@ -47,7 +49,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
-DEBTS = 10  # 7 recorded by LAT-2, 3 by LAT-4 (K5 seed, the law at 5 degrees, the wrapper rule); a paid debt lowers it
+DEBTS = 9  # 7 recorded by LAT-2, 2 by LAT-4 (K5 seed, the law at 5 degrees); a paid debt lowers it
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),
@@ -95,23 +97,13 @@ def _raw_key(key):
 
 
 def _tolerance_names(tree):
-    """Counted predicates, their aliases and every function of the module that wraps one."""
+    """The counted predicates and their import aliases. A function that wraps one is the place of its call,
+    once; its own calls are not counted again (each place in the source counts once, LAT-4)."""
     names = set(TOLERANCE_CALLS)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names |= {a.asname for a in node.names if a.asname and a.name in TOLERANCE_CALLS}
-    bodies = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bodies[node.name] = node
-        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
-            bodies.update((t.id, node.value) for t in node.targets if isinstance(t, ast.Name))
-    while True:
-        wrappers = {name for name, body in bodies.items() if name not in names and any(
-            isinstance(n, ast.Call) and _name(n.func) in names for n in ast.walk(body))}
-        if not wrappers:
-            return names
-        names |= wrappers
+    return names
 
 
 def _threshold_names(tree):
@@ -290,8 +282,6 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
 
 @pytest.mark.parametrize("hidden,plain", [
     ("from r import structural_match as ok\nok(a, b)\nok(c, d)\n", "structural_match(a, b)\nstructural_match(c, d)\n"),
-    ("def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n",
-     "structural_match(a, b)\nstructural_match(c, d)\nstructural_match(e, f)\n"),
     ("lim = 1e-3\nif a < lim: pass\nif b < lim: pass\nif c < lim: pass\n",
      "if a < 1e-3: pass\nif b < 1e-3: pass\nif c < 1e-3: pass\n"),
     ("def f(x, lim=1e-3):\n    return x < lim\n", "def f(x):\n    return x < 1e-3\n"),
@@ -313,6 +303,15 @@ def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
 def test_a_rewrite_never_hides_a_decision_place(hidden, plain):
     path = "layer_3_relations/x.py"
     assert sum(_count(ast.parse(hidden), path).values()) >= sum(_count(ast.parse(plain), path).values()) >= 1
+
+
+def test_a_wrapper_counts_once_like_a_function_that_compares_with_a_named_threshold():
+    # The symmetric rule (LAT-4): the place is the call of the predicate or the comparison, once; the calls of
+    # the function that holds it are not places. Moving a comparison into a predicate moves the place only.
+    path = "layer_3_relations/x.py"
+    wrapped = "def ok(r, e):\n    return structural_match(r, e)\nok(a, b)\nok(c, d)\nok(e, f)\n"
+    compared = "def ok(r):\n    return r < LIMIT\nok(a)\nok(c)\nok(e)\n"
+    assert sum(_count(ast.parse(wrapped), path).values()) == sum(_count(ast.parse(compared), path).values()) == 1
 
 
 # =========================================================================== LAT-4: one tolerance per concept

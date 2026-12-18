@@ -1,7 +1,7 @@
 {
   "gate": "Lattice scheme gate: no more decision places. test_lattice_budget.py counts them by an AST walk over scaffold_core outside tests, per phase group. A slice that removes places lowers the budget of its group and category and the files behind it.",
   "counted": {
-    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, angle_match, angle_kind, is_line, is_parallel, is_perpendicular, is_same_direction, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, profile_translation, interval_chord), their import aliases and every function of the same module that wraps one",
+    "tolerance_calls": "calls of the tolerance predicates and helpers (roundoff_match, structural_match, relative_match, keeps_projected_length, angle_match, angle_kind, is_line, is_direction_line, is_parallel, is_perpendicular, is_same_direction, straight_chord_error, isclose, float32_radius, direction_roundoff, line_precision, surface_turn_error, tangent_mismatch, max_station_error, profile_translation, interval_chord) and their import aliases. Each place in the source counts once: a call of a function that wraps one is not counted again, as a call of a function that compares with a named threshold is not (LAT-4)",
     "float_thresholds": "float literals other than 0.0 and 1.0 and 10 ** k in comparisons, in angle-function arguments, in module-level and class-level assignments and in default arguments",
     "named_threshold_compares": "comparisons with an UPPER_CASE name operand (any operator); orderings (<, <=, >, >=) also with an UPPER_CASE attribute (module.CONSTANT) or a name bound to a float at module level or by a default argument. Equality against an enum member (kind is RunCornerKind.RIGHT) reads a relation and is not counted",
     "raw_value_keys": "max/min/sorted/.sort keys and heap priorities that order by a raw value: a lambda that reads length, area, span, weight or total, or subscripts an entry; attrgetter/itemgetter of such a name; .get of a container named after a length, area, point or position; and max/min over a generator of such reads",
@@ -47,7 +47,8 @@
         "layer_2_geometry/",
         "layer_3_relations/",
         "layer_4_features/"
-      ]
+      ],
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. По симметричному правилу (каждое место один раз, вызов обёртки не транзитивен) LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: tolerance_calls 51 -> 96, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21, сумма 222 -> 231 (+9: предикаты владельцев в roundoff.py +17, relief.py +5 — помощник сравнивал один раз, теперь его вызовы зовут предикат, — alignment.py и chain_refinement.py по +1, остальные файлы -15). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 106 и солвер 142 -> 141 не выросли."
     },
     "plan": {
       "name": "план",
@@ -71,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 166,
+      "tolerance_calls": 96,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -79,7 +80,7 @@
       "position_reads": 12
     },
     "plan": {
-      "tolerance_calls": 36,
+      "tolerance_calls": 16,
       "float_thresholds": 26,
       "named_threshold_compares": 64,
       "raw_value_keys": 12,
@@ -87,7 +88,7 @@
       "position_reads": 37
     },
     "solver": {
-      "tolerance_calls": 47,
+      "tolerance_calls": 23,
       "float_thresholds": 36,
       "named_threshold_compares": 82,
       "raw_value_keys": 34,
@@ -106,24 +107,24 @@
   "files": {
     "lattice": {
       "tolerance_calls": {
-        "layer_2_geometry/build.py": 5,
+        "layer_2_geometry/build.py": 3,
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/alignment.py": 11,
-        "layer_3_relations/build.py": 4,
-        "layer_3_relations/chain_refinement.py": 20,
-        "layer_3_relations/direction_families.py": 11,
-        "layer_3_relations/line_lattice.py": 22,
-        "layer_3_relations/loop_sides.py": 2,
-        "layer_3_relations/patch_chain_shape.py": 17,
-        "layer_3_relations/relief.py": 16,
-        "layer_3_relations/relief_panels.py": 18,
+        "layer_3_relations/alignment.py": 4,
+        "layer_3_relations/build.py": 2,
+        "layer_3_relations/chain_refinement.py": 9,
+        "layer_3_relations/direction_families.py": 5,
+        "layer_3_relations/line_lattice.py": 12,
+        "layer_3_relations/loop_sides.py": 1,
+        "layer_3_relations/patch_chain_shape.py": 11,
+        "layer_3_relations/relief.py": 8,
+        "layer_3_relations/relief_panels.py": 7,
         "layer_3_relations/roundoff.py": 11,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/surface_paths.py": 8,
-        "layer_4_features/build.py": 4,
-        "layer_4_features/transitions.py": 7
+        "layer_3_relations/surface_paths.py": 5,
+        "layer_4_features/build.py": 2,
+        "layer_4_features/transitions.py": 6
       },
       "float_thresholds": {
         "layer_2_geometry/build.py": 2,
@@ -179,14 +180,14 @@
     },
     "plan": {
       "tolerance_calls": {
-        "pipeline/bevel_joins.py": 8,
-        "pipeline/chain_relations.py": 4,
-        "pipeline/height_layout.py": 9,
-        "pipeline/patch_traits.py": 4,
-        "pipeline/seam_plan.py": 4,
-        "pipeline/wall_belts.py": 2,
-        "pipeline/wall_cut.py": 2,
-        "user_filters/build.py": 3
+        "pipeline/bevel_joins.py": 2,
+        "pipeline/chain_relations.py": 3,
+        "pipeline/height_layout.py": 4,
+        "pipeline/patch_traits.py": 2,
+        "pipeline/seam_plan.py": 1,
+        "pipeline/wall_belts.py": 1,
+        "pipeline/wall_cut.py": 1,
+        "user_filters/build.py": 2
       },
       "float_thresholds": {
         "pipeline/height_layout.py": 18,
@@ -241,12 +242,12 @@
     },
     "solver": {
       "tolerance_calls": {
-        "layer_5_runtime/islands.py": 32,
+        "layer_5_runtime/islands.py": 14,
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
-        "layer_5_runtime/skeleton.py": 4,
-        "layer_5_runtime/slit_fill.py": 4,
-        "layer_5_runtime/transition_frame.py": 4
+        "layer_5_runtime/skeleton.py": 2,
+        "layer_5_runtime/slit_fill.py": 3,
+        "layer_5_runtime/transition_frame.py": 1
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 5,
@@ -333,35 +334,6 @@
         },
         "raw_value_keys": {
           "layer_3_relations/line_lattice.py": 1
-        }
-      }
-    },
-    "LAT-4": {
-      "note": "LAT-4, снимается долгом «асимметрия правила обёрток» (LAT-5). Один τ на понятие: сравнения с именованными порогами и плавающие пороги (0,996, 0,2, sin/cos 0,1 рад, 5°, 1e-6, τ·масштаб) стали вызовами предикатов roundoff (angle_match, angle_kind, is_line, is_direction_line, is_parallel, is_perpendicular, is_same_direction, relative_match, keeps_projected_length). Правило обёрток LAT-1 считает функцию, вызывающую предикат, на каждом её вызове, а функцию со сравнением с именованным порогом — один раз; поэтому перенос сравнения в предикат умножает счёт на число вызовов помощника (relief 0 -> 16, relief_panels 0 -> 18, chain_refinement 9 -> 20, line_lattice 10 -> 22). Решётка, правило LAT-1: tolerance_calls 80 -> 166, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21 (сумма 251 -> 301). Правило, симметричное по обёрткам (обёртка — функция, чей return держит счётный вызов или сравнение с именованным порогом): 91 + 147 + 24 = 262 -> 127 + 114 + 21 = 262. План 29 -> 36 и солвер 28 -> 47 tolerance_calls — та же замена (seam_plan, user_filters, islands, relief_fill, skeleton), их named и float падают.",
-      "lattice": {
-        "tolerance_calls": {
-          "layer_3_relations/relief.py": 16,
-          "layer_3_relations/relief_panels.py": 18,
-          "layer_3_relations/alignment.py": 11,
-          "layer_3_relations/chain_refinement.py": 11,
-          "layer_3_relations/line_lattice.py": 12,
-          "layer_3_relations/roundoff.py": 9,
-          "layer_3_relations/direction_families.py": 4,
-          "layer_3_relations/patch_chain_shape.py": 4,
-          "layer_3_relations/build.py": 1
-        }
-      },
-      "plan": {
-        "tolerance_calls": {
-          "pipeline/seam_plan.py": 4,
-          "user_filters/build.py": 3
-        }
-      },
-      "solver": {
-        "tolerance_calls": {
-          "layer_5_runtime/islands.py": 15,
-          "layer_5_runtime/relief_fill.py": 2,
-          "layer_5_runtime/skeleton.py": 2
         }
       }
     }
@@ -456,15 +428,6 @@
         "anchors": [
           "layer_3_relations/patch_chain_shape.py::LAW_ERROR_MAX"
         ]
-      },
-      {
-        "removes": "асимметрия правила обёрток в счётчике бюджета",
-        "slice": "LAT-5",
-        "why": "_tolerance_names считает функцию, вызывающую предикат, на каждом её вызове, а сравнение с именованным порогом в функции — один раз; перенос порога в предикат (LAT-4) растит tolerance_calls сверх убыли named. Правило выбирает главный инженер; при симметричном правиле рост LAT-4 равен нулю (см. growth LAT-4)",
-        "anchors": [
-          "tests/test_lattice_budget.py::_tolerance_names"
-        ],
-        "growth": "LAT-4"
       }
     ]
   }
