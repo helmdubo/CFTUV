@@ -43,7 +43,10 @@ REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the ma
 # (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it.
 FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"},
            "layer_3_relations/line_lattice.py": {"uncertain"}}
-MARK_CALLS = {"uncertain_near", "uncertain_within", "uncertain_reached", "uncertain_count"}
+# The producers of a mark, read from the rule: every function of roundoff named after the mark, and (below, once
+# the walk is defined) every function of roundoff that returns one.
+MARK_CALLS = {node.name for node in ast.parse((CORE / OWNER).read_text(encoding="utf-8")).body
+              if isinstance(node, ast.FunctionDef) and "uncertain" in node.name}
 MUTATORS = {"append", "extend", "add", "update", "insert", "setdefault"}
 BUILTINS = {"any", "all", "sum", "tuple", "list", "set", "frozenset", "zip", "max", "min", "sorted", "bool",
             "reversed", "enumerate", "iter", "next", "filter", "map", "int", "float", "abs"}
@@ -86,8 +89,11 @@ def _targets(node):
 
 
 def _taint(tree):
-    """Names and module functions that carry a mark, to a fixpoint. Coarse on purpose: a name is one per module."""
-    tainted, functions = set(), set()
+    """Names and module functions that carry a mark, to a fixpoint. Coarse on purpose: a name is one per module.
+    A producer imported under another name is a producer."""
+    tainted = set()
+    functions = {alias.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                 for alias in node.names if alias.asname and alias.name in MARK_CALLS}
     while True:
         before = len(tainted), len(functions)
         for n in ast.walk(tree):
@@ -111,7 +117,6 @@ def _taint(tree):
             return tainted, functions
 
 
-# The rule's own functions that return a mark (relative_uncertain, angle_uncertain, ...) carry one where they are called.
 MARK_CALLS |= _taint(ast.parse((CORE / OWNER).read_text(encoding="utf-8")))[1]
 
 
@@ -241,6 +246,13 @@ BYPASSES = {
     "helper_of_another_module": "def is_sure(r):\n    return not r.uncertain\n",
     "parallel_field": "if rows[k].parallel_uncertain:\n    pass\n",
     "the_counter_code": "from scaffold_core.layer_3_relations.roundoff import UNCERTAIN_CODE\nx = UNCERTAIN_CODE\n",
+    # The LAT-4 review: a wrapper of the rule and a producer under another name.
+    "angle_uncertain_branch": "for r in rs:\n    if angle_uncertain(r.residual, r.error):\n        continue\n",
+    "relative_uncertain_branch": "x = 1 if relative_uncertain(a, b, c) else 2\n",
+    "alias_within": ("from scaffold_core.layer_3_relations.roundoff import uncertain_within as sure\n"
+                     "for r in rs:\n    if sure(r.measures):\n        continue\n"),
+    "alias_near_module": ("from scaffold_core.layer_3_relations import roundoff as r\n"
+                          "if r.uncertain_near(a, b):\n    pass\n"),
 }
 
 
@@ -383,11 +395,12 @@ def test_the_tolerance_decides_and_the_error_only_marks():
 def flipped(mark):
     """Every mark of rule C set to `mark`: each producer, in the rule and in every module that bound it."""
     patched = []
+    producers = {id(roundoff.uncertain_near), id(roundoff.uncertain_within)}
     for name, module in list(sys.modules.items()):
         if name.startswith("scaffold_core.") and not name.startswith("scaffold_core.tests"):
-            for producer in ("uncertain_near", "uncertain_within"):
-                if module.__dict__.get(producer) is getattr(roundoff, producer, None):
-                    patched.append((module, producer, module.__dict__[producer]))
+            for bound, value in list(module.__dict__.items()):  # under its own name or an alias
+                if callable(value) and id(value) in producers:
+                    patched.append((module, bound, value))
     for module, producer, _ in patched:
         setattr(module, producer, lambda *args, **kwargs: mark)
     try:
