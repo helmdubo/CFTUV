@@ -30,7 +30,8 @@ from scaffold_core.layer_3_relations.roundoff import (
 )
 from scaffold_core.tests.test_bevel_joins import _corner
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _chamfered, _exact_ring, _stair, moved, plan_signature, relation_signature, relations, solve,
+    _bent_ring, _chamfered, _exact_ring, _stair, lattice_of, moved, plan_signature, relation_signature, relations,
+    solve,
 )
 from scaffold_core.tests.test_rounded_paths import _rounded
 from scaffold_core.tests.test_surface_precision import _panels
@@ -463,8 +464,7 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             assert corners and {c.uncertain for c in corners} == {mark}  # the flip reached the records
             # And the lattice: every measured relation of a patch or a node, every ring that closes through
             # relations, every defect.
-            mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                              context.topology_snapshot, context.source_snapshot)
+            mesh = lattice_of(context)
             paired = [r for p in mesh.patches for r in p.relations]
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
             assert paired and {r.uncertain for r in paired} == {mark}

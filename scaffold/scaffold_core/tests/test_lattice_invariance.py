@@ -36,6 +36,7 @@ import pytest
 
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
 from scaffold_core.layer_3_relations import line_lattice
+from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
@@ -131,6 +132,16 @@ def near_tau(residuals):
     return sorted(round(x, 3) for x in residuals if abs(x - 1.) < CLEAR)
 
 
+def lattice_of(context, relations=None):
+    """The lattice of the mesh (G0 DD-56), built on demand as its readers build it, with the end samples of the
+    runs, which the relation snapshot does not store."""
+    relations = context.relation_snapshot if relations is None else relations
+    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, context.geometry_facts,
+                                                 relations.patch_chain_directional_evidence)
+    return line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot,
+                                     context.source_snapshot, samples)
+
+
 def relations(source):
     """Passes 0-2 only: relations, structures and L4 records. No filter, plan or solver."""
     return run_pass_2_features(run_pass_1_relations(run_pass_0(enveloped(source))))
@@ -165,7 +176,7 @@ def marks(context):
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
     links, _ = surface_paths(context, loops, PatchChainLines(relations))
-    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
+    mesh = lattice_of(context, relations)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     lattices = {p.patch_id: p for p in mesh.patches}
     found = {
@@ -306,8 +317,7 @@ def patch_lattice(context, patch_id):
 
 def patch_lattices(context, mesh=None):
     """patch_lattice of every patch, from one lattice of the mesh."""
-    mesh = (line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                      context.topology_snapshot, context.source_snapshot) if mesh is None else mesh)
+    mesh = (lattice_of(context) if mesh is None else mesh)
     return {lattice.patch_id: {frozenset(line.run_ids): UNREACHED if line.support is None else line.group
                                for line in lattice.lines} for lattice in mesh.patches}
 
@@ -350,7 +360,7 @@ def relation_signature(context):
     relations = context.relation_snapshot
     links, spines = surface_paths(context, loop_sides(context), PatchChainLines(relations))
     patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
-    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
+    mesh = lattice_of(context, relations)
     every = patch_lattices(context, mesh)
     lattice = {patch: every[patch] for patch in patches}
     features = context.feature_snapshot

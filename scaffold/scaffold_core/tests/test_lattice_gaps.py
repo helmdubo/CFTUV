@@ -43,7 +43,7 @@ from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults,
+    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, lattice_of,
     mesh_signature, moved, patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
@@ -313,19 +313,26 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
 
 
 def _stored_lattice(context):
-    """The lattice the relation snapshot stores (G0 DD-56)."""
+    """The lattice the relation snapshot stores (G0 DD-56), None while it is built on demand only."""
     return getattr(context.relation_snapshot, "line_lattice", None)
 
 
-# Closed by LAT-5, was red: the relation snapshot stores the lattice of the mesh, the one every reader reads
-# [line_lattice.mesh_lattice was computed on demand and stored nowhere; the overlay recomputed it]
+# LAT-5 stored the lattice (step 2) and took the storage back: with the spines deferred (SPINE_ON_A_LONG_BASE)
+# only the overlay and the inspection read it, and every pass 1 paid about half its time for a record nobody
+# read. It is stored when the pipeline reads it.
+STORED_WHEN_READ = ("the lattice is stored when the pipeline reads it (the spines, the planner) "
+                    "[line_lattice.mesh_lattice is built on demand by the overlay and the inspection]")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-II LAT-6: the relation snapshot stores the lattice of the mesh, the one every reader reads; "
+    + STORED_WHEN_READ))
 @pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
 def test_relation_snapshot_stores_the_line_lattice(make):
     context = run_pass_1_relations(run_pass_0(enveloped(make())))
     stored = _stored_lattice(context)
     assert stored is not None
-    computed = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                         context.topology_snapshot, context.source_snapshot)
+    computed = lattice_of(context)
     assert mesh_signature(stored) == mesh_signature(computed)
 
 
@@ -423,8 +430,7 @@ def _link_relations(context, structure, mesh):
 ])
 def test_spine_links_are_the_lattice_relations(make, kinds):
     context = relations(make())
-    mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                     context.topology_snapshot, context.source_snapshot)
+    mesh = lattice_of(context)
     linked = _link_relations(context, inspect_chain_structure(context), mesh)
     premise(all(r is not None for _, r in linked), "every link between two lines has one lattice relation")
     premise(kinds <= {r.angle_kind if r.carries else None for _, r in linked}, f"the lattice reads {kinds}")
@@ -448,7 +454,8 @@ def _overlay_view():
     return context, view
 
 
-# Closed by LAT-5, was red: the overlay reads the stored lattice [inspection.inspect_lattice recomputed it]
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "PHASE-II LAT-6: the overlay reads the stored lattice; " + STORED_WHEN_READ))
 def test_overlay_reads_the_stored_lattice():
     context, view = _overlay_view()
     assert view.mesh is not None and view.mesh is _stored_lattice(context)

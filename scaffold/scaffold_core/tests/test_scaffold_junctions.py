@@ -23,20 +23,29 @@ from scaffold_core.tests.fixtures.l_shape import make_two_patch_source_with_two_
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 
 
-@pytest.mark.parametrize("make,kinds,edges", [
-    (make_segmented_cylinder_tube_without_caps_with_one_seam_source, ["SELF_SEAM", "SELF_SEAM"], 2),
-    (make_two_patch_source_with_two_edge_seam_run, ["CROSS_PATCH", "CROSS_PATCH"], 4),
-    (make_closed_shared_boundary_loop_source, ["CROSS_PATCH", "CROSS_PATCH"], 2),
-    (make_single_quad_source, [], 0),
+# The policy names of the ScaffoldJunction records the query replaced, kept in the report (the evidence of a
+# junction now names the query: source pipeline.inspection.scaffold_junctions, its rule as summary, no data).
+POLICY = {"SELF_SEAM": "scaffold_junction_self_seam_v0", "CROSS_PATCH": "scaffold_junction_cross_patch_v0"}
+
+
+@pytest.mark.parametrize("make,kinds,nodes,graph_edges,edges", [
+    (make_segmented_cylinder_tube_without_caps_with_one_seam_source, ["SELF_SEAM", "SELF_SEAM"], 2, 4, 2),
+    (make_two_patch_source_with_two_edge_seam_run, ["CROSS_PATCH", "CROSS_PATCH"], 2, 4, 4),
+    (make_closed_shared_boundary_loop_source, ["CROSS_PATCH", "CROSS_PATCH"], 2, 2, 2),
+    (make_single_quad_source, [], 1, 1, 0),
 ])
-def test_junction_kinds_are_a_query_over_the_nodes_and_their_edges(make, kinds, edges):
+def test_junction_kinds_are_a_query_over_the_nodes_and_their_edges(make, kinds, nodes, graph_edges, edges):
     relations = reported_relations(run_pass_1_relations(run_pass_0(make())))
     junctions = relations.scaffold_junctions
+    assert len(relations.scaffold_nodes) == nodes and len(relations.scaffold_edges) == graph_edges
     assert [j["kind"] for j in junctions] == kinds
-    assert {j["scaffold_node_id"] for j in junctions} <= {n.id for n in relations.scaffold_nodes}
+    assert [j["id"] for j in junctions] == sorted(j["id"] for j in junctions)
+    assert {j["scaffold_node_id"] for j in junctions} == ({n.id for n in relations.scaffold_nodes} if kinds else set())
+    assert all(j["policy"] == POLICY[j["kind"]] for j in junctions)
     assert all(len(j["scaffold_edge_ids"]) == len(j["patch_chain_ids"]) == edges for j in junctions)
     for j in junctions:
         assert (j["matched_chain_id"] is not None) == (j["kind"] == "SELF_SEAM")
+        assert (j["patch_id"] is not None) == (j["kind"] == "SELF_SEAM")
         assert len(j["patch_ids"]) == (1 if j["kind"] == "SELF_SEAM" else 2)
 
 

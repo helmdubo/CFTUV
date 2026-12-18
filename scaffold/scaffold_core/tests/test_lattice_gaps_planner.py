@@ -19,7 +19,6 @@ from collections import Counter, defaultdict
 
 import pytest
 
-from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
@@ -31,8 +30,8 @@ from scaffold_core.tests.fixtures.lattice_meshes import (
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_lattice_invariance import (
-    _exact_ring, _exact_rounded, _f32, _stair, enveloped, moved, plan_signature, planarity_threshold, premise, solve,
-    turned,
+    _exact_ring, _exact_rounded, _f32, _stair, enveloped, lattice_of, moved, plan_signature, planarity_threshold,
+    premise, solve, turned,
 )
 from scaffold_core.tests.test_layer_5_quilt_ladders import FLAT_B, STRAIGHT_A, _synthetic
 from scaffold_core.tests.test_noisy_hinges import _ring
@@ -219,8 +218,7 @@ def test_flat_marked_sheet_keeps_its_quilts_under_a_rise_below_tolerance():
 
 def _mesh_lattice(context):
     """The lattice of the mesh by Layer 3 (G0 DD-56)."""
-    return line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts, context.topology_snapshot,
-                                     context.source_snapshot)
+    return lattice_of(context)
 
 
 def _pieces_against_lattice(context, result):

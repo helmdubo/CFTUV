@@ -6,9 +6,8 @@ Rules:
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
-  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
-  once, last in build_relation_snapshot, and stored as RelationSnapshot.line_lattice; every reader
-  reads that record. Every pair has a relation; whether it carries a
+  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is computed
+  on demand and stored nowhere. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -49,7 +48,6 @@ from scaffold_core.layer_3_relations.roundoff import (
     relative_match, relative_uncertain, structural_match,
     uncertain_near, vector_angle,
 )
-from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 
@@ -577,7 +575,7 @@ def mesh_lattice(
     geometry: GeometryFactSnapshot,
     topology: SurfaceModel,
     source: SourceMeshSnapshot,
-    samples: tuple[PatchChainEndpointSample, ...] | None = None,
+    samples: tuple[PatchChainEndpointSample, ...],
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
@@ -595,11 +593,9 @@ def mesh_lattice(
     that is the solver's. The skeleton joins supports by carrying relations
     across straight hinge runs (of a SEAM_SELF Chain and of a slit too). Odd
     cycles and rings are named; choosing the hinge to cut is the planner's.
-    build_relation_snapshot calls it once with its end samples and stores the result as
-    RelationSnapshot.line_lattice; without samples (a test that rebuilds the lattice) they are built here.
+    samples: the end samples of the runs (patch_chain_endpoint_samples), which the relation snapshot does not
+    store. Nothing is stored: a reader builds the lattice when it reads it.
     """
-    if samples is None:
-        samples = build_patch_chain_endpoint_samples(topology, geometry, relations.patch_chain_directional_evidence)
     index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source))
     patches, views = [], []
     for patch_id in index.patch_ids:

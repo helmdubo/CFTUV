@@ -17,7 +17,7 @@ from math import cos, radians, sin
 
 import pytest
 
-from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, mesh_lattice
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.pipeline.inspection import (
     SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, UncertainView, inspect_lattice, inspect_uncertain,
@@ -26,7 +26,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, moved
+from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, lattice_of, moved
 from scaffold_core.tests.test_rule_c_mark import flipped
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.user_filters.model import FilterOptions
@@ -107,8 +107,7 @@ def _relations(source):
 
 
 def _lattices(context):
-    return {p.patch_id: p for p in mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                                context.topology_snapshot, context.source_snapshot).patches}
+    return {p.patch_id: p for p in lattice_of(context).patches}
 
 
 def _solve(base, filters=INTRINSIC):

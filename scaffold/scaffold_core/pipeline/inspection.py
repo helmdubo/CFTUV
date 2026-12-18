@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, fields
+from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -29,7 +30,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -160,17 +161,19 @@ def side_styles(graph, relations, loop, local=None):
 def inspect_lattice(context, graph) -> LatticeView:
     """The lattice of the mesh by Layer 3 and the runs where it and the drawn structure say different things.
 
-    The lattice is the one the relation snapshot stores (G0 DD-56): built from
-    the relation records, the Layer 2 facts and the Layer 0 source order, it
-    reads no drift, chord, quilt or solver frame. A run is drawn as Turns by
+    The lattice is built here, once per call (G0 DD-56): from the relation
+    records, the end samples of the runs, the Layer 2 facts and the Layer 0
+    source order; it reads no drift, chord, quilt or solver frame. A run is drawn as Turns by
     the overlay's own rule (side_styles); spines and ribs are those of
     compound paths. A mark compares a run's group in its patch.
     """
     graph.require_topology(context)
     relations = context.relation_snapshot
-    mesh = relations.line_lattice
-    if mesh is None:
+    if context.source_snapshot is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
+    samples = build_patch_chain_endpoint_samples(context.topology_snapshot, context.geometry_facts,
+                                                 relations.patch_chain_directional_evidence)
+    mesh = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot, samples)
     runs_of = defaultdict(list)
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
@@ -306,8 +309,9 @@ def _structure_report(context, graph):
 
 def graph_records(topology: SurfaceModel, geometry: GeometryFactSnapshot, relations: RelationSnapshot):
     """The construction records of the scaffold graph, which the relation snapshot does not store (LAT-5),
-    rebuilt from the stored records by the builders build_relation_snapshot runs, for a report or a test. No
-    decision reads them: the lattice does."""
+    rebuilt from the stored records by the builders build_relation_snapshot runs, for a report or a test. In
+    the pipeline the direction families read them while build_relation_snapshot runs; nothing reads them
+    after it."""
     runs = build_chain_directional_runs(topology, geometry, relations.patch_chain_shape_relations)
     samples = build_patch_chain_endpoint_samples(topology, geometry, relations.patch_chain_directional_evidence)
     endpoints = build_patch_chain_endpoint_relations(samples)
@@ -322,7 +326,7 @@ def graph_records(topology: SurfaceModel, geometry: GeometryFactSnapshot, relati
 
 
 def scaffold_junctions(topology: SurfaceModel, nodes, edges) -> tuple[InspectionDict, ...]:
-    """The junction kinds of the ScaffoldNodes, for a report (LAT-5: a query, no Layer 3 record), node by node.
+    """The junction kinds of the ScaffoldNodes, for a report (LAT-5: a query, no Layer 3 record), by id.
 
     SELF_SEAM: both sides of a TWO_SIDES Chain (the Layer 1 query self_seam_kinds) meet at the node on one
     patch. CROSS_PATCH: the edges at the node reach more than one patch.
@@ -357,7 +361,7 @@ def scaffold_junctions(topology: SurfaceModel, nodes, edges) -> tuple[Inspection
                                       chain, patch))
         if len({e.patch_id for e in at}) > 1:
             found.append(junction(node, "CROSS_PATCH", at, "incident edges on more than one patch"))
-    return tuple(found)
+    return tuple(sorted(found, key=itemgetter("id")))
 
 
 def _lattice_counts(mesh: MeshLattice | None) -> InspectionDict:
@@ -406,14 +410,9 @@ def _lattice_to_dict(mesh: MeshLattice | None) -> InspectionDict | None:
     }
 
 
-def _graph(relations, name):
-    """A construction record of the scaffold graph in a report: present when the report rebuilt it."""
-    return getattr(relations, name, ())
-
-
 def reported_relations(context: PipelineContext):
-    """The stored relations with the construction records of the scaffold graph rebuilt for the report: the
-    relation snapshot does not store them (LAT-5); no decision reads them."""
+    """The stored relations with the construction records of the scaffold graph rebuilt (graph_records), as one
+    record for a test or a tool: the relation snapshot does not store them (LAT-5)."""
     relations = context.relation_snapshot
     if relations is None or context.topology_snapshot is None or context.geometry_facts is None:
         return relations
@@ -433,10 +432,15 @@ def inspect_pipeline_context(
         report.update(topology_tree_to_dict(context.topology_snapshot, context.source_snapshot))
     if context.geometry_facts is not None:
         report["geometry"] = geometry_summary_to_dict(context.geometry_facts, detail=detail)
-    reported = reported_relations(context)
-    if context.relation_snapshot is not None:
-        report["relations"] = relation_summary_to_dict(reported, detail=detail)
-        if context.topology_snapshot is not None and context.source_snapshot is not None:
+    relations = context.relation_snapshot
+    records = lattice = None
+    if relations is not None and context.topology_snapshot is not None and context.geometry_facts is not None:
+        records = graph_records(context.topology_snapshot, context.geometry_facts, relations)
+        if context.source_snapshot is not None:
+            lattice = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot,
+                                   context.source_snapshot, records.patch_chain_endpoint_samples)
+        report["relations"] = relation_summary_to_dict(relations, records, lattice, detail=detail)
+        if context.source_snapshot is not None:
             report["relations"].update(_quad_ladder_absence_counts(context))
     if context.source_snapshot is not None:
         face_strength_counts = _face_strength_counts(context.source_snapshot)
@@ -446,25 +450,16 @@ def inspect_pipeline_context(
         report["features"] = feature_summary_to_dict(context.feature_snapshot)
     if context.filter_snapshot is not None and detail == "full":
         report["patch_classes"] = [asdict(c) for c in context.filter_snapshot.patch_classes]
-    if (
-        detail == "full"
-        and context.topology_snapshot is not None
-        and context.geometry_facts is not None
-        and context.relation_snapshot is not None
-        and _graph(reported, "scaffold_edges")
-    ):
+    if detail == "full" and records is not None and records.scaffold_edges:
         report["scaffold_graph_overlay"] = scaffold_graph_overlay_to_dict(
             context.topology_snapshot,
             context.geometry_facts,
-            reported,
+            relations,
+            records,
         )
-    if (
-        detail == "full"
-        and context.relation_snapshot is not None
-        and _graph(reported, "scaffold_edges")
-    ):
         report["scaffold_graph_node_link"] = scaffold_graph_to_node_link_dict(
-            reported,
+            relations,
+            records,
             context.geometry_facts,
         )
     if context.pass_timings:
@@ -623,23 +618,26 @@ def geometry_summary_to_dict(geometry: GeometryFactSnapshot, detail: str = "comp
     return summary
 
 
-def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact") -> InspectionDict:
-    """Return compact relation snapshot summary."""
+def relation_summary_to_dict(
+    relations: RelationSnapshot, records, lattice: MeshLattice | None, detail: str = "compact",
+) -> InspectionDict:
+    """Return compact relation snapshot summary. records: the construction records of the scaffold graph
+    (graph_records); lattice: the lattice of the mesh built for the report (None without the Layer 0 source)."""
 
     summary: InspectionDict = {
         "patch_adjacency_count": len(relations.patch_adjacencies),
-        "chain_directional_run_count": len(_graph(relations, "chain_directional_runs")),
+        "chain_directional_run_count": len(records.chain_directional_runs),
         "patch_chain_directional_evidence_count": len(relations.patch_chain_directional_evidence),
         "loop_corner_count": len(relations.loop_corners),
-        "patch_chain_endpoint_sample_count": len(_graph(relations, "patch_chain_endpoint_samples")),
-        "patch_chain_endpoint_relation_count": len(_graph(relations, "patch_chain_endpoint_relations")),
+        "patch_chain_endpoint_sample_count": len(records.patch_chain_endpoint_samples),
+        "patch_chain_endpoint_relation_count": len(records.patch_chain_endpoint_relations),
         "scaffold_node_count": len(relations.scaffold_nodes),
-        "scaffold_edge_count": len(_graph(relations, "scaffold_edges")),
-        "scaffold_junction_count": len(_graph(relations, "scaffold_junctions")),
+        "scaffold_edge_count": len(records.scaffold_edges),
+        "scaffold_junction_count": len(records.scaffold_junctions),
         "scaffold_node_incident_edge_relation_count": len(
-            _graph(relations, "scaffold_node_incident_edge_relations")
+            records.scaffold_node_incident_edge_relations
         ),
-        "shared_chain_patch_chain_relation_count": len(_graph(relations, "shared_chain_patch_chain_relations")),
+        "shared_chain_patch_chain_relation_count": len(records.shared_chain_patch_chain_relations),
         "alignment_class_count": len(relations.alignment_classes),
         "patch_axes_count": len(relations.patch_axes),
         "patch_chain_shape_relation_count": len(relations.patch_chain_shape_relations),
@@ -656,12 +654,12 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
             for relation in relations.patch_quad_ladder_relations
             if any(reading.is_closed for reading in relation.readings)
         ),
-        **_lattice_counts(relations.line_lattice),
+        **_lattice_counts(lattice),
     }
     if detail != "full":
         return summary
     summary.update({
-        "line_lattice": _lattice_to_dict(relations.line_lattice),
+        "line_lattice": _lattice_to_dict(lattice),
         "patch_chain_shape_relations": [
             _patch_chain_shape_relation_to_dict(relation)
             for relation in sorted(relations.patch_chain_shape_relations, key=lambda item: item.id)
@@ -693,7 +691,7 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
                 "confidence": run.confidence,
             }
             for run in sorted(
-                _graph(relations, "chain_directional_runs"),
+                records.chain_directional_runs,
                 key=lambda item: item.id,
             )
         ],
@@ -740,11 +738,11 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
         ],
         "patch_chain_endpoint_samples": [
             _endpoint_sample_to_dict(sample)
-            for sample in sorted(_graph(relations, "patch_chain_endpoint_samples"), key=lambda item: item.id)
+            for sample in sorted(records.patch_chain_endpoint_samples, key=lambda item: item.id)
         ],
         "patch_chain_endpoint_relations": [
             _endpoint_relation_to_dict(relation)
-            for relation in sorted(_graph(relations, "patch_chain_endpoint_relations"), key=lambda item: item.id)
+            for relation in sorted(records.patch_chain_endpoint_relations, key=lambda item: item.id)
         ],
         "scaffold_nodes": [
             _scaffold_node_to_dict(node)
@@ -752,10 +750,10 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
         ],
         "scaffold_edges": [
             _scaffold_edge_to_dict(edge)
-            for edge in sorted(_graph(relations, "scaffold_edges"), key=lambda item: item.id)
+            for edge in sorted(records.scaffold_edges, key=lambda item: item.id)
         ],
         "scaffold_junctions": [
-            junction for junction in _graph(relations, "scaffold_junctions")
+            junction for junction in records.scaffold_junctions
         ],
         "run_endpoint_junction_count": len(relations.run_endpoint_junctions),
         "run_endpoint_junctions": [
@@ -764,11 +762,11 @@ def relation_summary_to_dict(relations: RelationSnapshot, detail: str = "compact
         ],
         "scaffold_node_incident_edge_relations": [
             _scaffold_node_incident_edge_relation_to_dict(relation)
-            for relation in sorted(_graph(relations, "scaffold_node_incident_edge_relations"), key=lambda item: item.id)
+            for relation in sorted(records.scaffold_node_incident_edge_relations, key=lambda item: item.id)
         ],
         "shared_chain_patch_chain_relations": [
             _shared_chain_patch_chain_relation_to_dict(relation)
-            for relation in sorted(_graph(relations, "shared_chain_patch_chain_relations"), key=lambda item: item.id)
+            for relation in sorted(records.shared_chain_patch_chain_relations, key=lambda item: item.id)
         ],
         "connected_direction_families": [
             _connected_direction_family_to_dict(family)
@@ -861,6 +859,7 @@ def _patch_chain_shape_relation_to_dict(relation) -> dict[str, object]:
 
 def scaffold_graph_to_node_link_dict(
     relations: RelationSnapshot,
+    records,
     geometry: GeometryFactSnapshot | None = None,
 ) -> InspectionDict | None:
     """Return the ScaffoldNode / ScaffoldEdge connectivity as a networkx node-link mapping.
@@ -872,15 +871,15 @@ def scaffold_graph_to_node_link_dict(
     "position" for spatial layouts. Without ScaffoldEdges there is no graph.
     """
 
-    if not _graph(relations, "scaffold_edges"):
+    if not records.scaffold_edges:
         return None
 
     junction_kind_by_node_id = {
         junction["scaffold_node_id"]: junction["kind"]
-        for junction in _graph(relations, "scaffold_junctions")
+        for junction in records.scaffold_junctions
     }
     node_by_id = {node.id: node for node in relations.scaffold_nodes}
-    edge_by_id = {edge.id: edge for edge in _graph(relations, "scaffold_edges")}
+    edge_by_id = {edge.id: edge for edge in records.scaffold_edges}
 
     nodes: list[dict[str, object]] = []
     for node_id in sorted(node_by_id):
@@ -929,8 +928,10 @@ def scaffold_graph_overlay_to_dict(
     topology: SurfaceModel,
     geometry: GeometryFactSnapshot,
     relations: RelationSnapshot,
+    records,
 ) -> InspectionDict:
-    """Return a pure-Python debug overlay payload for the existing ScaffoldNode and ScaffoldEdge data."""
+    """Return a pure-Python debug overlay payload for the existing ScaffoldNode and ScaffoldEdge data.
+    records: the construction records of the scaffold graph (graph_records)."""
 
     patch_ordinals = {
         patch_id: index
@@ -979,7 +980,7 @@ def scaffold_graph_overlay_to_dict(
             "confidence": edge.confidence,
             "edge_source": _scaffold_edge_source(edge),
         }
-        for edge in sorted(_graph(relations, "scaffold_edges"), key=lambda item: item.id)
+        for edge in sorted(records.scaffold_edges, key=lambda item: item.id)
     ]
     edge_polylines = {
         str(edge["id"]): edge["polyline"]
@@ -987,23 +988,23 @@ def scaffold_graph_overlay_to_dict(
     }
     endpoint_relation_by_id = {
         relation.id: relation
-        for relation in _graph(relations, "patch_chain_endpoint_relations")
+        for relation in records.patch_chain_endpoint_relations
     }
     return {
         "scaffold_node_count": len(relations.scaffold_nodes),
-        "scaffold_edge_count": len(_graph(relations, "scaffold_edges")),
-        "scaffold_junction_count": len(_graph(relations, "scaffold_junctions")),
+        "scaffold_edge_count": len(records.scaffold_edges),
+        "scaffold_junction_count": len(records.scaffold_junctions),
         "scaffold_node_incident_edge_relation_count": len(
-            _graph(relations, "scaffold_node_incident_edge_relations")
+            records.scaffold_node_incident_edge_relations
         ),
-        "shared_chain_patch_chain_relation_count": len(_graph(relations, "shared_chain_patch_chain_relations")),
+        "shared_chain_patch_chain_relation_count": len(records.shared_chain_patch_chain_relations),
         "nodes": nodes_payload,
         "edges": edges_payload,
         "junctions": [
             {**{key: junction[key] for key in ("id", "scaffold_node_id", "kind")},
              "position": list(node_positions.get(junction["scaffold_node_id"], (0.0, 0.0, 0.0))),
              **{key: junction[key] for key in ("confidence", "evidence")}}
-            for junction in _graph(relations, "scaffold_junctions")
+            for junction in records.scaffold_junctions
         ],
         "incident_relations": [
             _incident_relation_overlay_to_dict(
@@ -1013,18 +1014,18 @@ def scaffold_graph_overlay_to_dict(
                 endpoint_relation_by_id,
             )
             for relation in sorted(
-                _graph(relations, "scaffold_node_incident_edge_relations"),
+                records.scaffold_node_incident_edge_relations,
                 key=lambda item: item.id,
             )
         ],
         "shared_chain_relations": [
             _shared_chain_relation_overlay_to_dict(relation, edge_polylines)
-            for relation in sorted(_graph(relations, "shared_chain_patch_chain_relations"), key=lambda item: item.id)
+            for relation in sorted(records.shared_chain_patch_chain_relations, key=lambda item: item.id)
         ],
         "incident_relation_marker_count": len(
-            _graph(relations, "scaffold_node_incident_edge_relations")
+            records.scaffold_node_incident_edge_relations
         ),
-        "shared_chain_relation_marker_count": len(_graph(relations, "shared_chain_patch_chain_relations")),
+        "shared_chain_relation_marker_count": len(records.shared_chain_patch_chain_relations),
     }
 
 

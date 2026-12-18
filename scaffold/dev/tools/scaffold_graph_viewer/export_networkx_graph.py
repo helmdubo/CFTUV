@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scaffold_core.pipeline.inspection import reported_relations, scaffold_graph_to_node_link_dict
+from scaffold_core.pipeline.inspection import graph_records, scaffold_graph_to_node_link_dict
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import (
     make_cylinder_tube_without_caps_with_one_seam_source,
@@ -163,7 +163,8 @@ def main() -> int:
     source = FIXTURES[args.fixture]()
     context = run_pass_1_relations(run_pass_0(source))
     node_link = scaffold_graph_to_node_link_dict(
-        reported_relations(context),
+        context.relation_snapshot,
+        graph_records(context.topology_snapshot, context.geometry_facts, context.relation_snapshot),
         context.geometry_facts,
     )
     if node_link is None:
