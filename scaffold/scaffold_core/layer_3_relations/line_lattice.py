@@ -295,15 +295,16 @@ def _snap(lengths, errors=None, tops=None, tier_marks=None):
     Lengths within the line tolerance (relative) of the longest of a tier tie
     (DD-56), so float noise never orders them. Given the length errors, tops
     receives the top of each key's tier and tier_marks the rule C mark of each
-    tier by its top (LAT-4): a decision against the top lies within its errors
-    of tau (a member may leave, a rejected key may join), the top's own
-    rejection does (it may join the tier above), or the tier above is marked
-    and the top lies within 2 tau of it (that top may move by tau). Only
-    records read the mark.
+    tier by its top (LAT-4): a key's tie with any longer key lies within their
+    errors of tau (either may cross to the other's side of a top, so both
+    tiers are marked), or the tier above is marked and the top lies within
+    2 tau of it (that top may move by tau). Only records read the mark. Each
+    key looks at the next longer one and on through the window of longer keys
+    whose gap is within tau and the largest error: beyond it no tie can be
+    within its errors of tau.
     """
-    top, tier = None, {}
-    for key in sorted(lengths, key=lengths.__getitem__, reverse=True):
-        above = top
+    top, tier, ordered, largest = None, {}, sorted(lengths, key=lengths.__getitem__, reverse=True), 0.
+    for place, key in enumerate(ordered):
         if top is None or not relative_match(lengths[top] - lengths[key], lengths[top]):
             top = key
         tier[key] = lengths[top]
@@ -311,12 +312,20 @@ def _snap(lengths, errors=None, tops=None, tier_marks=None):
             continue
         tops[key] = top
         tier_marks.setdefault(top, False)
-        if above is not None:
+        largest = max(largest, errors[key])
+        for before in range(place - 1, -1, -1):
+            longer = ordered[before]
+            gap = lengths[longer] - lengths[key]
+            mark = relative_uncertain(gap, errors[longer] + errors[key], lengths[longer])
+            tier_marks[tops[longer]] = tier_marks[tops[longer]] or mark
+            tier_marks[top] = tier_marks[top] or mark
+            if not relative_match(gap - errors[key] - largest, lengths[longer]):
+                break
+    if errors is not None:
+        heads = [key for key in ordered if tops[key] == key]
+        for above, key in zip(heads, heads[1:]):
             gap, error, scale = lengths[above] - lengths[key], errors[above] + errors[key], lengths[above]
-            mark = relative_uncertain(gap, error, scale)
-            tier_marks[above] = tier_marks[above] or mark
-            if top == key:
-                tier_marks[key] = mark or tier_marks[above] and relative_uncertain(gap, error, scale, 2)
+            tier_marks[key] = tier_marks[key] or tier_marks[above] and relative_uncertain(gap, error, scale, 2)
     return {key: tier[key] for key in lengths}
 
 

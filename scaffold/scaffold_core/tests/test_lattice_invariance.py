@@ -599,6 +599,56 @@ def test_a_seed_chosen_by_a_length_tie_differs_between_placements_only_where_rul
     assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
 
 
+def _seed(lengths, errors, order, component):
+    """The seed _snap gives a component, the longest tier first and a tie by source order, and its mark."""
+    tops, tier_marks = {}, {}
+    strength = line_lattice._snap(lengths, errors, tops, tier_marks)
+    seed = min(component, key=lambda key: (-strength[key], order.index(key)))
+    return seed, tier_marks[tops[seed]]
+
+
+# The advisor's case (LAT-4, second round): b moves within its error of 0.5 tau and swaps the tier it ties with.
+# Against the tops alone neither placement is marked; b's tie with the longer c lies within their errors of tau.
+TAU = STRUCTURAL_TOLERANCE
+SWAPPED_TIE = {"a": (1., .01 * TAU), "b": ((1. - .45 * TAU, 1. - 1.4 * TAU), .5 * TAU), "c": (1. - 1.05 * TAU, .01 * TAU)}
+
+
+@pytest.mark.parametrize("order", ["abc", "acb", "bac", "bca", "cab", "cba"])
+@pytest.mark.parametrize("component", ["ab", "ac", "bc", "abc"])
+def test_a_seed_that_changes_with_a_length_within_its_error_is_marked_in_both_placements(order, component):
+    errors = {key: error for key, (_, error) in SWAPPED_TIE.items()}
+    seeds = []
+    for placement in (0, 1):
+        lengths = {key: length if key != "b" else length[placement] for key, (length, _) in SWAPPED_TIE.items()}
+        tops, tier_marks = {}, {}
+        line_lattice._snap(lengths, errors, tops, tier_marks)
+        tiers = sorted(sorted(key for key in tops if tops[key] == top) for top in set(tops.values()))
+        assert tiers == ([["a", "b"], ["c"]] if placement == 0 else [["a"], ["b", "c"]])
+        seeds.append(_seed(lengths, errors, list(order), list(component)))
+    (first, first_mark), (second, second_mark) = seeds
+    assert first == second or first_mark and second_mark
+
+
+def test_a_seed_flip_within_the_length_errors_is_never_unmarked():
+    # The advisor's search (snap_search.py) in small, about the case above: three or four lengths 0.45 to 1.05 tau
+    # apart, errors of 0.01 or 0.5 tau, each length moved within its error in two placements, a random source
+    # order and component; a seed that differs is marked in one placement at least (marking against the tops
+    # alone leaves two of these flips unmarked).
+    rng, flips = Random(0), 0
+    for _ in range(3000):
+        true = {"k0": 1.}
+        for i in range(1, rng.randint(3, 4)):
+            true[f"k{i}"] = true[f"k{i - 1}"] * (1. - (rng.choice((.45, .6, 1.05)) + rng.uniform(-.05, .05)) * TAU)
+        errors = {key: rng.choice((.01, .5)) * TAU * value for key, value in true.items()}
+        order, component = rng.sample(list(true), len(true)), rng.sample(list(true), rng.randint(2, len(true)))
+        placed = [_seed({key: value + rng.uniform(-1., 1.) * errors[key] for key, value in true.items()}, errors,
+                        order, component) for _ in (0, 1)]
+        (first, first_mark), (second, second_mark) = placed
+        flips += first != second
+        assert first == second or first_mark or second_mark, (true, placed)
+    premise(flips > 0, "some placements flip the seed")
+
+
 # --------------------------------------------------------------------------- the L4 record of the bent wall
 
 
