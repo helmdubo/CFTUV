@@ -207,7 +207,7 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
     # lattice groups it. Both are shown; nothing compares them (LAT-6a: the divergence marks are gone).
     prepared, view = _view(_two_components())
     run = back.split("@")[1]
-    assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.group_by_run[run] is not None
+    assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.mesh.group_by_run[run] is not None
 
 
 def test_no_chord_vetoes_a_right_corner_of_the_lattice():
@@ -270,8 +270,8 @@ def test_a_stepped_side_is_drawn_by_its_line_pieces_and_grouped():
                if e.patch_chain_id.endswith(":0:1")}
     assert len(stepped) == 6
     kinds = _piece_kinds(prepared)
-    assert all(kinds[run] == "SURFACE_LINE" and view.group_by_run[run] is not None for run in stepped)
-    assert all(lattice.ungrouped_line_ids == () for lattice in view.lattices)
+    assert all(kinds[run] == "SURFACE_LINE" and view.mesh.group_by_run[run] is not None for run in stepped)
+    assert all(lattice.ungrouped_line_ids == () for lattice in view.mesh.patches)
 
 
 def test_a_spine_run_on_a_patch_without_supports_has_no_group():
@@ -281,10 +281,10 @@ def test_a_spine_run_on_a_patch_without_supports_has_no_group():
     prepared, view = _view(_spine_pair(top=1.6))
     runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
     spine = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id):
-             view.group_by_run.get(run) for row in prepared.structure.span_roles.values()
+             view.mesh.group_by_run.get(run) for row in prepared.structure.span_roles.values()
              for (_, role), span in row.items() if role == "Spine" for run in span.directional_evidence_ids}
     assert spine == {("patch:seed:A", "a", "b"): 0, ("patch:seed:B", "b", "e"): None}
-    lattices = {lattice.patch_id: lattice for lattice in view.lattices}
+    lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
     assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1
 
 
@@ -292,7 +292,7 @@ def test_parallel_spines_are_grouped_by_their_parallel():
     # B of the spine pair, a parallelogram, has no right corner: its two pairs of parallel sides are two
     # supports of group 0 each (G0 DD-56), the bottom and top first (their lines are the longer).
     prepared, view = _view(_spine_pair())
-    lattices = {lattice.patch_id: lattice for lattice in view.lattices}
+    lattices = {lattice.patch_id: lattice for lattice in view.mesh.patches}
     b = lattices["patch:seed:B"]
     bottom, side, top, seam = b.lines
     assert [(s.seed_line_id, s.line_ids) for s in b.supports] == [(bottom.id, (bottom.id, top.id)),

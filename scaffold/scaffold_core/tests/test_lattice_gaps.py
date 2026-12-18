@@ -43,8 +43,8 @@ from scaffold_core.tests.fixtures.chain_shape_surfaces import make_folded_strip_
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_saddle_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
-    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, lattice_of,
-    mesh_signature, moved, patch_lattice, premise, relation_signature, relations, solve,
+    _bent_ring, _chamfered, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, lattice_of,
+    moved, patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_rounded_paths import _rounded
@@ -317,15 +317,14 @@ def _stored_lattice(context):
     return context.relation_snapshot.line_lattice
 
 
-# LAT-5 stored the lattice (step 2) and took the storage back while only the overlay and the inspection read it.
-# LAT-6a stores it again: the spine links read it (decision 3 of the card; pass 0+1 at most 35 % dearer).
-@pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
+# The spine links, the overlay and the inspection read one stored lattice, built from the final records.
+@pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source, lambda: _chamfered(1.5e-4)])
 def test_relation_snapshot_stores_the_line_lattice(make):
     context = run_pass_1_relations(run_pass_0(enveloped(make())))
     stored = _stored_lattice(context)
     assert stored is not None
     computed = lattice_of(context)
-    assert mesh_signature(stored) == mesh_signature(computed)
+    assert stored == computed
     # Negative control: a snapshot built without the Layer 0 source stores none.
     from scaffold_core.layer_3_relations.build import build_relation_snapshot
     assert build_relation_snapshot(context.topology_snapshot, context.geometry_facts).line_lattice is None
@@ -451,11 +450,12 @@ def _overlay_view():
 
 def test_overlay_reads_the_stored_lattice():
     context, view = _overlay_view()
-    assert view.mesh is not None and view.mesh is _stored_lattice(context)
+    assert view.mesh is _stored_lattice(context)
 
 
 def test_overlay_marks_no_divergence_from_the_lattice():
     # LAT-6a: the spines read the lattice and the pChains are drawn by their DD-48 pieces; the view holds the
-    # stored lattice and nothing that compares it with another reading of the lines.
+    # stored lattice with the holonomy of its rings, and nothing that compares it with another reading of the
+    # lines.
     _, view = _overlay_view()
-    assert [f.name for f in fields(view)] == ["lattices", "mesh"]
+    assert [f.name for f in fields(view)] == ["mesh", "ring_holonomy"]

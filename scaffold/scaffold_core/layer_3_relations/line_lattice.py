@@ -8,7 +8,7 @@ Rules:
 - The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
   Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is built
   once, last in build_relation_snapshot, and stored as RelationSnapshot.line_lattice; every reader
-  reads that record (LAT-6a). Every pair has a relation; whether it carries a
+  reads that record. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
   line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
@@ -20,11 +20,11 @@ Rules:
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
-from dataclasses import dataclass, replace
+from collections import defaultdict, deque
+from dataclasses import dataclass
 from enum import Enum
 from heapq import heappop, heappush
-from math import atan2, cos, fsum, isclose, pi, sin
+from math import atan2, fsum, isclose, pi
 from typing import Mapping, NamedTuple
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
@@ -33,12 +33,14 @@ from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale, subtract,
+    EPSILON, add, angle_between, cross, dot, length, max_station_error, normalize, scale,
+    signed_dihedral, subtract,
 )
 from scaffold_core.layer_3_relations.alignment import source_order
-from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihedral
 from scaffold_core.layer_3_relations.model import (
+    CrossingRecord,
     DihedralKind,
+    PatchChainDirectionalEvidence,
     PatchChainEndpointRole,
     PatchChainEndpointSample,
     PatchChainShapeKind,
@@ -46,7 +48,7 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerKind,
 )
 from scaffold_core.layer_3_relations.roundoff import (
-    angle_kind, angle_match, angle_uncertain, corner_residual, development_residual,
+    angle_kind, angle_match, angle_uncertain, classify_dihedral, corner_residual, development_residual,
     keeps_projected_length, nearest_right, relative_match, relative_uncertain, structural_match,
     uncertain_near, vector_angle,
 )
@@ -70,21 +72,21 @@ class LatticeRelationKind(str, Enum):
 
 @dataclass(frozen=True)
 class LatticeClosure:
-    """How exactly a pair closes on a long base (G0 DD-56, LAT-6a): its development on the chords of its runs.
+    """How exactly a pair closes on a long base (G0 DD-56): its development on the chords of its runs.
 
     angle: the development of the pair (its corner fans, or the two fans about the straight hinge runs) with
-    the end segment of each run at the node replaced by the chord of its run, the angle between the two
-    measured in the plane of that segment's side face (Layer 2 segment_side_normals): a turn of the run in
-    the face plane turns its chord, a kink out of it (a noisy or non-planar face) does not. A run of one
+    the end segment of each run at the node replaced by the chord of its run. The run is unrolled face by face
+    about the vertices it passes (Layer 2 segment_fan_normals): a turn of the run on the surface turns its
+    chord, a fold of the surface under it and a kink out of a noisy or non-planar face do not. A run of one
     segment is its own chord. residual: |angle - the target of the pair's class| (pi or the right angle),
-    times lever. lever: across a hinge between two whole surface lines with one family crossing, the
-    shorter Chain over the longer (the drift on the shorter arm against the longer support), 1 elsewhere.
-    exact: the residual is within tau (rule C: structural_match); the error of the fans and the chords only
-    marks it (uncertain). No relation of the lattice reads it: the spine links do.
+    times lever. lever: where one family crossing continues the pair across a hinge between two whole surface
+    lines the shorter Chain over the longer (the drift on the shorter arm against the longer support), 1
+    elsewhere. exact: the
+    residual is within tau (rule C: structural_match); the error of the fans and the chords only marks it
+    (uncertain). No relation of the lattice reads it: the spine links do.
     """
 
     angle: float
-    error: float
     residual: float
     lever: float
     exact: bool
@@ -110,8 +112,8 @@ class LatticeRelation:
 
     closure: at a node, a CORNER or ACROSS_HINGE pair that carries STRAIGHT or
     RIGHT is measured on a long base (LatticeClosure); None for any other pair
-    and for such a pair whose chords cannot be measured (a side face without a
-    normal: MeshLattice names it LATTICE_CLOSURE_UNMEASURED). It changes no
+    and for such a pair whose chords cannot be measured (a face without a
+    normal beside a run: MeshLattice names it LATTICE_CLOSURE_UNMEASURED). It changes no
     group: the class carries.
     """
 
@@ -208,19 +210,11 @@ class LatticeRing:
     the closing pair (empty for a rail that closes inside its patch). No line
     is joined across a cut. uncertain: one of them is marked (rule C), so the
     continuation could break; no decision reads it.
-
-    The holonomy of the ring, for display only (LAT-6a): walked around by the
-    lengths of its lines and turned at each relation by pi minus the angle of
-    its closure, the walk returns rotated by rotation (radians) and shifted
-    sideways by drift (a fraction of the perimeter). None where a relation has
-    no closure or the ring has no relation. No decision reads them.
     """
 
     line_ids: tuple[str, ...]
     relations: tuple[LatticeRelation, ...]
     uncertain: bool = False
-    rotation: float | None = None
-    drift: float | None = None
 
 
 @dataclass(frozen=True)
@@ -265,7 +259,9 @@ class SkeletonRegion:
 @dataclass(frozen=True)
 class MeshLattice:
     """The lattice of a mesh: patch lattices, the relations of every pair at each node, the skeleton,
-    its conflicts and the angle defects of the vertices on patch boundaries inside the mesh."""
+    its conflicts and the angle defects of the vertices on patch boundaries inside the mesh. contacts: the family
+    crossings between the terminal runs of two uses (scaffold_rails.family_contacts), which the levers of the
+    closures and the spine links read."""
 
     patches: tuple[PatchLattice, ...]
     node_relations: Mapping[str, tuple[LatticeRelation, ...]]
@@ -273,6 +269,7 @@ class MeshLattice:
     group_by_line: Mapping[str, int | None]
     rings: tuple[LatticeRing, ...]
     defects: tuple[NodeDefect, ...]
+    contacts: tuple[tuple[PatchChainDirectionalEvidence, PatchChainDirectionalEvidence, CrossingRecord], ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
 
     @property
@@ -677,55 +674,35 @@ def mesh_lattice(
         patches.append(_patch_record(patch_id, view, groups, components, classes, index, parallel_uncertain))
     patches = tuple(patches)
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
-    # The corner tolerance classes every development of a pair at a node (_pair, there only); tau decides how
-    # exactly a carrying corner or hinge pair closes on the chords of its runs (LAT-6a).
-    offsets, levers, unmeasured, node_relations = _chord_offsets(index), _levers(index), [], {}
-    for node, readings in _node_relations(index, samples).items():
-        closed = []
-        for reading in readings:
-            relation, measured = _closed(reading.relation, reading, offsets, levers)
-            if not measured:
-                unmeasured.append(f"{node}:{relation.first_run_id}:{relation.second_run_id}")
-            closed.append(relation)
-        node_relations[node] = tuple(closed)
+    contacts = tuple(family_contacts(relations))
+    node_relations = _node_relations(index, samples, contacts)
+    unmeasured = sorted(f"{node}:{r.first_run_id}:{r.second_run_id}" for node, found in node_relations.items()
+                        for r in found if r.carries and r.closure is None
+                        and r.kind in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE))
     order = {line: key for view in views for line, key in view.order.items()}
     errors = {line: error for view in views for line, error in view.errors.items()}
     regions, group_by_line = _skeleton(patches, node_relations, line_of, order, errors)
-    lengths = {line.id: line.length for p in patches for line in p.lines}
-    vertices = defaultdict(set)
-    for junction in relations.run_endpoint_junctions:
-        vertices[junction.anchor_scaffold_node_id or junction.id].add(junction.source_vertex_id)
-    rings = tuple(_holonomy(ring, lengths, line_of, index.runs, vertices)
-                  for ring in _rings(patches, node_relations, line_of))
+    rings = _rings(patches, node_relations, line_of)
     diagnostics = () if not unmeasured else (Diagnostic(
         "LATTICE_CLOSURE_UNMEASURED", DiagnosticSeverity.WARNING,
-        f"{len(unmeasured)} pair(s) carry a straight or right class, but a chord of their runs has no side face "
-        "normal: no closure, their spine links are UNRESOLVED", "layer_3_relations.line_lattice",
-        tuple(sorted(unmeasured))),)
-    return MeshLattice(patches, node_relations, regions, group_by_line, rings, _defects(index), diagnostics)
+        f"{len(unmeasured)} pair(s) carry a straight or right class, but a run of theirs passes a face without a "
+        "normal: no closure, their spine links are UNRESOLVED", "layer_3_relations.line_lattice", tuple(unmeasured)),)
+    return MeshLattice(patches, node_relations, regions, group_by_line, rings, _defects(index), contacts,
+                       diagnostics)
 
 
-class _Reading(NamedTuple):
-    """A pair at a node before its closure: its relation; ends: the pair's own two run ends; chord_ends: the run
-    ends whose end segments the smallest development turns at (the two of a corner, or those of the two fans
-    about a hinge); error: the error of that angle."""
-
-    relation: LatticeRelation
-    ends: tuple = ()
-    chord_ends: tuple = ()
-    error: float = 0.
-
-
-def _classified(kind, pair, hinge, node, kinds, developed, deviations):
+def _classified(kind, pair, node, readings, closure):
     """The relation of a developed pair: the kind of its smallest development; it carries only through straight
     hinge runs (ACROSS_HINGE) whose developments are all STRAIGHT or all RIGHT (DD-56: OTHER never carries, and
     two readings of one pair carry nothing). Rule C marks the pair when any development lies within its error
-    (deviations) of the corner tolerance."""
+    of the corner tolerance. readings: (angle, hinge Chain, error, chord ends), the smallest angle first."""
+    kinds = [angle_kind(angle) for angle, _, _, _ in readings]
+    angle, hinge, error, ends = readings[0]
     carries = (kind is LatticeRelationKind.ACROSS_HINGE and len(set(kinds)) == 1
                and kinds[0] is not RunCornerKind.OTHER)
-    return LatticeRelation(kind, *pair, developed[0], kinds[0], carries, hinge, node, None, any(
-        angle_uncertain(corner_residual(angle), deviation)
-        for angle, deviation in zip(developed, deviations, strict=True)))
+    return LatticeRelation(kind, *pair, angle, kinds[0], carries, hinge, node, None,
+                           any(angle_uncertain(corner_residual(angle), error) for angle, _, error, _ in readings),
+                           closure(angle, kinds[0], error, ends, pair) if carries else None)
 
 
 def _terminal_edge(e, role):
@@ -756,46 +733,38 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _node_relations(index: _Index, samples):
+def _node_relations(index: _Index, samples, contacts):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a ScaffoldNode, or a junction of runs inside a Chain (its bend).
-    A fan is the corner of one patch at one vertex occurrence: its two run
-    ends and their angle. Two ends along one source edge are partners (≡,
-    SAME_CHAIN): the two sides of a Chain, or of a slit inside one pChain. Two
-    ends whose fans hold partners are read across that hinge: each development
-    is the sum of their corner angles to the hinge sides, zero where an end is
-    the side itself. Yields a _Reading per pair, its closure not yet
-    measured.
+    Two ends of one patch, one arriving and one leaving, make a corner there
+    (RunCornerRelation); where the boundary of the patch passes the node twice
+    an end makes one with each. Two ends along one source edge are partners
+    (≡, SAME_CHAIN): the two sides of a Chain, or of a slit inside one pChain.
+    Two ends whose corners hold partners are read across that hinge: each
+    development is the sum of their corner angles to the hinge sides, zero
+    where an end is the side itself.
     """
     relations = index.relations
     ends_by_node = defaultdict(list)
     for junction in relations.run_endpoint_junctions:
         ends_by_node[junction.anchor_scaffold_node_id or junction.id].extend(
             (run, role) for run, role in junction.incident_run_endpoint_occurrences if run in index.runs)
-    corner_of = {}
+    corners = defaultdict(dict)  # per run end: its corner with each other end of its patch at the node
     for corner in relations.run_corner_relations:
-        for end in ((corner.first_directional_evidence_id, corner.first_endpoint_role),
-                    (corner.second_directional_evidence_id, corner.second_endpoint_role)):
-            corner_of.setdefault(end, corner)
+        x = corner.first_directional_evidence_id, corner.first_endpoint_role
+        y = corner.second_directional_evidence_id, corner.second_endpoint_role
+        corners[x][y] = corners[y][x] = corner
     tangents = {(s.directional_evidence_id, s.endpoint_role): s.tangent_away_from_vertex
                 for s in samples}
+    closure = _closures(index, contacts)
     result = {}
     for node, found in ends_by_node.items():
         ends = list(dict.fromkeys(found))
-        fans = {end: _fan(corner_of.get(end), end) for end in ends}
         partner = _partners(index, ends)
-        result[node] = tuple(_pair(index, node, x, y, fans, partner, corner_of, tangents)
+        result[node] = tuple(_pair(index, node, x, y, corners, partner, tangents, closure)
                              for i, x in enumerate(ends) for y in ends[i + 1:])
     return result
-
-
-def _fan(corner, end):
-    """The run ends of the corner an end belongs to, and its angle."""
-    if corner is None:
-        return (end,), None
-    return ((corner.first_directional_evidence_id, corner.first_endpoint_role),
-            (corner.second_directional_evidence_id, corner.second_endpoint_role)), corner.interior_angle_sum
 
 
 def _partners(index, ends):
@@ -812,45 +781,37 @@ def _partners(index, ends):
     return partner
 
 
-def _pair(index, node, x, y, fans, partner, corner_of, tangents) -> _Reading:
+def _pair(index, node, x, y, corners, partner, tangents, closure) -> LatticeRelation:
     first, second = index.runs[x[0]], index.runs[y[0]]
     if partner.get(x) == y:
         angle, deviation = _dihedral(index, first, second, _terminal_edge(first, x[1]))
-        return _Reading(LatticeRelation(
+        return LatticeRelation(
             LatticeRelationKind.SAME_CHAIN, x[0], y[0], angle, None, _straight(first, second), first.parent_chain_id,
             node, None if angle is None else classify_dihedral(angle, deviation),
-            angle is not None and uncertain_near(abs(angle), deviation)), ends=(x, y))
-    corner = corner_of.get(x)
-    if corner is not None and corner is corner_of.get(y):
-        return _Reading(LatticeRelation(LatticeRelationKind.CORNER, x[0], y[0], corner.interior_angle_sum, corner.kind,
-                                        corner.kind is not RunCornerKind.OTHER, None, node, uncertain=corner.uncertain),
-                        ends=(x, y), chord_ends=(x, y), error=index.corner_error.get(corner.id, 0.))
-    (x_fan, x_angle), (y_fan, y_angle) = fans[x], fans[y]
-    links = [(a, partner[a]) for a in x_fan if partner.get(a) in y_fan]
-    straight = [(a, b) for a, b in links if _straight(index.runs[a[0]], index.runs[b[0]])]
-    chain, developed, deviations, chord_ends = None, (), (), ()
-    if links:
-        # Each development with its hinge and error, the smallest first: the record does not depend on the order
-        # of ends. A corner adds its angle and its error, an end that is the hinge side itself adds neither.
-        x_error, y_error = (index.corner_error.get(corner_of[end].id, 0.) if end in corner_of else 0.
-                            for end in (x, y))
-        readings = sorted((fsum((0. if x == a else x_angle, 0. if y == b else y_angle)),
-                           index.runs[a[0]].parent_chain_id, (0. if x == a else x_error) + (0. if y == b else y_error),
-                           (() if x == a else (x, a)) + (() if y == b else (b, y)))
-                          for a, b in straight or links)
-        developed, chain = tuple(angle for angle, _, _, _ in readings), readings[0][1]
-        deviations = tuple(deviation for _, _, deviation, _ in readings)
-        chord_ends = readings[0][3]
-    elif x in tangents and y in tangents:
-        developed = (angle_between(tangents[x], tangents[y]),)
-        deviations = (_end_deviation(index, x) + _end_deviation(index, y),)
-    if not developed:
-        return _Reading(LatticeRelation(LatticeRelationKind.AT_NODE, x[0], y[0], None, None, False, chain, node),
-                        ends=(x, y))
-    return _Reading(_classified(
-        LatticeRelationKind.ACROSS_HINGE if straight else LatticeRelationKind.AT_NODE, (x[0], y[0]), chain, node,
-        [angle_kind(angle) for angle in developed], developed, deviations),
-        (x, y), chord_ends if straight else (), deviations[0])
+            angle is not None and uncertain_near(abs(angle), deviation))
+    corner = corners[x].get(y)
+    if corner is not None:
+        angle, carries = corner.interior_angle_sum, corner.kind is not RunCornerKind.OTHER
+        return LatticeRelation(
+            LatticeRelationKind.CORNER, x[0], y[0], angle, corner.kind, carries, None, node, None, corner.uncertain,
+            closure(angle, corner.kind, index.corner_error[corner.id], (x, y)) if carries else None)
+    through = [(a, b) for a in (x, *corners[x]) if (b := partner.get(a)) == y or b in corners[y]]
+    straight = [(a, b) for a, b in through if _straight(index.runs[a[0]], index.runs[b[0]])]
+    readings = []
+    for a, b in straight or through:
+        # A corner adds its angle and its error, an end that is the hinge side itself adds neither.
+        turned = [(corners[end][side], ends) for end, side, ends in ((x, a, (x, a)), (y, b, (b, y))) if end != side]
+        readings.append((fsum(c.interior_angle_sum for c, _ in turned), index.runs[a[0]].parent_chain_id,
+                         fsum(index.corner_error[c.id] for c, _ in turned),
+                         tuple(end for _, ends in turned for end in ends)))
+    if not through and x in tangents and y in tangents:
+        readings.append((angle_between(tangents[x], tangents[y]), None,
+                         _end_deviation(index, x) + _end_deviation(index, y), ()))
+    if not readings:
+        return LatticeRelation(LatticeRelationKind.AT_NODE, x[0], y[0], None, None, False, None, node)
+    # The smallest development first: the record does not depend on the order of ends.
+    return _classified(LatticeRelationKind.ACROSS_HINGE if straight else LatticeRelationKind.AT_NODE, (x[0], y[0]),
+                       node, sorted(readings), closure)
 
 
 def _end_deviation(index, end):
@@ -859,7 +820,7 @@ def _end_deviation(index, end):
     return index.direction_error(e, e.segment_indices[e.source_edge_ids.index(_terminal_edge(e, end[1]))])
 
 
-# =========================================================================== the closure on a long base (LAT-6a)
+# =========================================================================== the closure on a long base
 
 
 def _turn_about(u, v, normal):
@@ -870,120 +831,89 @@ def _turn_about(u, v, normal):
 
 def _chord_offsets(index: _Index):
     """Per run, read once when a closure asks for it: the angle from its first and from its last segment to its
-    chord, each in the plane of that segment's side face (counterclockwise about its Layer 2 side normal: a left
-    turn of the walk, DD-51), and the error of the chord's direction; None where an end segment has no side
-    normal or the chord is zero.
+    chord on the unrolled surface (counterclockwise about the Layer 2 side normal: a left turn of the walk,
+    DD-51), and the error of the chord's direction; None where a face beside the run or in a fan it passes has no
+    normal (Layer 2 segment_side_normals, segment_fan_normals), or the surface folds back on itself there.
 
-    A run of one segment is its own chord: no offset and no error (a second count of the corner's error).
-    Otherwise the error is the larger direction error of the two end segments and their position errors over
-    the chord.
+    The run is unrolled along its Chain into the plane of its last side face: at each vertex the first segment
+    and the chord walked so far turn with every face of the fan between the two side faces, in order, by the
+    smallest rotation from normal to normal. One normal per source face: a face that is not planar turns nothing.
+
+    A run of one segment is its own chord: no offset and no error. Otherwise the error is what moves the chord:
+    the position errors of its ends, and at each fold the errors of the two normals times the tangent of half of
+    it. The direction errors of the end segments are in the error of the corner, whose fans they bound.
     """
     geometry, offsets = index.geometry, {}
 
     def offset(run):
-        if run in offsets:
-            return offsets[run]
-        e = index.runs[run]
-        facts = geometry.chain_facts.get(e.parent_chain_id)
-        side = geometry.patch_chain_facts.get(e.patch_chain_id)
-        order = e.segment_indices[::e.orientation_sign]
-        normals = side.segment_side_normals if side else ()
-        ends = [normals[i] if i < len(normals) else None for i in (order[0], order[-1])]
-        offsets[run] = None
-        if facts is None or None in ends:
-            return None
-        segments = facts.segments
-        chord = [0., 0., 0.]
-        for i in order:
-            for k in range(3):
-                chord[k] += segments[i].vector[k] * e.orientation_sign
-        span = length(chord)
-        if not span:
-            return None
-        first, last = segments[order[0]], segments[order[-1]]
-        error = 0. if len(order) == 1 else (
-            max(first.direction_error, last.direction_error)
-            + (first.direction_error * first.length + last.direction_error * last.length) / span)
-        offsets[run] = (_turn_about(scale(first.vector, e.orientation_sign), chord, ends[0]),
-                        _turn_about(scale(last.vector, e.orientation_sign), chord, ends[1]), error)
+        if run not in offsets:
+            e = index.runs[run]
+            facts = geometry.chain_facts.get(e.parent_chain_id)
+            side = geometry.patch_chain_facts.get(e.patch_chain_id)
+            found = _unrolled(facts.segments, side, e.segment_indices) if facts and side else None
+            offsets[run] = found if found is None or e.orientation_sign > 0 else (found[1], found[0], found[2])
         return offsets[run]
 
     return offset
 
 
-def _levers(index: _Index):
-    """The lever of a straight pair across a hinge, by (arriving run, leaving run, hinge Chain): the shorter
-    Chain over the longer where both runs lie on whole surface lines (one SURFACE_LINE span on their use)
-    and one family crossing joins them across that hinge (scaffold_rails.family_contacts)."""
-    relations = index.relations
-    whole = {use for use, spans in relations.patch_chain_spans.items()
+def _unrolled(segments, side, indices):
+    """The angles of _chord_offsets and their error for the segments indices of a Chain, in its own order: a walk
+    against it reverses every segment and swaps the two ends."""
+    walk = [(indices[0] + k) % len(segments) for k in range((indices[-1] - indices[0]) % len(segments) + 1)]
+    sides = [(side.segment_side_normals[i], side.segment_side_normal_errors[i]) for i in walk]
+    fans = [side.segment_fan_normals[i] for i in walk[:-1]]
+    if None in fans or any(normal is None for normal, _ in sides):
+        return None
+    steps = [segments[i] for i in walk]
+    first = chord = steps[0].vector
+    normal, error = sides[0]
+    slack = steps[0].length_error + steps[-1].length_error if fans else 0.
+    for fan, beside, step in zip(fans, sides[1:], steps[1:]):
+        for face, face_error in (*fan, beside):
+            axis, c = cross(normal, face), 1. + dot(normal, face)
+            if c <= 0.:
+                return None
+            slack += length(axis) / c * (error + face_error) * length(chord)
+            first, chord = (tuple((c - 1.) * x + t + dot(axis, v) / c * a for x, t, a in zip(v, cross(axis, v), axis))
+                            for v in (first, chord))
+            normal, error = face, face_error
+        chord = add(chord, step.vector)
+    span = length(chord)
+    if not span:
+        return None
+    return _turn_about(first, chord, normal), _turn_about(steps[-1].vector, chord, normal), slack / span
+
+
+def _closures(index: _Index, contacts):
+    """The closure of a carrying pair (LatticeClosure) from its angle, class and error, the run ends its
+    development turns at and, across a hinge, its two runs; None where a chord is not measured.
+
+    The lever of a pair that one family crossing continues across a hinge between two whole surface lines (one
+    SURFACE_LINE span on their uses) is the shorter Chain over the longer: a short bevel and its wall make one
+    line there, and the drift on the shorter arm is bound against the longer support."""
+    offsets, chains, levers = _chord_offsets(index), index.geometry.chain_facts, {}
+    whole = {use for use, spans in index.relations.patch_chain_spans.items()
              if len(spans) == 1 and spans[0].kind is PatchChainShapeKind.SURFACE_LINE}
-    crossings = Counter((left.id, right.id, c.shared_chain_id) for left, right, c in family_contacts(relations)
-                        if c.shared_chain_id is not None)
-    chains, levers = index.geometry.chain_facts, {}
-    for (left, right, hinge), count in crossings.items():
-        a, b = index.runs[left], index.runs[right]
-        if count == 1 and a.patch_chain_id in whole and b.patch_chain_id in whole:
-            lengths = chains[a.parent_chain_id].length, chains[b.parent_chain_id].length
-            levers[left, right, hinge] = min(lengths) / max(lengths)
-    return levers
+    for a, b, _ in contacts:
+        if a.patch_chain_id in whole and b.patch_chain_id in whole:
+            shorter, longer = sorted(chains[e.parent_chain_id].length for e in (a, b))
+            levers[frozenset((a.id, b.id))] = shorter / longer
 
+    def closure(angle, kind, error, ends, across=()):
+        for run, role in ends:
+            measured = offsets(run)
+            if measured is None:
+                return None
+            # A run that arrives at the node turns to its chord at its END, a run that leaves at its START.
+            angle += measured[1] if role is PatchChainEndpointRole.END else -measured[0]
+            error += measured[2]
+        lever = levers.get(frozenset(across), 1.)
+        residual = development_residual(angle, kind) * lever
+        return LatticeClosure(angle, residual, lever, structural_match(residual, error * lever),
+                              uncertain_near(residual, error * lever))
 
-def _closed(relation, reading: _Reading, offsets, levers):
-    """The relation with its closure on a long base (LatticeClosure) where it is a CORNER or ACROSS_HINGE pair
-    that carries STRAIGHT or RIGHT, and whether its chords were measured."""
-    if (relation.kind not in (LatticeRelationKind.CORNER, LatticeRelationKind.ACROSS_HINGE)
-            or not relation.carries or not reading.chord_ends
-            or relation.angle_kind not in (RunCornerKind.STRAIGHT, RunCornerKind.RIGHT)):
-        return relation, True
-    measured = [offsets(run) for run, _ in reading.chord_ends]
-    if None in measured:
-        return relation, False
-    angle, error = relation.angle, reading.error
-    for (_, role), (start, end, chord_error) in zip(reading.chord_ends, measured, strict=True):
-        # A run that arrives at the node turns to its chord at its END, a run that leaves at its START.
-        angle += end if role is PatchChainEndpointRole.END else -start
-        error += chord_error
-    lever = 1.
-    if relation.kind is LatticeRelationKind.ACROSS_HINGE and relation.angle_kind is RunCornerKind.STRAIGHT:
-        (x, x_role), (y, y_role) = reading.ends
-        arriving, leaving = (x, y) if x_role is PatchChainEndpointRole.END else (y, x)
-        if {x_role, y_role} == {PatchChainEndpointRole.END, PatchChainEndpointRole.START}:
-            lever = levers.get((arriving, leaving, relation.hinge_chain_id), 1.)
-    residual = development_residual(angle, relation.angle_kind) * lever
-    closure = LatticeClosure(angle, error, residual, lever, structural_match(residual, error * lever),
-                             uncertain_near(residual, error * lever))
-    return LatticeRelation(relation.kind, relation.first_run_id, relation.second_run_id, relation.angle,
-                           relation.angle_kind, relation.carries, relation.hinge_chain_id, relation.node_id,
-                           relation.dihedral_kind, relation.uncertain, closure), True
-
-
-def _holonomy(ring: LatticeRing, lengths, line_of, runs, vertices) -> LatticeRing:
-    """The ring with its holonomy (display only): walked from the line its first and last relations share by
-    the lengths of its lines, turning at each relation by pi minus its closure angle (left of a run that
-    arrives at the node, right of one that leaves it), the rotation of the return and its sideways drift over
-    the perimeter."""
-    relations = ring.relations
-    if not relations or any(r.closure is None for r in relations):
-        return ring
-    ends = [line_of.get(run) for run in (relations[0].first_run_id, relations[0].second_run_id)]
-    shared = [line for line in (line_of.get(relations[-1].first_run_id), line_of.get(relations[-1].second_run_id))
-              if line in ends]
-    current = shared[0] if shared else ends[0]
-    heading = x = y = perimeter = 0.
-    for relation in relations:
-        arriving, leaving = relation.first_run_id, relation.second_run_id
-        if line_of.get(arriving) != current:
-            arriving, leaving = leaving, arriving
-        e, at = runs[arriving], vertices.get(relation.node_id, ())
-        if line_of.get(arriving) != current or (e.end_source_vertex_id in at) == (e.start_source_vertex_id in at):
-            return ring
-        x += lengths[current] * cos(heading)
-        y += lengths[current] * sin(heading)
-        perimeter += lengths[current]
-        heading += (pi - relation.closure.angle) * (1 if e.end_source_vertex_id in at else -1)
-        current = line_of.get(leaving)
-    return replace(ring, rotation=heading, drift=y / perimeter if perimeter else None)
+    return closure
 
 
 def _skeleton(patches, node_relations, line_of, order, errors=None):
@@ -1110,8 +1040,9 @@ def _tree_path(tree, start, goal):
     return tuple(reversed(relations))
 
 
-def _edge_sides(relations, geometry):
-    """The PatchChain sides of every source edge on a patch boundary and its two source vertices."""
+def edge_sides(relations, geometry):
+    """The PatchChain sides of every source edge on a patch boundary (one on the border of the mesh or of the
+    selection) and its two source vertices."""
     sides, ends = defaultdict(int), {}
     for e in relations.patch_chain_directional_evidence:
         segments = geometry.chain_facts[e.parent_chain_id].segments
@@ -1119,12 +1050,6 @@ def _edge_sides(relations, geometry):
             sides[segments[i].source_edge_id] += 1
             ends[segments[i].source_edge_id] = (segments[i].start_source_vertex_id, segments[i].end_source_vertex_id)
     return sides, ends
-
-
-def mesh_border(relations, geometry) -> frozenset:
-    """The source vertices on the border of the mesh or of the selection: on a source edge with one side."""
-    sides, ends = _edge_sides(relations, geometry)
-    return frozenset(v for edge, count in sides.items() if count == 1 for v in ends[edge])
 
 
 def _defects(index: _Index):
@@ -1137,7 +1062,7 @@ def _defects(index: _Index):
     Layer 2 error.
     """
     geometry = index.geometry
-    sides, ends = _edge_sides(index.relations, geometry)
+    sides, ends = edge_sides(index.relations, geometry)
     inner = {v for edge, count in sides.items() if count > 1 for v in ends[edge]}
     inner -= {v for edge, count in sides.items() if count == 1 for v in ends[edge]}
     fans = defaultdict(list)

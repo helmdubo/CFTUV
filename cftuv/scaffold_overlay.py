@@ -21,7 +21,7 @@ _PATCH_STYLES = {
     "STRIP": "Strip", "BAND": "Band", "PLANAR": "Planar",
 }
 # The pChain style of a surface piece (G0 DD-48): a side is drawn by its pieces, a side that is one surface
-# line whose turns are measurable as Line · bends (LAT-6a).
+# line whose turns are measurable as Line · bends.
 _PIECE_STYLES = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}
 # Each style belongs to one eye. Width zero means translucent triangles.
 _LAYERS = {
@@ -259,17 +259,17 @@ def _lattice(obj, base, graph, view):
     """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
     of the skeleton regions; the runs of each odd cycle and ring.
 
-    A line is captioned by its direction family, the same across hinges; a ring by its holonomy (LAT-6a): the
-    rotation of its closure in mrad and its drift in parts per million of its perimeter. Everything is computed here, once: the draw callback only
-    draws these points.
+    A line is captioned by its direction family, the same across hinges; a ring by its holonomy: the rotation
+    of its closure in mrad and its drift in parts per million of its perimeter. Everything is computed here,
+    once: the draw callback only draws these points.
     """
     pairs = _tracks(obj, base, graph, .0075, .3)
     runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
-    group = view.group_by_run
+    group = view.mesh.group_by_run
     seeds = set(view.seed_line_ids)
     points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
     counts, labels, track = Counter(), [], {}
-    for lattice in view.lattices:
+    for lattice in view.mesh.patches:
         for line in lattice.lines:
             style = "No group" if group.get(line.run_ids[0]) is None else f"Group {group[line.run_ids[0]]}"
             drawn = []
@@ -289,7 +289,7 @@ def _lattice(obj, base, graph, view):
     for runs_of_ring, (rotation, drift) in zip(view.ring_runs, view.ring_holonomy, strict=True):
         text = "ring ?" if rotation is None else f"ring {rotation * 1e3:+.2f} mrad · {drift * 1e6:+.0f} ppm"
         labels.append((text, [p for run in runs_of_ring for p in track[run]], frozenset({"Conflicts"})))
-    counts.update(Lattice=sum(len(lattice.supports) for lattice in view.lattices), Seed=len(seeds),
+    counts.update(Lattice=sum(len(lattice.supports) for lattice in view.mesh.patches), Seed=len(seeds),
                   Conflicts=counts["Odd cycle"] + counts["Ring"])
     counts["Node pairs"] = view.node_pair_count
     return points, +counts, labels

@@ -600,8 +600,8 @@ class RelationSnapshot:
     and their relations, ScaffoldEdges, the incident-edge and shared-Chain relations) are built in
     build_relation_snapshot and not stored (LAT-5): the direction families read them there (crossings at nodes
     and across shared Chains); a report rebuilds them with pipeline.inspection.graph_records, and queries the
-    junction kinds of the nodes there. The lattice of the mesh (G0 DD-56) is built once, last, and stored
-    (LAT-6a): the spine links, the overlay and the inspection read that record."""
+    junction kinds of the nodes there. The lattice of the mesh (G0 DD-56) is built once, last: the spine links, the
+    overlay and the inspection read that record."""
 
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()

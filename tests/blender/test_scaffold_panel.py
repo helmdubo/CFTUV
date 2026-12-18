@@ -144,14 +144,15 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert widths["Seed"] > widths["Group 0"] == widths["Group 1"] >= widths["No group"] > 0
     assert widths["Odd cycle"] == widths["Ring"] > widths["Seed"]
     lattice = bridge._scaffold(graph=True).lattice(base, graph)
-    assert len(lattice.lattices) == 6 and lattice.mesh is base.relation_snapshot.line_lattice
-    assert all(len(p.supports) == 1 and [line.group for line in p.lines].count(0) == 2 for p in lattice.lattices)
+    patches = lattice.mesh.patches
+    assert len(patches) == 6 and lattice.mesh is base.relation_snapshot.line_lattice
+    assert all(len(p.supports) == 1 and [line.group for line in p.lines].count(0) == 2 for p in patches)
     # The six faces join across straight hinges into one skeleton region; each box corner is an odd cycle,
     # the first is named, and the supports keep their own colourings.
     region, = lattice.mesh.regions
     assert len(region.supports) == 6 and region.odd_cycle is not None
-    assert lattice.group_by_run == {run: line.group for p in lattice.lattices for line in p.lines
-                                    for run in line.run_ids}
+    assert lattice.mesh.group_by_run == {run: line.group for p in patches for line in p.lines
+                                         for run in line.run_ids}
     # One segment per run: two points; the seed line of the region is one of the group 0 lines.
     assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24 and len(view.points["Seed"]) == 2
     assert not view.points["No group"] and not view.points["Node pairs"]
@@ -163,7 +164,7 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
                                  for p in view.points[key])
     captions = [(text, segments) for text, segments, layers in view.labels if layers == {"Lattice"}]
-    families = {line.id: line.direction_family_id.rpartition(":")[2] for p in lattice.lattices for line in p.lines}
+    families = {line.id: line.direction_family_id.rpartition(":")[2] for p in patches for line in p.lines}
     assert sorted(text for text, _ in captions) == sorted(f"F{n}" for n in families.values())
     # Each ring is captioned by its holonomy (LAT-6a): the cube is exact, each ring closes on itself.
     rings = [(text, segments) for text, segments, layers in view.labels if layers == {"Conflicts"}]

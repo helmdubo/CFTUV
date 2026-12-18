@@ -10,9 +10,9 @@ Rules:
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, fields
-from math import fsum, pi
+from math import cos, fsum, pi, sin
 from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +31,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_border
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -39,6 +39,7 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
+from scaffold_core.layer_3_relations.roundoff import in_tau
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments
@@ -64,57 +65,36 @@ def inspect_semantics(context, graph):
 class LatticeView:
     """The lattice of a mesh (G0 DD-56), the one the relation snapshot stores, as the overlay draws it.
 
-    Display and inspection only. lattices are the patch lattices; the skeleton
-    colouring, the conflicts, the ring holonomy and the node defects are read
-    from mesh. Pairs of a node are shown as a count only. Nothing here compares
-    the lattice with another reading of the lines (LAT-6a): the spines read it.
+    Display and inspection only: the patch lattices, the skeleton colouring, the conflicts and the node defects
+    are read from mesh; ring_holonomy is that of each ring (ring_holonomy). Pairs of a node are shown as a count
+    only.
     """
 
-    lattices: tuple[PatchLattice, ...]
-    mesh: MeshLattice | None = None
-
-    @property
-    def group_by_run(self) -> dict[str, int | None]:
-        """The skeleton colouring: the group of each run after the joins across straight hinges."""
-        if self.mesh is None:
-            return {run: g for lattice in self.lattices for run, g in lattice.group_by_run.items()}
-        return self.mesh.group_by_run
+    mesh: MeshLattice
+    ring_holonomy: tuple[tuple[float | None, float | None], ...] = ()
 
     @property
     def seed_line_ids(self) -> tuple[str, ...]:
         """The seed of each skeleton region: its strongest support's seed, group 0."""
-        if self.mesh is None:
-            return tuple(s.seed_line_id for lattice in self.lattices for s in lattice.supports)
         return tuple(region.seed_line_id for region in self.mesh.regions)
 
     @property
     def odd_cycle_runs(self) -> tuple[tuple[str, ...], ...]:
         """The runs of the relations of each witness cycle."""
-        cycles = () if self.mesh is None else self.mesh.odd_cycles
         return tuple(tuple(dict.fromkeys(run for r in c.relations for run in (r.first_run_id, r.second_run_id)))
-                     for c in cycles)
+                     for c in self.mesh.odd_cycles)
 
     @property
     def ring_runs(self) -> tuple[tuple[str, ...], ...]:
         """The runs of the lines of each ring."""
-        if self.mesh is None:
-            return ()
-        runs = {line.id: line.run_ids for lattice in self.lattices for line in lattice.lines}
+        runs = {line.id: line.run_ids for lattice in self.mesh.patches for line in lattice.lines}
         return tuple(tuple(run for line in ring.line_ids for run in runs[line]) for ring in self.mesh.rings)
-
-    @property
-    def ring_holonomy(self) -> tuple[tuple[float | None, float | None], ...]:
-        """The holonomy of each ring (LAT-6a): its rotation (radians) and its drift (a fraction of the perimeter),
-        None where a relation of the ring has no closure. Display only."""
-        return () if self.mesh is None else tuple((r.rotation, r.drift) for r in self.mesh.rings)
 
     @property
     def defects(self) -> tuple[NodeDefect, ...]:
         """The defects shown: present (by the corner tolerance) at a node of the skeleton, where at least two
         carrying relations between lines with a group meet. The mesh records a defect at every vertex on a
         patch boundary inside it; defects_total counts the present ones."""
-        if self.mesh is None:
-            return ()
         groups = self.mesh.group_by_run
 
         def carrying(node):
@@ -126,32 +106,66 @@ class LatticeView:
     @property
     def defects_total(self) -> int:
         """The vertices on patch boundaries inside the mesh whose defect is present, shown or not."""
-        return 0 if self.mesh is None else sum(d.present for d in self.mesh.defects)
+        return sum(d.present for d in self.mesh.defects)
 
     @property
     def node_pair_count(self) -> int:
-        return 0 if self.mesh is None else sum(len(pairs) for pairs in self.mesh.node_relations.values())
+        return sum(len(pairs) for pairs in self.mesh.node_relations.values())
 
 
 def inspect_lattice(context, graph) -> LatticeView:
     """The lattice of the mesh by Layer 3: the one the relation snapshot stores (G0 DD-56), built from the
     relation records, the end samples of the runs, the Layer 2 facts and the Layer 0 source order; it reads no
-    drift, chord, quilt or solver frame. Nothing is computed here."""
+    drift, chord, quilt or solver frame. Only the holonomy of its rings is computed here, to be shown."""
     graph.require_topology(context)
     mesh = context.relation_snapshot.line_lattice
     if mesh is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
-    return LatticeView(mesh.patches, mesh)
+    return LatticeView(mesh, ring_holonomy(context.relation_snapshot, mesh))
+
+
+def ring_holonomy(relations, mesh) -> tuple[tuple[float | None, float | None], ...]:
+    """Per ring of the lattice its rotation (radians) and its drift (a fraction of the perimeter): walked around
+    by the lengths of its lines and turned at each relation by pi minus the angle of its closure (left of a run
+    that arrives at the node, right of one that leaves it), the walk returns turned and shifted sideways by
+    them. None where a relation has no closure or the ring no relation. Display only."""
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+    lines = {line.id: line for p in mesh.patches for line in p.lines}
+    line_of = {run: line.id for line in lines.values() for run in line.run_ids}
+    vertices = defaultdict(set)
+    for junction in relations.run_endpoint_junctions:
+        vertices[junction.anchor_scaffold_node_id or junction.id].add(junction.source_vertex_id)
+
+    def walk(ring):
+        pairs = [[line_of[run] for run in (r.first_run_id, r.second_run_id)] for r in ring.relations]
+        if not pairs or any(r.closure is None for r in ring.relations):
+            return None, None
+        # It starts on the line its first and last relations share.
+        current = next((line for line in pairs[-1] if line in pairs[0]), pairs[0][0])
+        heading = x = y = perimeter = 0.
+        for relation, pair in zip(ring.relations, pairs):
+            arriving = runs[relation.first_run_id if pair[0] == current else relation.second_run_id]
+            at = vertices[relation.node_id]
+            if current not in pair or (arriving.end_source_vertex_id in at) == (arriving.start_source_vertex_id in at):
+                return None, None
+            length = lines[current].length
+            x, y, perimeter = x + length * cos(heading), y + length * sin(heading), perimeter + length
+            heading += (pi - relation.closure.angle) * (1 if arriving.end_source_vertex_id in at else -1)
+            current = pair[1] if pair[0] == current else pair[0]
+        return heading, y / perimeter
+
+    return tuple(walk(ring) for ring in mesh.rings)
 
 
 @dataclass(frozen=True)
 class NodeMarker:
-    """One node of the lattice as the Nodes layer of the overlay draws it (LAT-6a), at its source vertex.
+    """One node of the lattice as the Nodes layer of the overlay draws it, at its source vertex.
 
     kind: NODE a ScaffoldNode inside the mesh, BEND a junction of runs inside a Chain, BORDER either of them on
     the border of the mesh or of the selection. defect: 2 pi minus the face angles where the lattice shows a
     defect of the skeleton (LatticeView.defects), else None. turn: the turn of the border at a BORDER node, pi
-    minus the face angles there (0 along a straight border of a flat sheet), else None.
+    minus the face angles there (0 along a straight border of a flat sheet); None off the border and where the
+    border passes the vertex more than once, which has no single turn.
     """
 
     source_vertex_id: str
@@ -164,7 +178,8 @@ def inspect_nodes(context, lattice: LatticeView) -> tuple[NodeMarker, ...]:
     """Every node of the lattice as the overlay draws it: the ScaffoldNodes, then the junctions of runs inside a
     Chain, each once by source vertex. Display only."""
     relations, geometry = context.relation_snapshot, context.geometry_facts
-    border = mesh_border(relations, geometry)
+    sides, ends = edge_sides(relations, geometry)
+    border = Counter(v for edge, count in sides.items() if count == 1 for v in ends[edge])
     angles = defaultdict(list)
     for fan in geometry.local_face_fan_facts.values():
         angles[fan.source_vertex_id].append(fan.interior_angle_sum)
@@ -173,7 +188,7 @@ def inspect_nodes(context, lattice: LatticeView) -> tuple[NodeMarker, ...]:
     for junction in relations.run_endpoint_junctions:
         if junction.anchor_scaffold_node_id is None:
             kinds.setdefault(junction.source_vertex_id, "BEND")
-    return tuple(NodeMarker(v, "BORDER", turn=pi - fsum(angles[v])) if v in border
+    return tuple(NodeMarker(v, "BORDER", turn=pi - fsum(angles[v]) if border[v] == 2 else None) if v in border
                  else NodeMarker(v, kind, defect=defects.get(v)) for v, kind in kinds.items())
 
 
@@ -271,9 +286,9 @@ def _structure_report(context, graph):
                                   opposites=[(a.id, b.id) for a, b in s.opposites], rectangular=s.rectangular)
                   for s in graph.loops},
         "links": [dict(before=l.before.id, after=l.after.id, hinge=l.hinge, angle_radians=l.angle,
+                       closure=_closure_to_dict(l.relation.closure if l.relation else None),
                        before_span=l.before_span.key if l.before_span else None,
                        after_span=l.after_span.key if l.after_span else None,
-                       angle_error_radians=l.angle_error_radians,
                        status=l.status,
                        plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
                   for l in graph.links],
@@ -359,13 +374,21 @@ def _lattice_counts(mesh: MeshLattice | None) -> InspectionDict:
     }
 
 
+def _closure_to_dict(closure) -> InspectionDict | None:
+    """Why a pair closes or not: its angle on the chords of its runs and the residual in units of tau, levered."""
+    return None if closure is None else {
+        "angle": closure.angle, "residual_tau": in_tau(closure.residual), "lever": closure.lever,
+        "exact": closure.exact, "uncertain": closure.uncertain,
+    }
+
+
 def _lattice_relation_to_dict(relation) -> InspectionDict:
     return {
         "kind": relation.kind.value, "first_run_id": relation.first_run_id, "second_run_id": relation.second_run_id,
         "angle": relation.angle, "angle_kind": None if relation.angle_kind is None else relation.angle_kind.value,
         "carries": relation.carries,
         "hinge_chain_id": None if relation.hinge_chain_id is None else str(relation.hinge_chain_id),
-        "node_id": relation.node_id, "uncertain": relation.uncertain,
+        "node_id": relation.node_id, "uncertain": relation.uncertain, "closure": _closure_to_dict(relation.closure),
     }
 
 

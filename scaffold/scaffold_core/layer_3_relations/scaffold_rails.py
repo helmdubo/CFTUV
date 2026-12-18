@@ -109,8 +109,7 @@ def family_contacts(relations: RelationSnapshot):
 
 class PatchChainLines:
     """The rails of the families by run, for the lattice and the Layer 5 island: runs, corners, bridges and
-    family ends (LAT-6a: the spines read the lattice, not this index). A span belongs to one use, even at a
-    shared station."""
+    family ends. A span belongs to one use, even at a shared station."""
 
     def __init__(self, relations: RelationSnapshot):
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}

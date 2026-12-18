@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from scaffold_core.layer_3_relations import line_lattice, roundoff
+from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.layer_3_relations.roundoff import (
     STRUCTURAL_TOLERANCE, structural_match, uncertain_near, uncertain_reached, uncertain_within,
 )
@@ -42,7 +42,7 @@ OWNER = "layer_3_relations/roundoff.py"
 REPORTS = {"pipeline/inspection.py", "pipeline/uv_graph.py"}  # they show the mark, they decide nothing
 # A file that declares a mark and fills it may read only these mark fields of its own records. The lattice
 # (LAT-3) copies the mark of a corner it relates into its relation and marks a ring by the relations that close it;
-# a spine link (LAT-6a) copies the mark of the lattice closure that decided it.
+# a spine link shows the marks of its lattice relation and of its closure.
 FILLERS = {"layer_3_relations/patch_chain_shape.py": {"uncertain_corner"},
            "layer_3_relations/line_lattice.py": {"uncertain"},
            "layer_3_relations/surface_paths.py": {"uncertain"}}
@@ -272,9 +272,9 @@ def test_every_known_way_to_read_a_mark_is_caught(name):
      "if any(f.uncertain for f in folds): return False"),
     ("layer_4_features/transitions.py", "error = straight_chord_error(facts[k])",
      "if getattr(pieces, 'uncer' + 'tain', False): continue"),
-    ("layer_3_relations/surface_paths.py", "closure = found[0].closure if len(found) == 1 else None",
-     "status = 'TURN' if closure is not None and closure.uncertain else status"),
-    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, relation.angle_kind) * lever",
+    ("layer_3_relations/surface_paths.py", "relation = _relation(pairs, node_of, arriving, leaving, hinge)",
+     "relation = None if relation is not None and relation.closure.uncertain else relation"),
+    ("layer_3_relations/line_lattice.py", "residual = development_residual(angle, kind) * lever",
      "residual = residual if not uncertain_near(residual, error * lever) else 0."),
     ("layer_3_relations/patch_chain_shape.py", "corners = {i for i, t in enumerate(turns) if t and t.corner}",
      "corners = {i for i in corners if not turns[i].uncertain_corner}"),

@@ -191,14 +191,12 @@ def _structure(structure, ids, labels, incidence, nodes, add):
                     facts["turn_to_next_intervals"] = _plain([part.key if part else None
                                                               for part in (link.before_span, link.after_span)])
             else:
-                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=status, angle=link.angle,
-                                                     angle_error_radians=link.angle_error_radians))
+                facts["across_hinge"] = _plain(dict(after=b, chain=link.hinge, status=status, angle=link.angle))
             continue
         inputs = [(a, "Before"), (b, "After")]
         if link.hinge is not None:
             inputs.extend((ids[u.id], "Hinge") for u in incidence[link.hinge])
         attrs = dict(status=status, before=a, after=b, hinge=link.hinge, angle_radians=link.angle,
-                     angle_error_radians=link.angle_error_radians,
                      plane=link.plane.status, plane_normal=link.plane.normal)
         attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
                      measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,

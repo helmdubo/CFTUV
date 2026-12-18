@@ -21,6 +21,7 @@ from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
+from scaffold_core.tests.test_lattice_invariance import damaged
 from scaffold_core.tests.test_loop_sides import _window
 from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 
@@ -108,7 +109,7 @@ def test_a_missing_crossing_reference_cannot_prove_a_continuation(field):
     families = tuple(replace(f, crossing_records=tuple(
         replace(c, **{field: "missing"}) if c.kind == "SCAFFOLD_NODE" else c
         for c in f.crossing_records)) for f in rel.connected_direction_families)
-    graph = inspect_chain_structure(replace(ctx, relation_snapshot=replace(rel, connected_direction_families=families)))
+    graph = inspect_chain_structure(damaged(ctx, connected_direction_families=families))
     assert sum(l.status == "NO_CROSSING" for l in graph.links) == 4
     assert not any(s.status == "OPEN" for s in graph.spines)
 
@@ -132,8 +133,7 @@ def test_family_evidence_cannot_be_inferred_from_coplanarity_or_replaced_by_a_du
     ctx = _wall()
     rel = ctx.relation_snapshot
     for count, reason in ((0, "NO_CROSSING"), (2, "AMBIGUOUS")):
-        updated = replace(rel, connected_direction_families=rel.connected_direction_families * count)
-        graph = inspect_chain_structure(replace(ctx, relation_snapshot=updated))
+        graph = inspect_chain_structure(damaged(ctx, connected_direction_families=rel.connected_direction_families * count))
         assert sum(l.status == reason for l in graph.links) == 4
         assert all(s.status == "SINGLE" for s in graph.spines)
 
@@ -251,8 +251,7 @@ def test_missing_or_duplicated_crossing_on_one_turn_preserves_both_strict_paths(
     families = tuple(replace(f, crossing_records=tuple(
         c for c in f.crossing_records for _ in range(copies if c is turn.crossing else 1)))
         for f in rel.connected_direction_families)
-    broken = replace(ctx, relation_snapshot=replace(rel, connected_direction_families=families))
-    assert inspect_chain_structure(broken, binding).spines == strict.spines
+    assert inspect_chain_structure(damaged(ctx, connected_direction_families=families), binding).spines == strict.spines
 
 
 def test_support_winding_partial_terminal_and_competing_pairs_cannot_prove_a_ring():

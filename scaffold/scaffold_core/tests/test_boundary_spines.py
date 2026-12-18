@@ -15,6 +15,7 @@ from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_lattice_invariance import damaged
 
 
 def _panels(seam, reverse=False):
@@ -81,8 +82,7 @@ def test_missing_or_duplicate_crossing_cannot_certify_a_local_continuation(copie
     families = tuple(replace(f, crossing_records=tuple(
         c for c in f.crossing_records for _ in range(copies if c is link.crossing else 1)))
         for f in rel.connected_direction_families)
-    changed = replace(ctx, relation_snapshot=replace(rel, connected_direction_families=families))
-    paths = inspect_chain_structure(changed).spines
+    paths = inspect_chain_structure(damaged(ctx, connected_direction_families=families)).spines
     assert [_edges(ctx.topology_snapshot, s) for s in paths if len(s.uses) > 1] == [["e_c_d", "e_c_i"]]
 
 

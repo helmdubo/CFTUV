@@ -18,6 +18,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.non_manifold import make_three_quad_non_manifold_source
 from scaffold_core.tests.test_bevel_binding import REQUEST, _grid
+from scaffold_core.tests.test_lattice_invariance import damaged
 from scaffold_core.tests.test_loop_sides import _window
 from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.test_surface_paths import _wall
@@ -147,9 +148,8 @@ def test_identical_winding_on_the_two_sides_does_not_make_a_twin():
 
 def test_ambiguous_crossings_remain_visible_without_continuation():
     context = _wall()
-    rel = context.relation_snapshot
-    ambiguous = replace(rel, connected_direction_families=rel.connected_direction_families * 2)
-    context = replace(context, relation_snapshot=ambiguous)
+    families = context.relation_snapshot.connected_direction_families
+    context = damaged(context, connected_direction_families=families * 2)
     graph = inspect_chain_structure(context)
     rows = chain_relations(context, graph)
     assert not any(r.continues for r in rows.values())

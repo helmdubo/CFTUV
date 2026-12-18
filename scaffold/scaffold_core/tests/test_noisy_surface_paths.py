@@ -18,7 +18,7 @@ from scaffold_core.layer_3_relations.roundoff import angle_kind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_ratio, lattice_of
+from scaffold_core.tests.test_lattice_invariance import clear_of_tau, damaged, envelope_ratio
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.tests.test_wall_belts import _walls
 
@@ -43,12 +43,6 @@ def _fold(noise=.02, slope=0., roll=0., reverse=False):
     return run_pass_1_relations(run_pass_0(source))
 
 
-def _damaged(ctx, **records):
-    """The context with some relation records replaced and the lattice rebuilt from them, as pass 1 builds it."""
-    changed = replace(ctx.relation_snapshot, **records)
-    return replace(ctx, relation_snapshot=replace(changed, line_lattice=lattice_of(ctx, changed)))
-
-
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("roll", [0., .73])
 def test_two_strict_sides_can_continue_across_a_hinge_with_one_noisy_use(roll, reverse):
@@ -58,7 +52,7 @@ def test_two_strict_sides_can_continue_across_a_hinge_with_one_noisy_use(roll, r
     assert len(links) == 2
     for link in links:
         # The fan at the vertex is not straight; the lattice closes the pair on the chords of its runs.
-        assert abs(link.angle - pi) > link.angle_error_radians
+        assert abs(link.angle - pi) > 1e-3 and link.relation.closure.exact
         assert link.hinge == link.crossing.shared_chain_id
     hinge = links[0].hinge
     sides = {u: s for loop in graph.loops for u, s, line in zip(loop.uses, loop.side_status, loop.surface_lines)
@@ -77,7 +71,7 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     clean, noisy = (inspect_chain_structure(_panels(.15, midpoint=m)) for m in (0., .002))
     assert [(s.uses, s.ribs) for s in clean.spines] == [(s.uses, s.ribs) for s in noisy.spines]
     # A noisy side continues: its fan is off straight, the closure on the chords of its runs is exact.
-    assert any(l.status == "CONTINUES" and abs(l.angle - pi) > l.angle_error_radians for l in noisy.links)
+    assert any(l.status == "CONTINUES" and abs(l.angle - pi) > 1e-3 for l in noisy.links)
     assert any(s.rectangular for s in clean.loops) and not any(s.rectangular for s in noisy.loops)
     # LAT-3, rule C: the far case was at (3000, 1200, 400), R 29000, outside the envelope R <= 3000 of the
     # lattice programme, where the old rule answered UNCERTAIN links and no continuation. It moved inside the
@@ -103,14 +97,14 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
 def test_hinge_noise_never_substitutes_for_a_unique_crossing(copies, expected):
     ctx = _fold()
     families = ctx.relation_snapshot.connected_direction_families * copies
-    graph = inspect_chain_structure(_damaged(ctx, connected_direction_families=families))
+    graph = inspect_chain_structure(damaged(ctx, connected_direction_families=families))
     assert sum(l.status == expected for l in graph.links) == 2
     assert not any(s.status == "OPEN" for s in graph.spines)
 
 
 @pytest.mark.parametrize("damage, expected, rib", [
     ("missing", "UNRESOLVED", False), ("wrong_end", "UNRESOLVED", False),
-    # LAT-6a: the lattice reads one corner per run end, the first; a record twice adds nothing derived from it.
+    # The lattice reads the corner of a pair of run ends; a record twice is one pair.
     ("duplicate", "ORTHOGONAL", True),
     # The corner is recorded OTHER: its CORNER pair carries nothing, the link turns.
     ("conflict", "TURN", False),
@@ -127,7 +121,7 @@ def test_local_right_requires_the_matching_run_corner(damage, expected, rib):
         corners *= 2
     else:
         corners = tuple(replace(c, kind=RunCornerKind.OTHER) for c in corners)
-    graph = inspect_chain_structure(_damaged(ctx, run_corner_relations=corners))
+    graph = inspect_chain_structure(damaged(ctx, run_corner_relations=corners))
     noisy, = [u for loop in graph.loops for u, s in zip(loop.uses, loop.side_status) if s == "SIDE_TURNS"]
     assert sum(l.status == expected and noisy in (l.before, l.after) for l in graph.links) == 2
     assert any(noisy in s.ribs for s in graph.spines) is rib
@@ -144,7 +138,7 @@ def test_a_curve_on_one_hinge_use_blocks_tolerant_continuation_on_both_ends():
     curved = {s.patch_chain_id for s in shapes if s.kind is PatchChainShapeKind.SURFACE_CURVE}
     runs = tuple(replace(e, shape_kind=PatchChainShapeKind.SURFACE_CURVE) if e.patch_chain_id in curved else e
                  for e in rel.patch_chain_directional_evidence)
-    graph = inspect_chain_structure(_damaged(ctx, patch_chain_shape_relations=shapes,
+    graph = inspect_chain_structure(damaged(ctx, patch_chain_shape_relations=shapes,
                                              patch_chain_directional_evidence=runs))
     # The hinge's sides differ in shape: the lattice reads the pair AT_NODE, it carries nothing.
     assert sum(l.crossing is not None and l.status == "TURN" for l in graph.links) == 2
@@ -182,7 +176,7 @@ def test_meeting_at_one_vertex_cannot_replace_the_last_crossing_of_a_cycle():
     rel = ctx.relation_snapshot
     families = tuple(replace(f, crossing_records=tuple(c for c in f.crossing_records if c is not link.crossing))
                      for f in rel.connected_direction_families)
-    missing = replace(ctx, relation_snapshot=replace(rel, connected_direction_families=families))
+    missing = damaged(ctx, connected_direction_families=families)
     path, = [s for s in inspect_chain_structure(missing).spines if link.before in s.uses]
     assert path.status == "OPEN" and set(path.uses) == set(ring.uses)
     assert path.uses[0] is link.after and path.uses[-1] is link.before

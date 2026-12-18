@@ -103,8 +103,7 @@ def test_placed_panels_retain_their_measured_angles_and_two_paired_box_sections(
     counts = Counter(l.status for l in graph.links)
     assert (counts["CONTINUES"], counts["ORTHOGONAL"], counts["TURN"]) == (20, 28, 0)  # LAT-6a: one status
     if tilt:
-        assert any(1e-6 < abs(l.angle - pi) <= l.angle_error_radians
-                   for l in graph.links if l.status == "CONTINUES")
+        assert any(1e-6 < abs(l.angle - pi) < 1e-5 for l in graph.links if l.status == "CONTINUES")
     assert sum(s.rectangular for s in graph.loops) == 4
     assert sum(bool(r.parallel) for r in chain_relations(context, graph).values()) == 16
     box = inspect_chain_structure(_panels(scale, box=True, tilt=tilt))

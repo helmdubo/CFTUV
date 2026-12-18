@@ -65,9 +65,8 @@ def _statuses(graph):
 
 def test_exact_right_angle_without_its_occurrence_cannot_produce_a_rib():
     """A lost corner record removes what derives from it and only that (LAT-6a): the lattice, rebuilt without
-    it, holds no CORNER of its two runs and nothing carrying across the hinge at its vertex whose development
-    sums it. So the corner's link is UNRESOLVED, the continuation through that vertex turns, every other link
-    keeps its status. Negative control: the stored lattice, not rebuilt, keeps every link: a link reads the
+    it, holds no CORNER of its two runs and develops nothing through the hinge at its vertex with it. So the
+    corner's link and the continuation through that vertex are UNRESOLVED, every other link keeps its status. Negative control: the stored lattice, not rebuilt, keeps every link: a link reads the
     lattice, never the corner records."""
     ctx = _wall()
     rel = ctx.relation_snapshot
@@ -84,7 +83,7 @@ def test_exact_right_angle_without_its_occurrence_cannot_produce_a_rib():
     differ = {key: (old[key], new.get(key)) for key in old if old[key] != new.get(key)}
     assert differ.pop((before.id, after.id, None)) == ("ORTHOGONAL", "UNRESOLVED")
     (key, change), = differ.items()
-    assert key[0] == before.id and key[2] is not None and change == ("CONTINUES", "TURN")
+    assert key[0] == before.id and key[2] is not None and change == ("CONTINUES", "UNRESOLVED")
     lost = {(node, r.first_run_id, r.second_run_id) for node, found in rel.line_lattice.node_relations.items()
             for r in found if r.carries} - {(node, r.first_run_id, r.second_run_id)
                                             for node, found in changed.line_lattice.node_relations.items()

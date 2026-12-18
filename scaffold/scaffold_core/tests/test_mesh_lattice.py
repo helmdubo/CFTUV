@@ -553,12 +553,12 @@ def test_a_corner_pair_at_a_node_joins_no_supports():
 def test_only_the_defects_at_nodes_of_the_skeleton_are_shown():
     # Every rim vertex of the cylinder has a defect record; the overlay shows those where at least two carrying
     # relations between lines with a group meet: the seam nodes, not the bends of the caps' rims.
-    view = LatticeView((), _Mesh(make_capped_cylinder_source()).lattice)
+    view = LatticeView(_Mesh(make_capped_cylinder_source()).lattice)
     assert view.defects_total == 32 and len(view.mesh.defects) == 32
     assert {d.source_vertex_id for d in view.defects} == {"t0", "b0"}
-    box = LatticeView((), _Mesh(make_box_corner_source()).lattice)
+    box = LatticeView(_Mesh(make_box_corner_source()).lattice)
     assert [d.source_vertex_id for d in box.defects] == ["0"] and box.defects_total == 1
-    flat = LatticeView((), _Mesh(make_seamed_flat_wall_source()).lattice)
+    flat = LatticeView(_Mesh(make_seamed_flat_wall_source()).lattice)
     assert flat.defects == () and flat.defects_total == 0
 
 
@@ -576,19 +576,22 @@ def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_mark
 
 def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corner_tolerance():
     # The corner tolerance alone decides the kind of each development; the error of the corners only marks it.
-    pair = Kind.ACROSS_HINGE, ("a", "b"), None, "n"
+    def classed(kind, *readings):
+        return line_lattice._classified(kind, ("a", "b"), "n", [(a, None, e, ()) for a, e in readings],
+                                        lambda *_: None)
+
     edge = pi / 2 + ANGLE_TOLERANCE
     for angle, error, kind, carries, marked in ((edge - 1e-9, 1e-6, RIGHT, True, True),
                                                 (edge - 1e-9, 1e-12, RIGHT, True, False),
                                                 (edge + 1e-9, 1e-6, OTHER, False, True),
                                                 (pi / 2, 1e-6, RIGHT, True, False)):
-        classed = line_lattice._classified(*pair, [line_lattice.angle_kind(angle)], (angle,), (error,))
-        assert (classed.angle_kind, classed.carries, classed.uncertain) == (kind, carries, marked)
+        pair = classed(Kind.ACROSS_HINGE, (angle, error))
+        assert (pair.angle_kind, pair.carries, pair.uncertain) == (kind, carries, marked)
     # Two readings: a mark of either marks the pair, and they carry nothing whatever the marks.
-    classed = line_lattice._classified(*pair, [RIGHT, STRAIGHT], (pi / 2, edge - 1e-9), (1e-6, 1e-6))
-    assert (classed.carries, classed.uncertain) == (False, True)
+    pair = classed(Kind.ACROSS_HINGE, (edge - 1e-9, 1e-6), (pi, 1e-6))
+    assert (pair.carries, pair.uncertain) == (False, True)
     # Through a hinge run that is not straight a pair carries nothing, whatever its class (AT_NODE).
-    assert line_lattice._classified(Kind.AT_NODE, *pair[1:], [RIGHT], (pi / 2,), (1e-6,)).carries is False
+    assert classed(Kind.AT_NODE, (pi / 2, 1e-6)).carries is False
 
 
 @pytest.mark.parametrize("turn,joined,marked", ((-1e-6, True, True), (-1e-3, True, False), (1e-6, False, False)))
@@ -703,23 +706,3 @@ def test_a_side_face_without_a_normal_leaves_its_pairs_unmeasured_and_named():
     # The other pairs still close (negative control).
     assert all(r.closure is not None and r.closure.exact for r in pairs
                if r.carries and r.kind is Kind.CORNER and not {r.first_run_id, r.second_run_id} & runs)
-
-
-def test_the_holonomy_of_a_ring_is_shown_and_decides_nothing():
-    # LAT-6a decision 2: walked by the lengths of its lines and turned by pi minus each closure, an exact ring of
-    # walls returns to its start; a closure moved by 1e-3 turns the return by 1e-3. Only the record changes.
-    mesh = _Mesh(_exact_ring()).lattice
-    assert mesh.rings and all(abs(r.rotation) < 1e-12 and abs(r.drift) < 1e-12 for r in mesh.rings)
-    ring = mesh.rings[0]
-    moved_ring = replace(ring, relations=(
-        replace(ring.relations[0], closure=replace(ring.relations[0].closure,
-                                                   angle=ring.relations[0].closure.angle - 1e-3)),
-        *ring.relations[1:]))
-    runs = {e.id: e for e in _Mesh(_exact_ring()).context.relation_snapshot.patch_chain_directional_evidence}
-    vertices = defaultdict(set)
-    for j in _Mesh(_exact_ring()).context.relation_snapshot.run_endpoint_junctions:
-        vertices[j.anchor_scaffold_node_id or j.id].add(j.source_vertex_id)
-    line_of = {run: line.id for p in mesh.patches for line in p.lines for run in line.run_ids}
-    lengths = {line.id: line.length for p in mesh.patches for line in p.lines}
-    turned = line_lattice._holonomy(replace(moved_ring, rotation=None, drift=None), lengths, line_of, runs, vertices)
-    assert isclose(abs(turned.rotation), 1e-3, rel_tol=1e-6) and turned.drift != 0.

@@ -141,6 +141,12 @@ def lattice_of(context, relations=None):
                                      context.source_snapshot, samples)
 
 
+def damaged(context, **records):
+    """The context with some relation records replaced and the lattice rebuilt from them, as pass 1 builds it."""
+    changed = replace(context.relation_snapshot, **records)
+    return replace(context, relation_snapshot=replace(changed, line_lattice=lattice_of(context, changed)))
+
+
 def relations(source):
     """Passes 0-2 only: relations, structures and L4 records. No filter, plan or solver."""
     return run_pass_2_features(run_pass_1_relations(run_pass_0(enveloped(source))))

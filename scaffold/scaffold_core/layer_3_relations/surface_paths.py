@@ -3,9 +3,9 @@ Layer: 3 - Relations
 
 Rules:
 - Read oriented uses, local boundary witnesses, the family crossings and the stored line lattice (G0 DD-56).
-- A link between two lines is the lattice relation of its two end runs at their node (LAT-6a): a carrying
-  STRAIGHT continues and a carrying RIGHT is orthogonal when the lattice closes it exactly on the chords of
-  the two runs (LatticeClosure, by tau; its error only marks it); anything else turns. No tolerance of this
+- A link between two lines is the lattice relation of its two end runs at their node: a carrying STRAIGHT
+  continues and a carrying RIGHT is orthogonal when the lattice closes it exactly on the chords of the two
+  runs (LatticeClosure, by tau; its error only marks it); anything else turns. No tolerance of this
   module decides a link.
 - A crossing from a family is necessary for a continuation but cannot overrule the lattice.
 - A perpendicular side can be a rib of another path and have its own path.
@@ -18,10 +18,11 @@ from dataclasses import dataclass, replace
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelation, LatticeRelationKind
 from scaffold_core.layer_3_relations.model import (
     CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
 )
-from scaffold_core.layer_3_relations.scaffold_rails import family_contacts, span_terminal
+from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
@@ -31,16 +32,24 @@ class SurfaceLink:
     before: PatchChain
     after: PatchChain
     hinge: ChainId | None
-    angle: float | None
+    relation: LatticeRelation | None  # the lattice relation of the two end runs at their node, as stored
     crossing: CrossingRecord | None
     plane: ChainPlane
     status: str
-    angle_error_radians: float
     before_span: PatchChainSpan | None = None
     after_span: PatchChainSpan | None = None
-    # Rule C mark: the closure that decided the status lies within its error
-    # of the tolerance. No decision reads it.
-    uncertain: bool = False
+
+    @property
+    def angle(self) -> float | None:
+        """The development of the pair at its node."""
+        return None if self.relation is None else self.relation.angle
+
+    @property
+    def uncertain(self) -> bool:
+        """Rule C mark: the class of the pair or its closure lies within its error of the tolerance. No decision
+        reads it."""
+        pair = self.relation
+        return pair is not None and (pair.uncertain or pair.closure is not None and pair.closure.uncertain)
 
     @property
     def local(self):
@@ -69,40 +78,39 @@ class SurfaceSpine:
 
 
 def _lattice_pairs(relations):
-    """The stored lattice relations by node and pair of runs, and the node of each run end."""
+    """The stored lattice relations by node and pair of runs (a run is open: its two ends are two nodes), and the
+    node of each run end."""
     mesh = relations.line_lattice
     if mesh is None:
         raise ValueError("SURFACE_PATHS_REQUIRE_LINE_LATTICE")
-    pairs = defaultdict(list)
-    for node, found in mesh.node_relations.items():
-        for r in found:
-            pairs[node, frozenset((r.first_run_id, r.second_run_id))].append(r)
+    pairs = {(node, frozenset((r.first_run_id, r.second_run_id))): r
+             for node, found in mesh.node_relations.items() for r in found}
     node_of = {(run, role): junction.anchor_scaffold_node_id or junction.id
                for junction in relations.run_endpoint_junctions
                for run, role in junction.incident_run_endpoint_occurrences}
     return pairs, node_of
 
 
-def _relations_of(pairs, node_of, arriving, leaving, hinge):
-    """The lattice relations of the end of the arriving run and the start of the leaving run at their node: in
-    a patch its CORNER, across a hinge its ACROSS_HINGE or AT_NODE pair."""
-    node = node_of.get((arriving, PatchChainEndpointRole.END)) if arriving and leaving else None
+def _relation(pairs, node_of, arriving, leaving, hinge):
+    """The lattice relation of the end of the arriving run and the start of the leaving run at their node: inside
+    a patch its CORNER, across a hinge the development through that hinge."""
+    node = node_of.get((arriving, PatchChainEndpointRole.END))
     if node is None or node != node_of.get((leaving, PatchChainEndpointRole.START)):
-        return ()
-    kinds = ("CORNER",) if hinge is None else ("ACROSS_HINGE", "AT_NODE")
-    return tuple(r for r in pairs.get((node, frozenset((arriving, leaving))), ())
-                 if r.kind.value in kinds and (hinge is None or r.hinge_chain_id in (None, hinge)))
+        return None
+    relation = pairs.get((node, frozenset((arriving, leaving))))
+    found = relation is not None and (
+        relation.kind is LatticeRelationKind.CORNER if hinge is None else relation.hinge_chain_id == hinge)
+    return relation if found else None
 
 
-def _status(found, continuation):
-    """The status of a link between two lines from the lattice relations of its end runs: none UNRESOLVED,
-    several AMBIGUOUS. A carrying STRAIGHT or RIGHT whose closure is exact gives the continuation or
-    ORTHOGONAL; one without a closure (an end segment without a side normal) is UNRESOLVED; anything else
-    is a TURN."""
-    if len(found) != 1:
-        return "AMBIGUOUS" if found else "UNRESOLVED"
-    relation, = found
-    if not relation.carries or relation.angle_kind not in (RunCornerKind.STRAIGHT, RunCornerKind.RIGHT):
+def _status(relation, continuation):
+    """The status of a link between two lines from the lattice relation of its end runs: without one
+    UNRESOLVED. A carrying pair (STRAIGHT or RIGHT) whose closure is exact gives the continuation or
+    ORTHOGONAL; one without a closure (a face without a normal beside a run) is UNRESOLVED; anything else is a
+    TURN."""
+    if relation is None:
+        return "UNRESOLVED"
+    if not relation.carries:
         return "TURN"
     if relation.closure is None:
         return "UNRESOLVED"
@@ -117,27 +125,25 @@ def _lattice_links(context, loops, linear, border):
     spans = relations.patch_chain_spans
     pairs, node_of = _lattice_pairs(relations)
     crossings, contacts = defaultdict(list), defaultdict(list)
-    for a, b, c in family_contacts(relations):
+    for a, b, c in relations.line_lattice.contacts:
         crossings[a.patch_chain_id, b.patch_chain_id, a.end_source_vertex_id, c.shared_chain_id].append(c)
         if c.shared_chain_id:
             contacts[a.patch_chain_id, -1].append(c)
             contacts[b.patch_chain_id, 0].append(c)
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
                 if status == "NOT_ONE_SURFACE_LINE"}
-    following, angles, twins = {}, {}, {}
+    following, twins = {}, {}
     for loop in loops:
         if loop.status == "UNRESOLVED":
             continue
         for i, use in enumerate(loop.uses):
             following[loop.uses[i - 1].id] = use
-            angles[use.id] = loop.angles[i], loop.angle_errors[i]
     for adj in relations.patch_adjacencies.values():
         a, b = top.patch_chains[adj.first_patch_chain_id], top.patch_chains[adj.second_patch_chain_id]
         if a.orientation_sign != b.orientation_sign and a.id in following and b.id in following:
             twins[a.id], twins[b.id] = b, a
 
-    def measure(a, b, angle, error, hinge_uses=()):
-        hinge = hinge_uses[0].chain_id if hinge_uses else None
+    def measure(a, b, hinge=None):
         vertex = top.vertices[a.end_vertex_id]
         evidence = [record for v in vertex.source_vertex_ids for record in crossings.get((a.id, b.id, v, hinge), ())]
         crossing = evidence[0] if len(evidence) == 1 else None
@@ -150,34 +156,27 @@ def _lattice_links(context, loops, linear, border):
             item = border.terminal(use, end, witness) if use.id in eligible else None
             parts.append(item[0] if item else None)
         plane = measure_chain_plane(context, (a, b), parts)
-        found = ()
-        if angle is None or plane.status == "UNRESOLVED":
+        arriving = parts[0].directional_evidence_ids[-1] if parts[0] else span_terminal(spans, a.id, -1)
+        leaving = parts[1].directional_evidence_ids[0] if parts[1] else span_terminal(spans, b.id, 0)
+        relation = _relation(pairs, node_of, arriving, leaving, hinge)
+        if plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
         elif (a.id not in linear and not parts[0]) or (b.id not in linear and not parts[1]):
             status = "NOT_TWO_LINES"
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
         else:
-            arriving = parts[0].directional_evidence_ids[-1] if parts[0] else span_terminal(spans, a.id, -1)
-            leaving = parts[1].directional_evidence_ids[0] if parts[1] else span_terminal(spans, b.id, 0)
-            found = _relations_of(pairs, node_of, arriving, leaving, hinge)
-            status = _status(found, "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING"))
-        # The mark of the closure that decided the status, copied (rule C: no decision reads it).
-        closure = found[0].closure if len(found) == 1 else None
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts,
-                           closure is not None and closure.uncertain)
+            status = _status(relation, "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING"))
+        return SurfaceLink(a, b, hinge, relation, crossing, plane, status, *parts)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
-        yield measure(incoming, side, *angles[side.id])
+        yield measure(incoming, side)
         # At the same end of the hinge, arrive on the first patch and leave
         # on the second. Only the two incident sectors enter the angle.
         twin = twins.get(side.id)
         if twin is not None:
-            leaving = following[twin.id]
-            (first, e1), (second, e2) = angles[side.id], angles[leaving.id]
-            combined = None if first is None or second is None else first + second
-            yield measure(incoming, leaving, combined, e1 + e2, (side, twin))
+            yield measure(incoming, following[twin.id], side.chain_id)
 
 
 def _unambiguous(links):
