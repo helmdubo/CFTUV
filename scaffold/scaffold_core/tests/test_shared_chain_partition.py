@@ -99,7 +99,9 @@ def test_one_cylinder_rim_keeps_both_surface_readings_and_the_slit_pins(reverse)
     cap, tube = sorted(patch_chains_for_chain(topology, rim.chain_id),
                        key=lambda u: len(topology.patches[u.patch_id].source_face_ids))
     assert cap.start_vertex_id == cap.end_vertex_id
-    assert topology.vertices[cap.start_vertex_id].source_vertex_ids == ("t4",)
+    # The cap's closed use starts at the end its tube side gives the rim, the slit t0, not at t4 where the
+    # rotated face cycle starts (LAT-2: the start of a closed use no longer depends on the face's vertex order).
+    assert topology.vertices[cap.start_vertex_id].source_vertex_ids == ("t0",)
     assert tube.start_vertex_id != tube.end_vertex_id
     pieces = [p for p in context.relation_snapshot.patch_chain_shape_relations if p.chain_id == rim.chain_id]
     assert len(pieces) == 2 and all(len(p.segment_indices) == len(face.edge_ids) for p in pieces)

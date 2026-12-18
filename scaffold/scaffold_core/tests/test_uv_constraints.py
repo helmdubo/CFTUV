@@ -10,15 +10,33 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from scaffold_core.layer_5_runtime.pins import retain_quilt_spines, run_skeleton_solve
+from scaffold_core.layer_5_runtime.pins import PinChange, run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_layer_4_features as strips
 from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.cylinder_tube import make_segmented_cylinder_tube_without_caps_with_one_seam_source
-from scaffold_core.tests.fixtures.run_corner_sheets import make_folded_cut_corner_source
+from scaffold_core.tests.fixtures.run_corner_sheets import _sheet, make_folded_cut_corner_source
 from scaffold_core.tests.test_layer_5_runtime import _solve
-from scaffold_core.tests.test_quilt_spine import _solve as _stitched
 from scaffold_core.tests.test_structural_rows import _notch
+
+
+def _stitched():
+    """Two faces stitched along b-e, and a detached face: two quilts."""
+    points = {
+        "a": (0., 0., 0.), "b": (2., 0., 0.), "c": (4., 0., 0.),
+        "d": (0., 1., 0.), "e": (2., 1., 0.), "f": (4., 1., 0.),
+        "g": (7., 0., 0.), "h": (8., 0., 0.), "i": (8., 2., 0.), "j": (7., 2., 0.),
+    }
+    faces = {"left": tuple("abed"), "right": tuple("bcfe"), "extra": tuple("ghij")}
+    mesh = _sheet("sides", points, faces, (("b", "e"),))
+    return run_skeleton_solve(run_pass_1_relations(run_pass_0(mesh)))
+
+
+def _released(result, island_ids):
+    """A transfer that keeps no pin of the islands. It records every release."""
+    gone = tuple(p for p in result.vertices if p.island_id in island_ids)
+    return replace(result, vertices=tuple(p for p in result.vertices if p.island_id not in island_ids),
+                   pin_changes=result.pin_changes + tuple(PinChange(p, None, "RELEASED") for p in gone))
 
 
 def _assert_replay(result):
@@ -66,14 +84,14 @@ def test_missing_station_keeps_its_slot_without_borrowing_the_other_seam_side():
     assert other.stations[0].vertex_id == result.vertex_by_face_corner["f_da_top", "v_a_m"]
 
 
-def test_stitched_sites_keep_both_origins_and_share_a_node_even_after_spine_retry():
+def test_stitched_sites_keep_both_origins_and_share_a_node_even_after_a_pin_release():
     result = _stitched()
     assert result.constraints == _stitched().constraints
     ends = [(c.island_id, v) for c in result.constraints for r in c.runs
             for v in (r.start, r.end) if v.source_vertex_id == "b"]
     assert len({v.patch_id for _, v in ends}) == 2
     assert len({(i, v.node_id) for i, v in ends}) == 1
-    retry = retain_quilt_spines(result, frozenset({ends[0][0]}))
+    retry = _released(result, frozenset({ends[0][0]}))
     _assert_replay(retry)
     assert len(retry.vertices) < len(result.vertices)
     assert retry.constraints == result.constraints

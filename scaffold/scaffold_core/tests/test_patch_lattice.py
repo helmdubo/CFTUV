@@ -1,0 +1,266 @@
+"""
+Layer: tests
+
+Rules:
+- G0 DD-56: the lattice of one patch reads the relation snapshot and the Layer 2 facts, no drift.
+  It does not change with the plan, the filter or the solver frame of the patch's quilt.
+- The two lines of every right corner lie in different groups; every right-corner component has its
+  own support, whose seed is group 0.
+- Where both the patch lattice and the Layer 5 island decide a run, they agree up to exchanging the
+  two groups of a support.
+- The overlay marks are additive: runs where the lattice and the drawn structure say different things.
+- No production logic here.
+"""
+
+from math import cos, radians, sin
+
+import pytest
+
+from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, mesh_lattice
+from scaffold_core.layer_3_relations.model import RunCornerKind
+from scaffold_core.pipeline.inspection import SPINE_WITHOUT_GROUP, TURNS_WITH_GROUP, inspect_lattice
+from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
+from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
+from scaffold_core.tests.fixtures.strip_patches import _mesh
+from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair
+from scaffold_core.user_filters.model import FilterOptions
+
+AXES = {"AXIS_A": "AXIS_B", "AXIS_B": "AXIS_A"}
+PARALLEL = LatticeRelationKind.PARALLEL
+INTRINSIC = FilterOptions(intrinsic=True)
+
+
+def _floor_and_wall(bump=.2):
+    """A flat 2 x 2 floor and a wall on its edge y = 0 whose middle vertex is pushed out: not planar."""
+    points = {f"f{i}{j}": (float(i), float(j), 0.) for i in range(3) for j in range(3)}
+    points.update({f"w{i}{k}": (float(i), -bump if (i, k) == (1, 1) else 0., float(k))
+                   for i in range(3) for k in (1, 2)})
+
+    def wall(i, k):
+        return f"f{i}0" if k == 0 else f"w{i}{k}"
+
+    faces = {f"F{i}{j}": (f"f{i}{j}", f"f{i + 1}{j}", f"f{i + 1}{j + 1}", f"f{i}{j + 1}")
+             for i in range(2) for j in range(2)}
+    faces.update({f"W{i}{k}": (wall(i, k), wall(i, k + 1), wall(i + 1, k + 1), wall(i + 1, k))
+                  for i in range(2) for k in range(2)})
+    return _mesh("floor_wall", points, faces, seam_edges=[("f00", "f10"), ("f10", "f20")])
+
+
+def _two_components():
+    """One flat face: a right corner at 0 and 90 degrees, another at 135 and 225 degrees, an oblique close."""
+    outline = [(0., 0.), (4., 0.), (4., 2.)]
+    for size, degrees in ((2., 135.), (1.5, 225.)):
+        x, y = outline[-1]
+        outline.append((x + size * cos(radians(degrees)), y + size * sin(radians(degrees))))
+    points = {str(i): (x, y, 0.) for i, (x, y) in enumerate(outline)}
+    return _mesh("two_components", points, {"f": tuple(points)})
+
+
+def _box_corner():
+    """Three faces of a box corner in one patch: three mutually perpendicular lines (test_lattice_boundaries)."""
+    points = {"0": (0., 0., 0.), "a": (1., 0., 0.), "b": (1., 2., 0.), "c": (0., 2., 0.),
+              "d": (0., 2., 3.), "e": (0., 0., 3.), "f": (1., 0., 3.)}
+    return _mesh("corner", points, {"x": ("0", "a", "b", "c"), "y": ("0", "c", "d", "e"), "z": ("0", "e", "f", "a")})
+
+
+def _stepped_seam():
+    """Two flat faces split by a stair-shaped seam: the shared Chain is not one surface line."""
+    points = {"a": (0., 0., 0.), "b": (4., 0., 0.), "c": (4., 1., 0.), "d": (2., 1., 0.), "e": (2., 2., 0.),
+              "f": (0., 2., 0.), "g": (4., 3., 0.), "h": (0., 3., 0.)}
+    faces = {"A": ("a", "b", "c", "d", "e", "f"), "B": ("c", "g", "h", "f", "e", "d")}
+    return _mesh("stepped_seam", points, faces, seam_edges=[("c", "d"), ("d", "e"), ("e", "f")])
+
+
+def _spine_pair(top=1.):
+    """A rectangle-like A with right corners and a parallelogram B behind an oblique seam.
+
+    The bottom and the top continue straight from A into B: two compound spines. B has no right corner;
+    its bottom and top are parallel, one support of group 0 (G0 DD-56). top lifts B's top corner f: then
+    only the bottom continues, and no side of B is parallel to another.
+    """
+    points = {"a": (0., 0., 0.), "b": (2., 0., 0.), "c": (2.5, 1., 0.), "d": (0., 1., 0.), "e": (4., 0., 0.),
+              "f": (4.5, top, 0.)}
+    return _mesh("spine_pair", points, {"A": ("a", "b", "c", "d"), "B": ("b", "e", "f", "c")}, seam_edges=[("b", "c")])
+
+
+FIXTURES = {
+    "ring": _exact_ring,
+    "planar_stair": lambda: _stair(3., 1., 3., 0.),
+    "bumped_stair": lambda: _stair(3., 1., 3., .15),
+    "floor_wall": _floor_and_wall,
+    "two_components": _two_components,
+    "notched_sheet": lambda: make_notched_sheet_source(False),
+    "folded_notched_sheet": lambda: make_notched_sheet_source(True),
+    "stepped_seam": _stepped_seam,
+    "spine_pair": _spine_pair,
+}
+
+
+def _relations(source):
+    return run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
+
+
+def _lattices(context):
+    return {p.patch_id: p for p in mesh_lattice(context.relation_snapshot, context.geometry_facts).patches}
+
+
+def _solve(base, filters=INTRINSIC):
+    plan = plan_quilts(run_pass_3_filters(base, filters))
+    result, _ = solve_quilts(plan, structural_rows=True)
+    return plan, result
+
+
+def _corner_lines(context, lattice):
+    """The two lines of each RIGHT corner and each bridged corner of the patch, when they differ."""
+    relations = context.relation_snapshot
+    line_of = {run: line.id for line in lattice.lines for run in line.run_ids}
+    pairs = [(c.first_directional_evidence_id, c.second_directional_evidence_id)
+             for c in relations.run_corner_relations if c.patch_id == lattice.patch_id and c.kind is RunCornerKind.RIGHT]
+    pairs += [(c.arriving_directional_evidence_id, c.leaving_directional_evidence_id)
+              for c in relations.run_bridged_corner_relations if c.patch_id == lattice.patch_id]
+    return [(line_of[a], line_of[b]) for a, b in pairs if line_of[a] != line_of[b]]
+
+
+def _divergences(context, result):
+    """Runs decided by both, and those whose L5 role breaks the group map of their support."""
+    roles = {run: role for s in result.skeletons for run, role in s.axis_role_by_run.items() if role in AXES}
+    compared, divergent = 0, []
+    for lattice in _lattices(context).values():
+        for index in range(len(lattice.supports)):
+            pairs = [(line.group, roles[run], run) for line in lattice.lines
+                     if line.support == index and line.group is not None for run in line.run_ids if run in roles]
+            if pairs:
+                group, role, _ = pairs[0]
+                expected = {group: role, group ^ 1: AXES[role]}
+                compared += len(pairs)
+                divergent += [run for group, role, run in pairs if expected[group] != role]
+    return compared, divergent
+
+
+def test_the_patch_lattice_is_the_same_in_a_frame_free_quilt_and_in_a_rigid_island():
+    base = _relations(_floor_and_wall())
+    floor = "patch:seed:F00"
+    frames = {}
+    lattices = {}
+    for name, filters in (("quilt", INTRINSIC), ("split", FilterOptions(world_up=(0., 0., 1.)))):
+        plan, result = _solve(base, filters)
+        island = result.assembly.island_by_patch_id[floor]
+        frames[name] = next(s.frame for s in result.skeletons if s.island_id == island)
+        lattices[name] = _lattices(plan.context)[floor]
+        compared, divergent = _divergences(plan.context, result)
+        assert compared and divergent == []
+    assert frames == {"quilt": "FRAME_FREE", "split": "UNFOLDED"}
+    assert lattices["quilt"] == lattices["split"] == _lattices(base)[floor]
+    assert [line.group for line in lattices["quilt"].lines] == [0, 1, 0, 1]
+
+
+@pytest.mark.parametrize("name", sorted(FIXTURES))
+def test_every_right_corner_puts_its_two_lines_in_different_groups(name):
+    context = _relations(FIXTURES[name]())
+    lattices = _lattices(context)
+    assert any(lattice.supports for lattice in lattices.values())
+    for lattice in lattices.values():
+        groups = {line.id: line.group for line in lattice.lines}
+        for first, second in _corner_lines(context, lattice):
+            assert {groups[first], groups[second]} == {0, 1}, (lattice.patch_id, first, second)
+        for index, support in enumerate(lattice.supports):
+            assert groups[support.seed_line_id] == 0
+            line_of = {run: line.id for line in lattice.lines for run in line.run_ids}
+            turns = any(r.parity == 1 and line_of[r.first_run_id] in support.line_ids for r in lattice.relations)
+            # A support held by parallels alone is all of group 0; a corner gives it both groups.
+            assert {groups[line] for line in support.line_ids} == ({0, 1} if turns else {0})
+            assert {line.id for line in lattice.lines if line.support == index} == set(support.line_ids)
+        assert lattice.ungrouped_line_ids == tuple(line.id for line in lattice.lines if line.group is None)
+
+
+def test_three_perpendicular_lines_in_one_patch_name_a_conflict():
+    context = _relations(_box_corner())
+    lattice, = _lattices(context).values()
+    support, = lattice.supports
+    conflicts = [line for line in lattice.lines if line.group is None and line.support == 0]
+    assert conflicts and set(lattice.ungrouped_line_ids) >= {line.id for line in conflicts}
+    groups = {line.id: line.group for line in lattice.lines}
+    assert all(groups[a] != groups[b] for a, b in _corner_lines(context, lattice) if None not in (groups[a], groups[b]))
+
+
+def test_a_patch_with_two_right_corner_components_gets_two_supports():
+    context = _relations(_two_components())
+    lattice, = _lattices(context).values()
+    bottom, right, diagonal, back, close = (line.id for line in lattice.lines)
+    assert [(s.seed_line_id, s.line_ids) for s in lattice.supports] == [
+        (bottom, (bottom, right)), (diagonal, (diagonal, back))]
+    assert [(line.group, line.support) for line in lattice.lines] == [(0, 0), (1, 0), (0, 1), (1, 1), (None, None)]
+    assert lattice.ungrouped_line_ids == (close,)
+    # The display identity of each line is its own family; no group crosses to another patch.
+    assert all(line.id.startswith(line.direction_family_id + "@") for line in lattice.lines)
+    # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
+    plan, result = _solve(context)
+    assert _divergences(plan.context, result) == (2, [])
+    # The back line ends a gentle curve piece: the overlay draws that piece as Turns, the lattice groups it.
+    _, view = _view(_two_components())
+    assert view.divergence_by_run == {back.split("@")[1]: (TURNS_WITH_GROUP,)}
+
+
+def test_no_chord_vetoes_a_right_corner_of_the_lattice():
+    # A 0.5 degree lean: Layer 3 reads four right corners. The solver's chord veto drops two (K6 in
+    # test_lattice_gaps); the lattice reads no drift, so it keeps all four.
+    lean = radians(.5)
+    points = {"0": (0., 0., 0.), "1": (3., 0., 0.), "2": (3. + 2. * sin(lean), 0., 2. * cos(lean)), "3": (0., 0., 2.)}
+    context = _relations(_mesh("lean", points, {"f": ("0", "1", "2", "3")}))
+    assert all(c.kind is RunCornerKind.RIGHT for c in context.relation_snapshot.run_corner_relations)
+    lattice, = _lattices(context).values()
+    assert [line.group for line in lattice.lines] == [0, 1, 0, 1]
+    assert len(lattice.supports) == 1 and lattice.ungrouped_line_ids == ()
+
+
+@pytest.mark.parametrize("name", sorted(FIXTURES))
+def test_the_patch_lattice_agrees_with_the_layer_5_island_where_both_decide(name):
+    plan, result = _solve(_relations(FIXTURES[name]()))
+    compared, divergent = _divergences(plan.context, result)
+    assert compared and divergent == []
+
+
+def _view(source):
+    prepared = prepare_quilts(run_pass_3_filters(_relations(source), INTRINSIC))
+    return prepared, inspect_lattice(prepared.context, prepared.structure)
+
+
+def test_a_grouped_line_on_a_side_drawn_as_turns_is_marked():
+    prepared, view = _view(_stepped_seam())
+    stepped = {e.id for e in prepared.context.relation_snapshot.patch_chain_directional_evidence
+               if e.patch_chain_id.endswith(":0:1")}
+    assert len(stepped) == 6
+    assert view.divergence_by_run == dict.fromkeys(stepped, (TURNS_WITH_GROUP,))
+    assert all(lattice.ungrouped_line_ids == () for lattice in view.lattices)
+
+
+def test_a_spine_run_whose_line_has_no_group_is_marked():
+    prepared, view = _view(_spine_pair(top=1.6))
+    runs = {e.id: e for e in prepared.context.relation_snapshot.patch_chain_directional_evidence}
+    marked = {(runs[run].patch_id, runs[run].start_source_vertex_id, runs[run].end_source_vertex_id)
+              for run in view.divergence_by_run}
+    assert marked == {("patch:seed:B", "b", "e")}
+    assert set(view.divergence_by_run.values()) == {(SPINE_WITHOUT_GROUP,)}
+    lattices = {lattice.patch_id: lattice for lattice in view.lattices}
+    assert lattices["patch:seed:B"].supports == () and len(lattices["patch:seed:A"].supports) == 1
+
+
+def test_parallel_spines_are_grouped_by_their_parallel():
+    # B of the spine pair, a parallelogram, has no right corner: its two pairs of parallel sides are two
+    # supports of group 0 each (G0 DD-56), the bottom and top first (their lines are the longer).
+    prepared, view = _view(_spine_pair())
+    lattices = {lattice.patch_id: lattice for lattice in view.lattices}
+    b = lattices["patch:seed:B"]
+    bottom, side, top, seam = b.lines
+    assert [(s.seed_line_id, s.line_ids) for s in b.supports] == [(bottom.id, (bottom.id, top.id)),
+                                                                   (side.id, (side.id, seam.id))]
+    assert [(line.group, line.support, line.via) for line in b.lines] == [
+        (0, 0, None), (0, 1, None), (0, 0, PARALLEL), (0, 1, PARALLEL)]
+    assert view.divergence_by_run == {}
+
+
+@pytest.mark.parametrize("name", ("ring", "planar_stair", "notched_sheet", "floor_wall"))
+def test_a_structure_without_turns_or_spines_has_no_marks(name):
+    _, view = _view(FIXTURES[name]())
+    assert view.divergence_by_run == {}

@@ -12,6 +12,8 @@ Rules:
   key, a format spec) still counts it.
 - lattice_budget.json holds the budgets, the files behind them and the measures of the
   scheme each category decides.
+- Its debts are what a later slice removes. They never grow: DEBTS is their number (a ratchet), each debt
+  names the code that leaves with it, and every growth of a group is a debt.
 - No production logic here.
 """
 
@@ -42,6 +44,7 @@ DIGITS = re.compile(r"\.\d")
 POSITIONS = {"position", "start_position", "end_position"}
 POSITION_LAYERS = ("layer_3_relations/", "layer_4_features/", "pipeline/", "layer_5_runtime/")
 POSITION_EXEMPT = {"layer_5_runtime/uv_transfer.py", "layer_5_runtime/uv_quality.py", "pipeline/height_layout.py"}
+DEBTS = 7  # recorded by LAT-2; a slice that pays a debt removes its entry and lowers this number
 GROUPS = {  # the three phases of the programme; the rest of the package is shared code below them
     "lattice": ("layer_2_geometry/", "layer_3_relations/", "layer_4_features/"),
     "plan": ("pipeline/", "user_filters/"),
@@ -254,6 +257,32 @@ def test_every_category_names_the_measures_it_decides(budget):
     for group in budget["budget"]:
         assert set(budget["budget"][group]) == set(budget["files"][group]) == set(CATEGORIES)
         assert all(sum(budget["files"][group][c].values()) == budget["budget"][group][c] for c in CATEGORIES)
+
+
+def _defines(path, anchor):
+    """The file holds the anchor: a class, function or imported or used name, or Class.field."""
+    tree = ast.parse((CORE / path).read_text(encoding="utf-8"))
+    owner, _, field = anchor.rpartition(".")
+    if owner:
+        return any(isinstance(node, ast.ClassDef) and node.name == owner and any(
+            isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and item.target.id == field
+            for item in node.body) for node in ast.walk(tree))
+    return any((isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name == anchor)
+               or (isinstance(node, ast.alias) and anchor in (node.name, node.asname))
+               or (isinstance(node, ast.Name) and node.id == anchor) for node in ast.walk(tree))
+
+
+def test_the_debts_do_not_grow_and_each_is_still_owed(budget):
+    debts = budget["debts"]["entries"]
+    assert len(debts) <= DEBTS, f"{len(debts)} debts over the {DEBTS} recorded: a debt is paid, not added"
+    assert len(debts) >= DEBTS, f"{len(debts)} < {DEBTS} debts: lower DEBTS to {len(debts)}"
+    for debt in debts:
+        assert debt["removes"] and debt["why"] and re.fullmatch(r"LAT-\d+", debt["slice"]), debt
+        assert debt["anchors"], f"{debt['removes']}: a debt names the code that leaves with it"
+        paid = [anchor for anchor in debt["anchors"] if not _defines(*anchor.split("::"))]
+        assert not paid, f"{debt['removes']}: {paid} is gone; the debt is paid, remove it and lower DEBTS"
+    # A group grows only as a recorded debt.
+    assert set(budget["growth"]) <= {debt.get("growth") for debt in debts}
 
 
 @pytest.mark.parametrize("hidden,plain", [

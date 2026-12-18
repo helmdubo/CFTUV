@@ -9,7 +9,7 @@ Rules:
 
 from __future__ import annotations
 
-from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, PatchId, VertexId
+from scaffold_core.ids import BoundaryLoopId, ChainId, PatchChainId, VertexId
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 
 
@@ -17,12 +17,6 @@ def patch_chains_for_chain(model: SurfaceModel, chain_id: ChainId) -> tuple[Patc
     """Return all PatchChains referencing a Chain."""
 
     return tuple(use for use in model.patch_chains.values() if use.chain_id == chain_id)
-
-
-def loops_for_patch(model: SurfaceModel, patch_id: PatchId) -> tuple[BoundaryLoopId, ...]:
-    """Return loop ids owned by a Patch."""
-
-    return model.patches[patch_id].loop_ids
 
 
 def patch_chains_in_loop(model: SurfaceModel, loop_id: BoundaryLoopId) -> tuple[PatchChain, ...]:
@@ -43,14 +37,3 @@ def patch_chain_vertices(model: SurfaceModel, patch_chain_id: PatchChainId) -> t
     if use.orientation_sign == 1:
         return chain.start_vertex_id, chain.end_vertex_id
     return chain.end_vertex_id, chain.start_vertex_id
-
-
-def incident_patch_chains_for_vertex(model: SurfaceModel, vertex_id: VertexId) -> tuple[PatchChain, ...]:
-    """Return PatchChains whose oriented start or end touches a Vertex."""
-
-    incident: list[PatchChain] = []
-    for use in model.patch_chains.values():
-        start, end = patch_chain_vertices(model, use.id)
-        if vertex_id in (start, end):
-            incident.append(use)
-    return tuple(incident)

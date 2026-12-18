@@ -182,8 +182,6 @@ def _pipeline_metrics(source, context) -> dict:
         "families": len(family_sizes),
         "family_max": max(family_sizes, default=0),
         "opposite_side_families": codes.get("FAMILY_SPANS_OPPOSITE_PATCH_SIDES", 0),
-        "rails": len(relations.scaffold_rails),
-        "rails_consumable": sum(1 for rail in relations.scaffold_rails if rail.is_consumable_by_g5a),
         "pipeline_codes": dict(sorted(codes.items())),
     }
 

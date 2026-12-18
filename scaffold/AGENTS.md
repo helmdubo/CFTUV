@@ -195,7 +195,6 @@ PatchAdjacency
 DihedralKind
 RelationSnapshot
 PatchChain incidence queries
-conservative ChainContinuationRelation (TERMINUS/SPLIT)
 ChainDirectionalRun
 PatchChainDirectionalEvidence
 AlignmentClass v0
@@ -205,22 +204,18 @@ PatchChainEndpointRelation v0
 LoopCorner v0
 ScaffoldNode v0
 ScaffoldEdge v0
-ScaffoldGraph v0
 ScaffoldJunction v0 SELF_SEAM/CROSS_PATCH classification overlay
 LocalFaceFanGeometryFacts
 ScaffoldNodeIncidentEdgeRelation v1 all-pairs edge-end occurrence matrix
-ScaffoldContinuityComponent v0 derived evidence view over ScaffoldEdges
-ScaffoldNodeIncidentEdgeRelationKind SURFACE_SLIDING_CONTINUATION_CANDIDATE v0
-SideSurfaceContinuityEvidence v1 evidence-only same-side surface flow record with direction/flow-family gate
-SurfaceFlowCompatibilityEvidence v0 evidence-only cross-patch flow-family compatibility record
 ConnectedDirectionFamily v1 (G0 DD-43/DD-45) occurrence-aware geodesic families
 RunEndpointJunction v0 (G0 DD-44)
-ScaffoldTrace / ScaffoldRail v1 evidence views: station order and island cut view (G0 DD-46/DD-47; plan Slices J, O)
+ScaffoldRailSegment: the cut view of a family's rail, station order and island cut (cut_scaffold_rail; G0 DD-47; plan Slices J, O)
 PatchChainShapeRelation v0 (G0 DD-48; plan Slice W Stages A, B) per-side chain shape: surface line, surface curve or unresolved; a line stays within the tolerance at every vertex and turns at most 15 degrees in total (plan Slice AJ); one reader in Layers 3 and 5, the per-use chord shortcut of directional runs (G0 DD-30)
 RunCornerRelation v0 (G0 DD-49; plan Slice X) evidence: STRAIGHT / RIGHT / OTHER corner between two run ends on one patch surface; read by the Layer 5 frame-free axis bipartition and line orientation
 RunBridgedCornerRelation v0 (G0 DD-52; plan Slice AD) evidence: a right corner turned over exactly one bridge run between two OTHER corners; read by the Layer 5 frame-free bipartition, line orientation and bridge equations
 PatchQuadLadderRelation v0 (G0 DD-53; plan Slice AE-1) evidence: the zero, one or two quad-ladder readings of an all-quad patch (columns, rails, ends, profile lines), pure topology; read by the Layer 4 bevel rule
 Direction conventions and the corner turn law (G0 DD-51; plan Slice AA): a use walks its loop as its faces wind, an evidence follows its use, a reflex face corner is measured as reflex
+Mesh lattice (G0 DD-56; lattice programme LAT-2): line_lattice.mesh_lattice gives, on demand from the relation snapshot and the Layer 2 facts (no drift, no chord), each patch's lines (rail pieces of its families inside the patch, no Chain joined) and supports: every component of carrying relations (RIGHT and bridged corners, two groups; parallels, one group: the surface-line runs within the corner tolerance of their class's anchor, its longest run (a tie by source order), never a chain of neighbours, measured in the patch, on a fold only along a tangent common to all its faces, no AlignmentClass) is a support, a contradictory one too, with its odd cycle named; its seed, group 0, is its strongest line (the longest; lengths within the line tolerance tie and a tie goes by source order), and each line records the relation it entered by; at each node (a ScaffoldNode or a bend of a Chain, its RunEndpointJunction) every pair of run ends has a relation: CORNER, SAME_CHAIN (the two sides of one source edge, of a Chain or of a slit, with its signed dihedral), ACROSS_HINGE (developed about the hinge runs at the node; it carries only through straight hinge runs, those along the same source edges on both sides, when every development is STRAIGHT or every one RIGHT, never OTHER) or AT_NODE (never carries); the skeleton joins supports by those carrying pairs into regions with one colouring or a named odd cycle; rings are named, and every vertex on a patch boundary inside the mesh has an angle defect, present by the corner tolerance alone (rule C; the Layer 2 error only marks it uncertain); stored nowhere, read by the Structure Overlay (layers Lattice and Conflicts; it shows a defect only at a node of the skeleton, where two carrying relations between lines with a group meet, and counts the rest) and inspection (pipeline.inspection.inspect_lattice), not by Layer 5 before LAT-5
 Layer 4 v0 (G0 DD-50; plan Slice Y): strip feature candidates, instances and the STRAIGHT_STRIP constraint behind the user option straighten_strips (off by default); plan Slice AJ: the rails are a rail pair, two opposite sides not straight on the surface whose Layer 2 chord area vectors, oriented by their uses, point opposite ways (they bend the same way); mirrored sides are no strip (NO_RAIL_PAIR); an end that is not one surface line is a free end, left to the fill
 Layer 4 bevel kinds (G0 DD-54; plan Slices AE-2, AF): BEVEL_STRIP / BEVEL_JUNCTION records by the Layer 0 Blender Face Strength mark, or without it by a structural rule (candidates); a strip by mark emits a STRAIGHT_LADDER constraint behind straighten_bevel_strips (on by default), unless both its rails are straight on its surface (plan Slice AI: it unfolds straight as it is, an INFO diagnostic says so), and Layer 5 lays it from the constraint (frame LADDER) when it is an island by itself; the STRIP rule accepts only long sides that are not straight on the surface
 User-filter stage (G0 DD-55; plan Slice AH): scaffold_core/user_filters/, pass 3 between Layer 4 and Layer 5; with the user option world_up (a direction in the mesh's own space; None by default, and then the stage emits nothing) each patch is HORIZONTAL or VERTICAL, and a seam gets a SeamDirective: SPLIT between the two classes, JOIN between a bevel by mark and a patch of its class. Layer 5 islands are quilts; island assembly reads only the SeamDirectives, and the solve states the UV cut set; uv_transfer.write_quilt_uvs lays each quilt as one chart by Blender's conformal unwrap and restores the user's seams. The vertical is not WorldOrientation and feeds nothing into Layers 1-4
@@ -301,55 +296,6 @@ PatchChains share the same ChainId and same PatchId. CROSS_PATCH v0 is
 implemented where an existing ScaffoldNode's incident final ScaffoldEdges
 reference more than one distinct PatchId. All other ScaffoldJunction kinds
 remain future/deferred.
-
-ScaffoldContinuityComponent v0 is implemented as a Layer 3 derived evidence
-view over existing ScaffoldEdges and existing ScaffoldNodeIncidentEdgeRelation
-records. It groups ScaffoldEdges into continuity families without replacing
-ScaffoldEdge or PatchChain identity and without choosing traces, paths, rails,
-circuits, UV direction or solve behavior. It must not introduce H/V, U/V,
-WORLD_UP, WorldOrientation, Feature, API, UI or runtime semantics.
-
-SURFACE_SLIDING_CONTINUATION_CANDIDATE is an implemented
-ScaffoldNodeIncidentEdgeRelationKind. It is a
-node-local relation between existing ScaffoldEdge endpoint occurrences for
-curved/side-surface continuation with explicit same-side-surface evidence and
-compatible local owner normals. It must not choose trace paths, next edges,
-rails, circuits, UV direction or solve behavior.
-
-SideSurfaceContinuityEvidence v1 is implemented as a Layer 3 derived evidence
-record over two existing ScaffoldEdge endpoint
-occurrences at one existing ScaffoldNode proving candidate same-side surface
-flow within one patch boundary loop. It includes a direction/flow-family
-compatibility gate. Same
-patch, same loop, END -> START adjacency and compatible local normals are not
-sufficient by themselves. ORTHOGONAL_CORNER pairs crossing different
-AlignmentClass families must not emit SideSurfaceContinuityEvidence and must
-not become SURFACE_SLIDING_CONTINUATION_CANDIDATE. If direction-family evidence
-is missing, ORTHOGONAL_CORNER promotion stays conservative; SAME_RAY_AMBIGUOUS
-stays conservative unless direction-family compatibility is explicit.
-SURFACE_SLIDING_CONTINUATION_CANDIDATE consumes current v1 evidence as its
-same-side-surface evidence source.
-ScaffoldContinuityComponent v0 must not propagate directly through
-SideSurfaceContinuityEvidence; it may continue propagating only through
-SURFACE_SLIDING_CONTINUATION_CANDIDATE.
-
-SurfaceFlowCompatibilityEvidence v0 is implemented. It is
-a Layer 3 derived evidence record over two existing ScaffoldEdge endpoint
-occurrences or edge-pair occurrences across compatible patches. It proves
-cross-patch surface-flow family compatibility only. It is separate from
-SideSurfaceContinuityEvidence, which handles same-patch/same-loop local side
-flow. It is not a trace path choice, selected next edge, rail, circuit, UV
-direction, feature, API, UI, runtime solve or WorldOrientation. Missing
-endpoint fallback, including lower-side P1C0/P2C1-style flow, remains deferred
-unless a future evidence contract explicitly approves it.
-SURFACE_SLIDING_CONTINUATION_CANDIDATE may consume
-SurfaceFlowCompatibilityEvidence as an additional same-flow evidence source.
-ScaffoldContinuityComponent v0 must not propagate directly through
-SurfaceFlowCompatibilityEvidence; it may continue propagating only through
-SURFACE_*_CONTINUATION_CANDIDATE relation kinds.
-
-Missing lower-side cross-patch or same-chain lower-ring flow remains deferred
-and requires a separate evidence contract if needed later.
 
 ---
 

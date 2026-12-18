@@ -313,7 +313,10 @@ def test_cross_band_pinch_use_is_one_line_read_from_its_own_start() -> None:
 
     (piece,) = _pieces(relations, "patch_chain:patch:seed:f1:0:2")
     assert piece.kind is LINE
-    assert piece.segment_indices == (4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3)
+    # The pinch side is read from its own start v4. Since LAT-2 the closed side of the same ring (f0) starts
+    # there too, at the ends this side gives the Chain, not at v8 where its face cycle starts; the Chain is
+    # numbered from v4 and this side reads from segment 0 (before: numbered from v8, read from segment 4).
+    assert piece.segment_indices == (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     assert piece.start_source_vertex_id == "v4" and piece.end_source_vertex_id == "v4"
     assert piece.surface_turn_max < radians(0.2)
     assert all(piece.kind is not UNRESOLVED for piece in relations.patch_chain_shape_relations)

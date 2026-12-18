@@ -71,16 +71,16 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 83,
+      "tolerance_calls": 85,
       "float_thresholds": 24,
-      "named_threshold_compares": 159,
-      "raw_value_keys": 15,
+      "named_threshold_compares": 157,
+      "raw_value_keys": 16,
       "round_calls": 1,
       "position_reads": 12
     },
     "plan": {
       "tolerance_calls": 29,
-      "float_thresholds": 53,
+      "float_thresholds": 27,
       "named_threshold_compares": 67,
       "raw_value_keys": 12,
       "round_calls": 8,
@@ -89,8 +89,8 @@
     "solver": {
       "tolerance_calls": 28,
       "float_thresholds": 38,
-      "named_threshold_compares": 89,
-      "raw_value_keys": 35,
+      "named_threshold_compares": 88,
+      "raw_value_keys": 34,
       "round_calls": 12,
       "position_reads": 22
     },
@@ -113,7 +113,7 @@
         "layer_3_relations/build.py": 3,
         "layer_3_relations/chain_refinement.py": 10,
         "layer_3_relations/direction_families.py": 7,
-        "layer_3_relations/line_lattice.py": 8,
+        "layer_3_relations/line_lattice.py": 10,
         "layer_3_relations/loop_sides.py": 4,
         "layer_3_relations/patch_chain_shape.py": 14,
         "layer_3_relations/roundoff.py": 2,
@@ -143,7 +143,7 @@
         "layer_3_relations/chain_plane.py": 1,
         "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/direction_families.py": 17,
-        "layer_3_relations/line_lattice.py": 1,
+        "layer_3_relations/line_lattice.py": 7,
         "layer_3_relations/patch_chain_endpoint_relations.py": 5,
         "layer_3_relations/patch_chain_endpoint_samples.py": 2,
         "layer_3_relations/patch_chain_shape.py": 12,
@@ -152,8 +152,7 @@
         "layer_3_relations/relief_panels.py": 11,
         "layer_3_relations/roundoff.py": 6,
         "layer_3_relations/run_corners.py": 2,
-        "layer_3_relations/scaffold_continuity.py": 5,
-        "layer_3_relations/scaffold_graph_relations.py": 13,
+        "layer_3_relations/scaffold_graph_relations.py": 10,
         "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
         "layer_4_features/build.py": 4,
@@ -163,7 +162,7 @@
         "layer_2_geometry/build.py": 1,
         "layer_3_relations/alignment.py": 2,
         "layer_3_relations/chain_refinement.py": 1,
-        "layer_3_relations/line_lattice.py": 3,
+        "layer_3_relations/line_lattice.py": 4,
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 2,
         "layer_3_relations/run_endpoint_junctions.py": 1,
@@ -190,7 +189,7 @@
       },
       "float_thresholds": {
         "pipeline/height_layout.py": 18,
-        "pipeline/inspection.py": 27,
+        "pipeline/inspection.py": 1,
         "pipeline/patch_traits.py": 1,
         "pipeline/relief_stations.py": 2,
         "user_filters/build.py": 4,
@@ -269,7 +268,7 @@
         "layer_5_runtime/constraints.py": 3,
         "layer_5_runtime/frame_free.py": 2,
         "layer_5_runtime/islands.py": 23,
-        "layer_5_runtime/pins.py": 3,
+        "layer_5_runtime/pins.py": 2,
         "layer_5_runtime/quilt_fill.py": 1,
         "layer_5_runtime/quilt_ladders.py": 5,
         "layer_5_runtime/relief_fill.py": 5,
@@ -286,7 +285,6 @@
         "layer_5_runtime/axis_solve.py": 2,
         "layer_5_runtime/frame_free.py": 3,
         "layer_5_runtime/islands.py": 7,
-        "layer_5_runtime/pins.py": 1,
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
         "layer_5_runtime/skeleton.py": 7,
@@ -321,5 +319,91 @@
       "round_calls": {},
       "position_reads": {}
     }
+  },
+  "growth": {
+    "LAT-2": {
+      "note": "LAT-2, снимается долгом 5 в LAT-5: line_lattice.mesh_lattice (G0 DD-56) разбивает каждый патч тем же partition_lines, которым солвер разбивает остров (layer_5_runtime/frame_free.py), и третий вызов boundary_normals (плоский патч; сам вызов местом решения не считается). Пока Layer 5 не читает решётку, разбиение считается дважды; в LAT-5 Layer 5 читает группы решётки и его копия уходит вместе с параллелями по AlignmentClass. Новое в LAT-2 (3/3): run_corner_kind классифицирует каждую развёртку пары в узле (тот же допуск, что у RunCornerRelation, одно место); _snap ставит длины линий и веса опор в ярусы допуска линии τ (сортировка по длине, сравнение с STRUCTURAL_TOLERANCE), и затравка — первая по ярусу, ничья по порядку исходников; параллели патча — допуск прямого угла (касательная к граням на сгибе и зазор углов); двугранный угол ≡ компланарен по τ (правило C); дефект вершины решает допуск прямого угла, погрешность только метит. Вето хордой и пролёт ушли из решётки в LAT-2 (2/3); chord_errors остаётся в line_lattice.py как мера солвера, её читает skeleton.py. Против первой версии LAT-2 (tol 85, named 159, raw 16) рост не больше.",
+      "lattice": {
+        "tolerance_calls": {
+          "layer_3_relations/line_lattice.py": 2
+        },
+        "named_threshold_compares": {
+          "layer_3_relations/line_lattice.py": 6
+        },
+        "raw_value_keys": {
+          "layer_3_relations/line_lattice.py": 1
+        }
+      }
+    }
+  },
+  "debts": {
+    "note": "Долги решётки: что удаляется, каким срезом, почему. anchors — имена в scaffold_core, которые уходят вместе с долгом (путь::Имя или путь::Класс.поле). Тест бюджета падает, если долгов больше, чем записано в DEBTS теста, если якорь долга уже снят (долг оплачен: убери запись и опусти DEBTS) и если рост из раздела growth не назван долгом.",
+    "entries": [
+      {
+        "removes": "ScaffoldNodeIncidentEdgeRelation",
+        "slice": "LAT-5",
+        "why": "пары концов прогонов в узле дают отношения решётки DD-56 (MeshLattice.node_relations)",
+        "anchors": [
+          "layer_3_relations/model.py::ScaffoldNodeIncidentEdgeRelation",
+          "layer_3_relations/model.py::RelationSnapshot.scaffold_node_incident_edge_relations"
+        ]
+      },
+      {
+        "removes": "SharedChainPatchChainRelation",
+        "slice": "LAT-5",
+        "why": "две стороны одной Chain — отношение ≡ (SAME_CHAIN) решётки DD-56",
+        "anchors": [
+          "layer_3_relations/model.py::SharedChainPatchChainRelation",
+          "layer_3_relations/model.py::RelationSnapshot.shared_chain_patch_chain_relations"
+        ]
+      },
+      {
+        "removes": "ScaffoldJunction",
+        "slice": "LAT-5",
+        "why": "SELF_SEAM и CROSS_PATCH — запрос к топологии L1, не хранимая запись",
+        "anchors": [
+          "layer_3_relations/model.py::ScaffoldJunction",
+          "layer_3_relations/model.py::RelationSnapshot.scaffold_junctions"
+        ]
+      },
+      {
+        "removes": "B-поля снимка: прогоны Chain, образцы и отношения концов, рёбра",
+        "slice": "LAT-5",
+        "why": "промежуточные записи построения; из хранения RelationSnapshot уходят, когда их читатели читают решётку",
+        "anchors": [
+          "layer_3_relations/model.py::RelationSnapshot.chain_directional_runs",
+          "layer_3_relations/model.py::RelationSnapshot.patch_chain_endpoint_samples",
+          "layer_3_relations/model.py::RelationSnapshot.patch_chain_endpoint_relations",
+          "layer_3_relations/model.py::RelationSnapshot.scaffold_edges"
+        ]
+      },
+      {
+        "removes": "разбиение острова в Layer 5 (frame_free.partition_lines, skeleton.surface_support)",
+        "slice": "LAT-5",
+        "why": "Layer 5 читает группы решётки вместо своего разбиения; тогда разбиение считается один раз, и рост LAT-2 (копия partition_lines в mesh_lattice) оплачен",
+        "anchors": [
+          "layer_5_runtime/frame_free.py::partition_lines",
+          "layer_5_runtime/skeleton.py::surface_support"
+        ],
+        "growth": "LAT-2"
+      },
+      {
+        "removes": "PatchAxes",
+        "slice": "LAT-6",
+        "why": "оси патча — группы решётки",
+        "anchors": [
+          "layer_3_relations/model.py::PatchAxes",
+          "layer_3_relations/model.py::RelationSnapshot.patch_axes"
+        ]
+      },
+      {
+        "removes": "AlignmentClass в автоверхе фильтра",
+        "slice": "LAT-8",
+        "why": "автоверх читает группы решётки, а не классы направлений",
+        "anchors": [
+          "user_filters/build.py::build_alignment_classes"
+        ]
+      }
+    ]
   }
 }

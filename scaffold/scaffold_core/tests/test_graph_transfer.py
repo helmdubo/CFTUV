@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE
-from scaffold_core.layer_5_runtime.pins import retain_quilt_spines, run_skeleton_solve
+from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.pipeline.uv_graph import build_uv_graph
 from scaffold_core.pipeline.wall_cut import plan_wall_cut
@@ -19,6 +19,7 @@ from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.run_corner_sheets import make_folded_cut_corner_source
 from scaffold_core.tests.test_developable_cut import _subdivided
 from scaffold_core.tests.test_structural_rows import _notch
+from scaffold_core.tests.test_uv_constraints import _released
 
 
 def _shift(result, site, axis):
@@ -57,7 +58,7 @@ def test_bridge_transfers_the_solved_vector_including_accepted_drift(turn, axis)
     shifted = _shift(result, bridge.end, axis)
     _check_bridge(ctx, shifted, bridge, "REJECTED")
     _check_bridge(ctx, _shift(shifted, bridge.start, axis), bridge, "APPLIED")
-    retry = retain_quilt_spines(result, frozenset({island.island_id}))
+    retry = _released(result, frozenset({island.island_id}))
     _check_bridge(ctx, retry, bridge, "RELEASED")
 
 
@@ -92,7 +93,7 @@ def test_row_checks_only_the_shared_coordinate_on_its_own_occurrence(axis, skew)
     check(_shift(displaced, second, axis), "REJECTED", "REJECTED")
     moved_support = _shift(_shift(result, support.start, axis), support.end, axis)
     check(moved_support, "REJECTED", "REJECTED")
-    check(retain_quilt_spines(result, frozenset({island.island_id})), "OBSERVED", "OBSERVED")
+    check(_released(result, frozenset({island.island_id})), "OBSERVED", "OBSERVED")
 
 
 def test_isolated_ladder_needs_every_profile_pin_even_between_run_ends():

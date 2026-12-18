@@ -35,7 +35,7 @@ from scaffold_core.layer_5_runtime.constraints import IslandConstraints, Profile
 from scaffold_core.layer_5_runtime.islands import IslandAssembly, QuiltTopology, build_islands, compile_quilt_topology
 from scaffold_core.layer_5_runtime.quilt_ladders import tie_free_rails
 from scaffold_core.layer_5_runtime.self_seams import SelfSeamEdge, measure_self_seams, self_seam_edges
-from scaffold_core.layer_5_runtime.skeleton import LADDER_LAYOUT, STRIP_LAYOUT, IslandSkeleton, _run_path, build_island_skeletons
+from scaffold_core.layer_5_runtime.skeleton import IslandSkeleton, _run_path, build_island_skeletons
 from scaffold_core.layer_5_runtime.slit_fill import slit_targets
 from scaffold_core.layer_5_runtime.structural_rows import align_rows
 from scaffold_core.layer_5_runtime.strip_development import DEVELOPED_FRAME, certified_pins, develop_strip
@@ -111,63 +111,6 @@ class SolveResult:
                 return True
             issues.discard(issue)
         return bool(issues)
-
-
-def retain_quilt_spines(result: SolveResult, island_ids: frozenset[str]) -> SolveResult:
-    """Conformal transfer only. Keep the strongest solved line's run ends.
-
-    Use the skeleton's own lines, never a bucket of equal UV coordinates.
-    Interior stations have no run identity in the transfer and go to the fill.
-    The solve, its diagnostics and the cut set remain available unchanged.
-    """
-    if not island_ids or result.has_invalid_skeleton(island_ids):
-        raise ValueError("BEVEL_JOIN_NO_SPINE")
-    skeletons = {s.island_id: s for s in result.skeletons}
-    pins = defaultdict(list)
-    for pin in result.vertices:
-        if pin.island_id in island_ids:
-            pins[pin.island_id].append(pin)
-    keep = set()
-    notes = []
-    for island in sorted(island_ids):
-        sk = skeletons.get(island)
-        if (sk is None or sk.frame in (LADDER_LAYOUT, STRIP_LAYOUT)
-                or sk.ladder_pins or sk.ladder_ties or sk.quilt_ladder_by_patch
-                or sk.fill_run_ids or sk.node_frame_mismatches or sk.rail_frame_conflicts):
-            raise ValueError(f"BEVEL_JOIN_NO_SPINE {island}")
-        by_vertex = defaultdict(set)
-        for pin in pins[island]:
-            by_vertex[pin.vertex_id].add(pin)
-        lines = defaultdict(set)
-        for run, line in sk.line_by_run.items():
-            role = sk.axis_role_by_run.get(run)
-            if role not in ("AXIS_A", "AXIS_B"):
-                continue
-            ends = [by_vertex.get(sk.vertex_by_run_end.get((run, end))) for end in ("START", "END")]
-            # A cut can expose the same vertex on distinct sides of the quilt.
-            if all(side and len({p.uv for p in side}) == 1 for side in ends):
-                lines[role, line].update(*ends)
-        scores = {}
-        for (role, line), group in lines.items():
-            axis = 0 if role == "AXIS_A" else 1
-            if len({p.uv[1 - axis] for p in group}) != 1:
-                continue
-            along = {p.uv[axis] for p in group}
-            if len(along) >= 2:
-                scores[role, line] = (max(along) - min(along), len(along))
-        if not scores:
-            raise ValueError(f"BEVEL_JOIN_NO_SPINE {island}")
-        key = max(scores, key=lambda k: (scores[k], k))
-        retained = lines[key]
-        if len(retained) == len(pins[island]):
-            raise ValueError(f"BEVEL_JOIN_NO_SPINE {island}")
-        keep.update(retained)
-        notes.append(f"BEVEL_JOIN_RETAINED_SPINE {island} {key[0]} {key[1]} {len(retained)}/{len(pins[island])}")
-    vertices = tuple(p for p in result.vertices if p.island_id not in island_ids or p in keep)
-    changes = tuple(PinChange(p, None, "BEVEL_JOIN_RETAINED_SPINE")
-                    for p in result.vertices if p.island_id in island_ids and p not in keep)
-    return replace(result, vertices=vertices, diagnostics=result.diagnostics + tuple(notes),
-                   pin_changes=result.pin_changes + changes)
 
 
 def run_skeleton_solve(context: Any, *, structural_rows: bool = False, developable_cut: str | None = None) -> SolveResult:

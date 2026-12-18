@@ -37,15 +37,6 @@ class DihedralKind(str, Enum):
     CONCAVE = "CONCAVE"
 
 
-class ContinuationKind(str, Enum):
-    """Conservative G3b2 continuation relation kind."""
-
-    TERMINUS = "TERMINUS"
-    SPLIT = "SPLIT"
-    SMOOTH = "SMOOTH"
-    TURN = "TURN"
-
-
 class AlignmentClassKind(str, Enum):
     """Conservative G3c2 alignment grouping kind."""
 
@@ -109,7 +100,6 @@ class ScaffoldNodeIncidentEdgeRelationKind(str, Enum):
 
     STRAIGHT_CONTINUATION_CANDIDATE = "STRAIGHT_CONTINUATION_CANDIDATE"
     SURFACE_CONTINUATION_CANDIDATE = "SURFACE_CONTINUATION_CANDIDATE"
-    SURFACE_SLIDING_CONTINUATION_CANDIDATE = "SURFACE_SLIDING_CONTINUATION_CANDIDATE"
     CROSS_SURFACE_CONNECTOR = "CROSS_SURFACE_CONNECTOR"
     ORTHOGONAL_CORNER = "ORTHOGONAL_CORNER"
     OBLIQUE_CONNECTOR = "OBLIQUE_CONNECTOR"
@@ -122,13 +112,6 @@ class SharedChainPatchChainRelationKind(str, Enum):
     """Graph-level relation kinds for ScaffoldEdges sharing one Chain."""
 
     CROSS_PATCH_SHARED_CHAIN = "CROSS_PATCH_SHARED_CHAIN"
-
-
-class SurfaceFlowCompatibilityRule(str, Enum):
-    """Implemented SurfaceFlowCompatibilityEvidence v0 rule labels."""
-
-    CROSS_PATCH_RING_FLOW = "CROSS_PATCH_RING_FLOW"
-    SHARED_CHAIN_SIDE_FLOW = "SHARED_CHAIN_SIDE_FLOW"
 
 
 @dataclass(frozen=True)
@@ -156,16 +139,6 @@ class PatchAdjacency:
     dihedral_kind: DihedralKind
     segment_dihedrals: tuple[SegmentDihedral, ...] = ()
     dihedral_status: str = "UNMEASURED"
-
-
-@dataclass(frozen=True)
-class ChainContinuationRelation:
-    vertex_id: VertexId
-    source_patch_chain_id: PatchChainId
-    target_patch_chain_id: PatchChainId | None
-    kind: ContinuationKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -306,17 +279,6 @@ class ScaffoldEdge:
 
 
 @dataclass(frozen=True)
-class ScaffoldGraph:
-    """Connectivity-only graph over ScaffoldNode and ScaffoldEdge records."""
-
-    id: str
-    node_ids: tuple[str, ...]
-    edge_ids: tuple[str, ...]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
 class ScaffoldJunction:
     """Graph-level classification overlay on one existing ScaffoldNode."""
 
@@ -373,65 +335,6 @@ class ScaffoldNodeIncidentEdgeRelation:
 
 
 @dataclass(frozen=True)
-class SideSurfaceContinuityEvidence:
-    """Evidence-only same-side surface flow between two edge-end occurrences."""
-
-    id: str
-    scaffold_node_id: str
-    first_scaffold_edge_id: str
-    second_scaffold_edge_id: str
-    first_patch_chain_id: PatchChainId
-    second_patch_chain_id: PatchChainId
-    first_endpoint_role: PatchChainEndpointRole
-    second_endpoint_role: PatchChainEndpointRole
-    patch_id: PatchId
-    loop_id: BoundaryLoopId
-    first_chain_id: ChainId
-    second_chain_id: ChainId
-    vertex_id: VertexId
-    source_vertex_ids: tuple[SourceVertexId, ...]
-    first_endpoint_sample_id: str
-    second_endpoint_sample_id: str
-    first_direction_family_id: str | None
-    second_direction_family_id: str | None
-    direction_family_compatible: bool
-    blocked_by_direction_family: bool
-    normal_dot: float
-    normal_evidence_source: str
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class SurfaceFlowCompatibilityEvidence:
-    """Evidence-only cross-patch surface-flow family compatibility."""
-
-    id: str
-    rule: SurfaceFlowCompatibilityRule
-    scaffold_node_id: str
-    first_scaffold_edge_id: str
-    second_scaffold_edge_id: str
-    first_patch_chain_id: PatchChainId
-    second_patch_chain_id: PatchChainId
-    first_endpoint_role: PatchChainEndpointRole
-    second_endpoint_role: PatchChainEndpointRole
-    first_patch_id: PatchId
-    second_patch_id: PatchId
-    first_chain_id: ChainId
-    second_chain_id: ChainId
-    first_endpoint_sample_id: str
-    second_endpoint_sample_id: str
-    first_direction_family_id: str
-    second_direction_family_id: str
-    first_patch_axes_role: str | None
-    second_patch_axes_role: str | None
-    shared_chain_patch_chain_relation_id: str | None
-    incident_relation_base_kind: ScaffoldNodeIncidentEdgeRelationKind
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
 class CrossingRecord:
     """Typed ConnectedDirectionFamily crossing provenance."""
 
@@ -474,75 +377,8 @@ class ConnectedDirectionFamily:
 
 
 @dataclass(frozen=True)
-class ScaffoldTraceMember:
-    """One ordered directional evidence member inside a ScaffoldTrace."""
-
-    directional_evidence_id: str
-    patch_id: PatchId
-    patch_chain_id: PatchChainId
-    scaffold_edge_id: str | None
-    start_trace_node_id: str | None
-    end_trace_node_id: str | None
-    start_vertex_id: VertexId | None
-    end_vertex_id: VertexId | None
-    previous_crossing_index: int | None
-    next_crossing_index: int | None
-    confidence: float
-
-
-@dataclass(frozen=True)
-class ScaffoldTrace:
-    """Ordered Layer 3 evidence view over existing graph and directional atoms."""
-
-    id: str
-    direction_family_id: str
-    member_directional_evidence_ids: tuple[str, ...]
-    ordered_member_directional_evidence_ids: tuple[str, ...]
-    # The uses of one hinge Chain form one station. Stations follow the member
-    # order above; a branched or looped view (or an unordered segment) lists
-    # them by station id. In a consumable rail or an ordered segment, station i
-    # is the step between trace nodes i and i + 1.
-    ordered_station_member_ids: tuple[tuple[str, ...], ...]
-    trace_node_ids: tuple[str, ...]
-    members: tuple[ScaffoldTraceMember, ...]
-    crossing_records: tuple[CrossingRecord, ...]
-    branch_records: Mapping[str, tuple[str, ...]]
-    loop_ambiguity_records: Mapping[str, tuple[str, ...]]
-    diagnostics: tuple[str, ...]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldRail:
-    """Direction-stability view over a ScaffoldTrace for later consumers."""
-
-    id: str
-    scaffold_trace_id: str
-    direction_family_id: str
-    ordered_member_directional_evidence_ids: tuple[str, ...]
-    # The uses of one hinge Chain form one station. Stations follow the member
-    # order above; a branched or looped view (or an unordered segment) lists
-    # them by station id. In a consumable rail or an ordered segment, station i
-    # is the step between trace nodes i and i + 1.
-    ordered_station_member_ids: tuple[tuple[str, ...], ...]
-    ordered_trace_node_ids: tuple[str, ...]
-    first_trace_node_id: str | None
-    last_trace_node_id: str | None
-    is_closed_loop: bool
-    orientation_sign_by_member: Mapping[str, int]
-    crossing_records: tuple[CrossingRecord, ...]
-    branch_records: Mapping[str, tuple[str, ...]]
-    loop_ambiguity_records: Mapping[str, tuple[str, ...]]
-    is_consumable_by_g5a: bool
-    diagnostics: tuple[str, ...]
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
 class ScaffoldRailSegment:
-    """One piece of a ScaffoldRail under a caller-supplied structural cut.
+    """One piece of a ConnectedDirectionFamily's rail under a caller-supplied structural cut.
 
     Ordered only when its stations form a simple open path with a transported
     sign for every member; a branch or a loop left closed by the cut stays
@@ -553,8 +389,8 @@ class ScaffoldRailSegment:
     ordered_member_directional_evidence_ids: tuple[str, ...]
     # The uses of one hinge Chain form one station. Stations follow the member
     # order above; a branched or looped view (or an unordered segment) lists
-    # them by station id. In a consumable rail or an ordered segment, station i
-    # is the step between trace nodes i and i + 1.
+    # them by station id. In an ordered segment, station i is the step between
+    # trace nodes i and i + 1.
     ordered_station_member_ids: tuple[tuple[str, ...], ...]
     ordered_trace_node_ids: tuple[str, ...]
     orientation_sign_by_member: Mapping[str, int]
@@ -577,22 +413,6 @@ class SharedChainPatchChainRelation:
     first_patch_id: PatchId
     second_patch_id: PatchId
     patch_adjacency_id: str | None
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldContinuityComponent:
-    """Evidence-only continuity-family view over existing ScaffoldEdges."""
-
-    id: str
-    scaffold_edge_ids: tuple[str, ...]
-    scaffold_node_ids: tuple[str, ...]
-    propagating_incident_relation_ids: tuple[str, ...]
-    ambiguous_incident_relation_ids: tuple[str, ...]
-    blocked_incident_relation_ids: tuple[str, ...]
-    propagation_policy: str
-    is_ambiguous: bool
     confidence: float
     evidence: tuple[Evidence, ...] = ()
 
@@ -791,17 +611,8 @@ class PatchQuadLadderRelation:
 
 
 @dataclass(frozen=True)
-class RelationObservations:
-    """Read-only projections for inspectors, not inputs to feature or quilt selection."""
-    scaffold_graph: ScaffoldGraph | None = None
-    scaffold_continuity_components: tuple[ScaffoldContinuityComponent, ...] = ()
-    scaffold_traces: tuple[ScaffoldTrace, ...] = ()
-
-
-@dataclass(frozen=True)
 class RelationSnapshot:
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
-    chain_continuations: tuple[ChainContinuationRelation, ...] = ()
     chain_directional_runs: tuple[ChainDirectionalRun, ...] = ()
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()
     loop_corners: tuple[LoopCorner, ...] = ()
@@ -813,29 +624,13 @@ class RelationSnapshot:
     run_endpoint_junctions: tuple[RunEndpointJunction, ...] = ()
     run_corner_relations: tuple[RunCornerRelation, ...] = ()
     run_bridged_corner_relations: tuple[RunBridgedCornerRelation, ...] = ()
-    side_surface_continuity_evidence: tuple[SideSurfaceContinuityEvidence, ...] = ()
-    surface_flow_compatibility_evidence: tuple[SurfaceFlowCompatibilityEvidence, ...] = ()
     scaffold_node_incident_edge_relations: tuple[ScaffoldNodeIncidentEdgeRelation, ...] = ()
     shared_chain_patch_chain_relations: tuple[SharedChainPatchChainRelation, ...] = ()
     connected_direction_families: tuple[ConnectedDirectionFamily, ...] = ()
-    scaffold_rails: tuple[ScaffoldRail, ...] = ()
     alignment_classes: tuple[AlignmentClass, ...] = ()
     patch_axes: Mapping[PatchId, PatchAxes] = field(default_factory=dict)
     patch_chain_shape_relations: tuple[PatchChainShapeRelation, ...] = ()
     patch_quad_ladder_relations: tuple[PatchQuadLadderRelation, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
-    observations: RelationObservations = RelationObservations()
     patch_chain_spans: Mapping[PatchChainId, tuple[PatchChainSpan, ...]] = field(default_factory=dict)
 
-    # Preserve the read API used by existing external inspection scripts.
-    @property
-    def scaffold_graph(self):
-        return self.observations.scaffold_graph
-
-    @property
-    def scaffold_continuity_components(self):
-        return self.observations.scaffold_continuity_components
-
-    @property
-    def scaffold_traces(self):
-        return self.observations.scaffold_traces

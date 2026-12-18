@@ -125,7 +125,6 @@ about 3 s to the run.
 faces, shells, patches, chains       Layer 0/1 scope actually read
 families, family_max                 ConnectedDirectionFamily count and size
 opposite_side_families               FAMILY_SPANS_OPPOSITE_PATCH_SIDES diagnostics (must be 0)
-rails, rails_consumable              ScaffoldRail records (v1: ordered through hinge stations)
 islands, pinned                      G5a assembly and pinned vertices
 solve_diagnostics, first_solve_...   Layer 5 degradation diagnostics
 axis_violations, seam_mismatches     G5a invariants (must be 0)

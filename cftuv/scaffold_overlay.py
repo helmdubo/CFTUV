@@ -2,6 +2,7 @@
 
 from collections import Counter
 from colorsys import hsv_to_rgb
+from math import pi
 
 import bpy
 from mathutils import Vector
@@ -24,6 +25,9 @@ _LAYERS = {
     "Patches": tuple(_PATCH_STYLES.values()),
     "pChains": ("Line", "Line · bends", "Turns", "Unknown"),
     "Spines": ("Spine", "Deviation", "Rib", "Cross"),
+    # Drawn first, so the wider marks stay visible under the group of each run.
+    "Lattice": ("Diverges", "Seed", "Group 0", "Group 1", "No group", "Node pairs"),
+    "Conflicts": ("Odd cycle", "Ring", "Defect +", "Defect −"),
     "Openings": ("Reveal", "Rim"),
 }
 # Legend icon, RGBA and width in screen pixels.
@@ -50,6 +54,19 @@ _STYLE = {
     "Deviation": ("COLLECTION_COLOR_05", (.04, .22, 1., 1.), 7),
     "Rib": ("COLLECTION_COLOR_02", (1., .45, .09, 1.), 4),
     "Cross": ("COLLECTION_COLOR_02", (1., .64, .36, 1.), 2),
+    # The lattice runs lie on an inner track, coloured by the skeleton. Group 0 is the group of the seed of
+    # its skeleton region. Node pairs are a count only: no stroke.
+    "Diverges": ("COLLECTION_COLOR_01", (1., .08, .08, 1.), 11),
+    "Seed": ("COLLECTION_COLOR_04", (.72, 1., .8, 1.), 7),
+    "Group 0": ("COLLECTION_COLOR_04", (0., .78, .45, 1.), 3),
+    "Group 1": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
+    "No group": ("DOT", (.5, .5, .5, 1.), 2),
+    "Node pairs": ("NONE", (0., 0., 0., 0.), 1),
+    # Conflicts the lattice names and does not cut: wide halos under the lattice track, and crosses at nodes.
+    "Odd cycle": ("COLLECTION_COLOR_01", (1., .2, .1, 1.), 9),
+    "Ring": ("COLLECTION_COLOR_03", (1., .75, 0., 1.), 9),
+    "Defect +": ("COLLECTION_COLOR_02", (1., .5, .1, 1.), 3),
+    "Defect −": ("COLLECTION_COLOR_05", (.2, .6, 1., 1.), 3),
     "Reveal": ("COLLECTION_COLOR_04", (.08, .85, .42, .56), 0),
     "Rim": ("COLLECTION_COLOR_04", (.31, .98, .37, 1.), 2),
 }
@@ -57,7 +74,7 @@ _active = None
 _MASK = "_cftuv_structure_mask_v1"
 
 
-def _loop_segments(loop, facts, coords, inside, pad):
+def _loop_segments(loop, facts, coords, inside, pad, limit=.16):
     # Inset one oriented patch loop at a time. Its two incident pChains share
     # the same corner, even where their roles differ. The twin has its own loop.
     ids, ends = [], []
@@ -73,7 +90,7 @@ def _loop_segments(loop, facts, coords, inside, pad):
         edge = (coords[b] - coords[a]).normalized()
         side = coords[inside[a, b]] - coords[a]
         side -= edge * edge.dot(side)
-        shifts.append(side * min(.16, pad / max(side.length, 1e-12)))
+        shifts.append(side * min(limit, pad / max(side.length, 1e-12)))
     line = [coords[v] + (shifts[i - 1] + shifts[i]) * .5 for i, v in enumerate(ids)]
     line.append(line[0])
     start = 0
@@ -115,15 +132,12 @@ def _geometry(obj, base, graph, traits, names, roles):
     deviations = {u.id for s in paths for u in s.deviations}
     rims = {u.id for o in holes for pair in o.sides for u in pair}
     labels = []
+    # One rule in the core decides each side's style, whole or by its surface pieces.
+    side_styles = bridge._scaffold(graph=True).side_styles
     for loop in graph.loops:
         lines = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad)
-        for use, status, linear, segments in zip(loop.uses, loop.side_status, loop.surface_lines, lines, strict=True):
-            if linear:
-                style = "Line · bends" if status == "SIDE_TURNS" else "Line"
-            elif loop.status != "UNRESOLVED" and status == "NOT_ONE_SURFACE_LINE":
-                style = "Turns"
-            else:
-                style = "Unknown"
+        styles = side_styles(graph, base.relation_snapshot, loop, local)
+        for use, style, segments in zip(loop.uses, styles, lines, strict=True):
             layers = {"pChains"}
             for role in highlights.get(use.id, ()):
                 key = "Deviation" if role == "Spine" and use.id in deviations else role
@@ -132,7 +146,7 @@ def _geometry(obj, base, graph, traits, names, roles):
             if use.id in rims:
                 points["Rim"].extend(segments)
                 layers.add("Openings")
-            if use.id in graph.boundary_spans or use.id in local:
+            if isinstance(style, tuple):
                 # Keep the same inset and original edge slots, even across the loop origin.
                 pairs = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
                 selections = local.get(use.id, {})
@@ -142,10 +156,9 @@ def _geometry(obj, base, graph, traits, names, roles):
                     points[role].extend(part)
                     marks[key] = (span, part)
                 spans = base.relation_snapshot.patch_chain_spans[use.id]
-                for number, span in enumerate(spans, 1):
+                for number, (span, piece) in enumerate(zip(spans, style, strict=True), 1):
                     part = [p for i in span.segment_indices for p in pairs[i]]
-                    style = {"SURFACE_LINE": "Line", "SURFACE_CURVE": "Turns"}.get(span.kind.value, "Unknown")
-                    points[style].extend(part)
+                    points[piece].extend(part)
                     suffix = f".{number}" if len(spans) > 1 else ""
                     label = names[use.id] + suffix
                     full = marks.pop(span.key, None)
@@ -163,6 +176,66 @@ def _geometry(obj, base, graph, traits, names, roles):
                   Openings=len(holes))
     labels.sort(key=lambda item: -len(item[2]))
     return points, counts, labels
+
+
+def _lattice(obj, base, graph, view):
+    """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
+    of the skeleton regions, the divergence marks; the runs of each odd cycle and ring; a cross at each node
+    of the skeleton whose angle defect is present (view.defects), its arms as long as the defect.
+
+    A line is captioned by its direction family, the same across hinges. Everything is computed here, once:
+    the draw callback only draws these points.
+    """
+    mesh = obj.data
+    coords = [v.co.copy() for v in mesh.vertices]
+    inside = {}
+    for tri in mesh.loop_triangles:
+        a, b, c = tri.vertices
+        inside[a, b], inside[b, c], inside[c, a] = c, a, b
+    pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .0075
+    pairs = {}
+    for loop in graph.loops:
+        tracks = _loop_segments(loop, base.geometry_facts.chain_facts, coords, inside, pad, .3)
+        for use, segments in zip(loop.uses, tracks, strict=True):
+            # The original edge slots in physical Chain order, as for intervals.
+            pairs[use.id] = list(zip(segments[::2], segments[1::2]))[::use.orientation_sign]
+    runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
+    group = view.group_by_run
+    seeds = set(view.seed_line_ids)
+    points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
+    counts, labels, track = Counter(), [], {}
+    for lattice in view.lattices:
+        for line in lattice.lines:
+            style = "No group" if group.get(line.run_ids[0]) is None else f"Group {group[line.run_ids[0]]}"
+            drawn = []
+            for run in line.run_ids:
+                e = runs[run]
+                track[run] = part = [p for i in e.segment_indices for p in pairs[e.patch_chain_id][i]]
+                points[style].extend(part)
+                if run in view.divergence_by_run:
+                    points["Diverges"].extend(part)
+                drawn.extend(part)
+            if line.id in seeds:
+                points["Seed"].extend(drawn)
+            counts[style] += 1
+            labels.append((f"F{line.direction_family_id.rpartition(':')[2]}", drawn, frozenset({"Lattice"})))
+    for key, conflicts in (("Odd cycle", view.odd_cycle_runs), ("Ring", view.ring_runs)):
+        for conflict in conflicts:
+            points[key].extend(p for run in conflict for p in track[run])
+        counts[key] = len(conflicts)
+    for defect in view.defects:
+        key = "Defect +" if defect.defect > 0 else "Defect −"
+        # The source snapshot holds the mesh coordinates by source vertex id, whatever form the id takes.
+        centre = Vector(base.source_snapshot.vertices[defect.source_vertex_id].position)
+        arm = pad * 8 * abs(defect.defect) / pi
+        for axis in (Vector((arm, 0, 0)), Vector((0, arm, 0)), Vector((0, 0, arm))):
+            points[key].extend((centre - axis, centre + axis))
+        counts[key] += 1
+    counts.update(Lattice=sum(len(lattice.supports) for lattice in view.lattices), Seed=len(seeds),
+                  Diverges=len(view.divergence_by_run), Conflicts=counts["Odd cycle"] + counts["Ring"]
+                  + counts["Defect +"] + counts["Defect −"])
+    counts["Node pairs"] = view.node_pair_count
+    return points, +counts, labels
 
 
 def _quilt_triangles(mesh, ownership):
@@ -188,7 +261,20 @@ def _inspect(context):
     base, graph = prepared.context, prepared.structure
     names = api.chain_labels(base.topology_snapshot)
     traits = api.patch_traits(base, graph)
-    return (*_geometry(context.active_object, base, graph, traits, names, api.patch_chain_roles(graph)), warnings)
+    obj = context.active_object
+    points, counts, labels = _geometry(obj, base, graph, traits, names, api.patch_chain_roles(graph))
+    try:
+        lattice_points, lattice_counts, lattice_labels = _lattice(obj, base, graph, api.lattice(base, graph))
+    except Exception as exc:
+        # The lattice is inspection only: without it the other layers are still drawn.
+        print(f"[CFTUV] Patch lattice skipped: {type(exc).__name__}: {exc}", flush=True)
+        lattice_points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
+        lattice_counts, lattice_labels = Counter(), []
+    points.update(lattice_points)
+    counts.update(lattice_counts)
+    counts.setdefault("Lattice", 0)
+    counts.setdefault("Conflicts", 0)
+    return points, counts, labels + lattice_labels, warnings
 
 
 def _restore(layer):
@@ -452,9 +538,11 @@ def draw_panel(layout, context):
         row = box.row(align=True)
         count = _active.counts.get(name)
         filled = "Quilts" not in _active.hidden
-        row.enabled = count != 0 and not (name == "Patches" and filled)
+        # A lattice row is enabled by what it draws: grey lines of a mesh without supports can be hidden.
+        drawn = any(_active.points[key] for key in styles) if name in ("Lattice", "Conflicts") else count != 0
+        row.enabled = drawn and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
-        label = "Compound spines" if name == "Spines" else name
+        label = {"Spines": "Compound spines", "Lattice": "Patch lattice"}.get(name, name)
         if name == "Patches":
             label = f"Patches with traits  ·  {count}/{_active.counts['PatchTotal']}"
         elif count is not None:

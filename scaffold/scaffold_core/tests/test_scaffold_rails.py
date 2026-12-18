@@ -2,14 +2,13 @@
 Layer: tests
 
 Rules:
-- ScaffoldTrace and ScaffoldRail tests use in-repo synthetic fixtures only.
+- Rail cut view tests (cut_scaffold_rail over ConnectedDirectionFamily) use in-repo synthetic fixtures only.
 - Tests assert Layer 3 evidence contracts, not Layer 5 solve behavior.
 - Branches, loops and occurrence ambiguity must remain explicit.
 """
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 from scaffold_core.ids import SourceEdgeId
@@ -18,7 +17,6 @@ from scaffold_core.layer_3_relations.scaffold_rails import (
     cut_scaffold_rail,
     rail_member_endpoints,
 )
-from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.beveled_wall_corner import make_beveled_wall_corner_source
 from scaffold_core.tests.fixtures.cylinder_tube import (
@@ -30,70 +28,54 @@ from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 
 
-def test_l_corridor_emits_open_consumable_length_rails() -> None:
+def test_l_corridor_length_rails_are_open_and_ordered() -> None:
     context = run_pass_1_relations(run_pass_0(make_l_corridor_tunnel_seamed_folds_source()))
     relations = context.relation_snapshot
 
-    assert len(relations.scaffold_traces) == len(relations.connected_direction_families)
-    assert len(relations.scaffold_rails) == len(relations.connected_direction_families)
-
-    open_length_rails = tuple(
-        rail
-        for rail in relations.scaffold_rails
-        if rail.is_consumable_by_g5a
-        and len(rail.ordered_member_directional_evidence_ids) == 3
-        and _family_patch_ids(relations, rail.direction_family_id)
+    length_families = tuple(
+        family
+        for family in relations.connected_direction_families
+        if len(family.member_directional_evidence_ids) == 3
+        and _family_patch_ids(relations, family.id)
         == {"patch:seed:f_ceiling", "patch:seed:f_floor", "patch:seed:f_wall"}
     )
-    assert len(open_length_rails) == 2
-    for rail in open_length_rails:
-        assert not rail.is_closed_loop
-        assert rail.first_trace_node_id is not None
-        assert rail.last_trace_node_id is not None
-        assert rail.first_trace_node_id != rail.last_trace_node_id
-        assert set(rail.orientation_sign_by_member.values()) <= {-1, 1}
+    assert len(length_families) == 2
+    for family in length_families:
+        rail = _whole_rail(relations, family)
+        assert rail.is_ordered
         assert rail.diagnostics == ()
-        trace = _trace_for_rail(relations, rail.id)
-        assert trace.direction_family_id == rail.direction_family_id
-        assert trace.ordered_member_directional_evidence_ids == rail.ordered_member_directional_evidence_ids
+        assert len(rail.ordered_member_directional_evidence_ids) == 3
+        assert rail.ordered_trace_node_ids[0] != rail.ordered_trace_node_ids[-1]
+        assert set(rail.orientation_sign_by_member.values()) <= {-1, 1}
 
 
 def test_two_seam_cylinder_rings_preserve_loop_ambiguity() -> None:
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
     relations = context.relation_snapshot
 
-    ring_rails = tuple(
-        rail
-        for rail in relations.scaffold_rails
-        if len(rail.ordered_member_directional_evidence_ids) == 4
-        and _family_patch_ids(relations, rail.direction_family_id)
-        == {"patch:seed:f0", "patch:seed:f2"}
-    )
-    assert len(ring_rails) == 2
-    for rail in ring_rails:
-        assert rail.is_closed_loop
-        assert not rail.is_consumable_by_g5a
-        assert set(rail.loop_ambiguity_records) == {"closed_loop"}
+    ring_families = _ring_families(relations)
+    assert len(ring_families) == 2
+    for family in ring_families:
+        rail = _whole_rail(relations, family)
+        assert not rail.is_ordered
+        assert rail.diagnostics == ("closed_loop",)
         assert set(rail.orientation_sign_by_member.values()) == {0}
-        assert rail.diagnostics == ()
 
 
-def test_extruded_cross_side_rails_stay_distinct_with_occurrence_diagnostics() -> None:
+def test_extruded_cross_side_rails_stay_distinct_and_end_where_they_start() -> None:
     context = run_pass_1_relations(run_pass_0(make_extruded_cross_source()))
     relations = context.relation_snapshot
 
-    bottom_rail = _rail_with_member_fragment(relations, "patch:seed:f_side_0:0:1")
-    top_rail = _rail_with_member_fragment(relations, "patch:seed:f_side_0:0:3")
+    bottom = _family_with_member_fragment(relations, "patch:seed:f_side_0:0:1")
+    top = _family_with_member_fragment(relations, "patch:seed:f_side_0:0:3")
 
-    assert bottom_rail.id != top_rail.id
-    assert len(bottom_rail.ordered_member_directional_evidence_ids) == 12
-    assert len(top_rail.ordered_member_directional_evidence_ids) == 12
-    assert not bottom_rail.is_closed_loop
-    assert not top_rail.is_closed_loop
-    assert not bottom_rail.is_consumable_by_g5a
-    assert not top_rail.is_consumable_by_g5a
-    assert any(item.startswith("coincident_open_trace_endpoints:") for item in bottom_rail.diagnostics)
-    assert any(item.startswith("coincident_open_trace_endpoints:") for item in top_rail.diagnostics)
+    assert bottom.id != top.id
+    for family in (bottom, top):
+        rail = _whole_rail(relations, family)
+        assert len(rail.ordered_member_directional_evidence_ids) == 12
+        assert "closed_loop" not in rail.diagnostics
+        # The two ends of the open rail are one occurrence node: nothing closes it.
+        assert rail.ordered_trace_node_ids[0] == rail.ordered_trace_node_ids[-1]
 
 
 def test_tube_with_cap_keeps_cap_and_side_rails_separate() -> None:
@@ -101,11 +83,11 @@ def test_tube_with_cap_keeps_cap_and_side_rails_separate() -> None:
     relations = context.relation_snapshot
 
     assert not any(
-        any("f_cap" in patch_id for patch_id in _family_patch_ids(relations, rail.direction_family_id))
-        and any("f0" in patch_id for patch_id in _family_patch_ids(relations, rail.direction_family_id))
-        for rail in relations.scaffold_rails
+        any("f_cap" in patch_id for patch_id in _family_patch_ids(relations, family.id))
+        and any("f0" in patch_id for patch_id in _family_patch_ids(relations, family.id))
+        for family in relations.connected_direction_families
     )
-    assert len(_rails_with_member_fragment(relations, "patch:seed:f_cap:0:0")) == 4
+    assert len(_families_with_member_fragment(relations, "patch:seed:f_cap:0:0")) == 4
 
 
 def test_fold_line_rail_is_one_station_of_both_hinge_uses() -> None:
@@ -115,22 +97,23 @@ def test_fold_line_rail_is_one_station_of_both_hinge_uses() -> None:
     relations = context.relation_snapshot
     evidence_by_id = {item.id: item for item in relations.patch_chain_directional_evidence}
 
-    fold_rails = tuple(
-        rail
-        for rail in relations.scaffold_rails
-        if len(rail.ordered_member_directional_evidence_ids) == 2
-        and len({evidence_by_id[member].patch_id for member in rail.ordered_member_directional_evidence_ids}) == 2
+    fold_families = tuple(
+        family
+        for family in relations.connected_direction_families
+        if len(family.member_directional_evidence_ids) == 2
+        and len({evidence_by_id[member].patch_id for member in family.member_directional_evidence_ids}) == 2
         and len({
             frozenset(evidence_by_id[member].source_edge_ids)
-            for member in rail.ordered_member_directional_evidence_ids
+            for member in family.member_directional_evidence_ids
         }) == 1
     )
-    assert len(fold_rails) == 2
-    for rail in fold_rails:
-        assert rail.is_consumable_by_g5a
+    assert len(fold_families) == 2
+    for family in fold_families:
+        rail = _whole_rail(relations, family)
+        assert rail.is_ordered
         assert rail.diagnostics == ()
         assert sorted(rail.orientation_sign_by_member.values()) == [-1, 1]
-        assert rail.first_trace_node_id != rail.last_trace_node_id
+        assert rail.ordered_trace_node_ids[0] != rail.ordered_trace_node_ids[-1]
         (station,) = rail.ordered_station_member_ids
         assert set(station) == set(rail.ordered_member_directional_evidence_ids)
 
@@ -140,11 +123,11 @@ def test_rail_orders_hinge_stations_through_their_node() -> None:
 
     context = run_pass_1_relations(run_pass_0(make_t_vertex_wall_source()))
     relations = context.relation_snapshot
-    rail = _rail_with_member_fragment(relations, "patch:seed:f_wall:0:1:")
+    rail = _whole_rail(relations, _family_with_member_fragment(relations, "patch:seed:f_wall:0:1:"))
     node_by_id = {node.id: node for node in relations.scaffold_nodes}
     evidence_by_id = {item.id: item for item in relations.patch_chain_directional_evidence}
 
-    assert rail.is_consumable_by_g5a
+    assert rail.is_ordered
     assert rail.diagnostics == ()
     node_sources = [node_by_id[node_id].source_vertex_ids for node_id in rail.ordered_trace_node_ids]
     assert node_sources in ([("w0",), ("w1",), ("w2",)], [("w2",), ("w1",), ("w0",)])
@@ -165,25 +148,20 @@ def test_rail_orders_hinge_stations_through_their_node() -> None:
         set(members[:2]),
         set(members[2:]),
     ]
-    trace = _trace_for_rail(relations, rail.id)
-    assert trace.ordered_station_member_ids == rail.ordered_station_member_ids
-    member_nodes = {
-        member.directional_evidence_id: {member.start_trace_node_id, member.end_trace_node_id}
-        for member in trace.members
-    }
+    endpoints = rail_member_endpoints(relations.run_endpoint_junctions)
     for index, station in enumerate(rail.ordered_station_member_ids):
         step = set(rail.ordered_trace_node_ids[index:index + 2])
-        assert all(member_nodes[member] == step for member in station)
+        assert all(
+            {endpoints[member].start_trace_node_id, endpoints[member].end_trace_node_id} == step
+            for member in station
+        )
 
 
 def test_cut_rail_opens_a_loop_only_where_the_cut_is() -> None:
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
     relations = context.relation_snapshot
     endpoints = rail_member_endpoints(relations.run_endpoint_junctions)
-    ring_rail = next(rail for rail in relations.scaffold_rails if rail.is_closed_loop)
-    family = next(
-        family for family in relations.connected_direction_families if family.id == ring_rail.direction_family_id
-    )
+    family = _ring_families(relations)[0]
     members = family.member_directional_evidence_ids
     seam_chains = sorted({str(adjacency.chain_id) for adjacency in relations.patch_adjacencies.values()})
     assert len(seam_chains) == 2
@@ -269,10 +247,7 @@ def test_cut_rail_names_the_branch_where_a_cut_hinge_parts_its_uses() -> None:
 
     context = run_pass_1_relations(run_pass_0(make_t_vertex_wall_source()))
     relations = context.relation_snapshot
-    rail = _rail_with_member_fragment(relations, "patch:seed:f_wall:0:1:")
-    family = next(
-        family for family in relations.connected_direction_families if family.id == rail.direction_family_id
-    )
+    family = _family_with_member_fragment(relations, "patch:seed:f_wall:0:1:")
     evidence_by_id = {item.id: item for item in relations.patch_chain_directional_evidence}
     (cut_chain,) = {
         str(crossing.shared_chain_id)
@@ -292,26 +267,6 @@ def test_cut_rail_names_the_branch_where_a_cut_hinge_parts_its_uses() -> None:
     assert [item for item in segment.diagnostics if item.startswith("branch:")] == [
         "branch:trace_node:scaffold_node:source:w1"
     ]
-
-
-def test_scaffold_rails_inspect_full_serializes_typed_records() -> None:
-    context = run_pass_1_relations(run_pass_0(make_l_corridor_tunnel_seamed_folds_source()))
-    relations = context.relation_snapshot
-
-    report = inspect_pipeline_context(context, detail="full")
-    json.dumps(report)
-    serialized = report["relations"]
-    assert serialized["scaffold_trace_count"] == len(relations.scaffold_traces)
-    assert serialized["scaffold_rail_count"] == len(relations.scaffold_rails)
-    assert len(serialized["scaffold_traces"]) == len(relations.scaffold_traces)
-    assert len(serialized["scaffold_rails"]) == len(relations.scaffold_rails)
-
-    consumable = next(rail for rail in serialized["scaffold_rails"] if rail["is_consumable_by_g5a"])
-    assert "ordered_member_directional_evidence_ids" in consumable
-    assert "ordered_station_member_ids" in consumable
-    assert all("ordered_station_member_ids" in trace for trace in serialized["scaffold_traces"])
-    assert "orientation_sign_by_member" in consumable
-    assert "crossing_records" in consumable
 
 
 def _node_crossing(first: str, second: str, node: str) -> SimpleNamespace:
@@ -348,20 +303,36 @@ def _family_patch_ids(relations, family_id: str) -> set[str]:
     return {str(patch_id) for patch_id in family.patch_ids}
 
 
-def _trace_for_rail(relations, rail_id: str):
-    rail = next(rail for rail in relations.scaffold_rails if rail.id == rail_id)
-    return next(trace for trace in relations.scaffold_traces if trace.id == rail.scaffold_trace_id)
-
-
-def _rails_with_member_fragment(relations, member_fragment: str):
+def _ring_families(relations):
+    """The two rim rings of the two-seam tube: four runs over both halves."""
     return tuple(
-        rail
-        for rail in relations.scaffold_rails
-        if any(member_fragment in member_id for member_id in rail.ordered_member_directional_evidence_ids)
+        family
+        for family in relations.connected_direction_families
+        if len(family.member_directional_evidence_ids) == 4
+        and _family_patch_ids(relations, family.id) == {"patch:seed:f0", "patch:seed:f2"}
     )
 
 
-def _rail_with_member_fragment(relations, member_fragment: str):
-    rails = _rails_with_member_fragment(relations, member_fragment)
-    assert len(rails) == 1
-    return rails[0]
+def _whole_rail(relations, family):
+    """The family's rail with every member kept and every hinge joined: no cut."""
+    (rail,) = cut_scaffold_rail(
+        family,
+        rail_member_endpoints(relations.run_endpoint_junctions),
+        family.member_directional_evidence_ids,
+        _all_chains(family),
+    )
+    return rail
+
+
+def _families_with_member_fragment(relations, member_fragment: str):
+    return tuple(
+        family
+        for family in relations.connected_direction_families
+        if any(member_fragment in member_id for member_id in family.member_directional_evidence_ids)
+    )
+
+
+def _family_with_member_fragment(relations, member_fragment: str):
+    families = _families_with_member_fragment(relations, member_fragment)
+    assert len(families) == 1
+    return families[0]

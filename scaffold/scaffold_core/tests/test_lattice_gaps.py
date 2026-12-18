@@ -34,7 +34,7 @@ from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
-    UNREACHED, _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
+    _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
     patch_lattice, premise, relation_signature, relations,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
@@ -179,20 +179,27 @@ def _leaning_quad(degrees, width=3., height=2.):
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "PHASE-I LAT-4: line_lattice never drops a line of a Layer 3 RIGHT corner silently: it keeps a group or names "
-    "a conflict [K6; partition_lines skips a corner whose chords deviate by more than drift, silently]"))
+    "a conflict [K6; partition_lines skips a corner whose chords deviate by more than drift, silently. Since G0 "
+    "DD-56 (second edition) the patch lattice reads no drift; the veto lives where the Layer 5 island calls "
+    "partition_lines with chords and a drift (skeleton.py)]"))
 def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     context = relations(_leaning_quad(.5))
     relations_ = context.relation_snapshot
     corners = relations_.run_corner_relations
     premise(len(corners) == 4 and all(c.kind is RunCornerKind.RIGHT for c in corners),
             "Layer 3 reads four right corners")
-    runs = relations_.patch_chain_directional_evidence
-    patch, = {e.patch_id for e in runs}
-    drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # tau per span; the solver uses 1e-3 per span
+    patch, = {e.patch_id for e in relations_.patch_chain_directional_evidence}
+    lattice = patch_lattice(context, patch)
+    premise(set(lattice.values()) == {0, 1}, "the patch lattice, which reads no chord, groups every line")
+    # partition_lines over the same lines as the Layer 5 island calls it: chords within its drift veto a corner.
+    runs = tuple(e for e in relations_.patch_chain_directional_evidence if e.patch_id == patch)
+    line_of = {run: line for line in lattice for run in line}
+    lengths = {line: fsum(e.length for e in runs if e.id in line) for line in lattice}
+    drift = STRUCTURAL_TOLERANCE * max(e.length for e in runs)  # the solver uses 1e-3 per span
     chords = {run for run, error in chord_errors(runs, context.geometry_facts).items() if error <= drift}
-    lattice = patch_lattice(context, patch, chords=chords, drift=drift)
+    groups = partition_lines(runs, line_of, lengths, corners, chords=chords, drift=drift)
     cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
-    assert sorted(run for line, group in lattice.items() if group == UNREACHED for run in line if run in cornered) == []
+    assert sorted(run for line in lattice if line not in groups for run in line if run in cornered) == []
 
 
 SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids

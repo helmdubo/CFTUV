@@ -2,7 +2,7 @@
 Layer: dev tooling
 
 Rules:
-- Export ScaffoldGraph as a networkx-compatible node-link JSON payload.
+- Export the ScaffoldNode / ScaffoldEdge graph as a networkx-compatible node-link JSON payload.
 - Import scaffold_core as a consumer; do not define Scaffold relations here.
 - JSON export is pure stdlib; --draw needs optional networkx + matplotlib.
 - Do not import Blender.
@@ -46,7 +46,7 @@ JUNCTION_NODE_COLORS = {
     None: "#7f7f7f",
 }
 
-COMPONENT_EDGE_PALETTE = (
+PATCH_EDGE_PALETTE = (
     "#2ca02c",
     "#ff7f0e",
     "#9467bd",
@@ -58,11 +58,11 @@ COMPONENT_EDGE_PALETTE = (
 )
 
 
-def _component_edge_color(component_id: str | None, ordered_component_ids: list[str]) -> str:
-    if component_id is None:
+def _patch_edge_color(patch_id: str | None, ordered_patch_ids: list[str]) -> str:
+    if patch_id is None:
         return "#999999"
-    index = ordered_component_ids.index(component_id)
-    return COMPONENT_EDGE_PALETTE[index % len(COMPONENT_EDGE_PALETTE)]
+    index = ordered_patch_ids.index(patch_id)
+    return PATCH_EDGE_PALETTE[index % len(PATCH_EDGE_PALETTE)]
 
 
 def _planar_positions(data: dict) -> dict[str, tuple[float, float]] | None:
@@ -80,7 +80,7 @@ def _planar_positions(data: dict) -> dict[str, tuple[float, float]] | None:
     }
 
 
-def _draw(data: dict, out_path: Path) -> Path | None:
+def _draw(data: dict, out_path: Path, title: str) -> Path | None:
     try:
         import matplotlib
 
@@ -97,13 +97,7 @@ def _draw(data: dict, out_path: Path) -> Path | None:
         graph = nx.node_link_graph(data)
 
     positions = _planar_positions(data) or nx.spring_layout(graph, seed=1)
-    ordered_component_ids = sorted(
-        {
-            link["continuity_component_id"]
-            for link in data["links"]
-            if link["continuity_component_id"] is not None
-        }
-    )
+    ordered_patch_ids = sorted({link["patch_id"] for link in data["links"]})
 
     fig, ax = plt.subplots(figsize=(10.0, 8.0))
     node_colors = [
@@ -140,18 +134,16 @@ def _draw(data: dict, out_path: Path) -> Path | None:
             ax=ax,
             edgelist=[(source, target)],
             connectionstyle=f"arc3,rad={rad}",
-            edge_color=_component_edge_color(
-                attrs.get("continuity_component_id"), ordered_component_ids
-            ),
+            edge_color=_patch_edge_color(attrs.get("patch_id"), ordered_patch_ids),
             width=2.0,
         )
 
     legend_lines = [
         f"nodes: {graph.number_of_nodes()}  edges: {graph.number_of_edges()}",
         "node color: junction kind (red SELF_SEAM, blue CROSS_PATCH, grey none)",
-        "edge color: continuity component id",
+        "edge color: patch id",
     ]
-    ax.set_title(f"{data['graph']['id']}\n" + "\n".join(legend_lines), fontsize=9)
+    ax.set_title(f"{title}\n" + "\n".join(legend_lines), fontsize=9)
     ax.set_axis_off()
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -161,7 +153,7 @@ def _draw(data: dict, out_path: Path) -> Path | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Export a Scaffold fixture ScaffoldGraph as networkx node-link JSON.",
+        description="Export the ScaffoldNode / ScaffoldEdge graph of a Scaffold fixture as networkx node-link JSON.",
     )
     parser.add_argument("fixture", choices=sorted(FIXTURES))
     parser.add_argument("--out", type=Path, default=None)
@@ -175,7 +167,7 @@ def main() -> int:
         context.geometry_facts,
     )
     if node_link is None:
-        print(f"fixture {args.fixture} produced no ScaffoldGraph")
+        print(f"fixture {args.fixture} produced no ScaffoldEdges")
         return 1
 
     payload = {
@@ -189,7 +181,7 @@ def main() -> int:
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(out)
     if args.draw:
-        image_path = _draw(node_link, out.with_suffix(".png"))
+        image_path = _draw(node_link, out.with_suffix(".png"), args.fixture)
         if image_path is not None:
             print(image_path)
     return 0

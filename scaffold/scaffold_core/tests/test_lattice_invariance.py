@@ -23,7 +23,7 @@ Rules:
 """
 
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import cache
@@ -34,10 +34,10 @@ from struct import pack, unpack
 import pytest
 
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.line_lattice import boundary_normals, partition_lines
+from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_3_relations.surface_paths import surface_paths
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
@@ -52,7 +52,7 @@ ENVELOPE = 3000.  # R of the program: the farthest vertex from the origin over t
 UNREACHED = "UNREACHED"  # a line the partition never decided: no group and no conflict
 CLEAR = .3  # rule C promises invariance only for residuals at least 0.3 tau away from tau
 MICRON = 1.e-6
-RECORDS = ("shapes", "corners", "bridged", "families", "links", "spines", "features")
+RECORDS = ("shapes", "corners", "bridged", "families", "links", "spines", "features", "pairs", "defects")
 
 
 def premise(condition, what):
@@ -160,32 +160,46 @@ def planarity_threshold(frame_free, low, high, step=MICRON):
     return low, high
 
 
-def patch_lattice(context, patch_id, *, chords=(), drift=0.):
-    """The lattice of one patch alone by Layer 3: its rail lines and their two groups.
+def patch_lattice(context, patch_id):
+    """The lattice of one patch by Layer 3 (G0 DD-56): its rail lines and their two groups.
 
-    No quilt is chosen, so no Chain stays joined. The groups are relative to
-    the strongest support; None is a named conflict, UNREACHED a silent line.
-    Without chords no RIGHT corner is vetoed: today the solver supplies chords
-    and drift (skeleton.py, from axis_solve.RESIDUAL_TOLERANCE_PER_SPAN).
+    No quilt is chosen, so no Chain stays joined. Each component of carrying
+    relations has its own support and groups relative to it; None is a named
+    conflict, UNREACHED a line in no support. The lattice reads no drift, so
+    no chord vetoes a RIGHT corner (the solver's veto is in skeleton.py).
     """
-    relations, geometry = context.relation_snapshot, context.geometry_facts
-    lines = PatchChainLines(relations)
-    runs = tuple(e for e in lines.runs.values() if e.patch_id == patch_id)
-    members = defaultdict(set)
-    for section in lines.sections(runs, ()):
-        for piece in cut_scaffold_rail(*section):
-            line = min(piece.ordered_member_directional_evidence_ids)
-            members[line].update(piece.ordered_member_directional_evidence_ids)
-    line_of = {run: line for line, runs_of_line in members.items() for run in runs_of_line}
-    lengths = {line: fsum(lines.runs[run].length for run in runs_of_line) for line, runs_of_line in members.items()}
-    groups = partition_lines(runs, line_of, lengths, lines.corners, lines.bridged, chords=chords, drift=drift,
-                             alignment_by_run=lines.alignment_by_run, flat=boundary_normals(runs, geometry),
-                             patch_facts=geometry.patch_facts)
-    return {frozenset(runs_of_line): groups.get(line, UNREACHED) for line, runs_of_line in members.items()}
+    return patch_lattices(context)[patch_id]
+
+
+def patch_lattices(context, mesh=None):
+    """patch_lattice of every patch, from one lattice of the mesh."""
+    mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts) if mesh is None else mesh
+    return {lattice.patch_id: {frozenset(line.run_ids): UNREACHED if line.support is None else line.group
+                               for line in lattice.lines} for lattice in mesh.patches}
+
+
+def mesh_signature(mesh):
+    """The lattice of a mesh beyond its patches, keyed by stable ids: the nodes, the relation of every pair at a
+    node, the skeleton colouring, its regions and rings, and the angle defects (by the corner tolerance)."""
+    runs = {line.id: frozenset(line.run_ids) for lattice in mesh.patches for line in lattice.lines}
+    return {
+        "nodes": tuple(sorted(mesh.node_relations)),
+        "pairs": tuple(sorted(
+            (node, r.first_run_id, r.second_run_id, r.kind.value, r.angle_kind and r.angle_kind.value, r.carries,
+             r.hinge_chain_id or "", r.dihedral_kind and r.dihedral_kind.value or "")
+            for node, pairs in mesh.node_relations.items() for r in pairs)),
+        "skeleton": {runs[line]: group for line, group in mesh.group_by_line.items()},
+        "regions": tuple(sorted((tuple(sorted(runs[region.seed_line_id])), len(region.supports),
+                                 region.odd_cycle is not None) for region in mesh.regions)),
+        "rings": tuple(sorted(tuple(sorted(run for line in ring.line_ids for run in runs[line]))
+                              for ring in mesh.rings)),
+        "defects": tuple(sorted((d.source_vertex_id, d.node_id or "", d.present) for d in mesh.defects)),
+    }
 
 
 def relation_signature(context):
-    """Phase I: the relations, structures and L4 records of a mesh, keyed by stable ids.
+    """Phase I: the relations, structures and L4 records of a mesh, keyed by stable ids; the lattice of the
+    mesh with its nodes, pair relations, skeleton, conflicts and defects (mesh_signature).
 
     Every record field is a sorted tuple that keeps duplicates: a record twice
     differs from a record once.
@@ -193,9 +207,12 @@ def relation_signature(context):
     relations = context.relation_snapshot
     links, spines = surface_paths(context, loop_sides(context), PatchChainLines(relations))
     patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
-    lattice = {patch: patch_lattice(context, patch) for patch in patches}
+    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts)
+    every = patch_lattices(context, mesh)
+    lattice = {patch: every[patch] for patch in patches}
     features = context.feature_snapshot
     return {
+        **mesh_signature(mesh),
         "sides": side_status_index(context),
         "shapes": tuple(sorted((e.id, e.shape_kind.value) for e in relations.patch_chain_directional_evidence)),
         "corners": tuple(sorted((c.first_directional_evidence_id, c.second_directional_evidence_id, c.kind.value)

@@ -1145,9 +1145,12 @@ def test_a_closed_marked_rail_is_never_joined_across_its_own_cut() -> None:
         f"{frame_free.MARKED_RAIL_PREFIX} from 12 lines, {sum(e.length for e in rail):.4f} m in 3D, gives no length "
         f"equation, its line has no signed run on an axis: {patch_id} (r1_0..r1_0)"
     ]
-    # Paired negative, the join itself: ordered by segment alone, the first two runs meet at the cut r1_0.
-    first, second = sorted(rail, key=lambda e: e.segment_indices[0])[:2]
-    assert frame_free._forward_end(first) == frame_free._forward_start(second) == "r1_0"
+    # Paired negative, the join itself: the last run ends where the first starts, at the cut r1_0; joining them
+    # would close the line across its own cut. Since LAT-2 a closed use starts at the ends its Chain's other
+    # side gives it, here the cut, so the Chain is numbered from the cut and its segment order is the use's
+    # (before, the Chain was numbered from elsewhere and the first two runs by segment met at the cut).
+    assert sorted(rail, key=lambda e: e.segment_indices[0]) == rail
+    assert frame_free._forward_end(rail[-1]) == frame_free._forward_start(rail[0]) == "r1_0"
 
 
 def test_a_mark_join_that_would_make_a_new_longest_line_does_not_move_the_seed(monkeypatch) -> None:

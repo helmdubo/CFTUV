@@ -395,6 +395,10 @@ def _refine_shared_run(
         or len(continuations[frozenset((sides[i - 1].edge_id, side.edge_id))]) != 2
     ]
     if len(starts) <= 1:
+        # A closed use whose Chain has ends on its other side (a cap on a tube cut by a seam) starts at
+        # them, not where its face cycle happens to start.
+        if closed and starts and starts[0] != 0:
+            return (_BoundaryRun(sides[starts[0]:] + sides[:starts[0]], run.patch_context, run.run_kind),)
         return (run,)
 
     # A span crossing the loop origin stays first, with this use's own endpoints.
@@ -445,9 +449,10 @@ def _orientation_sign_for_run(
     run_source_edge_ids = _run_source_edge_ids(run)
     chain_start_sources = set(vertices[chain.start_vertex_id].source_vertex_ids)
     chain_end_sources = set(vertices[chain.end_vertex_id].source_vertex_ids)
-    # A closed Chain has no end points to compare: a use may start anywhere on
-    # it, and at a seam the two ends (of the Chain or of the use) are different
-    # occurrences of one vertex. The edge order alone decides.
+    # A closed Chain has no end points to compare: a use starts at the ends its
+    # other side gives it (_refine_shared_run), or where its face cycle starts
+    # when no side has any, and at a seam the two ends (of the Chain or of the
+    # use) are different occurrences of one vertex. The edge order alone decides.
     if chain.start_vertex_id == chain.end_vertex_id or chain_start_sources & chain_end_sources:
         if _matches_cyclic_order(run_source_edge_ids, chain.source_edge_ids):
             return 1
