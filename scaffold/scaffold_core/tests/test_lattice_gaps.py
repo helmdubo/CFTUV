@@ -35,7 +35,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import (
     _bent_ring, _exact_ring, _f32, _stair, clear_of_tau, envelope_ratio, enveloped, lattice_faults, moved,
-    patch_lattice, premise, relation_signature, relations,
+    patch_lattice, premise, relation_signature, relations, solve,
 )
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.tests.test_rounded_paths import _rounded
@@ -221,6 +221,13 @@ def test_the_chord_veto_never_drops_a_right_corner_line_silently():
     groups = partition_lines(runs, line_of, lengths, corners, chords=chords, drift=drift)
     cornered = {run for c in corners for run in (c.first_directional_evidence_id, c.second_directional_evidence_id)}
     assert sorted(run for line in lattice if line not in groups for run in line if run in cornered) == []
+    # And the island (Layer 5): the veto names each right corner its chords leave out, in its skeleton (INFO).
+    from scaffold_core.layer_5_runtime.frame_free import RIGHT_CORNER_VETOED
+    _, _, result = solve(_leaning_quad(.5))
+    skeleton, = result.skeletons
+    named = [d for d in skeleton.diagnostics if d.startswith(RIGHT_CORNER_VETOED)]
+    pairs = [f"{c.first_directional_evidence_id} / {c.second_directional_evidence_id}" for c in corners]
+    assert len(named) == 2 and all(sum(pair in d for pair in pairs) == 1 for d in named)
 
 
 SOURCE_ORDER = (5, 6, 7, 8, 1, 2, 3, 4)  # the first rectangle in source order has the larger ids
