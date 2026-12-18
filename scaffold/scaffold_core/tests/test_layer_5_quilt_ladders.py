@@ -279,7 +279,7 @@ def test_the_mark_makes_f73s_coarse_stitched_rail_one_line_laid_evenly_and_read_
     assert outer_runs and not any(e.id in skeleton.unmeasured_run_ids for e in outer_runs)
     arc_line = skeleton.line_by_run[max(outer_runs, key=lambda e: (e.length, e.id)).id]  # the 90-degree arc, one line
     straight = [e for e in outer_runs if skeleton.line_by_run[e.id] == arc_line]
-    assert len(straight) == 17
+    assert len(straight) == 19  # runs of the arc by the line predicate on 3D directions (LAT-4; 17 by cos 0.996)
     for e in straight:
         start, end = pin[str(e.start_source_vertex_id)], pin[str(e.end_source_vertex_id)]
         assert math.dist(start, end) == pytest.approx(e.length, rel=1e-4)

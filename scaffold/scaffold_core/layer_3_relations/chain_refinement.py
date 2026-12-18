@@ -19,8 +19,9 @@ from typing import Iterator
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
-from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import is_line, straight_chord_error, structural_match
+from scaffold_core.layer_3_relations.roundoff import (
+    is_direction_line, is_line, is_same_direction, straight_chord_error, structural_match,
+)
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -308,14 +309,14 @@ def _runs_for_chain(
 
 
 def _gradual_bend(segments: tuple[ChainSegmentGeometryFacts, ...]) -> bool:
-    """Local steps below the split angle can still turn through a full circle."""
+    """Local steps within tau_angle can still turn through a full circle: such a group is no line (DD-48, the
+    line predicate on 3D directions; LAT-4, formerly a step leaving the group's direction by 5.13 degrees)."""
 
-    if len(segments) < 2 or any(
-        dot(a.direction, b.direction) < DIRECTION_COMPATIBILITY_MIN_DOT for a, b in zip(segments, segments[1:])
+    if len(segments) < 2 or not all(
+        is_same_direction(a.direction, b.direction) for a, b in zip(segments, segments[1:])
     ):
         return False
-    chord = _aggregate_direction(segments)
-    return any(dot(s.direction, chord) < DIRECTION_COMPATIBILITY_MIN_DOT for s in segments)
+    return not is_direction_line(s.direction for s in segments)
 
 
 def _shape_relations_by_patch_chain(
@@ -346,7 +347,7 @@ def _is_monotone_turning(segments: tuple[ChainSegmentGeometryFacts, ...]) -> boo
     reference_axis: Vector3 | None = None
     significant_turns = 0
     for previous, current in zip(segments, segments[1:]):
-        if dot(previous.direction, current.direction) >= DIRECTION_COMPATIBILITY_MIN_DOT:
+        if is_same_direction(previous.direction, current.direction):
             continue
         axis = normalize(_cross(previous.direction, current.direction))
         if axis == (0.0, 0.0, 0.0):
@@ -370,11 +371,11 @@ def _cross(left: Vector3, right: Vector3) -> Vector3:
 def _split_intervals(
     segments: tuple[ChainSegmentGeometryFacts, ...],
 ) -> Iterator[tuple[ChainSegmentGeometryFacts, ...]]:
-    """Cut a piece at physical turns, retaining local tangents on finely sampled arcs."""
+    """Cut a piece at physical turns (a step beyond tau_angle), retaining local tangents on finely sampled arcs."""
 
     start = 0
     for i, segment in enumerate(segments, 1):
-        if i < len(segments) and dot(segment.direction, segments[i].direction) >= DIRECTION_COMPATIBILITY_MIN_DOT:
+        if i < len(segments) and is_same_direction(segment.direction, segments[i].direction):
             continue
         group = segments[start:i]
         if _gradual_bend(group):
@@ -469,7 +470,6 @@ def _evidence(
             "policy": POLICY_NAME,
             "parent_shape_hint": chain_facts.shape_hint.value,
             "segment_count": len(segments),
-            "cos_tolerance": DIRECTION_COMPATIBILITY_MIN_DOT,
         },
     )
 

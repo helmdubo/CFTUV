@@ -141,6 +141,16 @@ def is_line(turns):
     return all(angle_match(abs(turn)) for turn in turns) and accumulated_turn(turns) <= LINE_TURN_TOLERANCE
 
 
+def is_direction_line(directions):
+    """The line predicate on the 3D directions of a walk (directional runs, DD-48): every step within tau_angle
+    and no two directions more than tau_line apart, the accumulated turn of a walk whose turns have no sign."""
+    directions = tuple(directions)
+    if not all(is_same_direction(a, b) for a, b in zip(directions, directions[1:])):
+        return False
+    return all((vector_angle(a, b) or 0.) <= LINE_TURN_TOLERANCE
+               for i, a in enumerate(directions) for b in directions[i + 1:])
+
+
 def line_measures(measured):
     """The (residual, error, tolerance) measures of is_line over (turn, error) pairs, for uncertain_within."""
     measured = tuple(measured)

@@ -30,9 +30,9 @@ BUDGET = Path(__file__).with_name("lattice_budget.json")
 CATEGORIES = ("tolerance_calls", "float_thresholds", "named_threshold_compares", "raw_value_keys", "round_calls",
               "position_reads")
 TOLERANCE_CALLS = {  # the tolerance predicates and the helpers that measure against a tolerance
-    "roundoff_match", "structural_match", "angle_match", "angle_kind", "is_line", "is_parallel", "is_perpendicular",
-    "is_same_direction", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff", "line_precision",
-    "surface_turn_error", "tangent_mismatch", "max_station_error", "profile_translation", "interval_chord",
+    "roundoff_match", "structural_match", "angle_match", "angle_kind", "is_line", "is_direction_line", "is_parallel",
+    "is_perpendicular", "is_same_direction", "straight_chord_error", "isclose", "float32_radius", "direction_roundoff",
+    "line_precision", "surface_turn_error", "tangent_mismatch", "max_station_error", "profile_translation", "interval_chord",
 }
 UNSIGNED = {0., 1.}  # a sign test or a unit bound is no threshold; 0.5 and 2.0 are
 ANGLE_CALLS = {"radians", "degrees", "cos", "sin", "tan", "acos", "asin", "atan", "atan2"}
