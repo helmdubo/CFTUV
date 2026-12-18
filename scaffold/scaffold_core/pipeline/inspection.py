@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, fields
-from math import cos, fsum, pi, sin
+from math import fsum, pi, sin
 from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
@@ -142,14 +142,14 @@ def ring_holonomy(relations, mesh) -> tuple[tuple[float | None, float | None], .
             return None, None
         # It starts on the line its first and last relations share.
         current = next((line for line in pairs[-1] if line in pairs[0]), pairs[0][0])
-        heading = x = y = perimeter = 0.
+        heading = y = perimeter = 0.
         for relation, pair in zip(ring.relations, pairs):
             arriving = runs[relation.first_run_id if pair[0] == current else relation.second_run_id]
             at = vertices[relation.node_id]
             if current not in pair or (arriving.end_source_vertex_id in at) == (arriving.start_source_vertex_id in at):
                 return None, None
             length = lines[current].length
-            x, y, perimeter = x + length * cos(heading), y + length * sin(heading), perimeter + length
+            y, perimeter = y + length * sin(heading), perimeter + length
             heading += (pi - relation.closure.angle) * (1 if arriving.end_source_vertex_id in at else -1)
             current = pair[1] if pair[0] == current else pair[0]
         return heading, y / perimeter

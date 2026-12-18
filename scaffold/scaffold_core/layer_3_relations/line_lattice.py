@@ -737,9 +737,9 @@ def _node_relations(index: _Index, samples, contacts):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
     A node is a ScaffoldNode, or a junction of runs inside a Chain (its bend).
-    Two ends of one patch, one arriving and one leaving, make a corner there
-    (RunCornerRelation); where the boundary of the patch passes the node twice
-    an end makes one with each. Two ends along one source edge are partners
+    The end of a run and the start of the next run of its loop make a corner
+    there (RunCornerRelation), one for each time the boundary of the patch
+    passes the node. Two ends along one source edge are partners
     (≡, SAME_CHAIN): the two sides of a Chain, or of a slit inside one pChain.
     Two ends whose corners hold partners are read across that hinge: each
     development is the sum of their corner angles to the hinge sides, zero

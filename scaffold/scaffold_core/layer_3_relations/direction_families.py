@@ -77,7 +77,11 @@ def _crossing(first, second, kind, confidence, *, node=None, adjacency=None, cor
 
 
 class RunEnds:
-    """One transient index for corner pairs and crossings, including local segment samples."""
+    """One transient index for corner pairs and crossings, including local segment samples.
+
+    runs come in the walk of each use (build_patch_chain_directional_evidence); following is the next run in the
+    walk of the loop.
+    """
 
     def __init__(self, runs, samples):
         self.runs = {e.id: e for e in sorted(runs, key=lambda e: e.id)
@@ -85,6 +89,10 @@ class RunEnds:
         self.by_use = {}
         for run in self.runs.values():
             self.by_use.setdefault(run.patch_chain_id, []).append(run)
+        loops = {}
+        for run in sorted((e for e in runs if e.id in self.runs), key=lambda e: e.position_in_loop):
+            loops.setdefault((run.patch_id, run.loop_id), []).append(run.id)
+        self.following = {a: b for walk in loops.values() for a, b in zip(walk, walk[1:] + walk[:1]) if a != b}
         self.samples = {s.id: s for s in sorted(samples, key=lambda s: s.id)}
         self.runs_by_sample = {}
         self.samples_by_run = {}
@@ -230,32 +238,31 @@ def in_patch_run_end_pairs(
 ) -> tuple[InPatchRunEndPair, ...]:
     """The run-end pairs of DD-45 in-patch continuation, with a usable angle.
 
-    Same junction, patch and loop, and the same angle source; vertex_ids are
-    the occurrences the two run ends sit on. The SEAM_SELF veto is a continuation rule (a rim never continues
-    through its seam), not part of the pairing, so it is not applied here:
-    a seam side meets its rim at a corner of the patch like any other chain.
+    The END of a run and the START of the next run in the walk of their loop, at one junction: the patch has the
+    one sector between them there. Two ends that arrive, two that leave, or the ends of two passes of the
+    boundary through the vertex have no sector between them and no angle, however equal the sectors are.
+    vertex_ids are the occurrences the two run ends sit on. The SEAM_SELF veto is a continuation rule (a rim
+    never continues through its seam), not part of the pairing, so it is not applied here: a seam side meets its
+    rim at a corner of the patch like any other chain.
     """
 
-    evidence_by_id = ends.runs
     local_face_fans = _local_face_fans_by_patch_vertex(geometry)
     pairs: list[InPatchRunEndPair] = []
     for junction in sorted(run_endpoint_junctions, key=lambda item: item.id):
         occurrences = junction.incident_run_endpoint_occurrences
-        for first_index, (first_id, first_role) in enumerate(occurrences):
-            first = evidence_by_id.get(first_id)
-            if first is None:
+        for arriving in occurrences:
+            leaving = ends.following.get(arriving[0]), PatchChainEndpointRole.START
+            if arriving[1] is not PatchChainEndpointRole.END or leaving not in occurrences:
                 continue
-            for second_id, second_role in occurrences[first_index + 1:]:
-                second = evidence_by_id.get(second_id)
-                if (second is None or first.id == second.id
-                        or first.patch_id != second.patch_id or first.loop_id != second.loop_id):
-                    continue
-                vertices = _pair_endpoint_vertex_ids(
-                    ends.samples_by_run, first.id, first_role, second.id, second_role, junction.topology_vertex_ids,
-                )
-                angle = _patch_occurrence_angle(local_face_fans, first.patch_id, vertices)
-                if angle is not None:
-                    pairs.append(InPatchRunEndPair(junction, first, first_role, second, second_role, vertices, angle))
+            # The pair names its ends in the order of the junction.
+            (first_id, first_role), (second_id, second_role) = sorted((arriving, leaving), key=occurrences.index)
+            first, second = ends.runs[first_id], ends.runs[second_id]
+            vertices = _pair_endpoint_vertex_ids(
+                ends.samples_by_run, first.id, first_role, second.id, second_role, junction.topology_vertex_ids,
+            )
+            angle = _patch_occurrence_angle(local_face_fans, first.patch_id, vertices)
+            if angle is not None:
+                pairs.append(InPatchRunEndPair(junction, first, first_role, second, second_role, vertices, angle))
     return tuple(pairs)
 
 

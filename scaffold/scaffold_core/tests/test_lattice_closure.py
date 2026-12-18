@@ -17,7 +17,7 @@ from math import atan2, cos, dist, isclose, pi, radians, sin
 import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
-from scaffold_core.layer_3_relations.model import RunCornerKind
+from scaffold_core.layer_3_relations.model import PatchChainEndpointRole as Role, RunCornerKind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import (
     inspect_lattice, inspect_nodes, inspect_pipeline_context, ring_holonomy,
@@ -239,23 +239,94 @@ def test_a_side_is_unrolled_across_the_start_of_its_closed_chain():
 # =========================================================================== which pair, which development
 
 
-def test_the_corner_of_a_pair_is_found_by_its_two_run_ends():
-    # A plate of unit quads around an opening, cut from the inside. Its boundary passes a vertex twice, so a run
-    # end is in two corner records there; the right corners of the plate are right all the same.
-    cells = [(2, 0), (2, 1), (2, 2), (2, 3), (3, 0), (3, 2), (3, 3), (4, 0), (4, 3), (5, 0), (5, 3), (6, 0), (6, 1),
-             (6, 2), (6, 3)]
+def _cut_sheet(cells, seams):
+    """Unit quads of one plate; the seams are cuts that end inside it."""
     flat = {f"{i}{j}": (float(i), float(j)) for x, y in cells for i in (x, x + 1) for j in (y, y + 1)}
     faces = {f"f{i}{j}": (f"{i}{j}", f"{i + 1}{j}", f"{i + 1}{j + 1}", f"{i}{j + 1}") for i, j in cells}
-    sheet = _Sheet(flat, faces, [("33", "32"), ("22", "32")])
-    ends = [end for c in sheet.context.relation_snapshot.run_corner_relations
-            for end in ((c.first_directional_evidence_id, c.first_endpoint_role),
-                        (c.second_directional_evidence_id, c.second_endpoint_role))]
-    premise(len(set(ends)) < len(ends), "a run end is in two corners")
-    graph = inspect_chain_structure(sheet.context)
+    return _Sheet(flat, faces, seams)
+
+
+# A wall of 4 x 4 m around an opening of 1 x 1 m with two cuts from one corner of the opening; a plate around an
+# opening with one cut into it and one across it. The boundary passes the corner the cuts leave from three times:
+# its sectors there are all right, and the ends of different passes face each other across a sector or along a line.
+CUT_SHEETS = {
+    "wall": ([(i, j) for i in range(4) for j in range(4) if (i, j) != (1, 1)], [("22", "32"), ("22", "23")], {"22"}),
+    "plate": ([(2, 0), (2, 1), (2, 2), (2, 3), (3, 0), (3, 2), (3, 3), (4, 0), (4, 3), (5, 0), (5, 3), (6, 0), (6, 1),
+               (6, 2), (6, 3)], [("33", "32"), ("22", "32")], set()),
+}
+
+
+@pytest.mark.parametrize("name", CUT_SHEETS)
+def test_a_corner_is_the_one_sector_between_a_run_and_the_next_one_of_its_loop(name):
+    cells, seams, passed = CUT_SHEETS[name]
+    sheet = _cut_sheet(cells, seams)
+    rel = sheet.context.relation_snapshot
+
+    def heading(e):
+        (ax, ay), (bx, by) = sheet.flat[e.start_source_vertex_id], sheet.flat[e.end_source_vertex_id]
+        return atan2(by - ay, bx - ax)
+
+    found = {}
+    for c in rel.run_corner_relations:
+        ends = {c.first_endpoint_role: c.first_directional_evidence_id,
+                c.second_endpoint_role: c.second_directional_evidence_id}
+        assert len(ends) == 2, "an arriving end and a leaving one"
+        arriving, leaving = (sheet.runs[ends[role]] for role in (Role.END, Role.START))
+        # The boundary keeps its patch on the left: the sector from the way on to the way back, a full turn at the
+        # tip of a cut.
+        sector = (pi + heading(arriving) - heading(leaving)) % (2. * pi) or 2. * pi
+        assert isclose(c.interior_angle_sum, sector, abs_tol=1e-9)
+        assert arriving.id not in found
+        found[arriving.id] = leaving.id
+    # Every run turns into one next run around the loops of the patch. A cut passes its own vertex in the middle of
+    # its Chain without an occurrence of its own (Layer 1), so that one turn has no record.
+    loops = {e.loop_id for e in sheet.runs.values()}
+    assert len(found) == len(set(found.values())) == len(sheet.runs) - len(passed)
+    turned = sum(pi - c.interior_angle_sum for c in rel.run_corner_relations) + len(passed) * pi / 2
+    assert isclose(turned, 2. * pi * (2 - len(loops)), abs_tol=1e-9)
+    # All the lines are level or upright: two groups, no contradiction.
+    mesh = rel.line_lattice
+    groups = {group: {round(abs(sin(heading(sheet.runs[run])))) for run, g in mesh.group_by_run.items() if g == group}
+              for group in set(mesh.group_by_run.values())}
+    assert mesh.odd_cycles == () and groups in ({0: {0}, 1: {1}}, {0: {1}, 1: {0}})
+
+
+def test_two_runs_with_a_zero_length_edge_between_them_make_no_corner():
+    # A zero-length edge c-e has no direction and no run: the runs on its two sides do not meet at one vertex.
+    sheet = _Sheet(dict(a=(0., 0.), b=(2., 0.), c=(2., 2.), e=(2., 2.), d=(0., 2.)), {"P": ("a", "b", "c", "e", "d")})
+    corners = sheet.context.relation_snapshot.run_corner_relations
+    assert len(sheet.runs) == 4
+    assert [c.vertex_ids for c in corners] == [(f"vertex:{v}",) for v in "abd"]
+
+
+def test_the_right_corners_of_a_cut_plate_are_orthogonal():
+    graph = inspect_chain_structure(_cut_sheet(*CUT_SHEETS["plate"][:2]).context)
     corners = {(loop.uses[i - 1].id, use.id) for loop in graph.loops for i, use in enumerate(loop.uses)
                if loop.angles[i] is not None and isclose(loop.angles[i], pi / 2, abs_tol=1e-9)}
     links = [l for l in graph.links if l.hinge is None and (l.before.id, l.after.id) in corners]
     assert {l.status for l in links} == {"ORTHOGONAL", "NOT_TWO_LINES"}  # none is UNRESOLVED
+
+
+def test_a_pair_between_a_straight_and_a_curved_hinge_is_developed_through_the_straight_one():
+    # The corner patch S meets the rest of the plate in two seams at v: an arc from s and a line to n. The run that
+    # leaves v along the arc and the side of S that leaves it along the line are read across both: through S by the
+    # arc, around the rest by the line. Only a straight hinge unrolls as one, however small the other angle is.
+    flat = dict(o=(0., 0.), s=(2., 0.), e=(4., 0.), n=(0., 2.), v=(2., 2.), w=(4., 2.), f=(0., 4.), h=(4., 4.))
+    arc = [f"i{k}" for k in range(1, 6)]
+    flat.update({i: (2. - 8. ** .5 + (9. - (k / 3. - 1.) ** 2) ** .5, k / 3.) for k, i in enumerate(arc, 1)})
+    faces = {"S": ("o", "s", *arc, "v", "n"), "E": ("s", "e", "w", "v", *arc[::-1]), "R": ("n", "v", "w", "h", "f")}
+    chain = ["s", *arc, "v", "n"]
+    sheet = _Sheet(flat, faces, list(zip(chain, chain[1:])))
+    (x, y), (u, v) = flat["i5"], flat["v"]
+    inside = pi / 2 + atan2(x - u, v - y)  # the angle of S at v: the arc bulges out of S
+    nodes = {vertex: node for node, vertex in sheet.at.items()}
+    across = {}
+    for r in sheet.context.relation_snapshot.line_lattice.node_relations[nodes["v"]]:
+        runs = sorted((sheet.runs[r.first_run_id], sheet.runs[r.second_run_id]), key=lambda e: e.patch_id)
+        if r.kind is Kind.ACROSS_HINGE and len({e.patch_id for e in runs}) == 2:
+            across[tuple((e.start_source_vertex_id, e.end_source_vertex_id) for e in runs)] = r.angle
+    assert across == pytest.approx({(("v", "i5"), ("v", "n")): 2. * pi - inside,
+                                    (("n", "v"), ("i5", "v")): inside}, abs=1e-9)
 
 
 def test_a_pair_read_through_two_hinges_closes_at_its_smallest_development():
