@@ -315,6 +315,9 @@ def _candidate_selection(
         return "PRIMARY"
     if secondary is not None and alignment_class.id == secondary.id:
         return "SECONDARY"
-    if primary is not None and not is_perpendicular(alignment_class.dominant_direction, primary.dominant_direction):
+    # Each label follows its predicate: parallel within tau_angle, or neither parallel nor perpendicular.
+    if primary is not None and is_parallel(alignment_class.dominant_direction, primary.dominant_direction):
         return "REJECTED_PARALLEL"
+    if primary is not None and not is_perpendicular(alignment_class.dominant_direction, primary.dominant_direction):
+        return "REJECTED_OBLIQUE"
     return "REJECTED_LOWER_SCORE"

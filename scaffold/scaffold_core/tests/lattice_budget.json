@@ -48,7 +48,7 @@
         "layer_3_relations/",
         "layer_4_features/"
       ],
-      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. По симметричному правилу (каждое место один раз, вызов обёртки не транзитивен) LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: tolerance_calls 51 -> 96, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21, сумма 222 -> 231 (+9: предикаты владельцев в roundoff.py +17, relief.py +5 — помощник сравнивал один раз, теперь его вызовы зовут предикат, — alignment.py и chain_refinement.py по +1, остальные файлы -15). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 106 и солвер 142 -> 141 не выросли."
+      "note": "LAT-4 (один τ на понятие) мерится тестом владельцев (test_each_concept_of_the_lattice_has_one_owner: «прямая» и «прямой угол» по одному владельцу в roundoff), не суммой мест. По симметричному правилу (каждое место один раз, вызов обёртки не транзитивен) LAT-4 переносит сравнения с именованными порогами и плавающие пороги в вызовы предикатов roundoff: tolerance_calls 51 -> 97, named_threshold_compares 147 -> 114, float_thresholds 24 -> 21, сумма 222 -> 232 (+10: предикаты владельцев в roundoff.py +17, relief.py +5 — помощник сравнивал один раз, теперь его вызовы зовут предикат, — alignment.py +2 (метка кандидата осей следует за is_parallel, разбор E), chain_refinement.py +1, остальные файлы -15). Места снимает LAT-5: Layer 5 и план читают группы решётки, их предикаты уходят. План 107 -> 106 и солвер 142 -> 141 не выросли."
     },
     "plan": {
       "name": "план",
@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 96,
+      "tolerance_calls": 97,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -111,7 +111,7 @@
         "layer_2_geometry/facts.py": 3,
         "layer_2_geometry/measures.py": 3,
         "layer_2_geometry/profile_translation.py": 2,
-        "layer_3_relations/alignment.py": 4,
+        "layer_3_relations/alignment.py": 5,
         "layer_3_relations/build.py": 2,
         "layer_3_relations/chain_refinement.py": 9,
         "layer_3_relations/direction_families.py": 5,
