@@ -345,25 +345,6 @@ def test_wall_readback_rejects_broken_stitch_or_foreign_capture(monkeypatch, fai
         check_wall_uvs(mesh, solve, {"Q"}, info)
 
 
-def test_combined_stretch_uses_all_triangles_instead_of_the_worse_island_percentile():
-    rows = [(int(i == 99), i, XYZ, ((200 * i, 0), (201 * i + 1, 0), (200 * i, 1))) for i in range(100)]
-    large, small = measure_uv_quality(rows).values()
-    whole = measure_uv_quality((0, *row[1:]) for row in rows)[0]
-    assert small.stretch_p95 == 100 and large.stretch_p95 == 95
-    assert large.combined_stretch_p95(small) == small.combined_stretch_p95(large) == whole.stretch_p95 == 96
-    assert large.stretches == tuple(range(1, 100))
-
-
-def test_combined_stretch_rejects_empty_and_partial_samples():
-    flat = (UV[0],) * 3
-    whole, empty, partial = measure_uv_quality([
-        (0, 0, XYZ, UV), (1, 1, XYZ, flat), (2, 2, XYZ, UV), (2, 3, XYZ, flat),
-    ]).values()
-    for incomplete in (empty, partial):
-        with pytest.raises(ValueError, match="INCOMPLETE_STRETCH_SAMPLES"):
-            whole.combined_stretch_p95(incomplete)
-
-
 def _stage():
     # Quad joined to a triangle at e1. The quad tessellates along 1-3, not 0-2.
     obj = SimpleNamespace

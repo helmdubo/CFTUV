@@ -13,10 +13,10 @@ import pytest
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
-from scaffold_core.pipeline.bevel_joins import check_bevel_joins, plan_bevel_joins
+from scaffold_core.pipeline.bevel_joins import check_bevel_joins
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
+from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins, plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
 from scaffold_core.user_filters.model import FilterOptions, PatchClass, SeamDirectiveKind
@@ -235,8 +235,6 @@ def test_t_splits_preserve_all_sections_of_a_single_straight_rail(cuts):
 
 @pytest.mark.parametrize("cuts", [(), ("e14",), ("e14", "e21")])
 def test_free_end_sections_stay_cut_at_neighbouring_t_junctions(cuts):
-    from scaffold_core.pipeline.quilt_plan import plan_quilts
-
     base = _context(make_quad_grid_source(4, 4), "e6", "e9", "e18", "e27", "e26", "e28", "e13", "e22",
                     "e1", "e31", "e8", "e36", *cuts)
     faces = frozenset(("f5", "f6", "f9", "f10"))
@@ -285,7 +283,7 @@ def test_an_isolated_junction_is_kept_as_a_role_without_claiming_an_attachment()
     assert any(b.patch_id == node.id and b.kind.value == "BEVEL_JUNCTION" for b in ctx.feature_snapshot.bevels)
     plan = plan_quilts(ctx, binding)
     assert plan.topology.stitched_chain_ids == {"chain:e1", "chain:e5"}
-    assert all(node.id not in scope.patch_ids for scope in plan.scopes)
+    assert all(node.id not in scope.patch_ids for scope in (p.scope for p in plan.accepted))
     assert len([r for r in bevel_chain_roles(ctx, binding) if r.use.patch_id == node.id]) >= 1
 
 
@@ -354,13 +352,13 @@ def test_inclination_alone_does_not_justify_an_extra_belt_cut(twist):
     ctx, binding = _cube(transform=lean)
     plan = plan_bevel_joins(run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1))), binding)
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(plan, binding)
+        plan_belt_cut(plan, binding)
 
 
 def test_incompatible_belt_end_keeps_both_strips_and_all_other_seams():
     plan, binding = _curved_belt(inner=False)
     before = run_skeleton_solve(plan)
-    proposal = bevel_joins.plan_belt_cut(plan, binding)
+    proposal = plan_belt_cut(plan, binding)
     assert proposal.members == {before.patch_by_source_face[f] for f in ("base01", "strip010", "strip011")}
     assert {patch for patch, a, b in proposal.anchors} == proposal.members
     assert proposal.previous_cut in before.uv_cut_chain_ids
@@ -378,7 +376,7 @@ def test_incompatible_belt_end_keeps_both_strips_and_all_other_seams():
     with pytest.raises(ValueError, match="BELT_CUT_CLUSTER_CHANGED"):
         replace(proposal, members=frozenset({before.patch_by_source_face["base01"]})).validate(after)
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(proposal.plan, binding)
+        plan_belt_cut(proposal.plan, binding)
 
 
 def test_no_belt_cut_on_a_regular_box():
@@ -386,7 +384,7 @@ def test_no_belt_cut_on_a_regular_box():
     ctx, binding = _cube()
     filtered = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1)))
     plan = plan_bevel_joins(filtered, binding)
-    assert bevel_joins.plan_belt_cut(plan, binding) is None
+    assert plan_belt_cut(plan, binding) is None
 
 
 def _curved_input(lean=.13, bend=.12, side=1, inner=True, top_bend=None):
@@ -452,7 +450,7 @@ def _curved_belt(*args, **kwargs):
 @pytest.mark.parametrize("inner", [False, True])
 def test_curved_walls_choose_the_same_end_before_solve_for_all_four_provisional_openings(side, inner):
     plan, binding = _curved_belt(side=side, inner=inner)
-    proposal = bevel_joins.plan_belt_cut(plan, binding)
+    proposal = plan_belt_cut(plan, binding)
     before = run_skeleton_solve(plan)
     assert proposal.members == {before.patch_by_source_face[f] for f in ("base01", "strip010", "strip011")}
     outer = {"chain:e_v11_v51", "chain:e_v31_v71"}
@@ -493,7 +491,7 @@ def test_curved_walls_choose_the_same_end_before_solve_for_all_four_provisional_
 def test_opening_requires_two_incompatible_curved_wall_attachments(lean, bend, inner):
     plan, binding = _curved_belt(lean, bend, inner=inner)
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(plan, binding)
+        plan_belt_cut(plan, binding)
 
 
 def test_interior_opening_cannot_move_without_a_common_rib_or_over_a_user_split(monkeypatch):
@@ -501,34 +499,34 @@ def test_interior_opening_cannot_move_without_a_common_rib_or_over_a_user_split(
     filters = plan.filter_snapshot
     directives = tuple(replace(d, rule="user") if d.kind is SeamDirectiveKind.SPLIT else d
                        for d in filters.directives)
-    assert bevel_joins.plan_belt_cut(replace(plan, filter_snapshot=replace(filters, directives=directives)),
+    assert plan_belt_cut(replace(plan, filter_snapshot=replace(filters, directives=directives)),
                                     binding) is None
     graph = bevel_joins.inspect_chain_structure(plan, binding)
     pairs = tuple((a, replace(b, ribs=())) for a, b in graph.opposite_spines)
     monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: replace(graph, opposite_spines=pairs))
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(plan, binding)
+        plan_belt_cut(plan, binding)
 
 
 @pytest.mark.parametrize("inner", [True, False])
 def test_different_wall_curvatures_alone_do_not_split_an_upright_end(inner):
     plan, binding = _curved_belt(lean=.001, bend=.6, top_bend=.8, inner=inner)
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(plan, binding)
+        plan_belt_cut(plan, binding)
 
 
 def test_conflicting_wall_bends_or_ambiguous_belts_refuse_to_move_the_opening(monkeypatch):
     plan, binding = _curved_belt()
     graph = bevel_joins.inspect_chain_structure(plan, binding)
-    proposal = bevel_joins.plan_belt_cut(plan, binding)
+    proposal = plan_belt_cut(plan, binding)
     wall = plan.topology_snapshot.patch_chains[proposal.wall_use_ids[0][0]]
     facts = dict(plan.geometry_facts.chain_facts)
     side = facts[wall.chain_id]
     facts[wall.chain_id] = replace(side, chord_area_vector=tuple(-x for x in side.chord_area_vector))
     reversed_bend = replace(plan, geometry_facts=replace(plan.geometry_facts, chain_facts=facts))
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        bevel_joins.plan_belt_cut(reversed_bend, binding)
+        plan_belt_cut(reversed_bend, binding)
     duplicate = replace(graph, opposite_spines=graph.opposite_spines * 2)
     monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: duplicate)
     with pytest.raises(ValueError, match="BELT_CUT_AMBIGUOUS"):
-        bevel_joins.plan_belt_cut(plan, binding)
+        plan_belt_cut(plan, binding)

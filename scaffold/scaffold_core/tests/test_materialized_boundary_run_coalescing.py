@@ -16,7 +16,6 @@ from scaffold_core.ids import ChainId, SourceEdgeId
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
 from scaffold_core.layer_1_topology.invariants import validate_loop_closure
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.layer_1_topology.queries import patch_chains_for_chain
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.chain_refinement import build_chain_directional_runs
 from scaffold_core.layer_3_relations.patch_chain_shape import build_patch_chain_shape_relations
@@ -85,7 +84,7 @@ def test_cylinder_tube_coalesces_top_bottom_and_seam_runs() -> None:
 def test_cylinder_tube_seam_chain_has_two_uses_in_same_patch() -> None:
     model = build_topology_snapshot(make_cylinder_tube_without_caps_with_one_seam_source())
 
-    seam_uses = patch_chains_for_chain(model, ChainId("chain:e_v0"))
+    seam_uses = [use for use in model.patch_chains.values() if use.chain_id == ChainId("chain:e_v0")]
 
     assert len(seam_uses) == 2
     assert {use.patch_id for use in seam_uses} == {next(iter(model.patches))}
@@ -124,7 +123,7 @@ def test_segmented_cylinder_seam_path_has_one_chain_with_two_uses() -> None:
     model = build_topology_snapshot(make_segmented_cylinder_tube_without_caps_with_one_seam_source())
 
     seam_chain = model.chains[ChainId("chain:e_va_top:e_va_bot")]
-    seam_uses = patch_chains_for_chain(model, seam_chain.id)
+    seam_uses = [use for use in model.patch_chains.values() if use.chain_id == seam_chain.id]
 
     assert seam_chain.source_edge_ids == (
         SourceEdgeId("e_va_top"),

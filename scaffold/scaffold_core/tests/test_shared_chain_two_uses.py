@@ -9,7 +9,6 @@ Rules:
 from __future__ import annotations
 
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
-from scaffold_core.layer_1_topology.queries import patch_chains_for_chain
 from scaffold_core.tests.fixtures.l_shape import make_two_quad_l_source_with_seam_on_shared_edge
 
 
@@ -19,11 +18,11 @@ def test_seamed_l_shape_shared_chain_has_two_opposite_uses() -> None:
     shared_chains = [
         chain
         for chain in model.chains.values()
-        if len(patch_chains_for_chain(model, chain.id)) == 2
+        if len([use for use in model.patch_chains.values() if use.chain_id == chain.id]) == 2
     ]
 
     assert len(shared_chains) == 1
 
-    uses = patch_chains_for_chain(model, shared_chains[0].id)
+    uses = [use for use in model.patch_chains.values() if use.chain_id == shared_chains[0].id]
     assert {use.orientation_sign for use in uses} == {-1, 1}
     assert uses[0].patch_id != uses[1].patch_id

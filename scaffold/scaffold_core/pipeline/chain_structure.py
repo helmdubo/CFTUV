@@ -72,7 +72,7 @@ def inspect_chain_structure(context: PipelineContext, binding: BevelBinding | No
     if binding is not None:
         roles = bevel_chain_roles(context, binding)
         transitions = bevel_transitions(context, binding, roles=roles)
-        pairs = inspect_bevel_belts(context, binding, transitions=transitions)
+        pairs = inspect_bevel_belts(context, transitions)
     spines = complete_belt_spines(context, loops, links, spines, pairs)
     opposite = opposite_spines(tuple(whole_sections(context, spines)), loops)
     # A composite border has local sides even when it cannot participate

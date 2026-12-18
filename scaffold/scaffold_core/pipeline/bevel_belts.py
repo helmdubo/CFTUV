@@ -13,13 +13,12 @@ Rules:
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import cache
-from math import fsum, isfinite
+from math import isfinite
 from typing import Iterable
 
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind
 from scaffold_core.layer_2_geometry.measures import EPSILON, dot, length, polyline_chord_area_vector
-from scaffold_core.pipeline.bevel_binding import BevelBinding
-from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile, bevel_profiles, transition_profiles
+from scaffold_core.pipeline.bevel_profiles import BevelPort, BevelProfile, transition_profiles
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem, start_offset
 from scaffold_core.pipeline.context import PipelineContext
 
@@ -37,12 +36,6 @@ class BevelBeltStep:
     def outgoing(self) -> BevelPort:
         return self.profile.ports[0 if self.reverse else 1]
 
-    @property
-    def turns(self) -> tuple[float, ...]:
-        # DD-51: the patch winding fixes the interior angle. The binding
-        # can exchange A/B, changing the order but not the measured signs.
-        return self.profile.turns[::-1] if self.reverse else self.profile.turns
-
 
 @dataclass(frozen=True)
 class BevelBelt:
@@ -51,22 +44,6 @@ class BevelBelt:
     center: BoundaryLoop | None = None
     center_status: str = "NOT_INSPECTED"
     center_winding: str = "UNRESOLVED"
-
-    @property
-    def turns(self) -> tuple[float, ...] | None:
-        """One pass over the measured path. Open tips stop at the end profiles."""
-        if self.status not in ("OPEN", "CLOSED"):
-            return None
-        values = []
-        for i, step in enumerate(self.steps):
-            values.extend(step.turns)
-            if i + 1 < len(self.steps) or self.status == "CLOSED":
-                following = self.steps[(i + 1) % len(self.steps)]
-                inner = step.outgoing.inner_turns
-                if inner is None or inner != following.incoming.inner_turns:
-                    return None
-                values.extend(inner)
-        return tuple(values)
 
 
 def _support_error(claims):
@@ -172,18 +149,6 @@ class BevelSpan:
 
     entry: BevelBeltStep
     exit: BevelBeltStep
-
-    @property
-    def turns(self) -> tuple[float, ...]:
-        return self.entry.turns + self.entry.outgoing.inner_turns + self.exit.turns
-
-    @property
-    def net_turn(self) -> float:
-        return fsum(self.turns)
-
-    @property
-    def total_bend(self) -> float:
-        return fsum(map(abs, self.turns))
 
 
 @dataclass(frozen=True)
@@ -327,7 +292,7 @@ def _rail_index(profiles):
     return across
 
 
-def inspect_bevel_belts(context: PipelineContext, binding: BevelBinding, *, transitions=None) -> tuple[BevelBeltPair, ...]:
+def inspect_bevel_belts(context: PipelineContext, transitions) -> tuple[BevelBeltPair, ...]:
     """Read both paths before quilt planning, retaining every unpaired occurrence."""
     topology = context.topology_snapshot
 
@@ -337,7 +302,7 @@ def inspect_bevel_belts(context: PipelineContext, binding: BevelBinding, *, tran
 
     candidates = defaultdict(list)
     result = []
-    profiles = bevel_profiles(context, binding) if transitions is None else transition_profiles(context, transitions)
+    profiles = transition_profiles(context, transitions)
     across = _rail_index(profiles)
     for trace in trace_bevel_belts(profiles):
         belt = _center(topology, trace, across, winding)

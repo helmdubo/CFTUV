@@ -14,7 +14,7 @@ import pytest
 from scaffold_core.layer_0_source.marks import SourceMark, SourceMarkKind
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.bevel_joins import plan_bevel_joins
+from scaffold_core.tests.fixtures.planning import plan_bevel_joins
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_joins import _cross
 from scaffold_core.user_filters.model import FilterOptions

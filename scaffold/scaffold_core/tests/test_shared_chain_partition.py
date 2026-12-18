@@ -13,7 +13,7 @@ import pytest
 
 from scaffold_core.layer_1_topology.invariants import validate_loop_closure
 from scaffold_core.layer_1_topology.model import BoundaryLoopKind
-from scaffold_core.layer_1_topology.queries import patch_chains_for_chain, patch_chains_in_loop
+from scaffold_core.layer_1_topology.queries import patch_chains_in_loop
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.uv_graph import build_uv_graph
@@ -43,7 +43,7 @@ def _check_partition(mesh, expected, reverse):
     spans = [frozenset(topology.chains[a.chain_id].source_edge_ids) for a in adjacencies]
     assert Counter(spans) == Counter(map(frozenset, expected))
     for adjacency in adjacencies:
-        first, second = patch_chains_for_chain(topology, adjacency.chain_id)
+        first, second = [use for use in topology.patch_chains.values() if use.chain_id == adjacency.chain_id]
         assert {first.patch_id, second.patch_id} == set(topology.patches)
         assert first.orientation_sign == -second.orientation_sign
     directives = tuple(
@@ -96,7 +96,7 @@ def test_one_cylinder_rim_keeps_both_surface_readings_and_the_slit_pins(reverse)
     context = _check_partition(mesh, (face.edge_ids,), reverse)
     topology = context.topology_snapshot
     rim, = context.relation_snapshot.patch_adjacencies.values()
-    cap, tube = sorted(patch_chains_for_chain(topology, rim.chain_id),
+    cap, tube = sorted([use for use in topology.patch_chains.values() if use.chain_id == rim.chain_id],
                        key=lambda u: len(topology.patches[u.patch_id].source_face_ids))
     assert cap.start_vertex_id == cap.end_vertex_id
     # The cap's closed use starts at the end its tube side gives the rim, the slit t0, not at t4 where the

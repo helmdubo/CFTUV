@@ -13,12 +13,13 @@ import json
 
 import pytest
 
-from scaffold_core.pipeline.inspection import inspect_pipeline_context, reported_relations
+from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.cylinder_tube import (
     make_segmented_cylinder_tube_without_caps_with_one_seam_source,
 )
+from scaffold_core.tests.fixtures.graph_relations import reported_relations
 from scaffold_core.tests.fixtures.l_shape import make_two_patch_source_with_two_edge_seam_run
 from scaffold_core.tests.fixtures.single_patch import make_single_quad_source
 

@@ -197,10 +197,6 @@ class PatchLattice:
     ungrouped_line_ids: tuple[str, ...]
     relations: tuple[LatticeRelation, ...] = ()
 
-    @property
-    def group_by_run(self) -> dict[str, int | None]:
-        return {run: line.group for line in self.lines for run in line.run_ids}
-
 
 @dataclass(frozen=True)
 class LatticeRing:
@@ -277,9 +273,6 @@ class MeshLattice:
         """Inside a patch first, then across hinges, in source order."""
         inside = tuple(s.odd_cycle for p in self.patches for s in p.supports if s.odd_cycle)
         return inside + tuple(r.odd_cycle for r in self.regions if r.odd_cycle)
-
-    def patch(self, patch_id: PatchId) -> PatchLattice:
-        return next(p for p in self.patches if p.patch_id == patch_id)
 
     @property
     def group_by_run(self) -> dict[str, int | None]:

@@ -13,8 +13,9 @@ import pytest
 from scaffold_core.layer_3_relations.relief import relief_families
 from scaffold_core.layer_3_relations.relief_panels import _end_cells, _step_index, _turned_panel
 from scaffold_core.pipeline.passes import run_pass_0
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.test_relief_continuation import _plan
 from scaffold_core.user_filters.model import FilterSnapshot, SeamDirective, SeamDirectiveKind
 

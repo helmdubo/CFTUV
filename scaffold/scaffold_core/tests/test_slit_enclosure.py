@@ -12,7 +12,7 @@ import pytest
 
 from scaffold_core.pipeline.belt_openings import _enclosed
 from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
-from scaffold_core.pipeline.chain_relations import enclosed_loops
+from scaffold_core.pipeline.chain_relations import _enclosures
 from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_semantics
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_3_filters
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -68,7 +68,7 @@ def test_enclosure_preserves_the_single_use_that_walks_both_slit_banks(bent, rev
     assert None not in banks and all(a != b for a, b in zip(banks, reversed(banks)))
     assert not _enclosed(context, inner, outer)
 
-    assert enclosed_loops(context) == {outer.id: (inner.id,)}
+    assert _enclosures(context)[0] == {outer.id: (inner.id,)}
     assert top.loops[inner.id] is inner and inner.patch_chain_ids == uses
     assert top.patch_chains[slit.id] is slit and _loop_points(context, inner) == raw
     assert facts.patch_chain_facts[slit.id].segment_side_face_ids == banks
@@ -78,7 +78,7 @@ def test_enclosure_preserves_the_single_use_that_walks_both_slit_banks(bent, rev
 def test_an_unrelated_touch_of_the_two_contours_still_blocks_enclosure():
     context, outer, inner, _ = _grid(touching=True)
     assert set(_loop_points(context, outer)) & set(_loop_points(context, inner))
-    assert enclosed_loops(context) == {}
+    assert _enclosures(context)[0] == {}
 
 
 @pytest.mark.parametrize("missing", [False, True])
@@ -89,7 +89,7 @@ def test_the_same_face_or_a_missing_face_cannot_prove_two_banks(missing):
     first, _ = sides[slit.id].segment_side_face_ids
     sides[slit.id] = replace(sides[slit.id], segment_side_face_ids=(first, None if missing else first))
     broken = replace(context, geometry_facts=replace(facts, patch_chain_facts=sides))
-    assert enclosed_loops(broken) == {}
+    assert _enclosures(broken)[0] == {}
 
 
 def _facade(tall=False, joined=False):
@@ -134,4 +134,4 @@ def test_two_holes_connected_by_a_seam_are_not_a_single_enclosed_contour():
     first, last = [u for u in top.patch_chains.values() if top.chains[u.chain_id].source_edge_ids == (edge,)]
     assert first.loop_id == last.loop_id and first.chain_id == last.chain_id
     assert first.orientation_sign == -last.orientation_sign
-    assert enclosed_loops(context) == {}
+    assert _enclosures(context)[0] == {}

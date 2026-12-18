@@ -16,9 +16,9 @@ from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.bevel_binding import bind_bevels
 from scaffold_core.pipeline.bevel_joins import bevel_proposals
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts
 from scaffold_core.pipeline.seam_plan import RING_RULE, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.test_bevel_joins import _corner
@@ -79,7 +79,7 @@ def _assert_opening(data, pair):
     assert decision.chain_id == opening.cut
     assert decision.outcome is StitchOutcome.SPLIT and decision.directive.rule == RING_RULE
     assert decision.directive_history[-1].stage == "cycle_cut" and decision.closure is None
-    scope, = (s for s in plan.scopes if s.kind == "CYCLE_CUT")
+    scope, = (p.scope for p in plan.accepted if p.scope.kind == "CYCLE_CUT")
     selected, = (p for p in plan.accepted if p.scope == scope)
     assert selected.evidence is opening
     assert scope.patch_ids == owners.keys()
@@ -262,7 +262,7 @@ def test_bound_request_and_slope_claiming_a_panel_have_one_named_outcome_in_eith
     conflict, = [d for d in first.filter_snapshot.diagnostics if d.code == "SLOPE_BAND_AMBIGUOUS"]
     assert conflict.evidence["conflicts"] == ("JOIN_BEVELS",)
     plan = plan_quilts(context, binding)
-    assert not plan.slopes and plan.scopes == (bevel.scope,)
+    assert not plan.slopes and tuple(p.scope for p in plan.accepted) == (bevel.scope,)
     assert "chain:e9" in plan.topology.stitched_chain_ids and "chain:e12" in plan.topology.uv_cut_chain_ids
 
 

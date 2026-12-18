@@ -21,12 +21,13 @@ import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_marked_ladder_strip_source
 from scaffold_core.tests.fixtures.lattice_meshes import (
     make_arc_band_source, make_bent_seam_wall_source, make_box_corner_source, make_l_fold_source,
     make_saddle_source, make_seamed_flat_wall_source, make_slab_with_hole_source, make_window_reveal_source,
 )
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.fixtures.run_corner_sheets import _sheet
 from scaffold_core.tests.test_lattice_invariance import (

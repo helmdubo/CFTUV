@@ -23,8 +23,9 @@ from scaffold_core.pipeline.inspection import (
     UncertainView, inspect_lattice, inspect_nodes, inspect_uncertain,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import prepare_quilts, solve_quilts
 from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, lattice_of, moved

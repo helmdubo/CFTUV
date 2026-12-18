@@ -374,11 +374,6 @@ class IslandQuality:
                     and all(len(p.stretches) == p.triangle_count for p in parts)
                     and self.stretch_p95 <= _p95(sorted(s for p in parts for s in p.stretches)))
 
-    def combined_stretch_p95(self, other: IslandQuality) -> float:
-        if any(not q.stretches or len(q.stretches) != q.triangle_count for q in (self, other)):
-            raise ValueError("INCOMPLETE_STRETCH_SAMPLES")
-        return _p95(sorted(self.stretches + other.stretches))
-
     @property
     def valid(self) -> bool:
         return not self.invalid_faces

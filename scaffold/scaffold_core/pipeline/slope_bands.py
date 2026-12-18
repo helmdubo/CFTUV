@@ -16,7 +16,7 @@ from scaffold_core.layer_3_relations.model import PatchChainShapeKind
 from scaffold_core.layer_5_runtime.islands import QuiltTopology
 from scaffold_core.layer_5_runtime.pins import SolveResult
 from scaffold_core.pipeline.context import PipelineContext
-from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope, resolve_seams
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
 from scaffold_core.user_filters.model import (
     RULE_VERTICAL_APART_FROM_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
 )
@@ -140,11 +140,6 @@ def slope_proposals(context: PipelineContext):
                       else "Pitched band cuts a redundant transverse contact")
             splits.append(SeamDirective(k, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, reason))
         yield SeamProposal(scope, tuple(splits), b, tuple(rules[k] for k in b.released_chain_ids))
-
-
-def plan_slope_bands(context: PipelineContext) -> tuple[PipelineContext, tuple[SlopeBand, ...]]:
-    trial, accepted = resolve_seams(context, slope_proposals(context))
-    return trial, tuple(p.evidence for p in accepted)
 
 
 def slope_axes(bands: tuple[SlopeBand, ...], topology: QuiltTopology) -> dict[str, tuple[SourceEdgeId, ...]]:

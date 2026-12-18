@@ -25,9 +25,7 @@ from scaffold_core.pipeline.bevel_binding import (
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.layer_3_relations.surface_paths import paired_sections
-from scaffold_core.pipeline.seam_plan import (
-    INCLINED_RULE, SeamProposal, cycle_proposals, proposal_scope, resolve_seams,
-)
+from scaffold_core.pipeline.seam_plan import INCLINED_RULE, SeamProposal, proposal_scope
 from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, RULE_PREFER_HORIZONTAL, PatchClass, SeamDirective, SeamDirectiveKind,
@@ -270,16 +268,6 @@ def bevel_proposals(context: PipelineContext, binding: BevelBinding, *, structur
     return tuple(proposals)
 
 
-def plan_bevel_joins(context: PipelineContext, binding: BevelBinding, *, structure=None) -> PipelineContext:
-    """Inspect the same attachment and opening decisions without running assembly."""
-    proposals = bevel_proposals(context, binding, structure=structure)
-    if not proposals:
-        return context
-    context, _ = resolve_seams(context, proposals)
-    structure = structure or inspect_chain_structure(context, binding)
-    return resolve_seams(context, cycle_proposals(context, structure))[0]
-
-
 def check_bevel_joins(result: QuiltTopology, binding: BevelBinding, *, notes=None) -> frozenset[str]:
     """Require actual rail attachments and exactly one stitch per junction."""
     sewn = result.stitched_chain_ids
@@ -453,14 +441,6 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
     patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}
     scope = proposal_scope(plan.topology_snapshot, "BELT_CUT", patches | members, rails)
     return SeamProposal(scope, tuple(updated), belt)
-
-
-def plan_belt_cut(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> BeltCut | None:
-    proposal = belt_proposal(plan, binding, opening=opening, graph=graph)
-    if proposal:
-        context, _ = resolve_seams(plan, (proposal,))
-        return replace(proposal.evidence, plan=context)
-    return None
 
 
 def _guide_sides(context, result, strip):

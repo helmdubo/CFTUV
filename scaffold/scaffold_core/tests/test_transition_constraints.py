@@ -15,8 +15,9 @@ import pytest
 from scaffold_core.layer_4_features.model import FeatureConstraint, FeatureConstraintKind, FeatureOptions
 from scaffold_core.pipeline import passes
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.uv_graph import build_uv_graph
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.user_filters.model import FilterOptions
 

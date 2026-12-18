@@ -11,16 +11,13 @@ Rules:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from math import fsum, pi, sin
 from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
 
-from scaffold_core.layer_0_source.blender_io import read_source_mesh_from_blender
 from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
-from scaffold_core.layer_1_topology.build import build_topology_snapshot
-from scaffold_core.layer_1_topology.invariants import validate_topology
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
@@ -34,9 +31,6 @@ from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaff
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
-)
-from scaffold_core.layer_3_relations.patch_chain_incidence import (
-    build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
 from scaffold_core.layer_3_relations.roundoff import in_tau
@@ -409,16 +403,6 @@ def _lattice_to_dict(mesh: MeshLattice | None) -> InspectionDict | None:
         "rings": [{"line_ids": list(ring.line_ids), "uncertain": ring.uncertain} for ring in mesh.rings],
         "regions": [{"seed_line_id": region.seed_line_id, "uncertain": region.uncertain} for region in mesh.regions],
     }
-
-
-def reported_relations(context: PipelineContext):
-    """The stored relations with the construction records of the scaffold graph rebuilt (graph_records), as one
-    record for a test or a tool: the relation snapshot does not store them (LAT-5)."""
-    relations = context.relation_snapshot
-    if relations is None or context.topology_snapshot is None or context.geometry_facts is None:
-        return relations
-    graph = graph_records(context.topology_snapshot, context.geometry_facts, relations)
-    return SimpleNamespace(**{f.name: getattr(relations, f.name) for f in fields(relations)}, **vars(graph))
 
 
 def inspect_pipeline_context(
@@ -1469,51 +1453,6 @@ def _connected_direction_family_crossing_record_to_dict(record) -> dict[str, obj
         "measured_angle_radians": record.measured_angle_radians,
         "confidence": record.confidence,
     }
-
-
-def describe_active_blender_mesh_topology(context: object) -> str:
-    """Return a text report for the active Blender mesh topology snapshot."""
-
-    source = read_source_mesh_from_blender(context)
-    model = build_topology_snapshot(source)
-    diagnostics = validate_topology(model)
-
-    lines = [
-        f"source faces: {len(source.faces)}",
-        f"selected faces: {len(source.selected_face_ids)}",
-        f"marks: {[(str(mark.kind), str(mark.target_id)) for mark in source.marks]}",
-        f"shells: {len(model.shells)}",
-        f"patches: {len(model.patches)}",
-        f"chains: {len(model.chains)}",
-        f"patch chains: {len(model.patch_chains)}",
-    ]
-    lines.extend(
-        f"shell {shell.id}: patches {tuple(str(patch_id) for patch_id in shell.patch_ids)}"
-        for shell in model.shells.values()
-    )
-    lines.extend(
-        f"patch {patch.id}: shell {patch.shell_id} faces "
-        f"{tuple(str(face_id) for face_id in patch.source_face_ids)} loops "
-        f"{tuple(str(loop_id) for loop_id in patch.loop_ids)}"
-        for patch in model.patches.values()
-    )
-    chain_incidence = build_chain_patch_chain_incidence_index(model)
-    lines.extend(
-        f"chain {chain.id}: edges {tuple(str(edge_id) for edge_id in chain.source_edge_ids)} "
-        f"uses {len(chain_incidence.get(chain.id, ()))}"
-        for chain in model.chains.values()
-    )
-    lines.extend(
-        f"patch chain {use.id}: chain {use.chain_id} patch {use.patch_id} "
-        f"loop {use.loop_id} orientation {use.orientation_sign}"
-        for use in model.patch_chains.values()
-    )
-    lines.extend(
-        f"{diagnostic.severity} {diagnostic.code} "
-        f"{tuple(diagnostic.entity_ids)} {dict(diagnostic.evidence)}"
-        for diagnostic in diagnostics
-    )
-    return "\n".join(lines)
 
 
 def _patch_to_dict(

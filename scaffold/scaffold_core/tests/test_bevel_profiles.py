@@ -12,8 +12,8 @@ from math import radians, tan
 import pytest
 
 from scaffold_core.pipeline.bevel_binding import BevelChainKind, bevel_chain_roles, bind_bevels
-from scaffold_core.pipeline.bevel_profiles import bevel_profiles
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+from scaffold_core.tests.fixtures.planning import bevel_profiles
 from scaffold_core.tests.fixtures.quad_ladders import _mesh, make_quad_grid_source, make_quad_ring_source
 
 
@@ -153,16 +153,6 @@ def test_an_unresolved_interior_fan_invalidates_just_its_own_end(change):
     bottom, top = bevel_profiles(changed, binding)
     assert bottom.status == "FAN_UNRESOLVED" and not bottom.ports and not bottom.turns
     assert top == bevel_profiles(ctx, binding)[1]
-
-
-@pytest.mark.parametrize("index", [None, -1, 999, False])
-def test_external_role_requires_a_valid_strip_index(index):
-    ctx, binding = _strip()
-    roles = bevel_chain_roles(ctx, binding)
-    side = next(r for r in roles if r.role is BevelChainKind.STRIP_SIDE)
-    changed = tuple(replace(r, strip_index=index) if r is side else r for r in roles)
-    with pytest.raises(ValueError, match="^BEVEL_PROFILE_STRIP_INDEX$"):
-        bevel_profiles(ctx, binding, roles=changed)
 
 
 def test_partial_or_mislabelled_contacts_cannot_be_measured_as_free_ends():

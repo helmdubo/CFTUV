@@ -6,7 +6,8 @@ from struct import pack, unpack
 import pytest
 
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.test_noisy_hinges import _ring
 from scaffold_core.user_filters.model import FilterOptions
 

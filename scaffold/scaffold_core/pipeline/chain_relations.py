@@ -132,10 +132,6 @@ def contour_points(context, loop, slits):
     return tuple(keep)
 
 
-def enclosed_loops(context: PipelineContext) -> dict[BoundaryLoopId, tuple[BoundaryLoopId, ...]]:
-    return _enclosures(context)[0]
-
-
 def _enclosures(context):
     """Require a unique exterior and a disjoint, enclosed contour in its patch projection."""
     top = context.topology_snapshot

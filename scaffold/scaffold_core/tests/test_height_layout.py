@@ -68,7 +68,7 @@ def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
 def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():
     from struct import pack, unpack
     from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-    from scaffold_core.pipeline.quilt_plan import plan_quilts
+    from scaffold_core.tests.fixtures.planning import plan_quilts
     from scaffold_core.user_filters.model import FilterOptions
     source = make_capped_square_prism_all_seams_source()
     partitions = set()

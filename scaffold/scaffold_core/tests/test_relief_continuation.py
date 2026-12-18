@@ -14,8 +14,9 @@ import pytest
 
 from scaffold_core.layer_5_runtime.islands import StitchOutcome
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features
-from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.pipeline.relief_stations import STEP_LIMIT
+from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_panel_levels import panel_case
 from scaffold_core.tests.test_relief_stations import wall
