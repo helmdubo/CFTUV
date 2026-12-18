@@ -23,6 +23,13 @@ from scaffold_core.tests.test_lattice_invariance import clear_of_tau, envelope_r
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.tests.test_wall_belts import _walls
 
+# LAT-5 (B'): a spine continues only over an exact link (structural_match of its lattice angle, tau). The angles
+# at a noisy side are not exact, and the rescue by the sampled turns of the side (_turn_gap) left with the link
+# measure in step 4, so the strict paths these tests expect along noisy sides are gone; the classes of the links
+# are the same. Debt LAT-6: strictness by the closure of a ring's development (holonomy), not by each angle.
+NOISY_NOT_EXACT = ("DECISION LAT-5 (B'): the angles at a noisy side are not exact by tau, so no strict path runs "
+                   "along it [debt LAT-6: strictness by the holonomy of the ring]")
+
 
 def _fold(noise=.02, slope=0., roll=0., reverse=False):
     # b-m-e turns inside the first panel. The second panel folds in depth
@@ -60,6 +67,7 @@ def _relations_of(ctx, link):
             if r.kind in kinds and {use[r.first_run_id], use[r.second_run_id]} == {link.before.id, link.after.id}]
 
 
+@pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("roll", [0., .73])
 def test_two_strict_sides_can_continue_across_a_hinge_with_one_noisy_use(roll, reverse):
@@ -87,6 +95,7 @@ def test_two_strict_sides_can_continue_across_a_hinge_with_one_noisy_use(roll, r
     assert len(paths) == 2 and all(sides.keys() <= set(s.ribs) for s in paths)
 
 
+@pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)
 def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_rectangles():
     clean, noisy = (inspect_chain_structure(_panels(.15, midpoint=m)) for m in (0., .002))
     assert [(s.uses, s.ribs) for s in clean.spines] == [(s.uses, s.ribs) for s in noisy.spines]
@@ -110,7 +119,9 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     assert not any(s.rectangular for s in inspect_chain_structure(outside_context).loops)
 
 
-@pytest.mark.parametrize("copies, expected", [(1, "CONTINUES"), (0, "NO_CROSSING"), (2, "AMBIGUOUS")])
+@pytest.mark.parametrize("copies, expected", [
+    pytest.param(1, "CONTINUES", marks=pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)),
+    (0, "NO_CROSSING"), (2, "AMBIGUOUS")])
 def test_hinge_noise_never_substitutes_for_a_unique_crossing(copies, expected):
     # The lattice reads the hinge straight; only one family crossing makes it a continuation.
     ctx = _fold()
@@ -142,7 +153,8 @@ def test_local_right_requires_the_matching_run_corner(damage, expected):
     assert any(noisy in s.ribs for s in graph.spines) == (expected == "ORTHOGONAL")
 
 
-@pytest.mark.parametrize("curved", [False, True])
+@pytest.mark.parametrize("curved", [
+    pytest.param(False, marks=pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)), True])
 def test_a_curve_on_one_hinge_use_blocks_tolerant_continuation_on_both_ends(curved):
     # The lattice carries across a hinge only through straight hinge runs (DD-56): a curved run on one side
     # makes the pair AT_NODE, and both links through the hinge turn.
@@ -186,6 +198,7 @@ def test_missing_interior_measurement_does_not_support_a_noisy_line():
     assert not any(s.status == "OPEN" for s in graph.spines)
 
 
+@pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)
 def test_meeting_at_one_vertex_cannot_replace_the_last_crossing_of_a_cycle():
     ctx = _walls(recess=False)
     graph = inspect_chain_structure(ctx)

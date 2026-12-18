@@ -85,9 +85,11 @@ def test_bent_wall_ring_keeps_its_frame_transfer_records():
 
 # Closed by LAT-3 (rule C), was red: the same surface links and closed lines far from the origin as at it, inside
 # the envelope R <= 3000 [K3'; surface_paths: an UNCERTAIN link yields no CONTINUES]
-@pytest.mark.parametrize("rows,microns,seed", [(4, 10, 14), (4, 10, 17), (4, 10, 23)])
+@pytest.mark.parametrize("rows,microns,seed", [(4, 10, 14), (4, 10, 18), (4, 10, 23)])
 def test_noisy_ring_keeps_its_links_and_closed_lines_far_from_the_origin(rows, microns, seed):
-    # 100 um puts link residuals at 0.7-1.3 tau and moves them by 0.13 tau: no target there.
+    # 100 um puts link residuals at 0.7-1.3 tau and moves them by 0.13 tau: no target there. LAT-5 (B'): seed 17
+    # gave way to 18, as the exactness of one link of seed 17 lies at 0.79 tau at 200 m (inside the premise band;
+    # its links and lines are still the same).
     near, far = (_signature(_ring(rows, microns, seed, offset).source_snapshot, f"at {offset} m")
                  for offset in (0., 200.))  # R 470
     premise(sum(status == "CLOSED" for status, _ in near["spines"]) == 2, "two closed lines at the origin")
@@ -348,7 +350,8 @@ def _counted(monkeypatch, calls, name, original, label=None):
 # Closed by LAT-5, was red: the chain structure builds no line graph of its own: no second index of lines, no
 # second lattice, no link status measured by a tolerance of its own [chain_structure built PatchChainLines;
 # surface_paths._links measured straight and right by tau with a lever, a second predicate of the right corner
-# beside the lattice's tau_angle]
+# beside the lattice's tau_angle]. LAT-5 (B'): the one tau decision left is the exactness of a link, the owner
+# of equality (structural_match) on the angle of its stored lattice relation, once per relation (_exact).
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
@@ -365,8 +368,16 @@ def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
         if callable(paths.__dict__.get(name)):
             monkeypatch.setattr(paths, name, (lambda name, f: lambda *a, **k: (calls.update((name,)), f(*a, **k))[1])(
                 f"surface_paths.{name}", paths.__dict__[name]))
+    stored = {id(r) for rs in context.relation_snapshot.line_lattice.node_relations.values() for r in rs}
+    read = []
+    exact = paths._exact
+    monkeypatch.setattr(paths, "_exact", lambda relation: (read.append(relation), exact(relation))[1])
     structure = inspect_chain_structure(context)
     premise(structure.links and structure.spines, "the saddle has links and spines")
+    measured = [r for r in read if r is not None and r.angle is not None]
+    premise(measured, "the saddle has links between two lines")
+    assert all(r is None or id(r) in stored for r in read)
+    assert calls.pop("surface_paths.structural_match") == calls.pop("surface_paths.uncertain_near") == len(measured)
     assert calls == Counter()
 
 

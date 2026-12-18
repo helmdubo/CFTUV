@@ -23,8 +23,10 @@ from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube
 from scaffold_core.tests.test_surface_paths import _wall
 from scaffold_core.tests.test_surface_precision import _panels
 from scaffold_core.tests.test_wall_belts import _walls
+from scaffold_core.tests.test_noisy_surface_paths import NOISY_NOT_EXACT
 
 
+@pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)
 @pytest.mark.parametrize("reverse", [False, True])
 def test_noisy_rings_keep_their_paths_and_oriented_ribs_after_oblique_rotation(reverse):
     source = _walls(reverse=reverse, recess=False).source_snapshot

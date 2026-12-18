@@ -279,7 +279,7 @@ def _lattice_relation_to_dict(relation) -> InspectionDict:
         "angle": relation.angle, "angle_kind": None if relation.angle_kind is None else relation.angle_kind.value,
         "carries": relation.carries,
         "hinge_chain_id": None if relation.hinge_chain_id is None else str(relation.hinge_chain_id),
-        "node_id": relation.node_id, "uncertain": relation.uncertain,
+        "node_id": relation.node_id, "uncertain": relation.uncertain, "error": relation.error,
     }
 
 

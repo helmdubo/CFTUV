@@ -5,6 +5,9 @@ Rules:
 - Read oriented uses, local boundary witnesses, the family crossings and the stored line lattice (G0 DD-56).
 - A link between two lines is the lattice relation of its two end runs: a carrying STRAIGHT continues, a
   carrying RIGHT is orthogonal, anything else turns. No tolerance of its own decides it.
+- Two concepts read the one angle of that relation: its class (the status, angle_kind by tau_angle) and its
+  exactness (structural_match of its residual from pi or the right angle, by tau; the error only marks it).
+  A spine is a strict path: it continues only over exact links (LAT-5); a rib is a right angle by its class.
 - A crossing from a family is necessary for a continuation but cannot overrule the lattice.
 - A perpendicular side can be a rib of another path and have its own path.
 - Keep cycles and surface lines without a common plane. Choose no cut or UV axis.
@@ -20,6 +23,7 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelation
 from scaffold_core.layer_3_relations.model import (
     CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
 )
+from scaffold_core.layer_3_relations.roundoff import corner_residual, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.scaffold_rails import family_contacts, span_terminal
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
@@ -39,6 +43,9 @@ class SurfaceLink:
     after_span: PatchChainSpan | None = None
     # The lattice relation of the two end runs that gave the status, for a link between two lines.
     relation: LatticeRelation | None = None
+    # Its angle lies on its target within tau (_exact); uncertain is the rule C mark of that decision.
+    exact: bool = False
+    uncertain: bool = False
 
     @property
     def local(self):
@@ -98,6 +105,15 @@ def _lattice_relation(pairs, node_of, arriving, leaving, hinge):
     return found[0] if len(found) == 1 else None
 
 
+def _exact(relation):
+    """Whether the angle of a lattice relation is exact: its residual from the nearest target (pi or a right
+    angle) matches by tau (structural_match, the owner of equality), and the rule C mark by its error."""
+    if relation is None or relation.angle is None:
+        return False, False
+    residual = corner_residual(relation.angle)
+    return structural_match(residual, relation.error), uncertain_near(residual, relation.error)
+
+
 def _links(context, loops, linear, border):
     top = context.topology_snapshot
     relations = context.relation_snapshot
@@ -155,7 +171,7 @@ def _links(context, loops, linear, border):
                 status = "ORTHOGONAL"
             else:
                 status = "TURN"
-        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts, relation)
+        return SurfaceLink(a, b, hinge, angle, crossing, plane, status, error, *parts, relation, *_exact(relation))
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]
@@ -170,20 +186,28 @@ def _links(context, loops, linear, border):
             yield measure(incoming, leaving, combined, e1 + e2, (side, twin))
 
 
+def _one_to_one(links):
+    """The links that are the only one out of their first use and the only one into their second."""
+    outgoing = Counter(link.before.id for link in links)
+    incoming = Counter(link.after.id for link in links)
+    return [link for link in links if outgoing[link.before.id] == 1 and incoming[link.after.id] == 1]
+
+
 def _unambiguous(links):
-    candidates = [link for link in links if link.status == "CONTINUES"]
-    outgoing = Counter(link.before.id for link in candidates)
-    incoming = Counter(link.after.id for link in candidates)
-    return tuple(replace(link, status="AMBIGUOUS")
-                 if link.status == "CONTINUES" and (outgoing[link.before.id] > 1 or incoming[link.after.id] > 1)
+    unique = set(map(id, _one_to_one([link for link in links if link.status == "CONTINUES"])))
+    return tuple(replace(link, status="AMBIGUOUS") if link.status == "CONTINUES" and id(link) not in unique
                  else link for link in links)
 
 
 def surface_paths(context, loops: tuple[LoopSides, ...]):
-    """Maximal one-to-one walks along the links the lattice relations make."""
+    """Maximal one-to-one walks along the exact continuations among the links the lattice relations make."""
     linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     border = BoundaryLines(context.relation_snapshot)
-    links = _unambiguous(tuple(_links(context, loops, linear, border)))
+    measured = tuple(_links(context, loops, linear, border))
+    links = _unambiguous(measured)
+    # A strict path: the one exact continuation out of a use and into the next (an inexact one beside it does
+    # not make it ambiguous).
+    strict = set(map(id, _one_to_one([link for link in measured if link.status == "CONTINUES" and link.exact])))
     following, ribs = {}, defaultdict(dict)
     # The graph is over intervals. Two ends of a mixed border must never
     # connect just because their parent occurrence is the same.
@@ -192,10 +216,10 @@ def surface_paths(context, loops: tuple[LoopSides, ...]):
     def key(use, span):
         return use.id, span.key if span else ()
 
-    for link in links:
+    for link, raw in zip(links, measured, strict=True):
         a, b = link.before, link.after
         x, y = key(a, link.before_span), key(b, link.after_span)
-        if link.status == "CONTINUES":
+        if id(raw) in strict:
             following[x] = y
             lines[x], lines[y] = (a, link.before_span), (b, link.after_span)
         elif link.status == "ORTHOGONAL" and link.hinge is None:

@@ -154,7 +154,8 @@ def clear_of_tau(build, source, what=""):
 def marks(context):
     """What rule C marks UNCERTAIN in one placement, by kind: records, views and counters.
 
-    shape: uses with a marked piece; corner: marked run pairs; link: the uses of a marked lattice pair; loop:
+    shape: uses with a marked piece; corner: marked run pairs; link: marked use pairs (the exactness of a
+    link, LAT-5) and the uses of a marked lattice pair; loop:
     uses of a marked four-sided loop; chain: uses of a marked hinge axis or coplanar adjacency; contact: uses of a
     marked contact; patch: patches of a marked profile or flatness; pair: run pairs of a marked lattice
     relation, in a patch or at a node; defect: vertices of a marked angle defect; support and region: runs of
@@ -163,6 +164,7 @@ def marks(context):
     """
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
+    links, _ = surface_paths(context, loops)
     mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     lattices = {p.patch_id: p for p in mesh.patches}
@@ -193,9 +195,11 @@ def marks(context):
             else:
                 found["chain"] |= {u.id for u in top.patch_chains.values() if u.chain_id == entity}
     found["run_use"] = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
-    # A link is the lattice relation of its two end runs (LAT-5): its mark is the mark of that pair.
+    # A link is the lattice relation of its two end runs (LAT-5): its class is marked by that pair, its
+    # exactness by its own mark.
     use = found["run_use"]
-    found["link"] = {(use[a], use[b]) for pair in found["pair"] for a, b in (pair, pair[::-1])}
+    found["link"] = ({(link.before.id, link.after.id) for link in links if link.uncertain}
+                     | {(use[a], use[b]) for pair in found["pair"] for a, b in (pair, pair[::-1])})
     return found
 
 
@@ -560,22 +564,18 @@ def test_rounded_profile_keeps_its_relations_and_plan_under_noise_translation_an
 # --------------------------------------------------------------------------- sheared panels near the envelope
 
 
-@pytest.mark.parametrize("degrees,offset,microns,seed,differs", [
-    (0., 256.18248336009935, 0, 937, True),  # R 1977: the error reaches 8 tau, residuals clear of the 0.3 tau band
-    (84.40, 370.298, 1, 729, False), (0., 307.886, 3, 993, False), (127.16, 145.752, 10, 145, False),
+@pytest.mark.parametrize("degrees,offset,microns,seed", [
+    (0., 256.18248336009935, 0, 937),  # R 1977: the error reaches 8 tau, residuals clear of the 0.3 tau band
+    (84.40, 370.298, 1, 729), (0., 307.886, 3, 993), (127.16, 145.752, 10, 145),
 ])
-def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degrees, offset, microns, seed, differs):
+def test_sheared_panels_differ_between_placements_only_where_rule_c_marks(degrees, offset, microns, seed):
     # The 2 mm/m shear of test_surface_precision (20 tau). Far from the origin the error of a turn exceeds
     # tau: rule C still decides by tau, the decision may flip with the placement, and the flip is marked.
-    # LAT-5: a link is the lattice relation of its end runs, classed by tau_angle; a 2 mm/m shear lies far
-    # inside it, so the links no longer flip with the placement and three placements differ in nothing.
+    # LAT-5: a link is classed by tau_angle, far wider than the shear; its exactness (tau) still flips, marked.
     from scaffold_core.tests.test_surface_precision import _panels
     base = _panels(.15, shear=.002, offset=(0, 0, 0)).source_snapshot
     reference, placed = relations(moved(base)), relations(moved(base, degrees, offset, microns, seed))
     a, b = relation_signature(reference), relation_signature(placed)
-    if not differs:
-        assert unmarked_differences(a, b, None, swap=True) == []
-        return
     premise(unmarked_differences(a, b, None, swap=True), "the placement changes a relation of the panels")
     assert unmarked_differences(a, b, _joined(marks(reference), marks(placed)), swap=True) == []
 

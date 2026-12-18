@@ -27,7 +27,8 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
 )
 from scaffold_core.tests.test_belt_openings import _window
 from scaffold_core.tests.test_bridged_corners import _context as _paired_corners
-from scaffold_core.tests.test_bevel_joins import BELT_IN_BAND, _cross, _curved_belt
+from scaffold_core.tests.test_bevel_joins import _cross, _curved_belt
+from scaffold_core.tests.test_noisy_surface_paths import NOISY_NOT_EXACT
 from scaffold_core.tests.test_loop_sides import _window as _wall_with_hole
 from scaffold_core.tests.test_uv_constraints import _released
 from scaffold_core.tests.test_structural_rows import _notch
@@ -321,6 +322,7 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
         assert "SKIPPED" in statuses
 
 
+@pytest.mark.xfail(strict=True, reason=NOISY_NOT_EXACT)
 @pytest.mark.parametrize("recess", [True, False])
 def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
     from scaffold_core.tests.test_wall_belts import _walls
@@ -342,7 +344,6 @@ def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
                for a in sides for b in sides)
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 @pytest.mark.parametrize("inner", [True, False])
 def test_moved_belt_cut_is_linked_to_actual_new_directives_and_complete_structure(inner):
     plan, binding = _curved_belt(inner=inner)
@@ -364,7 +365,6 @@ def test_moved_belt_cut_is_linked_to_actual_new_directives_and_complete_structur
         build_uv_graph(plan, binding, result, belt=trial)
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_inclined_belt_traces_only_the_final_directive_and_cut_on_both_quilts():
     plan, binding = _curved_belt(inner=False)
     trial = plan_belt_cut(plan, binding)

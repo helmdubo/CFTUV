@@ -21,7 +21,6 @@ from scaffold_core.tests import test_belt_openings
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
-from scaffold_core.tests.test_bevel_joins import BELT_IN_BAND
 from scaffold_core.tests.test_loop_sides import _window
 from scaffold_core.tests.test_scaffold_graph import make_segmented_cylinder_tube_without_caps_with_one_seam_source
 
@@ -190,23 +189,21 @@ def _bend(x, y, z):
 
 
 @pytest.mark.parametrize("k", [.01, .2])
-def test_the_lattice_closes_a_belt_whose_turns_lie_within_tau_angle(k):
+def test_a_belt_completes_only_over_hinges_the_lattice_carries_straight(k):
     # LAT-5, negative control of the belt tests below: the 0.01 bends of _bend lie in (tau, tau_angle]. The
-    # lattice reads them straight, so the strict paths around the cube are already closed rings with no
-    # deviations, and the bevel belts extend none. Past tau_angle (.2) the paths stay open and, as before LAT-5,
-    # no belt completes them either.
+    # lattice classes them straight, but they are not exact, so the strict paths stay open and the bevel belts
+    # close them with their deviations. Past tau_angle (.2) the hinges carry nothing and no belt completes.
     def bend(x, y, z):
         shear = k * x if abs(x) == 1 else 0.
         return x + k * (y < 0 and z < 0) + k / 2 * (y == -1 and z > 0), y + shear, z + shear
 
     ctx, binding = _cube(transform=bend)
     strict, graph = inspect_chain_structure(ctx), inspect_chain_structure(ctx, binding)
-    paths = [s.status for s in strict.spines if len(s.uses) > 1]
-    assert set(paths) == ({"CLOSED"} if k < .1 else {"OPEN"})
-    assert graph.spines == strict.spines and not any(s.deviations for s in graph.spines)
+    assert {s.status for s in strict.spines if len(s.uses) > 1} == {"OPEN"}
+    closed = [s for s in graph.spines if s.status == "CLOSED"]
+    assert len(closed) == (2 if k < .1 else 0) and all(len(s.deviations) == 4 for s in closed)
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_paired_belts_extend_only_the_matching_runs_and_preserve_turns():
     ctx, binding = _cube(transform=_bend)
     strict = inspect_chain_structure(ctx)
@@ -230,10 +227,10 @@ def test_paired_belts_extend_only_the_matching_runs_and_preserve_turns():
         for i, use in enumerate(cycle.uses):
             link, = (l for l in graph.links if l.before is cycle.uses[i - 1] and l.after is use)
             assert link.crossing.kind == "SCAFFOLD_NODE"
-            assert link.status == ("CONTINUES" if 0 < i < 4 else "TURN")
+            # The bends lie inside tau_angle: every link continues by its class; four are not exact (LAT-5).
+            assert link.status == "CONTINUES" and link.exact == (0 < i < 4)
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_sections_keep_both_transverse_uses_at_turns_and_curved_sides(monkeypatch):
     ctx, binding = _cube(transform=_bend)
     original = inspect_chain_structure(ctx, binding)
@@ -250,10 +247,12 @@ def test_sections_keep_both_transverse_uses_at_turns_and_curved_sides(monkeypatc
         assert sections[i - 1].end.chain_id == s.start.chain_id
         assert sections[i - 1].end.orientation_sign == -s.start.orientation_sign
     corners = {(s.start.id, s.first.id) for s in sections} | {(s.first.id, s.end.id) for s in sections}
-    assert {"TURN", "NOT_TWO_LINES"} <= {l.status for l in graph.links if (l.before.id, l.after.id) in corners}
+    # The bends lie inside tau_angle: the corners are right angles by their class; the bent ones stay turns by
+    # their exactness (LAT-5).
+    at_corners = [l for l in graph.links if (l.before.id, l.after.id) in corners]
+    assert {l.status for l in at_corners} == {"ORTHOGONAL"} and not all(l.exact for l in at_corners)
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_opposite_runs_around_a_window_do_not_complete_exterior_spines(monkeypatch):
     monkeypatch.setattr(test_belt_openings, "_cube", lambda omit: _cube(omit, transform=_bend))
     ctx, binding = test_belt_openings._window(with_binding=True)
@@ -263,14 +262,16 @@ def test_opposite_runs_around_a_window_do_not_complete_exterior_spines(monkeypat
     assert graph.spines == inspect_chain_structure(ctx).spines
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
+@pytest.mark.xfail(strict=True, reason=(
+    "DECISION LAT-5 (step 5, decision 3): a belt crosses a hinge by the ACROSS_HINGE relation of the lattice, "
+    "not by the family crossing, so a missing or duplicated crossing on one turn no longer stops the belt"))
 @pytest.mark.parametrize("copies", (0, 2))
 def test_missing_or_duplicated_crossing_on_one_turn_preserves_both_strict_paths(copies):
     ctx, binding = _cube(transform=_bend)
     strict = inspect_chain_structure(ctx)
     run = next(s for s in strict.spines if s.status == "OPEN")
     turn, = (l for l in strict.links if l.before is run.uses[-1] and l.hinge is not None)
-    assert turn.status == "TURN" and turn.crossing
+    assert not turn.exact and turn.crossing
     rel = ctx.relation_snapshot
     families = tuple(replace(f, crossing_records=tuple(
         c for c in f.crossing_records for _ in range(copies if c is turn.crossing else 1)))
@@ -279,7 +280,6 @@ def test_missing_or_duplicated_crossing_on_one_turn_preserves_both_strict_paths(
     assert inspect_chain_structure(broken, binding).spines == strict.spines
 
 
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
 def test_support_winding_partial_terminal_and_competing_pairs_cannot_prove_a_ring():
     ctx, binding = _cube(transform=_bend)
     strict = inspect_chain_structure(ctx)

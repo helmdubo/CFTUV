@@ -15,7 +15,7 @@ from scaffold_core.layer_4_features.model import FeatureOptions
 from scaffold_core.layer_5_runtime import islands, pins, skeleton
 from scaffold_core.pipeline import quilt_plan
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.tests.test_bevel_joins import BELT_IN_BAND, _corner, _curved_input
+from scaffold_core.tests.test_bevel_joins import _corner, _curved_input
 from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.tests.test_wall_belts import _single_defect
@@ -55,7 +55,7 @@ def _profile():
 
 @pytest.mark.parametrize("source, automatic, route", (
     (_corner, True, "JOIN_BEVELS"),
-    pytest.param(_curved_input, True, "BELT_CUT", marks=pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)),
+    (_curved_input, True, "BELT_CUT"),
     (_profile, True, "STRUCTURAL_BANDS"),
     (_profile, False, "PASS_3"),
     (lambda: (_single_defect(), None), True, "STRUCTURAL_BANDS"),

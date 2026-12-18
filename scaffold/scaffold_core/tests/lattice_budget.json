@@ -72,7 +72,7 @@
   },
   "budget": {
     "lattice": {
-      "tolerance_calls": 95,
+      "tolerance_calls": 96,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
       "raw_value_keys": 16,
@@ -124,6 +124,7 @@
         "layer_3_relations/roundoff.py": 11,
         "layer_3_relations/run_corners.py": 2,
         "layer_3_relations/scaffold_graph_relations.py": 2,
+        "layer_3_relations/surface_paths.py": 1,
         "layer_4_features/build.py": 2,
         "layer_4_features/transitions.py": 6
       },
@@ -337,6 +338,14 @@
           "layer_3_relations/line_lattice.py": 1
         }
       }
+    },
+    "LAT-5": {
+      "note": "LAT-5 (решение главного инженера по отчёту, вариант B'): строгость хребта — точность угла отношения решётки, structural_match остатка от π или прямого (surface_paths._exact, одно место; метка правила C по ошибке отношения). Класс связи (статус) остаётся angle_kind по τ_angle; хребет продолжается только по точной связи, complete_belt_spines читает точность. Против LAT-4 (100) группа меньше; рост против бюджета шага 4 (95). Снимается долгом LAT-6: строгость по замыканию развёртки кольца.",
+      "lattice": {
+        "tolerance_calls": {
+          "layer_3_relations/surface_paths.py": 1
+        }
+      }
     }
   },
   "moves": {
@@ -366,6 +375,15 @@
         "anchors": [
           "pipeline/wall_belts.py::_cycles"
         ]
+      },
+      {
+        "removes": "строгость хребта по точности каждого угла (surface_paths._exact)",
+        "slice": "LAT-6",
+        "why": "строгость хребта — по замыканию развёртки кольца решётки (голономия), а не по точности каждого угла; фаза II читает кольца решётки",
+        "anchors": [
+          "layer_3_relations/surface_paths.py::_exact"
+        ],
+        "growth": "LAT-5"
       },
       {
         "removes": "PatchAxes",

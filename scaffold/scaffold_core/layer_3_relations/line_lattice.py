@@ -84,6 +84,9 @@ class LatticeRelation:
     node, a corner a bridged corner turns over, a parallel class with its
     tangency on a curved patch) or the coplanarity of a SAME_CHAIN dihedral
     lies within its measurement error of that tolerance. No decision reads it.
+    error is the Layer 2 error of the angle (of a corner, of the development
+    the angle is, of a dihedral): a reader that asks whether the angle is
+    exact (surface_paths) marks with it.
     """
 
     kind: LatticeRelationKind
@@ -96,6 +99,7 @@ class LatticeRelation:
     node_id: str | None = None
     dihedral_kind: DihedralKind | None = None
     uncertain: bool = False
+    error: float = 0.
 
     @property
     def parity(self) -> int | None:
@@ -638,7 +642,7 @@ def _classified(pair, kinds, developed, deviations):
     return LatticeRelation(pair.kind, pair.first_run_id, pair.second_run_id, pair.angle, kinds[0], carries,
                            pair.hinge_chain_id, pair.node_id, pair.dihedral_kind, any(
                                angle_uncertain(corner_residual(angle), deviation)
-                               for angle, deviation in zip(developed, deviations, strict=True)))
+                               for angle, deviation in zip(developed, deviations, strict=True)), deviations[0])
 
 
 def _terminal_edge(e, role):
@@ -731,11 +735,12 @@ def _pair(index, node, x, y, fans, partner, corner_of, tangents):
         angle, deviation = _dihedral(index, first, second, _terminal_edge(first, x[1]))
         return LatticeRelation(LatticeRelationKind.SAME_CHAIN, x[0], y[0], angle, None, _straight(first, second),
                                first.parent_chain_id, node, None if angle is None else classify_dihedral(angle, deviation),
-                               angle is not None and uncertain_near(abs(angle), deviation)), (), ()
+                               angle is not None and uncertain_near(abs(angle), deviation), deviation), (), ()
     corner = corner_of.get(x)
     if corner is not None and corner is corner_of.get(y):
         return LatticeRelation(LatticeRelationKind.CORNER, x[0], y[0], corner.interior_angle_sum, corner.kind,
-                               corner.kind is not RunCornerKind.OTHER, None, node, uncertain=corner.uncertain), (), ()
+                               corner.kind is not RunCornerKind.OTHER, None, node, uncertain=corner.uncertain,
+                               error=index.corner_error.get(corner.id, 0.)), (), ()
     (x_fan, x_angle), (y_fan, y_angle) = fans[x], fans[y]
     links = [(a, partner[a]) for a in x_fan if partner.get(a) in y_fan]
     straight = [(a, b) for a, b in links if _straight(index.runs[a[0]], index.runs[b[0]])]

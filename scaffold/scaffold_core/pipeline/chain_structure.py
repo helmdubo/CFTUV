@@ -15,7 +15,7 @@ from scaffold_core.layer_3_relations.chain_plane import measure_chain_plane
 from scaffold_core.ids import PatchChainId
 from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
-from scaffold_core.layer_3_relations.model import PatchChainSpan
+from scaffold_core.layer_3_relations.model import PatchChainSpan, RunCornerKind
 from scaffold_core.layer_4_features.model import Transition
 from scaffold_core.pipeline.belt_openings import BeltOpening, belt_openings
 from scaffold_core.pipeline.bevel_belts import BevelBeltPair, inspect_bevel_belts
@@ -89,7 +89,9 @@ def complete_belt_spines(context, loops, links, spines, pairs):
     """Extend a unique pair of strict runs around reciprocal exterior belts.
 
     A measured turn stays a turn. Only the scope of the two paths changes. A step crosses a hinge where the
-    lattice carries the two end runs across it (ACROSS_HINGE), whether or not a family crosses there.
+    lattice carries the two end runs straight across it (ACROSS_HINGE, STRAIGHT), whether or not a family
+    crosses there: a turn by its exactness (LAT-5: an inexact angle, or an exact continuation of the strict
+    paths), not by its class.
     """
     if not pairs:
         return spines
@@ -103,8 +105,9 @@ def complete_belt_spines(context, loops, links, spines, pairs):
     crossings = defaultdict(list)
     for link in links:
         if (link.before.id in measured and link.after.id in measured
-                and link.status in ("CONTINUES", "TURN")
-                and link.relation is not None and link.relation.kind is LatticeRelationKind.ACROSS_HINGE):
+                and (not link.exact or link.status == "CONTINUES")
+                and link.relation is not None and link.relation.kind is LatticeRelationKind.ACROSS_HINGE
+                and link.relation.carries and link.relation.angle_kind is RunCornerKind.STRAIGHT):
             crossings[link.before.id, link.hinge].append(link.after.id)
 
     def extend(belt):

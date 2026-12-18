@@ -20,7 +20,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.quilt_plan import plan_quilts, solve_quilts
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_bevel_joins import BELT_IN_BAND, _curved_input
+from scaffold_core.tests.test_bevel_joins import _curved_input
 from scaffold_core.tests.test_slope_bands import _pitch
 from scaffold_core.user_filters.model import FilterOptions, FilterSnapshot, SeamDirective, SeamDirectiveKind
 
@@ -206,9 +206,6 @@ def test_removed_and_replaced_directives_keep_their_sources():
         change, = decision.directive_history
         assert change.stage == "slope_bands" and change.before is directive and change.after is None
 
-
-@pytest.mark.xfail(strict=True, reason=BELT_IN_BAND)
-def test_a_moved_belt_cut_keeps_the_sources_of_its_directives():
     plan = plan_quilts(*_curved_input(inner=True))
     decisions = {d.chain_id: d for d in plan.topology.assembly.decisions}
     for k in plan.belt.outer_cuts | plan.belt.rejoined:
