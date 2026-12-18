@@ -321,6 +321,8 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
         assert told == [role for role in pieces if role]
         # The planner's path is never longer than the line the lattice carries.
         assert key not in members or side["structure_roles"] == ["Spine"]
+    assert any(not (s["structure_roles"] or s.get("structure_intervals")) and c["status"] == "APPLIED"
+               and c["scope"] == "RUN" for s in sides.values() for c in s["constraint_status"])
     statuses = {c["status"] for k in members & ribs for c in sides[k]["constraint_status"] if c["scope"] == "RUN"}
     assert "APPLIED" in statuses
     if offset:
