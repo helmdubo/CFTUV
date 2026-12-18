@@ -6,7 +6,8 @@ Rules:
   two directional-run ends meet in one patch-use view.
 - Build RunBridgedCornerRelation evidence from the complete signed turn
   between supports, retaining every tangent of a curved bridge.
-- Reuse the DD-45 in-patch pairing and angle source; no second angle rule.
+- Reuse the DD-45 in-patch pairing and angle source; no second angle rule: the kind is
+  roundoff.angle_kind, the one predicate of the straight and the right angle.
 - Evidence only: create no family, crossing, rail, node or Layer 1 identity.
 - Do not use world directions, UV, solve, feature, API, UI or runtime semantics.
 """
@@ -16,12 +17,8 @@ from __future__ import annotations
 from math import fsum, pi
 
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
-from scaffold_core.layer_3_relations.direction_families import (
-    GEODESIC_STRAIGHT_TOLERANCE,
-    RunEnds,
-    in_patch_run_end_pairs,
-)
-from scaffold_core.layer_3_relations.roundoff import uncertain_near
+from scaffold_core.layer_3_relations.direction_families import RunEnds, in_patch_run_end_pairs
+from scaffold_core.layer_3_relations.roundoff import angle_kind, angle_uncertain, corner_residual
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole,
     PatchChainShapeKind,
@@ -30,10 +27,6 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerRelation,
     RunEndpointJunction,
 )
-
-# A right corner is convex (pi/2) or reflex (3*pi/2) within the DD-45 tolerance.
-RIGHT_CORNER_ANGLES = (pi / 2.0, 3.0 * pi / 2.0)
-
 
 def build_run_corner_relations(
     geometry: GeometryFactSnapshot,
@@ -51,7 +44,7 @@ def build_run_corner_relations(
         )
         records[record_id] = RunCornerRelation(
             id=record_id,
-            kind=run_corner_kind(pair.angle),
+            kind=angle_kind(pair.angle),
             run_endpoint_junction_id=pair.junction.id,
             patch_id=pair.first.patch_id,
             vertex_ids=pair.vertex_ids,
@@ -61,9 +54,8 @@ def build_run_corner_relations(
             second_endpoint_role=pair.second_role,
             interior_angle_sum=pair.angle,
             confidence=min(pair.first.confidence, pair.second.confidence, pair.junction.confidence),
-            uncertain=uncertain_near(corner_residual(pair.angle),
-                                     max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids),
-                                     GEODESIC_STRAIGHT_TOLERANCE),
+            uncertain=angle_uncertain(corner_residual(pair.angle),
+                                      max(errors.get((pair.first.patch_id, v), 0.) for v in pair.vertex_ids)),
         )
     return tuple(records[record_id] for record_id in sorted(records))
 
@@ -75,20 +67,6 @@ def fan_angle_errors(geometry: GeometryFactSnapshot) -> dict[tuple, float]:
         key = fan.patch_id, fan.vertex_id
         errors[key] = max(errors.get(key, 0.), fan.angle_error_radians)
     return errors
-
-
-def corner_residual(angle: float) -> float:
-    """How far an angle lies from the nearest corner target, straight or right: run_corner_kind compares it with
-    the corner tolerance, and rule C marks it within its error of that tolerance."""
-    return min(abs(angle - target) for target in (pi, *RIGHT_CORNER_ANGLES))
-
-
-def run_corner_kind(angle: float) -> RunCornerKind:
-    if abs(angle - pi) <= GEODESIC_STRAIGHT_TOLERANCE:
-        return RunCornerKind.STRAIGHT
-    if any(abs(angle - right) <= GEODESIC_STRAIGHT_TOLERANCE for right in RIGHT_CORNER_ANGLES):
-        return RunCornerKind.RIGHT
-    return RunCornerKind.OTHER
 
 
 def build_run_bridged_corner_relations(
@@ -140,7 +118,7 @@ def build_run_bridged_corner_relations(
             elif (first.kind is not RunCornerKind.OTHER or second.kind is not RunCornerKind.OTHER
                   or arcs.intersection((arriving, bridge, leaving))):
                 continue
-            if run_corner_kind(angle) is not RunCornerKind.RIGHT:
+            if angle_kind(angle) is not RunCornerKind.RIGHT:
                 continue
             record_id = f"run_bridged_corner:{first.id}+{second.id}"
             records[record_id] = RunBridgedCornerRelation(

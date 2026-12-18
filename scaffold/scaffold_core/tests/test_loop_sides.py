@@ -12,7 +12,7 @@ from math import pi
 import pytest
 
 from scaffold_core.layer_3_relations.model import RunCornerKind
-from scaffold_core.layer_3_relations.run_corners import run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import angle_kind
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -56,7 +56,7 @@ def test_window_on_tapered_wall(n):
             assert s.status == "OTHER_ARITY" and not s.rectangular and not s.opposites
     wall, opening = [s for s in records if s.status == "FOUR_SIDED"]
     assert wall.loop.patch_id == opening.loop.patch_id
-    assert all(run_corner_kind(a) is RunCornerKind.RIGHT for a in wall.angles)
+    assert all(angle_kind(a) is RunCornerKind.RIGHT for a in wall.angles)
     assert not wall.rectangular and wall.reason == "OPPOSITE_LENGTH_MISMATCH"
     assert opening.rectangular and opening.angles == pytest.approx((1.5 * pi,) * 4)
     assert sorted(tuple(len(top.chains[u.chain_id].source_edge_ids) for u in pair)
@@ -71,7 +71,7 @@ def test_equal_opposites_and_right_candidates_do_not_prove_a_rectangle():
     wall, opening = [s for s in loop_sides(_window(shear=.01)) if s.status == "FOUR_SIDED"]
     for s in (wall, opening):
         assert s.lengths[:2] == pytest.approx(s.lengths[2:])
-        assert all(run_corner_kind(a) is RunCornerKind.RIGHT for a in s.angles)
+        assert all(angle_kind(a) is RunCornerKind.RIGHT for a in s.angles)
         assert not s.rectangular and s.reason == "NOT_ALL_RIGHT"
 
 

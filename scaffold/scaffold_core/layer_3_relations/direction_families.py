@@ -54,7 +54,6 @@ from scaffold_core.layer_3_relations.scaffold_graph_relations import COMPATIBLE_
 
 
 POLICY_NAME = "connected_direction_family_v1"
-GEODESIC_STRAIGHT_TOLERANCE = 0.1
 SHARED_CHAIN_NORMAL_MIN_DOT = 0.9
 SHARED_CHAIN_HINGE_MAX_RUNS = 1
 OPPOSITE_SIDE_MIN_OFFSET = 1.0e-6
@@ -939,7 +938,6 @@ def _family_evidence(
             "member_count": len(member_ids),
             "crossing_count": len(crossings),
             "direction_compatibility_min_dot": DIRECTION_COMPATIBILITY_MIN_DOT,
-            "geodesic_straight_tolerance": GEODESIC_STRAIGHT_TOLERANCE,
             "compatible_normal_min_dot": COMPATIBLE_NORMAL_MIN_DOT,
             "shared_chain_normal_min_dot": SHARED_CHAIN_NORMAL_MIN_DOT,
             "shared_chain_hinge_max_runs": SHARED_CHAIN_HINGE_MAX_RUNS,

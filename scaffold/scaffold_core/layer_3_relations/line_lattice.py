@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from enum import Enum
 from heapq import heappop, heappush
-from math import atan2, cos, fsum, isclose, pi, sin
+from math import atan2, cos, fsum, isclose, pi
 from typing import Mapping, NamedTuple
 
 from scaffold_core.ids import ChainId, PatchId
@@ -30,7 +30,6 @@ from scaffold_core.layer_2_geometry.measures import (
     EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale,
 )
 from scaffold_core.layer_3_relations.build import signed_dihedral
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
     PatchChainEndpointRole,
@@ -38,8 +37,11 @@ from scaffold_core.layer_3_relations.model import (
     RelationSnapshot,
     RunCornerKind,
 )
-from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match, uncertain_near
-from scaffold_core.layer_3_relations.run_corners import corner_residual, fan_angle_errors, run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import (
+    STRUCTURAL_TOLERANCE, angle_kind, angle_match, angle_uncertain, corner_residual, is_perpendicular, structural_match,
+    uncertain_near, vector_angle,
+)
+from scaffold_core.layer_3_relations.run_corners import fan_angle_errors
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 
 
@@ -190,11 +192,11 @@ class NodeDefect:
 
     @property
     def present(self) -> bool:
-        return abs(self.defect) > GEODESIC_STRAIGHT_TOLERANCE
+        return not angle_match(abs(self.defect))
 
     @property
     def uncertain(self) -> bool:
-        return uncertain_near(abs(self.defect), self.error, GEODESIC_STRAIGHT_TOLERANCE)
+        return angle_uncertain(abs(self.defect), self.error)
 
 
 @dataclass(frozen=True)
@@ -374,10 +376,9 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
                            for i in e.segment_indices) for e in runs}
     tangency = dict.fromkeys(deviation, False)
     if normal is None:
-        runs = [e for e in runs if faces and all(
-            abs(dot(e.direction, n)) <= sin(GEODESIC_STRAIGHT_TOLERANCE) for n, _ in faces)]
-        tangency.update((e.id, any(uncertain_near(abs(dot(e.direction, n)), deviation[e.id] + face_error,
-                                                  sin(GEODESIC_STRAIGHT_TOLERANCE)) for n, face_error in faces))
+        runs = [e for e in runs if faces and all(is_perpendicular(e.direction, n) for n, _ in faces)]
+        tangency.update((e.id, any(angle_uncertain(abs(vector_angle(e.direction, n) - pi / 2),
+                                                   deviation[e.id] + face_error) for n, face_error in faces if any(n)))
                         for e in runs)
         normal = faces[0][0] if faces else None
     if normal is None or len(runs) < 2:
@@ -393,11 +394,11 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
         members = {view.line_of[anchor]: anchor}
         for e in remaining:
             turn = abs(angle[e.id] - angle[anchor]) % pi
-            if view.line_of[e.id] not in members and min(turn, pi - turn) <= GEODESIC_STRAIGHT_TOLERANCE:
+            if view.line_of[e.id] not in members and angle_match(min(turn, pi - turn)):
                 members[view.line_of[e.id]] = e.id
                 parallel_uncertain[e.id] = any((
-                    uncertain_near(min(turn, pi - turn), deviation[e.id] + deviation[anchor],
-                                   GEODESIC_STRAIGHT_TOLERANCE), tangency[e.id], tangency[anchor]))
+                    angle_uncertain(min(turn, pi - turn), deviation[e.id] + deviation[anchor]),
+                    tangency[e.id], tangency[anchor]))
         taken.update(members)
         remaining = [e for e in remaining if view.line_of[e.id] not in taken]
         if len(members) > 1:
@@ -460,7 +461,7 @@ def _bridged_uncertain(index: _Index, bridged) -> bool:
                if c in index.corner_by_id]
     error = fsum(index.corner_error[c.id] for c in corners) + index.turn_error.get(tuple(bridged.bridge_path), 0.)
     return any((*(c.uncertain for c in corners),
-                uncertain_near(corner_residual(bridged.interior_angle_sum), error, GEODESIC_STRAIGHT_TOLERANCE)))
+                angle_uncertain(corner_residual(bridged.interior_angle_sum), error)))
 
 
 _ENTRY = (LatticeRelationKind.CORNER, LatticeRelationKind.BRIDGED_CORNER, LatticeRelationKind.PARALLEL)
@@ -552,7 +553,7 @@ def mesh_lattice(
     line_of = {run: line.id for p in patches for line in p.lines for run in line.run_ids}
     # The corner tolerance classes every development of a pair at a node, here only.
     node_relations = {
-        node: tuple(_classified(pair, [run_corner_kind(angle) for angle in developed], developed, deviations)
+        node: tuple(_classified(pair, [angle_kind(angle) for angle in developed], developed, deviations)
                     if developed else pair
                     for pair, developed, deviations in pairs)
         for node, pairs in _node_relations(index).items()
@@ -568,7 +569,7 @@ def _classified(pair, kinds, developed, deviations):
     Rule C marks the pair when any development lies within its error (deviations) of the corner tolerance."""
     carries = pair.carries and len(set(kinds)) == 1 and kinds[0] is not RunCornerKind.OTHER
     return replace(pair, angle_kind=kinds[0], carries=carries, uncertain=any(
-        uncertain_near(corner_residual(angle), deviation, GEODESIC_STRAIGHT_TOLERANCE)
+        angle_uncertain(corner_residual(angle), deviation)
         for angle, deviation in zip(developed, deviations, strict=True)))
 
 

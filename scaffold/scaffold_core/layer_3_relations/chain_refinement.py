@@ -20,7 +20,7 @@ from typing import Iterator
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_3_relations.chain_plane import chain_geometry_problem
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.roundoff import is_line, structural_match
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId
@@ -41,7 +41,6 @@ from scaffold_core.layer_3_relations.model import (
     PatchChainSpan,
     RunCornerKind,
 )
-from scaffold_core.layer_3_relations.patch_chain_shape import is_surface_line
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving
 
 
@@ -232,7 +231,7 @@ class BoundaryLines:
         last = first + len(run.segment_indices)
         turns = span.measured_turns[first:last - 1]
         if (indices[first:last] != run.segment_indices
-                or not is_surface_line(tuple(a for a, _ in turns))):
+                or not is_line(tuple(a for a, _ in turns))):
             return None
         edges = run.source_edge_ids[::use.orientation_sign]
         line = PatchChainSpan(run.segment_indices[::use.orientation_sign], (run.id,),

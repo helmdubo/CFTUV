@@ -12,7 +12,7 @@ from math import cos, pi, sin
 import pytest
 
 from scaffold_core.layer_3_relations.model import PatchChainShapeKind, RunCornerKind
-from scaffold_core.layer_3_relations.run_corners import run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import angle_kind
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
@@ -132,11 +132,11 @@ def test_a_curve_on_one_hinge_use_blocks_tolerant_continuation_on_both_ends():
 def test_a_real_bend_and_a_clean_shear_are_not_bridged():
     graph = inspect_chain_structure(_fold(slope=.25))
     assert sum(l.semantic_status == "CONTINUES" for l in graph.links) == 1
-    assert any(l.status == l.semantic_status == "TURN" and run_corner_kind(l.angle) is RunCornerKind.OTHER
+    assert any(l.status == l.semantic_status == "TURN" and angle_kind(l.angle) is RunCornerKind.OTHER
                for l in graph.links)
     clean = inspect_chain_structure(_fold(noise=0., slope=.01))
     assert any(l.crossing and l.status == l.semantic_status == "TURN"
-               and run_corner_kind(l.angle) is RunCornerKind.STRAIGHT for l in clean.links)
+               and angle_kind(l.angle) is RunCornerKind.STRAIGHT for l in clean.links)
 
 
 def test_missing_interior_measurement_does_not_support_a_noisy_line():

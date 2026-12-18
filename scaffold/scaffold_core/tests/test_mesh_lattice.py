@@ -22,7 +22,7 @@ import pytest
 
 from scaffold_core.layer_2_geometry.measures import angle_between
 from scaffold_core.layer_3_relations import line_lattice
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind as Kind
 from scaffold_core.layer_3_relations.line_lattice import NodeDefect, mesh_lattice
 from scaffold_core.layer_3_relations.model import DihedralKind, RunCornerKind
@@ -434,7 +434,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
     for r in patch.relations:
         if r.kind is Kind.PARALLEL:
             turn = angle_between(mesh.runs[r.first_run_id].direction, mesh.runs[r.second_run_id].direction)
-            assert min(turn, pi - turn) <= GEODESIC_STRAIGHT_TOLERANCE, (mesh.name(r.first_run_id),
+            assert min(turn, pi - turn) <= ANGLE_TOLERANCE, (mesh.name(r.first_run_id),
                                                                         mesh.name(r.second_run_id))
     bottom, top = mesh.line("f0_0", "c0_0", "c8_0").id, mesh.line("f0_0", "c8_1", "c0_1").id
     holes = [{mesh.line("f0_0", f"h{k}_1", f"h{k}_0").id, mesh.line("f0_0", f"h{k}_3", f"h{k}_2").id}
@@ -450,7 +450,7 @@ def test_a_parallel_class_is_held_by_its_anchor_not_by_a_chain_of_neighbours():
 
 
 def test_a_hole_turned_beyond_the_corner_tolerance_is_its_own_support():
-    assert degrees(GEODESIC_STRAIGHT_TOLERANCE) < 30.
+    assert degrees(ANGLE_TOLERANCE) < 30.
     mesh = _Mesh(make_turned_hole_slab_source(30.))
     slab = mesh.lattice.patch("patch:seed:f0")
     assert len(slab.supports) == 2
@@ -555,7 +555,7 @@ def test_only_the_defects_at_nodes_of_the_skeleton_are_shown():
 
 
 def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_marks_it():
-    tolerance = GEODESIC_STRAIGHT_TOLERANCE
+    tolerance = ANGLE_TOLERANCE
     assert (NodeDefect("v", tolerance * 1.01, 0.).present, NodeDefect("v", -tolerance * 1.01, 0.).present) == (
         True, True)
     # An error larger than the defect neither makes it present nor removes it; it marks the vertex.
@@ -569,12 +569,12 @@ def test_rule_c_decides_a_defect_by_the_corner_tolerance_and_the_error_only_mark
 def test_rule_c_marks_a_pair_whose_development_lies_within_its_error_of_the_corner_tolerance():
     # The corner tolerance alone decides the kind of each development; the error of the corners only marks it.
     pair = line_lattice.LatticeRelation(Kind.ACROSS_HINGE, "a", "b", None, None, True)
-    edge = pi / 2 + GEODESIC_STRAIGHT_TOLERANCE
+    edge = pi / 2 + ANGLE_TOLERANCE
     for angle, error, kind, carries, marked in ((edge - 1e-9, 1e-6, RIGHT, True, True),
                                                 (edge - 1e-9, 1e-12, RIGHT, True, False),
                                                 (edge + 1e-9, 1e-6, OTHER, False, True),
                                                 (pi / 2, 1e-6, RIGHT, True, False)):
-        classed = line_lattice._classified(pair, [line_lattice.run_corner_kind(angle)], (angle,), (error,))
+        classed = line_lattice._classified(pair, [line_lattice.angle_kind(angle)], (angle,), (error,))
         assert (classed.angle_kind, classed.carries, classed.uncertain) == (kind, carries, marked)
     # Two readings: a mark of either marks the pair, and they carry nothing whatever the marks.
     classed = line_lattice._classified(pair, [RIGHT, STRAIGHT], (pi / 2, edge - 1e-9), (1e-6, 1e-6))
@@ -586,7 +586,7 @@ def test_rule_c_marks_a_parallel_within_its_error_of_the_corner_tolerance(turn, 
     # The hole is turned by the corner tolerance plus `turn` degrees: the tolerance alone decides whether it
     # joins the outline's parallel classes. A turn within the error of the run directions only marks its
     # parallels; a hole that does not join is in no relation with the outline, so nothing is marked.
-    mesh = _Mesh(make_turned_hole_slab_source(degrees(GEODESIC_STRAIGHT_TOLERANCE) + turn))
+    mesh = _Mesh(make_turned_hole_slab_source(degrees(ANGLE_TOLERANCE) + turn))
     slab = mesh.lattice.patch("patch:seed:f0")
     parallels = [r for r in slab.relations if r.kind is Kind.PARALLEL]
     across = [r for r in parallels if mesh.name(r.first_run_id)[1][0] != mesh.name(r.second_run_id)[1][0]]

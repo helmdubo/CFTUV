@@ -14,9 +14,10 @@ from math import cos, pi, radians, sin
 
 import pytest
 
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import ANGLE_TOLERANCE
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, RunCornerKind, RunCornerRelation
-from scaffold_core.layer_3_relations.run_corners import build_run_bridged_corner_relations, run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import angle_kind
+from scaffold_core.layer_3_relations.run_corners import build_run_bridged_corner_relations
 from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.cylinder_tube import make_cylinder_tube_without_caps_with_one_seam_source
@@ -83,17 +84,17 @@ def test_folded_sheet_corner_reads_the_patch_angle_not_3d_directions() -> None:
     assert _corner_at(relations, "a") == [(RunCornerKind.RIGHT, 90.0)]
 
 
-def test_run_corner_kind_tolerance_is_the_geodesic_tolerance() -> None:
-    inside, outside = GEODESIC_STRAIGHT_TOLERANCE * 0.99, GEODESIC_STRAIGHT_TOLERANCE * 1.01
-    assert run_corner_kind(pi + inside) is RunCornerKind.STRAIGHT
-    assert run_corner_kind(pi + outside) is RunCornerKind.OTHER
+def test_angle_kind_tolerance_is_the_angle_tolerance() -> None:
+    inside, outside = ANGLE_TOLERANCE * 0.99, ANGLE_TOLERANCE * 1.01
+    assert angle_kind(pi + inside) is RunCornerKind.STRAIGHT
+    assert angle_kind(pi + outside) is RunCornerKind.OTHER
     for right in (pi / 2.0, 3.0 * pi / 2.0):
-        assert run_corner_kind(right - inside) is RunCornerKind.RIGHT
-        assert run_corner_kind(right + inside) is RunCornerKind.RIGHT
-        assert run_corner_kind(right - outside) is RunCornerKind.OTHER
-        assert run_corner_kind(right + outside) is RunCornerKind.OTHER
-    assert run_corner_kind(pi / 2.0 + pi / 6.0) is RunCornerKind.OTHER  # 120 degrees
-    assert run_corner_kind(pi / 4.0) is RunCornerKind.OTHER
+        assert angle_kind(right - inside) is RunCornerKind.RIGHT
+        assert angle_kind(right + inside) is RunCornerKind.RIGHT
+        assert angle_kind(right - outside) is RunCornerKind.OTHER
+        assert angle_kind(right + outside) is RunCornerKind.OTHER
+    assert angle_kind(pi / 2.0 + pi / 6.0) is RunCornerKind.OTHER  # 120 degrees
+    assert angle_kind(pi / 4.0) is RunCornerKind.OTHER
 
 
 def _self_seam_chain_ids(context) -> set[str]:
@@ -274,7 +275,7 @@ def test_a_right_angle_turned_over_two_bridge_runs_makes_no_bridged_corner() -> 
 def _record(record_id, arriving, leaving, angle, kind=None):
     return RunCornerRelation(
         id=record_id,
-        kind=kind or run_corner_kind(angle),
+        kind=kind or angle_kind(angle),
         run_endpoint_junction_id=f"junction:{record_id}",
         patch_id="patch:p",
         vertex_ids=(f"vertex:{record_id}",),
@@ -320,12 +321,12 @@ def test_a_right_corner_at_the_tolerance_edge_never_takes_part() -> None:
     # Hand-made RunCornerRelation records (no fixture hits these angles): a
     # RIGHT corner at pi/2 + 0.09 (inside the DD-45 tolerance 0.1) and an OTHER
     # corner at pi - 0.11 (just outside STRAIGHT). Together they make
-    # pi/2 - 0.02, which run_corner_kind calls RIGHT, but one corner is not
+    # pi/2 - 0.02, which angle_kind calls RIGHT, but one corner is not
     # OTHER, so no record. Two OTHER corners with the same sum do bridge.
     right_edge, near_straight = 0.5 * pi + 0.09, pi - 0.11
-    assert run_corner_kind(right_edge) is RunCornerKind.RIGHT
-    assert run_corner_kind(near_straight) is RunCornerKind.OTHER
-    assert run_corner_kind(right_edge + near_straight - pi) is RunCornerKind.RIGHT
+    assert angle_kind(right_edge) is RunCornerKind.RIGHT
+    assert angle_kind(near_straight) is RunCornerKind.OTHER
+    assert angle_kind(right_edge + near_straight - pi) is RunCornerKind.RIGHT
 
     for corners in (
         (_record("x", "a", "c", right_edge), _record("y", "c", "b", near_straight)),

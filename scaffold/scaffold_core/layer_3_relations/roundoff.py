@@ -7,14 +7,32 @@ Rules:
   error only marks a verdict UNCERTAIN and never widens or narrows the tolerance.
 - No decision reads the UNCERTAIN mark (test_rule_c_mark).
 - A large uncertainty cannot justify a correction.
+- One tolerance and one predicate per concept (LAT-4): equality by tau
+  (structural_match), an angle by tau_angle (angle_kind: straight, right,
+  parallel, the same angle), a line by tau_angle per vertex and tau_line in
+  total (is_line). The tolerance names are read only here.
 """
+
+from math import atan2, pi, radians
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import EPSILON, direction_roundoff, dot, interval_chord
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, interval_chord, length
+from scaffold_core.layer_3_relations.model import RunCornerKind
 
-# Dimensionless shape budget. It never relaxes a winding or contact certificate.
+# tau, equality: a residual in radians or a relative length that is zero. It never relaxes a winding or contact
+# certificate.
 STRUCTURAL_TOLERANCE = 1.e-4
+# tau_angle, radians: an angle is straight (pi), right (pi/2, 3 pi/2) or parallel within it (DD-45, DD-49).
+ANGLE_TOLERANCE = 0.1
+# tau_line, radians: a line is also straight in total: the largest |partial sum| of its signed vertex surface turns
+# (a zigzag stays small, a slow arc grows; DD-48). Over every line piece of the captures and buildings that sum is
+# at most 1.9 degrees on the buildings and 5.5 on Main_wall (its hole rims, two inner vertices each), and next comes
+# the bottom ring of collumn|f1 at 36.5 (16 segments, at most 3.9 per vertex) and the rail of u_rounded|f111 at 90.
+# 15 sits in that gap.
+LINE_TURN_TOLERANCE = radians(15.)
+# A right corner is convex (pi/2) or reflex (3 pi/2).
+RIGHT_CORNER_ANGLES = (pi / 2., 3. * pi / 2.)
 UNCERTAIN_CODE = "STRUCTURAL_UNCERTAIN"
 
 
@@ -29,6 +47,92 @@ def structural_match(residual, error):
 def uncertain_near(residual, error, tolerance=STRUCTURAL_TOLERANCE):
     """The UNCERTAIN mark of rule C: the error reaches across the tolerance. Only records read it."""
     return abs(residual - tolerance) <= error
+
+
+# =========================================================================== the angle and the line
+
+
+def angle_match(residual):
+    """Rule C: an angle (radians) lies within tau_angle of its target; the one comparison with tau_angle."""
+    return residual <= ANGLE_TOLERANCE
+
+
+def angle_kind(angle):
+    """The one predicate of the straight and the right angle (DD-45, DD-49, DD-52, DD-56).
+
+    An interior angle (radians, a fan sum or a development) is STRAIGHT within
+    tau_angle of pi, RIGHT within tau_angle of pi/2 or 3 pi/2, else OTHER. The
+    error only marks it (angle_uncertain).
+    """
+    if angle_match(abs(angle - pi)):
+        return RunCornerKind.STRAIGHT
+    if any(angle_match(abs(angle - right)) for right in RIGHT_CORNER_ANGLES):
+        return RunCornerKind.RIGHT
+    return RunCornerKind.OTHER
+
+
+def corner_residual(angle):
+    """How far an angle lies from the nearest corner target, straight or right: angle_kind compares it with
+    tau_angle, and rule C marks it within its error of tau_angle."""
+    return min(abs(angle - target) for target in (pi, *RIGHT_CORNER_ANGLES))
+
+
+def angle_uncertain(residual, error):
+    """The rule C mark of an angle decision: its residual from the target lies within its error of tau_angle."""
+    return uncertain_near(residual, error, ANGLE_TOLERANCE)
+
+
+def beyond_angle(residual, error):
+    """The (residual, error, tolerance) measure of "the angle exceeds tau_angle" for uncertain_within."""
+    return ANGLE_TOLERANCE - residual, error, 0.
+
+
+def vector_angle(u, v):
+    """The angle between two 3D vectors in [0, pi]; None when either is the zero vector."""
+    if not any(u) or not any(v):
+        return None
+    return atan2(length(cross(u, v)), dot(u, v))
+
+
+def is_same_direction(u, v):
+    """Two directions agree within tau_angle (a zero vector agrees with every direction)."""
+    angle = vector_angle(u, v)
+    return angle is None or angle_match(angle)
+
+
+def is_parallel(u, v):
+    """Two lines are parallel within tau_angle, either way (a zero vector is parallel to every line)."""
+    angle = vector_angle(u, v)
+    return angle is None or angle_match(min(angle, pi - angle))
+
+
+def is_perpendicular(u, v):
+    """Two directions are at a right angle within tau_angle (a zero vector is perpendicular to every one)."""
+    angle = vector_angle(u, v)
+    return angle is None or angle_kind(angle) is RunCornerKind.RIGHT
+
+
+def accumulated_turn(turns):
+    """The largest |partial sum| of signed vertex turns, walked along a piece."""
+    total = largest = 0.
+    for turn in turns:
+        total += turn
+        largest = max(largest, abs(total))
+    return largest
+
+
+def is_line(turns):
+    """The one predicate of the line (DD-48): every signed vertex turn within tau_angle and the accumulated turn
+    within tau_line. A piece and any interval of it are read alike."""
+    return all(angle_match(abs(turn)) for turn in turns) and accumulated_turn(turns) <= LINE_TURN_TOLERANCE
+
+
+def line_measures(measured):
+    """The (residual, error, tolerance) measures of is_line over (turn, error) pairs, for uncertain_within."""
+    measured = tuple(measured)
+    return ([(abs(turn), error, ANGLE_TOLERANCE) for turn, error in measured]
+            + [(accumulated_turn(tuple(turn for turn, _ in measured)), sum(error for _, error in measured),
+                LINE_TURN_TOLERANCE)])
 
 
 def uncertain_within(measures):

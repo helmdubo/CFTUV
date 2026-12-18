@@ -19,8 +19,7 @@ from scaffold_core.layer_1_topology.model import PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, line_precision
 from scaffold_core.layer_3_relations.model import CrossingRecord, PatchChainSpan, RunCornerKind
 from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
-from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_near
-from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES, run_corner_kind
+from scaffold_core.layer_3_relations.roundoff import RIGHT_CORNER_ANGLES, angle_kind, structural_match, uncertain_near
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
@@ -170,7 +169,7 @@ def _links(context, loops, linear, border, graph):
         # evidence. Precision can narrow either claim, never create one.
         local_claim = hinge is None and status in ("ORTHOGONAL", "CONTINUES")
         if local_claim or (noise and status not in ("UNRESOLVED", "NOT_TWO_LINES", "SAME_CHAIN")):
-            kind = run_corner_kind(angle)
+            kind = angle_kind(angle)
             # A measured turn supports the target only if the sampled directions reach it within the tolerance.
             sampled = kind is not RunCornerKind.OTHER and status == "TURN"
             gap = _turn_gap(angle, error, kind, samples, a, b, hinge_uses) if sampled else (0., 0.)

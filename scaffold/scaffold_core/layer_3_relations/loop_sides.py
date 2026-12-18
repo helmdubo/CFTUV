@@ -12,8 +12,7 @@ from math import isfinite
 
 from scaffold_core.layer_1_topology.model import BoundaryLoop, BoundaryLoopKind, PatchChain
 from scaffold_core.layer_3_relations.chain_refinement import side_status_index
-from scaffold_core.layer_3_relations.roundoff import structural_match, uncertain_reached
-from scaffold_core.layer_3_relations.run_corners import RIGHT_CORNER_ANGLES
+from scaffold_core.layer_3_relations.roundoff import RIGHT_CORNER_ANGLES, structural_match, uncertain_reached
 
 
 @dataclass(frozen=True)

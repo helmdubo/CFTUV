@@ -8,11 +8,11 @@ Rules:
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import cos, fsum, sin
+from math import fsum
 from statistics import median
 
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, cross, dot, length, normalize, scale, vertex_vector
-from scaffold_core.layer_3_relations.direction_families import GEODESIC_STRAIGHT_TOLERANCE
+from scaffold_core.layer_3_relations.roundoff import is_parallel, is_perpendicular, is_same_direction
 
 
 @dataclass(frozen=True, order=True)
@@ -135,7 +135,7 @@ def _ordered_rulings(source, patch, runs, axis):
         if b in seen:
             return None
         seen.add(b)
-    if inferred or any(abs(dot(d, axis)) > sin(GEODESIC_STRAIGHT_TOLERANCE) for d in directions):
+    if inferred or any(not is_perpendicular(d, axis) for d in directions):
         if any(dot(d, directions[0]) <= 0 or length(cross(d, directions[0])) > COLLINEAR_SINE
                for d in directions):
             return None
@@ -235,7 +235,7 @@ def _opposed_steps(source, faces, along, axis):
             if f in confirmed:
                 continue
             for i, j, k in ((v, w, c), (w, v, b)):
-                if (dot(normalize(vector(k, i)), normalize(vector(i, x))) > cos(GEODESIC_STRAIGHT_TOLERANCE)
+                if (is_same_direction(vector(k, i), vector(i, x))
                         and abs(dot(normalize(vector(x, j)), axis)) < abs(dot(normalize(vector(i, j)), axis))):
                     return True
         return False
@@ -249,7 +249,7 @@ def _opposed_steps(source, faces, along, axis):
 def _transverse(source, edge, axis):
     v, w = source.edges[edge].vertex_ids
     direction = normalize(vertex_vector(source.vertices, w, v))
-    return any(direction) and abs(dot(direction, axis)) <= sin(GEODESIC_STRAIGHT_TOLERANCE)
+    return any(direction) and is_perpendicular(direction, axis)
 
 
 def _step_index(source, patch, along, axis):
@@ -341,12 +341,12 @@ def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, end_ce
             rungs = [source.edges[k].vertex_ids for k in (a, b)]
             legs = [vertex_vector(source.vertices, *rung) for rung in rungs]
             if all(2 * abs(dot(tangent, d)) < length(cross(axis, d)) for d in legs):
-                if any(abs(dot(axis, normalize(d))) > sin(GEODESIC_STRAIGHT_TOLERANCE) for d in legs):
+                if any(not is_perpendicular(axis, d) for d in legs):
                     return None
                 if not paths:
                     paths = {v: v for v in source.edges[edge].vertex_ids}
                     direction = normalize(legs[0])
-                if any(abs(dot(direction, normalize(d))) < cos(GEODESIC_STRAIGHT_TOLERANCE) for d in legs):
+                if any(not is_parallel(direction, d) for d in legs):
                     return None
                 links = {v: w for pair in rungs for v, w in (pair, pair[::-1])}
                 paths = {v: links[w] for v, w in paths.items()}
@@ -399,7 +399,7 @@ def _turned_panel(source, patch, facts, axis, use, rail, steps, boundary, end_ce
         path.append(v)
     normals = tuple(_bank_normal(patch, facts, bank) for bank in (region, other))
     if (len(path) != len(interior) + 1 or not all(any(n) for n in normals)
-            or abs(dot(*normals)) > sin(GEODESIC_STRAIGHT_TOLERANCE)):
+            or not is_perpendicular(*normals)):
         return None
     return PanelTurn(use.id, patch.id, frozenset(region), tuple(path), normals, median(losses))
 
@@ -437,7 +437,7 @@ def _turns(source, top, geometry, axis, sides, along, repeated, rulings):
             bank = set(patch.source_face_ids) - ends.keys()
             normals.append((p, _bank_normal(patch, geometry.patch_facts[p], bank)))
     profiles = tuple((e, tuple(pair)) for e, pair in sorted(bends.items())
-                     if len(pair) == 2 and all(map(any, pair)) and abs(dot(*pair)) < cos(GEODESIC_STRAIGHT_TOLERANCE))
+                     if len(pair) == 2 and all(map(any, pair)) and not is_parallel(*pair))
     return tuple(turns), tuple(normals), profiles
 
 
