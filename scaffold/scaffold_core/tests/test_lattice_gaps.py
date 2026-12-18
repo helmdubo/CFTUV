@@ -24,7 +24,7 @@ Rules:
 import sys
 from collections import Counter, defaultdict
 from dataclasses import fields, replace
-from math import fsum, isclose, pi, radians, tan
+from math import cos, fsum, isclose, pi, radians, sin, tan
 from types import SimpleNamespace
 
 import pytest
@@ -307,6 +307,31 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
     assert supports == {case: dict.fromkeys(firsts, 0) for case in supports}
     assert actual["lines"] == reference["lines"]
     assert actual["lattice"] == reference["lattice"]
+
+
+def _tier_boundary():
+    """A flat polygon. Two of its sides lie 0.12 rad apart and one is longer by the line tolerance, so float32 puts
+    them in one length tier or in two; the side between them is within the corner tolerance of both."""
+    x, y, points = 0., 0., [(0., 0., 0.)]
+    for length, angle in ((1., .06), (.6, .8), (.5, 0.), (1.5, 2.2), (1. / (1. - 1.e-4), pi - .06)):
+        x, y = x + length * cos(angle), y + length * sin(angle)
+        points.append((x, y, 0.))
+    names = [f"v{i}" for i in range(len(points))]
+    return _mesh("tier", dict(zip(names, points)), [tuple(names)])
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "CUT-1: a parallel whose class has its anchor by a length tier within the error is marked UNCERTAIN, as the seed "
+    "of a support is (LAT-4) [_parallel_classes snaps the lengths without their errors]"))
+def test_a_parallel_at_the_length_tier_of_its_anchor_is_marked_where_it_changes():
+    source, found = _tier_boundary(), []
+    for degrees in (0., 13., 40., 77.):
+        for offset in (0., 1., 3., 8.):
+            lattice = relations(moved(source, degrees, offset)).relation_snapshot.line_lattice
+            found.append({frozenset((r.first_run_id, r.second_run_id)): r.uncertain for patch in lattice.patches
+                          for r in patch.relations if r.kind is LatticeRelationKind.PARALLEL})
+    premise(len({frozenset(parallels) for parallels in found}) > 1, "the anchor of the class changes")
+    assert not [(pair, a, b) for a in found for b in found for pair in a.keys() - b.keys() if not a[pair]]
 
 
 # =========================================================================== LAT-5: one graph of lines
