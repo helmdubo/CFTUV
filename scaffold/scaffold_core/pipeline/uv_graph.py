@@ -182,7 +182,7 @@ def _structure(structure, ids, labels, incidence, nodes, add):
     for i, link in enumerate(structure.links, 1):
         a, b, c = ids[link.before.id], ids[link.after.id], link.crossing
         status = link.status
-        if c is None:
+        if c is None and status != "CONTINUES":
             # Plain turns already have a Next reference and a measured angle.
             facts = nodes[a]["attrs"]
             if link.hinge is None:
@@ -198,9 +198,10 @@ def _structure(structure, ids, labels, incidence, nodes, add):
             inputs.extend((ids[u.id], "Hinge") for u in incidence[link.hinge])
         attrs = dict(status=status, before=a, after=b, hinge=link.hinge, angle_radians=link.angle,
                      plane=link.plane.status, plane_normal=link.plane.normal)
-        attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
-                     measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,
-                     direction_dot=c.transported_direction_dot, dihedral_radians=c.signed_dihedral_radians)
+        if c is not None:
+            attrs.update(crossing=c.kind, node=c.scaffold_node_id, junction=c.run_endpoint_junction_id,
+                         measured_angle_radians=c.measured_angle_radians, normal_dot=c.transported_normal_dot,
+                         direction_dot=c.transported_direction_dot, dihedral_radians=c.signed_dihedral_radians)
         if link.local:
             attrs.update(before_span=link.before_span.key if link.before_span else None,
                          after_span=link.after_span.key if link.after_span else None)

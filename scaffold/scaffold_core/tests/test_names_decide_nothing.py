@@ -167,10 +167,10 @@ MESHES = {
     ("a_cube_s1", "U"): _bevel_case,
     ("make_capped_hex_prism_uneven_strips_source", "U"): _fixture,
     ("make_window_reveal_source", "U"): _fixture,
+    ("make_capped_square_prism_all_seams_source", "U"): _fixture,
     ("cube with mixed diagonals", "S bevels"): _beveled_cube,
     # Which of equal seams stays open.
     ("make_saddle_source", "U"): _fixture,
-    ("make_capped_square_prism_all_seams_source", "U"): _fixture,
     # Where a loop starts, and from it the pins and the rails of a strip.
     ("d_cyl_s2", "U"): _bevel_case,
     ("make_arc_band_source", "U"): _fixture,

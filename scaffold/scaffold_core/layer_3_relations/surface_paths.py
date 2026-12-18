@@ -7,7 +7,8 @@ Rules:
   continues and a carrying RIGHT is orthogonal when the lattice closes it exactly on the chords of the two
   runs (LatticeClosure, by tau; its error only marks it); anything else turns. No tolerance of this
   module decides a link.
-- A crossing from a family is necessary for a continuation but cannot overrule the lattice.
+- No link asks a direction family whether a line goes on. A crossing only witnesses the short straight end of a
+  mixed border and marks, for the belts, the links their own family leads over.
 - A perpendicular side can be a rib of another path and have its own path.
 - Keep cycles and surface lines without a common plane. Choose no cut or UV axis.
 """
@@ -103,11 +104,11 @@ def _relation(pairs, node_of, arriving, leaving, hinge):
     return relation if found else None
 
 
-def _status(relation, continuation):
+def _status(relation):
     """The status of a link between two lines from the lattice relation of its end runs: without one
-    UNRESOLVED. A carrying pair (STRAIGHT or RIGHT) whose closure is exact gives the continuation or
-    ORTHOGONAL; one without a closure (a face without a normal beside a run) is UNRESOLVED; anything else is a
-    TURN."""
+    UNRESOLVED. A carrying pair whose closure is exact CONTINUES when it is STRAIGHT and is
+    ORTHOGONAL when it is RIGHT; one without a closure (a face without a normal beside a run) is UNRESOLVED;
+    anything else is a TURN."""
     if relation is None:
         return "UNRESOLVED"
     if not relation.carries:
@@ -116,7 +117,7 @@ def _status(relation, continuation):
         return "UNRESOLVED"
     if not relation.closure.exact:
         return "TURN"
-    return continuation if relation.angle_kind is RunCornerKind.STRAIGHT else "ORTHOGONAL"
+    return "CONTINUES" if relation.angle_kind is RunCornerKind.STRAIGHT else "ORTHOGONAL"
 
 
 def _lattice_links(context, loops, linear, border):
@@ -166,7 +167,7 @@ def _lattice_links(context, loops, linear, border):
         elif a.chain_id == b.chain_id:
             status = "SAME_CHAIN"
         else:
-            status = _status(relation, "CONTINUES" if crossing else ("AMBIGUOUS" if evidence else "NO_CROSSING"))
+            status = _status(relation)
         return SurfaceLink(a, b, hinge, relation, crossing, plane, status, *parts)
 
     for uid, side in following.items():
@@ -189,7 +190,7 @@ def _unambiguous(links):
 
 
 def surface_paths(context, loops: tuple[LoopSides, ...]):
-    """Maximal one-to-one walks within the measured directional families, over the stored lattice."""
+    """Maximal one-to-one walks over the stored lattice. Where two links continue one line, neither does."""
     linear = {u.id: u for loop in loops for u, line in zip(loop.uses, loop.surface_lines) if line}
     border = BoundaryLines(context.relation_snapshot)
     links = _unambiguous(tuple(_lattice_links(context, loops, linear, border)))

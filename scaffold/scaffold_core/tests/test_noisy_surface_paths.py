@@ -93,13 +93,14 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     assert not any(s.rectangular for s in inspect_chain_structure(outside_context).loops)
 
 
-@pytest.mark.parametrize("copies, expected", [(0, "NO_CROSSING"), (2, "AMBIGUOUS")])
-def test_hinge_noise_never_substitutes_for_a_unique_crossing(copies, expected):
+@pytest.mark.parametrize("copies", [0, 2])
+def test_a_noisy_hinge_is_continued_by_the_lattice_without_a_family(copies):
     ctx = _fold()
     families = ctx.relation_snapshot.connected_direction_families * copies
     graph = inspect_chain_structure(damaged(ctx, connected_direction_families=families))
-    assert sum(l.status == expected for l in graph.links) == 2
-    assert not any(s.status == "OPEN" for s in graph.spines)
+    links = [l for l in graph.links if l.status == "CONTINUES"]
+    assert len(links) == 2 and not any(l.crossing for l in links)
+    assert graph.spines == inspect_chain_structure(ctx).spines
 
 
 @pytest.mark.parametrize("damage, expected, rib", [
@@ -166,7 +167,7 @@ def test_missing_interior_measurement_does_not_support_a_noisy_line():
     assert not any(s.status == "OPEN" for s in graph.spines)
 
 
-def test_meeting_at_one_vertex_cannot_replace_the_last_crossing_of_a_cycle():
+def test_meeting_at_one_vertex_cannot_replace_the_last_joint_of_a_cycle():
     ctx = _walls(recess=False)
     graph = inspect_chain_structure(ctx)
     # A continuation whose fan is visibly off straight: the closure on the chords of its runs decides it.
@@ -174,9 +175,11 @@ def test_meeting_at_one_vertex_cannot_replace_the_last_crossing_of_a_cycle():
     ring, = [s for s in graph.spines if link.before in s.uses]
     assert ring.status == "CLOSED"
     rel = ctx.relation_snapshot
-    families = tuple(replace(f, crossing_records=tuple(c for c in f.crossing_records if c is not link.crossing))
-                     for f in rel.connected_direction_families)
-    missing = damaged(ctx, connected_direction_families=families)
+    # The lattice no longer carries that one joint.
+    mesh = rel.line_lattice
+    nodes = {node: tuple(replace(r, carries=False) if r is link.relation else r for r in found)
+             for node, found in mesh.node_relations.items()}
+    missing = replace(ctx, relation_snapshot=replace(rel, line_lattice=replace(mesh, node_relations=nodes)))
     path, = [s for s in inspect_chain_structure(missing).spines if link.before in s.uses]
     assert path.status == "OPEN" and set(path.uses) == set(ring.uses)
     assert path.uses[0] is link.after and path.uses[-1] is link.before
