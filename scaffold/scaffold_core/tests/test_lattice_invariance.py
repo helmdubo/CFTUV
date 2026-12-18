@@ -165,7 +165,7 @@ def marks(context):
     relations, top = context.relation_snapshot, context.topology_snapshot
     loops = loop_sides(context)
     links, _ = surface_paths(context, loops, PatchChainLines(relations))
-    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, tuple(context.source_snapshot.edges))
+    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     paired = (*(r for p in mesh.patches for r in p.relations), *(r for rs in mesh.node_relations.values() for r in rs))
     lattices = {p.patch_id: p for p in mesh.patches}
     found = {
@@ -307,7 +307,7 @@ def patch_lattice(context, patch_id):
 def patch_lattices(context, mesh=None):
     """patch_lattice of every patch, from one lattice of the mesh."""
     mesh = (line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                      tuple(context.source_snapshot.edges)) if mesh is None else mesh)
+                                      context.topology_snapshot, context.source_snapshot) if mesh is None else mesh)
     return {lattice.patch_id: {frozenset(line.run_ids): UNREACHED if line.support is None else line.group
                                for line in lattice.lines} for lattice in mesh.patches}
 
@@ -350,7 +350,7 @@ def relation_signature(context):
     relations = context.relation_snapshot
     links, spines = surface_paths(context, loop_sides(context), PatchChainLines(relations))
     patches = sorted({e.patch_id for e in relations.patch_chain_directional_evidence})
-    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, tuple(context.source_snapshot.edges))
+    mesh = line_lattice.mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot)
     every = patch_lattices(context, mesh)
     lattice = {patch: every[patch] for patch in patches}
     features = context.feature_snapshot

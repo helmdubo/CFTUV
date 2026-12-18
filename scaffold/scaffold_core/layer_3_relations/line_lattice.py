@@ -24,13 +24,16 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from heapq import heappop, heappush
 from math import atan2, fsum, isclose, pi
-from typing import Mapping, NamedTuple, Sequence
+from typing import Mapping, NamedTuple
 
-from scaffold_core.ids import ChainId, PatchId, SourceEdgeId
+from scaffold_core.ids import ChainId, PatchId
+from scaffold_core.layer_0_source.snapshot import SourceMeshSnapshot
+from scaffold_core.layer_1_topology.model import SurfaceModel
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale,
 )
+from scaffold_core.layer_3_relations.alignment import source_order
 from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihedral
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
@@ -251,7 +254,7 @@ class MeshLattice:
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, source_edge_ids,
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, order,
                  lines: PatchChainLines | None):
         self.relations, self.geometry = relations, geometry
         self.lines = PatchChainLines(relations) if lines is None else lines
@@ -275,17 +278,8 @@ class _Index:
                              for c in relations.run_corner_relations}
         self.turn_error = {tuple(span.directional_evidence_ids): fsum(e for _, e in span.measured_turns)
                            for spans in relations.patch_chain_spans.values() for span in spans}
-        # Source order (DD-56, LAT-4): the smallest Layer 0 edge index of a run; the two sides of one Chain share
-        # it, so then the patch order of Layer 2, the loop, the use in the loop and the run on its walk.
-        edge_index = {edge: i for i, edge in enumerate(source_edge_ids)}
-        patches = {patch: i for i, patch in enumerate(geometry.patch_facts)}
-        self.order = {}
-        for runs in self.runs_by_use.values():
-            for walk, e in enumerate(runs):
-                loop = int(str(e.loop_id).rpartition(":")[2])
-                first = min((edge_index[edge] for edge in e.source_edge_ids if edge in edge_index),
-                            default=len(edge_index))
-                self.order[e.id] = (first, patches.get(e.patch_id, len(patches)), loop, e.position_in_loop, walk)
+        self.order = order  # source order (DD-56, LAT-4): alignment.source_order, one definition with AlignmentClass
+        patches = set(geometry.patch_facts)
         self.patch_ids = [p for p in geometry.patch_facts if p in self.runs_by_patch]
         self.patch_ids += [p for p in self.runs_by_patch if p not in patches]
 
@@ -361,7 +355,7 @@ class _PatchLines(NamedTuple):
 
 
 def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
-    """Lines in source order (the first of their runs, by the smallest Layer 0 edge index); rank: the longest
+    """Lines in source order (the first of their runs, by alignment.source_order); rank: the longest
     tier first, a tie by source order."""
     runs = tuple(index.runs_by_patch.get(patch_id, ()))
     line_of, family_of, members, closed = {}, {}, defaultdict(list), set()
@@ -563,16 +557,18 @@ def _witness(parent, first, second, closing):
 def mesh_lattice(
     relations: RelationSnapshot,
     geometry: GeometryFactSnapshot,
-    source_edge_ids: Sequence[SourceEdgeId],
+    topology: SurfaceModel,
+    source: SourceMeshSnapshot,
     *,
     lines: PatchChainLines | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
 
-    The inputs (DD-56): the relation snapshot, the Layer 2 facts and the
-    Layer 0 edges in their source order (SourceMeshSnapshot.edges), which
-    decide every tie within tolerance: a run comes in source order by its
-    smallest edge index, a line by its first run, a support by its seed line.
+    The inputs (DD-56): the relation snapshot, the Layer 2 facts, and the
+    Layer 1 patches with the Layer 0 edges and faces in their source order,
+    which decide every tie within tolerance (alignment.source_order, as for
+    AlignmentClass): a run comes in source order, a line by its first run, a
+    support by its seed line.
 
     In a patch the carrying relations are RIGHT and bridged corners (the two
     lines in different groups) and the parallel classes of the patch (one
@@ -584,7 +580,8 @@ def mesh_lattice(
     cycles and rings are named; choosing the hinge to cut is the planner's.
     Nothing is stored.
     """
-    index = _Index(relations, geometry, source_edge_ids, lines)
+    index = _Index(relations, geometry, source_order(relations.patch_chain_directional_evidence, topology, source),
+                   lines)
     patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)

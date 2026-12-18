@@ -462,7 +462,7 @@ def test_flipping_every_mark_changes_nothing_but_the_marks(case):
             # And the lattice: every measured relation of a patch or a node, every ring that closes through
             # relations, every defect.
             mesh = line_lattice.mesh_lattice(context.relation_snapshot, context.geometry_facts,
-                                              tuple(context.source_snapshot.edges))
+                                              context.topology_snapshot, context.source_snapshot)
             paired = [r for p in mesh.patches for r in p.relations]
             paired += [r for rs in mesh.node_relations.values() for r in rs if r.angle is not None]
             assert paired and {r.uncertain for r in paired} == {mark}

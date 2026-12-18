@@ -54,7 +54,7 @@ class _Mesh:
     def __init__(self, source):
         self.context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
         relations = self.context.relation_snapshot
-        self.lattice = mesh_lattice(relations, self.context.geometry_facts, tuple(self.context.source_snapshot.edges))
+        self.lattice = mesh_lattice(relations, self.context.geometry_facts, self.context.topology_snapshot, self.context.source_snapshot)
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.run_by_name = {self.name(run): run for run in self.runs}
         self.line_of = {run: line for p in self.lattice.patches for line in p.lines for run in line.run_ids}

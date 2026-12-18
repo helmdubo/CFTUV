@@ -17,7 +17,7 @@ from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON, cross, direction_roundoff, dot, length, scale
-from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes
+from scaffold_core.layer_3_relations.alignment import build_alignment_classes, build_patch_axes, source_order
 from scaffold_core.layer_3_relations.chain_refinement import (
     build_patch_chain_directional_evidence,
     build_patch_chain_spans,
@@ -120,8 +120,7 @@ def build_relation_snapshot(
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
     alignment_classes = build_alignment_classes(
-        patch_chain_directional_evidence,
-        {edge: i for i, edge in enumerate(source.edges)} if source is not None else None,
+        patch_chain_directional_evidence, source_order(patch_chain_directional_evidence, topology, source),
     )
     patch_axes = build_patch_axes(
         topology,

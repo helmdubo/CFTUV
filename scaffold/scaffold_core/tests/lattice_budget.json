@@ -409,7 +409,7 @@
       {
         "removes": "AlignmentClass в автоверхе фильтра",
         "slice": "LAT-8",
-        "why": "автоверх читает группы решётки, а не классы направлений. До тех пор user_filters/build.py строит AlignmentClass оболочки в порядке id (build_alignment_classes без edge_order): опорный прогон класса — первый по id, не по порядку исходников (наименьший индекс ребра L0, LAT-4), и ничья направлений автоверха зависит от имён",
+        "why": "автоверх читает группы решётки, а не классы направлений. До тех пор user_filters/build.py строит AlignmentClass оболочки в порядке id (build_alignment_classes без порядка исходников): опорный прогон класса — первый по id, не по порядку исходников (alignment.source_order: наименьший индекс ребра L0, затем грани L0 патча, LAT-4), и ничья направлений автоверха зависит от имён",
         "anchors": [
           "user_filters/build.py::build_alignment_classes"
         ]

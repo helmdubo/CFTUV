@@ -166,7 +166,7 @@ def inspect_lattice(context, graph) -> LatticeView:
     runs_of = defaultdict(list)
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
-    mesh = mesh_lattice(relations, context.geometry_facts, tuple(context.source_snapshot.edges), lines=lines)
+    mesh = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot, lines=lines)
     group = {run: g for lattice in mesh.patches for run, g in lattice.group_by_run.items()}
     local = graph.span_roles
     turns = []
