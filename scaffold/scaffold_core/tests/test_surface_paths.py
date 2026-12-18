@@ -15,10 +15,12 @@ import pytest
 
 from scaffold_core.pipeline.inspection import inspect_chain_structure, inspect_pipeline_context
 from scaffold_core.pipeline.chain_structure import complete_belt_spines
-from scaffold_core.layer_3_relations.surface_paths import opposite_spines, spine_sections
+from scaffold_core.layer_3_relations.surface_paths import opposite_spines, paired_sections, spine_sections
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.tests import test_belt_openings
+from scaffold_core.tests.fixtures.capped_prism import make_capped_square_prism_all_seams_source
 from scaffold_core.tests.fixtures.closed_shared_loop import make_closed_shared_boundary_loop_source
+from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source, make_window_reveal_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_bevel_belt_loops import _cube
 from scaffold_core.tests.test_lattice_invariance import damaged
@@ -103,15 +105,17 @@ def test_sections_reject_incomplete_or_competing_evidence_for_the_whole_pair():
 
 @pytest.mark.parametrize("field", ("first_directional_evidence_id", "first_patch_chain_id",
                                     "patch_adjacency_id", "scaffold_node_id"))
-def test_a_missing_crossing_reference_cannot_prove_a_continuation(field):
+def test_a_continuation_does_not_need_a_family_crossing(field):
+    """The lattice alone says that a line goes on. A crossing without its reference witnesses no link."""
     ctx = _wall()
     rel = ctx.relation_snapshot
     families = tuple(replace(f, crossing_records=tuple(
         replace(c, **{field: "missing"}) if c.kind == "SCAFFOLD_NODE" else c
         for c in f.crossing_records)) for f in rel.connected_direction_families)
     graph = inspect_chain_structure(damaged(ctx, connected_direction_families=families))
-    assert sum(l.status == "NO_CROSSING" for l in graph.links) == 4
-    assert not any(s.status == "OPEN" for s in graph.spines)
+    links = [l for l in graph.links if l.status == "CONTINUES"]
+    assert len(links) == 4 and not any(l.crossing for l in links)
+    assert graph.spines == inspect_chain_structure(ctx).spines
 
 
 def test_inspection_opt_in_indexes_paths_without_reclassifying_loop_uses():
@@ -129,13 +133,84 @@ def test_inspection_opt_in_indexes_paths_without_reclassifying_loop_uses():
             assert uid in report["loops"][use["loop"]]["uses"]
 
 
-def test_family_evidence_cannot_be_inferred_from_coplanarity_or_replaced_by_a_duplicate():
-    ctx = _wall()
-    rel = ctx.relation_snapshot
-    for count, reason in ((0, "NO_CROSSING"), (2, "AMBIGUOUS")):
-        graph = inspect_chain_structure(damaged(ctx, connected_direction_families=rel.connected_direction_families * count))
-        assert sum(l.status == reason for l in graph.links) == 4
-        assert all(s.status == "SINGLE" for s in graph.spines)
+def test_a_line_goes_on_over_a_seam_bent_on_one_side():
+    """Three walls as one patch under a ceiling, seamed along the top (walls.003 of the field test of 2026-12-19).
+    The seam is one line on the walls and turns twice on the ceiling, so no family crosses it; the lattice
+    develops 180 degrees at both of its ends. The line goes up one end of the walls, over the open side of the
+    ceiling and down the other end; the top of the walls is its rib."""
+    plan = ((0., 2.), (0., 0.), (3., 0.), (3., 2.))
+    points = {f"{i}{z}": (x, y, 2.5 * z) for i, (x, y) in enumerate(plan) for z in (0, 1)}
+    faces = {f"w{i}": (f"{i}0", f"{i + 1}0", f"{i + 1}1", f"{i}1") for i in range(3)}
+    faces["ceiling"] = ("01", "11", "21", "31")
+    ctx = run_pass_1_relations(run_pass_0(_mesh("walls", points, faces, [(f"{i}1", f"{i + 1}1") for i in range(3)])))
+    top, graph = ctx.topology_snapshot, inspect_chain_structure(ctx)
+    path, = [s for s in graph.spines if len(s.uses) > 1]
+    assert path.status == "OPEN"
+    assert [[top.chains[u.chain_id].source_edge_ids[i] for i in z.segment_indices] if z
+            else list(top.chains[u.chain_id].source_edge_ids) for u, z in path.portions()] == [
+        ["e_30_31"], ["e_01_31"], ["e_00_01"]]
+    walls = path.uses[0].patch_id
+    assert [u.patch_id == walls for u in path.uses] == [True, False, True]
+    seam, = [u for u, z in path.portions(True) if z is None and u.patch_id == walls]
+    assert len(top.chains[seam.chain_id].source_edge_ids) == 3
+    assert not any(l.crossing for l in graph.links if l.status == "CONTINUES")
+
+
+def test_the_reveal_of_a_window_is_two_closed_paired_spines():
+    """Four reveal patches around a window (41P1C - 42P1C - 44P1C - 45P1C of building.005). A family visits a
+    patch once, so it led around one rim only; the lattice carries both."""
+    graph = inspect_chain_structure(run_pass_1_relations(run_pass_0(make_window_reveal_source())))
+    rings = [s for s in graph.spines if len(s.uses) > 1]
+    assert [(s.status, len(s.uses), len(s.ribs), s.straighten_candidate) for s in rings] == [
+        ("CLOSED", 4, 8, False)] * 2
+    assert {r.id for r in rings[0].ribs} == {r.id for r in rings[1].ribs}
+    assert [pair for pair in graph.opposite_spines if len(pair[0].uses) > 1] == [tuple(rings)]
+    assert [(a.status, len(rows)) for a, b, rows in paired_sections(graph)] == [("CLOSED", 4)]
+
+
+def _open_box():
+    """Four walls and a floor as one patch; each side of the rim is seamed to its own flap, so it is its own use."""
+    plan = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+    points = {f"{i}{z}": (x, y, float(z)) for i, (x, y) in enumerate(plan) for z in (0, 1)}
+    points.update(zip(("t0", "t1", "t2", "t3"), ((.5, -1., 1.), (2., .5, 1.), (.5, 2., 1.), (-1., .5, 1.))))
+    faces = {f"w{i}": (f"{i}0", f"{(i + 1) % 4}0", f"{(i + 1) % 4}1", f"{i}1") for i in range(4)}
+    faces.update({f"f{i}": (f"{i}1", f"{(i + 1) % 4}1", f"t{i}") for i in range(4)}, floor=("30", "20", "10", "00"))
+    return _mesh("open_box", points, faces, [(f"{i}1", f"{(i + 1) % 4}1") for i in range(4)])
+
+
+@pytest.mark.parametrize("make, closed, opened", [
+    (make_box_corner_source, 0, 6),                       # an odd cycle of right corners over three patches
+    (lambda: make_box_corner_source(seams=False), 0, 0),  # the same corner folded into one patch
+    (make_capped_square_prism_all_seams_source, 6, 0),    # a box cut into its six faces
+    (_open_box, 1, 0),                                    # its rim is a straight line around one patch
+])
+def test_a_spine_never_branches_and_closes_only_along_a_ring_of_the_lattice(make, closed, opened):
+    ctx = run_pass_1_relations(run_pass_0(make()))
+    graph = inspect_chain_structure(ctx)
+    relations = ctx.relation_snapshot
+    paths = [s for s in graph.spines if len(s.uses) > 1]
+    assert [sum(s.status == status for s in paths) for status in ("CLOSED", "OPEN")] == [closed, opened]
+    owner = {e.id: e.patch_chain_id for e in relations.patch_chain_directional_evidence}
+    runs = {line.id: line.run_ids for patch in relations.line_lattice.patches for line in patch.lines}
+    rings = {frozenset(owner[run] for line in ring.line_ids for run in runs[line])
+             for ring in relations.line_lattice.rings}
+    assert {frozenset(u.id for u in s.uses) for s in paths if s.status == "CLOSED"} == rings
+    members = [(u.id, z.key if z else None) for s in graph.spines for u, z in s.portions()]
+    assert len(members) == len(set(members))
+    steps = {(a.id, b.id) for s in paths for a, b in zip(s.uses, s.uses[1:] + s.uses[:s.status == "CLOSED"])}
+    assert steps == {(l.before.id, l.after.id) for l in graph.links if l.status == "CONTINUES"}
+
+
+def test_the_graph_shows_a_continuation_without_a_family_crossing():
+    from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
+    from scaffold_core.pipeline.uv_graph import build_uv_graph
+
+    ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(make_window_reveal_source())))
+    links = [l for l in inspect_chain_structure(ctx).links if l.status == "CONTINUES"]
+    assert len(links) == 8 and sum(l.crossing is None for l in links) == 4
+    graph = build_uv_graph(ctx, None, run_skeleton_solve(ctx))
+    shown = [n["attrs"] for n in graph["nodes"] if n["kind"] == "Relation" and n["attrs"].get("status") == "CONTINUES"]
+    assert len(shown) == 8 and sum("crossing" in attrs for attrs in shown) == 4
 
 
 def test_tapered_envelope_and_rectangular_inner_loop_on_one_patch():
@@ -283,7 +358,6 @@ def test_a_link_whose_closure_cannot_be_measured_is_unresolved_and_named():
     from scaffold_core.layer_3_relations.line_lattice import mesh_lattice
     from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
     from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
-    from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
 
     context = run_pass_1_relations(run_pass_0(make_box_corner_source()))
     clean = inspect_chain_structure(context)
