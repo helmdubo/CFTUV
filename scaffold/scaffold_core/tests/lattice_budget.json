@@ -75,7 +75,7 @@
       "tolerance_calls": 96,
       "float_thresholds": 21,
       "named_threshold_compares": 114,
-      "raw_value_keys": 16,
+      "raw_value_keys": 15,
       "round_calls": 1,
       "position_reads": 12
     },
@@ -168,7 +168,6 @@
         "layer_3_relations/quad_ladders.py": 3,
         "layer_3_relations/relief_panels.py": 2,
         "layer_3_relations/run_endpoint_junctions.py": 1,
-        "layer_3_relations/scaffold_junctions.py": 1,
         "layer_3_relations/scaffold_nodes.py": 1
       },
       "round_calls": {

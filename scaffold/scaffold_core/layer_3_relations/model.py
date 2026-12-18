@@ -91,13 +91,6 @@ class PatchChainEndpointRelationKind(str, Enum):
     DEGENERATE = "DEGENERATE"
 
 
-class ScaffoldJunctionKind(str, Enum):
-    """Implemented ScaffoldJunction classification kinds."""
-
-    SELF_SEAM = "SELF_SEAM"
-    CROSS_PATCH = "CROSS_PATCH"
-
-
 class ScaffoldNodeIncidentEdgeRelationKind(str, Enum):
     """Node-local relation kinds between incident ScaffoldEdges."""
 
@@ -277,25 +270,6 @@ class ScaffoldEdge:
     loop_id: BoundaryLoopId
     start_scaffold_node_id: str
     end_scaffold_node_id: str
-    confidence: float
-    evidence: tuple[Evidence, ...] = ()
-
-
-@dataclass(frozen=True)
-class ScaffoldJunction:
-    """Graph-level classification overlay on one existing ScaffoldNode."""
-
-    id: str
-    kind: ScaffoldJunctionKind
-    policy: str
-    scaffold_node_id: str
-    matched_chain_id: ChainId | None
-    patch_id: PatchId | None
-    chain_ids: tuple[ChainId, ...]
-    patch_ids: tuple[PatchId, ...]
-    loop_ids: tuple[BoundaryLoopId, ...]
-    scaffold_edge_ids: tuple[str, ...]
-    patch_chain_ids: tuple[PatchChainId, ...]
     confidence: float
     evidence: tuple[Evidence, ...] = ()
 
@@ -623,9 +597,9 @@ class PatchQuadLadderRelation:
 @dataclass(frozen=True)
 class RelationSnapshot:
     """The stored relations of Layer 3. The construction records of the scaffold graph (Chain runs, end samples
-    and their relations, ScaffoldEdges, ScaffoldJunctions, the incident-edge and shared-Chain relations) are built
-    and read in build_relation_snapshot and not stored (LAT-5): their readers read the lattice; a report rebuilds
-    them with pipeline.inspection.graph_records."""
+    and their relations, ScaffoldEdges, the incident-edge and shared-Chain relations) are built and read in
+    build_relation_snapshot and not stored (LAT-5): their readers read the lattice; a report rebuilds them with
+    pipeline.inspection.graph_records, and queries the junction kinds of the nodes there."""
 
     patch_adjacencies: Mapping[str, PatchAdjacency] = field(default_factory=dict)
     patch_chain_directional_evidence: tuple[PatchChainDirectionalEvidence, ...] = ()
