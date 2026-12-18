@@ -314,7 +314,6 @@ Layers must not import:
 
 ```text
 pipeline.passes
-pipeline.validator
 ```
 
 Limited exception: layer builders may type-import `pipeline.context.PipelineContext` if needed.

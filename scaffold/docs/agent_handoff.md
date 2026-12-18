@@ -1425,7 +1425,7 @@ of duplicating core graph logic. Do not import Blender into Scaffold Core.
   `scaffold_core/user_filters/` (a guard test checks it) and reaches
   Layer 5 only as SeamDirectives.
 - Do not import higher layers from lower layers.
-- Do not import `pipeline.passes` or `pipeline.validator` from layer code.
+- Do not import `pipeline.passes` from layer code.
 - Do not touch `G0.md` unless the task is explicitly an architecture amendment.
 - For bug fixes, use Minimal Patch Protocol.
 

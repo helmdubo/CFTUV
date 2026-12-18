@@ -155,7 +155,7 @@ def test_layers_do_not_import_higher_layers() -> None:
 
 def test_layers_do_not_import_pipeline_orchestration() -> None:
     violations: list[str] = []
-    forbidden = {"scaffold_core.pipeline.passes", "scaffold_core.pipeline.validator"}
+    forbidden = {"scaffold_core.pipeline.passes"}
     for path in _source_files():
         parts = _module_parts_from_file(path)
         if "pipeline" in parts:

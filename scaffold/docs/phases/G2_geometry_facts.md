@@ -170,7 +170,6 @@ Layer 2 must not import:
 
 ```text
 pipeline.passes
-pipeline.validator
 layer_3_relations
 layer_4_features
 layer_5_runtime

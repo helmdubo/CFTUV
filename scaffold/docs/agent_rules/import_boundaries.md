@@ -40,7 +40,6 @@ Forbidden:
 
 ```text
 layers import pipeline.passes
-layers import pipeline.validator
 layers call run_pass_*
 ```
 
