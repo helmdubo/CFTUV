@@ -31,11 +31,22 @@ PATCH_AXES_POLICY_NAME = "patch_axes_v0_no_world_bias"
 
 def build_alignment_classes(
     directional_evidence_items: tuple[PatchChainDirectionalEvidence, ...],
+    edge_order=None,
 ) -> tuple[AlignmentClass, ...]:
-    """Group directional run uses into sign-insensitive direction families."""
+    """Group directional run uses into sign-insensitive direction families.
+
+    Runs are taken in source order (the smallest Layer 0 edge index of a run,
+    edge_order; LAT-4), then by id: the first run of a class is its reference.
+    """
+
+    edge_order = edge_order or {}
+
+    def source_order(item):
+        return min((edge_order[edge] for edge in item.source_edge_ids if edge in edge_order),
+                   default=len(edge_order)), item.id
 
     groups: list[list[PatchChainDirectionalEvidence]] = []
-    for directional_evidence in sorted(directional_evidence_items, key=lambda item: item.id):
+    for directional_evidence in sorted(directional_evidence_items, key=source_order):
         if not _is_eligible(directional_evidence):
             continue
         for group in groups:

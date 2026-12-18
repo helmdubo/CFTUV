@@ -54,7 +54,7 @@ class _Mesh:
     def __init__(self, source):
         self.context = run_pass_2_features(run_pass_1_relations(run_pass_0(source)))
         relations = self.context.relation_snapshot
-        self.lattice = mesh_lattice(relations, self.context.geometry_facts)
+        self.lattice = mesh_lattice(relations, self.context.geometry_facts, tuple(self.context.source_snapshot.edges))
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.run_by_name = {self.name(run): run for run in self.runs}
         self.line_of = {run: line for p in self.lattice.patches for line in p.lines for run in line.run_ids}
@@ -399,9 +399,17 @@ def test_a_slab_with_a_hole_is_one_support_without_rejected_corners(turn):
     patch, = mesh.lattice.patches
     support, = patch.supports
     assert patch.ungrouped_line_ids == () and support.odd_cycle is None and len(support.line_ids) == 8
-    assert [line.group for line in patch.lines] == [0, 1, 0, 1, 1, 0, 1, 0]
+    # Lines in source order (LAT-4: the smallest Layer 0 edge index), named by their runs: the outline from g00
+    # (the seed, group 0) and the hole; opposite sides share a group.
+    outline = [("g00", "g30"), ("g30", "g33"), ("g33", "g03"), ("g03", "g00")]
+    hole = [("g11", "g12"), ("g12", "g22"), ("g22", "g21"), ("g21", "g11")]
+    group = {line.id: line.group for line in patch.lines}
+    via = {line.id: line.via for line in patch.lines}
+    assert [group[mesh.line("f00", *ends).id] for ends in outline] == [0, 1, 0, 1]
+    assert [group[mesh.line("f00", *ends).id] for ends in hole] == [1, 0, 1, 0]
+    assert support.seed_line_id == mesh.line("f00", "g00", "g30").id
     # The hole is reached by parallels alone: no corner joins it to the outline.
-    assert [line.via for line in patch.lines[4:]] == [Kind.PARALLEL] * 4
+    assert [via[mesh.line("f00", *ends).id] for ends in hole] == [Kind.PARALLEL] * 4
 
 
 @pytest.mark.parametrize("far_quad", (None, (8., "a0"), (8., "zz"), (-2., "a0")))
@@ -538,7 +546,7 @@ def test_a_corner_pair_at_a_node_joins_no_supports():
     patches = tuple(line_lattice.PatchLattice(patch, (line,), (line_lattice.LatticeSupport(line.id, (line.id,)),), ())
                     for patch, line in (("P", first), ("Q", second)))
     corner = line_lattice.LatticeRelation(Kind.CORNER, "ra", "rb", pi / 2, RIGHT, True, None, "n")
-    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"})
+    regions, groups = line_lattice._skeleton(patches, {"n": (corner,)}, {"ra": "a", "rb": "b"}, {"a": (0,), "b": (1,)})
     assert len(regions) == 2 and groups == {"a": 0, "b": 0}
 
 

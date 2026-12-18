@@ -238,8 +238,10 @@ def _two_rectangles(eps):
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: supports equal within tau give the line_lattice support to the first in source order "
-    "[K5; line_lattice _support_seed ties by isclose 1e-9, then by the smallest id]"))
+    "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
+    "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
+    "isclose 1e-9, then by the smallest id. The lattice (rank by tiers and the Layer 0 edge order) passes since "
+    "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
     premise(STRUCTURAL_TOLERANCE > 2 * 1.e-6, "every eps is within tau")
@@ -265,14 +267,12 @@ def _tied_firsts(context, source, signature):
     return firsts
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: of sides that tie in length the first in source order is the support (group 0), under "
-    "rotation and 1 um noise [the wide stair wall of external audit E1 and the 3 x 3 m ring walls; line_lattice "
-    "_support_seed by raw length, then by the smallest id]"))
 @pytest.mark.parametrize("mesh,degrees,offset,microns,seed", [
     ("stair", 40., 0., 0, 0), ("stair", 13., 64., 0, 0), ("stair", 0., 0., 1, 6), ("ring", 13., 0., 0, 0),
 ])
 def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns, seed):
+    # Closed by LAT-4: of sides that tie in length the first in source order (its smallest Layer 0 edge index,
+    # an input of the lattice since then) is the support (group 0), under rotation and 1 um noise.
     # The stair is listed with its edges reversed, so its right side comes first in source order; in the ring
     # the side 0:1 of each 3 x 3 m wall comes first. Either has the larger id of its tie.
     source = replace(_stair(3., 1., 3., 0.), edges=dict(reversed(_stair(3., 1., 3., 0.).edges.items()))) \

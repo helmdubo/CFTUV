@@ -119,7 +119,10 @@ def build_relation_snapshot(
     )
     rounded = {(p.patch_chain_id, frozenset(p.segment_indices)) for p in patch_chain_shape_relations if p.tangent_arc}
     run_bridged_corner_relations = build_run_bridged_corner_relations(run_corner_relations, patch_chain_spans, rounded)
-    alignment_classes = build_alignment_classes(patch_chain_directional_evidence)
+    alignment_classes = build_alignment_classes(
+        patch_chain_directional_evidence,
+        {edge: i for i, edge in enumerate(source.edges)} if source is not None else None,
+    )
     patch_axes = build_patch_axes(
         topology,
         patch_chain_directional_evidence,

@@ -116,10 +116,10 @@ def test_inspection_json_includes_alignment_classes() -> None:
     assert first_alignment == {
         "id": "alignment:0",
         "kind": "LINEAR",
-        "member_directional_evidence_ids": [
+        "member_directional_evidence_ids": [  # in source order (LAT-4): the smallest Layer 0 edge index
             "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:0",
-            "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:2",
             "patch_chain_directional_evidence:patch_chain:patch:seed:f1:0:0:0",
+            "patch_chain_directional_evidence:patch_chain:patch:seed:f0:0:0:2",
             "patch_chain_directional_evidence:patch_chain:patch:seed:f1:0:0:2",
         ],
         "patch_ids": ["patch:seed:f0", "patch:seed:f1"],

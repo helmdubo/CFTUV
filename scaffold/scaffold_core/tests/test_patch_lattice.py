@@ -107,7 +107,8 @@ def _relations(source):
 
 
 def _lattices(context):
-    return {p.patch_id: p for p in mesh_lattice(context.relation_snapshot, context.geometry_facts).patches}
+    return {p.patch_id: p for p in mesh_lattice(context.relation_snapshot, context.geometry_facts,
+                                                tuple(context.source_snapshot.edges)).patches}
 
 
 def _solve(base, filters=INTRINSIC):

@@ -5,12 +5,13 @@ Rules:
 - Partition a cut view of the lines by relative direction, independently of placement.
 - Only the supplied occurrences take part. A contradiction propagates no direction.
 - Groups are local to this view. They carry neither a sign nor a coordinate.
-- The lattice (G0 DD-56) reads only the relation snapshot and the Layer 2 facts:
-  no drift or solver metric, plan, solver mode, feature or filter. It is computed
+- The lattice (G0 DD-56) reads only the relation snapshot, the Layer 2 facts and the
+  Layer 0 edge order: no drift or solver metric, plan, solver mode, feature or filter. It is computed
   on demand and stored nowhere. Every pair has a relation; whether it carries a
   group is a separate field. Conflicts (odd cycles, rings) are named, never resolved.
 - By rule C a tolerance alone decides a relation of the lattice. Lengths within the
-  line tolerance tie and a tie is decided by source order, never by float noise.
+  line tolerance tie and a tie is decided by source order (the smallest Layer 0 edge
+  index), never by float noise or by an id.
   The measurement error only marks a relation, a ring or a defect UNCERTAIN; no
   decision reads the mark (test_rule_c_mark).
 """
@@ -22,9 +23,9 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from heapq import heappop, heappush
 from math import atan2, fsum, isclose, pi
-from typing import Mapping, NamedTuple
+from typing import Mapping, NamedTuple, Sequence
 
-from scaffold_core.ids import ChainId, PatchId
+from scaffold_core.ids import ChainId, PatchId, SourceEdgeId
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale,
@@ -246,7 +247,8 @@ class MeshLattice:
 class _Index:
     """Runs, corners and source order by patch, built once for a mesh."""
 
-    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, lines: PatchChainLines | None):
+    def __init__(self, relations: RelationSnapshot, geometry: GeometryFactSnapshot, source_edge_ids,
+                 lines: PatchChainLines | None):
         self.relations, self.geometry = relations, geometry
         self.lines = PatchChainLines(relations) if lines is None else lines
         self.runs = self.lines.runs
@@ -269,13 +271,17 @@ class _Index:
                              for c in relations.run_corner_relations}
         self.turn_error = {tuple(span.directional_evidence_ids): fsum(e for _, e in span.measured_turns)
                            for spans in relations.patch_chain_spans.values() for span in spans}
-        # Source order: the patch order of Layer 2, then the loop, the use in the loop and the run on its walk.
+        # Source order (DD-56, LAT-4): the smallest Layer 0 edge index of a run; the two sides of one Chain share
+        # it, so then the patch order of Layer 2, the loop, the use in the loop and the run on its walk.
+        edge_index = {edge: i for i, edge in enumerate(source_edge_ids)}
         patches = {patch: i for i, patch in enumerate(geometry.patch_facts)}
         self.order = {}
         for runs in self.runs_by_use.values():
             for walk, e in enumerate(runs):
                 loop = int(str(e.loop_id).rpartition(":")[2])
-                self.order[e.id] = (patches.get(e.patch_id, len(patches)), loop, e.position_in_loop, walk)
+                first = min((edge_index[edge] for edge in e.source_edge_ids if edge in edge_index),
+                            default=len(edge_index))
+                self.order[e.id] = (first, patches.get(e.patch_id, len(patches)), loop, e.position_in_loop, walk)
         self.patch_ids = [p for p in geometry.patch_facts if p in self.runs_by_patch]
         self.patch_ids += [p for p in self.runs_by_patch if p not in patches]
 
@@ -322,6 +328,7 @@ class _PatchLines(NamedTuple):
     members: Mapping[str, list]
     closed: frozenset
     order: Mapping[str, tuple]
+    run_order: Mapping[str, tuple]
     ordered: tuple[str, ...]
     total: Mapping[str, float]
     strength: Mapping[str, float]
@@ -330,7 +337,8 @@ class _PatchLines(NamedTuple):
 
 
 def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
-    """Lines in the source order of their first runs; rank: the longest tier first, a tie by source order."""
+    """Lines in source order (the first of their runs, by the smallest Layer 0 edge index); rank: the longest
+    tier first, a tie by source order."""
     runs = tuple(index.runs_by_patch.get(patch_id, ()))
     line_of, family_of, members, closed = {}, {}, defaultdict(list), set()
     for section in index.lines.sections(runs, ()):
@@ -345,13 +353,14 @@ def _patch_lines(index: _Index, patch_id: PatchId) -> _PatchLines:
     order = {}
     for e in runs:
         if e.id in line_of:
-            order.setdefault(line_of[e.id], index.order[e.id])
+            order[line_of[e.id]] = min(order.get(line_of[e.id], index.order[e.id]), index.order[e.id])
     ordered = tuple(sorted(order, key=order.__getitem__))
     total = {line: fsum(index.runs[run].length for run in members[line]) for line in ordered}
     strength = _snap(total)
     return _PatchLines(
         runs, tuple(index.corners_by_patch.get(patch_id, ())), tuple(index.bridged_by_patch.get(patch_id, ())),
-        line_of, family_of, members, frozenset(closed), order, ordered, total, strength,
+        line_of, family_of, members, frozenset(closed), order, {e.id: index.order[e.id] for e in runs}, ordered,
+        total, strength,
         {line: (-strength[line], order[line]) for line in ordered},
         frozenset(e.id for e in runs if e.shape_kind is PatchChainShapeKind.SURFACE_LINE),
     )
@@ -371,7 +380,8 @@ def _parallel_classes(view: _PatchLines, faces, normal, geometry, parallel_uncer
     of each member run but the anchor: its turn from the anchor, or the tangency
     of either on a curved patch, lies within the error of the corner tolerance.
     """
-    runs = [e for e in view.runs if e.id in view.measured and e.id in view.line_of]
+    by_id = {e.id: e for e in view.runs if e.id in view.measured and e.id in view.line_of}
+    runs = [by_id[run] for run in sorted(by_id, key=view.run_order.__getitem__)]  # in source order
     deviation = {e.id: max(geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
                            for i in e.segment_indices) for e in runs}
     tangency = dict.fromkeys(deviation, False)
@@ -521,10 +531,16 @@ def _witness(parent, first, second, closing):
 def mesh_lattice(
     relations: RelationSnapshot,
     geometry: GeometryFactSnapshot,
+    source_edge_ids: Sequence[SourceEdgeId],
     *,
     lines: PatchChainLines | None = None,
 ) -> MeshLattice:
     """Every patch lattice, the relations of every pair at each node, the skeleton and its conflicts.
+
+    The inputs (DD-56): the relation snapshot, the Layer 2 facts and the
+    Layer 0 edges in their source order (SourceMeshSnapshot.edges), which
+    decide every tie within tolerance: a run comes in source order by its
+    smallest edge index, a line by its first run, a support by its seed line.
 
     In a patch the carrying relations are RIGHT and bridged corners (the two
     lines in different groups) and the parallel classes of the patch (one
@@ -536,10 +552,11 @@ def mesh_lattice(
     cycles and rings are named; choosing the hinge to cut is the planner's.
     Nothing is stored.
     """
-    index = _Index(relations, geometry, lines)
-    patches = []
+    index = _Index(relations, geometry, source_edge_ids, lines)
+    patches, views = [], []
     for patch_id in index.patch_ids:
         view = _patch_lines(index, patch_id)
+        views.append(view)
         facts = geometry.patch_facts.get(patch_id)
         parallel_uncertain = {}
         classes = _parallel_classes(view, facts.face_normals if facts else (),
@@ -558,7 +575,8 @@ def mesh_lattice(
                     for pair, developed, deviations in pairs)
         for node, pairs in _node_relations(index).items()
     }
-    regions, group_by_line = _skeleton(patches, node_relations, line_of)
+    order = {line: key for view in views for line, key in view.order.items()}
+    regions, group_by_line = _skeleton(patches, node_relations, line_of, order)
     return MeshLattice(patches, node_relations, regions, group_by_line,
                        _rings(patches, node_relations, line_of), _defects(index))
 
@@ -697,8 +715,10 @@ def _end_deviation(index, end):
     return index.geometry.chain_facts[e.parent_chain_id].segments[i].direction_error
 
 
-def _skeleton(patches, node_relations, line_of):
-    """Supports joined across straight hinge runs; one colouring per region without an odd cycle."""
+def _skeleton(patches, node_relations, line_of, order):
+    """Supports joined across straight hinge runs; one colouring per region without an odd cycle.
+
+    The root of a region is its heaviest support by tier, a tie by the source order of its seed line."""
     support_of, group_of, weight, seed_of, keys = {}, {}, {}, {}, []
     for p in patches:
         for i, support in enumerate(p.supports):
@@ -710,7 +730,7 @@ def _skeleton(patches, node_relations, line_of):
             if line.support is not None and line.group is not None:
                 support_of[line.id], group_of[line.id] = (p.patch_id, line.support), line.group
     strength = _snap(weight)
-    rank = {key: (-strength[key], i) for i, key in enumerate(keys)}
+    rank = {key: (-strength[key], order[seed_of[key]], i) for i, key in enumerate(keys)}
     edges = defaultdict(list)
     for relations in node_relations.values():
         for relation in relations:
