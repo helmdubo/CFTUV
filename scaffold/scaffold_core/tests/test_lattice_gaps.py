@@ -313,13 +313,12 @@ def test_tied_supports_keep_their_lattice_labels(mesh, degrees, offset, microns,
 
 
 def _stored_lattice(context):
-    """The lattice the relation snapshot stores (G0 DD-56), None while it is computed on demand only."""
+    """The lattice the relation snapshot stores (G0 DD-56)."""
     return getattr(context.relation_snapshot, "line_lattice", None)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-5: the relation snapshot stores the lattice of the mesh, the one every reader reads "
-    "[line_lattice.mesh_lattice is computed on demand and stored nowhere; the overlay recomputes it]"))
+# Closed by LAT-5, was red: the relation snapshot stores the lattice of the mesh, the one every reader reads
+# [line_lattice.mesh_lattice was computed on demand and stored nowhere; the overlay recomputed it]
 @pytest.mark.parametrize("make", [make_box_corner_source, make_saddle_source])
 def test_relation_snapshot_stores_the_line_lattice(make):
     context = run_pass_1_relations(run_pass_0(enveloped(make())))

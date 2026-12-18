@@ -22,7 +22,7 @@ from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import EPSILON
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -30,7 +30,6 @@ from scaffold_core.layer_3_relations.patch_chain_incidence import (
     build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.quad_ladders import is_ladder_quad
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.layer_4_features.model import FeatureInstanceStatus, FeatureKind, FeatureSnapshot
 from scaffold_core.pipeline.bevel_binding import BevelBinding
 from scaffold_core.layer_3_relations.chain_plane import oriented_segments
@@ -154,18 +153,20 @@ def side_styles(graph, relations, loop, local=None):
 def inspect_lattice(context, graph) -> LatticeView:
     """The lattice of the mesh by Layer 3 and the runs where it and the drawn structure say different things.
 
-    The lattice is computed from the relation snapshot and the Layer 2 facts
-    alone (G0 DD-56): it reads no drift, chord, quilt or solver frame. A run is
-    drawn as Turns by the overlay's own rule (side_styles); spines and ribs
-    are those of compound paths. A mark compares a run's group in its patch.
+    The lattice is the one the relation snapshot stores (G0 DD-56): built from
+    the relation records, the Layer 2 facts and the Layer 0 source order, it
+    reads no drift, chord, quilt or solver frame. A run is drawn as Turns by
+    the overlay's own rule (side_styles); spines and ribs are those of
+    compound paths. A mark compares a run's group in its patch.
     """
     graph.require_topology(context)
     relations = context.relation_snapshot
-    lines = PatchChainLines(relations)
+    mesh = relations.line_lattice
+    if mesh is None:
+        raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
     runs_of = defaultdict(list)
     for e in relations.patch_chain_directional_evidence:
         runs_of[e.patch_chain_id].append(e.id)
-    mesh = mesh_lattice(relations, context.geometry_facts, context.topology_snapshot, context.source_snapshot, lines=lines)
     group = {run: g for lattice in mesh.patches for run, g in lattice.group_by_run.items()}
     local = graph.span_roles
     turns = []
