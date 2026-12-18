@@ -138,7 +138,7 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     from cftuv import envelope_wall_cut as bridge
 
     assert overlay._LAYERS["Lattice"] == ("Seed", "Group 0", "Group 1", "No group", "Node pairs")
-    assert overlay._LAYERS["Conflicts"] == ("Odd cycle", "Ring", "Defect +", "Defect −")
+    assert overlay._LAYERS["Conflicts"] == ("Odd cycle", "Ring")
     assert "Lattice" not in view.hidden and "Conflicts" not in view.hidden
     widths = {key: overlay._STYLE[key][2] for key in overlay._LAYERS["Lattice"] + overlay._LAYERS["Conflicts"]}
     assert widths["Seed"] > widths["Group 0"] == widths["Group 1"] >= widths["No group"] > 0
@@ -156,14 +156,8 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert len(view.points["Group 0"]) == len(view.points["Group 1"]) == 24 and len(view.points["Seed"]) == 2
     assert not view.points["No group"] and not view.points["Node pairs"]
     assert all(any(p is q for q in view.points["Group 0"]) for p in view.points["Seed"])
-    # Conflicts: the three runs of the witness cycle, six rings of four runs round the cube, a cross of three
-    # arms at each corner, whose 90 degree defect sets their length.
+    # Conflicts: the three runs of the witness cycle, six rings of four runs round the cube.
     assert len(view.points["Odd cycle"]) == 6 and len(view.points["Ring"]) == 48
-    assert len(view.points["Defect +"]) == 48 and not view.points["Defect −"]
-    corners = {tuple(round(c, 5) for c in v.co) for v in obj.data.vertices}
-    crosses = view.points["Defect +"]
-    assert {tuple(round(c, 5) for c in (a + b) / 2) for a, b in zip(crosses[::2], crosses[1::2])} == corners
-    assert len({round((a - b).length, 6) for a, b in zip(crosses[::2], crosses[1::2])}) == 1
     # The inner track lies off the pChain track, so both stay legible side by side.
     line = {tuple(round(c, 6) for c in p) for p in view.points["Line"]}
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
@@ -180,10 +174,10 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     ui.box.return_value = ui.row.return_value = ui.grid_flow.return_value = ui
     overlay.draw_panel(ui, bpy.context)
     rows = {c.kwargs.get("text"): c.kwargs.get("icon") for c in ui.operator.call_args_list}
-    assert rows["Patch lattice  ·  6"] == rows["Conflicts  ·  15"] == "HIDE_OFF"
+    assert rows["Patch lattice  ·  6"] == rows["Conflicts  ·  7"] == rows["Nodes  ·  8"] == "HIDE_OFF"
     legend = {c.kwargs["text"] for c in ui.label.call_args_list}
     assert {"Seed · 1", "Group 0 · 12", "Group 1 · 12", "Node pairs · 120", "Odd cycle · 1", "Ring · 6",
-            "Defect + · 8"} <= legend
+            "Node · 8", "Defect + · 8"} <= legend
     # A lattice row is enabled by its points: a mesh without supports can still hide its grey lines.
     supports = view.counts.pop("Lattice")
     try:
@@ -193,6 +187,37 @@ def _overlay_lattice(overlay, view, obj, base, graph):
         assert rows["Patch lattice"] == "HIDE_OFF"
     finally:
         view.counts["Lattice"] = supports
+
+
+def _overlay_nodes(overlay, view, obj, base, graph):
+    """Every node of the lattice (LAT-6a): a solid marker inside the mesh with a star where the lattice shows a
+    defect, a hollow marker on the border captioned by the turn of the border."""
+    from cftuv import envelope_wall_cut as bridge
+
+    api = bridge._scaffold(graph=True)
+    assert overlay._LAYERS["Nodes"] == ("Node", "Bend", "Border", "Defect +", "Defect −") and "Nodes" not in view.hidden
+    assert overlay._STYLE["Node"][2] == overlay._STYLE["Bend"][2] == 0 < overlay._STYLE["Border"][2]
+    corners = {tuple(round(c, 5) for c in v.co) for v in obj.data.vertices}
+    # The closed cube: eight ScaffoldNodes inside the mesh, each a solid octahedron (8 triangles) and a star of
+    # three arms, whose 90 degree defect sets their length; no bend and no border.
+    assert len(view.points["Node"]) == 8 * 24 and not view.points["Bend"] and not view.points["Border"]
+    centres = [sum((view.points["Node"][i + k] for k in range(24)), start=view.points["Node"][i] * 0) / 24
+               for i in range(0, len(view.points["Node"]), 24)]
+    assert {tuple(round(c, 5) for c in p) for p in centres} == corners
+    crosses = view.points["Defect +"]
+    assert len(crosses) == 48 and not view.points["Defect −"]
+    assert {tuple(round(c, 5) for c in (a + b) / 2) for a, b in zip(crosses[::2], crosses[1::2])} == corners
+    assert len({round((a - b).length, 6) for a, b in zip(crosses[::2], crosses[1::2])}) == 1
+    assert not any(layers == {"Nodes"} for _, _, layers in view.labels)
+    # A border node: hollow (the 12 edges of an octahedron), captioned by the turn of the border, no star.
+    markers = api.nodes(base, api.lattice(base, graph))
+    assert len(markers) == 8 and all(m.kind == "NODE" and m.turn is None and m.defect is not None for m in markers)
+    border = replace(markers[0], kind="BORDER", defect=None, turn=1.5707963267948966)
+    points, counts, labels = overlay._nodes(obj, base, (border, replace(markers[1], kind="BEND", defect=None)))
+    assert counts == {"Nodes": 2, "Border": 1, "Bend": 1}
+    assert len(points["Border"]) == 24 and len(points["Bend"]) == 24 and not points["Defect +"]
+    (text, drawn, layers), = labels
+    assert text == "+90°" and drawn == points["Border"] and layers == {"Nodes"}
 
 
 def _overlay_uncertain(overlay, view, obj, base, graph):
@@ -286,6 +311,9 @@ def _overlay_without_lattice(overlay, toggle):
         assert toggle() == {"FINISHED"}
     view = overlay._active
     assert view is not None and "TEST_LATTICE_FAILED" in log.getvalue()
+    # The nodes read the lattice: without it their layer is skipped too, the others are drawn.
+    assert "Nodes skipped" in log.getvalue() and view.counts["Nodes"] == 0
+    assert not any(view.points[key] for key in overlay._LAYERS["Nodes"])
     # The marks are still read without the lattice; the cube has none.
     assert "Uncertain marks skipped" not in log.getvalue() and view.counts["Uncertain"] == 0
     assert view.counts["Lattice"] == view.counts["Conflicts"] == 0 and view.counts["pChains"] == 24
@@ -321,7 +349,8 @@ def _overlay(mesh):
     assert view.counts == {"Patches": 6, "PatchTotal": 6, "Planar": 6, "Rect": 6, "pChains": 24,
                            "Spines": 0, "Rib": 0, "Openings": 0,
                            "Lattice": 6, "Seed": 1, "Group 0": 12, "Group 1": 12, "Node pairs": 120,
-                           "Conflicts": 15, "Odd cycle": 1, "Ring": 6, "Defect +": 8, "Uncertain": 0}
+                           "Conflicts": 7, "Odd cycle": 1, "Ring": 6, "Nodes": 8, "Node": 8, "Defect +": 8,
+                           "Uncertain": 0}
     assert len(view.points["Rect"]) == 36 and len(view.points["Line"]) == 48
     assert not any(view.points[key] for key in ("Rim", "Spine", "Deviation", "Rib", "Cross"))
     assert overlay._LAYERS["Spines"] == ("Spine", "Deviation", "Rib", "Cross")
@@ -332,6 +361,7 @@ def _overlay(mesh):
     chains = [(text, layers) for text, _, layers in view.labels if layers == {"pChains"}]
     assert len(chains) == len(names) == 24 and {text for text, _ in chains} == set(names.values())
     _overlay_lattice(overlay, view, obj, base, graph)
+    _overlay_nodes(overlay, view, obj, base, graph)
     _overlay_uncertain(overlay, view, obj, base, graph)
     uses = [u for loop in graph.loops for u in loop.uses]
     a, b = uses[:2]

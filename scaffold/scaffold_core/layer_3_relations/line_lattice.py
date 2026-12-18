@@ -1109,6 +1109,23 @@ def _tree_path(tree, start, goal):
     return tuple(reversed(relations))
 
 
+def _edge_sides(relations, geometry):
+    """The PatchChain sides of every source edge on a patch boundary and its two source vertices."""
+    sides, ends = defaultdict(int), {}
+    for e in relations.patch_chain_directional_evidence:
+        segments = geometry.chain_facts[e.parent_chain_id].segments
+        for i in e.segment_indices:
+            sides[segments[i].source_edge_id] += 1
+            ends[segments[i].source_edge_id] = (segments[i].start_source_vertex_id, segments[i].end_source_vertex_id)
+    return sides, ends
+
+
+def mesh_border(relations, geometry) -> frozenset:
+    """The source vertices on the border of the mesh or of the selection: on a source edge with one side."""
+    sides, ends = _edge_sides(relations, geometry)
+    return frozenset(v for edge, count in sides.items() if count == 1 for v in ends[edge])
+
+
 def _defects(index: _Index):
     """The angle defect of every vertex on a patch boundary inside the mesh (DD-56), by source vertex id.
 
@@ -1118,12 +1135,8 @@ def _defects(index: _Index):
     use starts. 2 pi minus the face angles of all its patches, with their
     Layer 2 error.
     """
-    geometry, sides, ends = index.geometry, defaultdict(int), {}
-    for e in index.relations.patch_chain_directional_evidence:
-        segments = geometry.chain_facts[e.parent_chain_id].segments
-        for i in e.segment_indices:
-            sides[segments[i].source_edge_id] += 1
-            ends[segments[i].source_edge_id] = (segments[i].start_source_vertex_id, segments[i].end_source_vertex_id)
+    geometry = index.geometry
+    sides, ends = _edge_sides(index.relations, geometry)
     inner = {v for edge, count in sides.items() if count > 1 for v in ends[edge]}
     inner -= {v for edge, count in sides.items() if count == 1 for v in ends[edge]}
     fans = defaultdict(list)

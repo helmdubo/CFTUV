@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, fields
+from math import fsum, pi
 from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +31,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_border
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -141,6 +142,39 @@ def inspect_lattice(context, graph) -> LatticeView:
     if mesh is None:
         raise ValueError("LINE_LATTICE_REQUIRES_SOURCE")
     return LatticeView(mesh.patches, mesh)
+
+
+@dataclass(frozen=True)
+class NodeMarker:
+    """One node of the lattice as the Nodes layer of the overlay draws it (LAT-6a), at its source vertex.
+
+    kind: NODE a ScaffoldNode inside the mesh, BEND a junction of runs inside a Chain, BORDER either of them on
+    the border of the mesh or of the selection. defect: 2 pi minus the face angles where the lattice shows a
+    defect of the skeleton (LatticeView.defects), else None. turn: the turn of the border at a BORDER node, pi
+    minus the face angles there (0 along a straight border of a flat sheet), else None.
+    """
+
+    source_vertex_id: str
+    kind: str
+    defect: float | None = None
+    turn: float | None = None
+
+
+def inspect_nodes(context, lattice: LatticeView) -> tuple[NodeMarker, ...]:
+    """Every node of the lattice as the overlay draws it: the ScaffoldNodes, then the junctions of runs inside a
+    Chain, each once by source vertex. Display only."""
+    relations, geometry = context.relation_snapshot, context.geometry_facts
+    border = mesh_border(relations, geometry)
+    angles = defaultdict(list)
+    for fan in geometry.local_face_fan_facts.values():
+        angles[fan.source_vertex_id].append(fan.interior_angle_sum)
+    defects = {d.source_vertex_id: d.defect for d in lattice.defects}
+    kinds = {v: "NODE" for node in relations.scaffold_nodes for v in node.source_vertex_ids}
+    for junction in relations.run_endpoint_junctions:
+        if junction.anchor_scaffold_node_id is None:
+            kinds.setdefault(junction.source_vertex_id, "BEND")
+    return tuple(NodeMarker(v, "BORDER", turn=pi - fsum(angles[v])) if v in border
+                 else NodeMarker(v, kind, defect=defects.get(v)) for v, kind in kinds.items())
 
 
 @dataclass(frozen=True)

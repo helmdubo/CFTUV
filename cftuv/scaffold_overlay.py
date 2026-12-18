@@ -2,7 +2,8 @@
 
 from collections import Counter
 from colorsys import hsv_to_rgb
-from math import pi
+from itertools import product
+from math import degrees, pi
 
 import bpy
 from mathutils import Vector
@@ -30,7 +31,8 @@ _LAYERS = {
     "Spines": ("Spine", "Deviation", "Rib", "Cross"),
     # Drawn first, so the wider seed stays visible under the group of each run.
     "Lattice": ("Seed", "Group 0", "Group 1", "No group", "Node pairs"),
-    "Conflicts": ("Odd cycle", "Ring", "Defect +", "Defect −"),
+    "Conflicts": ("Odd cycle", "Ring"),
+    "Nodes": ("Node", "Bend", "Border", "Defect +", "Defect −"),
     "Uncertain": ("Corner", "Shape piece", "Lattice pair", "Link"),
     "Openings": ("Reveal", "Rim"),
 }
@@ -65,9 +67,15 @@ _STYLE = {
     "Group 1": ("COLLECTION_COLOR_06", (.62, .32, 1., 1.), 3),
     "No group": ("DOT", (.5, .5, .5, 1.), 2),
     "Node pairs": ("NONE", (0., 0., 0., 0.), 1),
-    # Conflicts the lattice names and does not cut: wide halos under the lattice track, and crosses at nodes.
+    # Conflicts the lattice names and does not cut: wide halos under the lattice track.
     "Odd cycle": ("COLLECTION_COLOR_01", (1., .2, .1, 1.), 9),
     "Ring": ("COLLECTION_COLOR_03", (1., .75, 0., 1.), 9),
+    # Every node of the lattice: a solid marker inside the mesh, a smaller one at a bend inside a pChain, a hollow
+    # one on the mesh border captioned by the turn of the border (pi minus the face angles); a star where the
+    # lattice shows an angle defect, its arms as long as the defect.
+    "Node": ("DOT", (.92, .95, 1., .85), 0),
+    "Bend": ("DOT", (.55, .78, 1., .85), 0),
+    "Border": ("COLLECTION_COLOR_03", (1., .9, .35, 1.), 2),
     "Defect +": ("COLLECTION_COLOR_02", (1., .5, .1, 1.), 3),
     "Defect −": ("COLLECTION_COLOR_05", (.2, .6, 1., 1.), 3),
     # What rule C marks UNCERTAIN, each on its own track beside the stroke it marks: corners, pieces and links
@@ -209,16 +217,51 @@ def _tracks(obj, base, graph, scale, limit):
     return pairs
 
 
+def _octahedron(centre, radius, wire):
+    """A marker at a point: the edges of an octahedron (a hollow marker) or its faces (a solid one)."""
+    x, y, z = Vector((radius, 0, 0)), Vector((0, radius, 0)), Vector((0, 0, radius))
+    if wire:
+        return [p for a, b in ((x, y), (y, z), (z, x)) for s, t in product((1, -1), repeat=2)
+                for p in (centre + a * s, centre + b * t)]
+    return [p for s, t, u in product((1, -1), repeat=3) for p in (centre + x * s, centre + y * t, centre + z * u)]
+
+
+def _nodes(obj, base, markers):
+    """Every node of the lattice at its source vertex (markers: inspection.inspect_nodes): solid inside the mesh,
+    smaller at a bend inside a pChain, hollow on the mesh border with the turn of the border as its caption; a
+    star where the lattice shows a defect, its arms as long as the defect. Computed here, once: the draw callback
+    only draws these points."""
+    diagonal = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length
+    sizes = {"NODE": ("Node", diagonal * .004, False), "BEND": ("Bend", diagonal * .0025, False),
+             "BORDER": ("Border", diagonal * .005, True)}
+    points, counts, labels = {key: [] for key in _LAYERS["Nodes"]}, Counter(), []
+    for marker in markers:
+        # The source snapshot holds the mesh coordinates by source vertex id, whatever form the id takes.
+        centre = Vector(base.source_snapshot.vertices[marker.source_vertex_id].position)
+        key, radius, wire = sizes[marker.kind]
+        drawn = _octahedron(centre, radius, wire)
+        points[key].extend(drawn)
+        counts[key] += 1
+        if marker.turn is not None:
+            labels.append((f"{degrees(marker.turn):+.0f}°", drawn, frozenset({"Nodes"})))
+        if marker.defect is not None:
+            star = "Defect +" if marker.defect > 0 else "Defect −"
+            arm = diagonal * .06 * abs(marker.defect) / pi
+            for axis in (Vector((arm, 0, 0)), Vector((0, arm, 0)), Vector((0, 0, arm))):
+                points[star].extend((centre - axis, centre + axis))
+            counts[star] += 1
+    counts["Nodes"] = len(markers)
+    return points, +counts, labels
+
+
 def _lattice(obj, base, graph, view):
     """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
-    of the skeleton regions; the runs of each odd cycle and ring; a cross at each node of the skeleton whose
-    angle defect is present (view.defects), its arms as long as the defect.
+    of the skeleton regions; the runs of each odd cycle and ring.
 
     A line is captioned by its direction family, the same across hinges; a ring by its holonomy (LAT-6a): the
     rotation of its closure in mrad and its drift in parts per million of its perimeter. Everything is computed here, once: the draw callback only
     draws these points.
     """
-    pad = (Vector(obj.bound_box[6]) - Vector(obj.bound_box[0])).length * .0075
     pairs = _tracks(obj, base, graph, .0075, .3)
     runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
     group = view.group_by_run
@@ -245,16 +288,8 @@ def _lattice(obj, base, graph, view):
     for runs_of_ring, (rotation, drift) in zip(view.ring_runs, view.ring_holonomy, strict=True):
         text = "ring ?" if rotation is None else f"ring {rotation * 1e3:+.2f} mrad · {drift * 1e6:+.0f} ppm"
         labels.append((text, [p for run in runs_of_ring for p in track[run]], frozenset({"Conflicts"})))
-    for defect in view.defects:
-        key = "Defect +" if defect.defect > 0 else "Defect −"
-        # The source snapshot holds the mesh coordinates by source vertex id, whatever form the id takes.
-        centre = Vector(base.source_snapshot.vertices[defect.source_vertex_id].position)
-        arm = pad * 8 * abs(defect.defect) / pi
-        for axis in (Vector((arm, 0, 0)), Vector((0, arm, 0)), Vector((0, 0, arm))):
-            points[key].extend((centre - axis, centre + axis))
-        counts[key] += 1
     counts.update(Lattice=sum(len(lattice.supports) for lattice in view.lattices), Seed=len(seeds),
-                  Conflicts=counts["Odd cycle"] + counts["Ring"] + counts["Defect +"] + counts["Defect −"])
+                  Conflicts=counts["Odd cycle"] + counts["Ring"])
     counts["Node pairs"] = view.node_pair_count
     return points, +counts, labels
 
@@ -309,18 +344,26 @@ def _inspect(context):
         lattice_points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
         lattice_counts, lattice_labels = Counter(), []
     try:
+        # The nodes are inspection only too; they read the lattice.
+        node_points, node_counts, node_labels = _nodes(obj, base, api.nodes(base, view))
+    except Exception as exc:
+        print(f"[CFTUV] Nodes skipped: {type(exc).__name__}: {exc}", flush=True)
+        node_points, node_counts, node_labels = {key: [] for key in _LAYERS["Nodes"]}, Counter(), []
+    try:
         # The marks are inspection only too; without the lattice they show no lattice pair.
         uncertain_points, uncertain_counts = _uncertain(obj, base, graph, api.uncertain(base, graph, view))
     except Exception as exc:
         print(f"[CFTUV] Uncertain marks skipped: {type(exc).__name__}: {exc}", flush=True)
         uncertain_points, uncertain_counts = {key: [] for key in _LAYERS["Uncertain"]}, Counter()
     points.update(lattice_points)
+    points.update(node_points)
     points.update(uncertain_points)
     counts.update(lattice_counts)
+    counts.update(node_counts)
     counts.update(uncertain_counts)
-    for layer in ("Lattice", "Conflicts", "Uncertain"):
+    for layer in ("Lattice", "Conflicts", "Nodes", "Uncertain"):
         counts.setdefault(layer, 0)
-    return points, counts, labels + lattice_labels, warnings
+    return points, counts, labels + lattice_labels + node_labels, warnings
 
 
 def _restore(layer):
@@ -449,7 +492,8 @@ class _Overlay:
                     if layer in self.hidden:
                         continue
                     for key in styles:
-                        if not self.points[key] or (filled and not _STYLE[key][2]):
+                        # A node marker is no fill of the surface: the quilt fill does not replace it.
+                        if not self.points[key] or (filled and not _STYLE[key][2] and layer != "Nodes"):
                             continue
                         _, color, width = _STYLE[key]
                         if key not in self.batches:
@@ -585,8 +629,8 @@ def draw_panel(layout, context):
         count = _active.counts.get(name)
         filled = "Quilts" not in _active.hidden
         # A lattice or mark row is enabled by what it draws: grey lines of a mesh without supports can be hidden.
-        drawn = (any(_active.points[key] for key in styles) if name in ("Lattice", "Conflicts", "Uncertain")
-                 else count != 0)
+        drawn = (any(_active.points[key] for key in styles)
+                 if name in ("Lattice", "Conflicts", "Nodes", "Uncertain") else count != 0)
         row.enabled = drawn and not (name == "Patches" and filled)
         icon = "HIDE_ON" if name in _active.hidden or not row.enabled else "HIDE_OFF"
         label = {"Spines": "Compound spines", "Lattice": "Patch lattice"}.get(name, name)
@@ -603,7 +647,7 @@ def draw_panel(layout, context):
         legend.scale_y = .8
         for key in styles:
             total = _active.counts.get(key)
-            if (_active.points[key] or total) and (not filled or _STYLE[key][2]):
+            if (_active.points[key] or total) and (not filled or _STYLE[key][2] or name == "Nodes"):
                 text = "Via belt" if key == "Deviation" else key
                 if total:
                     text += f" · {total}"

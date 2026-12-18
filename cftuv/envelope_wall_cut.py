@@ -87,7 +87,7 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         if not graph:
             return api
         from scaffold_core.pipeline.chain_relations import patch_chain_roles
-        from scaffold_core.pipeline.inspection import inspect_lattice, inspect_uncertain
+        from scaffold_core.pipeline.inspection import inspect_lattice, inspect_nodes, inspect_uncertain
         from scaffold_core.pipeline.patch_traits import patch_traits
         from scaffold_core.pipeline.uv_graph import build_uv_graph, patch_chain_labels
         api.patch_chain_roles, api.patch_traits = patch_chain_roles, patch_traits
@@ -96,6 +96,8 @@ def _scaffold(*, bevels=False, join_bevels=False, marks=False, inspection=False,
         api.lattice = inspect_lattice
         # What rule C marks UNCERTAIN: corners, pieces, lattice pairs and surface links (display only).
         api.uncertain = inspect_uncertain
+        # Every node of the lattice, the border nodes with the turn of the border (display only).
+        api.nodes = inspect_nodes
         return api
     except ImportError as exc:
         if graph:

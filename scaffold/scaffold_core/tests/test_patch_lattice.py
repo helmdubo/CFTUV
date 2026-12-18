@@ -13,17 +13,18 @@ Rules:
 - No production logic here.
 """
 
-from math import cos, radians, sin
+from math import cos, fsum, pi, radians, sin
 
 import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.pipeline.inspection import (
-    UncertainView, inspect_lattice, inspect_uncertain,
+    UncertainView, inspect_lattice, inspect_nodes, inspect_uncertain,
 )
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
 from scaffold_core.pipeline.quilt_plan import plan_quilts, prepare_quilts, solve_quilts
+from scaffold_core.tests.fixtures.lattice_meshes import make_box_corner_source
 from scaffold_core.tests.fixtures.run_corner_sheets import make_notched_sheet_source
 from scaffold_core.tests.fixtures.strip_patches import _mesh
 from scaffold_core.tests.test_lattice_invariance import _exact_ring, _stair, lattice_of, moved
@@ -231,6 +232,28 @@ def test_the_patch_lattice_agrees_with_the_layer_5_island_where_both_decide(name
 def _view(source):
     prepared = prepare_quilts(run_pass_3_filters(_relations(source), INTRINSIC))
     return prepared, inspect_lattice(prepared.context, prepared.structure)
+
+
+@pytest.mark.parametrize("make,inner", [
+    (lambda: make_notched_sheet_source(False), {}),
+    (make_box_corner_source, {"0": pi / 2}),
+])
+def test_the_nodes_layer_marks_every_node_and_the_border_by_its_turn(make, inner):
+    # LAT-6a: every ScaffoldNode and bend is a marker. A node inside the mesh carries the defect the lattice shows
+    # (2 pi minus its face angles); a node on the border of the mesh carries the turn of the border, pi minus its
+    # face angles, where a corner of the open side had no star. On a disc the turns and the defects sum to 2 pi.
+    prepared, view = _view(make())
+    markers = {m.source_vertex_id: m for m in inspect_nodes(prepared.context, view)}
+    border = {v: m for v, m in markers.items() if m.kind == "BORDER"}
+    assert {v: m.defect for v, m in markers.items() if m.kind != "BORDER"} == pytest.approx(inner)
+    assert border and all(m.defect is None and m.turn is not None for m in border.values())
+    assert all(m.turn is None for v, m in markers.items() if v not in border)
+    assert fsum(m.turn for m in border.values()) + fsum(inner.values()) == pytest.approx(2 * pi, abs=1e-9)
+    # The records of the lattice are the source: no ScaffoldNode or bend is missing.
+    relations = prepared.context.relation_snapshot
+    nodes = {v for n in relations.scaffold_nodes for v in n.source_vertex_ids}
+    nodes |= {j.source_vertex_id for j in relations.run_endpoint_junctions if j.anchor_scaffold_node_id is None}
+    assert markers.keys() == nodes
 
 
 def _piece_kinds(prepared):
