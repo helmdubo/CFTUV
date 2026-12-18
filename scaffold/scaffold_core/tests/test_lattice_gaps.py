@@ -201,12 +201,9 @@ def _leaning_quad(degrees, width=3., height=2.):
     return _mesh("lean", points, faces)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-I LAT-4: line_lattice never drops a line of a Layer 3 RIGHT corner silently: it keeps a group or names "
-    "a conflict [K6; partition_lines skips a corner whose chords deviate by more than drift, silently. Since G0 "
-    "DD-56 (second edition) the patch lattice reads no drift; the veto lives where the Layer 5 island calls "
-    "partition_lines with chords and a drift (skeleton.py)]"))
 def test_the_chord_veto_never_drops_a_right_corner_line_silently():
+    # K6, closed by LAT-4: the chord veto moved into Layer 5 (frame_free.veto_right_corners), which names each
+    # corner it leaves out (RIGHT_CORNER_VETOED, test_support_axes); partition_lines ties every corner it gets.
     context = relations(_leaning_quad(.5))
     relations_ = context.relation_snapshot
     corners = relations_.run_corner_relations

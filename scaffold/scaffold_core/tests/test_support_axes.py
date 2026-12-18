@@ -83,3 +83,21 @@ def test_a_peak_stays_free_through_a_frame_change(turn, straighten):
         assert {edge for edge, role in roles.items() if role != "OBLIQUE"} == {
             frozenset((0, 2)), frozenset((0, 6)), frozenset((2, 8))}
         assert set(pins) == {0, 1, 2, 3, 5, 6, 8}
+
+
+@pytest.mark.parametrize("degrees", [.05, .5, 2., 5.])
+def test_the_island_names_each_right_corner_its_chords_veto(degrees):
+    # LAT-4 (K6): Layer 3 reads four right corners on a quad whose right side leans in its plane; the island's
+    # chords disprove the two at the leaning side beyond its drift, and the island says so (INFO) instead of
+    # dropping them silently. The leaning line stays outside the bipartition (OBLIQUE), never a conflict.
+    from scaffold_core.layer_5_runtime.frame_free import RIGHT_CORNER_VETOED
+    from scaffold_core.tests.test_lattice_gaps import _leaning_quad
+
+    base = run_pass_1_relations(run_pass_0(_leaning_quad(degrees)))
+    plan = plan_quilts(run_pass_3_filters(run_pass_2_features(base, FeatureOptions()), FilterOptions(intrinsic=True)))
+    result, _ = solve_quilts(plan, structural_rows=True)
+    skeleton, = result.skeletons
+    vetoed = [d for d in skeleton.diagnostics if d.startswith(RIGHT_CORNER_VETOED)]
+    assert len(vetoed) == (0 if degrees < .1 else 2)
+    assert not [d for d in skeleton.diagnostics if "conflict" in d]
+    assert ("OBLIQUE" in skeleton.axis_role_by_run.values()) == bool(vetoed)

@@ -21,7 +21,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from enum import Enum
 from heapq import heappop, heappush
-from math import atan2, cos, fsum, isclose, pi
+from math import atan2, fsum, isclose, pi
 from typing import Mapping, NamedTuple
 
 from scaffold_core.ids import ChainId, PatchId
@@ -1006,9 +1006,12 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
                     alignment_by_run=None, flat=(), patch_facts=None, rank=None, components=None, peers=None):
     """Return the two groups relative to the strongest support, or None on conflict.
 
-    RIGHT is a candidate. Two measured chords can disprove it even within
-    recognition tolerance. Curved surfaces need their intrinsic turns.
-    On a flat outline parallel members of the same alignment can tie
+    Every Layer 3 RIGHT corner and bridged corner between two lines ties
+    them: a line of such a corner keeps a group or is named in a conflict,
+    never dropped. A caller that disproves a corner by its own measure (the
+    Layer 5 chord veto, frame_free.veto_right_corners) leaves it out of
+    corners and names it (LAT-4, K6). Chords and drift serve the parallels:
+    on a flat outline parallel members of the same alignment can tie
     otherwise disconnected stretches. Across a fold, compare only distinct
     loops along a common tangent to all faces of the patch. This direction
     is invariant under transport about each hinge.
@@ -1030,14 +1033,9 @@ def partition_lines(runs, line_of, lengths, corners, bridged=(), *, anchor=None,
              for c in corners if c.kind is RunCornerKind.RIGHT]
     pairs.extend((c.arriving_directional_evidence_id, c.leaving_directional_evidence_id, c) for c in bridged)
     directions = {key: normalize(e.direction) for key, e in members.items() if key in chords}
-    for a, b, corner in pairs:
+    for a, b, _ in pairs:
         if a not in members or b not in members:
             continue
-        if a in directions and b in directions:
-            deviation = (dot(directions[a], directions[b]) if members[a].patch_id in flat
-                         else cos(corner.interior_angle_sum))
-            if abs(deviation) * min(members[a].length, members[b].length) > drift:
-                continue
         first, second = line_of[a], line_of[b]
         if first != second:
             edges[first].add(second)
