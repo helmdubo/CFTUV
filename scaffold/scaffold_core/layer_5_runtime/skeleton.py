@@ -341,7 +341,7 @@ def _island_skeleton(island, assembly, relations, geometry, lookups, strip=None,
                 runs, line_of, signs, island.stitched_chain_ids, diagnostics
             )
         if length_by_line is None:
-            length_by_line = frame_free.line_lengths(runs, line_of)
+            length_by_line = frame_free.line_lengths(runs, line_of, set(island.stitched_chain_ids))
         axis_by_line = None
         # DD-54 permits the marked-rail join only outside a rigid frame.
         if ladders:

@@ -86,7 +86,7 @@ def join_stitched_lines(runs, line_of, signs, stitched_chain_ids, diagnostics):
     for e in runs:
         if str(e.parent_chain_id) in stitched and e.id in signs and e.id in line_of:
             runs_by_chain.setdefault(str(e.parent_chain_id), []).append(e)
-    part_length = line_lengths(runs, line_of)
+    part_length = line_lengths(runs, line_of, set(stitched_chain_ids))
     pairs: list = []
     second_sides: list = []  # per pair joined across two lines: its second side, laid on the first
     for chain_id in sorted(runs_by_chain):
@@ -455,14 +455,22 @@ def _node_at(e, source_vertex, node_by_run_end) -> str:
     return node_by_run_end[(e.id, role)]
 
 
-def line_lengths(runs, line_of) -> dict[str, float]:
-    """The length of each island line: the sum of its runs' lengths."""
+def line_lengths(runs, line_of, stitched_chain_ids=()) -> dict[str, float]:
+    """The length of each island line: the sum of its runs' lengths, the two sides of a stitched Chain once."""
 
     length_by_line: dict[str, float] = {}
+    laid = set()
     for e in runs:
         line_id = line_of.get(e.id)
-        if line_id is not None:
-            length_by_line[line_id] = length_by_line.get(line_id, 0.0) + e.length
+        if line_id is None:
+            continue
+        if stitched_chain_ids and e.parent_chain_id in stitched_chain_ids:
+            span = line_id, e.parent_chain_id, frozenset(e.segment_indices)
+            if span in laid:
+                length_by_line.setdefault(line_id, 0.0)
+                continue
+            laid.add(span)
+        length_by_line[line_id] = length_by_line.get(line_id, 0.0) + e.length
     return length_by_line
 
 
