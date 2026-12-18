@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from scaffold_core.layer_1_topology.build import build_topology_snapshot
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.layer_3_relations.model import ScaffoldJunctionKind
@@ -127,7 +128,7 @@ def test_scaffold_junction_builder_does_not_change_layer_1_or_graph_identity() -
     original_nodes = tuple(snapshot.scaffold_nodes)
     original_edges = tuple(snapshot.scaffold_edges)
 
-    build_scaffold_junctions(snapshot.scaffold_nodes, snapshot.scaffold_edges)
+    build_scaffold_junctions(snapshot.scaffold_nodes, snapshot.scaffold_edges, self_seam_kinds(topology))
 
     assert dict(topology.vertices) == original_vertices
     assert dict(topology.chains) == original_chains

@@ -25,7 +25,8 @@ from typing import Iterable, Mapping, Sequence
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId, SourceVertexId, VertexId
-from scaffold_core.layer_1_topology.model import SurfaceModel
+from scaffold_core.layer_1_topology.model import SelfSeamKind, SurfaceModel
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
 from scaffold_core.layer_2_geometry.measures import COLLINEAR_SINE, EPSILON, add, cross, dot, length, normalize, scale, vertex_vector
 from scaffold_core.layer_3_relations.model import (
@@ -44,9 +45,6 @@ from scaffold_core.layer_3_relations.model import (
     ScaffoldNode,
     ScaffoldNodeIncidentEdgeRelationKind,
     SharedChainPatchChainRelation,
-)
-from scaffold_core.layer_3_relations.patch_chain_incidence import (
-    build_chain_patch_chain_incidence_index,
 )
 from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import DIRECTION_COMPATIBILITY_MIN_DOT
 from scaffold_core.layer_3_relations.roundoff import is_parallel, straight_chord_error, structural_match, uncertain_near
@@ -340,12 +338,8 @@ def _patch_occurrence_angle(
 
 
 def _self_seam_chain_ids(topology: SurfaceModel) -> set[ChainId]:
-    self_seam_chain_ids: set[ChainId] = set()
-    for chain_id, uses in build_chain_patch_chain_incidence_index(topology).items():
-        patch_ids = tuple(use.patch_id for use in uses)
-        if len(patch_ids) != len(set(patch_ids)):
-            self_seam_chain_ids.add(chain_id)
-    return self_seam_chain_ids
+    """The SEAM_SELF Chains with two sides in one patch (a slit is no SEAM_SELF for a family)."""
+    return {chain_id for chain_id, kind in self_seam_kinds(topology).items() if kind is SelfSeamKind.TWO_SIDES}
 
 
 def _shared_chain_crossings(

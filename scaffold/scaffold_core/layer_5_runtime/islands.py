@@ -68,7 +68,6 @@ STITCH_FRAME_BARRIER = "frame cannot cross between rigid parts"
 STITCH_TRANSITION_INVALID = "transition failed metric or winding proof"
 STITCH_DEFECT_REASON = "angle defect exceeds stitch limit"
 STITCH_PAIRED_LINE_REASON = "paired surface lines agree within angle uncertainty and station budget"
-STITCH_DEFECT_TOLERANCE = 1e-3
 OVERLAP_TOLERANCE = 1e-6  # relative to the smaller of the two interacting triangles
 
 
@@ -721,7 +720,7 @@ def _paired_line_gate(context, adjacency, lines, defects, tested):
     for vertex, (_, a), (_, b) in zip(vertices[1:-1], *sides):
         defect = defects.get(vertex)
         if (defect is None or not isfinite(defect) or not isfinite(a + b)
-                or abs(defect) > STITCH_DEFECT_TOLERANCE + a + b):
+                or abs(defect) > RESIDUAL_TOLERANCE_PER_SPAN + a + b):
             return False
     return sum(_line_residual(segments, side) for side in sides) <= RESIDUAL_TOLERANCE_PER_SPAN * chain.length
 
@@ -743,7 +742,7 @@ def _gate(source, topology, chain_id, angle_by_source_vertex, cut_chains_by_vert
     for v in tested:
         if v not in defects or not isfinite(defects[v]):
             return False, f"missing angle data at {v}", measured, tested
-        if abs(defects[v]) > STITCH_DEFECT_TOLERANCE:
+        if abs(defects[v]) > RESIDUAL_TOLERANCE_PER_SPAN:
             return False, STITCH_DEFECT_REASON, measured, tested
     return True, "all would-be interior vertices have near-zero defect", measured, tested
 
@@ -799,7 +798,7 @@ def _station_proof(context, d, gaps, turn=0., normal_error=0., angles_ok=True):
     drift = RESIDUAL_TOLERANCE_PER_SPAN * span
     if not angles_ok:
         reason = "ANGLE_CONFLICT"
-    elif not (turn <= STITCH_DEFECT_TOLERANCE and normal_error <= STITCH_DEFECT_TOLERANCE):
+    elif not (turn <= RESIDUAL_TOLERANCE_PER_SPAN and normal_error <= RESIDUAL_TOLERANCE_PER_SPAN):
         reason = "INCOMPATIBLE_TRANSFORM"
     elif len(gaps) != len(facts.segments) + 1 or not all(gap <= drift for _, gap in gaps):
         reason = "STATION_GAP"

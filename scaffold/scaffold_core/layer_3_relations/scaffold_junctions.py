@@ -11,9 +11,11 @@ Rules:
 from __future__ import annotations
 
 from collections import defaultdict
+from typing import Mapping
 
 from scaffold_core.core.evidence import Evidence
 from scaffold_core.ids import ChainId, PatchChainId, PatchId
+from scaffold_core.layer_1_topology.model import SelfSeamKind
 from scaffold_core.layer_3_relations.model import (
     ScaffoldEdge,
     ScaffoldJunction,
@@ -29,8 +31,13 @@ CROSS_PATCH_POLICY_NAME = "scaffold_junction_cross_patch_v0"
 def build_scaffold_junctions(
     scaffold_nodes: tuple[ScaffoldNode, ...],
     scaffold_edges: tuple[ScaffoldEdge, ...],
+    self_seams: Mapping[ChainId, SelfSeamKind],
 ) -> tuple[ScaffoldJunction, ...]:
-    """Classify implemented junction overlays for existing ScaffoldNodes."""
+    """Classify implemented junction overlays for existing ScaffoldNodes.
+
+    SELF_SEAM reads the Layer 1 query (queries.self_seam_kinds): a node where
+    both sides of a TWO_SIDES Chain meet.
+    """
 
     edge_by_id = {edge.id: edge for edge in scaffold_edges}
     edge_by_patch_chain_id = {
@@ -41,7 +48,7 @@ def build_scaffold_junctions(
     for node in sorted(scaffold_nodes, key=lambda item: item.id):
         incident_edges = _incident_edges(node, edge_by_patch_chain_id)
         grouped_edge_ids = _self_seam_edge_ids_by_chain_and_patch(
-            tuple(edge.id for edge in incident_edges),
+            tuple(edge.id for edge in incident_edges if self_seams.get(edge.chain_id) is SelfSeamKind.TWO_SIDES),
             edge_by_id,
         )
         for (chain_id, patch_id), edge_ids in sorted(

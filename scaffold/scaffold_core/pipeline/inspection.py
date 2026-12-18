@@ -21,6 +21,7 @@ from scaffold_core.layer_1_topology.invariants import validate_topology
 from scaffold_core.layer_1_topology.model import PatchChain, SurfaceModel
 from scaffold_core.layer_1_topology.queries import patch_chain_vertices
 from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot, Vector3
+from scaffold_core.layer_2_geometry.measures import EPSILON
 from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, PatchLattice, mesh_lattice
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
@@ -41,7 +42,6 @@ from scaffold_core.pipeline.patch_traits import patch_traits
 
 
 InspectionDict = dict[str, object]
-DIRECTION_STABLE_EPSILON = 1.0e-9
 
 
 def inspect_semantics(context, graph):
@@ -460,10 +460,10 @@ def geometry_summary_to_dict(geometry: GeometryFactSnapshot, detail: str = "comp
                 "plane_normal": list(facts.plane_normal) if facts.plane_normal is not None else None,
                 "plane_deviation": facts.plane_deviation,
                 "chord_deviation": facts.chord_deviation,
-                "is_closed": facts.chord_length <= DIRECTION_STABLE_EPSILON,
+                "is_closed": facts.chord_length <= EPSILON,
                 "is_direction_stable": (
                     facts.shape_hint.value != "UNKNOWN"
-                    and facts.chord_length > DIRECTION_STABLE_EPSILON
+                    and facts.chord_length > EPSILON
                 ),
                 "source_vertex_run": [
                     str(source_vertex_id)

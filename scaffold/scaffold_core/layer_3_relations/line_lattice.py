@@ -29,7 +29,7 @@ from scaffold_core.layer_2_geometry.facts import GeometryFactSnapshot
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, angle_between, cross, dot, length, max_station_error, normalize, scale,
 )
-from scaffold_core.layer_3_relations.build import signed_dihedral
+from scaffold_core.layer_3_relations.build import classify_dihedral, signed_dihedral
 from scaffold_core.layer_3_relations.model import (
     DihedralKind,
     PatchChainEndpointRole,
@@ -64,7 +64,7 @@ class LatticeRelation:
     """The relation of one pair of runs; angle_kind classes the angle by the corner tolerance.
 
     For SAME_CHAIN the angle is the signed dihedral of the shared source edge
-    at the node (convex > 0) and dihedral_kind classes it by rule C. For
+    at the node (convex > 0) and classify_dihedral classes it by rule C. For
     ACROSS_HINGE the angle is the smallest development through the straight
     hinge runs at the node; the pair carries only when every such development
     is STRAIGHT, or every one RIGHT. hinge_chain_id names the Chain of that
@@ -601,15 +601,6 @@ def _dihedral(index, first, second, edge):
     return signed_dihedral(*normals, scale(segment.direction, first.orientation_sign)), deviation
 
 
-def _dihedral_kind(angle):
-    """By rule C: coplanar within the structural tolerance, else convex or concave by its sign."""
-    if angle is None:
-        return None
-    if abs(angle) <= STRUCTURAL_TOLERANCE:
-        return DihedralKind.COPLANAR
-    return DihedralKind.CONVEX if angle > 0. else DihedralKind.CONCAVE
-
-
 def _node_relations(index: _Index):
     """The relation of every pair of run ends at each node (G0 DD-56), developed about the hinges.
 
@@ -671,7 +662,7 @@ def _pair(index, node, x, y, fans, partner, corner_of, tangents):
     if partner.get(x) == y:
         angle, deviation = _dihedral(index, first, second, _terminal_edge(first, x[1]))
         return LatticeRelation(LatticeRelationKind.SAME_CHAIN, x[0], y[0], angle, None, _straight(first, second),
-                               first.parent_chain_id, node, _dihedral_kind(angle),
+                               first.parent_chain_id, node, None if angle is None else classify_dihedral(angle, deviation),
                                angle is not None and uncertain_near(abs(angle), deviation)), (), ()
     corner = corner_of.get(x)
     if corner is not None and corner is corner_of.get(y):

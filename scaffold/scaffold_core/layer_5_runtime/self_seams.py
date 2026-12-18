@@ -12,6 +12,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from math import dist, isclose, isfinite
 
+from scaffold_core.layer_1_topology.model import SelfSeamKind
+from scaffold_core.layer_1_topology.queries import self_seam_kinds
+
 SELF_SEAM_REL_TOLERANCE = 1e-5
 
 
@@ -40,14 +43,18 @@ class SelfSeamMeasurement:
 
 
 def self_seam_edges(context) -> tuple[SelfSeamEdge, ...]:
-    """Pair physical edge uses, including a single pChain returning along a slit."""
+    """Pair physical edge uses of the SEAM_SELF Chains of Layer 1 (queries.self_seam_kinds): the two sides of a
+    TWO_SIDES Chain, and a SLIT, a single pChain returning along its edges."""
+    topology = context.topology_snapshot
+    kinds = self_seam_kinds(topology)
     uses = defaultdict(list)
-    for side in context.topology_snapshot.patch_chains.values():
+    for side in topology.patch_chains.values():
         uses[side.chain_id].append(side)
     geometry = context.geometry_facts
     edges = []
     for chain_id, pair in sorted(uses.items()):
-        if len(pair) > 2 or pair[0].patch_id != pair[-1].patch_id:
+        kind = kinds.get(chain_id)
+        if kind is None or (kind is SelfSeamKind.TWO_SIDES and len(pair) != 2):
             continue
         pair.sort(key=lambda s: -s.orientation_sign)
         banks = defaultdict(list)

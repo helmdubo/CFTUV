@@ -13,8 +13,8 @@ from collections import defaultdict
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.ids import ChainId
-from scaffold_core.layer_1_topology.model import BoundaryLoopKind, SurfaceModel
-from scaffold_core.layer_1_topology.queries import patch_chain_vertices
+from scaffold_core.layer_1_topology.model import BoundaryLoopKind, SelfSeamKind, SurfaceModel
+from scaffold_core.layer_1_topology.queries import patch_chain_vertices, self_seam_kinds
 
 
 def validate_topology(model: SurfaceModel) -> tuple[Diagnostic, ...]:
@@ -72,6 +72,7 @@ def validate_chain_cardinality(model: SurfaceModel) -> tuple[Diagnostic, ...]:
     for use in model.patch_chains.values():
         uses_by_chain[use.chain_id].append(str(use.id))
         patches_by_chain[use.chain_id].append(str(use.patch_id))
+    self_seams = self_seam_kinds(model)
 
     for chain_id in model.chains:
         use_ids = uses_by_chain.get(chain_id, [])
@@ -99,7 +100,7 @@ def validate_chain_cardinality(model: SurfaceModel) -> tuple[Diagnostic, ...]:
                     entity_ids=(str(chain_id), *use_ids),
                 )
             )
-        elif use_count == 2 and unique_patch_count == 1:
+        elif use_count == 2 and self_seams.get(chain_id) is SelfSeamKind.TWO_SIDES:
             diagnostics.append(
                 Diagnostic(
                     code="TOPOLOGY_CHAIN_SEAM_SELF",
