@@ -10,6 +10,7 @@ from itertools import islice, permutations
 from math import cos, pi, sin, sqrt
 from types import SimpleNamespace as Record
 
+from scaffold_core.layer_3_relations import line_lattice
 from scaffold_core.layer_3_relations.line_lattice import colour_lines
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_5_runtime.frame_free import island_groups
@@ -204,3 +205,19 @@ def test_across_a_fold_only_a_common_tangent_of_its_faces_ties_two_loops():
         assert _groups(runs, dict(x="x", y="y"), dict(x=1., y=.9), (), chords={"x", "y"}, patch_facts=facts,
                        direction_by_run=dict.fromkeys("xy", ("p", 0, 0))) == expected
     assert not _groups(runs, dict(x="x", y="y"), {}, (), chords=())
+
+
+def test_the_lattice_keeps_a_parallel_class_whose_longest_side_its_corners_contradict():
+    # The same lines as the lattice of a patch: the record holds a star of the class, the colouring every pair.
+    strength = dict(r=9., s=8., p=5., a=4., b=3.)
+    place = {line: (i,) for i, line in enumerate(strength)}
+    corners = tuple(Record(kind=RunCornerKind.RIGHT, first_directional_evidence_id=a, second_directional_evidence_id=b,
+                           interior_angle_sum=pi / 2, uncertain=False) for a, b in ("rs", "rp", "sp", "ra"))
+    view = line_lattice._PatchLines((), corners, (), {k: k for k in strength}, {k: (k,) for k in strength}, frozenset(),
+                                    place, place, tuple(strength), strength, strength,
+                                    {k: (-v, place[k]) for k, v in strength.items()}, frozenset(), {},
+                                    {k: k for k in strength}, dict.fromkeys(strength, False))
+    record = line_lattice._patch_record("P", view, ((("p", "p"), ("a", "a"), ("b", "b")),), None, {})
+    assert {line.id: line.group for line in record.lines} == dict(r=0, s=1, p=None, a=1, b=1)
+    assert [(r.first_run_id, r.second_run_id) for r in record.relations if r.parity == 0] == [("p", "a"), ("p", "b")]
+    assert record.supports[0].seed_line_id == "r" and record.supports[0].odd_cycle is not None
