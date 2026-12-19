@@ -88,10 +88,10 @@
       "position_reads": 30
     },
     "solver": {
-      "tolerance_calls": 23,
+      "tolerance_calls": 22,
       "float_thresholds": 36,
       "named_threshold_compares": 82,
-      "raw_value_keys": 35,
+      "raw_value_keys": 34,
       "round_calls": 12,
       "position_reads": 22
     },
@@ -228,8 +228,7 @@
         "layer_5_runtime/relief_fill.py": 2,
         "layer_5_runtime/self_seams.py": 1,
         "layer_5_runtime/skeleton.py": 2,
-        "layer_5_runtime/slit_fill.py": 3,
-        "layer_5_runtime/transition_frame.py": 1
+        "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
         "layer_5_runtime/axis_solve.py": 5,
@@ -272,7 +271,7 @@
         "layer_5_runtime/quilt_fill.py": 4,
         "layer_5_runtime/relief_fill.py": 6,
         "layer_5_runtime/skeleton.py": 7,
-        "layer_5_runtime/transition_frame.py": 2,
+        "layer_5_runtime/transition_frame.py": 1,
         "layer_5_runtime/uv_marks.py": 1,
         "layer_5_runtime/uv_quality.py": 3
       },

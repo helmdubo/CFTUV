@@ -12,12 +12,14 @@ from math import dist
 
 import pytest
 
+from scaffold_core.layer_5_runtime.transition_frame import develop_transition
 from scaffold_core.layer_5_runtime.islands import STITCH_TRANSITION_INVALID, StitchOutcome, build_islands
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.planning import plan_quilts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_fillet_order import _corner
 from scaffold_core.tests.test_frame_closures import _facade
+from scaffold_core.tests.test_lattice_invariance import moved
 from scaffold_core.tests.test_transition_constraints import _context, _rename
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveKind
 
@@ -56,6 +58,16 @@ def test_stale_candidate_must_still_pass_all_face_metrics_under_join():
     assert len(assembly.islands) == 3
     assert all(d.outcome is StitchOutcome.FRAME_BARRIER and d.reason == STITCH_TRANSITION_INVALID
                for d in assembly.decisions)
+
+
+@pytest.mark.parametrize("twist,kept", [(5e-5, True), (5e-4, False)])
+def test_a_development_is_judged_by_its_budget_at_every_place(twist, kept):
+    # The shortest side of a quad is 0.13 m, so its budget is 0.13 mm at any distance from the origin.
+    transition, = _corner(3.).feature_snapshot.transitions
+    context = _corner(3., twist=twist)
+    for degrees, offset in ((0., 0.), (13., 0.), (0., 30.), (77., 140.)):
+        source = moved(context.source_snapshot, degrees, offset)
+        assert (develop_transition(source, context.topology_snapshot, transition) is not None) is kept
 
 
 def test_a_rail_requires_one_host_per_supplied_occurrence():
