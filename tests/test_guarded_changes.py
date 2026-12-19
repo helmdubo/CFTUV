@@ -91,6 +91,10 @@ def test_the_exit_code_tells_a_finding_from_a_failure(tmp_path, monkeypatch, cha
         guard.main("base", "no-such-commit")
 
 
+def test_one_of_two_equal_checks_is_a_lost_check():
+    assert guard.weakened_test("assert a\nassert a\n", "assert a\n") == ["- assert a"]
+
+
 def test_every_guarded_file_exists():
     """A renamed file would drop out of the guard in silence."""
     assert all((ROOT / name).is_file() for name in (*guard.RULES, guard.BUDGET))
