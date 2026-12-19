@@ -164,8 +164,8 @@ def _overlay_lattice(overlay, view, obj, base, graph):
     assert not line.intersection(tuple(round(c, 6) for c in p) for key in ("Group 0", "Group 1")
                                  for p in view.points[key])
     captions = [(text, segments) for text, segments, layers in view.labels if layers == {"Lattice"}]
-    families = {line.id: line.direction_family_id.rpartition(":")[2] for p in patches for line in p.lines}
-    assert sorted(text for text, _ in captions) == sorted(f"F{n}" for n in families.values())
+    # The rim of a face turns with the face behind it, so no line of the cube goes on through a hinge.
+    assert sorted(text for text, _ in captions) == sorted(f"L{n}" for n in range(24)) and not lattice.mesh.following
     # Each ring is captioned by its holonomy (LAT-6a): the cube is exact, each ring closes on itself.
     rings = [(text, segments) for text, segments, layers in view.labels if layers == {"Conflicts"}]
     assert len(rings) == 6 and all(text.startswith("ring ") and "mrad" in text for text, _ in rings)

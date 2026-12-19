@@ -40,14 +40,15 @@ GENERATED = {"__eq__", "__hash__", "__repr__", "__init__", "__post_init__"}
 UNREAD = {
     # Families, rails, the scaffold graph, AlignmentClass, PatchAxes and the records of their modules.
     "CUT-4": {
-        "AlignmentClass": "evidence kind",
+        "AlignmentClass": "evidence kind patch_ids",
         "ConnectedDirectionFamily": "branch_records confidence evidence ordered_member_directional_evidence_ids "
                                     "patch_ids",
-        "CrossingRecord": "measured_angle_radians signed_dihedral_radians transported_normal_dot",
-        "LatticeLine": "direction_family_id",
-        "PatchAxes": "confidence evidence patch_id primary_direction secondary_alignment_class_id secondary_direction "
-                     "source",
+        "CrossingRecord": "first_patch_chain_id first_patch_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
+                          "second_patch_id signed_dihedral_radians transported_normal_dot",
+        "PatchAxes": "confidence evidence patch_id primary_alignment_class_id primary_direction "
+                     "secondary_alignment_class_id secondary_direction source",
         "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
+        "RelationSnapshot": "alignment_classes connected_direction_families patch_axes scaffold_nodes",
         "ScaffoldEdge": "evidence loop_id",
         "ScaffoldNode": "evidence incident_patch_chain_ids loop_corner_ids patch_chain_endpoint_relation_ids "
                         "patch_chain_endpoint_sample_ids patch_ids",
@@ -55,7 +56,6 @@ UNREAD = {
                                             "first_patch_chain_id first_scaffold_edge_id normal_dot "
                                             "patch_chain_endpoint_relation_id policy "
                                             "second_endpoint_role second_patch_chain_id second_scaffold_edge_id",
-        "ScaffoldRailSegment": "ordered_station_member_ids ordered_trace_node_ids",
         "SharedChainPatchChainRelation": "evidence first_patch_id first_scaffold_edge_id kind policy second_patch_id "
                                          "second_scaffold_edge_id",
     },
@@ -77,7 +77,6 @@ UNREAD = {
         "PatchChainShapeRelation": "confidence end_source_vertex_id evidence is_planar law_error_max "
                                    "start_source_vertex_id surface_turn_max tilt_max tilt_min",
         "PatchGeometryFacts": "centroid",
-        "RelationSnapshot": "run_bridged_corner_relations",
         "RunBridgedCornerRelation": "confidence evidence id patch_id",
         "RunCornerRelation": "evidence",
         "SurfaceLink": "plane relation",
@@ -95,7 +94,7 @@ UNREAD = {
         "LatticeRelation": "angle dihedral_kind node_id",
         "LatticeRing": "line_ids",
         "LatticeSupport": "line_ids odd_cycle",
-        "MeshLattice": "defects group_by_line patches regions",
+        "MeshLattice": "defects group_by_line regions",
         "NodeDefect": "defect error node_id source_vertex_id",
         "PatchLattice": "relations",
         "SkeletonRegion": "odd_cycle seed_line_id supports",
@@ -145,7 +144,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 189  # 191 of CUT-0; a slice that removes fields lowers it, nothing raises it
+UNREAD_COUNT = 195  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
 
 
 def _records():

@@ -88,8 +88,7 @@ def complete_belt_spines(context, loops, links, spines, pairs):
     crossings = defaultdict(list)
     for link in links:
         if (link.before.id in measured and link.after.id in measured
-                and link.status in ("CONTINUES", "TURN")
-                and link.crossing and link.crossing.kind == "SCAFFOLD_NODE"):
+                and link.status in ("CONTINUES", "TURN") and link.hinge and link.goes_on):
             crossings[link.before.id, link.hinge].append(link.after.id)
 
     def extend(belt):

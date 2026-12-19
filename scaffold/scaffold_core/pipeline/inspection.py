@@ -28,7 +28,7 @@ from scaffold_core.layer_3_relations.patch_chain_endpoint_relations import build
 from scaffold_core.layer_3_relations.patch_chain_endpoint_samples import build_patch_chain_endpoint_samples
 from scaffold_core.layer_3_relations.scaffold_graph import build_scaffold_graph
 from scaffold_core.layer_3_relations.scaffold_graph_relations import build_scaffold_graph_relations
-from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides
+from scaffold_core.layer_3_relations.line_lattice import MeshLattice, NodeDefect, edge_sides, walks
 from scaffold_core.layer_3_relations.model import (
     PatchChainEndpointRole, PatchChainShapeKind, RelationSnapshot, RunCornerKind,
 )
@@ -71,6 +71,13 @@ class LatticeView:
     def seed_line_ids(self) -> tuple[str, ...]:
         """The seed of each skeleton region: its strongest support's seed, group 0."""
         return tuple(region.seed_line_id for region in self.mesh.regions)
+
+    @property
+    def line_numbers(self) -> dict[str, int]:
+        """The number of the line of the mesh each run lies on: the patch lines that go on through hinges share one."""
+        following = {run: into for run, (into, _) in self.mesh.following.items()}
+        runs = [run for lattice in self.mesh.patches for line in lattice.lines for run in line.run_ids]
+        return {run: number for number, (ids, _) in enumerate(walks(runs, following)) for run in ids}
 
     @property
     def odd_cycle_runs(self) -> tuple[tuple[str, ...], ...]:
@@ -284,7 +291,7 @@ def _structure_report(context, graph):
                        before_span=l.before_span.key if l.before_span else None,
                        after_span=l.after_span.key if l.after_span else None,
                        status=l.status,
-                       plane=l.plane.status, crossing=l.crossing.kind if l.crossing else None)
+                       plane=l.plane.status, goes_on=l.goes_on)
                   for l in graph.links],
         "spines": spines,
         "opposite_spines": [(index[a.uses[0].id], index[b.uses[0].id]) for a, b in graph.opposite_spines],

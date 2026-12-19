@@ -15,7 +15,7 @@ from scaffold_core.layer_3_relations import roundoff
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.fixtures.strip_patches import _mesh
-from scaffold_core.tests.test_lattice_invariance import damaged
+from scaffold_core.tests.test_lattice_invariance import without_step
 
 
 def _panels(seam, reverse=False):
@@ -67,17 +67,15 @@ def test_compound_spines_and_local_ribs_keep_physical_witnesses(monkeypatch, sea
     assert signatures[0] == signatures[1] == signatures[2]
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_missing_or_duplicate_crossing_cannot_certify_a_local_continuation(copies):
+def test_a_line_that_stops_cannot_certify_a_local_continuation():
     ctx = run_pass_1_relations(run_pass_0(_panels("bc")))
     graph = inspect_chain_structure(ctx)
-    link, = (l for l in graph.links if l.local and l.status == "CONTINUES"
-             and l.crossing.kind == "IN_PATCH_GEODESIC")
-    rel = ctx.relation_snapshot
-    families = tuple(replace(f, crossing_records=tuple(
-        c for c in f.crossing_records for _ in range(copies if c is link.crossing else 1)))
-        for f in rel.connected_direction_families)
-    paths = inspect_chain_structure(damaged(ctx, connected_direction_families=families)).spines
+    link, = (l for l in graph.links if l.local and l.status == "CONTINUES" and l.hinge is None)
+    assert link.goes_on
+    following = ctx.relation_snapshot.line_lattice.following
+    pair = link.relation.first_run_id, link.relation.second_run_id
+    arriving = next(a for a in pair if following.get(a, (None,))[0] in pair)
+    paths = inspect_chain_structure(without_step(ctx, arriving)).spines
     assert [_edges(ctx.topology_snapshot, s) for s in paths if len(s.uses) > 1] == [["e_c_d", "e_c_i"]]
 
 

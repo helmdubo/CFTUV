@@ -514,7 +514,7 @@ def veto_right_corners(runs, corners, bridged, chords, drift, flat, diagnostics)
 
 
 def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bridged_corners=(), length_by_line=None,
-                         *, anchor=None, chords=(), drift=0., alignment_by_run=None, flat=(), patch_facts=None):
+                         *, anchor=None, chords=(), drift=0., direction_by_run=None, flat=(), patch_facts=None):
     """Translate the committed line partition into local solver labels.
 
     The chord veto (veto_right_corners) runs first and names what it leaves out.
@@ -525,7 +525,7 @@ def bipartition_families(runs, family_of, run_corner_relations, diagnostics, bri
         members, run_corner_relations, bridged_corners, chords, drift, flat, diagnostics)
     groups = partition_lines(
         runs, family_of, lengths, run_corner_relations, bridged_corners, anchor=anchor,
-        chords=chords, drift=drift, alignment_by_run=alignment_by_run, flat=flat, patch_facts=patch_facts,
+        chords=chords, drift=drift, direction_by_run=direction_by_run, flat=flat, patch_facts=patch_facts,
     )
     roles = {0: "AXIS_A", 1: "AXIS_B", None: "OBLIQUE"}
     for line, group in groups.items():

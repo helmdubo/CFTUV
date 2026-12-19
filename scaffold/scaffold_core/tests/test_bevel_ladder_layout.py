@@ -587,15 +587,15 @@ def test_a_ring_cut_by_one_seam_is_laid_as_a_ladder() -> None:
     assert "patch:seed:f8" not in {str(c.patch_id) for c in _ladders(closed)}
 
 
-def test_a_ladder_island_never_runs_the_rail_line_check(monkeypatch) -> None:
+def test_a_ladder_island_never_runs_the_line_check(monkeypatch) -> None:
     seen: list[set] = []
-    check = runtime_skeleton._island_rail_conflicts
+    check = runtime_skeleton._line_conflicts
 
-    def recording(segments, line_of, roles, signs, framed):
-        seen.append(set(line_of))
-        return check(segments, line_of, roles, signs, framed)
+    def recording(walked, roles, signs):
+        seen.append({run for ids, _ in walked for run in ids})
+        return check(walked, roles, signs)
 
-    monkeypatch.setattr(runtime_skeleton, "_island_rail_conflicts", recording)
+    monkeypatch.setattr(runtime_skeleton, "_line_conflicts", recording)
     _base, context, _cached = _synthetic("curved_rails")
     solve = run_skeleton_solve(context)
     (constraint,) = _ladders(context)

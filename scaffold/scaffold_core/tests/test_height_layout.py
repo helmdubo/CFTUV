@@ -55,14 +55,29 @@ def test_intrinsic_family_uses_surface_area_not_face_count_or_class_id():
         return ns(face_normals=((n, 0.),) * count, face_areas=(1. / count,) * count,
                   area_vector_error=(0., 0., 0.))
     x, z = (1., 0., 0.), (0., 0., 1.)
-    a = ns(id="a", dominant_direction=x, patch_ids=("p", "q"))
-    b = ns(id="b", dominant_direction=z, patch_ids=("q", "p"))
+    a = ns(witness="a", vector=x, patch_ids=("p", "q"))
+    b = ns(witness="b", vector=z, patch_ids=("q", "p"))
     for order in ((a, b), (b, a)):
-        r = ns(alignment_classes=order)
         geo = ns(patch_facts=dict(p=patch(x, 100), q=patch(z)))
-        assert _structural_axis(geo, r.alignment_classes)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
+        assert _structural_axis(geo, order)[:2] == (None, "FILTER_AXIS_AMBIGUOUS")
         geo.patch_facts["q"] = patch((0., 1., 0.))
-        assert _structural_axis(geo, r.alignment_classes)[0] == z
+        assert _structural_axis(geo, order)[0] == z
+
+
+def test_a_shell_collects_its_own_directions_in_source_order():
+    from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
+    from scaffold_core.tests.fixtures.detached_parallel_walls import make_detached_parallel_walls_source
+    from scaffold_core.user_filters.build import _shell_directions
+    context = run_pass_1_relations(run_pass_0(make_detached_parallel_walls_source()))
+    relations, topology = context.relation_snapshot, context.topology_snapshot
+    found = _shell_directions(relations, topology)
+    assert len(found) == len(topology.shells) == 2
+    for shell, directions in found.items():
+        assert {p for d in directions for p in d.patch_ids} == set(topology.shells[shell].patch_ids)
+        runs = [r for p in relations.line_lattice.patches if p.patch_id in topology.shells[shell].patch_ids
+                for line in p.lines for r in line.run_ids]
+        # The witness of a direction is its first run in the order of the source.
+        assert [runs.index(d.witness) for d in directions] == [0, 1]
 
 
 def test_rotating_a_symmetric_box_in_float32_cannot_elect_a_family():

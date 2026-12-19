@@ -54,7 +54,7 @@ def test_opposite_votes_on_parallel_lines_conflict_even_when_a_third_line_comes_
 
         def partition(links):
             return partition_lines(runs, {k: k for k in lengths}, lengths, _corners(links), flat={"P"},
-                                   alignment_by_run=dict.fromkeys(order, "same"), chords=set(order))
+                                   direction_by_run=dict.fromkeys("ptabc", ("P", 0, 0)), chords=set(order))
 
         assert partition(("pa", "pt", "tb")) == dict(p=0, t=1, a=None, b=None)
         assert partition(("pa", "pt", "pb")) == dict(p=0, t=1, a=1, b=1, c=1)
@@ -65,10 +65,10 @@ def _flat(lengths, angles, ids="abc", drift=.005, anchor=None):
     runs = tuple(Record(id=k, patch_id="p", length=lengths[line], direction=(cos(t), sin(t), 0.))
                  for (k, line), t in zip(line_of.items(), angles))
     return partition_lines(runs, line_of, lengths, (), flat={"p"}, chords=set(line_of), drift=drift, anchor=anchor,
-                           alignment_by_run=dict.fromkeys(line_of, "shared"))
+                           direction_by_run=dict.fromkeys(line_of, ("p", 0, 0)))
 
 
-def test_an_oblique_return_cannot_hide_parallel_sides_in_the_same_alignment():
+def test_an_oblique_return_cannot_hide_parallel_sides_in_the_same_direction():
     for width in (4., 5.):
         for rotation in (0., 1.25):
             angles = (rotation, rotation + pi, rotation + .05)
@@ -105,7 +105,7 @@ def test_folded_outline_needs_the_other_loop_to_connect_parallel_returns():
         runs = [Record(id=k, patch_id="p", loop_id="hole" if k == "z" else "outer",
                        length=lengths[k], direction=(1., 0., 0.)) for k in order]
         return partition_lines(runs, {k: k for k in order}, {k: lengths[k] for k in order}, _corners(links),
-                               anchor="x", chords=set("xyz"), alignment_by_run=dict.fromkeys("xyz", "shared"),
+                               anchor="x", chords=set("xyz"), direction_by_run=dict.fromkeys("xyz", ("p", 0, 0)),
                                patch_facts=facts)
 
     for order in permutations(lengths):

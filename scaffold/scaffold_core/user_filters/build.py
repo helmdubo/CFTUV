@@ -31,12 +31,12 @@ from __future__ import annotations
 from itertools import combinations
 from collections import defaultdict
 from math import acos, cos, degrees, fsum, radians, ulp
+from typing import NamedTuple
 
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
-from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize
-from scaffold_core.layer_3_relations.alignment import build_alignment_classes
+from scaffold_core.layer_2_geometry.measures import EPSILON, cross, dot, length, normalize, scale
 from scaffold_core.layer_3_relations.model import DihedralKind
-from scaffold_core.layer_3_relations.roundoff import structural_match
+from scaffold_core.layer_3_relations.roundoff import is_parallel, structural_match
 from scaffold_core.layer_4_features.model import (
     BevelEvidenceSource,
     FeatureInstanceStatus,
@@ -116,17 +116,55 @@ def rib_preference(filters, facts, owner):
     return 1. if score >= cos(radians(.1)) else score
 
 
-def _structural_axis(geometry, families):
-    """Rank existing multi-patch direction families by supported tangent area.
+class _Direction(NamedTuple):
+    """A direction in space shared by runs of a shell, its patches and the first run as its witness."""
 
-    A curved patch votes through its faces, once per family irrespective of
+    vector: tuple[float, float, float]
+    patch_ids: tuple[str, ...]
+    witness: str
+
+
+def _shell_directions(relations, topology) -> dict[str, list[_Direction]]:
+    """Per shell the directions of its runs in space; a run joins the first direction it is parallel to.
+
+    The runs come in the source order of the lattice. A direction in space relates no lines, so the lattice holds
+    none: only this guess of the up axis needs it.
+    """
+    runs = {e.id: e for e in relations.patch_chain_directional_evidence}
+    shells = defaultdict(list)
+    for run in (runs[r] for patch in relations.line_lattice.patches for line in patch.lines for r in line.run_ids):
+        if not any(run.direction):
+            continue  # a closed run has no direction
+        groups = shells[topology.patches[run.patch_id].shell_id]
+        for group in groups:
+            if is_parallel(run.direction, group[0].direction):
+                group.append(run)
+                break
+        else:
+            groups.append([run])
+
+    def mean(group):
+        ways = [e.length if dot(e.direction, group[0].direction) >= 0 else -e.length for e in group]
+        vector = normalize(tuple(fsum(way * e.direction[i] for way, e in zip(ways, group)) for i in range(3)))
+        # A guess has no sign of its own: its first component that is not zero is positive.
+        first = next((x for x in vector if abs(x) > EPSILON), 1.)
+        return scale(vector, -1.) if first < 0 else vector
+
+    return {shell: [_Direction(mean(g), tuple(sorted({e.patch_id for e in g})), g[0].id) for g in groups]
+            for shell, groups in shells.items()}
+
+
+def _structural_axis(geometry, directions):
+    """Rank the directions that run in more than one patch by supported tangent area.
+
+    A curved patch votes through its faces, once per direction irrespective of
     the number of pChain segments. No choice of a world or storage axis on ties.
     """
     scores = []
-    for family in families:
+    for family in directions:
         if len(family.patch_ids) < 2:
             continue
-        d = family.dominant_direction
+        d = family.vector
         patches = [geometry.patch_facts[p] for p in family.patch_ids]
         area = fsum(a * (1 - dot(n, d) ** 2) for fact in patches
                     for (n, _), a in zip(fact.face_normals, fact.face_areas, strict=True))
@@ -143,18 +181,18 @@ def _structural_axis(geometry, families):
     # should be the roof. Changing the aspect ratio supplies no such evidence.
     patch_ids = {p for _, family, _ in scores for p in family.patch_ids}
     if (len(scores) == 3
-            and all(any(sign * dot(n, f.dominant_direction) > 0
-                        and structural_match(length(cross(n, f.dominant_direction)), 0.)
+            and all(any(sign * dot(n, f.vector) > 0
+                        and structural_match(length(cross(n, f.vector)), 0.)
                         for p in patch_ids for n, _ in geometry.patch_facts[p].face_normals)
                     for _, f, _ in scores for sign in (1, -1))
-            and all(structural_match(abs(dot(a.dominant_direction, b.dominant_direction)), 0.)
+            and all(structural_match(abs(dot(a.vector, b.vector)), 0.)
                     for (_, a, _), (_, b, _) in combinations(scores, 2))):
-        return None, "FILTER_AXIS_AMBIGUOUS", tuple(f.id for _, f, _ in scores)
+        return None, "FILTER_AXIS_AMBIGUOUS", tuple(f.witness for _, f, _ in scores)
     best, winner, uncertainty = scores[0]
-    peers = tuple(f.id for value, f, e in scores if best - value <= uncertainty + e + best * EPSILON)
+    peers = tuple(f.witness for value, f, e in scores if best - value <= uncertainty + e + best * EPSILON)
     if len(peers) != 1 or uncertainty >= best:
         return None, "FILTER_AXIS_AMBIGUOUS", peers
-    return winner.dominant_direction, "FILTER_AXIS_INTRINSIC", peers
+    return winner.vector, "FILTER_AXIS_INTRINSIC", peers
 
 
 def build_filter_snapshot(topology, geometry, relations, features, options: FilterOptions) -> FilterSnapshot:
@@ -163,19 +201,12 @@ def build_filter_snapshot(topology, geometry, relations, features, options: Filt
     diagnostics: list[Diagnostic] = []
     axes = {}
     if options.intrinsic and options.world_up is None:
-        # Global alignment evidence remains available for comparisons across shells.
         # Automatic direction uses only the evidence of its own component.
-        local = defaultdict(list)
-        if len(topology.shells) > 1:
-            for item in relations.patch_chain_directional_evidence:
-                local[topology.patches[item.patch_id].shell_id].append(item)
+        directions = _shell_directions(relations, topology)
         for shell in topology.shells.values():
-            families = build_alignment_classes(tuple(local[shell.id])) if local else relations.alignment_classes
-            axis, code, witnesses = _structural_axis(geometry, families)
-            if local:
-                witnesses = tuple(f.member_directional_evidence_ids[0] for f in families if f.id in witnesses)
+            axis, code, witnesses = _structural_axis(geometry, directions.get(shell.id, ()))
             diagnostics.append(Diagnostic(code=code, severity=DiagnosticSeverity.INFO,
-                                          message="Automatic direction from shared pChain alignments",
+                                          message="Automatic direction from shared pChain directions",
                                           source="user_filters.build_filter_snapshot", entity_ids=(shell.id, *witnesses)))
             if axis:
                 axes.update(dict.fromkeys(shell.patch_ids, axis))

@@ -2,13 +2,14 @@
 Layer: 3 - Relations
 
 Rules:
-- Read oriented uses, local boundary witnesses, the family crossings and the stored line lattice (G0 DD-56).
+- Read oriented uses, local boundary witnesses and the stored line lattice (G0 DD-56).
 - A link between two lines is the lattice relation of its two end runs at their node: a carrying STRAIGHT
   continues and a carrying RIGHT is orthogonal when the lattice closes it exactly on the chords of the two
   runs (LatticeClosure, by tau; its error only marks it); anything else turns. No tolerance of this
   module decides a link.
-- No link asks a direction family whether a line goes on. A crossing only witnesses the short straight end of a
-  mixed border and marks, for the belts, the links their own family leads over.
+- A spine goes on where the line of the lattice does (MeshLattice.following) across a straight hinge with an exact
+  closure, and, as the line does not, where the patch behind the two sides turns: a spine is a row of patches, and
+  the row of a window reveal returns whatever wall lies behind it.
 - A perpendicular side can be a rib of another path and have its own path.
 - Keep cycles and surface lines without a common plane. Choose no cut or UV axis.
 """
@@ -18,12 +19,11 @@ from dataclasses import dataclass, replace
 
 from scaffold_core.ids import ChainId
 from scaffold_core.layer_1_topology.model import PatchChain
-from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines
+from scaffold_core.layer_3_relations.chain_refinement import BoundaryLines, span_terminal
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelation, LatticeRelationKind
 from scaffold_core.layer_3_relations.model import (
-    CrossingRecord, PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
+    PatchChainEndpointRole, PatchChainSpan, RunCornerKind,
 )
-from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
 from scaffold_core.layer_3_relations.chain_plane import ChainPlane, measure_chain_plane
 from scaffold_core.layer_3_relations.loop_sides import LoopSides
 
@@ -34,7 +34,7 @@ class SurfaceLink:
     after: PatchChain
     hinge: ChainId | None
     relation: LatticeRelation | None  # the lattice relation of the two end runs at their node, as stored
-    crossing: CrossingRecord | None
+    goes_on: bool  # the line of the lattice goes on from the one end run into the other, whatever the status
     plane: ChainPlane
     status: str
     before_span: PatchChainSpan | None = None
@@ -125,12 +125,8 @@ def _lattice_links(context, loops, linear, border):
     relations = context.relation_snapshot
     spans = relations.patch_chain_spans
     pairs, node_of = _lattice_pairs(relations)
-    crossings, contacts = defaultdict(list), defaultdict(list)
-    for a, b, c in relations.line_lattice.contacts:
-        crossings[a.patch_chain_id, b.patch_chain_id, a.end_source_vertex_id, c.shared_chain_id].append(c)
-        if c.shared_chain_id:
-            contacts[a.patch_chain_id, -1].append(c)
-            contacts[b.patch_chain_id, 0].append(c)
+    lines = relations.line_lattice.following
+    reached = {run for run, _ in lines.values()}
     eligible = {u.id for loop in loops for u, status in zip(loop.uses, loop.side_status)
                 if status == "NOT_ONE_SURFACE_LINE"}
     following, twins = {}, {}
@@ -145,20 +141,13 @@ def _lattice_links(context, loops, linear, border):
             twins[a.id], twins[b.id] = b, a
 
     def measure(a, b, hinge=None):
-        vertex = top.vertices[a.end_vertex_id]
-        evidence = [record for v in vertex.source_vertex_ids for record in crossings.get((a.id, b.id, v, hinge), ())]
-        crossing = evidence[0] if len(evidence) == 1 else None
+        arriving, leaving = span_terminal(spans, a.id, -1), span_terminal(spans, b.id, 0)
         parts = []
-        for use, end in ((a, -1), (b, 0)):
-            # An orthogonal contact on this patch can share the same
-            # terminal witness as the continuation through its hinge.
-            supporting = contacts.get((use.id, end), ())
-            witness = crossing or (supporting[0] if len(supporting) == 1 and not evidence else None)
-            item = border.terminal(use, end, witness) if use.id in eligible else None
+        for use, end, goes in ((a, -1, arriving in lines), (b, 0, leaving in reached)):
+            # A short straight end is a line of its own only where its line goes on, here or through its hinge.
+            item = border.terminal(use, end, goes) if use.id in eligible else None
             parts.append(item[0] if item else None)
         plane = measure_chain_plane(context, (a, b), parts)
-        arriving = parts[0].directional_evidence_ids[-1] if parts[0] else span_terminal(spans, a.id, -1)
-        leaving = parts[1].directional_evidence_ids[0] if parts[1] else span_terminal(spans, b.id, 0)
         relation = _relation(pairs, node_of, arriving, leaving, hinge)
         if plane.status == "UNRESOLVED":
             status = "UNRESOLVED"
@@ -168,7 +157,7 @@ def _lattice_links(context, loops, linear, border):
             status = "SAME_CHAIN"
         else:
             status = _status(relation)
-        return SurfaceLink(a, b, hinge, relation, crossing, plane, status, *parts)
+        return SurfaceLink(a, b, hinge, relation, lines.get(arriving) == (leaving, hinge), plane, status, *parts)
 
     for uid, side in following.items():
         incoming = top.patch_chains[uid]

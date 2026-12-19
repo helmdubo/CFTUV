@@ -43,7 +43,6 @@ from scaffold_core.layer_3_relations.model import (
     RunCornerKind,
 )
 from scaffold_core.layer_3_relations.run_corners import _arriving_leaving, turns
-from scaffold_core.layer_3_relations.scaffold_rails import span_terminal
 
 
 # Split runs of a Chain that also keeps its chord run for another use are
@@ -189,6 +188,13 @@ def side_status_index(context):
                                u, groups.get(u.id, ())) for u in top.patch_chains.values()}
 
 
+def span_terminal(spans, uid, end):
+    """The run at the start (0) or the end (-1) of a use, by its PatchChainSpans."""
+    found = spans.get(uid)
+    ids = found[end].directional_evidence_ids if found else ()
+    return ids[end] if ids else None
+
+
 class BoundaryLines:
     """Local line witnesses on true borders, indexed by the end of a use."""
 
@@ -197,17 +203,14 @@ class BoundaryLines:
         self.runs = {e.id: e for e in relations.patch_chain_directional_evidence}
         self.corners = turns(relations.run_corner_relations)
 
-    def terminal(self, use, end, crossing):
+    def terminal(self, use, end, goes_on):
         spans = self.spans.get(use.id)
         if not spans or not spans[0].one_sided or use.start_vertex_id == use.end_vertex_id:
             return None
         span = spans[end]
         if len(spans) == 1 and span.kind is PatchChainShapeKind.SURFACE_LINE:
             return None
-        run_id = span_terminal(self.spans, use.id, end)
-        if crossing and run_id not in (crossing.first_directional_evidence_id, crossing.second_directional_evidence_id):
-            return None
-        return self._line(use, span, end, crossing is not None)
+        return self._line(use, span, end, goes_on)
 
     def _line(self, use, span, end, supported):
         if span.kind == PatchChainShapeKind.UNRESOLVED or not span.directional_evidence_ids:
@@ -220,7 +223,7 @@ class BoundaryLines:
         if span.kind == PatchChainShapeKind.SURFACE_LINE:
             return span, span.measured_turns
 
-        # A crossing may reach a short straight end even when the shape
+        # A line may go on into a short straight end even when the shape
         # classifier groups it with a bend. Do not extend along the bend.
         ids = span.directional_evidence_ids
         indices = span.segment_indices[::use.orientation_sign]  # measured turns follow the physical Chain

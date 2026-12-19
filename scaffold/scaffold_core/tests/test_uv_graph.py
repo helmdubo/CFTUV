@@ -281,7 +281,7 @@ def test_single_use_loops_close_on_their_own_occurrences():
     assert reverse["normals"] == [[0, 1, 0], [1, 0, 0], [0, -1, 0], [-1, 0, 0]]
 
 
-def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observations():
+def test_folded_wall_keeps_orthogonal_ribs_lines_and_sections_as_observations():
     ctx = _wall()
     result = run_skeleton_solve(ctx)
     graph = build_uv_graph(ctx, None, result)
@@ -294,7 +294,7 @@ def test_folded_wall_keeps_orthogonal_ribs_crossings_and_sections_as_observation
         assert sum(r["role"] == "Section" for r in spine["refs"]) == 3
     links = [n["attrs"] for n in nodes.values() if n["detail"] == "CONTINUES"]
     assert len(links) == 4
-    assert all(l["crossing"] == "SCAFFOLD_NODE" and l["hinge"] and l["angle_radians"] == pytest.approx(pi)
+    assert all(l["line_goes_on"] and l["hinge"] and l["angle_radians"] == pytest.approx(pi)
                for l in links)
     top = ctx.topology_snapshot
     reordered = replace(top, patch_chains=dict(reversed(top.patch_chains.items())))
@@ -330,7 +330,7 @@ def test_path_roles_and_run_transfers_are_independent_on_each_oriented_side(offs
 
 
 @pytest.mark.parametrize("recess", [True, False])
-def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
+def test_noisy_ribs_keep_their_measured_turns_and_the_line_that_goes_on(recess):
     from scaffold_core.tests.test_wall_belts import _walls
 
     ctx = _walls(recess=recess)
@@ -346,7 +346,7 @@ def test_noisy_ribs_keep_their_measured_turns_and_the_semantic_crossing(recess):
     assert turns == ({"ORTHOGONAL": 6, "TURN": 2} if recess else {"ORTHOGONAL": 8})
     # A continuation through a node whose fan is off straight: the lattice closes it on the chords (LAT-6a).
     assert any(n["detail"] == "CONTINUES" and abs(n["attrs"]["angle_radians"] - pi) > 1e-3
-               and n["attrs"]["crossing"] == "SCAFFOLD_NODE" for n in nodes.values())
+               and n["attrs"]["line_goes_on"] for n in nodes.values())
     assert any(a["chain_id"] == b["chain_id"] and a["constraint_status"] != b["constraint_status"]
                for a in sides for b in sides)
 

@@ -35,7 +35,6 @@ from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind, ch
 from scaffold_core.layer_3_relations.loop_sides import loop_sides
 from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE, structural_match
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.inspection import inspect_lattice
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -377,14 +376,8 @@ def _counted(monkeypatch, calls, name, original, label=None):
 def test_chain_structure_builds_no_line_graph_of_its_own(monkeypatch):
     context = relations(make_saddle_source())
     calls = Counter()
-    original = PatchChainLines.__init__
-
-    def init(self, *args, **kwargs):
-        calls["PatchChainLines"] += 1
-        original(self, *args, **kwargs)
-
-    monkeypatch.setattr(PatchChainLines, "__init__", init)
     _counted(monkeypatch, calls, "mesh_lattice", line_lattice.mesh_lattice)
+    _counted(monkeypatch, calls, "_steps", line_lattice._steps)
     paths = sys.modules["scaffold_core.layer_3_relations.surface_paths"]
     for name in LINK_MEASURES:
         if callable(paths.__dict__.get(name)):

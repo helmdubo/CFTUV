@@ -50,7 +50,7 @@ from scaffold_core.layer_3_relations.relief import relief_crossings, returning_r
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
-from scaffold_core.layer_3_relations.direction_families import is_straight_hinge
+from scaffold_core.layer_3_relations.line_lattice import is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind
 from scaffold_core.layer_3_relations.roundoff import (
     angle_match, is_same_direction, relative_match, roundoff_match, straight_chord_error, vector_angle,

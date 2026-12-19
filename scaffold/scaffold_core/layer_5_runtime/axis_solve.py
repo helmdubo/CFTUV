@@ -5,7 +5,7 @@ Rules:
 - Per-axis least-squares solve of one island skeleton (G5a): nodes joined by
   cross-axis runs share one coordinate (a component); each own-axis run is
   one length equation between two components.
-- An equation's sign is its run's sign alone (rails, stitched and mark
+- An equation's sign is its run's sign alone (lines, stitched and mark
   joins, corner orientation, or a frame or strip layout); the solve never
   turns a sign by a 3D direction (plan Slice AM).
 - Every connected group of equations is solved with its own gauge; no
@@ -173,7 +173,7 @@ def fit_axis(axis_name, runs, roles, signs, node_by_run_end, length_of=None, bri
     equations = []
     for e in runs:
         if roles.get(e.id) != own_role or e.id not in signs:
-            continue  # an unsigned run (unordered island rail) adds no equation
+            continue  # an unsigned run (a closed island line) adds no equation
         start = component_of.get(node_by_run_end[(e.id, "START")])
         end = component_of.get(node_by_run_end[(e.id, "END")])
         if start is None or end is None or start == end:

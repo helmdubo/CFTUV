@@ -199,15 +199,13 @@ def test_a_patch_with_two_right_corner_components_gets_two_supports():
         (bottom, (bottom, right)), (diagonal, (diagonal, back))]
     assert [(line.group, line.support) for line in lattice.lines] == [(0, 0), (1, 0), (0, 1), (1, 1), (None, None)]
     assert lattice.ungrouped_line_ids == (close,)
-    # The display identity of each line is its own family; no group crosses to another patch.
-    assert all(line.id.startswith(line.direction_family_id + "@") for line in lattice.lines)
     # Layer 5 lays only the component of its longest line; it agrees with the lattice there.
     plan, result = _solve(context)
     assert _divergences(plan.context, result) == (2, [])
     # The back line ends a gentle curve piece: the overlay draws that piece as Turns (its DD-48 piece), the
     # lattice groups it. Both are shown; nothing compares them (LAT-6a: the divergence marks are gone).
     prepared, view = _view(_two_components())
-    run = back.split("@")[1]
+    run = back.removeprefix("line:")
     assert _piece_kinds(prepared)[run] == "SURFACE_CURVE" and view.mesh.group_by_run[run] is not None
 
 

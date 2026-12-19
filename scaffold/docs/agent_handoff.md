@@ -119,11 +119,11 @@ Implemented:
 - Layer 5 v0 skeleton runtime:
   - `islands.py` spanning-tree Level A island assembly;
   - `skeleton.py` selection-wide AXIS_A / AXIS_B solve over island lines,
-    which are the pieces of the Layer 3 rail cut by the island (plan
-    Slices O, Q); axes and run orientation from the rigid unfolded island
+    which are the lines of the lattice (MeshLattice.following) cut by the
+    island (CUT-3); axes and run orientation from the rigid unfolded island
     frame when no island patch is curved (plan Slice N); an island without
-    one takes in-line run signs from its ordered island rails (plan
-    Slice Q); the rails are checked against the frame (plan Slice O);
+    one runs each line one way, along its uses; the lines of a framed
+    island are checked against the frame;
   - `frame_free.py` (plan Slices X, AA, AD, AK, AL, AM) the frame-free
     branch: the lines of the two sides of a stitched Chain over the same
     segments are joined into one (Slice AK), the stitched rail of a marked
@@ -164,11 +164,9 @@ Implemented:
   and `Write UV and unwrap quilts` buttons, and the user-filter options
   (on, +Z, 45 degrees by default in the panel). It computes display offsets and nothing else: do not add
   derived structure to it, add a record to the core instead.
-- ScaffoldTrace / ScaffoldRail v1 Layer 3 evidence views
-  (`layer_3_relations/scaffold_rails.py`): ordered through hinge stations;
-  closed loops stay non-consumable globally, and the pure cut view
-  `cut_scaffold_rail` opens them only where a caller's structural cut
-  (an island) opens them.
+- The line of the mesh each run goes on into: `MeshLattice.following`
+  (CUT-3), the one rule; `line_lattice.walks` gives the lines, cut where the
+  caller leaves a hinge out. It replaced ScaffoldRail (`scaffold_rails.py`).
 - PatchChainShapeRelation v0 (`layer_3_relations/patch_chain_shape.py`,
   G0 DD-48): per PatchChain use, each piece between surface corners is a
   surface line, a surface curve or unresolved, from Layer 2 chain plane
