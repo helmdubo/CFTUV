@@ -259,7 +259,7 @@ def apply_profile_rails(context: PipelineContext, result: SolveResult,
             notes.append(f"PROFILE_RAIL_REFUSED {island} INVALID_SKELETON")
             continue
         if (island in conflicts or not snapshot or snapshot.frame != "FRAME_FREE" or snapshot.rows_a
-                or snapshot.rows_b or snapshot.ladder_ties or snapshot.ladder_pins or snapshot.profile_grid_pinned):
+                or snapshot.rows_b or snapshot.profile_grid_pinned):
             outcomes[island] = ProfileOutcome(island, patch, "REFUSED", "EXISTING_GUIDE")
             notes.append(f"PROFILE_RAIL_REFUSED {island} EXISTING_GUIDE")
             continue

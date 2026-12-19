@@ -24,7 +24,7 @@ def _case():
     seed = {"f0": ((0., 0.), (1., 0.), (2., 0.), (0., 1.))}
     a, b, c = (Record(patch_id="p", vertex_id=str(i)) for i in range(3))
     run = Record(run_id="r", kind="SHARED_B", start=a, end=c, stations=(b,))
-    snap = Record(island_id="i", frame="UNFOLDED", runs=(run,), rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="UNFOLDED", runs=(run,), rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face={"f0": "p"}, vertices=(),
                     constraints=(snap,), vertex_by_face_corner={("f0", f"v{i}"): str(i) for i in range(4)})
     return result, faces, points, tri, seed
@@ -56,10 +56,9 @@ def test_release_only_the_automatic_interior_station_then_apply_layout():
     assert seed["f0"][1] == (1., 0.)
 
 
-@pytest.mark.parametrize("frame", ["STRIP", "LADDER"])
-def test_profiles_remain_owned_by_their_layout(frame):
+def test_profiles_remain_owned_by_their_layout():
     result, faces, xyz, tris, seed = _case()
-    result.constraints[0].frame = frame
+    result.constraints[0].frame = "STRIP"
     assert fill.refine_quilts(result, faces, xyz, tris, seed, None) == (seed, {}, {})
 
 
@@ -140,7 +139,7 @@ def _station_chart():
     run, = result.constraints[0].runs
     run.stations[0].fraction = .5
     run.stations[0].bridge_offset = None
-    run.issues, run.unmeasured = (), False
+    run.issues = ()
     result.vertices = tuple(Record(island_id="i", pinned=True, patch_id="p", vertex_id=str(i),
                                    source="STATION" if i == 1 else "RUN_END") for i in range(4))
     return result, faces, points, tri, seed
@@ -387,7 +386,7 @@ def test_local_refusal_keeps_independent_chart(outcome):
     a, b, c = (Record(patch_id="q", vertex_id=str(i)) for i in range(3))
     run = Record(run_id="s", kind="SHARED_B", start=a, end=c, stations=(b,))
     result.constraints += (Record(island_id="j", frame="UNFOLDED", runs=(run,),
-                                  rows_a=(), rows_b=(), ladder_ties=()),)
+                                  rows_a=(), rows_b=()),)
 
     def layout(data):
         if data["f0"] != seed["f0"]:
@@ -510,7 +509,7 @@ def test_grid_rows_follow_only_the_proven_strip_side_and_survive_a_quarter_turn(
         return Record(run_id=label, kind=kind, start=first, end=last, stations=mid)
     runs = (run("bottom", "SHARED_B", a, c, (b,)), run("end", "FREE", c, f),
             run("top", "SHARED_B", f, d, (e,)), run("start", "FREE", d, a))
-    snap = Record(island_id="i", frame="STRIP", runs=runs, rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="STRIP", runs=runs, rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i", "q": "j"}),
                     patch_by_source_face={"f0": "p", "f1": "p", "f2": "q"}, vertices=(),
                     constraints=(snap,), vertex_by_face_corner={
@@ -558,7 +557,7 @@ def _panel(taper=.15, rotate=False):
     runs = (run("base", 0, 2, 2., Record(patch_id="p", vertex_id="1", fraction=.5)),
             run("top", 5, 3, taper - 2., Record(patch_id="p", vertex_id="4", fraction=1. / (2. - taper))),
             run("middle", 1, 4, 2.), run("last", 2, 5, 2.))
-    snap = Record(island_id="i", frame="FRAME_FREE", runs=runs, rows_a=(), rows_b=(), ladder_ties=())
+    snap = Record(island_id="i", frame="FRAME_FREE", runs=runs, rows_a=(), rows_b=())
     result = Record(assembly=Record(island_by_patch_id={"p": "i"}), patch_by_source_face=dict.fromkeys(faces, "p"),
                     vertices=(Record(pinned=True, island_id="i"),), constraints=(snap,),
                     vertex_by_face_corner={(f, f"v{i}"): str(i) for f, vs in faces.items() for i in vs})
@@ -658,7 +657,7 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     def step(key, start, end, delta):
         a, b = (RunEnd("p", v, v, v, 0., 1.) for v in (start, end))
         return RunConstraint(key, "rail", "pc", "ch", (key,), "SHARED_A", "AXIS_B",
-                             a, b, (), None, delta, False, ())
+                             a, b, (), None, delta, ())
 
     first = step("left", "a", "b", 1.)
     second = step("right", "b", "c", -.5)
@@ -672,7 +671,6 @@ def test_release_requires_a_proven_reversal_on_the_same_surface_line():
     assert not conflicts(replace(second, line_id="other"))
     assert not conflicts(replace(second, delta_b=.5))
     assert not conflicts(replace(second, issues=("CONTRADICTION_B",)))
-    assert not conflicts(replace(second, unmeasured=True))
     assert not conflicts(step("same", "b", "a", -1.))
     sites["p", "c"] = None
     assert not conflicts(second)

@@ -383,7 +383,7 @@ def inspect_pipeline_context(
 
 
 def feature_summary_to_dict(features: FeatureSnapshot) -> InspectionDict:
-    """Pass 2 counts: candidates, accepted and suppressed instances by reason, constraints."""
+    """Pass 2 counts: candidates, accepted and suppressed instances by reason, declared forms."""
 
     suppressed: dict[str, int] = {}
     for instance in features.instances:
@@ -393,24 +393,13 @@ def feature_summary_to_dict(features: FeatureSnapshot) -> InspectionDict:
     return {
         "options": {
             "straighten_strips": features.options.straighten_strips,
-            "straighten_bevel_strips": features.options.straighten_bevel_strips,
         },
         "candidate_count": len(features.candidates),
         "accepted_count": sum(
             1 for instance in features.instances if instance.status is FeatureInstanceStatus.ACCEPTED
         ),
         "suppressed_by_reason": dict(sorted(suppressed.items())),
-        "constraint_count": len(features.constraints),
-        "constraints": [
-            {
-                "id": constraint.id,
-                "kind": constraint.kind.value,
-                "patch_id": str(constraint.patch_id),
-                "patch_chain_ids": [str(pc_id) for pc_id in constraint.patch_chain_ids],
-                "target_lengths": list(constraint.target_lengths),
-            }
-            for constraint in features.constraints
-        ],
+        "forms": [{"patch_id": form.patch_id, "rail_patch_chain_ids": [list(rail) for rail in form.rails]} for form in features.forms],
         "bevels": _bevel_counts(features),
     }
 

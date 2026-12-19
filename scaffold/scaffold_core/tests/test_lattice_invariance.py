@@ -391,9 +391,10 @@ def relation_signature(context):
         "lines": tuple(sorted(tuple(sorted(line)) for patch in patches for line in lattice[patch])),
         "lattice": lattice,
         "features": tuple(sorted(
-            (type(record).__name__, record.kind.value, str(record.patch_id), tuple(record.patch_chain_ids),
-             tuple(getattr(record, "rail_a_supports", ())), tuple(getattr(record, "rail_b_supports", ())))
-            for record in features.transitions + features.constraints)),
+            (type(record).__name__, str(record.patch_id), tuple(record.patch_chain_ids),
+             record.rail_a_supports, record.rail_b_supports)
+            for record in features.transitions)),
+        "forms": tuple(sorted((form.patch_id, form.rails) for form in features.forms)),
     }
 
 
@@ -679,7 +680,7 @@ def test_bent_wall_keeps_the_rails_and_lengths_of_its_frame_transfer_record(degr
     # Noise on this ring is K1 (test_lattice_gaps). R 240 at 200 m.
     source = moved(_bent_ring(0, 0, 0.), degrees, offset)
     transfer, = relations(source).feature_snapshot.transitions
-    assert (transfer.kind.value, transfer.patch_id, transfer.origin) == ("FRAME_TRANSFER", "patch:seed:f0", "GEOMETRY")
+    assert (transfer.patch_id, transfer.origin) == ("patch:seed:f0", "GEOMETRY")
     assert transfer.patch_chain_ids == ("patch_chain:patch:seed:f0:0:3", "patch_chain:patch:seed:f0:0:1")
     assert (transfer.rail_a_supports, transfer.rail_b_supports) == (("patch:seed:f6",), ("patch:seed:f2",))
     rows = [[source.vertices[v].position for v in row] for row in transfer.reading.profile_vertex_ids]

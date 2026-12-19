@@ -205,7 +205,6 @@ def _verify(api, mesh, plan, result, info, notes, trace):
                             stretch_p95=q.stretch_p95, stretch_max=q.stretch_max, worst_face=q.worst_face,
                             self_seam_edges=0, self_seam_mismatches=0, self_seam_unmeasured=0,
                             refinement=info.get("conformal", {}).get(key, "BASE_FILL"),
-                            joined_guides=info.get("joined_guides", {}).get(key),
                             released_runs=info.get("released_runs", {}).get(key, ()),
                             verdict="REJECTED" if key in failed else
                             "WARNING" if warning else "ACCEPTED", **stretch)
@@ -325,10 +324,10 @@ def _unwrap(context, straighten_strips, trace):
             bevel_status += " | Bevels joined"
             if plan.belt_cuts:
                 bevel_status += ", inclined support separated"
-            if constrained and straighten_strips:
-                from .scaffold_bevel import finish_join
-                bevel_status += finish_join(api, mesh, plan.context, binding, result, info, trace)
         info["previous_map"] = prior
+        curved = [f"{o.patch_id} {o.reason}" for o in result.form_outcomes if o.status != "APPLIED"]
+        if curved:
+            warnings.append(f"{len(curved)} strips not straightened: {', '.join(curved[:3])}")
         issues = _verify(api, mesh, plan, result, info, notes, trace)
         warnings.extend(issues)
         if issues and not automatic:

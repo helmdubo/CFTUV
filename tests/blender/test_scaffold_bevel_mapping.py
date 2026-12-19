@@ -140,24 +140,6 @@ def _joined_and_rejected():
         assert (_source(obj), _maps(mesh), mesh.uv_layers.active_index) == before
 
 
-def _joined_guide_switches():
-    obj = _cube(3, "FSTR_ALL")
-    scene = bpy.context.scene
-    settings = scene.hotspotuv_decal_mesh
-    settings.uv_join_bevels = True
-    api = bridge._scaffold(bevels=True, join_bevels=True)
-    with patch.object(bridge, "_scaffold", return_value=api):
-        with patch.object(api, "guides", wraps=api.guides) as proposals, patch.object(api, "refine_joined") as refine:
-            for straight, constrained in ((True, False), (False, True), (True, True)):
-                scene.hotspotuv_settings.straighten_strips = straight
-                settings.uv_constrained_fill = constrained
-                settings.uv_strip_rows = False
-                _unwrap(obj)
-                assert proposals.call_count == int(straight and constrained)
-                # No ordinary curved strip owner exists on this bevelled cube.
-                refine.assert_not_called()
-
-
 if __name__ == "__main__":
     assert bpy.app.background and "--factory-startup" in sys.argv and not bpy.data.filepath
     cftuv.register()
@@ -168,7 +150,6 @@ if __name__ == "__main__":
                 assert _unwrap(_cube(segments, mode)) == expected, (segments, mode)
         _artist_cut()
         _joined_and_rejected()
-        _joined_guide_switches()
     finally:
         _clean()
         cftuv.unregister()

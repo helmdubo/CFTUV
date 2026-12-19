@@ -15,7 +15,6 @@ from scaffold_core.layer_5_runtime.pins import run_skeleton_solve
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.pipeline.uv_graph import build_uv_graph
 from scaffold_core.pipeline.wall_cut import plan_wall_cut
-from scaffold_core.tests import test_layer_5_quilt_ladders as ladders
 from scaffold_core.tests.fixtures.run_corner_sheets import make_folded_cut_corner_source
 from scaffold_core.tests.test_developable_cut import _subdivided
 from scaffold_core.tests.test_structural_rows import _notch
@@ -94,33 +93,3 @@ def test_row_checks_only_the_shared_coordinate_on_its_own_occurrence(axis, skew)
     moved_support = _shift(_shift(result, support.start, axis), support.end, axis)
     check(moved_support, "REJECTED", "REJECTED")
     check(_released(result, frozenset({island.island_id})), "OBSERVED", "OBSERVED")
-
-
-def test_isolated_ladder_needs_every_profile_pin_even_between_run_ends():
-    ctx, result, patch = ladders._synthetic(
-        ladders.STRAIGHT_A, ladders.LIFTED_B, splits=("A", "B", "EA", "EB"),
-    )
-    island, = (i for i in result.constraints if i.frame == "LADDER")
-    ends = {s.vertex_id for r in island.runs for s in (r.start, r.end)}
-    assert len(island.ladder_pins) == 8 and len(ends) == 6
-    site = next(s for s in island.ladder_pins if s.vertex_id not in ends)
-
-    def check(pins, status):
-        graph = build_uv_graph(ctx, None, pins)
-        feature, = (n for n in graph["nodes"] if n["label"] == "STRAIGHT_LADDER")
-        runs = [n for n in graph["nodes"] if n["attrs"].get("kind") == "LADDER"]
-        assert runs and feature["attrs"]["patch_id"] == patch
-        assert {n["attrs"]["transfer"] for n in [feature, *runs]} == {status}
-        state = "OBSERVED" if status in ("PARTIAL", "REPLACED") else status
-        assert {n["state"] for n in [feature, *runs]} == {state}
-        for run in island.runs:
-            summary = _summary(graph, run.patch_chain_id)
-            assert dict(scope="FEATURE", kind="STRAIGHT_LADDER", status=status) in summary
-            assert dict(scope="RUN", kind="LADDER", status=status) in summary
-
-    check(result, "APPLIED")
-    check(_shift(result, site, 0), "REJECTED")
-    kept = tuple(p for p in result.vertices if (p.vertex_id, p.patch_id) != (site.vertex_id, patch))
-    check(replace(result, vertices=kept), "PARTIAL")
-    old, = set(result.vertices) - set(kept)
-    check(replace(result, vertices=(*kept, replace(old, source="LADDER_TIE"))), "REPLACED")

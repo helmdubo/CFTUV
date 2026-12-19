@@ -47,10 +47,11 @@ def test_uneven_rails_keep_direction_stations_and_density_across_diagonal_flips(
     for flip in (False, True):
         source = _sector(flip, taper)
         ctx = run_pass_2_features(_pass_1(source), ON)
-        (strip,) = ctx.feature_snapshot.constraints
+        (strip,) = ctx.feature_snapshot.forms
         result = run_skeleton_solve(ctx)
-        assert _skeleton(result, strip.patch_id).frame == "STRIP"
-        assert result.uv_cut_source_edge_ids == {"e_i0_o0", "e_i8_o16"}
+        # Both ends measure one width: the strip stays with its neighbours. Two widths: it leaves both.
+        assert _skeleton(result, strip.patch_id).laid_forms == (strip,)
+        assert result.uv_cut_source_edge_ids == ({"e_i0_o0", "e_i8_o16"} if taper else set())
         pins = {p.source_vertex_id: p.uv for p in result.vertices if p.patch_id == strip.patch_id}
         assert len(pins) == 26
         layouts.append(pins)

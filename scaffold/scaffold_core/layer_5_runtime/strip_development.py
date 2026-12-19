@@ -112,7 +112,7 @@ def _isometric(source, owners, chart):
 def develop_strip(context, assembly, cut):
     topology = context.topology_snapshot
     source = context.source_snapshot
-    if (context.feature_snapshot.constraints or len(assembly.decisions) != len(topology.patches)
+    if (context.feature_snapshot.forms or len(assembly.decisions) != len(topology.patches)
             or not any(d.reason == STITCH_FRAME_BARRIER for d in assembly.decisions)):
         return None
     joints, split, decisions = {}, None, []
