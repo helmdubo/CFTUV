@@ -189,17 +189,18 @@ def make_folded_strip_with_cap_source() -> SourceMeshSnapshot:
     )
 
 
-def make_single_pentagon_source(lift: float = 0.5) -> SourceMeshSnapshot:
+def make_single_pentagon_source(lift: float = 0.5, bend: float = 0.0) -> SourceMeshSnapshot:
     """Return one pentagon face whose border chain passes (0,0)-(1,0)-(2,0,lift).
 
-    lift > 0 warps the single face: at (1,0) the border turns in depth while
-    the face angle there says it turns in the surface (law mismatch). lift = 0
-    gives the same pentagon flat, straight through (1,0).
+    lift > 0 warps the single face: at (1,0) the border turns in depth. With
+    bend > 0 the middle point is pushed out of the side, so it turns in the
+    surface too, by less than the face angle there says (law mismatch). lift
+    and bend 0 give the same pentagon flat, straight through (1,0).
     """
 
     points = (
         (0.0, 0.0, 0.0),
-        (1.0, 0.0, 0.0),
+        (1.0, -bend, 0.0),
         (2.0, 0.0, lift),
         (2.0, 2.0, lift),
         (0.0, 2.0, 0.0),

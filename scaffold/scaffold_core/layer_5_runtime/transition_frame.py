@@ -2,7 +2,8 @@
 Layer: 5 - Runtime
 
 Rules:
-- Develop only a proposed transition, using its ordered profile lines.
+- Develop only a proposed transition, using its ordered profile lines, or
+  one face folded along a line.
 - Reproduce all face distances, including diagonals, with consistent winding.
 - Perforated patches must close around every opening. Assembly checks overlap.
 - Freeze the transforms and local coordinates actually tested by assembly.
@@ -191,6 +192,26 @@ def _window_points(source, topology, transition):
     if len(seen) != len(patch.source_face_ids) or any(points[b][0] <= points[a][0] + EPSILON for a, b in edges):
         return None
     return points
+
+
+def develop_fold(cycles, positions, neighbours):
+    """One face folded along a line: its two sides unfold about the diagonal that is the fold.
+
+    The fold must be the only one. A warped quad bends along either diagonal, so it names no line and has no frame.
+    Every side can carry the frame on to its neighbour: both measure the same edges.
+    """
+    cycle, *others = cycles
+    if others or len(set(cycle)) != len(cycle):
+        return None
+    found = []
+    for i, j in combinations(range(len(cycle)), 2):
+        a, b = cycle[i], cycle[j]
+        sides = cycle[i:j + 1], cycle[j:] + cycle[:i + 1]
+        points = {a: (0., 0., 0.), b: (dist(positions[a], positions[b]), 0., 0.)}
+        if (min(map(len, sides)) > 2 and _unfold_face(sides[0], b, a, positions, points)
+                and _unfold_face(sides[1], a, b, positions, points)):
+            found.append(points)
+    return Development(found[0], neighbours) if len(found) == 1 else None
 
 
 def develop_transition(source, topology, transition):
