@@ -12,7 +12,7 @@ from dataclasses import FrozenInstanceError, asdict, replace
 import pytest
 
 from scaffold_core.pipeline.bevel_binding import bind_bevels
-from scaffold_core.pipeline.chain_relations import _enclosures, chain_relations, patch_chain_roles
+from scaffold_core.pipeline.chain_relations import enclosures, chain_relations, patch_chain_roles
 from scaffold_core.pipeline.inspection import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests import test_belt_openings
@@ -101,7 +101,7 @@ def test_opposite_does_not_imply_parallel_and_common_plane_does_not_imply_contin
     rows = chain_relations(context, graph)
     wall, opening = (s for s in graph.loops if s.opposites)
     assert sum(bool(rows[u.id].parallel) for u in wall.uses) == 2
-    assert _enclosures(context)[0] == {wall.loop.id: (opening.loop.id,)}
+    assert enclosures(context)[0] == {wall.loop.id: (opening.loop.id,)}
     assert all(rows[u.id].opening_loops == (opening.loop.id,) for u in wall.uses)
     for sides in (wall, opening):
         for a, b in sides.opposites:

@@ -75,16 +75,13 @@ def test_an_ambiguous_chain_cannot_supply_a_transition():
     assert not t.whole("RAIL_A") and not t.stations
 
 
-def test_misordered_whole_rail_cannot_complete_a_belt():
+def test_misordered_whole_rail_supports_no_transition():
     ctx, binding = _curved_belt()
     strip = next(s for s in binding.strips if len(s.rail_a) > 1)
     strips = tuple(replace(s, rail_a=s.rail_a[::-1]) if s is strip else s for s in binding.strips)
     graph = inspect_chain_structure(ctx, replace(binding, strips=strips))
-    profiles = [step.profile for pair in graph.belts for belt in pair.belts for step in belt.steps
-                if step.profile.strip_id == strip.patch.id]
-    assert {p.slot for p in profiles} == {"START", "END"}
-    assert all(p.status == "RAIL_UNRESOLVED" and not p.ports for p in profiles)
-    assert sum(pair.status == "PAIRED" for pair in graph.belts) == 2
+    t, = (t for t in graph.bevel_transitions if t.strip.patch.id == strip.patch.id)
+    assert not t.supported
 
 
 def test_partial_contact_stays_visible_without_granting_whole_use_membership():

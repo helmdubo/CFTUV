@@ -14,7 +14,8 @@ from math import acos, fsum
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.core.diagnostics import Diagnostic, DiagnosticSeverity
 from scaffold_core.layer_2_geometry.measures import dot, normalize, subtract
-from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order
+from scaffold_core.layer_3_relations.belts import Panels
+from scaffold_core.layer_3_relations.line_lattice import chain_order, source_order, walks
 from scaffold_core.layer_3_relations.roundoff import structural_match
 from scaffold_core.user_filters.build import rib_preference
 from scaffold_core.user_filters.model import (
@@ -147,32 +148,6 @@ class CycleOpening:
     default_by_source: bool = False
 
 
-def _ring(top, steps, seams, lines):
-    """The seams around a ring. steps: each use with the one it goes on into, in the ring's order either way around.
-
-    Each step must share the same opposite rib on the next panel, so a ring with a step missing has none.
-    """
-    walk = [top.patch_chains[u] for u in steps]
-    if len(walk) < 3:
-        return ()
-    if steps[walk[0].id] != walk[1].id:
-        walk.reverse()
-    rails = []
-    for a, b in zip(walk[-1:] + walk[:-1], walk):
-        before, after = (top.loops[u.loop_id].patch_chain_ids for u in (a, b))
-        if len(before) < 4 or len(after) < 4:
-            return ()
-        left, right = before[(a.position_in_loop + 1) % len(before)], after[b.position_in_loop - 1]
-        u, v = top.patch_chains[left], top.patch_chains[right]
-        seam = seams.get(v.chain_id)
-        if (left not in lines or right not in lines or u.chain_id != v.chain_id
-                or u.orientation_sign == v.orientation_sign or seam is None
-                or {left, right} != {seam.first_patch_chain_id, seam.second_patch_chain_id}):
-            return ()
-        rails.append(v)
-    return tuple(rails)
-
-
 def _support_normal(geo, seam, patch):
     """Measure the incident side at this rail, even when the patch curves elsewhere."""
     uid = seam.first_patch_chain_id if seam.first_patch_id == patch else seam.second_patch_chain_id
@@ -281,38 +256,40 @@ def _support_opening(context, rails, bridges, rules, adjacent):
     return CycleOpening(cut, score, position, by_default and not intrinsic, bool(by_default and intrinsic))
 
 
-def cycle_proposals(context, structure):
-    """Open each wall ring once, even when both its rims return.
+def _wall_rings(context, structure):
+    """The hinges around every wall ring, each ring once, in source order.
 
-    A ring is a line of the lattice that returns to itself and goes on over every hinge (DD-56,
-    MeshLattice.following). How exactly the walls develop is not asked: a wall of faces that are
+    A ring is a line of the lattice that returns to itself (DD-56, MeshLattice.following) with one side on every
+    panel and a whole surface line at every hinge. How exactly the walls develop is not asked: a wall of faces that are
     not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
-    The rings come in source order, not in the order the lattice names them.
     """
-    top, lattice = context.topology_snapshot, context.relation_snapshot.line_lattice
-    order = source_order(context.relation_snapshot.patch_chain_directional_evidence, top, context.source_snapshot)
+    top, relations = context.topology_snapshot, context.relation_snapshot
+    panels, evidence = Panels(top, relations), relations.patch_chain_directional_evidence
+    order, use_of = source_order(evidence, top, context.source_snapshot), {e.id: e.patch_chain_id for e in evidence}
+    lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines)
+             if line and len(loop.uses) > 3}
+    following = {a: b for a, (b, _) in relations.line_lattice.following.items()}
+    rings = {}
+    for runs, closed in walks(sorted(use_of, key=order.get), following):
+        rim = [top.patch_chains[u] for u in dict.fromkeys(map(use_of.get, runs))]
+        if closed and len(rim) > 2 and all(
+                panels.over(a) is b and {panels.side(a, 1).id, panels.side(b, -1).id} <= lines
+                for a, b in zip(rim, rim[1:] + rim[:1])):
+            ribs = tuple(panels.side(u, -1) for u in rim)
+            rings.setdefault(frozenset(u.chain_id for u in ribs), ribs)  # the other rim crosses the same hinges
+    return rings
 
-    def place(ring):
-        return sorted(order[run] for r in ring.relations for run in (r.first_run_id, r.second_run_id))
 
-    lines = {u.id for loop in structure.loops for u, line in zip(loop.uses, loop.surface_lines) if line}
+def cycle_proposals(context, structure):
+    """Open each wall ring once, even when both its rims return."""
+    top = context.topology_snapshot
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
     bridges = {t.patch_id: {top.patch_chains[k].chain_id for k in t.patch_chain_ids}
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    use_of = {e.id: e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence}
-    seen = set()
-    for ring in sorted(lattice.rings, key=place):
-        steps = {use_of[a]: use_of[b] for r in ring.relations
-                 for a, b in ((r.first_run_id, r.second_run_id), (r.second_run_id, r.first_run_id))
-                 if lattice.following.get(a) == (b, r.hinge_chain_id)}
-        rails = _ring(top, steps, seams, lines)
-        keys = frozenset(u.chain_id for u in rails)
-        if not rails or keys in seen:
-            continue
-        seen.add(keys)
+    for keys, rails in _wall_rings(context, structure).items():
         opening = _support_opening(context, rails, bridges, rules, seams)
         if opening is None:
             continue

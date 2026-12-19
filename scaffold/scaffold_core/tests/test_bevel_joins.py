@@ -367,7 +367,6 @@ def test_incompatible_belt_end_keeps_both_strips_and_all_other_seams():
     assert proposal.previous_cut in before.uv_cut_chain_ids
     uses = plan.topology_snapshot.patch_chains
     assert {uses[k].chain_id for k in proposal.anchor_use_ids} >= {proposal.previous_cut, proposal.cut}
-    assert len(set(proposal.spine_heads)) == 2 and all(head in uses for head in proposal.spine_heads)
     assert len({frozenset((a, b)) for patch, a, b in proposal.anchors}) == 4
     after = run_skeleton_solve(proposal.plan)
     body, end = proposal.validate(after)
@@ -505,8 +504,7 @@ def test_interior_opening_cannot_move_without_a_common_rib_or_over_a_user_split(
     assert plan_belt_cut(replace(plan, filter_snapshot=replace(filters, directives=directives)),
                                     binding) is None
     graph = bevel_joins.inspect_chain_structure(plan, binding)
-    pairs = tuple((a, replace(b, ribs=())) for a, b in graph.opposite_spines)
-    monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: replace(graph, opposite_spines=pairs))
+    monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: replace(graph, links=()))
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
         plan_belt_cut(plan, binding)
 
@@ -529,7 +527,7 @@ def test_conflicting_wall_bends_or_ambiguous_belts_refuse_to_move_the_opening(mo
     reversed_bend = replace(plan, geometry_facts=replace(plan.geometry_facts, chain_facts=facts))
     with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
         plan_belt_cut(reversed_bend, binding)
-    duplicate = replace(graph, opposite_spines=graph.opposite_spines * 2)
+    duplicate = replace(graph, belts=graph.belts * 2)
     monkeypatch.setattr(bevel_joins, "inspect_chain_structure", lambda *_: duplicate)
     with pytest.raises(ValueError, match="BELT_CUT_AMBIGUOUS"):
         plan_belt_cut(plan, binding)

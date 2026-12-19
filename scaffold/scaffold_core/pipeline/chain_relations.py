@@ -23,9 +23,8 @@ from scaffold_core.layer_3_relations.model import PatchChainEndpointRole, PatchC
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_3_relations.roundoff import straight_chord_error, structural_match
 from scaffold_core.layer_5_runtime.axis_solve import component_roots
-from scaffold_core.pipeline.belt_openings import projection_contains
-from scaffold_core.pipeline.bevel_belts import _loop_points, _projected_winding
 from scaffold_core.pipeline.context import PipelineContext
+from scaffold_core.pipeline.loop_outline import loop_points, projected_winding, projection_contains
 
 if TYPE_CHECKING:
     from scaffold_core.pipeline.chain_structure import ChainStructure
@@ -173,7 +172,7 @@ def _returning_slits(context, patch, edge_counts):
 
 def contour_points(context, loop, slits):
     """Keep the complete validated walk for topology. Measure the area boundary only."""
-    points = _loop_points(context, loop)
+    points = loop_points(context, loop)
     if not slits:
         return points
     top = context.topology_snapshot
@@ -186,7 +185,7 @@ def contour_points(context, loop, slits):
     return tuple(keep)
 
 
-def _enclosures(context):
+def enclosures(context):
     """Require a unique exterior and a disjoint, enclosed contour in its patch projection."""
     top = context.topology_snapshot
     if top is None or context.geometry_facts is None:
@@ -196,7 +195,7 @@ def _enclosures(context):
     for patch in top.patches.values():
         if len(patch.loop_ids) < 2:
             continue
-        winding = {lid: _projected_winding(context, top.loops[lid]) for lid in patch.loop_ids
+        winding = {lid: projected_winding(context, top.loops[lid]) for lid in patch.loop_ids
                    if top.loops[lid].kind is not BoundaryLoopKind.DEGRADED}
         positive = [lid for lid, sign in winding.items() if sign == "POSITIVE"]
         if len(positive) != 1:
@@ -204,7 +203,7 @@ def _enclosures(context):
         outer, = positive
         candidates = _returning_slits(context, patch, edge_counts)
         normal = context.geometry_facts.patch_facts[patch.id].normal
-        rim = _loop_points(context, top.loops[outer])
+        rim = loop_points(context, top.loops[outer])
         inner = tuple(lid for lid, sign in winding.items() if sign == "NEGATIVE"
                       and projection_contains(normal, rim, contour_points(context, top.loops[lid], candidates)))
         if inner:
@@ -263,7 +262,7 @@ def chain_relations(
             if part is None:
                 rib_of[rib.id].append(i)
     across, contacts = _bevel_links(structure.bevel_transitions)
-    openings, slits = _enclosures(context)
+    openings, slits = enclosures(context)
     outer = {lid: (rim,) for rim, ids in openings.items() for lid in ids}
     through = defaultdict(set)
     for item in structure.openings:

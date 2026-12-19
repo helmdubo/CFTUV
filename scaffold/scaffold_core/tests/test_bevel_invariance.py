@@ -56,20 +56,20 @@ def _check_run(plan, patches, kind):
     group, = (g for g in groups if g.kind == kind)
     assert set(group.members) == {u.id for u in top.patch_chains.values() if u.patch_id in patches}
     assert all("RECTANGLE" in traits[p]["tags"] for p in patches)
-    pair, = (p for p in graph.opposite_spines if p[0].status == "OPEN")
-    assert {tuple(u.patch_id for u in spine.uses) for spine in pair} == {patches, patches[::-1]}
-    for spine in pair:
-        assert spine.straighten_candidate
-        name, edge = ("a", 0) if spine.uses[0].patch_id == patches[0] else ("b", 2)
+    belt, = (b for b in graph.belts if {r.first.patch_id for r in b.rows} == set(patches))
+    rims = [tuple(r.first for r in belt.rows), tuple(r.second for r in belt.rows)[::-1]]
+    assert not belt.closed and {tuple(u.patch_id for u in rim) for rim in rims} == {patches, patches[::-1]}
+    for rim in rims:
+        name, edge = ("a", 0) if rim[0].patch_id == patches[0] else ("b", 2)
         start = plan.context.source_snapshot.faces[name].edge_ids[edge]
-        assert top.chains[spine.uses[0].chain_id].source_edge_ids == (start,)
-        first = relations[spine.uses[0].id].next
-        last = relations[spine.uses[-1].id].previous
+        assert top.chains[rim[0].chain_id].source_edge_ids == (start,)
+        first = relations[rim[0].id].next
+        last = relations[rim[-1].id].previous
         if plan.binding is not None:
             assert relations[first].across_bevel == (last,)
         else:
             assert relations[first].twin == last
-        for a, b in zip(spine.uses, spine.uses[1:]):
+        for a, b in zip(rim, rim[1:]):
             assert relations[a.id].continues == (b.id,)
             assert a.end_vertex_id == b.start_vertex_id
 

@@ -7,17 +7,21 @@ Rules:
 """
 
 from dataclasses import replace
+from math import cos, pi, sin
 from unittest.mock import patch
 
 import pytest
 
 from scaffold_core.layer_3_relations.model import DihedralKind
 from scaffold_core.layer_5_runtime.islands import build_islands
+from scaffold_core.pipeline.chain_structure import inspect_chain_structure
+from scaffold_core.pipeline.loop_outline import projected_winding
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_pass_2_features, run_pass_3_filters
-from scaffold_core.pipeline.wall_belts import wall_belt_islands, wall_proposals
+from scaffold_core.pipeline.wall_belts import _cycles, wall_belt_islands, wall_proposals
 from scaffold_core.tests.fixtures.planning import plan_wall_belts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
 from scaffold_core.tests.test_lattice_invariance import without_step
+from scaffold_core.tests.test_seam_plan import _belt
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
@@ -224,3 +228,22 @@ def test_reveal_already_ineligible_for_stitching_is_not_reclassified_as_a_belt_c
         amended, (other,) = plan_wall_belts(c)
     assert other.contacts == belt.contacts - {contact}
     assert all(d.chain_id != contact for d in amended.filter_snapshot.directives)
+
+
+def test_a_wall_belt_returns_over_upright_hinges():
+    """Six walls around a hall. Where the lines stop at one hinge four walls still have two hinges each: a row, no belt."""
+    context, _, _ = _belt([(f"wall{i}", [(cos(i * pi / 3), sin(i * pi / 3))]) for i in range(6)], False)
+    top, structure = context.topology_snapshot, inspect_chain_structure(context)
+    winding = {loop.id: projected_winding(context, loop) for loop in top.loops.values()}
+
+    def found(context):
+        return list(_cycles(context, set(top.patches), winding, structure))
+
+    (members, rails), = found(context)
+    assert members == set(top.patches) and len(rails) == 6
+    following = context.relation_snapshot.line_lattice.following
+    assert found(without_step(context, next(a for a, (_, hinge) in following.items() if hinge))) == []
+    filters = context.filter_snapshot
+    lying = replace(context, filter_snapshot=replace(filters, options=FilterOptions((1., 0., 0.)), axes={}))
+    assert all(lying.filter_snapshot.axis_for(p)[2] == 0. for p in top.patches)
+    assert found(lying) == []

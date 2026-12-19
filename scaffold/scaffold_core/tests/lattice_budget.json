@@ -83,7 +83,7 @@
       "tolerance_calls": 17,
       "float_thresholds": 26,
       "named_threshold_compares": 64,
-      "raw_value_keys": 11,
+      "raw_value_keys": 8,
       "round_calls": 8,
       "position_reads": 30
     },
@@ -179,10 +179,10 @@
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {
-        "pipeline/bevel_belts.py": 1,
         "pipeline/bevel_joins.py": 6,
         "pipeline/height_layout.py": 12,
         "pipeline/inspection.py": 1,
+        "pipeline/loop_outline.py": 1,
         "pipeline/patch_traits.py": 14,
         "pipeline/profile_rails.py": 3,
         "pipeline/relief_levels.py": 2,
@@ -195,7 +195,6 @@
         "user_filters/build.py": 7
       },
       "raw_value_keys": {
-        "pipeline/bevel_belts.py": 3,
         "pipeline/bevel_joins.py": 2,
         "pipeline/height_layout.py": 1,
         "pipeline/inspection.py": 1,
@@ -210,10 +209,10 @@
         "pipeline/seam_plan.py": 1
       },
       "position_reads": {
-        "pipeline/bevel_belts.py": 4,
         "pipeline/bevel_binding.py": 2,
         "pipeline/bevel_joins.py": 2,
         "pipeline/inspection.py": 1,
+        "pipeline/loop_outline.py": 4,
         "pipeline/patch_traits.py": 2,
         "pipeline/profile_rails.py": 1,
         "pipeline/quilt_plan.py": 1,

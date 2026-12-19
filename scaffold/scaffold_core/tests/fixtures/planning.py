@@ -9,9 +9,7 @@ Rules:
 from dataclasses import replace
 
 from scaffold_core.pipeline import quilt_plan
-from scaffold_core.pipeline.bevel_binding import bevel_transitions
 from scaffold_core.pipeline.bevel_joins import belt_proposal, bevel_proposals
-from scaffold_core.pipeline.bevel_profiles import transition_profiles
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.seam_plan import cycle_proposals, resolve_seams
 from scaffold_core.pipeline.slope_bands import slope_proposals
@@ -49,10 +47,6 @@ def plan_wall_belts(context):
 def _resolved(context, proposals):
     trial, accepted = resolve_seams(context, proposals)
     return trial, tuple(p.evidence for p in accepted)
-
-
-def bevel_profiles(context, binding, *, roles=None):
-    return transition_profiles(context, bevel_transitions(context, binding, roles=roles))
 
 
 def cycle_openings(plan):
