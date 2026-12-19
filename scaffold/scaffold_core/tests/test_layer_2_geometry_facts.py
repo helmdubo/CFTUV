@@ -43,6 +43,7 @@ from scaffold_core.layer_1_topology.model import (
     SurfaceModel,
     Vertex,
 )
+from scaffold_core.layer_2_geometry import build
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import polyline_chord_area_vector
@@ -96,7 +97,6 @@ def test_single_quad_geometry_facts_are_measured() -> None:
 
 
 def test_each_face_is_measured_once_for_vertex_and_fan_angles(monkeypatch):
-    from scaffold_core.layer_2_geometry import build
     source = make_two_quad_l_source()
     topology = build_topology_snapshot(source)
     calls = []
@@ -477,6 +477,30 @@ def test_reflex_corner_of_an_n_gon_measures_its_full_interior_angle() -> None:
         expected = 1.5 * pi if name == "e" else 0.5 * pi
         assert isclose(fan_angle[name], expected), name
         assert isclose(vertex_facts[VertexId(f"vertex:{name}")].interior_angle_sum, expected), name
+
+
+@pytest.mark.parametrize("fold", (0.02, 0.5 * pi, 2.0, 2.5))
+@pytest.mark.parametrize("push", (-1.0e-6, 0.0, 1.0e-6))
+def test_a_fold_of_one_face_leaves_its_two_sides_straight(fold, push) -> None:
+    # A 2 x 1 strip, one hexagon, folded across its middle b-e. The plane of the corners b and e is square to the
+    # face: a push of one micrometre decides the sign of their winding, and no reading may follow it.
+    # Past a fold of 120 degrees the other corners are nearer to square too: the plain angles stay.
+    x, z = 1.0 + cos(fold), sin(fold)
+    points = {"a": (0.0, 0.0, 0.0), "b": (1.0, push, 0.0), "c": (x, 0.0, z),
+              "d": (x, 1.0, z), "e": (1.0, 1.0 - push, 0.0), "f": (0.0, 1.0, 0.0)}
+    angles = dict(zip(points, build._face_corner_angles(_mesh("folded", points, [tuple(points)]), "f0")))
+    for name, angle in angles.items():
+        side = pi if fold < 2.0 * pi / 3.0 else pi - fold
+        assert isclose(angle, side if name in "be" else 0.5 * pi, abs_tol=1.0e-5), name
+
+
+@pytest.mark.parametrize("lift", (0.3, -0.3))
+def test_a_warped_reflex_corner_stays_reflex(lift) -> None:
+    # The L hexagon with its inner corner lifted: that corner is nearer to the face than to square to it.
+    points = {"a": (0.0, 0.0, 0.0), "b": (2.0, 0.0, 0.0), "d": (2.0, 1.0, 0.0),
+              "e": (1.0, 1.0, lift), "f": (1.0, 2.0, 0.0), "g": (0.0, 2.0, 0.0)}
+    angles = dict(zip(points, build._face_corner_angles(_mesh("warped", points, [tuple(points)]), "f0")))
+    assert angles["e"] > 1.4 * pi and all(angle < 0.6 * pi for name, angle in angles.items() if name != "e")
 
 
 def test_self_crossing_face_keeps_the_plain_corner_angles() -> None:

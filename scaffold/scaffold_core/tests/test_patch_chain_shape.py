@@ -275,7 +275,7 @@ def test_straight_seam_is_one_line_on_both_sides() -> None:
 
 
 def test_warped_single_face_is_unresolved_with_a_law_mismatch_diagnostic() -> None:
-    relations = _relations(make_single_pentagon_source(lift=0.5))
+    relations = _relations(make_single_pentagon_source(lift=0.5, bend=0.15))
 
     first = _pieces(relations, "patch_chain:patch:seed:f0:0:0")[0]
     assert first.kind is UNRESOLVED
@@ -286,8 +286,10 @@ def test_warped_single_face_is_unresolved_with_a_law_mismatch_diagnostic() -> No
     assert "v1" in diagnostic.entity_ids
 
 
-def test_flat_single_face_has_no_law_mismatch() -> None:
-    relations = _relations(make_single_pentagon_source(lift=0.0))
+@pytest.mark.parametrize("lift", (0.0, 0.5))
+def test_a_side_straight_on_its_face_has_no_law_mismatch(lift) -> None:
+    # Lifted, the face folds across the side: the side turns in depth only, as the law of DD-48 says.
+    relations = _relations(make_single_pentagon_source(lift=lift))
 
     first = _pieces(relations, "patch_chain:patch:seed:f0:0:0")[0]
     assert first.kind is LINE and first.segment_indices == (0, 1)

@@ -308,7 +308,7 @@ def _run(path):
     _dialog(source)
     source.matrix_world = Matrix.Rotation(math.radians(45), 4, "Y") @ Matrix.Diagonal((20, 1, 1, 1))
     bpy.context.view_layer.update()
-    _refuse(source, "WALL_CUT_NOT_BETWEEN_WALLS", confirmed=True)
+    _refuse(source, "WALL_CUT_NOT_A_CLOSED_BELT", confirmed=True)
     source.matrix_world = Matrix.Identity(4)
     bpy.context.view_layer.update()
     from cftuv import envelope_wall_cut as action

@@ -122,8 +122,8 @@ def test_user_decision_at_a_transverse_contact_protects_the_whole_band(kind):
     dict(b2=(.35, -7., 1.), c2=(.35, 7., 1.)),
     # Every rail after the first draws in: the near rail of the first panels is their longest side, the far one is
     # steeper.
-    dict(b1=(.15, -2.5, .8), c1=(.15, 2.5, .8), b2=(.35, -2.5, 1.2), c2=(.35, 2.5, 1.2), b3=(1.35, -2.5, 1.2),
-         c3=(1.35, 2.5, 1.2)),
+    dict(b1=(.15, -2.5, .6), c1=(.15, 2.5, .6), b2=(.35, -2.5, 1.), c2=(.35, 2.5, 1.), b3=(1.35, -2.5, 1.),
+         c3=(1.35, 2.5, 1.)),
 ])
 def test_the_rails_of_a_panel_are_parallel_and_run_along_its_main_direction(ends):
     assert plan_slope_bands(_pitch())[1] and not plan_slope_bands(_pitch(ends=ends))[1]
