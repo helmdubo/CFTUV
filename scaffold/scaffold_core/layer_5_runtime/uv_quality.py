@@ -46,6 +46,12 @@ def storage_step(value):
     return 2. ** max(-149, frexp(value)[1]-24) if value else 2. ** -149
 
 
+def closed(first, second):
+    """Two banks of one edge that no float32 coordinate of the edge tells apart."""
+    step = storage_step(max(abs(x) for p in (*first, *second) for x in p))
+    return all(abs(x - y) <= step for p, q in zip(first, second) for x, y in zip(p, q))
+
+
 def signed_double_area(uv, tri):
     a, b, c = (uv[i] for i in tri)
     return (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])

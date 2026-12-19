@@ -419,10 +419,11 @@ def test_readback_uses_actual_loop_tessellation_and_checks_neighbouring_cuts():
     assert report.worst_loops == (1, 2, 3)
 
 
-def test_readback_also_rejects_a_weld_across_a_cut_inside_one_quilt():
+def test_a_cut_inside_one_quilt_may_close_but_does_not_hold_the_quilt_together():
+    """A cut lets its banks part, it does not ask them to. Whether they overlap is measured on the faces."""
     mesh, result, uv, _ = _stage()
     result.uv_cut_source_edge_ids = {"e1"}
-    with pytest.raises(ValueError, match="BEVEL_JOIN_UNEXPECTED_STITCH e1"):
+    with pytest.raises(ValueError, match="BEVEL_JOIN_DISCONNECTED"):  # e1 is the only contact of the two faces
         measure_quilt_uvs(mesh, result, {"Q"})
     uv[4].vector = (1.1, 1.)
     with pytest.raises(ValueError, match="BEVEL_JOIN_DISCONNECTED"):
