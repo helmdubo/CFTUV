@@ -221,16 +221,18 @@ def test_the_bottom_strip_f36_keeps_its_rails_together_in_its_quilt(monkeypatch)
     alone, _alone_skeleton = _skeleton(run_skeleton_solve(plain), F36)
     assert alone.patch_ids == (F36,)
     # Without the join only the strip's own rail yields, not the other side.
-    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (line_of, signs, None))
+    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (
+        line_of, signs, frame_free.line_lengths(runs, line_of, set(stitched))))
     apart = run_skeleton_solve(up)
     _island_apart, skeleton_apart = _skeleton(apart, F36)
     assert any(skeleton_apart.line_by_run[a] != skeleton_apart.line_by_run[b] for a, b in pairs)
     assert len(skeleton_apart.unmeasured_run_ids) * 2 == len(skeleton.unmeasured_run_ids)
-    # Without either source of support (sewn identity or local hinge
-    # crossings) f73 is not read and the quilt pins fewer source vertices.
-    cut = skeleton_module.cut_scaffold_rail
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", lambda f, ends, runs, kept: cut(f, ends, runs, ()))
-    apart = run_skeleton_solve(up)
+    # Without either source of support (sewn identity or lines that go on
+    # over a hinge) f73 is not read and the quilt pins fewer source vertices.
+    lattice = up.relation_snapshot.line_lattice
+    inside = {run: step for run, step in lattice.following.items() if step[1] is None}
+    apart = run_skeleton_solve(replace(up, relation_snapshot=replace(
+        up.relation_snapshot, line_lattice=replace(lattice, following=inside))))
     _island_apart, skeleton_apart = _skeleton(apart, F36)
     assert skeleton_apart.quilt_ladder_by_patch["patch:seed:f73"] == quilt_ladders.QUILT_LADDER_RAIL_NOT_LAID
     assert len({v.source_vertex_id for v in apart.vertices if v.island_id == island.id and v.pinned}) < 61

@@ -74,7 +74,7 @@
     "lattice": {
       "tolerance_calls": 98,
       "float_thresholds": 21,
-      "named_threshold_compares": 113,
+      "named_threshold_compares": 110,
       "raw_value_keys": 13,
       "round_calls": 1,
       "position_reads": 12
@@ -153,7 +153,6 @@
         "layer_3_relations/relief_panels.py": 4,
         "layer_3_relations/roundoff.py": 8,
         "layer_3_relations/scaffold_graph_relations.py": 10,
-        "layer_3_relations/scaffold_rails.py": 3,
         "layer_4_features/bevels.py": 17,
         "layer_4_features/build.py": 4,
         "layer_4_features/transitions.py": 1

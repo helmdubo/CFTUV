@@ -20,6 +20,7 @@ from collections import Counter, defaultdict
 import pytest
 
 from scaffold_core.layer_3_relations.line_lattice import LatticeRelationKind
+from scaffold_core.layer_3_relations.model import RunCornerKind
 from scaffold_core.layer_3_relations.roundoff import STRUCTURAL_TOLERANCE
 from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_marked_ladder_strip_source
@@ -222,29 +223,13 @@ def _mesh_lattice(context):
     return lattice_of(context)
 
 
-def _pieces_against_lattice(context, result):
-    """The island rail pieces of each patch that are not one lattice line of that patch (the solver's cut view,
-    before any join), and the lattice lines of the island patches no piece covers."""
-    mesh = _mesh_lattice(context)
-    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    line_of = {run: line.id for p in mesh.patches for line in p.lines for run in line.run_ids}
-    members = {line.id: frozenset(line.run_ids) for p in mesh.patches for line in p.lines}
-    patch_of = {line.id: p.patch_id for p in mesh.patches for line in p.lines}
-    faults, uncovered = [], []
-    for island, skeleton in zip(result.assembly.islands, result.skeletons, strict=True):
-        pieces = defaultdict(set)
-        for segment in skeleton.rail_segments:
-            ids = segment.ordered_member_directional_evidence_ids
-            for run in ids:
-                pieces[segment.direction_family_id, min(ids), runs[run].patch_id].add(run)
-        covered = set()
-        for key, found in pieces.items():
-            lines = {line_of.get(run) for run in found}
-            covered |= lines
-            if len(lines) != 1 or None in lines or members[next(iter(lines))] != found:
-                faults.append((key, sorted(found)))
-        uncovered += [line for line in members if patch_of[line] in island.patch_ids and line not in covered]
-    return faults, uncovered
+def _lines_apart(context, result):
+    """The steps of the lattice inside an island (following, G0 DD-56) whose two runs are on two island lines."""
+    following = _mesh_lattice(context).following
+    return [(a, b) for island, skeleton in zip(result.assembly.islands, result.skeletons, strict=True)
+            for a, (b, hinge) in following.items()
+            if a in skeleton.line_by_run and (hinge is None or hinge in island.stitched_chain_ids)
+            and skeleton.line_by_run[a] != skeleton.line_by_run[b]]
 
 
 GUARDED = {
@@ -255,32 +240,32 @@ GUARDED = {
 }
 
 
-# A guard of DD-47 (LAT-5), green: inside one patch an island line of the solver is one line of the lattice, and
-# every lattice line of the island's patches is a piece of an island line. Both cut the same family rails.
+# A guard of DD-47, green: a line of the lattice is one line of the island that stitches its hinges.
 @pytest.mark.parametrize("filters", [FilterOptions(), FilterOptions(world_up=(0., 0., 1.))], ids=["auto", "up_z"])
 @pytest.mark.parametrize("name", sorted(GUARDED))
-def test_island_lines_in_a_patch_are_lattice_lines(name, filters):
+def test_a_lattice_line_is_one_island_line(name, filters):
     context, _, result = solve(GUARDED[name](), filters)
     premise(result.skeletons, "the mesh has islands")
-    assert _pieces_against_lattice(context, result) == ([], [])
+    assert _lines_apart(context, result) == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: two island lines the lattice carries straight across a stitched hinge (ACROSS_HINGE "
-    "STRAIGHT) are one island line [skeleton._lines_from_segments joins by family identity and "
-    "frame_free.join_stitched_lines; a family that cannot enter a patch twice stops at the box corner]"))
-def test_island_lines_join_by_lattice_relations():
+def test_island_lines_stay_apart_over_a_straight_hinge_only_where_the_patch_behind_turns():
+    """The goal of LAT-7 was one island line wherever the lattice carries STRAIGHT over a stitched hinge. CUT-3
+    decided where a line goes on (line_lattice._steps): the two rims of the box corner that stay apart are sides
+    of a third patch, which turns there."""
     context, _, result = solve(make_box_corner_source(), FilterOptions())
-    mesh = _mesh_lattice(context)
-    apart = []
-    for island, skeleton in zip(result.assembly.islands, result.skeletons, strict=True):
-        line = skeleton.line_by_run
-        for pairs in mesh.node_relations.values():
-            for r in pairs:
-                if (r.kind is LatticeRelationKind.ACROSS_HINGE and r.parity == 0
-                        and r.hinge_chain_id in island.stitched_chain_ids
-                        and r.first_run_id in line and r.second_run_id in line):
-                    apart += [(r.hinge_chain_id, r.first_run_id, r.second_run_id)] * (
-                        line[r.first_run_id] != line[r.second_run_id])
     premise(len(result.assembly.islands) == 1, "the box corner is one island")
-    assert apart == []
+    island, skeleton = result.assembly.islands[0], result.skeletons[0]
+    runs = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
+    corners = {frozenset((c.first_directional_evidence_id, c.second_directional_evidence_id)): c.kind
+               for c in context.relation_snapshot.run_corner_relations}
+    behind = []
+    for pairs in _mesh_lattice(context).node_relations.values():
+        for r in pairs:
+            if (r.kind is LatticeRelationKind.ACROSS_HINGE and r.parity == 0
+                    and r.hinge_chain_id in island.stitched_chain_ids
+                    and skeleton.line_by_run[r.first_run_id] != skeleton.line_by_run[r.second_run_id]):
+                sides = [next(e.id for e in runs.values() if e.parent_chain_id == runs[run].parent_chain_id and e.id != run)
+                         for run in (r.first_run_id, r.second_run_id)]
+                behind.append(corners[frozenset(sides)])
+    assert behind and set(behind) == {RunCornerKind.RIGHT}

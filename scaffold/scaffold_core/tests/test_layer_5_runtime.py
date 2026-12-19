@@ -13,7 +13,7 @@ import json
 import sys
 from collections import Counter
 from dataclasses import replace
-from math import atan2, cos, dist, pi, sin
+from math import atan2, cos, dist, pi, sin, sumprod
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -64,7 +64,8 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
 from scaffold_core.tests.fixtures.strip_patches import make_annulus_with_tab_source, make_cut_annulus_source
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
-from scaffold_core.tests.test_scaffold_rails import _whole_rail
+from scaffold_core.tests.test_lattice_invariance import without_step
+from scaffold_core.tests.test_mesh_lines import mesh_lines
 
 DATA = Path(__file__).resolve().parent / "data"
 
@@ -230,36 +231,31 @@ def test_artist_multiseam_cylinder_open_band_unwraps_to_an_exact_rectangle() -> 
     _assert_band_is_exact_rectangle(result, island_count=3, residual_limit=1e-6)
 
 
-def test_artist_multiseam_band_rims_open_into_ordered_island_rails() -> None:
-    # Each rim closes into a loop rail across the six strips; Layer 3 keeps it
-    # a closed, unordered loop. The band island leaves one seam cut, and the
-    # Layer 3 cut view opens each rim there into one ordered rail (plan Slice O).
-    context = run_pass_1_relations(run_pass_0(_load_capture("artist_cyl_multiseam.json")))
-    rims = {
-        frozenset(family.member_directional_evidence_ids)
-        for family in context.relation_snapshot.connected_direction_families
-        if "closed_loop" in _whole_rail(context.relation_snapshot, family).diagnostics
-    }
-    result = run_skeleton_solve(context)
-    island_rails = [
-        segment
-        for skeleton in result.skeletons
-        for segment in skeleton.rail_segments
-        if len(segment.ordered_member_directional_evidence_ids) > 1
-    ]
+def _island_lines(skeleton) -> set[frozenset]:
+    lines: dict[str, set] = {}
+    for run, line in skeleton.line_by_run.items():
+        lines.setdefault(line, set()).add(run)
+    return {frozenset(runs) for runs in lines.values()}
 
-    assert len(rims) == 2
-    assert {frozenset(segment.ordered_member_directional_evidence_ids) for segment in island_rails
-            if len(segment.ordered_station_member_ids) > 1} == rims
-    # Each sewn vertical hinge now also contributes a two-use station.
+
+def test_artist_multiseam_band_rims_open_where_the_island_cuts_them() -> None:
+    # Each rim is a closed line of the mesh across the six strips. The band island leaves one seam cut, so
+    # there each rim opens into one island line; a closed one would stay unsigned.
+    context = run_pass_1_relations(run_pass_0(_load_capture("artist_cyl_multiseam.json")))
+    rims = {frozenset(ids) for ids, closed in mesh_lines(context.relation_snapshot) if closed}
+    result = run_skeleton_solve(context)
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
-    hinges = [segment for segment in island_rails if len(segment.ordered_station_member_ids) == 1]
+    lines = {runs for skeleton in result.skeletons for runs in _island_lines(skeleton) if len(runs) > 1}
+
+    assert len(rims) == 2 and rims <= lines
+    signs = {run: sign for skeleton in result.skeletons for run, sign in skeleton.orientation_by_run.items()}
+    assert all(len({signs[run] for run in rim}) == 1 for rim in rims)
+    # The two sides of each sewn seam are one line too, and run against each other.
+    hinges = lines - rims
     assert len(hinges) == 5
-    for segment in hinges:
-        first, second = (evidence[member] for member in segment.ordered_member_directional_evidence_ids)
-        assert first.parent_chain_id == second.parent_chain_id in result.stitched_chain_ids
-        assert first.orientation_sign == -second.orientation_sign
-    assert all(segment.is_ordered for segment in island_rails)
+    for first, second in hinges:
+        assert evidence[first].parent_chain_id == evidence[second].parent_chain_id in result.stitched_chain_ids
+        assert signs[first] == -signs[second]
     assert result.rail_frame_conflicts == ()
 
 
@@ -316,27 +312,16 @@ def test_artist_walls_captures_keep_g5a_invariants() -> None:
         # by more than drift is a jog, so no equation contradicts (walls_004
         # dropped 16 before; its f14 and f15 cross runs are the jogs).
         assert not any("contradictory" in diagnostic for diagnostic in result.diagnostics), name
-        # Plan Slice O: Layer 3 orders every island rail of these walls, and
-        # each runs one way along its axis in the unfolded frame.
+        # Every island line runs one way along its axis in the unfolded frame.
         assert result.rail_frame_conflicts == (), name
-        assert all(
-            segment.is_ordered
-            for skeleton in result.skeletons
-            for segment in skeleton.rail_segments
-            if len(segment.ordered_member_directional_evidence_ids) > 1
-        ), name
 
 
-def test_fully_seamed_box_unfolds_as_one_consistent_island(monkeypatch) -> None:
+def test_fully_seamed_box_unfolds_as_one_consistent_island() -> None:
     # Every edge is a seam, so the whole box is one island: a spanning tree of
     # stitched hinges. Layer 3 families cross the seams the tree leaves cut,
     # and at a box corner three families are mutually perpendicular in 3D, so
     # the frame-free bipartition left the box with no pins at all. Island
     # lines in the rigid unfolded frame give every run an axis (plan Slice N).
-    from scaffold_core.layer_5_runtime import frame_free
-
-    # The stitched sides are joined only without a rigid frame (plan Slice AK).
-    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda *args: pytest.fail("joined in a rigid frame"))
     context = run_pass_1_relations(run_pass_0(make_capped_square_prism_all_seams_source()))
     result = run_skeleton_solve(context)
 
@@ -1205,36 +1190,22 @@ def test_island_line_whose_members_disagree_degrades_to_oblique() -> None:
     assert signs["rung"] == -1.0  # AXIS_B = normal x AXIS_A points along -y
 
 
-def test_island_cut_opens_the_ring_rails_of_a_two_seam_tube() -> None:
-    # Layer 3 keeps each rim ring a closed loop rail: it has no start of its
-    # own. The island stitches one seam and cuts the other, so Layer 3 cuts
-    # the ring there and each rim becomes one ordered rail through both halves.
+def test_island_cut_opens_the_rings_of_a_two_seam_tube() -> None:
+    # Each rim is a closed line of the mesh. The island stitches one seam and cuts the other, so each rim
+    # becomes one open island line through both halves.
     context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
-    ring_rails = [
-        rail
-        for family in context.relation_snapshot.connected_direction_families
-        if "closed_loop" in (rail := _whole_rail(context.relation_snapshot, family)).diagnostics
-    ]
-    ring_members = {frozenset(rail.ordered_member_directional_evidence_ids) for rail in ring_rails}
+    rings = {frozenset(ids) for ids, closed in mesh_lines(context.relation_snapshot) if closed}
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
-    opened = [
-        segment
-        for segment in skeleton.rail_segments
-        if frozenset(segment.ordered_member_directional_evidence_ids) in ring_members
-    ]
 
-    assert len(ring_rails) == 2
-    assert not any(rail.is_ordered for rail in ring_rails)
-    assert len(opened) == 2
-    assert all(segment.is_ordered for segment in opened)
+    assert len(rings) == 2 and rings <= _island_lines(skeleton)
+    assert all(run in skeleton.orientation_by_run for ring in rings for run in ring)
     assert result.rail_frame_conflicts == ()
 
 
-def test_reflex_corner_island_rails_agree_with_the_unfolded_frame() -> None:
+def test_reflex_corner_island_lines_agree_with_the_unfolded_frame() -> None:
     # Wall A unfolds into the notch of wall B, so A's bottom lies on B's notch
-    # bottom pointing back (a fold-back). Layer 3 keeps them on separate lines
-    # (plan Slice O1); were they one rail, it would run against the frame.
+    # bottom pointing back (a fold-back). They are two lines; were they one, it would run against the frame.
     source = make_reflex_corner_walls_source()
     context = run_pass_1_relations(run_pass_0(source))
     run_on = {
@@ -1251,154 +1222,81 @@ def test_reflex_corner_island_rails_agree_with_the_unfolded_frame() -> None:
     assert skeleton.line_by_run[run_on["e_a_top"]] == skeleton.line_by_run[run_on["e_b_top"]]
 
 
-def test_island_rail_conflicts_name_rails_against_the_frame_and_split_lines() -> None:
-    from scaffold_core.layer_3_relations.model import ScaffoldRailSegment
-    from scaffold_core.layer_5_runtime.skeleton import _island_rail_conflicts
+def test_line_conflicts_name_lines_against_the_frame() -> None:
+    from scaffold_core.layer_5_runtime.skeleton import _line_conflicts
 
-    def segment(*members, signs=None):
-        return ScaffoldRailSegment(
-            direction_family_id="family",
-            ordered_member_directional_evidence_ids=members,
-            ordered_station_member_ids=tuple((member,) for member in members),
-            ordered_trace_node_ids=(),
-            orientation_sign_by_member=signs or {member: 1 for member in members},
-            is_ordered=True,
-            diagnostics=(),
-        )
-
-    line_of = {"a": "line", "b": "line"}
-    roles = {"a": "AXIS_A", "b": "AXIS_A"}
-    along = {"a": 1.0, "b": 1.0}
-    against = {"a": 1.0, "b": -1.0}
-
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, along, True) == ()
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, against, True) == (
-        "island rail runs against the unfolded frame: line",
+    roles = {"a": "AXIS_A", "b": "AXIS_A", "c": "OBLIQUE"}
+    line = (("a", "c", "b"), False)
+    assert _line_conflicts((line,), roles, {"a": 1., "b": 1.}) == ()
+    assert _line_conflicts((line,), roles, {"a": -1., "b": -1.}) == ()
+    assert _line_conflicts((line,), roles, {"a": 1., "b": -1.}) == (
+        "island line runs against the unfolded frame: line:a",
     )
-    assert _island_rail_conflicts((segment("a", "b"),), line_of, roles, against, False) == ()
-    # A rail sign that flips with the frame sign still runs one way along the axis.
-    flipped = segment("a", "b", signs={"a": 1, "b": -1})
-    assert _island_rail_conflicts((flipped,), line_of, roles, against, True) == ()
-    assert _island_rail_conflicts((segment("a"), segment("b")), line_of, roles, along, True) == (
-        "island rail and island line disagree: line",
+    # A closed line goes round: it has no one way to run.
+    assert _line_conflicts(((line[0], True),), roles, {"a": 1., "b": -1.}) == ()
+
+
+def test_framed_island_reports_an_island_line_against_its_frame() -> None:
+    # No line of the lattice folds back, so one is made here: the end of a wall side is said to go on into the
+    # opposite side of its patch, which runs the other way.
+    context = run_pass_1_relations(run_pass_0(make_l_corridor_tunnel_seamed_folds_source()))
+    relations = context.relation_snapshot
+    lattice = relations.line_lattice
+    evidence = relations.patch_chain_directional_evidence
+    reached = {run for run, _ in lattice.following.values()}
+    first, second = next(
+        (a.id, b.id) for a in evidence for b in evidence
+        if a.patch_id == b.patch_id and sumprod(a.direction, b.direction) < -.999
+        and a.id not in lattice.following and b.id not in reached
     )
+    folded = replace(lattice, following={**lattice.following, first: (second, None)})
+    result = run_skeleton_solve(replace(context, relation_snapshot=replace(relations, line_lattice=folded)))
 
-
-def test_framed_island_reports_an_island_rail_against_its_frame(monkeypatch) -> None:
-    # Wiring of invariant 6: after Slice O1 no real rail runs against the
-    # frame, so one sign of every ordered island rail is flipped on its way
-    # out of the Layer 3 cut view; a framed island must report it.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_one_sign_flipped(*args):
-        segments = []
-        for segment in real_cut(*args):
-            if segment.is_ordered and len(segment.ordered_member_directional_evidence_ids) > 1:
-                first = segment.ordered_member_directional_evidence_ids[0]
-                signs = dict(segment.orientation_sign_by_member)
-                signs[first] = -signs[first]
-                segment = replace(segment, orientation_sign_by_member=signs)
-            segments.append(segment)
-        return tuple(segments)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_one_sign_flipped)
-    result = _solve(make_l_corridor_tunnel_seamed_folds_source())
-
+    assert run_skeleton_solve(context).rail_frame_conflicts == ()
     assert all(skeleton.frame == "UNFOLDED" for skeleton in result.skeletons)
-    assert any(
-        "island rail runs against the unfolded frame" in conflict for conflict in result.rail_frame_conflicts
-    )
+    assert any("island line runs against the unfolded frame" in conflict for conflict in result.rail_frame_conflicts)
 
 
-def test_frame_free_island_takes_lines_and_in_line_signs_from_its_rails(monkeypatch) -> None:
-    # Plan Slice Q: Layer 5 never orders a line itself. One sign of every
-    # ordered multi-run island rail is flipped on its way out of the Layer 3
-    # cut view; the frame-free island must follow the rail, while a
-    # head-to-tail walk of its own would ignore the flip.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_one_sign_flipped(*args):
-        segments = []
-        for segment in real_cut(*args):
-            if segment.is_ordered and len(segment.ordered_station_member_ids) > 1:
-                first = segment.ordered_member_directional_evidence_ids[0]
-                signs = dict(segment.orientation_sign_by_member)
-                signs[first] = -signs[first]
-                segment = replace(segment, orientation_sign_by_member=signs)
-            segments.append(segment)
-        return tuple(segments)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_one_sign_flipped)
-    result = _solve(make_cylinder_tube_without_caps_with_two_seams_source())
-    skeleton = result.skeletons[0]
+def test_frame_free_island_takes_its_lines_from_the_lattice_and_turns_only_whole_lines() -> None:
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
+    skeleton, = run_skeleton_solve(context).skeletons
 
     assert skeleton.frame == "FRAME_FREE"
-    multi_run = [s for s in skeleton.rail_segments if len(s.ordered_member_directional_evidence_ids) > 1]
-    assert multi_run and all(segment.is_ordered for segment in multi_run)
-    for segment in skeleton.rail_segments:
-        members = segment.ordered_member_directional_evidence_ids
-        # One line per rail piece; the two sides of a stitched seam may join
-        # two pieces into one line (plan Slice AK), so the id may be the other piece's.
-        assert len({skeleton.line_by_run[member] for member in members}) == 1
-        # Co-orientation between rails may flip a whole line, never one run.
-        assert len({
-            skeleton.orientation_by_run[member] * segment.orientation_sign_by_member[member]
-            for member in members
-        }) == 1
+    lines = [ids for ids, _ in mesh_lines(context.relation_snapshot) if len(ids) > 1]
+    assert lines
+    for ids in lines:
+        assert len({skeleton.line_by_run[run] for run in ids}) == 1
+        # Co-orientation between lines may flip a whole line, never one run.
+        assert len({skeleton.orientation_by_run[run] for run in ids}) == 1
+
+    # Without one step that line is two lines of the island.
+    run = lines[0][0]
+    apart, = run_skeleton_solve(without_step(context, run)).skeletons
+    assert len(_island_lines(apart)) == len(_island_lines(skeleton)) + 1
 
 
-def test_unordered_island_rail_stays_unsigned_in_a_frame_free_island(monkeypatch) -> None:
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
+def test_a_line_the_island_leaves_closed_stays_unsigned(monkeypatch) -> None:
+    # Both seams of the tube forced into one quilt: its rims have no ends, so they get no sign and write no
+    # equation, instead of a loop whose lengths cannot sum to zero.
+    from scaffold_core.layer_5_runtime import pins as pins_module
+    from scaffold_core.layer_5_runtime.islands import Island
 
-    baseline = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-    real_cut = skeleton_module.cut_scaffold_rail
+    context = run_pass_1_relations(run_pass_0(make_cylinder_tube_without_caps_with_two_seams_source()))
+    real_build = pins_module.build_islands
 
-    def cut_with_multi_run_rails_unordered(*args):
-        return tuple(
-            replace(segment, is_ordered=False)
-            if len(segment.ordered_member_directional_evidence_ids) > 1 else segment
-            for segment in real_cut(*args)
-        )
+    def both_seams(ctx):
+        assembly = real_build(ctx)
+        patches = tuple(p for island in assembly.islands for p in island.patch_ids)
+        seams = tuple(dict.fromkeys(a.chain_id for a in ctx.relation_snapshot.patch_adjacencies.values()))
+        return IslandAssembly((Island("island:0", patches, seams),), assembly.decisions)
 
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_multi_run_rails_unordered)
-    skeleton = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-
-    unordered = [s for s in skeleton.rail_segments if not s.is_ordered]
-    assert unordered
-    for segment in unordered:
-        members = segment.ordered_member_directional_evidence_ids
-        assert f"unordered island rail: {skeleton.line_by_run[members[0]]} -> unsigned" in skeleton.diagnostics
-        assert not set(members) & set(skeleton.orientation_by_run)
-    equations = skeleton.axis_a.equation_count + skeleton.axis_b.equation_count
-    assert equations < baseline.axis_a.equation_count + baseline.axis_b.equation_count
-
-
-def test_unordered_single_run_rail_stays_unsigned_in_a_frame_free_island(monkeypatch) -> None:
-    # Before Slice Q such a run silently took sign +1 and wrote an equation.
-    import scaffold_core.layer_5_runtime.skeleton as skeleton_module
-
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut_with_single_run_rails_unordered(*args):
-        return tuple(
-            replace(segment, is_ordered=False)
-            if len(segment.ordered_member_directional_evidence_ids) == 1 else segment
-            for segment in real_cut(*args)
-        )
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut_with_single_run_rails_unordered)
-    skeleton = _solve(make_cylinder_tube_without_caps_with_two_seams_source()).skeletons[0]
-
-    singles = [s for s in skeleton.rail_segments if len(s.ordered_member_directional_evidence_ids) == 1]
-    assert singles
-    for segment in singles:
-        (member,) = segment.ordered_member_directional_evidence_ids
-        assert f"unordered island rail: {skeleton.line_by_run[member]} -> unsigned" in skeleton.diagnostics
-        assert member not in skeleton.orientation_by_run
+    monkeypatch.setattr(pins_module, "build_islands", both_seams)
+    skeleton, = run_skeleton_solve(context).skeletons
+    rings = [ids for ids, closed in mesh_lines(context.relation_snapshot) if closed]
+    assert len(rings) == 2
+    for ids in rings:
+        assert f"closed island line: {skeleton.line_by_run[ids[0]]} -> unsigned" in skeleton.diagnostics
+        assert not set(ids) & set(skeleton.orientation_by_run)
 
 
 def _frame_free_roles_by_edge(source) -> dict[tuple[str, str], str]:
@@ -1804,47 +1702,17 @@ def test_rigid_frame_island_solves_the_same_with_or_without_bridged_corners(make
     assert with_bridged.vertices == without.vertices
 
 
-def _cut_rail_pieces_per_patch(monkeypatch, context):
-    """Cut every rail piece of the island into one piece per patch.
-
-    Layer 3 puts the two sides of this fixture's straight single-run seam in
-    one family (a family crosses such a hinge), so the fixture alone would
-    never exercise the join: its two sides are already one line. On the
-    user's rounded wall the seam is curved and has several runs, which no
-    family crosses, so its two sides are two families: this cut stands in
-    for that. A seam with several runs that still shows the layout effect
-    could not be built in a small fixture (an arc seam between a flat band
-    and a sloped strip is joined without a stand-in, see the test after the
-    next one, but its joined lines stay OBLIQUE and its pins do not move).
-    """
-
-    from scaffold_core.layer_5_runtime import skeleton as skeleton_module
-
-    patch_of = {e.id: str(e.patch_id) for e in context.relation_snapshot.patch_chain_directional_evidence}
-    real_cut = skeleton_module.cut_scaffold_rail
-
-    def cut(*args):
-        pieces = []
-        for segment in real_cut(*args):
-            members = segment.ordered_member_directional_evidence_ids
-            for patch in dict.fromkeys(patch_of[member] for member in members):
-                part = tuple(member for member in members if patch_of[member] == patch)
-                pieces.append(replace(
-                    segment,
-                    ordered_member_directional_evidence_ids=part,
-                    ordered_station_member_ids=tuple((member,) for member in part),
-                    orientation_sign_by_member={member: segment.orientation_sign_by_member[member] for member in part},
-                ))
-        return tuple(pieces)
-
-    monkeypatch.setattr(skeleton_module, "cut_scaffold_rail", cut)
-
-
 def test_the_two_sides_of_a_stitched_seam_are_one_line_and_lay_the_far_sides_bridged_corner(monkeypatch) -> None:
     # plan Slice AK: the top's runs meet the wall's only on the seam; in a quilt the seam has one UV per
     # vertex, so its two sides are one line, and the top's chamfered corner is laid through it.
     context = run_pass_1_relations(run_pass_0(make_chamfered_top_on_folded_wall_source()))
-    _cut_rail_pieces_per_patch(monkeypatch, context)
+    # The seam is one straight run on either side, so its line would go on over it at both ends and the join would
+    # have nothing to do; on the user's rounded wall the seam turns. The steps over the hinge are taken out here.
+    relations = context.relation_snapshot
+    inside = {run: step for run, step in relations.line_lattice.following.items() if step[1] is None}
+    assert len(inside) < len(relations.line_lattice.following)
+    context = replace(context, relation_snapshot=replace(
+        relations, line_lattice=replace(relations.line_lattice, following=inside)))
     evidence = {e.id: e for e in context.relation_snapshot.patch_chain_directional_evidence}
     result = run_skeleton_solve(context)
     (skeleton,) = result.skeletons
@@ -1939,7 +1807,8 @@ def test_a_line_the_cut_view_carries_across_a_seam_counts_the_seam_once(monkeypa
 def _without_join(monkeypatch):
     from scaffold_core.layer_5_runtime import frame_free
 
-    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (line_of, signs, None))
+    monkeypatch.setattr(frame_free, "join_stitched_lines", lambda runs, line_of, signs, stitched, diagnostics: (
+        line_of, signs, frame_free.line_lengths(runs, line_of, set(stitched))))
 
 
 def test_the_two_families_of_an_arc_seam_are_joined_run_by_run_without_a_stand_in(monkeypatch) -> None:

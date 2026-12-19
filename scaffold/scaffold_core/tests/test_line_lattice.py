@@ -100,7 +100,7 @@ def test_planar_projection_cannot_sign_the_unordered_rim_of_a_closed_shell():
     ctx = run_pass_1_relations(run_pass_0(make_closed_shared_boundary_loop_source()))
     result = run_skeleton_solve(ctx)
     rim, = (s for s in result.skeletons if s.frame == "FRAME_FREE")
-    assert any(d.startswith("unordered island rail:") for d in rim.diagnostics)
+    assert any(d.startswith("closed island line:") for d in rim.diagnostics)
     assert not rim.orientation_by_run and not rim.axis_a.equations and not rim.axis_b.equations
     assert len(result.vertices) == 4
     assert {p.source_vertex_id for p in result.vertices if p.pinned and p.island_id != rim.island_id} == {

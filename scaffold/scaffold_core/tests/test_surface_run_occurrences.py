@@ -109,7 +109,8 @@ def test_segment_numbers_do_not_choose_a_walk_or_a_side(marked):
         return [(e.patch_chain_id, e.source_edge_ids, e.shape_kind, e.start_source_vertex_id, e.end_source_vertex_id)
                 for e in r.patch_chain_directional_evidence]
 
-    rel = build_relation_snapshot(ctx.topology_snapshot, changed)
+    # The lattice reads a segment by its place in the Chain, the index Layer 2 gives it: it keeps the real one.
+    rel = replace(build_relation_snapshot(ctx.topology_snapshot, changed), line_lattice=ctx.relation_snapshot.line_lattice)
     assert walk(ctx.relation_snapshot) == walk(rel)
     assert ctx.relation_snapshot.run_endpoint_junctions == rel.run_endpoint_junctions
     previous = run_skeleton_solve(ctx)

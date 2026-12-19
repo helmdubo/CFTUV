@@ -43,8 +43,8 @@ UNREAD = {
         "AlignmentClass": "evidence kind",
         "ConnectedDirectionFamily": "branch_records confidence evidence ordered_member_directional_evidence_ids "
                                     "patch_ids",
-        "CrossingRecord": "first_patch_chain_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
-                          "signed_dihedral_radians transported_normal_dot",
+        "CrossingRecord": "first_patch_chain_id first_patch_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
+                          "second_patch_id signed_dihedral_radians transported_normal_dot",
         "PatchAxes": "confidence evidence patch_id primary_direction secondary_alignment_class_id secondary_direction "
                      "source",
         "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
@@ -56,7 +56,6 @@ UNREAD = {
                                             "first_patch_chain_id first_scaffold_edge_id normal_dot "
                                             "patch_chain_endpoint_relation_id policy "
                                             "second_endpoint_role second_patch_chain_id second_scaffold_edge_id",
-        "ScaffoldRailSegment": "diagnostics ordered_station_member_ids ordered_trace_node_ids",
         "SharedChainPatchChainRelation": "evidence first_patch_id first_scaffold_edge_id kind policy second_patch_id "
                                          "second_scaffold_edge_id",
     },
@@ -78,7 +77,6 @@ UNREAD = {
         "PatchChainShapeRelation": "confidence end_source_vertex_id evidence is_planar law_error_max "
                                    "start_source_vertex_id surface_turn_max tilt_max tilt_min",
         "PatchGeometryFacts": "centroid",
-        "RelationSnapshot": "run_bridged_corner_relations",
         "RunBridgedCornerRelation": "confidence evidence id patch_id",
         "RunCornerRelation": "evidence",
         "SurfaceLink": "plane relation",
@@ -146,7 +144,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 194  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
+UNREAD_COUNT = 192  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
 
 
 def _records():

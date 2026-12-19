@@ -154,13 +154,12 @@ patches_outside_frame                warped n-gons and patches behind a bent hin
 node_frame_mismatches                solve nodes whose occurrences sit apart in the frame (must be 0)
 ```
 
-Island rail metrics (plan Slice O) check the Layer 3 rails cut by each
-island (`cut_scaffold_rail`) against the island lines and the frame:
+Line metrics check the island lines (the lines of the lattice cut where the
+island does not stitch, G0 DD-47) against the frame:
 
 ```text
-island_rails                         island rail segments with two or more runs
-unordered_island_rails               of those, segments left unordered (branch or uncut loop)
-rail_frame_conflicts                 rails that split an island line or run against the frame (must be 0)
+closed_island_lines                  lines the island leaves without ends: unsigned
+rail_frame_conflicts                 lines that run against the frame (must be 0)
 ```
 
 Corner turn metrics read the Layer 3 RIGHT run corners and bridged right

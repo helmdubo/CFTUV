@@ -2,7 +2,7 @@
 Layer: tests
 
 Rules:
-- Exercise the same G3 occurrences before and after a caller-supplied cut.
+- Exercise the same lines before and after a caller-supplied cut.
 - A measured angle cannot stand in for a missing turn of the two incident spans: a link reads the stored lattice,
   built from the recorded corners (LAT-6a).
 """
@@ -14,43 +14,32 @@ import pytest
 from scaffold_core.layer_3_relations import build
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_3_relations.chain_refinement import span_terminal
-from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.test_boundary_spines import _panels
 from scaffold_core.tests.test_lattice_invariance import lattice_of
+from scaffold_core.tests.test_mesh_lines import mesh_lines
 from scaffold_core.tests.test_surface_paths import _wall
 
 
-def _pieces(lines, kept):
-    return [piece for section in lines.sections(lines.runs.values(), kept) for piece in cut_scaffold_rail(*section)]
-
-
 @pytest.mark.parametrize("reverse", (False, True))
-def test_a_cut_opens_only_the_requested_transitions_and_twin_stations(reverse):
+def test_a_cut_opens_only_the_line_at_its_hinge(reverse):
     ctx = _wall(reverse=reverse)
     structure = inspect_chain_structure(ctx)
-    lines = PatchChainLines(ctx.relation_snapshot)
-    spans = ctx.relation_snapshot.patch_chain_spans
+    rel = ctx.relation_snapshot
+    use = {e.id: e.patch_chain_id for e in rel.patch_chain_directional_evidence}
     steps = [s for s in structure.links if s.status == "CONTINUES"]
     assert len(steps) == 4
-    kept = {s.hinge for s in steps}
-    paths = {frozenset(u.id for u in p.uses) for p in structure.spines if p.status == "OPEN"}
-    full = _pieces(lines, kept)
-    assert len(paths) == 2
-    assert {frozenset(lines.runs[r].patch_chain_id for r in piece.ordered_member_directional_evidence_ids)
-            for piece in full if len(piece.ordered_station_member_ids) > 1} == paths
+    paths = {tuple(sorted(u.id for u in p.uses)) for p in structure.spines if p.status == "OPEN"}
+    full = [ids for ids, _ in mesh_lines(rel) if len(ids) > 1]
+    assert len(paths) == 2 and {tuple(sorted(use[run] for run in ids)) for ids in full} == paths
     for step in steps:
-        a, b = span_terminal(spans, step.before.id, -1), span_terminal(spans, step.after.id, 0)
-        assert step.goes_on and ctx.relation_snapshot.line_lattice.following[a] == (b, step.hinge)
-        twins = {r.id for r in lines.runs.values() if r.parent_chain_id == step.hinge}
-        assert len({lines.runs[r].patch_chain_id for r in twins}) == 2
-        assert any(set(station) == twins for p in full for station in p.ordered_station_member_ids)
-        cut = _pieces(lines, kept - {step.hinge})
-        assert {(t,) for t in twins} <= {station for p in cut for station in p.ordered_station_member_ids}
-        assert [len(p.ordered_station_member_ids) for p in cut if len(p.ordered_station_member_ids) > 1] == [2, 2]
-        assert not any({a, b} <= set(p.ordered_member_directional_evidence_ids) for p in cut)
-    assert _pieces(lines, kept) == full
+        a, b = (span_terminal(rel.patch_chain_spans, step.before.id, -1),
+                span_terminal(rel.patch_chain_spans, step.after.id, 0))
+        assert step.goes_on and rel.line_lattice.following[a] == (b, step.hinge)
+        cut = [ids for ids, _ in mesh_lines(rel, {step.hinge}) if len(ids) > 1]
+        assert [len(ids) for ids in cut] == [2, 2]
+        assert not any({a, b} <= set(ids) for ids in cut)
     assert inspect_chain_structure(ctx) == structure
 
 
@@ -96,21 +85,19 @@ def test_exact_right_angle_without_its_occurrence_cannot_produce_a_rib():
 def test_geodesic_comes_from_the_recorded_corner_even_on_a_partial_border(monkeypatch):
     source = _panels("bc")
     ctx = run_pass_1_relations(run_pass_0(source))
-    lines = PatchChainLines(ctx.relation_snapshot)
     step, = [s for s in inspect_chain_structure(ctx).links if s.local and s.status == "CONTINUES"
              and s.hinge is None]
     corner = _corner(ctx.relation_snapshot, step.before, step.after)
     spans = ctx.relation_snapshot.patch_chain_spans
     a, b = span_terminal(spans, step.before.id, -1), span_terminal(spans, step.after.id, 0)
-    assert any({a, b} == set(p.ordered_member_directional_evidence_ids) for p in _pieces(lines, ()))
+    assert ((a, b), False) in mesh_lines(ctx.relation_snapshot)
     original = build.build_run_corner_relations
     monkeypatch.setattr(build, "build_run_corner_relations",
                         lambda *args: (tuple(c for c in original(*args)[0] if c.id != corner.id), ()))
     changed = run_pass_1_relations(run_pass_0(source))
     graph = inspect_chain_structure(changed)
-    remaining = PatchChainLines(changed.relation_snapshot)
-    assert {a, b} <= set(remaining.runs)
-    assert not any({a, b} <= set(p.ordered_member_directional_evidence_ids) for p in _pieces(remaining, ()))
+    lines = mesh_lines(changed.relation_snapshot)
+    assert ((a,), False) in lines and ((b,), False) in lines
     link, = [s for s in graph.links if (s.before, s.after) == (step.before, step.after)]
     # The short terminal run is part of a longer bend. Removing its witness
     # also removes the local line claim without changing the border itself.
