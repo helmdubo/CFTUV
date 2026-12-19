@@ -199,8 +199,8 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     Framed island: a group is shifted so the mean of its nodes' solved
     coordinate equals the mean of their frame coordinate; a component with no
     equation takes the mean frame coordinate of its nodes. Without a frame the
-    largest group (by node count; tie: the group holding the lexically
-    smallest node id) keeps its coordinates and the other groups are dropped.
+    largest group (by node count; tie: the first in source order) keeps its
+    coordinates and the other groups are dropped.
     Dropped groups are counted in one diagnostic. Every equation comes from
     a framed run, so in a frame each group has framed nodes. UNCONSTRAINED
     components stay excluded.
@@ -209,23 +209,20 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     """
 
     nodes_by_component: dict[str, list[str]] = {}
-    for node, component in sorted(component_of.items()):
+    for node, component in component_of.items():
         nodes_by_component.setdefault(component, []).append(node)
     dropped: list[list[str]] = []
     placed: dict[str, float] = {}
     alone: set[str] = set()
     if frame_coordinate_by_node is None:
         if groups:
-            main = min(groups, key=lambda group: (
-                -sum(len(nodes_by_component[component]) for component in group),
-                min(node for component in group for node in nodes_by_component[component]),
-            ))
+            main = max(groups, key=lambda group: sum(len(nodes_by_component[component]) for component in group))
             placed = {component: coords[component] for component in main}
             dropped = [group for group in groups if group is not main]
     else:
         grouped = {component for group in groups for component in group}
         singles = [
-            [component] for component in sorted(nodes_by_component)
+            [component] for component in nodes_by_component
             if component not in grouped and component not in excluded
         ]
         for group in groups + singles:
@@ -250,8 +247,11 @@ def _place_groups(axis_name, coords, groups, component_of, excluded, frame_coord
     return placed, alone
 
 
-def _merge(parent, links, keys):
-    """Compress equivalences to their least key. The caller owns the choice of links."""
+def merge_sites(sites, links):
+    """Dense indices, initially distinct or already joined at a shared UV site, compressed to the least of each
+    component. The caller owns the choice of links."""
+    parent = list(sites)
+
     def root(i):
         while parent[i] != i:
             parent[i] = parent[parent[i]]
@@ -261,31 +261,24 @@ def _merge(parent, links, keys):
     for i, j in links:
         a, b = root(i), root(j)
         parent[max(a, b)] = min(a, b)
-    for key in keys:
-        parent[key] = root(key)
-
-
-def merge_sites(sites, links):
-    """Dense indices, initially distinct or already joined at a shared UV site."""
-    parent = list(sites)
-    _merge(parent, links, range(len(parent)))
-    return tuple(parent)
+    return tuple(map(root, range(len(parent))))
 
 
 def component_roots(links, nodes=()):
-    """Sparse occurrence keys, including any isolated nodes."""
+    """Sparse occurrence keys, including any isolated nodes, each with the first of its component in the order
+    given: a key is a label and is never compared."""
     pairs = tuple(links)
-    parent = {node: node for node in nodes}
-    parent.update((node, node) for pair in pairs for node in pair)
-    _merge(parent, pairs, parent)
-    return parent
+    place = {key: i for i, key in enumerate(dict.fromkeys((*nodes, *(node for pair in pairs for node in pair))))}
+    keys = tuple(place)
+    roots = merge_sites(range(len(keys)), ((place[a], place[b]) for a, b in pairs))
+    return {key: keys[root] for key, root in zip(keys, roots)}
 
 
 def _equation_groups(equations):
-    """Group in least-component order, retaining the original order of equations."""
+    """Group in the order of the equations, each component by its first one."""
     roots = component_roots((a, b) for a, b, _, _ in equations)
     members, rows = defaultdict(list), defaultdict(list)
-    for item in sorted(roots):
+    for item in roots:
         members[roots[item]].append(item)
     for eq in equations:
         rows[roots[eq[0]]].append(eq)

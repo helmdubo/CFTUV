@@ -8,12 +8,11 @@ Rules:
   reverse, or the one of Blender, where v10 comes before v9. The last two are compared with the first.
 - Records are compared by their place in the source (rows of vertices, edges and faces), never by id. No mark
   excuses a difference here: both meshes have the same coordinates.
-- MESHES lists the fields the names still change. The list only shrinks: a new field fails, and so does a listed
-  field that no longer changes. Inside a listed field a second choice by a name stays unseen until CUT-1 empties
-  the list.
+- What a name must not choose is a tie: where a loop and a closed spine start, which of equal seams stays open,
+  the seed of a support, the rail and the end a sheet starts from, the cycle that witnesses a conflict. Every mesh
+  holds such ties; source order decides them (G0 DD-56).
 """
 
-from collections import Counter
 from dataclasses import replace
 from math import dist
 
@@ -35,6 +34,7 @@ from scaffold_core.tests.test_lattice_invariance import (
 )
 from scaffold_core.tests.test_layer_5_runtime import DATA
 from scaffold_core.tests.test_mixed_bevels import _infer, _split
+from scaffold_core.tests.test_profile_rails import _ring
 from scaffold_core.user_filters.model import FilterOptions
 
 
@@ -109,11 +109,20 @@ def by_place(context, signature):
     again = {
         "supports": lambda value: {at(key): unordered(seed) for key, seed in value.items()},
         "regions": lambda value: tuple((unordered(seed), *rest) for seed, *rest in value),
-        "corners": lambda value: tuple((unordered((a, b)), kind) for a, b, kind in value),
+        **dict.fromkeys(("corners", "inside"), lambda value: tuple(
+            (unordered((a, b)), kind) for a, b, kind in value)),
         "pairs": lambda value: tuple((at(node), unordered((a, b)), *at(tuple(rest))) for node, a, b, *rest in value),
         **dict.fromkeys(("families", "lines", "rings"), lambda value: tuple(map(unordered, value))),
     }
     return {key: again.get(key, at)(value) for key, value in signature.items()}
+
+
+def _cycles(context, place):
+    """The odd cycles and the rings of the lattice, each as its relations in the order the lattice names them."""
+    lattice = context.relation_snapshot.line_lattice
+    found = [s.odd_cycle for patch in lattice.patches for s in patch.supports]
+    found += [region.odd_cycle for region in lattice.regions] + list(lattice.rings)
+    return [[(place[r.first_run_id], place[r.second_run_id], r.kind) for r in cycle.relations] for cycle in found if cycle]
 
 
 def changed_fields(before, after):
@@ -122,14 +131,13 @@ def changed_fields(before, after):
         *(by_place(built[0], relation_signature(built[0])) for built in (before, after)), None)}
     plans = [by_place(built[0], plan_signature(*built)) for built in (before, after)]
     plan = {field for field in plans[0] if plans[0][field] != plans[1][field]}
-    pins, inside = [], []
+    pins, cycles = [], []
     for context, _, result in (before, after):
         place = _places(context)
+        cycles.append(_cycles(context, place))
         pins.append({(place[v.patch_id], place[v.vertex_id]): v.uv for v in result.vertices if v.pinned})
-        inside.append(Counter((frozenset((place[r.first_run_id], place[r.second_run_id])), r.kind)
-                              for patch in context.relation_snapshot.line_lattice.patches for r in patch.relations))
-    if inside[0] != inside[1]:  # the relations inside a patch, which relation_signature leaves out
-        relations.add("inside")
+    if cycles[0] != cycles[1]:  # the witness of an odd cycle is the first in source order
+        relations.add("cycles")
     if any(dist(uv, pins[1][key]) > UV_ROUNDOFF for key, uv in pins[0].items() if key in pins[1]):
         plan.add("uv")
     return relations, plan
@@ -144,41 +152,63 @@ def _fixture(name):
     return next(getattr(module, name) for module in modules if hasattr(module, name))()
 
 
+def _capture(name):
+    return load_source_snapshot(DATA / f"{name}.json")
+
+
 def _beveled_cube(_):
     return _split(_cube()[0].source_snapshot, "mixed")
 
 
 UV_ROUNDOFF = 1.e-6  # metres on the sheet; the order of a sum moves a pin by less
-# mesh, button -> the fields of the relations and of the plan the names change today. CUT-1 empties both columns.
+# mesh, button -> its maker
 MESHES = {
     # Where a closed spine starts; which of equal seams stays open.
-    ("a_cube_s1", "U"): (_bevel_case, "spines", "cuts pins seams uv"),
-    ("make_capped_hex_prism_uneven_strips_source", "U"): (_fixture, "spines", "cuts pins seams uv"),
-    ("make_window_reveal_source", "U"): (_fixture, "nodes pairs spines", "cuts quilts seams uv"),
-    ("make_capped_square_prism_all_seams_source", "U"): (_fixture, "spines", "cuts seams uv"),
-    ("cube with mixed diagonals", "S bevels"): (_beveled_cube, "spines", "cuts pins seams uv"),
+    ("a_cube_s1", "U"): _bevel_case,
+    ("make_capped_hex_prism_uneven_strips_source", "U"): _fixture,
+    ("make_window_reveal_source", "U"): _fixture,
+    ("make_capped_square_prism_all_seams_source", "U"): _fixture,
+    ("cube with mixed diagonals", "S bevels"): _beveled_cube,
     # Which of equal seams stays open.
-    ("make_saddle_source", "U"): (_fixture, "", "cuts pins quilts seams uv"),
+    ("make_saddle_source", "U"): _fixture,
     # Where a loop starts, and from it the pins and the rails of a strip.
-    ("d_cyl_s2", "U"): (_bevel_case, "defects nodes pairs", "cuts pins quilts seams uv"),
-    ("make_arc_band_source", "U"): (_fixture, "nodes pairs", "pins"),
-    ("make_perforated_wall_source", "U"): (_fixture, "features nodes pairs", "uv"),
-    ("make_ring_sector_between_quads_source", "S"): (_fixture, "features", "uv"),
-    ("make_ring_sector_between_quads_with_band_source", "S"): (_fixture, "features", ""),
+    ("d_cyl_s2", "U"): _bevel_case,
+    ("make_arc_band_source", "U"): _fixture,
+    ("make_perforated_wall_source", "U"): _fixture,
+    ("make_ring_sector_between_quads_source", "S"): _fixture,
+    ("make_ring_sector_between_quads_with_band_source", "S"): _fixture,
+    ("ring of profiles", "S"): lambda _: _ring(),
+    # Which of two equal rails of a strip is the positive one.
+    ("strip of equal rails", "S"): lambda _: strip_patches.make_flat_strip_with_flaps_source(
+        lambda s, t: (4. * s, t + s * s), 4, 1),
     # The seed line of a support; the pairs at the edge of three faces.
-    ("make_annulus_with_tab_source", "U"): (_fixture, "regions supports", "uv"),
-    ("make_cut_annulus_source", "S"): (_fixture, "features regions supports", "uv"),
-    ("make_three_quad_non_manifold_source", "U"): (_fixture, "pairs regions", "uv"),
+    ("make_annulus_with_tab_source", "U"): _fixture,
+    ("make_cut_annulus_source", "S"): _fixture,
+    ("make_three_quad_non_manifold_source", "U"): _fixture,
     # Which end of the sheet is its origin.
-    ("e_arch_s2_n20", "U"): (_bevel_case, "", "uv"),
-    ("make_box_corner_source", "U"): (_fixture, "", "uv"),
-    ("make_l_fold_source", "U"): (_fixture, "", "uv"),
+    ("e_arch_s2_n20", "U"): _bevel_case,
+    ("make_box_corner_source", "U"): _fixture,  # and an odd cycle
+    ("make_l_fold_source", "U"): _fixture,
+    # Which of equal island lines is the seed of the axes and of the orientation.
+    ("b_ring_s1", "U"): _bevel_case,
+    # Which of equal continuations at a node a line takes.
+    ("artist_walls_007", "U"): _capture,
 }
 
 
 @pytest.mark.parametrize("name,mode", MESHES)
-def test_names_change_nothing_beyond_the_list_of_cut_1(name, mode):
-    make, *listed = MESHES[name, mode]
+def test_names_change_no_relation_no_plan_and_no_pin(name, mode):
+    make = MESHES[name, mode]
     first, *others = (pressed(named(make(name), how), mode) for how in NAMES)
-    changed = [changed_fields(first, other) for other in others]
-    assert tuple(set().union(*fields) for fields in zip(*changed)) == tuple(set(fields.split()) for fields in listed)
+    assert first[2].vertices, "the sheet has pins to compare"
+    assert [changed_fields(first, other) for other in others] == [(set(), set())] * 2
+
+
+def test_the_meshes_hold_the_cycles_whose_order_a_name_could_change():
+    def named_cycles(name):
+        context, *_ = pressed(MESHES[name, "U"](name), "U")
+        lattice = context.relation_snapshot.line_lattice
+        return len(lattice.rings), sum(region.odd_cycle is not None for region in lattice.regions)
+
+    assert named_cycles("make_box_corner_source")[1] == 1
+    assert named_cycles("a_cube_s1")[0] > 1

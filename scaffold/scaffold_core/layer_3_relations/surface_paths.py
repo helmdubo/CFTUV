@@ -213,9 +213,9 @@ def surface_paths(context, loops: tuple[LoopSides, ...]):
             ribs[y][x] = a, link.before_span
 
     spines, seen = [], set()
-    heads = lines.keys() - set(following.values())
-    # An ID only rotates the presentation of a closed path. It cannot open it.
-    for start in (*sorted(heads), *sorted(lines)):
+    followed = set(following.values())
+    # Source order only rotates the presentation of a closed path. It cannot open it.
+    for start in (*(k for k in lines if k not in followed), *lines):
         if start in seen:
             continue
         ids = []

@@ -28,8 +28,9 @@ def _notch(*, stitched=False, reverse=False, seams=(), bend=0.0, warp=0.0, skew=
     }
     faces = {"bridge": tuple("efghji"), "left": tuple("abfe"), "right": tuple("cdhg")}
     if stitched:
-        points.update(k=(-1., 0., 0.), l=(-1., 3., 0.))
-        faces["side"] = tuple("kaeil")
+        # The wing reaches 3 m lower, so its far side is the longest line and the rows lie on AXIS_A.
+        points.update(k=(-1., -3., 0.), l=(-1., 3., 0.), m=(0., -3., 0.))
+        faces["side"] = tuple("kmaeil")
         seams = (("a", "e"), ("e", "i"))
     if reverse:
         faces = {fid: loop[::-1] for fid, loop in faces.items()}

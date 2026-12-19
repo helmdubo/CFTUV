@@ -23,6 +23,7 @@ from scaffold_core.layer_0_source.snapshot import (
     SourceMeshSnapshot,
 )
 from scaffold_core.layer_2_geometry.measures import dot, normalize
+from scaffold_core.layer_3_relations.direction_families import RunEnds
 from scaffold_core.layer_3_relations.model import PatchChainEndpointRole
 from scaffold_core.pipeline.inspection import inspect_pipeline_context
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
@@ -194,8 +195,11 @@ def test_artist_cyl32_side_rings_bridge_across_seam_bounded_patches() -> None:
     # per segment like f6's (8 + 24 run atoms per ring, was 1 + 24).
     assert len(top_ring.member_directional_evidence_ids) == 32
     assert len(bottom_ring.member_directional_evidence_ids) == 32
-    assert _single_family_with_member_fragment(relations, "patch:seed:f6:0:0").id == top_ring.id
-    assert _single_family_with_member_fragment(relations, "patch:seed:f6:0:2").id == bottom_ring.id
+    # Each ring runs around one rim: the two sides of the wall at one height.
+    height = {e.id: context.source_snapshot.vertices[e.start_source_vertex_id].position[2]
+              for e in relations.patch_chain_directional_evidence}
+    assert [{height[run] for run in ring.member_directional_evidence_ids} for ring in (top_ring, bottom_ring)] == [
+        {1.0}, {-1.0}]
 
     cap_side_families = tuple(
         family
@@ -204,6 +208,14 @@ def test_artist_cyl32_side_rings_bridge_across_seam_bounded_patches() -> None:
         and any("f0" in str(patch_id) or "f6" in str(patch_id) for patch_id in family.patch_ids)
     )
     assert cap_side_families == ()
+
+
+def test_a_run_alone_in_its_loop_does_not_follow_itself() -> None:
+    runs = run_pass_1_relations(run_pass_0(make_single_quad_source())).relation_snapshot.patch_chain_directional_evidence
+    ids = [run.id for run in runs]
+    assert RunEnds(runs, ()).following == dict(zip(ids, ids[1:] + ids[:1]))
+    assert RunEnds(runs[:2], ()).following == {ids[0]: ids[1], ids[1]: ids[0]}
+    assert RunEnds(runs[:1], ()).following == {}
 
 
 def test_in_patch_geodesic_merges_folded_single_patch_but_not_quad_corners() -> None:

@@ -256,7 +256,7 @@ def _two_rectangles(eps):
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "PHASE-II LAT-7: supports equal within tau give the island support to the first in source order [K5; "
     "partition_lines without a rank is the solver's path (frame_free.bipartition_families): _support_seed ties by "
-    "isclose 1e-9, then by the smallest id. The lattice (rank by tiers and the Layer 0 edge order) passes since "
+    "isclose 1e-9, then by the order of the runs. The lattice (rank by tiers and the Layer 0 edge order) passes since "
     "LAT-4; the island's seed is not changed in phase I, debt in lattice_budget.json]"))
 def test_supports_equal_within_tolerance_keep_the_support_of_source_order():
     cases = {eps: _two_rectangles(eps) for eps in (0., 1.e-9, 6.e-8, 1.e-6)}
@@ -320,9 +320,6 @@ def _tier_boundary():
     return _mesh("tier", dict(zip(names, points)), [tuple(names)])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "CUT-1: a parallel whose class has its anchor by a length tier within the error is marked UNCERTAIN, as the seed "
-    "of a support is (LAT-4) [_parallel_classes snaps the lengths without their errors]"))
 def test_a_parallel_at_the_length_tier_of_its_anchor_is_marked_where_it_changes():
     source, found = _tier_boundary(), []
     for degrees in (0., 13., 40., 77.):

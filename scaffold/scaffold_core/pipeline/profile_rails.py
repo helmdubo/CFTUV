@@ -115,7 +115,7 @@ def _matches(first, second):
                for i, x in enumerate(a) for j, y in enumerate(b) if i != j)
 
 
-def _panel(context, patch, readings, incidence, cuts):
+def _panel(context, patch, readings, incidence, cuts, order):
     top, source = context.topology_snapshot, context.source_snapshot
     candidates = []
     for r in readings:
@@ -135,7 +135,7 @@ def _panel(context, patch, readings, incidence, cuts):
     reading, seams = candidates[0]
     faces = tuple(source.faces[f].vertex_ids for f in top.patches[patch].source_face_ids)
     edges = reading.rail_a_source_edge_ids + reading.rail_b_source_edge_ids
-    rows = strip_grid(faces, {source.edges[e].vertex_ids for e in edges})
+    rows = strip_grid(faces, {source.edges[e].vertex_ids for e in edges}, order)
     return (rows, seams) if rows else None
 
 
@@ -167,13 +167,14 @@ def plan_profile_rails(context: PipelineContext, topology: QuiltTopology) -> Pro
     ladders = {r.patch_id: r.readings for r in context.relation_snapshot.patch_quad_ladder_relations}
     incidence = build_chain_patch_chain_incidence_index(top)
     cuts = set(topology.uv_cut_chain_ids)
+    order = {v: i for i, v in enumerate(context.source_snapshot.vertices)}.get
     standalone = {q.patch_ids[0]: q.id for q in topology.assembly.islands if len(q.patch_ids) == 1}
     straighten = context.feature_snapshot and context.feature_snapshot.options.straighten_strips
     proposals, notes = [], []
     for shell in top.shells.values():
         if not all(p in standalone and p in ladders for p in shell.patch_ids):
             continue
-        panels = {p: _panel(context, p, ladders[p], incidence, cuts) for p in shell.patch_ids}
+        panels = {p: _panel(context, p, ladders[p], incidence, cuts, order) for p in shell.patch_ids}
         if None in panels.values():
             continue
         panels = _orient_panels(panels)

@@ -61,7 +61,7 @@ from scaffold_core.tests.fixtures.run_corner_sheets import (
     make_folded_sheet_source,
     make_notched_sheet_source,
 )
-from scaffold_core.tests.fixtures.strip_patches import make_cut_annulus_source
+from scaffold_core.tests.fixtures.strip_patches import make_annulus_with_tab_source, make_cut_annulus_source
 from scaffold_core.tests.fixtures.t_vertex_wall import make_t_vertex_wall_source
 from scaffold_core.tests.fixtures.tube_with_cap import make_tube_with_cap_source
 from scaffold_core.tests.test_scaffold_rails import _whole_rail
@@ -210,7 +210,7 @@ def test_contradictory_equations_are_excluded_with_diagnostics() -> None:
     from scaffold_core.layer_5_runtime.axis_solve import _lstsq
 
     _, residuals, groups = _lstsq([("e", "d", 1., "e0"), ("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2")])
-    assert groups == [["a", "b", "c"], ["d", "e"]]
+    assert groups == [["e", "d"], ["a", "b", "c"]]  # in the order of the equations, never of the names
     assert max(abs(r) for r in residuals) < 1e-9
     _, residuals, groups = _lstsq(
         [("a", "b", 1.0, "e1"), ("b", "c", 1.0, "e2"), ("a", "c", 5.0, "e3")]
@@ -1900,20 +1900,40 @@ def test_join_stitched_lines_joins_runs_over_the_same_segments_with_the_parity_o
     assert diagnostics == [] and line_of["q"] == "L2" and signs["q"] == 1.0  # inputs untouched
     # The joined line lays the stitched Chain once, not both sides together.
     assert lengths["L1"] == 2.0 and "L2" not in lengths and lengths["L3"] == 1.0
+    # Equal parts: the line of the first run stays, whatever it is called.
+    assert join_stitched_lines(runs, dict(line_of, p="Z"), signs, ("c",), [])[0]["q"] == "Z"
     # A joined line keeps the id and orientation of its longest part: with a run more on q's
     # line, L2 stays and p flips.
     longer = (*runs, run("t", "use_t", (0,), 1, chain="other"))
     joined, joined_signs, lengths = join_stitched_lines(longer, dict(line_of, t="L2"), dict(signs, t=1.0), ("c",), [])
     assert joined["p"] == joined["q"] == joined["t"] == "L2"
     assert (joined_signs["p"], joined_signs["q"]) == (-1.0, 1.0) and lengths["L2"] == 3.0
-    # Two sides already on one line whose signs contradict it are reported; the line, both
-    # signs and its length (both sides, as Layer 3 built it) stay as they were.
+    # Two sides already on one line whose signs contradict it are reported; the line and both
+    # signs stay as they were, and its length counts the stitched Chain once.
     diagnostics = []
     joined, joined_signs, lengths = join_stitched_lines(runs, dict(line_of, q="L1"), signs, ("c",), diagnostics)
-    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 4.0
+    assert joined == dict(line_of, q="L1") and joined_signs == signs and lengths["L1"] == 2.0
     assert diagnostics == [
         "stitched Chain sides disagree on their line orientation: p / q -> one line, it keeps the orientation it had"
     ]
+
+
+def test_a_line_the_cut_view_carries_across_a_seam_counts_the_seam_once(monkeypatch) -> None:
+    # The first outer segment of the annulus is sewn to its tab and both sides are one island line already.
+    from scaffold_core.layer_5_runtime import frame_free
+
+    measured = []
+    bipartition = frame_free.bipartition_families
+    monkeypatch.setattr(frame_free, "bipartition_families", lambda runs, line_of, corners, notes, bridged, lengths, **rest: (
+        measured.append((runs, line_of, lengths)) or bipartition(runs, line_of, corners, notes, bridged, lengths, **rest)))
+    solve = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_annulus_with_tab_source())))
+    assert [island.stitched_chain_ids for island in solve.assembly.islands] == [("chain:e_o0_o1",)]
+    (runs, line_of, lengths), = measured
+    first, second = (e for e in runs if e.parent_chain_id == "chain:e_o0_o1")
+    assert first.patch_id != second.patch_id and line_of[first.id] == line_of[second.id]
+    assert lengths[line_of[first.id]] == first.length == pytest.approx(2 * 2.0 * sin(pi / 12))
+    # A seam that stays cut is two lengths.
+    assert frame_free.line_lengths(runs, line_of, ())[line_of[first.id]] == pytest.approx(2 * first.length)
 
 
 def _without_join(monkeypatch):
@@ -2040,8 +2060,9 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
     assert result.stitched_chain_ids == {"chain:e225:e96", "chain:e245:e200"}
     skeletons = _skeleton_by_island(result)
 
-    for island_id, rim_patch in (("island:0", "patch:seed:f0"), ("island:1", "patch:seed:f85")):
-        skeleton = skeletons[island_id]
+    island_of = result.assembly.island_by_patch_id
+    for rim_patch in ("patch:seed:f0", "patch:seed:f85"):
+        skeleton = skeletons[island_of[rim_patch]]
         assert skeleton.frame == "FRAME_FREE"
         assert not [d for d in skeleton.diagnostics if "bipartition" in d]
         # Counted on the rim patch alone: an end chain's line also holds its stitched partner (plan Slice AK).
@@ -2064,7 +2085,8 @@ def test_arch_rim_arcs_share_one_axis_and_end_chains_the_other() -> None:
         assert arc_roles | end_roles == {"AXIS_A", "AXIS_B"}
     pins = Counter(vertex.island_id for vertex in result.vertices)
     # 37/27/3 run-end pins plus 3/3/4 station pins on multi-segment axis runs (plan Slice Z)
-    assert (pins["island:0"], pins["island:1"], pins["island:2"]) == (40, 30, 7)
+    rims = [island_of["patch:seed:f0"], island_of["patch:seed:f85"]]
+    assert [pins.pop(island) for island in rims] == [40, 30] and list(pins.values()) == [7]
 
 
 @pytest.mark.parametrize(
@@ -2259,7 +2281,9 @@ def test_mid_chain_links_follow_source_identity_only_on_a_stitched_pair():
         island = SimpleNamespace(patch_ids=tuple(uses), stitched_chain_ids=stitched)
         args = SimpleNamespace(loop_corners=()), lookup, None
         nodes, vertices = _node_map(island, runs, *args)
-        assert _node_map(island, reversed(runs), *args) == (nodes, vertices)
+        again, same = _node_map(island, reversed(runs), *args)
+        assert same == vertices
+        assert all((again[a] == again[b]) == (nodes[a] == nodes[b]) for a in nodes for b in nodes)  # a key is a label
         for side in ("START", "END"):
             assert (nodes["left", side] == nodes["right", side]) == bool(stitched)
         assert len(set(nodes.values())) == (2 if stitched else 4)
@@ -2415,12 +2439,12 @@ def test_frame_free_axis_solve_keeps_only_the_largest_group() -> None:
     main_only = tuple(e for e in runs if e.id.startswith("h"))
     alone = solve_axis(fit_axis("AXIS_A", main_only, roles, signs, node_by_run_end), [], drift=0.01)
     assert solve.coordinate_by_node == alone.coordinate_by_node
-    # A tie in size keeps the group holding the lexically smallest node id.
+    # A tie in size keeps the first group in the order of the runs, whatever its nodes are called.
     tie_runs = (runs[0], SimpleNamespace(id="k", length=4.0, direction=(1.0, 0.0, 0.0)))
     tie_ends = dict(node_by_run_end)
     tie_ends[("k", "START")], tie_ends[("k", "END")] = "m0", "m1"
     tie = solve_axis(fit_axis("AXIS_A", tie_runs, {"g1": "AXIS_A", "k": "AXIS_A"}, {"g1": 1.0, "k": 1.0}, tie_ends), [])
-    assert set(tie.coordinate_by_node) == {"m0", "m1"}
+    assert set(tie.coordinate_by_node) == {"n0", "n1"}
 
 
 def test_stations_pin_inner_vertices_of_a_straight_run_at_arc_length() -> None:

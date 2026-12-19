@@ -333,8 +333,8 @@ def test_support_winding_partial_terminal_and_competing_pairs_cannot_prove_a_rin
     ctx, binding = _cube(transform=_bend)
     strict = inspect_chain_structure(ctx)
     graph = inspect_chain_structure(ctx, binding)
-    run = next(s for s in strict.spines if s.status == "OPEN")
-    pair, = (p for p in graph.belts if any(s.incoming.use is run.uses[0] for b in p.belts for s in b.steps))
+    heads = {s.uses[0].id for s in strict.spines if s.status == "OPEN"}
+    pair = next(p for p in graph.belts if any(s.incoming.use.id in heads for b in p.belts for s in b.steps))
     first, *others = pair.supports
     a, b = pair.belts
     step, *rest = a.steps

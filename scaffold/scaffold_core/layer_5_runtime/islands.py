@@ -45,6 +45,7 @@ from math import asin, atan2, cos, dist, fsum, isfinite, pi, sin
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from scaffold_core.layer_3_relations.alignment import chain_order
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
     EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
@@ -350,9 +351,8 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
             if reason:
                 outcome = StitchOutcome.OVERLAP if overlap else StitchOutcome.FRAME_BARRIER
             else:
-                root, child = sorted((first_root, second_root))
-                parents[child] = root
-                placements[root] = placement
+                parents[second_root] = first_root
+                placements[first_root] = placement
                 sewn.add(chain_id)
                 outcome = StitchOutcome.TREE
                 reason = STITCH_JOIN_BY_FILTER_PREFIX + directive.rule if directive else gate_reason
@@ -372,7 +372,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
         ))
 
     members: dict[str, list[str]] = {}
-    for patch_id in sorted(parents, key=str):
+    for patch_id in parents:  # in source order: so come the islands, each by its first patch
         members.setdefault(find(patch_id), []).append(patch_id)
     tree = defaultdict(list)
     banks = {}
@@ -413,7 +413,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     islands = tuple(
         Island(f"island:{index}", tuple(members[root]), tuple(sorted(stitched_by_root[root])),
                tuple(sorted(closures[root])), _freeze_frame(placements[root], members[root]))
-        for index, root in enumerate(sorted(members))
+        for index, root in enumerate(members)
     )
     return IslandAssembly(islands, tuple(decisions), tuple(sorted(refusals.items())))
 
@@ -568,7 +568,7 @@ def _ordered_contacts(context, rigidity, directives):
                             for u in (topology.patch_chains[k] for k in sides)))
 
     tied = set()
-    start = 0
+    start, order = 0, chain_order(topology, context.source_snapshot)
     for i in range(len(rows) + 1):
         if i < len(rows):
             row = rows[i]
@@ -584,9 +584,9 @@ def _ordered_contacts(context, rigidity, directives):
             for peers in pairs.values():
                 if len(peers) > 1:
                     tied.update(a.chain_id for a in peers)
-                    # The last JOIN closes the cycle and is cut. Reserve
-                    # the same lowest physical witness as the belt opening.
-                    peers.sort(key=lambda a: sorted(geometry.chain_facts[a.chain_id].source_vertex_run), reverse=True)
+                    # The last JOIN closes the cycle and is cut: the first
+                    # in source order, as the belt opening cuts (seam_plan).
+                    peers.sort(key=lambda a: order[a.chain_id], reverse=True)
             rows[start:i] = [a for key in sorted(pairs) for a in pairs[key]]
         if i < len(rows):
             first, anchor, start = group, neg, i
@@ -605,12 +605,12 @@ def _tree_edge_priority(adjacency, rigidity: SeamRigidity, geometry, directive_b
         return group, -adjacency.shared_length
     segments = geometry.chain_facts[adjacency.chain_id].segments
     # Arc-length centroid is independent of the direction and of splitting a
-    # straight edge. An id matters only for geometrically coincident keys.
+    # straight edge. Geometrically coincident keys stay in source order.
     size = adjacency.shared_length
     centre = tuple(fsum((s.start_position[i] + s.end_position[i]) * s.length for s in segments)
                    / (2 * size) for i in range(3)) if size > EPSILON else ()
     ends = tuple(sorted((segments[0].start_position, segments[-1].end_position))) if segments else ()
-    return (group, -float(f"{size:.{JOIN_LENGTH_DIGITS}g}"), centre, ends, str(adjacency.id))
+    return (group, -float(f"{size:.{JOIN_LENGTH_DIGITS}g}"), centre, ends)
 
 
 # Significant digits of a joined seam's 3D length in its sort key, so the key

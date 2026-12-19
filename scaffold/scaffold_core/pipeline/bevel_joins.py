@@ -13,6 +13,7 @@ from math import fsum
 
 from scaffold_core.constants import DEFAULT_FLOAT_EPSILON
 from scaffold_core.layer_2_geometry.measures import dot, float32_radius
+from scaffold_core.layer_3_relations.alignment import chain_order
 from scaffold_core.layer_3_relations.build import is_normal_patch_adjacency
 from scaffold_core.layer_3_relations.patch_chain_incidence import build_chain_patch_chain_incidence_index
 from scaffold_core.layer_4_features.model import FeatureConstraintKind
@@ -91,7 +92,8 @@ def _rank_contacts(context, junction, choices, rule):
                     for s in facts[chain].segments)
 
     # Compare every interval with the best measured length. Do not chain near-equalities.
-    best = min(choices)
+    order = chain_order(topology, context.source_snapshot)
+    best = min(choices, key=lambda c: (*c[:-1], order[c[-1]]))
     error = radius(best[-1])
     tied = {c[-1] for c in choices if c[:2] == best[:2] and c[2] - best[2] <= error + radius(c[-1])}
     if len(tied) == 1:
@@ -102,7 +104,7 @@ def _rank_contacts(context, junction, choices, rule):
         starts.extend(c for i, c in enumerate(row) if c in tied and row[i - 1] not in tied)
     if len(starts) == 1:
         return starts[0], rule
-    return min(tied, key=lambda k: sorted(facts[k].source_vertex_run)), f"{rule} BEVEL_JOIN_CONTACT_TIE"
+    return min(tied, key=order.get), f"{rule} BEVEL_JOIN_CONTACT_TIE"
 
 
 def _junction_owner(junction, choices, supports, context, fans):

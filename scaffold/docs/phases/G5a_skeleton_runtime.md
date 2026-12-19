@@ -75,7 +75,8 @@ islands.py   - island assembly: spanning tree of stitch decisions.
   over a rigid seam, otherwise it joins and the larger part's frame is
   kept. Tree order: rigid seams, then the other seams (more edges first),
   then the JOIN seams (longer 3D length, PatchAdjacency.shared_length to
-  9 significant digits, first), then by id. A STRAIGHT_LADDER patch with a JOIN seam lies in its
+  9 significant digits, first), then by place, then in source order (G0
+  DD-56; a name decides nothing). A STRAIGHT_LADDER patch with a JOIN seam lies in its
   quilt and is not laid by its ladder as an island of its own; a quilt
   without a rigid frame may keep its two rails together (quilt_ladders.py).
   UV cut set (islands.uv_cut_chain_ids; SolveResult.uv_cut_chain_ids and
@@ -142,9 +143,9 @@ frame_free.py - the consumer of right corners in islands without a rigid
   joined keeps the line's orientation, with the diagnostic "stitched
   Chain sides disagree on their line orientation: ... -> one line, it
   keeps the orientation it had". A joined line keeps the id and
-  orientation of its longest part (tie: the smallest id) and counts its
-  stitched Chain once; a line the cut view built across a seam is counted
-  as before. It reads Layer 3 run fields, rail signs and the island's
+  orientation of its longest part (tie: the first in source order) and counts its
+  stitched Chain once, and so does a line the cut view built across a
+  seam. It reads Layer 3 run fields, rail signs and the island's
   stitched Chains only; it walks nothing.
   join_marked_rails (plan Slice AL, G0 DD-47), run after
   join_stitched_lines and before the bipartition: for each stitched use

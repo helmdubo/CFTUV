@@ -117,7 +117,7 @@ def host(monkeypatch):
             sample = measure([(0, "f0", xyz, ((0., 0.), (1., 0.), (0., 1.)), 0, (0, 1, 2))])[0]
             return {key: NS(valid=True, source_degenerate=0, stretch_max=2., stretch_p95=1.25,
                             worst_face=sample.worst_face, stretch_report=sample.stretch_report,
-                            triangle_count=2, flipped=0, collapsed=0, overlaps=0, overlap_pairs=()) for key in keys}
+                            triangle_count=2, flipped=0, collapsed=0, unresolved=0, overlaps=0, overlap_pairs=()) for key in keys}
         quality = report(required)
 
         def stage(context, solution, **kwargs):
@@ -296,6 +296,18 @@ def test_failed_planning_or_placement_does_not_allocate_a_map(host, case, step, 
     assert h.api.solve_quilts.call_count == int(step in ("solve_quilts", "layout"))
     h.api.stage.assert_not_called()
     assert not h.layers.events and h.layers.snapshot() == h.before
+
+
+def test_a_triangle_below_the_stored_step_is_a_warning_and_one_more_collapse_is_a_refusal(host):
+    h = host("plain")
+    q = h.quality["plain"]
+    q.collapsed = q.unresolved = 1
+    capture = {}
+    h.build(True, capture)
+    assert h.info["quality"]["plain"]["verdict"] == "WARNING" and h.info["quality"]["plain"]["unresolved"] == 1
+    q.collapsed = 2
+    with pytest.raises(ValueError, match="QUILT_INVALID_UV"):
+        h.build(True, {})
 
 
 @pytest.mark.parametrize("case, failure, error", [

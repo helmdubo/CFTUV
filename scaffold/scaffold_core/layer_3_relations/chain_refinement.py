@@ -86,7 +86,7 @@ def build_patch_chain_directional_evidence(
         runs_by_chain.setdefault(run.parent_chain_id, []).append(run)
 
     directional_evidence_items: list[PatchChainDirectionalEvidence] = []
-    for patch_chain in sorted(topology.patch_chains.values(), key=lambda item: str(item.id)):
+    for patch_chain in topology.patch_chains.values():  # in source order: the runs come in the walk of each loop
         pieces = shape_by_use.get(patch_chain.id, ())
         piece_at = {index: piece for piece in pieces for index in piece.segment_indices}
         chain_runs = [
