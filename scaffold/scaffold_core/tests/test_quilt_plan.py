@@ -111,11 +111,11 @@ def test_pitched_tree_is_checked_before_any_solve(calls, monkeypatch, substitute
     proposal, = quilt_plan.slope_proposals(context)
     band = proposal.evidence
 
-    def transverse_tree(trial, *, transitions):
+    def transverse_tree(trial, *, transitions, openings):
         filters = trial.filter_snapshot
         cuts = tuple(d for d in filters.directives if band.centre_patch_id in (d.first_patch_id, d.second_patch_id))
         altered = replace(filters, directives=cuts + proposal.releases[:1])
-        tree = islands.build_islands(replace(trial, filter_snapshot=altered), transitions=transitions)
+        tree = islands.build_islands(replace(trial, filter_snapshot=altered), transitions=transitions, openings=openings)
         assert any(set(q.patch_ids) == set(band.patch_ids) for q in tree.islands)
         return tree
 

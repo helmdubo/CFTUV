@@ -381,6 +381,7 @@ def _decisions(plan, result, ids, nodes, add):
     stitches = {n["attrs"]["chain_id"]: n["id"] for n in nodes.values() if n["kind"] == "Stitch"}
     outcomes = {s.island_id: s for s in result.profile_outcomes}
     decisions = {d.chain_id: d for d in result.assembly.decisions}
+    openings = {p.evidence.cut for p in plan.accepted if p.scope.kind == "CYCLE_CUT"}
     for i, proposal in enumerate(plan.accepted, 1):
         scope, evidence = proposal.scope, proposal.evidence
         if scope.kind == "BELT_CUT":
@@ -395,8 +396,8 @@ def _decisions(plan, result, ids, nodes, add):
             missing = requested - sewn
             data = dict(requested=requested, sewn=sewn, missing=missing)
             if missing:
-                superseded = all(decisions[c].directive and decisions[c].directive.kind.value == "SPLIT"
-                                 for c in missing)
+                superseded = all(c in openings or decisions[c].directive
+                                 and decisions[c].directive.kind.value == "SPLIT" for c in missing)
                 state = "SUPERSEDED" if superseded else "PARTIAL" if sewn else "REJECTED"
         if scope.kind == "CYCLE_CUT" and data["cut"] in result.stitched_chain_ids:
             state = "SUPERSEDED"

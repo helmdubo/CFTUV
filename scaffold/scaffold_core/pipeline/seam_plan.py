@@ -50,11 +50,8 @@ class SeamProposal:
     refusal: Diagnostic | None = None
 
 
-RING_RULE = "closed wall ring: largest support turn, then local position"
-INCLINED_RULE = "closed wall ring: prefer upright supports, then turn"
 _STAGES = {
-    "JOIN_BEVELS": "bevel_joins", "SLOPE_BAND": "slope_bands", "WALL_BELT": "wall_belts",
-    "CYCLE_CUT": "cycle_cut", "BELT_CUT": "belt_cut",
+    "JOIN_BEVELS": "bevel_joins", "SLOPE_BAND": "slope_bands", "WALL_BELT": "wall_belts", "BELT_CUT": "belt_cut",
 }
 
 
@@ -66,9 +63,8 @@ def _can_replace(kind, prior, new):
             (RULE_VERTICAL_APART_FROM_HORIZONTAL, SeamDirectiveKind.SPLIT),
             (RULE_BEVEL_WITH_ITS_SURFACES, SeamDirectiveKind.JOIN),
         )
-    if kind in ("CYCLE_CUT", "BELT_CUT") and new.kind is SeamDirectiveKind.SPLIT:
-        return prior.kind is SeamDirectiveKind.JOIN and prior.rule == RULE_BEVEL_WITH_ITS_SURFACES
-    return kind == "BELT_CUT" and prior.kind is SeamDirectiveKind.SPLIT and prior.rule == INCLINED_RULE
+    return (kind == "BELT_CUT" and new.kind is SeamDirectiveKind.SPLIT
+            and prior.kind is SeamDirectiveKind.JOIN and prior.rule == RULE_BEVEL_WITH_ITS_SURFACES)
 
 
 def resolve_seams(context, proposals):
@@ -141,6 +137,8 @@ def resolve_seams(context, proposals):
 
 @dataclass(frozen=True)
 class CycleOpening:
+    """The seam where a wall ring opens and why. The assembly sews it last: it stays cut if the ring is still whole."""
+
     cut: str
     alignment: float
     position: tuple[float, float, float]
@@ -281,7 +279,7 @@ def _wall_rings(context, structure):
 
 
 def cycle_proposals(context, structure):
-    """Open each wall ring once, even when both its rims return."""
+    """Choose where each wall ring opens, once, even when both its rims return. It asks for no directive."""
     top = context.topology_snapshot
     seams = {a.chain_id: a for a in context.relation_snapshot.patch_adjacencies.values()}
     rules = {d.chain_id: d for d in context.filter_snapshot.directives} if context.filter_snapshot else {}
@@ -293,10 +291,4 @@ def cycle_proposals(context, structure):
         opening = _support_opening(context, rails, bridges, rules, seams)
         if opening is None:
             continue
-        a = seams[opening.cut]
-        rule = INCLINED_RULE if opening.alignment < 1 else RING_RULE
-        if rule == RING_RULE and context.filter_snapshot and context.filter_snapshot.options.intrinsic:
-            rule = "closed wall ring: support turn and neighbourhood"
-        split = SeamDirective(a.chain_id, a.first_patch_id, a.second_patch_id, SeamDirectiveKind.SPLIT, rule)
-        scope = proposal_scope(top, "CYCLE_CUT", (u.patch_id for u in rails), keys)
-        yield SeamProposal(scope, (split,), opening)
+        yield SeamProposal(proposal_scope(top, "CYCLE_CUT", (u.patch_id for u in rails), keys), (), opening)
