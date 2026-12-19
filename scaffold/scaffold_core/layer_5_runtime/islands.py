@@ -1068,8 +1068,11 @@ def _join_placements(first_part, second_part, adjacency, rigidity, context):
                 continue
             before = moved_triangles[i]
             after = tuple(fixed.get(v, p) for v, p in zip(sites, before))
-            a, b = (dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after))
-            if not a * b > 0.:
+            # A turned triangle is a fold only where it is deeper than the assembly budget of its face (as in _overlaps):
+            # a corner cut off at a vertex that lies on a straight side has no winding of its own.
+            limit = RESIDUAL_TOLERANCE_PER_SPAN * second_part.widths[i] * max(map(dist, after, after[1:] + after[:1]))
+            areas = [dot(first_part.normal, cross(subtract(q, p), subtract(r, p))) for p, q, r in (before, after)]
+            if min(areas) < -limit and max(areas) > limit:
                 return None, "station projection reverses winding", False, ()
             moved_triangles[i] = after
     witness = []
