@@ -15,9 +15,13 @@ from scaffold_core.pipeline import bevel_binding, bevel_joins
 from scaffold_core.pipeline.bevel_binding import BevelBinding, BevelChainKind, bevel_chain_roles, bind_bevels
 from scaffold_core.pipeline.bevel_joins import check_bevel_joins
 from scaffold_core.pipeline.chain_structure import ChainStructure
+from scaffold_core.pipeline.display.uv_graph import build_uv_graph
 from scaffold_core.pipeline.passes import run_pass_2_features, run_pass_3_filters
+from scaffold_core.pipeline.quilt_plan import solve_quilts
 from scaffold_core.tests.fixtures.bevel_patches import make_corner_bevel_source
-from scaffold_core.tests.fixtures.planning import plan_belt_cut, plan_bevel_joins, plan_quilts
+from scaffold_core.tests.fixtures.planning import (
+    cycle_openings, plan_belt_cut, plan_bevel_joins, plan_quilts, ring_openings, solve_opened,
+)
 from scaffold_core.tests.fixtures.quad_ladders import make_quad_grid_source
 from scaffold_core.tests.test_bevel_binding import _context
 from scaffold_core.user_filters.model import FilterOptions, PatchClass, SeamDirectiveKind
@@ -84,9 +88,8 @@ def test_rail_detour_counts_except_within_parallel_tolerance(straightness, cut):
     facts = dict(ctx.geometry_facts.chain_facts)
     facts[key] = replace(facts[key], straightness=straightness)
     ctx = replace(ctx, geometry_facts=replace(ctx.geometry_facts, chain_facts=facts))
-    plan = plan_bevel_joins(ctx, binding)
-    rail = next(d for d in plan.filter_snapshot.directives if d.chain_id == key)
-    assert (rail.kind is SeamDirectiveKind.SPLIT) == cut
+    opening, = ring_openings(plan_bevel_joins(ctx, binding), binding)
+    assert (opening.cut == key) == cut
 
 
 @pytest.mark.parametrize("up,both", [((0, 0, 1), False), ((1, 0, 0), False), ((0, 1, 0), True)])
@@ -361,8 +364,8 @@ def test_inclination_alone_does_not_justify_an_extra_belt_cut(twist):
 
 def test_incompatible_belt_end_keeps_both_strips_and_all_other_seams():
     plan, binding = _curved_belt(inner=False)
-    before = run_skeleton_solve(plan)
     proposal = plan_belt_cut(plan, binding)
+    before = solve_opened(plan, {proposal.previous_cut})
     assert proposal.members == {before.patch_by_source_face[f] for f in ("base01", "strip010", "strip011")}
     assert {patch for patch, a, b in proposal.anchors} == proposal.members
     assert proposal.previous_cut in before.uv_cut_chain_ids
@@ -378,16 +381,37 @@ def test_incompatible_belt_end_keeps_both_strips_and_all_other_seams():
         proposal.validate(before)
     with pytest.raises(ValueError, match="BELT_CUT_CLUSTER_CHANGED"):
         replace(proposal, members=frozenset({before.patch_by_source_face["base01"]})).validate(after)
-    with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
-        plan_belt_cut(proposal.plan, binding)
+    assert plan_belt_cut(proposal.plan, binding) is None  # the two cuts open the ring
 
 
 def test_no_belt_cut_on_a_regular_box():
     from scaffold_core.tests.test_bevel_belt_loops import _cube
     ctx, binding = _cube()
     filtered = run_pass_3_filters(run_pass_2_features(ctx), FilterOptions((0, 0, 1)))
-    plan = plan_bevel_joins(filtered, binding)
-    assert plan_belt_cut(plan, binding) is None
+    assert plan_belt_cut(plan_bevel_joins(filtered, binding), binding) is None
+    plan = plan_quilts(filtered, binding)
+    assert not any("BELT_CUT" in note for note in plan.notes)  # an upright ring does not even ask
+    opening, = cycle_openings(plan)
+    result, _ = solve_quilts(plan, structural_rows=True)
+    graph = build_uv_graph(plan.context, binding, result, quilt_plan=plan)
+    missing = {tuple(n["attrs"]["decision"]["missing"]): n["state"] for n in graph["nodes"]
+               if n["attrs"].get("proposal") == "JOIN_BEVELS" and n["attrs"]["decision"]["missing"]}
+    assert missing == {(opening.cut,): "SUPERSEDED"}  # by the opening of the ring, not refused
+
+
+def test_a_belt_cut_moves_only_an_opening_beside_its_end_and_only_in_a_belt_joined_all_round():
+    plan, binding = _curved_belt()
+    proposal = plan_belt_cut(plan, binding)
+    chains = plan.topology_snapshot.patch_chains
+    far = min(proposal.rails - {chains[u].chain_id for u in proposal.anchor_use_ids})
+    with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
+        bevel_joins.belt_proposal(plan, binding, far)
+    filters = plan.filter_snapshot
+    directives = tuple(replace(d, kind=SeamDirectiveKind.SPLIT, rule="user") if d.chain_id == far else d
+                       for d in filters.directives)
+    with pytest.raises(ValueError, match="BELT_CUT_UNSUPPORTED"):
+        bevel_joins.belt_proposal(replace(plan, filter_snapshot=replace(filters, directives=directives)), binding,
+                                  proposal.previous_cut)
 
 
 def _curved_input(lean=.13, bend=.12, side=1, inner=True, top_bend=None):
@@ -454,7 +478,7 @@ def _curved_belt(*args, **kwargs):
 def test_curved_walls_choose_the_same_end_before_solve_for_all_four_provisional_openings(side, inner):
     plan, binding = _curved_belt(side=side, inner=inner)
     proposal = plan_belt_cut(plan, binding)
-    before = run_skeleton_solve(plan)
+    before = solve_opened(plan, {proposal.previous_cut})
     assert proposal.members == {before.patch_by_source_face[f] for f in ("base01", "strip010", "strip011")}
     outer = {"chain:e_v11_v51", "chain:e_v31_v71"}
     inside = {"chain:e_v10_v50", "chain:e_v30_v70"}
@@ -500,7 +524,8 @@ def test_opening_requires_two_incompatible_curved_wall_attachments(lean, bend, i
 def test_interior_opening_cannot_move_without_a_common_rib_or_over_a_user_split(monkeypatch):
     plan, binding = _curved_belt()
     filters = plan.filter_snapshot
-    directives = tuple(replace(d, rule="user") if d.kind is SeamDirectiveKind.SPLIT else d
+    opening, = ring_openings(plan, binding)
+    directives = tuple(replace(d, kind=SeamDirectiveKind.SPLIT, rule="user") if d.chain_id == opening.cut else d
                        for d in filters.directives)
     assert plan_belt_cut(replace(plan, filter_snapshot=replace(filters, directives=directives)),
                                     binding) is None

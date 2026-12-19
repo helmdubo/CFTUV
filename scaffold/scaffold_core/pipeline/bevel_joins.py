@@ -22,7 +22,7 @@ from scaffold_core.pipeline.bevel_binding import (
 )
 from scaffold_core.pipeline.context import PipelineContext
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
-from scaffold_core.pipeline.seam_plan import INCLINED_RULE, SeamProposal, proposal_scope
+from scaffold_core.pipeline.seam_plan import SeamProposal, proposal_scope
 from scaffold_core.user_filters.build import rail_preferences, rib_preference
 from scaffold_core.user_filters.model import (
     RULE_BEVEL_WITH_ITS_SURFACES, PatchClass, SeamDirective, SeamDirectiveKind,
@@ -360,28 +360,12 @@ def _wall_profile_conflict(facts, square, rows, i):
     return tuple(walls), tuple(profiles), tuple(supports)
 
 
-def provisional_belt_cuts(plan: PipelineContext):
-    return frozenset(d.chain_id for d in plan.filter_snapshot.directives
-                     if d.rule == INCLINED_RULE and d.kind is SeamDirectiveKind.SPLIT)
-
-
-def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None, graph=None) -> SeamProposal | None:
-    """Propose detaching one end together with both bevels before the solve.
-
-    Only the planner's own provisional cycle opening may move.
-    """
+def belt_proposal(plan: PipelineContext, binding: BevelBinding, previous: str, *, graph=None) -> SeamProposal:
+    """Propose detaching one end together with both bevels before the solve, in place of the opening `previous`."""
     filters = plan.filter_snapshot
     directives = {d.chain_id: d for d in filters.directives}
-    cuts = provisional_belt_cuts(plan)
-    if opening is not None:
-        cuts = cuts.intersection((opening,))
-    if not cuts:
-        return None
-    if len(cuts) != 1:
-        raise ValueError("BELT_CUT_AMBIGUOUS")
     vertical = {c.patch_id for c in filters.patch_classes if not c.is_bevel and c.patch_class is PatchClass.VERTICAL}
     strips = {s.patch.id for s in binding.strips}
-    previous, = cuts
     joins = {d.chain_id for d in filters.directives if d.kind is SeamDirectiveKind.JOIN}
     if graph is None:
         graph = inspect_chain_structure(plan, binding)
@@ -396,7 +380,7 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
         ids = [r.first.patch_id for r in rows]
         rails = tuple(r.start.chain_id for r in rows)
         n = len(rows)
-        if set(rails) - joins != cuts:
+        if not {previous} <= set(rails) <= joins:
             continue
         for i, owner in enumerate(ids):
             if (owner not in vertical or ids[i-1] not in strips or ids[(i+1) % n] not in strips
@@ -404,7 +388,7 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
                 continue
             uses = (rows[i-1].start, rows[i].start, rows[i].end, rows[(i+1) % n].end)
             local = {u.chain_id for u in uses}
-            if previous not in local or any(directives[k].rule != RULE_BEVEL_WITH_ITS_SURFACES for k in local - cuts):
+            if previous not in local or any(directives[k].rule != RULE_BEVEL_WITH_ITS_SURFACES for k in local):
                 continue
             # Unequal wall arcs alone cannot identify an inclined end. Keep
             # the same four inclined rails between two upright witnesses.
@@ -427,14 +411,9 @@ def belt_proposal(plan: PipelineContext, binding: BevelBinding, *, opening=None,
     for u in uses:
         run = plan.geometry_facts.chain_facts[u.chain_id].source_vertex_run
         anchors.append((u.patch_id, run[0], run[-1]))
-    added = outer - cuts
-    updated = []
-    for d in filters.directives:
-        if d.chain_id in added:
-            updated.append(replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support"))
-        elif d.chain_id == previous and previous not in outer:
-            updated.append(replace(d, kind=SeamDirectiveKind.JOIN, rule=RULE_BEVEL_WITH_ITS_SURFACES))
-    cut = next(u.chain_id for u in uses if u.chain_id in added)
+    updated = [replace(d, kind=SeamDirectiveKind.SPLIT, rule="Join Bevels: inclined belt support")
+               for d in filters.directives if d.chain_id in outer]
+    cut = next(u.chain_id for u in uses if u.chain_id in outer - {previous})
     belt = BeltCut(plan, cut, frozenset(members), tuple(anchors), previous, tuple(u.id for u in uses), outer,
                    rails, *evidence)
     patches = {p for d in filters.directives if d.chain_id in rails for p in (d.first_patch_id, d.second_patch_id)}

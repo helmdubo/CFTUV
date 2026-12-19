@@ -82,7 +82,7 @@
     "plan": {
       "tolerance_calls": 17,
       "float_thresholds": 25,
-      "named_threshold_compares": 60,
+      "named_threshold_compares": 57,
       "raw_value_keys": 7,
       "round_calls": 8,
       "position_reads": 29
@@ -179,7 +179,7 @@
         "user_filters/model.py": 1
       },
       "named_threshold_compares": {
-        "pipeline/bevel_joins.py": 3,
+        "pipeline/bevel_joins.py": 2,
         "pipeline/display/patch_traits.py": 14,
         "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 12,
@@ -187,7 +187,7 @@
         "pipeline/profile_rails.py": 3,
         "pipeline/relief_levels.py": 2,
         "pipeline/relief_stations.py": 5,
-        "pipeline/seam_plan.py": 9,
+        "pipeline/seam_plan.py": 7,
         "pipeline/slope_bands.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,

@@ -96,8 +96,7 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
     belts = tuple(p.evidence for p in prepared.proposals if p.scope.kind == "WALL_BELT")
     # Only now are the joined supports known. A second rim of the same
     # physical belt may require isolating an inclined end as a whole.
-    openings = cycle_proposals(context, structure) if structure else ()
-    context, cycles = resolve_seams(context, openings)
+    cycles = tuple(cycle_proposals(context, structure)) if structure else ()
     notes, refinements = list(prepared.notes), []
     notes.extend(f"CYCLE_CUT_DEFAULT_LOCAL_POSITION {p.evidence.cut} {p.evidence.position}"
                  for p in cycles if p.evidence.default_by_position)
@@ -109,17 +108,15 @@ def assemble_quilts(prepared: QuiltInput) -> QuiltPlan:
             if proposal.evidence.alignment == 1.:
                 continue
             try:
-                belt = belt_proposal(context, binding, opening=opening, graph=structure)
+                refinements.append(belt_proposal(context, binding, opening, graph=structure))
             except ValueError as exc:
                 if str(exc) not in ("BELT_CUT_AMBIGUOUS", "BELT_CUT_UNSUPPORTED"):
                     raise
                 notes.append(f"{exc} {opening}")
-                continue
-            if belt:
-                refinements.append(belt)
     context, refined = resolve_seams(context, refinements)
     cuts = tuple(replace(p.evidence, plan=context) for p in refined)
-    assembly = build_islands(context, transitions=structure.transitions if structure else ())
+    openings = {p.evidence.cut for p in cycles} - {cut.previous_cut for cut in cuts}
+    assembly = build_islands(context, transitions=structure.transitions if structure else (), openings=openings)
     tied = [d.chain_id for d in assembly.decisions if d.priority_tie]
     if tied:
         notes.append(f"SEAM_PRIORITY_TIE {len(tied)} SOURCE_ORDER")

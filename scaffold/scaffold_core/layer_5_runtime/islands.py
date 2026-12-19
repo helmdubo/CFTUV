@@ -237,8 +237,11 @@ def unfold_rotation(rigidity: SeamRigidity, geometry, chain_id: str, parent_id: 
     return compose(parent_rotation, rotation_about(axis, angle))
 
 
-def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
-    """Choose a transport tree, then prove its compatible closures without UVs."""
+def build_islands(context: Any, *, transitions=(), openings=()) -> IslandAssembly:
+    """Choose a transport tree, then prove its compatible closures without UVs.
+
+    openings: the seams where the plan would open a ring. They are sewn last, so a ring cut elsewhere keeps them.
+    """
 
     topology = context.topology_snapshot
     relations = context.relation_snapshot
@@ -260,6 +263,7 @@ def build_islands(context: Any, *, transitions=()) -> IslandAssembly:
     placements, invalid_transitions, refusals = _initial_placements(context, rigidity, transitions)
     directive_by_adjacency = _directives_by_adjacency(context, relations.patch_adjacencies.values())
     adjacencies, ties = _ordered_contacts(context, rigidity, directive_by_adjacency)
+    adjacencies.sort(key=lambda a: a.chain_id in openings)
     history = defaultdict(list)
     for change in getattr(getattr(context, "filter_snapshot", None), "directive_changes", ()):
         history[(change.before or change.after).seam].append(change)
