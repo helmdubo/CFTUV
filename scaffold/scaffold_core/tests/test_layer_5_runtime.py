@@ -2404,3 +2404,20 @@ def test_bridged_corner_off_a_right_angle_within_tolerance_is_reported_not_silen
     exact = run_skeleton_solve(run_pass_1_relations(run_pass_0(make_folded_cut_corner_source(45.0, 45.0))))
     assert exact.skeletons[0].diagnostics == ()
     assert len([vertex for vertex in exact.vertices if vertex.pinned]) == 7
+
+
+def test_a_long_axis_is_solved_exactly_and_fast_in_any_order_of_its_equations():
+    """A ladder of 2 x 1000 components, its equations shuffled: in the order given a dense elimination fills up."""
+    from random import Random
+    from time import process_time
+
+    from scaffold_core.layer_5_runtime.axis_solve import _lstsq
+
+    place = {(side, i): 3. * side + .7 * i + .01 * (i % 7) for side in (0, 1) for i in range(1000)}
+    pairs = [((0, i), (1, i)) for i in range(1000)] + [((s, i), (s, i + 1)) for s in (0, 1) for i in range(999)]
+    Random(5).shuffle(pairs)
+    started = process_time()
+    coords, residuals, (group,) = _lstsq([(a, b, place[b] - place[a], "run") for a, b in pairs])
+    assert process_time() - started < 1.5  # 0.02 s; filled up, over 10 s
+    assert len(group) == 2000 and max(map(abs, residuals)) < 1e-9
+    assert all(abs(coords[n] - coords[group[0]] - place[n] + place[group[0]]) < 1e-9 for n in place)

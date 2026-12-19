@@ -89,7 +89,7 @@
     },
     "solver": {
       "tolerance_calls": 20,
-      "float_thresholds": 32,
+      "float_thresholds": 31,
       "named_threshold_compares": 70,
       "raw_value_keys": 32,
       "round_calls": 7,
@@ -224,7 +224,7 @@
         "layer_5_runtime/slit_fill.py": 3
       },
       "float_thresholds": {
-        "layer_5_runtime/axis_solve.py": 4,
+        "layer_5_runtime/axis_solve.py": 3,
         "layer_5_runtime/conformal.py": 9,
         "layer_5_runtime/frame_free.py": 1,
         "layer_5_runtime/islands.py": 2,
