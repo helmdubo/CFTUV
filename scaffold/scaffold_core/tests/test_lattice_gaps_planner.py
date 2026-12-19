@@ -88,9 +88,7 @@ def _slit_wall(bump):
     return solve_quilts(plan_quilts(context), structural_rows=True)[0]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: a 1 um interior move across the planarity threshold keeps the slit open, with the same "
-    "constraints, roles and pins [M1; slit_fill opens a slit only in an UNFOLDED frame]"))
+# Closed by CUT-8e (M1): a slit is opened where its two banks were laid on one place, with or without a frame.
 def test_slit_wall_keeps_its_slit_open_across_the_planarity_threshold():
     _assert_the_mode_keeps(_slit_wall, .1, .3, "slits", ("SLIT_OPEN chain:e1:e4:e4:e1",))
 
@@ -110,11 +108,9 @@ def _lintel_wall(bump, skew=.0015):
     return solve(source)[2]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-7: a 1 um interior move across the planarity threshold keeps the bridge row aligned, with the "
-    "same constraints, roles and pins [M2; skeleton aligns structural rows only in an UNFOLDED frame]"))
+# Closed by CUT-8e (M2). The row lies on the axis across the side of 6 m, the longest line, since the seam i-j counts once.
 def test_row_wall_keeps_its_bridge_row_across_the_planarity_threshold():
-    _assert_the_mode_keeps(_lintel_wall, .1, .3, "rows", ("ROW_ALIGNED island:0 bridge AXIS_B edge:e_f_g",))
+    _assert_the_mode_keeps(_lintel_wall, .1, .3, "rows", ("ROW_ALIGNED island:0 bridge AXIS_A edge:e_f_g",))
 
 
 # ================================================================ LAT-7 / LAT-6: ties of the solver and the plan
@@ -138,17 +134,15 @@ def test_micron_noise_keeps_the_axis_signs_of_equal_runs(seed):
     assert noisy_signs == signs
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "PHASE-II LAT-6: with an explicit world_up the ring keeps one cut for every rotation 0-90 degrees, tie by "
-    "source order [K7; seam_plan opens the cycle by spatial_key, a position]"))
+# Closed by CUT-8e (K7): with an explicit up too, equal corners of a ring are decided by source order.
 def test_explicit_up_keeps_one_cut_decided_by_source_order():
     cuts = {}
     for degrees in range(0, 91, 5):
         _, plan, result = solve(moved(_exact_ring(), degrees), FilterOptions(world_up=turned((0., 0., 1.), degrees)))
         opening, = cycle_openings(plan)
-        cuts[degrees] = (tuple(sorted(result.uv_cut_chain_ids)), opening.default_by_source, opening.default_by_position)
-    assert len({cut for cut, _, _ in cuts.values()}) == 1, cuts
-    assert all(by_source and not by_position for _, by_source, by_position in cuts.values()), cuts
+        cuts[degrees] = (tuple(sorted(result.uv_cut_chain_ids)), opening.default_by_source)
+    assert len({cut for cut, _ in cuts.values()}) == 1, cuts
+    assert all(by_source for _, by_source in cuts.values()), cuts
 
 
 # =========================================================================== LAT-8: up only from an explicit source

@@ -54,8 +54,7 @@ def slit_targets(source, result):
     eligible = {q.id for q in result.assembly.islands if not q.stitched_chain_ids}
     runs = defaultdict(list)
     for snapshot in result.constraints:
-        if (snapshot.island_id in eligible and snapshot.frame == "UNFOLDED"
-                and not snapshot.rows_a and not snapshot.rows_b):
+        if snapshot.island_id in eligible and not snapshot.rows_a and not snapshot.rows_b:
             for run in snapshot.runs:
                 runs[run.parent_chain_id].append(run)
     for chain, edges in paths.items():
