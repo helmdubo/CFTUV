@@ -148,6 +148,14 @@ def damaged(context, **records):
     return replace(context, relation_snapshot=replace(changed, line_lattice=lattice_of(context, changed)))
 
 
+def without_step(context, run):
+    """The context whose lattice does not let this run go on (MeshLattice.following); every pair keeps its relation."""
+    rel = context.relation_snapshot
+    following = {a: step for a, step in rel.line_lattice.following.items() if a != run}
+    assert len(following) == len(rel.line_lattice.following) - 1
+    return replace(context, relation_snapshot=replace(rel, line_lattice=replace(rel.line_lattice, following=following)))
+
+
 def relations(source):
     """Passes 0-2 only: relations, structures and L4 records. No filter, plan or solver."""
     return run_pass_2_features(run_pass_1_relations(run_pass_0(enveloped(source))))

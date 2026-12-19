@@ -43,11 +43,12 @@ UNREAD = {
         "AlignmentClass": "evidence kind",
         "ConnectedDirectionFamily": "branch_records confidence evidence ordered_member_directional_evidence_ids "
                                     "patch_ids",
-        "CrossingRecord": "measured_angle_radians signed_dihedral_radians transported_normal_dot",
-        "LatticeLine": "direction_family_id",
+        "CrossingRecord": "first_patch_chain_id measured_angle_radians patch_adjacency_id second_patch_chain_id "
+                          "signed_dihedral_radians transported_normal_dot",
         "PatchAxes": "confidence evidence patch_id primary_direction secondary_alignment_class_id secondary_direction "
                      "source",
         "PatchChainEndpointRelation": "evidence first_directional_evidence_id second_directional_evidence_id",
+        "RelationSnapshot": "connected_direction_families scaffold_nodes",
         "ScaffoldEdge": "evidence loop_id",
         "ScaffoldNode": "evidence incident_patch_chain_ids loop_corner_ids patch_chain_endpoint_relation_ids "
                         "patch_chain_endpoint_sample_ids patch_ids",
@@ -55,7 +56,7 @@ UNREAD = {
                                             "first_patch_chain_id first_scaffold_edge_id normal_dot "
                                             "patch_chain_endpoint_relation_id policy "
                                             "second_endpoint_role second_patch_chain_id second_scaffold_edge_id",
-        "ScaffoldRailSegment": "ordered_station_member_ids ordered_trace_node_ids",
+        "ScaffoldRailSegment": "diagnostics ordered_station_member_ids ordered_trace_node_ids",
         "SharedChainPatchChainRelation": "evidence first_patch_id first_scaffold_edge_id kind policy second_patch_id "
                                          "second_scaffold_edge_id",
     },
@@ -145,7 +146,7 @@ UNREAD = {
         "VertexGeometryFacts": "vertex_id",
     },
 }
-UNREAD_COUNT = 189  # 191 of CUT-0; a slice that removes fields lowers it, nothing raises it
+UNREAD_COUNT = 194  # 189 of CUT-2; CUT-3 took the last reader off the families, CUT-4 removes their records
 
 
 def _records():

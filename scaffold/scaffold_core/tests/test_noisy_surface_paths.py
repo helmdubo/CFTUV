@@ -53,7 +53,7 @@ def test_two_strict_sides_can_continue_across_a_hinge_with_one_noisy_use(roll, r
     for link in links:
         # The fan at the vertex is not straight; the lattice closes the pair on the chords of its runs.
         assert abs(link.angle - pi) > 1e-3 and link.relation.closure.exact
-        assert link.hinge == link.crossing.shared_chain_id
+        assert link.hinge and link.goes_on
     hinge = links[0].hinge
     sides = {u: s for loop in graph.loops for u, s, line in zip(loop.uses, loop.side_status, loop.surface_lines)
              if line and u.chain_id == hinge}
@@ -93,14 +93,10 @@ def test_noisy_longitudinal_sides_keep_the_same_paths_and_ribs_without_proving_r
     assert not any(s.rectangular for s in inspect_chain_structure(outside_context).loops)
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_a_noisy_hinge_is_continued_by_the_lattice_without_a_family(copies):
-    ctx = _fold()
-    families = ctx.relation_snapshot.connected_direction_families * copies
-    graph = inspect_chain_structure(damaged(ctx, connected_direction_families=families))
+def test_a_noisy_hinge_lets_the_line_and_the_spine_go_on():
+    graph = inspect_chain_structure(_fold())
     links = [l for l in graph.links if l.status == "CONTINUES"]
-    assert len(links) == 2 and not any(l.crossing for l in links)
-    assert graph.spines == inspect_chain_structure(ctx).spines
+    assert len(links) == 2 and all(l.goes_on for l in links)
 
 
 @pytest.mark.parametrize("damage, expected, rib", [
@@ -142,7 +138,8 @@ def test_a_curve_on_one_hinge_use_blocks_tolerant_continuation_on_both_ends():
     graph = inspect_chain_structure(damaged(ctx, patch_chain_shape_relations=shapes,
                                              patch_chain_directional_evidence=runs))
     # The hinge's sides differ in shape: the lattice reads the pair AT_NODE, it carries nothing.
-    assert sum(l.crossing is not None and l.status == "TURN" for l in graph.links) == 2
+    # The line still goes on there: both sides are cut into the same runs.
+    assert sum(l.goes_on and l.status == "TURN" for l in graph.links) == 2
     assert not any(s.status == "OPEN" for s in graph.spines)
 
 
@@ -152,7 +149,7 @@ def test_a_real_bend_and_a_clean_shear_are_not_bridged():
     assert any(l.status == "TURN" and angle_kind(l.angle) is RunCornerKind.OTHER
                for l in graph.links)
     clean = inspect_chain_structure(_fold(noise=0., slope=.01))
-    assert any(l.crossing and l.status == "TURN"
+    assert any(l.goes_on and l.status == "TURN"
                and angle_kind(l.angle) is RunCornerKind.STRAIGHT for l in clean.links)
 
 

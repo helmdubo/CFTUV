@@ -13,9 +13,8 @@ import pytest
 
 from scaffold_core.layer_3_relations import build
 from scaffold_core.layer_3_relations.run_corners import turns
-from scaffold_core.layer_3_relations.scaffold_rails import (
-    PatchChainLines, cut_scaffold_rail, family_contacts, span_terminal,
-)
+from scaffold_core.layer_3_relations.chain_refinement import span_terminal
+from scaffold_core.layer_3_relations.scaffold_rails import PatchChainLines, cut_scaffold_rail
 from scaffold_core.pipeline.chain_structure import inspect_chain_structure
 from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations
 from scaffold_core.tests.test_boundary_spines import _panels
@@ -43,7 +42,7 @@ def test_a_cut_opens_only_the_requested_transitions_and_twin_stations(reverse):
             for piece in full if len(piece.ordered_station_member_ids) > 1} == paths
     for step in steps:
         a, b = span_terminal(spans, step.before.id, -1), span_terminal(spans, step.after.id, 0)
-        assert any(x.id == a and y.id == b and c is step.crossing for x, y, c in family_contacts(ctx.relation_snapshot))
+        assert step.goes_on and ctx.relation_snapshot.line_lattice.following[a] == (b, step.hinge)
         twins = {r.id for r in lines.runs.values() if r.parent_chain_id == step.hinge}
         assert len({lines.runs[r].patch_chain_id for r in twins}) == 2
         assert any(set(station) == twins for p in full for station in p.ordered_station_member_ids)
@@ -115,5 +114,5 @@ def test_geodesic_comes_from_the_recorded_corner_even_on_a_partial_border(monkey
     link, = [s for s in graph.links if (s.before, s.after) == (step.before, step.after)]
     # The short terminal run is part of a longer bend. Removing its witness
     # also removes the local line claim without changing the border itself.
-    assert link.crossing is None and link.before_span is None and link.status == "NOT_TWO_LINES"
+    assert not link.goes_on and link.before_span is None and link.status == "NOT_TWO_LINES"
     assert any(s.local and s.status == "CONTINUES" and s.hinge for s in graph.links)

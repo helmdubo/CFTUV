@@ -39,13 +39,6 @@ class MemberTraceEndpoints:
     end_trace_node_id: str | None
 
 
-def span_terminal(spans, uid, end):
-    """The run at the start (0) or the end (-1) of a use, by its PatchChainSpans."""
-    found = spans.get(uid)
-    ids = found[end].directional_evidence_ids if found else ()
-    return ids[end] if ids else None
-
-
 def family_contacts(relations: RelationSnapshot):
     """The family crossings between the terminal runs of two uses: (arriving run, leaving run, crossing).
 

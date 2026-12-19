@@ -242,13 +242,13 @@ def _lattice(obj, base, graph, view):
     """The lattice of the mesh on an inner track: each run in the group of the skeleton colouring, the seeds
     of the skeleton regions; the runs of each odd cycle and ring.
 
-    A line is captioned by its direction family, the same across hinges; a ring by its holonomy: the rotation
+    A line is captioned by its number, the same where it goes on through a hinge; a ring by its holonomy: the rotation
     of its closure in mrad and its drift in parts per million of its perimeter. Everything is computed here,
     once: the draw callback only draws these points.
     """
     pairs = _tracks(obj, base, graph, .0075, .3)
     runs = {e.id: e for e in base.relation_snapshot.patch_chain_directional_evidence}
-    group = view.mesh.group_by_run
+    group, numbers = view.mesh.group_by_run, view.line_numbers
     seeds = set(view.seed_line_ids)
     points = {key: [] for key in _LAYERS["Lattice"] + _LAYERS["Conflicts"]}
     counts, labels, track = Counter(), [], {}
@@ -264,7 +264,7 @@ def _lattice(obj, base, graph, view):
             if line.id in seeds:
                 points["Seed"].extend(drawn)
             counts[style] += 1
-            labels.append((f"F{line.direction_family_id.rpartition(':')[2]}", drawn, frozenset({"Lattice"})))
+            labels.append((f"L{numbers[line.run_ids[0]]}", drawn, frozenset({"Lattice"})))
     for key, conflicts in (("Odd cycle", view.odd_cycle_runs), ("Ring", view.ring_runs)):
         for conflict in conflicts:
             points[key].extend(p for run in conflict for p in track[run])

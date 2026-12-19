@@ -284,8 +284,8 @@ def _support_opening(context, rails, bridges, rules, adjacent):
 def cycle_proposals(context, structure):
     """Open each wall ring once, even when both its rims return.
 
-    A ring is a line of the lattice that returns to itself (DD-56) as one line of one family (DD-43): a contact
-    of the family leads over every hinge. How exactly the walls develop is not asked: a wall of faces that are
+    A ring is a line of the lattice that returns to itself and goes on over every hinge (DD-56,
+    MeshLattice.following). How exactly the walls develop is not asked: a wall of faces that are
     not quite planar turns its border by more than the structural tolerance and is a wall of the ring all the same.
     The rings come in source order, not in the order the lattice names them.
     """
@@ -302,11 +302,13 @@ def cycle_proposals(context, structure):
                for t in structure.transitions if t.origin == "BEVEL"}
     bridges.update({t.strip.patch.id: {r.use.chain_id for r in t.rail_a + t.rail_b}
                     for t in structure.bevel_transitions if t.supported})
-    contacts = {frozenset((a.id, b.id)): (a.patch_chain_id, b.patch_chain_id) for a, b, _ in lattice.contacts}
+    use_of = {e.id: e.patch_chain_id for e in context.relation_snapshot.patch_chain_directional_evidence}
     seen = set()
     for ring in sorted(lattice.rings, key=place):
-        pairs = [frozenset((r.first_run_id, r.second_run_id)) for r in ring.relations]
-        rails = _ring(top, dict(contacts[p] for p in pairs if p in contacts), seams, lines)
+        steps = {use_of[a]: use_of[b] for r in ring.relations
+                 for a, b in ((r.first_run_id, r.second_run_id), (r.second_run_id, r.first_run_id))
+                 if lattice.following.get(a) == (b, r.hinge_chain_id)}
+        rails = _ring(top, steps, seams, lines)
         keys = frozenset(u.chain_id for u in rails)
         if not rails or keys in seen:
             continue

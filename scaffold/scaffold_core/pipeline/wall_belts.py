@@ -2,7 +2,7 @@
 Layer: pipeline
 
 Rules:
-- Trace reciprocal G3 crossings on both ends of each exterior wall contact.
+- Trace the lines that go on over both ends of each exterior wall contact.
 - Measure interior stations of paired wall cycles before constructing any quilt.
 - Verify the chosen opening and both wall paths on the assembled tree.
 """
@@ -38,7 +38,7 @@ def _cycles(context, vertical, winding, seams, structure):
     top = context.topology_snapshot
     links = defaultdict(list)
     for link in structure.links:
-        if link.hinge and link.crossing and link.crossing.kind == "SCAFFOLD_NODE":
+        if link.hinge and link.goes_on:
             links[link.hinge].append(link)
     # Only a single, complete surface line on *both* occurrences can
     # bridge a local angular defect. Chord straightness alone is insufficient.

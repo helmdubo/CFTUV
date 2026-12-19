@@ -566,8 +566,8 @@ def test_the_pairs_at_a_node_do_not_depend_on_the_order_of_face_vertices(name):
 
 def test_a_corner_pair_at_a_node_joins_no_supports():
     # The skeleton joins supports across hinges only: a corner of a patch is that patch's own relation.
-    first = line_lattice.LatticeLine("a", "f", ("ra",), 1., 0, 0)
-    second = line_lattice.LatticeLine("b", "g", ("rb",), 1., 0, 0)
+    first = line_lattice.LatticeLine("a", ("ra",), 1., 0, 0)
+    second = line_lattice.LatticeLine("b", ("rb",), 1., 0, 0)
     patches = tuple(line_lattice.PatchLattice(patch, (line,), (line_lattice.LatticeSupport(line.id, (line.id,)),), ())
                     for patch, line in (("P", first), ("Q", second)))
     corner = line_lattice.LatticeRelation(Kind.CORNER, "ra", "rb", pi / 2, RIGHT, True, None, "n")

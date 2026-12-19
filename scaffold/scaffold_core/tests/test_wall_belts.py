@@ -17,7 +17,7 @@ from scaffold_core.pipeline.passes import run_pass_0, run_pass_1_relations, run_
 from scaffold_core.pipeline.wall_belts import wall_belt_islands, wall_proposals
 from scaffold_core.tests.fixtures.planning import plan_wall_belts
 from scaffold_core.tests.fixtures.quad_ladders import _mesh
-from scaffold_core.tests.test_lattice_invariance import damaged
+from scaffold_core.tests.test_lattice_invariance import without_step
 from scaffold_core.user_filters.model import FilterOptions, SeamDirectiveKind
 
 
@@ -98,15 +98,11 @@ def test_no_arbitrary_cut_when_defects_tie():
     assert plan_wall_belts(c) == (c, ())
 
 
-def test_losing_one_endpoint_crossing_or_protecting_a_contact_abstains():
+def test_a_line_that_stops_at_the_cut_hinge_or_protecting_a_contact_abstains():
     c = _single_defect()
     trial, (belt,) = plan_wall_belts(c)
-    old = c.relation_snapshot
-    crossing = next(x for f in old.connected_direction_families for x in f.crossing_records
-                    if x.kind == "SCAFFOLD_NODE" and x.shared_chain_id == belt.cut)
-    families = tuple(replace(f, crossing_records=tuple(x for x in f.crossing_records if x is not crossing))
-                     for f in old.connected_direction_families)
-    missing = damaged(c, connected_direction_families=families)
+    following = c.relation_snapshot.line_lattice.following
+    missing = without_step(c, next(a for a, (_, hinge) in following.items() if hinge == belt.cut))
     assert plan_wall_belts(missing) == (missing, ())
     d = next(d for d in trial.filter_snapshot.directives if d.chain_id in belt.contacts)
     protected = replace(d, kind=SeamDirectiveKind.JOIN, rule="explicit attachment")

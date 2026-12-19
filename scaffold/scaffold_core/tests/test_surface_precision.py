@@ -112,13 +112,13 @@ def test_placed_panels_retain_their_measured_angles_and_one_closed_belt_around_t
 
 
 def _links(graph):
-    return sorted((l.before.id, l.after.id, l.status, l.crossing is not None) for l in graph.links)
+    return sorted((l.before.id, l.after.id, l.status, l.goes_on) for l in graph.links)
 
 
 def test_real_shear_stays_a_turn_and_poor_resolution_cannot_authorize_a_correction():
     near_context = _panels(.15, shear=.002)
     near = inspect_chain_structure(near_context)
-    assert any(l.status == "TURN" and l.crossing for l in near.links)
+    assert any(l.status == "TURN" and l.goes_on for l in near.links)
     assert all(s.reason == "NOT_ALL_RIGHT" for s in near.loops if s.opposites)
     # LAT-3, rule C: the far case was at (3000, 1200, 400), R 14500, outside the envelope R <= 3000 of the
     # lattice programme, where the old rule answered UNCERTAIN links and made them ambiguous. It moved inside
