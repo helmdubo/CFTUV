@@ -85,7 +85,7 @@ def _corner_joint(outside, lift, faces):
     wall = [('m', 'a', '01', '11'), ('b', 'm', '11', '21'), ('11', '01', '02', '12'), ('21', '11', '12', '22')]
     used = {v for face in wall + faces for v in face}
     mesh = _mesh('joint', {k: p for k, p in points.items() if k in used}, wall + faces, (('a', 'm'), ('m', 'b')))
-    return _intrinsic_contacts(_context(mesh))
+    return _contacts(_context(mesh))
 
 
 @pytest.mark.parametrize('lift', (-2.e-5, -1.e-9, 0., 1.e-9, 2.e-5))
@@ -113,28 +113,28 @@ def test_a_shallow_extrusion_inside_the_plane_budget_uses_the_ordinary_frame():
     assert not assembly.transfer_refusals
 
 
-def _intrinsic_contacts(ctx):
-    ctx = run_pass_3_filters(ctx, FilterOptions(intrinsic=True))
+def _contacts(ctx, up=None):
+    ctx = run_pass_3_filters(ctx, FilterOptions(world_up=up))
     return build_islands(ctx, transitions=ctx.feature_snapshot.transitions).decisions
 
 
 @pytest.mark.parametrize('rows', (1, 4, 16))
-def test_intrinsic_tree_records_ties_before_selecting_a_representative(rows):
-    reference = _intrinsic_contacts(_ring(rows, 0, 0))
+def test_the_tree_records_ties_before_selecting_a_representative(rows):
+    reference = _contacts(_ring(rows, 0, 0))
     for seed, microns, offset in ((305, 10, 0), (379, 1, 64), (401, 10, 1024)):
-        contacts = _intrinsic_contacts(_ring(rows, microns, seed, offset))
+        contacts = _contacts(_ring(rows, microns, seed, offset))
         assert all(d.priority_tie for d in contacts)
         assert [(d.chain_id, d.outcome) for d in contacts] == [(d.chain_id, d.outcome) for d in reference]
 
 
-def test_intrinsic_length_ties_are_anchored_to_the_longest_member():
+def test_length_ties_are_anchored_to_the_longest_member():
     src = _ring(1, 0, 0).source_snapshot
     # Height differences between consecutive seams are below the budget,
     # but the longest and third-longest differ by more than that budget.
     vertices = {k: replace(v, position=(x, y, z + int(k) % 8 * 1.e-4 * (z > 0)))
                 for k, v in src.vertices.items() for x, y, z in (v.position,)}
     ctx = _context(replace(src, vertices=vertices))
-    contacts = _intrinsic_contacts(ctx)
+    contacts = _contacts(ctx)
     assert all(d.priority_tie for d in contacts)
     assert min(d.shared_length for d in contacts[:2]) > max(d.shared_length for d in contacts[2:])
 
@@ -145,8 +145,8 @@ def test_building_walls_keep_their_seams_in_every_place():
     seams = []
     for shift in ((0., 0., 0.), (100., 100., 0.), (7.3, -4.1, 2.9), (0., 0., 64.), (-20., 0., -20.)):
         place = lambda p: unpack('fff', pack('fff', *(a + b for a, b in zip(p, shift))))
-        contacts = _intrinsic_contacts(_context(replace(source, vertices={
-            k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})))
+        contacts = _contacts(_context(replace(source, vertices={
+            k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})), up=(0., 0., 1.))
         seams.append({d.chain_id: d.outcome for d in contacts})
     assert len(seams[0]) > 1000 and all(s == seams[0] for s in seams)
     assert seams[0]['chain:e2871'] is StitchOutcome.OVERLAP  # f1415 unfolds over the wall beside its window
@@ -159,7 +159,7 @@ def test_a_folded_face_is_checked_for_overlap_like_a_flat_one(length, outcome):
     points = dict(zip('opbaqrst', ((0., 0., 0.), (2., 0., 0.), (2., 1., 0.), (1., 1., 0.),
                                    (1., 2., 0.), (2., 2., 0.), (2., 3., 0.), (0., 3., 0.))))
     points.update(c=(2., 1., .5), d=(2., 1. - length, .5), e=(1., 1. - length, .5), f=(1., 1., .5))
-    d, = _intrinsic_contacts(_context(_mesh('notch', points, [tuple('opbaqrst'), tuple('abcdef')], (('a', 'b'),))))
+    d, = _contacts(_context(_mesh('notch', points, [tuple('opbaqrst'), tuple('abcdef')], (('a', 'b'),))))
     assert d.outcome is outcome and d.overlap_checked
 
 

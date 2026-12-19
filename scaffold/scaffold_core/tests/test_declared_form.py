@@ -187,7 +187,7 @@ def test_bent_bevels_bound_by_role_are_straightened_with_their_owner(straighten)
     base = _context(source)
     binding = bind_bevels(base, **roles, junctions=(), contacts=())
     ctx = run_pass_2_features(replace(base, bound_bevel_roles=binding.feature_roles), FeatureOptions(straighten_strips=straighten))
-    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(intrinsic=True)), binding)
+    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(world_up=(0., 0., 1.))), binding)
     result = solve_quilts(plan, structural_rows=True)[0]
     forms = _assert_laid(plan.context, result)
     owner = {face: patch for patch, p in ctx.topology_snapshot.patches.items() for face in p.source_face_ids}

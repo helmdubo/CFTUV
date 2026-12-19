@@ -29,12 +29,6 @@ def test_surface_classification_cannot_read_absolute_coordinates():
     assert not violations, violations
 
 
-def test_automatic_path_never_reinterprets_a_filter_request_as_measured_support():
-    for path in [*(ROOT / "pipeline").glob("*.py"), *(ROOT / "layer_5_runtime").glob("*.py")]:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            assert not (isinstance(node, ast.Attribute) and node.attr == "world_up"), path.name
-
-
 def test_layer_5_reads_no_option_of_the_filters():
     options = {"FilterOptions", "world_up", "horizontal_angle_degrees", "intrinsic"}
     for path in (ROOT / "layer_5_runtime").glob("*.py"):
@@ -46,7 +40,7 @@ def test_layer_5_reads_no_option_of_the_filters():
 
 def test_supported_ring_keeps_the_same_relations_cut_roles_and_pins():
     def signature(noise, offset=0):
-        ctx = passes.run_pass_3_filters(_ring(2, noise, 11, offset), FilterOptions(intrinsic=True))
+        ctx = passes.run_pass_3_filters(_ring(2, noise, 11, offset), FilterOptions(world_up=(0., 0., 1.)))
         plan = quilt_plan.assemble_quilts(quilt_plan.prepare_quilts(ctx))
         solved, _ = quilt_plan.solve_quilts(plan, structural_rows=True)
         links = {(link.before.id, link.after.id, link.status) for link in plan.structure.links}

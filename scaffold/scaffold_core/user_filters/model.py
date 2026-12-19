@@ -13,8 +13,7 @@ Rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-from typing import Mapping
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from scaffold_core.core.diagnostics import Diagnostic
@@ -52,7 +51,7 @@ class SeamDirectiveKind(str, Enum):
 class FilterOptions:
     """User options of the over filter.
 
-    Without an explicit axis or an intrinsic request there is no filter: no class, no directive, and
+    Without an explicit axis there is no filter: no class, no directive, only a diagnostic that says so, and
     every output equals a run without this stage. With a world_up a patch is
     HORIZONTAL when its normal lies within horizontal_angle_degrees of +up or
     -up, else VERTICAL.
@@ -64,7 +63,6 @@ class FilterOptions:
 
     world_up: tuple[float, float, float] | None = None
     horizontal_angle_degrees: float = 45.0
-    intrinsic: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,12 +118,6 @@ class FilterSnapshot:
     directives: tuple[SeamDirective, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     directive_changes: tuple[SeamDirectiveChange, ...] = ()
-
-    # Intrinsic support only. Unsupported shells keep no implicit reference.
-    axes: Mapping[PatchId, tuple[float, float, float]] = field(default_factory=dict)
-
-    def axis_for(self, patch_id):
-        return self.axes.get(patch_id, self.options.world_up)
 
     def with_directives(self, stage: str, directives: tuple[SeamDirective, ...]) -> FilterSnapshot:
         before = {d.seam: d for d in self.directives}

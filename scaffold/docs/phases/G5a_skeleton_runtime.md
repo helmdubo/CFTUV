@@ -28,8 +28,10 @@ never the patch classes or the world vertical.
 scaffold_core/user_filters/ runs after pass 2 and before Layer 5
 (run_pass_3_filters; PipelineContext.filter_snapshot). It is not a layer.
 Option: FilterOptions(world_up=None, horizontal_angle_degrees=45.0).
-  world_up None: no class, no directive; every output equals a run
-  without the stage.
+  world_up None: no class, no directive, the diagnostic
+  FILTER_AXIS_AMBIGUOUS; every other output equals a run without the stage.
+  No stage reads an up axis from the shape of a mesh. The unwrap buttons
+  and the inspection give the vertical of the scene.
   world_up is a direction in the mesh's own space (Layer 0 reads
   vertex.co). The tools that have Blender turn a world axis into that
   space by the object's matrix; a non-uniform object scale is not handled.

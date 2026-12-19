@@ -34,7 +34,7 @@ def _grid_context(height, cut, triangles, straighten, transform=lambda x, y: (x,
     source = _mesh("slit", points, [tuple(f"v{i}" for i in cell) for cell in cells], seams)
     relations = run_pass_1_relations(run_pass_0(source))
     return run_pass_3_filters(run_pass_2_features(relations, FeatureOptions(straighten_strips=straighten)),
-                              FilterOptions(intrinsic=True))
+                              FilterOptions(world_up=(0., 0., 1.)))
 
 
 def _grid(*args):

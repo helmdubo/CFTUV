@@ -159,8 +159,13 @@ def relations(source):
     return run_pass_2_features(run_pass_1_relations(run_pass_0(enveloped(source))))
 
 
-def solve(source, filters=FilterOptions(intrinsic=True)):
-    """The automatic path of the U/S button: pass 3 by structure, one frozen plan, structural rows."""
+def up(degrees=0.):
+    """The vertical of a mesh that moved() turned by degrees, as a button reads it from the scene."""
+    return FilterOptions(world_up=turned((0., 0., 1.), degrees))
+
+
+def solve(source, filters=FilterOptions()):
+    """The path of the U/S button without its fill: pass 3, one frozen plan, structural rows. A button gives up()."""
     context = run_pass_3_filters(relations(source), filters)
     plan = plan_quilts(context)
     result, _ = solve_quilts(plan, structural_rows=True)
@@ -494,20 +499,20 @@ def _stair(width, left, right, bump, turn=None):
 @pytest.mark.parametrize("degrees,offset", [(d, o) for d in (0., 13., 40., 77., 190.) for o in (0., 64., 200.)][1:])
 def test_ring_relations_and_plan_are_independent_of_placement(degrees, offset):
     # The 3 x 3 m walls tie their sides: exact labels are LAT-4 (test_lattice_gaps). R 240 at 200 m.
-    reference = solve(_exact_ring())
+    reference = solve(_exact_ring(), up())
     signature = relation_signature(reference[0])
     assert sum(status == "CLOSED" for status, _ in signature["spines"]) == 2
     assert lattice_faults(reference[0], signature) == []
-    assert alike(reference, solve(moved(_exact_ring(), degrees, offset)), swap=True) == []
+    assert alike(reference, solve(moved(_exact_ring(), degrees, offset), up(degrees)), swap=True) == []
 
 
 @pytest.mark.parametrize("seed", (11, 23, 61))
 def test_ring_relations_and_plan_survive_micron_noise(seed):
     # Labels of tied sides are LAT-4 (test_lattice_gaps). Sides (R1) and L4 records (L4F) agree since LAT-3.
-    reference = solve(_exact_ring())
+    reference = solve(_exact_ring(), up())
     assert lattice_faults(reference[0], relation_signature(reference[0])) == []
     for microns, offset in [(m, o) for m in (1, 10) for o in (0., 64., 200.)]:
-        noisy = solve(moved(_exact_ring(), 0., offset, microns, seed))
+        noisy = solve(moved(_exact_ring(), 0., offset, microns, seed), up())
         assert alike(reference, noisy, swap=True) == [], f"{microns} um at {offset} m"
 
 
@@ -538,7 +543,7 @@ def test_a_chamfer_at_the_class_boundary_keeps_its_plan_in_ten_places(lean, cuts
         source = _chamfer(lean)
         place = lambda p: _f32(tuple(a + b for a, b in zip(turned(p, degrees), shift)))
         source = replace(source, vertices={k: replace(v, position=place(v.position)) for k, v in source.vertices.items()})
-        solved = solve(source, FilterOptions(world_up=turned((0., 0., 1.), degrees)))
+        solved = solve(source, up(degrees))
         plans.append(plan_signature(*solved) | {"classes": [c.patch_class for c in solved[0].filter_snapshot.patch_classes]})
         marks |= {c.uncertain for c in solved[0].filter_snapshot.patch_classes}
     assert len(plans[0]["cuts"]) == cuts
@@ -551,7 +556,7 @@ def test_a_chamfer_at_the_class_boundary_keeps_its_plan_in_ten_places(lean, cuts
 
 @pytest.mark.parametrize("width,left,right", [(3., 1., 3.), (2., 4., 5.)])
 def test_stair_wall_keeps_its_relations_and_plan_through_an_interior_bump(width, left, right):
-    planar, bumped = (solve(moved(_stair(width, left, right, bump))) for bump in (0., .15))
+    planar, bumped = (solve(moved(_stair(width, left, right, bump)), up()) for bump in (0., .15))
     assert [r.skeletons[0].frame for _, _, r in (planar, bumped)] == ["UNFOLDED", "FRAME_FREE"]
     reference = relation_signature(planar[0])
     assert lattice_faults(planar[0], reference) == []
@@ -563,12 +568,12 @@ def test_stair_wall_keeps_its_relations_and_plan_through_an_interior_bump(width,
 def test_tall_stair_wall_keeps_its_relations_and_plan_under_noise_translation_and_rotation(bump):
     # The wide wall ties its base with its right side: its labels are LAT-4. R 530 at 200 m.
     source = _stair(2., 4., 5., bump)
-    reference = solve(moved(source))
+    reference = solve(moved(source), up())
     assert lattice_faults(reference[0], relation_signature(reference[0])) == []
     cases = [(m, 0., o) for m in (1, 10) for o in (0., 64., 200.)]
     cases += [(0, d, o) for d in (13., 40., 77., 190.) for o in (0., 64., 200.)]
     for microns, degrees, offset in cases:
-        placed = solve(moved(source, degrees, offset, microns, 3))
+        placed = solve(moved(source, degrees, offset, microns, 3), up(degrees))
         assert alike(reference, placed) == [], f"{microns} um, {degrees} deg, {offset} m"
 
 
@@ -607,13 +612,13 @@ def test_rounded_profile_keeps_its_relations_and_plan_under_noise_translation_an
     # (test_lattice_gaps). R reaches 2240 for k = 6 at 200 m here. 100 um on these
     # 0.16-0.46 m segments is 2-6 tau: beyond the tolerance, no target.
     source = _exact_rounded(k, bump)
-    reference = solve(moved(source))
+    reference = solve(moved(source), up())
     signature = relation_signature(reference[0])
     assert len(signature["bridged"]) == 4
     assert lattice_faults(reference[0], signature) == []
     for microns, degrees, offset in ((1, 0., 0.), (10, 0., 0.), (1, 0., 64.), (10, 0., 64.),
                                      (0, 13., 0.), (0, 77., 64.), (0, 190., 64.), (0, 0., 200.)):
-        placed = solve(moved(source, degrees, offset, microns, 5))
+        placed = solve(moved(source, degrees, offset, microns, 5), up(degrees))
         assert alike(reference, placed) == [], f"{microns} um, {degrees} deg, {offset} m"
 
 

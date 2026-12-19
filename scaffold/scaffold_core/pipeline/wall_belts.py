@@ -51,7 +51,7 @@ def _cycles(context, vertical, winding, structure):
         if v is None or not {u.id, v.id} <= lines or u.start_vertex_id == u.end_vertex_id or not all(
                 (panels.side(a, -1).id, panels.side(b, 1).id, u.chain_id) in steps for a, b in ((u, v), (v, u))):
             return False
-        up = context.filter_snapshot.axis_for(u.patch_id)
+        up = context.filter_snapshot.options.world_up
         rises = [dot(up, s.direction) for s in context.geometry_facts.chain_facts[u.chain_id].segments]
         return all(x > 0 for x in rises) or all(x < 0 for x in rises)
 

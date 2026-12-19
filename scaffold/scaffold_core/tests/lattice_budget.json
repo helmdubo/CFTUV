@@ -80,10 +80,10 @@
       "position_reads": 11
     },
     "plan": {
-      "tolerance_calls": 17,
+      "tolerance_calls": 15,
       "float_thresholds": 25,
-      "named_threshold_compares": 56,
-      "raw_value_keys": 7,
+      "named_threshold_compares": 54,
+      "raw_value_keys": 6,
       "round_calls": 7,
       "position_reads": 28
     },
@@ -169,7 +169,7 @@
         "pipeline/seam_plan.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 3
+        "user_filters/build.py": 1
       },
       "float_thresholds": {
         "pipeline/display/patch_traits.py": 1,
@@ -191,15 +191,14 @@
         "pipeline/slope_bands.py": 1,
         "pipeline/wall_belts.py": 1,
         "pipeline/wall_cut.py": 1,
-        "user_filters/build.py": 7
+        "user_filters/build.py": 5
       },
       "raw_value_keys": {
         "pipeline/bevel_joins.py": 2,
         "pipeline/display/uv_graph.py": 1,
         "pipeline/height_layout.py": 1,
         "pipeline/profile_rails.py": 1,
-        "pipeline/slope_bands.py": 1,
-        "user_filters/build.py": 1
+        "pipeline/slope_bands.py": 1
       },
       "round_calls": {
         "pipeline/height_layout.py": 2,

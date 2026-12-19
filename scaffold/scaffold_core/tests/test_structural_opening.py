@@ -18,10 +18,10 @@ def _signature(rows, microns, seed, offset, tilt=0):
     def turn(x, y, z):
         x, y = .8*x - .6*y, .6*x + .8*y
         coords = (x, c*y - s*z, s*y + c*z)
-        return unpack("fff", pack("fff", *(v+offset for v in coords)))
-    src = replace(src, vertices={k: replace(v, position=turn(*v.position)) for k, v in src.vertices.items()})
+        return coords
+    src = replace(src, vertices={k: replace(v, position=unpack("fff", pack("fff", *(x + offset for x in turn(*v.position))))) for k, v in src.vertices.items()})
     ctx = run_pass_2_features(run_pass_1_relations(run_pass_0(src)))
-    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(intrinsic=True)))
+    plan = plan_quilts(run_pass_3_filters(ctx, FilterOptions(world_up=turn(0., 0., 1.))))
     if cycle_openings(plan):
         opening, = cycle_openings(plan)
         assert opening.default_by_source and any("CYCLE_CUT_DEFAULT_SOURCE_ORDER" in n for n in plan.notes)
@@ -37,7 +37,7 @@ def _signature(rows, microns, seed, offset, tilt=0):
 
 
 @pytest.mark.parametrize("rows", (1, 2, 4, 8, 16))
-def test_intrinsic_default_opening_retains_stations_and_roles_under_noise(rows):
+def test_default_opening_retains_stations_and_roles_under_noise(rows):
     base = _signature(rows, 0, 0, 0)
     for microns, seed, offset, tilt in ((10, 304, 0, 0), (1, 171, 64, 0), (0, 50, 0, 13), (0, 3, 1024, 0),
                                        (0, 3, 1024, 13), (10, 303, 64, 13)):
