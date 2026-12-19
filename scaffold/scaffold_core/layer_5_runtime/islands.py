@@ -37,7 +37,7 @@ from typing import Any, Mapping
 
 from scaffold_core.layer_3_relations.relief import relief_crossings, returning_relief_chains
 from scaffold_core.layer_2_geometry.measures import (
-    EPSILON, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
+    EPSILON, RESIDUAL_TOLERANCE_PER_SPAN, cross, direction_roundoff, dot, float32_radius, length, normalize, scale, subtract,
 )
 from scaffold_core.layer_3_relations.line_lattice import chain_order, is_straight_hinge
 from scaffold_core.layer_3_relations.model import DihedralKind, PatchChainShapeKind, RunCornerKind
@@ -47,7 +47,6 @@ from scaffold_core.layer_3_relations.roundoff import (
 from scaffold_core.layer_3_relations.run_corners import turns
 from scaffold_core.layer_4_features.form import sheet_relations
 from scaffold_core.layer_4_features.model import WindowProfile
-from scaffold_core.layer_5_runtime.axis_solve import RESIDUAL_TOLERANCE_PER_SPAN
 from scaffold_core.layer_5_runtime.transition_frame import TransportFrame, develop_fold, develop_transition
 from scaffold_core.user_filters.model import SeamDirective, SeamDirectiveChange, SeamDirectiveKind
 

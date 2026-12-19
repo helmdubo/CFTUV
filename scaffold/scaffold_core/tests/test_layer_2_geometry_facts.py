@@ -8,7 +8,7 @@ Rules:
 
 from __future__ import annotations
 
-from math import cos, isclose, pi, sin
+from math import atan, cos, isclose, pi, radians, sin
 
 import pytest
 
@@ -47,6 +47,7 @@ from scaffold_core.layer_2_geometry import build
 from scaffold_core.layer_2_geometry.build import build_geometry_facts
 from scaffold_core.layer_2_geometry.facts import ChainShapeHint
 from scaffold_core.layer_2_geometry.measures import polyline_chord_area_vector
+from scaffold_core.layer_3_relations.build import build_relation_snapshot
 from scaffold_core.tests.fixtures.capped_prism import make_capped_decagon_prism_odd_strips_source
 from scaffold_core.tests.fixtures.chain_shape_geometry import (
     make_chain_shape_source_and_topology,
@@ -484,14 +485,63 @@ def test_reflex_corner_of_an_n_gon_measures_its_full_interior_angle() -> None:
 def test_a_fold_of_one_face_leaves_its_two_sides_straight(fold, push) -> None:
     # A 2 x 1 strip, one hexagon, folded across its middle b-e. The plane of the corners b and e is square to the
     # face: a push of one micrometre decides the sign of their winding, and no reading may follow it.
-    # Past a fold of 120 degrees the other corners are nearer to square too: the plain angles stay.
     x, z = 1.0 + cos(fold), sin(fold)
     points = {"a": (0.0, 0.0, 0.0), "b": (1.0, push, 0.0), "c": (x, 0.0, z),
               "d": (x, 1.0, z), "e": (1.0, 1.0 - push, 0.0), "f": (0.0, 1.0, 0.0)}
-    angles = dict(zip(points, build._face_corner_angles(_mesh("folded", points, [tuple(points)]), "f0")))
+    angles = dict(zip(points, build._face_corner_angles(_mesh("folded", points, [tuple(points)]), "f0")[0]))
     for name, angle in angles.items():
-        side = pi if fold < 2.0 * pi / 3.0 else pi - fold
-        assert isclose(angle, side if name in "be" else 0.5 * pi, abs_tol=1.0e-5), name
+        assert isclose(angle, pi if name in "be" else 0.5 * pi, abs_tol=1.0e-5), name
+
+
+def _flap_corners(lean, twist=0.0):
+    """A 2 x 4 rectangle whose flap a-b-c, 0.2 m high, is bent about a-c: its corner b turns by 22.6 degrees.
+    With d lifted by twist the rectangle is warped, and no diagonal folds the face into two flat parts."""
+    points = {"a": (0.0, 0.0, 0.0), "b": (1.0, -0.2 * cos(lean), 0.2 * sin(lean)), "c": (2.0, 0.0, 0.0),
+              "d": (2.0, 4.0, twist), "e": (0.0, 4.0, 0.0)}
+    source = _mesh("flap", points, [tuple(points)])
+    topology = build_topology_snapshot(source)
+    geometry = build_geometry_facts(source, topology)
+    fans = {str(f.source_vertex_id): f for f in geometry.local_face_fan_facts.values()}
+    return fans, build_relation_snapshot(topology, geometry, source).run_corner_relations
+
+
+def test_a_face_with_one_fold_has_the_angles_of_its_flat_parts() -> None:
+    # The lean of b passes 60 degrees, where the reading of a face without a fold jumps to 180.
+    half = atan(0.2)
+    for lean in (30, 59, 60, 61, 90, 110):
+        fans, corners = _flap_corners(radians(lean))
+        expected = {"a": 0.5 * pi + half, "b": pi - 2.0 * half, "c": 0.5 * pi + half, "d": 0.5 * pi, "e": 0.5 * pi}
+        assert {k: f.interior_angle_sum for k, f in fans.items()} == pytest.approx(expected, abs=1.0e-6), lean
+        assert all(f.angle_error_radians < 1.0e-5 for f in fans.values()) and not any(c.uncertain for c in corners)
+    for lean in range(0, 120, 5):  # nearly flat, the face bends along several diagonals: it is read, and b is the same
+        assert _flap_corners(radians(lean))[0]["b"].interior_angle_sum == pytest.approx(pi - 2.0 * half, abs=1.0e-6)
+
+
+def test_a_dent_is_no_fold() -> None:
+    # The corner b of this house is pushed far in, and only the diagonal a-c leaves two convex sides: a flap folded
+    # back over the face would have the same lengths. Flat or bent, b stays reflex.
+    for lift in (0.0, 0.3):
+        points = {"a": (-1.0, 0.0, 0.0), "b": (0.0, 3.0, lift), "c": (1.0, 0.0, 0.0), "d": (5.0, 4.0, 0.0),
+                  "e": (-5.0, 4.0, 0.0)}
+        angles = dict(zip(points, build._face_corner_angles(_mesh("house", points, [tuple(points)]), "f0")[0]))
+        assert isclose(angles["b"], 2.0 * pi - 2.0 * atan(1.0 / 3.0), abs_tol=0.01)
+
+
+def test_the_jump_of_a_face_without_a_fold_is_inside_the_error_of_both_sides() -> None:
+    # The bisection stops at the two nearest leans, far inside the float32 error.
+    turn = 2.0 * atan(0.2)
+    low, high = radians(30.0), radians(90.0)
+    for _ in range(40):
+        middle = 0.5 * (low + high)
+        straight = _flap_corners(middle, 1.5)[0]["b"].interior_angle_sum == pi
+        low, high = (low, middle) if straight else (middle, high)
+    before, after = _flap_corners(low, 1.5)[0]["b"], _flap_corners(high, 1.5)[0]["b"]
+    assert isclose(before.interior_angle_sum, pi - turn, abs_tol=1.0e-6) and after.interior_angle_sum == pi
+    assert before.angle_error_radians >= turn - 1.0e-6 and after.angle_error_radians >= turn - 1.0e-6
+    assert _flap_corners(0.0, 1.5)[0]["b"].angle_error_radians < 1.0e-5
+    fans, corners = _flap_corners(0.5 * pi, 1.5)
+    assert [(c.kind.value, c.uncertain) for c in corners
+            if c.interior_angle_sum == fans["b"].interior_angle_sum] == [("STRAIGHT", True)]
 
 
 @pytest.mark.parametrize("lift", (0.3, -0.3))
@@ -499,7 +549,7 @@ def test_a_warped_reflex_corner_stays_reflex(lift) -> None:
     # The L hexagon with its inner corner lifted: that corner is nearer to the face than to square to it.
     points = {"a": (0.0, 0.0, 0.0), "b": (2.0, 0.0, 0.0), "d": (2.0, 1.0, 0.0),
               "e": (1.0, 1.0, lift), "f": (1.0, 2.0, 0.0), "g": (0.0, 2.0, 0.0)}
-    angles = dict(zip(points, build._face_corner_angles(_mesh("warped", points, [tuple(points)]), "f0")))
+    angles = dict(zip(points, build._face_corner_angles(_mesh("warped", points, [tuple(points)]), "f0")[0]))
     assert angles["e"] > 1.4 * pi and all(angle < 0.6 * pi for name, angle in angles.items() if name != "e")
 
 
